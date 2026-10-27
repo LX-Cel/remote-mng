@@ -1,0 +1,326 @@
+"use strict";
+
+/* Browser files enter a bounded local cache; remote work uses normal transfer records. */
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const dashboard = window.rmgDashboard;
+  if (!dashboard || !$('files-target')) return;
+  const MAX_BYTES = 512 * 1024 * 1024;
+  const pendingKey = 'remote-mng.files.pending';
+  const api = (path, method = 'GET', body = {}) => dashboard.api('files/' + path, method, body);
+  const text = (tag, value, css) => {
+    const element = document.createElement(tag);
+    if (value !== undefined) element.textContent = String(value);
+    if (css) element.className = css;
+    return element;
+  };
+  const bytes = (n) => typeof n !== 'number' ? '—' : n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KiB' : (n / 1048576).toFixed(1) + ' MiB';
+  const stamp = (n) => n ? new Date(typeof n === 'number' ? n * 1000 : n).toLocaleString('zh-CN', {hour12: false}) : '时间未知';
+  const labels = {running: '正在传输', pending: '正在提交', succeeded: '传输完成', failed: '传输失败', unknown: '结果未知', interrupted: '传输中断', cancelled: '已取消'};
+  const identifier = () => 'ui-file-' + (typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(24)), (v) => v.toString(16).padStart(2, '0')).join(''));
+  let admin = {targets: []}, revision = null, records = [], currentFile = null, staged = null;
+  let selectedTarget = '', parentPath = null, generation = 0, browseGeneration = 0, targetIntent = 0;
+  let submitting = false, refreshing = false, browsing = false, querying = false, active = false;
+  let pending = null, autoDestination = true, historySignature = '', refreshPromise = null;
+  const saving = new Set(), directoryDownloads = new Set();
+
+  function notice(value = '', bad = false) {
+    const item = $('files-notice'); item.textContent = value; item.hidden = !value;
+    item.className = 'notice' + (bad ? ' bad' : '');
+  }
+  function errorText(error) {
+    const hints = {revision_conflict: '设备配置已经变化。已刷新配置，请重新核对设备和路径后提交。', config_conflict: '设备配置已经变化。请刷新并重新核对设备和路径。', unknown_target: '这台设备已被删除。请重新选择设备。', credential_missing: '登录信息已失效，请到设备页补填密码。', host_key_untrusted: '请先在设备页核对并保存 SSH 主机指纹。', already_exists: '远端已有同名文件。需要替换时，明确勾选“允许覆盖”后再次确认。', file_too_large: '文件超过网页单文件 512 MiB 的上限。', cache_full: '本机文件暂存空间不足。请先清理已完成的暂存，或释放磁盘空间。', transfer_endpoint_required: '请在设备配置中设置独立 SSH 传包通道。', unsupported: '此操作需要 SSH 文件通道；目录浏览需要 SFTP。可检查设备配置，或使用 SCP 直接填写文件路径。'};
+    if (error.code === 'file_cache_full') return hints.cache_full;
+    if (error.code === 'file_cache_expired') return '本机暂存已清理或过期，请重新选择上传文件，或重新确认下载。';
+    return hints[error.code] || error.message || '操作未完成，请查看原记录。';
+  }
+  function rememberPending() {
+    try { if (pending) sessionStorage.setItem(pendingKey, JSON.stringify(pending)); else sessionStorage.removeItem(pendingKey); } catch { /* In-memory recovery remains available. */ }
+    $('files-pending').hidden = !pending;
+    $('files-pending-text').textContent = pending ? `${pending.target} · ${pending.direction === 'upload' ? '上传' : '下载'} · ${pending.remote_path}\n请求编号：${pending.request_id}` : '';
+    controls();
+  }
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(pendingKey) || 'null');
+    if (saved && typeof saved.request_id === 'string' && /^ui-file-[A-Za-z0-9-]+$/.test(saved.request_id)) pending = saved;
+  } catch { /* A missing or invalid previous request is not submitted. */ }
+
+  function controls() {
+    const locked = !dashboard.hasToken();
+    for (const id of ['files-target', 'files-input', 'files-destination', 'files-overwrite', 'files-protocol', 'files-download-path', 'files-clear']) $(id).disabled = submitting || locked;
+    $('files-upload').disabled = submitting || Boolean(pending) || locked || !currentFile || !selectedTarget;
+    $('files-download').disabled = submitting || Boolean(pending) || locked || !selectedTarget;
+    $('files-browse').disabled = browsing || submitting || locked || !selectedTarget;
+    $('files-up').disabled = browsing || submitting || locked || !selectedTarget || !parentPath;
+    $('files-query').disabled = querying || locked;
+    $('files-release-pending').disabled = querying || submitting || locked;
+    $('files-cleanup').disabled = submitting || locked;
+    $('files-refresh').disabled = refreshing || locked;
+    for (const item of directoryDownloads) item.disabled = submitting || Boolean(pending) || locked;
+  }
+  function clearListing(message = '尚未读取远端目录。点击“浏览目录”建立文件连接。') {
+    parentPath = null; directoryDownloads.clear(); $('files-entries').replaceChildren(); $('files-list-note').textContent = message; controls();
+  }
+  function pathValue(value) {
+    if (!value || !value.startsWith('/') || /[\x00\r\n]/.test(value)) throw new Error('请输入以 / 开头的远端绝对路径，不要输入命令。');
+    return value;
+  }
+  function defaultDestination() {
+    if (currentFile && autoDestination) $('files-destination').value = ($('files-path').value.trim().replace(/\/+$/, '') || '') + '/' + currentFile.name;
+  }
+  function selectTarget(value) {
+    generation += 1; browseGeneration += 1; targetIntent += 1; browsing = false; selectedTarget = value;
+    $('files-target').value = value;
+    $('files-overwrite').checked = false;
+    $('files-path').value = '/'; $('files-download-path').value = ''; $('files-destination').value = '';
+    autoDestination = true; defaultDestination();
+    clearListing();
+    targetNote();
+    controls();
+  }
+  function endpoint(value) {
+    const cfg = admin.targets.find((item) => item.name === value)?.config || {};
+    const host = cfg.transfer?.host || cfg.host;
+    const port = cfg.transfer?.port || (cfg.protocol === 'ssh' ? cfg.port : null) || 22;
+    return host ? host + ':' + port : '使用已保存的 SSH 配置';
+  }
+  function targetNote() {
+    const value = selectedTarget;
+    const target = admin.targets.find((item) => item.name === value), cfg = target?.config || {};
+    $('files-target-note').textContent = !target ? '请选择设备。选择设备不会建立连接。' : cfg.protocol === 'telnet' && !cfg.transfer ? '这台设备使用 Telnet，尚未配置 SSH 传包通道。请先到设备页补充。' : `已选择 ${value} · 文件通道：${endpoint(value)}。路径请按这台设备填写；点击“浏览目录”后连接。`;
+  }
+  function fillTargets() {
+    const wanted = selectedTarget, select = $('files-target');
+    select.replaceChildren(); const placeholder = text('option', '请选择设备'); placeholder.value = ''; select.append(placeholder);
+    for (const item of admin.targets) { const option = text('option', item.name); option.value = item.name; select.append(option); }
+    if (wanted && !admin.targets.some((item) => item.name === wanted)) {
+      selectTarget(''); notice(`设备 ${wanted} 已被删除。原传输记录保留，请重新选择设备。`, true);
+    } else select.value = wanted;
+  }
+  function button(label, fn, disabled = false) {
+    const item = text('button', label, 'quiet'); item.type = 'button'; item.disabled = disabled;
+    item.addEventListener('click', () => { if (!item.disabled) fn(item); }); return item;
+  }
+  function renderListing(result) {
+    const body = $('files-entries'); directoryDownloads.clear(); body.replaceChildren();
+    parentPath = result.parent || null; $('files-path').value = result.path;
+    defaultDestination();
+    $('files-list-note').textContent = `${selectedTarget} · ${result.path} · ${result.entries.length} 项${result.truncated ? '（仅显示前 500 项；请进入更具体的目录，或直接填写文件路径）' : ''}`;
+    if (!result.entries.length) { const row = text('tr'); const cell = text('td', '此目录为空。', 'empty'); cell.colSpan = 3; row.append(cell); body.append(row); }
+    for (const entry of result.entries) {
+      const row = text('tr'), name = text('td'), details = text('td'), actions = text('td');
+      const kind = {directory: '文件夹', file: '文件', symlink: '符号链接', other: '特殊文件'}[entry.kind] || '特殊文件';
+      if (entry.kind === 'directory') name.append(button(entry.name, () => browse(entry.path)));
+      else name.append(text('strong', entry.name));
+      name.append(text('span', kind, 'file-kind'));
+      details.append(text('span', entry.kind === 'file' ? bytes(entry.size) : '—'), text('small', stamp(entry.modified)));
+      if (entry.kind === 'file') { const download = button('下载', () => submitDownload(entry.path), submitting || Boolean(pending)); directoryDownloads.add(download); actions.append(download); }
+      else if (entry.kind !== 'directory') actions.append(text('span', '不跟随或下载', 'small'));
+      row.append(name, details, actions); body.append(row);
+    }
+    controls();
+  }
+  async function browse(path) {
+    if (!dashboard.hasToken() || !selectedTarget || submitting) return;
+    const target = selectedTarget, context = generation, request = ++browseGeneration;
+    browsing = true; controls(); $('files-list-note').textContent = '正在读取 ' + target + ' 的目录…';
+    try {
+      const result = await api('list', 'POST', {target, path: pathValue(path)});
+      if (context !== generation || request !== browseGeneration || target !== selectedTarget || !dashboard.hasToken()) return;
+      if (result.config_revision && result.config_revision !== revision) {
+        await refresh(); clearListing('设备配置已经变化，刚才的目录结果未采用。请重新核对设备后浏览。');
+        notice('设备配置已经变化，请重新核对文件通道和目录。', true); return;
+      }
+      renderListing(result); notice();
+    } catch (error) { if (context === generation && request === browseGeneration) { clearListing('目录未读取成功，可修正路径后重试。'); notice(errorText(error), true); } }
+    finally { if (request === browseGeneration) browsing = false; controls(); }
+  }
+  function selectFile(files) {
+    if (submitting) return;
+    generation += 1; staged = null;
+    if (!files || files.length !== 1) { currentFile = null; $('files-selected').textContent = '请选择一个文件；目录或多个文件请先打包。'; $('files-clear').hidden = true; controls(); return; }
+    const file = files[0];
+    if (file.size > MAX_BYTES || !file.name || /[\x00\r\n/\\]/.test(file.name)) {
+      currentFile = null; $('files-input').value = ''; $('files-clear').hidden = true;
+      notice(file.size > MAX_BYTES ? '文件超过 512 MiB，未向本机管理器或设备发送。' : '文件名包含不支持的路径或控制字符，请重命名后选择。', true); controls(); return;
+    }
+    currentFile = file; $('files-selected').textContent = file.name + ' · ' + bytes(file.size); $('files-clear').hidden = false;
+    autoDestination = true; defaultDestination(); notice(); controls();
+  }
+  function clearFile() {
+    generation += 1; currentFile = staged = null; $('files-input').value = ''; $('files-selected').textContent = '尚未选择文件。'; $('files-clear').hidden = true; controls();
+  }
+  function recordId(record) { return record.operation_id || record.id; }
+  function renderHistory() {
+    const signature = JSON.stringify([records, [...saving], Boolean(pending), submitting]);
+    if (signature === historySignature) return; historySignature = signature;
+    const container = $('files-history'); container.replaceChildren();
+    if (!records.length) container.append(text('p', '还没有传输记录。选择设备后上传安装包，或下载日志。', 'empty'));
+    for (const record of records) {
+      const id = recordId(record), row = text('article', undefined, 'files-record'), top = text('div', undefined, 'row-top');
+      top.append(text('h3', `${record.direction === 'upload' ? '上传到' : '下载自'} ${record.target || '设备'}`), text('span', labels[record.state] || record.state || '尚未确认', 'badge ' + (record.state === 'succeeded' ? 'good' : record.state === 'failed' ? 'bad' : record.state === 'unknown' ? 'warn' : '')));
+      row.append(top, text('p', record.remote_path || record.name || '文件路径未记录', 'files-record-path'));
+      row.append(text('p', `${record.source === 'developer_console' ? '网页发起' : 'CLI / Agent 发起'} · ${stamp(record.created_at || record.updated_at)} · ${id}`, 'small'));
+      if (record.progress) {
+        const progress = record.progress, value = text('progress');
+        if (typeof progress.total_bytes === 'number' && progress.total_bytes > 0) { value.max = progress.total_bytes; value.value = Math.min(progress.bytes_transferred || 0, progress.total_bytes); }
+        row.append(value, text('p', `${progress.phase === 'verifying' ? '正在校验' : '传输进度'} · ${bytes(progress.bytes_transferred)} / ${bytes(progress.total_bytes)}`, 'small'));
+      }
+      const result = record.result || {}, verification = result.verification;
+      if (record.state === 'succeeded') {
+        row.append(text('p', verification === 'sha256' || verification === 'verified' || verification === 'sha256_verified' ? 'SHA-256 校验通过。' : verification === 'not_performed' ? '传输完成；SCP 未进行完整性校验。' : '传输完成。校验信息见详情。', 'small'));
+        if (record.direction === 'upload') row.append(text('p', '文件已传输，尚未执行部署或安装。', 'small'));
+      }
+      if (record.error) row.append(text('p', errorText(record.error), 'error-message'));
+      if (record.state === 'unknown' || record.state === 'interrupted') row.append(text('p', '结果未确认。先核对远端文件和本记录，不会自动重传或覆盖。', 'advice'));
+      const actions = text('div', undefined, 'actions');
+      if (record.can_download) actions.append(button(saving.has(id) ? '正在保存…' : '保存到电脑', () => saveDownload(record), saving.has(id)));
+      else if (record.direction === 'download' && record.source === 'developer_console' && record.state === 'succeeded') row.append(text('p', '本机暂存已清理或不可用，需要时重新确认下载。', 'small'));
+      actions.append(button('查看详情', () => {
+        const details = row.querySelector?.('details'); if (details) details.open = !details.open;
+      }));
+      const details = text('details'); details.append(text('summary', '传输证据'), text('pre', JSON.stringify(record, null, 2)));
+      row.append(actions, details); container.append(row);
+    }
+  }
+  function refresh() {
+    if (refreshPromise) return refreshPromise;
+    if (!dashboard.hasToken()) return Promise.resolve();
+    refreshPromise = refreshNow().finally(() => { refreshPromise = null; });
+    return refreshPromise;
+  }
+  async function refreshNow() {
+    refreshing = true; controls();
+    try {
+      const [next, history] = await Promise.all([dashboard.api('admin'), api('transfers')]);
+      if (!dashboard.hasToken()) return;
+      if (revision && next.revision !== revision && selectedTarget) { generation += 1; browseGeneration += 1; browsing = false; clearListing('设备配置已更新，请重新核对设备并浏览目录。'); notice('设备配置已更新，请重新核对当前文件通道和路径；未自动发起传输。', true); }
+      admin = next; revision = next.revision || history.config_revision; records = history.transfers || [];
+      fillTargets(); targetNote(); renderHistory();
+      $('files-history-note').textContent = `最近 ${records.length} 条传输记录 · 网页单文件上限 ${bytes(history.limits?.max_file_bytes || MAX_BYTES)} · 读取记录不会连接设备。`;
+    } catch (error) { if (active) notice(errorText(error), true); }
+    finally { refreshing = false; controls(); }
+  }
+  async function queryPending() {
+    if (!pending || querying || !dashboard.hasToken()) return;
+    const original = pending; querying = true; controls();
+    try {
+      const result = await api('requests/' + encodeURIComponent(original.request_id));
+      if (pending !== original || !dashboard.hasToken()) return;
+      if (result.operation_id) { pending = null; rememberPending(); notice('已找到原传输记录。请在下方查看进度与结果。'); await refresh(); }
+      else if (result.state === 'failed') { pending = null; if (result.error?.code === 'file_cache_expired' || result.error?.code === 'source_changed') staged = null; rememberPending(); notice('原请求未执行：' + errorText(result.error || {}) + ' 核对后可以重新确认提交。', true); await refresh(); }
+      else notice('原请求仍未确认，请稍后继续查询。未重新提交传输。', true);
+    } catch (error) { if (pending === original) notice('原请求尚未确认：' + errorText(error) + ' 请继续查询，未重新提交。', true); }
+    finally { querying = false; controls(); }
+  }
+  async function startTransfer(body) {
+    pending = {request_id: body.request_id, target: body.target, direction: body.direction, remote_path: body.remote_path}; rememberPending();
+    try {
+      const result = await api('transfers', 'POST', body);
+      if (result.operation_id) { pending = null; rememberPending(); return result; }
+      if (result.state === 'failed') { pending = null; rememberPending(); const error = new Error(errorText(result.error || {})); error.code = result.error?.code; throw error; }
+      throw new Error('未收到传输编号，请查询原请求。');
+    } catch (error) {
+      // Validation responses are definite rejections; uncertain transport failures keep the original ID.
+      if (['revision_conflict', 'config_conflict', 'invalid_params', 'invalid_path', 'unknown_target', 'upload_not_found', 'cache_full', 'file_cache_full', 'file_cache_expired', 'file_too_large'].includes(error.code)) { pending = null; if (error.code === 'file_cache_expired') staged = null; rememberPending(); }
+      throw error;
+    }
+  }
+  async function submit(direction, remotePath) {
+    if (submitting || pending || !dashboard.hasToken()) return;
+    const target = selectedTarget, context = generation, file = currentFile, expectedRevision = revision;
+    try {
+      if (!target || !admin.targets.some((item) => item.name === target)) throw new Error('请先选择一台已保存的设备。');
+      pathValue(remotePath);
+      if (!expectedRevision) throw new Error('设备配置尚未读取，请先刷新记录。');
+      if (direction === 'upload' && !file) throw new Error('请先选择一个本地文件。');
+      const overwrite = direction === 'upload' && $('files-overwrite').checked;
+      const protocol = $('files-protocol').value;
+      submitting = true; controls(); renderHistory();
+      const message = `${direction === 'upload' ? '上传到设备' : '从设备下载'}：${target}\n文件通道：${endpoint(target)}\n远端路径：${remotePath}${file && direction === 'upload' ? '\n本地文件：' + file.name + ' · ' + bytes(file.size) : ''}\n${overwrite ? '允许替换该路径的同名文件。' : direction === 'upload' ? '遇到同名文件会停止，不覆盖。' : '先取回到本机缓存，成功后再保存到电脑。'}${protocol === 'scp' ? '\n旧版 SCP 不提供 SHA-256 完整性校验。' : ''}`;
+      if (!await dashboard.confirm(message, {title: overwrite ? '确认覆盖并上传' : direction === 'upload' ? '确认上传文件' : '确认下载文件', acceptLabel: overwrite ? '覆盖并上传' : direction === 'upload' ? '开始上传' : '开始下载'})) return;
+      if (context !== generation || selectedTarget !== target || expectedRevision !== revision || !dashboard.hasToken()) { notice('设备、路径或配置已变化，本次未提交。请核对后重新确认。', true); return; }
+      const body = {request_id: identifier(), target, direction, remote_path: remotePath, overwrite, protocol, expected_revision: expectedRevision};
+      if (direction === 'upload') {
+        $('files-staging').hidden = false; $('files-stage-progress').value = 0;
+        $('files-stage-note').textContent = '正在将所选文件暂存到本机管理器；尚未发送到设备。';
+        if (!staged) staged = await dashboard.upload('files/uploads', file, (loaded, total) => {
+          if (context !== generation) return;
+          if (total) $('files-stage-progress').value = Math.min(100, loaded / total * 100);
+          $('files-stage-note').textContent = `暂存到本机 · ${bytes(loaded)}${total ? ' / ' + bytes(total) : ''} · 尚未发送到设备`;
+        });
+        if (context !== generation || selectedTarget !== target || expectedRevision !== revision || !dashboard.hasToken()) { notice('设备、路径或配置已变化，文件仅暂存到本机，未提交到设备。请核对后重新确认。', true); return; }
+        body.upload_id = staged.upload_id;
+      }
+      await startTransfer(body);
+      if (context === generation) {
+        notice(direction === 'upload' ? '上传已提交。下方记录会显示设备传输进度与校验结果。' : '下载已提交。完成后点击“保存到电脑”。');
+        if (direction === 'upload') { clearFile(); $('files-overwrite').checked = false; }
+      }
+      await refresh();
+    } catch (error) { notice(errorText(error) + (pending ? ' 请点击“查询原请求”，不要重复提交。' : ''), true); if (error.code === 'revision_conflict' || error.code === 'config_conflict') await refresh(); }
+    finally { submitting = false; $('files-staging').hidden = true; controls(); renderHistory(); }
+  }
+  const submitDownload = (path) => submit('download', path);
+  async function saveDownload(record) {
+    const id = recordId(record); if (!dashboard.hasToken() || saving.has(id)) return;
+    saving.add(id); renderHistory();
+    try {
+      const blob = await dashboard.download('files/transfers/' + encodeURIComponent(id) + '/content');
+      if (!dashboard.hasToken()) return;
+      const url = URL.createObjectURL(blob), link = text('a'); link.href = url;
+      link.download = String(record.name || record.remote_path?.split('/').pop() || 'download').replace(/[\x00-\x1f/\\]/g, '_');
+      document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+      notice('已交给浏览器保存，请查看浏览器下载列表。');
+    } catch (error) { notice(errorText(error), true); }
+    finally { saving.delete(id); renderHistory(); }
+  }
+
+  $('files-target').addEventListener('change', () => selectTarget($('files-target').value));
+  $('files-path').addEventListener('input', () => { generation += 1; browseGeneration += 1; browsing = false; clearListing('目录路径已修改，请点击“浏览目录”。'); defaultDestination(); });
+  for (const id of ['files-destination', 'files-overwrite', 'files-protocol', 'files-download-path']) for (const event of ['input', 'change']) $(id).addEventListener(event, () => { generation += 1; if (id === 'files-destination') autoDestination = false; });
+  $('files-browse-form').addEventListener('submit', (event) => { event.preventDefault(); browse($('files-path').value.trim()); });
+  $('files-up').addEventListener('click', () => { if (parentPath) browse(parentPath); });
+  $('files-input').addEventListener('change', () => selectFile($('files-input').files));
+  $('files-clear').addEventListener('click', clearFile);
+  for (const event of ['dragenter', 'dragover']) $('files-dropzone').addEventListener(event, (e) => { e.preventDefault(); $('files-dropzone').classList.add('dragging'); });
+  for (const event of ['dragleave', 'drop']) $('files-dropzone').addEventListener(event, (e) => {
+    e.preventDefault(); $('files-dropzone').classList.remove('dragging');
+    if (event !== 'drop') return;
+    if (Array.from(e.dataTransfer?.items || []).some((item) => item.webkitGetAsEntry?.()?.isDirectory)) { notice('目录请先打包为一个文件，再拖入上传。', true); return; }
+    selectFile(e.dataTransfer?.files);
+  });
+  $('files-upload-form').addEventListener('submit', (event) => { event.preventDefault(); submit('upload', $('files-destination').value.trim()); });
+  $('files-download-form').addEventListener('submit', (event) => { event.preventDefault(); submitDownload($('files-download-path').value.trim()); });
+  $('files-refresh').addEventListener('click', refresh);
+  $('files-query').addEventListener('click', queryPending);
+  $('files-release-pending').addEventListener('click', async () => {
+    if (!pending || submitting || querying || !dashboard.hasToken()) return;
+    const original = pending;
+    if (!await dashboard.confirm(`设备：${original.target}\n远端路径：${original.remote_path}\n原请求：${original.request_id}\n请先核对远端文件和传输记录。原传输可能仍在进行；解除只清除此网页的待确认标记，不取消、不重新发送原传输。确认已核实并继续？`, {title: '人工解除待确认', acceptLabel: '已核实，解除标记'})) return;
+    if (pending !== original || !dashboard.hasToken()) return;
+    pending = null; rememberPending(); notice('已解除本页待确认标记。未取消或重发原传输；原记录仍保留。');
+  });
+  $('files-cleanup').addEventListener('click', async () => {
+    if (submitting || !dashboard.hasToken()) return;
+    if (!await dashboard.confirm('清理已完成和未使用的本机暂存文件。活动传输与远端文件不会被删除，历史记录仍保留；已清理的下载需要重新取回。', {title: '清理本机暂存', acceptLabel: '清理暂存'})) return;
+    if (submitting || !dashboard.hasToken()) return;
+    try { await api('cleanup', 'POST'); staged = null; notice('本机非活动暂存已清理；远端文件和传输记录保留。'); await refresh(); }
+    catch (error) { notice(errorText(error), true); }
+  });
+  document.addEventListener('rmg:view-changed', (event) => {
+    const view = event.detail?.view || event.detail; active = view === 'files';
+    if (!active) { generation += 1; browseGeneration += 1; targetIntent += 1; browsing = false; }
+    else refresh();
+  });
+  document.addEventListener('rmg:files-select', async (event) => { const intent = ++targetIntent; await refresh(); if (intent === targetIntent && dashboard.hasToken() && active) selectTarget(admin.targets.some((item) => item.name === event.detail) ? event.detail : ''); });
+  document.addEventListener('rmg:before-navigate', (event) => {
+    if (event.detail.from !== 'files' || !currentFile) return;
+    event.detail.confirmations.push(dashboard.confirm('所选文件尚未提交到设备。离开此页会保留选择，关闭网页后需重新选择。继续离开？'));
+  });
+  window.addEventListener('beforeunload', (event) => { if (currentFile && !pending) { event.preventDefault(); event.returnValue = ''; } });
+  $('logout').addEventListener('click', () => { generation += 1; browseGeneration += 1; currentFile = staged = null; $('files-input').value = ''; }, {capture: true});
+  rememberPending();
+  if (document.querySelector('[data-page="files"]')?.hidden === false) { active = true; refresh(); }
+  setInterval(() => { if (active) refresh(); }, 3000);
+})();

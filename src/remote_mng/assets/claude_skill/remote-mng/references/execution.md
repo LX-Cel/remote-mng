@@ -24,6 +24,10 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json exec TARGET --script ./remote-chec
 
 确认本地构建已经产出所需文件，记录产物版本、源路径和预期远端最终路径。本技能不要求迁移或重新实现本地构建系统。
 
+需要确认远端目录时，使用 `file list TARGET /REMOTE/DIRECTORY`。该只读操作通过已配置的 SFTP 通道列出最多 500 项；留意 `truncated`，不要将截断列表当成完整目录。它不执行 Shell 命令，也不自动跟随列表中的符号链接。
+
+开发者也可以在控制台“文件”页手动上传或下载，并看到本技能发起的传输记录。先用 `operation list` / `operation get` 核对已有操作，避免重复传包。网页只提供单文件、有大小上限的交互；目录和较大文件继续使用下列 CLI。网页暂存成功、远端传输成功、部署成功是不同阶段。
+
 ```sh
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json file upload TARGET ./package.tar.gz /REMOTE/DIRECTORY/package.tar.gz --wait --wait-timeout 60
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json file download TARGET /REMOTE/DIRECTORY/results.log ./results.log --wait --wait-timeout 60

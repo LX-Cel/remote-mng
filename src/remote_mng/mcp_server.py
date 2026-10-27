@@ -429,6 +429,15 @@ def create_server(home: str | Path | None = None) -> Any:
         """Set terminal dimensions for a shared interactive session. Requires input control."""
         return await rpc("session.resize", {"id": id, "control_token": control_token, "cols": cols, "rows": rows})
 
+    @server.tool(annotations=read_only)
+    async def file_list(target: str, path: str = "/") -> dict[str, Any]:
+        """Read one remote directory via the configured SSH/SFTP file endpoint.
+        path must be absolute. Results are bounded to 500 entries and report truncation.
+        Symlinks are listed as links, not implicitly downloaded or traversed.
+        This opens a remote connection; it does not modify files or require a helper.
+        """
+        return await rpc("file.list", {"target": target, "path": path})
+
     @server.tool(annotations=mutate)
     async def file_upload(target: str, local_path: str, remote_path: str,
                           protocol: str = "sftp", overwrite: bool = False,

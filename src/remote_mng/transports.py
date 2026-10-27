@@ -11,6 +11,7 @@ import codecs
 import contextlib
 import hashlib
 import os
+import posixpath
 import re
 import shlex
 import socket
@@ -509,6 +510,66 @@ def _transfer_target(target: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
+async def list_remote_files(target: dict[str, Any], path: str = "/") -> dict[str, Any]:
+    """Read one bounded SFTP directory without executing commands or following entries."""
+    if (not isinstance(path, str) or not path.startswith("/") or len(path) > 4096
+            or any(ord(char) < 32 or ord(char) == 127 for char in path)):
+        raise RemoteError("invalid_path", "Remote directory must be an absolute path without control characters")
+    path = "/" + posixpath.normpath(path).lstrip("/")
+    resolved = _transfer_target(target)
+    conn = await connect_ssh(resolved)
+    try:
+        async with asyncio.timeout(30):
+            try:
+                sftp = await conn.start_sftp_client()
+            except (OSError, asyncssh.Error) as exc:
+                raise _error(exc, "Directory listing", stage="sftp") from None
+            try:
+                attrs = await sftp.lstat(path)
+                if attrs.type != asyncssh.FILEXFER_TYPE_DIRECTORY:
+                    raise RemoteError("unsafe_path", "Select a directory, not a symlink or special file")
+                entries = []
+                truncated = False
+                async for entry in sftp.scandir(path):
+                    name = entry.filename
+                    if name in (".", ".."):
+                        continue
+                    if (not isinstance(name, str) or not name or len(name) > 4096 or "/" in name
+                            or any(ord(char) < 32 or ord(char) == 127 for char in name)):
+                        raise RemoteError("unsafe_path", "The server returned an invalid directory entry")
+                    if len(entries) == 500:
+                        truncated = True
+                        break
+                    kind = {
+                        asyncssh.FILEXFER_TYPE_DIRECTORY: "directory",
+                        asyncssh.FILEXFER_TYPE_REGULAR: "file",
+                        asyncssh.FILEXFER_TYPE_SYMLINK: "symlink",
+                    }.get(entry.attrs.type, "other")
+                    entries.append({"name": name, "path": posixpath.join(path, name), "kind": kind,
+                                    "size": entry.attrs.size, "modified": entry.attrs.mtime})
+                entries.sort(key=lambda item: (item["kind"] != "directory", item["name"].casefold(), item["name"]))
+                return {"path": path, "parent": posixpath.dirname(path) or "/",
+                        "entries": entries, "truncated": truncated}
+            finally:
+                sftp.exit()
+    except RemoteError:
+        raise
+    except asyncssh.SFTPNoSuchFile:
+        raise RemoteError("not_found", "Remote directory does not exist") from None
+    except asyncssh.SFTPPermissionDenied:
+        raise RemoteError("permission_denied", "Remote account cannot read this directory") from None
+    except (OSError, asyncssh.Error, TimeoutError) as exc:
+        raise _error(exc, "Directory listing", stage="sftp") from None
+    finally:
+        await _close_ssh(conn)
+
+
+def _check_download_size(size: int | None, max_bytes: int | None) -> None:
+    if max_bytes is not None and size is not None and size > max_bytes:
+        raise RemoteError("file_too_large", "File exceeds the allowed download size",
+                          {"limit_bytes": max_bytes})
+
+
 def _hash_local(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -517,10 +578,13 @@ def _hash_local(path: Path) -> str:
     return digest.hexdigest()
 
 
-async def _hash_remote(sftp: Any, path: str) -> str:
+async def _hash_remote(sftp: Any, path: str, max_bytes: int | None = None) -> str:
     digest = hashlib.sha256()
+    size = 0
     async with _open_sftp_file(sftp, path, "rb") as stream:
         while chunk := await stream.read(131072):
+            size += len(chunk)
+            _check_download_size(size, max_bytes)
             digest.update(chunk)
     return digest.hexdigest()
 
@@ -567,7 +631,7 @@ def _progress(callback, transferred, total, phase, remote):
 
 
 async def _sftp_file(sftp: Any, local: Path, remote: str, direction: str, overwrite: bool,
-                     progress=None) -> dict[str, Any]:
+                     progress=None, *, max_bytes: int | None = None) -> dict[str, Any]:
     temporary_remote = remote + ".remote-mng-" + uuid.uuid4().hex + ".partial"
     temporary_local = local.with_name(local.name + ".remote-mng-" + uuid.uuid4().hex + ".partial")
     if direction == "upload":
@@ -612,6 +676,7 @@ async def _sftp_file(sftp: Any, local: Path, remote: str, direction: str, overwr
     attrs = await sftp.lstat(remote)
     if attrs.type != asyncssh.FILEXFER_TYPE_REGULAR:
         raise RemoteError("unsafe_path", "Download source must be a regular file, not a symlink")
+    _check_download_size(attrs.size, max_bytes)
     if (local.exists() or local.is_symlink()) and not overwrite:
         raise RemoteError("already_exists", "Download destination already exists")
     if not local.parent.is_dir():
@@ -623,6 +688,7 @@ async def _sftp_file(sftp: Any, local: Path, remote: str, direction: str, overwr
         with temporary_local.open("xb") as dest:
             async with _open_sftp_file(sftp, remote, "rb") as source:
                 while chunk := await source.read(131072):
+                    _check_download_size(size + len(chunk), max_bytes)
                     digest.update(chunk)
                     dest.write(chunk)
                     size += len(chunk)
@@ -631,7 +697,7 @@ async def _sftp_file(sftp: Any, local: Path, remote: str, direction: str, overwr
         _progress(progress, size, attrs.size, "verifying", remote)
         if await asyncio.to_thread(_hash_local, temporary_local) != expected:
             raise RemoteError("verification_failed", "Downloaded file SHA-256 differs")
-        if await _hash_remote(sftp, remote) != expected:
+        if await _hash_remote(sftp, remote, max_bytes=max_bytes) != expected:
             raise RemoteError("verification_failed", "Remote file changed during download")
         size = temporary_local.stat().st_size
         _publish_local(temporary_local, local, overwrite)
@@ -643,7 +709,8 @@ async def _sftp_file(sftp: Any, local: Path, remote: str, direction: str, overwr
 
 
 async def _legacy_scp(conn: Any, target: dict[str, Any], local: Path, remote: str,
-                      direction: str, overwrite: bool, recursive: bool, progress=None) -> dict[str, Any]:
+                      direction: str, overwrite: bool, recursive: bool, progress=None,
+                      *, max_bytes: int | None = None) -> dict[str, Any]:
     if recursive:
         raise RemoteError("unsupported", "Recursive legacy SCP is not supported; use SFTP or upload an archive")
     if target.get("shell", "posix") != "posix":
@@ -653,6 +720,8 @@ async def _legacy_scp(conn: Any, target: dict[str, Any], local: Path, remote: st
     temporary_local = local.with_name(local.name + ".remote-mng-" + uuid.uuid4().hex + ".partial")
     qtemp = shlex.quote(temporary_remote)
     def on_progress(_source, _dest, copied, total):
+        _check_download_size(total, max_bytes)
+        _check_download_size(copied, max_bytes)
         _progress(progress, copied, total, "transferring", remote)
     if direction == "upload":
         if local.is_symlink() or not local.is_file():
@@ -688,9 +757,20 @@ async def _legacy_scp(conn: Any, target: dict[str, Any], local: Path, remote: st
     preflight = await conn.run(f"[ ! -L {quoted} ] && [ -f {quoted} ]", check=False)
     if preflight.exit_status != 0:
         raise RemoteError("unsafe_path", "SCP download requires a regular remote file")
+    if max_bytes is not None:
+        measured = await conn.run(f"wc -c < {quoted}", check=False)
+        raw_size = measured.stdout.strip()
+        if measured.exit_status != 0 or not re.fullmatch(r"[0-9]{1,20}", raw_size):
+            raise RemoteError("unsupported", "Bounded SCP download requires a readable file size; use SFTP")
+        _check_download_size(int(raw_size), max_bytes)
     try:
-        await asyncssh.scp((conn, shlex.quote(remote)), temporary_local, progress_handler=on_progress)
+        # SCP announces the total size before each file. Its public progress
+        # callback runs after the first block, so cap that block as well. A
+        # changed/incorrect size therefore cannot write more than the limit.
+        options = {"block_size": min(65536, max_bytes)} if max_bytes is not None else {}
+        await asyncssh.scp((conn, shlex.quote(remote)), temporary_local, progress_handler=on_progress, **options)
         size = temporary_local.stat().st_size
+        _check_download_size(size, max_bytes)
         _publish_local(temporary_local, local, overwrite)
         _progress(progress, size, size, "completed", remote)
         return {"bytes": size, "verification": "not_performed", "protocol": "scp"}
@@ -703,7 +783,8 @@ async def transfer(target: dict[str, Any], local_path: str, remote_path: str,
                    direction: str = "upload", protocol: str = "sftp", overwrite: bool = False,
                    recursive: bool = False,
                    progress: Callable[[dict], None] | None = None, *, concurrency: int = 1,
-                   conflict: str | None = None, resume: bool = False) -> dict[str, Any]:
+                   conflict: str | None = None, resume: bool = False,
+                   max_bytes: int | None = None) -> dict[str, Any]:
     """Transfer to an exact destination path, with explicit opt-in replacement.
 
     SFTP verifies each file with SHA-256. Recursive transfer can partially finish;
@@ -719,6 +800,11 @@ async def transfer(target: dict[str, Any], local_path: str, remote_path: str,
     if overwrite and conflict not in (None, "overwrite"):
         raise RemoteError("invalid_argument", "overwrite conflicts with the explicit conflict policy")
     conflict = conflict or ("overwrite" if overwrite else "error")
+    if max_bytes is not None:
+        if type(max_bytes) is not int or max_bytes <= 0:
+            raise RemoteError("invalid_argument", "max_bytes must be a positive integer")
+        if direction != "download" or recursive or resume or concurrency != 1 or conflict == "skip-identical":
+            raise RemoteError("unsupported", "Bounded download supports one file without resume or recursive transfer")
     if protocol == "scp" and (resume or concurrency != 1 or conflict == "skip-identical"):
         raise RemoteError("unsupported", "Verified resume and concurrency require SFTP")
     if not remote_path or "\x00" in remote_path or "\n" in remote_path or "\r" in remote_path:
@@ -733,15 +819,20 @@ async def transfer(target: dict[str, Any], local_path: str, remote_path: str,
     try:
         async with asyncio.timeout(float(target.get("transfer_timeout", 3600))):
             if protocol == "scp":
-                result = await _legacy_scp(conn, resolved, local, remote_path, direction, conflict == "overwrite", recursive, progress)
+                result = await _legacy_scp(conn, resolved, local, remote_path, direction, conflict == "overwrite", recursive,
+                                           progress, max_bytes=max_bytes)
             else:
                 try:
                     sftp = await conn.start_sftp_client()
                 except (OSError, asyncssh.Error) as exc:
                     raise _error(exc, "SFTP channel", stage="sftp") from None
                 try:
-                    from .transfer_batch import transfer_batch
-                    result = await transfer_batch(sftp, local, remote_path, direction, recursive, conflict, resume, concurrency, progress, conn, manifest.extend)
+                    if max_bytes is not None:
+                        result = await _sftp_file(sftp, local, remote_path, direction, conflict == "overwrite",
+                                                  progress, max_bytes=max_bytes)
+                    else:
+                        from .transfer_batch import transfer_batch
+                        result = await transfer_batch(sftp, local, remote_path, direction, recursive, conflict, resume, concurrency, progress, conn, manifest.extend)
                     result.update({"protocol": "sftp", "verification": "sha256"})
                 finally:
                     # The owning connection is closed below. Avoid waiting

@@ -6,6 +6,8 @@ from test_cli_mcp import fake_client  # noqa: F401
 
 
 @pytest.mark.parametrize("tool,arguments,method,expected", [
+    ("file_list", {"target": "board", "path": "/tmp/build files"},
+     "file.list", {"target": "board", "path": "/tmp/build files"}),
     ("session_shell_enable", {"id": "s", "control_token": "token", "confirm_posix": True},
      "session.shell.enable", {"id": "s", "control_token": "token", "confirm_posix": True, "timeout": 10}),
     ("session_exec", {"id": "s", "control_token": "token", "command": "cd /tmp", "request_id": "r"},
@@ -40,7 +42,7 @@ async def test_mcp_publishes_running_version_and_safe_annotations(fake_client): 
     server = mcp_server.create_server()
     assert server.version == __version__
     tools = {tool.name: tool for tool in await server.list_tools()}
-    for name in ("session_exec_get", "helper_health", "target_snapshot"):
+    for name in ("session_exec_get", "helper_health", "target_snapshot", "file_list"):
         assert tools[name].annotations.read_only_hint
     for name in ("session_shell_enable", "session_exec", "session_interrupt", "helper_cleanup", "target_patch"):
         assert tools[name].annotations.destructive_hint

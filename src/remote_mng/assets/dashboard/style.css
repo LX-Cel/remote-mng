@@ -304,3 +304,34 @@ footer { display: flex; justify-content: space-between; align-items: center; gap
   button { min-height: 40px; }.topbar { align-items: center; }.workspace-breadcrumb { display: none; }.connection { flex: 1; justify-content: flex-end; }.connection #connection-state { max-width: 112px; }.connection button { padding-inline: 7px; font-size: 11px; }.last-update { display: none; }.workspace-nav { grid-template-columns: repeat(3,minmax(0,1fr)); }.getting-started { padding: 17px; flex-direction: column; align-items: flex-start; }.metrics { gap: 10px; }.metrics > button { min-height: 93px; padding: 13px; }.metrics strong { font-size: 27px; }.form-grid { grid-template-columns: 1fr; }.target-grid { grid-template-columns: 1fr; }.directory-tools { gap: 10px; }.search-field { flex-basis: 100%; max-width: none; }.filter-label { flex: 1; }.facts { grid-template-columns: 1fr; gap: 3px; }.facts dd { margin-bottom: 9px; }.activity-row { flex-wrap: wrap; }.activity-status { flex-wrap: wrap; }.panel-heading h2 { font-size: 16px; }.form-footer .actions button { flex: 1; }.testing-context { align-items: flex-start; }.testing-context strong { font-size: 13px; }.testing-context p { font-size: 11px; }.testing-tabs { gap: 17px; }.testing-tabs button { font-size: 12px; }.keyboard-hint { font-size: 10px; }.input-label { align-items: flex-start; }#session-send { margin-left: 0; }.terminal-size { gap: 10px; }.terminal-size input { max-width: 66px; }.testing-parameter-row { padding: 12px; }.connection-test-bar > label { min-width: 0; flex: 1; }.connection-test-bar button { flex-shrink: 0; }.profile-section > details > summary,.advanced-credentials > details > summary { padding: 17px 18px; }dialog { padding: 19px; }dialog h2 { font-size: 18px; }footer { flex-wrap: wrap; font-size: 10px; }footer > span:last-child { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { *,*::before,*::after { scroll-behavior: auto !important; transition: none !important; } }
+
+/* Files: explicit selection, remote browser and shared transfer history. */
+.files-context { display: flex; align-items: center; gap: 22px; padding: 0 22px 22px; }
+.files-context > label { display: flex; flex-direction: column; gap: 8px; min-width: 220px; }
+.files-context > p { margin: 0; overflow-wrap: anywhere; }
+.files-workspace { display: grid; grid-template-columns: minmax(0,1.4fr) minmax(290px,1fr); align-items: start; gap: 20px; }
+.files-path-form,.files-upload-form,.files-manual { padding: 0 22px 22px; }
+.files-path-form > label,.files-upload-form > label,.files-upload-form details > label,.files-manual label { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.files-path-form .actions { margin-top: 12px; justify-content: flex-end; }
+.files-inset { margin: 0 22px 16px; overflow-wrap: anywhere; }
+.files-table-wrap { max-height: 470px; overflow: auto; }
+.files-table { border-collapse: collapse; width: 100%; table-layout: fixed; text-align: left; font-size: 12px; }
+.files-table th { padding: 10px 22px; color: var(--muted); font-weight: 500; background: #f5f7fb; }
+.files-table th:first-child { width: 43%; }.files-table th:nth-child(2) { width: 34%; }.files-table th:last-child { width: 23%; }
+.files-table td { border-top: 1px solid var(--edge); padding: 12px 22px; vertical-align: top; overflow-wrap: anywhere; }
+.files-table td strong { font-size: 13px; font-weight: 500; }.files-table td small,.file-kind { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; }
+.files-table button { min-height: 30px; padding: 5px 9px; max-width: 100%; overflow-wrap: anywhere; white-space: normal; text-align: left; font-size: 12px; }
+.files-table td:first-child button { border: 0; padding: 0; min-height: 24px; color: var(--blue); background: transparent; }
+.files-manual { border-top: 1px solid var(--edge); padding-top: 18px; margin-top: 8px; }.files-manual summary { font-size: 13px; }.files-manual form { margin-top: 16px; }.files-manual button { margin-top: 13px; }
+.files-dropzone { padding: 19px 15px; border: 1px dashed #a1b2ca; background: #f7f9fd; border-radius: 6px; text-align: center; }
+.files-dropzone.dragging { background: #e8f0fd; border-color: var(--blue); }
+.files-dropzone label { display: flex; flex-direction: column; gap: 7px; cursor: pointer; }.files-dropzone strong { font-size: 14px; font-weight: 600; }.files-dropzone span { font-size: 11px; color: var(--muted); }
+.files-dropzone input { max-width: 100%; margin-top: 15px; font-size: 12px; }
+.files-upload-form > label { margin-top: 18px; }.files-upload-form label.check-line { display: flex; flex-direction: row; align-items: start; gap: 8px; font-size: 12px; }.files-upload-form .check-line input { margin-top: 3px; width: auto; }
+.files-upload-form details { margin: 19px 0; }.files-upload-form details > label { margin-top: 12px; }.files-upload-form > button[type="submit"] { width: 100%; }
+#files-selected,#files-pending-text { overflow-wrap: anywhere; white-space: pre-wrap; }#files-staging { margin-bottom: 18px; font-size: 12px; }
+.files-workspace progress,.files-record progress { width: 100%; accent-color: var(--blue); height: 8px; }
+.files-pending { padding: 18px 22px; border: 1px solid #e3c68e; border-radius: 6px; margin-bottom: 20px; background: #fff9eb; font-size: 13px; }
+.files-history { padding: 0 22px; }.files-record { padding: 18px 0; border-top: 1px solid var(--edge); }.files-record h3 { font-size: 14px; margin: 0; }.files-record p { margin: 8px 0; overflow-wrap: anywhere; }.files-record-path { font-size: 13px; }.files-record details { margin-top: 12px; font-size: 12px; }.files-record pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; background: #f3f5f8; padding: 12px; }.files-record .row-top { gap: 14px; }
+@media (max-width: 1050px) { .files-workspace { grid-template-columns: 1fr; gap: 0; } }
+@media (max-width: 760px) { .files-context { flex-direction: column; align-items: stretch; gap: 12px; }.files-context > label { min-width: 0; }.files-context,.files-path-form,.files-upload-form,.files-manual { padding-inline: 18px; }.files-table th,.files-table td { padding: 11px 10px; }.files-table th:first-child { width: 45%; }.files-table th:nth-child(2) { width: 32%; }.files-table th:last-child { width: 23%; }.files-history { padding-inline: 18px; }.files-record .row-top { align-items: flex-start; flex-wrap: wrap; } }

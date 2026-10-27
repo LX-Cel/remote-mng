@@ -150,7 +150,7 @@ class Manager:
             "session.shell.enable": self.session_shell_enable,
             "session.exec": self.session_exec, "session.exec.get": self.session_exec_get,
             "session.interrupt": self.session_interrupt,
-            "transfer.start": self.transfer_start,
+            "transfer.start": self.transfer_start, "file.list": self.file_list,
             "job.install": self.job_install, "job.start": self.job_start,
             "job.status": self.job_status, "job.list": self.job_list,
             "job.logs": self.job_logs, "job.cancel": self.job_cancel,
@@ -264,8 +264,16 @@ class Manager:
                     lambda: transports.run_command(cfg, wrapped, timeout=timeout), redactor))
         return record
 
+    async def file_list(self, target, path="/"):
+        cfg = self.config.target(target, "transfer")
+        try:
+            return await transports.list_remote_files(cfg, path)
+        except RemoteError as exc:
+            error = Redactor(target_secrets(cfg)).structured(exc.as_dict())
+            raise RemoteError(error["code"], error["message"], error["details"]) from None
+
     async def transfer_start(self, target, local_path, remote_path, direction="upload", protocol="sftp", overwrite=False, recursive=False,
-                             concurrency=1, conflict=None, resume=False):
+                             concurrency=1, conflict=None, resume=False, max_bytes=None):
         if direction == "upload":
             self.testing.guard_target(target, "transfer.start")
         cfg = self.config.target(target, "transfer")
@@ -273,6 +281,7 @@ class Manager:
         self.launch(self.execute_operation(record, lambda: transports.transfer(
             cfg, local_path, remote_path, direction=direction, protocol=protocol, overwrite=overwrite, recursive=recursive,
             concurrency=concurrency, conflict=conflict, resume=resume,
+            **({"max_bytes": max_bytes} if max_bytes is not None else {}),
             progress=lambda value: self.store.update(record["id"], progress=value)),
             Redactor(target_secrets(cfg))))
         return record

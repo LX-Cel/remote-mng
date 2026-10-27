@@ -13,6 +13,8 @@
     </script>
     <script src="/ui/testing.js" defer>
     </script>
+    <script src="/ui/files.js" defer>
+    </script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">跳到主要内容</a>
@@ -34,6 +36,10 @@
           <button data-view="devices">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6"/></svg>
             <span>设备</span>
+          </button>
+          <button data-view="files">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/><path d="m9 13 3-3 3 3m-3-3v7"/></svg>
+            <span>文件</span>
           </button>
           <button data-view="tasks">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="4" width="16" height="17" rx="2"/><path d="M9 4V2M17 4V2M9 10h8M9 15h5"/></svg>
@@ -413,6 +419,48 @@
               <p id="log-note" class="log-note">输入命令请到“终端”页面。</p>
               <p class="small output-format-note">文本视图最多保留最近 10000 行或 60 万字符；原始日志按原有规则保留。</p>
               <pre id="log-output" tabindex="0" aria-label="终端或任务日志">尚未选择输出。</pre>
+            </section>
+          </div>
+          <div data-page="files" hidden>
+            <section class="panel" aria-labelledby="files-device-heading">
+              <div class="panel-heading"><div><h2 id="files-device-heading">先选择设备</h2><p>上传安装包，或取回设备日志；传输完成后再决定是否部署。</p></div><button id="files-refresh" type="button" class="quiet">刷新记录</button></div>
+              <div class="files-context">
+                <label for="files-target">传输设备<select id="files-target"><option value="">请选择设备</option></select></label>
+                <p id="files-target-note" class="small">选择设备不会建立连接。点击“浏览目录”后读取远端文件。</p>
+              </div>
+            </section>
+            <div id="files-notice" class="notice" role="status" hidden></div>
+            <div id="files-pending" class="files-pending" hidden><strong>上次提交的结果还未确认</strong><p id="files-pending-text"></p><div class="actions"><button id="files-query" type="button" class="quiet">查询原请求</button><button id="files-release-pending" type="button" class="quiet">已核实，解除待确认</button></div><p class="small">查询不会重新上传或下载。确认原请求结果后，才能提交下一次传输。</p></div>
+            <div class="files-workspace">
+              <section class="panel" aria-labelledby="files-browser-heading">
+                <div class="panel-heading"><div><h2 id="files-browser-heading">设备上的文件</h2><p>目录浏览使用 SFTP。点文件夹进入，点文件旁的“下载”。</p></div></div>
+                <form id="files-browse-form" class="files-path-form">
+                  <label for="files-path">远端目录<input id="files-path" value="/tmp" placeholder="例如 /tmp" spellcheck="false" required></label>
+                  <div class="actions"><button id="files-up" type="button" class="quiet" disabled>上一级</button><button id="files-browse" type="submit">浏览目录</button></div>
+                </form>
+                <p id="files-list-note" class="small files-inset" role="status">尚未读取远端目录。</p>
+                <div class="files-table-wrap"><table class="files-table"><thead><tr><th scope="col">名称</th><th scope="col">大小 / 修改时间</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead><tbody id="files-entries"></tbody></table></div>
+                <details class="files-manual"><summary>已知文件路径，直接下载</summary><form id="files-download-form"><label for="files-download-path">远端文件完整路径<input id="files-download-path" placeholder="例如 /var/log/application.log" spellcheck="false" required></label><button id="files-download" type="submit" class="quiet">准备下载</button></form><p class="small">先从设备取回到本机缓存，成功后点击记录中的“保存到电脑”。单文件最多 512 MiB。</p></details>
+              </section>
+              <section class="panel" aria-labelledby="files-upload-heading">
+                <div class="panel-heading"><div><h2 id="files-upload-heading">上传到设备</h2><p>选择一个安装包或文件，确认保存位置。</p></div></div>
+                <form id="files-upload-form" class="files-upload-form">
+                  <div id="files-dropzone" class="files-dropzone"><label for="files-input"><strong>选择文件，或拖到这里</strong><span>一次一个文件，最多 512 MiB；目录请先打包。</span></label><input id="files-input" type="file" aria-describedby="files-selected"></div>
+                  <p id="files-selected" class="small">尚未选择文件。</p>
+                  <button id="files-clear" type="button" class="quiet" hidden>移除所选文件</button>
+                  <label for="files-destination">远端文件完整路径<input id="files-destination" placeholder="例如 /tmp/package.tar.gz" spellcheck="false" required></label>
+                  <label class="check-line"><input id="files-overwrite" type="checkbox">允许覆盖同名文件（提交前再次确认）</label>
+                  <details><summary>传输方式</summary><label for="files-protocol">上传和下载协议<select id="files-protocol"><option value="sftp">SFTP · 自动核对 SHA-256（推荐）</option><option value="scp">旧版 SCP · 不提供完整性校验</option></select></label><p class="small">SCP 供不支持 SFTP 的设备使用；此时请直接填写文件路径。Telnet 设备需要先配置独立 SSH 传包通道。</p></details>
+                  <div id="files-staging" hidden><label for="files-stage-progress">正在暂存到本机管理器</label><progress id="files-stage-progress" max="100" value="0"></progress><p id="files-stage-note" class="small">此阶段尚未向设备发送文件。</p></div>
+                  <button id="files-upload" type="submit">确认并上传</button>
+                  <p class="small">上传只传文件，不解压、不安装、不重启设备。</p>
+                </form>
+              </section>
+            </div>
+            <section class="panel" aria-labelledby="files-history-heading">
+              <div class="panel-heading"><div><h2 id="files-history-heading">传输记录</h2><p>你与 Agent 的传输记录在这里汇总。已提交的传输由本机管理器执行，关闭网页不等于取消。</p></div><button id="files-cleanup" type="button" class="quiet">清理本机暂存</button></div>
+              <p id="files-history-note" class="small files-inset">读取本机记录，不会连接设备。</p>
+              <div id="files-history" class="files-history"></div>
             </section>
           </div>
           <div data-page="sessions" hidden>

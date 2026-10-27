@@ -423,6 +423,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     file_group = _sub(groups, "file", "Transfer files over SSH, independently of terminal protocol")
     files = file_group.add_subparsers(dest="action", required=True)
+    file_list = _sub(files, "list", "List a remote directory over SFTP (at most 500 entries)")
+    file_list.add_argument("target")
+    file_list.add_argument("path", nargs="?", default="/")
     for direction in ("upload", "download"):
         item = _sub(files, direction, "Upload local files" if direction == "upload" else "Download remote files")
         item.add_argument("target")
@@ -928,6 +931,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
             params.update(cols=args.cols, rows=args.rows)
         return await client.call("session." + args.action, params)
     if args.group == "file":
+        if args.action == "list":
+            return await client.call("file.list", {"target": args.target, "path": args.path})
         if args.wait_timeout < 0:
             raise ValueError("--wait-timeout must be non-negative")
         upload = args.action == "upload"

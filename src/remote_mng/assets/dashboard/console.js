@@ -53,7 +53,7 @@
   let renderedDevices = "", renderedSessions = "", renderedTemplates = "";
   const pendingProfileTests = new Map();
   const templateTargets = new Map();
-  const viewNames = new Set(["overview", "devices", "tasks", "sessions", "operations", "testing", "settings"]);
+  const viewNames = new Set(["overview", "devices", "tasks", "sessions", "operations", "testing", "files", "settings"]);
   const drafts = new Map();
   function watchDraft(name, view, fields, panel) {
     const draft = {view, fields, panel, baseline: null, observed: null}; drafts.set(name, draft);
@@ -211,7 +211,7 @@
       if (tab.dataset.view === view) tab.setAttribute("aria-current", "page");
       else tab.removeAttribute("aria-current");
     }
-    const headings = {overview: ["概览", "设备、运行中的任务和需要处理的问题。"], devices: ["设备", "管理连接信息，测试连接或打开终端。"], tasks: ["任务", "查看执行进度、输出和历史结果。"], sessions: ["终端", "继续已有会话，或连接一台设备。"], operations: ["常用操作", "保存并运行常用命令。"], settings: ["设置", "配置备份、本地存储和软件更新。"], testing: ["测试", "运行测试、查看结果和处理异常。"]};
+    const headings = {files: ["文件", "上传安装包、下载日志，查看你与 Agent 的传输结果。"], overview: ["概览", "设备、运行中的任务和需要处理的问题。"], devices: ["设备", "管理连接信息，测试连接或打开终端。"], tasks: ["任务", "查看执行进度、输出和历史结果。"], sessions: ["终端", "继续已有会话，或连接一台设备。"], operations: ["常用操作", "保存并运行常用命令。"], settings: ["设置", "配置备份、本地存储和软件更新。"], testing: ["测试", "运行测试、查看结果和处理异常。"]};
     $("page-heading").textContent = headings[view][0];
     $("page-description").textContent = headings[view][1];
     if (changed) { $("page-heading").focus({preventScroll: true}); $("page-heading").scrollIntoView({block: "start", behavior: "auto"}); }
@@ -242,6 +242,10 @@
   });
   document.addEventListener("rmg:test-target", async (event) => { if (!await navigate("devices")) return; runButton($("diagnose-target"), async () => { await refreshAdmin(); await testDevice(event.detail); }); });
   document.addEventListener("rmg:terminal-target", (event) => prepareTerminal(event.detail));
+  document.addEventListener("rmg:files-target", async (event) => {
+    if (!await navigate("files")) return;
+    document.dispatchEvent(new CustomEvent("rmg:files-select", {detail: event.detail}));
+  });
   document.addEventListener("rmg:select-session", async (event) => { if (!event.detail?.id || !await navigate("sessions")) return; await refreshAdmin(); await selectSession(event.detail.id); $("session-output").focus(); });
   document.addEventListener("rmg:manage-profiles", async () => { if (!await navigate("sessions")) return; await refreshAdmin(); const section = $("profile-list").closest?.("details"); if (section) section.open = true; $("profile-list").scrollIntoView({behavior: "smooth", block: "center"}); $("add-profile").focus(); });
   window.addEventListener("popstate", async () => {
@@ -386,7 +390,7 @@
       const check = overview?.targets?.find((target) => target.name === item.name)?.inspection || overview?.targets?.find((target) => target.name === item.name)?.last_check;
       card.append(node("p", auth.state === "missing" ? "登录信息已失效，请补填密码或检查私钥。" : check ? `最近检查：${stateLabel(check.state)} · ${timestamp(check.checked_at || check.observed_at)}` : "配置已保存 · 尚未测试连接", auth.state === "missing" ? "advice" : "small"));
       const actions = node("div", null, "actions");
-      actions.append(actionButton("测试连接", () => testDevice(item.name), "primary"), actionButton("打开终端", () => prepareTerminal(item.name)), actionButton(auth.state === "missing" ? "补填登录信息" : "编辑", () => editDevice(item)));
+      actions.append(actionButton("测试连接", () => testDevice(item.name), "primary"), actionButton("打开终端", () => prepareTerminal(item.name)), actionButton("传文件", () => document.dispatchEvent(new CustomEvent("rmg:files-target", {detail: item.name}))), actionButton(auth.state === "missing" ? "补填登录信息" : "编辑", () => editDevice(item)));
       const more = node("details", null, "device-more"); more.append(node("summary", "更多"));
       const extra = node("div", null, "actions");
       extra.append(actionButton("后台任务支持", () => { selectDeviceContext(item.name); $("device-action-result").scrollIntoView({behavior: "smooth", block: "center"}); }), actionButton("复制配置", () => editDevice(item, true)), actionButton("删除设备", () => previewChange("target.delete", {name: item.name, expected_revision: admin.revision}, "删除设备 " + item.name, () => {

@@ -133,6 +133,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         types = {"index.html": "text/html", "app.js": "application/javascript",
                  "console.js": "application/javascript", "terminal-text.js": "application/javascript",
                  "testing.js": "application/javascript",
+                 "files.js": "application/javascript",
                  "style.css": "text/css"}
         if name not in types:
             raise web.HTTPNotFound()
@@ -318,7 +319,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         return result(await manager.dispatch(method, params))
 
     app.router.add_get("/ui/", static)
-    app.router.add_get("/ui/{asset:index.html|app.js|console.js|testing.js|terminal-text.js|style.css}", static)
+    app.router.add_get("/ui/{asset:index.html|app.js|console.js|testing.js|files.js|terminal-text.js|style.css}", static)
     app.router.add_get("/ui/api/overview", overview)
     app.router.add_get("/ui/api/update", update_state)
     app.router.add_post("/ui/api/update/check", update_check)
@@ -335,3 +336,5 @@ def install_dashboard(app, manager, ui_token, status_provider):
     install_console_api(app, manager)
     from .testing_console import install_testing_console
     install_testing_console(app, manager)
+    from .console_files import install_files_console
+    install_files_console(app, manager)

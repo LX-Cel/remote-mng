@@ -139,6 +139,31 @@
     return payload.result;
   }
 
+  async function upload(path, file, progress) {
+    if (!token) throw new Error("控制台已锁定，请重新打开本机控制台链接。");
+    // A File is streamed as multipart data. The token stays inside this closure.
+    const currentToken = token;
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/ui/api/" + path);
+      xhr.setRequestHeader("Authorization", "Bearer " + currentToken);
+      xhr.responseType = "json";
+      xhr.upload.addEventListener("progress", (event) => {
+        if (token === currentToken && progress) progress(event.loaded, event.lengthComputable ? event.total : null);
+      });
+      xhr.addEventListener("load", () => {
+        const payload = xhr.response;
+        if (xhr.status >= 200 && xhr.status < 300 && payload?.ok) return resolve(payload.result);
+        const error = new Error(xhr.status === 401 ? "访问链接已失效，请重新打开控制台。" : payload?.error?.message || "文件暂存失败，请检查本机空间后重试。");
+        error.code = payload?.error?.code;
+        reject(error);
+      });
+      xhr.addEventListener("error", () => { const error = new Error("文件尚未提交到设备：连接不到本机管理器，请恢复连接后重试。"); error.code = "manager_unreachable"; reject(error); });
+      xhr.addEventListener("abort", () => reject(new Error("文件暂存已中止，尚未提交到设备。")));
+      const body = new FormData(); body.append("file", file, file.name); xhr.send(body);
+    });
+  }
+
   async function download(path, body = {}) {
     if (!token) throw new Error("控制台尚未解锁，请使用本机控制台链接重新打开。");
     const response = await request("/ui/api/" + path, {
@@ -415,6 +440,7 @@
       }
       const editButton = button("编辑连接", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:edit-target", {detail: target.name})); });
       const terminalButton = button("打开终端", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:terminal-target", {detail: target.name})); });
+      const filesButton = button("传文件", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:files-target", {detail: target.name})); });
       const checkButton = button(busyTargets.has(target.name) ? "检查中…" : "测试连接", async () => {
         if (typeof CustomEvent !== "undefined") { document.dispatchEvent(new CustomEvent("rmg:test-target", {detail: target.name})); return; }
         busyTargets.add(target.name);
@@ -426,7 +452,7 @@
         finally { busyTargets.delete(target.name); await refreshOverview(); }
       });
       checkButton.disabled = busyTargets.has(target.name);
-      bottom.append(el("span", check ? "最近检查 · " + stamp(check.checked_at || check.observed_at) : "已保存 · 尚未测试", "small"), checkButton, terminalButton, editButton);
+      bottom.append(el("span", check ? "最近检查 · " + stamp(check.checked_at || check.observed_at) : "已保存 · 尚未测试", "small"), checkButton, terminalButton, filesButton, editButton);
       card.append(bottom);
       container.append(card);
     }
@@ -845,7 +871,7 @@
       if (noticeKind === "success" && noticePage !== nextPage) notice();
     }
     currentPage = nextPage;
-    const names = {overview: "概览", devices: "设备", tasks: "任务", sessions: "终端", testing: "测试", operations: "常用操作", settings: "设置"};
+    const names = {files: "文件", overview: "概览", devices: "设备", tasks: "任务", sessions: "终端", testing: "测试", operations: "常用操作", settings: "设置"};
     if ($("breadcrumb-current")) $("breadcrumb-current").textContent = names[currentPage] || "概览";
     setMenu(false);
     if (wasMenuOpen) $("page-heading")?.focus({preventScroll: true});
@@ -858,7 +884,7 @@
     if (search && !search.disabled) { event.preventDefault(); search.focus(); }
   });
 
-  if (typeof window !== "undefined") window.rmgDashboard = {api, download, notice, confirm: confirmAction, refreshOverview, chooseLog, hasToken: () => Boolean(token),
+  if (typeof window !== "undefined") window.rmgDashboard = {api, download, upload, notice, confirm: confirmAction, refreshOverview, chooseLog, hasToken: () => Boolean(token),
     setDiagnosticRenderer: (renderer) => {
       diagnosticRenderer = renderer;
       rendered.delete("attention"); rendered.delete("targets");

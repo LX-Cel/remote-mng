@@ -1,0 +1,478 @@
+"""Developer file transfers with bounded staging and durable request identities.
+
+Only browser-selected bytes and server-generated cache IDs can cross the local
+file boundary. A browser never supplies a local path to the shared transfer API.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import time
+import uuid
+
+from aiohttp import web
+from aiohttp.helpers import content_disposition_header
+
+from .console_api import _body
+from .dashboard import _HEADERS, _name, _public
+from .errors import RemoteError
+
+
+MAX_FILE_BYTES = 512 * 1024 * 1024
+CACHE_MAX_BYTES = 2 * 1024 * 1024 * 1024
+RETENTION_SECONDS = 24 * 60 * 60
+_ACTIVE = {"running", "pending", "queued"}
+_CACHE_KIND = "console_file_cache"
+_REQUEST_KIND = "console_file_request"
+_OPAQUE = re.compile(r"[a-f0-9]{32}")
+_FIELDS = {"request_id", "target", "direction", "remote_path", "upload_id", "overwrite",
+           "protocol", "expected_revision"}
+
+
+def _remote_path(value):
+    if (not isinstance(value, str) or not value.startswith("/") or len(value) > 4096
+            or any(char in value for char in "\x00\r\n") or value.endswith("/")):
+        raise RemoteError("invalid_path", "请填写包含文件名的远端绝对路径，例如 /tmp/package.tar.gz")
+    if PurePosixPath(value).name in {".", "..", ""} or ".." in PurePosixPath(value).parts:
+        raise RemoteError("invalid_path", "远端文件路径不能包含父目录跳转")
+    return value
+
+
+def _filename(value):
+    if (not isinstance(value, str) or not value or len(value) > 255 or value in {".", ".."}
+            or any(char in value for char in "/\\") or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+        raise RemoteError("invalid_filename", "请选择一个普通文件；文件名不能包含目录或控制字符")
+    return value
+
+
+def _plain(info):
+    return not (stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 1024))
+
+
+class ConsoleFiles:
+    def __init__(self, manager):
+        self.manager = manager
+        self.store = manager.store
+        self.lock = asyncio.Lock()
+        self.requests = {}
+        self.reserved = {}
+        self.serving = {}
+
+    @property
+    def root(self):
+        return Path(self.manager.config.home) / "console-files"
+
+    def directory(self):
+        self.root.mkdir(mode=0o700, exist_ok=True)
+        info = self.root.lstat()
+        if not _plain(info) or not stat.S_ISDIR(info.st_mode):
+            raise RemoteError("unsafe_path", "文件暂存目录不是普通目录，请检查本机安装环境")
+        return self.root
+
+    def path(self, cache_id):
+        if not isinstance(cache_id, str) or not _OPAQUE.fullmatch(cache_id):
+            raise RemoteError("invalid_params", "Invalid file cache identifier")
+        return self.directory() / (cache_id + ".bin")
+
+    def cached(self, cache_id):
+        value = self.store.get("console-file-cache-" + str(cache_id))
+        if value.get("kind") != _CACHE_KIND or value.get("cache_id") != cache_id:
+            raise RemoteError("not_found", "没有找到该暂存文件")
+        return value
+
+    def cache_available(self, cache_id):
+        try:
+            cache = self.cached(cache_id)
+            if cache.get("removed"):
+                return False
+            info = self.path(cache_id).lstat()
+            return _plain(info) and stat.S_ISREG(info.st_mode) and info.st_size <= MAX_FILE_BYTES
+        except (RemoteError, OSError):
+            return False
+
+    def revision(self):
+        return self.manager.config._revision(self.manager.config.read())
+
+    def limits(self):
+        return {"max_file_bytes": MAX_FILE_BYTES, "cache_max_bytes": CACHE_MAX_BYTES,
+                "retention_seconds": RETENTION_SECONDS}
+
+    def audit(self, action, **fields):
+        self.store.put({"id": "console-" + uuid.uuid4().hex, "kind": "console_audit", "action": action,
+                        "source": "developer_console", "state": fields.pop("state", "succeeded"),
+                        "observed_at": time.time(), **fields})
+
+    def request_record(self, request_id):
+        _name(request_id, task=True)
+        key = "console-file-request-" + hashlib.sha256(request_id.encode()).hexdigest()
+        try:
+            return self.store.get(key)
+        except RemoteError as exc:
+            if exc.code != "not_found":
+                raise
+            return None
+
+    def operation(self, operation_id):
+        record = self.store.get(_name(operation_id, task=True))
+        if record.get("kind") != "transfer":
+            raise RemoteError("not_found", "没有找到该文件传输记录")
+        return record
+
+    def owner(self, operation_id):
+        return next((r for r in self.store.list(_REQUEST_KIND) if r.get("operation_id") == operation_id), None)
+
+    def clean_public(self, value, local_path=None):
+        if isinstance(value, dict):
+            return {k: self.clean_public(v, local_path) for k, v in _public(value).items()
+                    if k not in {"local_path", "source_path", "destination_path", "cache_path", "manifest"}}
+        if isinstance(value, list):
+            return [self.clean_public(v, local_path) for v in value]
+        if isinstance(value, str):
+            for private in (local_path, str(self.manager.config.home), str(self.root)):
+                if private:
+                    value = value.replace(private, "[本地暂存目录]")
+        return value
+
+    def summary(self, record, owner=None):
+        operation_id = record.get("operation_id") if record.get("kind") == _REQUEST_KIND else record.get("id")
+        if record.get("kind") == _REQUEST_KIND:
+            owner = record
+            if operation_id:
+                record = self.operation(operation_id)
+        owner = owner or (self.owner(operation_id) if operation_id else None)
+        fields = ("id", "state", "direction", "target", "remote_path", "source", "created_at", "updated_at",
+                  "progress", "result", "error", "config_revision", "reason")
+        result = {field: record[field] for field in fields if field in record}
+        result["operation_id"] = operation_id
+        result["request_id"] = owner.get("request_id") if owner else None
+        result["name"] = owner.get("name") if owner else PurePosixPath(record.get("remote_path") or "file").name
+        result["size"] = (record.get("result") or {}).get("bytes", (record.get("progress") or {}).get("total_bytes"))
+        if result["size"] is None and owner:
+            result["size"] = owner.get("size")
+        result["can_download"] = bool(owner and owner.get("direction") == "download"
+                                      and record.get("state") == "succeeded"
+                                      and self.cache_available(owner["cache_id"]))
+        if owner and owner.get("direction") == "download" and record.get("state") == "succeeded":
+            result["cache_expired"] = not result["can_download"]
+        return self.clean_public(result, record.get("local_path"))
+
+    def active_cache(self, cache):
+        cache_id = cache["cache_id"]
+        if cache_id in self.reserved or cache_id in self.serving:
+            return True
+        for request in self.store.list(_REQUEST_KIND):
+            if request.get("cache_id") != cache_id:
+                continue
+            if request.get("id") in self.requests:
+                return True
+            if request.get("operation_id"):
+                try:
+                    if self.operation(request["operation_id"]).get("state") in _ACTIVE:
+                        return True
+                except RemoteError:
+                    return True
+        return False
+
+    def cleanup(self, *, expired_only=False):
+        self.directory()
+        removed, total, kept = 0, 0, 0
+        for cache in self.store.list(_CACHE_KIND):
+            if cache.get("removed"):
+                continue
+            if self.active_cache(cache) or (expired_only and time.time() - cache.get("created_at", time.time()) < RETENTION_SECONDS):
+                kept += 1
+                continue
+            path = self.path(cache["cache_id"])
+            # Flat, generated names only. Never follow links or recursively
+            # delete directories, including anything a different tool added.
+            candidates = [path, *self.root.glob(path.name + ".remote-mng-*.partial")]
+            for candidate in candidates:
+                try:
+                    info = candidate.lstat()
+                    if not _plain(info) or not stat.S_ISREG(info.st_mode):
+                        continue
+                    total += info.st_size
+                    candidate.unlink()
+                except FileNotFoundError:
+                    pass
+            self.store.update(cache["id"], removed=True, state="removed")
+            removed += 1
+        return {"removed_files": removed, "freed_bytes": total, "kept_active_or_recent": kept}
+
+    def reserve(self, cache_id):
+        self.cleanup(expired_only=True)
+        used = 0
+        count = 0
+        for path in self.directory().iterdir():
+            info = path.lstat()
+            if _plain(info) and stat.S_ISREG(info.st_mode):
+                used += info.st_size
+                count += 1
+        # Reservations include space still to be received. Counting written
+        # bytes too is deliberately conservative during concurrent transfers.
+        if count >= 256 or used + sum(self.reserved.values()) + MAX_FILE_BYTES > CACHE_MAX_BYTES:
+            raise RemoteError("file_cache_full", "本机文件暂存空间不足，请先清理已结束的传输缓存")
+        self.reserved[cache_id] = MAX_FILE_BYTES
+
+    async def upload(self, request):
+        if request.content_type != "multipart/form-data":
+            raise RemoteError("invalid_params", "请选择一个文件上传")
+        cache_id = uuid.uuid4().hex
+        path = self.path(cache_id)
+        async with self.lock:
+            self.reserve(cache_id)
+        complete = False
+        try:
+            reader = await request.multipart()
+            part = await reader.next()
+            if part is None or part.name != "file" or part.filename is None:
+                raise RemoteError("invalid_params", "一次只能暂存一个 file 文件字段")
+            name = _filename(part.filename)
+            self.store.put({"id": "console-file-cache-" + cache_id, "kind": _CACHE_KIND, "state": "pending",
+                            "cache_id": cache_id, "direction": "upload", "name": name})
+            digest, size = hashlib.sha256(), 0
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(path, flags, 0o600), "wb") as stream:
+                while chunk := await part.read_chunk(65536):
+                    size += len(chunk)
+                    if size > MAX_FILE_BYTES:
+                        raise RemoteError("file_too_large", "单个文件不能超过 512 MiB，请通过 Agent/CLI 传输更大的文件")
+                    stream.write(chunk)
+                    digest.update(chunk)
+            if await reader.next() is not None:
+                raise RemoteError("invalid_params", "一次只能上传一个文件，不能附带其他字段")
+            self.store.put({"id": "console-file-cache-" + cache_id, "kind": _CACHE_KIND, "state": "ready",
+                            "cache_id": cache_id, "direction": "upload", "name": name,
+                            "size": size, "sha256": digest.hexdigest()})
+            complete = True
+            self.audit("files.upload.stage", resource_id=cache_id)
+            return {"upload_id": cache_id, "name": name, "size": size, "sha256": digest.hexdigest()}
+        finally:
+            self.reserved.pop(cache_id, None)
+            if not complete:
+                with contextlib.suppress(FileNotFoundError):
+                    path.unlink()
+                with contextlib.suppress(RemoteError):
+                    self.store.update("console-file-cache-" + cache_id, removed=True, state="removed")
+
+    def normalize(self, params):
+        request_id = _name(params.get("request_id"), task=True)
+        target = _name(params.get("target"))
+        if params.get("direction") not in {"upload", "download"}:
+            raise RemoteError("invalid_params", "选择上传或下载")
+        if params.get("protocol", "sftp") not in {"sftp", "scp"}:
+            raise RemoteError("invalid_params", "选择 SFTP 或 SCP")
+        if type(params.get("overwrite", False)) is not bool:
+            raise RemoteError("invalid_params", "覆盖选项必须明确为 true 或 false")
+        revision = params.get("expected_revision")
+        if not isinstance(revision, str) or not revision or len(revision) > 128:
+            raise RemoteError("config_conflict", "请先刷新设备配置，再确认文件传输")
+        normalized = {"request_id": request_id, "target": target, "direction": params["direction"],
+                      "remote_path": _remote_path(params.get("remote_path")), "protocol": params.get("protocol", "sftp"),
+                      "overwrite": params.get("overwrite", False), "expected_revision": revision}
+        if params["direction"] == "upload":
+            upload_id = params.get("upload_id")
+            if not isinstance(upload_id, str) or not _OPAQUE.fullmatch(upload_id):
+                raise RemoteError("invalid_params", "请先选择并暂存待上传文件")
+            normalized["upload_id"] = upload_id
+        elif "upload_id" in params or normalized["overwrite"]:
+            raise RemoteError("invalid_params", "下载无需上传缓存或覆盖本机路径")
+        return normalized
+
+    async def start(self, params):
+        params = self.normalize(params)
+        fingerprint = hashlib.sha256(json.dumps(params, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        async with self.lock:
+            previous = self.request_record(params["request_id"])
+            if previous:
+                if previous.get("fingerprint") != fingerprint:
+                    raise RemoteError("request_conflict", "该请求编号已用于不同的传输，请查询原记录")
+                task = self.requests.get(previous["id"])
+                if task is None:
+                    return self.summary(previous)
+            else:
+                cache_id = params.get("upload_id", uuid.uuid4().hex)
+                record = {"id": "console-file-request-" + hashlib.sha256(params["request_id"].encode()).hexdigest(),
+                          "kind": _REQUEST_KIND, "state": "pending", "source": "developer_console",
+                          **params, "fingerprint": fingerprint, "cache_id": cache_id,
+                          "name": PurePosixPath(params["remote_path"]).name}
+                # Persist intent before the network operation. A process exit
+                # before its operation ID is attached leaves an unknown request;
+                # observing that identity can never start another transfer.
+                self.store.put(record)
+                task = self.manager.launch(self.begin(record))
+                self.requests[record["id"]] = task
+                def finished(completed):
+                    self.requests.pop(record["id"], None)
+                    if not completed.cancelled():
+                        completed.exception()  # Consume failures even if the browser disconnected.
+                task.add_done_callback(finished)
+        return await asyncio.shield(task)
+
+    async def begin(self, request):
+        from .core import REQUEST_SOURCE
+        cache_id = request["cache_id"]
+        source = REQUEST_SOURCE.set("developer_console")
+        try:
+            with self.manager.config.lock:
+                if self.revision() != request["expected_revision"]:
+                    raise RemoteError("config_conflict", "设备配置已改变，请刷新并重新确认，未发起传输")
+                self.manager.config.target(request["target"], "transfer")
+                if request["direction"] == "upload":
+                    cache = self.cached(cache_id)
+                    if cache.get("direction") != "upload" or not self.cache_available(cache_id):
+                        raise RemoteError("file_cache_expired", "待上传文件已清理，请重新选择文件")
+                    if self.path(cache_id).stat().st_size != cache["size"]:
+                        raise RemoteError("source_changed", "暂存文件已改变，请重新选择文件")
+                    self.store.update(request["id"], name=cache["name"], size=cache["size"])
+                else:
+                    self.reserve(cache_id)
+                    self.store.put({"id": "console-file-cache-" + cache_id, "kind": _CACHE_KIND,
+                                    "state": "pending", "cache_id": cache_id, "direction": "download", "name": request["name"]})
+                operation = await self.manager.dispatch("transfer.start", {
+                    "target": request["target"], "direction": request["direction"],
+                    "remote_path": request["remote_path"], "local_path": str(self.path(cache_id)),
+                    "protocol": request["protocol"], "overwrite": request["overwrite"],
+                    **({"max_bytes": MAX_FILE_BYTES} if request["direction"] == "download" else {}),
+                })
+                updated = self.store.update(request["id"], state="accepted", operation_id=operation["id"])
+                self.audit("files.transfer.start", resource_id=operation["id"], target=request["target"])
+            if request["direction"] == "download":
+                self.manager.launch(self.release_reservation(cache_id, operation["id"]))
+            return self.summary(updated)
+        except asyncio.CancelledError:
+            self.store.update(request["id"], state="unknown", reason="local_observation_stopped")
+            self.reserved.pop(cache_id, None)
+            raise
+        except Exception as exc:
+            error = exc.as_dict() if isinstance(exc, RemoteError) else {"code": "file_transfer_failed", "message": "未能确认传输提交，请查询原请求记录"}
+            self.store.update(request["id"], state="failed" if isinstance(exc, RemoteError) else "unknown", error=error)
+            self.reserved.pop(cache_id, None)
+            self.audit("files.transfer.start", resource_id=request["request_id"], target=request["target"], state="failed", error_code=error["code"])
+            if isinstance(exc, RemoteError):
+                raise
+            raise RemoteError(error["code"], error["message"]) from None
+        finally:
+            REQUEST_SOURCE.reset(source)
+
+    async def release_reservation(self, cache_id, operation_id):
+        try:
+            while self.operation(operation_id).get("state") in _ACTIVE:
+                await asyncio.sleep(0.2)
+        finally:
+            self.reserved.pop(cache_id, None)
+
+    async def content(self, request, operation_id):
+        record = self.operation(operation_id)
+        owner = self.owner(operation_id)
+        if not owner or owner.get("direction") != "download" or record.get("state") != "succeeded":
+            raise RemoteError("download_unavailable", "只能保存本页面已完成的下载，请先核对传输状态")
+        cache_id = owner["cache_id"]
+        if not self.cache_available(cache_id):
+            raise RemoteError("file_cache_expired", "本机下载缓存已清理，请重新发起下载")
+        path = self.path(cache_id)
+        self.serving[cache_id] = self.serving.get(cache_id, 0) + 1
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(path, flags), "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE_BYTES:
+                    raise RemoteError("unsafe_path", "下载缓存不是大小受限的普通文件")
+                response = web.StreamResponse(headers={**_HEADERS, "Content-Type": "application/octet-stream",
+                    "Content-Disposition": content_disposition_header("attachment", filename=owner["name"]),
+                    "Content-Length": str(info.st_size)})
+                await response.prepare(request)
+                remaining = info.st_size
+                while remaining:
+                    data = stream.read(min(65536, remaining))
+                    if not data:
+                        raise ConnectionError("Download cache changed during response")
+                    await response.write(data)
+                    remaining -= len(data)
+                await response.write_eof()
+            self.audit("files.download.save", resource_id=operation_id, target=owner["target"])
+            return response
+        finally:
+            remaining_readers = self.serving[cache_id] - 1
+            if remaining_readers:
+                self.serving[cache_id] = remaining_readers
+            else:
+                self.serving.pop(cache_id, None)
+
+
+def install_files_console(app, manager):
+    service = ConsoleFiles(manager)
+
+    def response(value):
+        return web.json_response({"ok": True, "result": value})
+
+    def no_query(request):
+        if request.query:
+            raise RemoteError("invalid_params", "文件操作不接受额外查询参数")
+
+    async def listing(request):
+        no_query(request)
+        params = await _body(request, {"target", "path"})
+        _name(params.get("target"))
+        revision = service.revision()
+        value = await manager.dispatch("file.list", params)
+        # The result belongs to the original configuration, even if it changed
+        # while reading. Subsequent transfers must supply this exact revision.
+        return response({**_public(value), "config_revision": revision})
+
+    async def upload(request):
+        no_query(request)
+        return response(await service.upload(request))
+
+    async def start(request):
+        no_query(request)
+        return response(await service.start(await _body(request, _FIELDS)))
+
+    async def history(request):
+        no_query(request)
+        records = [r for r in manager.operation_list() if r.get("kind") == "transfer"]
+        records.extend(r for r in service.store.list(_REQUEST_KIND) if not r.get("operation_id"))
+        records.sort(key=lambda r: r.get("created_at", 0), reverse=True)
+        return response({"transfers": [service.summary(r) for r in records[:100]],
+                         "truncated": len(records) > 100, "limits": service.limits(),
+                         "config_revision": service.revision()})
+
+    async def request_status(request):
+        no_query(request)
+        record = service.request_record(request.match_info["id"])
+        if record is None:
+            raise RemoteError("not_found", "没有找到该传输请求；不要在结果不明时自动重复提交")
+        return response(service.summary(record))
+
+    async def status(request):
+        no_query(request)
+        return response(service.summary(service.operation(request.match_info["id"])))
+
+    async def content(request):
+        no_query(request)
+        await _body(request, set())
+        return await service.content(request, request.match_info["id"])
+
+    async def cleanup(request):
+        no_query(request)
+        await _body(request, set())
+        async with service.lock:
+            value = service.cleanup()
+        service.audit("files.cache.cleanup")
+        return response(value)
+
+    app.router.add_post("/ui/api/files/list", listing)
+    app.router.add_post("/ui/api/files/uploads", upload)
+    app.router.add_post("/ui/api/files/transfers", start)
+    app.router.add_get("/ui/api/files/transfers", history)
+    app.router.add_get("/ui/api/files/requests/{id}", request_status)
+    app.router.add_get("/ui/api/files/transfers/{id}", status)
+    app.router.add_post("/ui/api/files/transfers/{id}/content", content)
+    app.router.add_post("/ui/api/files/cleanup", cleanup)
