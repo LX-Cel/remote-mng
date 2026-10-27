@@ -95,19 +95,23 @@ async function navigate(view) {
 
 async function assertStableHeaders() {
   const views = ["overview", "devices", "files", "tasks", "testing", "sessions", "operations", "settings"];
-  for (const width of [1440, 768, 390, 320]) {
-    await page.setViewportSize({width, height: 1000});
+  const viewports = [{width: 2300, height: 1319}, {width: 1920, height: 1080},
+    ...[1440, 768, 390, 320].map(width => ({width, height: 1000}))];
+  for (const viewport of viewports) {
+    const {width, height} = viewport;
+    await page.setViewportSize(viewport);
     let baseline;
-    for (const view of views) {
-      await navigate(view);
+    async function inspectHeader(view, journey) {
       const sizes = await page.evaluate(async () => {
         await document.fonts.ready;
-        window.scrollTo({top: 0, behavior: "instant"});
+        // Measure the navigation result itself. Resetting scroll here would
+        // conceal a header clipped by page-heading.scrollIntoView().
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         const rect = selector => document.querySelector(selector).getBoundingClientRect();
         const topbar = rect(".topbar"), intro = rect(".intro"), copy = rect(".page-intro-copy");
         const title = rect("#page-heading"), description = rect("#page-description");
-        return {topbarHeight: topbar.height, topbarBottom: topbar.bottom, introHeight: intro.height,
+        return {scrollY, topbarTop: topbar.top, topbarHeight: topbar.height, topbarBottom: topbar.bottom,
+          topbarVisibleHeight: Math.max(0, Math.min(innerHeight, topbar.bottom) - Math.max(0, topbar.top)), introHeight: intro.height,
           introBottom: intro.bottom, copyWidth: copy.width,
           textFits: title.top >= intro.top && description.bottom <= intro.bottom &&
             title.right <= intro.right && description.right <= intro.right,
@@ -116,16 +120,42 @@ async function assertStableHeaders() {
             return !["hidden", "clip"].includes(style.overflowY) && element.scrollHeight <= element.clientHeight + 1;
           })};
       });
-      check(sizes.textFits && sizes.noClipping, `Header text is clipped at ${width}px on ${view}`);
+      const context = `${width}x${height} ${journey} on ${view}`;
+      check(Math.abs(sizes.scrollY) <= 1 && Math.abs(sizes.topbarTop) <= 1 &&
+        Math.abs(sizes.topbarVisibleHeight - sizes.topbarHeight) <= 1,
+        `Topbar is not fully visible after ${context}: ${JSON.stringify(sizes)}`);
+      check(sizes.textFits && sizes.noClipping, `Header text is clipped after ${context}`);
       if (!baseline) baseline = sizes;
-      for (const dimension of ["topbarHeight", "topbarBottom", "introHeight", "introBottom", "copyWidth"]) {
+      for (const dimension of ["topbarTop", "topbarHeight", "topbarBottom", "topbarVisibleHeight", "introHeight", "introBottom", "copyWidth"]) {
         check(Math.abs(sizes[dimension] - baseline[dimension]) <= 1,
-          `Header ${dimension} changes at ${width}px on ${view}: ${baseline[dimension]} to ${sizes[dimension]}`);
+          `Header ${dimension} changes after ${context}: ${baseline[dimension]} to ${sizes[dimension]}`);
       }
+    }
+    for (const view of views) {
+      await navigate(view);
+      await inspectHeader(view, "sidebar navigation");
+    }
+    for (let round = 0; round < 2; round++) {
+      for (const view of ["overview", "sessions", "devices", "sessions"]) {
+        await navigate(view);
+        await inspectHeader(view, `short/long round trip ${round + 1}`);
+      }
+      // This scroll simulates reading the long terminal page BEFORE the next
+      // sidebar action. Never correct the page after that action.
+      const scrolled = await page.evaluate(async () => {
+        window.scrollTo({top: document.documentElement.scrollHeight, behavior: "instant"});
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        return scrollY;
+      });
+      check(scrolled > 10, `Terminal page is not long enough to exercise navigation at ${width}x${height}`);
+      await navigate("tasks");
+      await inspectHeader("tasks", `sidebar navigation after scrolling ${scrolled}px`);
+      await navigate("devices");
+      await inspectHeader("devices", "return to a short page");
     }
   }
   await page.setViewportSize({width: 1440, height: 1000});
-  completed.push("eight page headers stay stable at 1440, 768, 390 and 320px without clipping");
+  completed.push("eight page headers stay fully visible at 2300, 1920, 1440, 768, 390 and 320px, including short/long round trips and navigation from a scrolled terminal page");
 }
 
 async function previewDevice() {

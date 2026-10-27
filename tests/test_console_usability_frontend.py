@@ -29,9 +29,9 @@ class Element {
   removeAttribute(name) { delete this[name]; }
   showModal() { this.open=true; }
   close() { this.open=false; }
-  focus() { document.activeElement=this; }
+  focus(options) { document.activeElement=this; this.focusOptions=options; }
   contains(item) { return this===item||this.children.some(child=>child.contains(item)); }
-  scrollIntoView() {}
+  scrollIntoView(options) { elementScrollCalls.push({id:this.id,options}); }
   async fire(event, extra={}) { for(const handler of this.handlers[event]||[])await handler({currentTarget:this,target:this,preventDefault(){},...extra}); }
   click() { return this.fire('click'); }
 }
@@ -64,7 +64,8 @@ async function api(path,method='GET',params={}) {
 }
 const dashboard={api,confirm:async()=>confirmValue,notice:value=>notices.push(value),hasToken:()=>true,refreshOverview:async()=>{}};
 const windowEvents={};
-const context={document,window:{rmgDashboard:dashboard,addEventListener(name,fn){(windowEvents[name]||=[]).push(fn);}},crypto:webcrypto,structuredClone,Date,Map,Set,URL,URLSearchParams,
+const scrollCalls=[],elementScrollCalls=[];
+const context={document,window:{rmgDashboard:dashboard,scrollTo(options){scrollCalls.push(structuredClone(options));},addEventListener(name,fn){(windowEvents[name]||=[]).push(fn);}},crypto:webcrypto,structuredClone,Date,Map,Set,URL,URLSearchParams,
  CustomEvent:class{constructor(type,{detail,cancelable=false}){this.type=type;this.detail=detail;this.cancelable=cancelable;}preventDefault(){if(this.cancelable)this.defaultPrevented=true;}},
  RmgTerminalText:{createView:element=>({reset:(value='')=>{element.textContent=value;},write:value=>{element.textContent+=value;},breakStream:value=>{element.textContent+=value;}})},
  queueMicrotask,setInterval(){},setTimeout,confirm:()=>confirmValue,Blob,console};
@@ -81,6 +82,25 @@ def run_node(script):
     source = HARNESS.replace("SCRIPT_PATH", json.dumps(str(SCRIPT))) + script
     completed = subprocess.run([NODE, "-e", source], capture_output=True, text=True, timeout=20)
     assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_navigation_starts_at_document_top_without_scrolling_the_focused_heading():
+    run_node(r"""
+(async()=>{
+ load();await flush();scrollCalls.length=0;elementScrollCalls.length=0;
+ for(const view of ['devices','sessions','overview','sessions','devices']){
+   const count=scrollCalls.length;
+   await document.emit('rmg:navigate',view);await flush();
+   assert.equal(scrollCalls.length,count+1,'A changed view must reset the document scroll');
+   assert.deepEqual(scrollCalls.at(-1),{top:0,left:0,behavior:'instant'});
+   assert.equal(document.activeElement,$('page-heading'));
+   assert.equal($('page-heading').focusOptions.preventScroll,true);
+ }
+ assert.equal(elementScrollCalls.length,0,'Focusing the page heading must not hide part of the topbar');
+ const count=scrollCalls.length;await document.emit('rmg:navigate','devices');await flush();
+ assert.equal(scrollCalls.length,count,'Refreshing the current view must preserve its scroll');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
 
 
 def test_overview_reuses_device_diagnostics_and_keeps_original_evidence_collapsed():

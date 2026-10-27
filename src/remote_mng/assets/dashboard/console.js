@@ -225,7 +225,12 @@
     }
     $("page-heading").textContent = headings[view][0];
     $("page-description").textContent = headings[view][1];
-    if (changed) { $("page-heading").focus({preventScroll: true}); $("page-heading").scrollIntoView({block: "start", behavior: "auto"}); }
+    if (changed) {
+      $("page-heading").focus({preventScroll: true});
+      // Align the workspace, not its heading: long pages otherwise scroll the
+      // non-sticky desktop topbar partly out of view.
+      window.scrollTo({top: 0, left: 0, behavior: "instant"});
+    }
     if (["devices", "settings", "sessions", "operations"].includes(view)) refreshAdmin();
     if (view === "sessions") renderSessionList();
     if (window.location && typeof window.history?.pushState === "function" && typeof window.history?.replaceState === "function") {
