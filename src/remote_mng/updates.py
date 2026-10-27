@@ -56,13 +56,22 @@ def _read(path):
         raise RemoteError("invalid_update_record", "The local update record could not be read safely") from None
 
 
-def _context(home=None, install_dir=None, claude_dir=None):
-    if install_dir is None and getattr(sys, "frozen", False):
+def _context(home=None, install_dir=None, claude_dir=None, *, installing=False):
+    frozen = getattr(sys, "frozen", False)
+    if install_dir is None and not frozen and not installing:
+        # A Python/uv invocation owns its interpreter environment, not an
+        # unrelated standalone installation at the platform's default path.
+        # In particular, never adopt that installation's home or Skill binding.
+        root = dist._root(sys.prefix)
+    else:
+        root = None
+    if install_dir is None and frozen:
         executable = Path(os.path.abspath(sys.executable))
         if executable.parent.parent.name == "versions":
             install_dir = executable.parent.parent.parent
-    root = dist._root(install_dir)
-    home, claude_dir = dist._selected_context(root, home, claude_dir)
+    if root is None:
+        root = dist._root(install_dir)
+        home, claude_dir = dist._selected_context(root, home, claude_dir)
     actual_home = Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng").expanduser().absolute()
     actual_claude = skill_install._paths(claude_dir)[0]
     dist._safe_path(actual_home)

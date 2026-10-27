@@ -190,12 +190,21 @@ async def test_ssh_disconnect_is_not_success(ssh_target):
 async def test_ssh_terminal_stays_open(ssh_target):
     target, _ = ssh_target
     terminal = await open_terminal(target)
+    async def observed(expected):
+        # A PTY can echo input as well as the fixture application doing so;
+        # neither SSH packets nor read() calls are command output boundaries.
+        output = ""
+        async with asyncio.timeout(2):
+            while expected not in output:
+                chunk = await terminal.read()
+                assert chunk, "Terminal closed before the expected output"
+                output += chunk
     try:
-        assert "ready>" in await asyncio.wait_for(terminal.read(), 2)
+        await observed("ready>")
         await terminal.write("first\n")
-        assert "first" in await asyncio.wait_for(terminal.read(), 2)
+        await observed("first")
         await terminal.write("second\n")
-        assert "second" in await asyncio.wait_for(terminal.read(), 2)
+        await observed("second")
         await terminal.resize(120, 40)
     finally:
         await terminal.close()
@@ -375,7 +384,13 @@ async def test_telnet_commands_require_explicit_shell(telnet_target):
 async def posix_telnet_target():
     if os.name == "nt":
         pytest.skip("real POSIX shell required; runs on Linux and WSL")
+    tasks = set()
+    writers = set()
+
     async def shell(reader, writer):
+        task = asyncio.current_task()
+        tasks.add(task)
+        writers.add(writer)
         child = await asyncio.create_subprocess_exec(
             "/bin/sh", stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
@@ -394,10 +409,14 @@ async def posix_telnet_target():
                 child.stdin.write(line.replace("\r\n", "\n").encode())
                 await child.stdin.drain()
         finally:
-            child.stdin.close()
-            await child.wait()
-            await output
-            writer.close()
+            try:
+                child.stdin.close()
+                await child.wait()
+                await output
+            finally:
+                writer.close()
+                writers.discard(writer)
+                tasks.discard(task)
 
     server = await telnetlib3.create_server("127.0.0.1", 0, shell=shell, encoding="utf-8")
     try:
@@ -406,6 +425,13 @@ async def posix_telnet_target():
     finally:
         server.close()
         await server.wait_closed()
+        # Closing the listener does not await accepted connections. Let each
+        # handler finish closing its own subprocess pipes before pytest closes
+        # this fixture's event loop.
+        for writer in list(writers):
+            writer.close()
+        if tasks:
+            await asyncio.wait_for(asyncio.gather(*list(tasks), return_exceptions=True), 10)
 
 
 @pytest.mark.parametrize("command,stdin,expected,exit_code", [

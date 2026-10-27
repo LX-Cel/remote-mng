@@ -31,7 +31,10 @@ def _context(home, install_dir, claude_dir):
                 candidate = launcher.parent.parent
                 if dist.installation_status(candidate).get("installed"):
                     install_dir = candidate
-    return updates._context(home, install_dir, claude_dir)
+    # This operation explicitly installs a standalone package when no existing
+    # owned binding was found. A source CLI's ordinary update/status commands
+    # instead stay with their own Python environment.
+    return updates._context(home, install_dir, claude_dir, installing=True)
 
 
 def _response(result, root, version, action):

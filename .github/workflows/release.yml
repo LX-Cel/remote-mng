@@ -37,6 +37,9 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           python -c 'import json,os; from pathlib import Path; version=json.loads(Path("dist/release/build-result.json").read_text())["version"]; assert os.environ["RELEASE_TAG"] == "v" + version, "Release tag must match package version"'
+      - name: Exercise bundled SSH and Telnet testing with isolated simulator
+        if: steps.build_bundle.outcome == 'success'
+        run: uv run --frozen python scripts/smoke_testing_release.py --build-result dist/release/build-result.json
       - name: Download the actual previous release for acceptance
         id: prepare_baseline
         shell: bash
@@ -95,6 +98,7 @@ jobs:
             dist/release/offline-installer-smoke-result.json
             dist/release/worker-smoke-result.json
             dist/release/source-worker-smoke-result.json
+            dist/release/testing-release-smoke-result.json
       - name: Retain one canonical universal Python package
         uses: actions/upload-artifact@v4
         if: always() && steps.build_bundle.outcome == 'success' && runner.os == 'Linux'

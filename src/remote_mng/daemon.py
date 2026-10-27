@@ -67,6 +67,10 @@ async def run(home=None):
                     result = {"url": f"http://127.0.0.1:{port}/ui/#token={ui_token}",
                               "scope": "personal_local_console", "advice": "The URL contains a local access key; do not share it."}
                 elif method == "server.stop":
+                    blockers = manager.testing.update_blockers()
+                    if blockers:
+                        raise RemoteError("test_tasks_active", "Resolve or cancel interactive test work before stopping its observer",
+                                          {"blockers": blockers, "advice": "Inspect test tasks; stopping observation does not stop a device test"})
                     asyncio.get_running_loop().call_later(0.1, stop.set)
                     result = {"stopping": True, "durable_jobs": "continue_remotely"}
                 elif method == "server.update.prepare":

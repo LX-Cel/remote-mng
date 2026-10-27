@@ -24,7 +24,7 @@ from .errors import RemoteError
 
 _NAME = re.compile(r"[\w.-]{1,80}\Z")
 _IDENTITY = frozenset({"host", "port", "protocol", "username", "helper_dir", "ssh_config"})
-_DOCUMENT_FIELDS = {"targets", "profiles", "settings", "operation_templates"}
+_DOCUMENT_FIELDS = {"targets", "profiles", "settings", "operation_templates", "testing"}
 
 
 def _name(value):
@@ -114,6 +114,9 @@ class Administration:
 
     def guard_target_change(self, name, before, after):
         """Prevent an alias redirect from stranding or misrouting known resources."""
+        testing = getattr(self.manager, "testing", None)
+        if testing:
+            testing.guard_mutation(name, before, after)
         if before is None:
             return
         changed = _identity(before) != _identity(after)
@@ -204,6 +207,9 @@ class Administration:
                 result["settings"] = ConsoleSettings.model_validate(result["settings"]).model_dump()
         except (ValueError, TypeError) as exc:
             raise RemoteError("invalid_settings", "Unsupported or invalid console settings") from exc
+        if "testing" in result:
+            from .testing_models import validate_config
+            result["testing"] = validate_config(result["testing"], self.manager, settings=result)
         return result
 
     def _transaction(self, action, transform, expected_revision, dry_run=True, *, name=None, on_commit=None):
@@ -215,6 +221,9 @@ class Administration:
             if revision != expected_revision:
                 raise RemoteError("config_conflict", "Configuration changed; refresh and review the new differences", {"revision": revision})
             after = self._document(transform(copy.deepcopy(before)))
+            testing = getattr(self.manager, "testing", None)
+            if testing:
+                testing.guard_config_change(before, after)
             targets_before, targets_after = before.get("targets", {}), after.get("targets", {})
             for target_name in set(targets_before) | set(targets_after):
                 self.guard_target_change(target_name, targets_before.get(target_name), targets_after.get(target_name))

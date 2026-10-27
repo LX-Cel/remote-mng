@@ -124,17 +124,36 @@ def ensure_config_compatible(home, version):
     """
     if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         return
-    if tuple(map(int, version.split("."))) >= (0, 7, 0):
+    selected_version = tuple(map(int, version.split(".")))
+    if selected_version >= (0, 9, 0):
         return
     root = Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng").expanduser()
     path = root / "config.json"
-    if not path.is_file():
-        return
     try:
-        document = json.loads(path.read_text(encoding="utf-8-sig"))
+        document = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
         targets = document.get("targets", {})
     except (ValueError, OSError, AttributeError):
         raise RemoteError("config_version_incompatible", "The saved configuration could not be checked before changing versions") from None
+    testing = document.get("testing", {})
+    if not isinstance(testing, dict):
+        raise RemoteError("config_version_incompatible", "Testing configuration could not be checked before changing versions")
+    has_tests = bool(testing.get("devices") or testing.get("definitions"))
+    database = root / "state.sqlite3"
+    if database.is_file() and not has_tests:
+        import sqlite3
+        from contextlib import closing
+        try:
+            with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+                present = connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='testing_runs'").fetchone()
+                has_tests = bool(present and connection.execute("SELECT 1 FROM testing_runs LIMIT 1").fetchone())
+        except sqlite3.Error:
+            raise RemoteError("config_version_incompatible", "Testing history could not be checked before changing versions") from None
+    if has_tests:
+        raise RemoteError("config_version_incompatible",
+                          "Interactive testing configuration or history requires remote-mng 0.9.0 or later; an older version cannot enforce its resource holds",
+                          {"selected_version": version, "minimum_version": "0.9.0", "configuration_changed": False})
+    if selected_version >= (0, 7, 0):
+        return
     fields = []
     def visit(value, prefix):
         if isinstance(value, dict):

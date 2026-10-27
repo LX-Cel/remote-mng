@@ -5,15 +5,19 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>remote-mng · 远程开发控制台</title>
     <link rel="stylesheet" href="/ui/style.css">
+    <script src="/ui/terminal-text.js" defer>
+    </script>
     <script src="/ui/app.js" defer>
     </script>
     <script src="/ui/console.js" defer>
+    </script>
+    <script src="/ui/testing.js" defer>
     </script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">跳到主要内容</a>
     <div class="shell">
-      <aside class="sidebar">
+      <aside id="workspace-navigation" class="sidebar">
         <div class="brand">
           <span class="brand-mark" aria-hidden="true">r</span>
           <div>
@@ -24,57 +28,56 @@
         <p class="nav-caption">工作区</p>
         <nav class="workspace-nav" aria-label="控制台页面">
           <button data-view="overview" aria-current="page">
-            <span class="nav-icon" aria-hidden="true">▦</span>
-            <span>工作总览</span>
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            <span>概览</span>
           </button>
           <button data-view="devices">
-            <span class="nav-icon" aria-hidden="true">▤</span>
-            <span>设备连接</span>
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6"/></svg>
+            <span>设备</span>
           </button>
           <button data-view="tasks">
-            <span class="nav-icon" aria-hidden="true">≡</span>
-            <span>任务与日志</span>
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="4" width="16" height="17" rx="2"/><path d="M9 4V2M17 4V2M9 10h8M9 15h5"/></svg>
+            <span>任务</span>
+          </button>
+          <button data-view="testing">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 3 0 6-5 9a2 2 0 0 0 2 3h14a2 2 0 0 0 2-3l-5-9V3M6 3h12M6 15h12"/></svg>
+            <span>测试</span>
           </button>
           <button data-view="sessions">
-            <span class="nav-icon terminal-icon" aria-hidden="true">›_</span>
-            <span>终端调试</span>
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3m7 0h5"/></svg>
+            <span>终端</span>
           </button>
           <button data-view="operations">
-            <span class="nav-icon" aria-hidden="true">▷</span>
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 3 12 9-12 9V3Z"/></svg>
             <span>常用操作</span>
           </button>
           <button data-view="settings">
-            <span class="nav-icon" aria-hidden="true">⚙</span>
-            <span>工具设置</span>
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>
+            <span>设置</span>
           </button>
         </nav>
-        <div class="sidebar-note">
-          <span class="sidebar-note-icon" aria-hidden="true">↔</span>
-          <strong>与 Agent 共用一个工作区</strong>
-          <p>Agent 负责执行。你可以管理设备、查看进度，随时接管终端。</p>
-        </div>
         <div class="sidebar-foot">
           <span class="local-indicator" aria-hidden="true">
-          </span>本机运行 · 配置保存在本机</div>
+          </span>本地工作区</div>
       </aside>
       <div class="workspace">
         <header class="topbar">
-          <div class="workspace-label">开发者工作区 <span>/</span> 本地控制台</div>
+          <div class="workspace-label"><button id="navigation-toggle" class="quiet icon-button" type="button" aria-controls="workspace-navigation" aria-expanded="false" aria-label="打开导航">☰</button><span class="workspace-breadcrumb">工作区 <span>/</span> <strong id="breadcrumb-current">概览</strong></span></div>
           <div class="connection">
             <span id="connection-dot" class="dot">
             </span>
-            <span id="connection-state">正在连接本地管理器</span>
+            <span id="connection-state">连接中…</span>
+            <button id="refresh-workspace" class="quiet" type="button">刷新</button>
             <button id="logout" class="quiet">锁定控制台</button>
           </div>
         </header>
-        <main id="main-content">
+        <main id="main-content" tabindex="-1">
           <div id="notice" role="status" class="notice" hidden>
           </div>
           <section class="intro">
             <div>
-              <span class="eyebrow">REMOTE DEVELOPMENT</span>
-              <h2 id="page-heading">远程工作总览</h2>
-              <p id="page-description">先连接设备，再让 Agent 执行工作。在这里查看进度，需要时接过终端。</p>
+              <h2 id="page-heading" tabindex="-1">概览</h2>
+              <p id="page-description">设备、任务和待处理事项。</p>
             </div>
             <div class="last-update">
               <span id="server-version">
@@ -84,75 +87,33 @@
           </section>
           <div data-page="overview">
             <section id="overview-onboarding" class="getting-started" aria-labelledby="getting-started-title">
-              <div class="getting-started-heading">
-                <span class="section-kicker">从这里开始</span>
-                <h2 id="getting-started-title">把设备连接好，剩下的交给 Agent。</h2>
-                <p>配置、执行和调试使用同一份记录，不用在多个工具之间来回确认。</p>
-              </div>
-              <div class="start-steps">
-                <button class="start-step" data-go-view="devices">
-                  <span class="step-number">1</span>
-                  <span>
-                    <strong>连接你的设备</strong>
-                    <small>填写地址和登录信息，测试连接</small>
-                  </span>
-                  <span class="step-arrow" aria-hidden="true">→</span>
-                </button>
-                <button class="start-step" data-go-view="tasks">
-                  <span class="step-number">2</span>
-                  <span>
-                    <strong>查看 Agent 的工作</strong>
-                    <small>部署、命令和长任务都有记录</small>
-                  </span>
-                  <span class="step-arrow" aria-hidden="true">→</span>
-                </button>
-                <button class="start-step" data-go-view="sessions">
-                  <span class="step-number">3</span>
-                  <span>
-                    <strong>需要时亲自调试</strong>
-                    <small>观察输出，接管后输入命令</small>
-                  </span>
-                  <span class="step-arrow" aria-hidden="true">→</span>
-                </button>
-              </div>
+              <div><h2 id="getting-started-title">添加第一台设备</h2><p>准备地址和登录信息，保存后测试连接。</p></div>
+              <button type="button" data-add-device>添加设备</button>
             </section>
             <section class="metrics" aria-label="状态概览">
-              <div>
-                <span>已添加设备</span>
-                <strong id="count-targets">—</strong>
-                <small>在“设备连接”中管理</small>
-              </div>
-              <div>
-                <span>正在执行</span>
-                <strong id="count-running">—</strong>
-                <small>最近 100 条任务</small>
-              </div>
-              <div>
-                <span>需要关注</span>
-                <strong id="count-attention">—</strong>
-                <small>查看失败与待确认结果</small>
-              </div>
-              <div>
-                <span>交互会话</span>
-                <strong id="count-sessions">—</strong>
-                <small>观察或接管调试</small>
-              </div>
+              <button type="button" data-go-view="devices"><span>设备</span><strong id="count-targets">—</strong><small>管理连接 →</small></button>
+              <button type="button" data-go-view="tasks" data-task-filter="active"><span>进行中</span><strong id="count-running">—</strong><small>查看任务 →</small></button>
+              <button type="button" data-overview-attention><span>待处理</span><strong id="count-attention">—</strong><small>查看问题 →</small></button>
+              <button type="button" data-go-view="sessions"><span>已连接终端</span><strong id="count-sessions">—</strong><small>查看会话 →</small></button>
             </section>
+            <div class="overview-grid">
+              <section class="panel"><div class="panel-heading"><div><h2>最近任务</h2><p>最近五条执行记录</p></div><button type="button" class="quiet" data-go-view="tasks">全部任务</button></div><div id="recent-tasks" class="recent-task-list"></div></section>
             <section class="panel">
               <div class="panel-heading">
                 <div>
-                  <h2>需要你关注</h2>
-                  <p>失败的连接、执行异常和结果待确认的任务会出现在这里。</p>
+                  <h2 id="attention-heading" tabindex="-1">待处理</h2>
+                  <p>连接失败、执行异常与未知结果</p>
                 </div>
               </div>
               <div id="attention" class="target-grid">
               </div>
             </section>
+            </div>
             <section class="panel">
               <div class="panel-heading">
                 <div>
-                  <h2>我的设备</h2>
-                  <p>显示最近一次检查结果；打开页面不会自动连接远端。</p>
+                  <h2>设备</h2>
+                  <p>显示上次检查结果，非实时在线状态。</p>
                 </div>
                 <button class="quiet" data-go-view="devices">管理设备 →</button>
               </div>
@@ -167,7 +128,7 @@
               <div class="panel-heading">
                 <div>
                   <h2>我的设备</h2>
-                  <p>添加服务器或开发板，让 Agent 和你使用同一套连接配置。</p>
+                  <p>保存 SSH 或 Telnet 连接。</p>
                 </div>
                 <div class="actions">
                   <button id="add-device">
@@ -178,9 +139,10 @@
               <div class="directory-tools">
                 <label class="search-field" for="device-search">
                   <span aria-hidden="true">⌕</span>
+                  <span class="sr-only">搜索设备</span>
                   <input id="device-search" type="search" autocomplete="off" placeholder="搜索设备名称、地址或用户名">
                 </label>
-                <span class="small">SSH / Telnet</span>
+                <label class="filter-label"><span class="sr-only">连接协议</span><select id="device-protocol-filter"><option value="all">全部协议</option><option value="ssh">SSH</option><option value="telnet">Telnet</option></select></label><span id="device-count" class="toolbar-count" aria-live="polite"></span>
               </div>
               <div id="device-list-empty" class="empty-state" hidden>
                 <span class="empty-state-icon" aria-hidden="true">↔</span>
@@ -196,14 +158,15 @@
                 <div>
                   <span class="section-kicker">连接配置</span>
                   <h2 id="device-editor-title">添加设备</h2>
-                  <p>填写连接信息，保存后即可测试。密码直接输入，不需要复制凭据引用。</p>
+                  <p id="device-draft-status" class="small" role="status" hidden></p>
+                  <p>填写连接信息，密码仅保存在本次管理器运行期间。</p>
                 </div>
                 <button id="close-device-editor" class="quiet">取消编辑</button>
               </div>
               <form id="device-form" class="editor-form">
                 <fieldset>
                   <legend>
-                    <span class="section-number">1</span> 连接到哪里</legend>
+                    <span class="section-number">1</span> 连接信息</legend>
                   <div class="form-grid connection-grid">
                     <label>设备名称 <span class="required">*</span>
                       <input id="device-name" required maxlength="80" placeholder="例如 lab-board">
@@ -224,7 +187,7 @@
                 </fieldset>
                 <fieldset>
                   <legend>
-                    <span class="section-number">2</span> 怎样登录</legend>
+                    <span class="section-number">2</span> 身份验证</legend>
                   <div class="form-grid">
                     <label>用户名<input id="device-username" autocomplete="username" placeholder="例如 root 或 developer">
                     </label>
@@ -309,11 +272,11 @@
                 <p id="device-error" class="inline-message" role="alert" hidden>
                 </p>
                 <div class="form-footer">
-                  <p class="small">保存配置不会主动连接设备。</p>
+                  <p class="small">检查后显示确认窗口，确认后才会保存或连接。</p>
                   <div class="actions">
                     <button id="reset-device" type="button" class="quiet">取消</button>
-                    <button type="submit">保存设备</button>
-                    <button id="device-test-saved" type="button">保存并测试连接</button>
+                    <button id="device-save" type="submit">检查配置</button>
+                    <button id="device-test-saved" type="button">检查配置并测试</button>
                   </div>
                 </div>
               </form>
@@ -322,7 +285,7 @@
               <div class="panel-heading">
                 <div>
                   <h2 id="manage-target-title">测试连接与设备维护</h2>
-                  <p id="manage-target-address">保存设备后，先测试连接。需要断线后查询长任务时，再安装远端助手。</p>
+                  <p id="manage-target-address">检查连接、核对主机身份，管理后台任务组件。</p>
                 </div>
               </div>
               <div class="editor-form">
@@ -350,11 +313,11 @@
                     </div>
                   </details>
                   <details class="maintenance-item">
-                    <summary>后台任务支持（远端助手）</summary>
-                    <p class="small">助手运行在设备上，记录长任务状态与日志。本地断线后，Agent 可以重新连接查询原任务。</p>
+                    <summary>后台任务组件 · Helper</summary>
+                    <p class="small">在设备端保存长任务状态和日志，供断线后查询。</p>
                     <div class="actions">
-                      <button id="helper-install" class="quiet">安装 / 更新助手</button>
-                      <button id="helper-health" class="quiet">检查助手存储</button>
+                      <button id="helper-install" class="quiet">安装 / 更新组件</button>
+                      <button id="helper-health" class="quiet">检查存储</button>
                     </div>
                     <details class="cleanup-details">
                       <summary>清理已完成作业的日志</summary>
@@ -372,16 +335,21 @@
           <div data-page="tasks" hidden>
             <div class="context-note">
               <span aria-hidden="true">ⓘ</span>
-              <p>这里展示 Agent 和常用操作产生的真实任务。遇到“结果待确认”，先查询原任务，避免重复部署。</p>
+              <p>结果未知时，先查询原任务，不要重复执行。</p>
             </div>
             <div class="work-grid">
               <section class="panel task-panel">
                 <div class="panel-heading">
                   <div>
-                    <h2>执行记录</h2>
+                    <h2>任务</h2>
                     <p id="task-list-scope">选择一条任务，查看执行步骤和输出。</p>
                   </div>
                   <button id="refresh-overview" class="quiet">刷新列表</button>
+                </div>
+                <div class="list-toolbar">
+                  <label class="sr-only" for="task-search">搜索任务</label><input id="task-search" type="search" placeholder="搜索名称、设备或任务编号" autocomplete="off">
+                  <div class="filter-row"><label class="sr-only" for="task-state">任务状态</label><select id="task-state"><option value="all">全部状态</option><option value="active">进行中</option><option value="attention">待处理</option><option value="completed">已结束</option></select><button id="task-clear-filters" type="button" class="quiet" hidden>清除筛选</button></div>
+                  <span id="task-filter-count" class="toolbar-count" role="status"></span>
                 </div>
                 <div id="tasks" class="task-list">
                 </div>
@@ -389,16 +357,17 @@
               <section class="panel detail-panel">
                 <div class="panel-heading">
                   <div>
-                    <h2 id="task-title">任务详情</h2>
-                    <p id="task-subtitle">选择任务后，查看目标、命令、执行过程和结果。</p>
+                    <h2 id="task-title" tabindex="-1">任务详情</h2>
+                    <p id="task-subtitle">选择一条任务查看详情。</p>
+                    <p id="task-selection-note" class="small" hidden>当前详情不在筛选结果中。</p>
                   </div>
                   <div class="actions">
                     <button id="refresh-task" hidden>查询远端状态</button>
-                    <button id="cancel-task" class="danger" hidden>取消受管任务</button>
+                    <button id="cancel-task" class="danger" hidden>取消任务</button>
                   </div>
                 </div>
                 <div id="task-detail" class="detail-content">
-                  <p class="empty">从左侧选择任务，执行步骤和日志会显示在这里。</p>
+                  <p class="empty">选择任务，查看步骤、结果与日志。</p>
                 </div>
               </section>
             </div>
@@ -406,7 +375,7 @@
               <div class="panel-heading">
                 <div>
                   <h2>最近活动</h2>
-                  <p>提交成功只代表已受理；长任务结果以远端查询为准。</p>
+                  <p>独立命令、传输和终端记录。</p>
                   <p id="activity-scope">
                   </p>
                 </div>
@@ -428,7 +397,7 @@
               <div class="panel-heading">
                 <div>
                   <h2>任务输出</h2>
-                  <p id="log-description">从步骤、操作或会话中选择“查看日志”。</p>
+                  <p id="log-description">选择一个步骤或操作的日志。</p>
                 </div>
                 <div class="actions">
                   <label for="log-stream">输出流</label>
@@ -441,7 +410,8 @@
                     <input type="checkbox" id="follow-log">持续读取</label>
                 </div>
               </div>
-              <p id="log-note" class="log-note">此处只读取日志。需要输入命令，请进入“终端调试”。</p>
+              <p id="log-note" class="log-note">输入命令请到“终端”页面。</p>
+              <p class="small output-format-note">文本视图最多保留最近 10000 行或 60 万字符；原始日志按原有规则保留。</p>
               <pre id="log-output" tabindex="0" aria-label="终端或任务日志">尚未选择输出。</pre>
             </section>
           </div>
@@ -450,7 +420,7 @@
               <div class="panel-heading">
                 <div>
                   <h2>打开远程终端</h2>
-                  <p>打开设备终端，或选择模板进入专用测试前台。同一时刻仅一方可以输入。</p>
+                  <p>连接 Shell 或应用前台。同一会话只允许一个输入方。</p>
                 </div>
               </div>
               <form id="session-open-form" class="editor-form">
@@ -480,6 +450,7 @@
                   <h2>已有终端</h2>
                   <button id="refresh-sessions" class="quiet">刷新</button>
                 </div>
+                <div class="list-toolbar"><label class="sr-only" for="session-search">搜索终端</label><input id="session-search" type="search" placeholder="搜索设备或会话编号"><label class="sr-only" for="session-state">连接状态</label><select id="session-state"><option value="all">全部状态</option><option value="open">已连接</option><option value="disconnected">已断开</option></select><span id="session-count" class="toolbar-count" role="status"></span></div>
                 <div id="session-list">
                 </div>
               </section>
@@ -500,10 +471,11 @@
                     <button id="session-close" class="danger" disabled>关闭连接</button>
                   </div>
                   <p class="small">Ctrl+C 会发送终端中断；退出使用模板中的退出命令；关闭连接不保证结束远端进程。</p>
+                  <p class="small output-format-note">文本视图最多保留最近 10000 行或 60 万字符；原始日志按原有规则保留。</p>
                   <pre id="session-output" class="terminal-output" tabindex="0" aria-label="会话实时输出">尚未选择会话。</pre>
                   <form id="session-input-form">
-                    <label for="session-input">输入命令</label>
-                    <textarea id="session-input" rows="3" disabled spellcheck="false" placeholder="接管后输入命令。发送仅表示输入已交给终端，业务结果请查看实际输出。">
+                    <label for="session-input" class="input-label">输入命令 <span class="keyboard-hint">Ctrl / ⌘ + Enter 发送</span></label>
+                    <textarea id="session-input" rows="3" disabled spellcheck="false" placeholder="接管终端后输入命令">
                     </textarea>
                     <div class="actions">
                       <label class="checkbox">
@@ -563,7 +535,7 @@
                   <p id="profile-error" class="inline-message" role="alert" hidden>
                   </p>
                   <div class="actions">
-                    <button type="submit">检查并保存模板</button>
+                    <button type="submit">保存模板</button>
                     <button id="close-profile" type="button" class="quiet">取消编辑</button>
                   </div>
                 </form>
@@ -573,13 +545,13 @@
           <div data-page="operations" hidden>
             <div class="context-note">
               <span aria-hidden="true">▷</span>
-              <p>将验证过的命令保存为常用操作，选择设备后即可运行。需要临时执行或复杂流程时，仍可直接告诉 Agent。</p>
+              <p>保存常用命令，选择设备后运行。</p>
             </div>
             <section class="panel">
               <div class="panel-heading">
                 <div>
                   <h2>常用操作</h2>
-                  <p>保存反复执行的部署、测试或检查命令。运行前核对设备和实际命令，结果进入任务记录。</p>
+                  <p>运行前确认设备和命令，结果保存在任务中。</p>
                 </div>
                 <button id="add-template">新建操作</button>
               </div>
@@ -590,7 +562,7 @@
                   <label>操作名称<input id="template-name" required>
                   </label>
                   <label>执行方式<select id="template-kind">
-                      <option value="job">长任务：断线后仍可查询（需远端助手）</option>
+                      <option value="job">后台任务：断线后仍可查询（需 Helper）</option>
                       <option value="exec">短命令：在当前连接内执行</option>
                     </select>
                   </label>
@@ -607,11 +579,157 @@
                 <p id="template-error" class="inline-message" role="alert" hidden>
                 </p>
                 <div class="actions">
-                  <button type="submit">检查并保存操作</button>
+                  <button type="submit">保存操作</button>
                   <button id="close-template" type="button" class="quiet">取消编辑</button>
                 </div>
               </form>
             </section>
+          </div>
+          <div data-page="testing" hidden>
+            <div class="testing-context">
+              <div><strong>测试队列</strong><p>同一资源上的测试依次执行；未知结果需先核实。</p></div>
+              <button id="testing-refresh" class="quiet">刷新测试状态</button>
+            </div>
+            <nav class="testing-tabs" aria-label="测试工作区">
+              <button type="button" data-test-tab="run" aria-current="page">运行与结果</button>
+              <button type="button" data-test-tab="catalog" class="quiet">测试目录</button>
+              <button type="button" data-test-tab="devices" class="quiet">设备与规则</button>
+            </nav>
+            <p id="testing-message" role="status" class="inline-message" hidden></p>
+            <div data-test-page="run">
+              <section class="panel">
+                <div class="panel-heading"><div><h2>新建测试</h2><p>选择设备和测试，预检后提交。</p></div></div>
+                <div id="test-run-progress" class="test-run-progress" aria-label="测试提交步骤"></div>
+                <form id="test-run-form" class="editor-form">
+                  <div class="form-grid">
+                    <label>测试设备<select id="test-run-target" required></select></label>
+                    <label>测试项目<select id="test-run-name" required></select></label>
+                  </div>
+                  <p id="test-run-description" class="context-note"></p>
+                  <div id="test-run-parameters" class="form-grid"></div>
+                  <div class="actions"><button id="test-preflight" type="submit">检查并预览</button><button id="test-submit" type="button" hidden>确认提交一次</button><button id="test-submit-retry" type="button" class="quiet" hidden>查询同一提交请求</button><button id="test-submit-dismiss" type="button" class="quiet" hidden>结束此次提交观察</button></div>
+                  <div id="test-run-preview" class="action-result" role="status"></div>
+                </form>
+              </section>
+              <div class="testing-workspace">
+                <section class="panel testing-run-list">
+                  <div class="panel-heading"><div><h2>测试记录</h2></div></div>
+                  <div class="list-toolbar"><label class="sr-only" for="test-run-search">搜索测试记录</label><input id="test-run-search" type="search" placeholder="搜索测试、设备或运行编号"><label class="sr-only" for="test-run-state">测试状态</label><select id="test-run-state"><option value="all">全部状态</option><option value="active">进行中</option><option value="attention">待处理</option><option value="completed">已结束</option></select><span id="test-run-count" class="toolbar-count" role="status"></span></div>
+                  <div id="test-runs"></div>
+                </section>
+                <section id="test-run-detail" class="panel testing-detail" hidden>
+                  <div class="panel-heading"><div><h2 id="test-detail-title">测试详情</h2><p id="test-detail-subtitle"></p></div><span id="test-detail-verdict" class="badge"></span></div>
+                  <div class="detail-content">
+                    <dl id="test-detail-facts" class="facts"></dl>
+                    <p id="test-detail-advice" class="context-note" hidden></p>
+                    <div class="actions testing-run-actions">
+                      <button id="test-reconcile" type="button" class="quiet">核实结果</button>
+                      <button id="test-cancel" type="button" class="danger">请求取消</button>
+                      <button id="test-terminal" type="button" class="quiet">查看终端</button>
+                      <button id="test-resolve" type="button" class="danger" hidden>人工解除占用</button>
+                    </div>
+                    <form id="test-resolve-form" class="testing-inline-form" hidden>
+                      <p class="advice">先核实远端测试已停止或可安全释放资源。解除占用保留原测试结论，不会将它改成通过，也不会自动恢复队列。</p>
+                      <label>处置依据<textarea id="test-resolve-note" rows="3" maxlength="2000" required placeholder="例如：已在设备端核实测试停止；附上核实方式。"></textarea></label>
+                      <label class="check-label"><input id="test-resolve-confirm" type="checkbox" required>我已核实，可以解除该测试的资源占用</label>
+                      <div class="actions"><button type="submit" class="danger">记录处置并解除</button><button id="test-resolve-dismiss" type="button" class="quiet">返回</button></div>
+                    </form>
+                    <h3>判定证据</h3><div id="test-evidence"></div>
+                    <h3>测试指标与最近结果</h3><div id="test-metrics"></div>
+                    <details><summary>状态变化与完整记录</summary><pre id="test-events" tabindex="0"></pre></details>
+                    <div class="testing-log-heading"><h3>测试日志</h3><div class="actions"><label class="check-label"><input id="test-follow-log" type="checkbox" checked>跟随新输出</label><button id="test-load-log" type="button" class="quiet">读取新输出</button></div></div>
+                    <p id="test-log-note" class="small">此处显示标准化日志，保留最近 600000 个字符。归档完整性以任务记录为准。</p>
+                    <pre id="test-log-output" class="terminal-output" tabindex="0" aria-label="测试标准化日志"></pre>
+                    <div class="actions"><button id="test-report-json" type="button" class="quiet">下载 JSON 报告</button><button id="test-report-junit" type="button" class="quiet">下载 JUnit 报告</button><button id="test-export" type="button" class="quiet">下载证据包</button></div>
+                    <label class="check-label"><input id="test-export-raw" type="checkbox">附带原始终端输出</label><p class="small">默认导出标准化日志、结果和事件。原始流可能含设备敏感数据，仅在需要核对时勾选。</p>
+                    <button id="test-cleanup" type="button" class="quiet" hidden>预览清理本机归档</button>
+                    <div id="test-cleanup-preview" class="testing-inline-form" hidden><p id="test-cleanup-summary"></p><p class="small">建议先导出需要保留的证据。清理只删除本任务的本机日志文件，保留测试结论、请求去重记录和审计。</p><div class="actions"><button id="test-cleanup-apply" type="button" class="danger">确认清理归档</button><button id="test-cleanup-dismiss" type="button" class="quiet">保留归档</button></div></div>
+                  </div>
+                </section>
+              </div>
+            </div>
+            <div data-test-page="catalog" hidden>
+              <section class="panel">
+                <div class="panel-heading"><div><h2>测试目录</h2><p>为 Agent 提供明确的参数、完成判据与适用设备。模拟验证不等同于真实设备验证。</p></div><button id="test-add-definition" type="button">添加测试</button></div>
+                <div id="test-definitions" class="target-grid"></div>
+              </section>
+              <section id="test-definition-editor" class="panel" hidden>
+                <div class="panel-heading"><div><h2 id="test-definition-editor-title">配置测试</h2><p>命令与规则来自设备文档或验证记录；未验证的定义不能自动执行。</p></div><button id="test-close-definition" type="button" class="quiet">关闭编辑</button></div>
+                <form id="test-definition-form" class="editor-form">
+                  <div class="form-grid">
+                    <label>测试名称<input id="test-definition-name" required maxlength="80" pattern="[A-Za-z0-9_.-]+" placeholder="例如 prbs-check"></label>
+                    <label>用途说明<input id="test-definition-description" required maxlength="1000" placeholder="说明这个测试检查什么"></label>
+                    <label>允许设备<select id="test-definition-targets" multiple size="3" required></select><small>可以选择多台设备。</small></label>
+                    <label>验证范围<select id="test-definition-validation"><option value="unverified">尚未验证，暂不可自动运行</option><option value="simulator">模拟器验证，仅本机目标</option><option value="device">已在真实设备验证</option></select></label>
+                    <label>执行方式<select id="test-definition-mode"><option value="sync">同步：最终输出后结束</option><option value="async">异步：先启动，再观察或查询</option></select></label>
+                    <label>最长观察时间（秒）<input id="test-definition-timeout" type="number" min="1" max="86400" value="1800" required></label>
+                    <label>风险等级<select id="test-definition-risk"><option value="low">低风险</option><option value="medium">中等风险</option><option value="high">高风险（自动执行拒绝）</option></select></label>
+                    <label class="check-label"><input id="test-definition-enabled" type="checkbox">启用测试</label>
+                    <label class="field-wide">执行命令<input id="test-definition-command" required maxlength="4096" placeholder="使用 {参数名} 引用参数，{run_id} 关联本次测试"></label>
+                  </div>
+                  <div class="testing-section-heading"><h3>测试参数</h3><button id="test-add-parameter" type="button" class="quiet">添加参数</button></div>
+                  <p class="small">参数按类型、范围和允许值校验。字符串必须限制允许内容；不要输入账号密码。</p>
+                  <div id="test-parameter-editor"></div>
+                  <div class="form-grid">
+                    <label class="field-wide">已开始的证据（正则）<input id="test-definition-start" required maxlength="2000" placeholder="例如 ^START {run_id}$"></label>
+                    <label class="field-wide">最终通过的证据（正则）<input id="test-definition-pass" required maxlength="2000" placeholder="必须明确对应本次测试，不能只写 PASS"></label>
+                    <label class="field-wide">最终失败的证据（正则）<input id="test-definition-fail" required maxlength="2000" placeholder="必须是最终失败结论，不能匹配任意错误行"></label>
+                  </div>
+                  <details><summary>状态查询、取消与其他高级字段</summary>
+                    <div class="form-grid">
+                      <label class="field-wide">允许的只读查询命令<input id="test-definition-query" maxlength="4096" placeholder="例如 status {run_id}；没有可靠查询时留空"></label>
+                      <label>状态查询间隔（秒）<input id="test-definition-poll-interval" type="number" min="0.05" max="300" step="0.05" value="5" required><small>异步测试配置查询命令后，由后台按此间隔查询。</small></label>
+                      <label class="field-wide">取消命令<input id="test-definition-cancel" maxlength="4096" placeholder="设备必须有明确取消协议；没有时留空"></label>
+                      <label class="field-wide">确认已取消的证据（正则）<input id="test-definition-cancel-pattern" maxlength="2000"></label>
+                      <label>解析规则版本<input id="test-definition-parser-version" value="1" maxlength="80" required></label>
+                    </div>
+                    <div class="testing-section-heading"><h3>提取测试指标</h3><button id="test-add-metric" type="button" class="quiet">添加指标</button></div>
+                    <p class="small">用命名捕获组 (?P&lt;value&gt;...) 提取指标；只比较相同定义和参数的测试。</p>
+                    <div id="test-metric-editor"></div>
+                    <p class="small">编辑会保留已存在但本表单未展示的扩展字段。需要批量迁移时，可在设备与规则页导入配置。</p>
+                  </details>
+                  <div class="actions"><button type="submit">预览配置变更</button><button id="test-replay-editor" type="button" class="quiet">用日志验证当前规则</button></div>
+                </form>
+              </section>
+              <section id="test-replay-panel" class="panel">
+                <div class="panel-heading"><div><h2>验证解析规则</h2><p>在本机回放脱敏日志，不连接设备、不发送 TI。匹配结果不会改变真实任务。</p></div></div>
+                <form id="test-replay-form" class="editor-form">
+                  <label>选择已保存的测试<select id="test-replay-name"></select></label>
+                  <label>日志中的运行编号<input id="test-replay-id" value="replay" maxlength="128" required><small>规则含 {run_id} 时，填写样本日志对应的编号。</small></label>
+                  <p id="test-replay-source" class="small">使用已保存的测试定义。</p>
+                  <label>脱敏后的测试输出<textarea id="test-replay-text" rows="8" maxlength="180000" required placeholder="粘贴包含开始、过程和最终结果的输出。请移除敏感信息。"></textarea></label>
+                  <button type="submit">在本机回放</button>
+                  <div id="test-replay-result" class="action-result" role="status"></div>
+                </form>
+              </section>
+            </div>
+            <div data-test-page="devices" hidden>
+              <section class="panel">
+                <div class="panel-heading"><div><h2>测试设备</h2><p>复用已保存的 SSH/Telnet 连接与交互模板。同一硬件资源使用同一个资源名称。</p></div></div>
+                <div id="test-devices" class="target-grid"></div>
+                <form id="test-device-form" class="editor-form">
+                  <div class="form-grid">
+                    <label>已保存的设备<select id="test-device-target" required></select></label>
+                    <label>进入测试前台的交互模板<select id="test-device-profile" required></select><small>在终端页的专用前台模板中管理进入、就绪和退出规则。</small></label>
+                    <label class="field-wide">独占硬件资源<input id="test-device-resources" required maxlength="1000" placeholder="例如 board-1, ctp-instance-1"><small>多个别名或设备共享硬件时填相同名称，用逗号分隔。</small></label>
+                    <label class="check-label"><input id="test-device-enabled" type="checkbox" checked>启用此设备的受管测试</label>
+                  </div>
+                  <div class="actions"><button type="submit">预览设备配置</button><button id="test-edit-profiles" type="button" class="quiet">管理前台模板</button></div>
+                </form>
+              </section>
+              <section class="panel">
+                <div class="panel-heading"><div><h2>队列与证据存储</h2><p>空间不足或证据采集异常会阻止后续测试。限制针对本机测试归档。</p></div></div>
+                <form id="test-settings-form" class="editor-form">
+                  <div class="form-grid">
+                    <label>最大排队数量<input id="test-setting-queue" type="number" min="1" max="1000" required></label>
+                    <label>归档容量限制（MiB）<input id="test-setting-archive" type="number" min="1" required></label>
+                    <label>最少剩余磁盘空间（MiB）<input id="test-setting-free" type="number" min="1" required></label>
+                  </div>
+                  <button type="submit">预览存储设置</button>
+                </form>
+                <details class="testing-import"><summary>配置导入与导出</summary><p class="small">仅包含测试定义和设备引用。导入前会预览全部变更，已有连接和凭据不受此文件管理。</p><div class="actions"><button id="test-config-export" type="button" class="quiet">导出测试配置</button><button id="test-config-import" type="button" class="quiet">导入测试配置</button><input id="test-config-file" type="file" accept="application/json,.json" hidden></div></details>
+              </section>
+            </div>
           </div>
           <div data-page="settings" hidden>
             <section class="panel">
@@ -713,11 +831,19 @@
           </div>
         </main>
         <footer>
-          <span>仅本机访问 · CLI、Agent 与控制台共享执行记录</span>
+          <span>本地控制台 · 操作记录保存在本机</span>
           <span>remote-mng</span>
         </footer>
       </div>
     </div>
+    <dialog id="action-dialog" aria-labelledby="action-title" aria-describedby="action-description">
+      <h2 id="action-title">确认操作</h2>
+      <p id="action-description"></p>
+      <div class="actions">
+        <button id="action-cancel" type="button" class="quiet" autofocus>取消</button>
+        <button id="action-confirm" type="button">确认继续</button>
+      </div>
+    </dialog>
     <dialog id="change-dialog" aria-labelledby="change-title">
       <div class="dialog-heading">
         <h2 id="change-title">确认配置变更</h2>
@@ -738,6 +864,14 @@
         <button id="change-apply">确认应用</button>
         <button id="change-dismiss" class="quiet">返回修改</button>
       </div>
+    </dialog>
+    <dialog id="test-change-dialog" aria-labelledby="test-change-title">
+      <div class="dialog-heading"><h2 id="test-change-title">确认测试配置变更</h2><button id="test-change-close" type="button" class="quiet">返回修改</button></div>
+      <p>保存只修改本机测试配置，不会连接设备或发送测试命令。运行中的测试保留提交时的定义。</p>
+      <div id="test-change-summary"></div>
+      <details><summary>完整变更内容</summary><pre id="test-change-detail" tabindex="0"></pre></details>
+      <p id="test-change-error" role="alert" class="inline-message" hidden></p>
+      <button id="test-change-apply" type="button">确认保存</button>
     </dialog>
   </body>
 </html>

@@ -126,8 +126,26 @@ def accepted_report(report, expect_process_block=False):
             and not report.get("cleanup", {}).get("active_updates_retained"))
 
 
+def assert_fixture_plan(plan, base, home, claude, install_dir, python):
+    """Reject a default/user installation before any update can be submitted."""
+    installation = plan.get("installation", {})
+    assert installation.get("kind") == "uv_tool", "Smoke selected a non-fixture installation"
+    assert Path(installation.get("prefix", "")).absolute() == python.parent.parent.absolute(), "Smoke selected another Python environment"
+    for key, expected in (("home", home), ("claude_dir", claude), ("install_dir", install_dir)):
+        actual = Path(plan.get(key, "")).absolute()
+        assert actual == expected.absolute() and actual.resolve().is_relative_to(base.resolve()), f"Smoke {key} escaped its fixture"
+
+
 async def smoke(build_result, dependency_wheels=None, *, expect_process_block=False):
     root = Path(__file__).resolve().parents[1]
+    from remote_mng import distribution, skill_install
+    original_install = distribution._root()
+    original_skill = skill_install._paths(None)[2]
+    monitored = [original_install / "current-version", original_install / ".remote-mng-install.json",
+                 original_install / ".remote-mng-launchers.json", original_skill / ".remote-mng-install.json"]
+    def outside_snapshot():
+        return {str(path): digest(path) if path.is_file() else None for path in monitored}
+    outside_before = outside_snapshot()
     state = root / ".test-state"
     state.mkdir(exist_ok=True)
     base = Path(tempfile.mkdtemp(prefix="source-worker-", dir=state)).resolve()
@@ -140,7 +158,10 @@ async def smoke(build_result, dependency_wheels=None, *, expect_process_block=Fa
     shim = gh_fixture(base, build)
     home, claude, tools_dir = base / "home", base / "Claude settings", base / "uv-tools"
     home.mkdir()
+    profile, install_dir = base / "isolated-profile", base / "unused-standalone"
+    profile.mkdir()
     env = subprocess_environment(independent=True)
+    env.update(HOME=str(profile), USERPROFILE=str(profile), LOCALAPPDATA=str(profile / "Local"), APPDATA=str(profile / "Roaming"))
     env["RMG_RELEASE_TRANSPORT"] = "gh"
     uv = shutil.which("uv")
     assert uv
@@ -155,10 +176,12 @@ async def smoke(build_result, dependency_wheels=None, *, expect_process_block=Fa
     ids, endpoint_history = set(), {}
     result = {"state": "running", "fixture": str(base), "predecessor": "current-source fixture 0.3.99, not official 0.3",
               "version": build["version"], "archive_sha256": build["sha256"], "wheel_sha256": build["wheel"]["sha256"],
-              "global_install_changed": False, "release_transport": "local pinned fixture", "dependency_installation_offline": True,
+              "global_install_changed": None, "release_transport": "local pinned fixture", "dependency_installation_offline": True,
               "real_uv_and_workers": True, "expect_process_block": expect_process_block, "checks": []}
 
     async def invoke(*args):
+        if args and args[0] == "update":
+            args = (*args, "--install-dir", str(install_dir), "--claude-dir", str(claude))
         command = [str(python), "-P", "-m", "remote_mng", "--home", str(home), "--json", *map(str, args)]
         process = await asyncio.to_thread(subprocess.run, command, env=env, cwd=base, capture_output=True, timeout=90)
         try:
@@ -219,6 +242,7 @@ async def smoke(build_result, dependency_wheels=None, *, expect_process_block=Fa
         old_skill_files = file_snapshot(claude / "skills/remote-mng")
         old_install_files = file_snapshot(python.parent.parent)
         plan = await invoke("update", "check", "--repository", "smoke-fixture/remote-mng")
+        assert_fixture_plan(plan, base, home, claude, install_dir, python)
         assert plan["state"] == "ready", plan.get("blockers")
         submitted = await invoke("update", "--plan-id", plan["id"], "--wait", "--wait-timeout", "180")
         assert submitted.get("wait_skipped"), "The original uv CLI must exit to release its own runtime"
@@ -283,6 +307,11 @@ async def smoke(build_result, dependency_wheels=None, *, expect_process_block=Fa
             result["cleanup"] = {"active_updates_retained": active, "fixture_retained": True}
         except Exception as exc:
             result["cleanup"] = {"error": str(exc), "fixture_retained": True}
+        outside_after = outside_snapshot()
+        result["global_install_changed"] = outside_before != outside_after
+        result["outside_identity_unchanged"] = outside_before == outside_after
+        if result["global_install_changed"]:
+            result.update(state="failed", error={"type": "OutsideFixtureMutation", "message": "Installation identity outside the fixture changed; inspect and restore before further testing"})
         result["elapsed_seconds"] = round(time.monotonic() - started, 2)
         result["monitor_endpoints"] = {key: [{"port": port, "pid": pid} for port, pid in sorted(value)] for key, value in endpoint_history.items()}
         (base / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

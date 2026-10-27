@@ -54,3 +54,24 @@ def test_default_ci_requires_full_success_and_clean_cleanup(smoke_module):
     assert not smoke_module.accepted_report({"state": "passed"}, True)
     assert not smoke_module.accepted_report({"state": "failed"}, True)
     assert not smoke_module.accepted_report({"state": "passed_blocked_safely", "cleanup": {"error": "not cleaned"}}, True)
+
+
+@pytest.mark.parametrize("escape", [None, "kind", "prefix", "home", "claude_dir", "install_dir"])
+def test_source_smoke_rejects_another_installation_before_submission(smoke_module, tmp_path, escape):
+    base = tmp_path / "fixture"
+    base.mkdir()
+    home, claude, install = base / "home", base / "claude", base / "unused-standalone"
+    python = base / "tools/remote-mng/bin/python"
+    plan = {"home": str(home), "claude_dir": str(claude), "install_dir": str(install),
+            "installation": {"kind": "uv_tool", "prefix": str(python.parent.parent)}}
+    if escape == "kind":
+        plan["installation"]["kind"] = "standalone"
+    elif escape == "prefix":
+        plan["installation"]["prefix"] = str(tmp_path / "user-python")
+    elif escape:
+        plan[escape] = str(tmp_path / ("user-" + escape))
+    if escape:
+        with pytest.raises(AssertionError):
+            smoke_module.assert_fixture_plan(plan, base, home, claude, install, python)
+    else:
+        smoke_module.assert_fixture_plan(plan, base, home, claude, install, python)

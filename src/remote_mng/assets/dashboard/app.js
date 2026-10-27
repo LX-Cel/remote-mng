@@ -19,6 +19,7 @@
 
   let snapshot = null;
   let selectedTask = null;
+  let displayedTaskId = null;
   let selectedLog = null;
   let offset = 0;
   let overviewBusy = false;
@@ -28,11 +29,17 @@
   let acceptedUpdate = null;
   let logBusy = false;
   let logGeneration = 0;
+  let logOutput = null;
+  let connectionError = "";
+  let currentPage = "overview";
+  let pageGeneration = 0;
+  let noticeKind = "", noticePage = null;
+  let diagnosticRenderer = null;
   const rendered = new Map();
   const busyTargets = new Set();
   const stateNames = {
-    running: "进行中", pending: "等待执行", open: "已连接", succeeded: "步骤完成",
-    failed: "失败", cancelled: "已取消", unknown: "结果待确认", needs_attention: "需要关注",
+    running: "进行中", pending: "排队中", open: "已连接", succeeded: "已完成",
+    failed: "失败", cancelled: "已取消", unknown: "结果未知", needs_attention: "待处理",
     ready: "检查通过", disconnected: "连接已断开", closed: "已关闭", observed: "已观察到结果",
     dispatching: "正在提交", cancel_requested: "已请求取消",
     not_checked: "尚未检查", completed: "已完成", submitted: "已提交", uncertain: "结果待确认",
@@ -71,27 +78,81 @@
     rendered.set(key, encoded);
     return true;
   };
-  const notice = (message = "") => {
+  const notice = (message = "", kind = "") => {
+    noticeKind = kind; noticePage = currentPage;
     $("notice").textContent = message;
     $("notice").hidden = !message;
+    $("notice").className = "notice" + (kind === "bad" ? " bad" : "");
   };
 
+  let confirmation = null;
+  function finishConfirmation(accepted) {
+    if (!confirmation) return;
+    const {resolve, origin} = confirmation;
+    confirmation = null;
+    if ($("action-dialog").open) $("action-dialog").close();
+    if (origin?.isConnected && !origin.disabled) origin.focus();
+    resolve(accepted);
+  }
+  function confirmAction(message, {title = "确认操作", acceptLabel = "确认继续", cancelLabel = "取消"} = {}) {
+    if (confirmation || typeof $("action-dialog")?.showModal !== "function") return Promise.resolve(false);
+    $("action-title").textContent = title;
+    $("action-description").textContent = message;
+    $("action-confirm").textContent = acceptLabel;
+    $("action-cancel").textContent = cancelLabel;
+    return new Promise((resolve) => {
+      confirmation = {resolve, origin: document.activeElement};
+      $("action-dialog").showModal();
+      $("action-cancel").focus();
+    });
+  }
+  $("action-confirm")?.addEventListener("click", () => finishConfirmation(true));
+  $("action-cancel")?.addEventListener("click", () => finishConfirmation(false));
+  $("action-dialog")?.addEventListener("cancel", (event) => { event.preventDefault(); finishConfirmation(false); });
+  $("action-dialog")?.addEventListener("close", () => { if (!$("action-dialog").open) finishConfirmation(false); });
+
+  async function request(path, options) {
+    try { return await fetch(path, options); }
+    catch (cause) {
+      const error = new Error("连接不到本机管理器。请重新打开控制台启动器，连接恢复后刷新页面；已提交的操作请先查看原记录。");
+      error.code = "manager_unreachable";
+      error.cause = cause;
+      throw error;
+    }
+  }
+
   async function api(path, method = "GET", body = {}, extraHeaders = {}, keepalive = false) {
-    if (!token) throw new Error("控制台尚未解锁。请让 Agent 运行 rmg ui，使用返回的本地链接打开控制台。");
-    const response = await fetch("/ui/api/" + path, {
+    if (!token) throw new Error("控制台已锁定。重新打开控制台启动器，或让 Agent 提供新的本地链接。");
+    const response = await request("/ui/api/" + path, {
       method, cache: "no-store", credentials: "omit", keepalive,
       headers: {Authorization: "Bearer " + token, ...extraHeaders, ...(method === "POST" ? {"Content-Type": "application/json"} : {})},
       ...(method === "POST" ? {body: JSON.stringify(body)} : {}),
     });
     const payload = await response.json();
     if (!response.ok || !payload.ok) {
-      if (response.status === 401) throw new Error("访问凭据已失效。管理器重启后，请使用 Agent 提供的新控制台链接。");
+      if (response.status === 401) throw new Error("访问链接已失效。重新打开控制台启动器，或让 Agent 提供新链接。");
       const error = new Error(payload.error?.message || "暂时无法读取状态，请稍后重试。");
       error.code = payload.error?.code;
       error.details = payload.error?.details;
       throw error;
     }
     return payload.result;
+  }
+
+  async function download(path, body = {}) {
+    if (!token) throw new Error("控制台尚未解锁，请使用本机控制台链接重新打开。");
+    const response = await request("/ui/api/" + path, {
+      method: "POST", cache: "no-store", credentials: "omit",
+      headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      const payload = await response.json();
+      const error = new Error(payload.error?.message || "证据包导出失败，请查看任务状态后重试。");
+      error.code = payload.error?.code;
+      throw error;
+    }
+    return response.blob();
   }
 
   const bytes = (value) => typeof value !== "number" ? "尚未测量"
@@ -108,9 +169,21 @@
   }
 
   function updateMessage(value) {
-    if (typeof value === "string") return value;
     if (!value) return "";
-    return value.message || value.advice || value.code || value.reason || JSON.stringify(value);
+    const raw = typeof value === "string" ? value : value.message || value.advice || value.code || value.reason || JSON.stringify(value);
+    const code = typeof value === "string" ? value : value.code;
+    const quantity = (unit) => Number.isInteger(value.count) && value.count > 0 ? `${value.count} ${unit}` : "";
+    const blockers = {
+      active_sessions: `仍有${quantity("个")}终端会话连接中或正在打开。完成操作后，在“终端”关闭连接，再更新。`,
+      active_operations: `仍有${quantity("项")}本地操作正在执行。等待完成后再更新。`,
+      interactive_tests: `仍有${quantity("个")}测试未结束或结果待确认。先在“测试”查看并处理原记录，再更新。`,
+    };
+    if (blockers[code]) return blockers[code];
+    const explanations = {
+      "Remote helpers are unchanged. Run target inspect on a selected target before new durable jobs; query existing IDs first.": "更新本机工具不会更新远端 Helper。新建后台任务前先检查设备；已有作业请按原编号查询。",
+      "This Python installation is identified correctly; use its source update workflow or explicitly install the standalone distribution.": "当前使用 Python 或源码安装。请按对应安装方式更新，或另行安装独立版本。",
+    };
+    return explanations[raw] || raw;
   }
 
   function canRecoverUpdate(record, pending) {
@@ -142,13 +215,13 @@
       const version = typeof part === "string" ? part : part?.version;
       const fallback = name === "cli" ? installation.current_version || value.current_version : name === "daemon" ? snapshot?.server?.version : null;
       addFact(data, label, version || fallback || "尚未确认");
-      if (part?.advice) addFact(data, label + " 提示", part.advice);
+      if (part?.advice) addFact(data, label + " 提示", updateMessage(part.advice));
     }
-    if (components.helper?.advice) addFact(data, "远端 helper", components.helper.advice);
+    if (components.helper?.advice) addFact(data, "远端 Helper", updateMessage(components.helper.advice));
     facts.append(data);
     const plan = $("update-plan");
     plan.replaceChildren();
-    $("update-summary").textContent = offline ? "已使用离线安装。通过新版离线安装包更新，保留现有任务和个人配置；本机不会联网检查新版。" : updatePlan ? stateName(updatePlan.state) : "尚未检查新版。点击“检查新版”后显示目标版本与更新影响。";
+    $("update-summary").textContent = offline ? "离线安装：通过新版离线安装包更新。保留配置和任务，不联网检查。" : updatePlan ? stateName(updatePlan.state) : "尚未检查新版。";
     if (acceptedUpdate) $("update-summary").textContent = `更新 ID · ${acceptedUpdate.id} · ${stateName(acceptedUpdate.state)}${acceptedUpdate.monitor_url ? "" : " · 可继续查询此记录"}`;
     if (value.pending_recovery) {
       plan.append(el("p", `更新 ${value.pending_recovery.id} 需要恢复。${updateMessage(value.pending_recovery.advice) || "请在下方更新记录中检查影响并恢复此更新。"}`, "advice"));
@@ -157,7 +230,7 @@
     if (!updatePlan) {
       for (const blocker of value.blockers || []) plan.append(el("p", updateMessage(blocker), "advice"));
     }
-    if (offline) plan.append(el("p", "将适合本机系统的新版安装包带入当前环境并运行。安装器会检查活动、同步程序与 Skill，完成后请新开 Claude Code 会话。", "advice"));
+    if (offline) plan.append(el("p", "运行本机系统对应的新版安装包。更新结束后，新开 Claude Code 会话。", "small"));
     if (updatePlan) {
       const info = el("div", null, "update-release");
       info.append(el("h3", `${updatePlan.current_version || installation.current_version || "当前版本"} → ${updatePlan.target_version || "待确认"}`));
@@ -172,7 +245,7 @@
       for (const item of [updatePlan.advice, updatePlan.compatibility?.advice, value.advice]) {
         if (item) info.append(el("p", updateMessage(item), "small"));
       }
-      if (updatePlan.state === "ready") info.append(el("p", "安装将更新程序与托管 Skill，并在确认空闲后重启本地管理器。进度会在独立页面继续显示；完成后请开启新的 Claude 会话加载 Skill。", "advice"));
+      if (updatePlan.state === "ready") info.append(el("p", "更新程序和 Skill，并在空闲时重启管理器。完成后新开 Claude Code 会话。", "small"));
       plan.append(info);
     }
     $("install-update").hidden = updatePlan?.state !== "ready" || !updatePlan?.id;
@@ -197,8 +270,8 @@
         catch (error) { notice(error.message + " 更新 ID：" + record.id); }
       }));
       if (canRecoverUpdate(record, value.pending_recovery)) {
-        const recover = button("恢复此更新", () => {
-          if (!confirm(`确认恢复更新 ${record.id} 之前的 ${record.plan.current_version} 版本？将核对恢复记录，并可能停止和重启本地管理器。保留配置与远端任务 ID，不回退数据库或远端部署，也不重发业务命令。`)) return;
+        const recover = button("恢复此更新", async () => {
+          if (!await confirmAction(`确认恢复更新 ${record.id} 之前的 ${record.plan.current_version} 版本？将核对恢复记录，并可能停止和重启本地管理器。保留配置与远端任务 ID，不回退数据库或远端部署，也不重发业务命令。`)) return;
           runUpdateAction("recover", {update_id: record.id});
         });
         recover.disabled = updateBusy;
@@ -229,7 +302,7 @@
   async function runUpdateAction(action, body) {
     if (updateBusy) return;
     if (["check", "start"].includes(action) && (updateSnapshot?.delivery === "offline" || updateSnapshot?.latest_plan?.delivery === "offline")) {
-      notice("当前使用离线安装。请通过新版离线安装包更新，本机不会联网检查新版。");
+      notice("通过新版离线安装包更新。本机不联网检查新版。");
       return;
     }
     updateBusy = true;
@@ -243,7 +316,7 @@
       } else {
         acceptedUpdate = value;
         if (value.monitor_url) {
-          $("update-summary").textContent = "更新已受理，正在打开独立进度页…";
+          $("update-summary").textContent = "正在打开更新进度…";
           location.assign(localUpdateUrl(value.monitor_url, "/update/"));
         } else if (value.action === "unchanged") {
           notice("当前已是所选版本，无需安装。检查记录 ID：" + value.id);
@@ -268,21 +341,29 @@
     if (!changed("attention", items)) return;
     const container = $("attention");
     container.replaceChildren();
-    if (!items.length) container.append(empty("当前记录中没有需要关注的故障；远端状态以最后一次观测为准。"));
+    if (!items.length) container.append(empty("暂无待处理事项"));
     for (const item of items) {
+      const target = !item.task_id && snapshot?.targets.find((target) => target.name === item.target);
+      const checks = (target?.inspection || target?.last_check)?.checks;
+      const check = Array.isArray(checks) && checks.find((check) => ["fail", "warning", "warn"].includes(check.state) && check.message === item.message && JSON.stringify(check.diagnostic || null) === JSON.stringify(item.evidence || null));
+      const explanation = !item.task_id && diagnosticRenderer ? diagnosticRenderer.explainCheck(check || {state: "fail", message: item.message, advice: item.advice, diagnostic: item.evidence}) : item;
       const card = el("article", null, "target-card");
       const top = el("div", null, "row-top");
       top.append(el("h3", item.target || "本地任务"), badge(item.state));
-      card.append(top, el("p", item.message), el("p", stamp(item.observed_at), "small"));
+      card.append(top, el("p", explanation.message), el("p", stamp(item.observed_at), "small"));
       if (item.evidence?.stage) {
         const sent = {not_sent: "业务命令尚未发送", sent: "业务输入已经发送，请先查询原记录", unknown: "是否执行仍待确认"};
         card.append(el("p", `失败位置：${stageNames[item.evidence.stage] || item.evidence.stage} · ${sent[item.evidence.business_input] || "检查原记录"}`, "advice"));
       }
-      if (item.advice) card.append(el("p", item.advice, "advice"));
-      if (item.evidence) card.append(evidence(item.evidence));
+      if (explanation.advice) card.append(el("p", explanation.advice, "advice"));
+      if (item.evidence || explanation.message !== item.message || explanation.advice !== item.advice) {
+        const details = el("details");
+        details.append(el("summary", "技术详情", "small"), el("pre", JSON.stringify(check || item, null, 2)));
+        card.append(details);
+      }
       if (item.task_id) card.append(button("查看任务", async () => {
         if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "tasks"}));
-        selectedTask = item.task_id; renderTasks(snapshot.tasks); await refreshTask();
+        await selectTask(item.task_id);
         $("task-detail").scrollIntoView({behavior: "smooth", block: "nearest"});
       }));
       if (item.target) card.append(button("检查设备配置", () => {
@@ -290,7 +371,7 @@
       }));
       const prompt = `请使用 remote-mng 检查${item.task_id ? "任务 " + item.task_id : "设备 " + item.target}的最新状态。先读取故障阶段与证据，结果未知时查询原任务，不重发业务命令。说明修复依据并继续已授权的工作。`;
       card.append(button("复制给 Agent", async () => {
-        try { await navigator.clipboard.writeText(prompt); notice("已复制，把这段话交给当前 Agent 即可。"); }
+        try { await navigator.clipboard.writeText(prompt); notice("已复制排查请求。", "success"); }
         catch { notice(prompt); }
       }));
       container.append(card);
@@ -303,8 +384,7 @@
     container.replaceChildren();
     if ($("overview-onboarding")) $("overview-onboarding").hidden = Boolean(targets.length);
     if (!targets.length) {
-      container.append(empty("先添加一台 SSH 或 Telnet 设备，之后 Agent 和你都能使用同一份连接配置。"));
-      container.append(button("添加第一台设备", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:edit-target", {detail: null})); }));
+      container.append(empty("尚未添加设备"));
     }
     for (const target of targets) {
       const check = target.inspection || target.last_check;
@@ -317,11 +397,14 @@
         const details = el("details");
         details.append(el("summary", "查看检查结果", "small"));
         const checks = Array.isArray(check.checks) ? check.checks : Object.entries(check.checks).map(([name, value]) => ({name, ...(typeof value === "object" ? value : {message: value})}));
-        for (const item of checks) {
-          const line = el("p", `${item.label || item.name || item.code || "检查"}：${item.message || item.summary || stateName(item.state || item.status)}`, "small");
-          details.append(line);
-          if (item.advice) details.append(el("p", item.advice, "advice"));
-          if (item.diagnostic) details.append(evidence(item.diagnostic));
+        if (diagnosticRenderer) {
+          diagnosticRenderer.appendChecks(details, checks);
+          const raw = el("details"); raw.append(el("summary", "原始检查结果", "small"), el("pre", JSON.stringify(checks, null, 2))); details.append(raw);
+        } else for (const item of checks) {
+            const line = el("p", `${item.label || item.name || item.code || "检查"}：${item.message || item.summary || stateName(item.state || item.status)}`, "small");
+            details.append(line);
+            if (item.advice) details.append(el("p", item.advice, "advice"));
+            if (item.diagnostic) details.append(evidence(item.diagnostic));
         }
         card.append(details);
       }
@@ -349,13 +432,47 @@
     }
   }
 
+  const taskMatches = (task, query, state) => {
+    const groups = {active: ["running", "pending", "dispatching", "submitted", "cancel_requested"], attention: ["failed", "unknown", "needs_attention", "uncertain", "interrupted"], completed: ["succeeded", "completed", "failed", "cancelled"]};
+    return (!query || [task.title, task.id, task.target].some((value) => String(value || "").toLowerCase().includes(query)))
+      && (state === "all" || (groups[state] || []).includes(task.state));
+  };
+
+  async function selectTask(id) {
+    const page = currentPage, generation = pageGeneration;
+    if (selectedTask !== id) clearTaskLog();
+    selectedTask = id;
+    if (displayedTaskId !== id) {
+      displayedTaskId = null;
+      rendered.delete("detail");
+      $("task-title").textContent = "正在读取任务…";
+      $("task-subtitle").textContent = id;
+      $("task-detail").replaceChildren(empty("正在读取执行记录…"));
+      $("refresh-task").hidden = true;
+      $("cancel-task").hidden = true;
+    }
+    if (snapshot) renderTasks(snapshot.tasks);
+    await refreshTask();
+    if (selectedTask !== id || currentPage !== page || pageGeneration !== generation || !token) return false;
+    $("task-title")?.focus?.({preventScroll: true});
+    $("task-title")?.scrollIntoView({behavior: "smooth", block: "nearest"});
+    return true;
+  }
+
   function renderTasks(tasks) {
-    if (!changed("tasks", [tasks, selectedTask])) return;
+    const query = ($("task-search")?.value || "").trim().toLowerCase();
+    const state = $("task-state")?.value || "all";
+    if (!changed("tasks", [tasks, selectedTask, query, state])) return;
     const container = $("tasks");
     container.replaceChildren();
-    if (!tasks.length) container.append(empty("还没有任务。让 Agent 使用已配置的设备执行工作，或在“常用操作”中保存并运行命令。执行过程和结果会显示在这里。"));
-    for (const task of tasks) {
-      const row = button("", async () => { selectedTask = task.id; renderTasks(snapshot.tasks); await refreshTask(); }, "task-row" + (selectedTask === task.id ? " selected" : ""));
+    const matches = tasks.filter((task) => taskMatches(task, query, state));
+    if ($("task-filter-count")) $("task-filter-count").textContent = query || state !== "all" ? `${matches.length} / ${tasks.length} 条` : `${tasks.length} 条记录`;
+    if ($("task-clear-filters")) $("task-clear-filters").hidden = !query && state === "all";
+    if ($("task-selection-note")) $("task-selection-note").hidden = !selectedTask || matches.some((task) => task.id === selectedTask);
+    if (!tasks.length) container.append(empty("暂无任务。运行常用操作，或让 Agent 开始工作。"));
+    else if (!matches.length) container.append(empty("没有匹配的任务。试试其他关键词或清除筛选。"));
+    for (const task of matches) {
+      const row = button("", () => selectTask(task.id), "task-row" + (selectedTask === task.id ? " selected" : ""));
       row.setAttribute("aria-pressed", String(selectedTask === task.id));
       const top = el("div", null, "row-top");
       top.append(el("strong", task.title || short(task.id)), badge(task.state));
@@ -365,10 +482,31 @@
     }
   }
 
+  function renderRecentTasks(tasks) {
+    const container = $("recent-tasks");
+    if (!container || !changed("recent-tasks", tasks)) return;
+    container.replaceChildren();
+    if (!tasks.length) {
+      container.append(empty("暂无执行记录"));
+      return;
+    }
+    for (const task of tasks.slice(0, 5)) {
+      const row = button("", async () => {
+        if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "tasks"}));
+        await selectTask(task.id);
+      }, "task-row");
+      const top = el("div", null, "row-top");
+      top.append(el("strong", task.title || short(task.id)), badge(task.state));
+      row.append(top, el("p", `${task.target || "未指定设备"} · ${stamp(task.updated_at || task.created_at)}`, "small"));
+      container.append(row);
+    }
+  }
+
   function addFact(container, title, value) {
     if (value === undefined || value === null || value === "") return;
     container.append(el("dt", title), el("dd", typeof value === "object" ? JSON.stringify(value) : value));
   }
+  const sourceName = (value) => value === "developer_console" ? "控制台" : value;
 
   function logReference(resource) {
     if (!resource) return null;
@@ -382,24 +520,39 @@
     $("task-title").textContent = task.title || "任务详情";
     $("task-subtitle").textContent = task.id;
     const container = $("task-detail");
+    const sameTask = displayedTaskId === task.id;
+    const openSections = new Set(sameTask ? Array.from(container.querySelectorAll?.("details[data-disclosure]") || []).filter((item) => item.open).map((item) => item.getAttribute("data-disclosure")) : []);
+    const previousScroll = sameTask ? container.scrollTop : 0;
+    const focusedSection = sameTask && document.activeElement?.tagName === "SUMMARY" ? document.activeElement.parentElement?.getAttribute("data-disclosure") : null;
+    const disclosure = (key, ...children) => {
+      const item = el("details"); item.setAttribute("data-disclosure", key); item.open = openSections.has(key); item.append(...children); return item;
+    };
+    displayedTaskId = task.id;
     container.replaceChildren();
     const facts = el("dl", null, "facts");
     addFact(facts, "任务状态", stateName(task.state));
     addFact(facts, "目标设备", task.target);
     addFact(facts, "产物", task.artifact);
-    addFact(facts, "提交来源", task.source);
-    addFact(facts, "配置版本", task.config_revision);
     addFact(facts, "记录更新", stamp(task.updated_at));
-    addFact(facts, "步骤提交", task.sealed ? "已结束步骤提交" : "Agent 可继续添加步骤");
     container.append(facts);
+    const metadata = disclosure("metadata");
+    const metadataFacts = el("dl", null, "facts");
+    addFact(metadataFacts, "任务编号", task.id);
+    addFact(metadataFacts, "提交来源", sourceName(task.source));
+    if (task.source === "developer_console") addFact(metadataFacts, "来源标识", task.source);
+    addFact(metadataFacts, "配置版本", task.config_revision);
+    addFact(metadataFacts, "步骤提交", task.sealed ? "已结束" : "可继续添加");
+    metadata.append(el("summary", "记录信息"), metadataFacts);
+    container.append(metadata);
     if (task.plan?.length) {
-      const plan = el("details");
-      plan.append(el("summary", "预期执行计划（提交者声明）", "small"), el("p", "此处是提交时声明的计划。实际执行参数和结果以下方步骤记录为准。", "small"), el("pre", JSON.stringify(task.plan, null, 2)));
+      const plan = disclosure("plan");
+      plan.append(el("summary", "提交时的计划", "small"), el("p", "实际执行以下方步骤为准。", "small"), el("pre", JSON.stringify(task.plan, null, 2)));
       container.append(plan);
     }
-    container.append(el("p", "“步骤完成”表示工具记录的操作已完成；业务测试是否通过，需要查看测试输出与明确的成功判据。断线后的未知状态需要重新查询。", "advice"));
+    if (["unknown", "needs_attention", "uncertain"].includes(task.state)) container.append(el("p", "结果尚未确认。先查询原任务，再决定下一步。", "advice"));
     const timeline = el("ol", null, "timeline");
-    for (const step of task.steps || []) {
+    for (const [index, step] of (task.steps || []).entries()) {
+      const stepKey = "step:" + (step.id || index);
       const item = el("li", null, "step " + tone(step.state));
       const top = el("div", null, "row-top");
       top.append(el("h3", step.label || step.id), badge(step.state));
@@ -408,30 +561,29 @@
         item.append(el("p", "最后确认的状态：" + stateName(step.last_confirmed_state) + "；当前远端结果待确认。"));
       }
       if (step.error) item.append(el("pre", `${step.error.code || "错误"}: ${step.error.message || JSON.stringify(step.error)}`));
-      if (step.error?.details?.diagnostic) item.append(evidence(step.error.details.diagnostic));
+      if (step.error?.details?.diagnostic) item.append(disclosure(stepKey + ":evidence", el("summary", "故障证据与恢复建议", "small"), el("pre", JSON.stringify(step.error.details.diagnostic, null, 2))));
       const parameters = step.parameters || step.params;
       if (parameters) {
-        const plan = el("details");
+        const plan = disclosure(stepKey + ":parameters");
         plan.append(el("summary", "实际提交参数与命令", "small"), el("pre", JSON.stringify(parameters, null, 2)));
         item.append(plan);
       }
-      if (step.source) item.append(el("p", "提交来源 · " + (typeof step.source === "string" ? step.source : JSON.stringify(step.source)), "small"));
-      if (step.outcome || step.phase) item.append(el("p", `执行依据 · ${step.outcome || step.phase}。输入已发送与业务验证通过是不同状态。`, "small"));
+      if (step.source) item.append(el("p", "提交来源 · " + (typeof step.source === "string" ? sourceName(step.source) : JSON.stringify(step.source)), "small"));
+      if (step.source === "developer_console") item.append(disclosure(stepKey + ":source", el("summary", "提交来源详情", "small"), el("pre", JSON.stringify({source: step.source}, null, 2))));
+      if (step.outcome || step.phase) item.append(el("p", `执行阶段 · ${step.outcome || step.phase}`, "small"));
       const details = step.result || step.observation;
       if (details?.logs_draining || details?.result?.logs_draining) {
         const status = details.result || details;
         item.append(el("p", `脚本已退出（${status.script_exit_code ?? "待确认"}），后台进程仍占用输出管道。先核对原作业和启动脚本的输出重定向，不重复部署。`, "advice"));
       }
       if (details) {
-        const disclosure = el("details");
-        disclosure.append(el("summary", "查看操作结果", "small"), el("pre", JSON.stringify(details, null, 2)));
-        item.append(disclosure);
+        item.append(disclosure(stepKey + ":result", el("summary", "查看操作结果", "small"), el("pre", JSON.stringify(details, null, 2))));
       }
       const ref = logReference(step.resource);
-      if (ref) item.append(button("查看日志", () => chooseLog(ref, step.label || step.id)));
+      if (ref) item.append(button("查看日志", () => chooseLog(ref, `任务 ${task.id} · ${step.label || step.id}`)));
       timeline.append(item);
     }
-    container.append(timeline.children.length ? timeline : empty("任务已创建，等待 Agent 记录执行步骤。"));
+    container.append(timeline.children.length ? timeline : empty("任务已创建，等待执行步骤。"));
     const hasJob = (task.steps || []).some((step) => step.resource?.kind === "job");
     const canCancel = (task.steps || []).some((step) => step.resource?.kind === "job" && !["succeeded", "failed", "cancelled"].includes(step.state));
     $("refresh-task").hidden = !hasJob;
@@ -450,7 +602,7 @@
           full.append(el("summary", "查看完整清理计划"), el("pre", JSON.stringify(plan, null, 2)));
           cleanup.append(jobs, full);
           const apply = button("按此预览清理日志", async () => {
-            if (!confirm("这些日志清理后无法恢复。确认按当前预览清理？")) return;
+            if (!await confirmAction("这些日志清理后无法恢复。确认按当前预览清理？")) return;
             apply.disabled = true;
             try {
               const result = await api("tasks/" + encodeURIComponent(task.id) + "/cleanup", "POST", {apply: true, expected_plan: plan.plan_id});
@@ -464,6 +616,8 @@
       cleanup.append(el("p", "释放已结束作业占用的日志空间。先查看范围，再确认清理。"), preview);
       container.append(cleanup);
     }
+    container.scrollTop = previousScroll;
+    if (focusedSection) Array.from(container.querySelectorAll?.("details[data-disclosure]") || []).find((item) => item.getAttribute("data-disclosure") === focusedSection)?.querySelector("summary")?.focus({preventScroll: true});
   }
 
   function renderActivities(records, containerId, kind) {
@@ -475,13 +629,17 @@
     for (const record of visible) {
       const row = el("div", null, "activity-row");
       const info = el("div");
-      info.append(el("strong", `${record.target || "本地"} · ${record.kind || kind}`), el("p", `${short(record.id)} · ${stamp(record.updated_at || record.created_at)}`));
+      const names = {exec: "执行命令", upload: "上传", download: "下载", transfer: "文件传输", operation: "操作", session: "终端", session_step: "交互输入", job_reference: "后台任务"};
+      info.append(el("strong", `${record.target || "本地"} · ${names[record.kind || kind] || record.kind || kind}`), el("p", `${short(record.id)} · ${stamp(record.updated_at || record.created_at)}`));
       if (record.progress) {
         const p = record.progress;
         info.append(el("p", `传输进度 · ${p.completed_files ?? 0} / ${p.total_files ?? "—"} 个文件 · ${bytes(p.bytes_transferred)} / ${bytes(p.total_bytes)}`, "small"));
         if (p.path) info.append(el("p", "当前文件 · " + p.path, "small"));
       }
-      if (record.shell) info.append(el("p", "Shell · " + stateName(record.shell.state), "small"));
+      if (record.shell) info.append(el("p", record.shell.state === "unconfirmed" ? "尚未确认的 Shell" : "Shell · " + stateName(record.shell.state), "small"));
+      if (record.kind === "session_step" || record.shell?.state === "unconfirmed") {
+        const raw = el("details"); raw.append(el("summary", "记录详情", "small"), el("pre", JSON.stringify({kind: record.kind, shell: record.shell}, null, 2))); info.append(raw);
+      }
       if (record.error?.details?.diagnostic) info.append(evidence(record.error.details.diagnostic));
       const status = el("div", null, "activity-status");
       status.append(badge(record.state, record.kind === "job_reference" && record.state === "succeeded" ? "提交已记录" : undefined));
@@ -497,7 +655,13 @@
     try {
       const task = await api("tasks/" + encodeURIComponent(requested) + (remote ? "/refresh" : ""), remote ? "POST" : "GET");
       if (selectedTask === requested) renderTask(task);
-    } catch (error) { notice(error.message); }
+    } catch (error) {
+      if (selectedTask === requested && displayedTaskId !== requested) {
+        $("task-title").textContent = "无法读取任务";
+        $("task-detail").replaceChildren(empty("暂时无法读取该任务。点击刷新重试。"));
+      }
+      notice(error.message, "bad");
+    }
   }
 
   async function refreshOverview() {
@@ -505,45 +669,65 @@
     overviewBusy = true;
     try {
       snapshot = await api("overview");
-      $("connection-state").textContent = "本地管理器已连接";
+      $("connection-state").textContent = "管理器已连接";
       $("connection-dot").className = "dot online";
       $("server-version").textContent = "v" + (snapshot.server.version || "—");
-      $("last-update").textContent = "本地更新 · " + new Date().toLocaleTimeString("zh-CN", {hour12: false});
+      $("last-update").textContent = "刷新于 " + new Date().toLocaleTimeString("zh-CN", {hour12: false});
       $("count-targets").textContent = snapshot.targets.length;
-      $("count-running").textContent = snapshot.tasks.filter((task) => ["running", "pending"].includes(task.state)).length;
+      $("count-running").textContent = snapshot.tasks.filter((task) => taskMatches(task, "", "active")).length;
       $("count-attention").textContent = (snapshot.attention || []).length;
       $("count-sessions").textContent = snapshot.counts?.active_sessions ?? snapshot.sessions.filter((session) => session.state === "open").length;
-      $("task-list-scope").textContent = `显示最近 ${snapshot.tasks.length} 条任务，最多 ${snapshot.limits?.tasks || 100} 条；选择查看步骤。`;
-      $("activity-scope").textContent = `操作显示最近 ${Math.min(30, snapshot.operations.length)} / ${snapshot.counts?.operations_total ?? snapshot.operations.length} 条；会话显示最近 ${Math.min(30, snapshot.sessions.length)} / ${snapshot.counts?.sessions_total ?? snapshot.sessions.length} 条。`;
+      $("task-list-scope").textContent = `最近 ${snapshot.limits?.tasks || 100} 条内的任务`;
+      $("activity-scope").textContent = `操作 ${Math.min(30, snapshot.operations.length)} / ${snapshot.counts?.operations_total ?? snapshot.operations.length} · 会话 ${Math.min(30, snapshot.sessions.length)} / ${snapshot.counts?.sessions_total ?? snapshot.sessions.length}`;
+      if (connectionError && $("notice").textContent === connectionError) notice();
+      connectionError = "";
       renderTargets(snapshot.targets);
       renderAttention(snapshot.attention || []);
       renderTasks(snapshot.tasks);
+      renderRecentTasks(snapshot.tasks);
       renderActivities(snapshot.operations, "operations", "operation");
       renderActivities(snapshot.sessions, "sessions", "session");
       if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview", {detail: snapshot}));
       await refreshTask();
       await refreshUpdates();
     } catch (error) {
-      $("connection-state").textContent = "状态读取中断，保留上次记录";
+      $("connection-state").textContent = snapshot ? "连接中断 · 显示旧记录" : "无法连接管理器";
       $("connection-dot").className = "dot offline";
-      notice(error.message);
+      if (!snapshot) for (const id of ["targets", "attention", "tasks", "recent-tasks"]) $(id)?.replaceChildren(empty("暂时无法读取。检查管理器后点击刷新。"));
+      connectionError = error.message;
+      notice(error.message, "bad");
     } finally { overviewBusy = false; }
   }
 
+  function logDisplay() {
+    if (!logOutput) logOutput = globalThis.RmgTerminalText.createView($("log-output"));
+    return logOutput;
+  }
+  function clearTaskLog() {
+    selectedLog = null; offset = 0; logGeneration += 1;
+    if (logOutput) logOutput.reset("尚未选择此任务的输出。");
+    else $("log-output").textContent = "尚未选择此任务的输出。";
+    $("log-description").textContent = "选择此任务的步骤查看日志。";
+    $("log-note").textContent = "输入命令请到“终端”页面。";
+    $("follow-log").checked = false; $("load-log").disabled = true;
+    $("load-log").textContent = "读取下一页"; $("log-stream").value = "stdout"; $("log-stream").disabled = false;
+  }
   async function chooseLog(reference, label) {
     if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "tasks"}));
     selectedLog = reference;
     offset = 0;
     logGeneration += 1;
-    $("log-output").textContent = "";
-    $("log-description").textContent = label;
+    const generation = logGeneration;
+    logDisplay().reset();
+    const kinds = {job: "作业", operation: "操作", session: "会话"};
+    $("log-description").textContent = `${label} · ${kinds[reference.kind] || reference.kind} ${reference.job_id || reference.id}`;
     $("log-stream").value = "stdout";
     $("log-stream").disabled = reference.kind === "session";
     $("follow-log").checked = false;
     $("load-log").disabled = false;
-    $("log-note").textContent = reference.kind === "job" ? "远端日志按需读取。勾选“持续读取”后，每 3 秒查询远端；不会重启或重发任务。" : "读取本地已保存的输出。日志可能已轮转，缺失区间会明确提示。";
+    $("log-note").textContent = reference.kind === "job" ? "读取远端日志。“持续读取”每 3 秒查询一次，不会重新执行任务。" : "读取本机已保存的输出。若历史日志已清理，会标明缺失位置。";
     await loadLog();
-    $("log-output").scrollIntoView({behavior: "smooth", block: "nearest"});
+    if (generation === logGeneration && currentPage === "tasks") $("log-output").scrollIntoView({behavior: "smooth", block: "nearest"});
   }
 
   async function loadLog() {
@@ -564,12 +748,12 @@
       if (log.logs_deleted) prefix += "\n[日志已按清理计划删除；作业 ID 与退出结果仍可查询。]\n";
       if (log.log_incomplete) prefix += "\n[远端记录日志时发生存储错误；输出不完整，请勿据此判断业务成功。]\n";
       const output = $("log-output");
-      output.textContent += prefix + (log.data || "");
-      if (output.textContent.length > 600000) output.textContent = "[为保持页面响应，仅显示最近 600000 个字符。]\n" + output.textContent.slice(-600000);
+      if (prefix) logDisplay().breakStream(prefix.trim());
+      logDisplay().write(log.data || "");
       offset = log.next_offset ?? offset;
       $("load-log").textContent = log.eof ? "检查新输出" : "读取下一页";
       if ($("follow-log").checked) output.scrollTop = output.scrollHeight;
-    } catch (error) { notice(error.message); $("follow-log").checked = false; }
+    } catch (error) { if (generation === logGeneration) { notice(error.message, "bad"); $("follow-log").checked = false; } }
     finally {
       logBusy = false;
       $("load-log").disabled = !selectedLog;
@@ -583,9 +767,9 @@
     if (updatePlan?.state !== "ready" || !updatePlan.id) return;
     runUpdateAction("start", {plan_id: updatePlan.id});
   });
-  $("rollback-update").addEventListener("click", () => {
+  $("rollback-update").addEventListener("click", async () => {
     const version = updateSnapshot?.installation?.previous_version;
-    if (!version || !confirm(`确认回退到 ${version}？会在空闲时重启本地管理器，并恢复兼容的程序与托管 Skill。数据库、远端 helper 和部署内容保持当前状态。`)) return;
+    if (!version || !await confirmAction(`确认回退到 ${version}？会在空闲时重启本地管理器，并恢复兼容的程序与托管 Skill。数据库、远端 helper 和部署内容保持当前状态。`)) return;
     runUpdateAction("rollback", {version});
   });
   $("refresh-task").addEventListener("click", async () => {
@@ -594,29 +778,96 @@
     finally { $("refresh-task").disabled = false; }
   });
   $("cancel-task").addEventListener("click", async () => {
-    if (!selectedTask || !confirm("取消会请求停止本任务中仍活动的受管远端作业。它不会回滚已部署的文件，也不会终止其他终端中的程序。继续取消？")) return;
+    const taskId = selectedTask;
+    if (!taskId || $("cancel-task").disabled || !await confirmAction("取消会请求停止本任务中仍活动的受管远端作业。它不会回滚已部署的文件，也不会终止其他终端中的程序。继续取消？")) return;
+    if (selectedTask !== taskId || $("cancel-task").disabled || !token) return;
     $("cancel-task").disabled = true;
     try {
-      await api("tasks/" + encodeURIComponent(selectedTask) + "/cancel", "POST");
+      await api("tasks/" + encodeURIComponent(taskId) + "/cancel", "POST");
       await refreshOverview();
     } catch (error) { notice(error.message); }
     finally { $("cancel-task").disabled = false; }
   });
   $("load-log").addEventListener("click", loadLog);
   $("log-stream").addEventListener("change", async () => {
-    offset = 0; logGeneration += 1; $("log-output").textContent = ""; await loadLog();
+    offset = 0; logGeneration += 1; logDisplay().reset(); await loadLog();
   });
   $("logout").addEventListener("click", () => {
+    finishConfirmation(false);
     try { sessionStorage.removeItem(storageKey); } catch { /* The in-memory token is still cleared. */ }
     token = "";
     location.reload();
   });
 
-  if (typeof window !== "undefined") window.rmgDashboard = {api, notice, refreshOverview, chooseLog, hasToken: () => Boolean(token),
-    selectTask: async (id) => { selectedTask = id; if (snapshot) renderTasks(snapshot.tasks); await refreshTask(); }};
+  const resetTaskFilters = () => {
+    if ($("task-search")) $("task-search").value = "";
+    if ($("task-state")) $("task-state").value = "all";
+    if (snapshot) renderTasks(snapshot.tasks);
+  };
+  $("task-search")?.addEventListener("input", () => { if (snapshot) renderTasks(snapshot.tasks); });
+  $("task-state")?.addEventListener("change", () => { if (snapshot) renderTasks(snapshot.tasks); });
+  $("task-clear-filters")?.addEventListener("click", resetTaskFilters);
+  $("refresh-workspace")?.addEventListener("click", async () => {
+    const refresh = $("refresh-workspace");
+    refresh.disabled = true; refresh.setAttribute("aria-busy", "true");
+    try { await refreshOverview(); }
+    finally { refresh.disabled = false; refresh.removeAttribute("aria-busy"); }
+  });
+  for (const metric of document.querySelectorAll?.("[data-task-filter]") || []) {
+    metric.addEventListener("click", () => {
+      $("task-search").value = ""; $("task-state").value = metric.dataset.taskFilter;
+      if (snapshot) renderTasks(snapshot.tasks);
+    });
+  }
+  for (const metric of document.querySelectorAll?.("[data-overview-attention]") || []) {
+    metric.addEventListener("click", () => {
+      $("attention-heading")?.scrollIntoView({behavior: "smooth", block: "center"});
+      $("attention-heading")?.focus({preventScroll: true});
+    });
+  }
+  let menuOpen = false;
+  const setMenu = (open) => {
+    menuOpen = open;
+    document.querySelector?.(".shell")?.classList.toggle("navigation-open", open);
+    $("navigation-toggle")?.setAttribute("aria-expanded", String(open));
+    $("navigation-toggle")?.setAttribute("aria-label", open ? "关闭导航" : "打开导航");
+    if (open) document.querySelector?.(".workspace-nav [aria-current='page']")?.focus();
+  };
+  $("navigation-toggle")?.addEventListener("click", () => setMenu(!menuOpen));
+  document.addEventListener?.("click", (event) => {
+    if (menuOpen && event.target?.closest && !event.target.closest("#workspace-navigation, #navigation-toggle")) setMenu(false);
+  });
+  document.addEventListener?.("rmg:view-changed", (event) => {
+    const wasMenuOpen = menuOpen;
+    const nextPage = event.detail?.view || event.detail;
+    if (nextPage !== currentPage) {
+      pageGeneration += 1;
+      if (noticeKind === "success" && noticePage !== nextPage) notice();
+    }
+    currentPage = nextPage;
+    const names = {overview: "概览", devices: "设备", tasks: "任务", sessions: "终端", testing: "测试", operations: "常用操作", settings: "设置"};
+    if ($("breadcrumb-current")) $("breadcrumb-current").textContent = names[currentPage] || "概览";
+    setMenu(false);
+    if (wasMenuOpen) $("page-heading")?.focus({preventScroll: true});
+  });
+  document.addEventListener?.("keydown", (event) => {
+    if (event.key === "Escape" && menuOpen) { setMenu(false); $("navigation-toggle")?.focus(); }
+    if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || ["INPUT", "TEXTAREA", "SELECT"].includes(event.target?.tagName) || event.target?.isContentEditable) return;
+    const id = {devices: "device-search", tasks: "task-search", sessions: "session-search"}[currentPage];
+    const search = id && $(id);
+    if (search && !search.disabled) { event.preventDefault(); search.focus(); }
+  });
+
+  if (typeof window !== "undefined") window.rmgDashboard = {api, download, notice, confirm: confirmAction, refreshOverview, chooseLog, hasToken: () => Boolean(token),
+    setDiagnosticRenderer: (renderer) => {
+      diagnosticRenderer = renderer;
+      rendered.delete("attention"); rendered.delete("targets");
+      if (snapshot) { renderAttention(snapshot.attention || []); renderTargets(snapshot.targets); }
+    },
+    selectTask};
   if (!token) {
     $("connection-state").textContent = "控制台已锁定";
-    notice("请让 Agent 运行 rmg ui，使用它返回的本地链接打开控制台。链接中的访问凭据仅保留在此标签页，不会写入日志或地址栏。");
+    notice("重新打开控制台启动器，或让 Agent 提供新的本地链接。");
   } else {
     refreshOverview();
     setInterval(async () => {

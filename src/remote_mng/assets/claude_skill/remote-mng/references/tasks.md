@@ -2,6 +2,14 @@
 
 以下入口中的 `<SKILL_BASE_DIR>` 替换为加载 Skill 时的实际目录。任务 ID 表示一次用户工作，step-id 表示其中一次行动；提前分配稳定 ID，响应丢失后用它们查询。不要把反复调用原步骤当成查询，也不能换 ID 盲目重发。
 
+受管 CTP/TI 的排队、执行和证据由 [交互测试任务](testing.md) 管理，具有独立测试运行 ID。`task` 的步骤完成不能代替测试 `verdict`；测试命令不套用 `--task/--step-id`。部署步骤和测试结果分别保留其 ID，按实际证据汇总。
+
+## 续办已有工作
+
+先 `task get TASK_ID --refresh` 读取原步骤的参数、状态、结果和关联资源；ID 不明时先 `task list`。只读核对本轮所需的前置产物，例如脚本是否位于记录中的路径、包摘要或版本是否符合要求。已满足的前置步骤直接复用；缺失或失配时先查明原因，只补当前阶段必需且已获授权的部分。未知结果按原 ID 查询，不把缺少证据解释成必须重做。
+
+例如部署已完成，本轮只要求安装 helper 并启动长任务，就核对已有脚本，检查或安装 helper，再提交该长任务；不重新上传、解包或部署。命令示例和 `project inspect` 输出是可选操作，不是待执行清单。已有部署不能通过改用独立 `exec` 或新 ID 绕开原步骤；用户明确要求的新一次部署才是新工作。
+
 ## 检查和创建
 
 ```sh
@@ -81,7 +89,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json task invoke deploy-01 --step-id up
 
 已知多步骤计划可在首次创建任务时传 `--plan-file ./plan.json`，文件为 `[{"label":"...","method":"exec.start","params":{"command":"..."}}]`。计划供开发者审查，不会被自动执行，也不证明相关步骤已完成；实际行动仍使用稳定的 task/step ID。
 
-开发者在“设置 → 常用操作”保存的固定命令可由 Agent 复用：
+开发者在控制台左侧“常用操作”保存的固定命令可由 Agent 复用：
 
 ```sh
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json template list

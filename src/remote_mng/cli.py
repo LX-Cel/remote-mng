@@ -27,6 +27,7 @@ from . import __version__
 
 TERMINAL_STATES = {"succeeded", "failed", "cancelled", "unknown"}
 UPDATE_TERMINAL_STATES = {"succeeded", "failed", "rolled_back", "blocked", "interrupted", "cancelled"}
+TEST_TERMINAL_STATES = {"completed", "cancelled", "rejected", "needs_attention"}
 
 
 def _common(parser: argparse.ArgumentParser) -> None:
@@ -75,12 +76,84 @@ def _wait_option(parser: argparse.ArgumentParser) -> None:
                         help="Local wait deadline in seconds; 0 means no deadline")
 
 
+def _test_commands(groups: Any) -> None:
+    test = _sub(groups, "test", "Manage queued interactive tests with deterministic results and evidence; no remote helper")
+    commands = test.add_subparsers(dest="action", required=True)
+    simulator = _sub(commands, "simulator", "Run local SSH/Telnet test devices in a dedicated new directory until Ctrl-C")
+    simulator.add_argument("--directory", required=True,
+                           help="New isolated simulator directory; never the normal remote-mng home")
+    config = _sub(commands, "config", "Read or preview/apply the shared test device and definition configuration")
+    config_commands = config.add_subparsers(dest="config_action", required=True)
+    _sub(config_commands, "get", "Read test configuration and its revision without connecting")
+    put = _sub(config_commands, "put", "Validate a complete test configuration; default is preview only")
+    put.add_argument("--file", required=True, help="JSON configuration file; '-' reads standard input")
+    put.add_argument("--revision", required=True, help="Revision returned by test config get")
+    put.add_argument("--apply", action="store_true", help="Apply the reviewed configuration at the same revision")
+    catalog = _sub(commands, "catalog", "List test definitions, parameter contracts and device validation status")
+    catalog.add_argument("--target", help="Filter by a configured target")
+    for action, description in (
+        ("preflight", "Validate a test and parameters without connecting or sending input"),
+        ("run", "Submit one interactive test; retain request ID and returned task ID"),
+    ):
+        item = _sub(commands, action, description)
+        item.add_argument("test", help="Definition name returned by test catalog")
+        item.add_argument("--target", required=True)
+        inputs = item.add_mutually_exclusive_group()
+        inputs.add_argument("--params", help="JSON parameter object; no passwords or raw commands")
+        inputs.add_argument("--params-file", help="JSON parameter object file; '-' reads standard input")
+        if action == "run":
+            item.add_argument("--request-id", required=True, help="Stable logical request ID; reuse after a lost response")
+            item.add_argument("--expected-revision", help="Revision returned by preflight; rejects a changed plan before new submission")
+            _wait_option(item)
+    listed = _sub(commands, "list", "List recorded tests without remote polling")
+    listed.add_argument("--target")
+    listed.add_argument("--limit", type=int, default=100)
+    for action in ("status", "get"):
+        item = _sub(commands, action, "Read an existing test and completion evidence without sending input")
+        item.add_argument("id", help="Existing test task ID")
+        _wait_option(item)
+    logs = _sub(commands, "logs", "Read bounded test evidence by byte cursor; normalized is the default")
+    logs.add_argument("id")
+    logs.add_argument("--stream", choices=("normalized", "events"), default="normalized",
+                      help="Agent-readable evidence; restricted raw archives are available only in the developer console")
+    _logs(logs, stream=False)
+    cancel = _sub(commands, "cancel", "Cancel queued work or request the configured device cancellation; no blind Ctrl-C")
+    cancel.add_argument("id")
+    cancel.add_argument("--request-id", required=True, help="Stable cancellation request ID")
+    reconcile = _sub(commands, "reconcile", "Use only the configured state query to investigate an uncertain test")
+    reconcile.add_argument("id")
+    resolve = _sub(commands, "resolve", "Record explicit manual disposition and release a blocked resource; never invent PASS")
+    resolve.add_argument("id")
+    resolve.add_argument("--note", required=True, help="What was checked and why releasing this resource is authorized")
+    resolve.add_argument("--confirm", required=True, action="store_true", help="Explicitly confirm this manual resource release")
+    for action, description in (
+        ("pause", "Pause new test dispatches for a device without stopping its running TI"),
+        ("resume", "Explicitly resume a paused device queue after inspecting its state"),
+    ):
+        item = _sub(commands, action, description)
+        item.add_argument("target")
+    replay = _sub(commands, "replay", "Validate parser rules on a local transcript; sends nothing to a device")
+    replay.add_argument("test", help="Configured definition name, or the name of the proposed definition")
+    replay.add_argument("--file", required=True, help="UTF-8 transcript file; '-' reads standard input")
+    replay.add_argument("--definition-file", help="Optional proposed JSON definition; does not save configuration")
+    replay.add_argument("--run-id", help="Correlation ID present in the transcript; defaults to 'replay'")
+    report = _sub(commands, "report", "Read an evidence-backed JSON or JUnit report for an existing test")
+    report.add_argument("id")
+    report.add_argument("--format", choices=("json", "junit"), default="json")
+    report.add_argument("--output", help="Write a new local report file; existing files are never overwritten")
+    cleanup = _sub(commands, "cleanup", "Preview deletion of one finished test's archives; retain request IDs and result records")
+    cleanup.add_argument("id")
+    cleanup.add_argument("--apply", action="store_true", help="Delete only archives approved by the unchanged preview plan")
+    cleanup.add_argument("--expected-plan", help="Plan returned by the cleanup preview; required with --apply")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = ArgumentErrorParser(prog="rmg", description="Remote sessions, transfers and durable jobs for agents. Use --json for structured results.")
     _common(parser)
     parser.set_defaults(home=None, json=False, task=None, step_id=None, label=None)
     parser.add_argument("--version", action="version", version=f"remote-mng {__version__}")
     groups = parser.add_subparsers(dest="group", required=True)
+    _test_commands(groups)
 
     _sub(groups, "schema", "Describe available CLI commands and machine-result conventions without connecting")
     _sub(groups, "runtime-info", "Read installed runtime, resources and protocol compatibility without starting services")
@@ -413,6 +486,14 @@ def _read_json(path: str) -> dict[str, Any]:
     return value
 
 
+def _read_test_transcript(path: str) -> str:
+    # Universal newline conversion would change CR-overwrite terminal evidence.
+    if path == "-":
+        binary = getattr(sys.stdin, "buffer", None)
+        return binary.read().decode("utf-8-sig") if binary is not None else sys.stdin.read()
+    return Path(path).read_bytes().decode("utf-8-sig")
+
+
 def _environment(entries: list[str]) -> dict[str, str]:
     result: dict[str, str] = {}
     for entry in entries:
@@ -456,6 +537,88 @@ async def _wait_result(client: Client, result: dict[str, Any], *, method: str,
         result = await client.call(method, params)
         if task_context is not None:
             result = {**result, "_task": task_context}
+    return result
+
+
+async def _wait_test(client: Client, result: dict[str, Any], timeout: float) -> dict[str, Any]:
+    """Observe the original run only; local cancellation never cancels the TI."""
+    if not math.isfinite(timeout) or timeout < 0:
+        raise RemoteError("invalid_arguments", "--wait-timeout must be finite and non-negative")
+    task_id = result.get("id", result.get("task_id"))
+    if not task_id:
+        raise RemoteError("invalid_test_result", "Test response has no task ID; inspect test list before retrying")
+    started = time.monotonic()
+    while _state(result) not in TEST_TERMINAL_STATES:
+        if timeout and time.monotonic() - started >= timeout:
+            return {**result, "wait_timed_out": True,
+                    "message": "Local wait timed out; the test continues. Query the same task ID."}
+        await asyncio.sleep(0.2)
+        result = await client.call("test.get", {"id": task_id})
+    return result
+
+
+async def _dispatch_test(client: Client, args: argparse.Namespace) -> dict[str, Any]:
+    if args.task or args.step_id or args.label:
+        raise RemoteError("invalid_arguments", "Tests have their own persistent task IDs; omit --task/--step-id/--label")
+    if hasattr(args, "wait_timeout") and (not math.isfinite(args.wait_timeout) or args.wait_timeout < 0):
+        raise RemoteError("invalid_arguments", "--wait-timeout must be finite and non-negative")
+    if args.action == "cleanup" and args.apply and not args.expected_plan:
+        raise RemoteError("invalid_arguments", "Cleanup --apply requires the unchanged --expected-plan from a preview")
+    if args.action == "config":
+        params = {} if args.config_action == "get" else {
+            "config": _read_json(args.file), "expected_revision": args.revision, "dry_run": not args.apply}
+        return await client.call("test.config." + args.config_action, params)
+    params: dict[str, Any] = {}
+    method = "test." + args.action
+    if args.action in {"catalog", "list"}:
+        if args.target:
+            params["target"] = args.target
+        if args.action == "list":
+            params["limit"] = args.limit
+    elif args.action in {"preflight", "run"}:
+        parameters = (_read_json(args.params_file) if args.params_file else
+                      json.loads(args.params) if args.params is not None else {})
+        if not isinstance(parameters, dict):
+            raise RemoteError("invalid_arguments", "Test parameters must be a JSON object")
+        params = {"target": args.target, "test": args.test, "parameters": parameters}
+        if args.action == "run":
+            params["request_id"] = args.request_id
+            if args.expected_revision is not None:
+                params["expected_revision"] = args.expected_revision
+    elif args.action in {"pause", "resume"}:
+        params["target"] = args.target
+    elif args.action == "replay":
+        params = {"test": args.test, "text": _read_test_transcript(args.file)}
+        if args.definition_file:
+            params["definition"] = _read_json(args.definition_file)
+        if args.run_id is not None:
+            params["run_id"] = args.run_id
+    else:
+        params["id"] = args.id
+        if args.action in {"status", "get"}:
+            method = "test.get"
+        elif args.action == "logs":
+            params.update(stream=args.stream, offset=args.offset, limit=args.limit)
+        elif args.action == "cancel":
+            params["request_id"] = args.request_id
+        elif args.action == "resolve":
+            params.update(note=args.note, confirm=args.confirm)
+        elif args.action == "report":
+            params["format"] = args.format
+        elif args.action == "cleanup":
+            params.update(dry_run=not args.apply, expected_plan=args.expected_plan)
+    result = await client.call(method, params)
+    if getattr(args, "wait", False):
+        result = await _wait_test(client, result, args.wait_timeout)
+    if args.action == "report" and args.output:
+        destination = Path(args.output).expanduser().resolve()
+        payload = (result.get("content") if args.format == "junit" else
+                   json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+        if not isinstance(payload, str):
+            raise RemoteError("invalid_test_report", "Report response lacks the requested export content")
+        with destination.open("x", encoding="utf-8", newline="\n") as output:
+            output.write(payload)
+        result = {**result, "export": {"path": str(destination), "bytes": len(payload.encode("utf-8"))}}
     return result
 
 
@@ -518,6 +681,9 @@ def command_schema():
     return {"schema_version": 1, "tool_version": __version__, "cli": describe(build_parser()),
             "result_contract": {"format": "JSON with --json", "errors": {"error": {"code": "string", "message": "string", "details": "object"}},
                                 "exit_codes": {"0": "call completed; inspect state", "1": "error or failed operation", "2": "unknown result or invalid arguments", "124": "local wait timeout", "130": "local interruption"},
+                                "interactive_tests": {"submit": "Accepted/queued is not a passing test", "verdict": "not_evaluated, pass, fail or unknown",
+                                    "exit_codes": {"1": "fail, rejected or cancelled", "2": "needs_attention or unknown verdict"},
+                                    "recovery": "Keep the same request/task ID. UNKNOWN retains resource ownership; never replay a TI."},
                                 "retry": "Never replay an unknown mutation. Reuse task/step/request/job IDs and inspect existing evidence."}}
 
 
@@ -525,6 +691,11 @@ async def dispatch(args: argparse.Namespace) -> Any:
     """Dispatch one CLI invocation, retaining identifiers and output evidence."""
     if args.group == "schema":
         return command_schema()
+    if args.group == "test" and args.action == "simulator":
+        if args.task or args.step_id or args.label:
+            raise RemoteError("invalid_arguments", "The simulator is a local fixture, not a tracked remote action")
+        from .testing_simulator import run
+        return await run(args.directory)
     if args.group == "runtime-info":
         from .runtime import runtime_manifest
         return runtime_manifest()
@@ -605,6 +776,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
         return None
     no_start = args.group == "server" and args.action in {"status", "stop"}
     client = Client(home=args.home, autostart=not no_start)
+    if args.group == "test":
+        return await _dispatch_test(client, args)
     if args.group == "ui":
         result = await client.call("server.ui", {})
         if not args.no_open:
@@ -976,6 +1149,11 @@ def main(argv: list[str] | None = None) -> int:
             if result.get("wait_timed_out"):
                 return 124
             state = _state(result)
+            if args.group == "test":
+                if result.get("verdict") == "fail" or state in {"cancelled", "rejected"}:
+                    return 1
+                if result.get("verdict") == "unknown" or state == "needs_attention":
+                    return 2
             if state in {"failed", "cancelled"}:
                 return 1
             if args.group in {"update", "bootstrap"} and state in {"blocked", "interrupted"}:

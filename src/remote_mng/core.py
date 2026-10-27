@@ -74,6 +74,14 @@ class Manager:
         self.shell_commands = ShellCommands(self)
         from .console_management import ConsoleManagement
         self.console = ConsoleManagement(self)
+        from .testing import Testing
+        self.testing = Testing(self)
+        previous_guard = self.config.mutation_guard
+        def guard_target_change(name, before, after):
+            self.testing.guard_mutation(name, before, after)
+            if previous_guard:
+                previous_guard(name, before, after)
+        self.config.mutation_guard = guard_target_change
 
     def launch(self, coro):
         task = asyncio.create_task(coro)
@@ -93,6 +101,7 @@ class Manager:
     def update_readiness(self):
         """Only local ownership matters here; remote durable jobs keep running."""
         blockers = []
+        blockers.extend(self.testing.update_blockers())
         if self.sessions or self.opening:
             blockers.append({"code": "active_sessions", "count": len(self.sessions) + self.opening,
                              "ids": sorted(self.sessions)})
@@ -110,6 +119,13 @@ class Manager:
         return self.update_readiness()
 
     async def _dispatch(self, method, params=None):
+        if params is not None and not isinstance(params, dict):
+            raise RemoteError("invalid_params", "Parameters must be an object")
+        if method.startswith("test."):
+            try:
+                return await self.testing.call(method, params or {})
+            except TypeError as exc:
+                raise RemoteError("invalid_params", f"Invalid parameters for {method}") from exc
         if method in {"session.claim", "session.open"} and isinstance(params, dict) and params.get("controller", "agent") != "agent":
             raise RemoteError("developer_control_required", "Developer ownership is only granted by the local console")
         methods = {
@@ -155,10 +171,12 @@ class Manager:
         return [{"name": name, "config": config} for name, config in self.config.read().get("targets", {}).items()]
 
     async def target_inspect(self, target, directory=None):
+        self.testing.guard_target(target, "target.inspect")
         from .diagnostics import inspect_target
         return await inspect_target(self, target, directory)
 
     async def target_check(self, target):
+        self.testing.guard_target(target, "target.check")
         cfg = self.config.target(target, "check")
         if cfg["protocol"] == "ssh":
             conn = await transports.connect_ssh(cfg)
@@ -233,6 +251,7 @@ class Manager:
         return command
 
     async def exec_start(self, target, command, cwd=None, env=None, timeout=None):
+        self.testing.guard_target(target, "exec.start")
         cfg = self.config.target(target, "exec")
         if timeout is None:
             timeout = self.config.read().get("settings", {}).get("default_timeout", 30)
@@ -247,6 +266,8 @@ class Manager:
 
     async def transfer_start(self, target, local_path, remote_path, direction="upload", protocol="sftp", overwrite=False, recursive=False,
                              concurrency=1, conflict=None, resume=False):
+        if direction == "upload":
+            self.testing.guard_target(target, "transfer.start")
         cfg = self.config.target(target, "transfer")
         record = self.new_operation("transfer", target, local_path=local_path, remote_path=remote_path, direction=direction)
         self.launch(self.execute_operation(record, lambda: transports.transfer(
@@ -258,6 +279,7 @@ class Manager:
 
     async def session_open(self, target, command=None, profile=None, controller="agent", lease_seconds=None):
         developer = self._validate_controller(controller)
+        self.testing.guard_target(target, "session.open.developer" if developer else "session.open")
         lease = self._control_lease(30 if lease_seconds is None else lease_seconds) if developer else None
         if not developer and lease_seconds is not None:
             raise RemoteError("invalid_lease", "Only developer sessions use a control lease")
@@ -271,7 +293,10 @@ class Manager:
             raise RemoteError("session_limit", "Close an existing session before opening another (limit 32)")
         self.opening += 1
         try:
-            terminal = await transports.open_terminal(cfg, command=command)
+            if self.testing.is_internal():
+                terminal = await transports.open_terminal(cfg, command=command, capture_bytes=True)
+            else:
+                terminal = await transports.open_terminal(cfg, command=command)
         finally:
             self.opening -= 1
         redactor = Redactor(target_secrets(cfg))
@@ -287,6 +312,8 @@ class Manager:
         if developer:
             session.control_expires_at = time.time() + lease + spec.get("timeout", 0)
         self.sessions[id] = session
+        if getattr(terminal, "byte_encoding", None) and hasattr(terminal, "set_capture"):
+            terminal.set_capture(lambda raw, metadata: self.testing.feed_raw(id, raw, metadata))
         self._record_control(session)
         initial = getattr(terminal, "initial_output", "")
         if initial:
@@ -315,6 +342,7 @@ class Manager:
                 clean = session.redactor.feed(data)
                 if clean:
                     self.store.append(session.id, clean)
+                    self.testing.feed(session.id, clean)
                 session.changed.set()
         except asyncio.CancelledError:
             raise
@@ -325,9 +353,11 @@ class Manager:
             tail = session.redactor.feed("", final=True)
             if tail:
                 self.store.append(session.id, tail)
+                self.testing.feed(session.id, tail)
             if self.store.get(session.id)["state"] == "open":
                 self.store.update(session.id, state="disconnected")
             self.shell_commands.invalidate(session, "connection_lost")
+            self.testing.disconnected(session.id)
             self.sessions.pop(session.id, None)
             session.changed.set()
 
@@ -380,10 +410,14 @@ class Manager:
 
     async def _session_send(self, session, data, newline, sensitive, shell_owned=False):
         """Send under the session lock; invalidate observations before input."""
+        self.testing.guard_session(session.id, "write", developer=session.controller.startswith("developer:")
+                                   if isinstance(session.controller, str) else False)
         if not shell_owned:
             self.shell_commands.before_input(session)
         if sensitive:
             session.redactor.add(data)
+            if hasattr(session.terminal, "_secrets") and data not in session.terminal._secrets:
+                session.terminal._secrets.append(data)
         record = self.store.get(session.id)
         before = self.store.size(session.id)
         self.store.update(session.id, state_label="unknown",
@@ -395,12 +429,14 @@ class Manager:
         return before
 
     async def session_shell_enable(self, id, control_token, confirm_posix=False, timeout=10):
+        self.testing.guard_session(id, "shell.enable")
         task = self.launch(self.shell_commands.enable(id, control_token, confirm_posix, timeout))
         self.control_observers[task] = id
         task.add_done_callback(lambda completed: self.control_observers.pop(completed, None))
         return await asyncio.shield(task)
 
     async def session_exec(self, id, command, control_token, request_id, timeout=30, sensitive=False):
+        self.testing.guard_session(id, "exec")
         return await self.shell_commands.execute(id, command, control_token, request_id, timeout, sensitive)
 
     def session_exec_get(self, id, request_id):
@@ -646,10 +682,14 @@ class Manager:
         if not isinstance(force, bool):
             raise RemoteError("invalid_params", "force must be a boolean")
         developer = self._validate_controller(controller)
+        if not developer:
+            self.testing.guard_session(id, "claim")
         lease = self._control_lease(30 if lease_seconds is None else lease_seconds) if developer else None
         if not developer and lease_seconds is not None:
             raise RemoteError("invalid_lease", "A lease is only used for developer control")
         session = self.live_session(id)
+        if developer and force:
+            self.testing.handoff(id)
         if not developer and (session.developer_hold or (session.controller or "").startswith("developer:")):
             raise RemoteError("developer_control", "The developer must explicitly hand this session back before CLI input can resume")
         if developer and force:
@@ -718,6 +758,7 @@ class Manager:
                         "outcome": "already_disconnected", "observed_state": record["state"],
                         "remote_process_state": "unknown"}
             raise RemoteError("session_disconnected", "No live session")
+        self.testing.guard_session(id, "close", developer=(session.controller or "").startswith("developer:"))
         async with session.lock:
             session.authorize(control_token)
             self._control_event(session, "close")
@@ -742,6 +783,8 @@ class Manager:
         return {"id": id, "cols": cols, "rows": rows}
 
     async def session_leave(self, id, control_token):
+        session = self.live_session(id)
+        self.testing.guard_session(id, "leave", developer=(session.controller or "").startswith("developer:"))
         session = self.live_session(id)
         session.authorize(control_token)
         if not session.profile.get("exit"):
@@ -789,6 +832,7 @@ class Manager:
         return JobClient(self.config.target(target, "job"))
 
     async def job_install(self, target):
+        self.testing.guard_target(target, "job.install")
         return await self.jobs(target).install()
 
     async def job_health(self, target):
@@ -801,6 +845,7 @@ class Manager:
         return {"target": target, **await self.jobs(target).cleanup(job_ids, apply, expected_plan)}
 
     async def job_start(self, target, command, cwd=None, env=None, job_id=None):
+        self.testing.guard_target(target, "job.start")
         client = self.jobs(target)
         job_id = job_id or uuid.uuid4().hex
         ref = self.new_operation("job_reference", target, job_id=job_id)
@@ -890,6 +935,7 @@ class Manager:
 
     async def close(self):
         self.closing = True
+        await self.testing.close()
         for session in list(self.sessions.values()):
             await session.terminal.close()
         for task in list(self.tasks):

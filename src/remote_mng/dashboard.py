@@ -131,7 +131,9 @@ def install_dashboard(app, manager, ui_token, status_provider):
     async def static(request):
         name = request.match_info.get("asset", "index.html")
         types = {"index.html": "text/html", "app.js": "application/javascript",
-                 "console.js": "application/javascript", "style.css": "text/css"}
+                 "console.js": "application/javascript", "terminal-text.js": "application/javascript",
+                 "testing.js": "application/javascript",
+                 "style.css": "text/css"}
         if name not in types:
             raise web.HTTPNotFound()
         content = files("remote_mng").joinpath("assets", "dashboard", name).read_bytes()
@@ -316,7 +318,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         return result(await manager.dispatch(method, params))
 
     app.router.add_get("/ui/", static)
-    app.router.add_get("/ui/{asset:index.html|app.js|console.js|style.css}", static)
+    app.router.add_get("/ui/{asset:index.html|app.js|console.js|testing.js|terminal-text.js|style.css}", static)
     app.router.add_get("/ui/api/overview", overview)
     app.router.add_get("/ui/api/update", update_state)
     app.router.add_post("/ui/api/update/check", update_check)
@@ -331,3 +333,5 @@ def install_dashboard(app, manager, ui_token, status_provider):
     app.router.add_get("/ui/api/logs", logs)
     from .console_api import install_console_api
     install_console_api(app, manager)
+    from .testing_console import install_testing_console
+    install_testing_console(app, manager)

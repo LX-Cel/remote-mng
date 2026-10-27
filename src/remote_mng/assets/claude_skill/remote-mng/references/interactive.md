@@ -1,5 +1,7 @@
 # 持续交互、输出观察与控制权
 
+设备已配置受管 CTP/TI 测试时，先读 [交互测试任务](testing.md)，使用 `test` 目录与任务接口。不要用本页的原始输入绕过测试参数规则、资源占用或未知任务。下面的流程用于普通交互调试和明确授权的人工接管。
+
 先将 `<SKILL_BASE_DIR>`、`TARGET`、路径和返回值占位符替换成实际值。有明确输出判据的操作优先使用 `session step`，把稳定请求 ID、输入和等待交给工具记录；示例见 [个人任务](tasks.md)。需要单独发送控制字符或读取时继续用 `write/read/wait`，不进入需要真实 TTY 的 `session attach`。
 
 ## 打开会话与交互配置
@@ -29,7 +31,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session open TARGET --profile-file
 
 这些模式是正则表达式，只说明观察到对应文本；工具不理解应用自己的业务成功条件。配置必须来自实际程序，不假定所有会话都是 Shell，也不内置特定测试命令或端口。没有配置退出命令时，不使用 `session leave`；按应用约定通过 `write` 发送明确的退出输入。
 
-开发者也可在本地控制台的“设置 → 交互模板”保存配置。先用 `profile list --json` 或 `profile get PROFILE --json` 读取，再使用 `session open TARGET --profile PROFILE --json`。命名模板和网页使用同一份配置，不重新猜测进入、退出命令。
+开发者也可在本地控制台的“终端 → 专用前台模板”保存配置。先用 `profile list --json` 或 `profile get PROFILE --json` 读取，再使用 `session open TARGET --profile PROFILE --json`。命名模板和网页使用同一份配置，不重新猜测进入、退出命令。
 
 ## 写入后只观察本次的新输出
 

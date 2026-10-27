@@ -82,7 +82,7 @@ rmg job logs lab trial-001-deploy --stream stderr --offset NEXT_OFFSET --limit 6
 
 超时、网络断开、响应丢失、日志缺口和 unmatched 都不足以证明远端业务失败。保留 task/step/operation/job/request ID 与错误详情，先读现有记录。不要自动换 ID 重放部署或测试输入。普通终端断线后不能恢复原前台；可以分析历史，在授权范围内重新连接并识别真实状态，但不能推断原命令未执行。
 
-`task cancel` 只请求取消该任务通过 `job.start` 提交的受管 job；不终止普通 exec、终端或其他业务进程。取消请求要等远端状态确认。远端 helper 日志没有自动配额或清理，长期测试需要关注存储空间。
+`task cancel` 只请求取消该任务通过 `job.start` 提交的受管 job；不终止普通 exec、终端或其他业务进程。取消请求要等远端状态确认。当前 helper 按作业和输出流轮转日志，stdout、stderr 各自默认保留最近 16 MiB，可通过目标的 `helper_max_log_bytes` 调整；旧游标超出保留范围会返回 `gap=true`。它没有所有作业合计的容量上限，也不会自动清理历史作业。长期测试用 `helper health` 检查空间；清理明确选定的已结束作业时，先预览，再用原 `plan_id` 应用，保留作业 ID 和退出记录。
 
 ## 6. 个人配方与开发者控制台
 

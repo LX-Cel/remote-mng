@@ -1,0 +1,906 @@
+"""Durable, agent-first interactive test runs on the manager's single-reader sessions.
+
+Local durability is not a promise that a disconnected device kept running. Unknown
+runs retain their resource claims until positive evidence or explicit resolution.
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+from contextlib import contextmanager
+from contextvars import ContextVar
+import json
+import shutil
+import time
+import uuid
+import xml.etree.ElementTree as ET
+
+import regex
+
+from .config import atomic_json
+from .errors import RemoteError
+from .testing_models import (DEFAULT_SETTINGS, fingerprint, is_loopback, parameter_values,
+                             render_command, validate_config, validate_definition)
+from .testing_evidence import Archive, Normalizer, ResultParser, replay
+
+
+_INTERNAL = ContextVar("remote_mng_testing_internal", default=False)
+_LIVE = {"queued", "running", "needs_attention"}
+
+
+class Testing:
+    def __init__(self, manager):
+        self.manager = manager
+        self.db = manager.store.db
+        self.root = manager.config.home / "testing" / "runs"
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.db.execute("CREATE TABLE IF NOT EXISTS testing_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        row = self.db.execute("SELECT value FROM testing_meta WHERE key='schema'").fetchone()
+        if row and row[0] != "1":
+            raise RemoteError("testing_schema_incompatible", "This program cannot read the saved testing schema")
+        self.db.execute("INSERT OR IGNORE INTO testing_meta VALUES ('schema','1')")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS testing_runs (
+            id TEXT PRIMARY KEY, target TEXT NOT NULL, request_id TEXT NOT NULL,
+            fingerprint TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(target,request_id))""")
+        self.db.execute("CREATE TABLE IF NOT EXISTS testing_claims (resource TEXT PRIMARY KEY, run_id TEXT NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS testing_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, data TEXT NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS testing_controls (target TEXT PRIMARY KEY, data TEXT NOT NULL)")
+        self.db.commit()
+        self.sessions = {}
+        self.session_bindings = {}
+        self.retired_sessions = set()
+        self.reconciling = {}
+        self.active = {}
+        self.parsers = {}
+        self.normalizers = {}
+        self.archives = {}
+        self.raw_sources = set()
+        self.events = {}
+        self.workers = {}
+        self.scheduler = None
+        self.closed = False
+        for run in self._runs():
+            if run["state"] == "queued" and run.get("resource_held"):
+                # A crash between the local claim and RUNNING cannot have sent the
+                # command: sending intent is committed only after RUNNING.
+                self._release(run)
+            if run["state"] == "running":
+                self._change(run, "needs_attention", "local_manager_restarted", verdict="unknown")
+            if run["state"] in _LIVE:
+                self._pause(run["target"], "local_manager_restarted")
+
+    @staticmethod
+    def is_internal():
+        return _INTERNAL.get()
+
+    @contextmanager
+    def internal(self):
+        token = _INTERNAL.set(True)
+        try:
+            yield
+        finally:
+            _INTERNAL.reset(token)
+
+    def _document(self):
+        return self.manager.config.read().get("testing", {"devices": {}, "definitions": {}, "settings": DEFAULT_SETTINGS.copy()})
+
+    def config_get(self):
+        full = self.manager.config.read()
+        return {"revision": self.manager.config._revision(full), "config": copy.deepcopy(self._document()),
+                **self.snapshot()}
+
+    async def call(self, method, params=None):
+        methods = {"test.config.get": self.config_get, "test.config.put": self.configure,
+                   "test.configure": self.configure, "test.catalog": self.catalog,
+                   "test.preflight": self.preflight, "test.preview": self.preflight,
+                   "test.run": self.submit, "test.submit": self.submit, "test.list": self.list,
+                   "test.get": self.get, "test.logs": self.logs, "test.cancel": self.cancel,
+                   "test.reconcile": self.reconcile, "test.resolve": self.resolve,
+                   "test.pause": self.pause, "test.resume": self.resume,
+                   "test.replay": self.replay, "test.report": self.report, "test.cleanup": self.cleanup}
+        if method not in methods or not isinstance(params or {}, dict):
+            raise RemoteError("invalid_params", "Unknown testing method or invalid parameters")
+        try:
+            result = methods[method](**(params or {}))
+            return await result if hasattr(result, "__await__") else result
+        except TypeError as exc:
+            raise RemoteError("invalid_params", "Invalid parameters for " + method) from exc
+
+    def configure(self, config, expected_revision, dry_run=True):
+        if type(dry_run) is not bool:
+            raise RemoteError("invalid_params", "dry_run must be a boolean")
+        with self.manager.config.lock:
+            current = self.manager.config.read()
+            revision = self.manager.config._revision(current)
+            if not expected_revision or expected_revision != revision:
+                raise RemoteError("config_conflict", "Configuration changed; refresh and review before saving", {"revision": revision})
+            parsed = validate_config(config, self.manager)
+            after = {**current, "testing": parsed}
+            self.guard_config_change(current, after)
+            changed = current.get("testing") != parsed
+            if changed and not dry_run:
+                directory = self.manager.config.home / "config-backups"
+                directory.mkdir(exist_ok=True, mode=0o700)
+                atomic_json(directory / (str(time.time_ns()) + ".json"), current)
+                atomic_json(self.manager.config.path, after)
+                revision = self.manager.config._revision(after)
+            return {"revision": revision, "config": parsed, "dry_run": dry_run, "changed": changed,
+                    "diff": [] if not changed else [{"field": "testing", "before": current.get("testing"), "after": parsed}]}
+
+    def _runs(self):
+        return [json.loads(row[0]) for row in self.db.execute("SELECT data FROM testing_runs ORDER BY rowid")]
+
+    def _get(self, id):
+        row = self.db.execute("SELECT data FROM testing_runs WHERE id=?", (id,)).fetchone()
+        if row is None:
+            raise RemoteError("test_not_found", "Unknown interactive test run")
+        return json.loads(row[0])
+
+    def _save(self, run):
+        run["updated_at"] = time.time()
+        self.db.execute("UPDATE testing_runs SET data=? WHERE id=?", (json.dumps(run, ensure_ascii=False), run["id"]))
+        self.db.commit()
+        # The normal operation history and dedicated test views refer to the same ID.
+        self.manager.store.put({"id": run["id"], "kind": "test_run", "target": run["target"],
+                                "test": run["test"], "state": run["state"], "verdict": run["verdict"],
+                                "created_at": run["created_at"], "reason": run.get("reason"),
+                                "log_incomplete": run.get("log_incomplete", False)})
+        return run
+
+    def _event(self, run, event, **details):
+        value = {"time": time.time(), "event": event, "state": run["state"], "verdict": run["verdict"], **details}
+        self.db.execute("INSERT INTO testing_events(run_id,data) VALUES (?,?)", (run["id"], json.dumps(value, ensure_ascii=False)))
+        self.db.commit()
+        try:
+            size = self._archive(run).append("events", json.dumps(value, ensure_ascii=False) + "\n")
+            run.setdefault("log_sizes", {})["events"] = size
+            self._save(run)
+        except (OSError, RemoteError) as exc:
+            run["log_incomplete"] = True
+            if run["state"] not in {"cancelled", "rejected"}:
+                run.update(state="needs_attention", reason=exc.code if isinstance(exc, RemoteError) else "test_archive_write",
+                           verdict="unknown" if run.get("sent_at") else "not_evaluated", phase="unconfirmed")
+            self._save(run)
+            self._pause(run["target"], run.get("reason") or "test_log_incomplete")
+            if run["id"] in self.events:
+                self.events[run["id"]].set()
+
+    def _change(self, run, state, reason=None, **fields):
+        run.update(state=state, reason=reason, **fields)
+        self._save(run)
+        self._event(run, "state_changed", reason=reason)
+        event = self.events.get(run["id"])
+        if event:
+            event.set()
+        return run
+
+    def _archive(self, run):
+        if run["id"] not in self.archives:
+            settings = run.get("storage", DEFAULT_SETTINGS)
+            self.archives[run["id"]] = Archive(self.root, run["id"], settings["archive_max_bytes"], settings["min_free_bytes"])
+        return self.archives[run["id"]]
+
+    def _control(self, target):
+        row = self.db.execute("SELECT data FROM testing_controls WHERE target=?", (target,)).fetchone()
+        return json.loads(row[0]) if row else {"paused": False, "reason": None}
+
+    def _pause(self, target, reason):
+        self.db.execute("INSERT OR REPLACE INTO testing_controls VALUES (?,?)",
+                        (target, json.dumps({"paused": True, "reason": reason})))
+        self.db.commit()
+
+    def _resources(self, target, device=None):
+        cfg = self.manager.config.target(target)
+        device = device or self._document().get("devices", {}).get(target, {})
+        endpoint = fingerprint([cfg["protocol"], cfg["host"].lower(), cfg.get("port")])[:24]
+        return sorted(set(["target:" + target, "endpoint:" + endpoint] + ["resource:" + key for key in device.get("resources", [])]))
+
+    def _managed_device(self, target):
+        """An unlabelled alias is not permission to bypass a managed endpoint."""
+        devices = self._document().get("devices", {})
+        own = devices.get(target)
+        if own and own.get("enabled", True):
+            return own
+        resources = set(self._resources(target))
+        for name, device in devices.items():
+            if not device.get("enabled", True):
+                continue
+            try:
+                if resources & set(self._resources(name, device)):
+                    return device
+            except RemoteError:
+                continue
+        return None
+
+    def _conflicts(self, resources, excluding=None):
+        return sorted({row[0] for resource in resources
+                       for row in self.db.execute("SELECT run_id FROM testing_claims WHERE resource=?", (resource,))
+                       if row[0] != excluding})
+
+    def _claims(self, run):
+        if self._conflicts(run["resources"], run["id"]):
+            return False
+        try:
+            with self.db:
+                for resource in run["resources"]:
+                    self.db.execute("INSERT OR IGNORE INTO testing_claims VALUES (?,?)", (resource, run["id"]))
+        except Exception:
+            raise
+        run["resource_held"] = True
+        self._save(run)
+        return True
+
+    def _release(self, run):
+        self.db.execute("DELETE FROM testing_claims WHERE run_id=?", (run["id"],))
+        self.db.commit()
+        run["resource_held"] = False
+        self._save(run)
+
+    def snapshot(self):
+        runs = self._runs()
+        return {"testing": {"running": sum(item["state"] == "running" for item in runs),
+                            "queued": sum(item["state"] == "queued" for item in runs),
+                            "needs_attention": sum(item["state"] == "needs_attention" for item in runs)},
+                "controls": {row[0]: json.loads(row[1]) for row in self.db.execute("SELECT target,data FROM testing_controls")}}
+
+    def _public(self, run):
+        value = {key: copy.deepcopy(item) for key, item in run.items()
+                 if key not in {"definition", "profile_snapshot", "target_snapshot", "storage", "fingerprint"}}
+        value["control"] = self._control(run["target"])
+        value["blocked_by"] = self._conflicts(run["resources"], run["id"]) if run["state"] == "queued" else []
+        value["connection_state"] = ("connected" if run.get("session_id") in self.manager.sessions else "disconnected")
+        value["advice"] = ("Query this same run ID; do not replay the test. Verify device state before releasing resources."
+                           if run["state"] == "needs_attention" else "Execution and evidence are managed by the local daemon.")
+        return value
+
+    def get(self, id):
+        return self._public(self._get(id))
+
+    def list(self, target=None, limit=100):
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise RemoteError("invalid_params", "limit must be 1..1000")
+        return {"runs": [self._public(run) for run in reversed(self._runs()) if target is None or run["target"] == target][:limit]}
+
+    def catalog(self, target=None):
+        doc = self._document()
+        tests = [{"name": name, **definition} for name, definition in doc.get("definitions", {}).items()
+                 if target is None or target in definition.get("allowed_targets", [])]
+        devices = [{"target": name, **device, "control": self._control(name),
+                    "session_id": self.sessions.get(name),
+                    "state": "connected" if self.sessions.get(name) in self.manager.sessions else "disconnected"}
+                   for name, device in doc.get("devices", {}).items() if target is None or target == name]
+        return {"revision": self.manager.config._revision(self.manager.config.read()), "tests": tests, "devices": devices}
+
+    def preflight(self, target, test, parameters=None):
+        doc = self._document()
+        device = doc.get("devices", {}).get(target)
+        definition = doc.get("definitions", {}).get(test)
+        if not device or not definition:
+            raise RemoteError("test_not_configured", "Choose a configured testing device and test definition")
+        definition = validate_definition(definition)
+        values = parameter_values(definition, parameters if parameters is not None else {})
+        cfg = self.manager.config.target(target, "session")
+        profile = self.manager.config.profile(device["profile"])
+        blockers = []
+        if not device.get("enabled", True) or not definition["enabled"]:
+            blockers.append("disabled")
+        if target not in definition["allowed_targets"]:
+            blockers.append("target_not_allowed")
+        if definition["validation"] == "unverified":
+            blockers.append("definition_unverified")
+        if definition["validation"] == "simulator" and not is_loopback(cfg):
+            blockers.append("simulator_requires_loopback")
+        if definition["risk"] == "high":
+            blockers.append("high_risk_not_supported")
+        if not profile.get("prompt"):
+            blockers.append("missing_frontend_prompt")
+        settings = {**DEFAULT_SETTINGS, **doc.get("settings", {})}
+        if shutil.disk_usage(self.root).free < settings["min_free_bytes"]:
+            blockers.append("archive_space")
+        return {"target": target, "test": test, "parameters": values, "allowed": not blockers, "ready": not blockers,
+                "revision": self.manager.config._revision(self.manager.config.read()),
+                "blockers": blockers, "resources": self._resources(target, device),
+                "blocked_by": self._conflicts(self._resources(target, device)), "control": self._control(target),
+                "command_preview": render_command(definition["command"], values, "RUN_ID"),
+                "definition_version": fingerprint(definition), "validation": definition["validation"],
+                "notice": "Local validation only; no device connection or command has been made."}
+
+    def submit(self, target, test, parameters, request_id, expected_revision=None):
+        if not isinstance(request_id, str) or not 1 <= len(request_id) <= 200 or any(ord(c) < 32 for c in request_id):
+            raise RemoteError("invalid_request_id", "A stable request ID of 1..200 characters is required")
+        existing = self.db.execute("SELECT id FROM testing_runs WHERE target=? AND request_id=?", (target, request_id)).fetchone()
+        if existing:
+            run = self._get(existing[0])
+            values = parameter_values(run["definition"], parameters if parameters is not None else {})
+            if run["test"] != test or run["parameters"] != values:
+                raise RemoteError("request_conflict", "This request ID already describes a different test or parameters", {"id": run["id"]})
+            # A changed catalog must not turn retrying an old ID into executing new code.
+            return self._public(run)
+        if expected_revision is not None and expected_revision != self.manager.config._revision(self.manager.config.read()):
+            raise RemoteError("config_conflict", "Configuration changed after preview; preview the test again")
+        preview = self.preflight(target, test, parameters)
+        if not preview["allowed"]:
+            raise RemoteError("test_not_allowed", "The test is not approved for this device", preview)
+        doc = self._document()
+        storage = {**DEFAULT_SETTINGS, **doc.get("settings", {})}
+        if sum(run["state"] == "queued" for run in self._runs()) >= storage["max_queue"]:
+            raise RemoteError("test_queue_full", "The pending test queue is full")
+        definition = validate_definition(doc["definitions"][test])
+        id = uuid.uuid4().hex
+        run = {"id": id, "target": target, "test": test, "request_id": request_id,
+               "parameters": preview["parameters"], "definition": definition,
+               "definition_version": preview["definition_version"], "parser_version": definition["parser_version"],
+               "validation": definition["validation"], "profile_snapshot": self.manager.config.profile(doc["devices"][target]["profile"]),
+               "target_snapshot": fingerprint(self.manager.config.target(target)), "resources": preview["resources"],
+               "state": "queued", "verdict": "not_evaluated", "phase": "accepted", "resource_held": False,
+               "created_at": time.time(), "storage": storage, "log_incomplete": False, "evidence": [], "metrics": {},
+               "raw_capture": {"source": "not_started", "lossless": False}}
+        run["fingerprint"] = fingerprint([target, test, run["parameters"], run["definition_version"]])
+        self.db.execute("INSERT INTO testing_runs VALUES (?,?,?,?,?)", (id, target, request_id, run["fingerprint"], json.dumps(run)))
+        self.db.commit()
+        self._save(run)
+        self._event(run, "accepted")
+        self._kick()
+        return self._public(run)
+
+    def _kick(self):
+        if self.closed or (self.scheduler and not self.scheduler.done()):
+            return
+        self.scheduler = self.manager.launch(self._schedule())
+
+    async def _schedule(self):
+        await asyncio.sleep(0)
+        for run in self._runs():
+            if self.closed:
+                break
+            if run["state"] != "queued" or self._control(run["target"])["paused"] or self._conflicts(run["resources"]):
+                continue
+            if run["id"] in self.workers:
+                continue
+            if not self._claims(run):
+                continue
+            self._change(run, "running", phase="preparing", started_at=time.time())
+            if run.get("log_incomplete"):
+                continue
+            task = self.manager.launch(self._execute(run["id"]))
+            self.workers[run["id"]] = task
+            def done(completed, id=run["id"]):
+                self.workers.pop(id, None)
+                self._kick()
+            task.add_done_callback(done)
+
+    async def _session(self, run, reconnect=False):
+        id = self.sessions.get(run["target"])
+        if id in self.manager.sessions and not reconnect:
+            session = self.manager.sessions[id]
+            if session.developer_hold:
+                raise RemoteError("developer_control", "The developer must return control and explicitly resume tests")
+            if id in self.retired_sessions:
+                raise RemoteError("test_reconnect_required", "Close the resolved unknown frontend explicitly before starting another test", {"session_id": id})
+            binding = self.session_bindings.get(id)
+            expected = [run["target_snapshot"], fingerprint(run["profile_snapshot"])]
+            if binding == expected:
+                if not session.token:
+                    with self.internal():
+                        await self.manager.session_claim(session.id)
+                return session
+            # An idle cache must not silently apply a new definition to an old frontend.
+            if id in self.active:
+                raise RemoteError("test_configuration_changed", "The active frontend uses a different configuration")
+            with self.internal():
+                await self.manager.session_close(id, session.token)
+            self.sessions = {key: value for key, value in self.sessions.items() if value != id}
+        if run["target_snapshot"] != fingerprint(self.manager.config.target(run["target"])):
+            raise RemoteError("test_configuration_changed", "Target configuration changed since submission")
+        # A second name for the same endpoint is not a second physical device.
+        for sid, session in list(self.manager.sessions.items()):
+            record = self.manager.store.get(sid)
+            try:
+                shared = bool(set(self._resources(record["target"])) & set(run["resources"]))
+            except RemoteError:
+                shared = record.get("target") == run["target"]
+            if not shared or sid == id:
+                continue
+            owned = sid in self.sessions.values()
+            binding = self.session_bindings.get(sid)
+            if owned and not session.developer_hold and sid not in self.active and sid not in self.retired_sessions:
+                if binding == [run["target_snapshot"], fingerprint(run["profile_snapshot"])]:
+                    if not session.token:
+                        with self.internal():
+                            await self.manager.session_claim(session.id)
+                    self.sessions[run["target"]] = sid
+                    return session
+                endpoint_overlap = ({key for key in self._resources(record["target"]) if key.startswith("endpoint:")}
+                                    & {key for key in run["resources"] if key.startswith("endpoint:")})
+                if endpoint_overlap:
+                    with self.internal():
+                        await self.manager.session_close(sid, session.token)
+                    self.sessions = {key: value for key, value in self.sessions.items() if value != sid}
+                # An idle managed connection to another endpoint is not active work
+                # on the shared hardware; the resource claim already serializes it.
+                continue
+            raise RemoteError("test_existing_session", "Close or explicitly hand over the existing device terminal before testing")
+        with self.internal():
+            opened = await self.manager.session_open(run["target"], profile=run["profile_snapshot"])
+        session = self.manager.sessions[opened["id"]]
+        observed = opened.get("profile_observation")
+        if observed is not None and not observed.get("matched"):
+            raise RemoteError("test_frontend_not_ready", "The configured application frontend was not observed")
+        if not run["profile_snapshot"].get("enter"):
+            observed = await self.manager.session_wait(session.id, run["profile_snapshot"]["prompt"], offset=0,
+                                                       timeout=run["profile_snapshot"].get("timeout", 15), regex=True)
+            if not observed.get("matched"):
+                raise RemoteError("test_frontend_not_ready", "The application frontend is not ready")
+        self.sessions[run["target"]] = session.id
+        self.session_bindings[session.id] = [run["target_snapshot"], fingerprint(run["profile_snapshot"])]
+        return session
+
+    def _bind(self, run, session, restore=False):
+        new_stream = run.get("session_id") != session.id
+        self.active[session.id] = run["id"]
+        run["session_id"] = session.id
+        parser = self.parsers.get(run["id"])
+        if parser is None:
+            parser = ResultParser(run["definition"], run["id"])
+            if restore:
+                parser.started = run.get("device_started", False)
+                parser.remote_id = run.get("remote_id")
+                parser.evidence = list(run.get("evidence", []))
+                parser.metrics = dict(run.get("metrics", {}))
+                parser.cancel_requested = bool(run.get("cancel_request"))
+            self.parsers[run["id"]] = parser
+        if not restore or new_stream or run["id"] not in self.normalizers:
+            self.normalizers[run["id"]] = Normalizer()
+        self.events.setdefault(run["id"], asyncio.Event())
+        self._save(run)
+
+    async def _execute(self, id):
+        attempted = False
+        try:
+            run = self._get(id)
+            session = await self._session(run)
+            self._bind(run, session)
+            command = render_command(run["definition"]["command"], run["parameters"], id)
+            run.update(command=command, phase="sending", sent_at=time.time())
+            self._save(run)  # Durable intent precedes the write: never infer safe replay after this point.
+            self._event(run, "send_intent")
+            if run.get("log_incomplete"):
+                return
+            attempted = True
+            with self.internal():
+                sent = await self.manager.session_write(session.id, command, session.token, newline=True)
+            run = self._get(id)
+            run.update(written=True, phase="observing", session_cursor=sent["cursor"])
+            self._save(run)
+            deadline = time.monotonic() + run["definition"]["timeout_seconds"]
+            next_query = time.monotonic() + run["definition"].get("poll_interval_seconds", 5)
+            while not self.closed:
+                run = self._get(id)
+                parser = self.parsers[id]
+                if parser.result is not None:
+                    await self._settle(run, session)
+                    return
+                if run["state"] != "running":
+                    return
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._change(run, "needs_attention", "test_timeout", verdict="unknown", phase="unconfirmed")
+                    return
+                interval = run["definition"].get("poll_interval_seconds", 5)
+                polling = run["definition"]["mode"] == "async" and run["definition"].get("query_command") and parser.started
+                if polling and time.monotonic() >= next_query:
+                    query = render_command(run["definition"]["query_command"], run["parameters"], id, parser.remote_id)
+                    self._event(run, "automatic_read_only_query")
+                    if run.get("log_incomplete"):
+                        self._change(run, "needs_attention", "test_log_incomplete", verdict="unknown")
+                        return
+                    with self.internal():
+                        await self.manager.session_write(session.id, query, session.token, newline=True)
+                    next_query = time.monotonic() + interval
+                self.events[id].clear()
+                try:
+                    await asyncio.wait_for(self.events[id].wait(), min(remaining, max(.01, next_query - time.monotonic()) if polling else 5))
+                except TimeoutError:
+                    pass
+        except asyncio.CancelledError:
+            if not self.closed:
+                run = self._get(id)
+                self._change(run, "needs_attention", "observation_cancelled", verdict="unknown" if attempted else "not_evaluated")
+            raise
+        except Exception as exc:
+            run = self._get(id)
+            code = exc.code if isinstance(exc, RemoteError) else "test_execution_error"
+            self._change(run, "needs_attention", code, verdict="unknown" if attempted else "not_evaluated", phase="unconfirmed")
+
+    def _ready(self, run):
+        normalizer = self.normalizers.get(run["id"])
+        if normalizer is None:
+            return False
+        try:
+            return bool(regex.search(run["profile_snapshot"]["prompt"], normalizer.tail(), timeout=0.02))
+        except (regex.error, TimeoutError):
+            return False
+
+    async def _settle(self, run, session):
+        parser = self.parsers[run["id"]]
+        deadline = time.monotonic() + run["profile_snapshot"].get("timeout", 15)
+        # Sync commands must return the frontend after the result; async commands may
+        # have returned it before their separately correlated completion event.
+        while run["definition"]["mode"] == "sync" and not self._ready(run):
+            if session.id not in self.manager.sessions or time.monotonic() >= deadline:
+                self._change(self._get(run["id"]), "needs_attention", "test_frontend_not_ready",
+                             verdict=parser.result if parser.result in {"pass", "fail"} else "unknown")
+                return
+            self.events[run["id"]].clear()
+            try:
+                await asyncio.wait_for(self.events[run["id"]].wait(), min(1, max(0.01, deadline - time.monotonic())))
+            except TimeoutError:
+                pass
+        current = self._get(run["id"])
+        if current.get("reason") in {"developer_handoff", "test_archive_write", "test_archive_quota"}:
+            return
+        if current.get("log_incomplete"):
+            self._change(current, "needs_attention", "test_log_incomplete", verdict="unknown")
+            return
+        final = "cancelled" if parser.result == "cancelled" else "completed"
+        current.update(evidence=parser.evidence, metrics=parser.metrics, phase="finished", finished_at=time.time())
+        self._change(current, final, verdict="not_evaluated" if final == "cancelled" else parser.result)
+        if current.get("log_incomplete"):
+            self._change(current, "needs_attention", "test_log_incomplete", verdict="unknown")
+            return
+        self._release(current)
+        self.active.pop(session.id, None)
+        self._kick()
+
+    def feed_raw(self, id, data, metadata=None):
+        run_id = self.active.get(id)
+        if not run_id or not data:
+            return
+        run = self._get(run_id)
+        self.raw_sources.add(run_id)
+        try:
+            self._archive(run).append("raw", data)
+            run.setdefault("log_sizes", {})["raw"] = self._archive(run).size("raw")
+            if run.get("raw_capture") != metadata:
+                run["raw_capture"] = metadata or {"source": "terminal_application_bytes", "lossless": False}
+            self._save(run)
+        except (OSError, RemoteError) as exc:
+            self._evidence_error(run, exc)
+
+    def feed(self, id, text, raw=None):
+        run_id = self.active.get(id)
+        if not run_id or not text:
+            return
+        run = self._get(run_id)
+        archive = self._archive(run)
+        try:
+            normalized_start = archive.size("normalized")
+            raw_start = run.get("last_mapped_raw_offset", 0)
+            if raw is not None:
+                self.feed_raw(id, raw, {"source": "terminal_application_bytes", "lossless": False})
+            elif run_id not in self.raw_sources:
+                archive.append("raw", text)
+                run["raw_capture"] = {"source": "redacted_utf8_transcript", "lossless": False,
+                                      "notice": "This transport does not expose original application bytes"}
+            parser = self.parsers[run_id]
+            parse_allowed = run["state"] == "running" or (run["state"] == "needs_attention" and run.get("reason") in {
+                "test_timeout", "connection_lost", "local_manager_restarted", "local_manager_stopped",
+                "test_frontend_not_ready", "test_cancel_uncertain"})
+            for line in self.normalizers[run_id].feed(text):
+                start = archive.size("normalized")
+                end = archive.append("normalized", line)
+                event = parser.line(line, start, end) if parse_allowed and not run.get("log_incomplete") else None
+                if event:
+                    run.update(device_started=parser.started, remote_id=parser.remote_id,
+                               evidence=parser.evidence, metrics=parser.metrics)
+                    self._event(run, "device_" + event)
+            run["last_output_at"] = time.time()
+            run["metrics"] = parser.metrics
+            normalized_end = archive.size("normalized")
+            raw_end = archive.size("raw")
+            run.setdefault("log_sizes", {}).update(raw=raw_end, normalized=normalized_end)
+            if normalized_end > normalized_start:
+                self._event(run, "capture_range", raw_start=raw_start, raw_end=raw_end,
+                            normalized_start=normalized_start, normalized_end=normalized_end,
+                            mapping="coarse_capture_interval_not_byte_equivalence")
+                run["last_mapped_raw_offset"] = raw_end
+            self._save(run)
+            self.events[run_id].set()
+            if parser.result is not None and run_id not in self.workers and parse_allowed:
+                session = self.manager.sessions.get(id)
+                if session:
+                    task = self.manager.launch(self._settle(run, session))
+                    self.workers[run_id] = task
+                    def done(completed, rid=run_id):
+                        self.workers.pop(rid, None)
+                        self._kick()
+                    task.add_done_callback(done)
+        except (OSError, RemoteError) as exc:
+            self._evidence_error(run, exc)
+
+    def _evidence_error(self, run, exc):
+        code = exc.code if isinstance(exc, RemoteError) else "test_archive_write"
+        run["log_incomplete"] = True
+        self._change(run, "needs_attention", code, verdict="unknown")
+        self._pause(run["target"], code)
+
+    def disconnected(self, id, reason="connection_lost"):
+        run_id = self.active.get(id)
+        if not run_id:
+            return
+        run = self._get(run_id)
+        if run["state"] in {"running", "needs_attention"}:
+            self._change(run, "needs_attention", reason, verdict="unknown")
+
+    def handoff(self, id):
+        try:
+            target = self.manager.store.get(id).get("target")
+            if target in self._document().get("devices", {}):
+                self._pause(target, "developer_handoff")
+        except RemoteError:
+            pass
+        run_id = self.active.get(id)
+        if run_id:
+            run = self._get(run_id)
+            self._pause(run["target"], "developer_handoff")
+            self._change(run, "needs_attention", "developer_handoff", verdict="unknown", manually_intervened=True)
+
+    def guard_target(self, target, action):
+        if self.is_internal():
+            return
+        device = self._managed_device(target)
+        resources = self._resources(target, device)
+        busy = self._conflicts(resources)
+        if busy and action not in {"job.status", "job.logs", "job.list", "read", "download"}:
+            raise RemoteError("test_resource_busy", "A test owns this device; inspect or resolve it before another operation", {"runs": busy})
+        if not device or not device.get("enabled", True):
+            return
+        if action == "session.open.developer":
+            return
+        if action in {"exec", "exec.start", "session", "session.open", "job", "job.start", "job.install", "transfer.start", "upload"}:
+            raise RemoteError("test_managed_target", "Use the approved interactive test interface for this device")
+
+    def guard_session(self, id, action, developer=False):
+        if self.is_internal():
+            return
+        record = self.manager.store.get(id)
+        device = self._managed_device(record.get("target"))
+        if action in {"read", "wait", "resize", "session.read", "session.wait", "session.resize"}:
+            return
+        busy = self._conflicts(self._resources(record["target"], device))
+        if busy and not (developer and id in self.active and action not in {"close", "leave", "session.close", "session.leave"}):
+            raise RemoteError("test_resource_busy", "An unresolved test still owns this frontend", {"runs": busy})
+        if not device or not device.get("enabled", True):
+            return
+        if developer and action not in {"close", "leave", "session.close", "session.leave"}:
+            return
+        if busy:
+            raise RemoteError("test_resource_busy", "An unresolved test still owns this frontend", {"runs": busy})
+        if developer:
+            return
+        raise RemoteError("test_managed_session", "Use the test interface; developer takeover is available in the console")
+
+    def guard_mutation(self, target, before, after):
+        if before == after:
+            return
+        active = [run["id"] for run in self._runs() if run["target"] == target and (run["state"] in _LIVE or run.get("resource_held"))]
+        if before is not None:
+            try:
+                active = sorted(set(active) | set(self._conflicts(self._resources(target))))
+            except RemoteError:
+                pass
+        if active:
+            raise RemoteError("test_configuration_busy", "Pending or unresolved tests still reference this target", {"runs": active})
+
+    def guard_config_change(self, before, after):
+        if before.get("testing") == after.get("testing") and before.get("profiles") == after.get("profiles"):
+            return
+        active = [run["id"] for run in self._runs() if run["state"] in _LIVE or run.get("resource_held")]
+        if active:
+            raise RemoteError("test_configuration_busy", "Resolve or cancel pending tests before changing test definitions or profiles", {"runs": active})
+
+    def update_blockers(self):
+        runs = [run["id"] for run in self._runs() if run["state"] in {"queued", "running"} or run.get("resource_held")]
+        return [{"code": "interactive_tests", "ids": runs, "count": len(runs)}] if runs else []
+
+    def pause(self, target):
+        if target not in self._document().get("devices", {}):
+            raise RemoteError("test_not_configured", "Unknown testing device")
+        self._pause(target, "explicit_pause")
+        return {"target": target, **self._control(target)}
+
+    def resume(self, target):
+        if target not in self._document().get("devices", {}):
+            raise RemoteError("test_not_configured", "Unknown testing device")
+        id = self.sessions.get(target)
+        if id in self.manager.sessions and self.manager.sessions[id].developer_hold:
+            raise RemoteError("developer_control", "Return terminal control in the console before resuming tests")
+        if id in self.manager.sessions and id in self.retired_sessions:
+            raise RemoteError("test_reconnect_required", "Close the resolved unknown frontend explicitly before resuming", {"session_id": id})
+        conflicts = self._conflicts(self._resources(target))
+        if any(self._get(id)["state"] == "needs_attention" for id in conflicts):
+            raise RemoteError("test_resource_busy", "Resolve the unknown test before resuming its queue", {"runs": conflicts})
+        self.db.execute("INSERT OR REPLACE INTO testing_controls VALUES (?,?)", (target, json.dumps({"paused": False, "reason": None})))
+        self.db.commit()
+        self._kick()
+        return {"target": target, **self._control(target)}
+
+    async def cancel(self, id, request_id):
+        run = self._get(id)
+        if not isinstance(request_id, str) or not 1 <= len(request_id) <= 200:
+            raise RemoteError("invalid_request_id", "A stable cancellation request ID is required")
+        if run["state"] == "queued":
+            self._change(run, "cancelled", "cancelled_before_send", verdict="not_evaluated", finished_at=time.time())
+            self._release(run)
+            self._kick()
+            return self._public(run)
+        if run["state"] in {"completed", "cancelled", "rejected"}:
+            return self._public(run)
+        if run.get("cancel_request"):
+            if run["cancel_request"] != request_id:
+                raise RemoteError("test_cancel_pending", "A cancel request was already sent; inspect its acknowledgement")
+            return self._public(run)
+        definition = run["definition"]
+        if not definition.get("cancel_command"):
+            raise RemoteError("test_cancel_unsupported", "No verified device cancellation command is configured; inspect or take over manually")
+        session = self.manager.sessions.get(run.get("session_id"))
+        if session is None or session.developer_hold:
+            raise RemoteError("test_cancel_unavailable", "Cancellation needs the original live frontend under automatic control")
+        command = render_command(definition["cancel_command"], run["parameters"], id, run.get("remote_id"))
+        run.update(cancel_request=request_id, cancel_requested_at=time.time())
+        self._save(run)
+        self.parsers[id].cancel_requested = True
+        self._event(run, "cancel_requested")
+        try:
+            with self.internal():
+                await self.manager.session_write(session.id, command, session.token, newline=True)
+        except Exception:
+            self._change(self._get(id), "needs_attention", "test_cancel_uncertain", verdict="unknown")
+            raise
+        return self.get(id)
+
+    async def reconcile(self, id):
+        task = self.reconciling.get(id)
+        if task is None or task.done():
+            task = self.manager.launch(self._reconcile(id))
+            self.reconciling[id] = task
+            task.add_done_callback(lambda complete: self.reconciling.pop(id, None))
+        return await asyncio.shield(task)
+
+    async def _reconcile(self, id):
+        run = self._get(id)
+        if run["state"] in {"completed", "cancelled", "rejected"}:
+            return self._public(run)
+        if run["state"] == "queued":
+            raise RemoteError("test_not_started", "This test has not been dispatched")
+        definition = run["definition"]
+        if not definition.get("query_command"):
+            raise RemoteError("test_reconcile_unsupported", "This definition has no verified read-only status query")
+        if run.get("manually_intervened") or run.get("log_incomplete"):
+            raise RemoteError("test_manual_resolution_required", "Intervened or incomplete evidence needs explicit developer resolution")
+        session = await self._session(run, reconnect=run.get("session_id") not in self.manager.sessions)
+        self._bind(run, session, restore=True)
+        command = render_command(definition["query_command"], run["parameters"], id, run.get("remote_id"))
+        self._event(run, "read_only_reconcile")
+        with self.internal():
+            await self.manager.session_write(session.id, command, session.token, newline=True)
+        return self.get(id)
+
+    def resolve(self, id, note, confirm=False):
+        if confirm is not True or not isinstance(note, str) or not note.strip() or len(note) > 2000:
+            raise RemoteError("test_resolution_required", "Explicit confirmation and a short reason are required to release device ownership")
+        run = self._get(id)
+        if run["state"] == "queued":
+            raise RemoteError("test_not_started", "Cancel an unsent queued test instead")
+        if run["state"] == "running":
+            raise RemoteError("test_still_running", "Pause or take over the run and verify device state before resolving it")
+        if run["state"] != "needs_attention":
+            return self._public(run)
+        from .redact import Redactor, target_secrets
+        note = Redactor(target_secrets(self.manager.config.target(run["target"]))).clean(note)
+        self._release(run)
+        run.update(resolved_at=time.time(), resolution_note=note, phase="resolved", finished_at=time.time())
+        self._change(run, "completed", "manually_released", verdict="unknown")
+        self.active.pop(run.get("session_id"), None)
+        if run.get("session_id"):
+            self.retired_sessions.add(run["session_id"])
+        # Keep a live frontend discoverable so the developer can inspect/close it;
+        # explicit resume is still required and never repeats the old command.
+        self._pause(run["target"], "resolution_requires_resume")
+        return self._public(run)
+
+    def logs(self, id, stream="normalized", offset=0, limit=65536):
+        run = self._get(id)
+        if run.get("archive_cleaned"):
+            raise RemoteError("test_evidence_removed", "This archive was explicitly cleaned; the result and request ID are still retained",
+                              {"id": id, "cleaned_at": run.get("archive_cleaned_at"), "log_incomplete": True})
+        if stream == "raw":
+            from .core import REQUEST_SOURCE
+            if REQUEST_SOURCE.get() != "developer_console":
+                raise RemoteError("raw_access_denied", "Use the developer console to inspect restricted raw evidence; agents receive normalized logs")
+        result = self._archive(run).read(stream, offset, limit, expected_size=run.get("log_sizes", {}).get(stream))
+        result.update(id=id, log_incomplete=run.get("log_incomplete", False), raw_capture=run["raw_capture"])
+        return result
+
+    def replay(self, test=None, text="", definition=None, run_id="replay"):
+        if definition is None:
+            definition = self._document().get("definitions", {}).get(test)
+        if definition is None:
+            raise RemoteError("test_not_configured", "Choose a test or provide a draft definition")
+        if not isinstance(run_id, str) or not 1 <= len(run_id) <= 128:
+            raise RemoteError("invalid_params", "A short replay run ID is required")
+        return replay(validate_definition(definition), text, run_id)
+
+    def report(self, id, format="json"):
+        run = self._get(id)
+        if format not in {"json", "junit"}:
+            raise RemoteError("invalid_format", "Report format must be json or junit")
+        events = [json.loads(row[0]) for row in self.db.execute("SELECT data FROM testing_events WHERE run_id=? ORDER BY seq", (id,))]
+        comparable = [item for item in self._runs() if item["id"] != id and item["test"] == run["test"]
+                      and item["definition_version"] == run["definition_version"] and item["parameters"] == run["parameters"]
+                      and item["target"] == run["target"] and item["state"] == "completed"][-20:]
+        report = {"run": self._public(run), "events": events, "evidence": run["evidence"], "metrics": run["metrics"],
+                  "comparison": [{"id": item["id"], "verdict": item["verdict"], "metrics": item["metrics"], "created_at": item["created_at"]}
+                                 for item in comparable],
+                  "archive": run.get("archive_manifest", []) if run.get("archive_cleaned") else self._archive(run).manifest(),
+                  "guarantee": "Local evidence only; no guarantee of remote survival or missing-output recovery after disconnect"}
+        base = {"id": id, "state": run["state"], "verdict": run["verdict"], "format": format}
+        if format == "json":
+            return {**base, "report": report}
+        root = ET.Element("testsuite", name="remote-mng", tests="1", failures="1" if run["verdict"] == "fail" else "0",
+                          errors="1" if run["verdict"] not in {"pass", "fail"} else "0")
+        case = ET.SubElement(root, "testcase", name=run["test"], classname=run["target"],
+                             time=str(max(0, run.get("finished_at", time.time()) - run.get("started_at", run["created_at"]))))
+        if run["verdict"] == "fail":
+            ET.SubElement(case, "failure", message="Device reported a verified failed test")
+        elif run["verdict"] != "pass":
+            ET.SubElement(case, "error", message=run.get("reason") or "Test has no confirmed result")
+        ET.SubElement(case, "system-out").text = json.dumps({"id": id, "evidence": run["evidence"], "log_incomplete": run["log_incomplete"]})
+        return {**base, "content": ET.tostring(root, encoding="unicode")}
+
+    def cleanup(self, id, dry_run=True, expected_plan=None):
+        if type(dry_run) is not bool:
+            raise RemoteError("invalid_params", "dry_run must be a boolean")
+        run = self._get(id)
+        if run["state"] not in {"completed", "cancelled", "rejected"} or run.get("resource_held"):
+            raise RemoteError("test_cleanup_active", "Export and resolve the test before cleaning its evidence")
+        archive = self._archive(run)
+        # All names are generated by this module; never follow caller paths or symlinks.
+        root = self.root.resolve()
+        if archive.path.is_symlink() or archive.path.resolve().parent != root:
+            raise RemoteError("test_cleanup_path", "Archive path is not a private test directory")
+        children = list(archive.path.iterdir())
+        if any(item.is_symlink() or not item.is_file() or not regex.fullmatch(r"(?:raw|normalized|events)\.\d{8}\.bin", item.name)
+               for item in children):
+            raise RemoteError("test_cleanup_path", "The archive contains unexpected files; no files were removed")
+        manifest = archive.manifest()
+        plan = fingerprint([id, run["state"], run.get("resource_held"), manifest])
+        value = {"id": id, "dry_run": dry_run, "plan": plan, "expected_plan": plan,
+                 "files": manifest, "bytes": sum(item["size"] for item in manifest),
+                 "retained": ["request_id", "test_result", "evidence_hashes", "audit_events"]}
+        if dry_run:
+            return value
+        if not expected_plan or expected_plan != plan:
+            raise RemoteError("test_cleanup_conflict", "Preview the current archive and apply its exact cleanup plan")
+        if run.get("archive_cleaned"):
+            return {**value, "cleaned": True}
+        # Commit the tombstone before deleting. A crash cannot present partial evidence as complete.
+        run.update(archive_cleaned=True, archive_cleaned_at=time.time(), archive_manifest=manifest)
+        self._save(run)
+        self.db.execute("INSERT INTO testing_events(run_id,data) VALUES (?,?)",
+                        (id, json.dumps({"event": "archive_cleaned", "time": time.time(), "bytes": value["bytes"], "plan": plan})))
+        self.db.commit()
+        for child in children:
+            child.unlink()
+        return {**value, "cleaned": True}
+
+    async def close(self):
+        self.closed = True
+        for run in self._runs():
+            if run["state"] == "running":
+                self._change(run, "needs_attention", "local_manager_stopped", verdict="unknown")
+        tasks = list(self.workers.values()) + list(self.reconciling.values()) + ([self.scheduler] if self.scheduler and not self.scheduler.done() else [])
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)

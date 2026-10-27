@@ -1,0 +1,143 @@
+"""Check the browser's bounded text projection independently of HTTP and session state."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+
+NODE = shutil.which("node")
+SCRIPT = Path(__file__).parents[1] / "src/remote_mng/assets/dashboard/terminal-text.js"
+pytestmark = pytest.mark.skipif(not NODE, reason="Node is required for terminal display checks")
+
+
+def run_node(script):
+    harness = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const context = {};
+vm.runInNewContext(fs.readFileSync(SCRIPT, 'utf8'), context);
+function fixture(maxChars) {
+  const element = {textContent: ''};
+  Object.defineProperty(element, 'innerHTML', {set() { throw Error('HTML must never be interpreted'); }});
+  const view = context.RmgTerminalText.createView(element, {maxChars});
+  return {element, view};
+}
+""".replace("SCRIPT", json.dumps(str(SCRIPT)))
+    completed = subprocess.run([NODE, "-e", harness + script], capture_output=True, text=True, timeout=20)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_shell_banner_and_unicode_are_correct_at_every_page_boundary():
+    run_node(r"""
+const raw = 'Welcome\r\n\x1b[?2004h\x1b]0;root@host: ~\x07\x1b[01;32mroot@host\x1b[00m:~# echo 中文😀\r\n中文😀\r\n';
+const expected = 'Welcome\nroot@host:~# echo 中文😀\n中文😀\n';
+for (let split = 0; split <= raw.length; split++) {
+  const {element, view} = fixture();
+  view.write(raw.slice(0, split)); view.write(raw.slice(split));
+  assert.equal(element.textContent, expected, 'split at UTF-16 index ' + split);
+}
+const {element, view} = fixture();
+for (const character of raw.split('')) view.write(character);
+assert.equal(element.textContent, expected);
+""")
+
+
+def test_control_strings_never_expose_payloads_and_accept_each_terminator():
+    run_node(r"""
+const cases = [
+  ['\x1b]0;hidden\x07', ''], ['\x1b]0;hidden\x1b\\', ''],
+  ['\x9d0;hidden\x9c', ''], ['\x1bPdata\x07still hidden\x1b\\', ''],
+  ['\x90data\x9c', ''], ['\x1b_secret\x1b\\', ''],
+  ['\x1b^secret\x1b\\', ''], ['\x1bXsecret\x1b\\', ''],
+  ['\x1b(B', ''], ['\x9b31mred\x9b0m', 'red'],
+];
+for (const [raw, expected] of cases) {
+  for (let split = 0; split <= raw.length; split++) {
+    const {element, view} = fixture();
+    view.write('before' + raw.slice(0, split)); view.write(raw.slice(split) + 'after');
+    assert.equal(element.textContent, 'before' + expected + 'after');
+  }
+}
+const {element, view} = fixture();
+view.write('safe\x1b]52;clipboard;' + 'hidden'.repeat(500000));
+assert.equal(element.textContent, 'safe');
+view.write('\x1b'); view.write('\\visible');
+assert.equal(element.textContent, 'safevisible');
+view.write('\x1b[' + '9'.repeat(10000)); view.write('mplain');
+assert.equal(element.textContent, 'safevisibleplain');
+""")
+
+
+def test_carriage_return_backspace_and_common_cursor_erase_operations():
+    run_node(r"""
+const cases = [
+  ['Downloading 0%\rDownloading 50%\x1b[K\rDownloading 100%\x1b[K\nDone', 'Downloading 100%\nDone'],
+  ['abcdef\rxy\x1b[K', 'xy'], ['abc\b\bX', 'aXc'], ['A\tB', 'A       B'],
+  ['abcdef\r\x1b[3C\x1b[2P', 'abcf'], ['abcd\r\x1b[2C\x1b[2@', 'ab  cd'],
+  ['abcd\r\x1b[C\x1b[2X', 'a  d'], ['abcdef\r\x1b[2C\x1b[1K', '   def'],
+  ['abcdef\r\x1b[3C\x1b[2KZ', '   Z'],
+  ['old\nstatus 0%\x1b[A\rNEW\x1b[K', 'NEW\nstatus 0%'],
+  ['abc\x1b[sXYZ\x1b[u!', 'abc!YZ'], ['abc\x1b7XYZ\x1b8!', 'abc!YZ'],
+  ['old output\x1b[2J\x1b[Hfresh', 'fresh'],
+  ['first\nsecond\x1b[H\x1b[Jreplacement', 'replacement'],
+];
+for (const [raw, expected] of cases) {
+  const {element, view} = fixture();
+  for (const character of raw) view.write(character);
+  assert.equal(element.textContent, expected, JSON.stringify(raw));
+}
+""")
+
+
+def test_reset_and_stream_break_clear_pending_sequences_without_mixing_views():
+    run_node(r"""
+const left = fixture(); const right = fixture();
+left.view.write('left\x1b]0;private'); right.view.write('right\x1b[31');
+left.view.breakStream('[日志缺口]'); left.view.write('new output');
+assert.equal(left.element.textContent, 'left\n[日志缺口]\nnew output');
+right.view.write('mred'); assert.equal(right.element.textContent, 'rightred');
+left.view.write('\x1b['); left.view.reset('切换会话\n'); left.view.write('plain');
+assert.equal(left.element.textContent, '切换会话\nplain');
+right.view.reset(); assert.equal(right.element.textContent, '');
+left.view.write('<img src=x onerror=alert(1)>');
+assert(left.element.textContent.endsWith('<img src=x onerror=alert(1)>'));
+""")
+
+
+def test_display_budget_and_malicious_cursor_parameters_are_bounded():
+    run_node(r"""
+const {element, view} = fixture(17);
+view.write('x'.repeat(20000) + 'latest');
+assert.equal(element.textContent, 'x'.repeat(11) + 'latest');
+view.reset(); view.write(('line\n').repeat(12000) + 'latest');
+assert(element.textContent.length <= 17); assert(element.textContent.endsWith('latest'));
+view.reset(); view.write('\x1b[999999999999999999999999C!');
+assert(element.textContent.length <= 17); assert(element.textContent.endsWith('!'));
+view.write('\x1b[999999999999999999999999B!');
+assert(element.textContent.length <= 17); assert(element.textContent.endsWith('!'));
+view.write('\x1b[999999999999999999999999;999999999999999999999999H!');
+assert(element.textContent.length <= 17); assert(element.textContent.includes('!'));
+const tiny = fixture(1);
+tiny.view.write('😀'); assert.equal(tiny.element.textContent, '');
+tiny.view.write('中'); assert.equal(tiny.element.textContent, '中');
+// More than 10000 ordinary lines must continue rather than freeze the cursor.
+const normal = fixture();
+normal.view.write(Array.from({length: 10050}, (_, index) => String(index)).join('\n'));
+assert(normal.element.textContent.endsWith('\n10049'));
+assert(normal.element.textContent.split('\n').length <= 10000);
+// One normal HTTP log page can contain thousands of malicious cursor moves.
+// This case used to allocate up to 600000 individual blank line objects.
+const jumps = fixture();
+const start = Date.now();
+jumps.view.write(('\x1b[999999999999B').repeat(2000) + 'tail');
+assert(jumps.element.textContent.endsWith('tail'));
+assert(jumps.element.textContent.split('\n').length <= 10000);
+assert(jumps.element.textContent.length <= 600000);
+jumps.view.write(('\x1b[999999999999;999999999999H').repeat(1200) + '!');
+assert(jumps.element.textContent.includes('!'));
+assert(jumps.element.textContent.split('\n').length <= 10000);
+assert(Date.now() - start < 3000, 'cursor projection must not stall on a log page');
+""")

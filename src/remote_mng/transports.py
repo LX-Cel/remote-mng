@@ -7,6 +7,7 @@ command success from a prompt, and a lost execution channel means unknown outcom
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import hashlib
 import os
@@ -166,7 +167,8 @@ async def connect_ssh(target: dict[str, Any], *, _route="target") -> asyncssh.SS
 class Terminal:
     """An owned terminal connection. EOF is the only reason read returns empty."""
 
-    def __init__(self, reader: Any, writer: Any, *, conn: Any = None, process: Any = None):
+    def __init__(self, reader: Any, writer: Any, *, conn: Any = None, process: Any = None,
+                 byte_encoding: str | None = None):
         self.reader = reader
         self.writer = writer
         self.conn = conn
@@ -175,6 +177,42 @@ class Terminal:
         self._closed = False
         self._secrets: list[str] = []
         self._pending = ""
+        self.byte_encoding = byte_encoding
+        self._decoder = codecs.getincrementaldecoder(byte_encoding)(errors="replace") if byte_encoding else None
+        self._capture = None
+        self._capture_pending = b""
+
+    def set_capture(self, callback):
+        """Capture application bytes after authentication, with known secrets removed.
+
+        Telnet negotiation and SSH framing are not application output. This is
+        not a network capture and never promises to identify unknown secrets.
+        """
+        self._capture = callback
+        self._capture_pending = b""
+
+    def _capture_bytes(self, data: bytes, *, final=False):
+        if not self._capture or not self.byte_encoding:
+            return
+        payload = self._capture_pending + data
+        secrets = [secret.encode(self.byte_encoding, errors="replace") for secret in self._secrets if secret]
+        for secret in sorted(secrets, key=len, reverse=True):
+            payload = payload.replace(secret, b"[REDACTED]")
+        keep = 0
+        for secret in secrets:
+            for n in range(1, min(len(secret), len(payload) + 1)):
+                if payload.endswith(secret[:n]):
+                    keep = max(keep, n)
+        if final:
+            if keep:
+                payload = payload[:-keep] + b"[REDACTED]"
+            self._capture_pending = b""
+        else:
+            self._capture_pending = payload[-keep:] if keep else b""
+            payload = payload[:-keep] if keep else payload
+        if payload:
+            self._capture(payload, {"source": "terminal_application_bytes", "encoding": self.byte_encoding,
+                                    "redaction": "known_secrets", "byte_exact_except_redactions": True})
 
     def _redact(self, data: str, *, eof: bool = False) -> str:
         text = self._pending + data
@@ -194,8 +232,12 @@ class Terminal:
         try:
             while True:
                 data = await self.reader.read(n)
-                safe = self._redact(data, eof=not data)
-                if safe or not data:
+                eof = not data
+                if self._decoder is not None:
+                    self._capture_bytes(data, final=eof)
+                    data = self._decoder.decode(data, final=eof)
+                safe = self._redact(data, eof=eof)
+                if safe or eof:
                     return safe
         except (OSError, asyncssh.Error, UnicodeError) as exc:
             raise _error(exc, "Terminal read", unknown=True) from None
@@ -204,7 +246,7 @@ class Terminal:
         if self._closed:
             raise RemoteError("session_closed", "Terminal is closed")
         try:
-            self.writer.write(data)
+            self.writer.write(data.encode(self.byte_encoding) if self.byte_encoding else data)
             await self.writer.drain()
         except (OSError, asyncssh.Error, UnicodeError) as exc:
             raise _error(exc, "Terminal write", unknown=True) from None
@@ -220,6 +262,7 @@ class Terminal:
         if self._closed:
             return
         self._closed = True
+        self._capture_bytes(b"", final=True)
         if self.conn is not None:
             await _close_ssh(self.conn)
         else:
@@ -296,7 +339,7 @@ async def _login(terminal: Terminal, target: dict[str, Any]) -> None:
         raise error from None
 
 
-async def open_terminal(target: dict[str, Any], command: str | None = None) -> Terminal:
+async def open_terminal(target: dict[str, Any], command: str | None = None, *, capture_bytes: bool = False) -> Terminal:
     terminal = None
     conn = None
     phase = "tcp"
@@ -310,18 +353,21 @@ async def open_terminal(target: dict[str, Any], command: str | None = None) -> T
                     None if routed_login else command, term_type=target.get("term_type", "xterm"),
                     term_size=(int(target.get("cols", 80)), int(target.get("rows", 24))),
                     stderr=asyncssh.STDOUT,
+                    **({"encoding": None} if capture_bytes else {}),
                 )
-            terminal = Terminal(process.stdout, process.stdin, conn=conn, process=process)
+            terminal = Terminal(process.stdout, process.stdin, conn=conn, process=process,
+                                byte_encoding=target.get("encoding", "utf-8") if capture_bytes else None)
         elif target["protocol"] == "telnet":
             async with asyncio.timeout(float(target.get("connect_timeout", 15))):
                 reader, writer = await telnetlib3.open_connection(
                     target["host"], int(target.get("port", 23)),
-                    encoding=target.get("encoding", "utf-8"), encoding_errors="replace",
+                    encoding=False if capture_bytes else target.get("encoding", "utf-8"), encoding_errors="replace",
                     term=target.get("term_type", "xterm"),
                     cols=int(target.get("cols", 80)), rows=int(target.get("rows", 24)),
                     connect_minwait=0.05, connect_maxwait=0.5,
                 )
-            terminal = Terminal(reader, writer)
+            terminal = Terminal(reader, writer,
+                                byte_encoding=target.get("encoding", "utf-8") if capture_bytes else None)
         else:
             raise RemoteError("invalid_config", "Protocol must be ssh or telnet")
         from .redact import target_secrets
