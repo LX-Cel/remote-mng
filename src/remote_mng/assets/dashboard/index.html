@@ -81,7 +81,7 @@
           <div id="notice" role="status" class="notice" hidden>
           </div>
           <section class="intro">
-            <div>
+            <div id="page-intro-copy" class="page-intro-copy">
               <h2 id="page-heading" tabindex="-1">概览</h2>
               <p id="page-description">设备、任务和待处理事项。</p>
             </div>
@@ -230,7 +230,7 @@
                           <option value="none">只连接，不自动输入</option>
                           <option value="user-password">依次输入用户名和密码</option>
                           <option value="password">只输入密码</option>
-                          <option value="advanced">自定义高级登录流程</option>
+                          <option value="advanced">保留已有专用登录流程</option>
                         </select>
                       </label>
                       <label>用户名提示符（正则）<input id="telnet-user-prompt" value="(?i)(login|username):\s*$" spellcheck="false">
@@ -242,38 +242,81 @@
                   </div>
                 </fieldset>
                 <details id="device-auth-advanced">
-                  <summary>高级选项 <span>跳板、代理、编码、传包与专用登录流程</span>
-                  </summary>
-                  <div class="form-grid">
-                    <label>终端编码<input id="device-encoding" value="utf-8">
-                    </label>
-                    <label>连接超时（秒）<input id="device-timeout" type="number" min="1" max="300" value="15">
-                    </label>
-                    <label>远端命令环境<select id="device-shell">
-                        <option value="posix">POSIX shell（常见 Linux）</option>
-                        <option value="unknown">未知 / 专用前台</option>
-                      </select>
-                    </label>
-                    <label>Helper 安装目录<input id="device-helper" value="~/.local/share/remote-mng">
-                    </label>
-                    <label>私钥口令临时引用（可选）<input id="device-passphrase" spellcheck="false">
-                    </label>
+                  <summary>更多连接设置 <span>通常保持默认即可；需要跳板、传包或特殊终端时再展开</span></summary>
+                  <details open><summary>终端与超时</summary>
+                    <div class="form-grid">
+                      <label>终端编码<input id="device-encoding" value="utf-8" list="device-encodings"><small>通常 UTF-8；老设备显示中文异常时可试 GBK</small></label>
+                      <datalist id="device-encodings"><option value="utf-8"><option value="gbk"><option value="gb18030"><option value="latin-1"></datalist>
+                      <label>连接超时（秒）<input id="device-timeout" type="number" min="0" step="any" max="300" value="15"><small>建立连接最多等待多久，默认 15 秒</small></label>
+                      <label>传包超时（秒）<input id="device-transfer-timeout" type="number" min="0" step="any" max="86400" value="3600"><small>单次文件传输的总等待时间，默认 1 小时</small></label>
+                      <label>远端命令环境<select id="device-shell"><option value="posix">POSIX shell（常见 Linux）</option><option value="unknown">未知 / 专用前台</option></select></label>
+                      <label>终端类型<input id="device-term-type" value="xterm"><small>除非设备文档要求，否则保留 xterm</small></label>
+                      <label>终端宽度（列）<input id="device-cols" type="number" min="1" max="1000" value="80"></label>
+                      <label>终端高度（行）<input id="device-rows" type="number" min="1" max="1000" value="24"></label>
+                    </div>
+                  </details>
+                  <details id="device-ssh-options"><summary>SSH 配置与私钥口令</summary>
+                    <div class="form-grid">
+                      <label>服务器指纹文件<input id="device-known-hosts" placeholder="留空使用 ~/.ssh/known_hosts"><small>本机已核验的服务器公钥记录，不会关闭身份检查</small></label>
+                      <label>SSH 配置来源<select id="device-ssh-config-mode"><option value="default">使用默认规则</option><option value="files">指定本机配置文件</option><option value="none">不读取 SSH 配置文件</option></select><small>默认读取 ~/.ssh/config；显式跳板或代理时不读取隐式路由</small></label>
+                      <label id="device-ssh-config-files-field" hidden>SSH 配置文件<textarea id="device-ssh-config-files" rows="2" spellcheck="false" placeholder="每行一个本机文件路径"></textarea></label>
+                      <label>私钥口令来源<select id="device-passphrase-mode"><option value="none">不另行提供</option><option value="memory">已有临时凭据引用</option><option value="environment">环境变量</option></select></label>
+                      <label id="device-passphrase-field" hidden>私钥口令引用 / 环境变量名<input id="device-passphrase" spellcheck="false"><small>用于加密的私钥文件；不是设备登录密码</small></label>
+                    </div>
+                  </details>
+                  <details id="device-route-options"><summary>跳板机或网络代理</summary>
+                    <p class="small">能直接访问设备时无需设置。跳板机是中转 SSH 服务器；代理用于公司网络的 HTTP CONNECT 或 SOCKS5 出口。</p>
+                    <label>连接路径<select id="device-route"><option value="direct">直接连接</option><option value="jump">通过 SSH 跳板机</option><option value="http">通过 HTTP CONNECT 代理</option><option value="socks5">通过 SOCKS5 代理</option></select></label>
+                    <div id="device-jump-fields" hidden>
+                    <p class="small">跳板机。密码只存于管理器内存；管理器重启后需要重新输入。</p>
+                    <div class="form-grid">
+                      <label>跳板机地址<input id="device-jump-host" placeholder="例如 192.168.1.10"></label>
+                      <label>端口<input id="device-jump-port" type="number" min="1" max="65535" placeholder="22"></label>
+                      <label>用户名<input id="device-jump-user" autocomplete="off" placeholder="例如 developer"></label>
+                      <label>登录方式<select id="device-jump-auth">
+
+                        <option value="agent">SSH Agent / 系统默认密钥</option><option value="password">密码登录</option><option value="key">私钥文件</option><option value="environment">密码环境变量</option><option value="memory">已有临时凭据引用</option>
+                      </select></label>
+                      <label id="device-jump-password-field" hidden>登录密码<input id="device-jump-password" type="password" autocomplete="new-password"><small id="device-jump-password-status">仅保存在内存中</small></label>
+                      <label id="device-jump-keys-field" hidden>本机私钥文件<textarea id="device-jump-keys" rows="2" spellcheck="false" placeholder="每行一个完整路径"></textarea></label>
+                      <label id="device-jump-ref-field" hidden>凭据引用 / 环境变量名<input id="device-jump-ref" spellcheck="false"><small>填写引用名称，不能填写密码本身</small></label>
+                      <label>服务器指纹文件<input id="device-jump-known-hosts" placeholder="留空使用 ~/.ssh/known_hosts"><small>填写本机文件路径；仍然严格验证服务器身份</small></label>
+                    </div>
                   </div>
-                  <h3>独立 SSH 传包通道（可选）</h3>
-                  <p class="small">主要用于通过 Telnet 调试、通过 SSH 传包的设备。</p>
-                  <div class="form-grid">
-                    <label>传包地址<input id="device-transfer-host" placeholder="留空使用当前连接配置">
-                    </label>
-                    <label>传包用户名<input id="device-transfer-user">
-                    </label>
-                    <label>传包端口<input id="device-transfer-port" type="number" min="1" max="65535" placeholder="22">
-                    </label>
-                    <label>传包密码临时引用<input id="device-transfer-ref" spellcheck="false">
-                    </label>
+                    <div id="device-proxy-fields" hidden><div class="form-grid">
+                      <label>代理地址<input id="device-proxy-host" placeholder="例如 proxy.example.com"></label>
+                      <label>代理端口<input id="device-proxy-port" type="number" min="1" max="65535" placeholder="由网络管理员提供"></label>
+                      <label>代理认证<select id="device-proxy-auth"><option value="none">无需认证</option><option value="environment">使用环境变量</option><option value="memory">使用已有临时凭据</option><option value="keep">保留现有认证设置</option></select></label>
+                      <label id="device-proxy-user-field" hidden>用户名环境变量 / 引用<input id="device-proxy-user" spellcheck="false"></label>
+                      <label id="device-proxy-password-field" hidden>密码环境变量 / 引用<input id="device-proxy-password" spellcheck="false"></label>
+                    </div><p class="small">代理需要认证时，使用管理器可读取的环境变量或“设置”中创建的临时凭据；不在配置中保存明文。</p></div>
+                  </details>
+                  <details><summary>独立 SSH 传包通道</summary>
+                    <p class="small">SSH 通常无需另配。Telnet 本身不能传包，需要一条可访问同一设备文件的 SSH 通道。</p>
+                    <label>传包连接<select id="device-transfer-mode"><option value="default">使用默认连接（仅适用于 SSH）</option><option value="custom">配置独立 SSH 通道</option></select></label>
+                    <div id="device-transfer-fields" hidden>
+                    <p class="small">传包服务器。密码只存于管理器内存；管理器重启后需要重新输入。</p>
+                    <div class="form-grid">
+                      <label>传包服务器地址<input id="device-transfer-host" placeholder="例如 192.168.1.10"></label>
+                      <label>端口<input id="device-transfer-port" type="number" min="1" max="65535" placeholder="22"></label>
+                      <label>用户名<input id="device-transfer-user" autocomplete="off" placeholder="例如 developer"></label>
+                      <label>登录方式<select id="device-transfer-auth">
+                        <option value="inherit">沿用设备登录信息</option>
+                        <option value="agent">SSH Agent / 系统默认密钥</option><option value="password">密码登录</option><option value="key">私钥文件</option><option value="environment">密码环境变量</option><option value="memory">已有临时凭据引用</option>
+                      </select></label>
+                      <label id="device-transfer-password-field" hidden>登录密码<input id="device-transfer-password" type="password" autocomplete="new-password"><small id="device-transfer-password-status">仅保存在内存中</small></label>
+                      <label id="device-transfer-keys-field" hidden>本机私钥文件<textarea id="device-transfer-keys" rows="2" spellcheck="false" placeholder="每行一个完整路径"></textarea></label>
+                      <label id="device-transfer-ref-field" hidden>凭据引用 / 环境变量名<input id="device-transfer-ref" spellcheck="false"><small>填写引用名称，不能填写密码本身</small></label>
+                      <label>服务器指纹文件<input id="device-transfer-known-hosts" placeholder="留空使用 ~/.ssh/known_hosts"><small>填写本机文件路径；仍然严格验证服务器身份</small></label>
+                    </div>
                   </div>
-                  <label>其他连接参数（JSON）<textarea id="device-advanced" rows="6" spellcheck="false">{}</textarea>
-                  </label>
-                  <p class="small">支持 jump、proxy、login_steps、login_flow 等字段。密码使用 send_ref 或 send_env 引用；保留未修改的高级字段。</p>
+                  </details>
+                  <details><summary>后台任务 Helper</summary><div class="form-grid">
+                    <label>Helper 安装目录<input id="device-helper" value="~/.local/share/remote-mng"><small>远端后台任务和日志的保存位置</small></label>
+                    <label>单个日志上限（字节）<input id="device-helper-log" type="number" min="4096" max="1073741824" value="16777216"><small>默认 16 MiB，避免日志占满设备磁盘</small></label>
+                    <label>至少保留空闲空间（字节）<input id="device-helper-free" type="number" min="1" max="1099511627776" value="8388608"><small>默认 8 MiB；空间不足时阻止新任务</small></label>
+                  </div></details>
+                  <p id="device-preserved-settings" class="small" hidden></p>
                 </details>
                 <p id="device-error" class="inline-message" role="alert" hidden>
                 </p>

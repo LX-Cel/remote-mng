@@ -101,7 +101,7 @@ def terminate_owned_terminal(pid, expected_images):
     return True
 
 
-async def smoke(build_result, previous_build_result, *, keep=False, expect_process_block=False):
+async def smoke(build_result, previous_build_result, *, keep=False, expect_process_block=False, previous_worker=False):
     started_at = time.time()
     build = json.loads(build_result.read_text(encoding="utf-8"))
     previous = json.loads(previous_build_result.read_text(encoding="utf-8"))
@@ -121,6 +121,11 @@ async def smoke(build_result, previous_build_result, *, keep=False, expect_proce
     repository = "smoke-fixture/remote-mng"
     shim = local_gh(base, build, repository)
     env = subprocess_environment(independent=True)
+    profile = base / "isolated profile"
+    profile.mkdir()
+    env.update(HOME=str(profile), USERPROFILE=str(profile), LOCALAPPDATA=str(profile / "Local"),
+               APPDATA=str(profile / "Roaming"), XDG_CONFIG_HOME=str(profile / ".config"))
+    env.pop("ZDOTDIR", None)
     env["RMG_RELEASE_TRANSPORT"] = "gh"
     env["PATH"] = str(shim) + os.pathsep + (str(Path(os.environ["SystemRoot"]) / "System32") if os.name == "nt" else "/usr/bin:/bin")
     env["CLAUDE_CONFIG_DIR"] = str(claude)
@@ -133,6 +138,7 @@ async def smoke(build_result, previous_build_result, *, keep=False, expect_proce
               "previous_artifact_sha256": previous["sha256"], "new_executable_sha256": source_digest,
               "build_result": str(build_result), "final_release_claim": False,
               "real_bundled_installation": True, "real_update_worker": True,
+              "upgrade_worker_version": previous["version"] if previous_worker else build["version"],
               "release_transport": "local pinned gh fixture; no network", "real_targets": False,
               "global_install_changed": False, "global_path_changed": False, "checks": []}
 
@@ -228,7 +234,7 @@ async def smoke(build_result, previous_build_result, *, keep=False, expect_proce
         with patch.object(updates, "_release", return_value=release):
             plan = await updates.check_update(home=home, install_dir=install, claude_dir=claude, repository=repository, tag=release["tag"])
         assert plan["state"] == "ready", plan.get("blockers")
-        request = asyncio.create_task(invoke(source, "update", "--plan-id", plan["id"], "--install-dir", install, "--claude-dir", claude, "--wait", "--wait-timeout", "200", allow_nonzero=expect_process_block))
+        request = asyncio.create_task(invoke(old_binary if previous_worker else source, "update", "--plan-id", plan["id"], "--install-dir", install, "--claude-dir", claude, "--wait", "--wait-timeout", "200", allow_nonzero=expect_process_block))
         upgraded, upgrade_samples = await observe(request)
         if expect_process_block and upgraded.get("state") == "blocked":
             error = upgraded.get("error", {})
@@ -260,6 +266,23 @@ async def smoke(build_result, previous_build_result, *, keep=False, expect_proce
         assert (await invoke(new_binary, "task", "get", task["id"]))["id"] == task["id"]
         current_daemon = await invoke(new_binary, "server", "status")
         assert current_daemon["version"] == build["version"] and current_daemon["update"]["ready"]
+        if os.name != "nt" and tuple(map(int, build["version"].split("."))) >= (0, 9, 3):
+            shell_env = dict(env, PATH="/usr/bin:/bin")
+            shell_env.pop("RMG_HOME", None)
+            for alias in ("rmg", "remote-mng"):
+                assert (install / "commands" / alias).is_file(), "Update did not install a bare CLI command"
+                # Ubuntu may print its first-login sudo hint before an
+                # interactive command. Capture only the command's JSON output.
+                command_result = base / (alias + "-doctor.json")
+                shell_env["RMG_SMOKE_COMMAND_RESULT"] = str(command_result)
+                shell = await asyncio.to_thread(subprocess.run,
+                    ["/bin/bash", "--noprofile", "--rcfile", str(profile / ".bashrc"), "-ic",
+                     alias + ' --json doctor > "$RMG_SMOKE_COMMAND_RESULT"'],
+                    cwd=base, env=shell_env, capture_output=True, timeout=30)
+                assert shell.returncode == 0, "Fresh Bash could not find the updated command"
+                doctor = json.loads(command_result.read_text(encoding="utf-8"))
+                assert doctor["version"] == build["version"] and Path(doctor["home"]) == home
+            result["checks"].append("Fresh Bash finds rmg and remote-mng after ordinary update; both retain the original state home")
         request = asyncio.create_task(invoke(source, "update", "rollback", "--to-version", previous["version"], "--install-dir", install, "--claude-dir", claude, "--wait", "--wait-timeout", "200", allow_nonzero=expect_process_block))
         rolled_back, rollback_samples = await observe(request)
         if expect_process_block and rolled_back.get("state") == "blocked":
@@ -355,12 +378,15 @@ if __name__ == "__main__":
     parser.add_argument("--build-result", type=Path, required=True)
     parser.add_argument("--previous-build-result", type=Path, required=True)
     parser.add_argument("--keep", action="store_true", help="Keep the isolated fixture after successful cleanup")
+    parser.add_argument("--previous-worker", action="store_true",
+                        help="Start the upgrade using the actual previous release's CLI and worker")
     parser.add_argument("--expect-process-block", action="store_true",
                         help="Explicit host diagnostic: accept only an independent-process preflight block which leaves the existing installation and daemon intact; default CI requires a complete rollback")
     args = parser.parse_args()
     outcome = asyncio.run(smoke(args.build_result.resolve(), args.previous_build_result.resolve(), keep=args.keep,
-                               expect_process_block=args.expect_process_block))
-    args.build_result.with_name("worker-smoke-result.json").write_text(json.dumps(outcome, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                               expect_process_block=args.expect_process_block, previous_worker=args.previous_worker))
+    filename = "previous-worker-smoke-result.json" if args.previous_worker else "worker-smoke-result.json"
+    args.build_result.with_name(filename).write_text(json.dumps(outcome, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(outcome, ensure_ascii=False))
     accepted = outcome["state"] == "passed" or (args.expect_process_block and outcome["state"] == "passed_blocked_safely")
     raise SystemExit(0 if accepted and outcome.get("cleanup", {}).get("state") == "completed" else 1)

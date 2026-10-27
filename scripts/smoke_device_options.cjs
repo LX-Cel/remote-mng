@@ -1,0 +1,153 @@
+"use strict";
+
+// Actual browser coverage for the connection form. Uses the same disposable
+// loopback daemon contract as smoke_console_usability.cjs; never connects a device.
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const completed = [], errors = [], forbidden = [];
+const passwords = [crypto.randomBytes(24).toString("hex"), crypto.randomBytes(24).toString("hex")];
+let browser, page, stage = "environment";
+const check = (value, message) => assert.ok(value, message);
+const secretsAbsent = text => check(!passwords.some(value => text.includes(value)), "A temporary password escaped its input/request");
+const api = (route, method = "GET", params = {}) => page.evaluate(({route, method, params}) => window.rmgDashboard.api(route, method, params), {route, method, params});
+const card = name => page.locator("#device-list article").filter({has: page.getByRole("heading", {name, exact: true})});
+
+async function openDetails(id) {
+  const details = page.locator(id);
+  if (!await details.getAttribute("open")) {
+    if (!await details.evaluate(element => element.open)) await details.locator(":scope > summary").click();
+  }
+}
+async function openGroup(name) {
+  const summary = page.locator("#device-auth-advanced summary").filter({hasText: name});
+  if (!await summary.evaluate(element => element.parentElement.open)) await summary.click();
+}
+async function preview() {
+  await page.locator('#device-form button[type="submit"]:not(#device-test-saved)').click();
+  await page.locator("#change-dialog[open]").waitFor();
+  for (const id of ["device-password", "device-jump-password", "device-transfer-password"]) check(await page.locator("#" + id).inputValue() === "", "Password input was not cleared after preview");
+  secretsAbsent(await page.locator("#change-dialog").textContent());
+}
+async function save(name) {
+  await preview();
+  await page.locator("#change-apply").click();
+  await page.locator("#change-dialog").waitFor({state: "hidden"});
+  await card(name).waitFor();
+  return (await api("admin")).targets.find(item => item.name === name).config;
+}
+async function fill(id, value) { await page.locator("#" + id).fill(String(value)); }
+async function select(id, value) { await page.locator("#" + id).selectOption(value); }
+
+async function main() {
+  const url = new URL(process.env.RMG_UI_URL || "");
+  check(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) && url.hash, "An authenticated loopback UI is required");
+  const home = process.env.RMG_SMOKE_HOME;
+  check(home && path.isAbsolute(home), "A disposable home is required");
+  const {chromium} = require(process.env.RMG_PLAYWRIGHT_MODULE || "playwright");
+  browser = await chromium.launch({headless: true, ...(process.env.RMG_CHROME_PATH ? {executablePath: process.env.RMG_CHROME_PATH} : {})});
+  const context = await browser.newContext({viewport: {width: 1440, height: 1000}});
+  await context.route("**/*", route => {
+    const request = route.request(), target = new URL(request.url());
+    if (target.origin !== url.origin || request.method() === "POST" && !/^\/ui\/api\/admin\/(target\.save|config\.export)$/.test(target.pathname)) {
+      forbidden.push(target.pathname); return route.abort("blockedbyclient");
+    }
+    return route.continue();
+  });
+  page = await context.newPage();
+  page.setDefaultTimeout(12000);
+  page.on("pageerror", () => errors.push("pageerror"));
+  await page.goto(url.href);
+  await page.locator("#count-targets").filter({hasText: "0"}).waitFor();
+  const original = await api("admin");
+  check(path.resolve(original.paths.home) === path.resolve(home) && original.targets.length === 0 && original.credentials.length === 0, "Refuse nonempty or unowned home");
+  await page.locator('[data-view="devices"]').click();
+
+  stage = "structured SSH, jump and independent transfer";
+  const name = "options-browser";
+  await page.locator("#add-device").click();
+  check(await page.locator("#device-advanced").count() === 0, "The old JSON configuration box remains");
+  await fill("device-name", name); await fill("device-host", "127.0.0.1"); await fill("device-port", 9);
+  await select("device-auth", "agent");
+  await openDetails("#device-auth-advanced");
+  await fill("device-cols", 132); await fill("device-rows", 42); await fill("device-timeout", 25); await fill("device-transfer-timeout", 900);
+  await openGroup("SSH 配置与私钥口令");
+  await fill("device-known-hosts", "/fixture/known_hosts"); await select("device-ssh-config-mode", "none");
+  await openDetails("#device-route-options"); await select("device-route", "jump");
+  await fill("device-jump-host", "127.0.0.1"); await fill("device-jump-port", 9); await fill("device-jump-user", "jump-user");
+  await select("device-jump-auth", "password"); await fill("device-jump-password", passwords[0]);
+  await openGroup("独立 SSH 传包通道"); await select("device-transfer-mode", "custom");
+  await fill("device-transfer-host", "127.0.0.1"); await fill("device-transfer-port", 9); await fill("device-transfer-user", "file-user");
+  await select("device-transfer-auth", "password"); await fill("device-transfer-password", passwords[1]);
+  await preview();
+  await page.locator("#change-dismiss").click();
+  check((await api("admin")).credentials.length === 0, "Cancelling a preview stored credentials");
+  await fill("device-jump-password", passwords[0]); await fill("device-transfer-password", passwords[1]);
+  const first = await save(name);
+  check(first.cols === 132 && first.rows === 42 && first.connect_timeout === 25 && first.transfer_timeout === 900 && first.ssh_config.length === 0, "Structured terminal/SSH values were not saved");
+  check(first.jump.username === "jump-user" && first.transfer.username === "file-user" && first.jump.password_ref && first.transfer.password_ref, "Nested endpoints/password references were not saved");
+  secretsAbsent(JSON.stringify(first));
+  completed.push("form configures SSH, jump and transfer; cancelled preview stores no secrets");
+
+  stage = "round trip and temporary credential preservation";
+  await card(name).getByRole("button", {name: "编辑", exact: true}).click();
+  await openDetails("#device-auth-advanced");
+  const repeated = await save(name);
+  assert.deepEqual(repeated, first, "Opening and saving the form changed existing settings");
+  check((await api("admin")).credentials.length === 2, "Editing created extra passwords");
+  completed.push("unchanged edit preserves endpoints and password references");
+
+  stage = "switch route to proxy";
+  await card(name).getByRole("button", {name: "编辑", exact: true}).click();
+  await openDetails("#device-auth-advanced"); await openDetails("#device-route-options");
+  await select("device-route", "socks5"); await fill("device-proxy-host", "127.0.0.1"); await fill("device-proxy-port", 1080);
+  const proxied = await save(name);
+  check(!proxied.jump && proxied.proxy.type === "socks5" && proxied.proxy.port === 1080 && proxied.transfer.password_ref === first.transfer.password_ref, "Proxy switch retained a stale jump or lost transfer authentication");
+  completed.push("route selector replaces jump with SOCKS5 without losing transfer settings");
+
+  stage = "Telnet independent transfer and responsive form";
+  await page.locator("#add-device").click(); await fill("device-name", "telnet-options");
+  await select("device-protocol", "telnet"); await fill("device-host", "127.0.0.1"); await fill("device-port", 9);
+  await select("telnet-login-mode", "none"); await openDetails("#device-auth-advanced");
+  check(await page.locator("#device-route-options").isHidden(), "SSH route controls remained visible for Telnet");
+  await openGroup("独立 SSH 传包通道"); await select("device-transfer-mode", "custom");
+  await fill("device-transfer-host", "127.0.0.1"); await fill("device-transfer-port", 9); await fill("device-transfer-user", "telnet-files"); await select("device-transfer-auth", "agent");
+  const telnet = await save("telnet-options");
+  check(telnet.protocol === "telnet" && telnet.transfer.username === "telnet-files", "Telnet file endpoint was not saved");
+  await card("telnet-options").getByRole("button", {name: "编辑", exact: true}).click();
+  await openDetails("#device-auth-advanced"); await openGroup("独立 SSH 传包通道");
+  for (const width of [390, 768, 1440]) {
+    await page.setViewportSize({width, height: 1000});
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "Advanced form overflows a viewport");
+  }
+  await page.locator("#device-auth-advanced").scrollIntoViewIfNeeded();
+  if (process.env.RMG_SMOKE_SCREENSHOT) await page.screenshot({path: process.env.RMG_SMOKE_SCREENSHOT});
+  completed.push("Telnet file endpoint and responsive advanced form");
+
+  stage = "no remote actions or persisted secrets";
+  secretsAbsent(JSON.stringify(await api("admin/config.export", "POST")));
+  secretsAbsent(await page.evaluate(() => JSON.stringify({local: {...localStorage}, session: {...sessionStorage}})));
+  async function scan(directory) {
+    for (const entry of await fs.readdir(directory, {withFileTypes: true})) {
+      const file = path.join(directory, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) await scan(file);
+      else if (entry.isFile() && (await fs.stat(file)).size) secretsAbsent((await fs.readFile(file)).toString("utf8"));
+    }
+  }
+  await scan(home);
+  check(!errors.length && !forbidden.length, "Browser error or unexpected remote action occurred");
+  completed.push("no remote connections, browser errors or password persistence");
+}
+
+(async () => {
+  let failure;
+  try { await main(); } catch (error) {
+    let message = String(error.message || error);
+    for (const value of [...passwords, process.env.RMG_UI_URL].filter(Boolean)) message = message.split(value).join("[redacted]");
+    failure = {stage, message: message.replace(/([#?&]token=)[^\s"']+/g, "$1[redacted]").slice(0, 2200)};
+  } finally { if (browser) await browser.close(); }
+  console.log(JSON.stringify({ok: !failure, completed, ...(failure ? {failure} : {})}));
+  process.exitCode = failure ? 1 : 0;
+})();

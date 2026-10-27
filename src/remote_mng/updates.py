@@ -740,8 +740,11 @@ async def _execute(home, record):
         await asyncio.to_thread(_verify_references, home, snapshot)
         await _release_manager(home)
         clear_gate = True
+        from .command_install import install_command
+        command = await asyncio.to_thread(install_command, root)
         _progress(home, record, "rolled_back" if plan["action"] == "rollback" else "succeeded",
                   version=plan["target_version"], daemon_restarted=was_running, doctor=doctor,
+                  command_integration=command,
                   retained_job_references=len(snapshot["job_references"]),
                   advice="Open a new Claude Code session to load the updated Skill. Existing durable job IDs are retained; query them before submitting new work.")
     except BaseException as exc:

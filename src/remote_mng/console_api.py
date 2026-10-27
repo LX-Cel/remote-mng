@@ -20,7 +20,7 @@ from .errors import RemoteError
 
 _ADMIN_FIELDS = {
     "target.get": {"name"},
-    "target.save": {"name", "config", "mode", "password", "expected_revision", "dry_run"},
+    "target.save": {"name", "config", "mode", "password", "connection_passwords", "expected_revision", "dry_run"},
     "target.create": {"name", "config", "expected_revision", "dry_run"},
     "target.patch": {"name", "patch", "expected_revision", "dry_run"},
     "target.delete": {"name", "expected_revision", "dry_run"},
@@ -43,7 +43,7 @@ _ADMIN_FIELDS = {
     "template.delete": {"name", "expected_revision", "dry_run"},
     "template.run": {"name", "target", "request_id", "expected_revision", "dry_run"},
 }
-_SECRET_FIELDS = {"control_token", "ui_token", "token", "password", "passphrase", "value", "data_base64"}
+_SECRET_FIELDS = {"control_token", "ui_token", "token", "password", "connection_passwords", "passphrase", "value", "data_base64"}
 
 
 def _admin_public(value):

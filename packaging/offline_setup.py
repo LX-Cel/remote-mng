@@ -310,7 +310,14 @@ def main(argv=None, *, bundle=None):
         else:
             print(f"remote-mng {result.get('version', '')} is ready.")
             print(f"Program: {result.get('install_dir', '')}")
-            print("Open a new Claude Code session and say: Use remote-mng, check the installation and open the status console.")
+            integration = result.get("command_integration") or {}
+            if integration.get("state") in ("attention", "isolated"):
+                print("Command setup: " + integration.get("message", "The user PATH could not be updated."))
+                print("Open the console with: " + integration.get("fallback", ""))
+            else:
+                print("Open a new terminal and run: rmg ui (or remote-mng ui).")
+                print("Already-open terminals and IDEs may need to be fully restarted to reload PATH.")
+            print("For Agent use, open a new Claude Code session to load the Skill.")
     except KeyboardInterrupt:
         result = {"state": "interrupted", "error": {"code": "interrupted", "message":
             "Installation was interrupted. Ask your Agent to inspect remote-mng update status before retrying."}}

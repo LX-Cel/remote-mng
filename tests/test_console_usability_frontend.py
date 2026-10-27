@@ -53,6 +53,7 @@ async function api(path,method='GET',params={}) {
  if(path==='admin')return structuredClone(configState);
  if(path==='admin/target.save'){
    const config=structuredClone(params.config); if(params.password)config.password_ref='memory:1234567890abcdef1234:device-auto';
+   for(const endpoint of Object.keys(params.connection_passwords||{})) { config[endpoint].password_ref='memory:1234567890abcdef1234:'+endpoint; config[endpoint].password_env=null; }
    for(const steps of [config.login_steps,config.login_flow?.steps])for(const step of steps||[])if(step.send_ref==='__device_password__')step.send_ref=config.password_ref;
    const result={name:params.name,revision:configState.revision,dry_run:params.dry_run,config,diff:[{field:'targets.'+params.name}]};
    if(!params.dry_run){configState={...configState,revision:'rev-2',targets:[{name:params.name,config,authentication:{state:'ready',references:config.password_ref?[{reference:config.password_ref,available:true}]:[]}}]};result.revision='rev-2';}
@@ -490,5 +491,125 @@ def test_modal_blur_change_for_same_draft_does_not_invalidate_enter_submission()
  await submit();assert.equal($('change-dialog').open,true);await $('change-apply').click();
  assert.equal(calls.filter(call=>call.path==='admin/target.save'&&!call.params.dry_run).length,1);
  assert.equal(notices.filter(value=>value==='已保存设备 lab。').length,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_connection_options_use_typed_fields_and_never_require_json():
+    run_node(r"""
+(async()=>{
+ load();await flush();await newDevice();$('device-auth').value='agent';await $('device-auth').fire('change');
+ $('device-term-type').value='vt100';$('device-cols').value='132';$('device-rows').value='40';
+ $('device-transfer-timeout').value='180';$('device-helper-log').value='8192';
+ $('device-known-hosts').value='/safe/known_hosts';$('device-ssh-config-mode').value='files';
+ $('device-ssh-config-files').value='/safe/ssh config\n/safe/second';await submit();
+ const cfg=calls.find(c=>c.path==='admin/target.save').params.config;
+ assert.equal(cfg.term_type,'vt100');assert.equal(cfg.cols,132);assert.equal(cfg.rows,40);
+ assert.equal(cfg.transfer_timeout,180);assert.equal(cfg.helper_max_log_bytes,8192);
+ assert.deepEqual(cfg.ssh_config,['/safe/ssh config','/safe/second']);assert.equal(cfg.known_hosts,'/safe/known_hosts');
+ assert(!elements.has('device-advanced'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_jump_and_transfer_passwords_stay_outside_config_and_preview_and_are_cleared():
+    run_node(r"""
+(async()=>{
+ load();await flush();await newDevice();$('device-password').value='PRIMARY_SECRET';
+ $('device-route').value='jump';await $('device-route').fire('change');
+ $('device-jump-host').value='jump.test';$('device-jump-user').value='gateway';
+ $('device-jump-auth').value='password';await $('device-jump-auth').fire('change');$('device-jump-password').value='JUMP_SECRET';
+ $('device-transfer-mode').value='custom';await $('device-transfer-mode').fire('change');
+ $('device-transfer-host').value='files.test';$('device-transfer-auth').value='password';await $('device-transfer-auth').fire('change');
+ $('device-transfer-password').value='TRANSFER_SECRET';await submit();
+ const request=calls.find(c=>c.path==='admin/target.save').params;
+ assert.deepEqual(request.connection_passwords,{jump:'JUMP_SECRET',transfer:'TRANSFER_SECRET'});
+ for(const secret of ['PRIMARY_SECRET','JUMP_SECRET','TRANSFER_SECRET']) {
+   assert(!JSON.stringify(request.config).includes(secret));assert(!textTree($('change-preview')).includes(secret));assert(!textTree($('change-summary')).includes(secret));
+ }
+ assert.equal($('device-jump-password').value,'');assert.equal($('device-transfer-password').value,'');
+ assert.equal(request.config.transfer.password_env,null);assert.equal(request.config.transfer.client_keys,null);
+ await $('change-cancel').click();assert.equal(configState.targets.length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_existing_ssh_route_transfer_and_restricted_settings_survive_normal_edits():
+    run_node(r"""
+(async()=>{
+ const nestedRef='memory:1234567890abcdef1234:nested';
+ const jump={host:'jump.test',username:'gateway',password_ref:nestedRef,connect_timeout:7,ssh_config:[],proxy:{type:'http',host:'proxy.test',port:8080}};
+ const transfer={host:'files.test',username:'files',password_ref:nestedRef,known_hosts:'/old/known_hosts',jump:{host:'transfer-jump.test'}};
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'lab.test',ssh_config:[],passphrase_env:'KEY_PASSWORD',allowed_actions:['file.put'],jump,transfer},authentication:{references:[{reference:nestedRef,available:true}]}}];
+ load();await flush();await document.emit('rmg:edit-target','lab');$('device-cols').value='100';await submit();
+ const cfg=calls.find(c=>c.path==='admin/target.save').params.config;
+ assert.deepEqual(cfg.jump,jump);assert.equal(cfg.transfer.jump.host,'transfer-jump.test');
+ assert.equal(cfg.transfer.password_ref,nestedRef);assert.equal(cfg.transfer.known_hosts,'/old/known_hosts');
+ assert.deepEqual(cfg.allowed_actions,['file.put']);assert.deepEqual(cfg.ssh_config,[]);assert.equal(cfg.passphrase_env,'KEY_PASSWORD');
+ assert($('device-preserved-settings').textContent.includes('操作权限限制'));
+ assert.equal(calls.find(c=>c.path==='admin/target.save').params.connection_passwords,undefined);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_proxy_fields_validate_pair_and_keep_mixed_existing_auth_without_loss():
+    run_node(r"""
+(async()=>{
+ const proxy={type:'socks5',host:'proxy.test',port:1080,username_env:'PROXY_USER',password_ref:'memory:1234567890abcdef1234:proxy'};
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'lab.test',proxy},authentication:{references:[]}}];
+ load();await flush();await document.emit('rmg:edit-target','lab');assert.equal($('device-proxy-auth').value,'keep');await submit();
+ assert.deepEqual(calls.find(c=>c.path==='admin/target.save').params.config.proxy,proxy);await $('change-cancel').click();
+ $('device-proxy-auth').value='environment';await $('device-proxy-auth').fire('change');$('device-proxy-user').value='PROXY_USER';$('device-proxy-password').value='';
+ await submit();assert($('device-error').textContent.includes('同时填写'));
+ assert.equal(calls.filter(c=>c.path==='admin/target.save').length,1);
+ $('device-proxy-password').value='PROXY_PASSWORD';await submit();
+ const cfg=calls.filter(c=>c.path==='admin/target.save').at(-1).params.config;
+ assert.deepEqual(cfg.proxy,{type:'socks5',host:'proxy.test',port:1080,username_env:'PROXY_USER',password_env:'PROXY_PASSWORD'});
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_switching_protocol_or_route_discards_hidden_new_passwords_and_no_ssh_route_is_sent_to_telnet():
+    run_node(r"""
+(async()=>{
+ load();await flush();await newDevice();$('device-auth').value='agent';await $('device-auth').fire('change');
+ $('device-route').value='jump';await $('device-route').fire('change');$('device-jump-host').value='jump.test';$('device-jump-password').value='MUST_CLEAR';
+ $('device-protocol').value='telnet';await $('device-protocol').fire('change');
+ assert.equal($('device-jump-password').value,'');assert.equal($('device-route-options').hidden,true);assert.equal($('device-jump-port').disabled,true);
+ await submit();const cfg=calls.find(c=>c.path==='admin/target.save').params.config;assert.equal(cfg.jump,undefined);assert.equal(cfg.proxy,undefined);
+ await $('change-cancel').click();$('device-transfer-mode').value='custom';await $('device-transfer-mode').fire('change');$('device-transfer-password').value='CLEAR_TOO';
+ $('device-transfer-mode').value='default';await $('device-transfer-mode').fire('change');assert.equal($('device-transfer-password').value,'');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_options_reject_bad_numbers_without_sending_and_mark_drafts_dirty():
+    run_node(r"""
+(async()=>{
+ load();await flush();await newDevice();$('device-auth').value='agent';await $('device-auth').fire('change');
+ $('device-cols').value='2.5';await $('device-cols').fire('input');await submit();
+ assert.equal(calls.filter(c=>c.path==='admin/target.save').length,0);assert($('device-error').textContent.includes('终端列数'));
+ $('device-cols').value='80';$('device-route').value='http';await $('device-route').fire('change');$('device-proxy-host').value='proxy.test';$('device-proxy-port').value='';
+ await submit();assert.equal(calls.filter(c=>c.path==='admin/target.save').length,0);assert($('device-error').textContent.includes('代理端口'));
+ assert.equal($('device-draft-status').hidden,false);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_unedited_empty_keys_and_null_transfer_overrides_are_preserved_but_auth_change_is_explicit():
+    run_node(r"""
+(async()=>{
+ const cfg={protocol:'ssh',host:'lab.test',client_keys:[],ssh_config:[],passphrase_env:'MAIN_KEY',
+   jump:{host:'jump.test',client_keys:[],passphrase_env:'JUMP_KEY',known_hosts:null,ssh_config:[]},
+   transfer:{host:'files.test',username:null,port:null,password_ref:null,password_env:null,client_keys:[],passphrase_ref:null,passphrase_env:null,known_hosts:null,ssh_config:[]}};
+ configState.targets=[{name:'lab',config:cfg,authentication:{references:[]}}];
+ load();await flush();await document.emit('rmg:edit-target','lab');await submit();
+ const after=calls.find(c=>c.path==='admin/target.save').params.config;
+ assert.deepEqual(after.client_keys,[]);assert.equal(after.passphrase_env,'MAIN_KEY');
+ assert.deepEqual(after.jump,cfg.jump);assert.deepEqual(after.transfer,cfg.transfer);
+ await $('change-cancel').click();$('device-transfer-auth').value='inherit';await $('device-transfer-auth').fire('change');await submit();
+ const changed=calls.filter(c=>c.path==='admin/target.save').at(-1).params.config.transfer;
+ for(const key of ['client_keys','password_ref','password_env','passphrase_ref','passphrase_env'])assert.equal(changed[key],undefined);
+ assert.equal(changed.known_hosts,null);assert.deepEqual(changed.ssh_config,[]);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)

@@ -275,6 +275,7 @@ class Administration:
         password = params.get("password")
         has_password = "password" in params
         credential_name = None
+        pending_passwords = []
         if has_password:
             self.vault.validate_value(password)
             # Device names allow Unicode; vault names deliberately use ASCII.
@@ -284,11 +285,32 @@ class Administration:
             reference = self.vault.reference(credential_name)
             config["password_ref"] = reference
             config.pop("password_env", None)
+            pending_passwords.append((credential_name, password, "password_ref"))
             flow = config.get("login_flow")
             for steps in (config.get("login_steps"), flow.get("steps") if isinstance(flow, dict) else None):
                 for step in steps if isinstance(steps, list) else []:
                     if isinstance(step, dict) and step.get("send_ref") == "__device_password__":
                         step["send_ref"] = reference
+
+        connection_passwords = params.get("connection_passwords", {})
+        if (not isinstance(connection_passwords, dict)
+                or set(connection_passwords) - {"jump", "transfer"}):
+            raise RemoteError("invalid_argument", "Temporary connection passwords support jump and transfer only")
+        for endpoint_name, value in connection_passwords.items():
+            self.vault.validate_value(value)
+            endpoint = config.get(endpoint_name)
+            if not isinstance(endpoint, dict) or not endpoint:
+                raise RemoteError("invalid_target", "A connection password requires its configured endpoint")
+            secret_name = ("device-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:24]
+                           + "-" + endpoint_name + "-password")
+            endpoint["password_ref"] = self.vault.reference(secret_name)
+            if endpoint_name == "transfer":
+                # Transfer settings overlay the primary target. An explicit
+                # null prevents inheriting a different primary password_env.
+                endpoint["password_env"] = None
+            else:
+                endpoint.pop("password_env", None)
+            pending_passwords.append((secret_name, value, endpoint_name + ".password_ref"))
 
         def transform(document):
             entries = document.setdefault("targets", {})
@@ -300,16 +322,18 @@ class Administration:
             return document
 
         def commit_password():
-            self._store_credential(credential_name, password)
+            for secret_name, value, _ in pending_passwords:
+                self._store_credential(secret_name, value)
 
         result = self._transaction("target.save", transform, params.get("expected_revision"),
                                    params.get("dry_run", True), name=name,
-                                   on_commit=commit_password if has_password else None)
+                                   on_commit=commit_password if pending_passwords else None)
         result["config"] = result["config"]["targets"][name]
-        result["password_updated"] = has_password and not result["dry_run"]
+        result["password_updated"] = bool(pending_passwords) and not result["dry_run"]
         if result["password_updated"] and not result["diff"]:
-            self._audit("target.save", name=name, revision=result["revision"], fields=["password_ref"])
-        if has_password:
+            self._audit("target.save", name=name, revision=result["revision"],
+                        fields=[field for _, _, field in pending_passwords])
+        if pending_passwords:
             result["credential_storage"] = "memory"
             result["credential_expires"] = "manager_restart"
         return result

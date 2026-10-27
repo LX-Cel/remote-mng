@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "remote-mng"
-version = "0.9.2"
+version = "0.9.3"
 description = "Agent-first SSH/Telnet operations, durable jobs and a developer management console"
 readme = "README.md"
 license = "MIT"
@@ -22,6 +22,7 @@ dependencies = [
 
 [project.scripts]
 rmg = "remote_mng.cli:main"
+remote-mng = "remote_mng.cli:main"
 
 [project.urls]
 Repository = "https://github.com/LX-Cel/remote-mng"

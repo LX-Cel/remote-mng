@@ -39,11 +39,19 @@ def _context(home, install_dir, claude_dir):
 
 def _response(result, root, version, action):
     state = result.get("state", "succeeded")
+    command = None
+    if state == "succeeded" and (Path(root) / ".remote-mng-install.json").is_file():
+        from .command_install import install_command
+        command = install_command(root)
+    steps = ["Open a new terminal and run: rmg ui (or remote-mng ui).",
+             "For Agent use, open a new Claude Code session to load the Skill."]
+    if command and command["state"] != "ready":
+        steps.insert(0, "CLI PATH setup needs attention; open the console with: " + command["fallback"])
     return {**result, "state": state, "action": action, "version": version,
-            "install_dir": str(root), "message": (result.get("message") or "remote-mng is ready. Open a new Claude Code session."
+            "install_dir": str(root), "message": (result.get("message") or "remote-mng is ready. Open a new terminal and run: rmg ui."
                 if state == "succeeded" else result.get("error", {}).get("message", "Resolve the reported installation blocker and run this installer again.")),
-            "next_steps": ["Open a new Claude Code session.",
-                           "Ask: Use remote-mng, check the installation and open the status console."]}
+            "command_integration": command, "next_steps": steps,
+            "advice": steps[0] if command else result.get("advice", steps[-1])}
 
 
 async def _finish(home, root, claude, record, version, no_start):

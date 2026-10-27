@@ -58,6 +58,8 @@ async def smoke(build_result, previous_build_result, offline_installer_result=No
             env["HOME"] = env["USERPROFILE"] = str(profile)
             env["LOCALAPPDATA"] = str(profile / "Local")
             env["APPDATA"] = str(profile / "Roaming")
+            env["XDG_CONFIG_HOME"] = str(profile / ".config")
+            env.pop("ZDOTDIR", None)
             env["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32") if os.name == "nt" else "/usr/bin:/bin"
             if offline:
                 # A release transport call fails immediately; actual external

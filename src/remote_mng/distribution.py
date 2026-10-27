@@ -1,8 +1,8 @@
 """Explicit personal installation with pinned artifacts and conservative rollback.
 
-No operation stops the user's daemon, changes PATH, updates remote helpers, or
-downloads an unpinned version. The stable launcher changes only after an isolated
-candidate has passed health checks. Existing versions remain available.
+No operation stops the user's daemon, updates remote helpers, or downloads an
+unpinned version. Verified activation of a managed frozen candidate can expose
+its stable CLI on the user PATH. Existing versions remain available.
 """
 from __future__ import annotations
 
@@ -550,8 +550,13 @@ async def setup(home=None, claude_dir=None, *, binding=None, start_daemon=False)
             raise RemoteError("setup_daemon_failed", "The tool and Skill are installed, but the local daemon could not be started or confirmed. Run setup --start-daemon from an ordinary terminal outside the Agent sandbox.",
                 {"installed": True, "skill": installed, "daemon_error": exc.as_dict(), "automatic_bypass": False}) from exc
     doctor = await local_doctor(home, claude_dir)
+    command = None
+    if doctor["state"] == "ready":
+        from .command_install import integrate_bound_command
+        command = integrate_bound_command(home, binding)
     return {"state": doctor["state"], "skill": installed, "doctor": doctor,
-            "remote_connections": False, "automatic_restart": False, "daemon": daemon}
+            "remote_connections": False, "automatic_restart": False, "daemon": daemon,
+            "command_integration": command}
 
 
 async def _activate(root, directory, manifest, home, claude_dir, health, source=None):

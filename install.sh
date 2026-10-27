@@ -351,4 +351,6 @@ if [ "$bootstrap_exit" -ne 0 ] || [ "$outcome_state" != succeeded ]; then
   printf 'Diagnostic logs: %s\n' "$stage" >&2
   fail 'Installation or update needs attention. Existing sessions were not forcibly stopped. Ask your Agent to inspect these logs and resolve the reported blocker.'
 fi
-printf '\nremote-mng %s is ready. Open a new Claude Code session to load the updated Skill.\n' "${outcome_version:-${selected_tag#v}}"
+printf '\nremote-mng %s is ready.\n' "${outcome_version:-${selected_tag#v}}"
+[ -z "$outcome_advice" ] || printf '%s\n' "$outcome_advice"
+printf '%s\n' 'For Agent use, open a new Claude Code session to load the updated Skill.'

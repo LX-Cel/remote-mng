@@ -658,3 +658,36 @@ async def test_real_manager_restart_preserves_unknown_open_request(tmp_path):
             assert restarted.store.get(identifier)["state"] == "unknown"
     finally:
         await restarted.close()
+
+
+async def test_real_connection_passwords_cross_http_as_input_only_and_authenticate_transfer(real_console):
+    client, manager, target = real_console
+    console = (client, manager)
+    original = await state(real_console)
+    secret = "HTTP_ONLY_TRANSFER_SECRET"
+    body = {"name": "nested", "mode": "create", "config": {
+        **target, "jump": {"host": "jump.invalid"}, "transfer": {**target}},
+        "connection_passwords": {"jump": "HTTP_ONLY_JUMP_SECRET", "transfer": secret},
+        "expected_revision": original["revision"], "dry_run": True}
+    preview = await post(console, "admin/target.save", body)
+    assert preview.status == 200, await preview.text()
+    assert manager.console.administration.vault.list() == []
+    saved = await post(console, "admin/target.save", {**body, "dry_run": False})
+    assert saved.status == 200, await saved.text()
+    result = (await saved.json())["result"]
+    assert result["password_updated"]
+    from remote_mng.transports import _secret, _transfer_target
+    assert _secret(_transfer_target(manager.config.target("nested")), "password_env") == secret
+    for value in body["connection_passwords"].values():
+        assert value not in await preview.text()
+        assert value not in await saved.text()
+        assert value not in json.dumps(await state(real_console))
+        assert value not in manager.config.path.read_text(encoding="utf-8")
+        assert value not in json.dumps(manager.store.list("console_audit"))
+    denied = await client.post("/ui/api/admin/target.save", headers=headers(client, origin=False), json=body)
+    assert denied.status == 403
+
+
+def test_admin_public_removes_whole_connection_password_map():
+    from remote_mng.console_api import _admin_public
+    assert _admin_public({"connection_passwords": {"jump": "private"}, "config": {"password_ref": "editable"}}) == {"config": {"password_ref": "editable"}}

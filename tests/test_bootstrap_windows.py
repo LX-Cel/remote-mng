@@ -138,7 +138,15 @@ def test_stable_install_is_one_verified_bootstrap_and_preserves_context(tmp_path
     assert output["requests"] == ["https://api.github.com/repos/LX-Cel/remote-mng/releases/latest"]
     assert output["invoked"] and not output["stage_exists"]
     assert output["original"].splitlines() == ["0.4.0"]
-    assert "Open a new Claude Code session" in printed
+    assert "open a new Claude Code session" in printed
+
+
+def test_success_displays_candidate_command_launch_advice(tmp_path, shell):
+    advice = "Open a new terminal and run: rmg ui (or remote-mng ui)."
+    output, printed = run_installer(tmp_path, shell, selected=release("0.9.3"),
+        result={"state": "succeeded", "version": "0.9.3", "advice": advice})
+    assert output["ok"], output
+    assert advice in printed
 
 
 def test_default_context_is_discovered_by_bootstrap_and_actual_root_is_displayed(tmp_path, shell):

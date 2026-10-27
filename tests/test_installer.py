@@ -42,6 +42,13 @@ def artifact(tmp_path, version="0.5.0"):
 
 @pytest.fixture
 def environment(tmp_path, monkeypatch):
+    personal = tmp_path / "isolated user"
+    personal.mkdir()
+    monkeypatch.setenv("HOME", str(personal))
+    monkeypatch.setenv("USERPROFILE", str(personal))
+    monkeypatch.setenv("LOCALAPPDATA", str(personal / "Local"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(personal / ".config"))
+    monkeypatch.delenv("ZDOTDIR", raising=False)
     selected = {"home": tmp_path / "state's 中文", "install_dir": tmp_path / "installation's 中文",
                 "claude_dir": tmp_path / "Claude's 中文"}
     monkeypatch.setenv("RMG_HOME", str(selected["home"]))

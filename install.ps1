@@ -294,7 +294,9 @@ function Install-RemoteMng {
         $actualRoot = Get-RmgProperty $result 'install_dir'
         if (-not $actualRoot) { $actualRoot = $selectedRoot }
         Write-Host ('Installed for this user: ' + $actualRoot)
-        Write-Host 'Open a new Claude Code session and ask: Use remote-mng, check the installation and open the status console.'
+        $commandAdvice = Get-RmgProperty $result 'advice'
+        if ($commandAdvice) { Write-Host $commandAdvice }
+        Write-Host 'For Agent use, open a new Claude Code session to load the updated Skill.'
         return $result
     } finally {
         # Only remove the randomly named directory created by this invocation.

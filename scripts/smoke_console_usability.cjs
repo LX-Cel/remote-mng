@@ -13,6 +13,7 @@
  * a loopback UI and refuses a nonempty home. Remote action routes are blocked;
  * devices use loopback addresses and unused ports, and no connection is opened.
  * Tokens and synthetic passwords remain in memory and are never printed.
+ * Pass --headers-only to run just the eight-page responsive header regression.
  */
 
 const assert = require("node:assert/strict");
@@ -86,8 +87,45 @@ function templateCard(name) {
 }
 
 async function navigate(view) {
-  await page.locator(`[data-view="${view}"]`).click();
+  const tab = page.locator(`[data-view="${view}"]`);
+  if (!await tab.isVisible()) await page.locator("#navigation-toggle").click();
+  await tab.click();
   await page.locator(`[data-page="${view}"]`).waitFor({state: "visible"});
+}
+
+async function assertStableHeaders() {
+  const views = ["overview", "devices", "files", "tasks", "testing", "sessions", "operations", "settings"];
+  for (const width of [1440, 768, 390, 320]) {
+    await page.setViewportSize({width, height: 1000});
+    let baseline;
+    for (const view of views) {
+      await navigate(view);
+      const sizes = await page.evaluate(async () => {
+        await document.fonts.ready;
+        window.scrollTo({top: 0, behavior: "instant"});
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const topbar = rect(".topbar"), intro = rect(".intro"), copy = rect(".page-intro-copy");
+        const title = rect("#page-heading"), description = rect("#page-description");
+        return {topbarHeight: topbar.height, topbarBottom: topbar.bottom, introHeight: intro.height,
+          introBottom: intro.bottom, copyWidth: copy.width,
+          textFits: title.top >= intro.top && description.bottom <= intro.bottom &&
+            title.right <= intro.right && description.right <= intro.right,
+          noClipping: ["#page-heading", "#page-description"].every(selector => {
+            const element = document.querySelector(selector), style = getComputedStyle(element);
+            return !["hidden", "clip"].includes(style.overflowY) && element.scrollHeight <= element.clientHeight + 1;
+          })};
+      });
+      check(sizes.textFits && sizes.noClipping, `Header text is clipped at ${width}px on ${view}`);
+      if (!baseline) baseline = sizes;
+      for (const dimension of ["topbarHeight", "topbarBottom", "introHeight", "introBottom", "copyWidth"]) {
+        check(Math.abs(sizes[dimension] - baseline[dimension]) <= 1,
+          `Header ${dimension} changes at ${width}px on ${view}: ${baseline[dimension]} to ${sizes[dimension]}`);
+      }
+    }
+  }
+  await page.setViewportSize({width: 1440, height: 1000});
+  completed.push("eight page headers stay stable at 1440, 768, 390 and 320px without clipping");
 }
 
 async function previewDevice() {
@@ -195,6 +233,13 @@ async function main() {
   homeVerified = true;
   const overview = await api("overview");
   check(!overview.tasks?.length && !overview.sessions?.length && !overview.operations?.length, "The smoke home must have no previous activity");
+  stage = "stable workspace headers";
+  await assertStableHeaders();
+  if (process.argv.includes("--headers-only")) {
+    check(!failures.length && !blocked.length, "The header check reported a browser or network error");
+    return;
+  }
+  stage = "empty state";
   await navigate("devices");
   await page.locator("#device-list-empty").waitFor({state: "visible"});
   completed.push("empty state");
@@ -315,7 +360,7 @@ async function main() {
 
   stage = "mobile layouts";
   await page.setViewportSize({width: 390, height: 844});
-  for (const view of ["overview", "devices", "tasks", "sessions", "operations", "settings"]) {
+  for (const view of ["overview", "devices", "files", "tasks", "testing", "sessions", "operations", "settings"]) {
     await navigate(view);
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "A console page overflows the mobile viewport");
   }

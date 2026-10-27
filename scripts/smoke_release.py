@@ -76,6 +76,11 @@ async def smoke(build_result, *, previous_artifact=None, previous_sha256=None):
         home, install, claude, remote = base / "state", base / "installed files", base / "Claude settings", base / "remote"
         remote.mkdir()
         env = subprocess_environment(independent=True)
+        profile = base / "isolated profile"
+        profile.mkdir()
+        env.update(HOME=str(profile), USERPROFILE=str(profile), LOCALAPPDATA=str(profile / "Local"),
+                   APPDATA=str(profile / "Roaming"), XDG_CONFIG_HOME=str(profile / ".config"))
+        env.pop("ZDOTDIR", None)
         # The frozen process must not find a development Python or editable
         # package through PATH/PYTHONPATH. Keep only essential system commands.
         env["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32") if os.name == "nt" else "/usr/bin:/bin"

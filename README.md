@@ -4,16 +4,16 @@
 
 ## 下载与安装
 
-**当前可下载：v0.9.2 预览版。** 选择对应系统的离线安装包，内含程序、依赖、Claude Code Skill 和远端 helper，安装时无需联网下载依赖。
+**当前可下载：v0.9.3 预览版。** 选择对应系统的离线安装包，内含程序、依赖、Claude Code Skill 和远端 helper，安装时无需联网下载依赖。
 
 | 使用环境 | 下载离线安装包 | 安装方式 |
 | --- | --- | --- |
-| Windows x86_64 | **[下载 Windows 安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.9.2/remote-mng-0.9.2-windows-x86_64-setup.exe)** | 双击安装 |
-| Linux / WSL x86_64（glibc 2.39 基线） | **[下载 Linux / WSL 安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.9.2/remote-mng-0.9.2-linux-x86_64-setup.run)** | 添加执行权限后运行，见[安装步骤](#一次安装之后用自然语言) |
+| Windows x86_64 | **[下载 Windows 安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.9.3/remote-mng-0.9.3-windows-x86_64-setup.exe)** | 双击安装 |
+| Linux / WSL x86_64（glibc 2.39 基线） | **[下载 Linux / WSL 安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.9.3/remote-mng-0.9.3-linux-x86_64-setup.run)** | 添加执行权限后运行，见[安装步骤](#一次安装之后用自然语言) |
 
-[查看所有版本和校验文件](https://github.com/LX-Cel/remote-mng/releases) · [查看 v0.9.2 发布说明](https://github.com/LX-Cel/remote-mng/releases/tag/v0.9.2)
+[查看所有版本和校验文件](https://github.com/LX-Cel/remote-mng/releases) · [查看 v0.9.3 发布说明](https://github.com/LX-Cel/remote-mng/releases/tag/v0.9.3)
 
-仓库目前为私有，下载前请登录有访问权限的 GitHub 账号。本版新增开发者手动传包入口，保留受管交互测试与控制台；真实浏览器 200% 缩放和当前受限 Windows 宿主下的自动更新仍待补验，见[平台和执行边界](#平台和执行边界)。
+仓库目前为私有，下载前请登录有访问权限的 GitHub 账号。本版完善命令行启动、设备连接表单和标题栏布局，保留手动传包与受管交互测试；真实浏览器 200% 缩放和当前受限 Windows 宿主下的自动更新仍待补验，见[平台和执行边界](#平台和执行边界)。
 
 本次 Linux 安装包在 glibc 2.39 Linux/WSL 环境本机构建，发行元数据标记的 glibc 要求为 2.39；**不承诺 Ubuntu 22.04 兼容**。请先核对本机运行环境，不要仅凭“Linux x86_64”判断兼容。
 
@@ -23,7 +23,9 @@
 
 工具随包提供 Claude Code Skill，主入口是 `rmg` CLI。Skill 告诉 Agent 如何检查条件、记录步骤、保存任务 ID，以及如何处理断线和结果不明。MCP 保留为可选适配层，默认使用不需要配置 MCP。remote-mng 本身不内置模型，也不替代项目的构建脚本和业务验证规则。
 
-**v0.9.2 预览版新增“文件”页面**：开发者可以自己传包，无需记住命令，也无需先与 Agent 对话。设备卡片上的“传文件”可直接进入对应设备；网页与 Agent 共用传输记录。功能及验证边界见 [0.9.2 发布说明](docs/releases/v0.9.2.md)。
+**v0.9.3 预览版完善日常使用**：安装后可直接运行 `rmg ui`；跳板、代理和独立传包连接改用表单配置，切换页面时标题栏保持稳定。见 [0.9.3 发布说明](docs/releases/v0.9.3.md)。
+
+“文件”页面让开发者自己传包，无需记住命令，也无需先与 Agent 对话。设备卡片上的“传文件”可直接进入对应设备；网页与 Agent 共用传输记录。功能及验证边界见 [0.9.2 发布说明](docs/releases/v0.9.2.md)。
 
 上传只需 **选设备 → 选择或拖入文件 → 确认远端路径 → 上传**；下载可浏览目录或填写文件路径，完成后点击“保存到电脑”。默认不覆盖同名文件，上传完成不会自动部署。网页支持单个普通文件，最大 **512 MiB**；本机暂存总配额 **2 GiB**，目录最多显示 **500 项**。SFTP 自动核对 SHA-256，遗留 SCP 明确显示未校验；Telnet 设备需独立 SSH 传包通道。见 [手动传包说明](docs/console.md#手动上传下载与传输记录)。
 
@@ -64,11 +66,11 @@ rmg test simulator --directory ./ctp-simulator-lab
 从[页面开头的下载入口](#下载与安装)选择安装包，带入需要安装的电脑。Windows 双击 EXE；Linux / WSL 执行：
 
 ```sh
-chmod +x ./remote-mng-0.9.2-linux-x86_64-setup.run
-./remote-mng-0.9.2-linux-x86_64-setup.run
+chmod +x ./remote-mng-0.9.3-linux-x86_64-setup.run
+./remote-mng-0.9.3-linux-x86_64-setup.run
 ```
 
-安装器默认安装到个人目录、安装 Skill 并启动本地管理器，不需要管理员权限，也不改全局 PATH。安装成功后会显示实际结果；遇到活动任务或配置冲突时说明原因。**离线更新同样只需带入并运行新版安装包**，已有任务和个人配置会保留。重新运行旧安装包不会获取新版。
+安装器默认安装到个人目录、安装 Skill 并启动本地管理器，不需要管理员权限，并配置当前用户的命令入口。安装成功后会显示实际结果；遇到活动任务或配置冲突时说明原因。**离线更新同样只需带入并运行新版安装包**，已有任务和个人配置会保留。重新运行旧安装包不会获取新版。
 
 离线安装会记住离线更新方式，Agent 和控制台会提示“通过新版离线安装包更新”，不会为了查新访问 GitHub。安装包仍需来自可信来源；公司禁止的程序或进程行为不会由安装器绕过。Windows 原生 Claude Code 需要已有的 Git Bash；本次 Linux 包的 glibc 要求为 2.39，WSL 在自身环境中安装。旧 uv/Python 环境的离线迁移暂不支持，详见 [安装指南](docs/distribution.md)。
 
@@ -103,7 +105,7 @@ chmod +x ./remote-mng-0.9.2-linux-x86_64-setup.run
 
 ## 开发者怎样配置、查看和接管
 
-直接告诉 Claude：“打开 remote-mng 控制台。”Agent 调用 `rmg ui`。左侧有**概览、设备、文件、任务、测试、终端、常用操作、设置**八个入口。首次使用从“添加设备”开始，设备多时可按名称、地址或用户名搜索；结果先显示结论和下一步，原始证据可展开查看。Agent 继续使用同一份配置与任务记录。远端检查和任务刷新由明确操作触发，不把本地缓存当作实时远端状态。
+安装完成后重新打开终端，执行 `rmg ui` 即可启动管理器并打开控制台；也可以使用 `remote-mng ui`。旧终端仍可能持有安装前的 PATH，遇到“找不到命令”时应先重开终端。无需先启动 Claude Code。左侧有**概览、设备、文件、任务、测试、终端、常用操作、设置**八个入口。首次使用从“添加设备”开始，设备多时可按名称、地址或用户名搜索；结果先显示结论和下一步，原始证据可展开查看。Agent 继续使用同一份配置与任务记录。远端检查和任务刷新由明确操作触发，不把本地缓存当作实时远端状态。
 
 独立包还提供固定入口：Windows 双击安装目录的 `bin/Open remote-mng.cmd`；Linux / WSL 使用 `bin/open-console.sh`。电脑重启后也可从这里启动管理器并打开页面。网页与本地 RPC 只监听 loopback，访问链接包含本机访问凭证，不应分享到公共文档。
 
@@ -198,7 +200,7 @@ uv run --frozen python scripts/build_release.py
 uv run --frozen python scripts/smoke_release.py --build-result dist/release/build-result.json
 ```
 
-[发布流水线](.github/workflows/release.yml) 设置旧版升级/回退、离线安装与独立更新进程等验证门槛。本轮文件页已完成源码定向回归及真实 Chrome 隔离传输旅程，范围见 [文件控制台验证记录](docs/validation-files-console-20261027.md)。此前 v0.9.1 的安装、更新 worker、Claude CLI 与浏览器证据保留为历史记录，不替代 v0.9.2 冻结包验收，也不能合并为“全部环境已通过”。真实 200% 缩放与当前受限 Windows 宿主下的自动更新仍待补验；构建平台和详细边界见 [0.9.2 发布说明](docs/releases/v0.9.2.md)。本地结果不替代 CI 状态，也不代表真实 CTP 已兼容。
+[发布流水线](.github/workflows/release.yml) 设置旧版升级/回退、离线安装、命令入口与独立更新进程等验证门槛。本轮命令启动、设备表单和标题布局的范围见 [v0.9.3 验证记录](docs/validation-usability-20261027.md)；此前文件页的实际传输旅程保留在 [文件控制台验证记录](docs/validation-files-console-20261027.md)。历史版本结果不替代本版安装包验收，不能合并成“全部环境已通过”。真实 200% 缩放与当前受限 Windows 宿主下的自动更新仍待补验；构建平台和详细边界见 [0.9.3 发布说明](docs/releases/v0.9.3.md)。本地结果不替代 CI 状态，也不代表真实 CTP 已兼容。
 
 ## 许可证
 

@@ -371,3 +371,80 @@ async def test_local_state_does_not_probe_targets(administration, monkeypatch):
     state = await admin.call("state")
     assert not state["remote_checked"]
     assert state["targets"][0]["config"]["host"] == "never-contact.invalid"
+
+
+async def test_connection_passwords_are_atomic_memory_only_and_do_not_inherit_primary_env(administration):
+    admin = administration
+    secrets = {"jump": "PRIVATE_JUMP_PASSWORD", "transfer": "PRIVATE_TRANSFER_PASSWORD"}
+    params = {"name": "device", "mode": "create", "config": {
+        "host": "device.invalid", "password_env": "PRIMARY_PASSWORD",
+        "jump": {"host": "jump.invalid", "username": "gateway"},
+        "transfer": {"host": "files.invalid", "username": "files"}},
+        "connection_passwords": secrets, "expected_revision": revision(admin)}
+    preview = await admin.call("target.save", params)
+    assert preview["password_updated"] is False
+    assert admin.vault.list() == []
+    for endpoint, secret in secrets.items():
+        assert secret not in json.dumps(preview)
+        with pytest.raises(RemoteError):
+            resolve_reference(preview["config"][endpoint]["password_ref"])
+    saved = await admin.call("target.save", {**params, "dry_run": False})
+    assert saved["password_updated"] is True
+    assert saved["config"]["transfer"]["password_env"] is None
+    for endpoint, secret in secrets.items():
+        assert resolve_reference(saved["config"][endpoint]["password_ref"]) == secret
+        assert secret not in admin.config.path.read_text(encoding="utf-8")
+        assert secret not in json.dumps(saved)
+        assert secret not in json.dumps(await admin.call("config.export"))
+        assert secret not in json.dumps(admin.manager.store.list())
+        for backup in admin.backups():
+            assert secret not in (admin.config.home / "config-backups" / backup["name"]).read_text(encoding="utf-8")
+    # A later ordinary edit with blank password controls retains references.
+    again = await mutate(admin, "target.save", name="device", mode="replace", config=saved["config"])
+    assert again["password_updated"] is False
+    assert again["config"]["transfer"]["password_ref"] == saved["config"]["transfer"]["password_ref"]
+
+
+async def test_connection_password_rotation_conflict_and_failed_write_leave_all_credentials_unchanged(administration, monkeypatch):
+    admin = administration
+    cfg = {"host": "device.invalid", "jump": {"host": "jump.invalid"}, "transfer": {"host": "files.invalid"}}
+    saved = await mutate(admin, "target.save", name="lab", mode="create", config=cfg,
+                         password="original-primary", connection_passwords={"jump": "original-jump", "transfer": "original-transfer"})
+    refs = [saved["config"]["password_ref"], saved["config"]["jump"]["password_ref"], saved["config"]["transfer"]["password_ref"]]
+    expected = ["original-primary", "original-jump", "original-transfer"]
+    params = {"name": "lab", "mode": "replace", "config": saved["config"], "password": "new-primary",
+              "connection_passwords": {"jump": "new-jump", "transfer": "new-transfer"}, "expected_revision": revision(admin)}
+    await admin.call("target.save", params)
+    assert [resolve_reference(ref) for ref in refs] == expected
+    with pytest.raises(RemoteError) as conflict:
+        await admin.call("target.save", {**params, "expected_revision": "stale", "dry_run": False})
+    assert conflict.value.code == "config_conflict"
+    assert [resolve_reference(ref) for ref in refs] == expected
+    params["config"]["encoding"] = "gbk"
+    def failed_write(*args, **kwargs):
+        raise OSError("fixture write refused")
+    monkeypatch.setattr("remote_mng.administration.atomic_json", failed_write)
+    with pytest.raises(OSError):
+        await admin.call("target.save", {**params, "dry_run": False})
+    assert [resolve_reference(ref) for ref in refs] == expected
+
+
+@pytest.mark.parametrize("passwords", [None, [], {"unknown": "value"}, {"jump": ""}, {"jump": "valid", "transfer": None}])
+async def test_invalid_connection_passwords_never_partially_commit(administration, passwords):
+    admin = administration
+    with pytest.raises(RemoteError):
+        await admin.call("target.save", {"name": "lab", "mode": "create", "config": {
+            "host": "device.invalid", "jump": {"host": "jump.invalid"}, "transfer": {"host": "files.invalid"}},
+            "password": "primary-not-committed", "connection_passwords": passwords,
+            "expected_revision": revision(admin), "dry_run": False})
+    assert admin.vault.list() == []
+    assert not admin.config.read()["targets"]
+
+
+async def test_connection_password_without_endpoint_is_rejected_before_vault_commit(administration):
+    admin = administration
+    with pytest.raises(RemoteError) as error:
+        await admin.call("target.save", {"name": "lab", "mode": "create", "config": {"host": "device.invalid"},
+                                        "connection_passwords": {"jump": "secret"}, "expected_revision": revision(admin), "dry_run": False})
+    assert error.value.code == "invalid_target"
+    assert admin.vault.list() == []

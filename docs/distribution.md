@@ -1,6 +1,6 @@
 # 安装与手动更新
 
-**[0.9.2 预览版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.9.2) 提供单文件离线安装器，控制台新增手动上传和下载入口。** 下载对应系统的一个文件后，可直接带入内网安装和更新；联网脚本与历史包维护保留在高级说明中。仓库目前为私有，下载需登录有访问权限的 GitHub 账号。
+**[0.9.3 预览版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.9.3) 提供单文件离线安装器，完善命令行启动与设备连接表单。** 下载对应系统的一个文件后，可直接带入内网安装和更新；联网脚本与历史包维护保留在高级说明中。仓库目前为私有，下载需登录有访问权限的 GitHub 账号。
 
 ## 推荐：下载一个离线安装包
 
@@ -8,23 +8,23 @@
 
 | 本机系统 | 离线安装包 | 运行方式 |
 | --- | --- | --- |
-| Windows x86_64 | [remote-mng-0.9.2-windows-x86_64-setup.exe](https://github.com/LX-Cel/remote-mng/releases/download/v0.9.2/remote-mng-0.9.2-windows-x86_64-setup.exe) | 双击 |
-| Linux / WSL x86_64（glibc ≥ 2.39） | [remote-mng-0.9.2-linux-x86_64-setup.run](https://github.com/LX-Cel/remote-mng/releases/download/v0.9.2/remote-mng-0.9.2-linux-x86_64-setup.run) | 在当前环境中赋予执行权限后运行 |
+| Windows x86_64 | [remote-mng-0.9.3-windows-x86_64-setup.exe](https://github.com/LX-Cel/remote-mng/releases/download/v0.9.3/remote-mng-0.9.3-windows-x86_64-setup.exe) | 双击 |
+| Linux / WSL x86_64（glibc ≥ 2.39） | [remote-mng-0.9.3-linux-x86_64-setup.run](https://github.com/LX-Cel/remote-mng/releases/download/v0.9.3/remote-mng-0.9.3-linux-x86_64-setup.run) | 在当前环境中赋予执行权限后运行 |
 
 Linux / WSL：
 
 ```sh
-chmod +x ./remote-mng-0.9.2-linux-x86_64-setup.run
-./remote-mng-0.9.2-linux-x86_64-setup.run
+chmod +x ./remote-mng-0.9.3-linux-x86_64-setup.run
+./remote-mng-0.9.3-linux-x86_64-setup.run
 ```
 
-`.run` 是包含运行时的原生可执行文件，不是需要下载依赖的 Shell 脚本。安装器检查内含文件，安装到个人目录、同步 Skill 并启动管理器；默认不需要管理员权限，不改全局 PATH。只有最终验证通过才报告成功。
+`.run` 是包含运行时的原生可执行文件，不是需要下载依赖的 Shell 脚本。安装器检查内含文件，安装到个人目录、同步 Skill 并启动管理器；默认不需要管理员权限，安装器配置当前用户的命令入口。只有最终验证通过才报告成功。
 
 本次 Linux 制品来自 glibc 2.39 的本地 Linux/WSL 构建，不能用于 glibc 更低的系统；不承诺 Ubuntu 22.04 兼容。Windows 原生 Claude Code 仍需自身的 Git Bash。
 
 **离线更新：带入并运行新版安装包。** 它识别已有受管安装，检查活动，完成版本切换并保留任务、远端 job ID 及个人 `USER.md`。重复运行同版本用于核对已有安装，不会下载新版；旧包也不会自动将新版本降级。需要替换程序时，活动前台、正在执行的操作或托管 Skill 改动会明确阻止切换。
 
-成功后新开 Claude Code 会话，对它说：
+成功后重新打开终端，执行 `rmg ui` 或 `remote-mng ui` 即可打开控制台。无需先启动 Agent；旧终端不会自动获得新的 PATH。也可以新开 Claude Code 会话，对它说：
 
 > 使用 remote-mng，检查本地安装并打开状态控制台，引导我配置第一台远程设备。
 
@@ -75,7 +75,21 @@ sh ./install.sh
 
 默认程序目录为 Windows `%LOCALAPPDATA%/remote-mng` 或 Linux `~/.local/share/remote-mng`，状态默认在 `~/.remote-mng`，Skill 默认在 `~/.claude/skills/remote-mng`。Windows 和 WSL 分别安装，不共用管理器、认证环境和路径。
 
-安装不改全局 PATH。Skill 绑定个人安装的稳定入口，所以 Agent 不依赖你记住程序位置。桌面和启动入口的实际结果以安装器报告为准；也可以让 Claude 打开控制台。原有独立包提供 Windows `bin/Open remote-mng.cmd`、Linux/WSL `bin/open-console.sh`。
+安装器为当前用户配置命令入口，保留系统级 PATH；具体结果及修复提示以安装报告为准。Skill 继续绑定个人安装的稳定入口。原有独立包仍提供 Windows `bin/Open remote-mng.cmd`、Linux/WSL `bin/open-console.sh`。
+
+### 自己打开控制台
+
+安装或更新后关闭并重新打开终端应用，再运行：
+
+```sh
+rmg ui
+```
+
+`remote-mng ui` 是同一个入口。它会启动需要的本地管理器并尝试打开浏览器；只获取地址可用 `rmg ui --no-open`。无需先启动 Claude Code。IDE 内的终端、Windows Terminal 的新标签页可能继续继承旧环境，此时需要重启整个 IDE 或终端应用。
+
+Windows 只添加当前用户的 PATH；Linux / WSL 使用 Bash、Zsh、Fish 的用户配置入口。重复安装不重复添加同一个配置区块，不覆盖自定义过的命令或受管区块。安装报告若显示命令配置需要处理，程序本身仍可通过上述固定脚本启动；按报告处理配置冲突后，重新运行同版安装包即可重试。
+
+两个命令默认使用这份安装原有的状态目录。指定其他独立工作区时可使用 `rmg --home /path/to/state ui`；Windows 和 WSL 的命令、路径、管理器与状态分别管理。
 
 个人约定保存在 `~/.claude/remote-mng/USER.md`；它位于托管 Skill 外，安装和更新不会改写。自定义 Claude 配置目录时跟随该目录。不要直接编辑托管的 `skills/remote-mng` 文件来保存个人规范。
 
