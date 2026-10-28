@@ -93,6 +93,22 @@ def install_console_api(app, manager):
     input_requests = {}
     open_requests = {}
 
+    def release_sessions(ids):
+        released = sum(owners.pop(id, None) is not None for id in ids)
+        keys = [key for key in input_requests if key[0] in ids]
+        for key in keys:
+            input_requests.pop(key, None)
+        return {"console_leases": released, "console_requests": len(keys)}
+
+    if hasattr(manager, "session_cleanup_handlers"):
+        manager.session_cleanup_handlers.append(release_sessions)
+        async def unregister_runtime_cleanup(application):
+            if release_sessions in manager.session_cleanup_handlers:
+                manager.session_cleanup_handlers.remove(release_sessions)
+            owners.clear()
+            input_requests.clear()
+        app.on_cleanup.append(unregister_runtime_cleanup)
+
     def controller(request):
         value = request.headers.get("X-RMG-Controller", "")
         if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", value):

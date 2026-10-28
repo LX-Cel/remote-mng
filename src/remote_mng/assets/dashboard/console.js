@@ -94,7 +94,7 @@
   }
   const endpointFields = ["host", "port", "user", "auth", "password", "keys", "ref", "known-hosts"];
   const deviceOptionFields = ["device-term-type", "device-cols", "device-rows", "device-transfer-timeout", "device-known-hosts", "device-ssh-config-mode", "device-ssh-config-files", "device-passphrase-mode", "device-route", "device-proxy-host", "device-proxy-port", "device-proxy-auth", "device-proxy-user", "device-proxy-password", "device-transfer-mode", "device-helper-log", "device-helper-free", ...["jump", "transfer"].flatMap((prefix) => endpointFields.map((field) => `device-${prefix}-${field}`))];
-  watchDraft("设备配置", "devices", ["device-name", "device-protocol", "device-host", "device-port", "device-username", "device-auth", "device-password", "device-remember-password", "device-keys", "device-credential", "device-passphrase", "device-encoding", "device-timeout", "device-shell", "device-helper", "device-transfer-host", "device-transfer-user", "device-transfer-port", "device-transfer-ref", "telnet-login-mode", "telnet-user-prompt", "telnet-password-prompt", ...deviceOptionFields], "device-editor-panel");
+  watchDraft("设备配置", "devices", ["device-name", "device-protocol", "device-host", "device-port", "device-username", "device-auth", "device-password", "device-remember-password", "device-transfer-remember-password", "device-keys", "device-credential", "device-passphrase", "device-encoding", "device-timeout", "device-shell", "device-helper", "device-transfer-host", "device-transfer-user", "device-transfer-port", "device-transfer-ref", "telnet-login-mode", "telnet-user-prompt", "telnet-password-prompt", ...deviceOptionFields], "device-editor-panel");
   watchDraft("前台模板", "sessions", ["profile-name", "profile-label", "profile-enter", "profile-prompt", "profile-exit", "profile-exit-prompt", "profile-timeout"], "profile-form");
   watchDraft("常用操作", "operations", ["template-name", "template-kind", "template-description", "template-command", "template-cwd", "template-timeout"], "template-form");
   watchDraft("本地设置", "settings", ["settings-log-limit", "settings-timeout"]);
@@ -341,6 +341,16 @@
       const total = Object.values(counts).filter((value) => typeof value === "number").reduce((sum, value) => sum + value, 0);
       summary.append(node("p", total ? `保留 ${total} 条本地历史记录。历史结果仍可查看，旧记录不会向以后同名的新设备发送操作。` : "已有历史结果会保留，删除不会清理设备上的安装包或日志。", "small"));
       if (preview.closeable_sessions?.length) summary.append(node("p", `当前有 ${preview.closeable_sessions.length} 个普通终端。确认后将关闭这些连接；其中的前台程序可能随连接结束。`, "advice"));
+      const cleanup = preview.cleanup_preview;
+      if (cleanup) {
+        const files = cleanup.files || {};
+        summary.append(node("p", `将关闭 ${(cleanup.connections || preview.closeable_sessions || []).length} 个本地连接，并清理 ${files.eligible_count || 0} 个此设备专属的临时文件（${((files.eligible_bytes || 0) / 1024).toFixed(1)} KiB）。`, "advice"));
+        const retained = node("ul");
+        for (const item of cleanup.retained || []) if (item.message) retained.append(node("li", item.message));
+        for (const item of files.retained || []) if (item.message) retained.append(node("li", item.message));
+        if (retained.children.length) summary.append(node("p", "以下内容保留，避免丢失结果或影响其他设备：", "small"), retained);
+        if (cleanup.retained?.some((item) => item.kind === "remote_services")) summary.append(node("p", "Helper 按需运行，并非常驻连接服务；删除设备不卸载其共享文件，也不终止独立业务进程。", "small"));
+      }
       if (preview.unknown_records?.length) {
         summary.append(node("p", `有 ${preview.unknown_records.length} 条普通操作的远端结果未确认。确认删除仅移除本地设备配置，保留这些未知记录，不会停止远端程序。`, "advice"));
         for (const record of preview.unknown_records) {
@@ -358,18 +368,20 @@
       }
       for (const blocker of preview.blockers || []) {
         const row = node("div", null, "delete-blocker");
-        const labels = {opening_session: "终端正在连接", session: "终端仍在使用", task: "任务仍在进行", operation: "操作仍在进行或结果未确认", job_reference: "远端作业仍在运行或结果未确认", test: "交互测试仍在运行或占用设备", test_run: "交互测试仍在运行或占用设备"};
+        const labels = {remote_operation: "设备操作正在进行", opening_session: "终端正在连接", session: "终端仍在使用", task: "任务仍在进行", operation: "操作仍在进行或结果未确认", job_reference: "远端作业仍在运行或结果未确认", test: "交互测试仍在运行或占用设备", test_run: "交互测试仍在运行或占用设备"};
         row.append(node("strong", blocker.title || labels[blocker.kind] || "这项工作需要先处理"), node("p", blocker.message && /[\u4e00-\u9fff]/.test(blocker.message) ? blocker.message : `状态：${stateLabel(blocker.state)}。先查看结果或结束相关工作，再回到这里删除。`));
         if (blocker.id) row.append(node("p", "记录编号：" + blocker.id, "small monospace"));
-        row.append(actionButton(blocker.view === "testing" ? "查看这项测试" : blocker.view === "sessions" || blocker.kind === "session" ? "查看终端" : blocker.kind === "job_reference" && !blocker.task_id ? "查看作业日志" : "查看相关任务", () => openDeleteBlocker(blocker, params.name)));
+        if (blocker.kind === "remote_operation") row.append(node("p", "等待当前操作结束，再点击“重新检查删除条件”。无需清理历史任务。", "small"));
+        else row.append(actionButton(blocker.view === "testing" ? "查看这项测试" : blocker.view === "sessions" || blocker.kind === "session" ? "查看终端" : blocker.kind === "job_reference" && !blocker.task_id ? "查看作业日志" : "查看相关任务", () => openDeleteBlocker(blocker, params.name)));
         summary.append(row);
       }
       if (preview.blockers?.length) summary.append(actionButton("重新检查删除条件", () => previewChange(action, params, "删除设备 " + params.name, pendingChange?.onApplied)));
     } else if (action === "target.save") {
       const cfg = preview.config || params.config;
+      const directTelnet = cfg.protocol === "telnet" && !cfg.login_flow && !cfg.login_steps?.length;
       const facts = node("dl", null, "facts");
-      for (const [label, value] of [["设备", params.name], ["连接地址", `${cfg.host}:${cfg.port || (cfg.protocol === "ssh" ? 22 : 23)}`], ["协议", cfg.protocol.toUpperCase()], ["用户名", cfg.username || "未填写"], ["登录方式", cfg.password_ref ? "密码登录" : cfg.password_env ? "环境变量密码" : cfg.client_keys?.length ? "私钥文件" : "系统 SSH 密钥 / 无自动登录"]]) facts.append(node("dt", label), node("dd", value));
-      summary.append(facts, node("p", (params.password || Object.keys(params.connection_passwords || {}).length || params.remember_password && cfg.password_ref?.startsWith("memory:")) ? params.remember_password ? "密码将加密保存在本机，配置导出中不含密码。" : "密码仅本次有效，管理器重启后需补填。" : "保留当前密码，不需要重新输入。", "small"));
+      for (const [label, value] of [["设备", params.name], ["连接地址", `${cfg.host}:${cfg.port || (cfg.protocol === "ssh" ? 22 : 23)}`], ["协议", cfg.protocol.toUpperCase()], ["用户名", directTelnet ? "无需填写" : cfg.username || "未填写"], ["登录方式", directTelnet ? "无需登录（直接进入终端）" : cfg.password_ref ? "密码登录" : cfg.password_env ? "环境变量密码" : cfg.client_keys?.length ? "私钥文件" : "系统 SSH 密钥 / 无自动登录"]]) facts.append(node("dt", label), node("dd", value));
+      summary.append(facts, node("p", (params.password || Object.keys(params.connection_passwords || {}).length || params.remember_password && cfg.password_ref?.startsWith("memory:")) ? params.remember_password ? "密码将加密保存在本机，配置导出中不含密码。" : "密码仅本次有效，管理器重启后需补填。" : directTelnet ? "只连接终端，不发送登录信息。独立 SSH 传包通道按其单独配置认证。" : "保留当前密码，不需要重新输入。", "small"));
     } else if (action === "hostkey.trust") {
       summary.append(node("p", "设备：" + (preview.name || "当前所选设备")), node("p", "将保存你已独立核对的服务器身份。"), node("pre", params.fingerprint));
       if (params.replace) summary.append(node("p", "本次会替换该端点原来保存的服务器身份。", "advice"));
@@ -439,6 +451,13 @@
         if (dashboard.hasToken()) dashboard.notice(outcome + "，但后续状态未确认：" + errorText(error), "bad"); return;
       }
       if (generation !== changeGeneration || pendingChange !== change || !dashboard.hasToken()) return;
+      if (change.action === "target.delete" && error.code === "target_cleanup_incomplete") {
+        const cleanup = error.details?.cleanup || {}, files = cleanup.files || {};
+        message("change-error", `设备尚未删除：本地资源清理未完成。已关闭 ${cleanup.closed_connections?.length || 0} 个连接、已清理 ${files.deleted_count || 0} 个临时文件，已完成的部分不会重复执行。`, true);
+        for (const item of error.details?.errors || []) $("change-error").append(node("p", item.message && /[\u4e00-\u9fff]/.test(item.message) ? item.message : "部分本地连接或文件暂时无法释放，请关闭占用后重试。", "small"));
+        $("change-error").append(actionButton("重新检查并继续删除", () => previewChange("target.delete", {name: change.params.name}, "删除设备 " + change.params.name, change.onApplied)));
+        pendingChange = null; return;
+      }
       if (change.action === "target.delete" && ["target_in_use", "target_delete_plan_changed", "target_delete_confirmation_required", "config_conflict"].includes(error.code)) {
         await previewChange(change.action, {name: change.params.name}, "删除设备 " + change.params.name, change.onApplied);
         message("change-error", "设备活动已有变化，已重新检查。请核对当前内容后再确认。", true); return;
@@ -469,17 +488,19 @@
       const check = overview?.targets?.find((target) => target.name === item.name)?.inspection || overview?.targets?.find((target) => target.name === item.name)?.last_check;
       const passwordRef = item.config.password_ref;
       const savedPassword = passwordRef && credentialInfo(passwordRef);
-      const authText = auth.state === "locked" || savedPassword?.locked ? "密码已保存 · 解锁一次即可用于所有设备" : auth.state === "missing" ? "需要补充登录信息；密码可在本机记住。" : savedPassword?.storage === "persistent" ? "密码已加密保存 · 可自动复用" : savedPassword ? "密码仅本次有效 · 可选择记住" : "使用私钥、SSH Agent 或已配置的登录方式";
+      const directTelnet = item.config.protocol === "telnet" && !item.config.login_flow && !item.config.login_steps?.length;
+      const authText = directTelnet ? "无需登录 · 连接后直接进入终端" : auth.state === "locked" || savedPassword?.locked ? "密码已保存 · 解锁一次即可用于所有设备" : auth.state === "missing" ? "需要补充登录信息；密码可在本机记住。" : savedPassword?.storage === "persistent" ? "密码已加密保存 · 可自动复用" : savedPassword ? "密码仅本次有效 · 可选择记住" : "使用私钥、SSH Agent 或已配置的登录方式";
       card.append(node("p", authText, auth.state === "missing" || auth.state === "locked" ? "advice" : "small"));
       card.append(node("p", check ? `最近检查：${stateLabel(check.state)} · ${timestamp(check.checked_at || check.observed_at)}` : "配置已保存 · 尚未测试连接", "small"));
       const actions = node("div", null, "actions");
       actions.append(actionButton("测试连接", () => testDevice(item.name), "primary"), actionButton("打开终端", () => prepareTerminal(item.name)), actionButton("传文件", () => document.dispatchEvent(new CustomEvent("rmg:files-target", {detail: item.name}))), actionButton("编辑", () => editDevice(item)));
       if (auth.state === "locked" || savedPassword?.locked) actions.append(actionButton("解锁密码", () => openVaultDialog("unlock")));
-      if (passwordRef || auth.state === "missing" && !item.config.client_keys?.length) actions.append(actionButton(savedPassword?.storage === "memory" && savedPassword.available ? "记住 / 更新密码" : "更新密码", () => openPasswordEditor(item)));
+      if (!directTelnet && (passwordRef || auth.state === "missing" && !item.config.client_keys?.length)) actions.append(actionButton(savedPassword?.storage === "memory" && savedPassword.available ? "记住 / 更新密码" : "更新密码", () => openPasswordEditor(item)));
       const more = node("details", null, "device-more"); more.append(node("summary", "更多"));
       const extra = node("div", null, "actions");
-      extra.append(actionButton("后台任务支持", () => { selectDeviceContext(item.name); $("device-action-result").scrollIntoView({behavior: "smooth", block: "center"}); }), actionButton("复制配置", () => editDevice(item, true)), actionButton("删除设备", () => previewChange("target.delete", {name: item.name, expected_revision: admin.revision}, "删除设备 " + item.name, () => {
-        message("device-feedback", "已删除设备 " + item.name + "。");
+      extra.append(actionButton("后台任务支持", () => { selectDeviceContext(item.name); $("device-action-result").scrollIntoView({behavior: "smooth", block: "center"}); }), actionButton("复制配置", () => editDevice(item, true)), actionButton("删除设备", () => previewChange("target.delete", {name: item.name, expected_revision: admin.revision}, "删除设备 " + item.name, (result) => {
+        const completed = result.cleanup?.local_complete ? "设备已移除，本地连接和临时资源已清理。" : "设备已移除，历史记录已保留。";
+        message("device-feedback", completed + (result.unknown_records?.length ? "远端状态未核实；未停止远端程序。" : "远端业务文件和服务未做改动。"));
         $("add-device").focus({preventScroll: true});
       }), "danger"));
       more.append(extra);
@@ -569,10 +590,15 @@
   }
   function updateDeviceOptions() {
     const ssh = $("device-protocol").value === "ssh";
+    const noLogin = !ssh && $("telnet-login-mode").value === "none";
     $("device-ssh-options").hidden = !ssh; $("device-route-options").hidden = !ssh;
     $("device-jump-fields").hidden = $("device-route").value !== "jump";
     $("device-proxy-fields").hidden = !["http", "socks5"].includes($("device-route").value);
     $("device-transfer-fields").hidden = $("device-transfer-mode").value !== "custom";
+    $("device-transfer-remember-field").hidden = !noLogin || $("device-transfer-mode").value !== "custom";
+    $("device-transfer-remember-password").disabled = $("device-transfer-remember-field").hidden;
+    if (noLogin && $("device-transfer-auth").value === "inherit") $("device-transfer-auth").value = "agent";
+    for (const option of $("device-transfer-auth").options) if (option.value === "inherit") option.disabled = noLogin;
     $("device-ssh-config-files-field").hidden = $("device-ssh-config-mode").value !== "files";
     $("device-passphrase-field").hidden = $("device-passphrase-mode").value === "none";
     for (const field of ["user", "password"]) $("device-proxy-" + field + "-field").hidden = !["environment", "memory"].includes($("device-proxy-auth").value);
@@ -667,7 +693,8 @@
       }
     } else {
       // SSH options can still supply the independently configured transfer channel.
-      for (const key of ["known_hosts", "ssh_config", "passphrase_ref", "passphrase_env"]) if (Object.hasOwn(deviceOriginal, key)) config[key] = structuredClone(deviceOriginal[key]);
+      const fields = $("telnet-login-mode").value === "none" ? ["known_hosts", "ssh_config"] : ["known_hosts", "ssh_config", "passphrase_ref", "passphrase_env"];
+      for (const key of fields) if (Object.hasOwn(deviceOriginal, key)) config[key] = structuredClone(deviceOriginal[key]);
     }
     if ($("device-transfer-mode").value === "custom") config.transfer = collectEndpoint("transfer", passwords);
   }
@@ -692,6 +719,7 @@
     $("device-password-toggle").textContent = "显示"; $("device-password-toggle").setAttribute("aria-pressed", "false");
     $("device-password-toggle").setAttribute("aria-label", "显示密码");
     $("device-remember-password").checked = true;
+    $("device-transfer-remember-password").checked = true;
     $("device-keys").value = (config.client_keys || []).join("\n");
     $("device-credential").value = config.password_ref || config.password_env || "";
     $("device-passphrase").value = config.passphrase_ref || "";
@@ -699,10 +727,10 @@
     $("device-timeout").value = config.connect_timeout || 15;
     $("device-shell").value = config.shell || (config.protocol === "ssh" ? "posix" : "unknown");
     $("device-helper").value = config.helper_dir || "~/.local/share/remote-mng";
-    loadDeviceOptions(config);
     const steps = config.login_steps || [];
     const simplePassword = !config.login_flow && steps.length <= 2 && steps.length > 0 && steps[steps.length - 1].expect === "(?i)password:\\s*$" && (config.password_ref && steps[steps.length - 1].send_ref === config.password_ref || config.password_env && steps[steps.length - 1].send_env === config.password_env) && (steps.length === 1 || steps[0].send === config.username && steps[0].expect === "(?i)(login|username):\\s*$");
     $("telnet-login-mode").value = simplePassword ? steps.length === 2 ? "user-password" : "password" : config.login_flow || steps.length ? "advanced" : "none";
+    loadDeviceOptions(config);
     $("telnet-user-prompt").value = "(?i)(login|username):\\s*$";
     $("telnet-password-prompt").value = "(?i)password:\\s*$";
     $("device-editor-title").textContent = editingDevice ? "编辑设备 · " + editingDevice : copy ? "复制设备" : "添加设备";
@@ -713,18 +741,43 @@
     $(editingDevice ? "device-host" : "device-name").focus({preventScroll: true});
   }
   function updateAuthFields() {
+    const telnet = $("device-protocol").value === "telnet", mode = $("telnet-login-mode").value;
+    const noLogin = telnet && mode === "none", simpleLogin = telnet && ["user-password", "password"].includes(mode);
+    if (simpleLogin && ["key", "agent"].includes($("device-auth").value)) $("device-auth").value = "password";
     const method = $("device-auth").value;
-    $("telnet-login-fields").hidden = $("device-protocol").value !== "telnet";
-    $("device-keys-field").hidden = method !== "key";
-    $("device-password-field").hidden = method !== "password";
+    $("telnet-login-fields").hidden = !telnet;
+    $("telnet-login-advice").textContent = noLogin ? "适用于连接后已经在 root 或其他终端环境的设备。只建立连接，不自动发送用户名、密码或登录命令。" : mode === "password" ? "连接后等待密码提示，再自动填写密码，不发送用户名。" : mode === "advanced" ? "保留设备已有的自定义提示符和多阶段流程。选择其他登录方式将替换这些步骤。" : "连接后依次等待用户名和密码提示，并自动填写。";
+    $("device-auth-title").textContent = telnet ? "密码来源" : "SSH 登录方式";
+    $("device-auth-label").hidden = noLogin; $("device-auth").disabled = noLogin;
+    for (const option of $("device-auth").options) {
+      option.hidden = option.disabled = telnet && (option.value === "key" || simpleLogin && option.value === "agent");
+      if (option.value === "agent") option.textContent = telnet ? "不使用主密码（由已有流程处理）" : "SSH Agent / 系统默认密钥";
+    }
+    $("device-username-field").hidden = noLogin || telnet && mode === "password";
+    $("device-username").disabled = $("device-username-field").hidden;
+    $("device-keys-field").hidden = noLogin || telnet || method !== "key";
+    $("device-keys").disabled = $("device-keys-field").hidden;
+    $("device-password-field").hidden = noLogin || method !== "password";
+    $("device-password").disabled = $("device-password-field").hidden;
+    $("device-remember-password-field").hidden = noLogin; $("device-remember-password").disabled = noLogin;
+    $("device-vault-hint").hidden = noLogin;
+    $("telnet-prompt-fields").hidden = !simpleLogin;
+    $("telnet-user-prompt-field").hidden = mode !== "user-password";
+    $("telnet-user-prompt").disabled = !simpleLogin || mode !== "user-password";
+    $("telnet-password-prompt").disabled = !simpleLogin;
+    const advancedOption = [...$("telnet-login-mode").options].find((option) => option.value === "advanced");
+    if (advancedOption) advancedOption.disabled = !deviceOriginal.login_flow && !deviceOriginal.login_steps?.length;
+    if (telnet && (deviceOriginal.login_flow || deviceOriginal.login_steps?.length)) $("device-preserved-settings").textContent = mode === "advanced" ? "已有自定义登录流程会保留；其他高级配置不受影响。" : "本次登录方式将替换已有的 Telnet 登录步骤；独立传包设置保留。";
     const ref = deviceOriginal.password_ref;
     $("device-password").placeholder = ref ? credentialPreservable(ref) ? "已填写；留空保留当前密码" : "临时密码已失效，请补填一次" : "输入设备的登录密码";
     $("device-password-status").textContent = passwordState(ref);
     $("device-vault-hint").textContent = admin?.vault?.requires_passphrase ? "本机没有可自动解锁的系统密钥库。首次设置一次凭据库密码，以后每次启动解锁一次即可。" : "由当前系统用户的密钥保护，管理器重启后可自动读取。";
-    $("device-credential-field").hidden = !["memory", "environment"].includes(method);
+    $("device-credential-field").hidden = noLogin || !["memory", "environment"].includes(method);
+    $("device-credential").disabled = $("device-credential-field").hidden;
     $("device-credential").placeholder = method === "memory" ? "在设置中创建的凭据引用" : "管理器进程可读取的环境变量名";
     updateDeviceOptions();
-    $("device-auth-advice").textContent = $("device-protocol").value === "telnet" ? "Telnet 以明文传输登录信息。下方可选择是否自动输入用户名和密码。" : method === "password" ? "保存后测试连接，确认服务器接受此用户名和密码。" : method === "key" ? "填写本机私钥文件的完整路径。" : method === "agent" ? "使用管理器可访问的 SSH Agent 或本机默认密钥。" : "高级用法：引用管理器可读取的已有凭据。";
+    $("device-auth-advice").hidden = noLogin;
+    $("device-auth-advice").textContent = telnet ? "Telnet 以明文传输登录信息；密码来源只用于上方选择的登录流程。" : method === "password" ? "保存后测试连接，确认服务器接受此用户名和密码。" : method === "key" ? "填写本机私钥文件的完整路径。" : method === "agent" ? "使用管理器可访问的 SSH Agent 或本机默认密钥。" : "高级用法：引用管理器可读取的已有凭据。";
   }
   $("device-password-toggle").addEventListener("click", () => { const visible = $("device-password").type === "password"; $("device-password").type = visible ? "text" : "password"; $("device-password-toggle").textContent = visible ? "隐藏" : "显示"; $("device-password-toggle").setAttribute("aria-pressed", String(visible)); $("device-password-toggle").setAttribute("aria-label", visible ? "隐藏密码" : "显示密码"); });
   const closeDeviceEditor = async (force = false) => {
@@ -736,7 +789,8 @@
   $("close-device-editor").addEventListener("click", closeDeviceEditor);
   $("reset-device").addEventListener("click", closeDeviceEditor);
   $("device-auth").addEventListener("change", () => { $("device-password").value = ""; updateAuthFields(); });
-  $("device-protocol").addEventListener("change", () => { const ssh = $("device-protocol").value === "ssh"; $("device-shell").value = ssh ? "posix" : "unknown"; $("device-port").placeholder = ssh ? "22" : "23"; if ($("device-port").value === (ssh ? "23" : "22")) $("device-port").value = ssh ? "22" : "23"; if (!ssh && $("device-auth").value === "password") $("telnet-login-mode").value = "user-password"; updateAuthFields(); });
+  $("device-protocol").addEventListener("change", () => { const ssh = $("device-protocol").value === "ssh"; $("device-shell").value = ssh ? "posix" : "unknown"; $("device-port").placeholder = ssh ? "22" : "23"; if ($("device-port").value === (ssh ? "23" : "22")) $("device-port").value = ssh ? "22" : "23"; $("device-password").value = ""; if (!ssh) { $("telnet-login-mode").value = "none"; $("device-username").value = ""; } updateAuthFields(); });
+  $("telnet-login-mode").addEventListener("change", () => { if ($("telnet-login-mode").value === "none") { $("device-password").value = ""; $("device-username").value = ""; } updateAuthFields(); });
   for (const id of ["device-route", "device-transfer-mode", "device-ssh-config-mode", "device-passphrase-mode", "device-proxy-auth"]) $(id).addEventListener("change", () => { if (id === "device-route" && $(id).value !== "jump") $("device-jump-password").value = ""; if (id === "device-transfer-mode" && $(id).value !== "custom") $("device-transfer-password").value = ""; updateDeviceOptions(); });
   for (const prefix of ["jump", "transfer"]) $("device-" + prefix + "-auth").addEventListener("change", () => { $("device-" + prefix + "-password").value = ""; updateEndpoint(prefix); });
   $("refresh-admin").addEventListener("click", refreshAdmin);
@@ -748,9 +802,11 @@
     try {
       const extra = Object.fromEntries(Object.entries(structuredClone(deviceOriginal)).filter(([key]) => !deviceFields.has(key)));
       const config = {...extra, protocol: $("device-protocol").value, host: $("device-host").value.trim(), encoding: $("device-encoding").value.trim(), connect_timeout: formNumber("device-timeout", "连接超时", 15, 300), shell: $("device-shell").value, helper_dir: $("device-helper").value.trim()};
+      if (config.protocol === "ssh" && deviceOriginal.protocol === "telnet") { delete config.login_flow; delete config.login_steps; }
+      const noLogin = config.protocol === "telnet" && $("telnet-login-mode").value === "none";
       if ($("device-port").value) config.port = formNumber("device-port", "设备端口", 22, 65535, true);
-      if ($("device-username").value.trim()) config.username = $("device-username").value.trim();
-      const auth = $("device-auth").value;
+      if (!noLogin && !(config.protocol === "telnet" && $("telnet-login-mode").value === "password") && $("device-username").value.trim()) config.username = $("device-username").value.trim();
+      const auth = noLogin ? "none" : $("device-auth").value;
       let password;
       if (auth === "password") {
         password = $("device-password").value;
@@ -789,7 +845,7 @@
       if (config.protocol === "telnet" && $("telnet-login-mode").value === "advanced" && !config.login_flow && !config.login_steps?.length) throw new Error("尚未配置专用登录流程，请选择用户名与密码登录或只连接。");
       const connectionPasswords = {}; collectDeviceOptions(config, connectionPasswords);
       const name = $("device-name").value.trim();
-      const params = {name, mode: editingDevice ? "replace" : "create", config, expected_revision: deviceRevision, remember_password: Boolean($("device-remember-password").checked)};
+      const params = {name, mode: editingDevice ? "replace" : "create", config, expected_revision: deviceRevision, remember_password: noLogin ? $("device-transfer-mode").value === "custom" && Boolean($("device-transfer-remember-password").checked) : Boolean($("device-remember-password").checked)};
       if (password) params.password = password;
       if (Object.keys(connectionPasswords).length) params.connection_passwords = connectionPasswords;
       const savingSecrets = password || Object.keys(connectionPasswords).length || [config.password_ref, config.jump?.password_ref, config.transfer?.password_ref].some((ref) => ref?.startsWith("memory:") && credentialAvailable(ref));

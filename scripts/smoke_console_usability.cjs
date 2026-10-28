@@ -10,8 +10,8 @@
  *   RMG_CHROME_PATH           optional Chromium/Chrome executable path
  *
  * No package download or daemon startup happens here. The script accepts only
- * a loopback UI and refuses a nonempty home. Remote action routes are blocked;
- * devices use loopback addresses and unused ports, and no connection is opened.
+ * a loopback UI and refuses a nonempty home. Remote action routes are blocked
+ * except one owned loopback Telnet simulator; no real device is contacted.
  * Tokens and synthetic passwords remain in memory and are never printed.
  * Pass --headers-only to run just the eight-page responsive header regression.
  * Pass --passphrase-vault to exercise explicit password protection and unlock.
@@ -33,6 +33,8 @@ const templates = [];
 const failures = [];
 const blocked = [];
 const passwords = [];
+let telnetSimulator, simulatorTarget;
+const simulatorSessions = new Set(), simulatorSockets = new Set(), simulatorInput = [];
 
 function check(condition, message) {
   assert.ok(condition, message);
@@ -230,8 +232,8 @@ async function removeCreatedResources() {
       const state = await api("admin");
       if (state[field].some(item => item.name === name)) {
         const preview = await api("admin/" + action, "POST", {name, expected_revision:state.revision, dry_run:true});
-        check(!preview.blockers?.length && !preview.closeable_sessions?.length, "Disposable device unexpectedly has active work");
-        await api("admin/" + action, "POST", {name, expected_revision: preview.revision, ...(preview.plan_id ? {plan_id:preview.plan_id} : {}), dry_run: false});
+        check(!preview.blockers?.length && (preview.closeable_sessions || []).every(item=>simulatorSessions.has(item.id)), "Disposable device unexpectedly has unrelated active work");
+        await api("admin/" + action, "POST", {name, expected_revision: preview.revision, ...(preview.plan_id ? {plan_id:preview.plan_id} : {}), ...(preview.closeable_sessions?.length ? {close_sessions:true} : {}), dry_run: false});
       }
     }
   }
@@ -254,6 +256,17 @@ async function main() {
   await context.route("**/*", async route => {
     const request = route.request();
     const url = new URL(request.url());
+    if (url.origin === ui.origin && request.method() === 'POST' && url.pathname === '/ui/api/sessions/open') {
+      const body=request.postDataJSON();
+      if (simulatorTarget && body.target===simulatorTarget && !body.command && !body.profile) {
+        const response=await route.fetch();
+        const value=await response.json();
+        if (value.result?.id) simulatorSessions.add(value.result.id);
+        await route.fulfill({response});return;
+      }
+    }
+    const sessionAction=url.pathname.match(/^\/ui\/api\/sessions\/([^/]+)\/(heartbeat|release|close)$/);
+    if (url.origin === ui.origin && request.method()==='POST' && sessionAction && simulatorSessions.has(sessionAction[1])) {await route.continue();return;}
     const remoteAction = request.method() === "POST" && (
       /^\/ui\/api\/targets\//.test(url.pathname) ||
       /^\/ui\/api\/sessions\//.test(url.pathname) ||
@@ -363,6 +376,47 @@ async function main() {
   await assertSafeState(expectedHome);
   completed.push("password replacement without exposure");
 
+  stage = "direct Telnet terminal without login";
+  simulatorTarget='ux-direct-telnet-'+suffix;
+  telnetSimulator=net.createServer(socket=>{
+    simulatorSockets.add(socket);socket.on('data',data=>simulatorInput.push(data));
+    socket.on('error',()=>{});socket.on('close',()=>simulatorSockets.delete(socket));
+    socket.write('SIMULATED_DIRECT_ROOT\r\nroot@simulator:~# ');
+  });
+  await new Promise((resolve,reject)=>{telnetSimulator.once('error',reject);telnetSimulator.listen(0,'127.0.0.1',resolve);});
+  devices.push(simulatorTarget);
+  await page.locator('#add-device').click();await page.locator('#device-name').fill(simulatorTarget);
+  await page.locator('#device-protocol').selectOption('telnet');
+  check(await page.locator('#telnet-login-mode').inputValue()==='none','New Telnet did not default to direct login');
+  check(!await page.locator('#device-password').isVisible() && await page.locator('#device-password').isDisabled(),'Direct Telnet still asks for a password');
+  check(!await page.locator('#device-username').isVisible() && await page.locator('#device-username').isDisabled(),'Direct Telnet still asks for a username');
+  await page.locator('#device-host').fill('127.0.0.1');await page.locator('#device-port').fill(String(telnetSimulator.address().port));
+  await previewDevice();let directSent=await saveDevice(simulatorTarget);
+  check(!directSent.password && !directSent.config.username && !directSent.config.password_ref && directSent.config.login_steps.length===0,'Direct Telnet submitted unwanted login fields');
+  await card(simulatorTarget).getByRole('button',{name:'编辑',exact:true}).click();
+  check(await page.locator('#telnet-login-mode').inputValue()==='none','Saved direct Telnet did not reopen in direct mode');
+  await page.locator('#device-auth-advanced > summary').click();
+  await page.getByText('独立 SSH 传包通道',{exact:true}).click();
+  await page.locator('#device-transfer-mode').selectOption('custom');
+  await page.locator('#device-transfer-host').fill('127.0.0.1');await page.locator('#device-transfer-port').fill(String(await unusedPort()));
+  await page.locator('#device-transfer-user').fill('file-user');await page.locator('#device-transfer-auth').selectOption('password');
+  await page.locator('#device-transfer-password').fill(passwords[2]);
+  check(await page.locator('#device-transfer-remember-password').isVisible(),'Direct terminal hid independent transfer password saving');
+  await previewDevice();directSent=await saveDevice(simulatorTarget);
+  check(!directSent.password && directSent.connection_passwords?.transfer===passwords[2] && !directSent.config.username,'Transfer credentials leaked into Telnet login');
+  await card(simulatorTarget).getByRole('button',{name:'打开终端',exact:true}).click();await page.locator('#session-open-submit').click();
+  await page.locator('#session-output').filter({hasText:'SIMULATED_DIRECT_ROOT'}).waitFor();
+  check(simulatorSessions.size===1 && Buffer.concat(simulatorInput).length===0,'Direct Telnet sent unexpected login or command bytes');
+  await navigate('devices');await card(simulatorTarget).locator('summary').filter({hasText:'更多'}).click();
+  await card(simulatorTarget).getByRole('button',{name:'删除设备',exact:true}).click();await page.locator('#change-dialog[open]').waitFor();
+  check((await page.locator('#change-apply').textContent()).includes('关闭 1 个终端'),'Deleting direct Telnet did not review its open connection');
+  const cleanupSummary=await page.locator('#change-summary').textContent();
+  check(cleanupSummary.includes('1 个本地连接') && cleanupSummary.includes('专属的临时文件') && cleanupSummary.includes('主机指纹') && cleanupSummary.includes('远端业务'),'Deletion did not explain automatic local cleanup and preserved shared resources');
+  await applyChange();await card(simulatorTarget).waitFor({state:'detached'});
+  await page.locator('#device-feedback').filter({hasText:'本地连接和临时资源已清理'}).waitFor();
+  check(Buffer.concat(simulatorInput).length===0,'Deletion sent an unexpected command to the direct terminal');
+  completed.push('direct Telnet creates and reopens without login fields, preserves separate SSH transfer credentials, displays a simulated root prompt with zero automatic input, and closes on deletion');
+
   stage = "Telnet simple login";
   devices.push(telnet);
   await page.locator("#add-device").click();
@@ -370,10 +424,10 @@ async function main() {
   await page.locator("#device-protocol").selectOption("telnet");
   await page.locator("#device-host").fill("127.0.0.1");
   await page.locator("#device-port").fill(String(await unusedPort()));
+  await page.locator("#telnet-login-mode").selectOption("user-password");
   await page.locator("#device-username").fill("telnet-user");
   await page.locator("#device-auth").selectOption("password");
   await page.locator("#device-password").fill(passwords[2]);
-  await page.locator("#telnet-login-mode").selectOption("user-password");
   await previewDevice();
   await saveDevice(telnet);
   state = await api("admin");
@@ -470,7 +524,7 @@ async function main() {
   await assertSafeState(expectedHome);
   check(!failures.length, "The browser reported a page error");
   check(!blocked.length, "The console attempted an unexpected network or remote action");
-  completed.push("no page errors, remote actions, or plaintext secrets in storage or exports");
+  completed.push("no page errors, real-device actions, or plaintext secrets in storage or exports");
 }
 
 (async () => {
@@ -487,6 +541,8 @@ async function main() {
     if (!error) { error = cleanupError; stage = "cleanup"; }
   } finally {
     if (browser) await browser.close();
+    for (const socket of simulatorSockets) socket.destroy();
+    if (telnetSimulator) await new Promise(resolve=>telnetSimulator.close(resolve));
   }
   // Playwright call logs may include input values or navigation URLs. Redact
   // both before exposing enough detail to diagnose a repeatable regression.

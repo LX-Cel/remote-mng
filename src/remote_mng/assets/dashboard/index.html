@@ -193,11 +193,20 @@
                 </fieldset>
                 <fieldset>
                   <legend>
-                    <span class="section-number">2</span> 身份验证</legend>
+                    <span class="section-number">2</span> 登录方式</legend>
+                  <div id="telnet-login-fields" hidden>
+                    <label>Telnet 登录方式<select id="telnet-login-mode">
+                        <option value="none">无需登录（连接后直接进入终端）</option>
+                        <option value="user-password">用户名 + 密码</option>
+                        <option value="password">仅密码</option>
+                        <option value="advanced">保留已有自定义登录流程</option>
+                      </select></label>
+                    <p id="telnet-login-advice" class="field-hint"></p>
+                  </div>
                   <div class="form-grid">
-                    <label>用户名<input id="device-username" autocomplete="username" placeholder="例如 root 或 developer">
+                    <label id="device-username-field">用户名<input id="device-username" autocomplete="username" placeholder="例如 root 或 developer">
                     </label>
-                    <label id="device-auth-label">登录方式<select id="device-auth">
+                    <label id="device-auth-label"><span id="device-auth-title">SSH 登录方式</span><select id="device-auth">
                         <option value="password">密码登录</option>
                         <option value="key">私钥文件登录</option>
                         <option value="agent">SSH Agent / 系统默认密钥</option>
@@ -223,25 +232,18 @@
                     </label>
                   </div>
                   <p id="device-auth-advice" class="field-hint">密码不会写入设备配置，也不会包含在配置导出中。</p>
-                  <label class="remember-password"><input id="device-remember-password" type="checkbox" checked><span>在本机记住密码<small>加密保存本次填写的设备、跳板和传包密码。不勾选时，新填密码仅本次有效；不会删除原来保存的密码。</small></span></label>
+                  <label id="device-remember-password-field" class="remember-password"><input id="device-remember-password" type="checkbox" checked><span>在本机记住密码<small>加密保存本次填写的设备、跳板和传包密码。不勾选时，新填密码仅本次有效；不会删除原来保存的密码。</small></span></label>
                   <p id="device-vault-hint" class="field-hint"></p>
-                  <div id="telnet-login-fields" class="subsection" hidden>
-                    <h3>Telnet 登录步骤</h3>
+                  <details id="telnet-prompt-fields" hidden>
+                    <summary>自定义登录提示符 <span>普通设备无需修改</span></summary>
                     <div class="form-grid">
-                      <label>登录流程<select id="telnet-login-mode">
-                          <option value="none">只连接，不自动输入</option>
-                          <option value="user-password">依次输入用户名和密码</option>
-                          <option value="password">只输入密码</option>
-                          <option value="advanced">保留已有专用登录流程</option>
-                        </select>
-                      </label>
-                      <label>用户名提示符（正则）<input id="telnet-user-prompt" value="(?i)(login|username):\s*$" spellcheck="false">
+                      <label id="telnet-user-prompt-field">用户名提示符（正则）<input id="telnet-user-prompt" value="(?i)(login|username):\s*$" spellcheck="false">
                       </label>
                       <label>密码提示符（正则）<input id="telnet-password-prompt" value="(?i)password:\s*$" spellcheck="false">
                       </label>
                     </div>
-                    <p class="small">自动登录使用上方的用户名和密码。设备提示符不同时可调整匹配规则。</p>
-                  </div>
+                    <p class="small">仅在设备的登录提示符与默认规则不同时调整。</p>
+                  </details>
                 </fieldset>
                 <details id="device-auth-advanced">
                   <summary>更多连接设置 <span>通常保持默认即可；需要跳板、传包或特殊终端时再展开</span></summary>
@@ -297,7 +299,7 @@
                     <p class="small">SSH 通常无需另配。Telnet 本身不能传包，需要一条可访问同一设备文件的 SSH 通道。</p>
                     <label>传包连接<select id="device-transfer-mode"><option value="default">使用默认连接（仅适用于 SSH）</option><option value="custom">配置独立 SSH 通道</option></select></label>
                     <div id="device-transfer-fields" hidden>
-                    <p class="small">传包服务器。密码只存于管理器内存；管理器重启后需要重新输入。</p>
+                    <p class="small">传包认证独立于终端登录；可将密码加密保存在本机。</p>
                     <div class="form-grid">
                       <label>传包服务器地址<input id="device-transfer-host" placeholder="例如 192.168.1.10"></label>
                       <label>端口<input id="device-transfer-port" type="number" min="1" max="65535" placeholder="22"></label>
@@ -311,6 +313,7 @@
                       <label id="device-transfer-ref-field" hidden>凭据引用 / 环境变量名<input id="device-transfer-ref" spellcheck="false"><small>填写引用名称，不能填写密码本身</small></label>
                       <label>服务器指纹文件<input id="device-transfer-known-hosts" placeholder="留空使用 ~/.ssh/known_hosts"><small>填写本机文件路径；仍然严格验证服务器身份</small></label>
                     </div>
+                    <label id="device-transfer-remember-field" class="remember-password" hidden><input id="device-transfer-remember-password" type="checkbox" checked><span>在本机记住传包密码<small>仅用于这条独立 SSH 传包通道，不会向 Telnet 终端发送。</small></span></label>
                   </div>
                   </details>
                   <details><summary>后台任务 Helper</summary><div class="form-grid">

@@ -11,6 +11,8 @@ import shlex
 import time
 import uuid
 from contextvars import ContextVar
+from contextlib import contextmanager
+from functools import wraps
 
 import regex
 
@@ -22,6 +24,34 @@ from . import transports
 
 
 REQUEST_SOURCE = ContextVar("remote_mng_request_source", default="cli_or_rpc")
+
+
+def track_remote(method, activity="read", argument="target"):
+    """Keep awaited remote work visible to device removal, including direct calls."""
+    def decorate(function):
+        @wraps(function)
+        async def tracked(self, *args, **kwargs):
+            manager = getattr(self, "manager", self)
+            target = args[0] if args else kwargs.get(argument)
+            track = getattr(manager, "remote_activity", None)
+            if track is None:  # Small service stubs do not own runtime resources.
+                return await function(self, *args, **kwargs)
+            with track(target, method, activity):
+                return await function(self, *args, **kwargs)
+        return tracked
+    return decorate
+
+
+def session_observer(function):
+    @wraps(function)
+    async def tracked(self, id, *args, **kwargs):
+        task = asyncio.current_task()
+        self.session_observers[task] = id
+        try:
+            return await function(self, id, *args, **kwargs)
+        finally:
+            self.session_observers.pop(task, None)
+    return tracked
 
 
 class Session:
@@ -38,6 +68,8 @@ class Session:
         self.controller = "agent"
         self.control_expires_at = None
         self.developer_hold = False
+        self.cleanup_stats = {"observers": 0, "console_leases": 0, "console_requests": 0}
+        self.runtime_released = False
 
     def expire_control(self):
         if self.control_expires_at is not None and time.time() >= self.control_expires_at:
@@ -67,6 +99,9 @@ class Manager:
         self.opening_targets = {}
         self.maintenance = False
         self.active_requests = 0
+        self.remote_operations = {}
+        self.session_observers = {}
+        self.session_cleanup_handlers = []
         from .taskbook import TaskBook
         self.taskbook = TaskBook(self)
         from .target_lifecycle import TargetLifecycle
@@ -91,6 +126,18 @@ class Manager:
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
         return task
+
+    @contextmanager
+    def remote_activity(self, target, method, activity="read"):
+        generation = self.lifecycle.current(target)
+        identifier = uuid.uuid4().hex
+        self.remote_operations[identifier] = {
+            "id": identifier, "target": target, "target_generation": generation,
+            "method": method, "activity": activity, "started_at": time.time()}
+        try:
+            yield
+        finally:
+            self.remote_operations.pop(identifier, None)
 
     async def dispatch(self, method, params=None):
         if self.maintenance:
@@ -177,18 +224,18 @@ class Manager:
                             close_sessions=False, acknowledge_unknown=False):
         if any(type(value) is not bool for value in (dry_run, close_sessions, acknowledge_unknown)):
             raise RemoteError("invalid_argument", "Deletion options must be boolean")
-        if not dry_run and expected_revision is None and not plan_id and not close_sessions and not acknowledge_unknown:
-            return self.config.remove(name)
         revision = self.config._revision(self.config.read()) if expected_revision is None else expected_revision
         return await self.lifecycle.delete({"name": name, "dry_run": dry_run,
             "expected_revision": revision, "plan_id": plan_id, "close_sessions": close_sessions,
             "acknowledge_unknown": acknowledge_unknown})
 
+    @track_remote("target.inspect")
     async def target_inspect(self, target, directory=None):
         self.testing.guard_target(target, "target.inspect")
         from .diagnostics import inspect_target
         return await inspect_target(self, target, directory)
 
+    @track_remote("target.check")
     async def target_check(self, target):
         self.testing.guard_target(target, "target.check")
         cfg = self.config.target(target, "check")
@@ -279,6 +326,7 @@ class Manager:
                     lambda: transports.run_command(cfg, wrapped, timeout=timeout), redactor))
         return record
 
+    @track_remote("file.list")
     async def file_list(self, target, path="/"):
         cfg = self.config.target(target, "transfer")
         try:
@@ -301,6 +349,7 @@ class Manager:
             Redactor(target_secrets(cfg))))
         return record
 
+    @track_remote("session.open", "mutation")
     async def session_open(self, target, command=None, profile=None, controller="agent", lease_seconds=None):
         self.lifecycle.current(target)
         developer = self._validate_controller(controller)
@@ -378,7 +427,11 @@ class Manager:
         except Exception as exc:
             self.store.update(session.id, reason=session.redactor.clean(str(exc)))
         finally:
-            await session.terminal.close()
+            close_error = None
+            try:
+                await session.terminal.close()
+            except Exception as exc:
+                close_error = exc
             tail = session.redactor.feed("", final=True)
             if tail:
                 self.store.append(session.id, tail)
@@ -387,8 +440,72 @@ class Manager:
                 self.store.update(session.id, state="disconnected")
             self.shell_commands.invalidate(session, "connection_lost")
             self.testing.disconnected(session.id)
-            self.sessions.pop(session.id, None)
+            if close_error is None:
+                self.sessions.pop(session.id, None)
+                self.release_session_runtime(session)
+            else:
+                self.store.update(session.id, state="close_failed", close_error={
+                    "code": getattr(close_error, "code", "connection_close_unconfirmed"),
+                    "message": "Local connection closure needs another attempt"})
             session.changed.set()
+
+    def release_session_runtime(self, session):
+        if not session.runtime_released:
+            session.token = session.controller = session.control_expires_at = None
+            session.developer_hold = False
+            self.store.update(session.id, controller=None, control_state="unavailable", control_expires_at=None)
+            for release in self.session_cleanup_handlers:
+                counts = release({session.id}) or {}
+                for key, count in counts.items():
+                    session.cleanup_stats[key] = session.cleanup_stats.get(key, 0) + count
+            session.runtime_released = True
+        return dict(session.cleanup_stats)
+
+    async def close_session_resources(self, session, action="close", control_token=None):
+        """Join owned observers and the actual connection before reporting close."""
+        current = asyncio.current_task()
+        observers = {task for task, sid in self.session_observers.items() if sid == session.id}
+        observers.update(task for task, sid in self.control_observers.items() if sid == session.id)
+        observers.update(task for key, task in self.step_tasks.items()
+                         if self.store.get(key).get("session_id") == session.id)
+        observers.update(task for key, task in self.shell_commands.waiters.items()
+                         if self.store.get(key).get("session_id") == session.id)
+        if session.leave_task:
+            observers.add(session.leave_task)
+        observers = {task for task in observers if task is not current and not task.done()}
+        for task in observers:
+            task.cancel()
+        if observers:
+            _, pending = await asyncio.wait(observers, timeout=5)
+            if pending:
+                raise RemoteError("runtime_cleanup_pending", "Local terminal observers have not stopped; retry after they finish",
+                                  {"session_id": session.id, "pending_observers": len(pending)})
+            await asyncio.gather(*observers, return_exceptions=True)
+            session.cleanup_stats["observers"] += len(observers)
+        try:
+            await asyncio.wait_for(session.lock.acquire(), 5)
+        except TimeoutError:
+            raise RemoteError("runtime_cleanup_pending", "Terminal input is still finishing; retry after it completes",
+                              {"session_id": session.id}) from None
+        try:
+            if control_token is not None:
+                session.authorize(control_token)
+            self._control_event(session, action)
+            self.store.update(session.id, state="closing")
+            try:
+                closed = await session.terminal.close()
+            except Exception:
+                self.store.update(session.id, state="close_failed")
+                raise
+            if session.pump and session.pump is not current and not session.pump.done():
+                session.pump.cancel()
+                await asyncio.gather(session.pump, return_exceptions=True)
+            self.sessions.pop(session.id, None)
+            self.store.update(session.id, state="closed")
+            counts = self.release_session_runtime(session)
+            return {"id": session.id, "forced": bool((closed or {}).get("forced")), "runtime_released": counts}
+        finally:
+            session.lock.release()
 
     def session_list(self):
         return [self.session_get(record["id"]) for record in self.store.list("session")]
@@ -455,7 +572,8 @@ class Manager:
                           last_input_cursor=before, last_input_source=session.controller)
         self._control_event(session, "input", input="[REDACTED]" if sensitive else session.redactor.clean(data),
                             sensitive=sensitive, newline=newline, cursor=before)
-        await session.terminal.write(data + ("\n" if newline else ""))
+        with self.remote_activity(record["target"], "session.input", "mutation"):
+            await session.terminal.write(data + ("\n" if newline else ""))
         return before
 
     async def session_shell_enable(self, id, control_token, confirm_posix=False, timeout=10):
@@ -512,6 +630,7 @@ class Manager:
         except engine.error as exc:
             raise RemoteError("invalid_pattern", str(exc)) from exc
 
+    @session_observer
     async def session_wait(self, id, pattern, offset=0, timeout=30, regex=False):
         self.session_get(id)
         compiled = self.compile_session_pattern(pattern, timeout, regex)
@@ -789,16 +908,9 @@ class Manager:
                         "remote_process_state": "unknown"}
             raise RemoteError("session_disconnected", "No live session")
         self.testing.guard_session(id, "close", developer=(session.controller or "").startswith("developer:"))
-        async with session.lock:
-            session.authorize(control_token)
-            self._control_event(session, "close")
-            self.store.update(id, state="closed")
-            await session.terminal.close()
-            if session.pump and not session.pump.done():
-                session.pump.cancel()
-                await asyncio.gather(session.pump, return_exceptions=True)
-            self.sessions.pop(id, None)
-        return {"id": id, "state": "closed", "remote_process_state": "unknown"}
+        session.authorize(control_token)
+        closed = await self.close_session_resources(session, control_token=control_token)
+        return {"id": id, "state": "closed", "remote_process_state": "unknown", "cleanup": closed}
 
     async def session_resize(self, id, control_token, cols, rows):
         if not 1 <= cols <= 1000 or not 1 <= rows <= 1000:
@@ -862,21 +974,25 @@ class Manager:
         self.lifecycle.current(target)
         return JobClient(self.config.target(target, "job"))
 
+    @track_remote("job.install", "mutation")
     async def job_install(self, target):
         self.testing.guard_target(target, "job.install")
         return await self.jobs(target).install()
 
+    @track_remote("job.health")
     async def job_health(self, target):
         result = {"target": target, **await self.jobs(target).health(), "checked_at": time.time()}
         self.store.put({"id": "storage-" + hashlib.sha256(target.encode()).hexdigest()[:24],
                         "kind": "storage_health", **result})
         return result
 
+    @track_remote("job.cleanup", "mutation")
     async def job_cleanup(self, target, job_ids, apply=False, expected_plan=None):
         for job_id in job_ids:
             self.lifecycle.require_job(target, job_id)
         return {"target": target, **await self.jobs(target).cleanup(job_ids, apply, expected_plan)}
 
+    @track_remote("job.start", "mutation")
     async def job_start(self, target, command, cwd=None, env=None, job_id=None):
         self.testing.guard_target(target, "job.start")
         client = self.jobs(target)
@@ -894,6 +1010,7 @@ class Manager:
                               {**error.get("details", {}), "job_id": job_id, "operation_id": ref["id"],
                                "advice": "Query this job ID before deciding whether to submit again"}) from exc
 
+    @track_remote("job.status")
     async def job_status(self, target, job_id):
         generation = self.lifecycle.require_job(target, job_id)
         result = {"target": target, **await self.jobs(target).status(job_id)}
@@ -903,9 +1020,11 @@ class Manager:
                 self.store.update(record["id"], state=result.get("state", "unknown"), result=result, observed_at=time.time())
         return result
 
+    @track_remote("job.list")
     async def job_list(self, target):
         return await self.jobs(target).list()
 
+    @track_remote("job.logs")
     async def job_logs(self, target, job_id, stream="stdout", offset=0, limit=65536):
         self.lifecycle.require_job(target, job_id)
         cfg = self.config.target(target, "job")
@@ -967,6 +1086,7 @@ class Manager:
                 "eof": end >= snapshot, "snapshot_size": snapshot, "redacted": True,
                 "gap": first.get("gap", False) or offset > requested}
 
+    @track_remote("job.cancel", "mutation")
     async def job_cancel(self, target, job_id):
         self.lifecycle.require_job(target, job_id)
         return await self.jobs(target).cancel(job_id)

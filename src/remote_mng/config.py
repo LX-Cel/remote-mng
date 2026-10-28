@@ -207,6 +207,40 @@ class Config:
         self.mutation_audit = None
         self.mutation_committed = None
         self.document_transform = None
+        self.before_target_remove = None
+        self.after_target_remove = None
+
+    def prepare_removals(self, before, after):
+        """All guarded delete entrypoints share the same pre-commit cleanup."""
+        if not self.before_target_remove:
+            return {}
+        removed = set(before.get("targets", {})) - set(after.get("targets", {}))
+        cleanups = {}
+        for name in sorted(removed):
+            try:
+                cleanups[name] = self.before_target_remove(name, before["targets"][name])
+            except RemoteError as exc:
+                if cleanups:
+                    exc.details["removed_target_cleanup"] = cleanups
+                raise
+        return cleanups
+
+    def complete_removals(self, cleanups):
+        # Pauses and device runtime indexes change only after config commit.
+        # A failed config write must not silently resume a paused device.
+        if self.after_target_remove:
+            for name, cleanup in cleanups.items():
+                self.after_target_remove(name, cleanup)
+
+    @staticmethod
+    def removal_write_error(cleanups):
+        for cleanup in cleanups.values():
+            cleanup["local_complete"] = False
+        details = {"removed": False, "removed_target_cleanup": cleanups}
+        if len(cleanups) == 1:
+            name, cleanup = next(iter(cleanups.items()))
+            details.update(name=name, cleanup=cleanup)
+        return RemoteError("target_cleanup_incomplete", "设备配置写入失败，配置仍保留；已清理的临时缓存不会恢复，可重试删除。", details)
 
     def _guard(self, name, before, after):
         if self.mutation_guard:
@@ -255,13 +289,20 @@ class Config:
                 raise RemoteError("target_not_found", f"Unknown target: {name}")
             before = settings["targets"][name]
             self._guard(name, before, None)
+            original = self.read()
             del settings["targets"][name]
             if self.document_transform:
-                original = self.read()
                 settings = self.document_transform(original, settings)
-            atomic_json(self.path, settings)
+            cleanups = self.prepare_removals(original, settings)
+            try:
+                atomic_json(self.path, settings)
+            except Exception as exc:
+                if cleanups:
+                    raise self.removal_write_error(cleanups) from exc
+                raise
             self._audit("target.remove", name, before, None, self._revision(settings))
-        return {"name": name, "removed": True}
+            self.complete_removals(cleanups)
+        return {"name": name, "removed": True, **({"cleanup": cleanups[name]} if name in cleanups else {})}
 
     @staticmethod
     def _revision(settings):

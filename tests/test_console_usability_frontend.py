@@ -368,7 +368,7 @@ customApi=(path,method,params)=>{if(path==='admin/target.delete'){
  assert(textTree($('change-summary')).includes('设备：remove-me'));
  assert(textTree($('change-summary')).includes('历史结果会保留'));
  await $('change-apply').click();
- assert.equal($('device-feedback').textContent,'已删除设备 remove-me。');
+ assert($('device-feedback').textContent.includes('设备已移除'));assert($('device-feedback').textContent.includes('历史记录已保留'));
  assert.equal(document.activeElement,$('add-device'));assert.equal(notices.length,0);
  assert(!textTree($('device-list')).includes('remove-me'));
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -882,5 +882,127 @@ def test_unavailable_existing_system_vault_retries_unlock_without_reinitializing
  const managing=$('vault-manage').click();await flush();assert.equal($('vault-passphrase-field').hidden,true);
  await $('vault-form').fire('submit');await managing;
  assert.equal(calls.filter(c=>c.path==='admin/vault.unlock').length,1);assert(!calls.some(c=>c.path==='admin/vault.setup'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_new_telnet_defaults_to_direct_terminal_with_no_hidden_credentials_sent():
+    run_node(r"""
+(async()=>{
+ load();await flush();await newDevice();$('device-password').value='OLD_SSH_SECRET';
+ $('device-protocol').value='telnet';await $('device-protocol').fire('change');
+ assert.equal($('telnet-login-mode').value,'none');assert.equal($('device-password').value,'');assert.equal($('device-username').value,'');
+ for(const id of ['device-username','device-password','device-auth','device-remember-password'])assert.equal($(id).disabled,true);
+ for(const id of ['device-username-field','device-password-field','device-auth-label','device-remember-password-field'])assert.equal($(id).hidden,true);
+ assert($('telnet-login-advice').textContent.includes('不自动发送'));
+ // Even unexpected hidden values must never become an automatic login.
+ $('device-username').value='root';$('device-password').value='HIDDEN_SECRET';await submit();
+ const request=calls.find(c=>c.path==='admin/target.save').params;
+ assert.equal(request.password,undefined);assert.equal(request.remember_password,false);assert.equal(request.config.username,undefined);
+ assert.equal(request.config.password_ref,undefined);assert.equal(request.config.password_env,undefined);assert.equal(request.config.login_flow,undefined);
+ assert.deepEqual(request.config.login_steps,[]);assert(!JSON.stringify(request).includes('root'));assert(!JSON.stringify(request).includes('HIDDEN_SECRET'));
+ assert(!calls.some(c=>c.path.startsWith('admin/vault.')||c.path.endsWith('/check')));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_edit_direct_telnet_drops_expired_unused_password_instead_of_blocking_save():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'localhost',username:'root',password_ref:'memory:old:expired',login_steps:[]},authentication:{state:'missing',references:[{reference:'memory:old:expired',storage:'memory',available:false}]}}];
+ load();await flush();assert(!findText($('device-list'),'button','更新密码'));await document.emit('rmg:edit-target','lab');assert.equal($('telnet-login-mode').value,'none');await submit();
+ const request=calls.find(c=>c.path==='admin/target.save').params;
+ assert.equal(request.password,undefined);assert.equal(request.config.password_ref,undefined);assert.equal(request.config.username,undefined);
+ assert.deepEqual(request.config.login_steps,[]);assert.equal($('change-dialog').open,true);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_switching_custom_telnet_to_direct_preserves_only_independent_transfer_authentication():
+    run_node(r"""
+(async()=>{
+ const transfer='vault:1234567890abcdef1234:transfer';
+ configState.vault={state:'ready',configured:true};
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'localhost',username:'root',password_env:'OLD_MAIN_PASSWORD',passphrase_env:'OLD_KEY_SECRET',
+  login_flow:{start:'login',steps:[{id:'login',expect:'login:',send:'root',next:'password'},{id:'password',expect:'password:',send_env:'OLD_MAIN_PASSWORD',finish:true}]},
+  transfer:{host:'files.test',port:2222,username:'file-user',password_ref:transfer}},authentication:{state:'ready',references:[{reference:transfer,storage:'persistent',available:true}]}}];
+ load();await flush();await document.emit('rmg:edit-target','lab');assert.equal($('telnet-login-mode').value,'advanced');
+ $('telnet-login-mode').value='none';await $('telnet-login-mode').fire('change');
+ assert.equal($('device-transfer-remember-field').hidden,false);await submit();
+ const request=calls.find(c=>c.path==='admin/target.save').params;
+ assert.equal(request.config.username,undefined);assert.equal(request.config.password_env,undefined);assert.equal(request.config.passphrase_env,undefined);assert.equal(request.config.login_flow,undefined);
+ assert.deepEqual(request.config.login_steps,[]);assert.equal(request.config.transfer.password_ref,transfer);assert.equal(request.config.transfer.username,'file-user');assert.equal(request.config.transfer.port,2222);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_telnet_password_only_sends_one_password_step_and_no_username():
+    run_node(r"""
+(async()=>{
+ load();await flush();await newDevice();$('device-protocol').value='telnet';await $('device-protocol').fire('change');
+ $('telnet-login-mode').value='password';await $('telnet-login-mode').fire('change');$('device-username').value='SHOULD_NOT_SEND';$('device-password').value='ONLY_PASSWORD';
+ assert.equal($('device-username').disabled,true);assert.equal($('device-password').disabled,false);assert.equal($('telnet-user-prompt').disabled,true);await submit();
+ const request=calls.find(c=>c.path==='admin/target.save').params;
+ assert.equal(request.password,'ONLY_PASSWORD');assert.equal(request.config.username,undefined);assert.equal(request.config.login_steps.length,1);
+ assert.equal(request.config.login_steps[0].send_ref,'__device_password__');assert(!JSON.stringify(request).includes('SHOULD_NOT_SEND'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_direct_telnet_can_save_separate_transfer_password_without_enabling_terminal_login():
+    run_node(r"""
+(async()=>{
+ load();await flush();await newDevice();$('device-protocol').value='telnet';await $('device-protocol').fire('change');
+ $('device-transfer-mode').value='custom';await $('device-transfer-mode').fire('change');
+ $('device-transfer-host').value='files.test';$('device-transfer-user').value='file-user';$('device-transfer-auth').value='password';await $('device-transfer-auth').fire('change');$('device-transfer-password').value='TRANSFER_ONLY';
+ assert.equal($('device-remember-password').disabled,true);assert.equal($('device-transfer-remember-password').disabled,false);await submit();
+ const request=calls.find(c=>c.path==='admin/target.save').params;
+ assert.equal(request.password,undefined);assert.equal(request.config.username,undefined);assert.equal(request.config.password_ref,undefined);assert.deepEqual(request.config.login_steps,[]);
+ assert.deepEqual(request.connection_passwords,{transfer:'TRANSFER_ONLY'});assert.equal(request.remember_password,true);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_delete_preview_explains_local_cleanup_and_retained_shared_resources():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'localhost'}}];
+ customApi=path=>path==='admin/target.delete'?{revision:'rev-1',plan_id:'p',blockers:[],closeable_sessions:[{id:'s'}],cleanup_preview:{connections:[{id:'s'}],files:{eligible_count:3,eligible_bytes:2048},retained:[{kind:'history',message:'历史结果和去重记录保留，防止重复执行。'},{kind:'config_backups',message:'配置备份及其凭据、主机指纹保留，供恢复配置和共享设备使用。'},{kind:'remote_services',message:'远端业务与 Helper 文件保留，不停止共享服务。'}]}}:undefined;
+ load();await flush();await findText($('device-list'),'button','删除设备').click();
+ const text=textTree($('change-summary'));assert(text.includes('关闭 1 个本地连接'));assert(text.includes('清理 3 个'));assert(text.includes('2.0 KiB'));
+ assert(text.includes('去重'));assert(text.includes('配置备份及其凭据'));assert(text.includes('远端业务与 Helper'));
+ assert.equal($('change-apply').textContent,'关闭 1 个终端并删除');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_partial_cleanup_keeps_device_and_offers_same_dialog_retry_without_false_success():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'localhost'}}];let applied=0;
+ customApi=(path,method,params)=>{if(path==='admin/target.delete'){
+  if(!params.dry_run && ++applied===1)throw Object.assign(new Error('cleanup incomplete'),{code:'target_cleanup_incomplete',details:{removed:false,cleanup:{local_complete:false,closed_connections:[{id:'s'}],files:{deleted_count:2}},errors:[{kind:'file',message:'临时文件仍被占用，请关闭后重试。'}]}});
+  if(!params.dry_run){configState.targets=[];return {removed:true,cleanup:{local_complete:true},unknown_records:[{id:'old'}]};}
+  return {revision:'rev-1',plan_id:'p',blockers:[],closeable_sessions:[]};
+ }};
+ load();await flush();await findText($('device-list'),'button','删除设备').click();await $('change-apply').click();
+ assert.equal(configState.targets.length,1);assert.equal($('change-dialog').open,true);assert.equal($('change-apply').disabled,true);
+ assert(textTree($('change-error')).includes('设备尚未删除'));assert(textTree($('change-error')).includes('已清理 2 个'));assert.equal($('device-feedback').textContent,'');
+ await findText($('change-error'),'button','重新检查并继续删除').click();assert.equal(applied,1);assert.equal($('change-apply').disabled,false);
+ await $('change-apply').click();assert.equal(applied,2);assert.equal(configState.targets.length,0);
+ assert($('device-feedback').textContent.includes('本地连接和临时资源已清理'));assert($('device-feedback').textContent.includes('远端状态未核实'));assert($('device-feedback').textContent.includes('未停止远端程序'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_inflight_device_operation_is_not_presented_as_a_historical_task():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'localhost'}}];
+ customApi=path=>path==='admin/target.delete'?{revision:'rev-1',plan_id:'p',blockers:[{kind:'remote_operation',method:'file.list',state:'running',activity:'read',view:'files',message:'正在读取目录，请等待完成。'}]}:undefined;
+ load();await flush();await findText($('device-list'),'button','删除设备').click();
+ assert.equal($('change-apply').disabled,true);assert(textTree($('change-summary')).includes('设备操作正在进行'));
+ assert(textTree($('change-summary')).includes('无需清理历史任务'));assert(!findText($('change-summary'),'button','查看相关任务'));
+ assert(findText($('change-summary'),'button','重新检查删除条件'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)

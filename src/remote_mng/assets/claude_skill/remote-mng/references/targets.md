@@ -63,6 +63,8 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target add TARGET --file ./remote-
 
 ## Telnet 配置与传包入口
 
+如果用户确认 `telnet IP` 后直接进入终端，主连接只需 `protocol: "telnet"`、`host`、实际 `port`；省略用户名、密码引用和登录步骤即可。控制台直接选择“无需登录（直接进入终端）”。不要补造 `root` 输入、密码或提权命令；设备决定实际身份。是否为 POSIX shell 仍需独立确认，无认证不代表允许向专用前台发送 Shell 脚本。独立 SSH 传包通道可有自己的认证。
+
 ```json
 {
   "protocol": "telnet",
@@ -116,3 +118,5 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target remove TARGET --revision RE
 只有用户授权关闭这些普通终端时才追加 `--close-sessions`；普通未知操作需要已说明“仅移除设备配置，保留未知结果，不保证远端进程结束”，且用户授权后才追加 `--acknowledge-unknown`。也可打开控制台，让开发者在同一删除窗口选择。活动任务、未核实的 helper 作业和持有资源的测试应先按返回的 ID 处理，不绕过检查或改写成功状态。预览冲突后重新读取，不能照旧关闭新出现的终端。
 
 本地历史保留；删除不清理远端文件。同名新设备有独立身份，旧任务的远端查询/取消会被拒绝；不要通过篡改历史记录或改成新设备名继续旧任务。
+
+`cleanup_preview` / `cleanup` 说明本地清理范围及保留原因。删除会释放工具拥有的终端、跳板、读取任务和设备独占闲置文件缓存；在途远端检查或 helper 调用需结束后重新预览。`target_cleanup_incomplete` 表示配置仍保留，读取已完成部分后重新检查再重试，不把部分清理报告为完整删除。必要的恢复资料和共享缓存保留。普通终端断开不证明远端任意业务进程已结束，不通过 `pkill`、猜测 PID 或清空远端目录来“补清理”。

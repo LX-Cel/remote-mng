@@ -180,6 +180,150 @@ class ConsoleFiles:
                     return True
         return False
 
+    def _target_cache_plan(self, name, generation):
+        """Read a bounded ownership graph; preview never creates a directory.
+
+        Cache records have no target: one staged upload can be sent to multiple
+        devices. Only immutable request/operation bindings establish ownership.
+        Missing or conflicting bindings therefore never authorize deletion.
+        """
+        if not isinstance(name, str) or not name or not isinstance(generation, str) or not generation:
+            raise RemoteError("invalid_argument", "设备缓存清理需要明确的设备身份")
+        selected = (name, generation)
+        owners, affected = {}, set()
+        for request in self.store.list(_REQUEST_KIND):
+            cache_id = request.get("cache_id")
+            if not isinstance(cache_id, str):
+                continue
+            identities = [(request.get("target"), request.get("target_generation"))]
+            operation_id = request.get("operation_id")
+            missing_operation = False
+            if operation_id:
+                try:
+                    operation = self.operation(operation_id)
+                    identities.append((operation.get("target"), operation.get("target_generation")))
+                except RemoteError:
+                    missing_operation = True
+            explicit = [item for item in identities if all(isinstance(part, str) and part for part in item)]
+            # An unbound legacy request can use its bound operation as evidence,
+            # but conflicting names/generations are not silently repaired here.
+            target_names = {item[0] for item in identities if item[0]}
+            bound = explicit[0] if explicit and len(set(explicit)) == 1 and len(target_names) == 1 and not missing_operation else None
+            if selected in identities or (name in target_names and not explicit):
+                affected.add(cache_id)
+            owners.setdefault(cache_id, []).append({"request_id": request["id"], "binding": bound,
+                                                    "state": request.get("state"), "operation_id": operation_id})
+        caches = {item.get("cache_id"): item for item in self.store.list(_CACHE_KIND)}
+        retained, blockers, eligible, evidence = [], [], [], []
+
+        def retain(cache_id, reason, message, *, block=False):
+            retained.append({"cache_id": cache_id, "reason": reason, "message": message})
+            if block:
+                blockers.append({"kind": "file_cache", "id": cache_id, "state": reason,
+                                 "message": message, "view": "files"})
+
+        for cache_id in sorted(affected):
+            cache = caches.get(cache_id)
+            bindings = owners[cache_id]
+            if cache and cache.get("removed"):
+                continue
+            evidence.append({"cache_id": cache_id, "owners": bindings})
+            if any(item["binding"] not in (None, selected) for item in bindings):
+                retain(cache_id, "shared", "保留：该暂存文件还属于其它设备或该设备的历史身份")
+                continue
+            if (any(item["binding"] is None for item in bindings) or not cache
+                    or cache.get("id") != "console-file-cache-" + cache_id):
+                retain(cache_id, "ownership_unknown", "保留：暂存文件的完整归属无法确认")
+                continue
+            if not _OPAQUE.fullmatch(cache_id):
+                retain(cache_id, "unsafe_path", "暂存记录的文件编号异常，未删除任何外部路径", block=True)
+                continue
+            if self.active_cache(cache):
+                retain(cache_id, "active", "该设备的暂存文件正在上传、传输或保存，请等待完成后重试", block=True)
+                continue
+            files = []
+            try:
+                try:
+                    root_info = self.root.lstat()
+                except FileNotFoundError:
+                    root_info = None
+                if root_info is not None:
+                    if not _plain(root_info) or not stat.S_ISDIR(root_info.st_mode):
+                        raise RemoteError("unsafe_path", "暂存目录异常，未删除任何外部路径")
+                    path = self.root / (cache_id + ".bin")
+                    candidates = [path, *sorted(self.root.glob(path.name + ".remote-mng-*.partial"))]
+                    partial = re.compile(re.escape(path.name) + r"\.remote-mng-[a-f0-9]{32}\.partial\Z")
+                    for candidate in candidates:
+                        if candidate != path and not partial.fullmatch(candidate.name):
+                            raise RemoteError("unsafe_path", "暂存目录中存在无法确认归属的临时文件")
+                        try:
+                            info = candidate.lstat()
+                        except FileNotFoundError:
+                            continue
+                        if not _plain(info) or not stat.S_ISREG(info.st_mode):
+                            raise RemoteError("unsafe_path", "暂存文件不是工具管理的普通文件，未进行删除")
+                        files.append({"name": candidate.name, "bytes": info.st_size,
+                                      "identity": [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]})
+            except (OSError, RemoteError):
+                retain(cache_id, "unsafe_path", "无法安全清理暂存路径，请检查文件权限或异常链接后重试", block=True)
+                continue
+            eligible.append({"cache_id": cache_id, "record_id": cache["id"], "files": files})
+        snapshot = {"target": name, "generation": generation, "ownership": evidence,
+                    "eligible": eligible, "retained": retained, "blockers": blockers}
+        plan_id = hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        public = {"plan_id": plan_id, "eligible_count": len(eligible),
+                  "eligible_bytes": sum(file["bytes"] for item in eligible for file in item["files"]),
+                  "deleted_count": 0, "deleted_files": 0, "deleted_bytes": 0,
+                  "retained": retained, "blockers": blockers, "errors": []}
+        return public, eligible
+
+    def preview_target(self, name, generation):
+        """Describe only this device generation's exclusive, idle caches."""
+        return self._target_cache_plan(name, generation)[0]
+
+    def cleanup_target(self, name, generation, expected_plan=None):
+        """Synchronously clean before device-config commit, with retryable errors.
+
+        Called on the manager's event loop after lifecycle guards have closed
+        reviewed sessions. No await separates the final activity check, unlink
+        and configuration commit, so browser transfers cannot acquire the same
+        bytes between these steps. Keep request/cache tombstones for dedup.
+        """
+        result, eligible = self._target_cache_plan(name, generation)
+        if expected_plan is not None and expected_plan != result["plan_id"]:
+            raise RemoteError("file_cache_cleanup_conflict", "设备暂存文件已变化，请重新查看删除预览", {"cache_cleanup": result})
+        if result["blockers"]:
+            code = "file_cache_in_use" if any(item["state"] == "active" for item in result["blockers"]) else "file_cache_cleanup_unsafe"
+            raise RemoteError(code, "设备暂存文件尚不能安全清理，设备配置已保留，请处理后重试", {"cache_cleanup": result})
+        for item in eligible:
+            cache_id = item["cache_id"]
+            try:
+                for file in item["files"]:
+                    root = self.root.lstat()
+                    if not _plain(root) or not stat.S_ISDIR(root.st_mode):
+                        raise RemoteError("unsafe_path", "暂存目录已变化")
+                    path = self.root / file["name"]
+                    try:
+                        info = path.lstat()
+                    except FileNotFoundError:
+                        continue  # A previously interrupted cleanup is retryable.
+                    identity = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+                    if not _plain(info) or not stat.S_ISREG(info.st_mode) or identity != file["identity"]:
+                        raise RemoteError("unsafe_path", "暂存文件已变化")
+                    path.unlink()
+                    result["deleted_files"] += 1
+                    result["deleted_bytes"] += info.st_size
+                self.store.update(item["record_id"], removed=True, state="removed", removed_reason="device_deleted")
+                result["deleted_count"] += 1
+            except Exception as exc:
+                code = exc.code if isinstance(exc, RemoteError) else "file_cleanup_failed"
+                result["errors"].append({"cache_id": cache_id, "code": code})
+                result["retained"].append({"cache_id": cache_id, "reason": "cleanup_failed",
+                                           "message": "该缓存未全部清理，设备配置已保留，可重试删除"})
+                raise RemoteError("file_cache_cleanup_failed", "部分暂存文件未能清理，设备配置已保留，可重试删除",
+                                  {"cache_cleanup": result}) from None
+        return result
+
     def cleanup(self, *, expired_only=False):
         self.directory()
         removed, total, kept = 0, 0, 0
@@ -407,8 +551,17 @@ class ConsoleFiles:
                 self.serving.pop(cache_id, None)
 
 
+def ensure_console_files(manager):
+    """Share live reservations/readers with lifecycle and the HTTP console."""
+    service = getattr(manager, "console_files", None)
+    if service is None:
+        service = ConsoleFiles(manager)
+        manager.console_files = service
+    return service
+
+
 def install_files_console(app, manager):
-    service = ConsoleFiles(manager)
+    service = ensure_console_files(manager)
 
     def response(value):
         return web.json_response({"ok": True, "result": value})

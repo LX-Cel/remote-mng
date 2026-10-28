@@ -127,6 +127,9 @@ class FakeConnection:
     def close(self):
         self.closed = True
 
+    def abort(self):
+        pytest.fail("Directory fixture should close gracefully without abort")
+
     async def wait_closed(self):
         pass
 

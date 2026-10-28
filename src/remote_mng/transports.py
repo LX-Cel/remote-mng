@@ -29,6 +29,8 @@ from .connection_routes import diagnostic, enrich, proxy_socket
 
 
 COMMAND_OUTPUT_LIMIT = 16 * 1024 * 1024
+_CLOSE_TIMEOUT = 3
+_ABORT_TIMEOUT = 1
 
 
 def _output_limit() -> RemoteError:
@@ -74,20 +76,50 @@ def _error(exc: Exception, operation: str, *, unknown: bool = False, stage=None,
     return RemoteError("transport_error", f"{operation} failed ({type(exc).__name__})", details)
 
 
-async def _close_ssh(conn: asyncssh.SSHClientConnection) -> None:
+async def _await_connection_closed(wait_closed, abort, protocol):
+    """Bound graceful close and explicitly confirm the forced-close fallback."""
+    waiter = asyncio.create_task(wait_closed())
+    forced = False
+    try:
+        try:
+            await asyncio.wait_for(asyncio.shield(waiter), _CLOSE_TIMEOUT)
+        except asyncio.CancelledError:
+            if abort:
+                abort()
+            raise
+        except Exception:
+            if not abort:
+                raise RemoteError("connection_close_unconfirmed", "Local connection close could not be confirmed",
+                                  {"protocol": protocol, "closed": False, "forced": False}) from None
+            forced = True
+            abort()
+            if waiter.done():
+                waiter = asyncio.create_task(wait_closed())
+            try:
+                await asyncio.wait_for(asyncio.shield(waiter), _ABORT_TIMEOUT)
+            except Exception:
+                raise RemoteError("connection_close_unconfirmed", "Local connection did not confirm closure after abort",
+                                  {"protocol": protocol, "closed": False, "forced": True}) from None
+        return {"closed": True, "forced": forced, "protocol": protocol}
+    finally:
+        if not waiter.done():
+            waiter.cancel()
+        await asyncio.gather(waiter, return_exceptions=True)
+
+
+async def _close_ssh(conn: asyncssh.SSHClientConnection):
     conn.close()
     try:
-        await asyncio.wait_for(conn.wait_closed(), 3)
-    except asyncio.CancelledError:
-        conn.abort()
-        raise
-    except Exception:
-        conn.abort()
+        result = await _await_connection_closed(conn.wait_closed, conn.abort, "ssh")
     finally:
         jump = getattr(conn, "_rmg_jump", None)
         if jump is not None:
+            jump_result = await _close_ssh(jump)
             conn._rmg_jump = None
-            await _close_ssh(jump)
+            if "result" in locals():
+                result["forced"] = result["forced"] or jump_result["forced"]
+                result["jump_closed"] = True
+    return result
 
 
 async def connect_ssh(target: dict[str, Any], *, _route="target") -> asyncssh.SSHClientConnection:
@@ -176,6 +208,10 @@ class Terminal:
         self.process = process
         self.initial_output = ""
         self._closed = False
+        self._close_lock = asyncio.Lock()
+        self.close_result = None
+        self._close_transport = None
+        self._close_socket = None
         self._secrets: list[str] = []
         self._pending = ""
         self.byte_encoding = byte_encoding
@@ -259,18 +295,37 @@ class Terminal:
             raise RemoteError("unsupported", "Dynamic Telnet resize is not supported; reconnect with cols/rows")
         self.process.change_terminal_size(cols, rows)
 
-    async def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        self._capture_bytes(b"", final=True)
-        if self.conn is not None:
-            await _close_ssh(self.conn)
-        else:
-            self.writer.close()
-            if hasattr(self.writer, "wait_closed"):
-                with contextlib.suppress(Exception):
-                    await asyncio.wait_for(self.writer.wait_closed(), 3)
+    async def close(self):
+        async with self._close_lock:
+            if self._closed:
+                return self.close_result
+            self._capture_bytes(b"", final=True)
+            if self.conn is not None:
+                result = await _close_ssh(self.conn)
+            else:
+                # telnetlib3 drops its transport reference during close(). Keep
+                # the owned transport/socket across failed attempts as well.
+                # Its wait_closed() may finish before buffered transport writes
+                # drain, so it alone cannot confirm the socket was released.
+                transport = self._close_transport
+                if transport is None:
+                    transport = getattr(self.writer, "transport", None) or getattr(self.writer, "_transport", None)
+                    self._close_transport = transport
+                    if transport is not None and hasattr(transport, "get_extra_info"):
+                        self._close_socket = transport.get_extra_info("socket")
+                abort = getattr(transport, "abort", None) or getattr(self.writer, "abort", None)
+                self.writer.close()
+                async def wait_closed():
+                    if hasattr(self.writer, "wait_closed"):
+                        await self.writer.wait_closed()
+                    if self._close_socket is not None:
+                        while self._close_socket.fileno() >= 0:
+                            await asyncio.sleep(.01)
+                result = await _await_connection_closed(wait_closed, abort, "telnet")
+            self._closed = True
+            self.close_result = result
+            self._close_transport = self._close_socket = None
+            return result
 
 
 async def _login(terminal: Terminal, target: dict[str, Any]) -> None:

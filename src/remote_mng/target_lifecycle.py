@@ -5,7 +5,6 @@ checks happen before creating a transport, and deletion never removes remote dat
 """
 from __future__ import annotations
 
-import asyncio
 import copy
 import hashlib
 import json
@@ -17,6 +16,17 @@ from .errors import RemoteError
 
 
 _ACTIVE = {"running", "pending", "queued", "dispatching", "open", "unknown", "needs_attention", "cancel_requested"}
+
+
+def _retained_resources():
+    return [
+        {"kind": "history", "reason": "evidence_and_deduplication",
+         "message": "保留任务日志、测试证据、设备代际和请求编号，防止丢失结果或重复执行。"},
+        {"kind": "configuration_backups", "reason": "rollback_and_shared_references",
+         "message": "保留配置回退资料、已保存凭据和主机指纹；它们可能被备份或其他设备引用。"},
+        {"kind": "remote_services", "reason": "remote_state_not_inferred",
+         "message": "不停止远端业务服务或删除共享 helper。关闭连接不证明普通远端进程已退出。"},
+    ]
 
 
 def _identity(config):
@@ -57,6 +67,8 @@ class TargetLifecycle:
         manager.store.record_binding = self.bind_record
         self.config.mutation_committed = self.committed
         self.config.document_transform = self.prepare_document
+        self.config.before_target_remove = self.prepare_removal
+        self.config.after_target_remove = self.complete_removal
         atomic_json(self.config.home / "device-lifecycle.json", {"format": 1, "min_version": "0.10.0"})
 
     def _row(self, name):
@@ -213,6 +225,13 @@ class TargetLifecycle:
         def uncertain(kind, identifier, state, view):
             unknown.append({"kind": kind, "id": identifier, "state": state, "view": view, "target": name,
                             "message": "此普通操作的远端结果尚不确定。删除仅移除本地设备配置，保留未知记录，不终止远端进程。"})
+        for operation in self.manager.remote_operations.values():
+            if operation["target"] == name and operation["target_generation"] == generation:
+                method = operation["method"]
+                view = "files" if method.startswith("file.") else "sessions" if method.startswith("session.") else "tasks"
+                block("remote_operation", operation["id"], "running",
+                      f"设备操作 {method} 正在进行，请等待结束后重新检查。", view,
+                      method=method, activity=operation["activity"])
         opening = getattr(self.manager, "opening_targets", {}).get(name, 0)
         if opening:
             block("opening_session", None, "connecting", f"有 {opening} 个终端正在连接，请稍后重试。", "sessions")
@@ -229,6 +248,9 @@ class TargetLifecycle:
                           and (r["state"] in {"queued", "running", "needs_attention"} or r.get("resource_held"))]
             for run in held_tests:
                 block("test", run["id"], run["state"], "交互测试仍在排队、运行或等待核实，请先处理该测试。", "testing")
+            for run_id in testing.target_runtime_blockers(name):
+                if not any(item["id"] == run_id and item["kind"] == "test" for item in blockers):
+                    block("test", run_id, "running", "测试正在完成本地收尾，请稍后重新检查。", "testing")
         for record in records:
             kind, state = record.get("kind"), record.get("state")
             if kind == "session":
@@ -279,14 +301,18 @@ class TargetLifecycle:
                 effects["definitions"].append({"name": test_name, "action": "retain_other_targets" if remaining else "remove_definition",
                                                 "remaining_targets": remaining})
         revision = self.config._revision(document)
+        from .console_files import ensure_console_files
+        file_preview = ensure_console_files(self.manager).preview_target(name, generation)
+        blockers.extend(file_preview["blockers"])
         plan = {"name": name, "generation": generation, "revision": revision,
                 "blockers": blockers, "sessions": sorted(s["id"] for s in sessions), "unknown": unknown,
-                "testing_effects": effects}
+                "testing_effects": effects, "file_cleanup_plan": file_preview["plan_id"]}
         plan_id = hashlib.sha256(json.dumps(plan, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         return {"name": name, "dry_run": True, "revision": revision, "plan_id": plan_id,
                 "can_delete": not blockers, "blockers": blockers, "history_counts": counts,
                 "closeable_sessions": sessions, "testing_effects": effects, "history_preserved": True,
-                "remote_files_changed": False, "warnings": unknown, "unknown_records": unknown}
+                "remote_files_changed": False, "warnings": unknown, "unknown_records": unknown,
+                "cleanup_preview": {"connections": sessions, "files": file_preview, "retained": _retained_resources()}}
 
     def guard_change(self, name, before, after):
         if name in self.deleting:
@@ -298,6 +324,44 @@ class TargetLifecycle:
             raise RemoteError("target_in_use", "设备仍有活动连接或未核实的任务，请处理列出的项目。", plan)
         if plan["unknown_records"] and name not in self.acknowledged_unknown:
             raise RemoteError("target_delete_confirmation_required", "普通操作结果未知；请在删除预览中确认保留未知记录并移除配置。", plan)
+
+    @staticmethod
+    def cleanup_error(name, cleanup, exc, kind="local_resources", identifier=None):
+        if isinstance(exc, RemoteError):
+            if "cache_cleanup" in exc.details:
+                cleanup["files"] = exc.details["cache_cleanup"]
+            elif "cleanup" in exc.details:
+                cleanup["files"] = exc.details["cleanup"].get("files", cleanup["files"])
+        return RemoteError("target_cleanup_incomplete", "本地资源尚未确认清理完成；设备配置保留，请重新检查后重试。",
+                           {"name": name, "removed": False, "cleanup": cleanup,
+                            "errors": [{"kind": kind, "id": identifier,
+                                        "code": getattr(exc, "code", "local_cleanup_failed"),
+                                        "message": "本地资源清理未完成，已完成部分不会重复执行。"}]})
+
+    def prepare_removal(self, name, before):
+        """Synchronous hook for remove/import/restore after all mutation guards."""
+        self.guard_change(name, before, None)
+        plan = self.describe(name)
+        cleanup = {"local_complete": False, "target_generation": self.current(name),
+                   "closed_connections": [], "runtime_released": {},
+                   "files": plan["cleanup_preview"]["files"], "retained": _retained_resources()}
+        try:
+            from .console_files import ensure_console_files
+            cleanup["files"] = ensure_console_files(self.manager).cleanup_target(
+                name, cleanup["target_generation"], expected_plan=plan["cleanup_preview"]["files"]["plan_id"])
+        except Exception as exc:
+            raise self.cleanup_error(name, cleanup, exc) from exc
+        return cleanup
+
+    def complete_removal(self, name, cleanup):
+        """Release pause controls only after durable device removal succeeds."""
+        cleanup["runtime_released"].update(self.manager.testing.release_target_runtime(name, cleanup["target_generation"]))
+        probes = self.manager.console.administration.probes
+        stale = [key for key, probe in probes.items() if probe.get("name") == name]
+        for key in stale:
+            probes.pop(key, None)
+        cleanup["runtime_released"]["hostkey_probes"] = len(stale)
+        cleanup["local_complete"] = True
 
     async def delete(self, params):
         name = params.get("name")
@@ -324,6 +388,10 @@ class TargetLifecycle:
                 raise RemoteError("target_in_use", "删除前需要明确关闭预览中列出的终端连接。", plan)
             generation = self.current(name)
             self.deleting.add(name)
+        cleanup = {"local_complete": False, "closed_connections": [], "runtime_released": {},
+                   "files": plan["cleanup_preview"]["files"], "retained": _retained_resources()}
+        def incomplete(exc, kind, identifier=None):
+            return self.cleanup_error(name, cleanup, exc, kind, identifier)
         try:
             for item in plan["closeable_sessions"]:
                 session = self.manager.sessions.get(item["id"])
@@ -331,21 +399,21 @@ class TargetLifecycle:
                     continue
                 # Explicit deletion authorizes closing only these reviewed
                 # terminals, independent of a stale/expired input lease.
-                async with session.lock:
+                try:
                     self.manager.testing.guard_session(item["id"], "close", developer=True)
-                    self.manager._control_event(session, "close_for_device_delete")
-                    self.manager.store.update(item["id"], state="closed")
-                    await session.terminal.close()
-                    if session.pump and not session.pump.done():
-                        session.pump.cancel()
-                        await asyncio.gather(session.pump, return_exceptions=True)
-                    self.manager.sessions.pop(item["id"], None)
+                    closed = await self.manager.close_session_resources(session, "close_for_device_delete")
+                    cleanup["closed_connections"].append({"id": item["id"], "forced": closed["forced"]})
+                    for key, count in closed["runtime_released"].items():
+                        cleanup["runtime_released"][key] = cleanup["runtime_released"].get(key, 0) + count
+                except Exception as exc:
+                    raise incomplete(exc, "connection", item["id"]) from exc
             with self.config.lock:
                 if self.current(name, allow_deleting=True) != generation:
                     raise RemoteError("target_delete_plan_changed", "设备身份已改变，请重新查看删除预览。")
                 fresh = self.describe(name)
                 if (fresh["blockers"] or fresh["closeable_sessions"] or fresh["revision"] != plan["revision"]
-                        or fresh["unknown_records"] != plan["unknown_records"]):
+                        or fresh["unknown_records"] != plan["unknown_records"]
+                        or fresh["cleanup_preview"]["files"]["plan_id"] != plan["cleanup_preview"]["files"]["plan_id"]):
                     raise RemoteError("target_delete_plan_changed", "设备状态已改变；已关闭的终端不会自动重开，请重新查看删除预览。", fresh)
                 self.deleting.remove(name)
                 if acknowledge_unknown:
@@ -353,10 +421,19 @@ class TargetLifecycle:
                 def transform(document):
                     del document["targets"][name]
                     return document
-                result = self.manager.console.administration._transaction(
-                    "target.delete", transform, plan["revision"], False, name=name)
+                try:
+                    result = self.manager.console.administration._transaction(
+                        "target.delete", transform, plan["revision"], False, name=name)
+                except RemoteError as exc:
+                    if exc.code == "target_cleanup_incomplete":
+                        raise incomplete(exc, "local_resources") from exc
+                    raise
+                removed_cleanup = result["removed_target_cleanup"][name]
+                cleanup["files"] = removed_cleanup["files"]
+                cleanup["runtime_released"].update(removed_cleanup["runtime_released"])
+                cleanup["local_complete"] = True
                 return {**plan, **result, "dry_run": False, "removed": True, "config": None,
-                        "closed_sessions": [s["id"] for s in plan["closeable_sessions"]]}
+                        "closed_sessions": [s["id"] for s in plan["closeable_sessions"]], "cleanup": cleanup}
         finally:
             self.deleting.discard(name)
             self.acknowledged_unknown.discard(name)

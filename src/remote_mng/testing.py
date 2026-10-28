@@ -733,6 +733,36 @@ class Testing:
         runs = [run["id"] for run in self._runs() if run["state"] in {"queued", "running"} or run.get("resource_held")]
         return [{"code": "interactive_tests", "ids": runs, "count": len(runs)}] if runs else []
 
+    def target_runtime_blockers(self, target):
+        runs = {run["id"] for run in self._runs() if run["target"] == target}
+        return sorted(id for id in runs if any(id in group and not group[id].done()
+                                              for group in (self.workers, self.reconciling)))
+
+    def release_target_runtime(self, target, generation):
+        """Drop inactive runtime caches; retain results, archives and dedup IDs."""
+        runs = [run for run in self._runs() if run["target"] == target
+                and run.get("target_generation") == generation]
+        if (self.target_runtime_blockers(target)
+                or any(run["state"] in _LIVE or run.get("resource_held") for run in runs)):
+            raise RemoteError("test_configuration_busy", "Testing still owns runtime resources for this device")
+        ids = {run["id"] for run in runs}
+        sessions = {id for name, id in self.sessions.items() if name == target}
+        sessions.update(run["session_id"] for run in runs if run.get("session_id"))
+        shared_sessions = {id for name, id in self.sessions.items() if name != target}
+        count = 0
+        for mapping in (self.parsers, self.normalizers, self.archives, self.events):
+            for id in ids:
+                count += mapping.pop(id, None) is not None
+        self.raw_sources.difference_update(ids)
+        for id in sessions - shared_sessions:
+            self.session_bindings.pop(id, None)
+            self.retired_sessions.discard(id)
+            self.active.pop(id, None)
+        removed_session = self.sessions.pop(target, None) is not None
+        controls = self.db.execute("DELETE FROM testing_controls WHERE target=?", (target,)).rowcount
+        self.db.commit()
+        return {"testing_sessions": int(removed_session), "testing_controls": controls, "testing_caches": count}
+
     def pause(self, target):
         if target not in self._document().get("devices", {}):
             raise RemoteError("test_not_configured", "Unknown testing device")

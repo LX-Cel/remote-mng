@@ -20,6 +20,7 @@ import asyncssh
 from .config import ConsoleSettings, Target, atomic_json
 from .credentials import CredentialVault, authentication
 from .errors import RemoteError
+from .core import track_remote
 
 
 _NAME = re.compile(r"[\w.-]{1,80}\Z")
@@ -220,15 +221,21 @@ class Administration:
                 backup_dir.mkdir(mode=0o700, exist_ok=True)
                 backup = backup_dir / f"{revision[:16]}-{uuid.uuid4().hex[:8]}.json"
                 atomic_json(backup, before)
+                removed_cleanups = self.config.prepare_removals(before, after)
                 rollback = before_write() if before_write else None
                 try:
                     atomic_json(self.config.path, after)
-                except BaseException:
+                except BaseException as exc:
                     if rollback:
                         rollback()
+                    if removed_cleanups and isinstance(exc, Exception):
+                        raise self.config.removal_write_error(removed_cleanups) from exc
                     raise
                 if lifecycle:
                     lifecycle.committed_document(before, after)
+                self.config.complete_removals(removed_cleanups)
+                if removed_cleanups:
+                    result["removed_target_cleanup"] = removed_cleanups
                 result.update(revision=self.config._revision(after), backup_path=str(backup))
             elif not dry_run and before_write:
                 before_write()
@@ -550,6 +557,7 @@ class Administration:
             raise RemoteError("unsupported", "This route has no SSH endpoint")
         return self._target(cfg)
 
+    @track_remote("hostkey.probe", argument="name")
     async def probe_hostkey(self, name, route="target"):
         """Fetch an untrusted public key without authenticating to the endpoint."""
         from .connection_routes import proxy_socket
