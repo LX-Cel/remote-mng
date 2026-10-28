@@ -61,7 +61,7 @@ class Target(BaseModel):
         for field in ("password", "passphrase"):
             reference = getattr(self, field + "_ref")
             if reference is not None and not valid_reference(reference):
-                raise ValueError("Temporary credentials require a valid memory reference")
+                raise ValueError("Credentials require a valid memory or encrypted-vault reference")
             if reference and getattr(self, field + "_env"):
                 raise ValueError("Choose one credential source for each field")
         from .connection_routes import validate_routes, validate_login
@@ -125,9 +125,32 @@ def ensure_config_compatible(home, version):
     if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         return
     selected_version = tuple(map(int, version.split(".")))
+    root = Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng").expanduser()
+    if selected_version < (0, 10, 0):
+        # Check before the older version shortcuts. A legacy build cannot enforce
+        # retired-device generations or resolve encrypted credential references.
+        markers = (root / "device-lifecycle.json", root / "credentials" / "vault.json")
+        if any(path.exists() or path.is_symlink() for path in markers):
+            raise RemoteError("config_version_incompatible",
+                              "Saved device identities or encrypted credentials require remote-mng 0.10.0 or later",
+                              {"selected_version": version, "minimum_version": "0.10.0", "configuration_changed": False})
+        try:
+            current_config = json.loads((root / "config.json").read_text(encoding="utf-8-sig")) if (root / "config.json").is_file() else {}
+        except (ValueError, OSError):
+            raise RemoteError("config_version_incompatible", "The saved configuration could not be checked before changing versions") from None
+        def persistent_reference(value):
+            if isinstance(value, dict):
+                return any((key.endswith("_ref") and isinstance(item, str) and item.startswith("vault:"))
+                           or persistent_reference(item) for key, item in value.items())
+            if isinstance(value, list):
+                return any(persistent_reference(item) for item in value)
+            return False
+        if persistent_reference(current_config):
+            raise RemoteError("config_version_incompatible",
+                              "Encrypted credential references require remote-mng 0.10.0 or later",
+                              {"selected_version": version, "minimum_version": "0.10.0", "configuration_changed": False})
     if selected_version >= (0, 9, 0):
         return
-    root = Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng").expanduser()
     path = root / "config.json"
     try:
         document = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
@@ -182,12 +205,16 @@ class Config:
         self.extra_validators = {}
         self.mutation_guard = None
         self.mutation_audit = None
+        self.mutation_committed = None
+        self.document_transform = None
 
     def _guard(self, name, before, after):
         if self.mutation_guard:
             self.mutation_guard(name, before, after)
 
     def _audit(self, action, name, before, after, revision):
+        if self.mutation_committed:
+            self.mutation_committed(name, before, after)
         if self.mutation_audit:
             self.mutation_audit(action, name, before, after, revision)
 
@@ -229,6 +256,9 @@ class Config:
             before = settings["targets"][name]
             self._guard(name, before, None)
             del settings["targets"][name]
+            if self.document_transform:
+                original = self.read()
+                settings = self.document_transform(original, settings)
             atomic_json(self.path, settings)
             self._audit("target.remove", name, before, None, self._revision(settings))
         return {"name": name, "removed": True}

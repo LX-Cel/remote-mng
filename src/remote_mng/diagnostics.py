@@ -62,6 +62,12 @@ async def inspect_target(manager, target, directory=None):
     redactor = Redactor(target_secrets(cfg))
     checks = []
     for reference in authentication(cfg)["references"]:
+        if reference.get("storage") == "persistent":
+            checks.append(check("saved_credential_" + reference["field"],
+                                "pass" if reference["available"] else "fail",
+                                "Saved credential is available" if reference["available"] else
+                                "Credential vault is locked" if reference.get("locked") else "Saved credential is unavailable",
+                                None if reference["available"] else "Unlock the credential vault or update this device's password in the console."))
         if reference.get("storage") == "memory":
             checks.append(check("temporary_credential_" + reference["field"],
                                 "pass" if reference["available"] else "fail",

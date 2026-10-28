@@ -213,7 +213,7 @@
                         <input id="device-password" type="password" autocomplete="new-password" placeholder="输入此设备的登录密码">
                         <button id="device-password-toggle" class="quiet" type="button" aria-label="显示密码" aria-pressed="false">显示</button>
                       </div>
-                      <p id="device-password-status" class="field-hint">仅保存在本地管理器内存，重启后需重新输入。</p>
+                      <p id="device-password-status" class="field-hint">留空可保留已保存的密码。</p>
                     </div>
                     <label id="device-keys-field" hidden>私钥文件路径<textarea id="device-keys" rows="2" spellcheck="false" placeholder="例如 C:\Users\you\.ssh\id_ed25519">
                       </textarea>
@@ -223,6 +223,8 @@
                     </label>
                   </div>
                   <p id="device-auth-advice" class="field-hint">密码不会写入设备配置，也不会包含在配置导出中。</p>
+                  <label class="remember-password"><input id="device-remember-password" type="checkbox" checked><span>在本机记住密码<small>加密保存本次填写的设备、跳板和传包密码。不勾选时，新填密码仅本次有效；不会删除原来保存的密码。</small></span></label>
+                  <p id="device-vault-hint" class="field-hint"></p>
                   <div id="telnet-login-fields" class="subsection" hidden>
                     <h3>Telnet 登录步骤</h3>
                     <div class="form-grid">
@@ -888,6 +890,10 @@
                 </details>
               </div>
             </section>
+            <section class="panel credential-vault-panel">
+              <div class="panel-heading"><div><h2>已保存的密码</h2><p>在本机加密保存，设备配置和导出文件只保留引用。</p></div></div>
+              <div class="editor-form"><p id="vault-status" role="status"></p><p id="vault-description" class="small"></p><div class="actions"><button id="vault-manage" type="button">管理密码保存</button><button id="vault-lock" type="button" class="quiet" hidden>锁定已保存的密码</button><button id="vault-use-passphrase" type="button" class="quiet" hidden>改用凭据库密码</button></div><p id="vault-feedback" class="inline-message" role="status" hidden></p></div>
+            </section>
             <section class="panel advanced-credentials">
               <details>
                 <summary>
@@ -898,8 +904,8 @@
                 </summary>
                 <div class="panel-heading">
                   <div>
-                    <h2>临时凭据</h2>
-                    <p>值仅保存在本地管理器内存；管理器重启后失效。浏览器不会保存密码或将其写入配置导出。</p>
+                    <h2>凭据引用</h2>
+                    <p>高级接入可复用具名引用。下方新建引用仅本次有效；设备密码可在设备表单中选择加密保存。</p>
                   </div>
                 </div>
                 <div class="editor-form">
@@ -934,6 +940,27 @@
         <button id="action-cancel" type="button" class="quiet" autofocus>取消</button>
         <button id="action-confirm" type="button">确认继续</button>
       </div>
+    </dialog>
+    <dialog id="device-password-dialog" aria-labelledby="device-password-title">
+      <div class="dialog-heading"><h2 id="device-password-title">更新设备密码</h2><button id="device-password-close" type="button" class="quiet">关闭</button></div>
+      <p id="device-password-address"></p>
+      <form id="device-password-form">
+        <label>登录密码<input id="device-password-new" type="password" autocomplete="new-password" placeholder="输入新的登录密码"></label>
+        <p id="device-password-current" class="field-hint"></p>
+        <label class="remember-password"><input id="device-password-remember" type="checkbox" checked><span>在本机记住密码<small>不勾选时，新填密码仅本次有效；不会删除原来保存的密码。</small></span></label>
+        <p id="device-password-error" class="inline-message" role="alert" hidden></p>
+        <div class="actions"><button id="device-password-save" type="submit">保存密码</button><button id="device-password-dismiss" type="button" class="quiet">取消</button></div>
+      </form>
+    </dialog>
+    <dialog id="vault-dialog" aria-labelledby="vault-title" aria-describedby="vault-dialog-description">
+      <div class="dialog-heading"><h2 id="vault-title">解锁已保存的密码</h2><button id="vault-close" type="button" class="quiet">关闭</button></div>
+      <p id="vault-dialog-description"></p>
+      <form id="vault-form">
+        <label id="vault-passphrase-field">凭据库密码<input id="vault-passphrase" type="password" autocomplete="current-password"></label>
+        <label id="vault-confirm-field" hidden>再次输入凭据库密码<input id="vault-confirm" type="password" autocomplete="new-password"></label>
+        <p id="vault-error" class="inline-message" role="alert" hidden></p>
+        <div class="actions"><button id="vault-submit" type="submit">解锁</button><button id="vault-dismiss" type="button" class="quiet">取消</button></div>
+      </form>
     </dialog>
     <dialog id="change-dialog" aria-labelledby="change-title">
       <div class="dialog-heading">

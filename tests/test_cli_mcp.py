@@ -166,6 +166,20 @@ def test_target_file_preserves_separate_transfer_config(fake_client, tmp_path, c
     capsys.readouterr()
 
 
+@pytest.mark.parametrize("flags,params", [
+    ([], {"name": "board"}),
+    (["--preview"], {"name": "board", "dry_run": True}),
+    (["--revision", "revision-one", "--plan-id", "reviewed-plan", "--close-sessions", "--acknowledge-unknown"],
+     {"name": "board", "expected_revision": "revision-one", "plan_id": "reviewed-plan",
+      "close_sessions": True, "acknowledge_unknown": True}),
+])
+def test_target_remove_cli_preserves_simple_call_and_explicit_review_flags(fake_client, capsys, flags, params):
+    fake_client.responses = [{"removed": "board", "history_preserved": True}]
+    assert cli.main(["target", "remove", "board", *flags, "--json"]) == 0
+    assert fake_client.calls == [("target.remove", params)]
+    assert json.loads(capsys.readouterr().out)["history_preserved"] is True
+
+
 @pytest.mark.parametrize("action", ["status", "stop"])
 def test_status_and_stop_do_not_autostart_daemon(action, fake_client, capsys):
     assert cli.main(["server", action, "--json"]) == 0
@@ -235,6 +249,37 @@ async def test_mcp_exposes_typed_explicit_tools_and_ownership_contract(fake_clie
     assert tools["session_read"].annotations.read_only_hint is True
     assert tools["job_start"].annotations.destructive_hint is True
     assert fake_client.calls == []  # Listing tools does not connect to a target.
+
+
+async def test_mcp_target_remove_schema_exposes_reviewed_deletion_without_required_flags(fake_client):
+    server = mcp_server.create_server()
+    tool = next(tool for tool in await server.list_tools() if tool.name == "target_remove")
+    assert tool.input_schema["required"] == ["name"]
+    properties = tool.input_schema["properties"]
+    assert {"dry_run", "expected_revision", "plan_id", "close_sessions", "acknowledge_unknown"} <= properties.keys()
+    for field in ("dry_run", "close_sessions", "acknowledge_unknown"):
+        assert properties[field]["type"] == "boolean"
+        assert properties[field]["default"] is False
+    for field in ("expected_revision", "plan_id"):
+        assert {choice["type"] for choice in properties[field]["anyOf"]} == {"string", "null"}
+    assert tool.annotations.destructive_hint is True
+    assert fake_client.calls == []
+
+
+@pytest.mark.parametrize("arguments,forwarded", [
+    ({"name": "board"}, {"name": "board"}),
+    ({"name": "board", "dry_run": True}, {"name": "board", "dry_run": True}),
+    ({"name": "board", "dry_run": False, "expected_revision": "revision-one", "plan_id": "reviewed-plan",
+      "close_sessions": True, "acknowledge_unknown": True},
+     {"name": "board", "expected_revision": "revision-one", "plan_id": "reviewed-plan",
+      "close_sessions": True, "acknowledge_unknown": True}),
+])
+async def test_mcp_target_remove_forwards_only_explicit_deletion_options(fake_client, arguments, forwarded):
+    fake_client.responses = [{"history_preserved": True}]
+    result = await mcp_server.create_server().call_tool("target_remove", arguments)
+    assert fake_client.calls == [("target.remove", forwarded)]
+    assert result.is_error is False
+    assert result.structured_content == {"history_preserved": True}
 
 
 async def test_mcp_job_start_and_output_are_structured(fake_client):

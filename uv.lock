@@ -1810,11 +1810,12 @@ wheels = [
 
 [[package]]
 name = "remote-mng"
-version = "0.9.5"
+version = "0.10.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
     { name = "asyncssh" },
+    { name = "cryptography" },
     { name = "filelock" },
     { name = "mcp" },
     { name = "pydantic" },
@@ -1838,6 +1839,7 @@ dev = [
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.12,<4" },
     { name = "asyncssh", specifier = ">=2.21,<3" },
+    { name = "cryptography", specifier = ">=45,<51" },
     { name = "filelock", specifier = ">=3.18,<4" },
     { name = "mcp", specifier = ">=2.2,<3" },
     { name = "pydantic", specifier = ">=2.11,<3" },

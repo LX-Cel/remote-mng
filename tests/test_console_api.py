@@ -200,6 +200,37 @@ async def test_admin_mutations_require_same_origin_and_auth(console):
     assert manager.console.calls == []
 
 
+@pytest.mark.parametrize("action,body", [
+    ("vault.setup", {"passphrase": "SYNTHETIC_VAULT_SECRET"}),
+    ("vault.unlock", {"passphrase": "SYNTHETIC_VAULT_SECRET"}),
+    ("vault.lock", {}),
+    ("target.password.save", {"name": "lab", "password": "SYNTHETIC_DEVICE_SECRET",
+                              "remember_password": True, "expected_revision": "rev-1", "dry_run": False}),
+])
+async def test_password_management_actions_require_authorization_and_matching_origin(console, action, body):
+    client, manager = console
+    path = "/ui/api/admin/" + action
+    assert (await client.post(path, headers=headers(client, origin=False), json=body)).status == 403
+    assert (await client.post(path, headers={**headers(client), "Origin": "https://other.example"}, json=body)).status == 403
+    assert (await client.post(path, headers={"Origin": str(client.make_url("/")).rstrip("/")}, json=body)).status == 401
+    assert (await client.post(path, headers={**headers(client), "Authorization": "Bearer wrong-token"}, json=body)).status == 401
+    assert manager.console.calls == []
+    assert manager.store.records == []
+
+
+@pytest.mark.parametrize("action,body", [
+    ("vault.setup", {"passphrase": "SYNTHETIC_VAULT_SECRET", "backend": "arbitrary"}),
+    ("vault.unlock", {"passphrase": "SYNTHETIC_VAULT_SECRET", "path": "/other/vault"}),
+    ("vault.lock", {"passphrase": "UNEXPECTED_SECRET"}),
+    ("target.password.save", {"name": "lab", "password": "SYNTHETIC_DEVICE_SECRET", "config": {"host": "other"}}),
+])
+async def test_password_management_allowlist_rejects_unrelated_fields_before_dispatch(console, action, body):
+    _, manager = console
+    response = await post(console, "admin/" + action, body)
+    assert response.status == 400
+    assert manager.console.calls == []
+
+
 @pytest.mark.parametrize("text", ['{"name":"first","name":"last"}', '{"config":{"timeout":NaN}}', '[]'])
 async def test_console_rejects_ambiguous_json(console, text):
     client, manager = console
@@ -433,6 +464,63 @@ async def state(real_console):
     response = await client.get("/ui/api/admin", headers=headers(client))
     assert response.status == 200, await response.text()
     return (await response.json())["result"]
+
+
+async def test_real_http_saved_password_setup_quick_update_lock_and_single_unlock(real_console):
+    """The browser API shares the real vault and never serializes supplied secrets."""
+    client, manager, target = real_console
+    console = (client, manager)
+    secrets = ["HTTP_VAULT_SECRET_937284", "HTTP_FIRST_DEVICE_SECRET_58264",
+               "HTTP_SECOND_DEVICE_SECRET_12648", "HTTP_UPDATED_DEVICE_SECRET_29375"]
+    observed = []
+
+    async def request(action, body=None):
+        response = await post(console, "admin/" + action, body)
+        text = await response.text()
+        observed.append(text)
+        assert response.status == 200, text
+        return (await response.json())["result"]
+
+    initial = await state(real_console)
+    assert initial["vault"]["state"] == "unconfigured"
+    ready = await request("vault.setup", {"passphrase": secrets[0]})
+    assert ready["state"] == "ready" and ready["backend"] == "passphrase"
+    for name, password in zip(("first", "second"), secrets[1:3]):
+        current = await state(real_console)
+        body = {"name": name, "mode": "create", "config": target, "password": password,
+                "remember_password": True, "expected_revision": current["revision"], "dry_run": False}
+        saved = await request("target.save", body)
+        assert saved["config"]["password_ref"].startswith("vault:")
+
+    before_update = await state(real_console)
+    first_before = next(item for item in before_update["targets"] if item["name"] == "first")["config"]
+    password_body = {"name": "first", "password": secrets[3], "remember_password": True,
+                     "expected_revision": before_update["revision"], "dry_run": True}
+    await request("target.password.save", password_body)
+    assert manager.config.target("first")["password_ref"] == first_before["password_ref"]
+    updated = await request("target.password.save", {**password_body, "dry_run": False})
+    assert updated["password_updated"] is True
+    after_update = manager.config.target("first")
+    assert after_update["password_ref"] != first_before["password_ref"]
+    assert {key: value for key, value in after_update.items() if key != "password_ref"} == {
+        key: value for key, value in first_before.items() if key != "password_ref"}
+
+    locked = await request("vault.lock")
+    assert locked["state"] == "locked"
+    locked_state = await state(real_console)
+    assert {item["authentication"]["state"] for item in locked_state["targets"]} == {"locked"}
+    assert all(not ref["available"] for item in locked_state["targets"] for ref in item["authentication"]["references"])
+    # A single global unlock restores both devices; their passwords are not re-entered.
+    unlocked = await request("vault.unlock", {"passphrase": secrets[0]})
+    assert unlocked["state"] == "ready"
+    unlocked_state = await state(real_console)
+    assert {item["authentication"]["state"] for item in unlocked_state["targets"]} == {"ready"}
+    exported = await request("config.export")
+    assert exported["includes_credentials"] is False
+    audit = manager.store.list("console_audit")
+    assert {"vault.setup", "vault.lock", "vault.unlock", "target.password.save"} <= {item["action"] for item in audit}
+    evidence = "\n".join(observed) + json.dumps([locked_state, unlocked_state, exported, audit]) + manager.config.path.read_text(encoding="utf-8")
+    assert all(secret not in evidence for secret in secrets)
 
 
 async def test_real_configuration_transactions_refs_conflicts_and_export(real_console):

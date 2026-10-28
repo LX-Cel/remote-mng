@@ -51,6 +51,10 @@
   let templateRevision = null;
   let pendingChange = null;
   let changeGeneration = 0;
+  let passwordTarget = null;
+  let passwordDialogGeneration = 0;
+  let vaultRequest = null;
+  let vaultDialogGeneration = 0;
   let activeSession = null;
   let sessionRecord = null;
   let sessionOffset = 0;
@@ -90,7 +94,7 @@
   }
   const endpointFields = ["host", "port", "user", "auth", "password", "keys", "ref", "known-hosts"];
   const deviceOptionFields = ["device-term-type", "device-cols", "device-rows", "device-transfer-timeout", "device-known-hosts", "device-ssh-config-mode", "device-ssh-config-files", "device-passphrase-mode", "device-route", "device-proxy-host", "device-proxy-port", "device-proxy-auth", "device-proxy-user", "device-proxy-password", "device-transfer-mode", "device-helper-log", "device-helper-free", ...["jump", "transfer"].flatMap((prefix) => endpointFields.map((field) => `device-${prefix}-${field}`))];
-  watchDraft("设备配置", "devices", ["device-name", "device-protocol", "device-host", "device-port", "device-username", "device-auth", "device-password", "device-keys", "device-credential", "device-passphrase", "device-encoding", "device-timeout", "device-shell", "device-helper", "device-transfer-host", "device-transfer-user", "device-transfer-port", "device-transfer-ref", "telnet-login-mode", "telnet-user-prompt", "telnet-password-prompt", ...deviceOptionFields], "device-editor-panel");
+  watchDraft("设备配置", "devices", ["device-name", "device-protocol", "device-host", "device-port", "device-username", "device-auth", "device-password", "device-remember-password", "device-keys", "device-credential", "device-passphrase", "device-encoding", "device-timeout", "device-shell", "device-helper", "device-transfer-host", "device-transfer-user", "device-transfer-port", "device-transfer-ref", "telnet-login-mode", "telnet-user-prompt", "telnet-password-prompt", ...deviceOptionFields], "device-editor-panel");
   watchDraft("前台模板", "sessions", ["profile-name", "profile-label", "profile-enter", "profile-prompt", "profile-exit", "profile-exit-prompt", "profile-timeout"], "profile-form");
   watchDraft("常用操作", "operations", ["template-name", "template-kind", "template-description", "template-command", "template-cwd", "template-timeout"], "template-form");
   watchDraft("本地设置", "settings", ["settings-log-limit", "settings-timeout"]);
@@ -108,7 +112,8 @@
     target.setAttribute("role", error ? "alert" : "status");
   }
   function errorText(error) {
-    const advice = {config_conflict: "配置已被更新。关闭预览，刷新后重新编辑。", target_exists: "设备名称已存在。请换一个名称，或编辑已有设备。", target_in_use: "设备仍有关联任务或会话。更换地址时，请新建一台设备。", credential_missing: "登录信息已失效。编辑设备后重新输入密码。", invalid_target: "请检查设备地址、端口和高级配置。", authentication_failed: "登录失败。请检查用户名、密码或私钥。", host_key_untrusted: "服务器身份未确认。请核对并保存主机指纹后重试。", session_disconnected: "连接已断开。可以查看历史输出；继续操作需要新建连接。", control_expired: "输入控制权已过期，请重新接管。", developer_control: "会话已被其他页面接管，请先查看当前控制者。"};
+    const advice = {config_conflict: "配置已被更新，请刷新后核对本次修改。", target_exists: "设备名称已存在。请换一个名称，或编辑已有设备。", target_in_use: "设备仍有正在执行或结果待核实的工作，请查看列出的项目。历史记录不会阻止删除。", target_binding_changed: "这条记录属于已删除或已更换的旧设备，已阻止向当前同名设备发送操作。", credential_missing: "此密码当前不可用。点击设备上的“更新密码”补填并记住即可。", credential_locked: "已保存的密码需要解锁，无需逐台重新输入。", vault_locked: "请先解锁已保存的密码。", vault_unconfigured: "请先设置一次凭据库密码，然后继续保存。", vault_unavailable: "本机密码保护暂不可用。可稍后重试，或取消“在本机记住密码”仅本次使用。", vault_corrupt: "凭据库无法读取，已保留原文件。请检查本机存储或恢复备份。", invalid_passphrase: "凭据库密码不正确，请重试。", invalid_target: "请检查设备地址、端口和高级配置。", authentication_failed: "设备未接受登录信息。可直接更新密码后重试。", host_key_untrusted: "服务器身份未确认。请核对并保存主机指纹后重试。", session_disconnected: "连接已断开。可以查看历史输出；继续操作需要新建连接。", control_expired: "输入控制权已过期，请重新接管。", developer_control: "会话已被其他页面接管，请先查看当前控制者。"};
+    Object.assign(advice, {credential_setup_required: "请先设置一次凭据库密码，然后继续保存。", credential_store_unavailable: "系统密码保护暂不可用，已有密码会保留。首次启用时可改用凭据库密码。", credential_store_corrupt: advice.vault_corrupt, credential_unlock_failed: "凭据库密码不正确，或密钥文件需要恢复。原文件已保留，请核对密码后重试。", invalid_vault_passphrase: "请设置 8–1024 个字符的凭据库密码。", credential_store_permissions: "凭据目录的访问权限需要修复；已有密码已保留。", credential_conflict: "密码库已被其他操作更新，请刷新后重新保存。", credential_storage_failed: "密码暂未保存成功，已有密码已保留。请检查本机存储后重试。"});
     return advice[error.code] || error.message || String(error);
   }
   async function runButton(button, callback) {
@@ -135,7 +140,7 @@
     for (const check of checks || []) {
       const row = node("div", null, "diagnostic-row");
       const top = node("div", null, "row-top");
-      const label = labels[check.name] || (check.name?.startsWith("credential_") ? "环境变量凭据" : check.name?.startsWith("temporary_credential_") ? "临时凭据" : check.name?.startsWith("key_file_") ? "私钥文件" : check.name);
+      const label = labels[check.name] || (check.name?.startsWith("saved_credential_") ? "已保存的登录信息" : check.name?.startsWith("credential_") ? "环境变量凭据" : check.name?.startsWith("temporary_credential_") ? "临时凭据" : check.name?.startsWith("key_file_") ? "私钥文件" : check.name);
       top.append(node("strong", label || "检查"), node("span", states[check.state] || stateLabel(check.state), "badge " + (check.state === "pass" ? "good" : check.state === "fail" ? "bad" : "warn")));
       const explanation = explainCheck(check);
       row.append(top, node("p", explanation.message, "small"));
@@ -165,7 +170,8 @@
       scp: ["旧版 SCP 检查通过。", "本次连接检查未执行旧版 SCP 传输。"],
       shell_probe: ["远端能力检查通过。", "远端能力检查未完成，请检查 Shell 兼容性与连接稳定性。"],
     };
-    if (name.startsWith("temporary_credential_")) return {message: passed ? "当前临时登录信息可用。" : "临时登录信息已失效，请编辑设备重新输入。"};
+    if (name.startsWith("temporary_credential_")) return {message: passed ? "当前临时登录信息可用。" : "临时登录信息已失效，点击“更新密码”补填一次并记住。"};
+    if (name.startsWith("saved_credential_")) return {message: passed ? "已加密保存的登录信息可用。" : check.locked || check.code === "credential_locked" || check.message === "Credential vault is locked" ? "密码已保存，解锁一次凭据库即可继续。" : "已保存的登录信息暂不可用。请检查凭据库或点击“更新密码”。"};
     if (name.startsWith("credential_")) return {message: passed ? "管理器可读取配置的环境变量凭据。" : "管理器无法读取配置的环境变量。请检查启动环境，或改为直接输入密码。"};
     if (name.startsWith("key_file_")) return {message: passed ? "本机私钥文件存在。实际登录仍需通过连接测试。" : "未找到本机私钥文件，请编辑设备检查文件路径。"};
     const stage = check.diagnostic?.stage;
@@ -280,7 +286,7 @@
     if (adminRefresh) return adminRefresh;
     adminRefresh = (async () => { try {
       admin = await dashboard.api("admin");
-      renderDevices(); renderProfiles(); renderTemplates(); renderCredentials(); renderDiagnostics();
+      renderDevices(); renderProfiles(); renderTemplates(); renderCredentials(); renderVault(); renderDiagnostics();
       const names = (admin.targets || []).map((item) => item.name);
       fillSelect("manage-target", names);
       fillSelect("session-target", names);
@@ -303,27 +309,67 @@
     const view = currentView, navigation = navigationGeneration, interaction = interactionGeneration;
     const opener = $("change-dialog").open ? pendingChange?.opener : document.activeElement;
     const isCurrent = () => view === currentView && navigation === navigationGeneration && interaction === interactionGeneration && dashboard.hasToken();
+    if (action === "target.delete") {
+      if (await refreshAdmin() === false || generation !== changeGeneration || !isCurrent()) return;
+      params = {...params, expected_revision: admin.revision};
+    }
     const preview = await adminCall(action, {...params, dry_run: true});
     if (generation !== changeGeneration || !isCurrent()) return;
     const revision = preview.revision || params.expected_revision;
-    pendingChange = {action, params: {...params, expected_revision: revision, dry_run: false}, onApplied, isCurrent, opener};
+    const applyParams = {...params, expected_revision: revision, dry_run: false};
+    if (action === "target.delete") {
+      if (preview.plan_id) applyParams.plan_id = preview.plan_id;
+      if (preview.closeable_sessions?.length) applyParams.close_sessions = true;
+      if (preview.unknown_records?.length) applyParams.acknowledge_unknown = true;
+    }
+    pendingChange = {action, params: applyParams, onApplied, isCurrent, opener};
     $("change-title").textContent = title;
-    $("change-description").textContent = action === "template.run" ? "确认后执行以下命令，进度见任务列表。" : action === "target.save" ? applyLabel === "保存并测试连接" ? "确认后保存配置，并测试此设备的连接。" : "确认后保存配置，暂不连接设备。" : "请核对以下变更。";
+    $("change-description").textContent = action === "target.delete" ? "从设备列表移除此连接。保留本地历史记录，不删除远端业务文件。" : action === "template.run" ? "确认后执行以下命令，进度见任务列表。" : action === "target.save" ? applyLabel === "保存并测试连接" ? "确认后保存配置，并测试此设备的连接。" : "确认后保存配置，暂不连接设备。" : "请核对以下变更。";
     $("change-preview").textContent = stringify(preview);
     renderChangeSummary(action, params, preview);
     message("change-error");
     $("change-apply").disabled = Boolean(preview.blockers?.length);
-    $("change-apply").textContent = applyLabel || (action === "template.run" ? "执行命令" : action.endsWith(".delete") ? "确认删除" : "确认保存");
+    $("change-apply").textContent = action === "target.delete" && preview.closeable_sessions?.length ? `关闭 ${preview.closeable_sessions.length} 个终端并删除` : applyLabel || (action === "template.run" ? "执行命令" : action.endsWith(".delete") ? "确认删除" : "确认保存");
     if (!$("change-dialog").open) $("change-dialog").showModal();
   }
   function renderChangeSummary(action, params, preview) {
     const summary = $("change-summary"); if (!summary) return;
     summary.replaceChildren();
-    if (action === "target.save") {
+    if (action === "target.delete") {
+      summary.append(node("p", "设备：" + params.name));
+      const counts = preview.history_counts || {};
+      const total = Object.values(counts).filter((value) => typeof value === "number").reduce((sum, value) => sum + value, 0);
+      summary.append(node("p", total ? `保留 ${total} 条本地历史记录。历史结果仍可查看，旧记录不会向以后同名的新设备发送操作。` : "已有历史结果会保留，删除不会清理设备上的安装包或日志。", "small"));
+      if (preview.closeable_sessions?.length) summary.append(node("p", `当前有 ${preview.closeable_sessions.length} 个普通终端。确认后将关闭这些连接；其中的前台程序可能随连接结束。`, "advice"));
+      if (preview.unknown_records?.length) {
+        summary.append(node("p", `有 ${preview.unknown_records.length} 条普通操作的远端结果未确认。确认删除仅移除本地设备配置，保留这些未知记录，不会停止远端程序。`, "advice"));
+        for (const record of preview.unknown_records) {
+          const row = node("div", null, "delete-blocker");
+          row.append(node("strong", record.title || "结果未确认的操作"), node("p", "记录编号：" + record.id, "small monospace"), actionButton("查看相关记录", () => openDeleteBlocker(record, params.name)));
+          summary.append(row);
+        }
+      }
+      const effects = preview.testing_effects;
+      if (effects) {
+        const list = node("ul");
+        if (effects.device_binding) list.append(node("li", "移除此设备的测试绑定"));
+        for (const item of effects.definitions || []) list.append(node("li", item.action === "remove_definition" ? `移除仅用于此设备的测试定义：${item.name}` : `测试 ${item.name} 将保留其他设备，移除当前设备的关联`));
+        if (list.children.length) summary.append(node("p", "同时处理以下本地配置：", "small"), list);
+      }
+      for (const blocker of preview.blockers || []) {
+        const row = node("div", null, "delete-blocker");
+        const labels = {opening_session: "终端正在连接", session: "终端仍在使用", task: "任务仍在进行", operation: "操作仍在进行或结果未确认", job_reference: "远端作业仍在运行或结果未确认", test: "交互测试仍在运行或占用设备", test_run: "交互测试仍在运行或占用设备"};
+        row.append(node("strong", blocker.title || labels[blocker.kind] || "这项工作需要先处理"), node("p", blocker.message && /[\u4e00-\u9fff]/.test(blocker.message) ? blocker.message : `状态：${stateLabel(blocker.state)}。先查看结果或结束相关工作，再回到这里删除。`));
+        if (blocker.id) row.append(node("p", "记录编号：" + blocker.id, "small monospace"));
+        row.append(actionButton(blocker.view === "testing" ? "查看这项测试" : blocker.view === "sessions" || blocker.kind === "session" ? "查看终端" : blocker.kind === "job_reference" && !blocker.task_id ? "查看作业日志" : "查看相关任务", () => openDeleteBlocker(blocker, params.name)));
+        summary.append(row);
+      }
+      if (preview.blockers?.length) summary.append(actionButton("重新检查删除条件", () => previewChange(action, params, "删除设备 " + params.name, pendingChange?.onApplied)));
+    } else if (action === "target.save") {
       const cfg = preview.config || params.config;
       const facts = node("dl", null, "facts");
       for (const [label, value] of [["设备", params.name], ["连接地址", `${cfg.host}:${cfg.port || (cfg.protocol === "ssh" ? 22 : 23)}`], ["协议", cfg.protocol.toUpperCase()], ["用户名", cfg.username || "未填写"], ["登录方式", cfg.password_ref ? "密码登录" : cfg.password_env ? "环境变量密码" : cfg.client_keys?.length ? "私钥文件" : "系统 SSH 密钥 / 无自动登录"]]) facts.append(node("dt", label), node("dd", value));
-      summary.append(facts, node("p", (params.password || Object.keys(params.connection_passwords || {}).length) ? "密码仅在当前本机管理器中有效，重启后需重新输入。" : "此次保存不包含新密码。", "small"));
+      summary.append(facts, node("p", (params.password || Object.keys(params.connection_passwords || {}).length || params.remember_password && cfg.password_ref?.startsWith("memory:")) ? params.remember_password ? "密码将加密保存在本机，配置导出中不含密码。" : "密码仅本次有效，管理器重启后需补填。" : "保留当前密码，不需要重新输入。", "small"));
     } else if (action === "hostkey.trust") {
       summary.append(node("p", "设备：" + (preview.name || "当前所选设备")), node("p", "将保存你已独立核对的服务器身份。"), node("pre", params.fingerprint));
       if (params.replace) summary.append(node("p", "本次会替换该端点原来保存的服务器身份。", "advice"));
@@ -338,7 +384,18 @@
       for (const change of changes.slice(0, 12)) list.append(node("li", configFieldLabel(change.field) + (change.before === undefined || change.before === null ? " · 新增" : change.after === undefined || change.after === null ? " · 移除" : " · 更新")));
       summary.append(list);
     }
-    for (const blocker of preview.blockers || []) summary.append(node("p", typeof blocker === "string" ? blocker : blocker.message || stringify(blocker), "advice"));
+    if (action !== "target.delete") for (const blocker of preview.blockers || []) summary.append(node("p", typeof blocker === "string" ? blocker : blocker.message || stringify(blocker), "advice"));
+  }
+  async function openDeleteBlocker(blocker, target) {
+    closeChange();
+    const view = blocker.view || (blocker.kind?.startsWith("test") ? "testing" : blocker.kind === "session" ? "sessions" : "tasks");
+    if (!await navigate(view)) return;
+    if (view === "sessions" && blocker.id) document.dispatchEvent(new CustomEvent("rmg:select-session", {detail: {id: blocker.id}}));
+    else if (view === "testing" && blocker.id) document.dispatchEvent(new CustomEvent("rmg:select-test", {detail: {id: blocker.id}}));
+    else if (view === "tasks" && (blocker.task_id || blocker.kind === "task")) await dashboard.selectTask?.(blocker.task_id || blocker.id);
+    else if (view === "tasks" && blocker.kind === "job_reference" && blocker.job_id) await dashboard.selectJob?.(target, blocker.job_id);
+    else if (view === "tasks" && (blocker.operation_id || blocker.id) && ["exec", "transfer", "session_step", "session_exec", "console_file_request"].includes(blocker.kind)) await dashboard.selectOperation?.(blocker.operation_id || blocker.id, target + " · " + (blocker.title || "相关操作"));
+    else if (view === "tasks") { $("task-search").value = target; $("task-search").dispatchEvent?.(new CustomEvent("input", {bubbles: true})); $("task-search").focus(); }
   }
   function configFieldLabel(field) {
     const groups = {targets: "设备", profiles: "前台模板", operation_templates: "常用操作", settings: "本地设置", testing: "测试配置"};
@@ -350,6 +407,7 @@
   function closeChange() {
     const change = pendingChange;
     changeGeneration += 1; $("change-dialog").close(); pendingChange = null;
+    message("change-error");
     if (change?.isCurrent()) {
       const opener = change.opener;
       const available = opener?.isConnected !== false && opener?.tagName !== "BODY" && !opener?.disabled && !opener?.hidden && !opener?.closest?.("[hidden], #change-dialog");
@@ -381,8 +439,13 @@
         if (dashboard.hasToken()) dashboard.notice(outcome + "，但后续状态未确认：" + errorText(error), "bad"); return;
       }
       if (generation !== changeGeneration || pendingChange !== change || !dashboard.hasToken()) return;
+      if (change.action === "target.delete" && ["target_in_use", "target_delete_plan_changed", "target_delete_confirmation_required", "config_conflict"].includes(error.code)) {
+        await previewChange(change.action, {name: change.params.name}, "删除设备 " + change.params.name, change.onApplied);
+        message("change-error", "设备活动已有变化，已重新检查。请核对当前内容后再确认。", true); return;
+      }
       message("change-error", errorText(error) + "\n请关闭窗口并刷新，核对原操作结果，不要重复提交。", true);
       pendingChange = null;
+      offerVaultFallback("change-error", error, async () => previewChange(change.action, change.params, "保存设备 " + change.params.name, change.onApplied));
     }
   });
 
@@ -404,9 +467,15 @@
       card.append(top, node("p", `${item.config.username ? item.config.username + "@" : ""}${item.config.host}:${item.config.port || (item.config.protocol === "ssh" ? 22 : 23)}`, "device-address"));
       const auth = item.authentication || {};
       const check = overview?.targets?.find((target) => target.name === item.name)?.inspection || overview?.targets?.find((target) => target.name === item.name)?.last_check;
-      card.append(node("p", auth.state === "missing" ? "登录信息已失效，请补填密码或检查私钥。" : check ? `最近检查：${stateLabel(check.state)} · ${timestamp(check.checked_at || check.observed_at)}` : "配置已保存 · 尚未测试连接", auth.state === "missing" ? "advice" : "small"));
+      const passwordRef = item.config.password_ref;
+      const savedPassword = passwordRef && credentialInfo(passwordRef);
+      const authText = auth.state === "locked" || savedPassword?.locked ? "密码已保存 · 解锁一次即可用于所有设备" : auth.state === "missing" ? "需要补充登录信息；密码可在本机记住。" : savedPassword?.storage === "persistent" ? "密码已加密保存 · 可自动复用" : savedPassword ? "密码仅本次有效 · 可选择记住" : "使用私钥、SSH Agent 或已配置的登录方式";
+      card.append(node("p", authText, auth.state === "missing" || auth.state === "locked" ? "advice" : "small"));
+      card.append(node("p", check ? `最近检查：${stateLabel(check.state)} · ${timestamp(check.checked_at || check.observed_at)}` : "配置已保存 · 尚未测试连接", "small"));
       const actions = node("div", null, "actions");
-      actions.append(actionButton("测试连接", () => testDevice(item.name), "primary"), actionButton("打开终端", () => prepareTerminal(item.name)), actionButton("传文件", () => document.dispatchEvent(new CustomEvent("rmg:files-target", {detail: item.name}))), actionButton(auth.state === "missing" ? "补填登录信息" : "编辑", () => editDevice(item)));
+      actions.append(actionButton("测试连接", () => testDevice(item.name), "primary"), actionButton("打开终端", () => prepareTerminal(item.name)), actionButton("传文件", () => document.dispatchEvent(new CustomEvent("rmg:files-target", {detail: item.name}))), actionButton("编辑", () => editDevice(item)));
+      if (auth.state === "locked" || savedPassword?.locked) actions.append(actionButton("解锁密码", () => openVaultDialog("unlock")));
+      if (passwordRef || auth.state === "missing" && !item.config.client_keys?.length) actions.append(actionButton(savedPassword?.storage === "memory" && savedPassword.available ? "记住 / 更新密码" : "更新密码", () => openPasswordEditor(item)));
       const more = node("details", null, "device-more"); more.append(node("summary", "更多"));
       const extra = node("div", null, "actions");
       extra.append(actionButton("后台任务支持", () => { selectDeviceContext(item.name); $("device-action-result").scrollIntoView({behavior: "smooth", block: "center"}); }), actionButton("复制配置", () => editDevice(item, true)), actionButton("删除设备", () => previewChange("target.delete", {name: item.name, expected_revision: admin.revision}, "删除设备 " + item.name, () => {
@@ -434,6 +503,8 @@
     dashboard.notice("已选择设备 " + name + "。点击“打开终端”建立连接。", "success");
   }
   async function testDevice(name) {
+    const configured = admin?.targets?.find((target) => target.name === name);
+    if (configured?.authentication?.state === "locked" && !await openVaultDialog("unlock")) return;
     selectDeviceContext(name);
     const generation = ++deviceCheckGeneration;
     const resultBox = $("device-action-result"); resultBox.scrollIntoView({behavior: "smooth", block: "center"});
@@ -464,7 +535,15 @@
   $("manage-target").addEventListener("change", updateDeviceContext);
   const deviceFields = new Set(["protocol", "host", "port", "username", "password_ref", "password_env", "client_keys", "passphrase_ref", "passphrase_env", "encoding", "connect_timeout", "shell", "helper_dir", "transfer", "jump", "proxy"]);
   let deviceInitialAuth = "", endpointInitialForms = {};
-  const credentialAvailable = (ref) => (admin?.targets || []).some((item) => item.authentication?.references?.some((entry) => entry.reference === ref && entry.available)) || (admin?.credentials || []).some((entry) => entry.reference === ref && entry.available);
+  const credentialInfo = (ref) => (admin?.targets || []).flatMap((item) => item.authentication?.references || []).find((entry) => entry.reference === ref) || (admin?.credentials || []).find((entry) => entry.reference === ref) || (ref ? {reference: ref, storage: ref.startsWith("vault:") ? "persistent" : "memory", available: false, locked: ref.startsWith("vault:") && admin?.vault?.state === "locked"} : null);
+  const credentialAvailable = (ref) => Boolean(credentialInfo(ref)?.available);
+  const credentialPreservable = (ref) => Boolean(ref && (credentialAvailable(ref) || credentialInfo(ref)?.storage === "persistent"));
+  function passwordState(ref) {
+    const entry = credentialInfo(ref);
+    if (!entry) return "新密码可加密保存在本机。";
+    if (entry.storage === "persistent") return entry.locked ? "密码已保存，连接前解锁一次即可；留空保留。" : entry.available ? "密码已加密保存；留空保留，无需重新输入。" : "已保存的密码暂不可用，可先检查凭据库或直接更新密码。";
+    return entry.available ? "当前密码仅本次有效；勾选“在本机记住密码”可直接保存，无需重输。" : "旧版临时密码已失效，补填一次并记住后可继续复用。";
+  }
   const lines = (id) => $(id).value.split("\n").map((value) => value.trim()).filter(Boolean);
   function formNumber(id, label, fallback, maximum, integer = false, minimum = 0) {
     const raw = $(id).value.trim(); const value = raw === "" ? fallback : Number(raw);
@@ -484,9 +563,9 @@
     const id = (field) => `device-${prefix}-${field}`, method = $(id("auth")).value;
     $(id("password-field")).hidden = method !== "password"; $(id("keys-field")).hidden = method !== "key";
     $(id("ref-field")).hidden = !["environment", "memory"].includes(method);
-    const ref = deviceOriginal[prefix]?.password_ref, available = ref && credentialAvailable(ref);
-    $(id("password")).placeholder = ref ? available ? "留空保留当前密码" : "密码已失效，请重新输入" : "输入此服务器的密码";
-    $(id("password-status")).textContent = ref ? available ? "当前密码可用；留空保留。" : "原密码已失效，重启后需补填。" : "仅保存在管理器内存，重启后需补填。";
+    const ref = deviceOriginal[prefix]?.password_ref;
+    $(id("password")).placeholder = ref ? credentialPreservable(ref) ? "留空保留当前密码" : "临时密码已失效，请补填一次" : "输入此服务器的密码";
+    $(id("password-status")).textContent = passwordState(ref);
   }
   function updateDeviceOptions() {
     const ssh = $("device-protocol").value === "ssh";
@@ -546,7 +625,7 @@
       const password = $(id("password")).value;
       if (method === "password") {
         if (password) passwords[prefix] = password;
-        else if (!original.password_ref || !credentialAvailable(original.password_ref)) throw new Error(`请填写${label}密码，原密码已失效。`);
+        else if (!original.password_ref || !credentialPreservable(original.password_ref)) throw new Error(`请填写${label}密码，原临时密码已失效。`);
       }
       return result;
     }
@@ -559,7 +638,7 @@
     if (method === "password") {
       const password = $(id("password")).value;
       if (password) passwords[prefix] = password;
-      else if (original.password_ref && credentialAvailable(original.password_ref)) result.password_ref = original.password_ref;
+      else if (original.password_ref && credentialPreservable(original.password_ref)) result.password_ref = original.password_ref;
       else throw new Error(`请填写${label}密码${original.password_ref ? "，原密码已失效" : ""}。`);
     }
     if (method === "key") { result.client_keys = lines(id("keys")); if (!result.client_keys.length) throw new Error(`请填写${label}的私钥文件路径。`); }
@@ -612,6 +691,7 @@
     $("device-password").value = ""; $("device-password").type = "password";
     $("device-password-toggle").textContent = "显示"; $("device-password-toggle").setAttribute("aria-pressed", "false");
     $("device-password-toggle").setAttribute("aria-label", "显示密码");
+    $("device-remember-password").checked = true;
     $("device-keys").value = (config.client_keys || []).join("\n");
     $("device-credential").value = config.password_ref || config.password_env || "";
     $("device-passphrase").value = config.passphrase_ref || "";
@@ -638,9 +718,9 @@
     $("device-keys-field").hidden = method !== "key";
     $("device-password-field").hidden = method !== "password";
     const ref = deviceOriginal.password_ref;
-    const available = ref && (admin?.targets || []).some((item) => item.authentication?.references?.some((entry) => entry.reference === ref && entry.available));
-    $("device-password").placeholder = ref ? available ? "已填写；留空保留当前密码" : "密码已失效，请重新输入" : "输入设备的登录密码";
-    $("device-password-status").textContent = ref ? available ? "当前密码可用；管理器重启后需重新输入。" : "密码已失效，请重新输入。" : "仅保存在本机管理器内存中，重启后需重新输入。";
+    $("device-password").placeholder = ref ? credentialPreservable(ref) ? "已填写；留空保留当前密码" : "临时密码已失效，请补填一次" : "输入设备的登录密码";
+    $("device-password-status").textContent = passwordState(ref);
+    $("device-vault-hint").textContent = admin?.vault?.requires_passphrase ? "本机没有可自动解锁的系统密钥库。首次设置一次凭据库密码，以后每次启动解锁一次即可。" : "由当前系统用户的密钥保护，管理器重启后可自动读取。";
     $("device-credential-field").hidden = !["memory", "environment"].includes(method);
     $("device-credential").placeholder = method === "memory" ? "在设置中创建的凭据引用" : "管理器进程可读取的环境变量名";
     updateDeviceOptions();
@@ -651,7 +731,7 @@
     if (force !== true && !await discardDraft("设备配置")) return false;
     drafts.get("设备配置").baseline = null; closeChange(); $("device-editor-panel").hidden = true; clearDevicePasswords(); updateDraftStatus(); $("add-device").focus(); return true;
   };
-  $("logout").addEventListener("click", () => { navigationGeneration += 1; closeDeviceEditor(true); closeChange(); $("credential-value").value = ""; $("session-input").value = ""; pendingInput = null; }, {capture: true});
+  $("logout").addEventListener("click", () => { navigationGeneration += 1; closePasswordEditor(); closeVaultDialog(false); closeDeviceEditor(true); closeChange(); $("credential-value").value = ""; $("session-input").value = ""; pendingInput = null; }, {capture: true});
   $("add-device").addEventListener("click", () => editDevice());
   $("close-device-editor").addEventListener("click", closeDeviceEditor);
   $("reset-device").addEventListener("click", closeDeviceEditor);
@@ -664,6 +744,7 @@
   $("device-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const submit = event.submitter || $("device-save"); if (submit.disabled) return; submit.disabled = true;
+    let keepDraftPasswords = false;
     try {
       const extra = Object.fromEntries(Object.entries(structuredClone(deviceOriginal)).filter(([key]) => !deviceFields.has(key)));
       const config = {...extra, protocol: $("device-protocol").value, host: $("device-host").value.trim(), encoding: $("device-encoding").value.trim(), connect_timeout: formNumber("device-timeout", "连接超时", 15, 300), shell: $("device-shell").value, helper_dir: $("device-helper").value.trim()};
@@ -675,8 +756,7 @@
         password = $("device-password").value;
         if (password) config.password_ref = "__device_password__";
         else if (deviceOriginal.password_ref) {
-          const available = (admin.targets || []).some((item) => item.authentication?.references?.some((entry) => entry.reference === deviceOriginal.password_ref && entry.available));
-          if (!available) throw new Error("密码已失效，请在当前页面重新输入密码。");
+          if (!credentialPreservable(deviceOriginal.password_ref)) throw new Error("原临时密码已失效，请补填一次并选择记住。");
           config.password_ref = deviceOriginal.password_ref;
         } else if (config.protocol !== "telnet" || ["user-password", "password"].includes($("telnet-login-mode").value)) throw new Error("请填写登录密码，或选择私钥 / 系统 SSH 密钥。");
       }
@@ -709,9 +789,13 @@
       if (config.protocol === "telnet" && $("telnet-login-mode").value === "advanced" && !config.login_flow && !config.login_steps?.length) throw new Error("尚未配置专用登录流程，请选择用户名与密码登录或只连接。");
       const connectionPasswords = {}; collectDeviceOptions(config, connectionPasswords);
       const name = $("device-name").value.trim();
-      const params = {name, mode: editingDevice ? "replace" : "create", config, expected_revision: deviceRevision};
+      const params = {name, mode: editingDevice ? "replace" : "create", config, expected_revision: deviceRevision, remember_password: Boolean($("device-remember-password").checked)};
       if (password) params.password = password;
       if (Object.keys(connectionPasswords).length) params.connection_passwords = connectionPasswords;
+      const savingSecrets = password || Object.keys(connectionPasswords).length || [config.password_ref, config.jump?.password_ref, config.transfer?.password_ref].some((ref) => ref?.startsWith("memory:") && credentialAvailable(ref));
+      const generation = interactionGeneration, navigation = navigationGeneration;
+      if (params.remember_password && savingSecrets && !await ensureVaultReady()) { keepDraftPasswords = true; return; }
+      if (generation !== interactionGeneration || navigation !== navigationGeneration || !dashboard.hasToken()) return;
       const testAfter = submit.id === "device-test-saved";
       await previewChange("target.save", params, editingDevice ? "保存设备 " + name : "添加设备 " + name, async () => {
         closeDeviceEditor(true); selectDeviceContext(name);
@@ -729,7 +813,132 @@
       clearDevicePasswords();
       message("device-error");
     } catch (error) { message("device-error", errorText(error), true); }
-    finally { clearDevicePasswords(); submit.disabled = false; updateDraftStatus(); }
+    finally { if (!keepDraftPasswords) clearDevicePasswords(); submit.disabled = false; updateDraftStatus(); }
+  });
+
+  function vaultState() { return admin?.vault || {state: "unconfigured", automatic_unlock: true, requires_passphrase: false}; }
+  function renderVault() {
+    const vault = vaultState();
+    const labels = {ready: "密码库已就绪", locked: "已保存的密码需要解锁", unconfigured: "可以在本机记住设备密码", unavailable: "系统密码保护暂不可用", corrupt: "凭据库需要检查"};
+    $("vault-status").textContent = labels[vault.state] || "密码保存状态待检查";
+    $("vault-description").textContent = vault.state === "corrupt" ? "原凭据文件已保留。请检查文件或恢复备份，不会覆盖已有密码。" : vault.state === "unavailable" ? "系统密码保护暂不可用，已有密码已保留。恢复系统密钥服务后重试解锁，或使用仅本次有效的密码。" : vault.requires_passphrase ? "本机使用凭据库密码保护。每次管理器启动后解锁一次，即可复用所有已保存的设备密码。" : "使用当前系统用户的密钥保护，管理器重启后自动读取。密码不会进入配置导出或浏览器存储。";
+    $("vault-manage").textContent = vault.state === "unconfigured" ? "启用密码保存" : vault.state === "locked" ? "解锁已保存的密码" : vault.state === "unavailable" && vault.configured ? "重试解锁" : "刷新保存状态";
+    $("vault-lock").hidden = vault.state !== "ready" || !vault.configured;
+    $("vault-use-passphrase").hidden = Boolean(vault.configured);
+  }
+  async function ensureVaultReady() {
+    const vault = vaultState();
+    if (vault.state === "ready" || vault.state === "unconfigured" && !vault.requires_passphrase && vault.automatic_unlock !== false) return true;
+    if (["unavailable", "corrupt"].includes(vault.state)) throw Object.assign(new Error("本机密码保护暂不可用"), {code: "vault_" + vault.state});
+    return openVaultDialog(vault.state === "unconfigured" ? "setup" : "unlock");
+  }
+  function closeVaultDialog(ok = false) {
+    const request = vaultRequest;
+    vaultRequest = null; vaultDialogGeneration += 1;
+    $("vault-passphrase").value = ""; $("vault-confirm").value = ""; $("vault-dialog").close();
+    request?.resolve(ok === true);
+    if (request?.opener?.isConnected !== false && !request?.opener?.disabled) request?.opener?.focus({preventScroll: true});
+  }
+  function openVaultDialog(mode = "unlock", forcePassphrase = false) {
+    if (vaultRequest) return vaultRequest.promise;
+    const vault = vaultState(), needsPassword = forcePassphrase || vault.requires_passphrase || vault.backend === "passphrase";
+    const request = {mode, opener: document.activeElement};
+    request.promise = new Promise((resolve) => { request.resolve = resolve; });
+    vaultRequest = request; vaultDialogGeneration += 1;
+    $("vault-passphrase").value = ""; $("vault-confirm").value = "";
+    $("vault-title").textContent = mode === "setup" ? "设置一次凭据库密码" : "解锁已保存的密码";
+    $("vault-dialog-description").textContent = mode === "setup" ? needsPassword ? "此密码保护本机保存的所有设备密码。设置后继续刚才的操作；以后每次管理器启动只需解锁一次。请妥善保管，工具无法找回。" : "使用当前系统用户的密钥启用加密保存，无需另外设置密码。" : needsPassword ? "输入凭据库密码后，本机所有已保存的设备密码都可继续使用，无需逐台重填。" : "将使用当前系统用户的密钥重新解锁已保存的密码。";
+    $("vault-passphrase-field").hidden = !needsPassword;
+    $("vault-confirm-field").hidden = mode !== "setup" || !needsPassword;
+    $("vault-passphrase").autocomplete = mode === "setup" ? "new-password" : "current-password";
+    $("vault-submit").textContent = mode === "setup" ? "设置并继续" : "解锁并继续";
+    $("vault-submit").disabled = false; message("vault-error");
+    $("vault-dialog").showModal(); (needsPassword ? $("vault-passphrase") : $("vault-submit")).focus();
+    return request.promise;
+  }
+  for (const id of ["vault-close", "vault-dismiss"]) $(id).addEventListener("click", () => closeVaultDialog(false));
+  $("vault-dialog").addEventListener("cancel", (event) => { event.preventDefault(); closeVaultDialog(false); });
+  $("vault-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!vaultRequest || $("vault-submit").disabled) return;
+    const request = vaultRequest, generation = vaultDialogGeneration;
+    const passphrase = $("vault-passphrase").value;
+    if (!$("vault-passphrase-field").hidden && !passphrase) { message("vault-error", "请输入凭据库密码。", true); $("vault-passphrase").focus(); return; }
+    if (!$("vault-confirm-field").hidden && passphrase !== $("vault-confirm").value) { message("vault-error", "两次输入的凭据库密码不一致。", true); $("vault-confirm").focus(); return; }
+    $("vault-submit").disabled = true; message("vault-error");
+    const params = $("vault-passphrase-field").hidden ? {} : {passphrase};
+    $("vault-passphrase").value = ""; $("vault-confirm").value = "";
+    try {
+      await adminCall("vault." + request.mode, params);
+      if (generation !== vaultDialogGeneration || vaultRequest !== request || !dashboard.hasToken()) return;
+      if (await refreshAdmin() === false) throw Error("操作已完成，但状态未能刷新，请先重新检查。");
+      if (generation !== vaultDialogGeneration || vaultRequest !== request || !dashboard.hasToken()) return;
+      closeVaultDialog(true); message("vault-feedback", "已解锁，可复用已保存的设备密码。");
+    } catch (error) { if (generation === vaultDialogGeneration && vaultRequest === request) {
+      message("vault-error", errorText(error), true);
+      if (error.code === "credential_store_unavailable" && !vaultState().configured && $("vault-passphrase-field").hidden) $("vault-error").append(actionButton("改用凭据库密码", () => {
+        request.mode = "setup"; $("vault-passphrase-field").hidden = false; $("vault-confirm-field").hidden = false;
+        $("vault-title").textContent = "设置一次凭据库密码"; $("vault-submit").textContent = "设置并继续";
+        $("vault-dialog-description").textContent = "改用一个凭据库密码保护本机的设备密码，以后每次管理器启动解锁一次。请妥善保管，工具无法找回。";
+        $("vault-passphrase").autocomplete = "new-password"; message("vault-error"); $("vault-passphrase").focus();
+      }));
+    } }
+    finally { if (generation === vaultDialogGeneration) $("vault-submit").disabled = false; }
+  });
+  $("vault-manage").addEventListener("click", () => runButton($("vault-manage"), async () => {
+    const vault = vaultState();
+    if (vault.state === "unconfigured") await openVaultDialog("setup");
+    else if (vault.state === "locked" || vault.state === "unavailable" && vault.configured) await openVaultDialog("unlock");
+    else await refreshAdmin();
+  }));
+  $("vault-lock").addEventListener("click", () => runButton($("vault-lock"), async () => { await adminCall("vault.lock"); await refreshAdmin(); message("vault-feedback", "已锁定。现有连接保持，后续需要密码的新连接请先解锁。"); }));
+  $("vault-use-passphrase").addEventListener("click", () => runButton($("vault-use-passphrase"), async () => { if (!vaultState().configured) await openVaultDialog("setup", true); }));
+  function offerVaultFallback(id, error, resume) {
+    if (error.code !== "credential_store_unavailable" || vaultState().configured) return;
+    $(id).append(actionButton("改用凭据库密码并继续", async () => {
+      if (vaultState().configured) return;
+      if (await openVaultDialog("setup", true)) await resume();
+    }));
+  }
+
+  function closePasswordEditor() {
+    passwordTarget = null; passwordDialogGeneration += 1;
+    $("device-password-new").value = ""; $("device-password-dialog").close();
+  }
+  function openPasswordEditor(item) {
+    passwordTarget = {name: item.name, revision: admin.revision, reference: item.config.password_ref};
+    passwordDialogGeneration += 1;
+    $("device-password-title").textContent = "更新密码 · " + item.name;
+    $("device-password-address").textContent = `${item.config.username || "当前用户"}@${item.config.host}:${item.config.port || (item.config.protocol === "ssh" ? 22 : 23)} · 只更新登录密码，其他设备配置保留。`;
+    $("device-password-new").value = "";
+    $("device-password-new").placeholder = credentialAvailable(item.config.password_ref) ? "留空保留当前密码，也可直接勾选记住" : "输入设备登录密码";
+    $("device-password-current").textContent = passwordState(item.config.password_ref);
+    $("device-password-remember").checked = true; $("device-password-save").disabled = false;
+    message("device-password-error"); $("device-password-dialog").showModal(); $("device-password-new").focus();
+  }
+  for (const id of ["device-password-close", "device-password-dismiss"]) $(id).addEventListener("click", closePasswordEditor);
+  $("device-password-dialog").addEventListener("cancel", (event) => { event.preventDefault(); closePasswordEditor(); });
+  $("device-password-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!passwordTarget || $("device-password-save").disabled) return;
+    const target = passwordTarget, generation = passwordDialogGeneration;
+    const value = $("device-password-new").value, remember = Boolean($("device-password-remember").checked);
+    if (!value && !credentialAvailable(target.reference)) { message("device-password-error", "请填写新密码；已保存但锁定的密码可以先解锁。", true); return; }
+    $("device-password-save").disabled = true;
+    try {
+      if (remember && (value || target.reference?.startsWith("memory:")) && !await ensureVaultReady()) return;
+      if (generation !== passwordDialogGeneration || passwordTarget !== target || !dashboard.hasToken()) return;
+      const params = {name: target.name, expected_revision: target.revision, remember_password: remember, dry_run: false};
+      if (value) params.password = value;
+      await adminCall("target.password.save", params);
+      if (generation !== passwordDialogGeneration || passwordTarget !== target || !dashboard.hasToken()) return;
+      closePasswordEditor(); await refreshAdmin();
+      dashboard.notice("已更新 " + target.name + " 的密码。可点击“测试连接”核对。", "success");
+    } catch (error) { if (generation === passwordDialogGeneration) {
+      message("device-password-error", errorText(error), true);
+      offerVaultFallback("device-password-error", error, async () => { if (generation === passwordDialogGeneration && passwordTarget === target) $("device-password-form").requestSubmit(); });
+    } }
+    finally { if (generation === passwordDialogGeneration) $("device-password-save").disabled = false; }
   });
 
   $("diagnose-target").addEventListener("click", (event) => runButton(event.currentTarget, () => testDevice(targetName())));
@@ -907,15 +1116,23 @@
 
   function renderCredentials() {
     const list = $("credential-list"); list.replaceChildren();
+    const retained = node("details"), retainedList = node("div");
+    const oldCount = (admin.credentials || []).filter((item) => item.retained).length;
+    retained.append(node("summary", `保留的旧密码（用于恢复配置） · ${oldCount} 项`), node("p", "修改设备密码时保留旧版本，供恢复旧配置使用。清理后，旧配置引用这些密码时需要重新输入。", "small"), retainedList);
     for (const item of admin.credentials || []) {
       const row = node("div", null, "activity-row");
-      const info = node("div"); info.append(node("strong", item.reference || item.name), node("p", "管理器内存 · 重启失效 · " + (item.available === false ? "不可用" : "可用")));
+      const persistent = item.storage === "persistent" || item.reference?.startsWith("vault:");
+      const name = item.display_name || item.name || "密码引用";
+      const usage = (item.used_by || []).map((use) => `${use.target} · ${{password_ref: "登录密码", passphrase_ref: "私钥口令", "jump.password_ref": "跳板密码", "transfer.password_ref": "传包密码"}[use.field] || "连接密码"}`).join("；");
+      const info = node("div"); info.append(node("strong", name), node("p", persistent ? "已加密保存 · " + (item.locked ? "需要解锁" : item.available === false ? "暂不可用" : "可用") : "仅本次有效 · " + (item.available === false ? "不可用" : "可用")));
+      if (usage) info.append(node("p", usage, "small"));
       row.append(info, actionButton("删除", async () => {
-        if (!await confirmAction(`删除临时凭据 ${item.name}？引用它的设备可能无法建立新连接。`)) return;
-        await adminCall("credential.delete", {name: item.name}); await refreshAdmin();
-      }, "danger")); list.append(row);
+        if (!await confirmAction(`删除${persistent ? "已保存的" : "临时"}凭据 ${name}？${item.retained ? "恢复引用此密码的旧配置时，需要重新输入密码。" : "引用它的设备之后需要重新补填。"}`)) return;
+        await adminCall("credential.delete", {name: item.reference || item.name}); await refreshAdmin();
+      }, "danger")); (item.retained ? retainedList : list).append(row);
     }
-    if (!admin.credentials?.length) list.append(node("p", "没有保存临时凭据。你也可以使用现有 SSH Agent、私钥文件或管理器环境变量。", "small"));
+    if (oldCount) list.append(retained);
+    if (!admin.credentials?.length) list.append(node("p", "还没有凭据。普通密码可直接在设备页填写并记住，也可以使用 SSH Agent、私钥文件或环境变量。", "small"));
   }
   $("credential-form").addEventListener("submit", async (event) => {
     event.preventDefault(); const submit = event.submitter; if (submit.disabled) return; submit.disabled = true;

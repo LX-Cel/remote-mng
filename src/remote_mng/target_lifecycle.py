@@ -1,0 +1,362 @@
+"""Private device generations and reviewed deletion of local connection profiles.
+
+A friendly target name is reusable; historical remote resources are not.  Binding
+checks happen before creating a transport, and deletion never removes remote data.
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import hashlib
+import json
+import time
+import uuid
+
+from .config import atomic_json
+from .errors import RemoteError
+
+
+_ACTIVE = {"running", "pending", "queued", "dispatching", "open", "unknown", "needs_attention", "cancel_requested"}
+
+
+def _identity(config):
+    from .administration import _identity as identity
+    return hashlib.sha256(json.dumps(identity(config), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _definite(record):
+    from .taskbook import _definite_rejection
+    error = record.get("error") or {}
+    return (_definite_rejection(error.get("code"))
+            or error.get("details", {}).get("diagnostic", {}).get("business_input") == "not_sent")
+
+
+class TargetLifecycle:
+    def __init__(self, manager):
+        self.manager = manager
+        self.config = manager.config
+        self.db = manager.store.db
+        self.deleting = set()
+        self.acknowledged_unknown = set()
+        self.failed = False
+        self.db.execute("""CREATE TABLE IF NOT EXISTS target_generations (
+            generation TEXT PRIMARY KEY, name TEXT NOT NULL, identity TEXT NOT NULL,
+            present INTEGER NOT NULL, created_at REAL NOT NULL)""")
+        self.db.commit()
+        targets = self.config.read().get("targets", {})
+        # Startup reconciles a crash after config.json replacement but before
+        # the registry commit. Existing resource bindings are never reassigned.
+        for name, generation, identity in self.db.execute(
+                "SELECT name,generation,identity FROM target_generations WHERE present=1").fetchall():
+            if name not in targets or identity != _identity(targets[name]):
+                self.db.execute("UPDATE target_generations SET present=0 WHERE generation=?", (generation,))
+        for name, value in targets.items():
+            self._register(name, value)
+        self.db.commit()
+        self._migrate_legacy()
+        manager.store.record_binding = self.bind_record
+        self.config.mutation_committed = self.committed
+        self.config.document_transform = self.prepare_document
+        atomic_json(self.config.home / "device-lifecycle.json", {"format": 1, "min_version": "0.10.0"})
+
+    def _row(self, name):
+        return self.db.execute("SELECT generation,identity FROM target_generations WHERE name=? AND present=1",
+                               (name,)).fetchone()
+
+    def _register(self, name, value, *, fresh=False):
+        identity = _identity(value)
+        old = self._row(name)
+        if old and old[1] == identity and not fresh:
+            return old[0]
+        self.db.execute("UPDATE target_generations SET present=0 WHERE name=?", (name,))
+        generation = uuid.uuid4().hex
+        self.db.execute("INSERT INTO target_generations VALUES (?,?,?,?,?)",
+                        (generation, name, identity, 1, time.time()))
+        return generation
+
+    def _migrate_legacy(self):
+        # Before this feature, identity edits/deletion were blocked by history.
+        # Bind those existing records once, before allowing a name to be reused.
+        for record in self.manager.store.list():
+            if record.get("target") and not record.get("target_generation"):
+                row = self._row(record["target"])
+                record["target_generation"] = row[0] if row else "legacy-missing-" + uuid.uuid4().hex
+                self.db.execute("UPDATE records SET data=? WHERE id=?", (json.dumps(record, ensure_ascii=False), record["id"]))
+        for task in self.manager.taskbook._tasks():
+            if not task.get("target_generation"):
+                row = self._row(task["target"])
+                task["target_generation"] = row[0] if row else "legacy-missing-" + uuid.uuid4().hex
+                self.db.execute("UPDATE taskbook_tasks SET data=? WHERE id=?", (json.dumps(task, ensure_ascii=False), task["id"]))
+        self.db.commit()
+
+    def current(self, name, *, allow_deleting=False):
+        if self.failed:
+            raise RemoteError("target_registry_unavailable", "设备身份记录需要恢复，请重启管理器后重试。")
+        if name in self.deleting and not allow_deleting:
+            raise RemoteError("target_deleting", "设备正在删除，请等待当前操作完成。", {"target": name})
+        value = self.config.read().get("targets", {}).get(name)
+        if value is None:
+            raise RemoteError("target_not_found", "设备配置已删除；历史记录仍然保留。", {"target": name})
+        row = self._row(name)
+        if row is None or row[1] != _identity(value):
+            # Covers an out-of-band config edit without rebinding old records.
+            generation = self._register(name, value)
+            self.db.commit()
+            return generation
+        return row[0]
+
+    def bind_record(self, record):
+        if not record.get("target"):
+            return record
+        old = self.db.execute("SELECT data FROM records WHERE id=?", (record["id"],)).fetchone()
+        if old:
+            generation = json.loads(old[0]).get("target_generation")
+            if generation:
+                record["target_generation"] = generation
+                return record
+        if not record.get("target_generation"):
+            row = self._row(record["target"])
+            record["target_generation"] = row[0] if row else "unbound-" + uuid.uuid4().hex
+        return record
+
+    def require(self, name, generation):
+        try:
+            current = self.current(name)
+        except RemoteError as exc:
+            if exc.code != "target_not_found":
+                raise
+            current = None
+        if not generation or current != generation:
+            raise RemoteError("target_binding_changed", "原设备已删除或连接身份已更改。此历史记录不会发送到同名新设备。",
+                              {"target": name, "reason": "historical_device_binding", "view": "tasks"})
+        return current
+
+    def require_job(self, name, job_id):
+        generation = self.current(name)
+        for record in self.manager.store.list("job_reference"):
+            if record.get("target") == name and record.get("job_id") == job_id:
+                if record.get("target_generation") != generation:
+                    raise RemoteError("target_binding_changed", "这个作业编号属于原设备，不会发送到同名新设备。",
+                                      {"target": name, "job_id": job_id, "reason": "historical_device_binding", "view": "tasks"})
+        return generation
+
+    def committed(self, name, before, after):
+        try:
+            if after is None:
+                self.db.execute("UPDATE target_generations SET present=0 WHERE name=?", (name,))
+            elif before is None or _identity(before) != _identity(after):
+                self._register(name, after, fresh=True)
+            elif not self._row(name):
+                self._register(name, after)
+            self.db.commit()
+        except Exception:
+            # Never silently route historical work using an uncertain registry.
+            self.failed = True
+            raise
+
+    def committed_document(self, before, after):
+        for name in set(before.get("targets", {})) | set(after.get("targets", {})):
+            old, new = before.get("targets", {}).get(name), after.get("targets", {}).get(name)
+            if old != new:
+                self.committed(name, old, new)
+
+    @staticmethod
+    def _prune_testing(document, names):
+        result = copy.deepcopy(document)
+        testing = result.get("testing")
+        if not isinstance(testing, dict):
+            return result
+        for name in names:
+            testing.get("devices", {}).pop(name, None)
+        for name, definition in list(testing.get("definitions", {}).items()):
+            allowed = [target for target in definition.get("allowed_targets", []) if target not in names]
+            if allowed:
+                definition["allowed_targets"] = allowed
+            else:
+                del testing["definitions"][name]
+        return result
+
+    def prepare_document(self, before, after):
+        removed = set(before.get("targets", {})) - set(after.get("targets", {}))
+        return self._prune_testing(after, removed) if removed else after
+
+    def guard_testing_configuration(self, before, after):
+        removed = set(before.get("targets", {})) - set(after.get("targets", {}))
+        pruned = self._prune_testing(before, removed)
+        if (removed and before.get("profiles") == after.get("profiles")
+                and pruned.get("testing") == after.get("testing")):
+            # Only dropping bindings for deleted targets. Their live resources
+            # are checked individually by guard_target_change, including aliases.
+            return
+        self.manager.testing.guard_config_change(before, after)
+
+    def describe(self, name):
+        generation = self.current(name, allow_deleting=True)
+        records = [r for r in self.manager.store.list()
+                   if r.get("target") == name and r.get("target_generation") == generation]
+        tasks = [task for task in self.manager.taskbook._tasks()
+                 if task.get("target") == name and task.get("target_generation") == generation]
+        operation_tasks, job_tasks = {}, {}
+        for task in tasks:
+            for step in self.manager.taskbook._steps(task["id"]):
+                resource = step.get("resource") or {}
+                if resource.get("kind") == "job" and resource.get("target") == name:
+                    job_tasks[resource.get("job_id")] = task["id"]
+                operation_id = resource.get("id") if resource.get("kind") == "operation" else resource.get("operation_id")
+                if operation_id:
+                    operation_tasks[operation_id] = task["id"]
+        blockers, sessions, unknown = [], [], []
+        counts = {"sessions": 0, "jobs": 0, "operations": 0, "tasks": 0, "tests": 0}
+        def block(kind, identifier, state, message, view, **navigation):
+            blockers.append({"kind": kind, "id": identifier, "state": state, "message": message,
+                             "view": view, "target": name, **navigation})
+        def uncertain(kind, identifier, state, view):
+            unknown.append({"kind": kind, "id": identifier, "state": state, "view": view, "target": name,
+                            "message": "此普通操作的远端结果尚不确定。删除仅移除本地设备配置，保留未知记录，不终止远端进程。"})
+        opening = getattr(self.manager, "opening_targets", {}).get(name, 0)
+        if opening:
+            block("opening_session", None, "connecting", f"有 {opening} 个终端正在连接，请稍后重试。", "sessions")
+        testing = getattr(self.manager, "testing", None)
+        held_tests = []
+        if testing:
+            relevant = [r for r in testing._runs() if r["target"] == name]
+            counts["tests"] = sum(r["state"] not in {"queued", "running", "needs_attention"} and not r.get("resource_held") for r in relevant)
+            try:
+                conflicts = set(testing._conflicts(testing._resources(name)))
+            except RemoteError:
+                conflicts = set()
+            held_tests = [r for r in testing._runs() if (r["target"] == name or r["id"] in conflicts)
+                          and (r["state"] in {"queued", "running", "needs_attention"} or r.get("resource_held"))]
+            for run in held_tests:
+                block("test", run["id"], run["state"], "交互测试仍在排队、运行或等待核实，请先处理该测试。", "testing")
+        for record in records:
+            kind, state = record.get("kind"), record.get("state")
+            if kind == "session":
+                session = self.manager.sessions.get(record["id"])
+                if session:
+                    if record.get("shell", {}).get("active_operation"):
+                        block("session", record["id"], state, "终端仍有未结束的 Shell 命令，请先查看结果。", "sessions")
+                    else:
+                        sessions.append({"id": record["id"], "state": state, "controller": session.controller,
+                                         "message": "关闭此终端连接；远端普通进程的后续状态无法保证。"})
+                else:
+                    counts["sessions"] += 1
+                continue
+            if kind not in {"job_reference", "exec", "transfer", "session_step", "session_exec", "console_file_request"}:
+                continue
+            if state in {"unknown", "needs_attention"} and kind != "job_reference" and not _definite(record):
+                uncertain(kind, record["id"], state, "tasks")
+                counts["operations"] += 1
+            elif state in _ACTIVE and not _definite(record):
+                navigation = {"operation_id": record["id"]}
+                task_id = operation_tasks.get(record["id"])
+                if kind == "job_reference":
+                    navigation["job_id"] = record.get("job_id")
+                    task_id = task_id or job_tasks.get(record.get("job_id"))
+                if task_id:
+                    navigation["task_id"] = task_id
+                block(kind, record["id"], state, "任务仍在执行或结果尚未核实，请先查看该记录。", "tasks", **navigation)
+            else:
+                counts["jobs" if kind == "job_reference" else "operations"] += 1
+        for task in tasks:
+            self.manager.taskbook._observe_local(task["id"])
+            steps = self.manager.taskbook._steps(task["id"])
+            unresolved = [s for s in steps if s.get("state") in _ACTIVE and not s.get("_definite_failure")]
+            active = [s for s in unresolved if s.get("state") not in {"unknown", "needs_attention"}
+                      or s.get("resource", {}).get("kind") == "job" or s.get("method", "").startswith("job.")]
+            if active:
+                block("task", task["id"], "needs_attention", "任务包含运行中或结果未核实的步骤，请先处理。", "tasks")
+            elif unresolved:
+                uncertain("task", task["id"], "needs_attention", "tasks")
+                counts["tasks"] += 1
+            else:
+                counts["tasks"] += 1
+        document = self.config.read()
+        effects = {"device_binding": name in document.get("testing", {}).get("devices", {}), "definitions": []}
+        for test_name, definition in document.get("testing", {}).get("definitions", {}).items():
+            if name in definition.get("allowed_targets", []):
+                remaining = [x for x in definition["allowed_targets"] if x != name]
+                effects["definitions"].append({"name": test_name, "action": "retain_other_targets" if remaining else "remove_definition",
+                                                "remaining_targets": remaining})
+        revision = self.config._revision(document)
+        plan = {"name": name, "generation": generation, "revision": revision,
+                "blockers": blockers, "sessions": sorted(s["id"] for s in sessions), "unknown": unknown,
+                "testing_effects": effects}
+        plan_id = hashlib.sha256(json.dumps(plan, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        return {"name": name, "dry_run": True, "revision": revision, "plan_id": plan_id,
+                "can_delete": not blockers, "blockers": blockers, "history_counts": counts,
+                "closeable_sessions": sessions, "testing_effects": effects, "history_preserved": True,
+                "remote_files_changed": False, "warnings": unknown, "unknown_records": unknown}
+
+    def guard_change(self, name, before, after):
+        if name in self.deleting:
+            raise RemoteError("target_deleting", "设备正在删除，请稍后重试。", {"target": name})
+        if before is None or _identity(before) == _identity(after):
+            return
+        plan = self.describe(name)
+        if plan["blockers"] or plan["closeable_sessions"]:
+            raise RemoteError("target_in_use", "设备仍有活动连接或未核实的任务，请处理列出的项目。", plan)
+        if plan["unknown_records"] and name not in self.acknowledged_unknown:
+            raise RemoteError("target_delete_confirmation_required", "普通操作结果未知；请在删除预览中确认保留未知记录并移除配置。", plan)
+
+    async def delete(self, params):
+        name = params.get("name")
+        if not isinstance(name, str) or not name:
+            raise RemoteError("invalid_name", "请选择要删除的设备。")
+        dry_run = params.get("dry_run", True)
+        close_sessions = params.get("close_sessions", False)
+        acknowledge_unknown = params.get("acknowledge_unknown", False)
+        if any(type(value) is not bool for value in (dry_run, close_sessions, acknowledge_unknown)):
+            raise RemoteError("invalid_argument", "Deletion options must be boolean")
+        with self.config.lock:
+            plan = self.describe(name)
+            if params.get("expected_revision") != plan["revision"]:
+                raise RemoteError("config_conflict", "配置已更新，请重新查看删除预览。", {"revision": plan["revision"]})
+            if dry_run:
+                return plan
+            if params.get("plan_id") is not None and params["plan_id"] != plan["plan_id"]:
+                raise RemoteError("target_delete_plan_changed", "设备活动发生变化，请重新查看删除预览。", plan)
+            if plan["blockers"]:
+                raise RemoteError("target_in_use", "请先处理设备上的运行任务或待核实结果。", plan)
+            if plan["unknown_records"] and (not acknowledge_unknown or not params.get("plan_id")):
+                raise RemoteError("target_delete_confirmation_required", "请确认仅移除设备配置并保留未知结果，远端进程不会因此终止。", plan)
+            if plan["closeable_sessions"] and (not close_sessions or not params.get("plan_id")):
+                raise RemoteError("target_in_use", "删除前需要明确关闭预览中列出的终端连接。", plan)
+            generation = self.current(name)
+            self.deleting.add(name)
+        try:
+            for item in plan["closeable_sessions"]:
+                session = self.manager.sessions.get(item["id"])
+                if not session:
+                    continue
+                # Explicit deletion authorizes closing only these reviewed
+                # terminals, independent of a stale/expired input lease.
+                async with session.lock:
+                    self.manager.testing.guard_session(item["id"], "close", developer=True)
+                    self.manager._control_event(session, "close_for_device_delete")
+                    self.manager.store.update(item["id"], state="closed")
+                    await session.terminal.close()
+                    if session.pump and not session.pump.done():
+                        session.pump.cancel()
+                        await asyncio.gather(session.pump, return_exceptions=True)
+                    self.manager.sessions.pop(item["id"], None)
+            with self.config.lock:
+                if self.current(name, allow_deleting=True) != generation:
+                    raise RemoteError("target_delete_plan_changed", "设备身份已改变，请重新查看删除预览。")
+                fresh = self.describe(name)
+                if (fresh["blockers"] or fresh["closeable_sessions"] or fresh["revision"] != plan["revision"]
+                        or fresh["unknown_records"] != plan["unknown_records"]):
+                    raise RemoteError("target_delete_plan_changed", "设备状态已改变；已关闭的终端不会自动重开，请重新查看删除预览。", fresh)
+                self.deleting.remove(name)
+                if acknowledge_unknown:
+                    self.acknowledged_unknown.add(name)
+                def transform(document):
+                    del document["targets"][name]
+                    return document
+                result = self.manager.console.administration._transaction(
+                    "target.delete", transform, plan["revision"], False, name=name)
+                return {**plan, **result, "dry_run": False, "removed": True, "config": None,
+                        "closed_sessions": [s["id"] for s in plan["closeable_sessions"]]}
+        finally:
+            self.deleting.discard(name)
+            self.acknowledged_unknown.discard(name)

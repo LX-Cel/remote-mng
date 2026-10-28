@@ -113,35 +113,11 @@ class Administration:
         return settings
 
     def guard_target_change(self, name, before, after):
-        """Prevent an alias redirect from stranding or misrouting known resources."""
+        """Live activity blocks changes; historical resources keep their binding."""
         testing = getattr(self.manager, "testing", None)
         if testing:
             testing.guard_mutation(name, before, after)
-        if before is None:
-            return
-        changed = _identity(before) != _identity(after)
-        if not changed:
-            return
-        blockers = []
-        if getattr(self.manager, "opening", 0):
-            blockers.append({"kind": "opening_session", "state": "connecting",
-                             "count": self.manager.opening})
-        for record in self.manager.store.list():
-            if record.get("target") != name:
-                continue
-            if record.get("kind") == "job_reference":
-                blockers.append({"id": record["id"], "kind": "job_reference", "state": record.get("state")})
-            elif record.get("state") in {"running", "pending", "open", "unknown"}:
-                blockers.append({"id": record["id"], "kind": record.get("kind"), "state": record.get("state")})
-        taskbook = getattr(self.manager, "taskbook", None)
-        if taskbook:
-            for task in taskbook._tasks():
-                if (task.get("target") == name and not task.get("sealed")
-                        and (task.get("plan") or taskbook._steps(task["id"]))):
-                    blockers.append({"id": task["id"], "kind": "task", "state": "unsealed"})
-        if blockers:
-            raise RemoteError("target_in_use", "Target identity is retained by existing resources; create a new target alias for a different device",
-                              {"target": name, "blockers": blockers[:100], "reason": "preserve_original_resource_queries"})
+        self.manager.lifecycle.guard_change(name, before, after)
 
     def _audit(self, action, *, name=None, revision=None, fields=None):
         # Deliberately omit payloads: commands and invalid input can be secrets.
@@ -212,7 +188,8 @@ class Administration:
             result["testing"] = validate_config(result["testing"], self.manager, settings=result)
         return result
 
-    def _transaction(self, action, transform, expected_revision, dry_run=True, *, name=None, on_commit=None):
+    def _transaction(self, action, transform, expected_revision, dry_run=True, *, name=None,
+                     on_commit=None, before_write=None):
         if not isinstance(expected_revision, str) or not expected_revision or type(dry_run) is not bool:
             raise RemoteError("invalid_argument", "An exact configuration revision and boolean dry_run are required")
         with self.config.lock:
@@ -220,10 +197,17 @@ class Administration:
             revision = self.config._revision(before)
             if revision != expected_revision:
                 raise RemoteError("config_conflict", "Configuration changed; refresh and review the new differences", {"revision": revision})
-            after = self._document(transform(copy.deepcopy(before)))
+            candidate = transform(copy.deepcopy(before))
+            lifecycle = getattr(self.manager, "lifecycle", None)
+            if lifecycle:
+                candidate = lifecycle.prepare_document(before, candidate)
+            after = self._document(candidate)
             testing = getattr(self.manager, "testing", None)
             if testing:
-                testing.guard_config_change(before, after)
+                if lifecycle:
+                    lifecycle.guard_testing_configuration(before, after)
+                else:
+                    testing.guard_config_change(before, after)
             targets_before, targets_after = before.get("targets", {}), after.get("targets", {})
             for target_name in set(targets_before) | set(targets_after):
                 self.guard_target_change(target_name, targets_before.get(target_name), targets_after.get(target_name))
@@ -236,11 +220,21 @@ class Administration:
                 backup_dir.mkdir(mode=0o700, exist_ok=True)
                 backup = backup_dir / f"{revision[:16]}-{uuid.uuid4().hex[:8]}.json"
                 atomic_json(backup, before)
-                atomic_json(self.config.path, after)
+                rollback = before_write() if before_write else None
+                try:
+                    atomic_json(self.config.path, after)
+                except BaseException:
+                    if rollback:
+                        rollback()
+                    raise
+                if lifecycle:
+                    lifecycle.committed_document(before, after)
                 result.update(revision=self.config._revision(after), backup_path=str(backup))
-            # Callers prevalidate this synchronous memory-only commit. It runs
-            # while the configuration lock is held, only after a successful
-            # disk write (or an unchanged document), before any await or audit.
+            elif not dry_run and before_write:
+                before_write()
+            # The post-commit hook only updates validated in-memory values.
+            # Persistent credentials are committed before publishing their
+            # immutable references, with rollback if the config write fails.
             if not dry_run and on_commit:
                 on_commit()
             if differences and not dry_run:
@@ -250,20 +244,18 @@ class Administration:
 
     def _store_credential(self, name, value):
         result = self.vault.set(name, value)
+        self._register_secret(value)
+        return result
+
+    def _register_secret(self, value):
         for session in self.manager.sessions.values():
             session.redactor.add(value)
             terminal_secrets = getattr(session.terminal, "_secrets", None)
             if terminal_secrets is not None:
                 terminal_secrets.append(value)
-        return result
 
-    def save_target(self, params):
-        """Save a complete device form and its optional temporary password.
-
-        Passwords are prevalidated, held only in memory, and never enter the
-        reviewed document or audit payload. Preview and failed configuration
-        writes cannot change credentials used by an existing target.
-        """
+    def save_target(self, params, *, credential_endpoints=None):
+        """Review a device and atomically publish its credential references."""
         name = _name(params.get("name"))
         mode = params.get("mode")
         if not isinstance(mode, str) or mode not in {"create", "replace"}:
@@ -272,45 +264,74 @@ class Administration:
         if not isinstance(config, dict):
             raise RemoteError("invalid_target", "A complete target configuration is required")
         config = copy.deepcopy(config)
-        password = params.get("password")
-        has_password = "password" in params
-        credential_name = None
-        pending_passwords = []
-        if has_password:
-            self.vault.validate_value(password)
-            # Device names allow Unicode; vault names deliberately use ASCII.
-            # This name survives manager restarts without asking users to copy
-            # opaque references between settings and the connection form.
-            credential_name = "device-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:24] + "-password"
-            reference = self.vault.reference(credential_name)
-            config["password_ref"] = reference
-            config.pop("password_env", None)
-            pending_passwords.append((credential_name, password, "password_ref"))
-            flow = config.get("login_flow")
-            for steps in (config.get("login_steps"), flow.get("steps") if isinstance(flow, dict) else None):
-                for step in steps if isinstance(steps, list) else []:
-                    if isinstance(step, dict) and step.get("send_ref") == "__device_password__":
-                        step["send_ref"] = reference
-
+        remember = params.get("remember_password", False)
+        if type(remember) is not bool:
+            raise RemoteError("invalid_argument", "remember_password must be a boolean")
         connection_passwords = params.get("connection_passwords", {})
-        if (not isinstance(connection_passwords, dict)
-                or set(connection_passwords) - {"jump", "transfer"}):
-            raise RemoteError("invalid_argument", "Temporary connection passwords support jump and transfer only")
-        for endpoint_name, value in connection_passwords.items():
+        if not isinstance(connection_passwords, dict) or set(connection_passwords) - {"jump", "transfer"}:
+            raise RemoteError("invalid_argument", "Connection passwords support jump and transfer only")
+        provided = dict(connection_passwords)
+        if "password" in params:
+            provided["target"] = params["password"]
+        for endpoint, value in provided.items():
             self.vault.validate_value(value)
-            endpoint = config.get(endpoint_name)
-            if not isinstance(endpoint, dict) or not endpoint:
+            if endpoint != "target" and (not isinstance(config.get(endpoint), dict) or not config[endpoint]):
                 raise RemoteError("invalid_target", "A connection password requires its configured endpoint")
-            secret_name = ("device-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:24]
-                           + "-" + endpoint_name + "-password")
-            endpoint["password_ref"] = self.vault.reference(secret_name)
-            if endpoint_name == "transfer":
-                # Transfer settings overlay the primary target. An explicit
-                # null prevents inheriting a different primary password_env.
-                endpoint["password_env"] = None
+
+        pending = []
+        prefix = "device-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:24]
+        for endpoint in ("target", "jump", "transfer"):
+            if credential_endpoints is not None and endpoint not in credential_endpoints:
+                continue
+            cfg = config if endpoint == "target" else config.get(endpoint)
+            if not isinstance(cfg, dict):
+                continue
+            old_ref = cfg.get("password_ref")
+            secret_name = prefix + ("" if endpoint == "target" else "-" + endpoint) + "-password"
+            item = {"name": secret_name}
+            if endpoint in provided:
+                item["value"] = provided[endpoint]
+            elif remember and isinstance(old_ref, str) and old_ref.startswith("memory:"):
+                # Available legacy passwords can be remembered without asking
+                # the developer to type them again. Missing values stay missing.
+                from .credentials import reference_readiness
+                if not reference_readiness(old_ref)["available"]:
+                    continue
+                item["reference"] = old_ref
             else:
-                endpoint.pop("password_env", None)
-            pending_passwords.append((secret_name, value, endpoint_name + ".password_ref"))
+                continue
+            pending.append({"endpoint": endpoint, "item": item, "old_reference": old_ref,
+                            "old_environment": cfg.get("password_env")})
+
+        batch = self.vault.prepare_batch([entry["item"] for entry in pending]) if remember and pending else None
+        for entry in pending:
+            endpoint, item = entry["endpoint"], entry["item"]
+            cfg = config if endpoint == "target" else config[endpoint]
+            reference = batch.references[item["name"]] if batch else self.vault.reference(item["name"])
+            cfg["password_ref"] = reference
+            if endpoint == "transfer":
+                cfg["password_env"] = None
+            else:
+                cfg.pop("password_env", None)
+            # A shared old reference may become different passwords for the
+            # terminal and file endpoint. Only rewrite this endpoint's own
+            # login inputs; never recurse into another endpoint's configuration.
+            old_references = {entry["old_reference"]} if entry["old_reference"] else set()
+            if endpoint == "target":
+                old_references.add("__device_password__")
+            login_steps = cfg.get("login_steps", [])
+            login_flow = cfg.get("login_flow")
+            inputs = list(login_steps) if isinstance(login_steps, list) else []
+            if isinstance(login_flow, dict) and isinstance(login_flow.get("steps"), list):
+                inputs.extend(login_flow["steps"])
+            for node in inputs:
+                if not isinstance(node, dict) or sum(key in node for key in ("send", "send_env", "send_ref")) != 1:
+                    continue  # Normal configuration validation rejects invalid inputs.
+                if isinstance(node.get("send_ref"), str) and node["send_ref"] in old_references:
+                    node["send_ref"] = reference
+                elif entry["old_environment"] and node.get("send_env") == entry["old_environment"]:
+                    node.pop("send_env")
+                    node["send_ref"] = reference
 
         def transform(document):
             entries = document.setdefault("targets", {})
@@ -321,21 +342,53 @@ class Administration:
             entries[name] = config
             return document
 
-        def commit_password():
-            for secret_name, value, _ in pending_passwords:
-                self._store_credential(secret_name, value)
+        def persist_passwords():
+            status = self.vault.status()
+            if not status["configured"] and status.get("automatic_unlock"):
+                self.vault.setup()
+            self.vault.commit_batch(batch)
+            return lambda: self.vault.rollback_batch(batch)
+
+        def activate_passwords():
+            from .credentials import resolve_reference
+            for entry in pending:
+                item = entry["item"]
+                if batch:
+                    self._register_secret(resolve_reference(batch.references[item["name"]]))
+                else:
+                    self._store_credential(item["name"], item["value"])
 
         result = self._transaction("target.save", transform, params.get("expected_revision"),
                                    params.get("dry_run", True), name=name,
-                                   on_commit=commit_password if pending_passwords else None)
+                                   before_write=persist_passwords if batch else None,
+                                   on_commit=activate_passwords if pending else None)
         result["config"] = result["config"]["targets"][name]
-        result["password_updated"] = bool(pending_passwords) and not result["dry_run"]
+        result["password_updated"] = bool(pending) and not result["dry_run"]
         if result["password_updated"] and not result["diff"]:
             self._audit("target.save", name=name, revision=result["revision"],
-                        fields=[field for _, _, field in pending_passwords])
-        if pending_passwords:
-            result["credential_storage"] = "memory"
-            result["credential_expires"] = "manager_restart"
+                        fields=[("" if entry["endpoint"] == "target" else entry["endpoint"] + ".") + "password_ref"
+                                for entry in pending])
+        if pending:
+            result["credential_storage"] = "persistent" if remember else "memory"
+            result["credential_expires"] = None if remember else "manager_restart"
+        result["vault"] = self.vault.status()
+        return result
+
+    def save_password(self, params):
+        """Repair primary login credentials without resubmitting device fields."""
+        name = _name(params.get("name"))
+        config = self.config.snapshot(name)["config"]
+        if "password" not in params:
+            if not (params.get("remember_password") and str(config.get("password_ref", "")).startswith("memory:")):
+                raise RemoteError("invalid_credential", "Enter a new password or remember an available temporary password")
+            from .credentials import reference_readiness
+            if not reference_readiness(config["password_ref"])["available"]:
+                raise RemoteError("credential_missing", "The temporary password has expired; enter the device password once to remember it")
+        values = {key: params[key] for key in ("password", "remember_password", "expected_revision", "dry_run") if key in params}
+        # Credential-only repair preserves independently configured hop and file
+        # credentials; the ordinary editor can migrate those explicitly.
+        result = self.save_target({**values, "name": name, "mode": "replace", "config": config},
+                                  credential_endpoints={"target"})
         return result
 
     def get_target(self, name):
@@ -352,6 +405,22 @@ class Administration:
     async def state(self):
         from .diagnostics import local_doctor
         value = self.config.read()
+        targets = [{"name": name, "config": cfg, "authentication": authentication(cfg)}
+                   for name, cfg in value.get("targets", {}).items()]
+        credentials = {entry["reference"]: {**entry, "used_by": []} for entry in self.vault.list()}
+        for target in targets:
+            for reference in target["authentication"]["references"]:
+                if reference.get("storage") not in {"memory", "persistent"}:
+                    continue
+                ref = reference["reference"]
+                item = credentials.setdefault(ref, {**reference, "name": ref, "used_by": []})
+                usage = {"target": target["name"], "field": reference["field"]}
+                if usage not in item["used_by"]:
+                    item["used_by"].append(usage)
+        for item in credentials.values():
+            item["retained"] = item.get("storage") == "persistent" and not item["used_by"]
+            if item["used_by"]:
+                item["display_name"] = "、".join(dict.fromkeys(use["target"] for use in item["used_by"]))
         settings = self._apply_settings(value.get("settings", {}))
         effective = {"local_log_max_bytes": settings["local_log_max_bytes"], "log_limit_source": "settings"}
         if "RMG_MAX_LOG_BYTES" in os.environ:
@@ -361,13 +430,13 @@ class Administration:
             except ValueError:
                 effective.update(local_log_max_bytes=None, log_limit_source="invalid_RMG_MAX_LOG_BYTES")
         return {"revision": self.config._revision(value),
-                "targets": [{"name": name, "config": cfg, "authentication": authentication(cfg)}
-                            for name, cfg in value.get("targets", {}).items()],
+                "targets": targets,
                 "profiles": [{"name": name, "config": cfg} for name, cfg in value.get("profiles", {}).items()],
                 "settings": settings, "settings_effective": effective,
                 "paths": {"home": str(self.config.home), "config": str(self.config.path),
                           "backups": str(self.config.home / "config-backups"), "logs": str(self.manager.store.logs_dir)},
-                "diagnostics": await local_doctor(self.config.home), "credentials": self.vault.list(),
+                "diagnostics": await local_doctor(self.config.home), "credentials": list(credentials.values()),
+                "vault": self.vault.status(),
                 "backups": self.backups(), "remote_checked": False}
 
     async def call(self, action, params=None):
@@ -380,6 +449,18 @@ class Administration:
             return self.get_target(params.get("name"))
         if action == "target.save":
             return self.save_target(params)
+        if action == "target.password.save":
+            return self.save_password(params)
+        if action in {"vault.setup", "vault.unlock", "vault.lock"}:
+            if action == "vault.lock":
+                result = self.vault.lock()
+            else:
+                method = self.vault.setup if action == "vault.setup" else self.vault.unlock
+                result = await asyncio.to_thread(method, params.get("passphrase"))
+            self._audit(action)
+            return result
+        if action == "target.delete":
+            return await self.manager.lifecycle.delete(params)
         if action == "profile.get":
             with self.config.lock:
                 data = self.config.read()
@@ -421,8 +502,10 @@ class Administration:
             self._audit(action, name=result["name"])
             return result
         if action == "credential.delete":
-            result = self.vault.delete(_name(params.get("name")))
-            self._audit(action, name=result["name"])
+            from .credentials import valid_reference
+            selected = params.get("name")
+            result = self.vault.delete(selected if valid_reference(selected) else _name(selected))
+            self._audit(action, name=result.get("name"))
             return result
         if action == "config.export":
             return {"format": 1, "config": self._document(self.config.read()), "includes_credentials": False}

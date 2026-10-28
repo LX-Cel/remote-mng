@@ -33,6 +33,7 @@ _DEFINITE_REJECTIONS = frozenset({
     "host_key_untrusted", "authentication_failed", "target_not_found", "profile_not_found",
     "shell_confirmation_required", "shell_not_ready", "shell_command_pending", "insufficient_space",
     "helper_upgrade_required",
+    "target_binding_changed", "target_deleting", "target_registry_unavailable",
     "developer_control", "developer_control_required", "control_expired",
 })
 
@@ -77,6 +78,17 @@ class TaskBook:
         if row is None:
             raise RemoteError("task_not_found", "Unknown task", {"task_id": id})
         return json.loads(row[0])
+
+    def _require_target(self, task):
+        lifecycle = getattr(self.manager, "lifecycle", None)
+        if lifecycle is None:
+            return
+        generation = task.get("target_generation")
+        if not generation and not self._steps(task["id"]):
+            task["target_generation"] = lifecycle.current(task["target"])
+            self._save_task(task)
+            return
+        lifecycle.require(task["target"], generation)
 
     def _steps(self, id):
         return [json.loads(row[0]) for row in self.db.execute(
@@ -168,6 +180,13 @@ class TaskBook:
         safe = self._safe({"title": title, "artifact": artifact, "plan": plan},
                           self._redactor(target, {"artifact": artifact, "plan": plan}))
         metadata = {"source": REQUEST_SOURCE.get()}
+        lifecycle = getattr(self.manager, "lifecycle", None)
+        if lifecycle:
+            try:
+                metadata["target_generation"] = lifecycle.current(target)
+            except RemoteError as exc:
+                if exc.code != "target_not_found":
+                    raise
         if plan is not None:
             metadata["plan"] = safe["plan"]
         try:
@@ -186,8 +205,11 @@ class TaskBook:
         return [self._view(task["id"]) for task in self._tasks()[:limit]]
 
     def _observe_local(self, task_id):
+        generation = self._task(task_id).get("target_generation")
         job_refs = {}
         for record in self.manager.store.list("job_reference"):
+            if record.get("target_generation") != generation:
+                continue
             if _definite_rejection(record.get("error", {}).get("code")):
                 # A rejected submission is not an observation of the different
                 # request already occupying the same remote job ID.
@@ -274,8 +296,9 @@ class TaskBook:
                           self._redactor(task["target"]))
 
     async def get(self, id, refresh=False):
-        self._task(id)
+        task = self._task(id)
         if refresh:
+            self._require_target(task)
             resources = {(step["resource"]["target"], step["resource"]["job_id"])
                          for step in self._steps(id) if step.get("resource", {}).get("kind") == "job"
                          and not step.get("_definite_failure")}
@@ -379,6 +402,7 @@ class TaskBook:
 
     async def _invoke(self, task_id, method, params, request_id, label=None):
         task = self._task(task_id)
+        self._require_target(task)
         _identifier(request_id, "Step request id")
         if not isinstance(params, dict):
             raise RemoteError("invalid_params", "Step parameters must be an object")
@@ -520,6 +544,7 @@ class TaskBook:
 
     async def cancel(self, id):
         task = self._task(id)
+        self._require_target(task)
         resources = {(step["resource"]["target"], step["resource"]["job_id"])
                      for step in self._steps(id) if step["method"] == "job.start"
                      and step.get("resource", {}).get("kind") == "job"

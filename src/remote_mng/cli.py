@@ -324,6 +324,12 @@ def build_parser() -> argparse.ArgumentParser:
         item.add_argument("target")
         if action == "inspect":
             item.add_argument("--directory")
+        if action == "remove":
+            item.add_argument("--preview", action="store_true", help="Review activity and retained history without deleting")
+            item.add_argument("--revision", help="Configuration revision from the deletion preview")
+            item.add_argument("--plan-id", help="Exact deletion plan returned by --preview")
+            item.add_argument("--close-sessions", action="store_true", help="Explicitly close only the reviewed ordinary terminals")
+            item.add_argument("--acknowledge-unknown", action="store_true", help="Keep unknown evidence while removing only the local device profile")
 
     execute = _sub(groups, "exec", "Start an independent remote command; use job for disconnect-safe long tasks")
     execute.add_argument("target")
@@ -850,8 +856,20 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return await client.call("target.put", {"name": args.name, "config": config})
         if args.action == "inspect":
             return await client.call("target.inspect", {"target": args.target, "directory": args.directory})
-        return await client.call("target.remove" if args.action == "remove" else "target.check",
-                                 {"name" if args.action == "remove" else "target": args.target})
+        if args.action == "remove":
+            params = {"name": args.target}
+            if args.preview:
+                params["dry_run"] = True
+            if args.revision:
+                params["expected_revision"] = args.revision
+            if args.plan_id:
+                params["plan_id"] = args.plan_id
+            if args.close_sessions:
+                params["close_sessions"] = True
+            if args.acknowledge_unknown:
+                params["acknowledge_unknown"] = True
+            return await client.call("target.remove", params)
+        return await client.call("target.check", {"target": args.target})
     if args.group == "exec":
         params: dict[str, Any] = {"target": args.target, "command": _command(args), "env": _environment(args.env)}
         if args.cwd is not None:

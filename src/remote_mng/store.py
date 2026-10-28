@@ -16,6 +16,7 @@ class Store:
         self.logs_dir = home / "logs"
         self.logs_dir.mkdir(mode=0o700, exist_ok=True)
         self._logs = {}
+        self.record_binding = None
         self.max_log_bytes = 64 * 1024 * 1024
         self.db = sqlite3.connect(home / "state.sqlite3")
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -27,6 +28,8 @@ class Store:
 
     def put(self, record):
         record = dict(record)
+        if self.record_binding:
+            record = self.record_binding(record)
         record.setdefault("created_at", time.time())
         record["updated_at"] = time.time()
         record["status"] = record.get("state")

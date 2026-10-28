@@ -10,6 +10,7 @@ from test_taskbook import setup  # noqa: F401
 @pytest.mark.parametrize("phase,state", [("not_sent", "failed"), ("sent", "unknown"), ("unknown", "unknown")])
 async def test_timeout_outcome_uses_actual_dispatch_evidence(tmp_path, phase, state):
     manager = Manager(tmp_path)
+    manager.config.put("lab", {"host": "example.invalid"})
     record = manager.new_operation("exec", "lab")
 
     async def work():

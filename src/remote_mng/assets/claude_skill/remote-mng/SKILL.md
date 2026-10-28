@@ -64,7 +64,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --help
 6. 返回简洁的目标、产物、实际验证结果和后续可查询 ID。结果未知、日志截断或仅完成部分步骤时，明确说明证据缺口。曾有参数错误或其他失败但已恢复时，用一句话说明修复与最终状态，不宣称全过程无错误；工具调用失败与业务结果分别判断。
 7. `gap=true` 表示早期日志已被淘汰，最新日志仍可继续读取；不要跨缺口拼接成功证据。任务 `succeeded/steps_completed` 表示记录步骤完成，业务通过仍以项目规定的验证命令和输出为准。
 8. 用户想看状态时可调用 `ui` 打开本地网页。访问 URL 含本地访问密钥，不放入项目文件、公开日志或总结。普通终端仍不支持网络断开后恢复原前台。
-9. 失败时读取 `error.details.diagnostic`：`stage`、`business_input`、`evidence`、`recovery_actions`。认证失败只报告并修复引用，不循环尝试同一凭据。`not_sent` 可确定此次业务未派发；`sent/unknown` 先查询原记录。修复配置使用 snapshot + patch 预览和 revision 校验，不根据终端内容猜目标身份或关闭主机校验。
+9. 失败时读取 `error.details.diagnostic`：`stage`、`business_input`、`evidence`、`recovery_actions`。认证失败只报告并修复引用，不循环尝试同一凭据；`credential_locked` 引导控制台一次解锁，密码更新走设备卡片，不在对话索取密码或反复重启管理器。`not_sent` 可确定此次业务未派发；`sent/unknown` 先查询原记录。修复配置使用 snapshot + patch 预览和 revision 校验，不根据终端内容猜目标身份或关闭主机校验。
 10. `helper health` 检查存储。日志 `gap/log_incomplete/logs_deleted` 说明证据缺失，不代表业务失败或成功。清理需明确选定已结束作业，先 preview 后按 plan_id apply，保留 ID 去重；不要因空间不足擅自删除其他文件。
 11. 开发者可通过控制台直接配置设备与模板并接管会话。遇到 `developer_control/control_expired/developer_hold`，等待页面明确归还，不强制抢回、不换会话重发。归还后重新读取状态与新增输出再继续。配置冲突重新 snapshot；复用已保存配置可查询 `profile list` 和 `template list`，详见交互、任务参考。
 12. 测试 `needs_attention/unknown` 不能视为已结束。先查原任务与证据；不绕过资源占用，不自动解除占用，不通过普通 session/exec、其他别名或另一套 daemon 重发 TI。`pass/fail` 必须来自配置规则的本次完成证据；人工备注和 `resolve` 不制造通过结论。Agent 退出不停止后台采集，但 daemon、电脑或连接停止后，只能保留已有证据；免 helper 不保证补回断线期间的输出。

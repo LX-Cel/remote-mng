@@ -1,6 +1,6 @@
 # 安装与手动更新
 
-**[0.9.5 预览版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.9.5) 提供单文件离线安装器，完善原理与框架说明，运行能力延续 0.9.4。** 下载对应系统的一个文件后，可直接带入内网安装和更新；联网脚本与历史包维护保留在高级说明中。仓库目前为私有，下载需登录有访问权限的 GitHub 账号。
+**[0.10.0 预览版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.10.0) 提供单文件离线安装器，简化设备删除并支持在本机加密记住密码。** 下载对应系统的一个文件后，可直接带入内网安装和更新；联网脚本与历史包维护保留在高级说明中。仓库目前为私有，下载需登录有访问权限的 GitHub 账号。
 
 ## 推荐：下载一个离线安装包
 
@@ -8,14 +8,14 @@
 
 | 本机系统 | 离线安装包 | 运行方式 |
 | --- | --- | --- |
-| Windows x86_64 | [remote-mng-0.9.5-windows-x86_64-setup.exe](https://github.com/LX-Cel/remote-mng/releases/download/v0.9.5/remote-mng-0.9.5-windows-x86_64-setup.exe) | 双击 |
-| Linux / WSL x86_64（glibc ≥ 2.39） | [remote-mng-0.9.5-linux-x86_64-setup.run](https://github.com/LX-Cel/remote-mng/releases/download/v0.9.5/remote-mng-0.9.5-linux-x86_64-setup.run) | 在当前环境中赋予执行权限后运行 |
+| Windows x86_64 | [remote-mng-0.10.0-windows-x86_64-setup.exe](https://github.com/LX-Cel/remote-mng/releases/download/v0.10.0/remote-mng-0.10.0-windows-x86_64-setup.exe) | 双击 |
+| Linux / WSL x86_64（glibc ≥ 2.39） | [remote-mng-0.10.0-linux-x86_64-setup.run](https://github.com/LX-Cel/remote-mng/releases/download/v0.10.0/remote-mng-0.10.0-linux-x86_64-setup.run) | 在当前环境中赋予执行权限后运行 |
 
 Linux / WSL：
 
 ```sh
-chmod +x ./remote-mng-0.9.5-linux-x86_64-setup.run
-./remote-mng-0.9.5-linux-x86_64-setup.run
+chmod +x ./remote-mng-0.10.0-linux-x86_64-setup.run
+./remote-mng-0.10.0-linux-x86_64-setup.run
 ```
 
 `.run` 是包含运行时的原生可执行文件，不是需要下载依赖的 Shell 脚本。安装器检查内含文件，安装到个人目录、同步 Skill 并启动管理器；默认不需要管理员权限，安装器配置当前用户的命令入口。只有最终验证通过才报告成功。

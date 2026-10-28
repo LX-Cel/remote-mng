@@ -28,6 +28,20 @@ _INTERNAL = ContextVar("remote_mng_testing_internal", default=False)
 _LIVE = {"queued", "running", "needs_attention"}
 
 
+def _without_auth(value):
+    auth_fields = {"password_ref", "password_env", "passphrase_ref", "passphrase_env",
+                   "username_ref", "username_env", "send_ref", "send_env", "client_keys"}
+    if isinstance(value, dict):
+        return {key: _without_auth(item) for key, item in value.items() if key not in auth_fields}
+    if isinstance(value, list):
+        return [_without_auth(item) for item in value]
+    return value
+
+
+def _target_snapshot(value):
+    return fingerprint(_without_auth(value))
+
+
 class Testing:
     def __init__(self, manager):
         self.manager = manager
@@ -60,6 +74,16 @@ class Testing:
         self.scheduler = None
         self.closed = False
         for run in self._runs():
+            if run.get("target_snapshot_format") != 2:
+                try:
+                    cfg = manager.config.target(run["target"])
+                except RemoteError:
+                    cfg = None
+                if cfg is not None and run.get("target_snapshot") == fingerprint(cfg):
+                    run.update(target_snapshot=_target_snapshot(cfg), target_snapshot_format=2,
+                               target_generation=manager.lifecycle.current(run["target"]))
+                    self.db.execute("UPDATE testing_runs SET data=? WHERE id=?", (json.dumps(run), run["id"]))
+                    self.db.commit()
             if run["state"] == "queued" and run.get("resource_held"):
                 # A crash between the local claim and RUNNING cannot have sent the
                 # command: sending intent is committed only after RUNNING.
@@ -331,7 +355,8 @@ class Testing:
                "parameters": preview["parameters"], "definition": definition,
                "definition_version": preview["definition_version"], "parser_version": definition["parser_version"],
                "validation": definition["validation"], "profile_snapshot": self.manager.config.profile(doc["devices"][target]["profile"]),
-               "target_snapshot": fingerprint(self.manager.config.target(target)), "resources": preview["resources"],
+               "target_snapshot": _target_snapshot(self.manager.config.target(target)), "target_snapshot_format": 2,
+               "target_generation": self.manager.lifecycle.current(target), "resources": preview["resources"],
                "state": "queued", "verdict": "not_evaluated", "phase": "accepted", "resource_held": False,
                "created_at": time.time(), "storage": storage, "log_incomplete": False, "evidence": [], "metrics": {},
                "raw_capture": {"source": "not_started", "lossless": False}}
@@ -370,6 +395,7 @@ class Testing:
             task.add_done_callback(done)
 
     async def _session(self, run, reconnect=False):
+        self.manager.lifecycle.require(run["target"], run.get("target_generation"))
         id = self.sessions.get(run["target"])
         if id in self.manager.sessions and not reconnect:
             session = self.manager.sessions[id]
@@ -390,7 +416,7 @@ class Testing:
             with self.internal():
                 await self.manager.session_close(id, session.token)
             self.sessions = {key: value for key, value in self.sessions.items() if value != id}
-        if run["target_snapshot"] != fingerprint(self.manager.config.target(run["target"])):
+        if run["target_snapshot"] != _target_snapshot(self.manager.config.target(run["target"])):
             raise RemoteError("test_configuration_changed", "Target configuration changed since submission")
         # A second name for the same endpoint is not a second physical device.
         for sid, session in list(self.manager.sessions.items()):
@@ -682,6 +708,10 @@ class Testing:
 
     def guard_mutation(self, target, before, after):
         if before == after:
+            return
+        # Replacing credentials repairs future connections; it does not change
+        # an already-running test's endpoint, command, parser or resource map.
+        if before is not None and after is not None and _without_auth(before) == _without_auth(after):
             return
         active = [run["id"] for run in self._runs() if run["target"] == target and (run["state"] in _LIVE or run.get("resource_held"))]
         if before is not None:

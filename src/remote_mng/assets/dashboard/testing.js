@@ -441,6 +441,15 @@
   for (const tab of document.querySelectorAll('[data-view="testing"]')) tab.addEventListener('click', () => refresh());
   document.addEventListener('rmg:navigate', (event) => { if (event.detail === 'testing') refresh(); });
   document.addEventListener('rmg:view-changed', (event) => { if ((event.detail?.view || event.detail) === 'testing') refresh(false, true); });
+  document.addEventListener('rmg:select-test', async (event) => {
+    if (!event.detail?.id || !dashboard.hasToken()) return;
+    try {
+      if (!await showTab('run')) return;
+      await selectRun(event.detail.id);
+      $('test-run-detail').scrollIntoView({behavior: 'smooth', block: 'start'});
+      $('test-run-detail').tabIndex = -1; $('test-run-detail').focus({preventScroll: true});
+    } catch (error) { message(errorMessage(error), true); }
+  });
   document.addEventListener('rmg:before-navigate', (event) => { if (event.detail?.from === 'testing' && dirtyForms.size) event.detail.confirmations.push(confirmAction('测试配置尚未保存。离开此页？草稿会保留到关闭网页。', {title: '保留草稿并离开？', acceptLabel: '离开此页', cancelLabel: '继续编辑'})); });
   window.addEventListener?.('beforeunload', (event) => { if (dirtyForms.size || requestInDoubt) { event.preventDefault(); event.returnValue = ''; } });
   $('test-run-search')?.addEventListener('input', renderRuns); $('test-run-state')?.addEventListener('change', renderRuns);

@@ -79,9 +79,14 @@ async function newDevice(){await $('add-device').click();$('device-name').value=
 
 
 def run_node(script):
+    asynchronous = "})().catch" in script
+    if asynchronous:
+        script = script.replace("})().catch", "})().then(()=>console.log('RMG_FRONTEND_COMPLETED')).catch")
     source = HARNESS.replace("SCRIPT_PATH", json.dumps(str(SCRIPT))) + script
-    completed = subprocess.run([NODE, "-e", source], capture_output=True, text=True, timeout=20)
+    completed = subprocess.run([NODE, "-e", source], capture_output=True, text=True, encoding="utf-8", timeout=20)
     assert completed.returncode == 0, completed.stdout + completed.stderr
+    if asynchronous:
+        assert "RMG_FRONTEND_COMPLETED" in completed.stdout, "Async scenario did not finish; a pending promise may have been abandoned"
 
 
 def test_navigation_starts_at_document_top_without_scrolling_the_focused_heading():
@@ -360,7 +365,8 @@ customApi=(path,method,params)=>{if(path==='admin/target.delete'){
 }};
 (async()=>{load();await flush();await document.emit('rmg:navigate','devices');await flush();
  await findText($('device-list'),'button','删除设备').click();
- assert(textTree($('change-summary')).includes('设备 / remove-me · 移除'));
+ assert(textTree($('change-summary')).includes('设备：remove-me'));
+ assert(textTree($('change-summary')).includes('历史结果会保留'));
  await $('change-apply').click();
  assert.equal($('device-feedback').textContent,'已删除设备 remove-me。');
  assert.equal(document.activeElement,$('add-device'));assert.equal(notices.length,0);
@@ -631,5 +637,250 @@ def test_unedited_empty_keys_and_null_transfer_overrides_are_preserved_but_auth_
  const changed=calls.filter(c=>c.path==='admin/target.save').at(-1).params.config.transfer;
  for(const key of ['client_keys','password_ref','password_env','passphrase_ref','passphrase_env'])assert.equal(changed[key],undefined);
  assert.equal(changed.known_hosts,null);assert.deepEqual(changed.ssh_config,[]);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+
+def test_new_password_defaults_to_encrypted_storage_without_preinitializing_vault():
+    run_node(r"""
+(async()=>{
+ configState.vault={state:'unconfigured',configured:false,automatic_unlock:true,requires_passphrase:false};
+ load();await flush();await newDevice();$('device-password').value='SYNTHETIC_DEVICE_PASSWORD';
+ assert.equal($('device-remember-password').checked,true);
+ await submit();
+ const preview=calls.find(c=>c.path==='admin/target.save');
+ assert.equal(preview.params.remember_password,true);assert.equal(preview.params.dry_run,true);
+ assert(!calls.some(c=>c.path.startsWith('admin/vault.')),'Preview must not initialize a system vault');
+ assert(textTree($('change-summary')).includes('加密保存在本机'));
+ await $('change-cancel').click();assert(!calls.some(c=>c.path==='admin/target.save'&&!c.params.dry_run));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_locked_saved_password_can_be_preserved_while_editing_other_fields():
+    run_node(r"""
+(async()=>{
+ const ref='vault:1234567890abcdef1234:opaque';
+ configState.vault={state:'locked',configured:true,requires_passphrase:true};
+ configState.targets=[{name:'lab',config:{host:'localhost',protocol:'ssh',password_ref:ref},authentication:{state:'locked',references:[{reference:ref,storage:'persistent',available:false,locked:true}]}}];
+ load();await flush();await document.emit('rmg:edit-target','lab');await flush();
+ assert($('device-password-status').textContent.includes('解锁一次'));$('device-timeout').value='25';
+ await submit();
+ const preview=calls.find(c=>c.path==='admin/target.save');
+ assert.equal(preview.params.config.password_ref,ref);assert(!Object.hasOwn(preview.params,'password'));
+ assert(!calls.some(c=>c.path.startsWith('admin/vault.')));
+ assert.equal($('change-dialog').open,true);assert.notEqual($('vault-dialog').open,true);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_canceling_vault_setup_keeps_form_secret_and_never_saves_target():
+    run_node(r"""
+(async()=>{
+ configState.vault={state:'unconfigured',configured:false,automatic_unlock:false,requires_passphrase:true};
+ load();await flush();await newDevice();$('device-password').value='KEEP_IN_DRAFT_ONLY';
+ const saving=submit();await flush();assert.equal($('vault-dialog').open,true);
+ await $('vault-dismiss').click();await saving;
+ assert.equal($('device-password').value,'KEEP_IN_DRAFT_ONLY');
+ assert(!calls.some(c=>c.path==='admin/target.save'||c.path.startsWith('admin/vault.')));
+ assert.equal($('device-save').disabled,false);
+ await $('logout').click();assert.equal($('device-password').value,'');assert.equal($('vault-passphrase').value,'');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_one_vault_unlock_resumes_original_save_without_reentering_device_password():
+    run_node(r"""
+(async()=>{
+ configState.vault={state:'locked',configured:true,backend:'passphrase',automatic_unlock:false,requires_passphrase:true};
+ customApi=(path,method,params)=>{if(path==='admin/vault.unlock'){assert.deepEqual(structuredClone(params),{passphrase:'SYNTHETIC_VAULT_PASSWORD'});configState.vault.state='ready';return {state:'ready'};}};
+ load();await flush();await newDevice();$('device-password').value='SYNTHETIC_DEVICE_PASSWORD';
+ const saving=submit();await flush();assert.equal($('vault-dialog').open,true);
+ $('vault-passphrase').value='SYNTHETIC_VAULT_PASSWORD';await $('vault-form').fire('submit');await saving;
+ const preview=calls.find(c=>c.path==='admin/target.save');
+ assert.equal(preview.params.password,'SYNTHETIC_DEVICE_PASSWORD');assert(!JSON.stringify(preview).includes('SYNTHETIC_VAULT_PASSWORD'));
+ assert.equal($('change-dialog').open,true);assert.equal($('vault-dialog').open,false);
+ assert.equal($('device-password').value,'');assert.equal($('vault-passphrase').value,'');
+ assert.equal(calls.filter(c=>c.path==='admin/vault.unlock').length,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_wrong_vault_password_leaves_original_save_pending_without_target_mutation():
+    run_node(r"""
+(async()=>{
+ configState.vault={state:'locked',configured:true,requires_passphrase:true};
+ customApi=(path)=>{if(path==='admin/vault.unlock')throw Object.assign(new Error('bad password'),{code:'invalid_passphrase'});};
+ load();await flush();await newDevice();$('device-password').value='ORIGINAL_SECRET';
+ const saving=submit();await flush();$('vault-passphrase').value='WRONG_VAULT_SECRET';await $('vault-form').fire('submit');
+ assert.equal($('vault-dialog').open,true);assert($('vault-error').textContent.includes('不正确'));
+ assert.equal($('vault-passphrase').value,'');assert(!calls.some(c=>c.path==='admin/target.save'));
+ await $('vault-dismiss').click();await saving;assert.equal($('device-password').value,'ORIGINAL_SECRET');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_quick_password_update_can_remember_existing_memory_value_without_full_edit():
+    run_node(r"""
+(async()=>{
+ const ref='memory:1234567890abcdef1234:device';
+ configState.vault={state:'ready',configured:true,automatic_unlock:true};
+ configState.targets=[{name:'lab',config:{host:'localhost',protocol:'ssh',password_ref:ref},authentication:{state:'ready',references:[{reference:ref,storage:'memory',available:true}]}}];
+ customApi=(path,method,params)=>{if(path==='admin/target.password.save'){assert.deepEqual(structuredClone(params),{name:'lab',expected_revision:'rev-1',remember_password:true,dry_run:false});return {saved:true};}};
+ load();await flush();await findText($('device-list'),'button','记住 / 更新密码').click();
+ assert.equal($('device-password-dialog').open,true);assert.equal($('device-password-new').value,'');
+ await $('device-password-form').fire('submit');
+ assert.equal(calls.filter(c=>c.path==='admin/target.password.save').length,1);
+ assert(!calls.some(c=>c.path==='admin/target.save'));
+ assert.equal($('device-password-dialog').open,false);assert(notices.some(n=>n.includes('已更新 lab')));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_password_update_response_after_dismiss_does_not_close_new_editor():
+    run_node(r"""
+(async()=>{
+ let resolveSave;
+ const ref='memory:1234567890abcdef1234:device';
+ configState.vault={state:'ready',configured:true};
+ configState.targets=[{name:'lab',config:{host:'localhost',protocol:'ssh',password_ref:ref},authentication:{state:'ready',references:[{reference:ref,storage:'memory',available:true}]}}];
+ customApi=(path)=>{if(path==='admin/target.password.save')return new Promise(resolve=>{resolveSave=resolve;});};
+ load();await flush();await findText($('device-list'),'button','记住 / 更新密码').click();
+ $('device-password-new').value='FIRST_SECRET';const saving=$('device-password-form').fire('submit');await flush();
+ await $('device-password-close').click();await findText($('device-list'),'button','记住 / 更新密码').click();$('device-password-new').value='SECOND_SECRET';
+ resolveSave({saved:true});await saving;
+ assert.equal($('device-password-dialog').open,true);assert.equal($('device-password-new').value,'SECOND_SECRET');assert.equal(notices.length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_device_delete_carries_preview_plan_and_explicit_session_close_in_one_confirmation():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'localhost'}}];
+ customApi=(path,method,params)=>{if(path==='admin/target.delete'){
+  if(!params.dry_run){assert.equal(params.plan_id,'plan-123');assert.equal(params.close_sessions,true);configState.targets=[];}
+  return {revision:'rev-1',plan_id:'plan-123',history_counts:{jobs:2,tasks:1},closeable_sessions:[{id:'session-1'},{id:'session-2'}],blockers:[],diff:[]};
+ }};
+ load();await flush();await findText($('device-list'),'button','删除设备').click();
+ assert.equal($('change-apply').textContent,'关闭 2 个终端并删除');assert.equal($('change-apply').disabled,false);
+ assert(textTree($('change-summary')).includes('保留 3 条本地历史记录'));
+ assert(!textTree($('change-summary')).includes('更换地址'));assert.equal(calls.filter(c=>c.path==='admin/target.delete'&&!c.params.dry_run).length,0);
+ await $('change-apply').click();assert.equal(calls.filter(c=>c.path==='admin/target.delete'&&!c.params.dry_run).length,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_device_delete_blocker_links_to_exact_test_without_deleting_or_canceling_it():
+    run_node(r"""
+(async()=>{
+ const selected=[];document.addEventListener('rmg:select-test',e=>selected.push(e.detail.id));
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'localhost'}}];
+ customApi=(path)=>{if(path==='admin/target.delete')return {revision:'rev-1',plan_id:'p',history_counts:{},closeable_sessions:[],blockers:[{kind:'test',id:'test-123',view:'testing',state:'unknown',title:'板卡测试结果待核实'}]};};
+ load();await flush();await findText($('device-list'),'button','删除设备').click();
+ assert.equal($('change-apply').disabled,true);assert(textTree($('change-summary')).includes('板卡测试结果待核实'));
+ await findText($('change-summary'),'button','查看这项测试').click();await flush();
+ assert.deepEqual(selected,['test-123']);assert.equal($('change-dialog').open,false);assert.equal($('page-heading').textContent,'测试');
+ assert(!calls.some(c=>c.path.endsWith('/cancel')||c.path==='admin/target.delete'&&!c.params.dry_run));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_unknown_operation_delete_is_explicitly_acknowledged_without_extra_cleanup():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'localhost'}}];
+ customApi=(path,method,params)=>{if(path==='admin/target.delete'){
+  if(!params.dry_run){assert.equal(params.acknowledge_unknown,true);assert.equal(params.plan_id,'unknown-plan');configState.targets=[];}
+  return {revision:'rev-1',plan_id:'unknown-plan',history_counts:{operations:1},unknown_records:[{kind:'exec',id:'old-exec',view:'tasks'}],blockers:[]};
+ }};
+ load();await flush();await findText($('device-list'),'button','删除设备').click();
+ assert(textTree($('change-summary')).includes('不会停止远端程序'));assert.equal($('change-apply').disabled,false);
+ await $('change-apply').click();assert.equal(calls.filter(c=>c.path==='admin/target.delete'&&!c.params.dry_run).length,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_changed_delete_plan_refreshes_same_dialog_without_reapplying():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'localhost'}}];let checked=0;
+ customApi=(path,method,params)=>{if(path==='admin/target.delete'){
+  if(!params.dry_run)throw Object.assign(new Error('changed'),{code:'target_delete_plan_changed'});
+  return {revision:'rev-1',plan_id:'plan-'+(++checked),blockers:checked>1?[{kind:'task',id:'new-task',view:'tasks'}]:[]};
+ }};
+ load();await flush();await findText($('device-list'),'button','删除设备').click();await $('change-apply').click();
+ assert.equal(checked,2);assert.equal($('change-dialog').open,true);assert.equal($('change-apply').disabled,true);
+ assert($('change-error').textContent.includes('已重新检查'));assert.equal(calls.filter(c=>c.path==='admin/target.delete'&&!c.params.dry_run).length,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_retained_password_versions_are_folded_and_delete_exact_reference():
+    run_node(r"""
+(async()=>{
+ confirmValue=true;configState.credentials=[{name:'hash-name',display_name:'实验板',reference:'vault:old:exact',storage:'persistent',available:true,retained:true}];
+ customApi=(path)=>{if(path==='admin/credential.delete'){configState.credentials=[];return {deleted:true};}};
+ load();await flush();const folded=$('credential-list').children.find(n=>n.tagName==='details');
+ assert(folded);assert(!folded.open);assert(textTree(folded).includes('实验板'));assert(!textTree(folded).includes('hash-name'));
+ await findText(folded,'button','删除').click();assert.equal(calls.find(c=>c.path==='admin/credential.delete').params.name,'vault:old:exact');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_system_protection_failure_offers_manual_setup_only_before_vault_exists():
+    run_node(r"""
+(async()=>{
+ configState.vault={state:'unconfigured',configured:false,backend:'wsl_dpapi',automatic_unlock:true};
+ customApi=(path,method,params)=>{
+  if(path==='admin/target.save'&&!params.dry_run)throw Object.assign(new Error('OS unavailable'),{code:'credential_store_unavailable'});
+  if(path==='admin/vault.setup'){assert.equal(params.passphrase,'MANUAL_VAULT_SECRET');configState.vault={state:'ready',configured:true,backend:'passphrase',requires_passphrase:true};return configState.vault;}
+ };
+ load();await flush();await newDevice();$('device-password').value='DEVICE_SECRET';await submit();await $('change-apply').click();
+ const fallback=findText($('change-error'),'button','改用凭据库密码并继续');assert(fallback);
+ const switching=fallback.click();await flush();assert.equal($('vault-passphrase-field').hidden,false);
+ $('vault-passphrase').value='MANUAL_VAULT_SECRET';$('vault-confirm').value='MANUAL_VAULT_SECRET';await $('vault-form').fire('submit');await switching;
+ assert.equal($('change-dialog').open,true);assert.equal(calls.filter(c=>c.path==='admin/target.save'&&!c.params.dry_run).length,1);
+ assert.equal(calls.filter(c=>c.path==='admin/target.save'&&c.params.dry_run).length,2);assert.equal($('vault-use-passphrase').hidden,true);
+ assert(!calls.filter(c=>c.path==='admin/target.save').some(c=>JSON.stringify(c).includes('MANUAL_VAULT_SECRET')));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_configured_system_vault_failure_never_offers_replacement_vault():
+    run_node(r"""
+(async()=>{
+ configState.vault={state:'ready',configured:true,backend:'dpapi',automatic_unlock:true};
+ customApi=(path,method,params)=>{if(path==='admin/target.save'&&!params.dry_run)throw Object.assign(new Error('OS unavailable'),{code:'credential_store_unavailable'});};
+ load();await flush();await newDevice();$('device-password').value='DEVICE_SECRET';await submit();await $('change-apply').click();
+ assert(!findText($('change-error'),'button','改用凭据库密码并继续'));assert.equal($('vault-use-passphrase').hidden,true);
+ assert(!calls.some(c=>c.path==='admin/vault.setup'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_delete_operation_blocker_opens_exact_local_log_without_running_commands():
+    run_node(r"""
+(async()=>{
+ const selected=[];dashboard.selectOperation=async(id,label)=>selected.push({id,label});
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'localhost'}}];
+ customApi=(path)=>{if(path==='admin/target.delete')return {revision:'rev-1',plan_id:'p',blockers:[{kind:'exec',id:'operation-id',operation_id:'operation-id',view:'tasks',state:'running'}]};};
+ load();await flush();await findText($('device-list'),'button','删除设备').click();await findText($('change-summary'),'button','查看相关任务').click();
+ assert.equal(selected.length,1);assert.equal(selected[0].id,'operation-id');assert.equal($('change-dialog').open,false);
+ assert(!calls.some(c=>c.path==='admin/target.delete'&&!c.params.dry_run));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_unavailable_existing_system_vault_retries_unlock_without_reinitializing():
+    run_node(r"""
+(async()=>{
+ configState.vault={state:'unavailable',configured:true,backend:'dpapi',automatic_unlock:true};
+ customApi=(path)=>{if(path==='admin/vault.unlock'){configState.vault.state='ready';return configState.vault;}};
+ load();await flush();assert.equal($('vault-manage').textContent,'重试解锁');assert.equal($('vault-use-passphrase').hidden,true);
+ const managing=$('vault-manage').click();await flush();assert.equal($('vault-passphrase-field').hidden,true);
+ await $('vault-form').fire('submit');await managing;
+ assert.equal(calls.filter(c=>c.path==='admin/vault.unlock').length,1);assert(!calls.some(c=>c.path==='admin/vault.setup'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)

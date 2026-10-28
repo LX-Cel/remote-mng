@@ -14,6 +14,7 @@
  * devices use loopback addresses and unused ports, and no connection is opened.
  * Tokens and synthetic passwords remain in memory and are never printed.
  * Pass --headers-only to run just the eight-page responsive header regression.
+ * Pass --passphrase-vault to exercise explicit password protection and unlock.
  */
 
 const assert = require("node:assert/strict");
@@ -160,10 +161,20 @@ async function assertStableHeaders() {
 
 async function previewDevice() {
   await page.locator('#device-form button[type="submit"]:not(#device-test-saved)').click();
+  await page.locator('#change-dialog[open], #vault-dialog[open]').waitFor();
+  if (await page.locator('#vault-dialog').isVisible()) await finishVaultDialog();
   await page.locator("#change-dialog[open]").waitFor();
   check(await page.locator("#device-password").inputValue() === "", "Password input was not cleared after preview");
   const preview = await page.locator("#change-dialog").textContent();
   check(!containsPassword(preview), "A password appeared in the change preview");
+}
+
+async function finishVaultDialog() {
+  await page.locator('#vault-dialog[open]').waitFor();
+  if (await page.locator('#vault-passphrase').isVisible()) await page.locator('#vault-passphrase').fill(passwords[3]);
+  if (await page.locator('#vault-confirm').isVisible()) await page.locator('#vault-confirm').fill(passwords[3]);
+  await page.locator('#vault-submit').click();
+  await page.locator('#vault-dialog').waitFor({state:'hidden'});
 }
 
 async function applyChange() {
@@ -218,12 +229,14 @@ async function removeCreatedResources() {
     for (const name of names) {
       const state = await api("admin");
       if (state[field].some(item => item.name === name)) {
-        await api("admin/" + action, "POST", {name, expected_revision: state.revision, dry_run: false});
+        const preview = await api("admin/" + action, "POST", {name, expected_revision:state.revision, dry_run:true});
+        check(!preview.blockers?.length && !preview.closeable_sessions?.length, "Disposable device unexpectedly has active work");
+        await api("admin/" + action, "POST", {name, expected_revision: preview.revision, ...(preview.plan_id ? {plan_id:preview.plan_id} : {}), dry_run: false});
       }
     }
   }
   // The home was verified empty before mutation, so these are test credentials.
-  for (const item of (await api("admin")).credentials) await api("admin/credential.delete", "POST", {name: item.name});
+  for (const item of (await api("admin")).credentials) await api("admin/credential.delete", "POST", {name: item.reference || item.name});
 }
 
 async function main() {
@@ -278,7 +291,18 @@ async function main() {
   const ssh = "ux-ssh-" + suffix;
   const telnet = "ux-telnet-" + suffix;
   const operation = "ux-operation-" + suffix;
-  passwords.push("ui-smoke-first-" + crypto.randomBytes(16).toString("hex") + '-"中文', "ui-smoke-replace-" + crypto.randomBytes(16).toString("hex"), "ui-smoke-telnet-" + crypto.randomBytes(16).toString("hex"));
+  passwords.push("ui-smoke-first-" + crypto.randomBytes(16).toString("hex") + '-"中文', "ui-smoke-replace-" + crypto.randomBytes(16).toString("hex"), "ui-smoke-telnet-" + crypto.randomBytes(16).toString("hex"), "ui-smoke-vault-" + crypto.randomBytes(16).toString("hex"));
+
+  if (process.argv.includes('--passphrase-vault')) {
+    stage='explicit passphrase vault setup';
+    await navigate('settings');
+    await page.locator('#vault-use-passphrase').click();
+    await finishVaultDialog();
+    state=await api('admin');
+    check(state.vault.backend==='passphrase' && state.vault.state==='ready','Explicit passphrase setup did not select password protection');
+    await navigate('devices');
+    completed.push('explicit passphrase protection set up through settings');
+  }
 
   stage = "cancel password preview";
   await page.locator("#add-device").click();
@@ -303,7 +327,7 @@ async function main() {
   check(sent.password === passwords[0], "The password save did not use the supplied password");
   state = await api("admin");
   const firstRef = state.targets.find(item => item.name === ssh).config.password_ref;
-  check(firstRef && state.targets.find(item => item.name === ssh).authentication.state === "ready", "Saved device credentials are not ready");
+  check(firstRef?.startsWith('vault:') && state.targets.find(item => item.name === ssh).authentication.state === "ready", "Saved device credentials are not persistent and ready");
   await card(ssh).getByRole("button", {name: "测试连接", exact: true}).waitFor();
   await card(ssh).getByRole("button", {name: "打开终端", exact: true}).waitFor();
   check((await card(ssh).textContent()).includes("尚未测试"), "An untested device was not clearly labelled");
@@ -320,7 +344,7 @@ async function main() {
   stage = "edit with blank password";
   await card(ssh).getByRole("button", {name: "编辑", exact: true}).click();
   check(await page.locator("#device-password").inputValue() === "", "Editing exposed the saved password");
-  check((await page.locator("#device-password-status").textContent()).includes("可用"), "Current password availability was not explained");
+  check((await page.locator("#device-password-status").textContent()).includes("已加密保存"), "Saved password availability was not explained");
   await previewDevice();
   sent = await saveDevice(ssh);
   check(!Object.hasOwn(sent, "password"), "Blank password editing sent a replacement password");
@@ -335,7 +359,7 @@ async function main() {
   sent = await saveDevice(ssh);
   check(sent.password === passwords[1], "The replacement password was not submitted");
   state = await api("admin");
-  check(state.targets.find(item => item.name === ssh).config.password_ref === firstRef && state.credentials.length === 1, "Password replacement created another reference");
+  check(state.targets.find(item => item.name === ssh).config.password_ref !== firstRef && state.credentials.some(item=>item.reference === firstRef && item.retained), "Password replacement did not preserve the immutable previous credential for config recovery");
   await assertSafeState(expectedHome);
   completed.push("password replacement without exposure");
 
@@ -355,11 +379,53 @@ async function main() {
   state = await api("admin");
   const telnetConfig = state.targets.find(item => item.name === telnet).config;
   check(telnetConfig.login_steps.length === 2, "Telnet login did not save the two simple steps");
-  check(telnetConfig.login_steps[0].send === "telnet-user" && telnetConfig.login_steps[1].send_ref === telnetConfig.password_ref && !Object.hasOwn(telnetConfig.login_steps[1], "send"), "Telnet password was not represented by its temporary reference");
+  check(telnetConfig.login_steps[0].send === "telnet-user" && telnetConfig.login_steps[1].send_ref === telnetConfig.password_ref && !Object.hasOwn(telnetConfig.login_steps[1], "send"), "Telnet password was not represented by its saved reference");
   await card(telnet).getByRole("button", {name: "编辑", exact: true}).click();
   check(await page.locator("#telnet-login-mode").inputValue() === "user-password", "Telnet simple login did not reopen in the simple form");
   await page.locator("#close-device-editor").click();
   completed.push("Telnet simple login configuration");
+
+  stage = "quick password update and vault unlock";
+  await card(ssh).getByRole('button',{name:'更新密码',exact:true}).click();
+  await page.locator('#device-password-new').fill(passwords[0]);
+  await page.locator('#device-password-save').click();
+  await page.locator('#device-password-dialog').waitFor({state:'hidden'});
+  state = await api('admin');
+  check(state.targets.find(item=>item.name===ssh).config.password_ref.startsWith('vault:'), 'Quick password update did not retain persistent storage');
+  await navigate('settings');
+  await page.locator('#vault-lock').click();
+  await page.getByText('已保存的密码需要解锁',{exact:true}).waitFor();
+  state = await api('admin');
+  check(state.targets.every(item=>item.authentication.state==='locked'), 'Lock did not show all saved device passwords as locked');
+  await navigate('devices');
+  await card(ssh).getByRole('button',{name:'解锁密码',exact:true}).click();
+  await finishVaultDialog();
+  state = await api('admin');
+  check(state.targets.every(item=>item.authentication.state==='ready'), 'One vault unlock did not restore every device');
+  completed.push('small password editor and a single vault unlock restore all saved device credentials');
+
+  stage = "remember available legacy password without re-entry";
+  const legacy='ux-memory-'+suffix;
+  devices.push(legacy);
+  state = await api('admin');
+  await api('admin/target.save','POST',{name:legacy,mode:'create',config:{protocol:'ssh',host:'127.0.0.1',port:await unusedPort(),username:'smoke-user'},password:passwords[1],remember_password:false,dry_run:false,expected_revision:state.revision});
+  await page.locator('#refresh-admin').click();
+  await card(legacy).getByRole('button',{name:'记住 / 更新密码',exact:true}).click();
+  check(await page.locator('#device-password-new').inputValue()==='', 'Memory migration exposed its secret');
+  await page.locator('#device-password-save').click();
+  await page.locator('#device-password-dialog').waitFor({state:'hidden'});
+  state=await api('admin');
+  check(state.targets.find(item=>item.name===legacy).config.password_ref.startsWith('vault:'),'Available legacy password was not remembered');
+  completed.push('legacy in-memory password migrated with no password re-entry');
+
+  stage = "device deletion preview and single confirmation";
+  await card(legacy).locator('summary').filter({hasText:'更多'}).click();
+  await card(legacy).getByRole('button',{name:'删除设备',exact:true}).click();
+  await page.locator('#change-dialog[open]').waitFor();
+  check((await page.locator('#change-summary').textContent()).includes('历史'), 'Deletion did not explain history retention');
+  await applyChange();
+  await card(legacy).waitFor({state:'detached'});
+  completed.push('device deletion uses a previewed plan and keeps credential recovery versions');
 
   stage = "operation CRUD";
   await navigate("operations");
@@ -404,7 +470,7 @@ async function main() {
   await assertSafeState(expectedHome);
   check(!failures.length, "The browser reported a page error");
   check(!blocked.length, "The console attempted an unexpected network or remote action");
-  completed.push("no page errors, remote actions, or password persistence");
+  completed.push("no page errors, remote actions, or plaintext secrets in storage or exports");
 }
 
 (async () => {
@@ -424,6 +490,6 @@ async function main() {
   }
   // Playwright call logs may include input values or navigation URLs. Redact
   // both before exposing enough detail to diagnose a repeatable regression.
-  console.log(JSON.stringify({ok: !error, completed, ...(error ? {failedAt: stage, errorType: error.name, message: safeErrorMessage(error)} : {})}));
+  console.log(JSON.stringify({ok: !error, completed, ...(error ? {failedAt: stage, errorType: error.name, message: safeErrorMessage(error), ...(String(error.message).includes('ERR_UNSAFE_PORT') ? {uiPort:new URL(process.env.RMG_UI_URL).port} : {})} : {})}));
   process.exitCode = error ? 1 : 0;
 })();

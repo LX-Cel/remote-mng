@@ -171,14 +171,19 @@ async def test_inline_device_save_preserves_identity_guard_and_does_not_overwrit
         await mutate(admin, "target.save", name="lab", mode="create", config={"host": "other.invalid"}, password="replacement")
     assert exists.value.code == "target_exists"
     admin.manager.store.put({"id": "durable", "kind": "job_reference", "target": "lab", "job_id": "remote1", "state": "succeeded"})
-    with pytest.raises(RemoteError) as guarded:
-        await mutate(admin, "target.save", name="lab", mode="replace", config={"host": "other.invalid"}, password="replacement")
-    assert guarded.value.code == "target_in_use"
-    assert resolve_reference(reference) == "original"
-    assert admin.config.target("lab")["host"] == "lab.invalid"
-    # Repairing credentials keeps the route and existing durable queries intact.
+    generation = admin.manager.lifecycle.current("lab")
+    # Credential repair does not change the original target binding.
     changed = await mutate(admin, "target.save", name="lab", mode="replace", config=first["config"], password="replacement")
     assert changed["password_updated"] and resolve_reference(reference) == "replacement"
+    assert admin.manager.lifecycle.current("lab") == generation
+    # Finished history no longer blocks editing the connection identity.
+    await mutate(admin, "target.save", name="lab", mode="replace", config={"host": "other.invalid"}, password="replacement")
+    assert admin.config.target("lab")["host"] == "other.invalid"
+    with pytest.raises(RemoteError) as guarded:
+        await admin.manager.job_status("lab", "remote1")
+    assert guarded.value.code == "target_binding_changed"
+    assert admin.manager.store.get("durable")["target_generation"] == generation
+
 
 
 @pytest.mark.parametrize("password", ["", None, 123, "contains\x00nul", "x" * 65537],
@@ -294,34 +299,35 @@ async def test_identity_guard_covers_cli_import_and_history(administration):
     admin = administration
     await mutate(admin, "target.create", name="lab", config={"host": "lab.invalid"})
     admin.manager.store.put({"id": "durable", "kind": "job_reference", "target": "lab", "job_id": "remote1", "state": "succeeded"})
-    for attempt in (
-        lambda: admin.config.put("lab", {"host": "other.invalid"}),
-        lambda: admin.config.remove("lab"),
-        lambda: admin.config.patch("lab", {"host": "other.invalid"}, revision(admin), False),
-    ):
-        with pytest.raises(RemoteError) as active:
-            attempt()
-        assert active.value.code == "target_in_use"
-    document = await admin.call("config.export")
-    document["config"]["targets"]["lab"]["host"] = "other.invalid"
-    with pytest.raises(RemoteError) as active:
-        await mutate(admin, "config.import", config=document)
-    assert active.value.code == "target_in_use"
-    # Diagnostic settings and corrected credentials do not redirect old jobs.
+    generation = admin.manager.lifecycle.current("lab")
     await mutate(admin, "target.patch", name="lab", patch={"connect_timeout": 25})
-    assert admin.config.target("lab")["connect_timeout"] == 25
+    assert admin.manager.lifecycle.current("lab") == generation
+    admin.config.patch("lab", {"host": "other.invalid"}, revision(admin), False)
+    admin.config.put("lab", {"host": "third.invalid"})
+    document = await admin.call("config.export")
+    document["config"]["targets"]["lab"]["host"] = "fourth.invalid"
+    await mutate(admin, "config.import", config=document)
+    admin.config.remove("lab")
+    admin.config.put("lab", {"host": "lab.invalid"})
+    assert admin.manager.lifecycle.current("lab") != generation
+    with pytest.raises(RemoteError) as bound:
+        await admin.manager.job_status("lab", "remote1")
+    assert bound.value.code == "target_binding_changed"
+    assert admin.manager.store.get("durable")["state"] == "succeeded"
 
 
 async def test_opening_session_identity_guard(administration):
     admin = administration
     await mutate(admin, "target.create", name="lab", config={"host": "lab.invalid"})
     admin.manager.opening = 1
+    admin.manager.opening_targets["lab"] = 1
     try:
         with pytest.raises(RemoteError) as active:
             await mutate(admin, "target.patch", name="lab", patch={"host": "new.invalid"})
         assert active.value.code == "target_in_use"
     finally:
         admin.manager.opening = 0
+        admin.manager.opening_targets.clear()
 
 
 async def test_hostkey_probe_requires_independent_confirmation_and_can_connect(administration, ssh_target, tmp_path):

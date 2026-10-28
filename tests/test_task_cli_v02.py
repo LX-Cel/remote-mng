@@ -39,9 +39,15 @@ async def connected_cli(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-async def live_ssh_cli(connected_cli, ssh_target):  # noqa: F811
+async def live_ssh_cli(tmp_path, monkeypatch, ssh_target):  # noqa: F811
     target, remote = ssh_target
+    connected_cli = Manager(tmp_path / "state")
     connected_cli.config.put("lab", target)
+    InProcessClient.manager, InProcessClient.calls = connected_cli, []
+    monkeypatch.setattr(cli, "Client", InProcessClient)
+    # A task is bound to the device identity at creation, so register the real
+    # loopback endpoint first instead of replacing a placeholder afterwards.
+    await command("task", "create", "task-1", "--title", "Test task", "--target", "lab")
     try:
         yield connected_cli, remote
     finally:
@@ -49,6 +55,7 @@ async def live_ssh_cli(connected_cli, ssh_target):  # noqa: F811
         # here even when an assertion fails, so server teardown cannot hang.
         for id, session in list(connected_cli.sessions.items()):
             await connected_cli.session_close(id, session.token)
+        await connected_cli.close()
 
 
 @pytest.mark.parametrize("argv", [

@@ -76,7 +76,7 @@ async function preflight(){await $('test-run-form').fire('submit',{submitter:$('
 
 def run_node(script):
     source = HARNESS.replace("SCRIPT_PATH", json.dumps(str(SCRIPT))).replace("TERMINAL_PATH", json.dumps(str(TERMINAL))) + script
-    result = subprocess.run([NODE, "-e", source], capture_output=True, text=True, timeout=25)
+    result = subprocess.run([NODE, "-e", source], capture_output=True, text=True, encoding="utf-8", timeout=25)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -362,5 +362,18 @@ def test_explicit_pause_reason_is_readable_without_relabeling_unknown_reasons():
  await load();assert(allText($('test-devices')).includes('手动暂停'));assert(!allText($('test-devices')).includes('explicit_pause'));
  reason='vendor-specific-reason';ticks[0]();await flush();assert(allText($('test-devices')).includes('vendor-specific-reason'));
  assert(calls.every(call=>call.method==='GET'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+
+def test_select_test_event_loads_exact_run_without_starting_or_canceling_work():
+    run_node(r"""
+(async()=>{
+ await load();records.push({id:'run-blocking',target:'lab',test:'safe',state:'needs_attention',verdict:'unknown',resources:['board-1'],evidence:[]});
+ calls.length=0;document.emit('rmg:select-test',{id:'run-blocking'});await flush();
+ assert(calls.some(c=>c.path==='testing/runs/run-blocking'));
+ assert(calls.some(c=>c.path==='testing/runs/run-blocking/report'));
+ assert(!calls.some(c=>c.method==='POST'));assert.equal($('test-run-detail').hidden,false);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)

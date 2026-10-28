@@ -4,16 +4,16 @@
 
 ## 下载与安装
 
-**当前可下载：v0.9.5 预览版。** 选择对应系统的离线安装包，内含程序、依赖、Claude Code Skill 和远端 helper，安装时无需联网下载依赖。
+**当前可下载：v0.10.0 预览版。** 选择对应系统的离线安装包，内含程序、依赖、Claude Code Skill 和远端 helper，安装时无需联网下载依赖。
 
 | 使用环境 | 下载离线安装包 | 安装方式 |
 | --- | --- | --- |
-| Windows x86_64 | **[下载 Windows 安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.9.5/remote-mng-0.9.5-windows-x86_64-setup.exe)** | 双击安装 |
-| Linux / WSL x86_64（glibc 2.39 基线） | **[下载 Linux / WSL 安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.9.5/remote-mng-0.9.5-linux-x86_64-setup.run)** | 添加执行权限后运行，见[安装步骤](#一次安装之后用自然语言) |
+| Windows x86_64 | **[下载 Windows 安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.10.0/remote-mng-0.10.0-windows-x86_64-setup.exe)** | 双击安装 |
+| Linux / WSL x86_64（glibc 2.39 基线） | **[下载 Linux / WSL 安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.10.0/remote-mng-0.10.0-linux-x86_64-setup.run)** | 添加执行权限后运行，见[安装步骤](#一次安装之后用自然语言) |
 
-[查看所有版本和校验文件](https://github.com/LX-Cel/remote-mng/releases) · [查看 v0.9.5 发布说明](https://github.com/LX-Cel/remote-mng/releases/tag/v0.9.5)
+[查看所有版本和校验文件](https://github.com/LX-Cel/remote-mng/releases) · [查看 v0.10.0 发布说明](https://github.com/LX-Cel/remote-mng/releases/tag/v0.10.0)
 
-仓库目前为私有，下载前请登录有访问权限的 GitHub 账号。本版完善工作原理和实现框架说明，运行能力延续 v0.9.4，包括命令行启动、设备连接表单、手动传包与受管交互测试；真实浏览器 200% 缩放和当前受限 Windows 宿主下的自动更新仍待补验，见[平台和执行边界](#平台和执行边界)。
+仓库目前为私有，下载前请登录有访问权限的 GitHub 账号。本版简化设备删除并支持加密记住密码，保留命令行启动、设备连接表单、手动传包与受管交互测试；真实浏览器 200% 缩放和当前受限 Windows 宿主下的自动更新仍待补验，见[平台和执行边界](#平台和执行边界)。
 
 本次 Linux 安装包在 glibc 2.39 Linux/WSL 环境本机构建，发行元数据标记的 glibc 要求为 2.39；**不承诺 Ubuntu 22.04 兼容**。请先核对本机运行环境，不要仅凭“Linux x86_64”判断兼容。
 
@@ -23,7 +23,7 @@
 
 工具随包提供 Claude Code Skill，主入口是 `rmg` CLI。Skill 告诉 Agent 如何检查条件、记录步骤、保存任务 ID，以及如何处理断线和结果不明。MCP 保留为可选适配层，默认使用不需要配置 MCP。remote-mng 本身不内置模型，也不替代项目的构建脚本和业务验证规则。
 
-**v0.9.4 修复工作区栏的可见高度变化**：切换页面时回到完整工作区顶部，终端等长页面不再把顶部栏卷走 6 像素；保留 `rmg ui` 和设备连接表单。见 [0.9.4 发布说明](docs/releases/v0.9.4.md)。
+**v0.10.0 改善设备管理**：历史任务不再挡住删除；只剩普通终端时，可一次确认关闭并删除。密码默认可选择在本机加密记住，管理器重启后自动读取；没有可用系统密钥库的环境只需解锁一次整个凭据库。已有设备可直接“更新密码”，不用重填连接配置。见 [0.10.0 发布说明](docs/releases/v0.10.0.md)。
 
 “文件”页面让开发者自己传包，无需记住命令，也无需先与 Agent 对话。设备卡片上的“传文件”可直接进入对应设备；网页与 Agent 共用传输记录。功能及验证边界见 [0.9.2 发布说明](docs/releases/v0.9.2.md)。
 
@@ -66,8 +66,8 @@ rmg test simulator --directory ./ctp-simulator-lab
 从[页面开头的下载入口](#下载与安装)选择安装包，带入需要安装的电脑。Windows 双击 EXE；Linux / WSL 执行：
 
 ```sh
-chmod +x ./remote-mng-0.9.5-linux-x86_64-setup.run
-./remote-mng-0.9.5-linux-x86_64-setup.run
+chmod +x ./remote-mng-0.10.0-linux-x86_64-setup.run
+./remote-mng-0.10.0-linux-x86_64-setup.run
 ```
 
 安装器默认安装到个人目录、安装 Skill 并启动本地管理器，不需要管理员权限，并配置当前用户的命令入口。安装成功后会显示实际结果；遇到活动任务或配置冲突时说明原因。**离线更新同样只需带入并运行新版安装包**，已有任务和个人配置会保留。重新运行旧安装包不会获取新版。
@@ -83,7 +83,7 @@ chmod +x ./remote-mng-0.9.5-linux-x86_64-setup.run
 
 ### 配置设备并开始第一次任务
 
-可以先打开控制台，在“设备”添加 SSH/Telnet 连接，直接填写用户名和密码，或选择私钥/系统 SSH 密钥。点击“检查配置并测试”，核对摘要后确认“保存并测试连接”；也可选择“检查配置”，确认后只保存。之后在设备卡片测试连接、传文件或打开终端。密码仅在当前本地管理器内存中有效，重启后需要补填。Windows 双击安装目录的 `bin/Open remote-mng.cmd`，Linux / WSL 运行 `bin/open-console.sh`；详细流程见 [开发者控制台指南](docs/console.md)。
+可以先打开控制台，在“设备”添加 SSH/Telnet 连接，直接填写用户名和密码，或选择私钥/系统 SSH 密钥。点击“检查配置并测试”，核对摘要后确认“保存并测试连接”；也可选择“检查配置”，确认后只保存。之后在设备卡片测试连接、传文件或打开终端。默认勾选“在本机记住密码”，由系统密钥保护加密保存；选择仅本次使用时，密码才会在管理器重启后失效。Windows 双击安装目录的 `bin/Open remote-mng.cmd`，Linux / WSL 运行 `bin/open-console.sh`；详细流程见 [开发者控制台指南](docs/console.md)。
 
 安装完成后，在业务项目目录开启**新的 Claude Code 会话**，让它加载已安装的 Skill。个人 Skill 默认位于 `~/.claude/skills/remote-mng/`，设置了 `CLAUDE_CONFIG_DIR` 时使用该配置目录。它可供同一环境下的多个业务项目使用。Skill 加载机制见 [Claude Code 官方说明](https://code.claude.com/docs/en/skills)。
 
@@ -116,9 +116,11 @@ chmod +x ./remote-mng-0.9.5-linux-x86_64-setup.run
 - **测试**：配置设备与规则，选择参数并预检后提交；查看队列、结果证据和日志，取消或核实原测试，下载 JSON/JUnit 报告。
 - **终端**：管理专用前台模板，观察实时输出，接管输入、发送一次命令、Ctrl+C、按模板退出前台、调整尺寸或关闭连接。人工接管有租约，页面关闭或租约过期不会让 Agent 自动恢复输入，需明确归还控制权。
 - **常用操作**：独立入口管理经过确认的固定命令，运行前看清设备、命令和工作目录，运行后查看同一任务记录。
-- **设置**：查看程序与 Skill 的版本和更新方式，管理高级临时凭据、本地日志配额、配置导入导出与备份恢复。配置变更先核对摘要，可展开原始差异，并检查版本冲突。
+- **设置**：查看程序与 Skill 的版本和更新方式，管理加密凭据库、临时凭据、本地日志配额、配置导入导出与备份恢复。配置变更先核对摘要，可展开原始差异，并检查版本冲突。
 
-临时凭据只存在于本地管理器内存，重启后需要重新输入；导出只包含引用。已有会话、未结束任务或已记录远端作业会阻止设备身份被悄悄改指另一台设备，应为新设备创建新名称。常用操作运行前展示目标和命令，重复查询同一请求不会重新提交。
+删除设备会保留本地历史，完成的任务和已断开的会话不再阻挡删除。删除弹窗列出实际活动：普通终端可明确关闭后删除；没有可查询结果的普通未知操作可确认只移除配置、保留未知证据；运行中的任务、待核实的 helper 作业和持有资源的测试需先处理。旧记录绑定原设备身份，同名新建设备不会接收旧任务的远端请求。删除设备不会清理远端文件或假定远端程序已结束。
+
+密码可以在本机加密记住，也可以选择仅本次使用。设备配置、导出和审计只包含引用；已保存的密码可从设备卡片直接更新。常用操作运行前展示目标和命令，重复查询同一请求不会重新提交。
 
 详细流程与边界见 [开发者控制台指南](docs/console.md)。当前不提供团队账号、多人协作调度、完整终端模拟器或远程开放的管理后台。
 
@@ -204,6 +206,7 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 | 应用调度 | 连接生命周期、操作记录、会话控制权、任务步骤和 Shell 完成协议 | [core.py](src/remote_mng/core.py)、[taskbook.py](src/remote_mng/taskbook.py)、[session_shell.py](src/remote_mng/session_shell.py) |
 | 连接与传输 | AsyncSSH、telnetlib3；SSH/Telnet 终端、跳板/代理、SFTP/SCP 和文件级恢复 | [transports.py](src/remote_mng/transports.py)、[connection_routes.py](src/remote_mng/connection_routes.py)、[transfer_batch.py](src/remote_mng/transfer_batch.py) |
 | 配置与记录 | Pydantic 配置校验、JSON 配置文件、SQLite 状态和按字节游标读取的有界日志 | [config.py](src/remote_mng/config.py)、[store.py](src/remote_mng/store.py) |
+| 设备与凭据 | 设备身份隔离历史记录；删除前检查实际活动；AES-GCM 加密密码，系统密钥保护或一次主密码解锁 | [target_lifecycle.py](src/remote_mng/target_lifecycle.py)、[administration.py](src/remote_mng/administration.py)、[credentials.py](src/remote_mng/credentials.py)、[credential_storage.py](src/remote_mng/credential_storage.py) |
 | 开发者控制台 | HTML / CSS / JavaScript，由 `aiohttp` 提供页面与接口；直接管理设备、文件、任务和终端 | [dashboard.py](src/remote_mng/dashboard.py)、[console_management.py](src/remote_mng/console_management.py)、[console_files.py](src/remote_mng/console_files.py)、[页面资源](src/remote_mng/assets/dashboard) |
 | 交互测试 | 本地队列、资源占用、版本化测试定义、确定性解析和证据报告；回环模拟器用于验收 | [testing.py](src/remote_mng/testing.py)、[testing_evidence.py](src/remote_mng/testing_evidence.py)、[testing_simulator.py](src/remote_mng/testing_simulator.py) |
 | 远端作业 | Python 客户端调用 POSIX Shell helper；进程身份校验、持久记录和日志轮转 | [jobs.py](src/remote_mng/jobs.py)、[作业脚本](src/remote_mng/assets/job-helper-v1.sh)、[存储脚本](src/remote_mng/assets/job-storage-v1.sh) |
@@ -213,7 +216,7 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 
 **本地状态目录**保存设备和交互配置、SQLite 操作/任务/测试记录、日志及运行信息；**远端 helper 目录**保存受管作业的请求、进程身份、状态和输出。设备上的业务包和业务文件则由上传路径及部署脚本决定。
 
-同一个状态目录的 CLI、MCP 和网页共用记录；更换 `--home` 会进入另一套工作区。Windows 与 WSL 分别运行自己的管理器，不应共同写同一个数据库，也不会自动共享设备资源锁。临时密码仅驻留管理器内存，重启后需重新输入；配置导出只包含凭据引用。
+同一个状态目录的 CLI、MCP 和网页共用记录；更换 `--home` 会进入另一套工作区。Windows 与 WSL 分别运行自己的管理器，不应共同写同一个数据库，也不会自动共享设备资源锁。选择记住的密码存放在状态目录中的加密凭据库；Windows 使用当前用户 DPAPI，WSL 可通过 Windows 互操作调用 DPAPI，Linux 可用已解锁的 Secret Service 密钥库。缺少可用系统保护时，首次设置一个凭据库密码，以后每次管理器启动只解锁一次。解密密钥不会明文放在密文旁边；配置导出不包含密码。仅本次使用的临时密码仍随管理器退出失效。
 
 稳定 ID、日志游标和明确状态让 Agent 可以接着查询已有工作，减少丢失上下文后盲目重试；控制台让开发者看到同一执行过程。任务记录保留、连接在线、程序退出和业务成功分别判断，上传成功也不会自动触发部署。本地构建与业务健康检查仍由项目脚本和 Agent 负责安排。
 
@@ -227,7 +230,7 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 
 在线安装则按保存的正式或预览通道查询 GitHub，支持让 Agent 更新，或重跑在线脚本。活动前台、正在执行的操作、Skill 本地修改或兼容性不明会阻止切换；安装器不为了更新强行关闭它们。0.3 等旧版缺少安全更新协议，正在运行的旧管理器会明确阻碍迁移，先让 Agent 核对活动和作业 ID，在你允许普通前台断开后处理。详情见 [更新与恢复](docs/updates.md)。
 
-独立安装保留兼容版本供回退；受支持的 uv 在线更新在替换前缓存原程序和依赖，供恢复。更新不重新提交远端作业，也不批量更新设备 helper。失败后恢复旧版不等于升级成功；更新后新开 Claude Code 会话加载新版 Skill。**0.7 起支持的临时凭据引用需要兼容程序；配置含这些字段时会阻止回退到不认识它们的旧版本。** 先审查并恢复兼容配置，不会为回退自动删除你的设置。各版本实际验证范围见对应发布说明；本轮见 [0.9.5 发布说明](docs/releases/v0.9.5.md)。
+独立安装保留兼容版本供回退；受支持的 uv 在线更新在替换前缓存原程序和依赖，供恢复。更新不重新提交远端作业，也不批量更新设备 helper。失败后恢复旧版不等于升级成功；更新后新开 Claude Code 会话加载新版 Skill。**0.10.0 的设备身份记录和加密凭据库需要兼容程序；存在这些记录时会阻止回退到 0.10.0 之前，防止旧版本误用历史设备身份或丢失凭据能力。** 先审查并恢复兼容配置，不会为回退自动删除你的设置。各版本实际验证范围见对应发布说明；本轮见 [0.10.0 发布说明](docs/releases/v0.10.0.md)。
 
 个人部署规范可以保存在 `~/.claude/remote-mng/USER.md`，自定义 Claude 配置目录时跟随该目录。安装、升级和卸载都不修改这个文件；不要直接修改托管的 `skills/remote-mng` 目录。已存在的用户修改会被保护并报告冲突，不能靠强制覆盖跳过。
 
@@ -253,7 +256,7 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 | 管理远端长任务、日志和空间 | [helper 存储与维护](docs/helper-storage-v03.md) |
 | 查看更新状态、回退和失败恢复 | [更新指南](docs/updates.md) |
 | 在网页配置、管理和接管 | [开发者控制台指南](docs/console.md) |
-| 了解当前版本和验证边界 | [0.9.5 发布说明](docs/releases/v0.9.5.md) · [0.9.4 标题栏修复](docs/releases/v0.9.4.md) · [0.9.3 命令与表单改进](docs/releases/v0.9.3.md) |
+| 了解当前版本和验证边界 | [0.10.0 发布说明](docs/releases/v0.10.0.md) · [0.9.4 标题栏修复](docs/releases/v0.9.4.md) · [0.9.3 命令与表单改进](docs/releases/v0.9.3.md) |
 | 了解原理和历史演示 | [当前工作原理与实现框架](#工作原理与实现框架) · [交互原理演示](docs/explainer-v02.html) · [0.5 历史记录](docs/v05-validation.md) |
 
 版本命名的历史文档记录当时的范围，不代表新版验证已完成。Agent 的完整参数可从 `rmg schema --json` 和各命令的 `--help` 获取；`python -m remote_mng` 与 `rmg` 使用同一入口。
@@ -277,7 +280,7 @@ uv run --frozen python scripts/build_release.py
 uv run --frozen python scripts/smoke_release.py --build-result dist/release/build-result.json
 ```
 
-[发布流水线](.github/workflows/release.yml) 设置旧版升级/回退、离线安装、命令入口与独立更新进程等验证门槛。本轮文档核对与安装包的范围见 [v0.9.5 验证记录](docs/validation-architecture-20261028.md)；此前页面切换修复见 [v0.9.4 验证记录](docs/validation-topbar-20261027.md)，此前命令入口与表单验证见 [v0.9.3 验证记录](docs/validation-usability-20261027.md)，文件传输旅程见 [文件控制台验证记录](docs/validation-files-console-20261027.md)。历史版本结果不替代本版安装包验收，不能合并成“全部环境已通过”。真实 200% 缩放与当前受限 Windows 宿主下的自动更新仍待补验；构建平台和详细边界见 [0.9.5 发布说明](docs/releases/v0.9.5.md)。本地结果不替代 CI 状态，也不代表真实 CTP 已兼容。
+[发布流水线](.github/workflows/release.yml) 设置旧版升级/回退、离线安装、命令入口与独立更新进程等验证门槛。本轮设备删除、加密凭据与安装包的范围见 [v0.10.0 验证记录](docs/validation-device-usability-20261028.md)；此前页面切换修复见 [v0.9.4 验证记录](docs/validation-topbar-20261027.md)，此前命令入口与表单验证见 [v0.9.3 验证记录](docs/validation-usability-20261027.md)，文件传输旅程见 [文件控制台验证记录](docs/validation-files-console-20261027.md)。历史版本结果不替代本版安装包验收，不能合并成“全部环境已通过”。真实 200% 缩放与当前受限 Windows 宿主下的自动更新仍待补验；构建平台和详细边界见 [0.10.0 发布说明](docs/releases/v0.10.0.md)。本地结果不替代 CI 状态，也不代表真实 CTP 已兼容。
 
 ## 许可证
 

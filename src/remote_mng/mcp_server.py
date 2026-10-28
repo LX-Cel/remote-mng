@@ -245,9 +245,26 @@ def create_server(home: str | Path | None = None) -> Any:
         return await rpc("target.put", {"name": name, "config": config})
 
     @server.tool(annotations=mutate)
-    async def target_remove(name: str) -> dict[str, Any]:
-        """Remove a named target's local configuration. This does not uninstall remote software."""
-        return await rpc("target.remove", {"name": name})
+    async def target_remove(name: str, dry_run: bool = False, expected_revision: str | None = None,
+                            plan_id: str | None = None, close_sessions: bool = False,
+                            acknowledge_unknown: bool = False) -> dict[str, Any]:
+        """Remove local device configuration while preserving history and remote files.
+        Use dry_run to review blockers and a plan. Closing listed terminals or retaining
+        unknown outcomes requires that plan and explicit user authorization; it never
+        proves a remote process ended. Historical resources keep their original identity.
+        """
+        params = {"name": name}
+        if dry_run:
+            params["dry_run"] = True
+        if expected_revision is not None:
+            params["expected_revision"] = expected_revision
+        if plan_id is not None:
+            params["plan_id"] = plan_id
+        if close_sessions:
+            params["close_sessions"] = True
+        if acknowledge_unknown:
+            params["acknowledge_unknown"] = True
+        return await rpc("target.remove", params)
 
     @server.tool(annotations=read_only)
     async def target_check(target: str) -> dict[str, Any]:

@@ -64,10 +64,13 @@ class Manager:
         self.tasks = set()
         self.closing = False
         self.opening = 0
+        self.opening_targets = {}
         self.maintenance = False
         self.active_requests = 0
         from .taskbook import TaskBook
         self.taskbook = TaskBook(self)
+        from .target_lifecycle import TargetLifecycle
+        self.lifecycle = TargetLifecycle(self)
         self.step_tasks = {}
         self.control_observers = {}
         from .session_shell import ShellCommands
@@ -130,7 +133,7 @@ class Manager:
             raise RemoteError("developer_control_required", "Developer ownership is only granted by the local console")
         methods = {
             "target.list": self.target_list, "target.put": self.config.put,
-            "target.remove": self.config.remove, "target.check": self.target_check,
+            "target.remove": self.target_remove, "target.check": self.target_check,
             "target.inspect": self.target_inspect,
             "target.snapshot": self.config.snapshot, "target.patch": self.config.patch,
             "task.create": self.taskbook.create, "task.list": self.taskbook.list,
@@ -170,6 +173,17 @@ class Manager:
     def target_list(self):
         return [{"name": name, "config": config} for name, config in self.config.read().get("targets", {}).items()]
 
+    async def target_remove(self, name, dry_run=False, expected_revision=None, plan_id=None,
+                            close_sessions=False, acknowledge_unknown=False):
+        if any(type(value) is not bool for value in (dry_run, close_sessions, acknowledge_unknown)):
+            raise RemoteError("invalid_argument", "Deletion options must be boolean")
+        if not dry_run and expected_revision is None and not plan_id and not close_sessions and not acknowledge_unknown:
+            return self.config.remove(name)
+        revision = self.config._revision(self.config.read()) if expected_revision is None else expected_revision
+        return await self.lifecycle.delete({"name": name, "dry_run": dry_run,
+            "expected_revision": revision, "plan_id": plan_id, "close_sessions": close_sessions,
+            "acknowledge_unknown": acknowledge_unknown})
+
     async def target_inspect(self, target, directory=None):
         self.testing.guard_target(target, "target.inspect")
         from .diagnostics import inspect_target
@@ -207,6 +221,7 @@ class Manager:
 
     def new_operation(self, kind, target, **meta):
         id = uuid.uuid4().hex
+        self.lifecycle.current(target)
         revision = self.config._revision(self.config.read())
         return self.store.put({"id": id, "kind": kind, "target": target, "state": "running",
                                "config_revision": revision, "source": REQUEST_SOURCE.get(), **meta})
@@ -287,6 +302,7 @@ class Manager:
         return record
 
     async def session_open(self, target, command=None, profile=None, controller="agent", lease_seconds=None):
+        self.lifecycle.current(target)
         developer = self._validate_controller(controller)
         self.testing.guard_target(target, "session.open.developer" if developer else "session.open")
         lease = self._control_lease(30 if lease_seconds is None else lease_seconds) if developer else None
@@ -301,6 +317,7 @@ class Manager:
         if len(self.sessions) + self.opening >= 32:
             raise RemoteError("session_limit", "Close an existing session before opening another (limit 32)")
         self.opening += 1
+        self.opening_targets[target] = self.opening_targets.get(target, 0) + 1
         try:
             if self.testing.is_internal():
                 terminal = await transports.open_terminal(cfg, command=command, capture_bytes=True)
@@ -308,6 +325,9 @@ class Manager:
                 terminal = await transports.open_terminal(cfg, command=command)
         finally:
             self.opening -= 1
+            self.opening_targets[target] -= 1
+            if not self.opening_targets[target]:
+                del self.opening_targets[target]
         redactor = Redactor(target_secrets(cfg))
         record = self.new_operation("session", target, command=redactor.clean(command) if command else None,
                                     state_label=spec.get("name", "unclassified"), config_revision=opening_revision)
@@ -392,6 +412,7 @@ class Manager:
         session = self.sessions.get(id)
         if not session or self.store.get(id)["state"] != "open":
             raise RemoteError("session_disconnected", "The original terminal is no longer connected; open a new session")
+        self.lifecycle.current(self.store.get(id)["target"])
         if session.expire_control():
             self._record_control(session, "expired")
         return session
@@ -838,6 +859,7 @@ class Manager:
 
     def jobs(self, target):
         from .jobs import JobClient
+        self.lifecycle.current(target)
         return JobClient(self.config.target(target, "job"))
 
     async def job_install(self, target):
@@ -851,12 +873,15 @@ class Manager:
         return result
 
     async def job_cleanup(self, target, job_ids, apply=False, expected_plan=None):
+        for job_id in job_ids:
+            self.lifecycle.require_job(target, job_id)
         return {"target": target, **await self.jobs(target).cleanup(job_ids, apply, expected_plan)}
 
     async def job_start(self, target, command, cwd=None, env=None, job_id=None):
         self.testing.guard_target(target, "job.start")
         client = self.jobs(target)
         job_id = job_id or uuid.uuid4().hex
+        self.lifecycle.require_job(target, job_id)
         ref = self.new_operation("job_reference", target, job_id=job_id)
         try:
             result = await client.start(command, cwd=cwd, env=env, job_id=job_id)
@@ -870,9 +895,11 @@ class Manager:
                                "advice": "Query this job ID before deciding whether to submit again"}) from exc
 
     async def job_status(self, target, job_id):
+        generation = self.lifecycle.require_job(target, job_id)
         result = {"target": target, **await self.jobs(target).status(job_id)}
         for record in self.store.list("job_reference"):
-            if record.get("target") == target and record.get("job_id") == job_id:
+            if (record.get("target") == target and record.get("job_id") == job_id
+                    and record.get("target_generation") == generation):
                 self.store.update(record["id"], state=result.get("state", "unknown"), result=result, observed_at=time.time())
         return result
 
@@ -880,6 +907,7 @@ class Manager:
         return await self.jobs(target).list()
 
     async def job_logs(self, target, job_id, stream="stdout", offset=0, limit=65536):
+        self.lifecycle.require_job(target, job_id)
         cfg = self.config.target(target, "job")
         client = self.jobs(target)
         encoding = cfg.get("encoding", "utf-8")
@@ -940,6 +968,7 @@ class Manager:
                 "gap": first.get("gap", False) or offset > requested}
 
     async def job_cancel(self, target, job_id):
+        self.lifecycle.require_job(target, job_id)
         return await self.jobs(target).cancel(job_id)
 
     async def close(self):
