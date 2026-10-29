@@ -37,7 +37,11 @@ class FakeManager:
     def __init__(self):
         self.taskbook = FakeTaskBook()
         self.calls = []
-        self.store = SimpleNamespace(list=lambda kind: [{"target": "设备-one", "state": "ready", "checked_at": 123}])
+        self.store = SimpleNamespace(list=lambda kind: [{"target": "设备-one", "state": "ready", "checked_at": 123,
+                                                        **self.target_check_binding("设备-one")}])
+
+    def target_check_binding(self, target):
+        return {"target_generation": "fixture-generation", "target_config_fingerprint": "fixture-config"}
 
     def target_list(self):
         return [{"name": "设备-one", "config": {"protocol": "ssh", "host": "localhost", "port": 22,
@@ -289,7 +293,8 @@ async def test_cleanup_only_uses_jobs_owned_by_task_and_forwards_preview_token(d
 
 async def test_attention_includes_stage_evidence_without_remote_probe(dashboard):
     client, manager = dashboard
-    manager.store.list = lambda kind: [{"target": "设备-one", "checked_at": 456, "checks": [
+    manager.store.list = lambda kind: [{"target": "设备-one", "checked_at": 456,
+                                      **manager.target_check_binding("设备-one"), "checks": [
         {"state": "fail", "message": "Login prompt changed", "advice": "Inspect login_flow",
          "diagnostic": {"stage": "login_flow", "business_input": "not_sent"}}
     ]}] if kind == "target_inspection" else []

@@ -66,6 +66,8 @@
   let terminalOutput = null;
   let renderedDevices = "", renderedSessions = "", renderedTemplates = "";
   const pendingProfileTests = new Map();
+  const helperStates = new Map();
+  const helperPanels = new Map();
   const templateTargets = new Map();
   const viewNames = new Set(["overview", "devices", "tasks", "sessions", "operations", "testing", "files", "settings"]);
   const drafts = new Map();
@@ -162,7 +164,7 @@
       connection: ["已成功连接设备并完成认证。", "连接未通过，请查看失败阶段。"],
       posix_shell: ["已确认可执行标准 Shell 命令。", check.state === "not_checked" ? "此设备配置为菜单或应用终端，未发送 Shell 探测命令。" : "未确认标准 Shell 可用，请检查设备的终端类型和 Shell 配置。"],
       job_dependencies: ["后台长任务需要的 Linux 环境和命令已就绪。", "后台长任务的运行条件尚未满足。" + (check.missing_tools?.length ? " 缺少命令：" + check.missing_tools.join("、") : " 请检查 Linux /proc 与所需命令。")],
-      helper: ["后台任务组件已安装，协议检查通过。", check.message === "Durable-job helper is not installed" ? "未安装后台任务组件。需要断线后查询长任务时，可在下方安装。" : "未确认后台任务组件可用，请查看详情。"],
+      helper: ["后台任务组件已安装，协议检查通过。", check.message === "Durable-job helper is not installed" ? "未安装后台任务组件。需要断线后查询长任务时，可在设备卡片上安装。" : "未确认后台任务组件可用，请查看详情。"],
       helper_storage: ["后台任务日志存储检查通过。", "日志存储检查未通过，请查看详情。"],
       helper_directory: ["后台任务目录可写。", "目录未就绪，安装组件后可再次检查。"],
       directory: ["部署目录存在且可写。", "部署目录不存在或当前账号不可写，请检查路径与权限。"],
@@ -468,12 +470,227 @@
     }
   });
 
+  function helperIdentity(item) {
+    return typeof item?.target_generation === "string" && item.target_generation && typeof item?.target_config_fingerprint === "string" && item.target_config_fingerprint ? [item.target_generation, item.target_config_fingerprint] : null;
+  }
+  function helperIdentityMatches(left, right) {
+    const expected = helperIdentity(left), actual = helperIdentity(right);
+    return Boolean(expected && actual && expected[0] === actual[0] && expected[1] === actual[1]);
+  }
+  function helperBinding(item) {
+    const target = overview?.targets?.find((entry) => entry.name === item.name);
+    return stringify([item.config, helperIdentity(item), helperIdentity(target)]);
+  }
+  function helperState(item) {
+    const binding = helperBinding(item);
+    let state = helperStates.get(item.name);
+    if (!state || state.binding !== binding) {
+      state = {binding, status: "unchecked", pending: null, message: "普通终端和文件传输不需要 Helper。需要断线后继续运行后台长任务时再安装。"};
+      helperStates.set(item.name, state);
+    }
+    const target = overview?.targets?.find((entry) => entry.name === item.name && helperIdentityMatches(item, entry));
+    const stored = target?.storage;
+    if (!state.pending && !state.ignoreCache && stored?.checked_at && stored.checked_at > (state.checkedAt || 0)) {
+      state.checkedAt = stored.checked_at; state.cached = true; state.storage = null;
+      state.error = stored.error || null; state.title = "上次状态与存储检查";
+      state.detail = "这是保存的检查结果。需要确认当前状态时，点击“检查状态与存储”。";
+      if (stored.error) {
+        state.status = stored.error.code === "helper_not_installed" ? "missing" : "error";
+        state.message = helperProblem(stored.error);
+      } else if (stored.protocol === 1 && stored.supported === true && Number.isFinite(stored.free_bytes) && stored.free_bytes >= 0 && Number.isFinite(stored.used_bytes) && stored.used_bytes >= 0) {
+        state.storage = stored;
+        state.status = stored.storage_protocol !== 1 ? "outdated" : stored.space_ready === false ? "space_low" : "ready";
+        state.message = state.status === "ready" ? "上次检查确认 Helper 可读取，存储空间充足。" : state.status === "outdated" ? "上次检查的 Helper 版本较旧，请更新后再提交后台任务。" : "上次检查的可用空间不足，请释放空间后重新检查。";
+      } else { state.status = "unchecked"; state.message = "保存的检查结果不完整，请重新检查状态。"; }
+    }
+    const inspection = target?.inspection || target?.last_check;
+    const checkedAt = inspection?.checked_at || inspection?.observed_at || 0;
+    const check = inspection?.checks?.filter((entry) => entry.name === "helper").at(-1);
+    if (!state.pending && !state.ignoreCache && check && (checkedAt > (state.checkedAt || 0) || !state.localResult && !state.inspectionRead && !state.checkedAt)) {
+      state.inspectionRead = true; state.checkedAt = checkedAt; state.cached = true;
+      state.storage = null; state.error = null; state.title = ""; state.detail = "";
+      if (check.state === "pass") {
+        const storageCheck = inspection.checks?.find((entry) => entry.name === "helper_storage");
+        if (storageCheck?.protocol === 1 && storageCheck.supported === true && Number.isFinite(storageCheck.free_bytes) && Number.isFinite(storageCheck.used_bytes)) {
+          state.storage = storageCheck;
+          state.status = storageCheck.storage_protocol !== 1 ? "outdated" : storageCheck.state === "pass" ? "ready" : "space_low";
+        } else { state.status = storageCheck ? "outdated" : "unverified"; }
+        state.message = {ready: "上次连接检查确认 Helper 可用。点击“检查状态与存储”可重新核对。", space_low: "Helper 可读取，但上次检查的剩余空间不足。请释放空间后重新检查。", outdated: "Helper 已安装，但存储协议检查未通过。请更新后重新检查。", unverified: "Helper 脚本可读取，尚未完成存储检查。点击“检查状态与存储”可确认是否就绪。"}[state.status];
+      } else if (check.code === "helper_not_installed" || check.message === "Durable-job helper is not installed") {
+        state.status = "missing"; state.message = "尚未安装 Helper。安装后可保存后台长任务的状态和日志。";
+      } else if (check.state === "fail" || check.state === "warning") {
+        state.status = "error"; state.message = "上次检查未能确认 Helper 可用。请检查状态，查看具体原因。";
+      } else {
+        state.status = "unchecked"; state.message = "尚未取得 Helper 的检查结果。点击“检查状态与存储”可主动检查。";
+      }
+    }
+    return state;
+  }
+  function helperBytes(value) {
+    if (!Number.isFinite(value) || value < 0) return "未取得";
+    const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let unit = 0; while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+    return `${Number(value.toFixed(1))} ${units[unit]}`;
+  }
+  function helperProblem(error) {
+    const messages = {
+      helper_not_installed: "未找到可读取的 Helper。请核对安装目录与登录账号，再点击“安装 / 更新”。",
+      helper_path_conflict: "安装路径被其他文件或目录占用。请编辑设备的 Helper 目录，选择专用的可写目录；不要删除不明文件。",
+      helper_install_failed: "Helper 未能安装完成。请核对远端目录权限、可用空间和所需命令。",
+      helper_install_verification_failed: "脚本已传送，但安装结果未验证通过。请先检查状态，不要连续重复安装。",
+      helper_install_unverified: "脚本发布后未能读取，安装结果尚未确认。请核对安装目录与权限后重新检查状态。",
+      helper_upgrade_required: "Helper 版本较旧，请更新后重新检查。已有任务记录会保留。",
+      helper_protocol_error: "Helper 返回的状态不完整或不兼容。请核对远端 Shell 环境，必要时更新 Helper。",
+      helper_command_failed: "Helper 未能完成检查。请查看错误详情，核对远端目录与 Shell 环境。",
+      missing_dependency: "远端缺少运行 Helper 所需的命令。请先测试连接，查看缺少项。",
+      unsupported_host: "此设备的 Linux 环境不满足 Helper 的运行要求。普通终端和文件传输仍可使用。",
+      storage_unknown: "未能读取远端存储信息。请检查 Helper 目录是否存在且当前账号有访问权限。",
+      insufficient_space: "远端可用空间不足。请释放空间，或调整设备的后台任务存储设置后重新检查。",
+      manager_unreachable: "连接不到本机管理器。恢复连接后先检查 Helper 状态，确认上一操作结果。",
+      timeout: "等待超时，操作结果尚未确认。请先检查状态，不要连续重复安装。",
+      connection_timeout: "连接设备超时。请检查网络和设备地址，恢复后重新检查状态。",
+      config_conflict: "设备配置已变化，本次未开始安装。请刷新设备列表，核对地址和保存目录后重试。",
+      helper_binding_unverified: "未能核实结果对应的设备。请核对刷新后的设备信息，再重新检查。",
+      target_binding_changed: "设备配置已变化，旧检查结果已失效。请核对刷新后的地址和保存目录，再重新检查。",
+    };
+    const text = messages[error.code] || errorText(error);
+    return /[\u4e00-\u9fff]/.test(text) ? text : "操作未能完成。请检查连接，或展开“检查详情”查看错误原因。";
+  }
+  function updateHelperPanel(item) {
+    const state = helperState(item), panel = helperPanels.get(item.name);
+    if (!panel || panel.binding !== state.binding) return;
+    const labels = {unchecked: "尚未检查", missing: "未安装", unverified: "已安装 · 待检查", ready: "已安装 · 可用", space_low: "已安装 · 空间不足", outdated: "已安装 · 需要更新", error: "检查未通过"};
+    panel.badge.textContent = state.pending ? "处理中" : state.cached && state.status === "ready" ? "上次检查可用" : labels[state.status];
+    panel.badge.className = "badge " + (state.pending ? "" : state.status === "ready" ? "good" : ["error", "space_low", "outdated"].includes(state.status) ? "warn" : "");
+    panel.message.textContent = state.message;
+    panel.directory.textContent = "保存目录：" + (state.storage?.resolved_helper_dir || state.installResult?.resolved_helper_dir || item.config.helper_dir || "~/.local/share/remote-mng");
+    panel.feedback.hidden = !state.title;
+    panel.feedback.setAttribute("role", state.error ? "alert" : "status");
+    panel.feedback.className = "helper-feedback" + (state.error ? " error-message" : "");
+    panel.title.textContent = state.title || "";
+    panel.detail.textContent = state.detail || "";
+    panel.checked.textContent = state.checkedAt ? "检查于 " + timestamp(state.checkedAt) : "";
+    panel.install.textContent = state.pending === "install" ? "正在安装…" : state.pending === "verify" ? "正在验证…" : ["ready", "space_low", "outdated", "unverified"].includes(state.status) ? "更新 Helper" : state.status === "missing" ? "安装 Helper" : "安装 / 更新";
+    panel.check.textContent = state.pending === "health" ? "正在检查…" : "检查状态与存储";
+    for (const button of [panel.install, panel.check]) {
+      button.setAttribute("aria-disabled", String(Boolean(state.pending)));
+      if (state.pending) button.setAttribute("aria-busy", "true"); else button.removeAttribute("aria-busy");
+    }
+    panel.storage.replaceChildren(); panel.storage.hidden = !state.storage;
+    if (state.storage) {
+      for (const [label, value] of [["可用空间", state.storage.free_bytes], ["任务记录与日志占用", state.storage.used_bytes], ["单个日志上限", state.storage.max_log_bytes], ["至少保留空闲空间", state.storage.min_free_bytes]]) {
+        const fact = node("div"); fact.append(node("dt", label), node("dd", helperBytes(value))); panel.storage.append(fact);
+      }
+    }
+    const technical = state.error || state.storage;
+    panel.technical.hidden = !technical;
+    panel.raw.textContent = technical ? stringify(technical) : "";
+  }
+  function helperPanel(item) {
+    const state = helperState(item);
+    let panel = helperPanels.get(item.name);
+    if (!panel || panel.binding !== state.binding) {
+      const element = node("section", null, "device-helper-status");
+      element.setAttribute("aria-label", item.name + " 的后台任务 Helper");
+      element.setAttribute("data-helper-target", item.name);
+      const heading = node("div", null, "row-top"), badge = node("span", null, "badge");
+      heading.append(node("strong", "后台任务 · Helper"), badge);
+      const message = node("p", null, "small"), directory = node("p", null, "helper-directory");
+      const actions = node("div", null, "helper-actions");
+      const install = node("button", "安装 / 更新", "quiet"), check = node("button", "检查状态与存储", "quiet");
+      install.type = check.type = "button";
+      install.setAttribute("data-helper-action", "install"); check.setAttribute("data-helper-action", "health");
+      install.addEventListener("click", () => helperAction(item.name, "install"));
+      check.addEventListener("click", () => helperAction(item.name, "health"));
+      actions.append(install, check);
+      const feedback = node("div", null, "helper-feedback"), title = node("strong"), detail = node("p"), checked = node("p", null, "small");
+      feedback.setAttribute("aria-live", "polite"); feedback.append(title, detail);
+      const storage = node("dl", null, "helper-storage");
+      const technical = node("details", null, "helper-technical"), raw = node("pre");
+      technical.append(node("summary", "检查详情"), raw);
+      element.append(heading, message, directory, actions, feedback, storage, checked, technical);
+      panel = {binding: state.binding, element, badge, message, directory, install, check, feedback, title, detail, checked, storage, technical, raw};
+      helperPanels.set(item.name, panel);
+    }
+    updateHelperPanel(item); return panel.element;
+  }
+  async function helperAction(name, action) {
+    const item = admin?.targets?.find((target) => target.name === name);
+    if (!item || !dashboard.hasToken()) return;
+    const state = helperState(item); if (state.pending) return;
+    const revision = admin.revision;
+    const expected = {target_generation: item.target_generation, target_config_fingerprint: item.target_config_fingerprint};
+    const current = () => dashboard.hasToken() && helperStates.get(name) === state && admin?.targets?.some((target) => target.name === name && helperBinding(target) === state.binding);
+    const render = () => { if (current()) updateHelperPanel(item); };
+    interactionGeneration += 1;
+    state.pending = action === "install" ? "confirm" : "health";
+    if (action !== "install") { state.error = null; state.storage = null; state.title = "正在检查 Helper 状态与存储…"; state.detail = "正在连接这台设备，请稍候。"; }
+    render();
+    let installed = false;
+    try {
+      if (!helperIdentity(expected)) throw Object.assign(new Error("Target binding was not loaded"), {code: "helper_binding_unverified"});
+      if (action === "install") {
+        const accepted = await confirmAction(`向 ${name} 安装或更新 Helper？\n保存目录：${item.config.helper_dir || "~/.local/share/remote-mng"}\n用于断线后继续运行后台长任务并保存日志。现有任务记录会保留。`);
+        if (!accepted || !current()) return;
+        state.error = null; state.storage = null;
+        state.pending = "install"; state.title = "正在安装 Helper…"; state.detail = "正在传送并检查脚本，请勿重复提交。"; render();
+        const result = await dashboard.api("targets/" + encodeURIComponent(name) + "/helper/install", "POST", {expected_revision: revision, expected_target_generation: expected.target_generation});
+        if (!current()) return;
+        if (result.installed !== true) throw Object.assign(new Error("Install result was not confirmed"), {code: "helper_install_verification_failed"});
+        installed = true; state.installResult = result;
+        state.pending = "verify"; state.title = "安装完成，正在检查可用性…"; state.detail = "再次读取 Helper 和存储信息，确认安装结果。"; render();
+      }
+      const result = await dashboard.api("targets/" + encodeURIComponent(name) + "/health", "POST");
+      if (!current()) return;
+      if (!helperIdentity(result)) throw Object.assign(new Error("Helper response omitted target binding"), {code: "helper_binding_unverified"});
+      if (!helperIdentityMatches(expected, result)) throw Object.assign(new Error("Helper response belongs to a changed target"), {code: "target_binding_changed"});
+      if (result.protocol !== 1 || result.supported !== true || !Number.isFinite(result.free_bytes) || result.free_bytes < 0 || !Number.isFinite(result.used_bytes) || result.used_bytes < 0) throw Object.assign(new Error("Incomplete helper health result"), {code: "helper_protocol_error"});
+      state.localResult = true; state.cached = false; state.checkedAt = result.checked_at || Date.now() / 1000; state.storage = result;
+      state.ignoreCache = false;
+      const hasSpace = typeof result.space_ready === "boolean" ? result.space_ready : result.free_bytes >= (result.min_free_bytes || 0);
+      state.status = result.storage_protocol !== 1 ? "outdated" : hasSpace ? "ready" : "space_low";
+      state.title = installed ? "Helper 安装并验证成功" : "状态与存储检查完成";
+      state.detail = hasSpace ? "可以提交后台长任务。状态和日志保存在设备上。" : "可用空间低于保留要求，新后台任务会被阻止。请清理已结束任务的日志或释放空间后重试。";
+      state.message = hasSpace ? "后台长任务支持已就绪。断线后可按原任务编号查询结果。" : "Helper 可读取，但剩余空间不足。";
+      if (state.status === "outdated") { state.title = "Helper 需要更新"; state.message = "Helper 可读取，但不支持当前的日志存储协议。"; state.detail = "请更新 Helper 后重新检查，再提交新的后台任务。"; }
+    } catch (error) {
+      if (!current()) return;
+      if (["target_binding_changed", "helper_binding_unverified"].includes(error.code)) {
+        const invalidate = (entry, value) => {
+          value.localResult = true; value.ignoreCache = true; value.cached = false; value.status = "unchecked";
+          value.storage = null; value.installResult = null; value.checkedAt = 0;
+          value.title = error.code === "target_binding_changed" ? "配置已变化 · 等待重新检查" : "设备信息待核实";
+          value.message = helperProblem(error); value.detail = "未将本次返回结果用于确认 Helper 可用。不会自动重试远端操作。";
+          value.error = {code: error.code, message: error.message}; updateHelperPanel(entry);
+        };
+        state.pending = "refresh"; invalidate(item, state);
+        await dashboard.refreshOverview(); await refreshAdmin();
+        if (!dashboard.hasToken()) return;
+        const refreshed = admin?.targets?.find((entry) => entry.name === name);
+        if (!refreshed) return;
+        const replacement = helperState(refreshed);
+        if (replacement === state || !replacement.pending && !replacement.localResult) { replacement.pending = null; invalidate(refreshed, replacement); }
+        return;
+      }
+      state.localResult = true; state.cached = false; state.checkedAt = Date.now() / 1000; state.storage = null;
+      state.status = error.code === "helper_not_installed" ? "missing" : "error";
+      state.title = installed ? "安装后的检查未通过" : action === "install" ? "Helper 安装未完成" : "Helper 检查未完成";
+      state.message = helperProblem(error); state.detail = installed ? "安装步骤已返回，但尚未确认可以使用。请按提示核对后重新检查状态。" : "这次操作未确认成功。请按上方提示处理后重试。";
+      state.error = {code: error.code || "request_failed", message: error.message || String(error), ...(error.details ? {details: error.details} : {})};
+    } finally {
+      state.pending = null; render();
+    }
+  }
+
   function renderDevices() {
     const list = $("device-list");
     const query = ($("device-search")?.value || "").trim().toLowerCase();
     const protocol = $("device-protocol-filter")?.value || "all";
-    const signature = stringify([admin.targets, overview?.targets?.map((item) => [item.name, item.inspection, item.last_check]), query, protocol]);
-    if (signature === renderedDevices) return; renderedDevices = signature; list.replaceChildren();
+    const signature = stringify([admin.targets, overview?.targets?.map((item) => [item.name, item.target_generation, item.target_config_fingerprint, item.inspection, item.last_check, item.storage]), query, protocol]);
+    if (signature === renderedDevices) return;
+    const focused = [...helperPanels.entries()].map(([name, panel]) => ({name, panel, action: document.activeElement === panel.install ? "install" : document.activeElement === panel.check ? "check" : null})).find((entry) => entry.action);
+    renderedDevices = signature; list.replaceChildren();
+    for (const name of helperStates.keys()) if (!(admin.targets || []).some((item) => item.name === name)) { helperStates.delete(name); helperPanels.delete(name); }
     const devices = (admin.targets || []).filter((item) => (protocol === "all" || item.config.protocol === protocol) && [item.name, item.config.host, item.config.username, item.config.protocol].some((value) => String(value || "").toLowerCase().includes(query)));
     if ($("device-count")) $("device-count").textContent = `${devices.length} / ${admin.targets?.length || 0} 台`;
     if ($("device-list-empty")) $("device-list-empty").hidden = Boolean(admin.targets?.length);
@@ -496,16 +713,18 @@
       actions.append(actionButton("测试连接", () => testDevice(item.name), "primary"), actionButton("打开终端", () => prepareTerminal(item.name)), actionButton("传文件", () => document.dispatchEvent(new CustomEvent("rmg:files-target", {detail: item.name}))), actionButton("编辑", () => editDevice(item)));
       if (auth.state === "locked" || savedPassword?.locked) actions.append(actionButton("解锁密码", () => openVaultDialog("unlock")));
       if (!directTelnet && (passwordRef || auth.state === "missing" && !item.config.client_keys?.length)) actions.append(actionButton(savedPassword?.storage === "memory" && savedPassword.available ? "记住 / 更新密码" : "更新密码", () => openPasswordEditor(item)));
+      card.append(actions, helperPanel(item));
       const more = node("details", null, "device-more"); more.append(node("summary", "更多"));
       const extra = node("div", null, "actions");
-      extra.append(actionButton("后台任务支持", () => { selectDeviceContext(item.name); $("device-action-result").scrollIntoView({behavior: "smooth", block: "center"}); }), actionButton("复制配置", () => editDevice(item, true)), actionButton("删除设备", () => previewChange("target.delete", {name: item.name, expected_revision: admin.revision}, "删除设备 " + item.name, (result) => {
+      extra.append(actionButton("清理任务日志", () => { selectDeviceContext(item.name); const section = $("helper-maintenance"); if (section) { section.open = true; section.scrollIntoView({behavior: "smooth", block: "center"}); } }), actionButton("复制配置", () => editDevice(item, true)), actionButton("删除设备", () => previewChange("target.delete", {name: item.name, expected_revision: admin.revision}, "删除设备 " + item.name, (result) => {
         const completed = result.cleanup?.local_complete ? "设备已移除，本地连接和临时资源已清理。" : "设备已移除，历史记录已保留。";
         message("device-feedback", completed + (result.unknown_records?.length ? "远端状态未核实；未停止远端程序。" : "远端业务文件和服务未做改动。"));
         $("add-device").focus({preventScroll: true});
       }), "danger"));
       more.append(extra);
-      card.append(actions, more); list.append(card);
+      card.append(more); list.append(card);
     }
+    if (focused && helperPanels.get(focused.name) === focused.panel && list.contains(focused.panel.element)) focused.panel[focused.action].focus({preventScroll: true});
   }
   function updateDeviceContext() {
     const item = admin?.targets?.find((target) => target.name === $("manage-target").value);
@@ -516,6 +735,7 @@
     }
     if ($("manage-target-title")) $("manage-target-title").textContent = item ? "连接检查 · " + item.name : "连接检查与后台任务支持";
     if ($("manage-target-address")) $("manage-target-address").textContent = item ? `${item.config.protocol.toUpperCase()} · ${item.config.host}:${item.config.port || (item.config.protocol === "ssh" ? 22 : 23)}` : "添加设备后，可在这里检查连接和启用断线后可查询的后台任务。";
+    if ($("helper-locate")) $("helper-locate").disabled = !item;
   }
   function selectDeviceContext(name) { $("manage-target").value = name; updateDeviceContext(); }
   async function prepareTerminal(name) {
@@ -1016,16 +1236,14 @@
     });
     $("device-action-result").append(help, label, replaceLabel, trust);
   }));
-  $("helper-health").addEventListener("click", (event) => runButton(event.currentTarget, async () => {
-    const name = targetName(); const result = await dashboard.api("targets/" + encodeURIComponent(name) + "/health", "POST"); showResult("device-action-result", "Helper 存储 · " + name, result); await dashboard.refreshOverview();
-  }));
-  $("helper-install").addEventListener("click", (event) => runButton(event.currentTarget, async () => {
-    const name = targetName();
-    if (!await confirmAction(`向 ${name} 安装或更新随本工具提供的 Helper？会写入该设备配置的 Helper 目录。`)) return;
-    showResult("device-action-result", "正在安装后台任务组件 · " + name, "远端操作正在执行，请勿重复提交。");
-    const result = await dashboard.api("targets/" + encodeURIComponent(name) + "/helper/install", "POST");
-    showResult("device-action-result", (result.installed ? "后台任务组件已安装 · " : "后台任务组件安装结果 · ") + name, result); await dashboard.refreshOverview();
-  }));
+  function locateHelperCard() {
+    const name = $("manage-target").value;
+    if (!name) { showResult("device-action-result", "请先选择设备", "添加或选择一台设备后再操作 Helper。"); return; }
+    const panel = helperPanels.get(name);
+    panel?.element.scrollIntoView({behavior: "smooth", block: "center"});
+    panel?.check.focus({preventScroll: true});
+  }
+  $("helper-locate").addEventListener("click", locateHelperCard);
   $("helper-cleanup").addEventListener("click", (event) => runButton(event.currentTarget, async () => {
     const name = targetName(); const path = "targets/" + encodeURIComponent(name) + "/helper/cleanup";
     const jobIds = $("helper-job-ids").value.split(/[\s,]+/).filter(Boolean);
@@ -1447,7 +1665,7 @@
     sessionApi("sessions/" + encodeURIComponent(id) + "/release", {abandon: true}, true).catch(() => { /* Lease expiry also preserves human hold. */ });
   }
   window.addEventListener("pagehide", abandonSession);
-  function clearFormSecrets() { $("device-password").value = ""; $("credential-value").value = ""; pendingChange = null; }
+  function clearFormSecrets() { $("device-password").value = ""; $("credential-value").value = ""; pendingChange = null; helperStates.clear(); helperPanels.clear(); renderedDevices = ""; }
   window.addEventListener("pagehide", clearFormSecrets);
   $("logout").addEventListener("click", clearFormSecrets);
   $("logout").addEventListener("click", abandonSession, {capture: true});

@@ -105,11 +105,15 @@ case "$action" in
         emit storage_protocol 1
         emit log_rotation true
         emit cleanup true
+        emit resolved_helper_dir "$root"
+        emit helper_path "$self"
         ;;
     health)
         emit protocol 1
         emit supported true
         emit storage_protocol 1
+        emit resolved_helper_dir "$root"
+        emit helper_path "$self"
         storage_health
         ;;
     start)

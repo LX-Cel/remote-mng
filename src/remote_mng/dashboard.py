@@ -143,17 +143,29 @@ def install_dashboard(app, manager, ui_token, status_provider):
     async def overview(request):
         server = await _resolve(status_provider())
         targets = await _resolve(manager.target_list())
-        inspections = {item["target"]: item for item in manager.store.list("target_inspection")}
-        storage = {item["target"]: item for item in manager.store.list("storage_health")}
+        inspections = manager.store.list("target_inspection")
+        storage = manager.store.list("storage_health")
         visible_targets = []
         for target in targets:
             cfg = target.get("config", {})
+            try:
+                binding = manager.target_check_binding(target["name"])
+            except RemoteError:
+                # Deletion or an external edit can race a local refresh. Never
+                # attach old evidence to a device whose identity is unavailable.
+                binding = {}
+
+            def checked(records):
+                return next((item for item in records if binding and item.get("target") == target["name"]
+                             and all(item.get(key) == value for key, value in binding.items())), None)
+
             visible_targets.append({
                 "name": target["name"],
+                **binding,
                 **{key: cfg.get(key) for key in ("protocol", "host", "port")},
-                "inspection": inspections.get(target["name"]),
-                "storage": storage.get(target["name"]),
-                **{key: target[key] for key in ("inspection", "last_check", "observed_at") if key in target},
+                "inspection": checked(inspections),
+                "storage": checked(storage),
+                **{key: target[key] for key in ("last_check", "observed_at") if key in target},
             })
         tasks = (await _resolve(manager.taskbook.list()))[:100]
         operations = await _resolve(manager.operation_list())

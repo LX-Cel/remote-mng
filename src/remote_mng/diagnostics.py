@@ -58,6 +58,7 @@ async def local_doctor(home=None, claude_dir=None):
 
 
 async def inspect_target(manager, target, directory=None):
+    binding = manager.target_check_binding(target)
     cfg = manager.config.target(target, "check")
     redactor = Redactor(target_secrets(cfg))
     checks = []
@@ -181,7 +182,7 @@ async def inspect_target(manager, target, directory=None):
             checks.append(check("sftp", "not_checked", "No SSH file-transfer endpoint is configured"))
         checks.append(check("scp", "not_checked", "Legacy SCP transfer was not exercised by this read-only check"))
     state = "needs_attention" if any(c["state"] in {"fail", "warning"} for c in checks) else "ready"
-    result = {"target": target, "state": state, "checked_at": time.time(), "connection": connection,
+    result = {"target": target, **binding, "state": state, "checked_at": time.time(), "connection": connection,
               "checks": checks, "scope": "read_only_probe", "shell_declared": cfg.get("shell"),
               "job_ready": cfg.get("shell") == "posix"
                            and all(any(c["name"] == name and c["state"] == "pass" for c in checks)
@@ -189,6 +190,6 @@ async def inspect_target(manager, target, directory=None):
                            and not any(c["name"] in ("helper", "job_dependencies", "helper_storage", "posix_shell")
                                        and c["state"] in ("fail", "warning") for c in checks)}
     result = redactor.structured(result)
-    key = "inspection-" + hashlib.sha256(target.encode()).hexdigest()[:24]
+    key = "inspection-" + hashlib.sha256((target + ":" + binding["target_generation"]).encode()).hexdigest()[:24]
     manager.store.put({"id": key, "kind": "target_inspection", **result})
     return result

@@ -23,7 +23,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json helper install TARGET
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target inspect TARGET
 ```
 
-安装位置由目标 `helper_dir` 决定，默认 `~/.local/share/remote-mng`，选择私有、可写的持久存储目录。安装会检查目标能力并原子替换辅助脚本，保留现有作业记录。不要为错误结果自动安装系统包或更改服务器服务策略。
+安装位置由目标 `helper_dir` 决定，默认 `~/.local/share/remote-mng`，选择私有、可写的持久存储目录。安装会检查目标能力并原子替换辅助脚本，再验证正式路径可读取且协议正确，保留现有作业记录。安装后仍应复查存储与依赖，不能仅凭安装回包认定长任务已经可用。不要为错误结果自动安装系统包或更改服务器服务策略。
 
 ## 提交前确定稳定 ID
 
@@ -67,6 +67,8 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json operation list
 
 - `helper_not_installed`：工具确认辅助程序缺失、此次作业命令未执行。按上面的授权范围安装并复查后，可以用**相同** task ID、step ID、job ID 和参数继续；这是工具允许的确定拒绝恢复分支。
 - `helper_upgrade_required`：旧 helper 缺少日志配额协议，此次提交在业务执行前被拒绝。按已授权范围重新 `helper install` 后，可保持相同 task/step/job ID 与参数继续。旧作业仍可查询、读取和取消。
+- `helper_path_conflict`：正式脚本路径被目录或特殊文件占用。先核对返回的路径及内容归属，不自动删除冲突数据；按用户确认的目录调整配置后再安装。
+- `helper_install_unverified`：安装后的正式路径未通过验证。先检查路径、登录账号与权限，再执行 `helper health` / `target inspect`；这不证明此前业务任务未执行，不因此重放已有任务。
 - `job_id_conflict`：该 ID 已对应不同请求。不能把旧作业的结果当成本次成功，也不能接管或取消旧作业。先核对记录；确属新的工作时使用新的步骤与作业 ID，保留冲突记录。
 - `unknown`、超时、断线或响应丢失：只能用原 ID 查询状态和日志，不能反复执行原 `job start` 或 `task invoke`。同一 step 的重复返回可能只是原来的未知记录，并不是新尝试。
 - `job_not_found`：仅表示查询不到记录，不等于未执行；按上文检查目标与存储，不能套用 `helper_not_installed` 的重试规则。

@@ -1,0 +1,381 @@
+"""Execute the shipped device UI through helper operation feedback journeys."""
+import pytest
+
+from test_console_usability_frontend import NODE, run_node as run_console_node
+
+
+pytestmark = pytest.mark.skipif(not NODE, reason="Node is required for helper card interaction checks")
+
+
+def run_node(script):
+    run_console_node(r"""
+function findHelperAction(node,action){if(node.getAttribute('data-helper-action')===action)return node;for(const child of node.children){const result=findHelperAction(child,action);if(result)return result;}}
+function helperTarget(name,extra={}){return {name,target_generation:name+'-generation',target_config_fingerprint:name+'-fingerprint',...extra};}
+function helperHealth(name,extra){return {...helperTarget(name),...extra};}
+async function initializeHelperCards(){configState.targets=configState.targets.map(item=>({...helperTarget(item.name),...item}));load();await flush();await document.emit('rmg:overview',{targets:configState.targets.map(item=>({name:item.name,target_generation:item.target_generation,target_config_fingerprint:item.target_config_fingerprint})),sessions:[]});await flush();}
+
+""" + script)
+
+
+def test_helper_storage_pending_has_local_feedback_before_response():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1',helper_dir:'~/.local/share/remote-mng'},authentication:{state:'ready'}}];
+ let resolveHealth;
+ customApi=path=>path==='targets/lab/health'?new Promise(resolve=>{resolveHealth=resolve;}):undefined;
+ await initializeHelperCards();
+ const pending=findText($('device-list'),'button','检查状态与存储').click();await flush();
+ assert(textTree($('device-list')).includes('正在检查'),'Storage check must show progress on the device card before the network responds');
+ resolveHealth(helperHealth('lab',{protocol:1,supported:true,storage_protocol:1,free_bytes:1048576,used_bytes:2048,helper_dir:'~/.local/share/remote-mng',min_free_bytes:1024,max_log_bytes:16777216,space_ready:true}));
+ await pending;await flush();
+ assert(textTree($('device-list')).includes('可用空间'));
+ assert(textTree($('device-list')).includes('1 MiB'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_helper_install_and_storage_error_cannot_leave_success_message():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1'},authentication:{state:'ready'}}];
+ confirmValue=true;
+ customApi=path=>{
+   if(path==='targets/lab/helper/install')return {installed:true,helper_dir:'~/.local/share/remote-mng',protocol:1};
+   if(path==='targets/lab/health')throw Object.assign(new Error('No readable helper; no job command was executed'),{code:'helper_not_installed'});
+ };
+ await initializeHelperCards();await findHelperAction($('device-list'),'install').click();await flush();
+ const visible=textTree($('device-list'));
+ assert(visible.includes('安装后的检查未通过'),'Install response alone must not promise a working helper');
+ assert(visible.includes('未找到可读取的 Helper'));
+ assert(!visible.includes('已安装 · 可用'));
+ assert.equal(notices.length,0,'Helper errors belong beside the device, not in an unrelated global banner');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_helper_controls_are_visible_on_each_card_without_automatic_remote_calls():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1'},authentication:{state:'ready'}}];
+ await initializeHelperCards();
+ const card=$('device-list').children[0];
+ const panel=card.children.find(n=>n.className==='device-helper-status');assert(panel);
+ assert(!panel.hidden&&panel.tagName==='section');
+ assert(textTree(panel).includes('尚未检查'));
+ assert(findText(panel,'button','安装 / 更新'));
+ assert(findText(panel,'button','检查状态与存储'));
+ assert.equal(calls.filter(c=>c.path.startsWith('targets/')).length,0,'Rendering a list must not connect to or install on devices');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_helper_failure_then_install_success_replaces_only_its_own_feedback():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1'},authentication:{state:'ready'}}];
+ let installed=false;confirmValue=true;
+ customApi=path=>{
+   if(path==='targets/lab/helper/install'){installed=true;return {installed:true,verified:true,resolved_helper_dir:'/home/test/.local/share/remote-mng'};}
+   if(path==='targets/lab/health'){
+     if(!installed)throw Object.assign(new Error('No readable helper; no job command was executed'),{code:'helper_not_installed'});
+     return helperHealth('lab',{protocol:1,supported:true,storage_protocol:1,free_bytes:1048576,used_bytes:2048,resolved_helper_dir:'/home/test/.local/share/remote-mng',space_ready:true});
+   }
+ };
+ await initializeHelperCards();await findText($('device-list'),'button','检查状态与存储').click();
+ assert(textTree($('device-list')).includes('未找到可读取的 Helper'));
+ assert.equal(notices.length,0);
+ notices.push('Unrelated operation failure');
+ await findHelperAction($('device-list'),'install').click();await flush();
+ const visible=textTree($('device-list'));
+ assert(visible.includes('Helper 安装并验证成功'));assert(visible.includes('已安装 · 可用'));
+ assert(!visible.includes('未找到可读取的 Helper'));assert(!visible.includes('No readable helper'));
+ assert(visible.includes('/home/test/.local/share/remote-mng'));
+ assert.deepEqual(notices,['Unrelated operation failure'],'Helper must not clear unrelated global errors');
+ assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,2,'Installation requires a fresh health readback');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_helper_pending_survives_refresh_keeps_focus_and_rejects_duplicate_clicks():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1'},authentication:{state:'ready'}}];
+ let complete;
+ customApi=path=>path==='targets/lab/health'?new Promise(resolve=>{complete=resolve;}):undefined;
+ await initializeHelperCards();
+ const button=findText($('device-list'),'button','检查状态与存储');button.focus();
+ const pending=button.click();await flush();
+ await document.emit('rmg:overview',{targets:[helperTarget('lab',{inspection:{checked_at:2,checks:[]}})],sessions:[]});await flush();
+ const retained=findText($('device-list'),'button','正在检查…');
+ assert.equal(retained,button,'Refresh should retain the exact helper controls');
+ assert.equal(document.activeElement,button);
+ assert.equal(button.getAttribute('aria-disabled'),'true');
+ await button.click();await findHelperAction($('device-list'),'install').click();
+ assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,1);
+ complete(helperHealth('lab',{protocol:1,supported:true,storage_protocol:1,free_bytes:20000000,used_bytes:1000,space_ready:true}));
+ await pending;assert.equal(button.getAttribute('aria-disabled'),'false');
+ assert.equal(document.activeElement,button);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_helper_results_stay_with_original_target_and_changed_config_discards_old_response():
+    run_node(r"""
+(async()=>{
+ configState.targets=['one','two'].map(name=>({name,config:{protocol:'ssh',host:name+'.test'},authentication:{state:'ready'}}));
+ let complete;
+ customApi=path=>path==='targets/one/health'?new Promise(resolve=>{complete=resolve;}):undefined;
+ await initializeHelperCards();
+ const pending=findText($('device-list').children[0],'button','检查状态与存储').click();await flush();
+ $('manage-target').value='two';await $('manage-target').fire('change');
+ complete(helperHealth('one',{protocol:1,supported:true,storage_protocol:1,free_bytes:1000,used_bytes:1,space_ready:false}));await pending;
+ assert(textTree($('device-list').children[0]).includes('已安装 · 空间不足'));
+ assert(textTree($('device-list').children[1]).includes('尚未检查'));
+ const retry=findText($('device-list').children[0],'button','检查状态与存储').click();await flush();
+ configState.targets[0].config.host='replacement.test';
+ await document.emit('rmg:navigate','devices');await flush();
+ complete(helperHealth('one',{protocol:1,supported:true,storage_protocol:1,free_bytes:100000,used_bytes:100,space_ready:true}));await retry;
+ assert(textTree($('device-list').children[0]).includes('尚未检查'));
+ assert(!textTree($('device-list').children[0]).includes('已安装 · 可用'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_helper_conflict_error_is_actionable_and_does_not_run_health():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1'},authentication:{state:'ready'}}];confirmValue=true;
+ customApi=path=>{if(path==='targets/lab/helper/install')throw Object.assign(new Error('Helper script path is occupied by a directory'),{code:'helper_path_conflict'});};
+ await initializeHelperCards();await findHelperAction($('device-list'),'install').click();
+ const visible=textTree($('device-list'));
+ assert(visible.includes('安装路径被其他文件或目录占用'));
+ assert(visible.includes('不要删除不明文件'));assert(visible.includes('Helper 安装未完成'));
+ assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_helper_cached_storage_refresh_replaces_prior_success_with_failure():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1'},authentication:{state:'ready'}}];
+ await initializeHelperCards();
+ const target=helperTarget('lab');
+ await document.emit('rmg:overview',{targets:[{...target,storage:{checked_at:10,state:'ready',available:true,protocol:1,supported:true,storage_protocol:1,free_bytes:1073741824,used_bytes:4096,space_ready:true,resolved_helper_dir:'/home/test/jobs'}}],sessions:[]});await flush();
+ let visible=textTree($('device-list'));
+ assert(visible.includes('上次检查可用'));assert(visible.includes('1 GiB'));assert(visible.includes('/home/test/jobs'));
+ await document.emit('rmg:overview',{targets:[{...target,storage:{checked_at:20,state:'error',available:false,error:{code:'helper_not_installed',message:'No readable helper'}}}],sessions:[]});await flush();
+ visible=textTree($('device-list'));
+ assert(visible.includes('未找到可读取的 Helper'),'A newer failed storage check must replace prior success');
+ assert(!visible.includes('上次检查可用'));assert(!visible.includes('1 GiB'));
+ assert.equal(calls.filter(c=>c.path.startsWith('targets/')).length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_helper_same_name_recreated_target_discards_pending_result():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1'},authentication:{state:'ready'}}];
+ let complete;
+ customApi=path=>path==='targets/lab/health'?new Promise(resolve=>{complete=resolve;}):undefined;
+ await initializeHelperCards();
+ await document.emit('rmg:overview',{targets:[{name:'lab',target_generation:'original',target_config_fingerprint:'same-config'}],sessions:[]});await flush();
+ const pending=findHelperAction($('device-list'),'health').click();await flush();
+ await document.emit('rmg:overview',{targets:[{name:'lab',target_generation:'replacement',target_config_fingerprint:'same-config'}],sessions:[]});await flush();
+ complete({protocol:1,supported:true,storage_protocol:1,free_bytes:9999999,used_bytes:100,space_ready:true});await pending;
+ assert(textTree($('device-list')).includes('尚未检查'));
+ assert(!textTree($('device-list')).includes('已安装 · 可用'),'A recreated target must never inherit an old request result');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_helper_install_captures_revision_before_confirmation():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1'},authentication:{state:'ready'}}];
+ let confirm;
+ dashboard.confirm=()=>new Promise(resolve=>{confirm=resolve;});
+ customApi=path=>{if(path==='targets/lab/helper/install')throw Object.assign(new Error('Configuration has changed'),{code:'config_conflict'});};
+ await initializeHelperCards();
+ const pending=findHelperAction($('device-list'),'install').click();await flush();
+ configState.revision='new-revision';await document.emit('rmg:navigate','devices');await flush();
+ confirm(true);await pending;
+ const request=calls.find(c=>c.path==='targets/lab/helper/install');
+ assert.equal(request.params.expected_revision,'rev-1','The server must reject changes made while confirmation was open');
+ assert(textTree($('device-list')).includes('配置已变化'));
+ assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_helper_connection_check_reports_low_space_instead_of_reinstall_advice():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1'},authentication:{state:'ready'}}];
+ await initializeHelperCards();
+ await document.emit('rmg:overview',{targets:[helperTarget('lab',{inspection:{checked_at:10,checks:[
+  {name:'helper',state:'pass',protocol:1},
+  {name:'helper_storage',state:'warning',protocol:1,supported:true,storage_protocol:1,free_bytes:1024,used_bytes:4096,min_free_bytes:8388608,space_ready:false}
+ ]}})],sessions:[]});await flush();
+ const visible=textTree($('device-list'));
+ assert(visible.includes('已安装 · 空间不足'));
+ assert(visible.includes('1 KiB'));assert(!visible.includes('需要更新'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_helper_connection_check_later_failure_overrides_initial_protocol_pass():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1'},authentication:{state:'ready'}}];
+ await initializeHelperCards();
+ await document.emit('rmg:overview',{targets:[helperTarget('lab',{inspection:{checked_at:10,checks:[
+  {name:'helper',state:'pass',protocol:1},
+  {name:'helper',state:'warning',message:'Installed helper could not confirm support'}
+ ]}})],sessions:[]});await flush();
+ const visible=textTree($('device-list'));
+ assert(visible.includes('检查未通过'));
+ assert(!visible.includes('上次检查可用'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_helper_parallel_devices_keep_independent_pending_and_results():
+    run_node(r"""
+(async()=>{
+ configState.targets=['one','two'].map(name=>({name,config:{protocol:'ssh',host:name+'.test'},authentication:{state:'ready'}}));
+ const completed={};
+ customApi=path=>path.endsWith('/health')?new Promise(resolve=>{completed[path]=resolve;}):undefined;
+ await initializeHelperCards();
+ const first=findHelperAction($('device-list').children[0],'health').click();
+ const second=findHelperAction($('device-list').children[1],'health').click();await flush();
+ assert.equal(calls.filter(c=>c.path.endsWith('/health')).length,2);
+ completed['targets/two/health'](helperHealth('two',{protocol:1,supported:true,storage_protocol:1,free_bytes:2000,used_bytes:1,space_ready:true}));await second;
+ assert.equal(findHelperAction($('device-list').children[0],'health').getAttribute('aria-disabled'),'true');
+ assert(textTree($('device-list').children[1]).includes('已安装 · 可用'));
+ completed['targets/one/health'](helperHealth('one',{protocol:1,supported:true,storage_protocol:0,free_bytes:1000,used_bytes:1,space_ready:true}));await first;
+ assert(textTree($('device-list').children[0]).includes('Helper 需要更新'));
+ assert(!textTree($('device-list').children[0]).includes('可以提交后台长任务'));
+ assert(textTree($('device-list').children[1]).includes('已安装 · 可用'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_canceling_helper_install_preserves_previous_problem_and_sends_nothing():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1'},authentication:{state:'ready'}}];
+ customApi=path=>{if(path==='targets/lab/health')throw Object.assign(new Error('No readable helper'),{code:'helper_not_installed'});};
+ await initializeHelperCards();await findHelperAction($('device-list'),'health').click();
+ const previous=textTree($('device-list'));
+ confirmValue=false;await findHelperAction($('device-list'),'install').click();
+ assert.equal(textTree($('device-list')),previous);
+ assert.equal(findHelperAction($('device-list'),'install').getAttribute('aria-disabled'),'false');
+ assert.equal(calls.filter(c=>c.path==='targets/lab/helper/install').length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_helper_malformed_health_cannot_be_reported_as_ready():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1'},authentication:{state:'ready'}}];
+ customApi=path=>path==='targets/lab/health'?helperHealth('lab',{protocol:1,supported:true,storage_protocol:1,free_bytes:'unknown',used_bytes:0,space_ready:true}):undefined;
+ await initializeHelperCards();await findHelperAction($('device-list'),'health').click();
+ const visible=textTree($('device-list'));
+ assert(visible.includes('Helper 返回的状态不完整或不兼容'));
+ assert(!visible.includes('已安装 · 可用'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+@pytest.mark.parametrize("install_first", [False, True])
+def test_helper_response_cannot_verify_a_different_target_before_browser_refresh(install_first):
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'original.test'},authentication:{state:'ready'}}];
+ const original={name:'lab',target_generation:'original',target_config_fingerprint:'old-config'};
+ const replacement={name:'lab',target_generation:'replacement',target_config_fingerprint:'new-config'};
+ let refreshes=0;confirmValue=true;
+ dashboard.refreshOverview=async()=>{refreshes++;configState.targets[0].config.host='replacement.test';Object.assign(configState.targets[0],replacement);await document.emit('rmg:overview',{targets:[replacement],sessions:[]});};
+ customApi=path=>path==='targets/lab/health'?{...replacement,protocol:1,supported:true,storage_protocol:1,free_bytes:20000000,used_bytes:100,space_ready:true}:path==='targets/lab/helper/install'?{installed:true,verified:true}:undefined;
+ Object.assign(configState.targets[0],original);await initializeHelperCards();await document.emit('rmg:overview',{targets:[original],sessions:[]});await flush();
+ await findHelperAction($('device-list'),ACTION).click();await flush();
+ const visible=textTree($('device-list'));
+ assert(!visible.includes('已安装 · 可用'),'A response for a different target must not verify the old card');
+ assert(!visible.includes('安装并验证成功'));assert(!visible.includes('20000000'));
+ assert(visible.includes('配置已变化'));assert(visible.includes('重新检查'));
+ assert(refreshes>0,'Refresh local configuration after detecting a changed binding');
+ assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,1,'Do not silently retry against another device');
+ if(ACTION==='install')assert.equal(calls.find(c=>c.path==='targets/lab/helper/install').params.expected_target_generation,'original');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""".replace("ACTION", "'install'" if install_first else "'health'"))
+
+
+def test_helper_health_without_binding_is_not_verified():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'original.test'},authentication:{state:'ready'}}];
+ customApi=path=>path==='targets/lab/health'?{protocol:1,supported:true,storage_protocol:1,free_bytes:20000000,used_bytes:100,space_ready:true}:undefined;
+ await initializeHelperCards();await document.emit('rmg:overview',{targets:[{name:'lab',target_generation:'original',target_config_fingerprint:'old-config'}],sessions:[]});await flush();
+ await findHelperAction($('device-list'),'health').click();await flush();
+ const visible=textTree($('device-list'));
+ assert(!visible.includes('已安装 · 可用'));assert(visible.includes('未能核实结果对应的设备'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_helper_new_overview_cache_cannot_verify_old_admin_address():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{...helperTarget('lab'),config:{protocol:'ssh',host:'original.test'},authentication:{state:'ready'}}];
+ await initializeHelperCards();
+ await document.emit('rmg:overview',{targets:[{name:'lab',target_generation:'replacement',target_config_fingerprint:'new-config',storage:{checked_at:100,protocol:1,supported:true,storage_protocol:1,free_bytes:20000000,used_bytes:100,space_ready:true}}],sessions:[]});await flush();
+ const visible=textTree($('device-list'));
+ assert(visible.includes('original.test'));assert(visible.includes('尚未检查'));
+ assert(!visible.includes('上次检查可用'));assert(!visible.includes('20000000'));
+ assert.equal(calls.filter(c=>c.path.startsWith('targets/')).length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_helper_retry_after_binding_refresh_requires_new_explicit_check():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{...helperTarget('lab'),config:{protocol:'ssh',host:'original.test'},authentication:{state:'ready'}}];
+ const replacement={name:'lab',target_generation:'replacement',target_config_fingerprint:'new-config'};
+ const health={...replacement,protocol:1,supported:true,storage_protocol:1,free_bytes:20000000,used_bytes:100,space_ready:true};
+ dashboard.refreshOverview=async()=>{
+  Object.assign(configState.targets[0],replacement);configState.targets[0].config.host='replacement.test';
+  await document.emit('rmg:overview',{targets:[{...replacement,storage:{...health,checked_at:Date.now()/1000+1}}],sessions:[]});
+ };
+ customApi=path=>path==='targets/lab/health'?health:undefined;
+ await initializeHelperCards();await findHelperAction($('device-list'),'health').click();
+ let visible=textTree($('device-list'));
+ assert(visible.includes('replacement.test'));assert(visible.includes('配置已变化'));
+ assert(!visible.includes('上次检查可用'));assert(!visible.includes('已安装 · 可用'));
+ assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,1);
+ await findHelperAction($('device-list'),'health').click();
+ visible=textTree($('device-list'));
+ assert(visible.includes('已安装 · 可用')||visible.includes('上次检查可用'));
+ assert(!visible.includes('配置已变化'));assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,2);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_helper_install_rejects_deleted_and_recreated_target_with_same_revision():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{...helperTarget('lab'),config:{protocol:'ssh',host:'original.test'},authentication:{state:'ready'}}];
+ let confirm;dashboard.confirm=()=>new Promise(resolve=>{confirm=resolve;});
+ customApi=path=>{if(path==='targets/lab/helper/install')throw Object.assign(new Error('Target was recreated'),{code:'target_binding_changed'});};
+ await initializeHelperCards();
+ const pending=findHelperAction($('device-list'),'install').click();await flush();
+ configState.targets[0].target_generation='replacement';confirm(true);await pending;
+ const request=calls.find(c=>c.path==='targets/lab/helper/install');
+ assert.equal(request.params.expected_revision,'rev-1');assert.equal(request.params.expected_target_generation,'lab-generation');
+ assert(textTree($('device-list')).includes('配置已变化'));
+ assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")

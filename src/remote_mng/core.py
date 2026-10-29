@@ -483,7 +483,11 @@ class Manager:
             await asyncio.gather(*observers, return_exceptions=True)
             session.cleanup_stats["observers"] += len(observers)
         try:
-            await asyncio.wait_for(session.lock.acquire(), 5)
+            # Python 3.11 wait_for() schedules lock.acquire() in another task,
+            # allowing a later claim to queue first and invalidate this close's
+            # token. Keep timeout protection without changing lock ordering.
+            async with asyncio.timeout(5):
+                await session.lock.acquire()
         except TimeoutError:
             raise RemoteError("runtime_cleanup_pending", "Terminal input is still finishing; retry after it completes",
                               {"session_id": session.id}) from None
@@ -974,6 +978,14 @@ class Manager:
         self.lifecycle.current(target)
         return JobClient(self.config.target(target, "job"))
 
+    def target_check_binding(self, target):
+        """Bind observations to this device incarnation and the configuration checked."""
+        with self.config.lock:
+            generation = self.lifecycle.current(target)
+            config = self.config.read()["targets"][target]
+            fingerprint = hashlib.sha256(json.dumps(config, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        return {"target_generation": generation, "target_config_fingerprint": fingerprint}
+
     @track_remote("job.install", "mutation")
     async def job_install(self, target):
         self.testing.guard_target(target, "job.install")
@@ -981,9 +993,23 @@ class Manager:
 
     @track_remote("job.health")
     async def job_health(self, target):
-        result = {"target": target, **await self.jobs(target).health(), "checked_at": time.time()}
-        self.store.put({"id": "storage-" + hashlib.sha256(target.encode()).hexdigest()[:24],
-                        "kind": "storage_health", **result})
+        binding = self.target_check_binding(target)
+        key = "storage-" + hashlib.sha256((target + ":" + binding["target_generation"]).encode()).hexdigest()[:24]
+        client = None
+        try:
+            client = self.jobs(target)
+            health = await client.health()
+        except Exception as exc:
+            error = exc.as_dict() if isinstance(exc, RemoteError) else {
+                "code": "helper_health_failed", "message": "Unable to check helper storage; retry the connection check."}
+            if client is not None:
+                error = Redactor(target_secrets(client.target)).structured(error)
+            self.store.put({"id": key, "kind": "storage_health", "target": target, **binding,
+                            "state": "error", "available": False, "error": error, "checked_at": time.time()})
+            raise
+        result = {"target": target, **health, **binding, "available": True,
+                  "state": "needs_attention" if health.get("space_ready") is False else "ready", "checked_at": time.time()}
+        self.store.put({"id": key, "kind": "storage_health", **result})
         return result
 
     @track_remote("job.cleanup", "mutation")

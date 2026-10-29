@@ -287,6 +287,18 @@ dialog pre { background: #f3f5f8; border: 1px solid var(--edge); border-radius: 
 #change-dialog > .actions { justify-content: flex-end; padding-top: 17px; border-top: 1px solid var(--edge); }
 #change-apply { order: 2; }#change-dismiss { order: 1; }
 .device-more { margin-top: 12px; }.device-more > summary { font-size: 12px; }.device-more > .actions { border: 0; margin-top: 9px; padding-top: 0; }
+.device-helper-status { margin-top: 16px; padding: 16px; border: 1px solid var(--edge); border-radius: 6px; background: #f8fafc; min-width: 0; }
+.device-helper-status > .row-top { gap: 12px; flex-wrap: wrap; font-size: 13px; }
+.device-helper-status p { margin: 7px 0; overflow-wrap: anywhere; }
+.helper-directory { color: var(--muted); font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.helper-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.helper-actions button[aria-disabled="true"] { opacity: .65; cursor: progress; }
+.helper-feedback { margin-top: 12px; padding: 10px 12px; border-left: 3px solid var(--blue); background: #edf3fc; font-size: 12px; overflow-wrap: anywhere; }
+.helper-feedback.error-message { border-color: #c43d50; background: #fff1f3; }
+.helper-feedback > p { margin-bottom: 0; }
+.helper-storage { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin: 14px 0; }
+.helper-storage dt { font-size: 11px; color: var(--muted); }.helper-storage dd { margin: 4px 0 0; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.helper-technical { margin-top: 10px; font-size: 12px; }.helper-technical pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
 .device-directory:has(~ .device-editor:not([hidden])) #device-list-empty { display: none; }
 .device-directory:has(~ .device-editor:not([hidden])):has(#device-list:empty) .directory-tools { display: none; }
 .device-directory:has(~ .device-editor:not([hidden])) #device-list:empty { padding-bottom: 0; }

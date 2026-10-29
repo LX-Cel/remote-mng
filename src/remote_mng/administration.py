@@ -411,9 +411,15 @@ class Administration:
 
     async def state(self):
         from .diagnostics import local_doctor
-        value = self.config.read()
-        targets = [{"name": name, "config": cfg, "authentication": authentication(cfg)}
-                   for name, cfg in value.get("targets", {}).items()]
+        with self.config.lock:
+            value = self.config.read()
+            targets = []
+            for name, cfg in value.get("targets", {}).items():
+                try:
+                    binding = self.manager.target_check_binding(name)
+                except RemoteError:
+                    binding = {}
+                targets.append({"name": name, "config": cfg, "authentication": authentication(cfg), **binding})
         credentials = {entry["reference"]: {**entry, "used_by": []} for entry in self.vault.list()}
         for target in targets:
             for reference in target["authentication"]["references"]:

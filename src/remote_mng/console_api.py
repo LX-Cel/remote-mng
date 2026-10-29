@@ -173,8 +173,23 @@ def install_console_api(app, manager):
     async def helper(request):
         target = _name(request.match_info["name"])
         action = request.match_info["action"]
-        allowed = set() if action == "install" else {"job_ids", "apply", "expected_plan"}
+        allowed = {"expected_revision", "expected_target_generation"} if action == "install" else {"job_ids", "apply", "expected_plan"}
         params = await _body(request, allowed)
+        if action == "install" and params:
+            with manager.config.lock:
+                if "expected_revision" in params:
+                    expected = params.pop("expected_revision")
+                    if not isinstance(expected, str) or not expected:
+                        raise RemoteError("invalid_argument", "An exact configuration revision is required")
+                    current = manager.config._revision(manager.config.read())
+                    if expected != current:
+                        raise RemoteError("config_conflict", "Configuration changed; refresh and review before installing the helper",
+                                          {"revision": current})
+                if "expected_target_generation" in params:
+                    generation = params.pop("expected_target_generation")
+                    if not isinstance(generation, str) or not generation:
+                        raise RemoteError("invalid_argument", "An exact device generation is required")
+                    manager.lifecycle.require(target, generation)
         if action == "cleanup":
             if not isinstance(params.get("apply", False), bool):
                 raise RemoteError("invalid_params", "apply must be a boolean")

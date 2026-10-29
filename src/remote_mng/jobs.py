@@ -87,7 +87,9 @@ class JobClient:
         stdout = response.get("stdout", "")
         parsed = _parse_lines(stdout)
         if parsed.get("error"):
-            raise RemoteError(parsed["error"], parsed.get("message", "Remote helper failed"))
+            raise RemoteError(parsed["error"], parsed.get("message", "Remote helper failed"),
+                              {"helper_dir": self.helper_dir, "helper_path": self.helper_dir.rstrip("/") + "/" + HELPER_NAME,
+                               "action": arguments[0] if arguments else None})
         if response.get("exit_code") != 0:
             raise RemoteError("helper_command_failed", "Remote helper command failed; install the helper or inspect target capabilities", details={"exit_code": response.get("exit_code"), "stderr": response.get("stderr", "")[-4096:]})
         return stdout
@@ -101,17 +103,31 @@ class JobClient:
         command = (
             f"umask 077; root={self._root}; "
             'mkdir -p "$root/jobs" || exit 1; '
+            f'temporary_path="$root/{temporary}"; final_path="$root/{HELPER_NAME}"; '
+            'if test -e "$final_path" && ! test -f "$final_path"; then '
+            "printf 'error\\thelper_path_conflict\\nmessage\\tHelper script path is occupied by a directory or special file\\n'; exit 1; fi; "
+            'trap \'rm -f "$temporary_path"\' 0; '
             f'cat > "$root/{temporary}" <<\'{marker}\'\n{payload}\n{marker}\n'
-            f'sh "$root/{temporary}" "$root" probe || {{ rm -f "$root/{temporary}"; exit 1; }}; '
-            f'chmod 700 "$root/{temporary}" && mv -f "$root/{temporary}" "$root/{HELPER_NAME}"'
+            # Probe the candidate before replacing an existing installation, but
+            # only the published script may supply the success response.
+            'probe_output=$(sh "$temporary_path" "$root" probe); probe_status=$?; '
+            'if test "$probe_status" -ne 0; then printf "%s\\n" "$probe_output"; exit 1; fi; '
+            'chmod 700 "$temporary_path" && mv -f "$temporary_path" "$final_path" || exit 1; '
+            'if test ! -f "$final_path" || test ! -r "$final_path"; then '
+            "printf 'error\\thelper_install_unverified\\nmessage\\tPublished helper is not a readable regular file\\n'; exit 1; fi; "
+            'sh "$final_path" "$root" probe'
         )
         response = await run_command(self.target, command, timeout=30)
         parsed = _parse_lines(response.get("stdout", ""))
         if response.get("exit_code") != 0 or parsed.get("error"):
-            raise RemoteError(parsed.get("error", "helper_install_failed"), parsed.get("message", "Failed to install remote helper"), details={"stderr": response.get("stderr", "")[-4096:]})
+            raise RemoteError(parsed.get("error", "helper_install_failed"), parsed.get("message", "Failed to install remote helper"),
+                              details={"helper_dir": self.helper_dir,
+                                       "helper_path": self.helper_dir.rstrip("/") + "/" + HELPER_NAME,
+                                       "stderr": response.get("stderr", "")[-4096:]})
         if parsed.get("protocol") != 1 or not parsed.get("supported"):
             raise RemoteError("helper_protocol_error", "Helper did not confirm protocol and capabilities")
-        return {"installed": True, "helper_dir": self.helper_dir, "protocol": 1}
+        return {"installed": True, "verified": True, "helper_dir": self.helper_dir, "protocol": 1,
+                **{key: parsed[key] for key in ("resolved_helper_dir", "helper_path") if key in parsed}}
 
     async def inspect(self) -> dict[str, Any]:
         """Probe an already installed helper without changing remote files."""
