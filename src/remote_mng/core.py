@@ -120,6 +120,8 @@ class Manager:
             if previous_guard:
                 previous_guard(name, before, after)
         self.config.mutation_guard = guard_target_change
+        from .monitoring import DeviceMonitoring
+        self.monitoring = DeviceMonitoring(self)
 
     def launch(self, coro):
         task = asyncio.create_task(coro)
@@ -179,6 +181,8 @@ class Manager:
         if method in {"session.claim", "session.open"} and isinstance(params, dict) and params.get("controller", "agent") != "agent":
             raise RemoteError("developer_control_required", "Developer ownership is only granted by the local console")
         methods = {
+            "monitor.status": self.monitoring.status, "monitor.configure": self.monitoring.configure,
+            "monitor.refresh": self.monitoring.refresh, "monitor.events": self.monitoring.events,
             "target.list": self.target_list, "target.put": self.config.put,
             "target.remove": self.target_remove, "target.check": self.target_check,
             "target.inspect": self.target_inspect,
@@ -1119,6 +1123,7 @@ class Manager:
 
     async def close(self):
         self.closing = True
+        await self.monitoring.close()
         await self.testing.close()
         for session in list(self.sessions.values()):
             await session.terminal.close()

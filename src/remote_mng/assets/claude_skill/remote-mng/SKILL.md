@@ -29,6 +29,8 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --help
 
 ## 按任务加载参考
 
+- 查看设备实时状态、登录会话与来源、文件变化及日志时间线：先读 [设备观察与排障](references/monitoring.md)。状态查询不隐式联网，不把会话数当作实际人数，不依据日志时间邻近认定责任。
+
 - 检查 remote-mng 新版、更新工具、查询更新进度、更新失败或回退：先读 [安装更新与恢复](references/updates.md)，直接走本地更新流程，无须 `target list` 或连接远端。
 - 没有目标、认证失败、首次 SSH 信任、Telnet 登录、状态目录问题：读 [目标与连接](references/targets.md)。
 - 独立命令、上传下载、操作记录与业务验证：读 [执行与传输](references/execution.md)。

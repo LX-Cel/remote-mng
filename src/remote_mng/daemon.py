@@ -103,6 +103,7 @@ async def run(home=None):
         await runner.setup()
         site = web.TCPSite(runner, "127.0.0.1", 0)
         await site.start()
+        manager.monitoring.start()
         port = runner.addresses[0][1]
         atomic_json(info_path, {"port": port, "token": token, "pid": os.getpid(), "version": __version__})
         loop = asyncio.get_running_loop()

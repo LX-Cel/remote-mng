@@ -170,6 +170,34 @@ def install_console_api(app, manager):
         value = await perform(action, request, params, lambda: service.call(action, params))
         return response(value, admin=True)
 
+    async def monitor(request):
+        target = _name(request.match_info["name"])
+        action = request.match_info.get("action", "status")
+        if request.method == "GET":
+            if action == "events":
+                if set(request.query) - {"before", "limit"}:
+                    raise RemoteError("invalid_params", "不支持的时间线查询参数。")
+                try:
+                    params = {key: int(value) for key, value in request.query.items()}
+                except ValueError:
+                    raise RemoteError("invalid_params", "时间线游标和条数应为整数。") from None
+            else:
+                if request.query:
+                    raise RemoteError("invalid_params", "状态查询不支持参数。")
+                params = {}
+        else:
+            allowed = {"settings", "expected_revision", "expected_generation"} if action == "configure" else set()
+            params = await _body(request, allowed)
+            if action == "configure" and not {"settings", "expected_revision", "expected_generation"} <= params.keys():
+                raise RemoteError("monitor_conflict", "请刷新设备状态后保存监测设置。")
+            if action == "configure" and (type(params["expected_revision"]) is not int or not isinstance(params["expected_generation"], str) or not params["expected_generation"]):
+                raise RemoteError("monitor_conflict", "请刷新设备状态后保存监测设置。")
+        return response(await manager.dispatch("monitor." + action, {"target": target, **params}))
+
+    app.router.add_get("/ui/api/targets/{name}/monitor", monitor)
+    app.router.add_get("/ui/api/targets/{name}/monitor/{action:events}", monitor)
+    app.router.add_post("/ui/api/targets/{name}/monitor/{action:configure|refresh}", monitor)
+
     async def helper(request):
         target = _name(request.match_info["name"])
         action = request.match_info["action"]

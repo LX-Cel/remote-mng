@@ -291,6 +291,18 @@ async def test_mcp_job_start_and_output_are_structured(fake_client):
     assert result.is_error is False
 
 
+async def test_mcp_monitoring_shares_config_history_and_no_implicit_sampling(fake_client):
+    server = mcp_server.create_server()
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    assert {"monitor_status", "monitor_refresh", "monitor_events", "monitor_configure"} <= tools.keys()
+    assert tools["monitor_status"].annotations.read_only_hint is True
+    assert fake_client.calls == []
+    fake_client.responses = [{"stale": True, "snapshot": {}}]
+    result = await server.call_tool("monitor_status", {"target": "board"})
+    assert fake_client.calls == [("monitor.status", {"target": "board"})]
+    assert result.structured_content["stale"] is True
+
+
 async def test_mcp_expected_failure_preserves_recovery_details(fake_client):
     from mcp.server.mcpserver.exceptions import ToolError
     fake_client.responses = [RemoteError("connection_lost", "Lost acknowledgement", {"job_id": "recover-me"})]

@@ -331,6 +331,23 @@ def build_parser() -> argparse.ArgumentParser:
             item.add_argument("--close-sessions", action="store_true", help="Explicitly close only the reviewed ordinary terminals")
             item.add_argument("--acknowledge-unknown", action="store_true", help="Keep unknown evidence while removing only the local device profile")
 
+    monitor = _sub(groups, "monitor", "Observe device status, login records and bounded event history")
+    monitors = monitor.add_subparsers(dest="action", required=True)
+    simulation = _sub(monitors, "simulator", "Run isolated loopback SSH/Telnet observation fixtures until Ctrl-C")
+    simulation.add_argument("--directory", required=True)
+    for action in ("status", "refresh", "start", "stop", "configure", "events"):
+        item = _sub(monitors, action, "Read local observations" if action in {"status", "events"} else "Configure or explicitly sample a device")
+        item.add_argument("target")
+        if action in {"start", "configure"}:
+            item.add_argument("--interval", type=int)
+            item.add_argument("--watch", action="append", help="Absolute regular file path; repeat to replace watched files")
+            item.add_argument("--log", action="append", help="Absolute regular log path; repeat to replace log sources")
+            item.add_argument("--no-files", action="store_true")
+            item.add_argument("--no-logs", action="store_true")
+        if action == "events":
+            item.add_argument("--before", type=int)
+            item.add_argument("--limit", type=int, default=100)
+
     execute = _sub(groups, "exec", "Start an independent remote command; use job for disconnect-safe long tasks")
     execute.add_argument("target")
     execute.add_argument("command", nargs="?", help="Remote command, quoted as one argument")
@@ -700,10 +717,13 @@ async def dispatch(args: argparse.Namespace) -> Any:
     """Dispatch one CLI invocation, retaining identifiers and output evidence."""
     if args.group == "schema":
         return command_schema()
-    if args.group == "test" and args.action == "simulator":
+    if args.group in {"test", "monitor"} and args.action == "simulator":
         if args.task or args.step_id or args.label:
             raise RemoteError("invalid_arguments", "The simulator is a local fixture, not a tracked remote action")
-        from .testing_simulator import run
+        if args.group == "monitor":
+            from .monitor_simulator import run
+        else:
+            from .testing_simulator import run
         return await run(args.directory)
     if args.group == "runtime-info":
         from .runtime import runtime_manifest
@@ -787,6 +807,28 @@ async def dispatch(args: argparse.Namespace) -> Any:
     client = Client(home=args.home, autostart=not no_start)
     if args.group == "test":
         return await _dispatch_test(client, args)
+    if args.group == "monitor":
+        if args.task or args.step_id or args.label:
+            raise RemoteError("invalid_arguments", "Monitoring uses its own observation history; do not pass task flags")
+        if getattr(args, "no_files", False) and getattr(args, "watch", None) or getattr(args, "no_logs", False) and getattr(args, "log", None):
+            raise RemoteError("invalid_arguments", "Do not combine a path list and its clear option")
+        if args.action in {"status", "refresh", "events"}:
+            params = {"target": args.target}
+            if args.action == "events":
+                params.update(before=args.before, limit=args.limit)
+            return await client.call("monitor." + args.action, params)
+        settings = {}
+        if args.action in {"start", "stop"}:
+            settings["enabled"] = args.action == "start"
+        if args.action != "stop":
+            if args.interval is not None:
+                settings["interval"] = args.interval
+            for option, empty, field in ((args.watch, args.no_files, "watch_paths"), (args.log, args.no_logs, "log_paths")):
+                if option and empty:
+                    raise RemoteError("invalid_arguments", "Do not combine file/log paths with the corresponding --no option")
+                if option is not None or empty:
+                    settings[field] = [] if empty else option
+        return await client.call("monitor.configure", {"target": args.target, "settings": settings})
     if args.group == "ui":
         result = await client.call("server.ui", {})
         if not args.no_open:

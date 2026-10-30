@@ -351,6 +351,15 @@ footer { display: flex; justify-content: space-between; align-items: center; gap
 .files-table td { border-top: 1px solid var(--edge); padding: 12px 22px; vertical-align: top; overflow-wrap: anywhere; }
 .files-table td strong { font-size: 13px; font-weight: 500; }.files-table td small,.file-kind { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; }
 .files-table button { min-height: 30px; padding: 5px 9px; max-width: 100%; overflow-wrap: anywhere; white-space: normal; text-align: left; font-size: 12px; }
+.device-monitor { margin-top: 18px; padding: 16px; border: 1px solid var(--edge); border-left: 3px solid #3b82f6; border-radius: 6px; background: #f8faff; }
+.device-monitor p { margin: 8px 0; overflow-wrap: anywhere; }.device-monitor .actions { margin-top: 12px; }
+.monitor-dialog { width: min(960px, calc(100vw - 32px)); max-height: 90vh; overflow: auto; padding: 24px; }
+.monitor-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 20px 0; }
+.monitor-metrics > div { background: #f5f7fb; padding: 14px; border-radius: 6px; }.monitor-metrics strong { display: block; margin-top: 7px; overflow-wrap: anywhere; }
+.monitor-settings { display: grid; gap: 14px; margin: 16px 0; }.monitor-settings label { display: grid; gap: 7px; }.monitor-settings label.check-line { display: flex; }
+.monitor-settings textarea { width: 100%; }.monitor-table-wrap { overflow: auto; }.monitor-table-wrap table { width: 100%; font-size: 13px; border-collapse: collapse; }.monitor-table-wrap th,.monitor-table-wrap td { text-align: left; padding: 10px; border-bottom: 1px solid var(--edge); overflow-wrap: anywhere; }
+.monitor-timeline { max-height: 480px; overflow: auto; margin-bottom: 14px; }.monitor-timeline article { border-left: 2px solid #c9d8f0; margin: 12px 0; padding: 4px 14px; }.monitor-timeline p,.monitor-timeline code,.monitor-sources p { overflow-wrap: anywhere; white-space: pre-wrap; }
+@media (max-width: 760px) { .monitor-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }.monitor-dialog { padding: 16px; } }
 .files-table td:first-child button { border: 0; padding: 0; min-height: 24px; color: var(--blue); background: transparent; }
 .files-manual { border-top: 1px solid var(--edge); padding-top: 18px; margin-top: 8px; }.files-manual summary { font-size: 13px; }.files-manual form { margin-top: 16px; }.files-manual button { margin-top: 13px; }
 .files-dropzone { padding: 19px 15px; border: 1px dashed #a1b2ca; background: #f7f9fd; border-radius: 6px; text-align: center; }

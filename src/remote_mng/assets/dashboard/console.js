@@ -721,7 +721,7 @@
       const card = node("article", null, "target-card");
       card.dataset ||= {}; card.dataset.deviceName = item.name;
       const top = node("div", null, "row-top");
-      top.append(node("h3", item.name), node("span", item.config.protocol.toUpperCase(), "badge"));
+      top.append(node("h3", item.name), node("span", (item.config.protocol || "ssh").toUpperCase(), "badge"));
       card.append(top, node("p", `${item.config.username ? item.config.username + "@" : ""}${item.config.host}:${item.config.port || (item.config.protocol === "ssh" ? 22 : 23)}`, "device-address"));
       const auth = item.authentication || {};
       const check = overview?.targets?.find((target) => target.name === item.name)?.inspection || overview?.targets?.find((target) => target.name === item.name)?.last_check;
@@ -735,7 +735,9 @@
       actions.append(actionButton("测试连接", () => testDevice(item.name), "primary"), actionButton("打开终端", () => prepareTerminal(item.name)), actionButton("传文件", () => document.dispatchEvent(new CustomEvent("rmg:files-target", {detail: item.name}))), actionButton("编辑", () => editDevice(item)));
       if (auth.state === "locked" || savedPassword?.locked) actions.append(actionButton("解锁密码", () => openVaultDialog("unlock")));
       if (!directTelnet && (passwordRef || auth.state === "missing" && !item.config.client_keys?.length)) actions.append(actionButton(savedPassword?.storage === "memory" && savedPassword.available ? "记住 / 更新密码" : "更新密码", () => openPasswordEditor(item)));
-      card.append(actions, helperPanel(item));
+      card.append(actions);
+      if (window.rmgMonitor) card.append(window.rmgMonitor.card(item.name));
+      card.append(helperPanel(item));
       const more = node("details", null, "device-more"); more.append(node("summary", "更多"));
       const extra = node("div", null, "actions");
       extra.append(actionButton("清理任务日志", () => { selectDeviceContext(item.name); const section = $("helper-maintenance"); if (section) { section.open = true; section.scrollIntoView({behavior: "smooth", block: "center"}); } }), actionButton("复制配置", () => editDevice(item, true)), actionButton("删除设备", () => previewChange("target.delete", {name: item.name, expected_revision: admin.revision}, "删除设备 " + item.name, (result) => {
@@ -756,7 +758,7 @@
       $("device-action-result").replaceChildren(); message("device-feedback");
     }
     if ($("manage-target-title")) $("manage-target-title").textContent = item ? "连接检查 · " + item.name : "连接检查与后台任务支持";
-    if ($("manage-target-address")) $("manage-target-address").textContent = item ? `${item.config.protocol.toUpperCase()} · ${item.config.host}:${item.config.port || (item.config.protocol === "ssh" ? 22 : 23)}` : "添加设备后，可在这里检查连接和启用断线后可查询的后台任务。";
+    if ($("manage-target-address")) $("manage-target-address").textContent = item ? `${(item.config.protocol || "ssh").toUpperCase()} · ${item.config.host}:${item.config.port || (item.config.protocol === "telnet" ? 23 : 22)}` : "添加设备后，可在这里检查连接和启用断线后可查询的后台任务。";
     if ($("helper-locate")) $("helper-locate").disabled = !item;
   }
   function selectDeviceContext(name) { $("manage-target").value = name; updateDeviceContext(); }

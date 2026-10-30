@@ -134,6 +134,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
                  "console.js": "application/javascript", "terminal-text.js": "application/javascript",
                  "testing.js": "application/javascript",
                  "files.js": "application/javascript",
+                 "monitor.js": "application/javascript",
                  "style.css": "text/css"}
         if name not in types:
             raise web.HTTPNotFound()
@@ -165,6 +166,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
                 **{key: cfg.get(key) for key in ("protocol", "host", "port")},
                 "inspection": checked(inspections),
                 "storage": checked(storage),
+                "monitor": manager.monitoring.status(target["name"]) if hasattr(manager, "monitoring") else None,
                 **{key: target[key] for key in ("last_check", "observed_at") if key in target},
             })
         tasks = (await _resolve(manager.taskbook.list()))[:100]
@@ -331,7 +333,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         return result(await manager.dispatch(method, params))
 
     app.router.add_get("/ui/", static)
-    app.router.add_get("/ui/{asset:index.html|app.js|console.js|testing.js|files.js|terminal-text.js|style.css}", static)
+    app.router.add_get("/ui/{asset:index.html|app.js|console.js|testing.js|files.js|monitor.js|terminal-text.js|style.css}", static)
     app.router.add_get("/ui/api/overview", overview)
     app.router.add_get("/ui/api/update", update_state)
     app.router.add_post("/ui/api/update/check", update_check)

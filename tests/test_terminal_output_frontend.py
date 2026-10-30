@@ -38,6 +38,7 @@ class Element {
 }
 const elements=new Map();
 const document={handlers:{},activeElement:null,
+  body: new Element('body'),
   getElementById(id) { if(!elements.has(id))elements.set(id,new Element('div',id));return elements.get(id); },
   createElement(tag) { return new Element(tag); },
   createTextNode(text) { const node=new Element('text');node.textContent=text;return node; },
