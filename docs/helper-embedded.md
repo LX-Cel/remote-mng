@@ -39,7 +39,7 @@ CLI、Skill、MCP 和控制台使用同一套 Helper 实现。Agent 先运行 `r
 
 ## 验证范围与官方资料
 
-本版用真实 BusyBox 和隔离的精简环境验证通用兼容路径，不是 openUBMC 固件仿真。具体 openUBMC 版本和设备仍需实机验收，见 [v0.10.3 验证记录](validation-embedded-helper-20261030.md)。
+本版用真实 BusyBox 和隔离的精简环境验证通用兼容路径，不是 openUBMC 固件仿真。具体 openUBMC 版本和设备仍需实机验收，见 [v0.10.4 验证记录](validation-embedded-helper-v0104-20261030.md)。
 
 - [openUBMC CLI 组件：受限 CLP](https://www.openubmc.cn/docs/zh/latest/feature_dev/component_interface_spec/cli.html)
 - [openUBMC 调试工具安装指导](https://discuss.openubmc.cn/t/topic/415)：参考官方作者正文，BusyBox 默认调试路径为 `/opt/debug/busybox`。

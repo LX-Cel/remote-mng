@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import shlex
 import shutil
 import tempfile
 from pathlib import Path
@@ -10,7 +11,29 @@ from unittest.mock import patch
 import pytest
 
 from remote_mng.errors import RemoteError
-from remote_mng.jobs import JobClient
+from remote_mng.jobs import JobClient, _runtime_script
+
+
+_SYSTEM_BUSYBOX_CANDIDATES = (
+    "/bin/busybox /usr/bin/busybox /sbin/busybox /usr/sbin/busybox /opt/debug/busybox"
+)
+
+
+def isolated_runtime_script(system_root):
+    """Control executable discovery without changing the runtime's behavior.
+
+    PATH alone is insufficient: a CI host may have a complete /usr/bin/busybox,
+    which correctly repairs the deliberately broken applets in negative cases.
+    Redirect only the fixed absolute candidate paths to a temporary filesystem.
+    Both the initial discovery and per-tool fallback retain their real logic.
+    """
+    runtime = _runtime_script()
+    assert runtime.count(_SYSTEM_BUSYBOX_CANDIDATES) == 2, "Update fixture discovery boundary when runtime candidates change"
+    candidates = " ".join(
+        shlex.quote(str(system_root / candidate.lstrip("/")))
+        for candidate in _SYSTEM_BUSYBOX_CANDIDATES.split()
+    )
+    return runtime.replace(_SYSTEM_BUSYBOX_CANDIDATES, candidates)
 
 
 @pytest.fixture
@@ -38,7 +61,10 @@ async def busybox_home():
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout)
             return {"stdout": stdout.decode(), "stderr": stderr.decode(), "exit_code": proc.returncode}
 
-        with patch("remote_mng.jobs.run_command", run):
+        with patch("remote_mng.jobs.run_command", run), patch(
+            "remote_mng.jobs._runtime_script",
+            lambda: isolated_runtime_script(home / "system"),
+        ):
             yield home, bin_dir, binary, JobClient({"helper_dir": str(home / "helper")})
 
 
@@ -260,3 +286,30 @@ async def test_job_with_collector_only_dependency_failure_finishes_without_hangi
     assert status["state"] == "succeeded" and status["exit_code"] == 0
     assert status["log_incomplete"] is True
     assert status["logs_draining"] is False
+
+
+@pytest.mark.parametrize("available", [False, True], ids=["no-system-busybox", "system-busybox"])
+async def test_absolute_busybox_discovery_uses_fixture_system_only(busybox_home, available):
+    home, bin_dir, binary, client = busybox_home
+    replace_applet(bin_dir, binary, "head", "exit 1\n")
+    # Model /usr/bin/busybox without installing, renaming, or removing anything
+    # on the actual host. It is intentionally absent from the fixture PATH.
+    candidate = home / "system/usr/bin/busybox"
+    assert not (bin_dir / "busybox").exists()
+    if not available:
+        with pytest.raises(RemoteError) as error:
+            await client.install()
+        assert error.value.code == "unsupported_tool"
+        assert "head" in error.value.message
+        assert not (home / "helper/job-helper-v1.sh").exists()
+        return
+    candidate.parent.mkdir(parents=True)
+    candidate.symlink_to(binary)
+    installed = await client.install()
+    assert installed["installed"] and installed["busybox_path"] == str(candidate)
+    health = await client.health()
+    assert health["space_ready"] and health["busybox_path"] == str(candidate)
+    await client.start("printf absolute-fallback", job_id="system-busybox")
+    reconnected = JobClient(client.target)
+    assert (await finish(reconnected, "system-busybox"))["state"] == "succeeded"
+    assert (await reconnected.logs("system-busybox"))["data"] == "absolute-fallback"
