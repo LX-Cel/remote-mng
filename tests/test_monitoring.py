@@ -195,3 +195,18 @@ async def test_log_partial_secrets_never_persist_and_restart_skips_fragment(moni
     await service.refresh("lab")
     assert "hunter" not in json.dumps(service.events("lab"))
     assert any(e["title"] == "valid line" for e in service.events("lab")["events"])
+
+
+async def test_restart_does_not_publish_a_secret_suffix_spanning_multiple_reads(monitor):
+    service, _, state, _ = monitor
+    service.configure("lab", {"log_paths": ["/tmp/test.log"]})
+    offset = 0
+    for chunk in (b"password=first", b"secret_middle", b"secret_end\nordinary\n"):
+        state.update(log_status_0="ok", log_meta_0=f"1:2|{offset}|{offset + len(chunk)}|{int(offset == 0)}",
+                     log_data_0=base64.b64encode(chunk).decode())
+        await service.refresh("lab")
+        offset += len(chunk)
+        if chunk == b"password=first":
+            service.fragments.clear()  # Manager restarted; raw incomplete line was not persisted.
+    logs = [e["title"] for e in service.events("lab")["events"] if e["kind"] == "log"]
+    assert logs == ["ordinary"]

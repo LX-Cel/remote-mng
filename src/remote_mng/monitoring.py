@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -162,6 +163,7 @@ class DeviceMonitoring:
         self.semaphore = asyncio.Semaphore(2)
         self.next_due = {}
         self.fragments = {}  # Incomplete log lines never persist to disk before redaction.
+        self.event_batch = 0
 
     def _binding(self, target):
         return self.manager.target_check_binding(target)
@@ -180,9 +182,24 @@ class DeviceMonitoring:
         now = time.time()
         value = {"kind": kind, "title": title, "observed_at": now, "evidence": "observation", **details}
         self.db.execute("INSERT INTO device_events(generation,observed,data) VALUES (?,?,?)", (generation, now, _json(value)))
+        if not self.event_batch:
+            self._prune_events(generation)
+
+    def _prune_events(self, generation):
         self.db.execute("DELETE FROM device_events WHERE generation=? AND id NOT IN (SELECT id FROM device_events WHERE generation=? ORDER BY id DESC LIMIT ?)", (generation, generation, MAX_EVENTS))
-        self.db.execute("DELETE FROM device_events WHERE observed<? OR id NOT IN (SELECT id FROM device_events ORDER BY id DESC LIMIT 10000)", (now - 7 * 86400,))
+        self.db.execute("DELETE FROM device_events WHERE observed<? OR id NOT IN (SELECT id FROM device_events ORDER BY id DESC LIMIT 10000)", (time.time() - 7 * 86400,))
         self.db.commit()
+
+    @contextmanager
+    def _events_batch(self, generation):
+        # No await inside this scope. Bounded log bursts commit/prune once, not per line.
+        self.event_batch += 1
+        try:
+            yield
+        finally:
+            self.event_batch -= 1
+            if not self.event_batch:
+                self._prune_events(generation)
 
     def status(self, target):
         binding, record = self._load(target)
@@ -299,10 +316,11 @@ class DeviceMonitoring:
                 latest_binding, latest = self._load(target)
                 if binding != latest_binding or record["revision"] != latest["revision"]:
                     return self.status(target)
-                self._changes(generation, old, snapshot)
-                if old and record["snapshot"].get("state") != "online":
-                    self._event(generation, "connection", "设备恢复状态采集")
-                self._logs(generation, raw, record, redactor)
+                with self._events_batch(generation):
+                    self._changes(generation, old, snapshot)
+                    if old and record["snapshot"].get("state") != "online":
+                        self._event(generation, "connection", "设备恢复状态采集")
+                    self._logs(generation, raw, record, redactor)
                 record["last_good"] = snapshot
             except asyncio.CancelledError:
                 raise
@@ -368,14 +386,16 @@ class DeviceMonitoring:
             prefix = previous if continuous and previous is not None else b""
             lines = (prefix + payload).split(b"\n")
             pending = lines.pop()
-            if (gap == "1" and start > 0 or continuous and old.get("partial") and previous is None) and lines:
+            discard = gap == "1" and start > 0 or continuous and old.get("partial") and previous is None
+            if discard and lines:
                 lines.pop(0)  # Drop a potentially truncated first line.
+                discard = False
             if len(lines) > 100:
                 self._event(generation, "log_gap", "本次日志条数超过显示上限，仅保留最近 100 行", path=path)
             for line in lines[-100:]:
                 if line.strip():
                     self._event(generation, "log", safe_text(line.decode("utf-8", errors="replace"), redactor), path=path, attribution="not_inferred", remote_timestamp="see_original_line")
-            if len(pending) <= 8192:
+            if not discard and len(pending) <= 8192:
                 self.fragments[key] = pending
             record["cursors"][path] = {"identity": identity, "offset": end, "partial": bool(pending)}
 
