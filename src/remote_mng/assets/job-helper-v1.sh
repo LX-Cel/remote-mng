@@ -6,6 +6,8 @@ umask 077
 LC_ALL=C
 export LC_ALL
 
+# REMOTE_MNG_RUNTIME_EXTENSION
+
 root=$1
 action=$2
 shift 2
@@ -25,6 +27,92 @@ use_job() {
 require_job() { [ -d "$dir" ] || fail job_not_found 'Job does not exist'; }
 
 # REMOTE_MNG_STORAGE_EXTENSION
+
+# Check the operations actually used for byte-accurate logs. An applet name
+# alone does not guarantee its optional BusyBox features were compiled in.
+verify_tool_operation() {
+    case "$1" in
+        setsid)
+            tool_requirement='setsid must create an isolated process group and session'
+            probe_value=$( (rmg_detach -c '
+                IFS= read -r stat < "/proc/$$/stat" || exit 1
+                rest=${stat##*) }
+                set -f; set -- $rest
+                [ "$#" -ge 4 ] && [ "$3" = "$$" ] && [ "$4" = "$$" ] || exit 1
+                printf rmg_detached
+            ') 2>/dev/null) && [ "$probe_value" = rmg_detached ];
+            ;;
+        df)
+            tool_requirement='df -k is required for free storage checks'
+            df -k "$root" >/dev/null 2>&1;
+            ;;
+        du)
+            tool_requirement='du -sk is required for job storage checks'
+            du -sk "$root/jobs" >/dev/null 2>&1;
+            ;;
+        head)
+            tool_requirement='head -c is required for byte-accurate logs'
+            probe_value=$(printf abc | head -c 2 2>/dev/null) && [ "$probe_value" = ab ];
+            ;;
+        tail)
+            tool_requirement='tail -c +OFFSET and -n +LINE are required for log cursors'
+            probe_value=$(printf abc | tail -c +2 2>/dev/null) && [ "$probe_value" = bc ] &&
+                probe_value=$(printf 'a\nb\n' | tail -n +2 2>/dev/null) && [ "$probe_value" = b ];
+            ;;
+        base64)
+            tool_requirement='base64 encoding is not compatible'
+            probe_value=$(printf rmg | base64 2>/dev/null) && [ "$probe_value" = cm1n ];
+            ;;
+        dd)
+            tool_requirement='dd bs/count is required for log capture'
+            probe_value=$(printf abc | dd bs=2 count=1 2>/dev/null) && [ "$probe_value" = ab ];
+            ;;
+        wc)
+            tool_requirement='wc -c is required for byte-accurate logs'
+            probe_value=$(printf abc | wc -c) || return 1
+            set -- $probe_value
+            [ "$#" -eq 1 ] && [ "$1" = 3 ];
+            ;;
+        tr)
+            tool_requirement='tr -d is required for encoded logs'
+            probe_value=$(printf 'a\nb' | tr -d '\n') && [ "$probe_value" = ab ];
+            ;;
+        date)
+            tool_requirement='date +%s must return a Unix timestamp'
+            probe_value=$(date +%s 2>/dev/null) || return 1
+            case "$probe_value" in ''|*[!0-9]*) return 1;; esac;
+            ;;
+        sleep)
+            tool_requirement='sleep must support integer seconds'
+            sleep 0 2>/dev/null;
+            ;;
+        *) return 1;;
+    esac
+}
+
+verify_tools() {
+    [ -r /proc/sys/kernel/random/boot_id ] || fail unsupported_host 'Linux boot identity is required'
+    for tool in sh setsid cat mkdir mv chmod date sleep tail head wc base64 tr dd mkfifo rm df du awk; do
+        rmg_has_tool "$tool" || fail missing_dependency "$tool"
+    done
+    read_identity $$ || fail unsupported_host 'Cannot read process identity'
+    # This is a shell-build capability, not a CPU architecture requirement:
+    # normal 32-bit BusyBox builds also provide 64-bit arithmetic.
+    [ "$((2147483647 + 1))" = 2147483648 ] && [ "$((9007199254740991 - 1))" = 9007199254740990 ] ||
+        fail unsupported_shell_arithmetic '64-bit shell arithmetic is required for safe cumulative log cursors'
+    for tool in setsid head tail base64 dd wc tr date sleep; do
+        verify_tool_operation "$tool" || {
+            rmg_fallback_tool "$tool" && verify_tool_operation "$tool" || fail unsupported_tool "$tool_requirement"
+        }
+    done
+}
+
+poll_wait() {
+    # Fractional sleeps are optional in BusyBox. Fall back to whole seconds,
+    # counting elapsed tenths so a missing option cannot cause a tight loop.
+    if sleep 0.1 2>/dev/null; then attempts=$((attempts + 1))
+    else sleep 1; attempts=$((attempts + 10)); fi
+}
 
 # Field 22 is the kernel start time. Strip the entire comm field, which can
 # contain spaces and parentheses, before counting fields.
@@ -95,11 +183,7 @@ job_status() {
 
 case "$action" in
     probe)
-        [ -r /proc/sys/kernel/random/boot_id ] || fail unsupported_host 'Linux boot identity is required'
-        for tool in sh setsid cat mkdir mv chmod date sleep tail head wc base64 tr dd mkfifo rm df du awk; do
-            command -v "$tool" >/dev/null 2>&1 || fail missing_dependency "$tool"
-        done
-        read_identity $$ || fail unsupported_host 'Cannot read process identity'
+        verify_tools
         emit protocol 1
         emit supported true
         emit storage_protocol 1
@@ -107,16 +191,22 @@ case "$action" in
         emit cleanup true
         emit resolved_helper_dir "$root"
         emit helper_path "$self"
+        emit runtime_mode "$RMG_RUNTIME_MODE"
+        emit busybox_path "$RMG_BUSYBOX"
         ;;
     health)
+        verify_tools
+        storage_health
         emit protocol 1
         emit supported true
         emit storage_protocol 1
         emit resolved_helper_dir "$root"
         emit helper_path "$self"
-        storage_health
+        emit runtime_mode "$RMG_RUNTIME_MODE"
+        emit busybox_path "$RMG_BUSYBOX"
         ;;
     start)
+        verify_tools
         use_job "$1"
         digest=$2
         maximum=${3:-16777216}
@@ -128,15 +218,14 @@ case "$action" in
         [ -d "$root/jobs" ] || fail helper_not_installed 'Install the helper first'
         if [ ! -d "$dir" ]; then
             storage_health > /dev/null
-            [ "$((free_kb * 1024))" -ge "$minimum" ] || fail insufficient_space 'Remote free space is below configured minimum; no job command was executed'
+            awk -v available="$free_kb" -v minimum="$minimum" 'BEGIN { exit !(available * 1024 >= minimum) }' || fail insufficient_space 'Remote free space is below configured minimum; no job command was executed'
         fi
         if ! mkdir "$dir" 2>/dev/null; then
             require_job
             # A concurrent submission may still be writing its request.
             attempts=0
             while [ ! -f "$dir/request-sha256" ] && [ "$attempts" -lt 20 ]; do
-                sleep 0.1
-                attempts=$((attempts + 1))
+                poll_wait
             done
             [ -f "$dir/request-sha256" ] || fail submission_unknown 'Submission was interrupted; inspect this id without resubmitting it'
             existing=$(cat "$dir/request-sha256")
@@ -157,11 +246,10 @@ case "$action" in
         # All three standard streams are detached before returning to SSH.
         # POSIX ignored HUP survives exec, providing nohup semantics even on
         # BusyBox builds where the nohup applet is omitted.
-        ( trap '' HUP; exec setsid sh "$self" "$root" _run "$id" ) > "$dir/launcher.log" 2>&1 < /dev/null &
+        ( trap '' HUP; rmg_detach "$self" "$root" _run "$id" ) > "$dir/launcher.log" 2>&1 < /dev/null &
         attempts=0
         while [ ! -f "$dir/identity" ] && [ ! -f "$dir/launch-error" ] && [ "$attempts" -lt 30 ]; do
-            sleep 0.1
-            attempts=$((attempts + 1))
+            poll_wait
         done
         emit reused false
         job_status
@@ -170,6 +258,12 @@ case "$action" in
         use_job "$1"
         require_job
         [ ! -f "$dir/identity" ] || exit 1
+        fail() {
+            emit error "$1"; emit message "$2"
+            printf '%s\n' "$1" > "$dir/launch-error"
+            exit 1
+        }
+        verify_tools
         pid=$$
         read_identity "$pid" || { printf '%s\n' process_identity > "$dir/launch-error"; exit 1; }
         if [ "$PROC_GROUP" != "$pid" ] || [ "$PROC_SESSION" != "$pid" ]; then
@@ -245,6 +339,7 @@ case "$action" in
         done
         ;;
     logs)
+        verify_tools
         use_job "$1"
         require_job
         stream=$2

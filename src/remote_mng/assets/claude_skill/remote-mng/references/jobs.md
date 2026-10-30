@@ -10,6 +10,8 @@
 
 受管作业要求目标具有 POSIX shell、Linux `/proc`（含 boot ID 与进程身份信息）、`setsid` 及常见 Shell 工具。辅助程序不依赖远端 Python/Node，不新增监听端口，在用户目录按需执行。Telnet 目标还须已确认 `shell: "posix"`。
 
+openUBMC 等精简系统需按实际能力判断，不能仅凭 SSH/Telnet 已连接或产品名称宣布支持。受限 CLP 返回 `helper_shell_required` 时停止安装，使用已授权的 Shell 入口；不得自动提权或绕过限制。工具可复用已有 BusyBox 的 applet，但不会安装或替换系统 BusyBox。`helper_home_unavailable` 或 `helper_directory_unwritable` 应核对 `helper_dir`，不能自动改到 `/tmp`：更换目录不会迁移已有作业，临时目录也可能丢失记录。缺少命令功能时按错误说明处理，不重放业务命令。
+
 **首次向一个目标提交作业前，先检查辅助程序；不要通过 `job start` 探测是否已安装。**
 
 ```sh

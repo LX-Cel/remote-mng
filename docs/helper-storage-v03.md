@@ -1,5 +1,7 @@
 # helper 日志与存储维护
 
+精简 Linux、BusyBox 和 openUBMC 的入口与目录要求见 [嵌入式 Helper 指南](helper-embedded.md)。控制台设备卡片可直接进入“兼容与存储设置”。
+
 0.3 的 helper 仍是安装在目标用户目录的 POSIX Shell 脚本，不依赖远端 Python/Node，不监听端口。客户端将随包存储扩展合并到一个 `job-helper-v1.sh` 再安装。基础作业协议保持 1，新增 `storage_protocol=1`；旧作业的状态与日志接口兼容。
 
 ## 安装与升级

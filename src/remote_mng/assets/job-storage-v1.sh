@@ -1,10 +1,30 @@
 # Included in the installed job helper. Immutable chunks keep byte cursors stable.
 storage_health() {
-    free_kb=$(df -Pk "$root" 2>/dev/null | awk 'END {print $4}')
-    used_kb=$(du -sk "$root/jobs" 2>/dev/null | awk '{print $1}')
+    # BusyBox builds may omit POSIX -P formatting. Preserve the command's exit
+    # status before parsing; an awk pipeline must not turn an I/O error green.
+    if storage_df=$(df -Pk "$root" 2>/dev/null); then :
+    elif storage_df=$(df -k "$root" 2>/dev/null); then :
+    elif rmg_fallback_tool df && storage_df=$(df -k "$root" 2>/dev/null); then :
+    else fail storage_unknown 'Cannot query free space with df -k'; fi
+    free_kb=$(printf '%s\n' "$storage_df" | awk '
+        { for (i = 4; i <= NF; i++) {
+            if ($i ~ /^[0-9]+%$/ && $(i-1) ~ /^[0-9]+$/ &&
+                $(i-2) ~ /^[0-9]+$/ && $(i-3) ~ /^[0-9]+$/) {
+                available = $(i-1); found++
+            }
+        } }
+        END { if (found != 1) exit 1; print available }
+    ') || fail storage_unknown 'Cannot parse df free space'
+    if storage_du=$(du -sk "$root/jobs" 2>/dev/null); then :
+    elif rmg_fallback_tool du && storage_du=$(du -sk "$root/jobs" 2>/dev/null); then :
+    else fail storage_unknown 'Cannot query job storage with du -sk'; fi
+    used_kb=$(printf '%s\n' "$storage_du" | awk 'NR == 1 && $1 ~ /^[0-9]+$/ { value = $1; valid = 1 } END { if (!valid || NR != 1) exit 1; print value }') || fail storage_unknown 'Cannot parse job storage size'
     case "$free_kb:$used_kb" in *[!0-9:]*|:*|*:) fail storage_unknown 'Cannot determine remote storage';; esac
-    emit free_bytes "$((free_kb * 1024))"
-    emit used_bytes "$((used_kb * 1024))"
+    # awk avoids overflowing a 32-bit shell's arithmetic for multi-GiB volumes.
+    free_bytes=$(awk -v value="$free_kb" 'BEGIN { printf "%.0f", value * 1024 }') || fail storage_unknown 'Cannot convert free storage size'
+    used_bytes=$(awk -v value="$used_kb" 'BEGIN { printf "%.0f", value * 1024 }') || fail storage_unknown 'Cannot convert used storage size'
+    emit free_bytes "$free_bytes"
+    emit used_bytes "$used_bytes"
 }
 
 collect_stream() {
@@ -21,6 +41,11 @@ collect_stream() {
         exec 3<&-
         exit 1
     }
+    # Capability selection also runs in this new collector shell. If its
+    # environment changed after submission, retain the FIFO reader and drain;
+    # never strand a producer blocked while opening or writing stdout/stderr.
+    fail() { emit error "$1"; emit message "$2"; drain_failed_stream; }
+    verify_tools
     mkdir -p "$parts" || drain_failed_stream
     total=0
     chunk_size=65536

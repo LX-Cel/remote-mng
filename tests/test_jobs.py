@@ -267,4 +267,6 @@ def test_helper_directory_is_shell_quoted():
 async def test_list_supports_telnet_crlf():
     response = {"stdout": "record\tbegin\r\njob_id\ta\r\nstate\trunning\r\nrecord\tend\r\n", "exit_code": 0}
     with patch("remote_mng.jobs.run_command", new_callable=AsyncMock, return_value=response):
-        assert await JobClient({}).list() == [{"job_id": "a", "state": "running"}]
+        instance = JobClient({})
+        instance._shell_confirmed = True  # This unit test covers record parsing.
+        assert await instance.list() == [{"job_id": "a", "state": "running"}]

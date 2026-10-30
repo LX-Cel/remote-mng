@@ -444,6 +444,44 @@ async def open_terminal(target: dict[str, Any], command: str | None = None, *, c
         raise
 
 
+_POSIX_SHELL_CANDIDATES = ("/bin/sh", "/usr/bin/sh")
+_BUSYBOX_SHELL_CANDIDATES = ("/bin/busybox", "/usr/bin/busybox", "/sbin/busybox",
+                             "/usr/sbin/busybox", "/opt/debug/busybox")
+
+
+def _telnet_shell_command(command: str) -> str:
+    """Use the declared login shell to find a subprocess shell, without writes.
+
+    Embedded debug logins may omit sh from PATH even though a normal shell or
+    a BusyBox sh applet is installed. Keep the usual sh -c execution unchanged;
+    only fill in that missing command, inside an isolated subshell. Never retry
+    a business command based on its exit code (127 can be its actual result).
+    """
+    shells = " ".join(shlex.quote(path) for path in _POSIX_SHELL_CANDIDATES)
+    busyboxes = " ".join(shlex.quote(path) for path in _BUSYBOX_SHELL_CANDIDATES)
+    return (
+        "( if ! command -v sh >/dev/null 2>&1; then "
+        "_rmg_shell_binary=''; "
+        f"for _rmg_shell_candidate in {shells}; do "
+        'if test -x "$_rmg_shell_candidate" && "$_rmg_shell_candidate" -c : >/dev/null 2>&1; then '
+        '_rmg_shell_binary=$_rmg_shell_candidate; break; fi; done; '
+        'if test -n "$_rmg_shell_binary"; then '
+        'sh() { "$_rmg_shell_binary" "$@"; }; '
+        "else _rmg_shell_path_busybox=$(command -v busybox 2>/dev/null); "
+        f'for _rmg_shell_candidate in "$_rmg_shell_path_busybox" {busyboxes}; do '
+        'test -n "$_rmg_shell_candidate" || continue; '
+        '_rmg_shell_applets=$("$_rmg_shell_candidate" --list 2>/dev/null) || continue; '
+        # Match an exact applet line, not ash, sha256sum or a filename suffix.
+        'case "\n$_rmg_shell_applets\n" in *\'\nsh\n\'*) '
+        'if "$_rmg_shell_candidate" sh -c : >/dev/null 2>&1; then '
+        '_rmg_shell_binary=$_rmg_shell_candidate; break; fi;; esac; done; '
+        'if test -z "$_rmg_shell_binary"; then '
+        "printf '%s\\n' 'No usable POSIX sh was found in PATH, standard shell paths, or BusyBox; command was not executed.'; "
+        'exit 127; fi; sh() { "$_rmg_shell_binary" sh "$@"; }; fi; fi; '
+        f"sh -c {shlex.quote(command)} )"
+    )
+
+
 async def run_command(target: dict[str, Any], command: str, timeout: float = 30,
                       input: str | None = None) -> dict[str, Any]:
     """Execute on a fresh channel. Telnet requires an explicitly declared POSIX shell.
@@ -462,7 +500,7 @@ async def run_command(target: dict[str, Any], command: str, timeout: float = 30,
         end = f"__RM_END_{token}__"
         # A literal full marker never occurs in the sent line, so terminal echo
         # cannot be confused with a marker emitted after shell execution.
-        execute = f"sh -c {shlex.quote(command)}"
+        execute = _telnet_shell_command(command)
         prefix = f"printf '\\n__RM_BEGIN_%s__\\n' {shlex.quote(token)}; "
         suffix = f"printf '\\n__RM_END_%s__:%s\\n' {shlex.quote(token)} \"$?\""
         if input is not None:

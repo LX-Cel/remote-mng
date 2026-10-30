@@ -316,11 +316,13 @@
                     <label id="device-transfer-remember-field" class="remember-password" hidden><input id="device-transfer-remember-password" type="checkbox" checked><span>在本机记住传包密码<small>仅用于这条独立 SSH 传包通道，不会向 Telnet 终端发送。</small></span></label>
                   </div>
                   </details>
-                  <details><summary>后台任务 Helper</summary><div class="form-grid">
-                    <label>Helper 安装目录<input id="device-helper" value="~/.local/share/remote-mng"><small>远端后台任务和日志的保存位置</small></label>
+                  <details id="device-helper-settings"><summary>后台任务 Helper · 兼容与存储</summary>
+                  <p class="small">需要可执行 Linux Shell 的入口。openUBMC 的受限 CLP 不能安装 Helper；已授权 Shell 中会自动检查命令能力，并尝试使用已有的 BusyBox。不会下载程序或提升权限。</p>
+                  <div class="form-grid">
+                    <label>Helper 安装目录<input id="device-helper" value="~/.local/share/remote-mng"><small>默认使用登录账号主目录。精简系统请填写实际可写的专用绝对路径；更改目录不会迁移原有任务。</small></label>
                     <label>单个日志上限（字节）<input id="device-helper-log" type="number" min="4096" max="1073741824" value="16777216"><small>默认 16 MiB，避免日志占满设备磁盘</small></label>
                     <label>至少保留空闲空间（字节）<input id="device-helper-free" type="number" min="1" max="1099511627776" value="8388608"><small>默认 8 MiB；空间不足时阻止新任务</small></label>
-                  </div></details>
+                  </div><p class="small">应选择容量足够且符合设备规则的目录。/tmp、/run 等位置可能在重启或清理时丢失；openUBMC 的 /opt/bmc/pram 可能掉电丢失。需要跨重启保留时，请先确认固件支持的持久存储位置及权限。</p></details>
                   <p id="device-preserved-settings" class="small" hidden></p>
                 </details>
                 <p id="device-error" class="inline-message" role="alert" hidden>

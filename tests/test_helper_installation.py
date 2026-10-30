@@ -126,7 +126,8 @@ async def test_actual_ssh_install_check_and_update_keep_job_records(tmp_path, co
             await JobClient(target).install()
             assert record.read_text() == "preserve this evidence"
             assert (await JobClient(target).health())["helper_path"] == str(helper_root / HELPER_NAME)
-            assert len(commands) == 5  # Each method used a separate real SSH command.
+            # Each fresh client confirms the shell before sending helper code.
+            assert len(commands) == 10
             assert list(helper_root.glob(".helper-*")) == []
         finally:
             server.close()

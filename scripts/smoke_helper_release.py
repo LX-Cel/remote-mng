@@ -63,8 +63,9 @@ class Authentication(asyncssh.SSHServer):
 
 
 class LinuxShellFixture:
-    def __init__(self, control):
+    def __init__(self, control, busybox=None):
         self.control = control
+        self.busybox = Path(busybox).resolve() if busybox else None
         self.connections, self.tasks = set(), set()
         self.server = None
         self.remote_home = None
@@ -75,6 +76,11 @@ class LinuxShellFixture:
         require(sys.platform.startswith("linux") and Path("/proc/sys/kernel/random/boot_id").is_file(),
                 "Actual helper fixture requires Linux /proc and /bin/sh")
         self.remote_home = Path(tempfile.mkdtemp(prefix="rmg-helper-owned-"))
+        if self.busybox:
+            require(self.busybox.is_file(), "BusyBox fixture requires an existing executable")
+            self.bin = self.remote_home / "bin"
+            self.bin.mkdir()
+            (self.bin / "busybox").symlink_to(self.busybox)
         self.conflict = self.remote_home / "conflicting helper" / "job-helper-v1.sh"
         self.conflict.mkdir(parents=True)
         (self.conflict / "preserve").write_text("unrelated evidence\n", encoding="utf-8")
@@ -88,7 +94,7 @@ class LinuxShellFixture:
             sftp_factory=lambda channel: asyncssh.SFTPServer(channel, chroot=str(self.remote_home)))
         self.metadata = {"port": self.server.get_port(), "host_key": host_key.export_public_key().decode().strip(),
                          "remote_home": str(self.remote_home), "fixture_pid": os.getpid(),
-                         "implementation": "actual_linux_bin_sh", "owner": self.owner}
+                         "implementation": "actual_busybox_unlinked_applets" if self.busybox else "actual_linux_bin_sh", "owner": self.owner}
         write_json(self.control / "private-endpoint.json", self.metadata)
 
     async def process(self, process):
@@ -103,7 +109,10 @@ class LinuxShellFixture:
             self.commands += 1
             environment = {**os.environ, "HOME": str(self.remote_home), "LC_ALL": "C.UTF-8",
                            "RMG_HELPER_FIXTURE_OWNER": self.owner}
-            child = await asyncio.create_subprocess_exec("/bin/sh", "-c", process.command,
+            if self.busybox:
+                environment["PATH"] = str(self.bin)
+            shell = [str(self.busybox), "sh"] if self.busybox else ["/bin/sh"]
+            child = await asyncio.create_subprocess_exec(*shell, "-c", process.command,
                 cwd=self.remote_home, env=environment, stdin=subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True)
             stdout, stderr = await asyncio.wait_for(child.communicate(), 40)
@@ -165,7 +174,7 @@ class LinuxShellFixture:
 async def fixture_only(options):
     control = options.workdir.resolve()
     require(control.is_dir() and (control / "OWNER").is_file(), "Fixture control directory must have an ownership marker")
-    fixture = LinuxShellFixture(control)
+    fixture = LinuxShellFixture(control, options.busybox)
     try:
         await fixture.start()
         deadline = time.monotonic() + options.hold_seconds
@@ -182,7 +191,7 @@ class FixtureHandle:
 
     async def start(self):
         if sys.platform.startswith("linux"):
-            self.local = LinuxShellFixture(self.control)
+            self.local = LinuxShellFixture(self.control, self.options.busybox)
             await self.local.start()
         else:
             require(os.name == "nt" and self.options.wsl_python,
@@ -198,9 +207,10 @@ class FixtureHandle:
             control = await linux_path(self.control)
             source = await linux_path(Path(__file__).resolve().parents[1] / "src")
             self.log = (self.control / "fixture-private.log").open("wb")
+            busybox_args = ["--busybox", self.options.busybox] if self.options.busybox else []
             self.child = await asyncio.create_subprocess_exec("wsl", "-d", self.options.wsl_distribution, "--exec",
                 "env", "PYTHONPATH=" + source, self.options.wsl_python, script, "--fixture-only",
-                "--workdir", control, "--hold-seconds", str(self.options.hold_seconds + 120),
+                "--workdir", control, "--hold-seconds", str(self.options.hold_seconds + 120), *busybox_args,
                 stdout=self.log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
             for _ in range(300):
                 if (self.control / "private-endpoint.json").is_file():
@@ -217,6 +227,10 @@ class FixtureHandle:
                        "client_keys": [str(self.control / "fixture-client-key")], "ssh_config": [], "connect_timeout": 5}
 
     async def execute(self, command):
+        # These independent evidence checks are not the application's commands.
+        # The fixture keeps its restricted PATH for every actual manager call.
+        if self.options.busybox:
+            command = "PATH=/usr/bin:/bin; export PATH; " + command
         async with asyncssh.connect("127.0.0.1", port=self.config["port"], username="smoke",
                 known_hosts=self.config["known_hosts"], client_keys=self.config["client_keys"],
                 config=[], agent_path=None) as connection:
@@ -403,6 +417,7 @@ if __name__ == "__main__":
     parser.add_argument("--fixture-only", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--wsl-distribution", default="Ubuntu")
     parser.add_argument("--wsl-python", help="WSL Python with AsyncSSH and project dependencies")
+    parser.add_argument("--busybox", help="Existing Linux BusyBox executable; runs with only busybox linked in PATH")
     options = parser.parse_args()
     if options.fixture_only:
         asyncio.run(fixture_only(options))

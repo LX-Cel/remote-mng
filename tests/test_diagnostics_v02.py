@@ -58,6 +58,9 @@ async def test_unknown_terminal_capability_never_receives_shell_probe(tmp_path, 
         result = await inspect_target(manager, "menu")
         shell = next(item for item in result["checks"] if item["name"] == "posix_shell")
         assert shell["state"] == "not_checked"
+        helper = next(item for item in result["checks"] if item["name"] == "helper")
+        assert helper["state"] == "not_checked"
+        assert helper["code"] == "helper_shell_required"
         assert command.await_count == 0
     finally:
         await manager.close()
@@ -67,7 +70,7 @@ async def test_missing_remote_exit_never_confirms_probe_success(tmp_path, monkey
     manager = Manager(tmp_path)
     manager.config.put("board", {"host": "example.invalid", "shell": "posix"})
     monkeypatch.setattr(manager, "target_check", AsyncMock(return_value={"connected": True, "protocol": "ssh"}))
-    monkeypatch.setattr("remote_mng.diagnostics.transports.run_command", AsyncMock(return_value={
+    monkeypatch.setattr("remote_mng.jobs.run_command", AsyncMock(return_value={
         "exit_code": None, "stdout": "shell\tposix\nlinux\tyes\ndirectory\twritable\n",
         "stderr": "", "outcome": "unknown",
     }))
@@ -79,6 +82,9 @@ async def test_missing_remote_exit_never_confirms_probe_success(tmp_path, monkey
         assert result["state"] == "needs_attention"
         shell = next(item for item in result["checks"] if item["name"] == "posix_shell")
         assert shell["state"] == "fail"
+        helper = next(item for item in result["checks"] if item["name"] == "helper")
+        assert helper["state"] == "warning"
+        assert helper["code"] == "helper_shell_required"
         assert install.await_count == 0
     finally:
         await manager.close()
@@ -97,9 +103,9 @@ async def test_job_readiness_requires_current_storage_capabilities(tmp_path, mon
     manager = Manager(tmp_path)
     manager.config.put("board", {"host": "example.invalid", "protocol": "telnet", "shell": "posix"})
     monkeypatch.setattr(manager, "target_check", AsyncMock(return_value={"connected": True, "protocol": "telnet"}))
-    monkeypatch.setattr("remote_mng.diagnostics.transports.run_command", AsyncMock(return_value={
-        "exit_code": 0, "stdout": "shell\tposix\nlinux\tyes\nhelper\tpresent\nhelper_dir\twritable\n",
-        "stderr": "", "outcome": "completed",
+    monkeypatch.setattr("remote_mng.diagnostics.JobClient.environment", AsyncMock(return_value={
+        "shell": "posix", "linux": True, "helper_present": True,
+        "helper_directory_writable": True, "missing_tools": [],
     }))
     monkeypatch.setattr("remote_mng.diagnostics.JobClient.inspect", AsyncMock(return_value={
         "protocol": 1, "supported": True, **capabilities,

@@ -13,6 +13,7 @@ import re
 import shlex
 import uuid
 from importlib.resources import files
+from functools import lru_cache
 from typing import Any
 
 from .errors import RemoteError
@@ -25,7 +26,21 @@ _ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _NUMERIC = {"pid", "started_at", "finished_at", "exit_code", "offset", "next_offset", "snapshot_size", "protocol",
             "storage_protocol", "free_bytes", "used_bytes", "base_offset", "script_exit_code", "script_finished_at"}
 _BOOL = {"supported", "reused", "cancel_requested", "eof", "gap", "logs_deleted", "log_incomplete",
-         "log_rotation", "cleanup", "cleaned", "logs_draining"}
+         "log_rotation", "cleanup", "cleaned", "logs_draining", "linux", "helper_present", "helper_directory_writable"}
+
+
+@lru_cache(maxsize=1)
+def _runtime_script() -> str:
+    return files("remote_mng").joinpath("assets", "helper-runtime-v1.sh").read_text(encoding="utf-8")
+
+
+_SHELL_ADVICE = ("Helper requires an authorized Linux POSIX shell. This endpoint may expose a restricted "
+                 "management CLI (such as openUBMC CLP). Use a permitted shell endpoint, or keep using "
+                 "interactive commands without Helper; no installation command was sent.")
+_HOME_ADVICE = ("The remote HOME is missing or is not absolute. Set helper_dir to an existing writable "
+                "absolute directory approved for this device; do not assume /tmp survives reboot.")
+_STORAGE_ADVICE = ("Set helper_dir to a writable directory approved for this device, or correct its permissions. "
+                   "No automatic directory migration was performed; keep the old directory to query existing jobs.")
 
 
 def _job_id(value: str) -> str:
@@ -69,14 +84,96 @@ class JobClient:
         self.target = target
         self.helper_dir = target.get("helper_dir", "~/.local/share/remote-mng")
         self._root = _root_expr(self.helper_dir)
+        self._shell_confirmed = False
+
+    async def _check_shell(self) -> None:
+        """Before sending an installer, confirm execution with a short read-only nonce.
+
+        The response is different from terminal echo. Never attempt to escape a
+        restricted CLP, elevate privileges, or enter a device's debug mode.
+        """
+        if self.target.get("shell", "posix") != "posix":
+            raise RemoteError("helper_shell_required", "Helper requires a Linux POSIX shell",
+                              {"advice": _SHELL_ADVICE, "business_input": "not_sent"})
+        if self._shell_confirmed:
+            return
+        nonce = uuid.uuid4().hex
+        # Variables and case confirm POSIX parsing too; a CLI that merely
+        # implements a printf-like command is not a shell execution endpoint.
+        command = f"rmg_probe={nonce}; case \"$rmg_probe\" in {nonce}) printf '__RMG_SHELL_%s__\\n' \"$rmg_probe\";; esac"
+        try:
+            response = await run_command(self.target, command, timeout=10)
+        except RemoteError as exc:
+            # A timeout can also be a network/login problem. Preserve its code
+            # instead of diagnosing a restricted shell without evidence.
+            raise RemoteError(exc.code, exc.message, {**exc.details,
+                              "phase": "helper_shell_probe", "business_input": "not_sent",
+                              "advice": ("The read-only shell check did not finish; no installer or job was sent. "
+                                         "Check the connection and whether this endpoint permits a POSIX shell.")}) from exc
+        if response.get("exit_code") != 0 or f"__RMG_SHELL_{nonce}__" not in response.get("stdout", "").splitlines():
+            raise RemoteError("helper_shell_required", "The endpoint did not confirm POSIX shell execution",
+                              {"advice": _SHELL_ADVICE, "business_input": "not_sent",
+                               "exit_code": response.get("exit_code")})
+        self._shell_confirmed = True
+
+    def _root_command(self) -> str:
+        guard = ""
+        if self.helper_dir == "~" or self.helper_dir.startswith("~/"):
+            guard = ("case ${HOME-} in /*) :;; *) "
+                     "printf 'error\\thelper_home_unavailable\\nmessage\\tRemote HOME is missing or not absolute\\n'; "
+                     "exit 1;; esac; ")
+        return guard + f"root={self._root}; "
+
+    def _error(self, code: str, message: str, details: dict | None = None) -> RemoteError:
+        metadata = {"helper_dir": self.helper_dir,
+                    "helper_path": self.helper_dir.rstrip("/") + "/" + HELPER_NAME,
+                    **(details or {})}
+        if code == "helper_home_unavailable":
+            metadata["advice"] = _HOME_ADVICE
+        elif code == "helper_directory_unwritable":
+            metadata["advice"] = _STORAGE_ADVICE
+        elif code == "missing_dependency":
+            metadata.update(missing_tools=message.split(), advice=(
+                "The device is missing required shell tools, including any verified BusyBox fallback. "
+                "Use an approved full BusyBox build or shell environment; Helper did not run a job."))
+        return RemoteError(code, message, metadata)
+
+    async def environment(self, directory: str | None = None) -> dict[str, Any]:
+        """Read-only capability evidence shared by the console and CLI doctor."""
+        if directory is not None and (not isinstance(directory, str) or not directory.startswith("/") or
+                                      any(c in directory for c in "\0\r\n")):
+            raise RemoteError("invalid_directory", "Inspection directory must be an absolute POSIX path")
+        await self._check_shell()
+        command = _runtime_script() + "\n" + self._root_command() + (
+            "printf 'shell\\tposix\\n'; "
+            "test -r /proc/sys/kernel/random/boot_id && printf 'linux\\ttrue\\n'; "
+            "missing=''; for tool in sh setsid cat mkdir mv chmod date sleep tail head wc base64 tr dd mkfifo rm df du awk; do "
+            'rmg_has_tool "$tool" || missing="$missing $tool"; done; '
+            "printf 'missing_tools\\t%s\\nruntime_mode\\t%s\\nbusybox_path\\t%s\\n' "
+            '"$missing" "$RMG_RUNTIME_MODE" "$RMG_BUSYBOX"; '
+            f'test -f "$root/{HELPER_NAME}" && printf \'helper_present\\ttrue\\n\'; '
+            'test -d "$root" && test -w "$root" && printf \'helper_directory_writable\\ttrue\\n\'; '
+            "printf 'resolved_helper_dir\\t%s\\n' \"$root\"; true"
+        )
+        if directory is not None:
+            command += f'; test -d {shlex.quote(directory)} && test -w {shlex.quote(directory)} && printf "directory\\twritable\\n"; true'
+        response = await run_command(self.target, command, timeout=15)
+        result = _parse_lines(response.get("stdout", ""))
+        if result.get("error"):
+            raise self._error(result["error"], result.get("message", "Environment check failed"))
+        if response.get("exit_code") != 0 or result.get("shell") != "posix":
+            raise self._error("helper_shell_required", "The shell environment could not be inspected", {"advice": _SHELL_ADVICE})
+        result["missing_tools"] = result.get("missing_tools", "").split()
+        return result
 
     async def _raw(self, arguments: list[str], script: str | None = None, timeout: float = 30) -> str:
+        await self._check_shell()
         command = (
-            f"root={self._root}; "
+            _runtime_script() + "\n" + self._root_command() +
             f'if test ! -f "$root/{HELPER_NAME}" || test ! -r "$root/{HELPER_NAME}"; then '
             "printf 'error\\thelper_not_installed\\nmessage\\tNo readable helper; no job command was executed\\n'; "
             'exit 1; fi; '
-            f'sh "$root/{HELPER_NAME}" "$root" '
+            f'rmg_shell "$root/{HELPER_NAME}" "$root" '
             + " ".join(shlex.quote(arg) for arg in arguments)
         )
         if script is not None:
@@ -87,47 +184,51 @@ class JobClient:
         stdout = response.get("stdout", "")
         parsed = _parse_lines(stdout)
         if parsed.get("error"):
-            raise RemoteError(parsed["error"], parsed.get("message", "Remote helper failed"),
-                              {"helper_dir": self.helper_dir, "helper_path": self.helper_dir.rstrip("/") + "/" + HELPER_NAME,
-                               "action": arguments[0] if arguments else None})
+            raise self._error(parsed["error"], parsed.get("message", "Remote helper failed"),
+                              {"action": arguments[0] if arguments else None})
         if response.get("exit_code") != 0:
             raise RemoteError("helper_command_failed", "Remote helper command failed; install the helper or inspect target capabilities", details={"exit_code": response.get("exit_code"), "stderr": response.get("stderr", "")[-4096:]})
         return stdout
 
     async def install(self) -> dict[str, Any]:
+        await self._check_shell()
         payload = files("remote_mng").joinpath("assets", HELPER_NAME).read_text(encoding="utf-8")
         storage = files("remote_mng").joinpath("assets", "job-storage-v1.sh").read_text(encoding="utf-8")
         payload = payload.replace("# REMOTE_MNG_STORAGE_EXTENSION", storage)
+        payload = payload.replace("# REMOTE_MNG_RUNTIME_EXTENSION", _runtime_script())
         marker = "REMOTE_MNG_" + uuid.uuid4().hex
         temporary = ".helper-" + uuid.uuid4().hex
         command = (
-            f"umask 077; root={self._root}; "
-            'mkdir -p "$root/jobs" || exit 1; '
+            _runtime_script() + "\n" + "umask 077; " + self._root_command() +
+            "for tool in sh cat mkdir mv chmod rm; do rmg_has_tool \"$tool\" || { "
+            "printf 'error\\tmissing_dependency\\nmessage\\t%s\\n' \"$tool\"; exit 1; }; done; "
+            'mkdir -p "$root/jobs" || { '
+            "printf 'error\\thelper_directory_unwritable\\nmessage\\tCannot create the helper storage directory\\n'; exit 1; }; "
             f'temporary_path="$root/{temporary}"; final_path="$root/{HELPER_NAME}"; '
             'if test -e "$final_path" && ! test -f "$final_path"; then '
             "printf 'error\\thelper_path_conflict\\nmessage\\tHelper script path is occupied by a directory or special file\\n'; exit 1; fi; "
             'trap \'rm -f "$temporary_path"\' 0; '
-            f'cat > "$root/{temporary}" <<\'{marker}\'\n{payload}\n{marker}\n'
+            f'if ! cat > "$root/{temporary}" <<\'{marker}\'\n{payload}\n{marker}\n'
+            "then printf 'error\\thelper_directory_unwritable\\nmessage\\tCannot write the helper script\\n'; exit 1; fi; "
             # Probe the candidate before replacing an existing installation, but
             # only the published script may supply the success response.
-            'probe_output=$(sh "$temporary_path" "$root" probe); probe_status=$?; '
+            'probe_output=$(rmg_shell "$temporary_path" "$root" probe); probe_status=$?; '
             'if test "$probe_status" -ne 0; then printf "%s\\n" "$probe_output"; exit 1; fi; '
-            'chmod 700 "$temporary_path" && mv -f "$temporary_path" "$final_path" || exit 1; '
+            'chmod 700 "$temporary_path" && mv -f "$temporary_path" "$final_path" || { '
+            "printf 'error\\thelper_directory_unwritable\\nmessage\\tCannot publish the helper script in the configured directory\\n'; exit 1; }; "
             'if test ! -f "$final_path" || test ! -r "$final_path"; then '
             "printf 'error\\thelper_install_unverified\\nmessage\\tPublished helper is not a readable regular file\\n'; exit 1; fi; "
-            'sh "$final_path" "$root" probe'
+            'rmg_shell "$final_path" "$root" probe'
         )
         response = await run_command(self.target, command, timeout=30)
         parsed = _parse_lines(response.get("stdout", ""))
         if response.get("exit_code") != 0 or parsed.get("error"):
-            raise RemoteError(parsed.get("error", "helper_install_failed"), parsed.get("message", "Failed to install remote helper"),
-                              details={"helper_dir": self.helper_dir,
-                                       "helper_path": self.helper_dir.rstrip("/") + "/" + HELPER_NAME,
-                                       "stderr": response.get("stderr", "")[-4096:]})
+            raise self._error(parsed.get("error", "helper_install_failed"), parsed.get("message", "Failed to install remote helper"),
+                              {"stderr": response.get("stderr", "")[-4096:]})
         if parsed.get("protocol") != 1 or not parsed.get("supported"):
             raise RemoteError("helper_protocol_error", "Helper did not confirm protocol and capabilities")
         return {"installed": True, "verified": True, "helper_dir": self.helper_dir, "protocol": 1,
-                **{key: parsed[key] for key in ("resolved_helper_dir", "helper_path") if key in parsed}}
+                **{key: parsed[key] for key in ("resolved_helper_dir", "helper_path", "runtime_mode", "busybox_path") if key in parsed}}
 
     async def inspect(self) -> dict[str, Any]:
         """Probe an already installed helper without changing remote files."""
@@ -201,12 +302,14 @@ class JobClient:
         lines.append(command)
         script = "\n".join(lines) + "\n"
         digest = hashlib.sha256(script.encode("utf-8")).hexdigest()
+        submission_attempted = False
         try:
             capabilities = await self.inspect()
             if (capabilities.get("protocol") != 1 or not capabilities.get("supported") or
                     capabilities.get("storage_protocol", 0) < 1 or not capabilities.get("log_rotation")):
                 raise RemoteError("helper_upgrade_required", "Install the current helper before submitting new jobs; no job command was executed",
                                   {"business_input": "not_sent", "capabilities": capabilities})
+            submission_attempted = True
             result = _parse_lines(await self._raw(["start", job_id, digest,
                 str(self.target.get("helper_max_log_bytes", 16777216)),
                 str(self.target.get("helper_min_free_bytes", 8388608))], script=script))
@@ -214,11 +317,15 @@ class JobClient:
             # The caller must retain this id after lost acknowledgement. A new
             # id would permit duplicate execution and is never retried here.
             details = dict(getattr(exc, "details", None) or {})
+            if not submission_attempted:
+                details["business_input"] = "not_sent"
             details.update(job_id=job_id, recovery=(
                 "Install the helper, then repeat the same job and step IDs; no job command was executed"
                 if exc.code in {"helper_not_installed", "helper_upgrade_required"} else
                 "Choose a new ID for different work; this ID belongs to another request"
                 if exc.code == "job_id_conflict" else
+                "Resolve the shell or helper capability issue, then repeat the same job id; no job command was executed"
+                if details.get("business_input") == "not_sent" else
                 "Query this job id before submitting new work; the remote command may have started"))
             raise RemoteError(exc.code, str(exc), details=details) from exc
         if result.get("job_id") != job_id or "state" not in result:

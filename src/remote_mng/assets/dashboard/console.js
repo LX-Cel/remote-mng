@@ -519,7 +519,9 @@
       } else if (check.code === "helper_not_installed" || check.message === "Durable-job helper is not installed") {
         state.status = "missing"; state.message = "尚未安装 Helper。安装后可保存后台长任务的状态和日志。";
       } else if (check.state === "fail" || check.state === "warning") {
-        state.status = "error"; state.message = "上次检查未能确认 Helper 可用。请检查状态，查看具体原因。";
+        state.status = "error";
+        state.error = check.code ? {code: check.code, message: check.message, ...(check.advice ? {advice: check.advice} : {})} : null;
+        state.message = state.error ? helperProblem(state.error) : "上次检查未能确认 Helper 可用。请检查状态，查看具体原因。";
       } else {
         state.status = "unchecked"; state.message = "尚未取得 Helper 的检查结果。点击“检查状态与存储”可主动检查。";
       }
@@ -542,6 +544,12 @@
       helper_upgrade_required: "Helper 版本较旧，请更新后重新检查。已有任务记录会保留。",
       helper_protocol_error: "Helper 返回的状态不完整或不兼容。请核对远端 Shell 环境，必要时更新 Helper。",
       helper_command_failed: "Helper 未能完成检查。请查看错误详情，核对远端目录与 Shell 环境。",
+      helper_shell_required: "当前入口未确认支持 Linux Shell，可能是只允许 ipmcget/ipmcset 的受限命令行。请使用已授权的 Shell 连接；Helper 不能在受限命令行中运行。",
+      helper_home_unavailable: "设备没有可用的主目录，无法解析默认保存位置。点击“兼容与存储设置”，填写设备上实际可写的绝对路径。",
+      helper_directory_unwritable: "Helper 目录不可写。点击“兼容与存储设置”，选择当前账号有权限的专用目录；工具不会自动改到临时目录。",
+      unsupported_tool: "设备上的命令功能不完整，无法可靠运行后台任务。请展开检查详情确认缺少的命令功能；可使用设备已提供的完整 BusyBox。",
+      unsupported_tool_features: "设备上的命令功能不完整，无法可靠运行后台任务。请展开检查详情确认缺少的命令功能；可使用设备已提供的完整 BusyBox。",
+      unsupported_shell_arithmetic: "设备 Shell 的数值运算能力不足，无法安全管理任务和日志。请使用支持所需运算的 Shell 环境。",
       missing_dependency: "远端缺少运行 Helper 所需的命令。请先测试连接，查看缺少项。",
       unsupported_host: "此设备的 Linux 环境不满足 Helper 的运行要求。普通终端和文件传输仍可使用。",
       storage_unknown: "未能读取远端存储信息。请检查 Helper 目录是否存在且当前账号有访问权限。",
@@ -563,7 +571,11 @@
     panel.badge.textContent = state.pending ? "处理中" : state.cached && state.status === "ready" ? "上次检查可用" : labels[state.status];
     panel.badge.className = "badge " + (state.pending ? "" : state.status === "ready" ? "good" : ["error", "space_low", "outdated"].includes(state.status) ? "warn" : "");
     panel.message.textContent = state.message;
-    panel.directory.textContent = "保存目录：" + (state.storage?.resolved_helper_dir || state.installResult?.resolved_helper_dir || item.config.helper_dir || "~/.local/share/remote-mng");
+    const directory = state.storage?.resolved_helper_dir || state.installResult?.resolved_helper_dir || item.config.helper_dir || "~/.local/share/remote-mng";
+    panel.directory.textContent = "保存目录：" + directory;
+    const facts = state.storage || state.installResult || {};
+    const volatile = facts.storage_persistence === "volatile" || /^\/(tmp|run|var\/run|var\/tmp|dev\/shm)(\/|$)/.test(directory);
+    panel.environment.textContent = [facts.busybox_path ? "命令兼容：使用 " + facts.busybox_path : "", volatile ? "易失存储：任务可在断线后继续运行，但系统重启或临时目录清理可能丢失记录。" : directory.startsWith("/opt/bmc/pram/") || directory === "/opt/bmc/pram" ? "PRAM 存储：掉电后可能丢失记录，请按设备固件确认保存周期。" : "记录能否跨重启保留取决于目录所在文件系统；工具不会自动迁移已有任务。"].filter(Boolean).join(" ");
     panel.feedback.hidden = !state.title;
     panel.feedback.setAttribute("role", state.error ? "alert" : "status");
     panel.feedback.className = "helper-feedback" + (state.error ? " error-message" : "");
@@ -572,7 +584,7 @@
     panel.checked.textContent = state.checkedAt ? "检查于 " + timestamp(state.checkedAt) : "";
     panel.install.textContent = state.pending === "install" ? "正在安装…" : state.pending === "verify" ? "正在验证…" : ["ready", "space_low", "outdated", "unverified"].includes(state.status) ? "更新 Helper" : state.status === "missing" ? "安装 Helper" : "安装 / 更新";
     panel.check.textContent = state.pending === "health" ? "正在检查…" : "检查状态与存储";
-    for (const button of [panel.install, panel.check]) {
+    for (const button of [panel.install, panel.check, panel.settings]) {
       button.setAttribute("aria-disabled", String(Boolean(state.pending)));
       if (state.pending) button.setAttribute("aria-busy", "true"); else button.removeAttribute("aria-busy");
     }
@@ -595,21 +607,31 @@
       element.setAttribute("data-helper-target", item.name);
       const heading = node("div", null, "row-top"), badge = node("span", null, "badge");
       heading.append(node("strong", "后台任务 · Helper"), badge);
-      const message = node("p", null, "small"), directory = node("p", null, "helper-directory");
+      const message = node("p", null, "small"), directory = node("p", null, "helper-directory"), environment = node("p", null, "small");
       const actions = node("div", null, "helper-actions");
       const install = node("button", "安装 / 更新", "quiet"), check = node("button", "检查状态与存储", "quiet");
       install.type = check.type = "button";
       install.setAttribute("data-helper-action", "install"); check.setAttribute("data-helper-action", "health");
       install.addEventListener("click", () => helperAction(item.name, "install"));
       check.addEventListener("click", () => helperAction(item.name, "health"));
-      actions.append(install, check);
+      const settings = node("button", "兼容与存储设置", "quiet"); settings.type = "button";
+      settings.setAttribute("data-helper-action", "settings");
+      settings.addEventListener("click", async () => {
+        if (helperState(item).pending) return;
+        const current = admin?.targets?.find((target) => target.name === item.name);
+        if (!current || !await editDevice(current)) return;
+        $("device-auth-advanced").open = true; $("device-helper-settings").open = true;
+        $("device-helper-settings").scrollIntoView({behavior: "smooth", block: "center"});
+        $("device-helper").focus({preventScroll: true});
+      });
+      actions.append(install, check, settings);
       const feedback = node("div", null, "helper-feedback"), title = node("strong"), detail = node("p"), checked = node("p", null, "small");
       feedback.setAttribute("aria-live", "polite"); feedback.append(title, detail);
       const storage = node("dl", null, "helper-storage");
       const technical = node("details", null, "helper-technical"), raw = node("pre");
       technical.append(node("summary", "检查详情"), raw);
-      element.append(heading, message, directory, actions, feedback, storage, checked, technical);
-      panel = {binding: state.binding, element, badge, message, directory, install, check, feedback, title, detail, checked, storage, technical, raw};
+      element.append(heading, message, directory, environment, actions, feedback, storage, checked, technical);
+      panel = {binding: state.binding, element, badge, message, directory, environment, install, check, settings, feedback, title, detail, checked, storage, technical, raw};
       helperPanels.set(item.name, panel);
     }
     updateHelperPanel(item); return panel.element;
@@ -959,6 +981,7 @@
     rememberDraft("设备配置");
     $("device-editor-panel").scrollIntoView({behavior: "smooth", block: "start"});
     $(editingDevice ? "device-host" : "device-name").focus({preventScroll: true});
+    return true;
   }
   function updateAuthFields() {
     const telnet = $("device-protocol").value === "telnet", mode = $("telnet-login-mode").value;

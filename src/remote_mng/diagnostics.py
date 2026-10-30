@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
-import shlex
 import time
 
 from . import __version__, transports
@@ -112,30 +111,19 @@ async def inspect_target(manager, target, directory=None):
     if connection.get("connected"):
         if cfg.get("shell") == "posix":
             helper = JobClient(cfg)
-            command = (
-                'printf "shell\\tposix\\n"; '
-                'for item in setsid cat mkdir mv chmod date sleep tail head wc base64 tr dd mkfifo rm df du awk; do '
-                'command -v "$item" >/dev/null 2>&1 || printf "missing\\t%s\\n" "$item"; done; '
-                'test -r /proc/sys/kernel/random/boot_id && printf "linux\\tyes\\n"; '
-                f'root={helper._root}; '
-                'test -f "$root/job-helper-v1.sh" && printf "helper\\tpresent\\n"; '
-                'test -d "$root" && test -w "$root" && printf "helper_dir\\twritable\\n"; '
-                'true'
-            )
             if directory is not None:
                 if not isinstance(directory, str) or not directory.startswith("/") or any(c in directory for c in "\0\r\n"):
                     raise RemoteError("invalid_directory", "Inspection directory must be an absolute POSIX path")
-                command += f'; test -d {shlex.quote(directory)} && test -w {shlex.quote(directory)} && printf "directory\\twritable\\n"; true'
             try:
-                result = await transports.run_command(cfg, command, timeout=15)
-                lines = result.get("stdout", "").splitlines()
-                missing = [line.split("\t", 1)[1] for line in lines if line.startswith("missing\t")]
-                shell_ok = result.get("exit_code") == 0 and "shell\tposix" in lines
+                result = await helper.environment(directory)
+                missing = result["missing_tools"]
+                shell_ok = result.get("shell") == "posix"
                 checks.append(check("posix_shell", "pass" if shell_ok else "fail", "Shell probe completed" if shell_ok else "Configured POSIX shell could not be confirmed"))
-                capable = shell_ok and "linux\tyes" in lines and not missing
+                capable = shell_ok and result.get("linux") is True and not missing
                 checks.append(check("job_dependencies", "pass" if capable else "warning", "Linux helper prerequisites checked",
-                                    None if capable else "Durable jobs require Linux /proc and the missing shell tools.", missing_tools=missing))
-                if "helper\tpresent" in lines:
+                                    None if capable else "Durable jobs require Linux /proc and the missing shell tools.",
+                                    missing_tools=missing, runtime_mode=result.get("runtime_mode"), busybox_path=result.get("busybox_path")))
+                if result.get("helper_present"):
                     try:
                         probe = await helper.inspect()
                         supported = probe.get("protocol") == 1 and probe.get("supported") is True
@@ -150,20 +138,31 @@ async def inspect_target(manager, target, directory=None):
                         else:
                             checks.append(check("helper_storage", "warning", "Installed helper does not support the current storage protocol and log rotation",
                                                 "Existing jobs remain queryable; install the bundled helper before submitting new jobs."))
-                    except RemoteError:
-                        checks.append(check("helper", "warning", "Installed helper could not confirm support", "Review target capabilities before reinstalling the helper."))
+                    except RemoteError as exc:
+                        checks.append(check("helper", "warning", "Installed helper could not confirm support",
+                                            exc.details.get("advice", "Review target capabilities before reinstalling the helper."),
+                                            code=exc.code, error=exc.as_dict()))
                 else:
                     checks.append(check("helper", "warning", "Durable-job helper is not installed", "Use rmg helper install TARGET when durable jobs are needed."))
-                checks.append(check("helper_directory", "pass" if "helper_dir\twritable" in lines else "not_checked",
-                                    "Existing helper directory write access checked; no files were created"))
+                checks.append(check("helper_directory", "pass" if result.get("helper_directory_writable") else "not_checked",
+                                    "Existing helper directory write access checked; no files were created",
+                                    resolved_helper_dir=result.get("resolved_helper_dir")))
                 if directory:
-                    writable = "directory\twritable" in lines
+                    writable = result.get("directory") == "writable"
                     checks.append(check("directory", "pass" if writable else "fail", "Directory exists and is writable" if writable else "Directory is missing or not writable",
                                         None if writable else "Review the deployment directory and remote account permissions.", directory=directory))
             except RemoteError as exc:
-                checks.append(check("shell_probe", "fail", "Capability probe could not be completed", "Inspect target shell compatibility and connection stability.", code=exc.code))
+                checks.append(check("posix_shell" if exc.code == "helper_shell_required" else "shell_probe", "fail",
+                                    "Capability probe could not be completed",
+                                    exc.details.get("advice", "Inspect target shell compatibility and connection stability."),
+                                    code=exc.code, error=exc.as_dict()))
+                checks.append(check("helper", "warning", exc.message,
+                                    exc.details.get("advice", "Resolve the environment issue before installing or querying Helper."),
+                                    code=exc.code, error=exc.as_dict()))
         else:
             checks.append(check("posix_shell", "not_checked", "Target is declared as a menu/application terminal; no shell commands were sent"))
+            checks.append(check("helper", "not_checked", "Helper is unavailable on a menu/application terminal",
+                                "Use an authorized POSIX shell endpoint for durable jobs.", code="helper_shell_required"))
         if cfg["protocol"] == "ssh" or cfg.get("transfer"):
             conn = None
             try:

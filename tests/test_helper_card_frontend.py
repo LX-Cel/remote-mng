@@ -379,3 +379,65 @@ def test_helper_install_rejects_deleted_and_recreated_target_with_same_revision(
  assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,0);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
+
+
+def test_helper_compatibility_settings_opens_directory_without_remote_mutation():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1',helper_dir:'/data/rmg'},authentication:{state:'ready'}}];
+ await initializeHelperCards();
+ await findHelperAction($('device-list'),'settings').click();
+ assert.equal($('device-helper').value,'/data/rmg');
+ assert.equal($('device-helper-settings').open,true);
+ assert.equal($('device-auth-advanced').open,true);
+ assert.equal(document.activeElement,$('device-helper'));
+ assert.equal(calls.filter(c=>c.path.startsWith('targets/')||c.path==='admin/target.save').length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+@pytest.mark.parametrize(('code', 'message'), [
+    ('helper_shell_required', '受限命令行'),
+    ('helper_home_unavailable', '主目录'),
+    ('helper_directory_unwritable', '目录不可写'),
+    ('unsupported_tool', '命令功能不完整'),
+])
+def test_helper_environment_errors_are_actionable_on_card(code, message):
+    import json
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1'},authentication:{state:'ready'}}];
+ customApi=path=>{if(path==='targets/lab/health')throw Object.assign(new Error('Remote capability unavailable'),{code:CODE});};
+ await initializeHelperCards();await findHelperAction($('device-list'),'health').click();
+ assert(textTree($('device-list')).includes(MESSAGE));
+ assert(!textTree($('device-list')).includes('已安装 · 可用'));
+ assert.equal(notices.length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""".replace('CODE', json.dumps(code)).replace('MESSAGE', json.dumps(message)))
+
+
+def test_helper_volatile_storage_is_visible_even_when_health_passes():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1',helper_dir:'/tmp/rmg'},authentication:{state:'ready'}}];
+ customApi=path=>path==='targets/lab/health'?helperHealth('lab',{protocol:1,supported:true,storage_protocol:1,free_bytes:20000000,used_bytes:100,space_ready:true,resolved_helper_dir:'/tmp/rmg',storage_persistence:'volatile',runtime_mode:'busybox',busybox_path:'/opt/debug/busybox'}):undefined;
+ await initializeHelperCards();await findHelperAction($('device-list'),'health').click();
+ const visible=textTree($('device-list'));
+ assert(visible.includes('重启'));assert(visible.includes('易失'));
+ assert(visible.includes('/opt/debug/busybox'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_new_inspection_environment_failure_replaces_old_helper_ready():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1'},authentication:{state:'ready'}}];
+ await initializeHelperCards();const target=helperTarget('lab');
+ await document.emit('rmg:overview',{targets:[{...target,storage:{checked_at:10,protocol:1,supported:true,storage_protocol:1,free_bytes:99999999,used_bytes:100,space_ready:true}}],sessions:[]});await flush();
+ assert(textTree($('device-list')).includes('上次检查可用'));
+ await document.emit('rmg:overview',{targets:[{...target,storage:{checked_at:10,protocol:1,supported:true,storage_protocol:1,free_bytes:99999999,used_bytes:100,space_ready:true},inspection:{checked_at:20,checks:[{name:'helper',state:'fail',code:'helper_shell_required',message:'No authorized shell'}]}}],sessions:[]});await flush();
+ assert(!textTree($('device-list')).includes('上次检查可用'));
+ assert(textTree($('device-list')).includes('受限命令行'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
