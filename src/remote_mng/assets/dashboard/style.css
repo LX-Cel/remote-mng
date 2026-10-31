@@ -296,6 +296,13 @@ dialog pre { background: #f3f5f8; border: 1px solid var(--edge); border-radius: 
 .helper-feedback { margin-top: 12px; padding: 10px 12px; border-left: 3px solid var(--blue); background: #edf3fc; font-size: 12px; overflow-wrap: anywhere; }
 .helper-feedback.error-message { border-color: #c43d50; background: #fff1f3; }
 .helper-feedback > p { margin-bottom: 0; }
+.helper-identity { font-weight: 600; }
+.helper-directory-choices { margin-top: 14px; }
+.helper-directory-choice { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 12px; margin-top: 8px; border: 1px solid var(--edge); border-radius: 6px; background: #fff; }
+.helper-directory-choice > div { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.helper-directory-choice > button { flex: 0 0 auto; }
+.helper-custom-directory { margin-top: 12px; }
+.helper-custom-directory label { margin: 10px 0; }
 .helper-storage { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin: 14px 0; }
 .helper-storage dt { font-size: 11px; color: var(--muted); }.helper-storage dd { margin: 4px 0 0; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .helper-technical { margin-top: 10px; font-size: 12px; }.helper-technical pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }

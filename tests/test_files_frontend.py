@@ -67,9 +67,42 @@ def test_open_refresh_and_device_selection_do_not_connect_or_transfer():
 """)
 
 
+def test_file_channel_names_ssh_account_and_never_inherits_telnet_root_permission():
+    run_node(r"""
+(async()=>{
+ admin.targets=[{name:'lab',config:{protocol:'telnet',username:'root',host:'bmc.test',transfer:{host:'bmc.test',username:'Administrator'}}}];
+ await load();await choose();
+ assert.equal($('files-path').value,'/tmp');
+ const note=$('files-target-note').textContent;
+ assert(note.includes('SSH · Administrator（配置值）'));assert(note.includes('不继承 root 权限'));
+ assert(note.includes('尚未确认可写'));assert(calls.every(c=>c.method==='GET'));
+ await selectFile();confirmValue=false;await submitUpload();
+ assert(confirmations[0].message.includes('Administrator'));assert.equal(uploads.length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_permission_recovery_browses_tmp_only_after_click_and_does_not_replay_upload():
+    run_node(r"""
+(async()=>{
+ await load();await choose();await selectFile();
+ customApi=(path,method,body)=>{
+   if(path==='files/list'&&body.path==='/protected')throw Object.assign(new Error('Permission denied'),{code:'permission_denied'});
+ };
+ $('files-path').value='/protected';await $('files-browse-form').fire('submit');await flush();
+ assert($('files-notice').textContent.includes('SSH 文件账号无权访问'));
+ assert(calls.filter(c=>c.path==='files/list').length===1);
+ await $('files-tmp').click();await flush();
+ assert.equal(calls.filter(c=>c.path==='files/list').length,2);assert.equal($('files-path').value,'/tmp');
+ assert.equal(uploads.length,0);assert(!calls.some(c=>c.path==='files/transfers'&&c.method==='POST'));
+ assert($('files-target-note').textContent.includes('尚未确认可写'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_upload_confirmation_defaults_to_no_overwrite_and_shared_operation():
     run_node(r"""
-(async()=>{await load();await choose();await selectFile();assert.equal($('files-destination').value,'/package.tar.gz');assert.equal(uploads.length,0);await submitUpload();const transfer=calls.find(c=>c.path==='files/transfers'&&c.method==='POST');assert(transfer);assert.equal(transfer.body.target,'lab');assert.equal(transfer.body.overwrite,false);assert.equal(transfer.body.expected_revision,'r1');assert.equal(transfer.body.upload_id,'stage-1');assert.equal(uploads.length,1);assert(confirmations[0].message.includes('不覆盖'));assert(allText($('files-history')).includes('网页发起'));assert.equal($('files-pending').hidden,true);})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{await load();await choose();await selectFile();assert.equal($('files-destination').value,'/tmp/package.tar.gz');assert.equal(uploads.length,0);await submitUpload();const transfer=calls.find(c=>c.path==='files/transfers'&&c.method==='POST');assert(transfer);assert.equal(transfer.body.target,'lab');assert.equal(transfer.body.overwrite,false);assert.equal(transfer.body.expected_revision,'r1');assert.equal(transfer.body.upload_id,'stage-1');assert.equal(uploads.length,1);assert(confirmations[0].message.includes('不覆盖'));assert(allText($('files-history')).includes('网页发起'));assert.equal($('files-pending').hidden,true);})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
@@ -153,7 +186,7 @@ def test_shortcut_late_refresh_cannot_override_new_user_selection():
 
 def test_switching_device_resets_paths_and_confirmation_names_file_endpoint():
     run_node(r"""
-(async()=>{await load();await choose();await selectFile();$('files-path').value='/old';$('files-download-path').value='/old/private.log';$('files-destination').value='/old/custom.tar';await $('files-destination').fire('input');await choose('other');assert.equal($('files-path').value,'/');assert.equal($('files-download-path').value,'');assert.equal($('files-destination').value,'/package.tar.gz');assert($('files-target-note').textContent.includes('transfer.local:22'));confirmValue=false;await submitUpload();assert(confirmations[0].message.includes('transfer.local:22'));})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{await load();await choose();await selectFile();$('files-path').value='/old';$('files-download-path').value='/old/private.log';$('files-destination').value='/old/custom.tar';await $('files-destination').fire('input');await choose('other');assert.equal($('files-path').value,'/tmp');assert.equal($('files-download-path').value,'');assert.equal($('files-destination').value,'/tmp/package.tar.gz');assert($('files-target-note').textContent.includes('transfer.local:22'));confirmValue=false;await submitUpload();assert(confirmations[0].message.includes('transfer.local:22'));})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 

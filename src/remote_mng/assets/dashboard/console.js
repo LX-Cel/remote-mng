@@ -554,8 +554,17 @@
       shell_not_confirmed: "本次连接未确认进入 Linux Shell，未发送 Helper 操作命令。请检查登录步骤是否已到达 Shell；专用前台应保持“不执行 Shell”。",
       login_required: "设备仍在等待用户名或密码，未发送 Helper 操作命令。请编辑这台设备，选择正确的登录方式并配置实际提示符，再重新检查。",
       helper_refresh_failed: "自动识别模式已保存，但最新设备信息未能刷新。请刷新设备列表后检查状态，本次未自动继续远端操作。",
-      helper_home_unavailable: "设备没有可用的主目录，无法解析默认保存位置。点击“兼容与存储设置”，填写设备上实际可写的绝对路径。",
-      helper_directory_unwritable: "Helper 目录不可写。点击“兼容与存储设置”，选择当前账号有权限的专用目录；工具不会自动改到临时目录。",
+      helper_home_unavailable: "设备没有可用的主目录。点击“检查可用目录”，按当前 Helper 执行账号选择保存位置。",
+      helper_directory_unwritable: "当前 Helper 目录不可写。点击“检查可用目录”查看原因和其他位置；文件传输账号的权限与此无关。",
+      helper_storage_plan_expired: "目录检查结果已过期。请重新点击“检查可用目录”，再选择安装位置。",
+      helper_storage_relocation_blocked: "原目录已有 Helper 或任务记录，不能切换目录。请继续使用原目录；不会搬迁或删除旧数据。",
+      helper_storage_change_blocked: "暂不能安全切换保存目录。请核对原目录的数据状态及正在进行的设备操作；不会搬迁或删除旧数据。",
+      helper_storage_plan_used: "这次目录安装已经尝试过。请先检查 Helper 状态，不要重复提交同一安装。",
+      helper_storage_busy: "此设备正在安装 Helper。请等待安装结果，再检查可用目录；不要重复提交。",
+      helper_storage_identity_changed: "本次连接的执行账号、主目录或实际保存位置与确认时不同，已停止安装。请重新检查可用目录，核对身份后再选择。",
+      helper_storage_unverified: "目录的权限或可写性尚未确认。请重新检查可用目录，再选择安装位置。",
+      helper_directory_unsafe: "该目录不适合作为私有 Helper 目录。请检查可用目录，选择当前执行账号自己的专用位置。",
+      helper_storage_refresh_failed: "目录和安装结果尚未完成页面复查。请刷新设备信息，再检查 Helper 状态；不会重复安装。",
       unsupported_tool: "设备上的命令功能不完整，无法可靠运行后台任务。请展开检查详情确认缺少的命令功能；可使用设备已提供的完整 BusyBox。",
       unsupported_tool_features: "设备上的命令功能不完整，无法可靠运行后台任务。请展开检查详情确认缺少的命令功能；可使用设备已提供的完整 BusyBox。",
       unsupported_shell_arithmetic: "设备 Shell 的数值运算能力不足，无法安全管理任务和日志。请使用支持所需运算的 Shell 环境。",
@@ -570,8 +579,12 @@
       helper_binding_unverified: "未能核实结果对应的设备。请核对刷新后的设备信息，再重新检查。",
       target_binding_changed: "设备配置已变化，旧检查结果已失效。请核对刷新后的地址和保存目录，再重新检查。",
     };
-    const text = messages[error.code] || errorText(error);
+    const reason = error.details?.storage_reason;
+    const text = (messages[error.code] || errorText(error)) + (reason ? " " + helperStorageReason(reason) : "");
     return /[\u4e00-\u9fff]/.test(text) ? text : "操作未能完成。请检查连接，或展开“检查详情”查看错误原因。";
+  }
+  function helperStorageReason(reason) {
+    return {writable: "临时写入与清理均通过。", read_only_filesystem: "目录所在文件系统为只读；即使是 root 也不能直接写入。", insufficient_space: "空间或配额不足。", permission_denied: "当前 Helper 执行账号没有写入权限。", path_conflict: "路径被普通文件或其他不兼容内容占用。", unsafe_symlink: "路径含符号链接，未继续写入。", unsafe_owner: "目录属于其他账号，不会自动接管或更改所有者。", unsafe_permissions: "目录允许其他账号写入，不适合作为私有 Helper 目录。", home_unavailable: "当前连接没有可解析的主目录。", capability_unavailable: "设备缺少安全检查所需的命令能力，未确认可用。", cleanup_failed: "临时写测的清理未完成，请查看检查详情中的测试路径。", write_probe_failed: "临时写入检查未通过，请查看检查详情。"}[reason] || String(reason);
   }
   function updateHelperPanel(item) {
     const state = helperState(item), panel = helperPanels.get(item.name);
@@ -582,9 +595,13 @@
     panel.message.textContent = state.message;
     const shell = item.config.shell || (item.config.protocol === "telnet" ? "auto" : "posix");
     panel.shellNote.textContent = shell === "unknown" ? "当前配置尚未启用 Shell 检测，这不代表设备是受限命令行。自动识别会保存检测设置，使用本连接的登录步骤做只读验证并检查 Helper，不会安装组件或切换账号。" : shell === "auto" ? "命令环境：自动识别。每次新建检查连接都会先确认 Linux Shell，再执行 Helper 操作。" : "命令环境：已确认 Linux Shell。使用这条连接自己的登录账号与权限。";
+    const execution = state.execution || state.storage?.execution || state.installResult?.execution;
+    panel.identity.textContent = helperExecutionLabel(item, execution);
+    const transfer = item.config.transfer, transferUser = transfer && Object.hasOwn(transfer, "username") ? transfer.username : item.config.username;
+    panel.transferIdentity.textContent = item.config.protocol === "telnet" && !transfer ? "文件传输：尚未配置独立 SSH 通道；不影响通过 Telnet 安装 Helper。" : `文件传输：SSH · ${transferUser || "系统默认账号"}（配置值）· 与 Helper 执行身份及目录权限分别判断。`;
     panel.auto.hidden = !(item.config.protocol === "telnet" && shell === "unknown");
     panel.auto.textContent = state.pending === "configure" ? "正在启用自动识别…" : "自动识别并检查";
-    const directory = state.storage?.resolved_helper_dir || state.installResult?.resolved_helper_dir || item.config.helper_dir || "~/.local/share/remote-mng";
+    const directory = state.storage?.resolved_helper_dir || state.installResult?.resolved_helper_dir || state.installResult?.helper_dir || item.config.helper_dir || "~/.local/share/remote-mng";
     panel.directory.textContent = "保存目录：" + directory;
     const facts = state.storage || state.installResult || {};
     const volatile = facts.storage_persistence === "volatile" || /^\/(tmp|run|var\/run|var\/tmp|dev\/shm)(\/|$)/.test(directory);
@@ -597,19 +614,53 @@
     panel.checked.textContent = state.checkedAt ? "检查于 " + timestamp(state.checkedAt) : "";
     panel.install.textContent = state.pending === "install" ? "正在安装…" : state.pending === "verify" ? "正在验证…" : ["ready", "space_low", "outdated", "unverified"].includes(state.status) ? "更新 Helper" : state.status === "missing" ? "安装 Helper" : "安装 / 更新";
     panel.check.textContent = state.pending === "health" ? "正在检查…" : "检查状态与存储";
-    for (const button of [panel.install, panel.check, panel.settings, panel.auto]) {
+    panel.directories.textContent = state.pending === "directories" ? "正在检查可用目录…" : "检查可用目录";
+    panel.directories.className = ["helper_home_unavailable", "helper_directory_unwritable"].includes(state.error?.code) ? "primary" : "quiet";
+    for (const button of [panel.install, panel.check, panel.settings, panel.auto, panel.directories, panel.customCheck]) {
       button.setAttribute("aria-disabled", String(Boolean(state.pending)));
       if (state.pending) button.setAttribute("aria-busy", "true"); else button.removeAttribute("aria-busy");
     }
+    panel.customPath.disabled = Boolean(state.pending);
+    renderHelperDirectories(item, state, panel);
     panel.storage.replaceChildren(); panel.storage.hidden = !state.storage;
     if (state.storage) {
       for (const [label, value] of [["可用空间", state.storage.free_bytes], ["任务记录与日志占用", state.storage.used_bytes], ["单个日志上限", state.storage.max_log_bytes], ["至少保留空闲空间", state.storage.min_free_bytes]]) {
         const fact = node("div"); fact.append(node("dt", label), node("dd", helperBytes(value))); panel.storage.append(fact);
       }
     }
-    const technical = state.error || state.storage;
+    const technical = state.error || state.storage || state.directoryPlan;
     panel.technical.hidden = !technical;
     panel.raw.textContent = technical ? stringify(technical) : "";
+  }
+  function helperExecutionLabel(item, execution) {
+    const protocol = (execution?.protocol || item.config.protocol || "ssh").toUpperCase();
+    const actual = execution && (execution.username || execution.uid !== undefined && execution.uid !== null);
+    return `Helper 执行：${protocol} · ` + (actual ? `${execution.username || "用户名未取得"}${execution.uid !== undefined && execution.uid !== null ? `（uid=${execution.uid}）` : ""} · 最近实测` : `实际账号尚未检测${item.config.username ? `（配置：${item.config.username}）` : ""}`) + "。安装直接使用这条主连接。";
+  }
+  function helperDirectoryIsCurrent(plan, candidate) {
+    return candidate.configured === true || [candidate.path, candidate.resolved_path].includes(plan.configured_directory);
+  }
+  function renderHelperDirectories(item, state, panel) {
+    const plan = state.directoryPlan;
+    panel.directoryChoices.hidden = !plan; panel.directoryChoices.replaceChildren();
+    if (!plan) return;
+    panel.directoryChoices.append(node("strong", "选择 Helper 保存位置"), node("p", "下面是当前执行账号的临时写入与清理检查结果；检查不会建立最终安装目录。", "small"));
+    if (plan.relocation?.allowed === false) panel.directoryChoices.append(node("p", "原目录已有 Helper、任务记录或未核实状态，不能切换目录。可检查或更新原目录；旧数据不会搬迁或删除。", "advice"));
+    const expired = Number.isFinite(plan.expires_at) && plan.expires_at * 1000 <= Date.now();
+    if (expired) panel.directoryChoices.append(node("p", "检查结果已过期，请重新检查可用目录。", "advice"));
+    for (const candidate of plan.candidates || []) {
+      const row = node("div", null, "helper-directory-choice"), copy = node("div");
+      const writable = candidate.writable === true, volatile = candidate.persistence === "volatile";
+      copy.append(node("strong", candidate.resolved_path || candidate.path), node("p", `${writable ? "写入检查通过" : candidate.writable === false ? "不可写" : "可写性未确认"}${helperDirectoryIsCurrent(plan, candidate) ? " · 当前目录" : ""}${volatile ? " · 临时存储" : " · 跨重启保留能力未确认"}`, "small"));
+      if (volatile) copy.append(node("p", "系统重启或临时目录清理可能丢失 Helper、任务状态和日志。", "advice"));
+      if (candidate.reason) copy.append(node("p", helperStorageReason(candidate.reason), "small"));
+      if (candidate.existing_helper || candidate.existing_jobs) copy.append(node("p", candidate.existing_jobs ? "此目录已有任务记录，保留原记录及查询入口。" : "此目录已有 Helper，可在原位置更新。", "small"));
+      const select = node("button", "使用此目录并安装", "quiet"); select.type = "button";
+      select.setAttribute("data-helper-path", candidate.path);
+      select.disabled = Boolean(state.pending) || !writable || expired || plan.relocation?.allowed === false && !helperDirectoryIsCurrent(plan, candidate);
+      select.addEventListener("click", () => { if (!select.disabled) return helperDirectoryInstall(item.name, state.binding, plan, candidate); });
+      row.append(copy, select); panel.directoryChoices.append(row);
+    }
   }
   function helperPanel(item) {
     const state = helperState(item);
@@ -621,6 +672,7 @@
       const heading = node("div", null, "row-top"), badge = node("span", null, "badge");
       heading.append(node("strong", "后台任务 · Helper"), badge);
       const message = node("p", null, "small"), shellNote = node("p", null, "field-hint"), directory = node("p", null, "helper-directory"), environment = node("p", null, "small");
+      const identity = node("p", null, "helper-identity"), transferIdentity = node("p", null, "small");
       const actions = node("div", null, "helper-actions");
       const install = node("button", "安装 / 更新", "quiet"), check = node("button", "检查状态与存储", "quiet");
       install.type = check.type = "button";
@@ -630,6 +682,15 @@
       const auto = node("button", "自动识别并检查", "primary"); auto.type = "button";
       auto.setAttribute("data-helper-action", "auto");
       auto.addEventListener("click", () => helperAutoDetect(item.name, state.binding));
+      const directories = node("button", "检查可用目录", "quiet"); directories.type = "button";
+      directories.setAttribute("data-helper-action", "directories");
+      directories.addEventListener("click", () => helperDirectoryProbe(item.name, state.binding));
+      const custom = node("details", null, "helper-custom-directory"), customPath = node("input"), customCheck = node("button", "检查此目录", "quiet"), customLabel = node("label", "自定义 Helper 目录");
+      customPath.placeholder = "例如 /data/remote-mng"; customPath.setAttribute("aria-label", item.name + " 的自定义 Helper 目录"); customPath.setAttribute("data-helper-input", "directory");
+      customCheck.type = "button"; customCheck.setAttribute("data-helper-action", "custom-directory");
+      customCheck.addEventListener("click", () => helperDirectoryProbe(item.name, state.binding, [customPath.value.trim()]));
+      customLabel.append(customPath); custom.append(node("summary", "检查其他目录"), customLabel, customCheck);
+      const directoryChoices = node("div", null, "helper-directory-choices");
       const settings = node("button", "兼容与存储设置", "quiet"); settings.type = "button";
       settings.setAttribute("data-helper-action", "settings");
       settings.addEventListener("click", async () => {
@@ -640,17 +701,89 @@
         $("device-helper-settings").scrollIntoView({behavior: "smooth", block: "center"});
         $("device-helper").focus({preventScroll: true});
       });
-      actions.append(auto, install, check, settings);
+      actions.append(auto, install, check, directories, settings);
       const feedback = node("div", null, "helper-feedback"), title = node("strong"), detail = node("p"), checked = node("p", null, "small");
       feedback.setAttribute("aria-live", "polite"); feedback.append(title, detail);
       const storage = node("dl", null, "helper-storage");
       const technical = node("details", null, "helper-technical"), raw = node("pre");
       technical.append(node("summary", "检查详情"), raw);
-      element.append(heading, message, shellNote, directory, environment, actions, feedback, storage, checked, technical);
-      panel = {binding: state.binding, element, badge, message, shellNote, directory, environment, install, check, auto, settings, feedback, title, detail, checked, storage, technical, raw};
+      element.append(heading, message, identity, transferIdentity, shellNote, directory, environment, actions, feedback, directoryChoices, custom, storage, checked, technical);
+      panel = {binding: state.binding, element, badge, message, identity, transferIdentity, shellNote, directory, environment, install, check, auto, directories, customPath, customCheck, directoryChoices, settings, feedback, title, detail, checked, storage, technical, raw};
       helperPanels.set(item.name, panel);
     }
     updateHelperPanel(item); return panel.element;
+  }
+  async function helperDirectoryProbe(name, binding, paths) {
+    const item = admin?.targets?.find((entry) => entry.name === name);
+    if (!item || !dashboard.hasToken()) return;
+    const state = helperState(item); if (state.pending || state.binding !== binding) return;
+    const current = () => dashboard.hasToken() && helperStates.get(name) === state && admin?.targets?.some((entry) => entry.name === name && helperBinding(entry) === binding);
+    const revision = admin.revision;
+    state.pending = "directories"; state.error = null; state.directoryPlan = null;
+    state.title = "正在检查可用目录…"; state.detail = "使用 Helper 主连接核对身份，进行有界临时写测并清理；不安装或切换保存目录。"; updateHelperPanel(item);
+    try {
+      if (!helperIdentity(item)) throw Object.assign(new Error("Target binding was not loaded"), {code: "helper_binding_unverified"});
+      if (paths?.some((path) => !path || !path.startsWith("/") || /[\x00-\x1f\x7f]/.test(path))) throw new Error("请输入以 / 开头的专用目录，不要输入命令。");
+      const result = await dashboard.api("targets/" + encodeURIComponent(name) + "/helper/storage", "POST", {expected_revision: revision, expected_target_generation: item.target_generation, ...(paths ? {paths} : {})});
+      if (!current()) return;
+      if (!helperIdentityMatches(item, result) || result.revision !== revision) throw Object.assign(new Error("Directory result belongs to changed configuration"), {code: "target_binding_changed"});
+      if (!result.plan_id || !Array.isArray(result.candidates)) throw Object.assign(new Error("Directory check result is incomplete"), {code: "helper_protocol_error"});
+      state.directoryPlan = result; state.execution = result.execution;
+      if (state.status === "error") state.status = "unchecked";
+      state.message = "已取得当前 Helper 执行账号和目录写测结果。请选择下方的保存位置。";
+      state.title = "可用目录检查完成"; state.detail = "选择通过写入检查的目录即可安装；保存目录和安装将在同一次确认后执行。";
+    } catch (error) {
+      if (!current()) return;
+      state.title = "目录检查未完成"; state.detail = "保存目录未更改，也未安装 Helper。";
+      state.error = {code: error.code || "request_failed", message: error.message, ...(error.details ? {details: error.details} : {})};
+      state.message = helperProblem(error);
+    } finally { state.pending = null; if (current()) updateHelperPanel(item); }
+  }
+  async function helperDirectoryInstall(name, binding, plan, candidate) {
+    const item = admin?.targets?.find((entry) => entry.name === name);
+    if (!item || !dashboard.hasToken()) return;
+    const state = helperState(item);
+    if (state.pending || state.binding !== binding || state.directoryPlan !== plan || candidate.writable !== true || plan.relocation?.allowed === false && !helperDirectoryIsCurrent(plan, candidate)) return;
+    const current = () => dashboard.hasToken() && helperStates.get(name) === state && admin?.targets?.some((entry) => entry.name === name && helperBinding(entry) === binding);
+    state.pending = "confirm"; updateHelperPanel(item);
+    let savedResult = null;
+    try {
+      if (Number.isFinite(plan.expires_at) && plan.expires_at * 1000 <= Date.now()) throw Object.assign(new Error("Directory plan expired"), {code: "helper_storage_plan_expired"});
+      const volatile = candidate.persistence === "volatile";
+      if (!await confirmAction(`${name}：使用此目录并安装 Helper？\n${helperExecutionLabel(item, plan.execution)}\n原目录：${plan.configured_directory}\n新目录：${candidate.resolved_path || candidate.path}\n${volatile ? "临时存储：系统重启或清理可能丢失 Helper、任务状态和日志。" : "目录能否跨重启保留需按设备文件系统确认。"}\n仅保存此目录并安装，不搬迁或删除旧数据，不修改 SSH 传包配置。`) || !current()) return;
+      state.pending = "install"; state.error = null; state.title = "正在保存目录并安装 Helper…"; state.detail = "服务器将重新核对目录与旧任务；请勿重复提交。"; updateHelperPanel(item);
+      savedResult = await dashboard.api("targets/" + encodeURIComponent(name) + "/helper/storage/install", "POST", {plan_id: plan.plan_id, path: candidate.resolved_path || candidate.path, expected_revision: plan.revision, expected_target_generation: item.target_generation, confirmed: true});
+      if (!current()) return;
+      if (await refreshAdmin() !== true) throw Object.assign(new Error("Saved directory could not be refreshed"), {code: "helper_storage_refresh_failed", details: {config_saved: true, ...savedResult}});
+      if (!dashboard.hasToken()) return;
+      const updated = admin?.targets?.find((entry) => entry.name === name);
+      if (!updated || !helperIdentityMatches(updated, savedResult) || admin.revision !== savedResult.revision) throw Object.assign(new Error("Saved device binding changed"), {code: "target_binding_changed", details: {config_saved: true, ...savedResult}});
+      const next = helperState(updated); next.execution = savedResult.execution || plan.execution; next.installResult = savedResult;
+      if (savedResult.installed !== true || savedResult.verified !== true) throw Object.assign(new Error("Installation was not verified"), {code: "helper_install_verification_failed", details: {config_saved: true, ...savedResult}});
+      await helperAction(name, "health", {installation: savedResult});
+    } catch (error) {
+      const details = error.details || {};
+      const saved = details.config_saved === true || Boolean(savedResult);
+      if (!dashboard.hasToken()) return;
+      let owner = item, output = state;
+      if (saved) {
+        if (await refreshAdmin() === true) {
+          owner = admin?.targets?.find((entry) => entry.name === name);
+          if (!owner || owner.target_generation !== item.target_generation) return;
+          output = helperState(owner);
+        } else if (!current()) return;
+        output.execution = details.execution || savedResult?.execution || plan.execution;
+        output.installResult = savedResult || details;
+      } else if (!current()) return;
+      output.execution = details.execution || output.execution;
+      const installed = details.installed === true || savedResult?.installed === true && savedResult?.verified === true;
+      output.pending = null; output.status = "error"; output.localResult = true; output.ignoreCache = true; output.storage = null; output.directoryPlan = null;
+      output.error = {code: error.code || "request_failed", message: error.message, details};
+      output.title = installed ? "安装完成 · 检查未通过" : saved ? "目录已保存 · 安装未完成" : "目录安装未完成";
+      output.message = helperProblem(error);
+      output.detail = installed ? `Helper 已安装到 ${details.helper_dir || savedResult?.helper_dir || owner.config.helper_dir}。请先检查状态与存储，确认失败原因；未自动重复安装。` : saved ? `已保存目录：${details.helper_dir || savedResult?.helper_dir || owner.config.helper_dir}。未自动重试；请刷新设备信息后检查状态或重新检查可用目录。` : "未自动重试，也未迁移旧数据。请按提示重新检查。";
+      updateHelperPanel(owner);
+    } finally { state.pending = null; if (current()) updateHelperPanel(item); }
   }
   async function helperAutoDetect(name, binding) {
     const item = admin?.targets?.find((target) => target.name === name);
@@ -697,7 +830,7 @@
       state.message = helperProblem(error); state.detail = "未自动重试，也未安装 Helper。请按提示处理后重试。";
     } finally { state.pending = null; render(); }
   }
-  async function helperAction(name, action, {autoSaved = false} = {}) {
+  async function helperAction(name, action, {autoSaved = false, installation = null} = {}) {
     const item = admin?.targets?.find((target) => target.name === name);
     if (!item || !dashboard.hasToken()) return;
     const state = helperState(item); if (state.pending) return;
@@ -709,7 +842,7 @@
     state.pending = action === "install" ? "confirm" : "health";
     if (action !== "install") { state.error = null; state.storage = null; state.title = "正在检查 Helper 状态与存储…"; state.detail = "正在连接这台设备，请稍候。"; }
     render();
-    let installed = false;
+    let installed = Boolean(installation?.installed);
     try {
       if (!helperIdentity(expected)) throw Object.assign(new Error("Target binding was not loaded"), {code: "helper_binding_unverified"});
       if (action === "install") {
@@ -729,6 +862,7 @@
       if (!helperIdentityMatches(expected, result)) throw Object.assign(new Error("Helper response belongs to a changed target"), {code: "target_binding_changed"});
       if (result.protocol !== 1 || result.supported !== true || !Number.isFinite(result.free_bytes) || result.free_bytes < 0 || !Number.isFinite(result.used_bytes) || result.used_bytes < 0) throw Object.assign(new Error("Incomplete helper health result"), {code: "helper_protocol_error"});
       state.localResult = true; state.cached = false; state.checkedAt = result.checked_at || Date.now() / 1000; state.storage = result;
+      if (result.execution) state.execution = result.execution;
       state.ignoreCache = false;
       const hasSpace = typeof result.space_ready === "boolean" ? result.space_ready : result.free_bytes >= (result.min_free_bytes || 0);
       state.status = result.storage_protocol !== 1 ? "outdated" : hasSpace ? "ready" : "space_low";
@@ -756,8 +890,9 @@
         return;
       }
       state.localResult = true; state.cached = false; state.checkedAt = Date.now() / 1000; state.storage = null;
+      if (error.details?.execution) state.execution = error.details.execution;
       state.status = error.code === "helper_not_installed" ? "missing" : "error";
-      if (state.status === "missing" && action === "health") {
+      if (state.status === "missing" && action === "health" && !installed) {
         // Health reaches this result only after confirming the Shell. A
         // first-time device is ready for installation, not a failed detection.
         state.error = null; state.ignoreCache = false;

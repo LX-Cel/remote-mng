@@ -209,6 +209,7 @@ class Manager:
             "job.status": self.job_status, "job.list": self.job_list,
             "job.logs": self.job_logs, "job.cancel": self.job_cancel,
             "job.health": self.job_health, "job.cleanup": self.job_cleanup,
+            "job.storage": self.job_storage, "job.storage.install": self.job_storage_install,
             "console.call": self.console.call,
         }
         if method not in methods:
@@ -994,6 +995,161 @@ class Manager:
     async def job_install(self, target):
         self.testing.guard_target(target, "job.install")
         return await self.jobs(target).install()
+
+    def _helper_storage_binding(self, target, revision=None, generation=None):
+        current = self.config._revision(self.config.read())
+        if revision is not None and revision != current:
+            raise RemoteError("config_conflict", "Configuration changed; check available directories again")
+        if generation is not None:
+            self.lifecycle.require(target, generation)
+        return {"revision": current, **self.target_check_binding(target)}
+
+    def _helper_relocation(self, target, report):
+        generation = self.lifecycle.current(target)
+        blockers = []
+        if any(r.get("target") == target and r.get("target_generation") == generation
+               and r.get("kind") == "job_reference" for r in self.store.list()):
+            blockers.append("此设备已有作业记录。请保留原 Helper 目录，避免旧任务失去查询入口。")
+        current = next((c for c in report.get("candidates", []) if c.get("configured")), {})
+        if current.get("existing_helper") or current.get("existing_jobs"):
+            blockers.append("原目录已有 Helper 或任务数据。此入口不会搬迁已有安装；可继续检查或更新原目录。")
+        elif current.get("history_status") != "absent":
+            blockers.append("无法确认原目录是否保留任务数据。请恢复原目录访问权限后再检查，不会把无法读取当作没有记录。")
+        runtime = self.lifecycle.describe(target)
+        if runtime["blockers"] or runtime["closeable_sessions"] or runtime["unknown_records"]:
+            blockers.append("设备还有活动连接、正在进行或结果未知的操作。结束或核实后再更换目录。")
+        return {"allowed": not blockers, "blockers": blockers}
+
+    async def job_storage(self, target, paths=None, expected_revision=None, expected_target_generation=None):
+        """Probe storage with disposable private write tests, never switch directories."""
+        if paths is not None and (not isinstance(paths, list) or not 1 <= len(paths) <= 8
+                or any(not isinstance(p, str) or not p.startswith("/") or len(p) > 4096
+                       or any(ord(c) < 32 or ord(c) == 127 for c in p) for p in paths)):
+            raise RemoteError("invalid_directory", "Choose one to eight absolute directories")
+        self.testing.guard_target(target, "job.install")
+        with self.config.lock:
+            binding = self._helper_storage_binding(target, expected_revision, expected_target_generation)
+            client = self.jobs(target)
+        with self.remote_activity(target, "job.storage", "mutation"):
+            report = await client.storage()
+            for index, candidate in enumerate(report.get("candidates", [])):
+                candidate["configured"] = index == 0
+            if paths:
+                extra = await client.storage(paths)
+                if any((report.get("execution") or {}).get(field) != (extra.get("execution") or {}).get(field)
+                       for field in ("uid", "home")):
+                    raise RemoteError("helper_storage_identity_changed", "The execution account or HOME changed between directory checks",
+                                      {"execution": extra.get("execution")})
+                seen = {c["path"] for c in report["candidates"]}
+                report["candidates"].extend({**c, "configured": False} for c in extra["candidates"] if c["path"] not in seen)
+        with self.config.lock:
+            self._helper_storage_binding(target, binding["revision"], binding["target_generation"])
+            report = Redactor(target_secrets(client.target)).structured(report)
+            plan_id = "helper-storage-" + uuid.uuid4().hex
+            result = {**report, **binding, "target": target, "plan_id": plan_id,
+                      "expires_at": time.time() + 300, "relocation": self._helper_relocation(target, report)}
+            # One latest plan per device bounds local state. A replacement check
+            # invalidates any old click; successful/failed plans cannot replay.
+            key = "helper-storage-plan-" + hashlib.sha256((target + ":" + binding["target_generation"]).encode()).hexdigest()[:24]
+            try:
+                previous = self.store.get(key)
+            except RemoteError:
+                previous = {}
+            if previous.get("state") == "applying":
+                raise RemoteError("helper_storage_busy", "An installation is in progress; check its result before checking directories again")
+            self.store.put({"id": key, "kind": "helper_storage_plan", "state": "ready", **result})
+            return result
+
+    async def job_storage_install(self, target, plan_id, path, expected_revision,
+                                  expected_target_generation, confirmed=False):
+        if confirmed is not True:
+            raise RemoteError("confirmation_required", "Confirm the selected directory and its persistence limits before installation")
+        self.testing.guard_target(target, "job.install")
+        key = "helper-storage-plan-" + hashlib.sha256((target + ":" + str(expected_target_generation)).encode()).hexdigest()[:24]
+        with self.config.lock:
+            try:
+                plan = self.store.get(key)
+            except RemoteError:
+                raise RemoteError("helper_storage_plan_expired", "Check available directories before installing") from None
+            if plan.get("plan_id") != plan_id or plan.get("expires_at", 0) < time.time():
+                raise RemoteError("helper_storage_plan_expired", "Directory check expired; check again")
+            if plan.get("state") != "ready":
+                raise RemoteError("helper_storage_plan_used", "This installation was already attempted; check Helper status before another action")
+            binding = self._helper_storage_binding(target, expected_revision, expected_target_generation)
+            if any(plan.get(k) != binding[k] for k in binding):
+                raise RemoteError("config_conflict", "Device configuration changed after the directory check")
+            candidate = next((c for c in plan["candidates"] if c.get("resolved_path", c["path"]) == path), None)
+            if not candidate or candidate.get("writable") is not True:
+                raise RemoteError("helper_storage_unverified", "Select a directory which passed the actual write check")
+            changing = not candidate.get("configured", False)
+            if changing:
+                relocation = self._helper_relocation(target, plan)
+                if not relocation["allowed"]:
+                    raise RemoteError("helper_storage_change_blocked", "保留原 Helper 目录，避免旧任务失去查询入口。", relocation)
+            self.store.update(key, state="applying")
+            client = self.jobs(target)
+            saved = {**binding, "helper_dir": client.helper_dir,
+                     "configuration_saved": False, "config_saved": False}
+        installed = False
+        try:
+            def same_identity(report):
+                observed = report.get("execution") or {}
+                reviewed = plan.get("execution") or {}
+                if reviewed.get("uid") is None or any(observed.get(field) != reviewed.get(field) for field in ("uid", "home")):
+                    raise RemoteError("helper_storage_identity_changed", "The execution account or HOME changed; check directories again",
+                                      {"execution": observed})
+            current = next(c for c in plan["candidates"] if c.get("configured"))
+            old_path = current.get("resolved_path", current["path"])
+            with self.remote_activity(target, "job.storage.recheck", "mutation"):
+                if old_path:
+                    fresh = await client.storage(list(dict.fromkeys([old_path, path])))
+                    for item in fresh["candidates"]:
+                        item["configured"] = item.get("resolved_path", item["path"]) == old_path
+                else:
+                    # Missing HOME has no old absolute path to pass to the
+                    # custom-path API. Re-resolve the configured directory and
+                    # separately probe the reviewed selection.
+                    fresh = await client.storage()
+                    for index, item in enumerate(fresh["candidates"]):
+                        item["configured"] = index == 0
+                    chosen = await client.storage([path])
+                    same_identity(chosen)
+                    fresh["candidates"].extend({**item, "configured": False} for item in chosen["candidates"])
+            same_identity(fresh)
+            checked = next((c for c in fresh["candidates"] if c.get("resolved_path", c["path"]) == path), {})
+            if checked.get("writable") is not True:
+                raise RemoteError("helper_storage_unverified", "Directory permissions changed; check available directories again", fresh)
+            with self.config.lock:
+                self._helper_storage_binding(target, expected_revision, expected_target_generation)
+                if self.store.get(key).get("plan_id") != plan_id:
+                    raise RemoteError("helper_storage_plan_expired", "A newer directory check replaced this plan")
+                if changing:
+                    if not any(c.get("configured") for c in fresh["candidates"]):
+                        raise RemoteError("helper_storage_unverified", "Cannot verify the previous Helper directory")
+                    relocation = self._helper_relocation(target, fresh)
+                    if not relocation["allowed"]:
+                        raise RemoteError("helper_storage_change_blocked", "保留原 Helper 目录，避免旧任务失去查询入口。", relocation)
+                    # Release the probe reservation before the configuration
+                    # transaction so the operation does not block its own edit.
+                    await self.console.call("target.patch", {"name": target, "patch": {"helper_dir": path},
+                        "expected_revision": expected_revision, "expected_target_generation": expected_target_generation,
+                        "dry_run": False})
+                client = self.jobs(target)
+                saved = {**self._helper_storage_binding(target), "helper_dir": client.helper_dir,
+                         "configuration_saved": changing, "config_saved": changing}
+            with self.remote_activity(target, "job.storage.install", "mutation"):
+                result = await client.install(expected_execution=plan["execution"], expected_directory=path)
+                installed = bool(result.get("verified"))
+                health = await self.job_health(target, saved["revision"], saved["target_generation"])
+                result = {**result, **saved, "health": health, "target": target}
+                self.store.update(key, state="succeeded", result=result)
+                return result
+        except BaseException as exc:
+            self.store.update(key, state="failed" if isinstance(exc, RemoteError) else "unknown")
+            if isinstance(exc, RemoteError):
+                details = {"execution": plan.get("execution"), **exc.details, **saved, "installed": installed}
+                raise RemoteError(exc.code, exc.message, Redactor(target_secrets(client.target)).structured(details)) from exc
+            raise
 
     @track_remote("job.health")
     async def job_health(self, target, expected_revision=None, expected_target_generation=None):

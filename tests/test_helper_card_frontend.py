@@ -12,6 +12,8 @@ def run_node(script):
 function findHelperAction(node,action){if(node.getAttribute('data-helper-action')===action)return node;for(const child of node.children){const result=findHelperAction(child,action);if(result)return result;}}
 function helperTarget(name,extra={}){return {name,target_generation:name+'-generation',target_config_fingerprint:name+'-fingerprint',...extra};}
 function helperHealth(name,extra){return {...helperTarget(name),...extra};}
+function storagePlan(extra={}){return {...helperTarget('lab'),revision:'rev-1',plan_id:'directory-plan',expires_at:Date.now()/1000+600,execution:{protocol:'telnet',username:'root',uid:0,home:'/root'},configured_directory:'~/.local/share/remote-mng',candidates:[{path:'/root/.local/share/remote-mng',resolved_path:'/root/.local/share/remote-mng',configured:true,writable:false,persistence:'unknown',reason:'原目录不可写'},{path:'/tmp/remote-mng-root',resolved_path:'/tmp/remote-mng-root',writable:true,persistence:'volatile',reason:'写入检查通过'}],relocation:{allowed:true,blockers:[]},...extra};}
+function helperPathButton(node,path){if(node.getAttribute('data-helper-path')===path)return node;for(const child of node.children){const result=helperPathButton(child,path);if(result)return result;}}
 async function initializeHelperCards(){configState.targets=configState.targets.map(item=>({...helperTarget(item.name),...item}));load();await flush();await document.emit('rmg:overview',{targets:configState.targets.map(item=>({name:item.name,target_generation:item.target_generation,target_config_fingerprint:item.target_config_fingerprint})),sessions:[]});await flush();}
 
 """ + script)
@@ -30,6 +32,180 @@ def test_helper_storage_pending_has_local_feedback_before_response():
  await pending;await flush();
  assert(textTree($('device-list')).includes('可用空间'));
  assert(textTree($('device-list')).includes('1 MiB'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_directory_probe_shows_actual_execution_identity_separate_from_transfer_without_installing():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'auto',transfer:{host:'lab.test',username:'Administrator'}},authentication:{state:'ready'}}];
+ let done;customApi=path=>path==='targets/lab/helper/storage'?new Promise(resolve=>{done=resolve;}):undefined;
+ await initializeHelperCards();assert(textTree($('device-list')).includes('实际账号尚未检测'));
+ assert(!textTree($('device-list')).includes('uid=0'));
+ const pending=findHelperAction($('device-list'),'directories').click();await flush();
+ assert(textTree($('device-list')).includes('正在检查可用目录'));assert(textTree($('device-list')).includes('临时写测并清理'));
+ await findHelperAction($('device-list'),'directories').click();
+ assert.equal(calls.filter(c=>c.path==='targets/lab/helper/storage').length,1);
+ done(storagePlan());await pending;
+ const visible=textTree($('device-list'));
+ assert(visible.includes('TELNET · root（uid=0）'));assert(visible.includes('SSH · Administrator（配置值）'));
+ assert(visible.includes('系统重启或临时目录清理可能丢失'));
+ assert.equal(helperPathButton($('device-list'),'/root/.local/share/remote-mng').disabled,true);
+ assert.equal(helperPathButton($('device-list'),'/tmp/remote-mng-root').disabled,false);
+ assert.equal(calls.filter(c=>c.path.endsWith('/install')).length,0);
+ assert(!calls.some(c=>c.path==='admin/target.patch'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_selected_temporary_directory_has_one_explicit_confirmation_and_fresh_bound_health():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'auto'},authentication:{state:'ready'}}];
+ const confirmations=[];dashboard.confirm=async text=>{confirmations.push(text);return true;};
+ customApi=(path,method,params)=>{
+  if(path==='targets/lab/helper/storage')return storagePlan();
+  if(path==='targets/lab/helper/storage/install'){
+    assert.equal(params.plan_id,'directory-plan');assert.equal(params.path,'/tmp/remote-mng-root');assert.equal(params.confirmed,true);
+    assert.equal(params.expected_revision,'rev-1');assert.equal(params.expected_target_generation,'lab-generation');
+    configState.revision='rev-2';configState.targets[0].config.helper_dir=params.path;
+    configState.targets[0].target_config_fingerprint='directory-new';
+    return {...helperTarget('lab'),target_config_fingerprint:'directory-new',revision:'rev-2',installed:true,verified:true,helper_dir:params.path,execution:storagePlan().execution};
+  }
+  if(path==='targets/lab/health'){
+    assert.equal(params.expected_revision,'rev-2');assert.equal(params.expected_target_generation,'lab-generation');
+    return helperHealth('lab',{target_config_fingerprint:'directory-new',protocol:1,supported:true,storage_protocol:1,free_bytes:20000000,used_bytes:100,space_ready:true});
+  }
+ };
+ await initializeHelperCards();await findHelperAction($('device-list'),'directories').click();
+ await helperPathButton($('device-list'),'/tmp/remote-mng-root').click();await flush();
+ assert.equal(confirmations.length,1);assert(confirmations[0].includes('系统重启或清理可能丢失'));
+ assert(confirmations[0].includes('root（uid=0）'));assert(confirmations[0].includes('不搬迁或删除旧数据'));
+ assert(textTree($('device-list')).includes('Helper 安装并验证成功'));
+ assert(textTree($('device-list')).includes('/tmp/remote-mng-root'));
+ assert.equal(calls.filter(c=>c.path==='targets/lab/helper/storage/install').length,1);
+ assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,1);
+ assert(!calls.some(c=>c.path==='admin/target.patch'||c.path==='targets/lab/helper/install'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_directory_relocation_blockers_leave_current_install_available_but_block_temporary_move():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'auto'},authentication:{state:'ready'}}];
+ const plan=storagePlan({relocation:{allowed:false,blockers:['existing_jobs']}});plan.candidates[0].writable=true;
+ customApi=path=>path==='targets/lab/helper/storage'?plan:undefined;
+ await initializeHelperCards();await findHelperAction($('device-list'),'directories').click();
+ assert.equal(helperPathButton($('device-list'),'/tmp/remote-mng-root').disabled,true);
+ assert.equal(helperPathButton($('device-list'),'/root/.local/share/remote-mng').disabled,false);
+ assert(textTree($('device-list')).includes('旧数据不会搬迁或删除'));
+ await helperPathButton($('device-list'),'/tmp/remote-mng-root').click();
+ assert.equal(calls.filter(c=>c.path.endsWith('/storage/install')).length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_directory_install_failure_after_saved_config_shows_new_path_without_retry():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'auto'},authentication:{state:'ready'}}];confirmValue=true;
+ customApi=(path,method,params)=>{
+  if(path==='targets/lab/helper/storage')return storagePlan();
+  if(path==='targets/lab/helper/storage/install'){
+    configState.revision='rev-2';configState.targets[0].config.helper_dir=params.path;configState.targets[0].target_config_fingerprint='saved-dir';
+    throw Object.assign(new Error('Directory became unwritable'),{code:'helper_directory_unwritable',details:{config_saved:true,helper_dir:params.path,revision:'rev-2',execution:storagePlan().execution}});
+  }
+ };
+ await initializeHelperCards();await findHelperAction($('device-list'),'directories').click();await helperPathButton($('device-list'),'/tmp/remote-mng-root').click();
+ const visible=textTree($('device-list'));assert(visible.includes('目录已保存 · 安装未完成'));assert(visible.includes('已保存目录：/tmp/remote-mng-root'));
+ assert(visible.includes('TELNET · root（uid=0）'));assert(!visible.includes('已安装 · 可用'));
+ assert.equal(calls.filter(c=>c.path.endsWith('/storage/install')).length,1);
+ assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_directory_probe_for_replaced_target_is_discarded_and_stale_button_does_nothing():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'auto'},authentication:{state:'ready'}}];
+ let done;customApi=path=>path==='targets/lab/helper/storage'?new Promise(resolve=>{done=resolve;}):undefined;
+ await initializeHelperCards();const old=findHelperAction($('device-list'),'directories');const pending=old.click();await flush();
+ configState.targets[0].target_generation='replacement';await $('refresh-admin').click();done(storagePlan());await pending;
+ assert(!helperPathButton($('device-list'),'/tmp/remote-mng-root'));await old.click();
+ assert.equal(calls.filter(c=>c.path==='targets/lab/helper/storage').length,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_directory_install_succeeded_but_health_failed_is_not_reported_as_failed_install():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'auto'},authentication:{state:'ready'}}];confirmValue=true;
+ customApi=(path,method,params)=>{
+  if(path==='targets/lab/helper/storage')return storagePlan();
+  if(path==='targets/lab/helper/storage/install'){
+    configState.revision='rev-2';configState.targets[0].config.helper_dir=params.path;configState.targets[0].target_config_fingerprint='saved-dir';
+    throw Object.assign(new Error('Read failed after install'),{code:'connection_timeout',details:{config_saved:true,installed:true,helper_dir:params.path,revision:'rev-2',execution:storagePlan().execution}});
+  }
+ };
+ await initializeHelperCards();await findHelperAction($('device-list'),'directories').click();await helperPathButton($('device-list'),'/tmp/remote-mng-root').click();
+ const visible=textTree($('device-list'));assert(visible.includes('安装完成 · 检查未通过'));assert(visible.includes('请先检查状态与存储'));
+ assert(!visible.includes('安装未完成'));assert(!visible.includes('已安装 · 可用'));
+ assert.equal(calls.filter(c=>c.path.endsWith('/storage/install')).length,1);
+ assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_directory_identity_change_shows_latest_measured_identity_without_saving_or_retry():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'auto'},authentication:{state:'ready'}}];confirmValue=true;
+ customApi=(path,method,params)=>{
+  if(path==='targets/lab/helper/storage')return storagePlan();
+  if(path==='targets/lab/helper/storage/install')throw Object.assign(new Error('Identity changed'),{code:'helper_storage_identity_changed',details:{config_saved:false,installed:false,execution:{protocol:'telnet',username:'operator',uid:1000,home:'/home/operator'}}});
+ };
+ await initializeHelperCards();await findHelperAction($('device-list'),'directories').click();await helperPathButton($('device-list'),'/tmp/remote-mng-root').click();
+ const visible=textTree($('device-list'));assert(visible.includes('与确认时不同'));assert(visible.includes('TELNET · operator（uid=1000）'));
+ assert(!visible.includes('目录已保存'));assert.equal(configState.targets[0].config.helper_dir,undefined);
+ assert.equal(calls.filter(c=>c.path.endsWith('/storage/install')).length,1);
+ assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_custom_directory_checks_only_user_path_and_rejects_relative_input_before_request():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'auto'},authentication:{state:'ready'}}];
+ customApi=(path,method,params)=>{
+  if(path==='targets/lab/helper/storage'){assert.equal(JSON.stringify(params.paths),JSON.stringify(['/data/my-helper']));return storagePlan();}
+ };
+ await initializeHelperCards();const panel=$('device-list').children[0].children.find(child=>child.getAttribute('data-helper-target')==='lab');
+ function input(n){if(n.getAttribute('data-helper-input')==='directory')return n;for(const c of n.children){const r=input(c);if(r)return r;}}
+ input(panel).value='relative';await findHelperAction(panel,'custom-directory').click();
+ assert.equal(calls.filter(c=>c.path==='targets/lab/helper/storage').length,0);
+ input(panel).value='/data/my-helper';await findHelperAction(panel,'custom-directory').click();
+ assert.equal(calls.filter(c=>c.path==='targets/lab/helper/storage').length,1);
+ assert.equal(calls.filter(c=>c.path.endsWith('/install')).length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_directory_cancel_or_expired_plan_never_saves_or_installs():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'auto'},authentication:{state:'ready'}}];
+ const plan=storagePlan();customApi=path=>path==='targets/lab/helper/storage'?plan:undefined;
+ await initializeHelperCards();await findHelperAction($('device-list'),'directories').click();
+ confirmValue=false;await helperPathButton($('device-list'),'/tmp/remote-mng-root').click();
+ assert.equal(calls.filter(c=>c.path.endsWith('/install')).length,0);
+ plan.expires_at=1;confirmValue=true;await helperPathButton($('device-list'),'/tmp/remote-mng-root').click();
+ assert.equal(calls.filter(c=>c.path.endsWith('/install')).length,0);
+ assert(textTree($('device-list')).includes('检查结果已过期'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -561,6 +737,9 @@ def test_helper_compatibility_settings_opens_directory_without_remote_mutation()
     ('login_required', '设备仍在等待用户名或密码'),
     ('helper_home_unavailable', '主目录'),
     ('helper_directory_unwritable', '目录不可写'),
+    ('helper_storage_busy', '正在安装 Helper'),
+    ('helper_storage_identity_changed', '与确认时不同'),
+    ('helper_storage_change_blocked', '暂不能安全切换保存目录'),
     ('unsupported_tool', '命令功能不完整'),
 ])
 def test_helper_environment_errors_are_actionable_on_card(code, message):

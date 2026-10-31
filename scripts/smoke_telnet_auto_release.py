@@ -65,7 +65,7 @@ class AutoTelnetFixture(LinuxShellFixture):
                     writer.write(line)
                     await writer.drain()
                 return
-            environment = {**os.environ, "HOME": str(self.remote_home), "LC_ALL": "C.UTF-8",
+            environment = {**os.environ, "HOME": str(getattr(self, "telnet_home", self.remote_home)), "LC_ALL": "C.UTF-8",
                            "RMG_HELPER_FIXTURE_OWNER": self.owner}
             if self.busybox:
                 environment["PATH"] = str(self.bin)

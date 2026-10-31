@@ -4,16 +4,16 @@
 
 ## 下载与安装
 
-**当前可下载：v0.11.1 预览版。** 选择对应系统的离线安装包，内含程序、依赖、Claude Code Skill 和远端 helper，安装时无需联网下载依赖。
+**当前可下载：v0.11.2 预览版。** 选择对应系统的离线安装包，内含程序、依赖、Claude Code Skill 和远端 helper，安装时无需联网下载依赖。
 
 | 使用环境 | 下载离线安装包 | 安装方式 |
 | --- | --- | --- |
-| Windows x86_64 | **[下载 Windows 安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.11.1/remote-mng-0.11.1-windows-x86_64-setup.exe)** | 双击安装 |
-| Linux / WSL x86_64（glibc 2.39 基线） | **[下载 Linux / WSL 安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.11.1/remote-mng-0.11.1-linux-x86_64-setup.run)** | 添加执行权限后运行，见[安装步骤](#一次安装之后用自然语言) |
+| Windows x86_64 | **[下载 Windows 安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.11.2/remote-mng-0.11.2-windows-x86_64-setup.exe)** | 双击安装 |
+| Linux / WSL x86_64（glibc 2.39 基线） | **[下载 Linux / WSL 安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.11.2/remote-mng-0.11.2-linux-x86_64-setup.run)** | 添加执行权限后运行，见[安装步骤](#一次安装之后用自然语言) |
 
-[查看所有版本和校验文件](https://github.com/LX-Cel/remote-mng/releases) · [查看 v0.11.1 发布说明](https://github.com/LX-Cel/remote-mng/releases/tag/v0.11.1)
+[查看所有版本和校验文件](https://github.com/LX-Cel/remote-mng/releases) · [查看 v0.11.2 发布说明](https://github.com/LX-Cel/remote-mng/releases/tag/v0.11.2)
 
-仓库目前为私有，下载前请登录有访问权限的 GitHub 账号。**本版修复 Telnet 已进入 Linux Shell 却无法安装或检查 Helper 的问题。** 旧设备在卡片点击“自动识别并检查”，无需重填密码；新 Telnet 直连默认自动识别。设备实时状态、登录来源和环境变化功能继续可用，详见[设备状态指南](docs/device-monitoring.md)。保留 v0.10.4 初版基线。openUBMC 按实际 Shell、命令和存储能力判断支持，具体固件仍待实机验收，见[嵌入式 Helper 指南](docs/helper-embedded.md)。真实浏览器 200% 缩放和当前受限 Windows 宿主下的自动更新仍待补验，见[平台和执行边界](#平台和执行边界)。
+仓库目前为私有，下载前请登录有访问权限的 GitHub 账号。**本版补强 Helper 目录权限识别与安装恢复。** 设备卡片点击“检查可用目录”，查看主 Telnet/SSH 的实际账号和可写路径；选定目录后完成安装与复查。Telnet root 安装不使用 Administrator 的 SSH 传包权限；文件页单独显示传包账号并默认浏览 `/tmp`。设备实时状态、登录来源和环境变化功能继续可用，详见[设备状态指南](docs/device-monitoring.md)。保留 v0.10.4 初版基线。openUBMC 按实际 Shell、命令和存储能力判断支持，具体固件仍待实机验收，见[嵌入式 Helper 指南](docs/helper-embedded.md)。真实浏览器 200% 缩放和当前受限 Windows 宿主下的自动更新仍待补验，见[平台和执行边界](#平台和执行边界)。
 
 本次 Linux 安装包在 glibc 2.39 Linux/WSL 环境本机构建，发行元数据标记的 glibc 要求为 2.39；**不承诺 Ubuntu 22.04 兼容**。请先核对本机运行环境，不要仅凭“Linux x86_64”判断兼容。
 
@@ -78,8 +78,8 @@ rmg test simulator --directory ./ctp-simulator-lab
 从[页面开头的下载入口](#下载与安装)选择安装包，带入需要安装的电脑。Windows 双击 EXE；Linux / WSL 执行：
 
 ```sh
-chmod +x ./remote-mng-0.11.1-linux-x86_64-setup.run
-./remote-mng-0.11.1-linux-x86_64-setup.run
+chmod +x ./remote-mng-0.11.2-linux-x86_64-setup.run
+./remote-mng-0.11.2-linux-x86_64-setup.run
 ```
 
 安装器默认安装到个人目录、安装 Skill 并启动本地管理器，不需要管理员权限，并配置当前用户的命令入口。安装成功后会显示实际结果；遇到活动任务或配置冲突时说明原因。**离线更新同样只需带入并运行新版安装包**，已有任务和个人配置会保留。重新运行旧安装包不会获取新版。
@@ -200,6 +200,8 @@ helper 是随安装包分发的 **POSIX Shell 脚本**。客户端把作业和�
 
 开发者在控制台的 **设备卡片** 上就能看到 Helper 状态，直接点击安装、更新或检查存储，无需展开底部维护区。列表里的状态来自最近一次检查，不会在打开页面时自动连接所有设备。安装后的可用性复查与操作结果在对应卡片显示；存储结果直接显示目录、可用空间和占用情况，技术详情按需展开。
 
+默认目录不可写时，点击 **检查可用目录**，按实际写入结果选定专用目录后安装。检查只产生会清理的微小探测文件；不会自动改配置、提权或更改系统目录权限。选择临时目录须确认重启可能丢失 Helper 和记录；原目录已有 Helper/任务数据时保留原入口，不直接迁移。CLI、Skill 和 MCP 同步支持，见 [目录检查与恢复](docs/helper-embedded.md)。
+
 **Telnet 也可以安装 Helper，不需要改用 SSH。** 新增未配置登录步骤的 Telnet 设备默认“自动识别 Linux Shell”：每次独立命令连接先观察登录就绪，再发送短小的只读随机标记验证；收到实际执行结果后，才在同一连接执行安装、存储检查或后台作业。不会把命令回显、其他连接的 SSH 检查结果当作通过，也不会向已有业务终端发送探测。设备若仍等待用户名或密码，应配置正确的登录步骤；专用前台明确选择“不执行 Shell”。有自定义 `login_steps` / `login_flow` 的配置默认保持 `unknown`，进入 Shell 时需明确选择 `auto` 或 `posix`。
 
 旧设备已保存的 `unknown` 不会被静默修改。设备卡片的 **“自动识别并检查”** 可一键保存自动识别设置并检查，保留原密码、登录步骤和传包配置；需要安装时再点“安装 / 更新”。“尚未确认”不表示设备一定是受限命令行。设备编辑页也直接提供“登录后的命令环境”。安静无提示或特殊提示符的设备可配置最后一步只观察实际就绪输出；已经确认是 Linux Shell 时可选择“已确认 Linux Shell”。每条连接使用自己的账号权限：同一设备的 Telnet 若登录为 root，就以 root 执行；SSH 若登录为 Administrator，就以 Administrator 执行，工具不切换账号、不提权。具体 openUBMC 固件仍需实机验收。
@@ -250,7 +252,7 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 
 在线安装则按保存的正式或预览通道查询 GitHub，支持让 Agent 更新，或重跑在线脚本。活动前台、正在执行的操作、Skill 本地修改或兼容性不明会阻止切换；安装器不为了更新强行关闭它们。0.3 等旧版缺少安全更新协议，正在运行的旧管理器会明确阻碍迁移，先让 Agent 核对活动和作业 ID，在你允许普通前台断开后处理。详情见 [更新与恢复](docs/updates.md)。
 
-独立安装保留兼容版本供回退；受支持的 uv 在线更新在替换前缓存原程序和依赖，供恢复。更新不重新提交远端作业，也不批量更新设备 helper。失败后恢复旧版不等于升级成功；更新后新开 Claude Code 会话加载新版 Skill。**0.10.0 的设备身份记录和加密凭据库需要兼容程序；存在这些记录时会阻止回退到 0.10.0 之前，防止旧版本误用历史设备身份或丢失凭据能力。** 先审查并恢复兼容配置，不会为回退自动删除你的设置。各版本实际验证范围见对应发布说明；本轮见 [0.11.1 发布说明](docs/releases/v0.11.1.md)。
+独立安装保留兼容版本供回退；受支持的 uv 在线更新在替换前缓存原程序和依赖，供恢复。更新不重新提交远端作业，也不批量更新设备 helper。失败后恢复旧版不等于升级成功；更新后新开 Claude Code 会话加载新版 Skill。**0.10.0 的设备身份记录和加密凭据库需要兼容程序；存在这些记录时会阻止回退到 0.10.0 之前，防止旧版本误用历史设备身份或丢失凭据能力。** 先审查并恢复兼容配置，不会为回退自动删除你的设置。各版本实际验证范围见对应发布说明；本轮见 [0.11.2 发布说明](docs/releases/v0.11.2.md)。
 
 个人部署规范可以保存在 `~/.claude/remote-mng/USER.md`，自定义 Claude 配置目录时跟随该目录。安装、升级和卸载都不修改这个文件；不要直接修改托管的 `skills/remote-mng` 目录。已存在的用户修改会被保护并报告冲突，不能靠强制覆盖跳过。
 
@@ -276,7 +278,7 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 | 管理远端长任务、日志和空间 | [helper 存储与维护](docs/helper-storage-v03.md) |
 | 查看更新状态、回退和失败恢复 | [更新指南](docs/updates.md) |
 | 在网页配置、管理和接管 | [开发者控制台指南](docs/console.md) |
-| 了解当前版本和验证边界 | [0.11.1 发布说明](docs/releases/v0.11.1.md) · [0.10.0 密码管理](docs/releases/v0.10.0.md) · [0.9.4 标题栏修复](docs/releases/v0.9.4.md) |
+| 了解当前版本和验证边界 | [0.11.2 发布说明](docs/releases/v0.11.2.md) · [0.10.0 密码管理](docs/releases/v0.10.0.md) · [0.9.4 标题栏修复](docs/releases/v0.9.4.md) |
 | 了解原理和历史演示 | [当前工作原理与实现框架](#工作原理与实现框架) · [交互原理演示](docs/explainer-v02.html) · [0.5 历史记录](docs/v05-validation.md) |
 
 版本命名的历史文档记录当时的范围，不代表新版验证已完成。Agent 的完整参数可从 `rmg schema --json` 和各命令的 `--help` 获取；`python -m remote_mng` 与 `rmg` 使用同一入口。
@@ -300,7 +302,7 @@ uv run --frozen python scripts/build_release.py
 uv run --frozen python scripts/smoke_release.py --build-result dist/release/build-result.json
 ```
 
-[发布流水线](.github/workflows/release.yml) 设置旧版升级/回退、离线安装、命令入口与独立更新进程等验证门槛。初版基线的精简环境适配范围见 [v0.10.4 验证记录](docs/validation-embedded-helper-v0104-20261030.md)；此前 Helper 安装与卡片交互见 [v0.10.2 验证记录](docs/validation-helper-20261030.md)，设备安全移除和 Telnet 直连见 [v0.10.1 验证记录](docs/validation-device-cleanup-20261028.md)。历史版本结果不替代本版安装包验收，不能合并成“全部环境已通过”。真实 200% 缩放与当前受限 Windows 宿主下的自动更新仍待补验；构建平台和详细边界见 [0.11.1 发布说明](docs/releases/v0.11.1.md)。本地结果不替代 CI 状态，也不代表真实 CTP 或所有 openUBMC 固件已兼容。
+[发布流水线](.github/workflows/release.yml) 设置旧版升级/回退、离线安装、命令入口与独立更新进程等验证门槛。初版基线的精简环境适配范围见 [v0.10.4 验证记录](docs/validation-embedded-helper-v0104-20261030.md)；此前 Helper 安装与卡片交互见 [v0.10.2 验证记录](docs/validation-helper-20261030.md)，设备安全移除和 Telnet 直连见 [v0.10.1 验证记录](docs/validation-device-cleanup-20261028.md)。历史版本结果不替代本版安装包验收，不能合并成“全部环境已通过”。真实 200% 缩放与当前受限 Windows 宿主下的自动更新仍待补验；构建平台和详细边界见 [0.11.2 发布说明](docs/releases/v0.11.2.md)。本地结果不替代 CI 状态，也不代表真实 CTP 或所有 openUBMC 固件已兼容。
 
 ## 许可证
 

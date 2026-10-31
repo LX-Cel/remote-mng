@@ -234,6 +234,15 @@ def install_console_api(app, manager):
         value = await perform("helper." + action, request, params, lambda: manager.dispatch(method, params))
         return response(value)
 
+    async def helper_storage(request):
+        installing = request.match_info.get("action") == "install"
+        allowed = {"expected_revision", "expected_target_generation"} | (
+            {"plan_id", "path", "confirmed"} if installing else {"paths"})
+        params = await _body(request, allowed)
+        params["target"] = _name(request.match_info["name"])
+        method = "job.storage.install" if installing else "job.storage"
+        return response(await perform(method, request, params, lambda: manager.dispatch(method, params)))
+
     async def session_get(request):
         if request.query:
             raise RemoteError("invalid_params", "Session details do not accept query parameters")
@@ -429,6 +438,8 @@ def install_console_api(app, manager):
     app.router.add_get("/ui/api/admin", administration)
     app.router.add_post("/ui/api/admin/{action}", administration)
     app.router.add_post("/ui/api/targets/{name}/helper/{action:install|cleanup}", helper)
+    app.router.add_post("/ui/api/targets/{name}/helper/storage", helper_storage)
+    app.router.add_post("/ui/api/targets/{name}/helper/storage/{action:install}", helper_storage)
     app.router.add_get("/ui/api/sessions/{id}", session_get)
     app.router.add_post("/ui/api/sessions/open", open_session)
     app.router.add_post("/ui/api/sessions/{id}/{action:claim|heartbeat|release|write|interrupt|leave|close|resize}", session_action)

@@ -12,7 +12,16 @@
 
 openUBMC 等精简系统需按实际能力判断，不能仅凭 SSH/Telnet 已连接或产品名称宣布支持。`helper_shell_required` 只表示配置尚未允许 Shell，不能判定设备是受限 CLP；原设备可以在卡片点击“自动识别并检查”保留凭据并显式开启检测。`login_required` 先补正确登录步骤；`shell_not_confirmed` 先核对当前连接已到 Shell，不能以另一 SSH 连接的成功作为证据。明确的 `unknown` 禁止 Shell 探测；专用前台不改成 `posix` 绕过检查。Telnet root 和 SSH Administrator 各用本连接已有权限，工具不提权、不要求改用 SSH。
 
-工具可复用已有 BusyBox 的 applet，但不会安装或替换系统 BusyBox。`helper_home_unavailable` 或 `helper_directory_unwritable` 应核对 `helper_dir`，不能自动改到 `/tmp`：更换目录不会迁移已有作业，临时目录也可能丢失记录。缺少命令功能时按错误说明处理，不重放业务命令。模拟器验证不等于真实 openUBMC 固件已验收。
+工具可复用已有 BusyBox 的 applet，但不会安装或替换系统 BusyBox。`helper_home_unavailable` 或 `helper_directory_unwritable` 应先运行 `helper storage TARGET` 检查实际账号与目录，不能盲目改到 `/tmp`：更换目录不会迁移已有作业，临时目录也可能丢失记录。缺少命令功能时按错误说明处理，不重放业务命令。模拟器验证不等于真实 openUBMC 固件已验收。
+
+目录检查通过主 SSH/Telnet 连接执行，小量临时写入后清理；不会使用独立的 SSH 传包账号。可追加 `--path /专用目录`。核对 `execution` 的实际 UID、`candidates` 的 `writable`/`persistence` 和 `relocation`，仅在本次任务授权涵盖所选目录及临时性取舍时应用：
+
+```sh
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json helper storage TARGET
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json helper install-at TARGET PATH --plan-id PLAN_ID --revision REVISION --generation GENERATION --confirm
+```
+
+PATH、PLAN_ID、REVISION、GENERATION 必须来自刚才检查，不猜值。旧目录已有 Helper/任务数据或本地作业历史时不换目录，继续原位置检查/更新。检查计划仅可提交一次；结果丢失先查 `helper health` 和配置，不能重放安装。`config_saved=true` 但安装报错表示新目录已保存，保留它并核实状态。禁止 chmod 777、自动提权、删除冲突路径或移动旧作业来绕过失败。SSH Administrator 文件上传和 Telnet root Helper 各用自身权限，不能把前者失败误判为后者的安装权限。
 
 **首次向一个目标提交作业前，先检查辅助程序；不要通过 `job start` 探测是否已安装。**
 

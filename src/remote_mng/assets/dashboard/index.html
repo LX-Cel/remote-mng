@@ -327,7 +327,7 @@
                   </div>
                   </details>
                   <details id="device-helper-settings"><summary>后台任务 Helper · 兼容与存储</summary>
-                  <p class="small">需要可执行 Linux Shell 的入口。openUBMC 的受限 CLP 不能安装 Helper；已授权 Shell 中会自动检查命令能力，并尝试使用已有的 BusyBox。不会下载程序或提升权限。</p>
+                  <p class="small">Helper 通过这台设备的主 SSH / Telnet 连接直接安装，使用该连接的实际账号权限，不使用独立 SSH 传包账号。目录权限不明时，可回设备卡片点击“检查可用目录”；不会下载系统程序或提升权限。</p>
                   <div class="form-grid">
                     <label>Helper 安装目录<input id="device-helper" value="~/.local/share/remote-mng"><small>默认使用登录账号主目录。精简系统请填写实际可写的专用绝对路径；更改目录不会迁移原有任务。</small></label>
                     <label>单个日志上限（字节）<input id="device-helper-log" type="number" min="4096" max="1073741824" value="16777216"><small>默认 16 MiB，避免日志占满设备磁盘</small></label>
@@ -495,7 +495,7 @@
                 <div class="panel-heading"><div><h2 id="files-browser-heading">设备上的文件</h2><p>目录浏览使用 SFTP。点文件夹进入，点文件旁的“下载”。</p></div></div>
                 <form id="files-browse-form" class="files-path-form">
                   <label for="files-path">远端目录<input id="files-path" value="/tmp" placeholder="例如 /tmp" spellcheck="false" required></label>
-                  <div class="actions"><button id="files-up" type="button" class="quiet" disabled>上一级</button><button id="files-browse" type="submit">浏览目录</button></div>
+                  <div class="actions"><button id="files-up" type="button" class="quiet" disabled>上一级</button><button id="files-browse" type="submit">浏览目录</button><button id="files-tmp" type="button" class="quiet">浏览 /tmp</button></div>
                 </form>
                 <p id="files-list-note" class="small files-inset" role="status">尚未读取远端目录。</p>
                 <div class="files-table-wrap"><table class="files-table"><thead><tr><th scope="col">名称</th><th scope="col">大小 / 修改时间</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead><tbody id="files-entries"></tbody></table></div>
@@ -508,6 +508,7 @@
                   <p id="files-selected" class="small">尚未选择文件。</p>
                   <button id="files-clear" type="button" class="quiet" hidden>移除所选文件</button>
                   <label for="files-destination">远端文件完整路径<input id="files-destination" placeholder="例如 /tmp/package.tar.gz" spellcheck="false" required></label>
+                  <p class="small">上传使用上方 SSH 文件账号的权限。能浏览目录不代表可写；/tmp 是常用暂存位置，是否允许上传以实际结果为准。</p>
                   <label class="check-line"><input id="files-overwrite" type="checkbox">允许覆盖同名文件（提交前再次确认）</label>
                   <details><summary>传输方式</summary><label for="files-protocol">上传和下载协议<select id="files-protocol"><option value="sftp">SFTP · 自动核对 SHA-256（推荐）</option><option value="scp">旧版 SCP · 不提供完整性校验</option></select></label><p class="small">SCP 供不支持 SFTP 的设备使用；此时请直接填写文件路径。Telnet 设备需要先配置独立 SSH 传包通道。</p></details>
                   <div id="files-staging" hidden><label for="files-stage-progress">正在暂存到本机管理器</label><progress id="files-stage-progress" max="100" value="0"></progress><p id="files-stage-note" class="small">此阶段尚未向设备发送文件。</p></div>

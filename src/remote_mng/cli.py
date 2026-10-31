@@ -469,6 +469,16 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("target")
     health = _sub(helpers, "health", "Query helper protocol, free storage and retained job usage")
     health.add_argument("target")
+    storage = _sub(helpers, "storage", "Check execution identity and available directories using disposable private write probes")
+    storage.add_argument("target")
+    storage.add_argument("--path", action="append", dest="paths", help="Also check this absolute directory (up to eight)")
+    choose = _sub(helpers, "install-at", "Save a checked directory and install; never migrate existing jobs")
+    choose.add_argument("target")
+    choose.add_argument("path")
+    choose.add_argument("--plan-id", required=True)
+    choose.add_argument("--revision", required=True)
+    choose.add_argument("--generation", required=True)
+    choose.add_argument("--confirm", required=True, action="store_true")
     cleanup = _sub(helpers, "cleanup", "Preview cleanup of selected finished job logs; keep IDs and results")
     cleanup.add_argument("target")
     cleanup.add_argument("job_ids", nargs="+")
@@ -1009,6 +1019,12 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return result
         return await _wait_result(client, result, method="operation.get", params={"id": result["id"]}, timeout=args.wait_timeout) if args.wait else result
     if args.group == "helper":
+        if args.action == "storage":
+            return await client.call("job.storage", {"target": args.target, **({"paths": args.paths} if args.paths else {})})
+        if args.action == "install-at":
+            return await client.call("job.storage.install", {"target": args.target, "path": args.path,
+                "plan_id": args.plan_id, "expected_revision": args.revision,
+                "expected_target_generation": args.generation, "confirmed": args.confirm})
         if args.action == "health":
             return await client.call("job.health", {"target": args.target})
         if args.action == "cleanup":

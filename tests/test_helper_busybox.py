@@ -25,10 +25,11 @@ def isolated_runtime_script(system_root):
     PATH alone is insufficient: a CI host may have a complete /usr/bin/busybox,
     which correctly repairs the deliberately broken applets in negative cases.
     Redirect only the fixed absolute candidate paths to a temporary filesystem.
-    Both the initial discovery and per-tool fallback retain their real logic.
+    Initial discovery, per-tool fallback and optional diagnostic discovery all
+    retain their real logic.
     """
     runtime = _runtime_script()
-    assert runtime.count(_SYSTEM_BUSYBOX_CANDIDATES) == 2, "Update fixture discovery boundary when runtime candidates change"
+    assert runtime.count(_SYSTEM_BUSYBOX_CANDIDATES) == 3, "Update fixture discovery boundary when runtime candidates change"
     candidates = " ".join(
         shlex.quote(str(system_root / candidate.lstrip("/")))
         for candidate in _SYSTEM_BUSYBOX_CANDIDATES.split()
@@ -47,7 +48,9 @@ async def busybox_home():
         home = Path(directory)
         bin_dir = home / "bin"
         bin_dir.mkdir()
-        required = "sh setsid cat mkdir mv chmod date sleep tail head wc base64 tr dd mkfifo rm df du awk"
+        # Installation now checks directory ownership/mode. These applets are
+        # optional for existing jobs, but are available in this full BusyBox.
+        required = "sh setsid cat mkdir mv chmod date sleep tail head wc base64 tr dd mkfifo rm df du awk id stat rmdir"
         for applet in required.split():
             (bin_dir / applet).symlink_to(binary)
 

@@ -518,6 +518,25 @@ def create_server(home: str | Path | None = None) -> Any:
         return await rpc("job.health", {"target": target})
 
     @server.tool(annotations=mutate)
+    async def helper_storage(target: str, paths: list[str] | None = None) -> dict[str, Any]:
+        """Check actual main-connection identity and directory writability with tiny private
+        temporary writes, cleaned afterward. Does not install or change configuration.
+        Transfer-account permissions are independent. Retain plan, revision and generation.
+        """
+        return await rpc("job.storage", {"target": target, **({"paths": paths} if paths is not None else {})})
+
+    @server.tool(annotations=mutate)
+    async def helper_install_at(target: str, path: str, plan_id: str, expected_revision: str,
+                                expected_target_generation: str, confirmed: bool = False) -> dict[str, Any]:
+        """Explicitly select a checked directory and install through the main Shell.
+        Explain volatile-storage loss before confirmation. Blocks migration of existing jobs.
+        A consumed plan never replays an installation; query health after uncertain results.
+        """
+        return await rpc("job.storage.install", {"target": target, "path": path, "plan_id": plan_id,
+            "expected_revision": expected_revision, "expected_target_generation": expected_target_generation,
+            "confirmed": confirmed})
+
+    @server.tool(annotations=mutate)
     async def helper_cleanup(target: str, job_ids: list[str], apply: bool = False,
                              expected_plan: str | None = None) -> dict[str, Any]:
         """Preview cleanup of explicitly selected finished jobs' logs. apply=true requires

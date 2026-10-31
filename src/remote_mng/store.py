@@ -22,7 +22,8 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, kind TEXT, data TEXT)")
         for record in self.list():
-            if record.get("state") in ("running", "pending", "open"):
+            if record.get("state") in ("running", "pending", "open") or (
+                    record.get("kind") == "helper_storage_plan" and record.get("state") == "applying"):
                 self.update(record["id"], state="unknown" if record["kind"] != "session" else "disconnected",
                             reason="local_manager_restarted")
 

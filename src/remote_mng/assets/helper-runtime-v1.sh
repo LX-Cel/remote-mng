@@ -30,6 +30,9 @@ rmg_set_tool() {
         df) RMG_DF_BOX=$2; df() { "$RMG_DF_BOX" df "$@"; };;
         du) RMG_DU_BOX=$2; du() { "$RMG_DU_BOX" du "$@"; };;
         awk) RMG_AWK_BOX=$2; awk() { "$RMG_AWK_BOX" awk "$@"; };;
+        id) RMG_ID_BOX=$2; id() { "$RMG_ID_BOX" id "$@"; };;
+        stat) RMG_STAT_BOX=$2; stat() { "$RMG_STAT_BOX" stat "$@"; };;
+        rmdir) RMG_RMDIR_BOX=$2; rmdir() { "$RMG_RMDIR_BOX" rmdir "$@"; };;
         *) return 1;;
     esac
 }
@@ -103,6 +106,24 @@ $rmg_item
     done
 }
 rmg_has_tool() { command -v "$1" >/dev/null 2>&1; }
+rmg_optional_tool() {
+    # Diagnostics may use extra applets; existing job execution never requires
+    # them. Only fixed names can create shell functions, and no links are made.
+    case "$1" in id|stat|rmdir) :;; *) return 1;; esac
+    command -v "$1" >/dev/null 2>&1 && return 0
+    rmg_optional_name=$1
+    rmg_optional_path=$(command -v busybox 2>/dev/null) || rmg_optional_path=
+    for rmg_optional_box in "$RMG_BUSYBOX" "$rmg_optional_path" /bin/busybox /usr/bin/busybox /sbin/busybox /usr/sbin/busybox /opt/debug/busybox; do
+        test -n "$rmg_optional_box" && test -f "$rmg_optional_box" && test -x "$rmg_optional_box" || continue
+        rmg_optional_applets=$("$rmg_optional_box" --list 2>/dev/null) || continue
+        case "
+$rmg_optional_applets
+" in *"
+$rmg_optional_name
+"*) rmg_set_tool "$rmg_optional_name" "$rmg_optional_box"; return $?;; esac
+    done
+    return 1
+}
 rmg_shell() {
     if [ -n "$RMG_NATIVE_SH" ]; then "$RMG_NATIVE_SH" "$@"
     elif [ -n "${RMG_SH_BOX-}" ]; then "$RMG_SH_BOX" sh "$@"

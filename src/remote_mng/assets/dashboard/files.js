@@ -32,6 +32,7 @@
     const hints = {revision_conflict: '设备配置已经变化。已刷新配置，请重新核对设备和路径后提交。', config_conflict: '设备配置已经变化。请刷新并重新核对设备和路径。', unknown_target: '这台设备已被删除。请重新选择设备。', credential_missing: '登录信息已失效，请到设备页补填密码。', host_key_untrusted: '请先在设备页核对并保存 SSH 主机指纹。', already_exists: '远端已有同名文件。需要替换时，明确勾选“允许覆盖”后再次确认。', file_too_large: '文件超过网页单文件 512 MiB 的上限。', cache_full: '本机文件暂存空间不足。请先清理已完成的暂存，或释放磁盘空间。', transfer_endpoint_required: '请在设备配置中设置独立 SSH 传包通道。', unsupported: '此操作需要 SSH 文件通道；目录浏览需要 SFTP。可检查设备配置，或使用 SCP 直接填写文件路径。'};
     if (error.code === 'file_cache_full') return hints.cache_full;
     if (error.code === 'file_cache_expired') return '本机暂存已清理或过期，请重新选择上传文件，或重新确认下载。';
+    if (error.code === 'permission_denied') return 'SSH 文件账号无权访问这个路径。可点击“浏览 /tmp”检查其他位置；浏览成功也不代表允许写入。未自动重试上传。';
     return hints[error.code] || error.message || '操作未完成，请查看原记录。';
   }
   function rememberPending() {
@@ -51,6 +52,7 @@
     $('files-upload').disabled = submitting || Boolean(pending) || locked || !currentFile || !selectedTarget;
     $('files-download').disabled = submitting || Boolean(pending) || locked || !selectedTarget;
     $('files-browse').disabled = browsing || submitting || locked || !selectedTarget;
+    $('files-tmp').disabled = browsing || submitting || locked || !selectedTarget;
     $('files-up').disabled = browsing || submitting || locked || !selectedTarget || !parentPath;
     $('files-query').disabled = querying || locked;
     $('files-release-pending').disabled = querying || submitting || locked;
@@ -72,7 +74,7 @@
     generation += 1; browseGeneration += 1; targetIntent += 1; browsing = false; selectedTarget = value;
     $('files-target').value = value;
     $('files-overwrite').checked = false;
-    $('files-path').value = '/'; $('files-download-path').value = ''; $('files-destination').value = '';
+    $('files-path').value = '/tmp'; $('files-download-path').value = ''; $('files-destination').value = '';
     autoDestination = true; defaultDestination();
     clearListing();
     targetNote();
@@ -82,12 +84,13 @@
     const cfg = admin.targets.find((item) => item.name === value)?.config || {};
     const host = cfg.transfer?.host || cfg.host;
     const port = cfg.transfer?.port || (cfg.protocol === 'ssh' ? cfg.port : null) || 22;
-    return host ? host + ':' + port : '使用已保存的 SSH 配置';
+    const username = cfg.transfer && Object.hasOwn(cfg.transfer, 'username') ? cfg.transfer.username : cfg.username;
+    return `SSH · ${username || '系统默认账号'}（配置值） · ${host ? host + ':' + port : '使用已保存的 SSH 配置'}`;
   }
   function targetNote() {
     const value = selectedTarget;
     const target = admin.targets.find((item) => item.name === value), cfg = target?.config || {};
-    $('files-target-note').textContent = !target ? '请选择设备。选择设备不会建立连接。' : cfg.protocol === 'telnet' && !cfg.transfer ? '这台设备使用 Telnet，尚未配置 SSH 传包通道。请先到设备页补充。' : `已选择 ${value} · 文件通道：${endpoint(value)}。路径请按这台设备填写；点击“浏览目录”后连接。`;
+    $('files-target-note').textContent = !target ? '请选择设备。选择设备不会建立连接。' : cfg.protocol === 'telnet' && !cfg.transfer ? '这台设备使用 Telnet，尚未配置 SSH 传包通道。请先到设备页补充。' : `已选择 ${value} · 文件通道：${endpoint(value)}。${cfg.protocol === 'telnet' ? '与 Telnet / Helper 的执行账号及目录权限独立，不继承 root 权限。' : '按此文件账号的权限访问目录。'}默认 /tmp 只是常用暂存位置，尚未确认可写；点击“浏览目录”后连接。`;
   }
   function fillTargets() {
     const wanted = selectedTarget, select = $('files-target');
@@ -281,6 +284,7 @@
   for (const id of ['files-destination', 'files-overwrite', 'files-protocol', 'files-download-path']) for (const event of ['input', 'change']) $(id).addEventListener(event, () => { generation += 1; if (id === 'files-destination') autoDestination = false; });
   $('files-browse-form').addEventListener('submit', (event) => { event.preventDefault(); browse($('files-path').value.trim()); });
   $('files-up').addEventListener('click', () => { if (parentPath) browse(parentPath); });
+  $('files-tmp').addEventListener('click', () => { if (!$('files-tmp').disabled) browse('/tmp'); });
   $('files-input').addEventListener('change', () => selectFile($('files-input').files));
   $('files-clear').addEventListener('click', clearFile);
   for (const event of ['dragenter', 'dragover']) $('files-dropzone').addEventListener(event, (e) => { e.preventDefault(); $('files-dropzone').classList.add('dragging'); });
