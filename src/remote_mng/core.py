@@ -305,8 +305,8 @@ class Manager:
         if not isinstance(command, str) or not command or "\x00" in command:
             raise RemoteError("invalid_command", "A nonempty command without NUL is required")
         if cwd or env:
-            if cfg.get("shell") != "posix":
-                raise RemoteError("unsupported", "cwd/env wrapping requires shell=posix")
+            if cfg.get("shell") not in ("posix", "auto"):
+                raise RemoteError("unsupported", "cwd/env wrapping requires shell=posix or auto")
             exports = []
             for name, value in (env or {}).items():
                 if not regex.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", name):
@@ -996,12 +996,18 @@ class Manager:
         return await self.jobs(target).install()
 
     @track_remote("job.health")
-    async def job_health(self, target):
-        binding = self.target_check_binding(target)
-        key = "storage-" + hashlib.sha256((target + ":" + binding["target_generation"]).encode()).hexdigest()[:24]
-        client = None
-        try:
+    async def job_health(self, target, expected_revision=None, expected_target_generation=None):
+        # Bind the click and the connection snapshot under the same config lock;
+        # old cards must never inspect a replacement device with the same name.
+        with self.config.lock:
+            if expected_revision is not None and self.config._revision(self.config.read()) != expected_revision:
+                raise RemoteError("config_conflict", "Configuration changed; refresh before checking Helper")
+            if expected_target_generation is not None:
+                self.lifecycle.require(target, expected_target_generation)
+            binding = self.target_check_binding(target)
             client = self.jobs(target)
+        key = "storage-" + hashlib.sha256((target + ":" + binding["target_generation"]).encode()).hexdigest()[:24]
+        try:
             health = await client.health()
         except Exception as exc:
             error = exc.as_dict() if isinstance(exc, RemoteError) else {

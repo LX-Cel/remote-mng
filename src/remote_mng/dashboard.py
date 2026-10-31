@@ -221,7 +221,8 @@ def install_dashboard(app, manager, ui_token, status_provider):
         return result(await manager.dispatch("target.inspect", {"target": _name(request.match_info["name"])}))
 
     async def health(request):
-        return result(await manager.dispatch("job.health", {"target": _name(request.match_info["name"])}))
+        params = await update_body(request, {"expected_revision", "expected_target_generation"})
+        return result(await manager.dispatch("job.health", {"target": _name(request.match_info["name"]), **params}))
 
     async def update_body(request, allowed):
         # Update commands accept a small, explicit intent, never executable code or a download URL.

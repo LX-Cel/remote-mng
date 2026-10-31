@@ -34,9 +34,9 @@ def _runtime_script() -> str:
     return files("remote_mng").joinpath("assets", "helper-runtime-v1.sh").read_text(encoding="utf-8")
 
 
-_SHELL_ADVICE = ("Helper requires an authorized Linux POSIX shell. This endpoint may expose a restricted "
-                 "management CLI (such as openUBMC CLP). Use a permitted shell endpoint, or keep using "
-                 "interactive commands without Helper; no installation command was sent.")
+_SHELL_ADVICE = ("Helper requires an authorized Linux POSIX shell. Unconfirmed does not mean restricted. "
+                 "For a normal Linux login, select shell='auto' to verify this connection before Helper work; "
+                 "keep shell='unknown' for dedicated application frontends. No installation command was sent.")
 _HOME_ADVICE = ("The remote HOME is missing or is not absolute. Set helper_dir to an existing writable "
                 "absolute directory approved for this device; do not assume /tmp survives reboot.")
 _STORAGE_ADVICE = ("Set helper_dir to a writable directory approved for this device, or correct its permissions. "
@@ -92,7 +92,7 @@ class JobClient:
         The response is different from terminal echo. Never attempt to escape a
         restricted CLP, elevate privileges, or enter a device's debug mode.
         """
-        if self.target.get("shell", "posix") != "posix":
+        if self.target.get("shell", "posix") not in ("posix", "auto"):
             raise RemoteError("helper_shell_required", "Helper requires a Linux POSIX shell",
                               {"advice": _SHELL_ADVICE, "business_input": "not_sent"})
         if self._shell_confirmed:

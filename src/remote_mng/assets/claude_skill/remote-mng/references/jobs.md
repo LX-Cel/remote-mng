@@ -8,9 +8,11 @@
 
 ## 能力和前置条件
 
-受管作业要求目标具有 POSIX shell、Linux `/proc`（含 boot ID 与进程身份信息）、`setsid` 及常见 Shell 工具。辅助程序不依赖远端 Python/Node，不新增监听端口，在用户目录按需执行。Telnet 目标还须已确认 `shell: "posix"`。
+受管作业要求目标具有 POSIX shell、Linux `/proc`（含 boot ID 与进程身份信息）、`setsid` 及常见 Shell 工具。辅助程序不依赖远端 Python/Node，不新增监听端口，在用户目录按需执行。Telnet 可使用 `shell: "auto"`，在每次独立命令连接上先观察就绪、完成只读随机标记验证，再在同一连接发送 Helper 操作；只有已经确认环境时才明确选择 `posix`。没有登录步骤的新 Telnet 默认 `auto`；有 `login_steps` / `login_flow` 的配置默认 `unknown`，必须明确选择所需模式。
 
-openUBMC 等精简系统需按实际能力判断，不能仅凭 SSH/Telnet 已连接或产品名称宣布支持。受限 CLP 返回 `helper_shell_required` 时停止安装，使用已授权的 Shell 入口；不得自动提权或绕过限制。工具可复用已有 BusyBox 的 applet，但不会安装或替换系统 BusyBox。`helper_home_unavailable` 或 `helper_directory_unwritable` 应核对 `helper_dir`，不能自动改到 `/tmp`：更换目录不会迁移已有作业，临时目录也可能丢失记录。缺少命令功能时按错误说明处理，不重放业务命令。
+openUBMC 等精简系统需按实际能力判断，不能仅凭 SSH/Telnet 已连接或产品名称宣布支持。`helper_shell_required` 只表示配置尚未允许 Shell，不能判定设备是受限 CLP；原设备可以在卡片点击“自动识别并检查”保留凭据并显式开启检测。`login_required` 先补正确登录步骤；`shell_not_confirmed` 先核对当前连接已到 Shell，不能以另一 SSH 连接的成功作为证据。明确的 `unknown` 禁止 Shell 探测；专用前台不改成 `posix` 绕过检查。Telnet root 和 SSH Administrator 各用本连接已有权限，工具不提权、不要求改用 SSH。
+
+工具可复用已有 BusyBox 的 applet，但不会安装或替换系统 BusyBox。`helper_home_unavailable` 或 `helper_directory_unwritable` 应核对 `helper_dir`，不能自动改到 `/tmp`：更换目录不会迁移已有作业，临时目录也可能丢失记录。缺少命令功能时按错误说明处理，不重放业务命令。模拟器验证不等于真实 openUBMC 固件已验收。
 
 **首次向一个目标提交作业前，先检查辅助程序；不要通过 `job start` 探测是否已安装。**
 

@@ -207,6 +207,8 @@ class Terminal:
         self.conn = conn
         self.process = process
         self.initial_output = ""
+        self.login_ready = False
+        self.login_tail = ""
         self._closed = False
         self._close_lock = asyncio.Lock()
         self.close_result = None
@@ -382,6 +384,11 @@ async def _login(terminal: Terminal, target: dict[str, Any]) -> None:
                         trace.append({"stage": "login", "node": current, "state": "input_sent", "observed_at": time.time()})
                     if node.get("finish") or edge is None:
                         terminal.initial_output = transcript
+                        # A final observation can establish input readiness, but
+                        # sending the last password cannot. Do not inspect old,
+                        # already answered password prompts as current state.
+                        terminal.login_ready = not any(key in node for key in ("send", "send_env", "send_ref"))
+                        terminal.login_tail = (match.group() if terminal.login_ready else "") + buffer
                         terminal.login_diagnostic = diagnostic("login", trace=trace, evidence=transcript)
                         terminal.diagnostic = terminal.login_diagnostic
                         return
@@ -482,16 +489,66 @@ def _telnet_shell_command(command: str) -> str:
     )
 
 
+_LOGIN_PROMPT = re.compile(r"(?:^|[\r\n])[^\r\n]{0,120}?(?:login|user(?:name)?|password|用户名|密码)\s*[:：]\s*\Z", re.I)
+_INPUT_PROMPT = re.compile(r"(?:^|[\r\n])[^\r\n]{0,240}[#$>%]\s*\Z")
+_ANSI_PROMPT = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+async def _confirm_terminal_shell(terminal: Terminal, timeout: float) -> None:
+    """Prove POSIX execution on this exact new channel before real work.
+
+    A prompt only establishes readiness to receive a short read-only nonce. A
+    complete, independently emitted nonce line is the proof, never an echo or
+    another connection's capabilities. Unknown/silent entries receive no input.
+    """
+    details = {"phase": "shell_probe", "business_input": "not_sent",
+               "diagnostic": {"stage": "shell_probe", "business_input": "not_sent"},
+               "advice": "Check this connection's login steps and final prompt. For a known Linux Shell, explicitly select posix; keep dedicated frontends unknown."}
+    buffer = getattr(terminal, "login_tail", "")[-65536:]
+    ready = getattr(terminal, "login_ready", False)
+    nonce = uuid.uuid4().hex
+    marker = f"__RMG_AUTO_{nonce}__"
+    probe = f"rmg_probe={nonce}; case \"$rmg_probe\" in {nonce}) printf '\\n__RMG_AUTO_%s__\\n' \"$rmg_probe\";; esac"
+    try:
+        async with asyncio.timeout(min(float(timeout), 10)):
+            while True:
+                visible = _ANSI_PROMPT.sub("", buffer)
+                if _LOGIN_PROMPT.search(visible):
+                    raise RemoteError("login_required", "The terminal is still waiting for login credentials; no shell input was sent", details)
+                if ready or _INPUT_PROMPT.search(visible):
+                    break
+                chunk = await terminal.read()
+                if not chunk:
+                    raise RemoteError("shell_not_confirmed", "The terminal closed before an input prompt was observed", details)
+                buffer = (buffer + chunk)[-65536:]
+            await terminal.write(probe + "\r\n")
+            output = ""
+            while True:
+                chunk = await terminal.read()
+                if not chunk:
+                    raise RemoteError("shell_not_confirmed", "The terminal closed before POSIX execution was confirmed", details)
+                output += chunk
+                if len(output.encode("utf-8")) > 65536:
+                    raise RemoteError("shell_not_confirmed", "Shell verification exceeded its bounded output limit", details)
+                if re.search(r"(?:^|\r?\n)" + re.escape(marker) + r"\r?\n", output):
+                    return
+    except TimeoutError:
+        raise RemoteError("shell_not_confirmed", "POSIX shell execution was not confirmed before the observation timeout", details) from None
+    except RemoteError as exc:
+        raise RemoteError(exc.code, exc.message, {**exc.details, **details}) from exc
+
+
 async def run_command(target: dict[str, Any], command: str, timeout: float = 30,
                       input: str | None = None) -> dict[str, Any]:
-    """Execute on a fresh channel. Telnet requires an explicitly declared POSIX shell.
+    """Execute on a fresh channel, verifying auto mode on that same terminal.
 
     Telnet's stdout contains merged output. It cannot supply a separate stderr.
     This channel is never an application's existing interactive terminal.
     """
-    if target.get("protocol", "ssh") == "telnet" or target.get("login_steps") or target.get("login_flow"):
-        if target.get("shell") != "posix":
-            raise RemoteError("unsupported", "Telnet command execution requires shell='posix'")
+    if (target.get("protocol", "ssh") == "telnet" or target.get("login_steps")
+            or target.get("login_flow") or target.get("shell") == "auto"):
+        if target.get("shell") not in ("posix", "auto"):
+            raise RemoteError("unsupported", "Terminal command execution requires shell='auto' or 'posix'")
         if input is not None and ("\x00" in input or (input and not input.endswith("\n"))):
             raise RemoteError("invalid_argument", "Telnet stdin must be text ending in LF and contain no NUL")
         terminal = await open_terminal(target)
@@ -515,6 +572,8 @@ async def run_command(target: dict[str, Any], command: str, timeout: float = 30,
         output = ""
         output_size = 0
         try:
+            if target.get("shell") == "auto":
+                await _confirm_terminal_shell(terminal, timeout)
             async with asyncio.timeout(timeout):
                 await terminal.write(line + "\r\n")
                 pattern = re.compile(r"(?:^|\r?\n)" + re.escape(end) + r":([0-9]+)\r?\n")
@@ -596,10 +655,12 @@ def _transfer_target(target: dict[str, Any]) -> dict[str, Any]:
         independent = target.get("protocol") == "telnet" or target.get("login_steps") or target.get("login_flow")
         if independent and not target["transfer"].get("host"):
             raise enrich(RemoteError("transfer_endpoint_required", "Independent transfer endpoint must explicitly name its host"), "sftp")
-        for field in (("login_steps", "login_flow", "jump", "proxy", "port") if independent else ("login_steps", "login_flow")):
+        for field in (("login_steps", "login_flow", "jump", "proxy", "port", "shell") if independent else ("login_steps", "login_flow")):
             merged.pop(field, None)
     merged.update(target.get("transfer") or {})
     merged["protocol"] = "ssh"
+    if target.get("transfer"):
+        merged.setdefault("shell", "unknown" if merged.get("login_steps") or merged.get("login_flow") else "posix")
     return merged
 
 

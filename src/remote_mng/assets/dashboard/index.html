@@ -246,6 +246,16 @@
                     <p class="small">仅在设备的登录提示符与默认规则不同时调整。</p>
                   </details>
                 </fieldset>
+                <fieldset>
+                  <legend><span class="section-number">3</span> 登录后的命令环境</legend>
+                  <label>登录后进入的命令环境<select id="device-shell" aria-describedby="device-shell-advice">
+                    <option value="auto">自动识别 Linux Shell（Telnet 推荐）</option>
+                    <option value="posix">已确认 Linux Shell</option>
+                    <option value="unknown">专用前台 / 不执行 Shell</option>
+                  </select></label>
+                  <p id="device-shell-advice" class="field-hint">自动识别会在执行后台任务和检查前，先用只读命令确认当前连接进入了 Linux Shell。专用前台模式不会发送 Shell 探测或 Helper 命令。</p>
+                  <p class="small">每条连接使用自己的登录权限。例如 Telnet 登录为 root、SSH 登录为 Administrator 时，互不继承权限。</p>
+                </fieldset>
                 <details id="device-auth-advanced">
                   <summary>更多连接设置 <span>通常保持默认即可；需要跳板、传包或特殊终端时再展开</span></summary>
                   <details open><summary>终端与超时</summary>
@@ -254,7 +264,6 @@
                       <datalist id="device-encodings"><option value="utf-8"><option value="gbk"><option value="gb18030"><option value="latin-1"></datalist>
                       <label>连接超时（秒）<input id="device-timeout" type="number" min="0" step="any" max="300" value="15"><small>建立连接最多等待多久，默认 15 秒</small></label>
                       <label>传包超时（秒）<input id="device-transfer-timeout" type="number" min="0" step="any" max="86400" value="3600"><small>单次文件传输的总等待时间，默认 1 小时</small></label>
-                      <label>远端命令环境<select id="device-shell"><option value="posix">POSIX shell（常见 Linux）</option><option value="unknown">未知 / 专用前台</option></select></label>
                       <label>终端类型<input id="device-term-type" value="xterm"><small>除非设备文档要求，否则保留 xterm</small></label>
                       <label>终端宽度（列）<input id="device-cols" type="number" min="1" max="1000" value="80"></label>
                       <label>终端高度（行）<input id="device-rows" type="number" min="1" max="1000" value="24"></label>

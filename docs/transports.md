@@ -45,7 +45,7 @@ Windows 路径在 JSON 中可以使用正斜杠，例如 `C:/Users/demo/.ssh/id_
   "host": "192.0.2.10",
   "port": 23,
   "encoding": "utf-8",
-  "shell": "posix",
+  "shell": "auto",
   "login_steps": [
     {"expect": "login: $", "send": "demo"},
     {"expect": "Password: $", "send_env": "RMG_TARGET_PASSWORD"},
@@ -63,7 +63,13 @@ Windows 路径在 JSON 中可以使用正斜杠，例如 `C:/Users/demo/.ssh/id_
 
 `192.0.2.10` 是文档示例地址。应将最后一条提示符规则改成实际设备的提示；它只说明观察到对应文本，不能证明业务任务成功。发送内容默认追加 CRLF，设置 `newline: false` 可关闭追加。
 
-只有确实登录到 POSIX shell 的目标才设置 `shell: "posix"`。Telnet 的默认值是 `unknown`，仍可使用持续交互终端，但会拒绝 shell 命令包装和辅助程序安装。登录后直接进入专用菜单、测试前台或设备控制台的目标应保持 `unknown`。
+没有 `login_steps` / `login_flow` 的 Telnet 配置默认 `shell: "auto"`，SSH 默认 `posix`。配置了登录步骤或菜单流程时默认 `unknown`；上面的例子因此明确选择 `auto`。登录后进入专用菜单、测试前台或设备控制台的目标应明确保持 `unknown`：允许持续交互，但不发送 Shell 命令包装或 Helper 探测。只有已经确认进入 POSIX Shell 的目标才选择 `posix`，它表示调用者已确认环境，不会再做自动识别。
+
+`auto` 会在**每次新建的独立命令连接**上先观察可输入的提示符或已配置的最终登录观察，再发送只读 nonce（随机标记）探测。只有当前连接返回实际执行生成的完整标记才继续发送业务命令；单纯命令回显不算通过，不缓存另一个连接的验证结果。Shell 探测不会占用已有业务终端。`helper_shell_required` 表示配置未允许 Shell 操作，不能据此断言是受限设备；`shell_not_confirmed` 表示本次实际观察未确认 Shell，此次业务输入未发送。看到用户名或密码提示时返回 `login_required`，先配好真实登录步骤，不猜用户名或密码。
+
+安静无提示或非标准提示符可能无法自动确认就绪。可以按实际输出配置最后一条只观察、不发送的 `login_steps`，或 `login_flow` 的 `finish` 节点，并显式选择 `auto`；如果设备确实没有可观察提示但用户已经确认是 Linux Shell，可明确选择 `posix`。不能用宽泛正则把未完成的登录当作成功。旧设备明确保存的 `unknown` 不自动迁移，开发者可以在设备卡片点击“自动识别并检查”，只更新 Shell 模式，保留密码、登录及传包配置；编辑页也直接提供该选项。
+
+SSH 与 Telnet 的登录身份相互独立。例如同一台 openUBMC 的 Telnet 直接进入 root、SSH 只能使用 Administrator，Helper 通过 Telnet 安装时使用前者已有权限，不借用 SSH 结果，也不自动提权。能否使用仍取决于实际 Shell、命令和可写目录；模拟器验证不代表真实 openUBMC 固件已经验收。
 
 Telnet 的独立命令执行使用一个新连接，发送随机完成标记并读取退出码。完整标记不出现在发送的包装命令中，终端回显不会被当作已完成。它的标准输出与标准错误合并，不能像 SSH exec 通道那样分别获取。超时、掉线和缺失退出码表示结果未知，不自动重发命令。SSH/Telnet 会话都支持连续读写和控制字符；SSH 支持动态调整终端尺寸，Telnet 首版只支持连接时设置 `cols`/`rows`。
 

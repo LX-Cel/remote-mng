@@ -317,7 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--password-env", help="Environment variable containing the password")
     add.add_argument("--client-key", action="append", help="Private key path (repeatable)")
     add.add_argument("--known-hosts", help="SSH known_hosts file; unknown keys are rejected")
-    add.add_argument("--shell", choices=("posix", "unknown"), help="Declare target shell capability for command/helper execution")
+    add.add_argument("--shell", choices=("auto", "posix", "unknown"), help="Auto-detect, declare POSIX shell, or disable shell commands")
     add.add_argument("--encoding", help="Remote terminal encoding")
     for action in ("remove", "check", "inspect"):
         item = _sub(targets, action, "Remove configuration" if action == "remove" else "Check target connectivity and capabilities")

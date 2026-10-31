@@ -13,7 +13,9 @@
 - 登录超时保留失败节点、之前匹配与发送的轨迹，以及最近输出；不自动重试同一节点或同一认证凭据。
 - 凭据从环境变量引用。诊断先脱敏再存储；终端跨网络包分片回显也会脱敏。最近输出最多保留 4096 字符，轨迹最多 64 条，并提供截断标记。库的原始异常文本不直接作为网络诊断返回。
 
-`rmg target inspect lab --json` 执行只读检查；菜单或应用前台默认 `shell=unknown`，不会收到 Shell/helper 探测命令。`job_ready` 独立表示持久作业条件，连接成功不等于可以运行作业。helper 支持存储协议时额外报告空间、日志占用和限额；旧 helper 的作业仍可查询，但新维护能力需要安装当前 helper。
+`rmg target inspect lab --json` 执行只读检查。当前版本无登录步骤的 Telnet 默认 `shell=auto`、SSH 默认 `posix`；配置 `login_steps` / `login_flow` 时默认 `unknown`。专用菜单或应用前台应明确保留 `unknown`，不会收到 Shell/helper 探测命令。进入 Linux Shell 的登录流程应明确设置 `auto` 或已经确认的 `posix`。`job_ready` 独立表示持久作业条件，连接成功不等于可以运行作业。helper 支持存储协议时额外报告空间、日志占用和限额；旧 helper 的作业仍可查询，但新维护能力需要安装当前 helper。
+
+`auto` 对每个新独立命令连接先观察登录就绪，再在同一通道执行只读随机标记验证；匹配实际执行结果后才发送业务命令，命令回显或其他 SSH 连接的结果不算验证。仍在登录提示时返回 `login_required`；未确认 Shell 时返回 `shell_not_confirmed`，其 `business_input=not_sent` 只说明本次业务输入未发出。静态 `helper_shell_required` 只说明当前配置没有启用 Shell，不能推断设备受限。旧 `unknown` 可通过设备卡片“自动识别并检查”显式切换，密码和登录流程会保留。特殊提示符可配置最后的只读观察节点；完全无提示但已确认 Shell 的设备可明确选择 `posix`。详见 [Telnet 登录和应用交互](transports.md#telnet-登录和应用交互)。
 
 ## 一层标准 SSH 跳板
 

@@ -466,6 +466,61 @@ async def state(real_console):
     return (await response.json())["result"]
 
 
+async def test_real_http_legacy_telnet_auto_repair_preserves_login_then_checks_bound_health(real_console, monkeypatch):
+    """Use the exact browser requests across auth, field allowlists and manager."""
+    from remote_mng.jobs import JobClient
+
+    client, manager, _ = real_console
+    original = {"protocol": "telnet", "host": "127.0.0.1", "port": 23, "shell": "unknown",
+                "password_env": "TELNET_DEVICE_PASSWORD",
+                "login_steps": [{"expect": "Password: ", "send_env": "TELNET_DEVICE_PASSWORD"}],
+                "transfer": {"host": "127.0.0.1", "port": 22, "username": "Administrator",
+                             "password_env": "SSH_TRANSFER_PASSWORD"}}
+    manager.config.put("legacy", original)
+    console = (client, manager)
+    before = await state(real_console)
+    target = next(item for item in before["targets"] if item["name"] == "legacy")
+    saved_config = manager.config.target("legacy")
+    params = {"name": "legacy", "patch": {"shell": "auto"}, "expected_revision": before["revision"],
+              "expected_target_generation": target["target_generation"], "dry_run": True}
+    health_calls = []
+
+    async def health(self):
+        health_calls.append(dict(self.target))
+        assert self.target["shell"] == "auto"
+        return {"protocol": 1, "supported": True, "storage_protocol": 1,
+                "free_bytes": 20000000, "used_bytes": 100, "space_ready": True}
+
+    monkeypatch.setattr(JobClient, "health", health)
+    preview = await post(console, "admin/target.patch", params)
+    assert preview.status == 200, await preview.text()
+    assert (await preview.json())["result"]["config"]["shell"] == "auto"
+    assert manager.config.target("legacy") == saved_config
+    assert health_calls == []
+    applied = await post(console, "admin/target.patch", {**params, "dry_run": False})
+    assert applied.status == 200, await applied.text()
+    after = await state(real_console)
+    updated = next(item for item in after["targets"] if item["name"] == "legacy")
+    assert manager.config.target("legacy") == {**saved_config, "shell": "auto"}
+    assert updated["target_generation"] == target["target_generation"]
+    assert after["revision"] == (await applied.json())["result"]["revision"]
+    assert after["revision"] != before["revision"]
+    # The health call must bind to the just-applied state, not the old revision.
+    checked = await post(console, "targets/legacy/health", {"expected_revision": after["revision"],
+                         "expected_target_generation": updated["target_generation"]})
+    assert checked.status == 200, await checked.text()
+    result = (await checked.json())["result"]
+    assert result["space_ready"] is True
+    assert result["target_generation"] == updated["target_generation"]
+    assert result["target_config_fingerprint"] == updated["target_config_fingerprint"]
+    assert len(health_calls) == 1
+    stale = await post(console, "targets/legacy/health", {"expected_revision": before["revision"],
+                       "expected_target_generation": target["target_generation"]})
+    assert stale.status == 400
+    assert (await stale.json())["error"]["code"] == "config_conflict"
+    assert len(health_calls) == 1
+
+
 async def test_real_http_saved_password_setup_quick_update_lock_and_single_unlock(real_console):
     """The browser API shares the real vault and never serializes supplied secrets."""
     client, manager, target = real_console

@@ -185,13 +185,16 @@ async def fixture_only(options):
 
 
 class FixtureHandle:
+    fixture_type = LinuxShellFixture
+    fixture_script = Path(__file__).resolve()
+
     def __init__(self, control, options):
         self.control, self.options = control, options
         self.local, self.child, self.log = None, None, None
 
     async def start(self):
         if sys.platform.startswith("linux"):
-            self.local = LinuxShellFixture(self.control, self.options.busybox)
+            self.local = self.fixture_type(self.control, self.options.busybox)
             await self.local.start()
         else:
             require(os.name == "nt" and self.options.wsl_python,
@@ -203,7 +206,7 @@ class FixtureHandle:
                 stdout, _ = await child.communicate()
                 require(child.returncode == 0, "Cannot map owned fixture paths into WSL")
                 return stdout.decode().strip()
-            script = await linux_path(Path(__file__).resolve())
+            script = await linux_path(self.fixture_script)
             control = await linux_path(self.control)
             source = await linux_path(Path(__file__).resolve().parents[1] / "src")
             self.log = (self.control / "fixture-private.log").open("wb")

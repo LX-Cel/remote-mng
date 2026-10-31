@@ -23,7 +23,7 @@ _ADMIN_FIELDS = {
     "target.save": {"name", "config", "mode", "password", "connection_passwords", "remember_password", "expected_revision", "dry_run"},
     "target.password.save": {"name", "password", "remember_password", "expected_revision", "dry_run"},
     "target.create": {"name", "config", "expected_revision", "dry_run"},
-    "target.patch": {"name", "patch", "expected_revision", "dry_run"},
+    "target.patch": {"name", "patch", "expected_revision", "expected_target_generation", "dry_run"},
     "target.delete": {"name", "expected_revision", "dry_run", "plan_id", "close_sessions", "acknowledge_unknown"},
     "profile.get": {"name"},
     "profile.create": {"name", "config", "expected_revision", "dry_run"},

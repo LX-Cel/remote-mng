@@ -79,7 +79,7 @@ async def test_action_scope_and_telnet_shell_default(manager):
         await manager.dispatch("exec.start", {"target": "restricted", "command": "any-command"})
     assert err.value.code == "action_denied"
     put = await manager.dispatch("target.put", {"name": "telnet", "config": {"host": "127.0.0.1", "protocol": "telnet"}})
-    assert put["config"]["shell"] == "unknown"
+    assert put["config"]["shell"] == "auto"
     with pytest.raises(RemoteError):
         await manager.dispatch("target.put", {"name": "bad", "config": {"host": "x", "password": "dont-store"}})
     assert "dont-store" not in manager.config.path.read_text()

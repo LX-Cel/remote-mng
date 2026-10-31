@@ -109,7 +109,7 @@ async def inspect_target(manager, target, directory=None):
                             "Check the recorded failure stage and recovery actions before retrying.", code=code,
                             diagnostic=failure.get("details", {}).get("diagnostic")))
     if connection.get("connected"):
-        if cfg.get("shell") == "posix":
+        if cfg.get("shell") in ("posix", "auto"):
             helper = JobClient(cfg)
             if directory is not None:
                 if not isinstance(directory, str) or not directory.startswith("/") or any(c in directory for c in "\0\r\n"):
@@ -183,7 +183,7 @@ async def inspect_target(manager, target, directory=None):
     state = "needs_attention" if any(c["state"] in {"fail", "warning"} for c in checks) else "ready"
     result = {"target": target, **binding, "state": state, "checked_at": time.time(), "connection": connection,
               "checks": checks, "scope": "read_only_probe", "shell_declared": cfg.get("shell"),
-              "job_ready": cfg.get("shell") == "posix"
+              "job_ready": cfg.get("shell") in ("posix", "auto")
                            and all(any(c["name"] == name and c["state"] == "pass" for c in checks)
                                    for name in ("helper", "helper_storage", "job_dependencies", "posix_shell"))
                            and not any(c["name"] in ("helper", "job_dependencies", "helper_storage", "posix_shell")

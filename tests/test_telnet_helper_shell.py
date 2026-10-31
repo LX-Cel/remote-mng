@@ -13,6 +13,7 @@ import pytest_asyncio
 import telnetlib3
 
 from remote_mng import transports
+from remote_mng.config import Target
 from remote_mng.errors import RemoteError
 
 
@@ -24,9 +25,11 @@ async def embedded_telnet(request):
     writers = set()
     with tempfile.TemporaryDirectory(prefix="rmg-telnet-shell-") as folder:
         root = Path(folder)
+        settings = getattr(request, "param", None)
+        settings = settings if isinstance(settings, dict) else {"runtime": settings}
         empty_path = root / "empty-bin"
         empty_path.mkdir()
-        if getattr(request, "param", None) == "busybox":
+        if settings.get("runtime") == "busybox":
             binary = os.environ.get("RMG_TEST_BUSYBOX") or shutil.which("busybox")
             if not binary or not Path(binary).is_file():
                 pytest.skip("Set RMG_TEST_BUSYBOX to a real BusyBox binary")
@@ -36,19 +39,39 @@ async def embedded_telnet(request):
             task = asyncio.current_task()
             tasks.add(task)
             writers.add(writer)
+            with (root / "connection-count").open("a") as count:
+                count.write("1\n")
             child = await asyncio.create_subprocess_exec(
                 "/bin/sh", stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-                env={**os.environ, "PATH": str(empty_path), "HOME": str(root)},
+                env={**os.environ, "PATH": "/usr/bin:/bin" if settings.get("runtime") == "native" else str(empty_path),
+                     "HOME": str(root)},
             )
 
             async def read_output():
                 while data := await child.stdout.read(4096):
-                    writer.write(data.decode().replace("\n", "\r\n"))
-                    await writer.drain()
+                    text = data.decode().replace("\n", "\r\n")
+                    width = 7 if settings.get("fragment") else len(text)
+                    for start in range(0, len(text), width):
+                        writer.write(text[start:start + width])
+                        await writer.drain()
+                        if settings.get("fragment"):
+                            await asyncio.sleep(.001)
 
             output = asyncio.create_task(read_output())
             try:
+                if settings.get("login"):
+                    writer.write("Username: ")
+                    await writer.drain()
+                    assert (await reader.readline()).strip() == "root"
+                    writer.write("Password: ")
+                    await writer.drain()
+                    assert (await reader.readline()).strip() == "synthetic-test-only"
+                # Firmware can enter a root shell directly without a username
+                # or password exchange. The prompt only establishes readiness;
+                # the automatic mode still has to prove Shell execution.
+                writer.write("READY_FOR_INPUT" if settings.get("login") else "openUBMC simulator\r\nroot@bmc:~# ")
+                await writer.drain()
                 while line := await reader.readline():
                     # Echo the sent wrapper, as a real terminal would. Neither
                     # execution marker may be accepted from this echo.
@@ -76,6 +99,18 @@ async def embedded_telnet(request):
         )
         target = {"protocol": "telnet", "host": "127.0.0.1",
                   "port": server.sockets[0].getsockname()[1], "shell": "posix"}
+        if settings.get("login") == "steps":
+            target["login_steps"] = [
+                {"expect": "Username: ", "send": "root", "timeout": 1},
+                {"expect": "Password: ", "send": "synthetic-test-only", "timeout": 1},
+                {"expect": "READY_FOR_INPUT", "timeout": 1},
+            ]
+        elif settings.get("login") == "flow":
+            target["login_flow"] = {"start": "username", "timeout": 3, "steps": [
+                {"id": "username", "expect": "Username: ", "send": "root", "next": "password"},
+                {"id": "password", "expect": "Password: ", "send": "synthetic-test-only", "next": "ready"},
+                {"id": "ready", "expect": "READY_FOR_INPUT", "finish": True},
+            ]}
         try:
             yield target, root
         finally:
@@ -119,6 +154,32 @@ async def test_unknown_shell_never_opens_or_sends_bootstrap(monkeypatch):
         await transports.run_command({"protocol": "telnet", "shell": "unknown"}, "printf unsafe")
     assert error.value.code == "unsupported"
     terminal.assert_not_called()
+
+
+async def test_auto_probe_and_command_share_one_connection_without_replay(embedded_telnet):
+    target, root = embedded_telnet
+    target["shell"] = "auto"
+    count = root / "business-count"
+    command = f'IFS= read -r line; printf "%s" "$line"; printf x >> {shlex.quote(str(count))}; exit 127'
+    result = await transports.run_command(target, command, input="quoted ' stdin\n", timeout=3)
+    assert result["exit_code"] == 127
+    assert result["stdout"] == "quoted ' stdin"
+    assert count.read_text() == "x"
+    assert (root / "connection-count").read_text() == "1\n"
+
+
+@pytest.mark.parametrize("embedded_telnet", [
+    {"runtime": "native", "login": "steps"},
+    {"runtime": "native", "login": "flow"},
+    {"runtime": "native", "fragment": True},
+], indirect=True)
+async def test_auto_after_login_final_observation_and_fragmented_nonce(embedded_telnet):
+    target, root = embedded_telnet
+    target["shell"] = "auto"
+    result = await transports.run_command(target, "printf 'confirmed-after-login'; exit 9", timeout=3)
+    assert result["stdout"] == "confirmed-after-login"
+    assert result["exit_code"] == 9
+    assert (root / "connection-count").read_text() == "1\n"
 
 
 @pytest.mark.parametrize("embedded_telnet", ["busybox"], indirect=True)
@@ -175,3 +236,34 @@ async def test_telnet_busybox_only_helper_install_and_durable_job(embedded_telne
     assert status["state"] == "failed"
     assert status["exit_code"] == 7
     assert (await client.logs("telnet-minimal"))["data"] == "firstsecond"
+
+
+@pytest.mark.parametrize("embedded_telnet", ["native", "busybox"], indirect=True)
+async def test_default_telnet_detects_direct_shell_and_installs_helper(embedded_telnet):
+    """A new Telnet device must not need an obscure shell='posix' override."""
+    from remote_mng.jobs import JobClient
+
+    target, root = embedded_telnet
+    target.pop("shell")
+    target = Target(**target, helper_dir=str(root / "auto helper 'quoted'")).model_dump(exclude_none=True)
+    client = JobClient(target)
+    assert (await client.install())["verified"]
+    assert (await client.health())["space_ready"]
+    submitted = await client.start(
+        "printf 'auto-first'; /bin/sleep 0.2; printf 'auto-second'; exit 7",
+        job_id="telnet-auto-default",
+    )
+    assert submitted["job_id"] == "telnet-auto-default"
+    # Each operation, including these new-client queries, reconnects to Telnet.
+    # The remote job and its log must survive the submitting connection.
+    client = JobClient(target)
+    for _ in range(40):
+        status = await client.status("telnet-auto-default")
+        if status["state"] in {"succeeded", "failed"}:
+            break
+        await asyncio.sleep(0.05)
+    else:
+        raise AssertionError(f"Automatic Telnet job did not finish: {status}")
+    assert status["state"] == "failed"
+    assert status["exit_code"] == 7
+    assert (await client.logs("telnet-auto-default"))["data"] == "auto-firstauto-second"

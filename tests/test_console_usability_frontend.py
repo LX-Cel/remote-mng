@@ -108,6 +108,31 @@ def test_navigation_starts_at_document_top_without_scrolling_the_focused_heading
 """)
 
 
+def test_shell_mode_is_visible_and_telnet_defaults_to_auto_without_migrating_saved_choices():
+    html = SCRIPT.with_name("index.html").read_text(encoding="utf-8")
+    assert html.index('id="device-shell"') < html.index('id="device-auth-advanced"')
+    assert '<option value="auto">自动识别 Linux Shell' in html
+    run_node(r"""
+(async()=>{
+ load();await flush();await newDevice();
+ assert.equal($('device-shell').value,'posix');
+ $('device-protocol').value='telnet';await $('device-protocol').fire('change');
+ assert.equal($('device-shell').value,'auto');
+ $('device-protocol').value='ssh';await $('device-protocol').fire('change');
+ assert.equal($('device-shell').value,'posix');
+ confirmValue=true;await $('close-device-editor').click();
+ for(const shell of ['unknown','posix','auto']){
+   configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell},authentication:{state:'ready'}}];
+   await document.emit('rmg:edit-target','lab');
+   assert.equal($('device-shell').value,shell,'Editing must retain the saved environment');
+   $('device-protocol').value='ssh';await $('device-protocol').fire('change');
+   assert.equal($('device-shell').value,shell,'Protocol changes must not overwrite an explicit environment');
+   await $('close-device-editor').click();
+ }
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_overview_reuses_device_diagnostics_and_keeps_original_evidence_collapsed():
     run_node(r"""
 const known={name:'connection',state:'fail',message:'Connection could not be verified',advice:'Check the recorded failure stage and recovery actions before retrying.',diagnostic:{stage:'authentication',business_input:'not_sent'}};

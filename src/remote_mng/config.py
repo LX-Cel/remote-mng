@@ -31,7 +31,7 @@ class Target(BaseModel):
     connect_timeout: float = Field(default=15, gt=0, le=300)
     encoding: str = "utf-8"
     term_type: str = "xterm"
-    shell: Literal["posix", "unknown"] | None = None
+    shell: Literal["posix", "auto", "unknown"] | None = None
     cols: int = Field(default=80, ge=1, le=1000)
     rows: int = Field(default=24, ge=1, le=1000)
     transfer_timeout: float = Field(default=3600, gt=0, le=86400)
@@ -53,7 +53,7 @@ class Target(BaseModel):
         except LookupError as exc:
             raise ValueError("Unknown terminal encoding") from exc
         if self.shell is None:
-            self.shell = "posix" if self.protocol == "ssh" and not (self.login_steps or self.login_flow) else "unknown"
+            self.shell = "unknown" if self.login_steps or self.login_flow else "posix" if self.protocol == "ssh" else "auto"
         for reference in (self.password_env, self.passphrase_env):
             if reference is not None and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", reference):
                 raise ValueError("Credentials must use environment variable names")
@@ -85,7 +85,7 @@ class Target(BaseModel):
                 raise ValueError("Nested transfer configuration is not supported")
             base = self.model_dump(exclude_none=True)
             independent = self.protocol == "telnet" or self.login_steps or self.login_flow
-            for key in (("transfer", "login_steps", "login_flow", "jump", "proxy", "port") if independent else ("transfer", "login_steps", "login_flow")):
+            for key in (("transfer", "login_steps", "login_flow", "jump", "proxy", "port", "shell") if independent else ("transfer", "login_steps", "login_flow")):
                 base.pop(key, None)
             base.update(self.transfer)
             base["protocol"] = "ssh"
@@ -126,6 +126,22 @@ def ensure_config_compatible(home, version):
         return
     selected_version = tuple(map(int, version.split(".")))
     root = Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng").expanduser()
+    if selected_version < (0, 11, 1):
+        path = root / "config.json"
+        try:
+            document = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
+            def automatic_shell(value):
+                if isinstance(value, dict):
+                    return value.get("shell") == "auto" or any(automatic_shell(item) for item in value.values())
+                if isinstance(value, list):
+                    return any(automatic_shell(item) for item in value)
+                return False
+            incompatible = automatic_shell(document.get("targets", {}))
+        except (ValueError, OSError, AttributeError):
+            raise RemoteError("config_version_incompatible", "The saved configuration could not be checked before changing versions") from None
+        if incompatible:
+            raise RemoteError("config_version_incompatible", "Automatic shell detection requires remote-mng 0.11.1 or later; review and restore compatible shell settings before downgrade",
+                              {"selected_version": version, "minimum_version": "0.11.1", "configuration_changed": False})
     if selected_version < (0, 10, 0):
         # Check before the older version shortcuts. A legacy build cannot enforce
         # retired-device generations or resolve encrypted credential references.

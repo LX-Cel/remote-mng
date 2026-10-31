@@ -2,6 +2,7 @@
 import pytest
 
 from remote_mng import __version__, mcp_server
+from remote_mng.errors import RemoteError
 from test_cli_mcp import fake_client  # noqa: F401
 
 
@@ -15,6 +16,7 @@ from test_cli_mcp import fake_client  # noqa: F401
     ("session_exec_get", {"id": "s", "request_id": "r"}, "session.exec.get", {"id": "s", "request_id": "r"}),
     ("session_interrupt", {"id": "s", "control_token": "token"}, "session.interrupt", {"id": "s", "control_token": "token"}),
     ("helper_health", {"target": "board"}, "job.health", {"target": "board"}),
+    ("helper_install", {"target": "board"}, "job.install", {"target": "board"}),
     ("helper_cleanup", {"target": "board", "job_ids": ["j"]}, "job.cleanup",
      {"target": "board", "job_ids": ["j"], "apply": False, "expected_plan": None}),
     ("target_snapshot", {"name": "board"}, "target.snapshot", {"name": "board"}),
@@ -50,3 +52,15 @@ async def test_mcp_publishes_running_version_and_safe_annotations(fake_client): 
     assert tools["session_shell_enable"].input_schema["properties"]["confirm_posix"]["default"] is False
     assert tools["helper_cleanup"].input_schema["properties"]["apply"]["default"] is False
     assert fake_client.calls == []
+
+
+@pytest.mark.parametrize("tool,method", [("helper_install", "job.install"), ("helper_health", "job.health")])
+@pytest.mark.parametrize("code", ["shell_not_confirmed", "login_required"])
+async def test_mcp_helper_preserves_telnet_detection_failure_without_retry(fake_client, tool, method, code):  # noqa: F811
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    fake_client.responses = [RemoteError(code, "No business input was sent", {"business_input": "not_sent"})]
+    with pytest.raises(ToolError, match=code) as error:
+        await mcp_server.create_server().call_tool(tool, {"target": "telnet-board"})
+    assert "not_sent" in str(error.value)
+    assert fake_client.calls == [(method, {"target": "telnet-board"})]

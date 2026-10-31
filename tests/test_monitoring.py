@@ -9,6 +9,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from remote_mng.core import Manager
+from remote_mng import transports
 from remote_mng.dashboard import install_dashboard
 from remote_mng.errors import RemoteError
 from remote_mng.monitoring import build_probe, parse_probe, parse_sessions, validate_settings
@@ -110,6 +111,37 @@ async def test_cannot_inject_commands_or_probe_restricted_frontend(monitor):
     assert "'\"'\"'" in script
     with pytest.raises(RemoteError):
         service.configure("lab", {"watch_paths": ["/tmp/x\nrm -rf /"]})
+
+
+@pytest.mark.parametrize("error,expected_state", [
+    (None, "online"),
+    ("shell_not_confirmed", "unverified"),
+    ("login_required", "auth_required"),
+    ("login_failed", "auth_required"),
+])
+async def test_auto_telnet_monitor_verifies_transport_and_preserves_failure_state(monitor, monkeypatch, error, expected_state):
+    service, manager, state, calls = monitor
+    manager.config.put("telnet-auto", {"protocol": "telnet", "host": "127.0.0.1"})
+    original = transports.run_command
+    configs = []
+
+    async def capture(cfg, command, timeout=30):
+        configs.append(cfg)
+        return await original(cfg, command, timeout=timeout)
+
+    monkeypatch.setattr(transports, "run_command", capture)
+    if error:
+        state["error"] = error
+    result = await service.refresh("telnet-auto")
+    assert len(calls) == 1 and len(configs) == 1
+    assert configs[0]["shell"] == "auto"
+    assert result["snapshot"]["state"] == expected_state
+    if error:
+        assert result["snapshot"]["error"]["code"] == error
+        assert result["snapshot"]["state"] != "online"
+        assert result["stale"] is True
+    else:
+        assert result["snapshot"]["metrics"]["boot_id"] == "first-boot"
 
 
 async def test_settings_conflict_retention_and_reused_device_name(monitor):

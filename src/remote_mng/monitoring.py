@@ -290,7 +290,7 @@ class DeviceMonitoring:
                 self.manager.testing.guard_target(target, "monitor.refresh")
                 cfg = self.manager.config.target(target, "exec")
                 cfg = {**cfg, "connect_timeout": min(5, cfg.get("connect_timeout", 15))}
-                if cfg.get("shell") != "posix":
+                if cfg.get("shell") not in ("posix", "auto"):
                     raise RemoteError("monitor_shell_required", "当前设备未声明 Linux Shell；请在设备连接设置中确认 Shell 类型。")
                 redactor = Redactor(target_secrets(cfg))
                 nonce = secrets.token_hex(16)
@@ -327,7 +327,7 @@ class DeviceMonitoring:
             except Exception as exc:
                 error = exc if isinstance(exc, RemoteError) else RemoteError("timeout" if isinstance(exc, TimeoutError) else "monitor_failed", "状态采集未完成，请稍后重试。")
                 code = error.code
-                snapshot.update(state="auth_required" if any(w in code for w in ("auth", "credential", "password", "host_key")) else "unverified",
+                snapshot.update(state="auth_required" if code in {"login_required", "login_failed"} or any(w in code for w in ("auth", "credential", "password", "host_key")) else "unverified",
                                 error={"code": code, "message": safe_text(error.message, Redactor(target_secrets(cfg or {})))})
                 if code in {"connection_failed", "connection_timeout", "command_timeout", "connection_refused", "connection_lost", "timeout", "network_error"}:
                     snapshot["state"] = "unreachable"

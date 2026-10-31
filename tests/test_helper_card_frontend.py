@@ -34,6 +34,165 @@ def test_helper_storage_pending_has_local_feedback_before_response():
 """)
 
 
+def test_legacy_telnet_has_explicit_auto_detection_repair_preserving_login_and_credentials():
+    run_node(r"""
+(async()=>{
+ const original={protocol:'telnet',host:'lab.test',shell:'unknown',password_ref:'vault:saved',login_steps:[{expect:'Password:',send_ref:'vault:saved'}],transfer:{host:'lab.test',username:'Administrator',password_ref:'vault:transfer'}};
+ configState.targets=[{name:'lab',config:structuredClone(original),authentication:{state:'ready'}}];
+ let resolveApply;
+ customApi=(path,method,params)=>{
+   if(path==='admin/target.patch'){
+     assert.deepEqual(JSON.parse(JSON.stringify(params.patch)),{shell:'auto'});
+     assert.equal(params.expected_revision,'rev-1');assert.equal(params.expected_target_generation,'lab-generation');
+     assert.equal(params.password,undefined);assert.equal(params.config,undefined);
+     if(params.dry_run)return {revision:'rev-1',config:{...original,shell:'auto'}};
+     return new Promise(resolve=>{resolveApply=()=>{
+       configState.revision='rev-2';configState.targets[0].config.shell='auto';configState.targets[0].target_config_fingerprint='auto-fingerprint';
+       resolve({revision:'rev-2',config:configState.targets[0].config});
+     };});
+   }
+   if(path==='targets/lab/health'){
+     assert.equal(params.expected_revision,'rev-2');assert.equal(params.expected_target_generation,'lab-generation');
+     return helperHealth('lab',{target_config_fingerprint:'auto-fingerprint',protocol:1,supported:true,storage_protocol:1,free_bytes:20000000,used_bytes:100,space_ready:true});
+   }
+ };
+ await initializeHelperCards();
+ assert(textTree($('device-list')).includes('不代表设备是受限命令行'));
+ assert.equal(calls.filter(c=>c.method==='POST').length,0,'Viewing legacy devices must never probe or migrate');
+ const repair=findHelperAction($('device-list'),'auto');assert.equal(repair.hidden,false);
+ const pending=repair.click();await flush();
+ assert(textTree($('device-list')).includes('正在启用自动识别'));
+ await repair.click();assert.equal(calls.filter(c=>c.path==='admin/target.patch').length,2);
+ assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,0);
+ resolveApply();await pending;await flush();
+ assert.deepEqual(configState.targets[0].config,{...original,shell:'auto'});
+ assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,1);
+ assert(textTree($('device-list')).includes('已安装 · 可用'));
+ assert.equal(findHelperAction($('device-list'),'auto').hidden,true);
+ assert.notEqual($('change-dialog').open,true,'The explicit repair click does not need another generic confirmation');
+ assert.equal(notices.length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+@pytest.mark.parametrize("code", ["config_conflict", "target_binding_changed"])
+def test_auto_detection_repair_stops_on_changed_config_or_recreated_device(code):
+    import json
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'unknown'},authentication:{state:'ready'}}];
+ customApi=(path,method,params)=>{
+   if(path==='admin/target.patch'&&params.dry_run)return {revision:'rev-1',config:{...configState.targets[0].config,shell:'auto'}};
+   if(path==='admin/target.patch')throw Object.assign(new Error('Configuration changed'),{code:CODE});
+ };
+ await initializeHelperCards();await findHelperAction($('device-list'),'auto').click();await flush();
+ assert.equal(configState.targets[0].config.shell,'unknown');
+ assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,0);
+ assert(textTree($('device-list')).includes('配置已变化'));
+ assert.equal(findHelperAction($('device-list'),'auto').getAttribute('aria-disabled'),'false');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""".replace('CODE', json.dumps(code)))
+
+
+@pytest.mark.parametrize("changed", ["generation", "revision"])
+def test_auto_detection_repair_does_not_check_device_changed_after_save(changed):
+    import json
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'unknown'},authentication:{state:'ready'}}];
+ customApi=(path,method,params)=>{
+   if(path==='admin/target.patch'){
+     const config={...configState.targets[0].config,shell:'auto'};
+     if(params.dry_run)return {revision:'rev-1',config};
+     configState.revision=CHANGED==='revision'?'rev-3':'rev-2';
+     configState.targets[0].config=config;
+     configState.targets[0].target_config_fingerprint='changed-fingerprint';
+     if(CHANGED==='generation')configState.targets[0].target_generation='replacement';
+     return {revision:'rev-2',config};
+   }
+ };
+ await initializeHelperCards();await findHelperAction($('device-list'),'auto').click();await flush();
+ assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,0);
+ assert(textTree($('device-list')).includes('未自动向变化后的设备发送检查命令'));
+ assert(!textTree($('device-list')).includes('已安装 · 可用'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""".replace('CHANGED', json.dumps(changed)))
+
+
+def test_auto_detection_repair_does_not_apply_after_device_removed_during_preview():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'unknown'},authentication:{state:'ready'}}];
+ let resolvePreview;
+ customApi=(path,method,params)=>path==='admin/target.patch'?new Promise(resolve=>{resolvePreview=resolve;}):undefined;
+ await initializeHelperCards();const pending=findHelperAction($('device-list'),'auto').click();await flush();
+ configState.targets=[];await $('refresh-admin').click();
+ resolvePreview({revision:'rev-1',config:{protocol:'telnet',host:'lab.test',shell:'auto'}});await pending;
+ assert.equal(calls.filter(c=>c.path==='admin/target.patch'&&!c.params.dry_run).length,0);
+ assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_stale_auto_detection_button_cannot_change_a_replacement_with_same_name():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'unknown'},authentication:{state:'ready'}}];
+ await initializeHelperCards();const old=findHelperAction($('device-list'),'auto');
+ configState.targets[0].target_generation='replacement';await $('refresh-admin').click();
+ await old.click();await flush();
+ assert.equal(calls.filter(c=>c.method==='POST').length,0);
+ assert.equal(configState.targets[0].config.shell,'unknown');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_auto_repair_missing_helper_is_a_successful_shell_check_with_install_next_step():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'unknown'},authentication:{state:'ready'}}];
+ customApi=(path,method,params)=>{
+   if(path==='admin/target.patch'){
+     const config={...configState.targets[0].config,shell:'auto'};
+     if(params.dry_run)return {revision:'rev-1',config};
+     configState.revision='rev-2';configState.targets[0].config=config;
+     configState.targets[0].target_config_fingerprint='auto-fingerprint';
+     return {revision:'rev-2',config};
+   }
+   if(path==='targets/lab/health')throw Object.assign(new Error('No readable helper'),{code:'helper_not_installed'});
+ };
+ await initializeHelperCards();await findHelperAction($('device-list'),'auto').click();
+ const visible=textTree($('device-list'));
+ assert(visible.includes('自动识别已保存'));
+ assert(visible.includes('已确认 Linux Shell，Helper 尚未安装'));
+ assert(visible.includes('需要后台任务时点击“安装 Helper”'));
+ assert(!visible.includes('检查未完成'));assert(!visible.includes('未确认成功'));
+ assert(!visible.includes('已安装 · 可用'));
+ const panel=$('device-list').children[0].children.find(child=>child.getAttribute('data-helper-target')==='lab');
+ const feedback=panel.children.find(child=>child.className?.startsWith('helper-feedback'));
+ assert.equal(feedback.getAttribute('role'),'status');assert(!feedback.className.includes('error-message'));
+ assert.equal(findHelperAction($('device-list'),'install').textContent,'安装 Helper');
+ assert.equal(calls.filter(c=>c.path.endsWith('/helper/install')).length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_cached_missing_helper_is_information_without_claiming_current_shell_status():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'auto'},authentication:{state:'ready'}}];
+ await initializeHelperCards();
+ await document.emit('rmg:overview',{targets:[{...helperTarget('lab'),storage:{checked_at:10,error:{code:'helper_not_installed',message:'No readable helper'}}}],sessions:[]});
+ const panel=$('device-list').children[0].children.find(child=>child.getAttribute('data-helper-target')==='lab');
+ const feedback=panel.children.find(child=>child.className?.startsWith('helper-feedback'));
+ assert.equal(feedback.getAttribute('role'),'status');assert(!feedback.className.includes('error-message'));
+ assert(textTree(panel).includes('上次检查：Helper 尚未安装'));
+ assert(!textTree(panel).includes('已安装 · 可用'));
+ assert.equal(calls.filter(c=>c.method==='POST').length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_helper_install_and_storage_error_cannot_leave_success_message():
     run_node(r"""
 (async()=>{
@@ -82,7 +241,7 @@ def test_helper_failure_then_install_success_replaces_only_its_own_feedback():
    }
  };
  await initializeHelperCards();await findText($('device-list'),'button','检查状态与存储').click();
- assert(textTree($('device-list')).includes('未找到可读取的 Helper'));
+ assert(textTree($('device-list')).includes('已确认 Linux Shell，Helper 尚未安装'));
  assert.equal(notices.length,0);
  notices.push('Unrelated operation failure');
  await findHelperAction($('device-list'),'install').click();await flush();
@@ -166,7 +325,7 @@ def test_helper_cached_storage_refresh_replaces_prior_success_with_failure():
  assert(visible.includes('上次检查可用'));assert(visible.includes('1 GiB'));assert(visible.includes('/home/test/jobs'));
  await document.emit('rmg:overview',{targets:[{...target,storage:{checked_at:20,state:'error',available:false,error:{code:'helper_not_installed',message:'No readable helper'}}}],sessions:[]});await flush();
  visible=textTree($('device-list'));
- assert(visible.includes('未找到可读取的 Helper'),'A newer failed storage check must replace prior success');
+ assert(visible.includes('上次检查：Helper 尚未安装'),'A newer missing-helper check must replace prior success');
  assert(!visible.includes('上次检查可用'));assert(!visible.includes('1 GiB'));
  assert.equal(calls.filter(c=>c.path.startsWith('targets/')).length,0);
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -397,7 +556,9 @@ def test_helper_compatibility_settings_opens_directory_without_remote_mutation()
 
 
 @pytest.mark.parametrize(('code', 'message'), [
-    ('helper_shell_required', '受限命令行'),
+    ('helper_shell_required', '当前配置尚未启用 Shell 检测'),
+    ('shell_not_confirmed', '请检查登录步骤是否已到达 Shell'),
+    ('login_required', '设备仍在等待用户名或密码'),
     ('helper_home_unavailable', '主目录'),
     ('helper_directory_unwritable', '目录不可写'),
     ('unsupported_tool', '命令功能不完整'),
@@ -438,6 +599,6 @@ def test_new_inspection_environment_failure_replaces_old_helper_ready():
  assert(textTree($('device-list')).includes('上次检查可用'));
  await document.emit('rmg:overview',{targets:[{...target,storage:{checked_at:10,protocol:1,supported:true,storage_protocol:1,free_bytes:99999999,used_bytes:100,space_ready:true},inspection:{checked_at:20,checks:[{name:'helper',state:'fail',code:'helper_shell_required',message:'No authorized shell'}]}}],sessions:[]});await flush();
  assert(!textTree($('device-list')).includes('上次检查可用'));
- assert(textTree($('device-list')).includes('受限命令行'));
+ assert(textTree($('device-list')).includes('当前配置尚未启用 Shell 检测'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)

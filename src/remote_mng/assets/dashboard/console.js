@@ -43,6 +43,7 @@
   let interactionGeneration = 0;
   let configGeneration = 0;
   let editingDevice = null;
+  let deviceShellSelected = false;
   let deviceOriginal = {};
   let deviceRevision = null;
   let editingProfile = null;
@@ -497,6 +498,11 @@
       if (stored.error) {
         state.status = stored.error.code === "helper_not_installed" ? "missing" : "error";
         state.message = helperProblem(stored.error);
+        if (state.status === "missing") {
+          state.error = null; state.title = "上次检查：Helper 尚未安装";
+          state.message = "上次已确认 Linux Shell，未找到 Helper。需要后台任务时点击“安装 Helper”。";
+          state.detail = "这是保存的检查结果；可以重新检查当前状态。普通终端和文件传输不需要安装 Helper。";
+        }
       } else if (stored.protocol === 1 && stored.supported === true && Number.isFinite(stored.free_bytes) && stored.free_bytes >= 0 && Number.isFinite(stored.used_bytes) && stored.used_bytes >= 0) {
         state.storage = stored;
         state.status = stored.storage_protocol !== 1 ? "outdated" : stored.space_ready === false ? "space_low" : "ready";
@@ -544,7 +550,10 @@
       helper_upgrade_required: "Helper 版本较旧，请更新后重新检查。已有任务记录会保留。",
       helper_protocol_error: "Helper 返回的状态不完整或不兼容。请核对远端 Shell 环境，必要时更新 Helper。",
       helper_command_failed: "Helper 未能完成检查。请查看错误详情，核对远端目录与 Shell 环境。",
-      helper_shell_required: "当前入口未确认支持 Linux Shell，可能是只允许 ipmcget/ipmcset 的受限命令行。请使用已授权的 Shell 连接；Helper 不能在受限命令行中运行。",
+      helper_shell_required: "当前配置尚未启用 Shell 检测，这不代表设备是受限命令行。若登录后可以使用 Linux 命令，请点击“自动识别并检查”，或编辑设备的“登录后的命令环境”。",
+      shell_not_confirmed: "本次连接未确认进入 Linux Shell，未发送 Helper 操作命令。请检查登录步骤是否已到达 Shell；专用前台应保持“不执行 Shell”。",
+      login_required: "设备仍在等待用户名或密码，未发送 Helper 操作命令。请编辑这台设备，选择正确的登录方式并配置实际提示符，再重新检查。",
+      helper_refresh_failed: "自动识别模式已保存，但最新设备信息未能刷新。请刷新设备列表后检查状态，本次未自动继续远端操作。",
       helper_home_unavailable: "设备没有可用的主目录，无法解析默认保存位置。点击“兼容与存储设置”，填写设备上实际可写的绝对路径。",
       helper_directory_unwritable: "Helper 目录不可写。点击“兼容与存储设置”，选择当前账号有权限的专用目录；工具不会自动改到临时目录。",
       unsupported_tool: "设备上的命令功能不完整，无法可靠运行后台任务。请展开检查详情确认缺少的命令功能；可使用设备已提供的完整 BusyBox。",
@@ -557,7 +566,7 @@
       manager_unreachable: "连接不到本机管理器。恢复连接后先检查 Helper 状态，确认上一操作结果。",
       timeout: "等待超时，操作结果尚未确认。请先检查状态，不要连续重复安装。",
       connection_timeout: "连接设备超时。请检查网络和设备地址，恢复后重新检查状态。",
-      config_conflict: "设备配置已变化，本次未开始安装。请刷新设备列表，核对地址和保存目录后重试。",
+      config_conflict: "设备配置已变化，本次操作已停止。请刷新设备列表，核对地址和保存目录后重试。",
       helper_binding_unverified: "未能核实结果对应的设备。请核对刷新后的设备信息，再重新检查。",
       target_binding_changed: "设备配置已变化，旧检查结果已失效。请核对刷新后的地址和保存目录，再重新检查。",
     };
@@ -571,6 +580,10 @@
     panel.badge.textContent = state.pending ? "处理中" : state.cached && state.status === "ready" ? "上次检查可用" : labels[state.status];
     panel.badge.className = "badge " + (state.pending ? "" : state.status === "ready" ? "good" : ["error", "space_low", "outdated"].includes(state.status) ? "warn" : "");
     panel.message.textContent = state.message;
+    const shell = item.config.shell || (item.config.protocol === "telnet" ? "auto" : "posix");
+    panel.shellNote.textContent = shell === "unknown" ? "当前配置尚未启用 Shell 检测，这不代表设备是受限命令行。自动识别会保存检测设置，使用本连接的登录步骤做只读验证并检查 Helper，不会安装组件或切换账号。" : shell === "auto" ? "命令环境：自动识别。每次新建检查连接都会先确认 Linux Shell，再执行 Helper 操作。" : "命令环境：已确认 Linux Shell。使用这条连接自己的登录账号与权限。";
+    panel.auto.hidden = !(item.config.protocol === "telnet" && shell === "unknown");
+    panel.auto.textContent = state.pending === "configure" ? "正在启用自动识别…" : "自动识别并检查";
     const directory = state.storage?.resolved_helper_dir || state.installResult?.resolved_helper_dir || item.config.helper_dir || "~/.local/share/remote-mng";
     panel.directory.textContent = "保存目录：" + directory;
     const facts = state.storage || state.installResult || {};
@@ -584,7 +597,7 @@
     panel.checked.textContent = state.checkedAt ? "检查于 " + timestamp(state.checkedAt) : "";
     panel.install.textContent = state.pending === "install" ? "正在安装…" : state.pending === "verify" ? "正在验证…" : ["ready", "space_low", "outdated", "unverified"].includes(state.status) ? "更新 Helper" : state.status === "missing" ? "安装 Helper" : "安装 / 更新";
     panel.check.textContent = state.pending === "health" ? "正在检查…" : "检查状态与存储";
-    for (const button of [panel.install, panel.check, panel.settings]) {
+    for (const button of [panel.install, panel.check, panel.settings, panel.auto]) {
       button.setAttribute("aria-disabled", String(Boolean(state.pending)));
       if (state.pending) button.setAttribute("aria-busy", "true"); else button.removeAttribute("aria-busy");
     }
@@ -607,13 +620,16 @@
       element.setAttribute("data-helper-target", item.name);
       const heading = node("div", null, "row-top"), badge = node("span", null, "badge");
       heading.append(node("strong", "后台任务 · Helper"), badge);
-      const message = node("p", null, "small"), directory = node("p", null, "helper-directory"), environment = node("p", null, "small");
+      const message = node("p", null, "small"), shellNote = node("p", null, "field-hint"), directory = node("p", null, "helper-directory"), environment = node("p", null, "small");
       const actions = node("div", null, "helper-actions");
       const install = node("button", "安装 / 更新", "quiet"), check = node("button", "检查状态与存储", "quiet");
       install.type = check.type = "button";
       install.setAttribute("data-helper-action", "install"); check.setAttribute("data-helper-action", "health");
       install.addEventListener("click", () => helperAction(item.name, "install"));
       check.addEventListener("click", () => helperAction(item.name, "health"));
+      const auto = node("button", "自动识别并检查", "primary"); auto.type = "button";
+      auto.setAttribute("data-helper-action", "auto");
+      auto.addEventListener("click", () => helperAutoDetect(item.name, state.binding));
       const settings = node("button", "兼容与存储设置", "quiet"); settings.type = "button";
       settings.setAttribute("data-helper-action", "settings");
       settings.addEventListener("click", async () => {
@@ -624,19 +640,64 @@
         $("device-helper-settings").scrollIntoView({behavior: "smooth", block: "center"});
         $("device-helper").focus({preventScroll: true});
       });
-      actions.append(install, check, settings);
+      actions.append(auto, install, check, settings);
       const feedback = node("div", null, "helper-feedback"), title = node("strong"), detail = node("p"), checked = node("p", null, "small");
       feedback.setAttribute("aria-live", "polite"); feedback.append(title, detail);
       const storage = node("dl", null, "helper-storage");
       const technical = node("details", null, "helper-technical"), raw = node("pre");
       technical.append(node("summary", "检查详情"), raw);
-      element.append(heading, message, directory, environment, actions, feedback, storage, checked, technical);
-      panel = {binding: state.binding, element, badge, message, directory, environment, install, check, settings, feedback, title, detail, checked, storage, technical, raw};
+      element.append(heading, message, shellNote, directory, environment, actions, feedback, storage, checked, technical);
+      panel = {binding: state.binding, element, badge, message, shellNote, directory, environment, install, check, auto, settings, feedback, title, detail, checked, storage, technical, raw};
       helperPanels.set(item.name, panel);
     }
     updateHelperPanel(item); return panel.element;
   }
-  async function helperAction(name, action) {
+  async function helperAutoDetect(name, binding) {
+    const item = admin?.targets?.find((target) => target.name === name);
+    if (!item || !dashboard.hasToken() || item.config.protocol !== "telnet" || item.config.shell !== "unknown") return;
+    const state = helperState(item); if (state.pending || state.binding !== binding) return;
+    const revision = admin.revision, expected = helperIdentity(item);
+    const current = () => dashboard.hasToken() && helperStates.get(name) === state && admin?.targets?.some((target) => target.name === name && helperBinding(target) === state.binding);
+    const render = () => { if (current()) updateHelperPanel(item); };
+    interactionGeneration += 1;
+    state.pending = "configure"; state.error = null; state.storage = null;
+    state.title = "正在启用自动识别…"; state.detail = "只更新命令环境设置，保留登录步骤、密码和传包配置。"; render();
+    let saved = false;
+    try {
+      if (!expected) throw Object.assign(new Error("Target binding was not loaded"), {code: "helper_binding_unverified"});
+      // The explicit button authorizes only this one-field change. Keep the
+      // original revision and generation for both preview and apply, including
+      // delete/recreate races where a name and configuration hash are reused.
+      const params = {name, patch: {shell: "auto"}, expected_revision: revision, expected_target_generation: expected[0]};
+      const preview = await adminCall("target.patch", {...params, dry_run: true});
+      if (!current()) return;
+      if (preview.revision !== revision || preview.config?.shell !== "auto") throw Object.assign(new Error("Configuration preview changed"), {code: "config_conflict"});
+      const result = await adminCall("target.patch", {...params, dry_run: false});
+      saved = true;
+      if (!current()) return;
+      if (await refreshAdmin() !== true) throw Object.assign(new Error("Could not refresh saved configuration"), {code: "helper_refresh_failed"});
+      if (!dashboard.hasToken()) return;
+      const updated = admin?.targets?.find((target) => target.name === name);
+      if (!updated || updated.target_generation !== expected[0] || updated.config.shell !== "auto" || admin.revision !== result.revision) {
+        if (updated) {
+          const replacement = helperState(updated);
+          replacement.status = "unchecked"; replacement.localResult = true; replacement.ignoreCache = true;
+          replacement.storage = null; replacement.error = {code: "target_binding_changed"};
+          replacement.title = "配置已变化 · 等待重新检查"; replacement.message = helperProblem(replacement.error);
+          replacement.detail = "未自动向变化后的设备发送检查命令。请核对后重新检查。"; updateHelperPanel(updated);
+        }
+        return;
+      }
+      await helperAction(name, "health", {autoSaved: true});
+    } catch (error) {
+      if (!current()) return;
+      state.status = "error"; state.localResult = true; state.cached = false; state.ignoreCache = true;
+      state.error = {code: error.code || "request_failed", message: error.message || String(error)};
+      state.title = saved ? "设置已保存 · 检查未完成" : "自动识别设置未完成";
+      state.message = helperProblem(error); state.detail = "未自动重试，也未安装 Helper。请按提示处理后重试。";
+    } finally { state.pending = null; render(); }
+  }
+  async function helperAction(name, action, {autoSaved = false} = {}) {
     const item = admin?.targets?.find((target) => target.name === name);
     if (!item || !dashboard.hasToken()) return;
     const state = helperState(item); if (state.pending) return;
@@ -662,7 +723,7 @@
         installed = true; state.installResult = result;
         state.pending = "verify"; state.title = "安装完成，正在检查可用性…"; state.detail = "再次读取 Helper 和存储信息，确认安装结果。"; render();
       }
-      const result = await dashboard.api("targets/" + encodeURIComponent(name) + "/health", "POST");
+      const result = await dashboard.api("targets/" + encodeURIComponent(name) + "/health", "POST", {expected_revision: revision, expected_target_generation: expected.target_generation});
       if (!current()) return;
       if (!helperIdentity(result)) throw Object.assign(new Error("Helper response omitted target binding"), {code: "helper_binding_unverified"});
       if (!helperIdentityMatches(expected, result)) throw Object.assign(new Error("Helper response belongs to a changed target"), {code: "target_binding_changed"});
@@ -696,6 +757,15 @@
       }
       state.localResult = true; state.cached = false; state.checkedAt = Date.now() / 1000; state.storage = null;
       state.status = error.code === "helper_not_installed" ? "missing" : "error";
+      if (state.status === "missing" && action === "health") {
+        // Health reaches this result only after confirming the Shell. A
+        // first-time device is ready for installation, not a failed detection.
+        state.error = null; state.ignoreCache = false;
+        state.title = autoSaved ? "自动识别已保存 · Helper 尚未安装" : "Helper 尚未安装";
+        state.message = "已确认 Linux Shell，Helper 尚未安装。";
+        state.detail = "需要后台任务时点击“安装 Helper”。普通终端和文件传输不需要安装 Helper。";
+        return;
+      }
       state.title = installed ? "安装后的检查未通过" : action === "install" ? "Helper 安装未完成" : "Helper 检查未完成";
       state.message = helperProblem(error); state.detail = installed ? "安装步骤已返回，但尚未确认可以使用。请按提示核对后重新检查状态。" : "这次操作未确认成功。请按上方提示处理后重试。";
       state.error = {code: error.code || "request_failed", message: error.message || String(error), ...(error.details ? {details: error.details} : {})};
@@ -710,7 +780,7 @@
     const protocol = $("device-protocol-filter")?.value || "all";
     const signature = stringify([admin.targets, overview?.targets?.map((item) => [item.name, item.target_generation, item.target_config_fingerprint, item.inspection, item.last_check, item.storage]), query, protocol]);
     if (signature === renderedDevices) return;
-    const focused = [...helperPanels.entries()].map(([name, panel]) => ({name, panel, action: document.activeElement === panel.install ? "install" : document.activeElement === panel.check ? "check" : null})).find((entry) => entry.action);
+    const focused = [...helperPanels.entries()].map(([name, panel]) => ({name, panel, action: document.activeElement === panel.install ? "install" : document.activeElement === panel.check ? "check" : document.activeElement === panel.auto ? "auto" : null})).find((entry) => entry.action);
     renderedDevices = signature; list.replaceChildren();
     for (const name of helperStates.keys()) if (!(admin.targets || []).some((item) => item.name === name)) { helperStates.delete(name); helperPanels.delete(name); }
     const devices = (admin.targets || []).filter((item) => (protocol === "all" || item.config.protocol === protocol) && [item.name, item.config.host, item.config.username, item.config.protocol].some((value) => String(value || "").toLowerCase().includes(query)));
@@ -949,6 +1019,7 @@
     if (!await discardDraft("设备配置")) return;
     const config = item?.config || {protocol: "ssh", encoding: "utf-8", connect_timeout: 15, shell: "posix", helper_dir: "~/.local/share/remote-mng"};
     deviceOriginal = structuredClone(config);
+    deviceShellSelected = Boolean(item && config.shell);
     editingDevice = copy ? null : item?.name || null;
     deviceRevision = admin?.revision;
     $("device-name").value = copy ? item.name + "-copy" : item?.name || "";
@@ -969,7 +1040,7 @@
     $("device-passphrase").value = config.passphrase_ref || "";
     $("device-encoding").value = config.encoding || "utf-8";
     $("device-timeout").value = config.connect_timeout || 15;
-    $("device-shell").value = config.shell || (config.protocol === "ssh" ? "posix" : "unknown");
+    $("device-shell").value = config.shell || (config.protocol === "ssh" ? "posix" : config.login_flow || config.login_steps?.length ? "unknown" : "auto");
     $("device-helper").value = config.helper_dir || "~/.local/share/remote-mng";
     const steps = config.login_steps || [];
     const simplePassword = !config.login_flow && steps.length <= 2 && steps.length > 0 && steps[steps.length - 1].expect === "(?i)password:\\s*$" && (config.password_ref && steps[steps.length - 1].send_ref === config.password_ref || config.password_env && steps[steps.length - 1].send_env === config.password_env) && (steps.length === 1 || steps[0].send === config.username && steps[0].expect === "(?i)(login|username):\\s*$");
@@ -1034,7 +1105,8 @@
   $("close-device-editor").addEventListener("click", closeDeviceEditor);
   $("reset-device").addEventListener("click", closeDeviceEditor);
   $("device-auth").addEventListener("change", () => { $("device-password").value = ""; updateAuthFields(); });
-  $("device-protocol").addEventListener("change", () => { const ssh = $("device-protocol").value === "ssh"; $("device-shell").value = ssh ? "posix" : "unknown"; $("device-port").placeholder = ssh ? "22" : "23"; if ($("device-port").value === (ssh ? "23" : "22")) $("device-port").value = ssh ? "22" : "23"; $("device-password").value = ""; if (!ssh) { $("telnet-login-mode").value = "none"; $("device-username").value = ""; } updateAuthFields(); });
+  $("device-shell").addEventListener("change", () => { deviceShellSelected = true; });
+  $("device-protocol").addEventListener("change", () => { const ssh = $("device-protocol").value === "ssh"; if (!deviceShellSelected) $("device-shell").value = ssh ? "posix" : "auto"; $("device-port").placeholder = ssh ? "22" : "23"; if ($("device-port").value === (ssh ? "23" : "22")) $("device-port").value = ssh ? "22" : "23"; $("device-password").value = ""; if (!ssh) { $("telnet-login-mode").value = "none"; $("device-username").value = ""; } updateAuthFields(); });
   $("telnet-login-mode").addEventListener("change", () => { if ($("telnet-login-mode").value === "none") { $("device-password").value = ""; $("device-username").value = ""; } updateAuthFields(); });
   for (const id of ["device-route", "device-transfer-mode", "device-ssh-config-mode", "device-passphrase-mode", "device-proxy-auth"]) $(id).addEventListener("change", () => { if (id === "device-route" && $(id).value !== "jump") $("device-jump-password").value = ""; if (id === "device-transfer-mode" && $(id).value !== "custom") $("device-transfer-password").value = ""; updateDeviceOptions(); });
   for (const prefix of ["jump", "transfer"]) $("device-" + prefix + "-auth").addEventListener("change", () => { $("device-" + prefix + "-password").value = ""; updateEndpoint(prefix); });

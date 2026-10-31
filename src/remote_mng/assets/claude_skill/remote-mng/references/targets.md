@@ -57,7 +57,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target add TARGET --file ./remote-
 - `allowed_actions`：可选动作范围，使用 `check`、`exec`、`session`、`transfer`、`job`；不提供时不额外限制，空列表拒绝这些目标动作。遇到拒绝先核对现有授权，不以扩大配置绕过用户意图。
 - `helper_dir`：持久作业辅助程序和记录的远端目录，须为绝对 POSIX 路径或以 `~/` 开头。
 
-无菜单配置的 SSH 默认假设 `shell: "posix"`；配置 login_steps/login_flow 时默认 unknown。实际远端不是 POSIX shell 时明确设为 `unknown`，使用适合该设备的交互入口。逐条 `session exec` 仍需显式确认当前 Shell。
+无登录步骤的 SSH 默认假设 `shell: "posix"`，Telnet 默认 `auto`；配置 `login_steps` / `login_flow` 时默认 `unknown`。实际远端不是 POSIX Shell 时明确设为 `unknown`，使用适合该设备的交互入口。`auto` 只用于新建独立命令通道的只读验证；逐条 `session exec` 仍需显式确认当前 Shell，不能借用另一连接的识别结果。
 
 首次信任失败或主机密钥变化时，先通过用户、服务器控制台或管理员提供的独立渠道核验指纹，再使工具读取经核验的 `known_hosts`。不要自动关闭主机身份检查，也不要仅凭 `ssh-keyscan` 返回的密钥就接受身份。
 
@@ -89,7 +89,13 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target add TARGET --file ./remote-
 
 `expect` 是实际设备提示的正则表达式；上述登录提示也须按设备修改。每一步匹配前一步之后的输出，`send` 用于普通文本，秘密通过 `send_env` 引用；默认发送 CRLF，可用 `newline: false` 关闭。
 
-Telnet 默认 `shell: "unknown"`，可进行持续交互。只有确认登录后进入 POSIX shell，才改成 `posix` 以允许独立命令和持久作业；不要向专用菜单或测试前台注入 Shell 完成标记。Telnet 独立命令的 stdout/stderr 合并。
+无登录步骤的 Telnet 默认 `shell: "auto"`；上述示例含登录步骤，保留 `unknown`，适用于尚未确认其最终环境的情况。实际需要 Linux Shell 操作时，明确改为 `auto`：每次独立命令连接先观察就绪，再做只读随机标记验证，通过后才在同一连接发送业务命令。不会把回显当执行结果，也不会复用 SSH 的权限或验证结果。显式 `unknown` 不发送 Shell 探测；不要为绕过专用前台限制而改为 `posix`。
+
+原设备卡片提供“自动识别并检查”，只保存 `shell=auto` 并检查 Helper，保留原登录步骤、密码与传包设置；不会自动安装组件。编辑设备时“登录后的命令环境”也可直接选择。CLI 在已确认用户希望使用该设备的 Linux Shell 时，先 `target snapshot TARGET` 取得 `revision`，把 `{"shell":"auto"}` 写入本地 JSON 文件，再用 `target patch TARGET --file ./shell-mode.json --revision REVISION` 预览；核对后加 `--apply` 应用同一补丁与版本。不要用 `target add` 重建完整配置。
+
+`helper_shell_required` 表示当前配置未允许 Shell，不代表实际设备只能运行受限 CLP。`login_required` 表示登录未完成，需配置实际用户名/密码提示；`shell_not_confirmed` 表示本次连接尚未取得 Shell 执行证据，停止业务输入，核对登录步骤及最终提示。安静无提示或特殊提示符可配置最后一条只观察的登录步骤/`finish` 节点；没有可观察输出且用户已确认是 Linux Shell 时才明确选择 `posix`。
+
+同一设备的 Telnet 可以是 root、SSH 可以是 Administrator，二者各用自身登录身份。不要改用低权限 SSH 作为 Telnet 修复办法，也不自动切换账号或提权。Shell 身份和命令能力按连接验证，真实 openUBMC 固件仍需现场资料；Telnet 独立命令的 stdout/stderr 合并。
 
 Telnet 本身不传文件。`transfer` 单独指定 SSH 入口；明确写入它的主机、端口、用户名和认证字段，并核对文件路径是否属于预期设备。没有 SSH 文件入口时，不承诺 SCP/SFTP 传包成功。Telnet 在线传输为明文，环境变量引用不会改变协议本身。
 

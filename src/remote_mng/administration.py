@@ -485,7 +485,17 @@ class Administration:
             kind, verb = action.split(".")
             section = "targets" if kind == "target" else "profiles"
             name = _name(params.get("name"))
+            expected_generation = None
+            if action == "target.patch" and "expected_target_generation" in params:
+                expected_generation = params["expected_target_generation"]
+                if not isinstance(expected_generation, str) or not expected_generation:
+                    raise RemoteError("invalid_argument", "Expected target generation must be a non-empty string")
             def transform(document):
+                if expected_generation is not None:
+                    # _transaction holds config.lock through this check and the
+                    # commit. Revision alone cannot detect delete/recreate of
+                    # an identically configured device under the same name.
+                    self.manager.lifecycle.require(name, expected_generation)
                 entries = document.setdefault(section, {})
                 if verb == "create":
                     if name in entries:

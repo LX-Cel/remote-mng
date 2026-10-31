@@ -10,8 +10,9 @@ import pytest_asyncio
 import telnetlib3
 
 from remote_mng.errors import RemoteError
+from remote_mng.config import Target
 from remote_mng.transports import COMMAND_OUTPUT_LIMIT
-from remote_mng.transports import _safe_local_name, connect_ssh, open_terminal, run_command, transfer
+from remote_mng.transports import _safe_local_name, _transfer_target, connect_ssh, open_terminal, run_command, transfer
 
 
 class TestSSHServer(asyncssh.SSHServer):
@@ -268,6 +269,31 @@ async def test_telnet_separate_transfer_endpoint(ssh_target, tmp_path):
     assert (root / "file").read_bytes() == b"data"
 
 
+@pytest.mark.parametrize("telnet_shell", ["auto", "posix", "unknown"])
+@pytest.mark.parametrize("transfer_shell", [None, "auto", "posix", "unknown"])
+def test_independent_ssh_transfer_does_not_inherit_telnet_shell(telnet_shell, transfer_shell):
+    endpoint = {"host": "ssh.example.invalid", "port": 2222}
+    if transfer_shell is not None:
+        endpoint["shell"] = transfer_shell
+    target = Target(protocol="telnet", host="telnet.example.invalid", shell=telnet_shell,
+                    transfer=endpoint).model_dump(exclude_none=True)
+    resolved = _transfer_target(target)
+    assert resolved["protocol"] == "ssh"
+    assert resolved["host"] == "ssh.example.invalid"
+    assert resolved["port"] == 2222
+    assert resolved["shell"] == (transfer_shell or "posix")
+    assert target["shell"] == telnet_shell, "Transfer resolution must not mutate terminal capabilities"
+
+
+def test_independent_ssh_transfer_with_login_flow_defaults_to_unknown():
+    endpoint = {"host": "ssh.example.invalid", "login_flow": {"start": "ready", "steps": [
+        {"id": "ready", "expect": "ready>", "finish": True},
+    ]}}
+    target = Target(protocol="telnet", host="telnet.example.invalid", transfer=endpoint).model_dump(exclude_none=True)
+    assert target["shell"] == "auto"
+    assert _transfer_target(target)["shell"] == "unknown"
+
+
 @pytest.mark.parametrize("name", ["../escape", "..\\escape", "C:escape", "CON", "NUL.txt", "LPT1.bin",
                                  "trailing.", "trailing ", "a\x00b", "a\nb", "*"])
 def test_remote_names_cannot_address_paths_or_windows_devices(name):
@@ -474,7 +500,8 @@ async def test_durable_job_over_real_telnet(posix_telnet_target, tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="SCP publication uses POSIX shell; runs on Linux and WSL")
-async def test_legacy_scp_archive_roundtrip(tmp_path):
+@pytest.mark.parametrize("entry", ["direct-ssh", "default-auto-telnet"])
+async def test_legacy_scp_archive_roundtrip(tmp_path, entry):
     key = asyncssh.generate_private_key("ssh-ed25519")
 
     async def process_handler(process):
@@ -494,6 +521,10 @@ async def test_legacy_scp_archive_roundtrip(tmp_path):
     hosts.write_text(f"[127.0.0.1]:{server.get_port()} {key.export_public_key().decode()}")
     target = {"protocol": "ssh", "host": "127.0.0.1", "port": server.get_port(),
               "known_hosts": str(hosts), "client_keys": [], "ssh_config": []}
+    if entry == "default-auto-telnet":
+        target = Target(protocol="telnet", host="unreachable.invalid", port=23,
+                        transfer=target).model_dump(exclude_none=True)
+        assert target["shell"] == "auto"
     try:
         source = tmp_path / "local archive.tar"
         source.write_bytes(b"archive\x00\xff" * 300)
