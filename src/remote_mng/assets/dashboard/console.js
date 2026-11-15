@@ -12,16 +12,8 @@
     if (className) item.className = className;
     return item;
   };
-  const headings = {files: ["文件", "上传安装包、下载日志，查看你与 Agent 的传输结果。"], overview: ["概览", "设备、运行中的任务和需要处理的问题。"], devices: ["设备", "管理连接信息，测试连接或打开终端。"], tasks: ["任务", "查看执行进度、输出和历史结果。"], sessions: ["终端", "继续已有会话，或连接一台设备。"], operations: ["常用操作", "保存并运行常用命令。"], settings: ["设置", "配置备份、本地存储和软件更新。"], testing: ["测试", "运行测试、查看结果和处理异常。"]};
-  // Keep the title area stable across pages, font changes and viewport resizing.
-  // These noninteractive sizing copies are excluded from the accessibility tree.
-  for (const [title, description] of Object.values(headings)) {
-    for (const [text, className] of [[title, "page-heading-sizer"], [description, "page-description-sizer"]]) {
-      const sizingText = node("span", text, className);
-      sizingText.setAttribute("aria-hidden", "true");
-      $("page-intro-copy")?.append(sizingText);
-    }
-  }
+  const headings = {overview: "概览", devices: "设备", files: "文件", tasks: "任务",
+    testing: "测试", sessions: "终端", operations: "常用操作", settings: "设置"};
   const actionButton = (label, callback, className = "quiet") => {
     const item = node("button", label, className);
     item.type = "button";
@@ -232,8 +224,7 @@
       if (tab.dataset.view === view) tab.setAttribute("aria-current", "page");
       else tab.removeAttribute("aria-current");
     }
-    $("page-heading").textContent = headings[view][0];
-    $("page-description").textContent = headings[view][1];
+    $("page-heading").textContent = headings[view];
     if (changed) {
       $("page-heading").focus({preventScroll: true});
       // Align the workspace, not its heading: long pages otherwise scroll the
@@ -486,7 +477,7 @@
     const binding = helperBinding(item);
     let state = helperStates.get(item.name);
     if (!state || state.binding !== binding) {
-      state = {binding, status: "unchecked", pending: null, message: "普通终端和文件传输不需要 Helper。需要断线后继续运行后台长任务时再安装。"};
+      state = {binding, status: "unchecked", pending: null, message: ""};
       helperStates.set(item.name, state);
     }
     const target = overview?.targets?.find((entry) => entry.name === item.name && helperIdentityMatches(item, entry));
@@ -593,19 +584,22 @@
     panel.badge.textContent = state.pending ? "处理中" : state.cached && state.status === "ready" ? "上次检查可用" : labels[state.status];
     panel.badge.className = "badge " + (state.pending ? "" : state.status === "ready" ? "good" : ["error", "space_low", "outdated"].includes(state.status) ? "warn" : "");
     panel.message.textContent = state.message;
+    panel.message.hidden = !state.message;
     const shell = item.config.shell || (item.config.protocol === "telnet" ? "auto" : "posix");
-    panel.shellNote.textContent = shell === "unknown" ? "当前配置尚未启用 Shell 检测，这不代表设备是受限命令行。自动识别会保存检测设置，使用本连接的登录步骤做只读验证并检查 Helper，不会安装组件或切换账号。" : shell === "auto" ? "命令环境：自动识别。每次新建检查连接都会先确认 Linux Shell，再执行 Helper 操作。" : "命令环境：已确认 Linux Shell。使用这条连接自己的登录账号与权限。";
+    panel.shellNote.textContent = shell === "unknown" ? "当前配置尚未启用 Shell 检测，这不代表设备是受限命令行。自动识别会保存检测设置，使用本连接的登录步骤做只读验证并检查 Helper，不会安装组件或切换账号。" : shell === "auto" ? "Shell 自动识别" : "Linux Shell";
+    panel.shellNote.hidden = shell !== "unknown";
     const execution = state.execution || state.storage?.execution || state.installResult?.execution;
     panel.identity.textContent = helperExecutionLabel(item, execution);
     const transfer = item.config.transfer, transferUser = transfer && Object.hasOwn(transfer, "username") ? transfer.username : item.config.username;
-    panel.transferIdentity.textContent = item.config.protocol === "telnet" && !transfer ? "文件传输：尚未配置独立 SSH 通道；不影响通过 Telnet 安装 Helper。" : `文件传输：SSH · ${transferUser || "系统默认账号"}（配置值）· 与 Helper 执行身份及目录权限分别判断。`;
+    panel.transferIdentity.textContent = item.config.protocol === "telnet" && !transfer ? "文件传输：尚未配置独立 SSH 通道；不影响通过 Telnet 安装 Helper。" : `文件传输：SSH · ${transferUser || "系统默认账号"}（配置值）`;
     panel.auto.hidden = !(item.config.protocol === "telnet" && shell === "unknown");
     panel.auto.textContent = state.pending === "configure" ? "正在启用自动识别…" : "自动识别并检查";
     const directory = state.storage?.resolved_helper_dir || state.installResult?.resolved_helper_dir || state.installResult?.helper_dir || item.config.helper_dir || "~/.local/share/remote-mng";
     panel.directory.textContent = "保存目录：" + directory;
     const facts = state.storage || state.installResult || {};
     const volatile = facts.storage_persistence === "volatile" || /^\/(tmp|run|var\/run|var\/tmp|dev\/shm)(\/|$)/.test(directory);
-    panel.environment.textContent = [facts.busybox_path ? "命令兼容：使用 " + facts.busybox_path : "", volatile ? "易失存储：任务可在断线后继续运行，但系统重启或临时目录清理可能丢失记录。" : directory.startsWith("/opt/bmc/pram/") || directory === "/opt/bmc/pram" ? "PRAM 存储：掉电后可能丢失记录，请按设备固件确认保存周期。" : "记录能否跨重启保留取决于目录所在文件系统；工具不会自动迁移已有任务。"].filter(Boolean).join(" ");
+    panel.environment.textContent = [facts.busybox_path ? "命令兼容：使用 " + facts.busybox_path : "", volatile ? "易失存储：任务可在断线后继续运行，但系统重启或临时目录清理可能丢失记录。" : directory.startsWith("/opt/bmc/pram/") || directory === "/opt/bmc/pram" ? "PRAM 存储：掉电后可能丢失记录，请按设备固件确认保存周期。" : ""].filter(Boolean).join(" ");
+    panel.environment.hidden = !panel.environment.textContent;
     panel.feedback.hidden = !state.title;
     panel.feedback.setAttribute("role", state.error ? "alert" : "status");
     panel.feedback.className = "helper-feedback" + (state.error ? " error-message" : "");
@@ -635,7 +629,7 @@
   function helperExecutionLabel(item, execution) {
     const protocol = (execution?.protocol || item.config.protocol || "ssh").toUpperCase();
     const actual = execution && (execution.username || execution.uid !== undefined && execution.uid !== null);
-    return `Helper 执行：${protocol} · ` + (actual ? `${execution.username || "用户名未取得"}${execution.uid !== undefined && execution.uid !== null ? `（uid=${execution.uid}）` : ""} · 最近实测` : `实际账号尚未检测${item.config.username ? `（配置：${item.config.username}）` : ""}`) + "。安装直接使用这条主连接。";
+    return `Helper 执行：${protocol} · ` + (actual ? `${execution.username || "用户名未取得"}${execution.uid !== undefined && execution.uid !== null ? `（uid=${execution.uid}）` : ""} · 最近实测` : `实际账号尚未检测${item.config.username ? `（配置：${item.config.username}）` : ""}`);
   }
   function helperDirectoryIsCurrent(plan, candidate) {
     return candidate.configured === true || [candidate.path, candidate.resolved_path].includes(plan.configured_directory);
@@ -868,7 +862,7 @@
       state.status = result.storage_protocol !== 1 ? "outdated" : hasSpace ? "ready" : "space_low";
       state.title = installed ? "Helper 安装并验证成功" : "状态与存储检查完成";
       state.detail = hasSpace ? "可以提交后台长任务。状态和日志保存在设备上。" : "可用空间低于保留要求，新后台任务会被阻止。请清理已结束任务的日志或释放空间后重试。";
-      state.message = hasSpace ? "后台长任务支持已就绪。断线后可按原任务编号查询结果。" : "Helper 可读取，但剩余空间不足。";
+      state.message = hasSpace ? "" : "Helper 可读取，但剩余空间不足。";
       if (state.status === "outdated") { state.title = "Helper 需要更新"; state.message = "Helper 可读取，但不支持当前的日志存储协议。"; state.detail = "请更新 Helper 后重新检查，再提交新的后台任务。"; }
     } catch (error) {
       if (!current()) return;
@@ -1753,7 +1747,7 @@
     const open = record?.state === "open";
     const owns = ownsSession(record);
     $("session-title").textContent = record ? `${record.target || "终端"} · 终端` : "终端输出";
-    $("session-status").textContent = record ? sessionStatus(record) : activeSession ? "正在读取会话…" : "选择一个会话查看输出。";
+    $("session-status").textContent = record ? sessionStatus(record) : activeSession ? "正在读取会话…" : "";
     $("session-owner").textContent = owns ? "由此页面控制" : record?.control_state === "developer_hold" ? "人工保留" : record?.controller === "agent" ? "Agent 控制" : record?.controller ? "其他页面控制" : "仅观察";
     $("session-claim").disabled = !open || owns || sessionBusy;
     $("session-release").disabled = !open || !owns || sessionBusy;

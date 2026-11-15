@@ -63,7 +63,7 @@ def run_node(script):
 
 def test_open_refresh_and_device_selection_do_not_connect_or_transfer():
     run_node(r"""
-(async()=>{await load();assert.equal($('files-target').value,'');await choose();for(const tick of ticks)tick();await flush();assert(calls.every(c=>c.method==='GET'));assert.equal(uploads.length,0);assert.equal($('files-target').value,'lab');})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{await load();assert.equal($('files-target').value,'');assert($('files-workspace').hidden);await choose();assert(!$('files-workspace').hidden);assert($('files-table-wrap').hidden);for(const tick of ticks)tick();await flush();assert(calls.every(c=>c.method==='GET'));assert.equal(uploads.length,0);assert.equal($('files-target').value,'lab');})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
@@ -74,10 +74,25 @@ def test_file_channel_names_ssh_account_and_never_inherits_telnet_root_permissio
  await load();await choose();
  assert.equal($('files-path').value,'/tmp');
  const note=$('files-target-note').textContent;
- assert(note.includes('SSH · Administrator（配置值）'));assert(note.includes('不继承 root 权限'));
- assert(note.includes('尚未确认可写'));assert(calls.every(c=>c.method==='GET'));
+ assert(note.includes('SSH · Administrator（配置值）'));assert(!note.includes('root'));
+ assert(note.includes('bmc.test:22'));assert(calls.every(c=>c.method==='GET'));
  await selectFile();confirmValue=false;await submitUpload();
  assert(confirmations[0].message.includes('Administrator'));assert.equal(uploads.length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_telnet_without_transfer_channel_shows_configuration_action_and_history():
+    run_node(r"""
+(async()=>{
+ admin.targets=[{name:'lab',config:{protocol:'telnet',host:'bmc.test'}}];
+ await load();await choose();
+ assert($('files-workspace').hidden);assert(!$('files-configure-channel').hidden);
+ assert(!$('files-refresh').disabled);assert(calls.every(c=>c.method==='GET'));
+ admin.targets[0].config.transfer={host:'files.test',username:'Administrator'};
+ await $('files-refresh').click();await flush();
+ assert(!$('files-workspace').hidden);assert($('files-configure-channel').hidden);
+ assert($('files-target-note').textContent.includes('Administrator'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -95,7 +110,7 @@ def test_permission_recovery_browses_tmp_only_after_click_and_does_not_replay_up
  await $('files-tmp').click();await flush();
  assert.equal(calls.filter(c=>c.path==='files/list').length,2);assert.equal($('files-path').value,'/tmp');
  assert.equal(uploads.length,0);assert(!calls.some(c=>c.path==='files/transfers'&&c.method==='POST'));
- assert($('files-target-note').textContent.includes('尚未确认可写'));
+ assert(!$('files-table-wrap').hidden);assert($('files-tmp').hidden);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 

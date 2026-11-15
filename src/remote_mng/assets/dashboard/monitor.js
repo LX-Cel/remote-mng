@@ -97,7 +97,8 @@
     const status = snapshots.get(target); const snapshot = status?.snapshot || {};
     card.badge.textContent = label(status);
     card.badge.className = "badge " + (snapshot.state === "online" && !status.stale ? "ok" : "neutral");
-    card.note.textContent = snapshot.error?.message || `${status?.settings?.enabled ? "自动监测中" : "自动监测已暂停"} · ${time(snapshot.observed_at)}`;
+    card.note.textContent = snapshot.error?.message || (snapshot.observed_at ? time(snapshot.observed_at) : "");
+    card.note.hidden = !card.note.textContent;
     const count = snapshot.sessions?.count;
     card.detail.textContent = `系统登录记录：${Number.isInteger(count) ? count + " 条（可能不完整）" : "暂不可用"} · 本工具终端：${status?.local_sessions || 0} 个`;
     card.toggle.textContent = busy.has(target) ? "处理中…" : status?.settings?.enabled ? "暂停监测" : "开启监测";

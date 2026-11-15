@@ -142,7 +142,8 @@
     const container = $('test-run-parameters'); container.replaceChildren();
     const target = $('test-run-target').value;
     const hasChoices = Object.values(config.definitions).some((item) => item.allowed_targets?.includes(target));
-    $('test-run-description').textContent = definition ? `${definition.description || $('test-run-name').value} · ${validations[definition.validation] || definition.validation} · 最长 ${definition.timeout_seconds || 1800} 秒${definition.enabled ? '' : ' · 已停用'}` : !target ? '先选择设备，再选择测试项目。' : hasChoices ? '请选择测试项目。' : '此设备还没有可运行的测试。请在“测试目录”添加，或检查适用设备。';
+    $('test-run-description').textContent = definition ? `${definition.description || $('test-run-name').value} · ${validations[definition.validation] || definition.validation} · 最长 ${definition.timeout_seconds || 1800} 秒${definition.enabled ? '' : ' · 已停用'}` : target && !hasChoices ? '此设备暂无可运行的测试，可在测试目录中配置。' : '';
+    $('test-run-description').hidden = !$('test-run-description').textContent;
     if (!definition) return;
     for (const [name, schema] of Object.entries(definition.parameters || {})) {
       const label = text('label', name), input = document.createElement(schema.enum ? 'select' : 'input');

@@ -52,6 +52,7 @@
     $('files-upload').disabled = submitting || Boolean(pending) || locked || !currentFile || !selectedTarget;
     $('files-download').disabled = submitting || Boolean(pending) || locked || !selectedTarget;
     $('files-browse').disabled = browsing || submitting || locked || !selectedTarget;
+    $('files-tmp').hidden = $('files-path').value.trim() === '/tmp';
     $('files-tmp').disabled = browsing || submitting || locked || !selectedTarget;
     $('files-up').disabled = browsing || submitting || locked || !selectedTarget || !parentPath;
     $('files-query').disabled = querying || locked;
@@ -60,7 +61,8 @@
     $('files-refresh').disabled = refreshing || locked;
     for (const item of directoryDownloads) item.disabled = submitting || Boolean(pending) || locked;
   }
-  function clearListing(message = '尚未读取远端目录。点击“浏览目录”建立文件连接。') {
+  function clearListing(message = '') {
+    $('files-table-wrap').hidden = true;
     parentPath = null; directoryDownloads.clear(); $('files-entries').replaceChildren(); $('files-list-note').textContent = message; controls();
   }
   function pathValue(value) {
@@ -90,7 +92,12 @@
   function targetNote() {
     const value = selectedTarget;
     const target = admin.targets.find((item) => item.name === value), cfg = target?.config || {};
-    $('files-target-note').textContent = !target ? '请选择设备。选择设备不会建立连接。' : cfg.protocol === 'telnet' && !cfg.transfer ? '这台设备使用 Telnet，尚未配置 SSH 传包通道。请先到设备页补充。' : `已选择 ${value} · 文件通道：${endpoint(value)}。${cfg.protocol === 'telnet' ? '与 Telnet / Helper 的执行账号及目录权限独立，不继承 root 权限。' : '按此文件账号的权限访问目录。'}默认 /tmp 只是常用暂存位置，尚未确认可写；点击“浏览目录”后连接。`;
+    const independent = cfg.protocol === 'telnet' || cfg.login_flow || cfg.login_steps?.length;
+    const missingChannel = Boolean(independent && !cfg.transfer?.host);
+    $('files-workspace').hidden = !target || missingChannel;
+    $('files-configure-channel').hidden = !missingChannel;
+    $('files-add-device').hidden = admin.targets.length > 0;
+    $('files-target-note').textContent = !target ? '' : missingChannel ? '尚未配置 SSH 传包通道' : endpoint(value);
   }
   function fillTargets() {
     const wanted = selectedTarget, select = $('files-target');
@@ -106,6 +113,7 @@
   }
   function renderListing(result) {
     const body = $('files-entries'); directoryDownloads.clear(); body.replaceChildren();
+    $('files-table-wrap').hidden = false;
     parentPath = result.parent || null; $('files-path').value = result.path;
     defaultDestination();
     $('files-list-note').textContent = `${selectedTarget} · ${result.path} · ${result.entries.length} 项${result.truncated ? '（仅显示前 500 项；请进入更具体的目录，或直接填写文件路径）' : ''}`;
@@ -144,21 +152,21 @@
     if (!files || files.length !== 1) { currentFile = null; $('files-selected').textContent = '请选择一个文件；目录或多个文件请先打包。'; $('files-clear').hidden = true; controls(); return; }
     const file = files[0];
     if (file.size > MAX_BYTES || !file.name || /[\x00\r\n/\\]/.test(file.name)) {
-      currentFile = null; $('files-input').value = ''; $('files-clear').hidden = true;
+      currentFile = null; $('files-input').value = ''; $('files-selected').textContent = ''; $('files-clear').hidden = true;
       notice(file.size > MAX_BYTES ? '文件超过 512 MiB，未向本机管理器或设备发送。' : '文件名包含不支持的路径或控制字符，请重命名后选择。', true); controls(); return;
     }
     currentFile = file; $('files-selected').textContent = file.name + ' · ' + bytes(file.size); $('files-clear').hidden = false;
     autoDestination = true; defaultDestination(); notice(); controls();
   }
   function clearFile() {
-    generation += 1; currentFile = staged = null; $('files-input').value = ''; $('files-selected').textContent = '尚未选择文件。'; $('files-clear').hidden = true; controls();
+    generation += 1; currentFile = staged = null; $('files-input').value = ''; $('files-selected').textContent = ''; $('files-clear').hidden = true; controls();
   }
   function recordId(record) { return record.operation_id || record.id; }
   function renderHistory() {
     const signature = JSON.stringify([records, [...saving], Boolean(pending), submitting]);
     if (signature === historySignature) return; historySignature = signature;
     const container = $('files-history'); container.replaceChildren();
-    if (!records.length) container.append(text('p', '还没有传输记录。选择设备后上传安装包，或下载日志。', 'empty'));
+    if (!records.length) container.append(text('p', '暂无传输记录', 'empty'));
     for (const record of records) {
       const id = recordId(record), row = text('article', undefined, 'files-record'), top = text('div', undefined, 'row-top');
       top.append(text('h3', `${record.direction === 'upload' ? '上传到' : '下载自'} ${record.target || '设备'}`), text('span', labels[record.state] || record.state || '尚未确认', 'badge ' + (record.state === 'succeeded' ? 'good' : record.state === 'failed' ? 'bad' : record.state === 'unknown' ? 'warn' : '')));
@@ -179,10 +187,7 @@
       const actions = text('div', undefined, 'actions');
       if (record.can_download) actions.append(button(saving.has(id) ? '正在保存…' : '保存到电脑', () => saveDownload(record), saving.has(id)));
       else if (record.direction === 'download' && record.source === 'developer_console' && record.state === 'succeeded') row.append(text('p', '本机暂存已清理或不可用，需要时重新确认下载。', 'small'));
-      actions.append(button('查看详情', () => {
-        const details = row.querySelector?.('details'); if (details) details.open = !details.open;
-      }));
-      const details = text('details'); details.append(text('summary', '传输证据'), text('pre', JSON.stringify(record, null, 2)));
+      const details = text('details'); details.append(text('summary', '查看传输详情'), text('pre', JSON.stringify(record, null, 2)));
       row.append(actions, details); container.append(row);
     }
   }
@@ -200,7 +205,7 @@
       if (revision && next.revision !== revision && selectedTarget) { generation += 1; browseGeneration += 1; browsing = false; clearListing('设备配置已更新，请重新核对设备并浏览目录。'); notice('设备配置已更新，请重新核对当前文件通道和路径；未自动发起传输。', true); }
       admin = next; revision = next.revision || history.config_revision; records = history.transfers || [];
       fillTargets(); targetNote(); renderHistory();
-      $('files-history-note').textContent = `最近 ${records.length} 条传输记录 · 网页单文件上限 ${bytes(history.limits?.max_file_bytes || MAX_BYTES)} · 读取记录不会连接设备。`;
+      $('files-history-note').textContent = records.length ? '最近 ' + records.length + ' 条' : '';
     } catch (error) { if (active) notice(errorText(error), true); }
     finally { refreshing = false; controls(); }
   }
@@ -279,6 +284,9 @@
     finally { saving.delete(id); renderHistory(); }
   }
 
+  $('files-configure-channel').addEventListener('click', () => {
+    if (selectedTarget) document.dispatchEvent(new CustomEvent('rmg:edit-target', {detail: selectedTarget}));
+  });
   $('files-target').addEventListener('change', () => selectTarget($('files-target').value));
   $('files-path').addEventListener('input', () => { generation += 1; browseGeneration += 1; browsing = false; clearListing('目录路径已修改，请点击“浏览目录”。'); defaultDestination(); });
   for (const id of ['files-destination', 'files-overwrite', 'files-protocol', 'files-download-path']) for (const event of ['input', 'change']) $(id).addEventListener(event, () => { generation += 1; if (id === 'files-destination') autoDestination = false; });

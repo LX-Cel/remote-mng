@@ -112,16 +112,13 @@ async function assertStableHeaders() {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         const rect = selector => document.querySelector(selector).getBoundingClientRect();
         const topbar = rect(".topbar"), intro = rect(".intro"), copy = rect(".page-intro-copy");
-        const title = rect("#page-heading"), description = rect("#page-description");
+        const heading = document.querySelector("#page-heading"), title = heading.getBoundingClientRect();
         return {scrollY, topbarTop: topbar.top, topbarHeight: topbar.height, topbarBottom: topbar.bottom,
           topbarVisibleHeight: Math.max(0, Math.min(innerHeight, topbar.bottom) - Math.max(0, topbar.top)), introHeight: intro.height,
           introBottom: intro.bottom, copyWidth: copy.width,
-          textFits: title.top >= intro.top && description.bottom <= intro.bottom &&
-            title.right <= intro.right && description.right <= intro.right,
-          noClipping: ["#page-heading", "#page-description"].every(selector => {
-            const element = document.querySelector(selector), style = getComputedStyle(element);
-            return !["hidden", "clip"].includes(style.overflowY) && element.scrollHeight <= element.clientHeight + 1;
-          })};
+          textFits: title.top >= intro.top && title.bottom <= intro.bottom && title.right <= intro.right,
+          noClipping: !["hidden", "clip"].includes(getComputedStyle(heading).overflowY) &&
+            heading.scrollHeight <= heading.clientHeight + 1};
       });
       const context = `${width}x${height} ${journey} on ${view}`;
       check(Math.abs(sizes.scrollY) <= 1 && Math.abs(sizes.topbarTop) <= 1 &&
@@ -145,6 +142,9 @@ async function assertStableHeaders() {
       }
       // This scroll simulates reading the long terminal page BEFORE the next
       // sidebar action. Never correct the page after that action.
+      // Shorter pages may fit a large display. Exercise actual scrolling at a shorter height.
+      const fits = await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 10);
+      if (fits) await page.setViewportSize({width, height: 500});
       const scrolled = await page.evaluate(async () => {
         window.scrollTo({top: document.documentElement.scrollHeight, behavior: "instant"});
         await new Promise(resolve => requestAnimationFrame(resolve));
@@ -152,6 +152,10 @@ async function assertStableHeaders() {
       });
       check(scrolled > 10, `Terminal page is not long enough to exercise navigation at ${width}x${height}`);
       await navigate("tasks");
+      if (fits) {
+        check(await page.evaluate(() => scrollY <= 1), "Navigation left the header scrolled offscreen");
+        await page.setViewportSize(viewport);
+      }
       await inspectHeader("tasks", `sidebar navigation after scrolling ${scrolled}px`);
       await navigate("devices");
       await inspectHeader("devices", "return to a short page");
@@ -295,6 +299,15 @@ async function main() {
     check(!failures.length && !blocked.length, "The header check reported a browser or network error");
     return;
   }
+  stage = "empty file workspace";
+  await navigate("files");
+  await page.locator("#files-add-device").waitFor({state: "visible"});
+  check(!await page.locator("#files-workspace").isVisible(), "Transfer forms visible without a device");
+  check(await page.locator("#files-refresh").isVisible(), "History unavailable without a device");
+  await page.locator("#files-add-device").click();
+  await page.locator("#device-name").waitFor({state: "visible"});
+  await page.locator("#close-device-editor").click();
+  completed.push("file workspace guides first device setup and keeps history accessible");
   stage = "empty state";
   await navigate("devices");
   await page.locator("#device-list-empty").waitFor({state: "visible"});
@@ -346,6 +359,17 @@ async function main() {
   check((await card(ssh).textContent()).includes("尚未测试"), "An untested device was not clearly labelled");
   completed.push("direct SSH password save");
 
+  stage = "selected file workspace";
+  await card(ssh).getByRole("button", {name: "传文件", exact: true}).click();
+  await page.locator("#files-workspace").waitFor({state: "visible"});
+  check((await page.locator("#files-target-note").textContent()).includes("smoke-user"), "File account missing");
+  check(!await page.locator("#files-table-wrap").isVisible(), "Empty listing displayed before browsing");
+  await page.locator("#files-input").setInputFiles({name:"demo.log", mimeType:"text/plain", buffer:Buffer.from("smoke")});
+  check(await page.locator("#files-destination").inputValue() === "/tmp/demo.log", "Destination did not follow the file selection");
+  if (process.env.RMG_SMOKE_SCREENSHOT) await page.screenshot({path:process.env.RMG_SMOKE_SCREENSHOT, fullPage:true});
+  await page.locator("#files-clear").click();
+  await navigate("devices");
+  completed.push("direct device file action, transfer account and destination");
   stage = "device search";
   await page.locator("#device-search").fill("does-not-exist-" + suffix);
   check(await card(ssh).count() === 0, "Device search did not filter the list");

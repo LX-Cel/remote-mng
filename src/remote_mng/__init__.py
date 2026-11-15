@@ -1,3 +1,3 @@
 """Remote development tools with shared sessions and durable jobs."""
 
-__version__ = "0.11.2"
+__version__ = "0.11.3"

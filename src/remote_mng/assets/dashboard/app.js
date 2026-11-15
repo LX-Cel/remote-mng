@@ -733,8 +733,8 @@
     selectedLog = null; offset = 0; logGeneration += 1;
     if (logOutput) logOutput.reset("尚未选择此任务的输出。");
     else $("log-output").textContent = "尚未选择此任务的输出。";
-    $("log-description").textContent = "选择此任务的步骤查看日志。";
-    $("log-note").textContent = "输入命令请到“终端”页面。";
+    $("log-description").textContent = "";
+    $("log-note").textContent = "";
     $("follow-log").checked = false; $("load-log").disabled = true;
     $("load-log").textContent = "读取下一页"; $("log-stream").value = "stdout"; $("log-stream").disabled = false;
   }
