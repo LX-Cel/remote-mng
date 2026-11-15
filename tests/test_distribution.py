@@ -12,12 +12,13 @@ import sqlite3
 import stat
 import subprocess
 import sys
+from types import SimpleNamespace
 import zipfile
 
 import pytest
 from filelock import FileLock
 
-from remote_mng import distribution as dist, runtime, skill_install
+from remote_mng import cli, distribution as dist, runtime, skill_install, updates
 from remote_mng.errors import RemoteError
 
 
@@ -215,6 +216,8 @@ async def test_upgrade_and_compatible_rollback_preserve_database_and_bind_stable
     assert second["action"] == "upgraded"
     assert second["previous_version"] == "1.0.0"
     assert second["skill"]["bound_command"] == binding
+    # An older installation may retain program versions without preparation records.
+    (paths["install_dir"] / "prepared").rename(tmp_path / "prior-preparations")
     result = await dist.rollback_install(**paths)
     assert result["current_version"] == "1.0.0"
     assert result["skill"]["package_version"] == "1.0.0"
@@ -456,6 +459,69 @@ async def test_source_is_preserved_by_legacy_reinstall_and_rollback(tmp_path, pa
     await dist.install_artifact(archive, digest, **paths)
     rollback = await dist.rollback_install(**paths)
     assert rollback["source"] == source
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["distribution", "update"])
+async def test_rollback_entries_refuse_complete_package_in_another_versions_directory(
+        tmp_path, paths, simulated_candidate, monkeypatch, entry):
+    requested, misplaced, current = "1.0.0", "1.1.0", "1.2.0"
+    for version in (requested, misplaced, current):
+        archive, digest = artifact(tmp_path, version)
+        await dist.install_artifact(archive, digest, **paths)
+    root = paths["install_dir"]
+    shutil.copytree(root / "versions" / misplaced, root / "versions" / requested, dirs_exist_ok=True)
+    files = [root / "current-version", root / ".remote-mng-install.json", root / "prepared" / (requested + ".json")]
+    files.extend(p for p in (paths["claude_dir"] / "skills" / "remote-mng").rglob("*") if p.is_file())
+    before = {p: p.read_bytes() for p in files}
+    simulated_candidate.clear()
+
+    args = cli.build_parser().parse_args(["--home", str(paths["home"]), entry, "rollback", "--to-version", requested,
+                                          "--install-dir", str(root), "--claude-dir", str(paths["claude_dir"])])
+    if entry == "distribution":
+        with pytest.raises(RemoteError) as error:
+            await cli.dispatch(args)
+        failure = error.value.as_dict()
+    else:
+        # Run the normal updater worker against the same isolated installation.
+        # Only process creation is replaced so it can share the fixture runtime.
+        workers = []
+
+        def spawn(command, home, update_id):
+            worker = asyncio.create_task(updates.run_worker(home, update_id, monitor_lifetime=0))
+            workers.append(worker)
+            return SimpleNamespace(poll=lambda: 0 if worker.done() else None)
+
+        monkeypatch.setattr(updates, "_spawn", spawn)
+        submitted = await cli.dispatch(args)
+        record = await workers[0]
+        assert record["id"] == submitted["id"] and record["state"] == "failed"
+        failure = record["error"]
+    assert failure["code"] == "platform_mismatch"
+    assert failure["details"]["actual_version"] == misplaced
+    assert failure["details"]["expected_version"] == requested
+    assert simulated_candidate == ([current] if entry == "update" else [])
+    assert {p: p.read_bytes() for p in files} == before
+
+
+@pytest.mark.asyncio
+async def test_manual_rollback_rechecks_candidate_bytes_after_health_probe(tmp_path, paths, simulated_candidate, monkeypatch):
+    for version in ("1.0.0", "1.1.0"):
+        archive, digest = artifact(tmp_path, version)
+        await dist.install_artifact(archive, digest, **paths)
+    health = dist._health
+
+    async def changed_after_probe(directory, manifest):
+        result = await health(directory, manifest)
+        (directory / "_internal/resource.txt").write_bytes(b"changed after probe")
+        return result
+
+    monkeypatch.setattr(dist, "_health", changed_after_probe)
+    with pytest.raises(RemoteError) as error:
+        await dist.rollback_install(**paths)
+    assert error.value.code == "release_integrity_failed"
+    assert dist.installation_status(paths["install_dir"])["current_version"] == "1.1.0"
+    assert skill_install.skill_status(paths["claude_dir"])["package_version"] == "1.1.0"
 
 
 @pytest.mark.asyncio

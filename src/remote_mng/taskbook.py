@@ -11,6 +11,7 @@ import json
 import re
 import time
 import uuid
+from functools import cache
 
 from .errors import RemoteError, business_input_not_sent, definite_rejection
 from .redact import Redactor, target_secrets
@@ -79,9 +80,9 @@ class TaskBook:
                             step.update(state="failed", _definite_failure=True)
                             self._save_step(task["id"], step)
 
-    def _tasks(self):
+    def _tasks(self, limit=-1):
         return [json.loads(row[0]) for row in self.db.execute(
-            "SELECT data FROM taskbook_tasks ORDER BY rowid DESC")]
+            "SELECT data FROM taskbook_tasks ORDER BY rowid DESC LIMIT ?", (limit,))]
 
     def _task(self, id):
         row = self.db.execute("SELECT data FROM taskbook_tasks WHERE id=?", (id,)).fetchone()
@@ -212,78 +213,119 @@ class TaskBook:
     def list(self, limit=100):
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
             raise RemoteError("invalid_limit", "Task list limit must be 1..1000")
-        return [self._view(task["id"]) for task in self._tasks()[:limit]]
+        return self._views(self._tasks(limit))
+
+    def summaries(self, limit):
+        return self._views(self._tasks(limit), summary=True)
 
     def _observe_local(self, task_id):
-        generation = self._task(task_id).get("target_generation")
-        job_refs = {}
-        for record in self.manager.store.list("job_reference"):
-            if record.get("target_generation") != generation:
-                continue
-            if definite_rejection(record.get("error", {})):
-                # A rejected submission is not an observation of the different
-                # request already occupying the same remote job ID.
-                continue
-            key = (record.get("target"), record.get("job_id"))
-            observed = record.get("observed_at", record.get("updated_at", 0))
-            if key not in job_refs or observed > job_refs[key].get("observed_at", job_refs[key].get("updated_at", 0)):
-                job_refs[key] = record
-        for step in self._steps(task_id):
-            if step.get("_definite_failure"):
-                continue
-            resource = step.get("resource", {})
-            if resource.get("kind") == "job":
-                record = job_refs.get((resource.get("target"), resource.get("job_id")))
-                if record and step["state"] != "dispatching":
-                    self._observe_job_reference(task_id, step, record)
-                continue
-            operation_id = (resource.get("id") if resource.get("kind") == "operation"
-                            else resource.get("operation_id") if resource.get("kind") == "session" else None)
-            if not operation_id or step["state"] == "dispatching":
-                continue
-            try:
-                record = self.manager.store.get(operation_id)
-            except RemoteError:
-                continue
-            state = self._result_state(step["method"], record)
-            if step.get("_operation_updated_at") == record.get("updated_at") and step["state"] == state:
-                continue
-            step.update(state=state, result=self._safe(record, self._redactor(resource["target"])),
-                        observed_at=record.get("updated_at", time.time()),
-                        _operation_updated_at=record.get("updated_at"))
-            if state != "unknown":
-                step["last_confirmed_state"] = state
-            if record.get("error"):
-                step["error"] = self._safe(record["error"], self._redactor(resource["target"]))
-            else:
-                step.pop("error", None)
-            self._save_step(task_id, step)
+        self._observe_tasks([self._task(task_id)], cache(self._redactor))
 
-    def _observe_job_reference(self, task_id, step, record):
-        observed_at = record.get("observed_at", record.get("updated_at", 0))
-        if observed_at <= (step.get("observed_at") or 0):
-            return  # A stale local snapshot cannot undo a later remote observation.
-        state = record.get("state", "unknown")
-        if step.get("last_confirmed_state") in _TERMINAL and state in {"running", "pending"}:
-            return  # The helper's completed job IDs are immutable.
-        result = {**record.get("result", {}), "state": state, "target": record["target"],
-                  "job_id": record["job_id"]}
-        redactor = self._redactor(record["target"])
+    def _observe_tasks(self, tasks, redactor):
+        """Refresh only the local evidence referenced by this ordered page of tasks."""
+        steps = {task["id"]: [] for task in tasks}
+        generations = {task["id"]: task.get("target_generation") for task in tasks}
+        linked_steps = {task["id"]: [] for task in tasks}
+        operation_ids, job_keys = set(), set()
+        for task_id, data in self.db.execute("""SELECT task_id,data FROM taskbook_steps
+                WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY rowid""", (_json(list(steps)),)):
+            step = json.loads(data)
+            steps[task_id].append(step)
+            if step.get("_definite_failure") or step["state"] == "dispatching":
+                continue
+            resource = step.get("resource") or {}
+            if resource.get("kind") == "job":
+                key = (generations[task_id], resource.get("target"), resource.get("job_id"))
+                job_keys.add(key)
+            elif resource.get("kind") in {"operation", "session"}:
+                key = resource.get("id" if resource["kind"] == "operation" else "operation_id")
+                if not key:
+                    continue
+                operation_ids.add(key)
+            else:
+                continue
+            linked_steps[task_id].append((key, step))
+
+        records = {}
+        if operation_ids:
+            records = {id: json.loads(data) for id, data in self.db.execute(
+                "SELECT id,data FROM records WHERE id IN (SELECT value FROM json_each(?))",
+                (_json(list(operation_ids)),))}
+        for (data,) in self.db.execute("""
+                SELECT r.data FROM json_each(?) AS requested CROSS JOIN records AS r
+                WHERE r.kind='job_reference'
+                  AND json_extract(r.data,'$.target_generation') IS json_extract(requested.value,'$[0]')
+                  AND json_extract(r.data,'$.target') = json_extract(requested.value,'$[1]')
+                  AND json_extract(r.data,'$.job_id') = json_extract(requested.value,'$[2]')
+                ORDER BY r.rowid DESC""", (_json(list(job_keys)),)):
+            record = json.loads(data)
+            if definite_rejection(record.get("error", {})):
+                continue
+            key = (record.get("target_generation"), record["target"], record["job_id"])
+            observed = record.get("observed_at", record.get("updated_at", 0))
+            previous = records.get(key)
+            if previous is None or observed > previous.get("observed_at", previous.get("updated_at", 0)):
+                records[key] = record
+
+        changed_steps, changed_tasks = {}, []
+        for task in tasks:
+            changed = []
+            for key, step in linked_steps[task["id"]]:
+                record = records.get(key)
+                if record and self._apply_observation(step, record, redactor):
+                    step["updated_at"] = time.time()
+                    changed.append(step)
+            if changed:
+                task["updated_at"] = changed[-1]["updated_at"]
+                changed_tasks.append(task)
+                changed_steps[task["id"]] = changed
+        if changed_steps:
+            # Persist the same evidence that detail views and retries use, in one transaction.
+            with self.db:
+                self.db.execute("""INSERT INTO taskbook_steps SELECT t.key,json_extract(s.value,'$.id'),s.value
+                    FROM json_each(?) t, json_each(t.value) s WHERE 1
+                    ON CONFLICT(task_id,id) DO UPDATE SET data=excluded.data""", (_json(changed_steps),))
+                self.db.execute("""INSERT OR REPLACE INTO taskbook_tasks
+                    SELECT json_extract(value,'$.id'),value FROM json_each(?) ORDER BY key""", (_json(changed_tasks),))
+        return steps
+
+    def _apply_observation(self, step, record, target_redactor):
+        resource = step["resource"]
+        target = resource["target"]
+        if resource["kind"] == "job":
+            observed_at = record.get("observed_at", record.get("updated_at", 0))
+            if observed_at <= (step.get("observed_at") or 0):
+                return False
+            state = record.get("state", "unknown")
+            if step.get("last_confirmed_state") in _TERMINAL and state in {"running", "pending"}:
+                return False
+            result = {**record.get("result", {}), "state": state, "target": target, "job_id": record["job_id"]}
+            resource["operation_id"] = record["id"]
+        else:
+            if step.get("_operation_updated_at") == record.get("updated_at") and step["state"] == self._result_state(step["method"], record):
+                return False
+            observed_at = record.get("updated_at", time.time())
+            result = record
+        redactor = target_redactor(target)
         step.update(state=self._result_state(step["method"], result), result=self._safe(result, redactor),
                     observed_at=observed_at, _operation_updated_at=record.get("updated_at"))
-        step["resource"]["operation_id"] = record["id"]
         if step["state"] != "unknown":
             step["last_confirmed_state"] = step["state"]
         if record.get("error"):
             step["error"] = self._safe(record["error"], redactor)
         else:
             step.pop("error", None)
-        self._save_step(task_id, step)
+        return True
 
     def _view(self, id):
-        self._observe_local(id)
-        task = self._task(id)
-        steps = self._steps(id)
+        return self._views([self._task(id)])[0]
+
+    def _views(self, tasks, summary=False):
+        target_redactor = cache(self._redactor)
+        steps = self._observe_tasks(tasks, target_redactor)
+        return [self._task_view(task, steps[task["id"]], target_redactor(task["target"]), summary) for task in tasks]
+
+    def _task_view(self, task, steps, redactor, summary):
         states = {step["state"] for step in steps}
         if "failed" in states:
             state = "failed"
@@ -300,10 +342,14 @@ class TaskBook:
         else:
             state = "succeeded"
         task.update(state=state, outcome="steps_completed" if state == "succeeded" else state,
-                    business_verification="not_inferred", steps=steps)
+                    business_verification="not_inferred")
+        if summary:
+            fields = ("id", "title", "target", "artifact", "created_at", "updated_at", "state", "sealed",
+                      "outcome", "business_verification")
+            return {**self._safe({key: task[key] for key in fields if key in task}, redactor),
+                    "step_count": len(steps)}
         task["steps"] = [{key: value for key, value in step.items() if not key.startswith("_")} for step in steps]
-        return self._safe({key: value for key, value in task.items() if not key.startswith("_")},
-                          self._redactor(task["target"]))
+        return self._safe({key: value for key, value in task.items() if not key.startswith("_")}, redactor)
 
     async def get(self, id, refresh=False):
         task = self._task(id)

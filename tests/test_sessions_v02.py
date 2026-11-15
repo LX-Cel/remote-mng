@@ -142,7 +142,8 @@ async def test_log_capacity_does_not_stop_prompt_observation(connected, monkeypa
     assert result["next_offset"] == 267
 
 
-async def test_wait_does_not_join_across_a_retention_gap(connected, monkeypatch):
+@pytest.mark.parametrize("as_regex", [False, True])
+async def test_wait_does_not_join_across_a_retention_gap(connected, monkeypatch, as_regex):
     manager, _, id, _ = connected
     monkeypatch.setenv("RMG_MAX_LOG_BYTES", "8")
     manager.store.append(id, "HE")
@@ -156,12 +157,66 @@ async def test_wait_does_not_join_across_a_retention_gap(connected, monkeypatch)
         return chunk
 
     monkeypatch.setattr(manager, "session_read", observed_read)
-    waiting = asyncio.create_task(manager.session_wait(id, "HELLO", timeout=0.15))
+    waiting = asyncio.create_task(manager.session_wait(id, "HELLO", timeout=0.15, regex=as_regex))
     await read_first.wait()
     manager.store.append(id, "x" * 20 + "LLO!")
     result = await waiting
     assert not result["matched"] and result["gap"]
     assert result["data"] == "LLO!"
+
+
+@pytest.mark.parametrize("pattern,left,right,as_regex", [
+    ("DONE", "DO", "NE", False),
+    (r"CHECK-READY-完成😀|LATER", "CHECK-READY-完", "成😀", True),
+])
+async def test_wait_finds_first_match_across_full_pages(connected, pattern, left, right, as_regex):
+    manager, _, id, _ = connected
+    page = 65536
+    offset = manager.store.append(id, left + right + " 更早的匹配\n")
+    first = "a" * (page - len(left.encode())) + left
+    second = right + " b LATER"
+    second += "x" * (page - len(second.encode()))
+    manager.store.append(id, first + second + "unread")
+
+    result = await manager.session_wait(id, pattern, offset=offset, timeout=0, regex=as_regex)
+    assert result["matched"] and result["match"] == left + right
+    assert result["next_offset"] == offset + 2 * page
+    assert result["data"] == (first + second)[-page:] and result["truncated"]
+    assert result["base_offset"] == 0 and not result["gap"] and not result["log_truncated"]
+    assert manager.session_read(id, offset=result["next_offset"])["data"] == "unread"
+    later = await manager.session_wait(id, left + right, offset=offset + page, timeout=0)
+    assert not later["matched"]
+
+
+async def test_outer_prompt_recognized_across_full_pages_at_current_cursor(connected):
+    manager, terminal, id, token = connected
+    manager.sessions[id].profile = {"exit": "quit", "exit_prompt": "SHELL>"}
+    manager.store.append(id, "旧输出 SHELL>\n")
+    sent = await manager.session_write(id, "quit", token, newline=True)
+    manager.store.append(id, "a" * (65536 - 2) + "SH" + "ELL>".ljust(65536))
+    observed = await manager.session_wait(id, "SHELL>", offset=sent["cursor"], timeout=0)
+    assert observed["matched"]
+    assert manager.session_get(id)["phase_cursor"] == sent["cursor"] + 2 * 65536
+    assert (await manager.session_leave(id, token))["outcome"] == "already_left"
+    assert terminal.writes == ["quit\n"]
+
+
+async def test_step_reobserves_original_cursor_after_second_full_page_without_resending(connected):
+    manager, terminal, id, token = connected
+
+    async def first_page(data):
+        manager.store.append(id, "a" * (65536 - 6) + "RESULT")
+
+    terminal.on_write = first_page
+    params = step_params(id, token, timeout=0)
+    first = await manager.session_step(**params)
+    assert first["state"] == "unknown" and first["next_offset"] == 65536
+    manager.store.append(id, " PASS".ljust(65536, "x"))
+    repeated = await manager.session_step(**params)
+    assert repeated["id"] == first["id"] and repeated["state"] == "succeeded"
+    assert repeated["observation"]["match"] == "RESULT PASS" and repeated["next_offset"] == 131072
+    assert await manager.session_step(**params) == repeated
+    assert terminal.writes == ["test smoke\n"]
 
 
 async def test_step_persists_before_write_and_same_id_never_replays(connected):

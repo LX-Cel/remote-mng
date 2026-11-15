@@ -144,9 +144,8 @@ def install_dashboard(app, manager, ui_token, status_provider):
     async def overview(request):
         server = await _resolve(status_provider())
         targets = await _resolve(manager.target_list())
-        inspections = manager.store.list("target_inspection")
-        storage = manager.store.list("storage_health")
         visible_targets = []
+        bindings = []
         for target in targets:
             cfg = target.get("config", {})
             try:
@@ -156,24 +155,23 @@ def install_dashboard(app, manager, ui_token, status_provider):
                 # attach old evidence to a device whose identity is unavailable.
                 binding = {}
 
-            def checked(records):
-                return next((item for item in records if binding and item.get("target") == target["name"]
-                             and all(item.get(key) == value for key, value in binding.items())), None)
-
+            if binding:
+                bindings.append((target["name"], binding["target_generation"], binding["target_config_fingerprint"]))
             visible_targets.append({
                 "name": target["name"],
                 **binding,
                 **{key: cfg.get(key) for key in ("protocol", "host", "port")},
-                "inspection": checked(inspections),
-                "storage": checked(storage),
                 "monitor": manager.monitoring.status(target["name"]) if hasattr(manager, "monitoring") else None,
                 **{key: target[key] for key in ("last_check", "observed_at") if key in target},
             })
-        tasks = (await _resolve(manager.taskbook.list()))[:100]
-        operations = await _resolve(manager.operation_list())
-        sessions = await _resolve(manager.session_list())
-        task_fields = ("id", "title", "target", "artifact", "created_at", "updated_at", "state", "sealed",
-                       "outcome", "business_verification")
+        checks = manager.store.latest_target_checks(bindings)
+        for target in visible_targets:
+            target["inspection"] = checks.get((target["name"], "target_inspection"))
+            target["storage"] = checks.get((target["name"], "storage_health"))
+        tasks = manager.taskbook.summaries(100)
+        operations = manager.store.operation_records(limit=100)
+        sessions = manager.session_summaries(100)
+        counts = manager.store.activity_counts()
         record_fields = ("id", "target", "kind", "state", "created_at", "updated_at", "state_label", "progress",
                          "error", "shell", "controller", "control_state", "control_expires_at", "profile")
         attention = []
@@ -191,19 +189,15 @@ def install_dashboard(app, manager, ui_token, status_provider):
             "attention": attention[:100],
             "server": {key: server[key] for key in ("running", "pid", "version", "started_at") if key in server},
             "targets": visible_targets,
-            "tasks": [{**{key: task[key] for key in task_fields if key in task},
-                       "step_count": len(task.get("steps", []))} for task in tasks],
+            "tasks": tasks,
             "operations": [{key: record[key] for key in record_fields if key in record}
-                           for record in operations[:100]],
+                           for record in operations],
             "sessions": [{key: record[key] for key in record_fields if key in record}
-                         for record in sessions[:100]],
-            "audit": [record for record in manager.store.list("console_audit")
-                      if record.get("kind") == "console_audit"][:100],
-            "counts": {"tasks_returned": len(tasks), "operations_total": len(operations),
-                       "sessions_total": len(sessions),
-                       "active_sessions": sum(record.get("state") == "open" for record in sessions)},
+                         for record in sessions],
+            "audit": manager.store.list("console_audit", limit=100),
+            "counts": {"tasks_returned": len(tasks), **counts},
             "limits": {"tasks": 100, "operations": 100, "sessions": 100},
-            "truncated": {"operations": len(operations) > 100, "sessions": len(sessions) > 100},
+            "truncated": {"operations": counts["operations_total"] > 100, "sessions": counts["sessions_total"] > 100},
         })
 
     async def task(request):

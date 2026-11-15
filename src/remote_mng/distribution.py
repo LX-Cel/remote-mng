@@ -745,23 +745,32 @@ async def prepare_artifact(archive, sha256, *, install_dir=None, home=None, clau
                           {"reason": str(exc)}) from exc
 
 
+async def _prepare_rollback_locked(root, home, version):
+    from .config import ensure_config_compatible
+    status = installation_status(root)
+    selected = _version(version or status["previous_version"])
+    ensure_config_compatible(home, selected)
+    directory = root / "versions" / selected
+    manifest = _manifest(directory)
+    expected_platform = platform_tag()
+    if manifest["version"] != selected or manifest["platform"] != expected_platform:
+        _fail("platform_mismatch", "Rollback candidate does not match the selected version and platform",
+              expected_version=selected, actual_version=manifest["version"],
+              expected_platform=expected_platform, actual_platform=manifest["platform"])
+    _verify(directory, manifest)
+    health = await _health(directory, manifest)
+    # Retain this installed version's existing source, including legacy packages
+    # that predate provenance records. A rollback supplies no new archive source.
+    return _save_prepared(root, directory, manifest, health, source=None)
+
+
 async def prepare_rollback(version=None, *, install_dir=None, home=None, claude_dir=None):
     """Probe a compatible retained version before the caller stops its manager."""
     root = _root(install_dir)
     home, claude_dir = _selected_context(root, home, claude_dir)
     try:
         with _prepare(root):
-            status = installation_status(root)
-            selected = _version(version or status["previous_version"])
-            from .config import ensure_config_compatible
-            ensure_config_compatible(home, selected)
-            directory = root / "versions" / selected
-            manifest = _manifest(directory)
-            if manifest["version"] != selected or manifest["platform"] != platform_tag():
-                _fail("platform_mismatch", "Rollback candidate does not match this version and platform")
-            _verify(directory, manifest)
-            health = await _health(directory, manifest)
-            return _save_prepared(root, directory, manifest, health, _saved_source(root, selected))
+            return await _prepare_rollback_locked(root, home, version)
     except Timeout as exc:
         raise RemoteError("installation_busy", "Another installation owns this directory") from exc
     except OSError as exc:
@@ -823,24 +832,9 @@ async def rollback_install(*, install_dir=None, home=None, claude_dir=None, vers
     actual_home = await _precheck(home, claude_dir)
     try:
         with _prepare(root):
-            status = installation_status(root)
-            selected = _version(version or status["previous_version"])
-            directory = root / "versions" / selected
-            manifest = _manifest(directory)
-            if manifest["platform"] != platform_tag():
-                _fail("platform_mismatch", "Rollback candidate does not match this platform")
-            _verify(directory, manifest)
-            health = await _health(directory, manifest)
-            actual_home = await _precheck(actual_home, claude_dir)
-            actual_home.mkdir(parents=True, exist_ok=True, mode=0o700)
-            _safe_path(actual_home / "runtime")
-            runtime = runtime_dir(actual_home)
-            _safe_path(runtime / "daemon.lock")
-            if (runtime / "daemon.lock").exists() and (runtime / "daemon.lock").stat().st_nlink != 1:
-                _fail("unsafe_install_path", "Daemon lock must not be a hard link")
-            with FileLock(str(runtime / "daemon.lock"), timeout=0):
-                result = await _activate(root, directory, manifest, actual_home, claude_dir, health, _saved_source(root, selected))
-                return {**result, "action": "rolled_back", "rollback_scope": "compatible_program_and_managed_skill_only"}
+            prepared = await _prepare_rollback_locked(root, actual_home, version)
+            result = await _activate_prepared_locked(root, prepared, actual_home, claude_dir)
+            return {**result, "action": "rolled_back", "rollback_scope": "compatible_program_and_managed_skill_only"}
     except Timeout as exc:
         raise RemoteError("installation_busy", "Another installation or daemon owns the selected state") from exc
 

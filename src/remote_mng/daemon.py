@@ -47,10 +47,12 @@ async def run(home=None):
         if switch.exists() and os.environ.get("RMG_UPDATE_ID"):
             manager.maintenance = True
 
+        def overview_status():
+            return {"running": True, "pid": os.getpid(), "version": __version__, "started_at": started}
+
         def server_status():
-            return {"running": True, "pid": os.getpid(), "version": __version__, "protocol_version": 2,
-                    "home": str(home), "started_at": started, "sessions": len(manager.sessions),
-                    "update": manager.update_readiness()}
+            return {**overview_status(), "protocol_version": 2, "home": str(home),
+                    "sessions": len(manager.sessions), "update": manager.update_readiness()}
 
         async def rpc(request):
             supplied = request.headers.get("Authorization", "")
@@ -98,7 +100,7 @@ async def run(home=None):
         app = web.Application(client_max_size=2 * 1024 * 1024)
         app.router.add_post("/rpc", rpc)
         from .dashboard import install_dashboard
-        install_dashboard(app, manager, ui_token, server_status)
+        install_dashboard(app, manager, ui_token, overview_status)
         runner = web.AppRunner(app, access_log=None, shutdown_timeout=5)
         await runner.setup()
         site = web.TCPSite(runner, "127.0.0.1", 0)

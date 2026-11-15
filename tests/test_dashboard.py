@@ -17,10 +17,8 @@ class FakeTaskBook:
     def __init__(self):
         self.calls = []
 
-    def list(self):
-        return [{"id": "task-1", "title": "Deploy", "state": "running", "control_token": "secret-control",
-                 "steps": [{"result": {"ui_token": UI_TOKEN, "password": "secret-password",
-                                        "access-token": "secret-access", "api_key": "secret-api"}}]}]
+    def summaries(self, limit):
+        return [{"id": "task-1", "title": "Deploy", "state": "running", "step_count": 1}]
 
     async def get(self, id, refresh=False):
         self.calls.append(("get", id, refresh))
@@ -37,8 +35,12 @@ class FakeManager:
     def __init__(self):
         self.taskbook = FakeTaskBook()
         self.calls = []
-        self.store = SimpleNamespace(list=lambda kind: [{"target": "设备-one", "state": "ready", "checked_at": 123,
-                                                        **self.target_check_binding("设备-one")}])
+        self.store = SimpleNamespace(
+            latest_target_checks=lambda bindings: {("设备-one", "target_inspection"): {"state": "ready", "checked_at": 123}},
+            operation_records=lambda limit: self.operation_list()[:limit],
+            activity_counts=lambda: {"operations_total": len(self.operation_list()), "sessions_total": len(self.session_list()),
+                                     "active_sessions": sum(r["state"] == "open" for r in self.session_list())},
+            list=lambda kind, limit: [])
 
     def target_check_binding(self, target):
         return {"target_generation": "fixture-generation", "target_config_fingerprint": "fixture-config"}
@@ -52,6 +54,9 @@ class FakeManager:
 
     def session_list(self):
         return [{"id": "sess-1", "state": "open"}]
+
+    def session_summaries(self, limit):
+        return self.session_list()[:limit]
 
     async def dispatch(self, method, params):
         self.calls.append((method, params))
@@ -107,7 +112,7 @@ async def test_overview_summarizes_steps_but_details_remain_available(dashboard)
     task = {"id": "large-task", "title": "Large evidence", "state": "running", "artifact": "build.tar.gz",
             "steps": [{"id": "step-1", "params": {"command": "x" * 16384},
                        "result": {"evidence": "y" * 16384}}]}
-    manager.taskbook.list = lambda: [task]
+    manager.taskbook.summaries = lambda limit: [{**{k: v for k, v in task.items() if k != "steps"}, "step_count": 1}]
 
     async def get_task(id, refresh=False):
         return task
@@ -293,11 +298,11 @@ async def test_cleanup_only_uses_jobs_owned_by_task_and_forwards_preview_token(d
 
 async def test_attention_includes_stage_evidence_without_remote_probe(dashboard):
     client, manager = dashboard
-    manager.store.list = lambda kind: [{"target": "设备-one", "checked_at": 456,
-                                      **manager.target_check_binding("设备-one"), "checks": [
+    manager.store.latest_target_checks = lambda bindings: {("设备-one", "target_inspection"): {
+        "target": "设备-one", "checked_at": 456, **manager.target_check_binding("设备-one"), "checks": [
         {"state": "fail", "message": "Login prompt changed", "advice": "Inspect login_flow",
          "diagnostic": {"stage": "login_flow", "business_input": "not_sent"}}
-    ]}] if kind == "target_inspection" else []
+    ]}}
     data = (await (await client.get("/ui/api/overview", headers=auth(client))).json())["result"]
     assert data["attention"][0]["evidence"]["business_input"] == "not_sent"
     assert data["attention"][0]["observed_at"] == 456

@@ -268,8 +268,7 @@ class Manager:
                 "helper_installed": "not_checked"}
 
     def operation_list(self):
-        return [r for r in self.store.list() if r["kind"] in
-                {"exec", "transfer", "job_reference", "session_step", "session_exec"}]
+        return self.store.operation_records()
 
     def new_operation(self, kind, target, **meta):
         id = uuid.uuid4().hex
@@ -517,22 +516,34 @@ class Manager:
             session.lock.release()
 
     def session_list(self):
-        return [self.session_get(record["id"]) for record in self.store.list("session")]
+        return [{**self._session_view(record), "cursor": self.store.size(record["id"])}
+                for record in self.store.list("session")]
+
+    def session_summaries(self, limit):
+        records = self.store.list("session", limit=limit)
+        # Hidden live sessions still have the same lease-expiry semantics as a full list.
+        visible = {r["id"] for r in records}
+        for id, session in self.sessions.items():
+            if id not in visible and session.expire_control():
+                self._record_control(session, "expired")
+        return [self._session_view(record) for record in records]
 
     def session_get(self, id):
         record = self.store.get(id)
         if record["kind"] != "session":
             raise RemoteError("not_a_session", "This ID does not identify a session")
-        session = self.sessions.get(id)
+        return {**self._session_view(record), "cursor": self.store.size(id)}
+
+    def _session_view(self, record):
+        session = self.sessions.get(record["id"])
         if session:
             if session.expire_control():
                 self._record_control(session, "expired")
-            record = self.store.get(id)
+                record = self.store.get(record["id"])
         else:
             record.update(controller=None, control_state="unavailable", control_expires_at=None)
         return {**record, "controlled": bool(session and session.token),
-                "profile": session.redactor.structured(session.profile) if session else record.get("profile", {}),
-                "cursor": self.store.size(id)}
+                "profile": session.redactor.structured(session.profile) if session else record.get("profile", {})}
 
     def live_session(self, id):
         session = self.sessions.get(id)
@@ -644,7 +655,7 @@ class Manager:
         self.session_get(id)
         compiled = self.compile_session_pattern(pattern, timeout, regex)
         deadline = asyncio.get_running_loop().time() + timeout
-        cursor, window, captured = offset, "", ""
+        cursor, captured = offset, ""
         discarded = False
         gap = False
         while True:
@@ -653,13 +664,13 @@ class Manager:
             if chunk["gap"]:
                 # Never manufacture a match by joining opposite sides of a
                 # retention gap. The returned capture has the same guarantee.
-                window = captured = ""
+                captured = ""
                 gap = discarded = True
-            window = (window + chunk["data"])[-65536:]
-            captured += chunk["data"]
-            if len(captured) > 65536:
-                captured = captured[-65536:]
-                discarded = True
+            # Match across the page boundary before trimming the tail returned
+            # to the caller and retained as context for the next page.
+            window = captured + chunk["data"]
+            captured = window[-65536:]
+            discarded = discarded or len(captured) < len(window)
             try:
                 match = compiled.search(window, timeout=0.05)
             except TimeoutError as exc:

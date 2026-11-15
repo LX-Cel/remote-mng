@@ -9,6 +9,8 @@ import uuid
 
 from .errors import RemoteError, business_input_not_sent
 
+_OPERATION_KINDS = ("exec", "transfer", "job_reference", "session_step", "session_exec")
+
 
 class Store:
     def __init__(self, home):
@@ -21,6 +23,15 @@ class Store:
         self.db = sqlite3.connect(home / "state.sqlite3")
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, kind TEXT, data TEXT)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS records_kind ON records(kind)")
+        self.db.execute("""CREATE INDEX IF NOT EXISTS records_job_binding ON records(
+            json_extract(data,'$.target_generation'), json_extract(data,'$.target'), json_extract(data,'$.job_id')
+        ) WHERE kind='job_reference'""")
+        self.db.execute("""CREATE INDEX IF NOT EXISTS records_session_state
+            ON records(json_extract(data,'$.state')) WHERE kind='session'""")
+        self.db.execute("""CREATE INDEX IF NOT EXISTS records_check_kind_binding ON records(
+            kind, json_extract(data,'$.target'), json_extract(data,'$.target_generation'), json_extract(data,'$.target_config_fingerprint')
+        ) WHERE kind IN ('target_inspection','storage_health')""")
         for record in self.list():
             if record.get("state") in ("running", "pending", "open") or (
                     record.get("kind") == "helper_storage_plan" and record.get("state") == "applying"):
@@ -52,12 +63,38 @@ class Store:
             raise RemoteError("not_found", f"Unknown operation or session: {id}")
         return json.loads(row[0])
 
-    def list(self, kind=None):
+    def list(self, kind=None, *, limit=-1):
         if kind:
-            rows = self.db.execute("SELECT data FROM records WHERE kind=? ORDER BY rowid DESC", (kind,))
+            rows = self.db.execute("SELECT data FROM records WHERE kind=? ORDER BY rowid DESC LIMIT ?", (kind, limit))
         else:
-            rows = self.db.execute("SELECT data FROM records ORDER BY rowid DESC")
+            rows = self.db.execute("SELECT data FROM records ORDER BY rowid DESC LIMIT ?", (limit,))
         return [json.loads(row[0]) for row in rows]
+
+    def operation_records(self, limit=-1):
+        kinds = ",".join("?" for _ in _OPERATION_KINDS)
+        rows = self.db.execute(f"SELECT data FROM records WHERE kind IN ({kinds}) ORDER BY rowid DESC LIMIT ?",
+                               (*_OPERATION_KINDS, limit))
+        return [json.loads(row[0]) for row in rows]
+
+    def activity_counts(self):
+        kinds = ",".join("?" for _ in _OPERATION_KINDS)
+        row = self.db.execute(f"""SELECT
+            (SELECT count(*) FROM records WHERE kind IN ({kinds})),
+            (SELECT count(*) FROM records WHERE kind='session'),
+            (SELECT count(*) FROM records WHERE kind='session' AND json_extract(data,'$.state')='open')""",
+                              _OPERATION_KINDS).fetchone()
+        return dict(zip(("operations_total", "sessions_total", "active_sessions"), row))
+
+    def latest_target_checks(self, bindings):
+        rows = self.db.execute("""WITH types(kind) AS (VALUES('target_inspection'),('storage_health'))
+            SELECT json_extract(b.value,'$[0]'), types.kind, (
+                SELECT data FROM records r WHERE r.kind=types.kind AND r.kind IN ('target_inspection','storage_health')
+                  AND json_extract(r.data,'$.target')=json_extract(b.value,'$[0]')
+                  AND json_extract(r.data,'$.target_generation')=json_extract(b.value,'$[1]')
+                  AND json_extract(r.data,'$.target_config_fingerprint')=json_extract(b.value,'$[2]')
+                ORDER BY r.rowid DESC LIMIT 1
+            ) FROM json_each(?) b CROSS JOIN types""", (json.dumps(bindings),))
+        return {(target, kind): json.loads(data) for target, kind, data in rows if data is not None}
 
     def update(self, id, **fields):
         record = self.get(id)
