@@ -119,7 +119,8 @@ async def test_inflight_check_cannot_attach_to_changed_configuration(helper_cons
 async def test_inspection_is_bound_and_invalidated_with_helper_configuration(helper_console, monkeypatch):
     client, manager, _ = helper_console
     manager.config.put("lab", {"host": "fixture.invalid", "protocol": "telnet", "shell": "unknown"})
-    monkeypatch.setattr(manager, "target_check", AsyncMock(return_value={"connected": True}))
+    terminal = AsyncMock(conn=None, diagnostic=None, login_tail="CTP> ")
+    monkeypatch.setattr("remote_mng.transports.open_terminal", AsyncMock(return_value=terminal))
     report = await inspect_target(manager, "lab")
     response = await client.get("/ui/api/overview", headers=headers(client))
     target = (await response.json())["result"]["targets"][0]

@@ -47,7 +47,7 @@
             facts.append(node("p", title + "：" + value + " · " + source + previous, "small"));
           }
         }
-        if (!identities.length) facts.append(node("p", "身份尚未确认，可在此设备卡上测试连接。", "small"));
+        if (!identities.length) facts.append(node("p", "身份尚未确认，可在设备卡运行完整诊断。", "small"));
         if (env.conflict) {
           const names = (env.conflicting_fields || []).map(k => identityFields[k] || k).join("、");
           facts.append(node("p", "指定的方案与设备观测有冲突" + (names ? "（" + names + "）" : "") + "，请核对入口和固件。", "advice"));

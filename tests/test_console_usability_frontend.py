@@ -60,7 +60,7 @@ async function api(path,method='GET',params={}) {
    if(!params.dry_run){configState={...configState,revision:'rev-2',targets:[{name:params.name,config,authentication:{state:'ready',references:config.password_ref?[{reference:config.password_ref,available:true}]:[]}}]};result.revision='rev-2';}
    return result;
  }
- if(path.endsWith('/check'))return {connection:{connected:true},checks:[],checked_at:1};
+ if(path.endsWith('/connection-test'))return {connected:true};
  throw Error('Unexpected route '+path);
 }
 const dashboard={api,confirm:async()=>confirmValue,notice:value=>notices.push(value),hasToken:()=>true,refreshOverview:async()=>{}};
@@ -75,6 +75,7 @@ function findText(node,tag,text){if(node.tagName===tag&&node.textContent===text)
 async function flush(){for(let i=0;i<6;i++)await new Promise(setImmediate);}
 function load(){
   vm.runInNewContext(fs.readFileSync(ENVIRONMENT_PATH,'utf8'),context);
+  vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'inspections.js'),'utf8'),context);
   vm.runInNewContext(fs.readFileSync(SCRIPT_PATH,'utf8'),context);
 }
 async function submit(test=false){const button=$(test?'device-test-saved':'device-save');await $('device-form').fire('submit',{submitter:button});}
@@ -111,7 +112,7 @@ def test_environment_reads_locally_and_submits_selection_with_the_reviewed_bindi
  assert.deepEqual(changes.map(c=>c.method),['GET','POST']);
  assert.deepEqual(changes[1].params,{profile:'hi1712-openubmc',expected_target_generation:'old-generation',
    expected_target_config_fingerprint:'old-account'});
- assert(textTree(card).includes('有冲突（芯片）'));assert(!calls.some(c=>c.path.endsWith('/check')));
+ assert(textTree(card).includes('有冲突（芯片）'));assert(!calls.some(c=>c.path.endsWith('/connection-test')));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -295,13 +296,13 @@ def test_password_preview_cancel_and_save_test_only_connect_after_confirm():
  assert.equal($('device-password').value,'');
  assert(!textTree($('change-summary')).includes('PRIVATE_PASSWORD'));
  assert(!textTree($('change-preview')).includes('PRIVATE_PASSWORD'));
- assert.equal(calls.filter(c=>c.path.endsWith('/check')).length,0);
+ assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,0);
  assert.equal(calls.filter(c=>c.path==='admin/target.save'&&!c.params.dry_run).length,0);
  await $('change-cancel').click();
  assert.equal(configState.targets.length,0);
  $('device-password').value='PRIVATE_PASSWORD';await submit(true);await $('change-apply').click();
  const actions=calls.filter(c=>c.method==='POST');
- assert.deepEqual(actions.map(c=>c.path),['admin/target.save','admin/target.save','admin/target.save','targets/lab/check']);
+ assert.deepEqual(actions.map(c=>c.path),['admin/target.save','admin/target.save','admin/target.save','targets/lab/connection-test']);
  assert.equal(actions[1].params.dry_run,true);assert.equal(actions[2].params.dry_run,false);
  assert.equal(configState.targets[0].name,'lab');assert.equal($('device-editor-panel').hidden,true);
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -369,15 +370,15 @@ def test_late_connection_result_never_relabels_a_different_device_and_telnet_has
 (async()=>{
  configState.targets=['first','second'].map(name=>({name,config:{protocol:'telnet',host:name+'.test'},authentication:{state:'ready'}}));
  load();await flush();let firstResolve,secondResolve;
- customApi=path=>path==='targets/first/check'?new Promise(r=>{firstResolve=r;}):path==='targets/second/check'?new Promise(r=>{secondResolve=r;}):undefined;
+ customApi=path=>path==='targets/first/connection-test'?new Promise(r=>{firstResolve=r;}):path==='targets/second/connection-test'?new Promise((_,reject)=>{secondResolve=reject;}):undefined;
  const cards=$('device-list').children;
  const first=findText(cards[0],'button','测试连接').click();await flush();
  const second=findText(cards[1],'button','测试连接').click();await flush();
- firstResolve({connection:{connected:true},checks:[]});await first;
- assert(!textTree($('device-action-result')).includes('设备检查 · first'));
- secondResolve({connection:{connected:false},checks:[{name:'connection',state:'fail',message:'Connection could not be verified',diagnostic:{stage:'tcp'}}]});await second;
+ firstResolve({connected:true});await first;
+ assert(!textTree($('device-action-result')).includes('测试连接 · first'));
+ secondResolve(Object.assign(new Error('Connection could not be verified'),{code:'connection_failed',details:{diagnostic:{stage:'tcp'}}}));await second;
  const text=textTree($('device-action-result'));
- assert(text.includes('设备检查 · second'));assert(text.includes('网络连接未建立'));
+ assert(text.includes('测试连接 · second'));assert(text.includes('网络连接未建立'));
  assert(!findText($('device-action-result'),'button','核对服务器指纹'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -392,6 +393,130 @@ def test_hidden_or_locked_password_fields_are_cleared_and_accessible_toggle_trac
  $('device-auth').value='key';await $('device-auth').fire('change');assert.equal($('device-password').value,'');
  $('device-password').value='PRIVATE';await $('logout').click();assert.equal($('device-password').value,'');
  assert.equal($('device-editor-panel').hidden,true);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_login_returns_while_full_inspection_is_running_and_polling_resumes_without_restart():
+    run_node(r"""
+(async()=>{
+ const item={name:'lab',config:{protocol:'ssh',host:'lab.test'},target_generation:'g',target_config_fingerprint:'f'};
+ configState.targets=[item];
+ const stored=new Map();
+ context.sessionStorage={getItem:k=>stored.get(k),setItem:(k,v)=>stored.set(k,v)};
+ let tick, rid, finish;
+ context.setInterval=(fn,ms)=>{if(ms===700)tick=fn;};
+ const snap=state=>({target:'lab',request_id:rid,id:'inspect-1',binding_current:true,target_generation:'g',
+  target_config_fingerprint:'f',state,elapsed_ms:1300,stages:[{name:'connection',state:'pass',elapsed_ms:44},
+  {name:'environment',state:state==='running'?'running':'warning',elapsed_ms:1100},{name:'sftp',state:'not_checked',elapsed_ms:null}],
+  result:state==='succeeded'?{state:'needs_attention',checks:[]}:null});
+ customApi=(path,method,params)=>{
+  if(path==='targets/lab/inspections'){rid=params.request_id;return snap('running');}
+  if(path==='inspections/inspect-1')return new Promise(resolve=>{finish=resolve;});
+ };
+ load();await flush();await document.emit('rmg:navigate','devices');await flush();
+ await findText($('device-list'),'button','完整诊断').click();
+ assert(rid);assert(stored.get('rmg.inspection.lab').includes(rid));
+ const card=()=>$('device-list').children[0];
+ assert(textTree(card()).includes('终端登录 · 通过 · 44 ms'));
+ assert(textTree(card()).includes('Shell 与目标环境 · 检查中 · 1.1 s'));
+ await findText(card(),'button','测试连接').click();
+ assert.equal($('device-feedback').textContent,'lab 连接成功。');
+ for(const post of calls.filter(c=>c.method==='POST'&&c.path.startsWith('targets/lab/'))){
+  assert.equal(post.params.expected_target_generation,'g');assert.equal(post.params.expected_target_config_fingerprint,'f');
+ }
+ assert(textTree(card()).includes('上次登录测试'));assert(textTree(card()).includes('Shell 与目标环境 · 检查中'));
+ tick();tick();await flush();assert.equal(calls.filter(c=>c.path==='inspections/inspect-1').length,1);
+ await document.emit('rmg:navigate','tasks');await flush();
+ finish(snap('running'));await flush();tick();await flush();
+ assert.equal(calls.filter(c=>c.path==='inspections/inspect-1').length,1);
+ await document.emit('rmg:navigate','devices');await flush();finish(snap('succeeded'));await flush();
+ assert(textTree(card()).includes('已完成，有项目需要处理 · 1.3 s'));
+ assert(textTree(card()).includes('SFTP 文件通道 · 未检查'));
+ tick();await flush();assert.equal(calls.filter(c=>c.path==='inspections/inspect-1').length,2);
+ assert.equal(calls.filter(c=>c.path.endsWith('/inspections')&&c.method==='POST').length,1);
+ assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,1);
+ assert(!calls.some(c=>c.path.endsWith('/check')));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_unconfirmed_inspection_recovers_by_read_before_same_request_retry_and_rejects_stale_receipts():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'lab.test'},target_generation:'g',target_config_fingerprint:'f'}];
+ const attempts=[];let reads=0,tick;
+ context.setInterval=(fn,ms)=>{if(ms===700)tick=fn;};
+ customApi=(path,method,params)=>{
+  if(path==='targets/lab/inspections'){
+   attempts.push(params.request_id);
+   if(attempts.length===1)throw Error('disconnected');
+   return {id:'inspect-old',state:'succeeded',target:'lab',request_id:params.request_id,target_generation:'old',
+    target_config_fingerprint:'f',binding_current:false,result:{state:'ready',checks:[{message:'OLD REPORT'}]}};
+  }
+  if(path.startsWith('targets/lab/inspections/requests/')){
+   reads++;assert(path.endsWith('/'+attempts[0]));throw Object.assign(Error('unknown'),{code:'not_found'});
+  }
+ };
+ load();await flush();await document.emit('rmg:navigate','devices');await flush();
+ const list=$('device-list');await findText(list,'button','完整诊断').click();tick();await flush();
+ assert.equal(reads,0);await findText(list,'button','查询原诊断').click();
+ assert.equal(reads,1);assert.equal(attempts.length,1);
+ await findText(list,'button','以原请求重试').click();assert.equal(attempts.length,2);assert.equal(attempts[0],attempts[1]);
+ assert(textTree(list).includes('设备配置已变更'));assert(!textTree(list).includes('OLD REPORT'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_browser_reload_only_reads_saved_inspection_and_login_host_key_failure_keeps_its_action():
+    run_node(r"""
+(async()=>{
+ const target={name:'lab',config:{protocol:'ssh',host:'lab.test'},target_generation:'g',target_config_fingerprint:'f'};
+ configState.targets=[target];
+ context.sessionStorage={getItem:()=>JSON.stringify({binding:JSON.stringify(['g','f']),rid:'previous'}),setItem(){}};
+ customApi=path=>{
+  if(path==='targets/lab/inspections/requests/previous')return {id:'inspect-prev',target:'lab',request_id:'previous',
+   state:'unknown',elapsed_ms:152,stages:[{name:'connection',state:'unknown',elapsed_ms:null}]};
+  if(path==='targets/lab/connection-test')throw Object.assign(Error('Key unknown'),{code:'host_key_untrusted',
+   details:{diagnostic:{stage:'host_key',route:'jump'}}});
+ };
+ load();await flush();await document.emit('rmg:navigate','devices');await flush();
+ assert(textTree($('device-list')).includes('终端登录 · 结果待确认'));
+ await findText($('device-list'),'button','测试连接').click();
+ assert(findText($('device-action-result'),'button','核对服务器指纹'));
+ assert(textTree($('device-action-result')).includes('服务器身份尚未验证'));
+ assert(!calls.some(c=>c.path.endsWith('/inspections')&&c.method==='POST'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_direct_telnet_connection_and_inspection_from_replaced_overview_card():
+    run_node(r"""
+(async()=>{
+ const old={name:'lab',target_generation:'old',target_config_fingerprint:'f1'};
+ configState.targets=[{name:'lab',config:{protocol:'telnet',host:'new.test'},target_generation:'new',target_config_fingerprint:'f2'}];
+ load();await flush();await document.emit('rmg:test-target',old);await flush();
+ await document.emit('rmg:inspect-target',old);await flush();
+ assert($('device-feedback').textContent.includes('配置已变更'));
+ assert(!calls.some(c=>c.path.endsWith('/connection-test')||c.path.endsWith('/inspections')));
+ await findText($('device-list'),'button','测试连接').click();
+ assert(textTree($('device-action-result')).includes('Telnet 连接已建立。'));
+ assert(!textTree($('device-action-result')).includes('终端登录成功。'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_save_and_test_keeps_the_committed_binding_across_list_refresh():
+    run_node(r"""
+(async()=>{
+ customApi=(path,method,params)=>{
+  if(path!=='admin/target.save'||params.dry_run)return;
+  configState.targets=[{name:'lab',config:{protocol:'ssh',host:'replacement.test'},target_generation:'new',target_config_fingerprint:'f2'}];
+  return {name:'lab',dry_run:false,revision:'rev-2',target_generation:'old',target_config_fingerprint:'f1'};
+ };
+ load();await flush();await newDevice();$('device-password').value='fixture';await submit(true);await $('change-apply').click();
+ assert($('device-feedback').textContent.includes('配置已变更'));
+ assert(!calls.some(c=>c.path.endsWith('/connection-test')));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -463,13 +588,13 @@ def test_session_open_and_input_receipts_never_resend_new_requests():
 
 def test_saved_device_is_visible_after_conflicting_filters_and_has_one_success_notice():
     run_node(r"""
-(async()=>{load();await flush();$('device-search').value='old-telnet';$('device-protocol-filter').value='telnet';await newDevice();$('device-password').value='PRIVATE';await submit();assert.equal($('change-apply').textContent,'保存设备');assert($('change-description').textContent.includes('暂不连接'));await $('change-apply').click();assert.equal($('device-search').value,'');assert.equal($('device-protocol-filter').value,'all');assert(textTree($('device-list')).includes('lab'));assert.equal(document.activeElement.dataset.deviceName,'lab');assert.equal(notices.filter(value=>value==='已保存设备 lab。').length,1);assert.equal($('device-feedback').textContent,'');assert.equal(calls.filter(c=>c.path.endsWith('/check')).length,0);})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{load();await flush();$('device-search').value='old-telnet';$('device-protocol-filter').value='telnet';await newDevice();$('device-password').value='PRIVATE';await submit();assert.equal($('change-apply').textContent,'保存设备');assert($('change-description').textContent.includes('暂不连接'));await $('change-apply').click();assert.equal($('device-search').value,'');assert.equal($('device-protocol-filter').value,'all');assert(textTree($('device-list')).includes('lab'));assert.equal(document.activeElement.dataset.deviceName,'lab');assert.equal(notices.filter(value=>value==='已保存设备 lab。').length,1);assert.equal($('device-feedback').textContent,'');assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,0);})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
 def test_save_and_check_preview_names_connection_action_before_confirmation():
     run_node(r"""
-(async()=>{load();await flush();await newDevice();$('device-password').value='PRIVATE';await submit(true);assert.equal($('change-apply').textContent,'保存并测试连接');assert($('change-description').textContent.includes('测试此设备'));assert.equal(calls.filter(c=>c.path.endsWith('/check')).length,0);await $('change-apply').click();assert.equal(calls.filter(c=>c.path.endsWith('/check')).length,1);assert.equal(notices.filter(value=>value==='已保存设备 lab。').length,0);})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{load();await flush();await newDevice();$('device-password').value='PRIVATE';await submit(true);assert.equal($('change-apply').textContent,'保存并测试连接');assert($('change-description').textContent.includes('测试此设备'));assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,0);await $('change-apply').click();assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,1);assert.equal(notices.filter(value=>value==='已保存设备 lab。').length,0);})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
@@ -1076,7 +1201,7 @@ def test_new_telnet_defaults_to_direct_terminal_with_no_hidden_credentials_sent(
  assert.equal(request.password,undefined);assert.equal(request.remember_password,false);assert.equal(request.config.username,undefined);
  assert.equal(request.config.password_ref,undefined);assert.equal(request.config.password_env,undefined);assert.equal(request.config.login_flow,undefined);
  assert.deepEqual(request.config.login_steps,[]);assert(!JSON.stringify(request).includes('root'));assert(!JSON.stringify(request).includes('HIDDEN_SECRET'));
- assert(!calls.some(c=>c.path.startsWith('admin/vault.')||c.path.endsWith('/check')));
+ assert(!calls.some(c=>c.path.startsWith('admin/vault.')||c.path.endsWith('/connection-test')));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 

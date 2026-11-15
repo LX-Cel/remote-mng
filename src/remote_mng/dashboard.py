@@ -161,6 +161,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
                  "testing.js": "application/javascript",
                  "files.js": "application/javascript",
                  "monitor.js": "application/javascript", "environment.js": "application/javascript",
+                 "inspections.js": "application/javascript",
                  "style.css": "text/css"}
         if name not in types:
             raise web.HTTPNotFound()
@@ -359,7 +360,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         return result(await manager.dispatch(method, params))
 
     app.router.add_get("/ui/", static)
-    app.router.add_get("/ui/{asset:index.html|app.js|console.js|testing.js|files.js|monitor.js|environment.js|terminal-text.js|style.css}", static)
+    app.router.add_get("/ui/{asset:index.html|app.js|console.js|testing.js|files.js|monitor.js|environment.js|inspections.js|terminal-text.js|style.css}", static)
     app.router.add_get("/ui/api/overview", overview)
     app.router.add_get("/ui/api/update", update_state)
     app.router.add_post("/ui/api/update/check", update_check)

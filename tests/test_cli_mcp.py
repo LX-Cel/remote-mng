@@ -56,6 +56,10 @@ def test_global_options_work_at_each_command_level(argv):
 
 @pytest.mark.parametrize("argv,method,params", [
     (["target", "environment", "board"], "target.environment", {"target": "board"}),
+    (["target", "check", "board"], "target.check", {"target": "board"}),
+    (["target", "inspect-start", "board", "--request-id", "check-1", "--directory", "/tmp"],
+     "target.inspect.start", {"target": "board", "directory": "/tmp", "request_id": "check-1"}),
+    (["target", "inspect-get", "run-1"], "target.inspect.get", {"id": "run-1"}),
     (["target", "environment-set", "board", "--profile", "hi1712-openubmc", "--expected-generation", "g",
       "--expected-fingerprint", "f"], "target.environment.set", {"target": "board", "profile": "hi1712-openubmc",
       "expected_target_generation": "g", "expected_target_config_fingerprint": "f"}),

@@ -17,6 +17,7 @@ import shlex
 import socket
 import time
 import uuid
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable
 
@@ -31,6 +32,72 @@ from .connection_routes import diagnostic, enrich, proxy_socket
 COMMAND_OUTPUT_LIMIT = 16 * 1024 * 1024
 _CLOSE_TIMEOUT = 3
 _ABORT_TIMEOUT = 1
+
+
+class _DiagnosticSSH:
+    """One inspection owns its transport; each probe still owns its channel."""
+
+    def __init__(self, target):
+        self.target = target
+        self.task = asyncio.current_task()
+        self.connection = None
+
+    def accepts(self, target, file_channel):
+        if self.target.get("protocol", "ssh") != "ssh":
+            return False
+        if not file_channel:
+            return self.target == target
+        if any(cfg.get("login_steps") or cfg.get("login_flow") for cfg in (self.target, target)):
+            # A menu can switch machines or accounts after SSH authenticates.
+            return False
+        # Fail closed on future connection settings. _transfer_target drops
+        # empty login rules on explicit overrides and normalizes the protocol.
+        def endpoint(config):
+            return {**{k: v for k, v in config.items() if k not in ("login_steps", "login_flow")},
+                    "protocol": config.get("protocol", "ssh")}
+        return endpoint(self.target) == endpoint(target)
+
+
+_diagnostic = ContextVar("_diagnostic", default=None)
+
+
+def in_diagnostic_scope():
+    scope = _diagnostic.get()
+    # ContextVars propagate to child tasks, which must own their own transports.
+    return scope is not None and scope.task is asyncio.current_task()
+
+
+@contextlib.asynccontextmanager
+async def diagnostic_ssh(target):
+    scope = _DiagnosticSSH(target)
+    token = _diagnostic.set(scope)
+    try:
+        yield
+    finally:
+        _diagnostic.reset(token)
+        if scope.connection is not None:
+            await _close_ssh(scope.connection)
+
+
+async def _acquire_ssh(target, *, file_channel=False):
+    scope = _diagnostic.get()
+    if in_diagnostic_scope() and scope.accepts(target, file_channel):
+        if scope.connection is None:
+            scope.connection = await connect_ssh(target)
+        # Even a dropped connection remains bound to this inspection. A failed
+        # channel must not reconnect and replay a command under new credentials.
+        return scope.connection, True
+    return await connect_ssh(target), False
+
+
+@contextlib.asynccontextmanager
+async def ssh_connection(target, *, file_channel=False):
+    conn, borrowed = await _acquire_ssh(target, file_channel=file_channel)
+    try:
+        yield conn
+    finally:
+        if not borrowed:
+            await _close_ssh(conn)
 
 
 def _output_limit() -> RemoteError:
@@ -139,6 +206,11 @@ async def _close_ssh(conn: asyncssh.SSHClientConnection):
     return result
 
 
+async def _close_ssh_channel(process):
+    process.close()
+    return await _await_connection_closed(process.wait_closed, process.channel.abort, "ssh_channel")
+
+
 async def connect_ssh(target: dict[str, Any], *, _route="target") -> asyncssh.SSHClientConnection:
     """Connect with explicit, strict known-hosts verification and a bounded timeout."""
     known_hosts = target.get("known_hosts")
@@ -218,10 +290,11 @@ class Terminal:
     """An owned terminal connection. EOF is the only reason read returns empty."""
 
     def __init__(self, reader: Any, writer: Any, *, conn: Any = None, process: Any = None,
-                 byte_encoding: str | None = None):
+                 byte_encoding: str | None = None, borrowed_ssh: bool = False):
         self.reader = reader
         self.writer = writer
         self.conn = conn
+        self._borrowed_ssh = borrowed_ssh
         self.process = process
         self.initial_output = ""
         self.login_ready = False
@@ -329,7 +402,9 @@ class Terminal:
             if self._closed:
                 return self.close_result
             self._capture_bytes(b"", final=True)
-            if self.conn is not None:
+            if self._borrowed_ssh:
+                result = await _close_ssh_channel(self.process)
+            elif self.conn is not None:
                 result = await _close_ssh(self.conn)
             else:
                 self._remember_telnet_transport()
@@ -424,7 +499,7 @@ async def open_terminal(target: dict[str, Any], command: str | None = None, *, c
     routed_login = bool(target.get("login_steps") or target.get("login_flow"))
     try:
         if target.get("protocol", "ssh") == "ssh":
-            conn = await connect_ssh(target)
+            conn, borrowed = await _acquire_ssh(target)
             phase = "terminal"
             async with asyncio.timeout(float(target.get("connect_timeout", 15))):
                 process = await conn.create_process(
@@ -433,7 +508,7 @@ async def open_terminal(target: dict[str, Any], command: str | None = None, *, c
                     stderr=asyncssh.STDOUT,
                     **({"encoding": None} if capture_bytes else {}),
                 )
-            terminal = Terminal(process.stdout, process.stdin, conn=conn, process=process,
+            terminal = Terminal(process.stdout, process.stdin, conn=conn, process=process, borrowed_ssh=borrowed,
                                 byte_encoding=target.get("encoding", "utf-8") if capture_bytes else None)
         elif target["protocol"] == "telnet":
             async with asyncio.timeout(float(target.get("connect_timeout", 15))):
@@ -459,7 +534,7 @@ async def open_terminal(target: dict[str, Any], command: str | None = None, *, c
     except BaseException as exc:
         if terminal is not None:
             await terminal.close()
-        elif conn is not None:
+        elif conn is not None and not borrowed:
             await _close_ssh(conn)
         if isinstance(exc, (OSError, asyncssh.Error, TimeoutError, UnicodeError)):
             raise _error(exc, "Terminal connection", stage=phase, unknown=command is not None and phase in ("terminal", "command")) from None
@@ -628,7 +703,8 @@ async def run_command(target: dict[str, Any], command: str, timeout: float = 30,
             raise _error(exc, "Command", unknown=True) from None
         finally:
             await terminal.close()
-    conn = await connect_ssh(target)
+    conn, borrowed = await _acquire_ssh(target)
+    process = None
     try:
         async with asyncio.timeout(timeout):
             process = await conn.create_process(command)
@@ -674,7 +750,10 @@ async def run_command(target: dict[str, Any], command: str, timeout: float = 30,
     except (TimeoutError, OSError, asyncssh.Error, UnicodeError) as exc:
         raise _error(exc, "Command", unknown=True) from None
     finally:
-        await _close_ssh(conn)
+        if not borrowed:
+            await _close_ssh(conn)
+        elif process is not None:
+            await _close_ssh_channel(process)
 
 
 def _transfer_target(target: dict[str, Any]) -> dict[str, Any]:

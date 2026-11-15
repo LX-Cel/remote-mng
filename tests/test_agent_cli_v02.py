@@ -43,9 +43,9 @@ async def test_target_inspection_reports_failure_and_never_copies_credential(tmp
     manager = Manager(tmp_path)
     monkeypatch.setenv("RMG_TEST_DIAGNOSTIC", "super-private-sample")
     manager.config.put("board", {"host": "example.invalid", "password_env": "RMG_TEST_DIAGNOSTIC"})
-    async def failed(target):
+    async def failed(target, cfg, resources, *, need_terminal):
         raise RemoteError("authentication_failed", "super-private-sample")
-    monkeypatch.setattr(manager, "target_check", failed)
+    monkeypatch.setattr(manager, "open_check_connection", failed)
     try:
         report = await inspect_target(manager, "board")
         assert report["state"] == "needs_attention"

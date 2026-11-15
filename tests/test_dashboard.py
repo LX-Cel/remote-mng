@@ -210,6 +210,53 @@ async def test_task_identifiers_support_colons(dashboard):
     assert manager.taskbook.calls == [("get", "build:2026-09", False), ("get", "build:2026-09", True)]
 
 
+async def test_login_and_progress_use_separate_scoped_methods_and_safe_results(dashboard):
+    from remote_mng.inspection_runs import inspection_run_id
+
+    client, manager = dashboard
+    target, request_id = "设备-one", "ui-1"
+    run_id = inspection_run_id(target, request_id)
+
+    async def dispatch(method, params):
+        manager.calls.append((method, params))
+        if method == "target.check":
+            return {"connected": True, "token": "PRIVATE"}
+        return {"id": run_id, "target": target, "request_id": request_id, "state": "succeeded",
+                "parameters_hash": "PRIVATE", "binding_current": True, "elapsed_ms": 120,
+                "stages": [{"name": "connection", "state": "pass", "elapsed_ms": 80, "stdout": "PRIVATE"}],
+                "result": {"state": "ready", "password": "PRIVATE", "environment": {
+                    "platform": {"value": "openUBMC", "source": "device", "extra": "PRIVATE"},
+                    "raw": "PRIVATE"}}}
+
+    manager.dispatch = dispatch
+    base = "/ui/api/targets/" + target
+    login = await client.post(base + "/connection-test", headers=same_origin(client))
+    assert (await login.json())["result"] == {"connected": True}
+    assert manager.calls == [("target.check", {"target": target})]
+    submitted = await client.post(base + "/inspections", json={"request_id": request_id}, headers=same_origin(client))
+    for res in (submitted, await client.get("/ui/api/inspections/" + run_id, headers=auth(client)),
+                await client.get(base + "/inspections/requests/" + request_id, headers=auth(client))):
+        assert res.status == 200
+        assert "PRIVATE" not in await res.text()
+        result = (await res.json())["result"]
+        assert result["binding_current"] and result["stages"][0]["elapsed_ms"] == 80
+        assert result["result"]["environment"] == {"platform": {"value": "openUBMC", "source": "device"}}
+    assert manager.calls[1:] == [("target.inspect.start", {"target": target, "request_id": request_id}),
+                                 ("target.inspect.get", {"id": run_id}), ("target.inspect.get", {"id": run_id})]
+    binding = {"expected_target_generation": "g", "expected_target_config_fingerprint": "f"}
+    assert (await client.post(base + "/connection-test", json=binding, headers=same_origin(client))).status == 200
+    assert (await client.post(base + "/inspections", json={**binding, "request_id": "ui-2"},
+                              headers=same_origin(client))).status == 200
+    assert manager.calls[4:] == [("target.check", {"target": target, **binding}),
+                                 ("target.inspect.start", {"target": target, "request_id": "ui-2", **binding})]
+    for path, body in (("/connection-test", {"command": "x"}), ("/connection-test?a=b", {}),
+                       ("/connection-test", {"expected_target_generation": "g"}),
+                       ("/inspections", {"request_id": "r", "expected_target_config_fingerprint": None}),
+                       ("/inspections", {}), ("/inspections", {"request_id": "x", "directory": "/tmp"})):
+        assert (await client.post(base + path, json=body, headers=same_origin(client))).status == 400
+    assert len(manager.calls) == 6
+
+
 @pytest.mark.parametrize("query,method,params", [
     ("kind=operation&id=op-1&offset=10&limit=42&stream=stderr", "operation.logs",
      {"id": "op-1", "offset": 10, "limit": 42, "stream": "stderr"}),

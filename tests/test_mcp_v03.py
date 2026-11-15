@@ -9,6 +9,10 @@ from test_cli_mcp import fake_client  # noqa: F401
 @pytest.mark.parametrize("tool,arguments,method,expected", [
     ("target_environment", {"target": "board"}, "target.environment", {"target": "board"}),
     ("target_inspect", {"target": "board"}, "target.inspect", {"target": "board", "directory": None}),
+    ("target_check", {"target": "board"}, "target.check", {"target": "board"}),
+    ("target_inspect_start", {"target": "board", "request_id": "d1"}, "target.inspect.start",
+     {"target": "board", "directory": None, "request_id": "d1"}),
+    ("target_inspect_get", {"id": "run1"}, "target.inspect.get", {"id": "run1"}),
     ("target_environment_set", {"target": "b", "profile": "auto", "expected_target_generation": "g",
                                 "expected_target_config_fingerprint": "f"}, "target.environment.set",
      {"target": "b", "profile": "auto", "expected_target_generation": "g", "expected_target_config_fingerprint": "f"}),
@@ -57,7 +61,7 @@ async def test_mcp_publishes_running_version_and_safe_annotations(fake_client): 
     assert server.version == __version__
     tools = {tool.name: tool for tool in await server.list_tools()}
     for name in ("session_exec_get", "session_prepare_get", "target_environment", "target_inspect",
-                 "helper_health", "target_snapshot", "file_list"):
+                 "target_check", "target_inspect_start", "target_inspect_get", "helper_health", "target_snapshot", "file_list"):
         assert tools[name].annotations.read_only_hint
     for name in ("session_shell_enable", "session_exec", "session_interrupt", "session_prepare", "target_environment_set",
                  "helper_cleanup", "target_patch"):

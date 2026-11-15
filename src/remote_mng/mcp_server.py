@@ -299,7 +299,7 @@ def create_server(home: str | Path | None = None) -> Any:
 
     @server.tool(annotations=read_only)
     async def target_check(target: str) -> dict[str, Any]:
-        """Check connection and available target capabilities; errors are not proof of job failure."""
+        """Test the configured SSH or Telnet login only. For capabilities and timings, use target_inspect_start."""
         return await rpc("target.check", {"target": target})
 
     @server.tool(annotations=read_only)
@@ -311,6 +311,16 @@ def create_server(home: str | Path | None = None) -> Any:
     async def target_inspect(target: str, directory: str | None = None) -> dict[str, Any]:
         """Actively inspect the configured target's read-only capabilities and environment evidence."""
         return await rpc("target.inspect", {"target": target, "directory": directory})
+
+    @server.tool(annotations=read_only)
+    async def target_inspect_start(target: str, request_id: str, directory: str | None = None) -> dict[str, Any]:
+        """Start full diagnostics. Keep the returned ID for progress. Retry a lost start reply with the same arguments."""
+        return await rpc("target.inspect.start", {"target": target, "request_id": request_id, "directory": directory})
+
+    @server.tool(annotations=read_only)
+    async def target_inspect_get(id: str) -> dict[str, Any]:
+        """Read the original diagnostic's stage states, timings and final report without opening a connection."""
+        return await rpc("target.inspect.get", {"id": id})
 
     @server.tool(annotations=mutate)
     async def target_environment_set(target: str, profile: str, expected_target_generation: str,

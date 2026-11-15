@@ -51,7 +51,8 @@ async def test_old_daemon_blocks_mutations_but_allows_status_and_stop(tmp_path, 
 async def test_unknown_terminal_capability_never_receives_shell_probe(tmp_path, monkeypatch):
     manager = Manager(tmp_path)
     manager.config.put("menu", {"host": "example.invalid", "protocol": "telnet", "shell": "unknown"})
-    monkeypatch.setattr(manager, "target_check", AsyncMock(return_value={"connected": True, "protocol": "telnet"}))
+    menu = AsyncMock(conn=None, diagnostic=None, login_tail="CTP> ")
+    monkeypatch.setattr("remote_mng.transports.open_terminal", AsyncMock(return_value=menu))
     command = AsyncMock(side_effect=AssertionError("Do not send shell text to a menu"))
     monkeypatch.setattr("remote_mng.diagnostics.transports.run_command", command)
     try:
@@ -69,7 +70,7 @@ async def test_unknown_terminal_capability_never_receives_shell_probe(tmp_path, 
 async def test_missing_remote_exit_never_confirms_probe_success(tmp_path, monkeypatch):
     manager = Manager(tmp_path)
     manager.config.put("board", {"host": "example.invalid", "shell": "posix"})
-    monkeypatch.setattr(manager, "target_check", AsyncMock(return_value={"connected": True, "protocol": "ssh"}))
+    monkeypatch.setattr(manager, "open_check_connection", AsyncMock(return_value=({"connected": True, "protocol": "ssh"}, None)))
     monkeypatch.setattr("remote_mng.jobs.run_command", AsyncMock(return_value={
         "exit_code": None, "stdout": "shell\tposix\nlinux\tyes\ndirectory\twritable\n",
         "stderr": "", "outcome": "unknown",
@@ -102,7 +103,7 @@ async def test_missing_remote_exit_never_confirms_probe_success(tmp_path, monkey
 async def test_job_readiness_requires_current_storage_capabilities(tmp_path, monkeypatch, capabilities, health_error, ready):
     manager = Manager(tmp_path)
     manager.config.put("board", {"host": "example.invalid", "protocol": "telnet", "shell": "posix"})
-    monkeypatch.setattr(manager, "target_check", AsyncMock(return_value={"connected": True, "protocol": "telnet"}))
+    monkeypatch.setattr(manager, "open_check_connection", AsyncMock(return_value=({"connected": True, "protocol": "telnet"}, None)))
     monkeypatch.setattr("remote_mng.diagnostics.JobClient.environment", AsyncMock(return_value={
         "shell": "posix", "linux": True, "helper_present": True,
         "helper_directory_writable": True, "missing_tools": [],

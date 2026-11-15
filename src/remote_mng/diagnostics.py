@@ -1,6 +1,8 @@
 """Explicit, read-only capability checks with actionable, credential-free results."""
 from __future__ import annotations
 
+import asyncio
+from contextlib import AsyncExitStack
 import os
 from pathlib import Path
 import time
@@ -8,10 +10,11 @@ import time
 from . import __version__, transports
 from .errors import RemoteError
 from .jobs import JobClient
+from .inspection_runs import InspectionTiming, validate_directory
 from .skill_install import skill_status
 from .redact import Redactor, target_secrets
 from .credentials import authentication
-from .target_environment import declared_profile, environment_report, get_environment, inspection_id
+from .target_environment import declared_profile, environment_report, get_environment, inspect_terminal_entry, inspection_id
 
 
 def check(name, state, message, advice=None, **details):
@@ -56,12 +59,7 @@ async def local_doctor(home=None, claude_dir=None):
             "checked_at": time.time(), "home": str(root), "checks": checks, "remote_checked": False}
 
 
-async def inspect_target(manager, target, directory=None):
-    binding = manager.target_check_binding(target)
-    declared = declared_profile(manager, binding)
-    cfg = manager.config.target(target, "check")
-    redactor = Redactor(target_secrets(cfg))
-    checks = []
+def _credential_checks(cfg, checks):
     for reference in authentication(cfg)["references"]:
         if reference.get("storage") == "persistent":
             checks.append(check("saved_credential_" + reference["field"],
@@ -97,18 +95,16 @@ async def inspect_target(manager, target, directory=None):
             checks.append(check(f"key_file_{index}", "pass" if present else "fail",
                                 "Private-key file exists" if present else "Private-key file is missing",
                                 None if present else "Correct the configured client_keys path."))
-    connection = {"connected": None}
-    observed = {}
-    management = cfg.get("shell") not in ("posix", "auto") or declared == "ibmc-cli"
+
+
+async def _connection(manager, target, cfg, need_entry, resources, redactor, checks):
+    terminal = None
     try:
-        if management or cfg.get("shell") == "auto":
-            connection = await manager.target_check(target, inspect_management=True)
-            shell_candidate = connection.pop("shell_candidate", False)
-            management = management or not shell_candidate
-        else:
-            connection = await manager.target_check(target)
-        observed = connection.pop("management_environment", {})
-        checks.append(check("connection", "pass", "Authenticated connection succeeded"))
+        connection, terminal = await manager.open_check_connection(target, cfg, resources, need_terminal=need_entry)
+        message = ("SSH authentication succeeded" if cfg["protocol"] == "ssh" else
+                   "Configured terminal login flow completed" if cfg.get("login_steps") or cfg.get("login_flow")
+                   else "Telnet connection opened")
+        checks.append(check("connection", "pass", message))
     except Exception as exc:
         code = exc.code if isinstance(exc, RemoteError) else "connection_failed"
         failure = exc.as_dict() if isinstance(exc, RemoteError) else transports._error(exc, "Connection", stage="tcp").as_dict()
@@ -117,80 +113,156 @@ async def inspect_target(manager, target, directory=None):
         checks.append(check("connection", "fail", "Connection could not be verified",
                             "Check the recorded failure stage and recovery actions before retrying.", code=code,
                             diagnostic=failure.get("details", {}).get("diagnostic")))
-    if connection.get("connected"):
-        if not management:
-            helper = JobClient(cfg)
-            if directory is not None:
-                if not isinstance(directory, str) or not directory.startswith("/") or any(c in directory for c in "\0\r\n"):
-                    raise RemoteError("invalid_directory", "Inspection directory must be an absolute POSIX path")
+    return connection, terminal
+
+
+async def _identify_entry(terminal, timeout, checks):
+    try:
+        observed, shell_candidate = await inspect_terminal_entry(terminal, timeout)
+    except Exception as exc:
+        # Login is already confirmed. An unreadable entry cannot authorize a
+        # shell probe, and a separate file endpoint can still be inspected.
+        code = exc.code if isinstance(exc, RemoteError) else "entry_probe_failed"
+        checks.append(check("terminal_entry", "warning", "Terminal entry inspection failed", code=code))
+        return {}, False
+    if observed:
+        checks.append(check("terminal_entry", "pass", "BMC management entry observed"))
+        if "firmware" not in observed:
+            checks.append(check("management_version", "unknown", "Firmware version could not be confirmed"))
+    elif not shell_candidate:
+        checks.append(check("terminal_entry", "unknown", "Terminal entry could not be identified"))
+    return observed, shell_candidate
+
+
+async def _environment(helper, directory, checks):
+    try:
+        result = await helper.environment(directory)
+        observed = result.get("environment_observations", {})
+        missing = result["missing_tools"]
+        shell_ok = result.get("shell") == "posix"
+        checks.append(check("posix_shell", "pass" if shell_ok else "fail", "Shell probe completed" if shell_ok else "Configured POSIX shell could not be confirmed"))
+        capable = shell_ok and result.get("linux") is True and not missing
+        checks.append(check("job_dependencies", "pass" if capable else "warning", "Linux helper prerequisites checked",
+                            None if capable else "Durable jobs require Linux /proc and the missing shell tools.",
+                            missing_tools=missing, runtime_mode=result.get("runtime_mode"), busybox_path=result.get("busybox_path")))
+        checks.append(check("helper_directory", "pass" if result.get("helper_directory_writable") else "not_checked",
+                            "Existing helper directory write access checked; no files were created",
+                            resolved_helper_dir=result.get("resolved_helper_dir")))
+        if directory:
+            writable = result.get("directory") == "writable"
+            checks.append(check("directory", "pass" if writable else "fail", "Directory exists and is writable" if writable else "Directory is missing or not writable",
+                                None if writable else "Review the deployment directory and remote account permissions.", directory=directory))
+        return result, observed
+    except RemoteError as exc:
+        observed = exc.details.get("environment_observations", {})
+        checks.append(check("posix_shell" if exc.code == "helper_shell_required" else "shell_probe", "fail",
+                            "Capability probe could not be completed",
+                            exc.details.get("advice", "Inspect target shell compatibility and connection stability."),
+                            code=exc.code, error=exc.as_dict()))
+        checks.append(check("helper", "warning", exc.message,
+                            exc.details.get("advice", "Resolve the environment issue before installing or querying Helper."),
+                            code=exc.code, error=exc.as_dict()))
+        return {}, observed
+
+
+async def _helper_checks(helper, environment, cfg, checks, timing):
+    probe = None
+    supported = False
+    with timing.measure("helper", checks):
+        if environment.get("helper_present"):
             try:
-                result = await helper.environment(directory)
-                observed = result.get("environment_observations", {})
-                missing = result["missing_tools"]
-                shell_ok = result.get("shell") == "posix"
-                checks.append(check("posix_shell", "pass" if shell_ok else "fail", "Shell probe completed" if shell_ok else "Configured POSIX shell could not be confirmed"))
-                capable = shell_ok and result.get("linux") is True and not missing
-                checks.append(check("job_dependencies", "pass" if capable else "warning", "Linux helper prerequisites checked",
-                                    None if capable else "Durable jobs require Linux /proc and the missing shell tools.",
-                                    missing_tools=missing, runtime_mode=result.get("runtime_mode"), busybox_path=result.get("busybox_path")))
-                if result.get("helper_present"):
-                    try:
-                        probe = await helper.inspect()
-                        supported = probe.get("protocol") == 1 and probe.get("supported") is True
-                        checks.append(check("helper", "pass" if supported else "warning", "Installed helper protocol checked",
-                                            None if supported else "Install the helper supplied with this tool.", protocol=probe.get("protocol")))
-                        if supported and probe.get("storage_protocol") == 1 and probe.get("log_rotation") is True:
-                            health = await helper.health()
-                            free = health.get("free_bytes")
-                            enough = isinstance(free, int) and free >= cfg.get("helper_min_free_bytes", 8 * 1024 * 1024)
-                            checks.append(check("helper_storage", "pass" if enough else "warning", "Remote helper storage inspected",
-                                                None if enough else "Inspect terminal jobs and preview explicit cleanup; preserve active and unknown jobs.", **health))
-                        else:
-                            checks.append(check("helper_storage", "warning", "Installed helper does not support the current storage protocol and log rotation",
-                                                "Existing jobs remain queryable; install the bundled helper before submitting new jobs."))
-                    except RemoteError as exc:
-                        checks.append(check("helper", "warning", "Installed helper could not confirm support",
-                                            exc.details.get("advice", "Review target capabilities before reinstalling the helper."),
-                                            code=exc.code, error=exc.as_dict()))
-                else:
-                    checks.append(check("helper", "warning", "Durable-job helper is not installed", "Use rmg helper install TARGET when durable jobs are needed."))
-                checks.append(check("helper_directory", "pass" if result.get("helper_directory_writable") else "not_checked",
-                                    "Existing helper directory write access checked; no files were created",
-                                    resolved_helper_dir=result.get("resolved_helper_dir")))
-                if directory:
-                    writable = result.get("directory") == "writable"
-                    checks.append(check("directory", "pass" if writable else "fail", "Directory exists and is writable" if writable else "Directory is missing or not writable",
-                                        None if writable else "Review the deployment directory and remote account permissions.", directory=directory))
+                probe = await helper.inspect()
+                supported = probe.get("protocol") == 1 and probe.get("supported") is True
+                checks.append(check("helper", "pass" if supported else "warning", "Installed helper protocol checked",
+                                    None if supported else "Install the helper supplied with this tool.", protocol=probe.get("protocol")))
             except RemoteError as exc:
-                observed = exc.details.get("environment_observations", observed)
-                checks.append(check("posix_shell" if exc.code == "helper_shell_required" else "shell_probe", "fail",
-                                    "Capability probe could not be completed",
-                                    exc.details.get("advice", "Inspect target shell compatibility and connection stability."),
-                                    code=exc.code, error=exc.as_dict()))
-                checks.append(check("helper", "warning", exc.message,
-                                    exc.details.get("advice", "Resolve the environment issue before installing or querying Helper."),
+                checks.append(check("helper", "warning", "Installed helper could not confirm support",
+                                    exc.details.get("advice", "Review target capabilities before reinstalling the helper."),
                                     code=exc.code, error=exc.as_dict()))
         else:
-            checks.append(check("posix_shell", "not_checked", "No POSIX shell candidate was selected; no shell commands were sent"))
-            checks.append(check("helper", "not_checked", "Helper requires a confirmed POSIX terminal",
-                                "Use an authorized POSIX shell endpoint for durable jobs.", code="helper_shell_required"))
-        if cfg["protocol"] == "ssh" or cfg.get("transfer"):
-            conn = None
+            checks.append(check("helper", "warning", "Durable-job helper is not installed",
+                                "Use rmg helper install TARGET when durable jobs are needed."))
+    if supported and probe.get("storage_protocol") == 1 and probe.get("log_rotation") is True:
+        with timing.measure("helper_storage", checks):
+            try:
+                health = await helper.health()
+                free = health.get("free_bytes")
+                enough = isinstance(free, int) and free >= cfg.get("helper_min_free_bytes", 8 * 1024 * 1024)
+                checks.append(check("helper_storage", "pass" if enough else "warning", "Remote helper storage inspected",
+                                    None if enough else "Inspect terminal jobs and preview explicit cleanup; preserve active and unknown jobs.", **health))
+            except RemoteError as exc:
+                checks.append(check("helper_storage", "warning", "Remote helper storage could not be inspected",
+                                    exc.details.get("advice", "Review the helper and its storage before submitting jobs."),
+                                    code=exc.code, error=exc.as_dict()))
+    else:
+        if probe is not None:
+            checks.append(check("helper_storage", "warning", "Installed helper does not support the current storage protocol and log rotation",
+                                "Existing jobs remain queryable; install the bundled helper before submitting new jobs."))
+        timing.skip("helper_storage")
+
+
+async def _inspect_sftp(cfg, checks, timing):
+    if cfg["protocol"] == "ssh" or cfg.get("transfer"):
+        with timing.measure("sftp", checks):
             try:
                 transfer_cfg = transports._transfer_target(cfg)
-                conn = await transports.connect_ssh(transfer_cfg)
-                async with conn.start_sftp_client():
+                async with transports.ssh_connection(transfer_cfg, file_channel=True) as conn:
+                    async with asyncio.timeout(transfer_cfg.get("connect_timeout", 15)):
+                        async with conn.start_sftp_client():
+                            pass
                     checks.append(check("sftp", "pass", "SFTP subsystem opened; no file was written"))
             except Exception as exc:
                 error = exc if isinstance(exc, RemoteError) else transports._error(exc, "SFTP channel", stage="sftp")
-                checks.append(check("sftp", "warning", "SFTP could not be verified", "Check the independent file-transfer endpoint; a menu shell does not establish an SFTP destination.",
+                checks.append(check("sftp", "warning", "SFTP could not be verified",
+                                    "Check the independent file-transfer endpoint; a menu shell does not establish an SFTP destination.",
                                     code=error.code, diagnostic=error.details.get("diagnostic")))
-            finally:
-                if conn:
-                    await transports._close_ssh(conn)
-        else:
-            checks.append(check("sftp", "not_checked", "No SSH file-transfer endpoint is configured"))
-        checks.append(check("scp", "not_checked", "Legacy SCP transfer was not exercised by this read-only check"))
+    else:
+        checks.append(check("sftp", "not_checked", "No SSH file-transfer endpoint is configured"))
+        timing.skip("sftp")
+    checks.append(check("scp", "not_checked", "Legacy SCP transfer was not exercised by this read-only check"))
+
+
+async def inspect_target(manager, target, directory=None, *, timing=None, expected_binding=None, expected_profile=None):
+    validate_directory(directory)
+    with manager.config.lock:
+        binding = manager.target_check_binding(target)
+        declared = declared_profile(manager, binding)
+        if expected_binding is not None and (binding != expected_binding or declared != expected_profile):
+            raise RemoteError("target_binding_changed", "The target changed before inspection started")
+        cfg = manager.config.target(target, "check")
+    redactor = Redactor(target_secrets(cfg))
+    checks = []
+    timing = timing or InspectionTiming()
+    observed = {}
+    with timing.measure("credentials", checks):
+        _credential_checks(cfg, checks)
+    async with transports.diagnostic_ssh(cfg):
+        management = cfg.get("shell") not in ("posix", "auto") or declared == "ibmc-cli"
+        need_entry = management or cfg.get("shell") == "auto"
+        environment = {}
+        async with AsyncExitStack() as resources:
+            with timing.measure("connection", checks):
+                connection, terminal = await _connection(manager, target, cfg, need_entry, resources, redactor, checks)
+            if connection.get("connected"):
+                with timing.measure("environment", checks):
+                    if need_entry and terminal is not None:
+                        observed, shell_candidate = await _identify_entry(terminal, cfg["connect_timeout"], checks)
+                        management = management or not shell_candidate
+                    if terminal is not None:
+                        await resources.aclose()
+                    if management:
+                        checks.append(check("posix_shell", "not_checked", "No POSIX shell candidate was selected; no shell commands were sent"))
+                        checks.append(check("helper", "not_checked", "Helper requires a confirmed POSIX terminal",
+                                            "Use an authorized POSIX shell endpoint for durable jobs.", code="helper_shell_required"))
+                    else:
+                        helper = JobClient(cfg)
+                        environment, observed = await _environment(helper, directory, checks)
+        if connection.get("connected"):
+            if environment:
+                await _helper_checks(helper, environment, cfg, checks, timing)
+            else:
+                timing.skip("helper", "helper_storage")
+            await _inspect_sftp(cfg, checks, timing)
     state = "needs_attention" if any(c["state"] in {"fail", "warning"} for c in checks) else "ready"
     result = {"target": target, **binding, "state": state, "checked_at": time.time(), "connection": connection,
               "checks": checks, "scope": "read_only_probe", "shell_declared": cfg.get("shell"),
@@ -206,6 +278,7 @@ async def inspect_target(manager, target, directory=None):
         for fact in observed.values():
             fact["value"] = redactor.structured(fact["value"])
         previous = get_environment(manager, target)["environment"] if declared != "auto" else None
+        result.update(timing.finish())
         result["environment"] = environment_report(observed, declared, cfg["protocol"], result["checked_at"], previous)
         key = inspection_id(target, binding["target_generation"])
         manager.store.put({"id": key, "kind": "target_inspection", **result})

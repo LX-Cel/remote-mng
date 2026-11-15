@@ -216,6 +216,51 @@ def install_console_api(app, manager):
     app.router.add_get("/ui/api/targets/{name}/environment", environment)
     app.router.add_post("/ui/api/targets/{name}/environment", environment)
 
+    binding_fields = {"expected_target_generation", "expected_target_config_fingerprint"}
+
+    def reviewed_binding(params):
+        values = {key: params[key] for key in binding_fields if key in params}
+        if values and (values.keys() != binding_fields or any(not isinstance(v, str) or not v for v in values.values())):
+            raise RemoteError("invalid_params", "Provide both parts of the reviewed target binding")
+        return values
+
+    async def connection_test(request):
+        if request.query:
+            raise RemoteError("invalid_params", "Connection tests do not accept query parameters")
+        target = _name(request.match_info["name"])
+        expected = reviewed_binding(await _body(request, binding_fields))
+        return response(await manager.dispatch("target.check", {"target": target, **expected}))
+
+    async def inspection(request):
+        if request.query:
+            raise RemoteError("invalid_params", "Inspection endpoints do not accept query parameters")
+        if request.method == "POST":
+            params = await _body(request, {"request_id"} | binding_fields)
+            value = await manager.dispatch("target.inspect.start", {"target": _name(request.match_info["name"]),
+                                           "request_id": _name(params.get("request_id"), task=True), **reviewed_binding(params)})
+        else:
+            if "request_id" in request.match_info:
+                from .inspection_runs import inspection_run_id
+                id = inspection_run_id(_name(request.match_info["name"]), _name(request.match_info["request_id"], task=True))
+            else:
+                id = _name(request.match_info["id"], task=True)
+            value = await manager.dispatch("target.inspect.get", {"id": id})
+        fields = ("id", "target", "request_id", "target_generation", "target_config_fingerprint",
+                  "binding_current", "state", "elapsed_ms", "reason")
+        public = {k: value[k] for k in fields if k in value}
+        public["stages"] = [{k: row[k] for k in ("name", "state", "elapsed_ms") if k in row}
+                            for row in value.get("stages", [])]
+        if isinstance(value.get("error"), dict):
+            public["error"] = {k: value["error"][k] for k in ("code", "message") if k in value["error"]}
+        if isinstance(value.get("result"), dict):
+            public["result"] = _public_target_report(value["result"])
+        return web.json_response({"ok": True, "result": public})
+
+    app.router.add_post("/ui/api/targets/{name}/connection-test", connection_test)
+    app.router.add_post("/ui/api/targets/{name}/inspections", inspection)
+    app.router.add_get("/ui/api/inspections/{id}", inspection)
+    app.router.add_get("/ui/api/targets/{name}/inspections/requests/{request_id}", inspection)
+
     async def helper(request):
         target = _name(request.match_info["name"])
         action = request.match_info["action"]

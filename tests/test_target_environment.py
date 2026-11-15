@@ -58,7 +58,7 @@ async def test_selection_is_local_generation_bound_and_survives_downgrade_and_re
 
 @pytest.mark.parametrize("release,version,expected", [('ubuntu', '24.04', 'Ubuntu'), ('"openEuler"', '"24.03"', 'openEuler')])
 async def test_inspect_and_cached_environment_use_identical_distro_evidence(manager, monkeypatch, release, version, expected):
-    monkeypatch.setattr(manager, "target_check", AsyncMock(return_value={"connected": True}))
+    monkeypatch.setattr(manager, "open_check_connection", AsyncMock(return_value=({"connected": True}, None)))
     sample = {"shell": "posix", "linux": True, "release_file": "/etc/os-release", "release_ID": release,
               "release_VERSION_ID": version, "architecture": "aarch64", "missing_tools": [], "helper_present": False}
     monkeypatch.setattr("remote_mng.diagnostics.JobClient.environment", AsyncMock(return_value={
@@ -77,7 +77,7 @@ async def test_inspect_and_cached_environment_use_identical_distro_evidence(mana
 async def test_pkg_and_chip_positive_identity_conflict_and_clear_preserve_observations(manager, monkeypatch):
     sample = {"openubmc_mdbctl": "true", "openubmc_bmc_upgrade": "true", "compatible_chip": "hi1712",
               "linux": True, "release_file": "/etc/os-release", "release_ID": "openEuler"}
-    monkeypatch.setattr(manager, "target_check", AsyncMock(return_value={"connected": True}))
+    monkeypatch.setattr(manager, "open_check_connection", AsyncMock(return_value=({"connected": True}, None)))
     monkeypatch.setattr("remote_mng.diagnostics.JobClient.environment", AsyncMock(return_value={
         "shell": "posix", "missing_tools": [], "environment_observations": shell_observations(sample)}))
     report = (await inspect_target(manager, "lab"))["environment"]
@@ -88,7 +88,7 @@ async def test_pkg_and_chip_positive_identity_conflict_and_clear_preserve_observ
     assert "platform" in conflict["conflicting_fields"] and conflict["platform"]["source"] == "/etc/package_info"
     assert declare(manager, "auto")["environment"] == report
     declare(manager, "ibmc-cli")
-    monkeypatch.setattr(manager, "target_check", AsyncMock(side_effect=RemoteError("connection_failed", "Offline")))
+    monkeypatch.setattr(manager, "open_check_connection", AsyncMock(side_effect=RemoteError("connection_failed", "Offline")))
     offline = (await inspect_target(manager, "lab"))["environment"]
     assert offline["conflict"] and offline["platform"]["observed_at"] == report["checked_at"]
     assert offline["platform"]["value"] == "openUBMC"
@@ -102,10 +102,10 @@ async def test_old_inspection_does_not_imply_environment_checked_and_policy_race
               "target": "lab", **binding, "checked_at": 123.0}
     manager.store.put(record)
     assert get_environment(manager, "lab")["environment"]["checked_at"] is None
-    async def change_policy(target):
+    async def change_policy(target, cfg, resources, *, need_terminal):
         declare(manager, "ibmc-cli")
-        return {"connected": False}
-    monkeypatch.setattr(manager, "target_check", change_policy)
+        return {"connected": False}, None
+    monkeypatch.setattr(manager, "open_check_connection", change_policy)
     with pytest.raises(RemoteError) as err:
         await inspect_target(manager, "lab")
     assert err.value.code == "target_binding_changed"

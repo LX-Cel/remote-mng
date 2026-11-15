@@ -412,7 +412,7 @@
       container.append(empty("尚未添加设备"));
     }
     for (const target of targets) {
-      const check = target.inspection || target.last_check;
+      const check = target.inspection;
       const card = el("article", null, "target-card");
       const top = el("div", null, "row-top");
       top.append(el("h3", target.name), badge(check?.state || "not_checked"));
@@ -442,17 +442,20 @@
       const terminalButton = button("打开终端", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:terminal-target", {detail: target.name})); });
       const filesButton = button("传文件", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:files-target", {detail: target.name})); });
       const checkButton = button(busyTargets.has(target.name) ? "检查中…" : "测试连接", async () => {
-        if (typeof CustomEvent !== "undefined") { document.dispatchEvent(new CustomEvent("rmg:test-target", {detail: target.name})); return; }
+        if (typeof CustomEvent !== "undefined") { document.dispatchEvent(new CustomEvent("rmg:test-target", {detail: target})); return; }
         busyTargets.add(target.name);
         renderTargets(snapshot.targets);
         try {
-          await api("targets/" + encodeURIComponent(target.name) + "/check", "POST");
-          notice();
+          const binding = target.target_generation && target.target_config_fingerprint ? {
+            expected_target_generation: target.target_generation, expected_target_config_fingerprint: target.target_config_fingerprint} : {};
+          const login = await api("targets/" + encodeURIComponent(target.name) + "/connection-test", "POST", binding);
+          notice(target.name + (login.connected ? " 连接成功。" : " 登录结果待确认。"));
         } catch (error) { notice(error.message); }
         finally { busyTargets.delete(target.name); await refreshOverview(); }
       });
       checkButton.disabled = busyTargets.has(target.name);
-      bottom.append(el("span", check ? "最近检查 · " + stamp(check.checked_at || check.observed_at) : "已保存 · 尚未测试", "small"), checkButton, terminalButton, filesButton, editButton);
+      const fullCheck = button("完整诊断", () => document.dispatchEvent(new CustomEvent("rmg:inspect-target", {detail: target})));
+      bottom.append(el("span", check ? "上次完整诊断 · " + stamp(check.checked_at || check.observed_at) : "尚无完整诊断", "small"), checkButton, fullCheck, terminalButton, filesButton, editButton);
       card.append(bottom);
       container.append(card);
     }

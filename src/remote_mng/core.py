@@ -6,12 +6,13 @@ import inspect
 import base64
 import hashlib
 import json
+import logging
 import secrets
 import shlex
 import time
 import uuid
 from contextvars import ContextVar
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager
 from functools import wraps
 
 import regex
@@ -94,6 +95,7 @@ class Manager:
         self.store = Store(self.config.home)
         self.sessions: dict[str, Session] = {}
         self.tasks = set()
+        self.connection_cleanups = set()
         self.closing = False
         self.opening = 0
         self.opening_targets = {}
@@ -124,6 +126,8 @@ class Manager:
         self.config.mutation_guard = guard_target_change
         from .monitoring import DeviceMonitoring
         self.monitoring = DeviceMonitoring(self)
+        from .inspection_runs import InspectionRuns
+        self.inspections = InspectionRuns(self)
 
     def launch(self, coro):
         task = asyncio.create_task(coro)
@@ -188,6 +192,7 @@ class Manager:
             "target.list": self.target_list, "target.put": self.config.put,
             "target.remove": self.target_remove, "target.check": self.target_check,
             "target.inspect": self.target_inspect,
+            "target.inspect.start": self.inspections.start, "target.inspect.get": self.inspections.get,
             "target.environment": self.target_environment,
             "target.environment.set": self.target_environment_set,
             "target.snapshot": self.config.snapshot, "target.patch": self.config.patch,
@@ -253,32 +258,52 @@ class Manager:
         from .diagnostics import inspect_target
         return await inspect_target(self, target, directory)
 
-    @track_remote("target.check")
-    async def target_check(self, target, *, inspect_management=False):
-        self.testing.guard_target(target, "target.check")
-        cfg = self.config.target(target, "check")
-        if cfg["protocol"] == "ssh" and not (inspect_management or cfg.get("login_steps") or cfg.get("login_flow")):
-            conn = await transports.connect_ssh(cfg)
-            try:
-                return {"target": target, "connected": True, "protocol": "ssh",
-                        "fingerprint": conn.get_server_host_key().get_fingerprint(), "shell": cfg["shell"],
-                        "diagnostic": getattr(conn, "_rmg_diagnostic", None), "helper_installed": "not_checked"}
-            finally:
-                await transports._close_ssh(conn)
-        terminal = await transports.open_terminal(cfg)
-        try:
-            extra = {}
+    async def open_check_connection(self, target, cfg, resources, *, need_terminal):
+        """Keep the checked endpoint in the caller's exit stack until it can be released."""
+        started = time.monotonic()
+        terminal = None
+        extra = {}
+        if cfg["protocol"] == "ssh" and not (need_terminal or cfg.get("login_steps") or cfg.get("login_flow")):
+            conn = await resources.enter_async_context(transports.ssh_connection(cfg))
+            extra["fingerprint"] = conn.get_server_host_key().get_fingerprint()
+            diagnostic = getattr(conn, "_rmg_diagnostic", None)
+        else:
+            terminal = await transports.open_terminal(cfg)
+            resources.push_async_callback(terminal.close)
             if cfg["protocol"] == "ssh":
                 extra["fingerprint"] = terminal.conn.get_server_host_key().get_fingerprint()
+            diagnostic = getattr(terminal, "diagnostic", getattr(terminal.conn, "_rmg_diagnostic", None))
+        result = {"target": target, "connected": True, "protocol": cfg["protocol"], "shell": cfg["shell"],
+                  "diagnostic": diagnostic, "helper_installed": "not_checked",
+                  "elapsed_ms": round((time.monotonic() - started) * 1000), **extra}
+        return result, terminal
+
+    @track_remote("target.check")
+    async def target_check(self, target, *, inspect_management=False, expected_target_generation=None,
+                           expected_target_config_fingerprint=None):
+        self.testing.guard_target(target, "target.check")
+        with self.config.lock:
+            if expected_target_generation is not None or expected_target_config_fingerprint is not None:
+                self.target_check_binding(target, expected_target_generation, expected_target_config_fingerprint)
+            cfg = self.config.target(target, "check")
+        async with AsyncExitStack() as resources:
+            result, terminal = await self.open_check_connection(target, cfg, resources, need_terminal=inspect_management)
             if inspect_management:
                 from .target_environment import inspect_terminal_entry
-                extra["management_environment"], extra["shell_candidate"] = await inspect_terminal_entry(
+                result["management_environment"], result["shell_candidate"] = await inspect_terminal_entry(
                     terminal, cfg["connect_timeout"])
-            return {"target": target, "connected": True, "protocol": cfg["protocol"], "shell": cfg["shell"],
-                    "diagnostic": getattr(terminal, "diagnostic", getattr(terminal.conn, "_rmg_diagnostic", None)),
-                    "helper_installed": "not_checked", **extra}
-        finally:
-            await terminal.close()
+            if not transports.in_diagnostic_scope():
+                # The authenticated endpoint is known. Draining a slow peer's
+                # close handshake belongs to the manager, not the caller's wait.
+                cleanup = self.launch(resources.pop_all().aclose())
+                self.connection_cleanups.add(cleanup)
+                cleanup.add_done_callback(self._connection_closed)
+            return result
+
+    def _connection_closed(self, task):
+        self.connection_cleanups.discard(task)
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logging.getLogger(__name__).warning("Connection cleanup failed (%s)", type(error).__name__)
 
     def operation_list(self):
         return self.store.operation_records()
@@ -1019,12 +1044,17 @@ class Manager:
         self.lifecycle.current(target)
         return JobClient(self.config.target(target, "job"))
 
-    def target_check_binding(self, target):
+    def target_check_binding(self, target, expected_generation=None, expected_fingerprint=None):
         """Bind observations to this device incarnation and the configuration checked."""
         with self.config.lock:
             generation = self.lifecycle.current(target)
             config = self.config.read()["targets"][target]
             fingerprint = hashlib.sha256(json.dumps(config, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            if expected_generation is not None or expected_fingerprint is not None:
+                if not all(isinstance(v, str) and v for v in (expected_generation, expected_fingerprint)):
+                    raise RemoteError("invalid_params", "Provide both expected target generation and configuration fingerprint")
+                if (generation, fingerprint) != (expected_generation, expected_fingerprint):
+                    raise RemoteError("target_binding_changed", "Device configuration changed; refresh the target before connecting")
         return {"target_generation": generation, "target_config_fingerprint": fingerprint}
 
     @track_remote("job.install", "mutation")
@@ -1343,7 +1373,7 @@ class Manager:
         await self.testing.close()
         for session in list(self.sessions.values()):
             await session.terminal.close()
-        for task in list(self.tasks):
+        for task in self.tasks - self.connection_cleanups:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
         self.console.close()

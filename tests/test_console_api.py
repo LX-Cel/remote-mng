@@ -501,8 +501,8 @@ async def test_inspection_and_overview_share_agent_identity_with_field_provenanc
 
     client, manager, _ = real_console
     manager.config.put("lab", {"host": "127.0.0.1", "protocol": "telnet", "shell": "posix"})
-    connection = AsyncMock(return_value={"connected": True})
-    monkeypatch.setattr(manager, "target_check", connection)
+    connection = AsyncMock(return_value=({"connected": True}, None))
+    monkeypatch.setattr(manager, "open_check_connection", connection)
     sample = {"shell": "posix", "linux": True, "release_file": "/etc/os-release", "release_ID": "openEuler",
               "release_VERSION_ID": "24.03", "release_ID_LIKE": "fedora rhel", "missing_tools": [],
               "helper_present": False, "openubmc_mdbctl": "true", "openubmc_bmc_upgrade": "true",
@@ -975,3 +975,17 @@ async def test_real_connection_passwords_cross_http_as_input_only_and_authentica
 def test_admin_public_removes_whole_connection_password_map():
     from remote_mng.console_api import _admin_public
     assert _admin_public({"connection_passwords": {"jump": "private"}, "config": {"password_ref": "editable"}}) == {"config": {"password_ref": "editable"}}
+
+
+async def test_stale_card_cannot_connect_or_start_an_inspection_of_a_replaced_account(real_console, monkeypatch):
+    client, manager, target = real_console
+    manager.config.put("lab", target)
+    expected = {"expected_" + k: v for k, v in manager.target_check_binding("lab").items()}
+    manager.config.put("lab", {**target, "username": "replacement"})
+    opener = AsyncMock(side_effect=AssertionError("An obsolete device card attempted a connection"))
+    monkeypatch.setattr(manager, "open_check_connection", opener)
+    for path, params in (("connection-test", expected), ("inspections", {"request_id": "reviewed", **expected})):
+        reply = await post((client, manager), "targets/lab/" + path, params)
+        assert reply.status == 400
+        assert (await reply.json())["error"]["code"] == "target_binding_changed"
+    opener.assert_not_awaited()

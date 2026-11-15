@@ -247,6 +247,8 @@ class Administration:
             if differences and not dry_run:
                 self._apply_settings(after.get("settings", {}))
                 self._audit(action, name=name, revision=result["revision"], fields=[item["field"] for item in differences])
+            if action == "target.save" and not dry_run:
+                result.update(self.manager.target_check_binding(name))
             return result
 
     def _store_credential(self, name, value):

@@ -329,11 +329,20 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--known-hosts", help="SSH known_hosts file; unknown keys are rejected")
     add.add_argument("--shell", choices=("auto", "posix", "unknown"), help="Auto-detect, declare POSIX shell, or disable shell commands")
     add.add_argument("--encoding", help="Remote terminal encoding")
-    for action in ("remove", "check", "inspect"):
-        item = _sub(targets, action, "Remove configuration" if action == "remove" else "Check target connectivity and capabilities")
+    inspection = _sub(targets, "inspect-get", "Read a complete or in-progress diagnostic by its ID without connecting")
+    inspection.add_argument("id")
+    for action, description in (
+        ("remove", "Remove configuration"),
+        ("check", "Test the configured SSH or Telnet login"),
+        ("inspect", "Run full target diagnostics and return the final report"),
+        ("inspect-start", "Start full diagnostics and return an ID for timed progress and recovery"),
+    ):
+        item = _sub(targets, action, description)
         item.add_argument("target")
-        if action == "inspect":
+        if action in {"inspect", "inspect-start"}:
             item.add_argument("--directory")
+        if action == "inspect-start":
+            item.add_argument("--request-id", required=True, help="Reuse this ID and arguments if the start reply is lost")
         if action == "remove":
             item.add_argument("--preview", action="store_true", help="Review activity and retained history without deleting")
             item.add_argument("--revision", help="Configuration revision from the deletion preview")
@@ -932,6 +941,11 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return await client.call("target.put", {"name": args.name, "config": config})
         if args.action == "inspect":
             return await client.call("target.inspect", {"target": args.target, "directory": args.directory})
+        if args.action == "inspect-start":
+            return await client.call("target.inspect.start", {"target": args.target, "directory": args.directory,
+                                                              "request_id": args.request_id})
+        if args.action == "inspect-get":
+            return await client.call("target.inspect.get", {"id": args.id})
         if args.action == "environment":
             return await client.call("target.environment", {"target": args.target})
         if args.action == "environment-set":

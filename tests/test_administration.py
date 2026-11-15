@@ -112,6 +112,8 @@ async def test_inline_device_password_preview_and_save_are_one_reviewed_change(a
     assert password not in json.dumps(preview)
     saved = await admin.call("target.save", {**params, "dry_run": False})
     assert saved["password_updated"] and saved["credential_expires"] == "manager_restart"
+    binding = admin.manager.target_check_binding("开发板")
+    assert {key: saved[key] for key in binding} == binding
     assert resolve_reference(reference) == password
     assert admin.config.target("开发板")["password_ref"] == reference
     assert password not in admin.config.path.read_text(encoding="utf-8")

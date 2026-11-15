@@ -21,7 +21,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --help
 - **查询已有操作、作业或测试**：直接按原 ID 查询对应记录；不创建替代任务。
 - **新工作**：用 `--json target list` 找到目标，再加载对应参考。更新工具走更新参考，无须连接设备。
 
-首次接入或升级先运行 `doctor --json`；部署或传包前用 `target inspect TARGET --json` 检查所需能力。普通 Shell 命令通过实际会话连接取得诊断，无须另行探测不使用的文件通道和 helper。缺少 helper 不影响普通终端，不要未经任务需要就安装。参数不确定时可读 `schema --json`，参数错误也有 JSON 错误码与帮助入口。
+首次接入或升级先运行 `doctor --json`。只核对登录用 `target check TARGET --json`，部署或传包前用 `target inspect TARGET --json` 检查所需能力。逐项查看完整诊断时用 `target inspect-start` 和 `target inspect-get`，详见[连接与修复](references/recovery.md)。普通 Shell 命令通过实际会话连接取得诊断。缺少 helper 不影响普通终端，不要未经任务需要就安装。参数可从 `schema --json` 和各命令的 `--help` 获取。
 
 安装器生成的脚本绑定工具入口：源码安装绑定 Python，独立发行包绑定稳定启动器，可在任意项目使用。它不依赖当前仓库、`CLAUDE.md`、`uv run`、Claude 的 `rmg` PATH 或 MCP。只有手工复制的源码版脚本需要 `rmg` 已在当前 PATH；若入口缺失或绑定环境已移除，使用有效工具环境执行 `rmg setup` 修复，不要猜其他解释器或自动改用 MCP。升级前停止添加新任务，核对活动会话；不得在任务中途静默升级。
 
