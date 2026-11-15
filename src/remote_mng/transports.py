@@ -76,13 +76,30 @@ def _error(exc: Exception, operation: str, *, unknown: bool = False, stage=None,
     return RemoteError("transport_error", f"{operation} failed ({type(exc).__name__})", details)
 
 
-async def _await_connection_closed(wait_closed, abort, protocol):
+async def _await_connection_closed(wait_closed, abort, protocol, *, sock=None):
     """Bound graceful close and explicitly confirm the forced-close fallback."""
     waiter = asyncio.create_task(wait_closed())
+    loop = asyncio.get_running_loop()
+
+    async def confirm(timeout):
+        deadline = loop.time() + timeout
+        if not waiter.done():
+            done, _ = await asyncio.wait((waiter,), timeout=timeout)
+            if not done:
+                raise TimeoutError
+        waiter.result()
+        # Observe the handle in the closing task. If the loop wakes up late,
+        # its last observation must still distinguish a closed socket from an open one.
+        while sock is not None and sock.fileno() >= 0:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise TimeoutError
+            await asyncio.sleep(min(.01, remaining))
+
     forced = False
     try:
         try:
-            await asyncio.wait_for(asyncio.shield(waiter), _CLOSE_TIMEOUT)
+            await confirm(_CLOSE_TIMEOUT)
         except asyncio.CancelledError:
             if abort:
                 abort()
@@ -93,10 +110,10 @@ async def _await_connection_closed(wait_closed, abort, protocol):
                                   {"protocol": protocol, "closed": False, "forced": False}) from None
             forced = True
             abort()
-            if waiter.done():
+            if waiter.done() and waiter.exception() is not None:
                 waiter = asyncio.create_task(wait_closed())
             try:
-                await asyncio.wait_for(asyncio.shield(waiter), _ABORT_TIMEOUT)
+                await confirm(_ABORT_TIMEOUT)
             except Exception:
                 raise RemoteError("connection_close_unconfirmed", "Local connection did not confirm closure after abort",
                                   {"protocol": protocol, "closed": False, "forced": True}) from None
@@ -214,6 +231,8 @@ class Terminal:
         self.close_result = None
         self._close_transport = None
         self._close_socket = None
+        if conn is None:
+            self._remember_telnet_transport()
         self._secrets: list[str] = []
         self._pending = ""
         self.byte_encoding = byte_encoding
@@ -297,6 +316,14 @@ class Terminal:
             raise RemoteError("unsupported", "Dynamic Telnet resize is not supported; reconnect with cols/rows")
         self.process.change_terminal_size(cols, rows)
 
+    def _remember_telnet_transport(self):
+        # The peer can close first. telnetlib3 then clears writer.transport
+        # before we request cleanup, even if the underlying transport is draining.
+        if self._close_transport is None:
+            self._close_transport = getattr(self.writer, "transport", None) or getattr(self.writer, "_transport", None)
+        if self._close_socket is None and hasattr(self._close_transport, "get_extra_info"):
+            self._close_socket = self._close_transport.get_extra_info("socket")
+
     async def close(self):
         async with self._close_lock:
             if self._closed:
@@ -305,25 +332,13 @@ class Terminal:
             if self.conn is not None:
                 result = await _close_ssh(self.conn)
             else:
-                # telnetlib3 drops its transport reference during close(). Keep
-                # the owned transport/socket across failed attempts as well.
-                # Its wait_closed() may finish before buffered transport writes
-                # drain, so it alone cannot confirm the socket was released.
-                transport = self._close_transport
-                if transport is None:
-                    transport = getattr(self.writer, "transport", None) or getattr(self.writer, "_transport", None)
-                    self._close_transport = transport
-                    if transport is not None and hasattr(transport, "get_extra_info"):
-                        self._close_socket = transport.get_extra_info("socket")
-                abort = getattr(transport, "abort", None) or getattr(self.writer, "abort", None)
+                self._remember_telnet_transport()
+                abort = getattr(self._close_transport, "abort", None) or getattr(self.writer, "abort", None)
                 self.writer.close()
                 async def wait_closed():
                     if hasattr(self.writer, "wait_closed"):
                         await self.writer.wait_closed()
-                    if self._close_socket is not None:
-                        while self._close_socket.fileno() >= 0:
-                            await asyncio.sleep(.01)
-                result = await _await_connection_closed(wait_closed, abort, "telnet")
+                result = await _await_connection_closed(wait_closed, abort, "telnet", sock=self._close_socket)
             self._closed = True
             self.close_result = result
             self._close_transport = self._close_socket = None
