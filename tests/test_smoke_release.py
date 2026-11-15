@@ -7,6 +7,8 @@ import pytest
 
 @pytest.fixture
 def smoke_module(monkeypatch):
+    monkeypatch.delenv("ProgramFiles", raising=False)
+    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
     script = Path(__file__).resolve().parents[1] / "scripts/smoke_release.py"
     monkeypatch.syspath_prepend(str(script.parent))
     spec = importlib.util.spec_from_file_location("release_smoke_fixture", script)
@@ -46,3 +48,13 @@ def test_missing_git_bash_never_falls_back_to_wsl(smoke_module, monkeypatch, tmp
     monkeypatch.setattr(smoke_module.shutil, "which", which)
     with pytest.raises(AssertionError, match="Git Bash is required"):
         smoke_module._git_bash()
+
+
+def test_git_shim_uses_installed_git_bash(smoke_module, monkeypatch, tmp_path):
+    binary = tmp_path / "Git/bin"
+    binary.mkdir(parents=True)
+    for name in ("git.exe", "bash.exe"):
+        (binary / name).touch()
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    monkeypatch.setattr(smoke_module.shutil, "which", lambda command: str(tmp_path / "shims/git.exe"))
+    assert smoke_module._git_bash() == binary / "bash.exe"

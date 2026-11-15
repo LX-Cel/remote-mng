@@ -115,6 +115,7 @@ def process_refusal(outcome, home, action):
         matches = [r for r in records if r["plan"]["action"] == action and r.get("error") == error]
         assert len(matches) == 1 and matches[0]["state"] == "failed" and not matches[0].get("pid")
         assert {e["state"] for e in matches[0]["events"]} <= {"queued", "failed"}
+        outcome["id"] = matches[0]["id"]
         code = error["code"]
     elif outcome.get("state") == "blocked":
         blockers = error.get("details", {}).get("blockers", [])

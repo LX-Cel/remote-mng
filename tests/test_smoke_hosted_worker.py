@@ -14,10 +14,11 @@ def test_worker_launch_denial_requires_persisted_pre_mutation_failure(tmp_path, 
     outcome = {"_smoke_exit_code": 1, "error": error}
     directory = tmp_path / "runtime/updates"
     directory.mkdir(parents=True)
-    record = {"plan": {"action": "update"}, "state": "failed", "events": [{"state": "failed"}], "error": error}
+    record = {"id": "id", "plan": {"action": "update"}, "state": "failed", "events": [{"state": "failed"}], "error": error}
     path = directory / "update-id.json"
     path.write_text(json.dumps(record))
     assert smoke_update.process_refusal(outcome, tmp_path, "update") == error["code"]
+    assert outcome["id"] == record["id"]
     with pytest.raises(AssertionError):
         smoke_update.process_refusal(outcome, tmp_path, "rollback")
     record["events"].insert(0, {"state": "activating"})

@@ -27,7 +27,7 @@ def smoke(build_result):
     checks = []
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="rmg command 中文's ") as temporary:
-        base = Path(temporary)
+        base = Path(temporary).resolve()
         profile, root, home, claude = (base / name for name in ("profile", "program", "state's 中文", "claude"))
         profile.mkdir()
         env = subprocess_environment(independent=True)
@@ -58,12 +58,13 @@ def smoke(build_result):
             powershell = str(Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe")
 
             def shell(command):
-                return run([powershell, "-NoProfile", "-Command", command], environment=private)
+                prefix = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+                return run([powershell, "-NoProfile", "-Command", prefix + command], environment=private)
 
             def quote(text):
                 return "'" + text.replace("'", "''") + "'"
             cmd = run([os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", "rmg --json doctor"], environment=private)
-            assert Path(cmd["home"]) == home
+            assert Path(cmd["home"]).resolve() == home, (cmd["home"], str(home))
             checks.append("cmd_bare_rmg_bound_home")
         else:
             def shell(command):
@@ -72,11 +73,12 @@ def smoke(build_result):
             quote = shlex.quote
         for alias in ("rmg", "remote-mng"):
             doctor = shell(alias + " --json doctor")
-            assert Path(doctor["home"]) == home and doctor["version"] == build["version"]
+            assert Path(doctor["home"]).resolve() == home, (doctor["home"], str(home))
+            assert doctor["version"] == build["version"]
         checks.append("bare_commands_and_unicode_bound_home")
         alternate = base / "override's 中文"
         doctor = shell("rmg --json --home " + quote(str(alternate)) + " doctor")
-        assert Path(doctor["home"]) == alternate
+        assert Path(doctor["home"]).resolve() == alternate, (doctor["home"], str(alternate))
         checks.append("explicit_home_override")
         manager_pid = None
         try:

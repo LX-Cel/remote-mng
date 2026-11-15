@@ -35,22 +35,22 @@ class SSHServer(asyncssh.SSHServer):
 def _git_bash():
     """Find Bash beside Git for Windows, never the WSL launcher on PATH."""
     git = shutil.which("git")
-    if git:
-        executable = Path(git)
-        directory = executable.parent
-        root = None
-        if executable.name.lower() == "git.exe":
-            if directory.name.lower() == "cmd":
-                root = directory.parent
-            elif directory.name.lower() == "bin":
-                root = directory.parent
-                if root.name.lower() == "mingw64":
-                    root = root.parent
-        if root:
-            for relative in ("bin/bash.exe", "usr/bin/bash.exe"):
-                bash = root / relative
-                if bash.is_file():
-                    return bash
+    roots = []
+    if git and Path(git).name.lower() == "git.exe":
+        directory = Path(git).parent
+        if directory.name.lower() in {"cmd", "bin"}:
+            root = directory.parent
+            roots.append(root.parent if root.name.lower() == "mingw64" else root)
+    for variable in ("ProgramFiles", "ProgramFiles(x86)"):
+        if os.environ.get(variable):
+            root = Path(os.environ[variable]) / "Git"
+            if (root / "bin/git.exe").is_file() or (root / "cmd/git.exe").is_file():
+                roots.append(root)
+    for root in roots:
+        for relative in ("bin/bash.exe", "usr/bin/bash.exe"):
+            bash = root / relative
+            if bash.is_file():
+                return bash
     raise AssertionError("Git Bash is required to verify the actual Claude Skill wrapper on Windows")
 
 
