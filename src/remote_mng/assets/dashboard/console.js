@@ -54,6 +54,10 @@
   let sessionBusy = false;
   let sessionPollBusy = false;
   let pendingInput = null;
+  const pendingPreparations = new Map();
+  let prepareViewRevision = 0;
+  let prepareReportSignature = "";
+  let prepareReport = null;
   let heartbeatBusy = false;
   let pendingOpen = null;
   let terminalOutput = null;
@@ -935,6 +939,7 @@
       if (auth.state === "locked" || savedPassword?.locked) actions.append(actionButton("解锁密码", () => openVaultDialog("unlock")));
       if (!directTelnet && (passwordRef || auth.state === "missing" && !item.config.client_keys?.length)) actions.append(actionButton(savedPassword?.storage === "memory" && savedPassword.available ? "记住 / 更新密码" : "更新密码", () => openPasswordEditor(item)));
       card.append(actions);
+      if (window.rmgEnvironment) card.append(window.rmgEnvironment.devicePanel(item.name, check));
       if (window.rmgMonitor) card.append(window.rmgMonitor.card(item.name));
       card.append(helperPanel(item));
       const more = node("details", null, "device-more"); more.append(node("summary", "更多"));
@@ -1738,9 +1743,36 @@
     if (!terminalOutput) terminalOutput = globalThis.RmgTerminalText.createView($("session-output"));
     return terminalOutput;
   }
+  function pendingPreparation(id) {
+    if (!id) return null;
+    try { return sessionStorage.getItem("rmg.prepare." + id) || pendingPreparations.get(id); }
+    catch { return pendingPreparations.get(id); }
+  }
+  function keepPreparation(id, rid) {
+    if (rid) pendingPreparations.set(id, rid); else pendingPreparations.delete(id);
+    try {
+      if (rid) sessionStorage.setItem("rmg.prepare." + id, rid);
+      else sessionStorage.removeItem("rmg.prepare." + id);
+    } catch { /* The in-memory request ID still supports a read-only retry. */ }
+  }
+  function displayPreparation(report) {
+    prepareReport = report;
+    const signature = stringify(report);
+    if (signature === prepareReportSignature) return;
+    prepareReportSignature = signature;
+    window.rmgEnvironment?.preparationResult(report);
+  }
+  function mayResumePreparation() {
+    return ownsSession() && prepareReport?.resume_action?.method === "session.prepare" &&
+      prepareReport.session_id === activeSession && prepareReport.request_id === pendingPreparation(activeSession) &&
+      prepareReport.control_changed_at === sessionRecord.control_changed_at;
+  }
+  const preparationPath = (sid, rid) => "sessions/" + encodeURIComponent(sid) + "/preparations/" + encodeURIComponent(rid);
   async function selectSession(id) {
     if (activeSession !== id) {
       abandonSession(); activeSession = id; sessionRecord = null; sessionOffset = 0; pendingInput = null;
+      prepareViewRevision++; displayPreparation(null);
+      $("prepare-status").textContent = "";
       terminalDisplay().reset(); $("session-input").value = ""; $("session-sensitive").checked = false; $("session-retry").hidden = true; message("session-feedback");
     }
     renderSession(); renderSessionList(); await pollSession();
@@ -1753,6 +1785,17 @@
     $("session-status").textContent = record ? sessionStatus(record) : activeSession ? "正在读取会话…" : "";
     $("session-owner").textContent = owns ? "由此页面控制" : record?.control_state === "developer_hold" ? "人工保留" : record?.controller === "agent" ? "Agent 控制" : record?.controller ? "其他页面控制" : "仅观察";
     $("session-claim").disabled = !open || owns || sessionBusy;
+    const pending = pendingPreparation(activeSession);
+    const shellReady = record?.shell?.state === "ready";
+    $("prepare-shell").hidden = shellReady;
+    $("prepare-shell").disabled = !open || !owns || sessionBusy || Boolean(pendingInput);
+    $("prepare-submit").disabled = !owns || !shellReady || sessionBusy || Boolean(pending || pendingInput) ||
+      !($("prepare-mdbctl").checked || $("prepare-ipmitool").checked);
+    $("prepare-query").hidden = !pending;
+    $("prepare-resume").hidden = !mayResumePreparation();
+    $("prepare-resume").disabled = sessionBusy || Boolean(pendingInput);
+    $("prepare-forget").hidden = !pending;
+    $("prepare-query").disabled = $("prepare-forget").disabled = sessionBusy;
     $("session-release").disabled = !open || !owns || sessionBusy;
     for (const id of ["session-interrupt", "session-leave", "session-close", "session-input", "session-send", "session-resize"]) $(id).disabled = !open || !owns || sessionBusy || (id === "session-send" && Boolean(pendingInput));
     $("session-leave").disabled ||= !record?.profile?.exit;
@@ -1772,7 +1815,7 @@
   async function pollSession() {
     if (!activeSession || sessionPollBusy || !dashboard.hasToken()) return;
     sessionPollBusy = true;
-    const id = activeSession;
+    const id = activeSession, prepareRevision = prepareViewRevision;
     try {
       const record = await sessionApi("sessions/" + encodeURIComponent(id));
       if (id !== activeSession) return;
@@ -1786,6 +1829,11 @@
       display.write(log.data || "");
       sessionOffset = log.next_offset ?? sessionOffset;
       if (nearEnd) output.scrollTop = output.scrollHeight;
+      if (prepareRevision === prepareViewRevision && !pendingPreparation(id)) {
+        const rid = record.last_prepare_request_id;
+        const receipt = rid ? await sessionApi(preparationPath(id, rid)) : null;
+        if (id === activeSession && prepareRevision === prepareViewRevision) displayPreparation(receipt);
+      }
     } catch (error) { if (id === activeSession) message("session-feedback", errorText(error), true); }
     finally { sessionPollBusy = false; if (id !== activeSession && activeSession) queueMicrotask(pollSession); }
   }
@@ -1799,7 +1847,7 @@
       if (id === activeSession) {
         if (action === "release") sessionRecord = {...sessionRecord, controller: null, control_state: "unclaimed"};
         const explanation = {claim: "已接管，可以输入命令。完成后请归还给 Agent。", release: "已归还给 Agent。", interrupt: "已发送 Ctrl+C，请检查输出确认程序状态。", leave: "已发送退出命令，请检查是否回到外层终端。未确认时不要重复退出。", close: "连接已关闭。远端后台进程可能仍在运行。", resize: "终端尺寸已调整。"};
-        sessionFeedback(explanation[action] || "操作已记录。", result);
+        sessionFeedback(action === "shell-enable" ? (result.shell?.state === "ready" ? "已确认 POSIX Shell，可准备本会话的工具。" : "未确认 POSIX Shell，请核对终端输出。") : explanation[action] || "操作已记录。", result);
       }
       await dashboard.refreshOverview(); await pollSession();
     } catch (error) { message("session-feedback", errorText(error), true); await pollSession(); }
@@ -1858,6 +1906,50 @@
     const force = Boolean(sessionRecord?.controller || sessionRecord?.control_state === "developer_hold");
     return confirmSessionAction("claim", force ? "接管将使当前控制者的输入权限失效。确认接管此会话？" : null, {force});
   });
+  $("prepare-shell").addEventListener("click", () => confirmSessionAction("shell-enable",
+    "请核对终端输出。确认当前已经进入 POSIX Shell？确认后将向当前会话发送 Shell 检查命令。", {confirm_posix: true}));
+  async function prepareSession(mode) {
+    const sid = activeSession;
+    if (!sid || sessionBusy || !dashboard.hasToken()) return;
+    let rid = pendingPreparation(sid);
+    const tools = ["mdbctl", "ipmitool"].filter(name => $("prepare-" + name).checked);
+    if (mode === "prepare") {
+      if (rid || !tools.length || !ownsSession() || pendingInput || sessionRecord?.shell?.state !== "ready") return;
+      rid = identifier(); keepPreparation(sid, rid);
+    }
+    if (mode === "resume" && (!mayResumePreparation() || pendingInput)) return;
+    if (!rid) return;
+    const revision = ++prepareViewRevision;
+    sessionBusy = true; renderSession(); displayPreparation(null);
+    const actionLabel = {query: "正在查询原准备结果", prepare: "正在准备工具", resume: "正在继续原准备"};
+    $("prepare-status").textContent = actionLabel[mode] + " · " + rid;
+    try {
+      const path = "sessions/" + encodeURIComponent(sid);
+      let receipt;
+      if (mode === "query") receipt = await sessionApi(preparationPath(sid, rid));
+      else if (mode === "resume") receipt = await sessionApi(path + "/prepare-resume", {request_id: rid});
+      else receipt = await sessionApi(path + "/prepare", {request_id: rid, tools});
+      if (["succeeded", "partial", "failed"].includes(receipt.state)) keepPreparation(sid, null);
+      if (activeSession !== sid || revision !== prepareViewRevision || !dashboard.hasToken()) return;
+      displayPreparation(receipt);
+      $("prepare-status").textContent = mayResumePreparation() ? "等待原步骤完成超时。可以继续原准备，随后执行剩余检查。" :
+        pendingPreparation(sid) ? "结果待核实，请查询原请求。" : "";
+    } catch (error) {
+      if (activeSession === sid && revision === prepareViewRevision && dashboard.hasToken()) {
+        $("prepare-status").textContent = errorText(error) + " · 请查询原准备请求 " + rid;
+      }
+    } finally { sessionBusy = false; renderSession(); }
+  }
+  $("prepare-submit").addEventListener("click", () => prepareSession("prepare"));
+  $("prepare-query").addEventListener("click", () => prepareSession("query"));
+  $("prepare-resume").addEventListener("click", () => prepareSession("resume"));
+  $("prepare-forget").addEventListener("click", async () => {
+    const sid = activeSession, rid = pendingPreparation(sid);
+    if (!rid || sessionBusy || !await confirmAction("请先核对本会话和原准备回执。结束查询不会取消已发送的步骤，继续？")) return;
+    if (activeSession !== sid || sessionBusy || pendingPreparation(sid) !== rid || !dashboard.hasToken()) return;
+    keepPreparation(sid, null); $("prepare-status").textContent = "已结束查询 · " + rid; renderSession();
+  });
+  for (const name of ["mdbctl", "ipmitool"]) $("prepare-" + name).addEventListener("change", renderSession);
   $("session-release").addEventListener("click", () => performSession("release", {}));
   $("session-interrupt").addEventListener("click", () => confirmSessionAction("interrupt", "向当前终端发送 Ctrl+C？可能中断前台程序，不影响独立后台作业。", {request_id: identifier()}));
   $("session-leave").addEventListener("click", () => confirmSessionAction("leave", "按当前模板退出前台？退出后将检查外层提示符。"));

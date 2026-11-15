@@ -11,12 +11,15 @@ rmg schema --json
 rmg doctor --json
 rmg server status --json
 rmg target list --json
+rmg target environment lab --json
 rmg target inspect lab --directory /opt/test-app --json
 ```
 
 `schema` 提供机器可读参数结构；不确定时查看具体命令 `--help`。每次调用保持相同的绝对 `--home` 或 `RMG_HOME`，Windows 原生与 WSL 使用各自环境。`doctor` 不指定目标时不启动管理进程或远端连接。目标诊断只读，不安装 helper、传包或创建目录；根据本次需要的能力判断检查结果。
 
 地址、账号、主机信任、业务目录和验证标准来自用户或明确的项目文件。`target add` 会替换同名配置，只有需要配置变更时才调用。SSH 主机密钥应已核验；Telnet 如需传包，必须有单独的 SSH 文件入口。
+
+使用 mdbctl 或 ipmitool 时，先读目标环境报告，在实际使用的持续 Shell 中调用 `session prepare`。Hi1712/openUBMC 规则会按需加载 `/etc/profile`。控制台和 Agent 共用逐工具结果，后续查询沿用原会话 ID 和准备请求 ID。[环境识别与会话准备](target-environment.md)
 
 ## 2. 用稳定 ID 建立任务
 
@@ -42,6 +45,7 @@ rmg task get trial-001 --refresh --json
 | 命令/传输 | `id` | `operation get`、`operation logs` |
 | 远端长作业 | `target` + `job_id` | `job status`、`job logs` |
 | 普通终端 | session `id` | `session get`、`session read` |
+| 会话内工具准备 | session `id` + `request_id` | `session prepare-get`，读取 `current` 和逐工具结果 |
 | 一次交互输入 | session `id` + `request_id` | `session step-get`，必要时原请求继续观察 |
 | 整体任务 | task `id` | `task get`；需要远端新证据时加 `--refresh` |
 

@@ -33,7 +33,7 @@ async def local_manager(tmp_path):
 
 
 def terminal_session(manager):
-    record = manager.new_operation("session", "lab")
+    record = manager.new_operation("session", "lab", **manager.target_check_binding("lab"))
     manager.store.update(record["id"], state="open")
     session = Session(record["id"], Terminal(), Redactor())
     manager.sessions[session.id] = session

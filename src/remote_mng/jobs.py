@@ -177,13 +177,17 @@ class JobClient:
 
     async def environment(self, directory: str | None = None) -> dict[str, Any]:
         """Read-only capability evidence shared by the console and CLI doctor."""
+        from .target_environment import SHELL_IDENTITY_PROBE, shell_observations
+
         if directory is not None and (not isinstance(directory, str) or not directory.startswith("/") or
                                       any(c in directory for c in "\0\r\n")):
             raise RemoteError("invalid_directory", "Inspection directory must be an absolute POSIX path")
         await self._check_shell()
-        command = _runtime_script() + "\n" + SUPPORT + "\nrmg_storage_identity; rmg_storage_emit_identity; " + self._root_command() + (
+        command = _runtime_script() + "\n" + SUPPORT + "\n" + SHELL_IDENTITY_PROBE + (
+            "\nrmg_storage_identity; rmg_storage_emit_identity; "
             "printf 'shell\\tposix\\n'; "
             "test -r /proc/sys/kernel/random/boot_id && printf 'linux\\ttrue\\n'; "
+        ) + self._root_command() + (
             "missing=''; for tool in sh setsid cat mkdir mv chmod date sleep tail head wc base64 tr dd mkfifo rm df du awk; do "
             'rmg_has_tool "$tool" || missing="$missing $tool"; done; '
             "printf 'missing_tools\\t%s\\nruntime_mode\\t%s\\nbusybox_path\\t%s\\n' "
@@ -197,12 +201,16 @@ class JobClient:
         response = await run_command(self.target, command, timeout=15)
         result = _parse_lines(response.get("stdout", ""))
         if result.get("error"):
-            raise self._error(result["error"], result.get("message", "Environment check failed"), self._context(result, response))
+            details = self._context(result, response)
+            if type(response.get("exit_code")) is int and result.get("shell") == "posix":
+                details["environment_observations"] = shell_observations(result)
+            raise self._error(result["error"], result.get("message", "Environment check failed"), details)
         if response.get("exit_code") != 0 or result.get("shell") != "posix":
             raise self._error("helper_shell_required", "The shell environment could not be inspected",
                               {"advice": _SHELL_ADVICE, **self._context(result, response)})
         result["missing_tools"] = result.get("missing_tools", "").split()
         result["execution"] = execution(self.target, result)
+        result["environment_observations"] = shell_observations(result)
         return result
 
     async def _raw(self, arguments: list[str], script: str | None = None, timeout: float = 30) -> str:

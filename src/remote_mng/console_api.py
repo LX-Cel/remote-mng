@@ -14,7 +14,7 @@ import uuid
 
 from aiohttp import web
 
-from .dashboard import _name, _public, _resolve
+from .dashboard import _name, _public, _public_target_report, _resolve
 from .errors import RemoteError
 
 
@@ -198,6 +198,24 @@ def install_console_api(app, manager):
     app.router.add_get("/ui/api/targets/{name}/monitor/{action:events}", monitor)
     app.router.add_post("/ui/api/targets/{name}/monitor/{action:configure|refresh}", monitor)
 
+    async def environment(request):
+        target = _name(request.match_info["name"])
+        if request.query:
+            raise RemoteError("invalid_params", "Target environment does not accept query parameters")
+        if request.method == "GET":
+            value = await manager.dispatch("target.environment", {"target": target})
+        else:
+            fields = {"profile", "expected_target_generation", "expected_target_config_fingerprint"}
+            params = await _body(request, fields)
+            if params.keys() != fields or any(not isinstance(p, str) or not p for p in params.values()):
+                raise RemoteError("invalid_params", "Review the current target binding before selecting a profile")
+            value = await perform("target.environment.set", request, {"target": target},
+                                  lambda: manager.dispatch("target.environment.set", {"target": target, **params}))
+        return web.json_response({"ok": True, "result": _public_target_report(value)})
+
+    app.router.add_get("/ui/api/targets/{name}/environment", environment)
+    app.router.add_post("/ui/api/targets/{name}/environment", environment)
+
     async def helper(request):
         target = _name(request.match_info["name"])
         action = request.match_info["action"]
@@ -282,6 +300,13 @@ def install_console_api(app, manager):
         id = _name(request.match_info["id"], task=True)
         request_id = _name(request.match_info["request_id"], task=True)
         return response(manager.session_step_get(id, request_id))
+
+    async def prepare_receipt(request):
+        if request.query:
+            raise RemoteError("invalid_params", "Preparation receipt lookup does not accept query parameters")
+        id = _name(request.match_info["id"], task=True)
+        request_id = _name(request.match_info["request_id"], task=True)
+        return response(await _resolve(manager.session_prepare_get(id, request_id)))
 
     async def open_session(request):
         identity = controller(request)
@@ -368,6 +393,7 @@ def install_console_api(app, manager):
         action = request.match_info["action"]
         fields = {
             "claim": {"force"}, "heartbeat": set(), "release": {"abandon"},
+            "shell-enable": {"confirm_posix"}, "prepare": {"request_id", "tools"}, "prepare-resume": {"request_id"},
             "write": {"data", "request_id", "pattern", "timeout", "regex", "newline", "sensitive"},
             "interrupt": {"request_id"}, "leave": set(), "close": set(), "resize": {"cols", "rows"},
         }
@@ -390,6 +416,22 @@ def install_console_api(app, manager):
         async def execute():
             if action == "heartbeat":
                 return await _resolve(manager.session_get(id))
+            if action == "shell-enable":
+                if params.get("confirm_posix") is not True:
+                    raise RemoteError("shell_confirmation_required", "Confirm the current prompt is a POSIX shell")
+                return await manager.session_shell_enable(id, token, confirm_posix=True)
+            if action in {"prepare", "prepare-resume"}:
+                request_id = _name(params.get("request_id"), task=True)
+                if action == "prepare-resume":
+                    receipt = manager.session_prepare_get(id, request_id)
+                    if receipt.get("resume_action", {}).get("method") != "session.prepare":
+                        raise RemoteError("preparation_not_resumable", "Refresh the original preparation receipt")
+                    tools = list(receipt["tools"])
+                else:
+                    tools = params.get("tools")
+                if not isinstance(tools, list):
+                    raise RemoteError("invalid_params", "Select tools to prepare in this session")
+                return await manager.session_prepare(id=id, tools=tools, control_token=token, request_id=request_id)
             if action == "release":
                 if not isinstance(params.get("abandon", False), bool):
                     raise RemoteError("invalid_params", "abandon must be a boolean")
@@ -456,6 +498,7 @@ def install_console_api(app, manager):
     app.router.add_get("/ui/api/sessions/{id}", session_get)
     app.router.add_get("/ui/api/sessions/open/requests/{request_id}", open_receipt)
     app.router.add_get("/ui/api/sessions/{id}/steps/{request_id}", input_receipt)
+    app.router.add_get("/ui/api/sessions/{id}/preparations/{request_id}", prepare_receipt)
     app.router.add_post("/ui/api/sessions/open", open_session)
-    app.router.add_post("/ui/api/sessions/{id}/{action:claim|heartbeat|release|write|interrupt|leave|close|resize}", session_action)
+    app.router.add_post("/ui/api/sessions/{id}/{action:claim|heartbeat|release|write|interrupt|leave|close|resize|shell-enable|prepare|prepare-resume}", session_action)
     app.router.add_post("/ui/api/profiles/{name}/test", open_session)

@@ -10,6 +10,7 @@ from importlib.resources import files
 from aiohttp import web
 
 from .errors import RemoteError
+from .target_environment import IDENTITY_FIELDS
 
 
 _HEADERS = {
@@ -38,6 +39,31 @@ def _public(value):
     if isinstance(value, (list, tuple)):
         return [_public(item) for item in value]
     return value
+
+
+def _public_target_report(report):
+    public = _public(report)
+    identity = report.get("environment")
+    if isinstance(identity, dict):
+        # Only the typed target identity belongs here. Other "environment" objects
+        # (for example an operation's environment variables) stay private.
+        fields = ("profile", "declared_profile", "protocol", "checked_at", "conflict")
+        identity_view = {k: identity[k] for k in fields if k in identity and
+                         isinstance(identity[k], (str, float, int, type(None)))}
+        conflicts = identity.get("conflicting_fields")
+        if isinstance(conflicts, list):
+            identity_view["conflicting_fields"] = [key for key in conflicts if key in IDENTITY_FIELDS]
+        for key in IDENTITY_FIELDS:
+            field = identity.get(key)
+            if isinstance(field, dict):
+                identity_view[key] = {k: field[k] for k in ("value", "source")
+                                      if k in field and isinstance(field[k], (str, type(None)))}
+                if type(field.get("observed_at")) in (float, int):
+                    identity_view[key]["observed_at"] = field["observed_at"]
+                if key == "os_family" and isinstance(field.get("value"), list):
+                    identity_view[key]["value"] = [name for name in field["value"] if isinstance(name, str)]
+        public["environment"] = identity_view
+    return public
 
 
 async def _resolve(value):
@@ -134,7 +160,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
                  "console.js": "application/javascript", "terminal-text.js": "application/javascript",
                  "testing.js": "application/javascript",
                  "files.js": "application/javascript",
-                 "monitor.js": "application/javascript",
+                 "monitor.js": "application/javascript", "environment.js": "application/javascript",
                  "style.css": "text/css"}
         if name not in types:
             raise web.HTTPNotFound()
@@ -185,7 +211,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         attention.extend({"task_id": item["id"], "target": item.get("target"), "state": item["state"],
                           "message": item.get("title", item["id"]), "observed_at": item.get("updated_at")}
                          for item in tasks if item.get("state") in {"failed", "unknown", "needs_attention"})
-        return result({
+        public = _public({
             "attention": attention[:100],
             "server": {key: server[key] for key in ("running", "pid", "version", "started_at") if key in server},
             "targets": visible_targets,
@@ -199,6 +225,10 @@ def install_dashboard(app, manager, ui_token, status_provider):
             "limits": {"tasks": 100, "operations": 100, "sessions": 100},
             "truncated": {"operations": counts["operations_total"] > 100, "sessions": counts["sessions_total"] > 100},
         })
+        for original, target in zip(visible_targets, public["targets"]):
+            if original["inspection"] and "environment" in original["inspection"]:
+                target["inspection"] = _public_target_report(original["inspection"])
+        return web.json_response({"ok": True, "result": public})
 
     async def task(request):
         return result(await _resolve(manager.taskbook.get(_name(request.match_info["id"], task=True))))
@@ -212,7 +242,8 @@ def install_dashboard(app, manager, ui_token, status_provider):
         return result(await _resolve(value))
 
     async def check(request):
-        return result(await manager.dispatch("target.inspect", {"target": _name(request.match_info["name"])}))
+        value = await manager.dispatch("target.inspect", {"target": _name(request.match_info["name"])})
+        return web.json_response({"ok": True, "result": _public_target_report(value)})
 
     async def health(request):
         params = await update_body(request, {"expected_revision", "expected_target_generation"})
@@ -328,7 +359,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         return result(await manager.dispatch(method, params))
 
     app.router.add_get("/ui/", static)
-    app.router.add_get("/ui/{asset:index.html|app.js|console.js|testing.js|files.js|monitor.js|terminal-text.js|style.css}", static)
+    app.router.add_get("/ui/{asset:index.html|app.js|console.js|testing.js|files.js|monitor.js|environment.js|terminal-text.js|style.css}", static)
     app.router.add_get("/ui/api/overview", overview)
     app.router.add_get("/ui/api/update", update_state)
     app.router.add_post("/ui/api/update/check", update_check)

@@ -10,6 +10,7 @@
     <script src="/ui/app.js" defer>
     </script>
     <script src="/ui/monitor.js" defer></script>
+    <script src="/ui/environment.js" defer></script>
     <script src="/ui/console.js" defer>
     </script>
     <script src="/ui/testing.js" defer>
@@ -569,6 +570,20 @@
                   <p class="small">关闭连接后，远端进程可能继续运行。</p>
 
                   <pre id="session-output" class="terminal-output" tabindex="0" aria-label="会话实时输出">尚未选择会话。</pre>
+                  <details class="device-more" id="session-tools">
+                    <summary>会话工具准备</summary>
+                    <div class="actions">
+                      <label class="checkbox"><input id="prepare-mdbctl" type="checkbox" checked>mdbctl</label>
+                      <label class="checkbox"><input id="prepare-ipmitool" type="checkbox" checked>ipmitool</label>
+                      <button type="button" class="quiet" id="prepare-shell" disabled>确认 POSIX Shell</button>
+                      <button type="button" id="prepare-submit" disabled>准备所选工具</button>
+                      <button type="button" class="quiet" id="prepare-query" hidden>查询原准备结果</button>
+                      <button type="button" id="prepare-resume" hidden>继续原准备</button>
+                      <button type="button" class="quiet" id="prepare-forget" hidden>结束此次查询</button>
+                    </div>
+                    <p class="small" id="prepare-status" role="status"></p>
+                    <div id="prepare-result"></div>
+                  </details>
                   <form id="session-input-form">
                     <label for="session-input" class="input-label">输入命令 <span class="keyboard-hint">Ctrl / ⌘ + Enter 发送</span></label>
                     <textarea id="session-input" rows="3" disabled spellcheck="false" placeholder="接管终端后输入命令">

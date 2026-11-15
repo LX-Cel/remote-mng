@@ -1,7 +1,6 @@
 """Explicit, read-only capability checks with actionable, credential-free results."""
 from __future__ import annotations
 
-import hashlib
 import os
 from pathlib import Path
 import time
@@ -12,6 +11,7 @@ from .jobs import JobClient
 from .skill_install import skill_status
 from .redact import Redactor, target_secrets
 from .credentials import authentication
+from .target_environment import declared_profile, environment_report, get_environment, inspection_id
 
 
 def check(name, state, message, advice=None, **details):
@@ -58,6 +58,7 @@ async def local_doctor(home=None, claude_dir=None):
 
 async def inspect_target(manager, target, directory=None):
     binding = manager.target_check_binding(target)
+    declared = declared_profile(manager, binding)
     cfg = manager.config.target(target, "check")
     redactor = Redactor(target_secrets(cfg))
     checks = []
@@ -97,8 +98,16 @@ async def inspect_target(manager, target, directory=None):
                                 "Private-key file exists" if present else "Private-key file is missing",
                                 None if present else "Correct the configured client_keys path."))
     connection = {"connected": None}
+    observed = {}
+    management = cfg.get("shell") not in ("posix", "auto") or declared == "ibmc-cli"
     try:
-        connection = await manager.target_check(target)
+        if management or cfg.get("shell") == "auto":
+            connection = await manager.target_check(target, inspect_management=True)
+            shell_candidate = connection.pop("shell_candidate", False)
+            management = management or not shell_candidate
+        else:
+            connection = await manager.target_check(target)
+        observed = connection.pop("management_environment", {})
         checks.append(check("connection", "pass", "Authenticated connection succeeded"))
     except Exception as exc:
         code = exc.code if isinstance(exc, RemoteError) else "connection_failed"
@@ -109,13 +118,14 @@ async def inspect_target(manager, target, directory=None):
                             "Check the recorded failure stage and recovery actions before retrying.", code=code,
                             diagnostic=failure.get("details", {}).get("diagnostic")))
     if connection.get("connected"):
-        if cfg.get("shell") in ("posix", "auto"):
+        if not management:
             helper = JobClient(cfg)
             if directory is not None:
                 if not isinstance(directory, str) or not directory.startswith("/") or any(c in directory for c in "\0\r\n"):
                     raise RemoteError("invalid_directory", "Inspection directory must be an absolute POSIX path")
             try:
                 result = await helper.environment(directory)
+                observed = result.get("environment_observations", {})
                 missing = result["missing_tools"]
                 shell_ok = result.get("shell") == "posix"
                 checks.append(check("posix_shell", "pass" if shell_ok else "fail", "Shell probe completed" if shell_ok else "Configured POSIX shell could not be confirmed"))
@@ -152,6 +162,7 @@ async def inspect_target(manager, target, directory=None):
                     checks.append(check("directory", "pass" if writable else "fail", "Directory exists and is writable" if writable else "Directory is missing or not writable",
                                         None if writable else "Review the deployment directory and remote account permissions.", directory=directory))
             except RemoteError as exc:
+                observed = exc.details.get("environment_observations", observed)
                 checks.append(check("posix_shell" if exc.code == "helper_shell_required" else "shell_probe", "fail",
                                     "Capability probe could not be completed",
                                     exc.details.get("advice", "Inspect target shell compatibility and connection stability."),
@@ -160,8 +171,8 @@ async def inspect_target(manager, target, directory=None):
                                     exc.details.get("advice", "Resolve the environment issue before installing or querying Helper."),
                                     code=exc.code, error=exc.as_dict()))
         else:
-            checks.append(check("posix_shell", "not_checked", "Target is declared as a menu/application terminal; no shell commands were sent"))
-            checks.append(check("helper", "not_checked", "Helper is unavailable on a menu/application terminal",
+            checks.append(check("posix_shell", "not_checked", "No POSIX shell candidate was selected; no shell commands were sent"))
+            checks.append(check("helper", "not_checked", "Helper requires a confirmed POSIX terminal",
                                 "Use an authorized POSIX shell endpoint for durable jobs.", code="helper_shell_required"))
         if cfg["protocol"] == "ssh" or cfg.get("transfer"):
             conn = None
@@ -188,7 +199,14 @@ async def inspect_target(manager, target, directory=None):
                                    for name in ("helper", "helper_storage", "job_dependencies", "posix_shell"))
                            and not any(c["name"] in ("helper", "job_dependencies", "helper_storage", "posix_shell")
                                        and c["state"] in ("fail", "warning") for c in checks)}
-    result = redactor.structured(result)
-    key = "inspection-" + hashlib.sha256((target + ":" + binding["target_generation"]).encode()).hexdigest()[:24]
-    manager.store.put({"id": key, "kind": "target_inspection", **result})
-    return result
+    with manager.config.lock:
+        if manager.target_check_binding(target) != binding or declared_profile(manager, binding) != declared:
+            raise RemoteError("target_binding_changed", "Device configuration or selected environment changed; repeat the inspection")
+        result = redactor.structured(result)
+        for fact in observed.values():
+            fact["value"] = redactor.structured(fact["value"])
+        previous = get_environment(manager, target)["environment"] if declared != "auto" else None
+        result["environment"] = environment_report(observed, declared, cfg["protocol"], result["checked_at"], previous)
+        key = inspection_id(target, binding["target_generation"])
+        manager.store.put({"id": key, "kind": "target_inspection", **result})
+        return result

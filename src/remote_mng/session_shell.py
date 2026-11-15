@@ -54,6 +54,21 @@ class ShellCommands:
     def state(self, session):
         return self.manager.store.get(session.id).get("shell", {"state": "unconfirmed"})
 
+    def environment_binding(self, session_record):
+        from .target_environment import get_environment
+        snapshot = get_environment(self.manager, session_record["target"])
+        for key in ("target_generation", "target_config_fingerprint"):
+            if snapshot[key] != session_record.get(key):
+                raise RemoteError("session_target_changed", "The target or entry changed after this session opened",
+                                  {"session_id": session_record["id"], "business_input": "not_sent"})
+        env = snapshot["environment"]
+        if env["entry"]["value"] == "management_cli" or env["profile"] == "ibmc-cli":
+            raise RemoteError("management_cli", "This terminal entry is a management CLI",
+                              {"session_id": session_record["id"], "business_input": "not_sent"})
+        return {"target_generation": snapshot["target_generation"],
+                "target_config_fingerprint": snapshot["target_config_fingerprint"],
+                "profile": env["profile"], "firmware": env["firmware"]["value"], "conflict": env["conflict"]}
+
     def set_state(self, session, **fields):
         state = {**self.state(session), **fields}
         self.manager.store.update(session.id, shell=state)
@@ -62,6 +77,13 @@ class ShellCommands:
     def invalidate(self, session, reason):
         if self.state(session).get("state") != "unconfirmed":
             self.set_state(session, state="lost", reason=reason, lost_at=time.time())
+
+    def finish_frame(self, session, observed, flags, terminal_settings):
+        changed = observed["flags"] != flags or observed["terminal_settings"] != terminal_settings
+        connected = session.id in self.manager.sessions
+        return self.set_state(session, state="lost" if changed or not connected else "ready",
+                              reason="shell_settings_changed" if changed else None if connected else "connection_lost",
+                              active_operation=None, confirmed_at=time.time())
 
     def before_input(self, session):
         active = self.state(session).get("active_operation")
@@ -86,10 +108,16 @@ class ShellCommands:
             manager.live_session(id)
             session.authorize(token)
             current = manager.session_get(id)
+            self.environment_binding(current)
             if self.state(session).get("active_operation"):
                 raise RemoteError("shell_command_pending", "Observe or interrupt the existing command before probing the shell")
             if (session.profile or current.get("command")) and current.get("state_label") != "outer_prompt_matched":
                 raise RemoteError("application_frontend", "Leave the application and observe its configured outer prompt before enabling Shell commands")
+            from .transports import is_bare_percent_prompt, terminal_prompt
+            tail = manager.store.read(id, offset=max(0, current["cursor"] - 1024), limit=1024)["data"]
+            if terminal_prompt(tail) in {"login", "management_cli"} or is_bare_percent_prompt(tail):
+                raise RemoteError("shell_not_ready", "Leave the login or management frontend before enabling Shell commands",
+                                  {"business_input": "not_sent", "session_id": id})
             if self.state(session).get("state") == "ready":
                 return {"id": id, "shell": self.state(session), "written": False}
             nonce = secrets.token_hex(16)
@@ -131,7 +159,8 @@ class ShellCommands:
             raise RemoteError("not_a_session_exec", "This is not a command for the given session")
         return record
 
-    async def execute(self, id, command, token, request_id, timeout, sensitive):
+    async def execute(self, id, command, token, request_id, timeout, sensitive,
+                      prepared_request_id=None, prepared_tool=None):
         self.validate_timeout(timeout)
         if not isinstance(sensitive, bool):
             raise RemoteError("invalid_input", "sensitive must be a boolean")
@@ -142,7 +171,12 @@ class ShellCommands:
         manager = self.manager
         current = manager.session_get(id)
         operation_id = self.record_id(id, request_id)
-        fingerprint = hashlib.sha256(json.dumps([command, sensitive], ensure_ascii=False).encode()).hexdigest()
+        inputs = [command, sensitive]
+        if prepared_request_id is not None or prepared_tool is not None:
+            if not isinstance(prepared_request_id, str) or not isinstance(prepared_tool, str):
+                raise RemoteError("invalid_params", "Supply both prepared_request_id and prepared_tool")
+            inputs.extend([prepared_request_id, prepared_tool])
+        fingerprint = hashlib.sha256(json.dumps(inputs, ensure_ascii=False).encode()).hexdigest()
         try:
             record = manager.store.get(operation_id)
         except RemoteError as exc:
@@ -186,12 +220,14 @@ class ShellCommands:
                 "output_attribution": "terminal_interval_may_include_background_output",
             })
             send = True
-        task = manager.launch(self.run(session, record, command, token, timeout, sensitive, send))
+        task = manager.launch(self.run(session, record, command, token, timeout, sensitive, send,
+                                       prepared_request_id, prepared_tool))
         self.waiters[operation_id] = task
         task.add_done_callback(lambda completed: self.waiters.pop(operation_id, None))
         return await asyncio.shield(task)
 
-    async def run(self, session, record, command, token, timeout, sensitive, send):
+    async def run(self, session, record, command, token, timeout, sensitive, send,
+                  prepared_request_id, prepared_tool):
         manager, operation_id = self.manager, record["id"]
         attempted = not send
         try:
@@ -199,6 +235,8 @@ class ShellCommands:
                 manager.live_session(session.id)
                 session.authorize(token)
                 if send:
+                    if prepared_request_id is not None:
+                        manager.session_preparation.require_current(session.id, prepared_request_id, prepared_tool)
                     shell = self.state(session)
                     if shell.get("state") != "ready" or shell.get("active_operation"):
                         raise RemoteError("shell_not_ready", "Another input changed the Shell before dispatch")
@@ -221,12 +259,7 @@ class ShellCommands:
             if current.get("reason") == "interrupted":
                 return current
             if observed["exit_code"] is not None:
-                changed = (observed["flags"] != record["baseline_flags"] or
-                           observed["terminal_settings"] != record["baseline_terminal"])
-                connected = session.id in manager.sessions
-                shell = self.set_state(session, state="lost" if changed or not connected else "ready",
-                                       reason="shell_settings_changed" if changed else None if connected else "connection_lost",
-                                       active_operation=None, confirmed_at=time.time())
+                shell = self.finish_frame(session, observed, record["baseline_flags"], record["baseline_terminal"])
                 return manager.store.update(operation_id, state="succeeded" if observed["exit_code"] == 0 else "failed",
                                             phase="completed", outcome="shell_command_completed", exit_code=observed["exit_code"],
                                             observation=observed, output_range=observed["output_range"],

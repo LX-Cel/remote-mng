@@ -38,6 +38,9 @@ For commands which preserve Shell cwd/environment, explicitly attest a POSIX She
 session_shell_enable, then use session_exec with stable request IDs. Never enable this
 inside an application frontend. Observation timeouts only permit observing the same ID;
 session_interrupt is an explicit action and does not confirm remote termination.
+For mdbctl or ipmitool in a confirmed shell, use session_prepare with a stable request ID.
+Read per-tool results and continue verified tools on the same live session_id. Use
+session_prepare_get to recover the receipt without loading the profile or sending input.
 On Windows, start the daemon from an independent terminal using rmg server start (with
 the same --home setting) before connecting MCP. Windows MCP hosts can kill descendants
 on disconnect, so the MCP adapter deliberately does not auto-start the daemon there.
@@ -300,6 +303,24 @@ def create_server(home: str | Path | None = None) -> Any:
         return await rpc("target.check", {"target": target})
 
     @server.tool(annotations=read_only)
+    async def target_environment(target: str) -> dict[str, Any]:
+        """Read the locally bound platform, OS, entry and adaptation rule without contacting the device."""
+        return await rpc("target.environment", {"target": target})
+
+    @server.tool(annotations=read_only)
+    async def target_inspect(target: str, directory: str | None = None) -> dict[str, Any]:
+        """Actively inspect the configured target's read-only capabilities and environment evidence."""
+        return await rpc("target.inspect", {"target": target, "directory": directory})
+
+    @server.tool(annotations=mutate)
+    async def target_environment_set(target: str, profile: str, expected_target_generation: str,
+                                     expected_target_config_fingerprint: str) -> dict[str, Any]:
+        """Select auto, hi1712-openubmc or ibmc-cli locally for the reviewed target binding."""
+        return await rpc("target.environment.set", {"target": target, "profile": profile,
+            "expected_target_generation": expected_target_generation,
+            "expected_target_config_fingerprint": expected_target_config_fingerprint})
+
+    @server.tool(annotations=read_only)
     async def target_snapshot(name: str) -> dict[str, Any]:
         """Read a target's configuration and revision before preparing a repair."""
         return await rpc("target.snapshot", {"name": name})
@@ -416,15 +437,33 @@ def create_server(home: str | Path | None = None) -> Any:
                                                    "confirm_posix": confirm_posix, "timeout": timeout})
 
     @server.tool(annotations=mutate)
+    async def session_prepare(id: str, tools: list[str], control_token: str, request_id: str,
+                              timeout: float = 10) -> dict[str, Any]:
+        """Verify selected tools (mdbctl, ipmitool) in this controlled, confirmed shell. The
+        Hi1712 rule may source /etc/profile in that shell. Inspect each tool and keep its session ID.
+        On observation_timeout, resume with the same ID, tools and request_id to observe the pending step."""
+        return await rpc("session.prepare", {"id": id, "tools": tools, "control_token": control_token,
+                                             "request_id": request_id, "timeout": timeout})
+
+    @server.tool(annotations=read_only)
+    async def session_prepare_get(id: str, request_id: str) -> dict[str, Any]:
+        """Read one local tool-preparation receipt and its current applicability without sending input."""
+        return await rpc("session.prepare.get", {"id": id, "request_id": request_id})
+
+    @server.tool(annotations=mutate)
     async def session_exec(id: str, command: str, control_token: str, request_id: str,
-                           timeout: float = 30, sensitive: bool = False) -> dict[str, Any]:
+                           timeout: float = 30, sensitive: bool = False, prepared_request_id: str | None = None,
+                           prepared_tool: str | None = None) -> dict[str, Any]:
         """Execute at most 1024 UTF-8 command bytes in an enabled POSIX Shell, preserving
         cwd/export. Returns the command's exit code and terminal output interval; background
         output can share that interval. Reuse the same request_id and command after timeout
-        to observe without resending. No completion frame means unknown, never success.
+        to observe without resending. Pass the preparation ID and tool together to verify readiness before input.
         """
-        return await rpc("session.exec", {"id": id, "command": command, "control_token": control_token,
-                                          "request_id": request_id, "timeout": timeout, "sensitive": sensitive})
+        params = {"id": id, "command": command, "control_token": control_token, "request_id": request_id,
+                  "timeout": timeout, "sensitive": sensitive}
+        if prepared_request_id is not None or prepared_tool is not None:
+            params.update(prepared_request_id=prepared_request_id, prepared_tool=prepared_tool)
+        return await rpc("session.exec", params)
 
     @server.tool(annotations=read_only)
     async def session_exec_get(id: str, request_id: str) -> dict[str, Any]:

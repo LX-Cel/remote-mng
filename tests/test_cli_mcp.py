@@ -54,6 +54,26 @@ def test_global_options_work_at_each_command_level(argv):
     assert args.json is True
 
 
+@pytest.mark.parametrize("argv,method,params", [
+    (["target", "environment", "board"], "target.environment", {"target": "board"}),
+    (["target", "environment-set", "board", "--profile", "hi1712-openubmc", "--expected-generation", "g",
+      "--expected-fingerprint", "f"], "target.environment.set", {"target": "board", "profile": "hi1712-openubmc",
+      "expected_target_generation": "g", "expected_target_config_fingerprint": "f"}),
+    (["session", "prepare", "s", "--tools", "mdbctl,ipmitool", "--request-id", "p", "--token", "t"],
+     "session.prepare", {"id": "s", "tools": ["mdbctl", "ipmitool"], "request_id": "p", "control_token": "t", "timeout": 10}),
+    (["session", "prepare-get", "s", "p"], "session.prepare.get", {"id": "s", "request_id": "p"}),
+    (["session", "exec", "s", "mdbctl help", "--request-id", "b", "--token", "t", "--prepared-tool", "mdbctl",
+      "--prepared-request-id", "p"], "session.exec", {"id": "s", "command": "mdbctl help", "request_id": "b",
+      "control_token": "t", "sensitive": False, "timeout": 30, "prepared_request_id": "p", "prepared_tool": "mdbctl"}),
+])
+def test_environment_cli_forwards_only_requested_action(argv, method, params, fake_client, capsys):
+    result = {"state": "partial", "tools": {"mdbctl": {"startup": "verified"}}} if method.startswith("session.prepare") else {"ok": True}
+    fake_client.responses = [result]
+    assert cli.main(["--json", *argv]) == (1 if result.get("state") == "partial" else 0)
+    assert json.loads(capsys.readouterr().out) == result
+    assert fake_client.calls == [(method, params)]
+
+
 def test_exec_preserves_shell_text_and_environment(fake_client, capsys):
     command = "printf '%s\\n' '$HOME; literal' && ./check --label='two words'"
     fake_client.responses = [{"id": "op-one", "state": "running"}]

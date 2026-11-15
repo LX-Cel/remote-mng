@@ -5,6 +5,7 @@ import hashlib
 import json
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
@@ -466,6 +467,129 @@ async def state(real_console):
     response = await client.get("/ui/api/admin", headers=headers(client))
     assert response.status == 200, await response.text()
     return (await response.json())["result"]
+
+
+async def test_local_identity_matches_agent_and_rejects_selection_after_account_change(real_console):
+    client, manager, target = real_console
+    manager.config.put("lab", target)
+    path = "targets/lab/environment"
+
+    async def read():
+        response = await client.get("/ui/api/" + path, headers=headers(client))
+        assert response.status == 200, await response.text()
+        value = (await response.json())["result"]
+        assert value == await manager.dispatch("target.environment", {"target": "lab"})
+        return value
+
+    before = await read()
+    assert before["environment"]["declared_profile"] == "auto"
+    selection = {"profile": "hi1712-openubmc", "expected_target_generation": before["target_generation"],
+                 "expected_target_config_fingerprint": before["target_config_fingerprint"]}
+    response = await post((client, manager), path, selection)
+    assert response.status == 200, await response.text()
+    assert (await response.json())["result"] == await read()
+    assert (await read())["environment"]["chip"] == {"value": "Hi1712", "source": "user"}
+    manager.config.put("lab", {**target, "username": "changed-account"})
+    stale = await post((client, manager), path, selection)
+    assert stale.status == 400
+    assert (await stale.json())["error"]["code"] == "target_binding_changed"
+    assert (await read())["environment"]["declared_profile"] == "auto"
+
+
+async def test_inspection_and_overview_share_agent_identity_with_field_provenance(real_console, monkeypatch):
+    from remote_mng.target_environment import shell_observations
+
+    client, manager, _ = real_console
+    manager.config.put("lab", {"host": "127.0.0.1", "protocol": "telnet", "shell": "posix"})
+    connection = AsyncMock(return_value={"connected": True})
+    monkeypatch.setattr(manager, "target_check", connection)
+    sample = {"shell": "posix", "linux": True, "release_file": "/etc/os-release", "release_ID": "openEuler",
+              "release_VERSION_ID": "24.03", "release_ID_LIKE": "fedora rhel", "missing_tools": [],
+              "helper_present": False, "openubmc_mdbctl": "true", "openubmc_bmc_upgrade": "true",
+              "compatible_chip": "hi1712", "architecture": "aarch64"}
+    monkeypatch.setattr("remote_mng.diagnostics.JobClient.environment", AsyncMock(return_value={
+        **sample, "environment_observations": shell_observations(sample)}))
+    check = await post((client, manager), "targets/lab/check")
+    assert check.status == 200, await check.text()
+    rpc = (await manager.dispatch("target.environment", {"target": "lab"}))["environment"]
+    assert (await check.json())["result"]["environment"] == rpc
+    assert rpc["profile"] == "hi1712-openubmc" and rpc["os_family"]["value"] == ["fedora", "rhel"]
+    assert rpc["architecture"] == {"value": "aarch64", "source": "uname_m"}
+    overview = await client.get("/ui/api/overview", headers=headers(client))
+    assert overview.status == 200
+    targets = (await overview.json())["result"]["targets"]
+    assert next(item for item in targets if item["name"] == "lab")["inspection"]["environment"] == rpc
+    connection.assert_awaited_once()
+
+
+async def test_prepare_uses_only_tab_lease_and_original_receipt_is_queryable_by_observers(console, monkeypatch):
+    client, manager = console
+    path = "sessions/session-1/"
+    body = {"request_id": "prep-1", "tools": ["mdbctl"]}
+    receipt = {"session_id": "session-1", "request_id": "prep-1", "state": "succeeded", "current": True,
+               "profile_load": "loaded_this_session", "tools": {"mdbctl": {"startup": "verified"}}}
+    calls = []
+
+    async def prepare(**kwargs):
+        calls.append(kwargs)
+        return {**receipt, "control_token": manager.token}
+
+    def lookup(id, request_id):
+        assert (id, request_id) == ("session-1", "prep-1")
+        return {**receipt, "current": False, "control_token": manager.token}
+
+    monkeypatch.setattr(manager, "session_prepare", prepare, raising=False)
+    monkeypatch.setattr(manager, "session_prepare_get", lookup, raising=False)
+    assert (await take(console)).status == 200
+    for args, tab in [(body, OTHER_TAB), ({**body, "control_token": "fake"}, TAB),
+                      ({**body, "command": "unexpected"}, TAB), ({"tools": ["mdbctl"]}, TAB)]:
+        assert (await post(console, path + "prepare", args, tab=tab)).status == 400
+    assert (await post(console, path + "shell-enable", {"confirm_posix": False})).status == 400
+    assert calls == []
+    prepared = await post(console, path + "prepare", body)
+    assert prepared.status == 200, await prepared.text()
+    assert (await prepared.json())["result"] == receipt
+    assert calls == [{**body, "id": "session-1", "control_token": manager.token}]
+    manager.expired = True
+    assert (await post(console, path + "prepare", body)).status == 400
+    got = await client.get("/ui/api/" + path + "preparations/prep-1", headers=headers(client, tab=OTHER_TAB))
+    assert got.status == 200
+    assert (await got.json())["result"] == {**receipt, "current": False}
+    assert len(calls) == 1
+
+
+async def test_prepare_resume_only_accepts_an_existing_resumable_receipt_and_its_tools(console, monkeypatch):
+    client, manager = console
+    path = "sessions/session-1/"
+    calls = []
+    receipt = {"session_id": "session-1", "request_id": "r1", "state": "unknown",
+               "reason": "observation_timeout", "tools": {"mdbctl": {"startup": "not_checked"}}}
+
+    def lookup(id, request_id):
+        assert id == "session-1"
+        if request_id != "r1":
+            raise RemoteError("not_found", "Unknown prepare request")
+        return receipt
+
+    async def resume(**params):
+        calls.append(params)
+        return {**receipt, "state": "succeeded"}
+
+    monkeypatch.setattr(manager, "session_prepare_get", lookup, raising=False)
+    monkeypatch.setattr(manager, "session_prepare", resume, raising=False)
+    await take(console)
+    body = {"request_id": "r1"}
+    assert (await post(console, path + "prepare-resume", body)).status == 400
+    assert (await post(console, path + "prepare-resume", {"request_id": "different"})).status == 404
+    receipt["resume_action"] = {"method": "session.prepare", "params": {
+        "id": "session-1", "tools": ["mdbctl"], "request_id": "r1"}}
+    assert (await post(console, path + "prepare-resume", body, tab=OTHER_TAB)).status == 400
+    assert (await post(console, path + "prepare-resume", {**body, "tools": ["ipmitool"]})).status == 400
+    assert (await client.get("/ui/api/" + path + "preparations/r1", headers=headers(client, tab=OTHER_TAB))).status == 200
+    assert calls == []
+    finished = await post(console, path + "prepare-resume", body)
+    assert finished.status == 200
+    assert calls == [{"id": "session-1", "request_id": "r1", "tools": ["mdbctl"], "control_token": manager.token}]
 
 
 async def test_real_http_legacy_telnet_auto_repair_preserves_login_then_checks_bound_health(real_console, monkeypatch):

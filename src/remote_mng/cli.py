@@ -305,6 +305,13 @@ def build_parser() -> argparse.ArgumentParser:
     _sub(targets, "list", "List configured targets (credential values are not returned)")
     snapshot = _sub(targets, "snapshot", "Read target configuration with its revision before a repair")
     snapshot.add_argument("target")
+    environment = _sub(targets, "environment", "Read this target's bound environment report without connecting")
+    environment.add_argument("target")
+    selection = _sub(targets, "environment-set", "Select a local adaptation rule for the reviewed target and entry")
+    selection.add_argument("target")
+    selection.add_argument("--profile", required=True, choices=("auto", "hi1712-openubmc", "ibmc-cli"))
+    selection.add_argument("--expected-generation", required=True, help="target_generation from target environment")
+    selection.add_argument("--expected-fingerprint", required=True, help="target_config_fingerprint from target environment")
     patch = _sub(targets, "patch", "Preview or apply a validated configuration repair with revision checking")
     patch.add_argument("target")
     patch.add_argument("--file", required=True, help="JSON merge patch; '-' reads stdin")
@@ -375,11 +382,22 @@ def build_parser() -> argparse.ArgumentParser:
     shell.add_argument("--confirm-posix", action="store_true", required=True)
     shell.add_argument("--timeout", type=float, default=10)
     _token(shell)
+    prepare = _sub(sessions, "prepare", "Check or initialize tools in this confirmed, controlled POSIX shell")
+    prepare.add_argument("id")
+    prepare.add_argument("--tools", required=True, help="Comma-separated selection of mdbctl and ipmitool")
+    prepare.add_argument("--request-id", required=True, help="On observation_timeout, resume with the original session, tools and request ID")
+    prepare.add_argument("--timeout", type=float, default=10)
+    _token(prepare)
+    receipt = _sub(sessions, "prepare-get", "Read the original preparation receipt without sending terminal input")
+    receipt.add_argument("id")
+    receipt.add_argument("request_id")
     shell_exec = _sub(sessions, "exec", "Run in the same confirmed shell; reuse the request ID after timeout")
     shell_exec.add_argument("id")
     shell_exec.add_argument("command", nargs="?")
     shell_exec.add_argument("--script")
     shell_exec.add_argument("--request-id", required=True)
+    shell_exec.add_argument("--prepared-request-id", help="Preparation receipt to verify on this shell before sending")
+    shell_exec.add_argument("--prepared-tool", choices=("mdbctl", "ipmitool"), help="Verified tool in the preparation receipt")
     shell_exec.add_argument("--timeout", type=float, default=30)
     shell_exec.add_argument("--sensitive", action="store_true")
     _token(shell_exec)
@@ -914,6 +932,12 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return await client.call("target.put", {"name": args.name, "config": config})
         if args.action == "inspect":
             return await client.call("target.inspect", {"target": args.target, "directory": args.directory})
+        if args.action == "environment":
+            return await client.call("target.environment", {"target": args.target})
+        if args.action == "environment-set":
+            return await client.call("target.environment.set", {"target": args.target, "profile": args.profile,
+                "expected_target_generation": args.expected_generation,
+                "expected_target_config_fingerprint": args.expected_fingerprint})
         if args.action == "remove":
             params = {"name": args.target}
             if args.preview:
@@ -953,10 +977,20 @@ async def dispatch(args: argparse.Namespace) -> Any:
         if args.action == "shell-enable":
             return await client.call("session.shell.enable", {"id": args.id, "control_token": _control_token(args),
                 "confirm_posix": args.confirm_posix, "timeout": args.timeout})
+        if args.action == "prepare":
+            return await client.call("session.prepare", {"id": args.id, "tools": [name.strip() for name in args.tools.split(",")],
+                "request_id": args.request_id, "control_token": _control_token(args), "timeout": args.timeout})
+        if args.action == "prepare-get":
+            return await client.call("session.prepare.get", {"id": args.id, "request_id": args.request_id})
         if args.action == "exec":
-            return await client.call("session.exec", {"id": args.id, "command": _command(args),
+            params = {"id": args.id, "command": _command(args),
                 "control_token": _control_token(args), "request_id": args.request_id,
-                "timeout": args.timeout, "sensitive": args.sensitive})
+                "timeout": args.timeout, "sensitive": args.sensitive}
+            if args.prepared_request_id is not None or args.prepared_tool is not None:
+                if not (args.prepared_request_id and args.prepared_tool):
+                    raise RemoteError("invalid_arguments", "Use --prepared-request-id and --prepared-tool together")
+                params.update(prepared_request_id=args.prepared_request_id, prepared_tool=args.prepared_tool)
+            return await client.call("session.exec", params)
         if args.action == "exec-get":
             return await client.call("session.exec.get", {"id": args.id, "request_id": args.request_id})
         if args.action == "interrupt":
@@ -1241,6 +1275,8 @@ def main(argv: list[str] | None = None) -> int:
                     return 1
                 if result.get("verdict") == "unknown" or state == "needs_attention":
                     return 2
+            if args.group == "session" and args.action in {"prepare", "prepare-get"} and state == "partial":
+                return 1
             if state in {"failed", "cancelled"}:
                 return 1
             if args.group in {"update", "bootstrap"} and state in {"blocked", "interrupted"}:

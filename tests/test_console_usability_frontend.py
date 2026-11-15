@@ -73,15 +73,142 @@ const context={document,window:{rmgDashboard:dashboard,scrollTo(options){scrollC
 function textTree(node){return node.textContent+node.children.map(textTree).join('');}
 function findText(node,tag,text){if(node.tagName===tag&&node.textContent===text)return node;for(const c of node.children){const found=findText(c,tag,text);if(found)return found;}}
 async function flush(){for(let i=0;i<6;i++)await new Promise(setImmediate);}
-function load(){vm.runInNewContext(fs.readFileSync(SCRIPT_PATH,'utf8'),context);}
+function load(){
+  vm.runInNewContext(fs.readFileSync(ENVIRONMENT_PATH,'utf8'),context);
+  vm.runInNewContext(fs.readFileSync(SCRIPT_PATH,'utf8'),context);
+}
 async function submit(test=false){const button=$(test?'device-test-saved':'device-save');await $('device-form').fire('submit',{submitter:button});}
 async function newDevice(){await $('add-device').click();$('device-name').value='lab';$('device-host').value='127.0.0.1';$('device-username').value='tester';}
 """
 
 
 def run_node(script):
-    source = HARNESS.replace("SCRIPT_PATH", json.dumps(str(SCRIPT))) + script
+    source = HARNESS.replace("ENVIRONMENT_PATH", json.dumps(str(SCRIPT.with_name("environment.js"))))
+    source = source.replace("SCRIPT_PATH", json.dumps(str(SCRIPT))) + script
     run_scenario(NODE, source)
+
+
+def test_environment_reads_locally_and_submits_selection_with_the_reviewed_binding():
+    run_node(r"""
+(async()=>{
+ const observed={profile:'auto',declared_profile:'auto',entry:{value:'posix',source:'shell_probe'},
+   os:{value:'Ubuntu',source:'/etc/os-release',observed_at:12345},os_family:{value:['debian'],source:'/etc/os-release'},
+   architecture:{value:'aarch64',source:'uname_m'}};
+ const bound={target:'lab',target_generation:'old-generation',target_config_fingerprint:'old-account'};
+ customApi=(path,method)=>path==='targets/lab/environment' ?
+   {...bound,environment:method==='GET'?observed:{...observed,declared_profile:'hi1712-openubmc',conflict:true,
+     conflicting_fields:['chip']}}:undefined;
+ load();await flush();
+ const card=context.window.rmgEnvironment.devicePanel('lab',{environment:observed});
+ assert.equal(calls.filter(c=>c.path==='targets/lab/environment').length,0);
+ card.open=true;await card.fire('toggle');
+ assert(textTree(card).includes('Ubuntu · /etc/os-release · 上次观测于')); assert(textTree(card).includes('debian'));
+ assert(textTree(card).includes('系统架构：aarch64 · uname -m'));
+ const select=card.children[2].children[0].children[0],save=findText(card,'button','保存适配方案');
+ assert(save.disabled);select.value='hi1712-openubmc';await select.fire('change');assert(!save.disabled);
+ await save.click();
+ const changes=calls.filter(c=>c.path==='targets/lab/environment');
+ assert.deepEqual(changes.map(c=>c.method),['GET','POST']);
+ assert.deepEqual(changes[1].params,{profile:'hi1712-openubmc',expected_target_generation:'old-generation',
+   expected_target_config_fingerprint:'old-account'});
+ assert(textTree(card).includes('有冲突（芯片）'));assert(!calls.some(c=>c.path.endsWith('/check')));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_lost_prepare_reply_queries_only_original_session_and_shows_agent_receipts_as_observer():
+    run_node(r"""
+(async()=>{
+ let rid,owned=true;
+ const action={method:'session.exec',params:{id:'s1'}};
+ const storage=new Map();context.sessionStorage={getItem:k=>storage.get(k)||null,
+   setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+ customApi=(path,method,params)=>{
+   if(path.startsWith('logs?'))return {data:'',next_offset:0};
+   if(path==='sessions/s1'||path==='sessions/s2')return {id:path.slice(-2),state:'open',control_state:owned?'owned':'agent',
+     owned_by_requester:owned,controller:owned?'developer':'agent',shell:{state:'ready'},
+     last_prepare_request_id:path==='sessions/s1'?rid:'agent-rid'};
+   if(path==='sessions/s1/prepare'){rid=params.request_id;throw Error('lost reply');}
+   if(path==='sessions/s1/preparations/'+rid||path==='sessions/s2/preparations/agent-rid'){
+     const first=path.startsWith('sessions/s1/');
+     return {session_id:first?'s1':'s2',request_id:first?rid:'agent-rid',state:first?'partial':'succeeded',
+       current:!first,profile_load:'loaded_this_session',
+       tools:{mdbctl:{before:'unresolved',after:'command',startup:'verified',reason:'verified',next_action:action}}};
+   }
+ };
+ load();await flush();await document.emit('rmg:select-session',{id:'s1'});
+ $('prepare-mdbctl').checked=true;await $('prepare-mdbctl').fire('change');assert(!$('prepare-submit').disabled);
+ await $('prepare-submit').click();assert(rid);assert.equal(storage.get('rmg.prepare.s1'),rid);
+ assert($('prepare-submit').disabled);assert(!$('prepare-query').hidden);
+ await $('prepare-submit').click(); // Even a programmatic double click cannot repeat the submission.
+ owned=false;await document.emit('rmg:select-session',{id:'s2'});
+ assert(textTree($('prepare-result')).includes('agent-rid'));assert(textTree($('prepare-result')).includes('可在本会话继续执行'));
+ assert($('prepare-submit').disabled);assert($('prepare-query').hidden);
+ await document.emit('rmg:select-session',{id:'s1'});
+ assert(!$('prepare-query').hidden);await $('prepare-query').click();
+ assert(!storage.has('rmg.prepare.s1'));assert($('prepare-query').hidden);
+ const output=textTree($('prepare-result'));
+ assert(output.includes('部分可用 · 历史回执'));assert(output.includes('mdbctl · 未解析 → 命令 · 启动已验证'));
+ assert(!output.includes('可在本会话继续执行'));assert(output.includes(rid));assert(!output.includes('agent-rid'));
+ assert.deepEqual(calls.filter(c=>c.method==='POST').map(c=>[c.path,c.params]),[
+   ['sessions/s1/prepare',{request_id:rid,tools:['mdbctl']}],['sessions/s1/release',{abandon:true}]
+ ]);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_timed_out_frame_only_resumes_explicitly_with_original_request_for_its_owner():
+    run_node(r"""
+(async()=>{
+ let rid,canResume=false,owned=true,epoch=1;
+ const session='sessions/timed';
+ function receipt(){
+   return {session_id:'timed',request_id:rid,state:'unknown',current:false,reason:'observation_timeout',control_changed_at:1,tools:{mdbctl:{}},
+     ...(canResume?{resume_action:{method:'session.prepare',params:{id:'timed',request_id:rid,tools:['mdbctl']}}}:{})};
+ }
+ customApi=(path,method,params)=>{
+   if(path.startsWith('logs?'))return {data:''};
+   if(path===session)return {id:'timed',state:'open',control_state:'owned',control_changed_at:epoch,owned_by_requester:owned,
+     controller:owned?'developer':'agent',shell:{state:rid?'busy':'ready'},last_prepare_request_id:rid};
+   if(path===session+'/prepare'){rid=params.request_id;throw Error('lost reply');}
+   if(path===session+'/preparations/'+rid)return receipt();
+   if(path===session+'/prepare-resume')return {...receipt(),state:'succeeded',current:true};
+ };
+ load();await flush();await document.emit('rmg:select-session',{id:'timed'});
+ $('prepare-mdbctl').checked=true;await $('prepare-mdbctl').fire('change');await $('prepare-submit').click();
+ assert(rid);assert($('prepare-resume').hidden);await $('prepare-resume').click();
+ await $('prepare-query').click();assert($('prepare-resume').hidden); // Unknown without an actionable manager receipt.
+ canResume=true;await $('prepare-query').click();assert(!$('prepare-resume').hidden);
+ assert(!textTree($('prepare-result')).includes('历史回执'));
+ owned=false;await document.emit('rmg:select-session',{id:'timed'});
+ assert($('prepare-resume').hidden);await $('prepare-resume').click();
+ owned=true;epoch=2;await document.emit('rmg:select-session',{id:'timed'});assert($('prepare-resume').hidden);
+ epoch=1;await document.emit('rmg:select-session',{id:'timed'});await $('prepare-query').click();
+ $('prepare-mdbctl').checked=false;$('prepare-ipmitool').checked=true;await $('prepare-ipmitool').fire('change');
+ assert(!$('prepare-resume').hidden);await $('prepare-resume').click();
+ assert($('prepare-resume').hidden);assert($('prepare-query').hidden);
+ assert.deepEqual(calls.filter(c=>c.method==='POST').map(c=>[c.path,c.params]),[
+   [session+'/prepare',{request_id:rid,tools:['mdbctl']}],[session+'/prepare-resume',{request_id:rid}]]);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_prepare_displays_actual_before_and_after_evidence_including_missing_second_probe():
+    run_node(r"""
+(async()=>{
+ load();await flush();
+ const view=context.window.rmgEnvironment.preparationResult;
+ view({session_id:'s',request_id:'r',state:'partial',current:true,profile_load:'loaded_this_session',tools:{
+   mdbctl:{startup:'verified',next_action:{method:'session.exec'},before_probe:{resolution:'unresolved',startup:'not_checked',
+     reason:'not_resolved'},after_probe:{resolution:'alias',startup:'verified'}},
+   ipmitool:{startup:'failed',before_probe:{resolution:'command',startup:'failed',reason:'startup_failed'}}}});
+ const output=textTree($('prepare-result'));
+ assert(output.includes('首次检查：未解析 · 未检查启动 · 找不到工具'));
+ assert(output.includes('加载后检查：别名 · 启动已验证'));
+ assert(output.includes('首次检查：命令 · 启动失败 · 启动命令报告错误'));
+ assert.equal(output.split('加载后检查').length,2);assert(output.includes('mdbctl · 可在本会话继续执行'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
 
 
 def test_navigation_starts_at_document_top_without_scrolling_the_focused_heading():

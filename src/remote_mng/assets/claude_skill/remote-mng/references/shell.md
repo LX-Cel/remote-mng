@@ -24,3 +24,19 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session exec-get SESSION_ID read-e
 同一 Shell 和去重记录依赖本地 daemon 与原连接。断线后要查询的非交互工作必须用 helper job。
 
 普通 Shell 收尾直接调用 `session close SESSION_ID --token TOKEN`，不要先发送 `exit` 再等待额外提示符。若已经收到 EOF，close 返回 `already_disconnected` 仅确认连接已关闭，不代表远端程序已停止；无需重开会话做收尾。应用前台才根据实际 profile 使用 leave，然后 close。
+
+## Hi1712/openUBMC 的 mdbctl 与 ipmitool
+
+先用上方包装脚本执行 `--json target environment TARGET` 读取本地的身份、入口、规则及来源。需要更新证据时执行 `target inspect TARGET`。已由用户明确指定为 Hi1712/openUBMC 的目标可用 `target environment-set TARGET --profile hi1712-openubmc --expected-generation GENERATION --expected-fingerprint FINGERPRINT`，两个绑定值来自同一目标的最新本地报告。设备名、提示符或单个工具名不足以指定产品。
+
+打开并观察实际会话，确认当前处于 POSIX Shell 后启用 `session shell-enable`。仅准备任务需要的工具。以下示例沿用当前控制令牌，准备与业务操作分别使用稳定 ID。
+
+```sh
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session prepare SID --tools mdbctl,ipmitool --request-id prep-1 --token TOKEN
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session prepare-get SID prep-1
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session exec SID "mdbctl help" --prepared-request-id prep-1 --prepared-tool mdbctl --request-id check-1 --token TOKEN
+```
+
+读取 `current`、每个请求工具的 `startup` 和 `next_action`，只在同一 SID 继续已验证的工具。两个工具结果可以不同。Hi1712 规则会按需在原 Shell 加载 `/etc/profile`。普通 `exec`、新会话或 job 各有独立环境。帮助和版本只证明客户端可以启动。依赖 `mdbctl attach` 的工作需保持同一个 mdbctl 进程，并使用已验证的交互配置和 `session step`。
+
+准备或业务输入结果未知时先查询原回执。准备回执为 `reason=observation_timeout` 且仍持有原会话控制权时，用相同 SID、原工具列表和原请求 ID 再次调用 `session prepare`，继续观察原步骤并完成余下检查。控制权、Shell 或绑定改变后重新核对上下文。准备请求使用自身的请求 ID，不加 `--task` 或 `--step-id`。

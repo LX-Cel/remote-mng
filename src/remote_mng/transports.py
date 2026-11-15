@@ -505,8 +505,25 @@ def _telnet_shell_command(command: str) -> str:
 
 
 _LOGIN_PROMPT = re.compile(r"(?:^|[\r\n])[^\r\n]{0,120}?(?:login|user(?:name)?|password|用户名|密码)\s*[:：]\s*\Z", re.I)
-_INPUT_PROMPT = re.compile(r"(?:^|[\r\n])[^\r\n]{0,240}[#$>%]\s*\Z")
+_SHELL_PROMPT = re.compile(r"(?:^|[\r\n])[^\r\n]{0,240}[#$%][ \t]*\Z")
+_CLP_PROMPT = re.compile(r"(?:^|[\r\n])(?:iBMC|openUBMC):/[-]?>[ \t]*\Z", re.I)
+_BARE_PERCENT_PROMPT = re.compile(r"(?:^|[\r\n])[ \t]*%[ \t]*\Z")
+_OTHER_PROMPT = re.compile(r"(?:^|[\r\n])[^\r\n]{0,240}>[ \t]*\Z")
 _ANSI_PROMPT = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def is_bare_percent_prompt(output):
+    return bool(_BARE_PERCENT_PROMPT.search(_ANSI_PROMPT.sub("", output)))
+
+
+def terminal_prompt(output):
+    visible = _ANSI_PROMPT.sub("", output)
+    for kind, pattern in (("login", _LOGIN_PROMPT), ("management_cli", _CLP_PROMPT),
+                          ("application", _OTHER_PROMPT), ("application", _BARE_PERCENT_PROMPT),
+                          ("shell_candidate", _SHELL_PROMPT)):
+        if pattern.search(visible):
+            return kind
+    return None
 
 
 async def _confirm_terminal_shell(terminal: Terminal, timeout: float) -> None:
@@ -527,10 +544,12 @@ async def _confirm_terminal_shell(terminal: Terminal, timeout: float) -> None:
     try:
         async with asyncio.timeout(min(float(timeout), 10)):
             while True:
-                visible = _ANSI_PROMPT.sub("", buffer)
-                if _LOGIN_PROMPT.search(visible):
+                kind = terminal_prompt(buffer)
+                if kind == "login":
                     raise RemoteError("login_required", "The terminal is still waiting for login credentials; no shell input was sent", details)
-                if ready or _INPUT_PROMPT.search(visible):
+                if kind in ("management_cli", "application"):
+                    raise RemoteError("shell_not_confirmed", "Management or application prompt; no shell input was sent", details)
+                if ready or kind == "shell_candidate":
                     break
                 chunk = await terminal.read()
                 if not chunk:

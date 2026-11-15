@@ -36,7 +36,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --help
 - 独立命令、上传下载、操作记录与业务验证：读 [执行与传输](references/execution.md)。
 - CTP/TI 等受管测试、长测试、串行队列、结果与证据：优先读 [交互测试任务](references/testing.md)，使用测试目录，不手工拼接 TI 或安装 helper。
 - 未受管应用前台、按提示输入、人工接管：读 [交互会话](references/interactive.md)。
-- 普通 POSIX Shell、保留 cd/export、读取逐条退出码：读 [同一 Shell 命令](references/shell.md)，无应用前台时不必再读交互会话参考。
+- 普通 POSIX Shell 中保留 cd/export 或取得逐条退出码，读[同一 Shell 命令](references/shell.md)。使用 mdbctl 或 ipmitool 时先读目标环境报告，在受控会话准备所需工具。对 Hi1712/openUBMC 的后续查询沿用准备回执中的会话 ID。
 - 连接阶段错误、跳板/代理/菜单登录、配置修复：读 [连接与修复](references/recovery.md)。
 - 非交互的长时间构建/部署/测试、远端持久结果、重启后的跟踪或取消：读 [持久作业](references/jobs.md)。已进入 CTP 前台的 TI 使用交互测试任务，不能改用 job 包装。
 - 多步骤部署、跨对话继续、个人项目配方、开发者查看状态：先读 [个人任务与控制台](references/tasks.md)。

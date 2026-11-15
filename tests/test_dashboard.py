@@ -107,6 +107,21 @@ async def test_overview_is_local_only_and_removes_credentials(dashboard):
     assert manager.calls == []
 
 
+async def test_overview_only_reveals_typed_identity_fields_from_bound_inspections(dashboard):
+    client, manager = dashboard
+    marker = "PRIVATE_FIXTURE_VALUE"
+    identity = {"platform": {"source": "ipmcget_version", "value": "iBMC", "observed_at": 12345}, "os_family": {
+        "source": "/etc/os-release", "value": ["debian"]}, "conflicting_fields": ["platform"]}
+    manager.store.latest_target_checks = lambda bindings: {("设备-one", "target_inspection"): {
+        "environment": {**identity, "UNRELATED": marker},
+        "checks": [{"diagnostic": {"environment": {"DISPLAY": marker}}}]}}
+    result = await client.get("/ui/api/overview", headers=auth(client))
+    assert result.status == 200
+    assert (await result.json())["result"]["targets"][0]["inspection"]["environment"] == identity
+    assert marker not in await result.text()
+    assert manager.calls == []
+
+
 async def test_overview_summarizes_steps_but_details_remain_available(dashboard):
     client, manager = dashboard
     task = {"id": "large-task", "title": "Large evidence", "state": "running", "artifact": "build.tar.gz",

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.0 Preview — 2026-11-15
+
+- 目标环境报告记录目标平台、操作系统和入口，支持 Ubuntu、openEuler 和 BMC 管理入口。
+- Hi1712/openUBMC 适配可在同一个 POSIX Shell 中按需加载环境，独立验证 mdbctl 与 ipmitool。Agent 和控制台共用准备结果及回执。见[发布说明](docs/releases/v0.12.0.md)。
+
 ## 0.11.8 Preview — 2026-11-15
 
 - 终端等待和交互步骤可识别跨连续日志页的匹配。

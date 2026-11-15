@@ -110,6 +110,8 @@ class Manager:
         self.control_observers = {}
         from .session_shell import ShellCommands
         self.shell_commands = ShellCommands(self)
+        from .session_prepare import SessionPreparation
+        self.session_preparation = SessionPreparation(self)
         from .console_management import ConsoleManagement
         self.console = ConsoleManagement(self)
         from .testing import Testing
@@ -186,6 +188,8 @@ class Manager:
             "target.list": self.target_list, "target.put": self.config.put,
             "target.remove": self.target_remove, "target.check": self.target_check,
             "target.inspect": self.target_inspect,
+            "target.environment": self.target_environment,
+            "target.environment.set": self.target_environment_set,
             "target.snapshot": self.config.snapshot, "target.patch": self.config.patch,
             "task.create": self.taskbook.create, "task.list": self.taskbook.list,
             "task.get": self.taskbook.get, "task.invoke": self.taskbook.invoke,
@@ -203,6 +207,7 @@ class Manager:
             "session.step": self.session_step, "session.step.get": self.session_step_get,
             "session.shell.enable": self.session_shell_enable,
             "session.exec": self.session_exec, "session.exec.get": self.session_exec_get,
+            "session.prepare": self.session_prepare, "session.prepare.get": self.session_prepare_get,
             "session.interrupt": self.session_interrupt,
             "transfer.start": self.transfer_start, "file.list": self.file_list,
             "job.install": self.job_install, "job.start": self.job_start,
@@ -225,6 +230,14 @@ class Manager:
     def target_list(self):
         return [{"name": name, "config": config} for name, config in self.config.read().get("targets", {}).items()]
 
+    def target_environment(self, target):
+        from .target_environment import get_environment
+        return get_environment(self, target)
+
+    def target_environment_set(self, target, profile, expected_target_generation, expected_target_config_fingerprint):
+        from .target_environment import set_environment
+        return set_environment(self, target, profile, expected_target_generation, expected_target_config_fingerprint)
+
     async def target_remove(self, name, dry_run=False, expected_revision=None, plan_id=None,
                             close_sessions=False, acknowledge_unknown=False):
         if any(type(value) is not bool for value in (dry_run, close_sessions, acknowledge_unknown)):
@@ -241,31 +254,31 @@ class Manager:
         return await inspect_target(self, target, directory)
 
     @track_remote("target.check")
-    async def target_check(self, target):
+    async def target_check(self, target, *, inspect_management=False):
         self.testing.guard_target(target, "target.check")
         cfg = self.config.target(target, "check")
-        if cfg["protocol"] == "ssh":
+        if cfg["protocol"] == "ssh" and not (inspect_management or cfg.get("login_steps") or cfg.get("login_flow")):
             conn = await transports.connect_ssh(cfg)
             try:
-                key = conn.get_server_host_key()
-                diagnostic = getattr(conn, "_rmg_diagnostic", None)
-                if cfg.get("login_steps") or cfg.get("login_flow"):
-                    terminal = await transports.open_terminal(cfg)
-                    try:
-                        diagnostic = getattr(terminal, "diagnostic", diagnostic)
-                    finally:
-                        await terminal.close()
                 return {"target": target, "connected": True, "protocol": "ssh",
-                        "fingerprint": key.get_fingerprint(), "shell": cfg["shell"],
-                        "diagnostic": diagnostic,
-                        "helper_installed": "not_checked"}
+                        "fingerprint": conn.get_server_host_key().get_fingerprint(), "shell": cfg["shell"],
+                        "diagnostic": getattr(conn, "_rmg_diagnostic", None), "helper_installed": "not_checked"}
             finally:
                 await transports._close_ssh(conn)
         terminal = await transports.open_terminal(cfg)
-        await terminal.close()
-        return {"target": target, "connected": True, "protocol": "telnet", "shell": cfg["shell"],
-                "diagnostic": getattr(terminal, "diagnostic", None),
-                "helper_installed": "not_checked"}
+        try:
+            extra = {}
+            if cfg["protocol"] == "ssh":
+                extra["fingerprint"] = terminal.conn.get_server_host_key().get_fingerprint()
+            if inspect_management:
+                from .target_environment import inspect_terminal_entry
+                extra["management_environment"], extra["shell_candidate"] = await inspect_terminal_entry(
+                    terminal, cfg["connect_timeout"])
+            return {"target": target, "connected": True, "protocol": cfg["protocol"], "shell": cfg["shell"],
+                    "diagnostic": getattr(terminal, "diagnostic", getattr(terminal.conn, "_rmg_diagnostic", None)),
+                    "helper_installed": "not_checked", **extra}
+        finally:
+            await terminal.close()
 
     def operation_list(self):
         return self.store.operation_records()
@@ -363,6 +376,7 @@ class Manager:
             raise RemoteError("invalid_lease", "Only developer sessions use a control lease")
         with self.config.lock:
             cfg = self.config.target(target, "session")
+            opening_binding = self.target_check_binding(target)
             opening_revision = self.config._revision(self.config.read())
             spec = dict(self.config.profile(profile))
             if spec:
@@ -383,7 +397,8 @@ class Manager:
                 del self.opening_targets[target]
         redactor = Redactor(target_secrets(cfg))
         record = self.new_operation("session", target, command=redactor.clean(command) if command else None,
-                                    state_label=spec.get("name", "unclassified"), config_revision=opening_revision)
+                                    state_label=spec.get("name", "unclassified"), config_revision=opening_revision,
+                                    **opening_binding)
         id = record["id"]
         self.store.update(id, state="open")
         session = Session(id, terminal, redactor, profile=spec)
@@ -603,14 +618,24 @@ class Manager:
         task.add_done_callback(lambda completed: self.control_observers.pop(completed, None))
         return await asyncio.shield(task)
 
-    async def session_exec(self, id, command, control_token, request_id, timeout=30, sensitive=False):
+    async def session_exec(self, id, command, control_token, request_id, timeout=30, sensitive=False,
+                           prepared_request_id=None, prepared_tool=None):
         self.testing.guard_session(id, "exec")
-        return await self.shell_commands.execute(id, command, control_token, request_id, timeout, sensitive)
+        return await self.shell_commands.execute(id, command, control_token, request_id, timeout, sensitive,
+                                                 prepared_request_id, prepared_tool)
 
     def session_exec_get(self, id, request_id):
         return self.shell_commands.get(id, request_id)
 
+    async def session_prepare(self, id, tools, control_token, request_id, timeout=10):
+        self.testing.guard_session(id, "exec")
+        return await self.session_preparation.prepare(id, tools, control_token, request_id, timeout)
+
+    def session_prepare_get(self, id, request_id):
+        return self.session_preparation.get(id, request_id)
+
     async def session_interrupt(self, id, control_token):
+        await self.session_preparation.stop_observer(id, control_token)
         return await self.shell_commands.interrupt(id, control_token)
 
     def _observe_outer_prompt(self, id, window, cursor):

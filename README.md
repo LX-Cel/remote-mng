@@ -4,20 +4,22 @@
 
 ## 下载与安装
 
-**当前可下载：v0.11.8 预览版。** 选择对应系统的离线安装包，内含程序、依赖、Claude Code Skill 和远端 helper，安装时无需联网下载依赖。
+**当前可下载：v0.12.0 预览版。** 选择对应系统的离线安装包，内含程序、依赖、Claude Code Skill 和远端 helper，安装时无需联网下载依赖。
 
 | 使用环境 | 下载离线安装包 | 安装方式 |
 | --- | --- | --- |
-| Windows x86_64 | **[下载 Windows 安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.11.8/remote-mng-0.11.8-windows-x86_64-setup.exe)** | 双击安装 |
-| Linux / WSL x86_64（glibc 2.39 基线） | **[下载 Linux / WSL 安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.11.8/remote-mng-0.11.8-linux-x86_64-setup.run)** | 添加执行权限后运行，见[安装步骤](#一次安装之后用自然语言) |
+| Windows x86_64 | **[下载 Windows 安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.12.0/remote-mng-0.12.0-windows-x86_64-setup.exe)** | 双击安装 |
+| Linux / WSL x86_64（glibc 2.39 基线） | **[下载 Linux / WSL 安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.12.0/remote-mng-0.12.0-linux-x86_64-setup.run)** | 添加执行权限后运行，见[安装步骤](#一次安装之后用自然语言) |
 
-[查看所有版本和校验文件](https://github.com/LX-Cel/remote-mng/releases) · [查看 v0.11.8 发布说明](https://github.com/LX-Cel/remote-mng/releases/tag/v0.11.8)
+[查看所有版本和校验文件](https://github.com/LX-Cel/remote-mng/releases) · [查看 v0.12.0 发布说明](https://github.com/LX-Cel/remote-mng/releases/tag/v0.12.0)
 
-仓库目前为私有，下载前请登录有访问权限的 GitHub 账号。本版修复终端连续日志跨页时漏掉匹配的问题，减少控制台概览重复读取历史作业的次数，并统一手动回退和更新流程中的候选版本检查。发布标签触发 Windows 和 Linux 的安装、升级及回退验证，验收通过的安装包直接发布到 Releases。手动运行发布验证可选留存 Actions 临时产物，到期 7 天自动清理。设备实时状态、登录来源和环境变化功能继续可用，详见[设备状态指南](docs/device-monitoring.md)。保留 v0.10.4 初版基线。openUBMC 按实际 Shell、命令和存储能力判断支持，具体固件仍待实机验收，见[嵌入式 Helper 指南](docs/helper-embedded.md)。真实浏览器 200% 缩放和当前受限 Windows 宿主下的自动更新仍待补验，见[平台和执行边界](#平台和执行边界)。
+仓库目前为私有，下载前请登录有访问权限的 GitHub 账号。本版新增目标环境报告和 Hi1712/openUBMC 同会话工具准备。控制台和 Agent 可检查 mdbctl、ipmitool 的启动结果，并在原 Shell 中继续操作。发布标签触发 Windows 和 Linux 的安装、升级及回退验证，验收通过的安装包直接发布到 Releases。手动运行发布验证可选留存 Actions 临时产物，到期 7 天自动清理。设备实时状态、登录来源和环境变化功能继续可用，详见[设备状态指南](docs/device-monitoring.md)。保留 v0.10.4 初版基线。openUBMC 按实际 Shell、命令和存储能力判断支持，具体固件仍待实机验收，见[嵌入式 Helper 指南](docs/helper-embedded.md)。真实浏览器 200% 缩放和当前受限 Windows 宿主下的自动更新仍待补验，见[平台和执行边界](#平台和执行边界)。
 
 本次 Linux 安装包面向 glibc 2.39 的 Linux/WSL 环境构建，发行元数据标记的 glibc 要求为 2.39；**不承诺 Ubuntu 22.04 兼容**。请先核对本机运行环境，不要仅凭“Linux x86_64”判断兼容。
 
 ## 项目介绍
+
+Hi1712/openUBMC 设备可在当前终端检查和准备 mdbctl、ipmitool，随后在同一会话继续操作。Ubuntu、openEuler 和 BMC 管理入口的环境证据也可从设备卡或 `rmg target environment TARGET --json` 获取。[目标环境与工具准备](docs/target-environment.md)
 
 在本地向 **Claude Code 终端 CLI** 描述需求，由它调用 remote-mng 完成远程连接、传包、部署、交互调试和长任务查询。开发者也可以在本地网页直接配置设备、上传安装包、下载日志、管理交互模板、运行常用操作、查看任务和接管会话；网页与 Agent 使用同一份配置和执行记录，日常 CLI 参数仍可交给 Agent。
 
@@ -78,8 +80,8 @@ rmg test simulator --directory ./ctp-simulator-lab
 从[页面开头的下载入口](#下载与安装)选择安装包，带入需要安装的电脑。Windows 双击 EXE；Linux / WSL 执行：
 
 ```sh
-chmod +x ./remote-mng-0.11.8-linux-x86_64-setup.run
-./remote-mng-0.11.8-linux-x86_64-setup.run
+chmod +x ./remote-mng-0.12.0-linux-x86_64-setup.run
+./remote-mng-0.12.0-linux-x86_64-setup.run
 ```
 
 安装器默认安装到个人目录、安装 Skill 并启动本地管理器，不需要管理员权限，并配置当前用户的命令入口。安装成功后会显示实际结果；遇到活动任务或配置冲突时说明原因。**离线更新同样只需带入并运行新版安装包**，已有任务和个人配置会保留。重新运行旧安装包不会获取新版。
@@ -252,7 +254,7 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 
 在线安装则按保存的正式或预览通道查询 GitHub，支持让 Agent 更新，或重跑在线脚本。活动前台、正在执行的操作、Skill 本地修改或兼容性不明会阻止切换；安装器不为了更新强行关闭它们。0.3 等旧版缺少安全更新协议，正在运行的旧管理器会明确阻碍迁移，先让 Agent 核对活动和作业 ID，在你允许普通前台断开后处理。详情见 [更新与恢复](docs/updates.md)。
 
-独立安装保留兼容版本供回退；受支持的 uv 在线更新在替换前缓存原程序和依赖，供恢复。更新不重新提交远端作业，也不批量更新设备 helper。失败后恢复旧版不等于升级成功；更新后新开 Claude Code 会话加载新版 Skill。**0.10.0 的设备身份记录和加密凭据库需要兼容程序；存在这些记录时会阻止回退到 0.10.0 之前，防止旧版本误用历史设备身份或丢失凭据能力。** 先审查并恢复兼容配置，不会为回退自动删除你的设置。各版本实际验证范围见对应发布说明；本轮见 [0.11.8 发布说明](docs/releases/v0.11.8.md)。
+独立安装保留兼容版本供回退；受支持的 uv 在线更新在替换前缓存原程序和依赖，供恢复。更新不重新提交远端作业，也不批量更新设备 helper。失败后恢复旧版不等于升级成功；更新后新开 Claude Code 会话加载新版 Skill。**0.10.0 的设备身份记录和加密凭据库需要兼容程序；存在这些记录时会阻止回退到 0.10.0 之前，防止旧版本误用历史设备身份或丢失凭据能力。** 先审查并恢复兼容配置，不会为回退自动删除你的设置。各版本实际验证范围见对应发布说明；本轮见 [0.12.0 发布说明](docs/releases/v0.12.0.md)。
 
 个人部署规范可以保存在 `~/.claude/remote-mng/USER.md`，自定义 Claude 配置目录时跟随该目录。安装、升级和卸载都不修改这个文件；不要直接修改托管的 `skills/remote-mng` 目录。已存在的用户修改会被保护并报告冲突，不能靠强制覆盖跳过。
 
@@ -278,7 +280,7 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 | 管理远端长任务、日志和空间 | [helper 存储与维护](docs/helper-storage-v03.md) |
 | 查看更新状态、回退和失败恢复 | [更新指南](docs/updates.md) |
 | 在网页配置、管理和接管 | [开发者控制台指南](docs/console.md) |
-| 了解当前版本和验证边界 | [0.11.8 发布说明](docs/releases/v0.11.8.md) · [0.10.0 密码管理](docs/releases/v0.10.0.md) · [0.9.4 标题栏修复](docs/releases/v0.9.4.md) |
+| 了解当前版本和验证边界 | [0.12.0 发布说明](docs/releases/v0.12.0.md) · [0.10.0 密码管理](docs/releases/v0.10.0.md) · [0.9.4 标题栏修复](docs/releases/v0.9.4.md) |
 | 了解原理和历史演示 | [当前工作原理与实现框架](#工作原理与实现框架) · [交互原理演示](docs/explainer-v02.html) · [0.5 历史记录](docs/v05-validation.md) |
 
 版本命名的历史文档记录当时的范围，不代表新版验证已完成。Agent 的完整参数可从 `rmg schema --json` 和各命令的 `--help` 获取；`python -m remote_mng` 与 `rmg` 使用同一入口。
