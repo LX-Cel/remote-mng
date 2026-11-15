@@ -6,8 +6,9 @@ import pytest
 
 
 @pytest.fixture
-def smoke_module():
+def smoke_module(monkeypatch):
     script = Path(__file__).resolve().parents[1] / "scripts/smoke_release.py"
+    monkeypatch.syspath_prepend(str(script.parent))
     spec = importlib.util.spec_from_file_location("release_smoke_fixture", script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

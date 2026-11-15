@@ -27,6 +27,8 @@ import aiohttp
 
 from remote_mng import updates
 from remote_mng.client import Client
+from smoke_manager import foreground_mode, start_manager, verify_hosted_restriction
+
 from remote_mng.runtime import subprocess_environment, wait_process_exit
 
 
@@ -99,6 +101,33 @@ def terminate_owned_terminal(pid, expected_images):
         raise RuntimeError("Smoke cleanup refused an unexpected process image")
     os.kill(pid, signal.SIGTERM)
     return True
+
+
+def process_refusal(outcome, home, action):
+    """Verify the exact process boundary and durable record before accepting a host refusal."""
+    error = outcome.get("error", {})
+    if foreground_mode() and error.get("code") == "update_worker_start_failed":
+        details = error["details"]
+        assert outcome["_smoke_exit_code"] == 1 and details["purpose"] == "worker"
+        assert details["spawned"] is False and details["automatic_bypass"] is False
+        assert details["winerror"] == 5 and details["process_context"]["in_job"] is True
+        records = [json.loads(p.read_text("utf-8")) for p in (home / "runtime/updates").glob("update-*.json")]
+        matches = [r for r in records if r["plan"]["action"] == action and r.get("error") == error]
+        assert len(matches) == 1 and matches[0]["state"] == "failed" and not matches[0].get("pid")
+        assert {e["state"] for e in matches[0]["events"]} <= {"queued", "failed"}
+        code = error["code"]
+    elif outcome.get("state") == "blocked":
+        blockers = error.get("details", {}).get("blockers", [])
+        assert outcome["_smoke_exit_code"] == 1 and error.get("code") == "update_blocked"
+        assert len(blockers) == 1 and blockers[0].get("code") == "independent_process_unavailable"
+        verify_hosted_restriction(blockers)
+        phases = {event["state"] for event in outcome.get("events", [])}
+        assert not phases & {"quiescing", "activating", "verifying", "recovering"}, phases
+        code = blockers[0]["code"]
+    else:
+        return None
+    assert not (home / "runtime/update-switch.json").exists()
+    return code
 
 
 async def smoke(build_result, previous_build_result, *, keep=False, expect_process_block=False, previous_worker=False):
@@ -224,6 +253,8 @@ async def smoke(build_result, previous_build_result, *, keep=False, expect_proce
         new_binary = install / "versions" / build["version"] / executable
         old_runtime = await invoke(old_binary, "runtime-info")
         assert old_runtime["frozen"] and old_runtime["version"] == previous["version"]
+        if foreground_mode():
+            await start_manager(old_binary, home, base, env)
         task = await invoke(old_binary, "task", "create", "update-smoke-history", "--title", "Cross-version update smoke", "--target", "local-fixture")
         assert (await invoke(old_binary, "skill", "status", "--claude-dir", claude))["package_version"] == previous["version"]
         await stop_daemon()
@@ -236,14 +267,8 @@ async def smoke(build_result, previous_build_result, *, keep=False, expect_proce
         assert plan["state"] == "ready", plan.get("blockers")
         request = asyncio.create_task(invoke(old_binary if previous_worker else source, "update", "--plan-id", plan["id"], "--install-dir", install, "--claude-dir", claude, "--wait", "--wait-timeout", "200", allow_nonzero=expect_process_block))
         upgraded, upgrade_samples = await observe(request)
-        if expect_process_block and upgraded.get("state") == "blocked":
-            error = upgraded.get("error", {})
-            blockers = error.get("details", {}).get("blockers", [])
-            assert upgraded.get("_smoke_exit_code") == 1 and error.get("code") == "update_blocked"
-            assert any(item.get("code") == "independent_process_unavailable" for item in blockers)
-            phases = [event["state"] for event in upgraded.get("events", [])]
-            assert not set(phases) & {"quiescing", "activating", "verifying", "recovering"}, phases
-            assert not (home / "runtime/update-switch.json").exists()
+        update_refusal = process_refusal(upgraded, home, "update") if expect_process_block else None
+        if update_refusal:
             assert not (home / "runtime/server.json").exists(), "A blocked bootstrap must retain the stopped manager state"
             assert (install / "current-version").read_text().strip() == previous["version"]
             skill = await invoke(old_binary, "skill", "status", "--claude-dir", claude)
@@ -251,12 +276,14 @@ async def smoke(build_result, previous_build_result, *, keep=False, expect_proce
             with closing(sqlite3.connect((home / "state.sqlite3").as_uri() + "?mode=ro", uri=True)) as connection:
                 assert connection.execute("SELECT id FROM taskbook_tasks WHERE id=?", (task["id"],)).fetchone() == (task["id"],)
             bootstrap_blocked = True
-            result["checks"].append("Bootstrap worker stopped at independent-process preflight; old pointer, Skill, task ID and stopped-manager state retained")
+            result["checks"].append("Host refused independent process creation; old pointer, Skill, task ID and stopped-manager state retained")
             # Explicit diagnostic fixture preparation, not a claimed worker
             # upgrade: install the new release so its idle-manager guard can be
             # verified under the same restricted host.
             prepared = await invoke(source, "distribution", "install", build["artifact"], "--sha256", build["sha256"], "--install-dir", install, "--claude-dir", claude)
             assert prepared["current_version"] == build["version"]
+            if foreground_mode():
+                await start_manager(new_binary, home, base, env)
             result["checks"].append("Direct distribution installation explicitly prepared the new-version idle-manager fixture; bootstrap worker upgrade was not completed")
         else:
             assert upgraded["state"] == "succeeded", upgraded.get("error")
@@ -285,17 +312,8 @@ async def smoke(build_result, previous_build_result, *, keep=False, expect_proce
             result["checks"].append("Fresh Bash finds rmg and remote-mng after ordinary update; both retain the original state home")
         request = asyncio.create_task(invoke(source, "update", "rollback", "--to-version", previous["version"], "--install-dir", install, "--claude-dir", claude, "--wait", "--wait-timeout", "200", allow_nonzero=expect_process_block))
         rolled_back, rollback_samples = await observe(request)
-        if expect_process_block and rolled_back.get("state") == "blocked":
-            # This explicit host-diagnostic mode accepts exactly the preflight
-            # containment outcome. Default CI still requires the full rollback.
-            error = rolled_back.get("error", {})
-            blockers = error.get("details", {}).get("blockers", [])
-            assert rolled_back.get("_smoke_exit_code") == 1
-            assert error.get("code") == "update_blocked"
-            assert any(item.get("code") == "independent_process_unavailable" for item in blockers), "A different block is not a process-containment pass"
-            phases = [event["state"] for event in rolled_back.get("events", [])]
-            assert not set(phases) & {"quiescing", "activating", "verifying", "recovering"}, phases
-            assert not (home / "runtime/update-switch.json").exists(), "A preflight block must not leave a maintenance gate"
+        rollback_refusal = process_refusal(rolled_back, home, "rollback") if expect_process_block else None
+        if rollback_refusal:
             assert (install / "current-version").read_text().strip() == build["version"]
             after = await invoke(new_binary, "server", "status")
             assert after["pid"] == current_daemon["pid"] and after["version"] == build["version"] and after["update"]["ready"]
@@ -308,7 +326,8 @@ async def smoke(build_result, previous_build_result, *, keep=False, expect_proce
                 "new_version_fixture_preparation": "explicit_distribution_install" if bootstrap_blocked else "update_worker",
                 "automatic_restart_in_current_host": "blocked_before_mutation",
                 "full_rollback": "not_completed_in_this_host_context"},
-                expected_blocker="independent_process_unavailable", retained_daemon_pid=after["pid"],
+                expected_blocker=rollback_refusal, upgrade_refusal=update_refusal,
+                real_update_worker=rollback_refusal != "update_worker_start_failed" or update_refusal != "update_worker_start_failed", retained_daemon_pid=after["pid"],
                 rollback_cli_exit_code=rolled_back["_smoke_exit_code"], monitor_readable_during_actual_restart=False)
         else:
             assert rolled_back["state"] == "rolled_back" and rolled_back["daemon_restarted"]

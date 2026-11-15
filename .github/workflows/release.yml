@@ -5,6 +5,10 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      retain_artifacts:
+        description: 'Keep temporary diagnostic packages for 7 days'
+        type: boolean
+        default: false
       previous_tag:
         description: 'Optional pinned baseline; defaults to the newest earlier release, including previews'
         required: false
@@ -12,16 +16,42 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare version-matched draft
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python scripts/publish_verified_release.py prepare
+
   bundle:
+    needs: prepare
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    env:
+      RMG_SMOKE_FOREGROUND: ${{ matrix.os == 'windows-latest' && '1' || '0' }}
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
@@ -33,22 +63,23 @@ jobs:
       - id: build_bundle
         run: python scripts/build_release.py ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'v0.')) && '--prerelease' || '' }}
       - name: Verify tag matches the built package
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           python -c 'import json,os; from pathlib import Path; version=json.loads(Path("dist/release/build-result.json").read_text())["version"]; assert os.environ["RELEASE_TAG"] == "v" + version, "Release tag must match package version"'
       - name: Exercise bundled SSH and Telnet testing with isolated simulator
-        if: steps.build_bundle.outcome == 'success'
+        if: always() && !cancelled() && steps.build_bundle.outcome == 'success'
         run: python scripts/smoke_testing_release.py --build-result dist/release/build-result.json
       - name: Exercise bundled files console with isolated SFTP
-        if: steps.build_bundle.outcome == 'success'
+        if: always() && !cancelled() && steps.build_bundle.outcome == 'success'
         run: python scripts/smoke_files_release.py --build-result dist/release/build-result.json
       - name: Exercise installed CLI discovery and console startup
-        if: steps.build_bundle.outcome == 'success'
+        if: always() && !cancelled() && steps.build_bundle.outcome == 'success'
         run: python scripts/smoke_command_release.py --build-result dist/release/build-result.json
       - name: Download the actual previous release for acceptance
+        if: always() && !cancelled() && steps.build_bundle.outcome == 'success'
         id: prepare_baseline
         shell: bash
         env:
@@ -82,12 +113,12 @@ jobs:
         run: python scripts/smoke_bootstrap.py --build-result dist/release/build-result.json --previous-build-result dist/previous/build-result.json --offline-installer-result dist/release/offline-installer-result.json
       - name: Exercise independent update worker and manager recovery
         if: always() && steps.prepare_baseline.outcome == 'success'
-        run: python scripts/smoke_update.py --build-result dist/release/build-result.json --previous-build-result dist/previous/build-result.json
+        run: python scripts/smoke_update.py --build-result dist/release/build-result.json --previous-build-result dist/previous/build-result.json ${{ runner.os == 'Windows' && '--expect-process-block' || '' }}
       - name: Exercise uv update process handoff and offline recovery
         if: always() && steps.build_bundle.outcome == 'success'
-        run: python scripts/smoke_source_update.py --build-result dist/release/build-result.json
+        run: python scripts/smoke_source_update.py --build-result dist/release/build-result.json ${{ runner.os == 'Windows' && '--allow-process-block' || '' }}
       - uses: actions/upload-artifact@v4
-        if: always() && steps.build_bundle.outcome == 'success'
+        if: always() && inputs.retain_artifacts && steps.build_bundle.outcome == 'success'
         with:
           retention-days: 7
           name: remote-mng-${{ runner.os }}-${{ runner.arch }}
@@ -112,7 +143,7 @@ jobs:
             dist/release/command-release-smoke-result.json
       - name: Retain one canonical universal Python package
         uses: actions/upload-artifact@v4
-        if: always() && steps.build_bundle.outcome == 'success' && runner.os == 'Linux'
+        if: always() && inputs.retain_artifacts && steps.build_bundle.outcome == 'success' && runner.os == 'Linux'
         with:
           retention-days: 7
           name: remote-mng-python-wheel
@@ -120,30 +151,25 @@ jobs:
             dist/release/*.whl
             dist/release/*.whl.sha256
 
+      - name: Stage validated platform files in the draft
+        if: success() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python scripts/publish_verified_release.py stage --platform ${{ runner.os == 'Windows' && 'windows' || 'linux' }}
+
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: bundle
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v4
         with:
-          path: artifacts
-          merge-multiple: true
-      - name: Include bootstrap installers and their checksums
-        run: |
-          cp scripts/install-release.sh scripts/install-release.ps1 install.sh install.ps1 artifacts/
-          cd artifacts
-          sha256sum install-release.sh > install-release.sh.sha256
-          sha256sum install-release.ps1 > install-release.ps1.sha256
-          sha256sum install.sh > install.sh.sha256
-          for metadata in *.release.json; do sha256sum "$metadata" > "$metadata.sha256"; done
-          sha256sum install.ps1 > install.ps1.sha256
-      - name: Publish verified release assets
+          persist-credentials: false
+      - name: Publish both verified packages
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
-        run: gh release create "$RELEASE_TAG" artifacts/*.zip artifacts/*-setup.exe artifacts/*-setup.run artifacts/*.whl artifacts/*.sha256 artifacts/*.release.json artifacts/install-release.sh artifacts/install-release.ps1 artifacts/install.sh artifacts/install.ps1 --verify-tag ${{ startsWith(github.ref_name, 'v0.') && '--prerelease' || '' }} --title "$RELEASE_TAG" --notes-file "docs/releases/$RELEASE_TAG.md"
+        run: python scripts/publish_verified_release.py publish

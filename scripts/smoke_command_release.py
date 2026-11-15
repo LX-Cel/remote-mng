@@ -16,6 +16,8 @@ import subprocess
 import tempfile
 import time
 
+from smoke_manager import foreground_mode, start_manager
+
 from remote_mng.runtime import subprocess_environment, wait_process_exit
 
 
@@ -78,10 +80,12 @@ def smoke(build_result):
         checks.append("explicit_home_override")
         manager_pid = None
         try:
+            if foreground_mode():
+                asyncio.run(start_manager(root / "versions" / build["version"] / candidate.name, home, base, env))
             ui = shell("rmg --json ui --no-open")
             assert ui["url"].startswith("http://127.0.0.1:"), "Expected a loopback console URL"
             manager_pid = shell("rmg --json server status").get("pid")
-            checks.append("bare_rmg_ui_starts_local_console")
+            checks.append("bare_rmg_ui_connects_foreground_console" if foreground_mode() else "bare_rmg_ui_starts_local_console")
         finally:
             shell("rmg --json server stop")
             if manager_pid:

@@ -13,7 +13,7 @@
 
 [查看所有版本和校验文件](https://github.com/LX-Cel/remote-mng/releases) · [查看 v0.11.4 发布说明](https://github.com/LX-Cel/remote-mng/releases/tag/v0.11.4)
 
-仓库目前为私有，下载前请登录有访问权限的 GitHub 账号。本版调整了测试与发布流程。发布标签触发 Windows 和 Linux 的安装、升级及回退验证，Actions 临时构建产物保留 7 天。设备实时状态、登录来源和环境变化功能继续可用，详见[设备状态指南](docs/device-monitoring.md)。保留 v0.10.4 初版基线。openUBMC 按实际 Shell、命令和存储能力判断支持，具体固件仍待实机验收，见[嵌入式 Helper 指南](docs/helper-embedded.md)。真实浏览器 200% 缩放和当前受限 Windows 宿主下的自动更新仍待补验，见[平台和执行边界](#平台和执行边界)。
+仓库目前为私有，下载前请登录有访问权限的 GitHub 账号。本版调整了测试与发布流程。发布标签触发 Windows 和 Linux 的安装、升级及回退验证，验收通过的安装包直接发布到 Releases。手动运行发布验证可选留存 Actions 临时产物，到期 7 天自动清理。设备实时状态、登录来源和环境变化功能继续可用，详见[设备状态指南](docs/device-monitoring.md)。保留 v0.10.4 初版基线。openUBMC 按实际 Shell、命令和存储能力判断支持，具体固件仍待实机验收，见[嵌入式 Helper 指南](docs/helper-embedded.md)。真实浏览器 200% 缩放和当前受限 Windows 宿主下的自动更新仍待补验，见[平台和执行边界](#平台和执行边界)。
 
 本次 Linux 安装包面向 glibc 2.39 的 Linux/WSL 环境构建，发行元数据标记的 glibc 要求为 2.39；**不承诺 Ubuntu 22.04 兼容**。请先核对本机运行环境，不要仅凭“Linux x86_64”判断兼容。
 

@@ -22,6 +22,8 @@ import telnetlib3
 
 from remote_mng.client import Client
 from remote_mng.distribution import MANIFEST, _launchers
+from smoke_manager import foreground_mode, start_manager
+
 from remote_mng.runtime import subprocess_environment, wait_process_exit
 
 
@@ -170,6 +172,11 @@ async def smoke(build_result, *, previous_artifact=None, previous_sha256=None):
             installed = await invoke([str(source)], "distribution", "install", initial_archive, "--sha256", initial_digest,
                                      "--install-dir", install, "--claude-dir", claude)
             assert installed["health"]["daemon"] == "passed" and installed["skill"]["binding_kind"] == "stable"
+            async def start_hosted(version):
+                if foreground_mode():
+                    await start_manager(install / "versions" / version / source.name, home, base, env)
+
+            await start_hosted(initial_version)
             binary = _launchers(install)
             runtime = await invoke(binary, "runtime-info")
             assert runtime["frozen"] and runtime["resources"]["job-storage-v1.sh"]
@@ -243,6 +250,7 @@ async def smoke(build_result, *, previous_artifact=None, previous_sha256=None):
             assert upgraded["current_version"] == build["version"]
             assert upgraded["skill"]["package_version"] == build["version"]
             assert (await invoke(binary, "runtime-info"))["version"] == build["version"]
+            await start_hosted(build["version"])
             recovered = await invoke(binary, "task", "get", task["id"])
             assert recovered["id"] == task["id"]
             if job_id:
@@ -252,6 +260,7 @@ async def smoke(build_result, *, previous_artifact=None, previous_sha256=None):
             await invoke([str(source)], "distribution", "rollback", "--to-version", initial_version,
                          "--install-dir", install, "--claude-dir", claude)
             assert (await invoke(binary, "runtime-info"))["version"] == initial_version
+            await start_hosted(initial_version)
             recovered = await invoke(binary, "task", "get", task["id"])
             assert recovered["id"] == task["id"]
             observed.append("actual previous-release upgrade and compatible rollback retain existing task database"

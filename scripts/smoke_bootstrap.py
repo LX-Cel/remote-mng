@@ -18,6 +18,8 @@ import zipfile
 
 from remote_mng.client import Client
 from remote_mng.distribution import MANIFEST
+from smoke_manager import foreground_mode, start_manager
+
 from remote_mng.runtime import subprocess_environment, wait_process_exit
 
 
@@ -86,6 +88,8 @@ async def smoke(build_result, previous_build_result, offline_installer_result=No
         async def install(home, root, claude, *, explicit):
             arguments = [] if offline else ["bootstrap", build["artifact"], "--sha256", build["sha256"],
                          "--repository", "LX-Cel/remote-mng", "--tag", "v" + build["version"], "--preview"]
+            if foreground_mode():
+                arguments.append("--no-start")
             if explicit:
                 arguments.extend(["--install-dir", str(root), "--claude-dir", str(claude)])
             default = home if explicit else base / "must not create default state"
@@ -125,6 +129,8 @@ async def smoke(build_result, previous_build_result, offline_installer_result=No
             installed = await install(home, root, claude, explicit=True)
             assert installed["action"] == "installed"
             binary = root / "versions" / build["version"] / executable
+            if foreground_mode():
+                await start_manager(binary, home, base, environment(home, claude))
             task, user = await snapshot(binary, home, claude)
             before = await verify(binary, home, claude, task, user)
             repeated = await install(home, root, claude, explicit=False)
@@ -153,11 +159,19 @@ async def smoke(build_result, previous_build_result, offline_installer_result=No
             else:
                 raise AssertionError("The previous-release manager was not ready")
             task, user = await snapshot(binary, home, claude)
+            if foreground_mode():
+                await client.request(info, "server.stop", timeout=10)
+                await asyncio.to_thread(foreground.wait, 15)
             upgraded = await install(home, root, claude, explicit=False)
             assert upgraded["action"] == "updated"
+            if foreground_mode():
+                await start_manager(root / "versions" / build["version"] / executable, home, base, environment(home, claude))
             await verify(root / "versions" / build["version"] / executable, home, claude, task, user)
             assert (root / "current-version").read_text().strip() == build["version"]
-            checks.append(f"idle actual {previous['version']} to {build['version']} upgrade restores manager and retains history, USER.md and verified Skill")
+            if foreground_mode():
+                checks.append(f"stopped {previous['version']} upgraded to {build['version']}; foreground manager verified history, USER.md and Skill")
+            else:
+                checks.append(f"idle actual {previous['version']} to {build['version']} upgrade restores manager and retains history, USER.md and verified Skill")
         finally:
             for home in contexts:
                 client = Client(home, autostart=False)

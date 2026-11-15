@@ -17,6 +17,8 @@ import time
 import xml.etree.ElementTree as ET
 
 from remote_mng.client import Client
+from smoke_manager import foreground_mode, start_manager
+
 from remote_mng.runtime import subprocess_environment, wait_process_exit
 
 
@@ -106,6 +108,8 @@ async def smoke(build_result: Path):
                 require(runtime.get("frozen") is True and runtime["version"] == build["version"],
                         "The tested CLI is not the requested frozen release")
                 observed.append({"check": "frozen_runtime", "version": runtime["version"]})
+                if foreground_mode():
+                    await start_manager(executable, home, base, env)
                 catalog = await invoke("test", "catalog")
                 require({"sim-ssh", "sim-telnet"} <= {item["target"] for item in catalog["devices"]},
                         "The bundled simulator catalog lacks its SSH/Telnet devices")
