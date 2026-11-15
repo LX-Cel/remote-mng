@@ -84,10 +84,12 @@ def test_unselected_test_is_distinct_from_device_without_applicable_definitions(
     run_node(r"""
 (async()=>{
   await load();$('test-run-target').value='lab';await $('test-run-target').fire('change');
-  assert.equal($('test-run-description').textContent,'请选择测试项目。');
+  assert($('test-run-description').hidden);
+  assert($('test-run-name').children.some(option=>option.value==='safe'));
   configuration.definitions.safe.allowed_targets=['another-device'];
   await $('testing-refresh').click();await flush();
-  assert($('test-run-description').textContent.includes('还没有可运行的测试'));
+  assert(!$('test-run-description').hidden);
+  assert($('test-run-description').textContent.includes('暂无可运行的测试'));
   assert(calls.every(c=>c.method==='GET'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
