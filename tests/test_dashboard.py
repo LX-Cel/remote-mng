@@ -1,5 +1,6 @@
 """The browser can observe state, but cannot become a general RPC client."""
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from aiohttp import web
@@ -105,6 +106,23 @@ async def test_overview_is_local_only_and_removes_credentials(dashboard):
                    "PRIVATE_PASSWORD", "/private", UI_TOKEN, RPC_TOKEN):
         assert hidden not in text
     assert manager.calls == []
+
+
+async def test_device_list_counts_live_terminals_once_and_checks_observation_identity(dashboard):
+    client, manager = dashboard
+    manager.target_list = lambda: [{"name": name, "config": {}} for name in ("a", "b")]
+    binding = manager.target_check_binding("a")
+    counts = {("a", binding["target_generation"]): 2}
+    manager.monitoring = SimpleNamespace(
+        local_session_counts=Mock(return_value=counts),
+        status=Mock(side_effect=[{**binding, "summary": {"local_sessions": 2, "system_logins": None}},
+                                 {**binding, "target_config_fingerprint": "obsolete", "summary": {"local_sessions": 9}}]))
+    result = await (await client.get("/ui/api/overview", headers=auth(client))).json()
+    first, second = result["result"]["targets"]
+    assert first["monitor"]["summary"] == {"local_sessions": 2, "system_logins": None}
+    assert second["monitor"] is None
+    manager.monitoring.local_session_counts.assert_called_once_with()
+    assert all(c.kwargs == {"session_counts": counts} for c in manager.monitoring.status.call_args_list)
 
 
 async def test_overview_only_reveals_typed_identity_fields_from_bound_inspections(dashboard):

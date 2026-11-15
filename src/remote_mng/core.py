@@ -283,9 +283,8 @@ class Manager:
                            expected_target_config_fingerprint=None):
         self.testing.guard_target(target, "target.check")
         with self.config.lock:
-            if expected_target_generation is not None or expected_target_config_fingerprint is not None:
-                self.target_check_binding(target, expected_target_generation, expected_target_config_fingerprint)
-            cfg = self.config.target(target, "check")
+            binding = self.target_check_binding(target, expected_target_generation, expected_target_config_fingerprint)
+            cfg = self.connection_target(target, "check", binding)
         async with AsyncExitStack() as resources:
             result, terminal = await self.open_check_connection(target, cfg, resources, need_terminal=inspect_management)
             if inspect_management:
@@ -356,7 +355,7 @@ class Manager:
 
     async def exec_start(self, target, command, cwd=None, env=None, timeout=None):
         self.testing.guard_target(target, "exec.start")
-        cfg = self.config.target(target, "exec")
+        cfg = self.connection_target(target, "exec")
         if timeout is None:
             timeout = self.config.read().get("settings", {}).get("default_timeout", 30)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 86400:
@@ -370,7 +369,7 @@ class Manager:
 
     @track_remote("file.list")
     async def file_list(self, target, path="/"):
-        cfg = self.config.target(target, "transfer")
+        cfg = self.connection_target(target, "transfer")
         try:
             return await transports.list_remote_files(cfg, path)
         except RemoteError as exc:
@@ -381,7 +380,7 @@ class Manager:
                              concurrency=1, conflict=None, resume=False, max_bytes=None):
         if direction == "upload":
             self.testing.guard_target(target, "transfer.start")
-        cfg = self.config.target(target, "transfer")
+        cfg = self.connection_target(target, "transfer")
         record = self.new_operation("transfer", target, local_path=local_path, remote_path=remote_path, direction=direction)
         self.launch(self.execute_operation(record, lambda: transports.transfer(
             cfg, local_path, remote_path, direction=direction, protocol=protocol, overwrite=overwrite, recursive=recursive,
@@ -400,8 +399,8 @@ class Manager:
         if not developer and lease_seconds is not None:
             raise RemoteError("invalid_lease", "Only developer sessions use a control lease")
         with self.config.lock:
-            cfg = self.config.target(target, "session")
             opening_binding = self.target_check_binding(target)
+            cfg = self.connection_target(target, "session", opening_binding)
             opening_revision = self.config._revision(self.config.read())
             spec = dict(self.config.profile(profile))
             if spec:
@@ -1041,8 +1040,15 @@ class Manager:
 
     def jobs(self, target):
         from .jobs import JobClient
-        self.lifecycle.current(target)
-        return JobClient(self.config.target(target, "job"))
+        return JobClient(self.connection_target(target, "job"))
+
+    def connection_target(self, target, action, binding=None):
+        """Capture the reviewed identity and the actual transport config together."""
+        with self.config.lock:
+            if binding is None:
+                binding = self.target_check_binding(target)
+            cfg = self.config.target(target, action)
+        return transports.ConnectionTarget(cfg, lambda channel: self.monitoring.connected(target, binding, channel))
 
     def target_check_binding(self, target, expected_generation=None, expected_fingerprint=None):
         """Bind observations to this device incarnation and the configuration checked."""

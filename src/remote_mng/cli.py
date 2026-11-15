@@ -354,8 +354,15 @@ def build_parser() -> argparse.ArgumentParser:
     monitors = monitor.add_subparsers(dest="action", required=True)
     simulation = _sub(monitors, "simulator", "Run isolated loopback SSH/Telnet observation fixtures until Ctrl-C")
     simulation.add_argument("--directory", required=True)
-    for action in ("status", "refresh", "start", "stop", "configure", "events"):
-        item = _sub(monitors, action, "Read local observations" if action in {"status", "events"} else "Configure or explicitly sample a device")
+    for action, description in (
+        ("status", "Read cached reachability, last confirmation, terminal counts and resource alerts"),
+        ("refresh", "Take a read-only sample of the configured device"),
+        ("start", "Enable optional file and log tracking; successful connections already start basic monitoring"),
+        ("stop", "Stop optional file and log tracking; previously connected devices stay monitored"),
+        ("configure", "Choose the monitoring interval and optional file and log paths"),
+        ("events", "Read observation history from the local manager"),
+    ):
+        item = _sub(monitors, action, description)
         item.add_argument("target")
         if action in {"start", "configure"}:
             item.add_argument("--interval", type=int)

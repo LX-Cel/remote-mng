@@ -989,3 +989,22 @@ async def test_stale_card_cannot_connect_or_start_an_inspection_of_a_replaced_ac
         assert reply.status == 400
         assert (await reply.json())["error"]["code"] == "target_binding_changed"
     opener.assert_not_awaited()
+
+
+async def test_stale_monitor_controls_cannot_sample_or_reconfigure_another_account(real_console, monkeypatch):
+    client, manager, target = real_console
+    manager.config.put("lab", target)
+    status = manager.monitoring.status("lab")
+    binding = {"expected_generation": status["target_generation"],
+               "expected_config_fingerprint": status["target_config_fingerprint"]}
+    manager.config.put("lab", {**target, "username": "replacement"})
+    probe = AsyncMock(side_effect=AssertionError("The replacement was sampled from an obsolete device card"))
+    monkeypatch.setattr("remote_mng.transports.run_command", probe)
+    for action, params in (("refresh", binding),
+                           ("configure", {**binding, "expected_revision": status["revision"], "settings": {"interval": 77}})):
+        reply = await post((client, manager), "targets/lab/monitor/" + action, params)
+        assert reply.status == 400
+        assert (await reply.json())["error"]["code"] in {"monitor_conflict", "target_binding_changed"}
+    assert not manager.monitoring.status("lab")["summary"]["enrolled"]
+    assert manager.monitoring.status("lab")["settings"]["interval"] != 77
+    probe.assert_not_awaited()

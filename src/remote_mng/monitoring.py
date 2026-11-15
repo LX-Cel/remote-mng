@@ -1,4 +1,4 @@
-"""Opt-in device observations, bounded evidence and identity-bound local history.
+"""Monitor proven device routes and keep bounded, identity-bound observations.
 
 No remote installation, command hooks, audit-policy changes or attribution to people.
 Reads always use an independent command connection; overview queries are local-only.
@@ -19,13 +19,12 @@ from importlib.resources import files
 from pathlib import PurePosixPath
 
 from .errors import RemoteError
+from .monitor_evidence import ConnectionEvidence, preferred_channel, summary
+from .target_environment import declared_profile
 from .redact import Redactor, target_secrets
 from . import transports
 
-DEFAULTS = {"enabled": False, "interval": 15,
-            "watch_paths": ["/etc/hostname", "/etc/os-release", "/etc/package_info"],
-            "log_paths": ["/var/log/operation.log", "/var/log/security.log", "/var/log/app.log",
-                          "/var/log/framework.log", "/var/log/auth.log"]}
+DEFAULTS = {"enabled": False, "interval": 15, "watch_paths": [], "log_paths": []}
 MAX_EVENTS = 1000
 
 
@@ -125,7 +124,7 @@ def metrics(raw, previous):
         values = [int(n) for n in match[1].split()]
         if len(values) >= 4:
             counters = [sum(values[:8]), values[3] + (values[4] if len(values) > 4 else 0)]
-            before = previous.get("cpu_counters") if previous.get("boot_id") == raw.get("boot_id") else None
+            before = previous.get("cpu_counters") if raw.get("boot_id") and previous.get("boot_id") == raw["boot_id"] else None
             if before and counters[0] > before[0] and counters[1] >= before[1]:
                 cpu = round(max(0, min(100, 100 * (1 - (counters[1] - before[1]) / (counters[0] - before[0])))), 1)
     free = None
@@ -157,9 +156,9 @@ class DeviceMonitoring:
         self.db.execute("CREATE TABLE IF NOT EXISTS device_events (id INTEGER PRIMARY KEY AUTOINCREMENT, generation TEXT, observed REAL, data TEXT)")
         self.db.execute("CREATE INDEX IF NOT EXISTS device_events_generation ON device_events(generation,id)")
         self.db.commit()
+        self.evidence = ConnectionEvidence(manager)
         self.scheduler = None
         self.tasks = {}
-        self.locks = {}
         self.semaphore = asyncio.Semaphore(2)
         self.next_due = {}
         self.fragments = {}  # Incomplete log lines never persist to disk before redaction.
@@ -177,6 +176,27 @@ class DeviceMonitoring:
     def _save(self, target, binding, record):
         self.db.execute("INSERT OR REPLACE INTO device_monitor VALUES (?,?,?)", (binding["target_generation"], target, _json(record)))
         self.db.commit()
+
+    def connected(self, target, binding, channel="terminal"):
+        """Called only with a successful user operation's captured route binding."""
+        if channel not in ("terminal", "file"):
+            raise ValueError("Unknown monitored connection route")
+        with self.manager.config.lock:
+            try:
+                current = self._binding(target)
+            except RemoteError:
+                return
+            if binding != current:
+                return
+            generation = binding["target_generation"]
+            with self.db:
+                self.evidence.record(binding, channel, time.time())
+                self.db.execute("""UPDATE device_monitor SET data=json_set(data,'$.failures',0) WHERE generation=?
+                    AND json_extract(data,'$.failures')>0 AND coalesce(json_extract(data,'$.snapshot.channel'),'terminal')=?""",
+                                (generation, channel))
+            # One registration per device. Active usage must not starve resource samples.
+            next_sample = time.monotonic() + DEFAULTS["interval"]
+            self.next_due[generation] = min(self.next_due.get(generation, next_sample), next_sample)
 
     def _event(self, generation, kind, title, **details):
         now = time.time()
@@ -201,7 +221,16 @@ class DeviceMonitoring:
             if not self.event_batch:
                 self._prune_events(generation)
 
-    def status(self, target):
+    def local_session_counts(self):
+        counts = {}
+        for session in self.manager.sessions.values():
+            row = self.manager.store.get(session.id)
+            if row.get("state") == "open":
+                key = (row.get("target"), row.get("target_generation"))
+                counts[key] = counts.get(key, 0) + 1
+        return counts
+
+    def status(self, target, *, session_counts=None):
         binding, record = self._load(target)
         snapshot = record["snapshot"]
         matching = snapshot.get("binding") == binding
@@ -209,29 +238,38 @@ class DeviceMonitoring:
             snapshot = {}
         age = time.time() - snapshot.get("observed_at", 0)
         stale = not matching or age > max(30, 2 * record["settings"]["interval"]) or snapshot.get("state") != "online"
-        local = sum(self.manager.store.get(s.id).get("state") == "open" and self.manager.store.get(s.id).get("target") == target for s in self.manager.sessions.values())
+        counts = self.local_session_counts() if session_counts is None else session_counts
+        local = counts.get((target, binding["target_generation"]), 0)
+        routes = self.evidence.routes(binding["target_generation"])
         return {"target": target, **binding, "settings": record["settings"], "revision": record["revision"],
                 "snapshot": snapshot, "stale": stale, "local_sessions": local,
-                "collecting": binding["target_generation"] in self.tasks or self.locks.get(binding["target_generation"], asyncio.Lock()).locked(),
+                "summary": summary(binding, record, routes, local),
+                "collecting": binding["target_generation"] in self.tasks,
                 "retention": {"days": 7, "per_device_events": MAX_EVENTS, "total_events": 10000}}
 
-    def configure(self, target, settings, expected_revision=None, expected_generation=None):
+    def configure(self, target, settings, expected_revision=None, expected_generation=None, expected_config_fingerprint=None):
+        with self.manager.config.lock:
+            if expected_config_fingerprint is not None:
+                self.manager.target_check_binding(target, expected_generation, expected_config_fingerprint)
+            return self._configure(target, settings, expected_revision, expected_generation)
+
+    def _configure(self, target, settings, expected_revision, expected_generation):
         binding, record = self._load(target)
         if expected_generation is not None and expected_generation != binding["target_generation"]:
             raise RemoteError("monitor_conflict", "设备已变化，请刷新后重试。")
         if expected_revision is not None and (type(expected_revision) is not int or expected_revision != record["revision"]):
             raise RemoteError("monitor_conflict", "监测设置已变化，请刷新后重试。")
         selected = validate_settings({**record["settings"], **settings}) if isinstance(settings, dict) else validate_settings(settings)
+        if "enabled" not in settings and any(settings.get(k) for k in ("watch_paths", "log_paths")):
+            selected["enabled"] = True
         record.update(settings=selected, revision=record["revision"] + 1)
         record["cursors"] = {p: c for p, c in record["cursors"].items() if p in selected["log_paths"]}
         for key in list(self.fragments):
             if key[0] == binding["target_generation"] and key[1] not in selected["log_paths"]:
                 del self.fragments[key]
         self._save(target, binding, record)
-        self._event(binding["target_generation"], "monitor", "已启用状态监测" if selected["enabled"] else "已暂停状态监测")
+        self._event(binding["target_generation"], "monitor", "监测设置已更新")
         self.next_due[binding["target_generation"]] = 0
-        if not selected["enabled"] and (task := self.tasks.get(binding["target_generation"])):
-            task.cancel()
         return self.status(target)
 
     def events(self, target, before=None, limit=100):
@@ -250,100 +288,214 @@ class DeviceMonitoring:
         if self.scheduler is None:
             self.scheduler = asyncio.create_task(self._loop())
 
+    def _begin(self, target, binding, *, scheduled=False):
+        generation = binding["target_generation"]
+        if generation not in self.tasks:
+            task = asyncio.create_task(self._refresh(target, binding, scheduled))
+            self.tasks[generation] = task
+
+            def finished(done):
+                if self.tasks.get(generation) is done:
+                    self.tasks.pop(generation)
+                if not done.cancelled():
+                    done.exception()  # Errors during deletion have no current device to update.
+
+            task.add_done_callback(finished)
+        return self.tasks[generation]
+
+    def request_cancel(self, generation):
+        task = self.tasks.get(generation)
+        if task:
+            task.cancel()
+        self.next_due.pop(generation, None)
+        for key in list(self.fragments):
+            if key[0] == generation:
+                self.fragments.pop(key)
+        return task
+
+    def inherit_routes(self, previous_generation, new_generation):
+        """A local Helper directory edit preserves monitoring intent, never sample evidence."""
+        with self.db:
+            self.db.execute("""INSERT INTO monitor_connections (generation,channel,fingerprint,confirmed)
+                SELECT ?,channel,'',confirmed FROM monitor_connections WHERE generation=?""",
+                            (new_generation, previous_generation))
+            previous = self.db.execute("SELECT target,data FROM device_monitor WHERE generation=?", (previous_generation,)).fetchone()
+            if previous:
+                settings = json.loads(previous[1])["settings"]
+                self.db.execute("INSERT INTO device_monitor VALUES (?,?,?)",
+                                (new_generation, previous[0], _json({"settings": settings, "revision": 0, "snapshot": {}, "cursors": {}})))
+
+    async def cancel(self, generation):
+        task = self.request_cancel(generation)
+        if task:
+            await asyncio.gather(task, return_exceptions=True)
+
     async def _loop(self):
         while True:
             if not self.manager.maintenance and not self.manager.closing:
-                for target in self.manager.config.read().get("targets", {}):
+                for target, generation in self.evidence.monitored_targets():
+                    if generation in self.tasks or time.monotonic() < self.next_due.get(generation, 0):
+                        continue
                     try:
                         binding, record = self._load(target)
                     except RemoteError:
                         continue
-                    generation = binding["target_generation"]
-                    if record["settings"]["enabled"] and generation not in self.tasks and time.monotonic() >= self.next_due.get(generation, 0):
-                        task = asyncio.create_task(self.refresh(target))
-                        self.tasks[generation] = task
-                        def finished(done, generation=generation):
-                            self.tasks.pop(generation, None)
-                            if not done.cancelled():
-                                done.exception()  # Observations store known errors; races are retried later.
-                        task.add_done_callback(finished)
-                        self.next_due[generation] = time.monotonic() + record["settings"]["interval"]
+                    if binding["target_generation"] != generation:
+                        continue
+                    routes = self.evidence.routes(generation)
+                    status = summary(binding, record, routes, 0)
+                    if status["state"] not in ("auth_required", "trust_required"):
+                        self._begin(target, binding, scheduled=True)
+                    else:
+                        self.next_due[generation] = time.monotonic() + min(15, record["settings"]["interval"])
             await asyncio.sleep(1)
 
-    async def refresh(self, target):
-        binding, record = self._load(target)
+    async def refresh(self, target, expected_generation=None, expected_config_fingerprint=None):
+        binding = self.manager.target_check_binding(target, expected_generation, expected_config_fingerprint)
+        task = self._begin(target, binding)
+        try:
+            result = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if task.cancelled() and not asyncio.current_task().cancelling():
+                raise RemoteError("target_binding_changed", "设备监测已停止，请重新核对设备。") from None
+            raise
+        if any(result.get(key) != value for key, value in binding.items()):
+            raise RemoteError("target_binding_changed", "设备配置已变更，请重新核对设备。")
+        return result
+
+    async def _presence(self, cfg, channel):
+        if channel == "file":
+            async with transports.ssh_connection(transports._transfer_target(cfg), file_channel=True):
+                return
+        if cfg.get("protocol") == "ssh" and not (cfg.get("login_steps") or cfg.get("login_flow")):
+            async with transports.ssh_connection(cfg):
+                return
+        terminal = await transports.open_terminal(cfg)
+        await terminal.close()
+
+    async def _refresh(self, target, binding, scheduled):
         generation = binding["target_generation"]
-        lock = self.locks.setdefault(generation, asyncio.Lock())
-        if lock.locked():
-            return self.status(target)
-        async with lock, self.semaphore:
-            latest_binding, record = self._load(target)
-            if binding != latest_binding:
-                return self.status(target)
+        async with self.semaphore:
+            with self.manager.config.lock:
+                latest_binding, record = self._load(target)
+                if binding != latest_binding:
+                    raise RemoteError("target_binding_changed", "设备配置已变更，请重新核对设备。")
+                cfg = self.manager.config.target(target)
+            routes = self.evidence.routes(generation)
+            channel = preferred_channel(binding, routes) or "terminal"
             good = record.get("last_good", record["snapshot"])
             old = good if good.get("binding") == binding else {}
-            snapshot = {"binding": binding, "observed_at": time.time(), "state": "unknown"}
-            cfg = None
+            snapshot = {"binding": binding, "started_at": time.time(), "state": "unknown", "channel": channel}
+            login_observed_at = None
+
+            def observed(route):
+                nonlocal login_observed_at
+                if route == channel:
+                    login_observed_at = time.time()
+
             try:
                 if self.manager.maintenance:
                     raise RemoteError("update_in_progress", "本地管理器正在更新，监测暂缓。")
                 self.manager.testing.guard_target(target, "monitor.refresh")
-                cfg = self.manager.config.target(target, "exec")
                 cfg = {**cfg, "connect_timeout": min(5, cfg.get("connect_timeout", 15))}
-                if cfg.get("shell") not in ("posix", "auto"):
-                    raise RemoteError("monitor_shell_required", "当前设备未声明 Linux Shell；请在设备连接设置中确认 Shell 类型。")
                 redactor = Redactor(target_secrets(cfg))
-                nonce = secrets.token_hex(16)
-                with self.manager.remote_activity(target, "monitor.refresh"):
-                    async with asyncio.timeout(12):
-                        response = await transports.run_command(cfg, build_probe(record["settings"], record["cursors"], nonce), timeout=8)
-                if response.get("exit_code") != 0:
-                    raise RemoteError("monitor_unsupported", "设备精简命令不支持当前采集方式；原有终端和任务仍可使用。")
-                raw = parse_probe(response["stdout"], nonce)
-                snapshot.update(state="online", metrics=metrics(raw, old.get("metrics", {})), sessions=parse_sessions(raw))
-                watch = []
-                for index, path in enumerate(record["settings"]["watch_paths"]):
-                    value = raw.get(f"file_{index}", "")
-                    match = re.fullmatch(r"([a-f0-9]{64}|\d+)\s+(\d+)\s*", value)
-                    valid = bool(match and int(match[2]) <= 16777216)
-                    watch.append({"path": path, "state": "available" if valid else "unavailable",
-                                  "fingerprint": f"{'sha256' if len(match[1]) == 64 else 'cksum'}:{match[1]}:{match[2]}" if valid else None,
-                                  "advice": "普通文件只读校验，最大 16 MiB；校验值用于发现变化，不提供防篡改证明。"})
-                snapshot["files"] = watch
-                snapshot["log_sources"] = [{"path": path, "state": raw.get(f"log_status_{i}", "unsupported")} for i, path in enumerate(record["settings"]["log_paths"])]
+                allowed = cfg.get("allowed_actions")
+                previous = record["snapshot"]
+                limited = (scheduled and previous.get("binding") == binding and previous.get("channel") == channel
+                           and previous.get("retry_metrics_at", 0) > time.time() and (allowed is None or "check" in allowed))
+                collect = (channel == "terminal" and not limited and cfg["shell"] in ("posix", "auto")
+                           and (allowed is None or "exec" in allowed) and declared_profile(self.manager, binding) != "ibmc-cli")
+                action = "exec" if collect else "transfer" if channel == "file" else "check"
+                if allowed is not None and action not in allowed:
+                    raise RemoteError("action_denied", "此设备配置未授权该监测操作。")
+                settings = record["settings"] if record["settings"]["enabled"] else DEFAULTS
+                raw = None
+                async with asyncio.timeout(12):
+                    if collect:
+                        nonce = secrets.token_hex(16)
+                        probe_cfg = transports.ConnectionTarget(cfg, observed)
+                        response = await transports.run_command(probe_cfg, build_probe(settings, record["cursors"], nonce), timeout=8)
+                        login_observed_at = time.time()
+                        if response.get("exit_code") != 0:
+                            raise RemoteError("monitor_unsupported", "当前入口无法采集系统指标。")
+                        raw = parse_probe(response["stdout"], nonce)
+                        snapshot.update(self._system_sample(raw, settings, old))
+                    else:
+                        await self._presence(cfg, channel)
+                        snapshot["metrics_unavailable"] = "文件入口不提供系统指标。" if channel == "file" else "当前终端入口不提供系统指标。"
+                        if limited:
+                            snapshot["retry_metrics_at"] = previous["retry_metrics_at"]
+                snapshot["state"] = "online"
                 snapshot = redactor.structured(snapshot)
-                # A changed configuration/deleted device must never receive the old connection's evidence.
-                latest_binding, latest = self._load(target)
-                if binding != latest_binding or record["revision"] != latest["revision"]:
-                    return self.status(target)
-                with self._events_batch(generation):
-                    self._changes(generation, old, snapshot)
-                    if old and record["snapshot"].get("state") != "online":
-                        self._event(generation, "connection", "设备恢复状态采集")
-                    self._logs(generation, raw, record, redactor)
-                record["last_good"] = snapshot
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 error = exc if isinstance(exc, RemoteError) else RemoteError("timeout" if isinstance(exc, TimeoutError) else "monitor_failed", "状态采集未完成，请稍后重试。")
                 code = error.code
-                snapshot.update(state="auth_required" if code in {"login_required", "login_failed"} or any(w in code for w in ("auth", "credential", "password", "host_key")) else "unverified",
-                                error={"code": code, "message": safe_text(error.message, Redactor(target_secrets(cfg or {})))})
-                if code in {"connection_failed", "connection_timeout", "command_timeout", "connection_refused", "connection_lost", "timeout", "network_error"}:
-                    snapshot["state"] = "unreachable"
+                message = safe_text(error.message, Redactor(target_secrets(cfg)))
+                failure = self._failure_state(code)
+                if login_observed_at is not None and (failure == "unverified" or code == "timeout"):
+                    # The transport confirmed this login before its capability probe failed.
+                    snapshot.update(state="online", metrics_unavailable=message, retry_metrics_at=time.time() + 300)
+                else:
+                    snapshot.update(state=failure, error={"code": code, "message": message})
+                raw = None
+            with self.manager.config.lock:
                 latest_binding, latest = self._load(target)
-                if latest_binding != binding or latest["revision"] != record["revision"]:
+                if latest_binding != binding:
+                    raise RemoteError("target_binding_changed", "设备配置已变更，请重新核对设备。")
+                if latest["revision"] != record["revision"]:
                     return self.status(target)
-                if record["snapshot"].get("state") != snapshot["state"] or record["snapshot"].get("error") != snapshot.get("error"):
-                    self._event(generation, "connection", snapshot["error"]["message"], error_code=code)
-                record["failures"] = min(5, record.get("failures", 0) + 1)
-            else:
-                record["failures"] = 0
-            snapshot["observed_at"] = time.time()
-            record["snapshot"] = snapshot
-            self._save(target, binding, record)
+                if snapshot.get("error"):
+                    route = routes.get(channel)
+                    if route != self.evidence.routes(generation).get(channel):
+                        # A user connected while our older attempt was in flight.
+                        # Preserve that confirmation, its retry deadline and timeline.
+                        return self.status(target)
+                    snapshot["connection_revision"] = route[2] if route else None
+                snapshot["observed_at"] = time.time()
+                if snapshot["state"] == "online":
+                    if raw is not None:
+                        with self._events_batch(generation):
+                            self._changes(generation, old, snapshot)
+                            if settings["log_paths"]:
+                                self._logs(generation, raw, record, redactor)
+                        record["last_good"] = snapshot
+                    if record["snapshot"].get("state") not in ("online", None):
+                        self._event(generation, "connection", "设备入口恢复连接")
+                    self.evidence.record(binding, channel, login_observed_at or snapshot["observed_at"])
+                    record["failures"] = 0
+                else:
+                    if record["snapshot"].get("state") != snapshot["state"] or record["snapshot"].get("error") != snapshot.get("error"):
+                        self._event(generation, "connection", snapshot["error"]["message"], error_code=snapshot["error"]["code"])
+                    record["failures"] = min(6, record.get("failures", 0) + 1)
+                record["snapshot"] = snapshot
+                self._save(target, binding, record)
             self.next_due[generation] = time.monotonic() + min(300, record["settings"]["interval"] * 2 ** record.get("failures", 0))
             return self.status(target)
+
+    @staticmethod
+    def _failure_state(code):
+        if "host_key" in code:
+            return "trust_required"
+        if code in ("login_required", "login_failed", "vault_locked") or any(w in code for w in ("auth", "credential", "password")):
+            return "auth_required"
+        if code in {"connection_failed", "connection_timeout", "connection_refused", "connection_lost", "timeout", "network_error", "dns_failed"}:
+            return "unreachable"
+        return "unverified"
+
+    @staticmethod
+    def _system_sample(raw, settings, old):
+        watch = []
+        for index, path in enumerate(settings["watch_paths"]):
+            value = raw.get(f"file_{index}", "")
+            match = re.fullmatch(r"([a-f0-9]{64}|\d+)\s+(\d+)\s*", value)
+            valid = bool(match and int(match[2]) <= 16777216)
+            watch.append({"path": path, "state": "available" if valid else "unavailable",
+                          "fingerprint": f"{'sha256' if len(match[1]) == 64 else 'cksum'}:{match[1]}:{match[2]}" if valid else None,
+                          "advice": "普通文件只读校验，最大 16 MiB；校验值用于发现变化，不提供防篡改证明。"})
+        return {"metrics": metrics(raw, old.get("metrics", {})), "sessions": parse_sessions(raw), "files": watch,
+                "log_sources": [{"path": path, "state": raw.get(f"log_status_{i}", "unsupported")} for i, path in enumerate(settings["log_paths"])]}
 
     def _changes(self, generation, old, new):
         if old.get("state") != "online":

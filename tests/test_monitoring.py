@@ -3,6 +3,8 @@ import asyncio
 import base64
 import json
 import re
+import time
+from contextlib import asynccontextmanager
 
 import pytest
 from aiohttp import web
@@ -58,6 +60,7 @@ async def test_local_status_never_connects_and_shared_root_keeps_two_sessions(mo
 
 async def test_changes_survive_disconnect_and_no_causal_attribution(monitor):
     service, _, state, _ = monitor
+    service.configure("lab", {"watch_paths": ["/etc/hostname"]})
     await service.refresh("lab")
     state["error"] = "connection_refused"
     failed = await service.refresh("lab")
@@ -101,11 +104,17 @@ async def test_configuration_race_discards_sample(monitor):
     assert not any(e["kind"] == "connection" for e in service.events("lab")["events"])
 
 
-async def test_cannot_inject_commands_or_probe_restricted_frontend(monitor):
+async def test_cannot_inject_commands_or_probe_restricted_frontend(monitor, monkeypatch):
     service, manager, _, calls = monitor
     manager.config.put("menu", {"host": "127.0.0.1", "shell": "unknown"})
+
+    @asynccontextmanager
+    async def authenticated(cfg):
+        yield object()
+
+    monkeypatch.setattr(transports, "ssh_connection", authenticated)
     result = await service.refresh("menu")
-    assert result["snapshot"]["error"]["code"] == "monitor_shell_required" and not calls
+    assert result["summary"]["state"] == "online" and result["snapshot"]["metrics_unavailable"] and not calls
     settings = validate_settings({"watch_paths": ["/tmp/a'; touch /tmp/b; '"], "log_paths": []})
     script = build_probe(settings, {}, "nonce")
     assert "'\"'\"'" in script
@@ -161,26 +170,156 @@ async def test_settings_conflict_retention_and_reused_device_name(monitor):
 
 async def test_busy_testing_and_action_policy_block_remote_sampling(monitor):
     service, manager, _, calls = monitor
-    manager.config.put("locked", {"host": "127.0.0.1", "allowed_actions": ["check"]})
+    manager.config.put("locked", {"host": "127.0.0.1", "allowed_actions": ["transfer"]})
     result = await service.refresh("locked")
     assert result["snapshot"]["error"]["code"] == "action_denied"
     assert calls == []
 
 
-async def test_stale_data_and_scheduler_disable_and_restart(monitor):
+async def test_stale_data_and_stopping_extra_tracking_keeps_base_samples(monitor):
     service, manager, _, calls = monitor
-    service.configure("lab", {"enabled": True, "interval": 5})
+    service.configure("lab", {"enabled": True, "interval": 5, "log_paths": ["/tmp/test.log"]})
     service.start()
     await asyncio.sleep(0.05)
     assert calls
     service.configure("lab", {"enabled": False})
     count = len(calls)
     await asyncio.sleep(1.1)
-    assert len(calls) == count
+    assert len(calls) > count and "rmg_log 0 /tmp/test.log" not in calls[-1]
     binding, record = service._load("lab")
     record["snapshot"]["observed_at"] = 1
     service._save("lab", binding, record)
     assert service.status("lab")["stale"]
+
+
+async def test_summary_tracks_confirmed_time_separate_counts_and_fresh_alerts(monitor):
+    service, manager, state, calls = monitor
+    binding = manager.target_check_binding("lab")
+    service.connected("lab", binding, "terminal")
+    first = service.status("lab")
+    assert first["summary"]["state"] == "online" and first["summary"]["system_logins"] is None
+    assert not first["settings"]["watch_paths"] and not first["settings"]["log_paths"] and not calls
+    await service.refresh("lab")
+    state.update(cpu="cpu 110 0 20 100 0 0 0 0", memory="MemTotal: 1000 kB\nMemAvailable: 100 kB")
+    second = (await service.refresh("lab"))["summary"]
+    assert second["local_sessions"] == 0 and second["system_logins"] == 2
+    assert second["alerts"] == [{"metric": "cpu", "percent": 100}, {"metric": "memory", "percent": 90}]
+    state["error"] = "connection_refused"
+    lost = (await service.refresh("lab"))["summary"]
+    assert lost["state"] == "unreachable" and lost["last_confirmed_at"] == second["last_confirmed_at"]
+    assert lost["alerts"] == [] and lost["system_logins"] is None
+
+
+@pytest.mark.parametrize("error,expected", [("authentication_failed", "auth_required"), ("host_key_untrusted", "trust_required")])
+async def test_scheduler_holds_rejected_credentials_until_reconfirmed(monitor, error, expected):
+    service, manager, state, calls = monitor
+    binding = manager.target_check_binding("lab")
+    service.connected("lab", binding)
+    state["error"] = error
+    assert (await service.refresh("lab"))["summary"]["state"] == expected
+    service.next_due.clear()
+    service.start()
+    await asyncio.sleep(.05)
+    assert len(calls) == 1
+    state.pop("error")
+    service.connected("lab", binding)
+    recovered = service.status("lab")["summary"]
+    assert recovered["state"] == "online"
+    service.next_due.clear()
+    await asyncio.sleep(1.1)
+    assert len(calls) == 2
+
+
+async def test_file_only_samples_its_own_route_and_stale_success_cannot_enroll(monitor, monkeypatch):
+    service, manager, _, calls = monitor
+    manager.config.put("routed", {"protocol": "telnet", "host": "127.0.0.2", "transfer": {"host": "127.0.0.3", "username": "files"}})
+    binding = manager.target_check_binding("routed")
+    opened = []
+
+    @asynccontextmanager
+    async def file_login(cfg, *, file_channel):
+        opened.append((cfg["host"], cfg["username"], file_channel))
+        yield object()
+
+    monkeypatch.setattr(transports, "ssh_connection", file_login)
+    service.connected("routed", binding, "file")
+    sampled = (await service.refresh("routed"))["summary"]
+    assert sampled["state"] == "file_only" and sampled["system_logins"] is None
+    assert opened == [("127.0.0.3", "files", True)] and not calls
+    manager.config.put("routed", {"host": "127.0.0.4"})
+    service.connected("routed", binding, "terminal")
+    assert service.status("routed")["summary"]["state"] == "never_connected"
+
+
+async def test_new_login_supersedes_an_older_failure_and_backoff(monitor, monkeypatch):
+    service, manager, _, _ = monitor
+    entered, release = asyncio.Event(), asyncio.Event()
+    binding = manager.target_check_binding("lab")
+    generation = binding["target_generation"]
+    service.connected("lab", binding)
+    _, record = service._load("lab")
+    record["failures"] = 5
+    service._save("lab", binding, record)
+    service.next_due[generation] = time.monotonic() + 300
+
+    async def old_attempt(cfg, command, timeout):
+        entered.set()
+        await release.wait()
+        raise RemoteError("authentication_failed", "Earlier attempt failed")
+
+    monkeypatch.setattr(transports, "run_command", old_attempt)
+    sample = asyncio.create_task(service.refresh("lab"))
+    await asyncio.wait_for(entered.wait(), 2)
+    service.connected("lab", binding)
+    release.set()
+    assert (await sample)["summary"]["state"] == "online"
+    assert service.next_due[generation] <= time.monotonic() + 15
+    assert service.events("lab")["events"] == [] and service._load("lab")[1]["snapshot"] == {}
+
+
+async def test_old_history_restores_only_success_for_exact_current_binding(tmp_path):
+    home = tmp_path / "legacy"
+    manager = Manager(home)
+    for name in ("diagnosed", "used", "different", "saved", "failed"):
+        manager.config.put(name, {"host": "127.0.0.1", "shell": "posix"})
+    for name in ("diagnosed", "failed"):
+        b = manager.target_check_binding(name)
+        manager.store.put({"id": "inspect-" + name, "kind": "target_inspection", "target": name, **b,
+                           "connection": {"connected": name == "diagnosed"}, "checked_at": 100})
+    for name in ("used", "different"):
+        b = manager.target_check_binding(name)
+        manager.store.put({"id": "session-" + name, "kind": "session", "target": name, **b,
+                           "state": "closed", "created_at": 120})
+    manager.config.put("different", {"host": "127.0.0.2"})
+    manager.store.db.execute("DROP TABLE monitor_connections")
+    manager.store.db.commit()
+    await manager.close()
+    manager = Manager(home)
+    try:
+        for name, confirmed in (("used", 120), ("diagnosed", 100)):
+            row = manager.monitoring.status(name)["summary"]
+            assert row["enrolled"] and row["last_confirmed_at"] == confirmed and row["state"] == "stale"
+        for name in ("different", "saved", "failed"):
+            assert not manager.monitoring.status(name)["summary"]["enrolled"]
+        assert sorted(n for n, _ in manager.monitoring.evidence.monitored_targets()) == ["diagnosed", "used"]
+    finally:
+        await manager.close()
+
+
+async def test_deleting_target_cancels_inflight_sample_and_reused_name_is_idle(monitor):
+    service, manager, state, calls = monitor
+    generation = manager.target_check_binding("lab")["target_generation"]
+    state["wait"] = asyncio.Event()
+    sample = asyncio.create_task(service.refresh("lab"))
+    async with asyncio.timeout(3):
+        while not calls:
+            await asyncio.sleep(.01)
+    await manager.target_remove("lab")
+    with pytest.raises(RemoteError) as exc:
+        await sample
+    assert exc.value.code == "target_binding_changed" and generation not in service.tasks
+    manager.config.put("lab", {"host": "127.0.0.2"})
+    assert service.status("lab")["summary"]["state"] == "never_connected" and service.events("lab")["events"] == []
 
 
 async def test_console_readonly_auth_and_revision(monitor):

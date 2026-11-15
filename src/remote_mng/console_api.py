@@ -186,11 +186,18 @@ def install_console_api(app, manager):
                     raise RemoteError("invalid_params", "状态查询不支持参数。")
                 params = {}
         else:
-            allowed = {"settings", "expected_revision", "expected_generation"} if action == "configure" else set()
+            if request.query:
+                raise RemoteError("invalid_params", "监测操作不接受查询参数。")
+            binding_fields = {"expected_generation", "expected_config_fingerprint"}
+            allowed = binding_fields | {"settings", "expected_revision"} if action == "configure" else binding_fields
             params = await _body(request, allowed)
+            if action == "refresh" and params and params.keys() != binding_fields:
+                raise RemoteError("invalid_params", "请提供完整的设备身份。")
+            if any(not isinstance(params[k], str) or not params[k] for k in params.keys() & binding_fields):
+                raise RemoteError("monitor_conflict", "请刷新设备状态后重试。")
             if action == "configure" and not {"settings", "expected_revision", "expected_generation"} <= params.keys():
                 raise RemoteError("monitor_conflict", "请刷新设备状态后保存监测设置。")
-            if action == "configure" and (type(params["expected_revision"]) is not int or not isinstance(params["expected_generation"], str) or not params["expected_generation"]):
+            if action == "configure" and type(params["expected_revision"]) is not int:
                 raise RemoteError("monitor_conflict", "请刷新设备状态后保存监测设置。")
         return response(await manager.dispatch("monitor." + action, {"target": target, **params}))
 

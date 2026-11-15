@@ -696,8 +696,10 @@
   async function refreshOverview() {
     if (overviewBusy || !token) return;
     overviewBusy = true;
+    let received = false;
     try {
       snapshot = await api("overview");
+      received = true;
       $("connection-state").textContent = "管理器已连接";
       $("connection-dot").className = "dot online";
       $("server-version").textContent = "v" + (snapshot.server.version || "—");
@@ -720,6 +722,7 @@
       await refreshTask();
       await refreshUpdates();
     } catch (error) {
+      if (!received && typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview-unavailable", {detail: {}}));
       $("connection-state").textContent = snapshot ? "连接中断 · 显示旧记录" : "无法连接管理器";
       $("connection-dot").className = "dot offline";
       if (!snapshot) for (const id of ["targets", "attention", "tasks", "recent-tasks"]) $(id)?.replaceChildren(empty("暂时无法读取。检查管理器后点击刷新。"));
@@ -839,7 +842,7 @@
   $("refresh-workspace")?.addEventListener("click", async () => {
     const refresh = $("refresh-workspace");
     refresh.disabled = true; refresh.setAttribute("aria-busy", "true");
-    try { await refreshOverview(); }
+    try { await Promise.all([refreshOverview(), globalThis.window?.rmgDashboard?.refreshAdmin?.()]); }
     finally { refresh.disabled = false; refresh.removeAttribute("aria-busy"); }
   });
   for (const metric of document.querySelectorAll?.("[data-task-filter]") || []) {

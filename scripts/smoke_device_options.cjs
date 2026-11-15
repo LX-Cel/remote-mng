@@ -13,6 +13,14 @@ const check = (value, message) => assert.ok(value, message);
 const secretsAbsent = text => check(!passwords.some(value => text.includes(value)), "A temporary password escaped its input/request");
 const api = (route, method = "GET", params = {}) => page.evaluate(({route, method, params}) => window.rmgDashboard.api(route, method, params), {route, method, params});
 const card = name => page.locator("#device-list article").filter({has: page.getByRole("heading", {name, exact: true})});
+async function deviceDetails(name) {
+  const row = card(name);
+  const toggle = row.getByRole("button", {name, exact: true});
+  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  await row.locator(".device-details").waitFor({state: "visible"});
+  return row;
+}
+
 
 async function openDetails(id) {
   const details = page.locator(id);
@@ -91,7 +99,7 @@ async function main() {
   completed.push("form configures SSH, jump and transfer; cancelled preview stores no secrets");
 
   stage = "round trip and temporary credential preservation";
-  await card(name).getByRole("button", {name: "编辑", exact: true}).click();
+  await (await deviceDetails(name)).getByRole("button", {name: "编辑", exact: true}).click();
   await openDetails("#device-auth-advanced");
   const repeated = await save(name);
   assert.deepEqual(repeated, first, "Opening and saving the form changed existing settings");
@@ -99,7 +107,7 @@ async function main() {
   completed.push("unchanged edit preserves endpoints and password references");
 
   stage = "switch route to proxy";
-  await card(name).getByRole("button", {name: "编辑", exact: true}).click();
+  await (await deviceDetails(name)).getByRole("button", {name: "编辑", exact: true}).click();
   await openDetails("#device-auth-advanced"); await openDetails("#device-route-options");
   await select("device-route", "socks5"); await fill("device-proxy-host", "127.0.0.1"); await fill("device-proxy-port", 1080);
   const proxied = await save(name);
@@ -115,7 +123,7 @@ async function main() {
   await fill("device-transfer-host", "127.0.0.1"); await fill("device-transfer-port", 9); await fill("device-transfer-user", "telnet-files"); await select("device-transfer-auth", "agent");
   const telnet = await save("telnet-options");
   check(telnet.protocol === "telnet" && telnet.transfer.username === "telnet-files", "Telnet file endpoint was not saved");
-  await card("telnet-options").getByRole("button", {name: "编辑", exact: true}).click();
+  await (await deviceDetails("telnet-options")).getByRole("button", {name: "编辑", exact: true}).click();
   await openDetails("#device-auth-advanced"); await openGroup("独立 SSH 传包通道");
   for (const width of [390, 768, 1440]) {
     await page.setViewportSize({width, height: 1000});

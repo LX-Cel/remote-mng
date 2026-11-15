@@ -10,6 +10,7 @@ import asyncio
 import codecs
 import contextlib
 import hashlib
+import logging
 import os
 import posixpath
 import re
@@ -32,6 +33,28 @@ from .connection_routes import diagnostic, enrich, proxy_socket
 COMMAND_OUTPUT_LIMIT = 16 * 1024 * 1024
 _CLOSE_TIMEOUT = 3
 _ABORT_TIMEOUT = 1
+
+
+class ConnectionTarget(dict):
+    """A resolved target and its manager's observation callback.
+
+    The callback belongs to this snapshot, not to the event loop or task.
+    Config hashes, job fingerprints and wire data use only the dictionary fields.
+    A derived jump/transfer config therefore never inherits a terminal observer.
+    """
+
+    def __init__(self, config, on_connected):
+        super().__init__(config)
+        self.on_connected = on_connected
+
+
+def report_connected(target, channel):
+    if isinstance(target, ConnectionTarget):
+        try:
+            target.on_connected(channel)
+        except Exception as exc:
+            # Losing local monitoring evidence must not fail or replay user work.
+            logging.getLogger(__name__).warning("Could not record connection observation (%s)", type(exc).__name__)
 
 
 class _DiagnosticSSH:
@@ -81,13 +104,17 @@ async def diagnostic_ssh(target):
 
 async def _acquire_ssh(target, *, file_channel=False):
     scope = _diagnostic.get()
-    if in_diagnostic_scope() and scope.accepts(target, file_channel):
-        if scope.connection is None:
-            scope.connection = await connect_ssh(target)
+    shared = in_diagnostic_scope() and scope.accepts(target, file_channel)
+    if shared and scope.connection is not None:
         # Even a dropped connection remains bound to this inspection. A failed
         # channel must not reconnect and replay a command under new credentials.
         return scope.connection, True
-    return await connect_ssh(target), False
+    conn = await connect_ssh(target)
+    if shared:
+        scope.connection = conn
+    if not file_channel and not (target.get("login_steps") or target.get("login_flow")):
+        report_connected(target, "terminal")
+    return conn, shared
 
 
 @contextlib.asynccontextmanager
@@ -527,6 +554,8 @@ async def open_terminal(target: dict[str, Any], command: str | None = None, *, c
         terminal._secrets.extend(target_secrets(target))
         phase = "login"
         await _login(terminal, target)
+        if target.get("protocol") == "telnet" or routed_login:
+            report_connected(target, "terminal")
         if (target.get("protocol") == "telnet" or routed_login) and command is not None:
             phase = "command"
             await terminal.write(command + "\r\n")
@@ -792,6 +821,7 @@ async def list_remote_files(target: dict[str, Any], path: str = "/") -> dict[str
             except (OSError, asyncssh.Error) as exc:
                 raise _error(exc, "Directory listing", stage="sftp") from None
             try:
+                report_connected(target, "file")
                 attrs = await sftp.lstat(path)
                 if attrs.type != asyncssh.FILEXFER_TYPE_DIRECTORY:
                     raise RemoteError("unsafe_path", "Select a directory, not a symlink or special file")
@@ -1088,12 +1118,14 @@ async def transfer(target: dict[str, Any], local_path: str, remote_path: str,
             if protocol == "scp":
                 result = await _legacy_scp(conn, resolved, local, remote_path, direction, conflict == "overwrite", recursive,
                                            progress, max_bytes=max_bytes)
+                report_connected(target, "file")
             else:
                 try:
                     sftp = await conn.start_sftp_client()
                 except (OSError, asyncssh.Error) as exc:
                     raise _error(exc, "SFTP channel", stage="sftp") from None
                 try:
+                    report_connected(target, "file")
                     if max_bytes is not None:
                         result = await _sftp_file(sftp, local, remote_path, direction, conflict == "overwrite",
                                                   progress, max_bytes=max_bytes)

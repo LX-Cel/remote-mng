@@ -1,7 +1,7 @@
 """Real loopback protocol tests; simulated observations never run device commands."""
 import asyncio
-import json
 
+import asyncssh
 import pytest
 
 from remote_mng.core import Manager
@@ -41,7 +41,7 @@ async def test_protocol_change_recovery_and_persisted_history(tmp_path, target):
         await simulator.close()
 
 
-async def test_scheduler_runs_only_opted_in_and_stops(tmp_path):
+async def test_scheduler_starts_after_success_survives_restart_and_stops_on_deletion(tmp_path):
     simulator = await MonitorSimulator(tmp_path / "sim").start()
     manager = Manager(tmp_path / "home")
     try:
@@ -49,18 +49,51 @@ async def test_scheduler_runs_only_opted_in_and_stops(tmp_path):
         manager.monitoring.start()
         await asyncio.sleep(1.1)
         assert simulator.samples == 0
-        manager.monitoring.configure("observe-ssh", {"enabled": True, "interval": 5})
+        result = await manager.target_check("observe-ssh")
+        assert result["connected"]
+        await manager.close()
+        manager = Manager(tmp_path / "home")
+        assert manager.monitoring.status("observe-ssh")["summary"]["enrolled"]
+        manager.monitoring.start()
         async with asyncio.timeout(6):
             while not simulator.samples:
                 await asyncio.sleep(.05)
         async with asyncio.timeout(6):
             while manager.monitoring.status("observe-ssh")["collecting"]:
                 await asyncio.sleep(.05)
-        manager.monitoring.configure("observe-ssh", {"enabled": False})
+        manager.config.remove("observe-ssh")
         count = simulator.samples
         await asyncio.sleep(1.1)
         assert count == simulator.samples
-        assert "192.0.2.10" in json.dumps(manager.monitoring.status("observe-ssh"))
+        manager.config.put("observe-ssh", simulator.targets["observe-ssh"])
+        assert manager.monitoring.status("observe-ssh")["summary"]["state"] == "never_connected"
     finally:
         await manager.close()
         await simulator.close()
+
+
+async def test_authenticated_ssh_entry_without_exec_stays_online(tmp_path):
+    logins = []
+
+    class NoShell(asyncssh.SSHServer):
+        def begin_auth(self, username):
+            logins.append(username)
+            return False
+
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    server = await asyncssh.create_server(NoShell, "127.0.0.1", 0, server_host_keys=[key])
+    manager = Manager(tmp_path / "home")
+    try:
+        port = server.get_port()
+        known = tmp_path / "known_hosts"
+        known.write_text(f"[127.0.0.1]:{port} " + key.export_public_key().decode())
+        manager.config.put("menu", {"host": "127.0.0.1", "port": port, "shell": "posix", "username": "fixture",
+                                    "known_hosts": str(known), "ssh_config": [], "client_keys": []})
+        result = await manager.monitoring.refresh("menu")
+        assert result["summary"]["enrolled"] and result["summary"]["state"] == "online"
+        assert result["snapshot"]["metrics_unavailable"] and result["summary"]["system_logins"] is None
+        assert logins == ["fixture"]
+    finally:
+        await manager.close()
+        server.close()
+        await server.wait_closed()

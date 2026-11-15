@@ -161,7 +161,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
                  "testing.js": "application/javascript",
                  "files.js": "application/javascript",
                  "monitor.js": "application/javascript", "environment.js": "application/javascript",
-                 "inspections.js": "application/javascript",
+                 "inspections.js": "application/javascript", "device-list.js": "application/javascript",
                  "style.css": "text/css"}
         if name not in types:
             raise web.HTTPNotFound()
@@ -173,10 +173,17 @@ def install_dashboard(app, manager, ui_token, status_provider):
         targets = await _resolve(manager.target_list())
         visible_targets = []
         bindings = []
+        monitoring = getattr(manager, "monitoring", None)
+        session_counts = monitoring.local_session_counts() if monitoring else {}
         for target in targets:
             cfg = target.get("config", {})
+            observation = None
             try:
                 binding = manager.target_check_binding(target["name"])
+                if monitoring:
+                    record = monitoring.status(target["name"], session_counts=session_counts)
+                    if all(record.get(k) == v for k, v in binding.items()):
+                        observation = record
             except RemoteError:
                 # Deletion or an external edit can race a local refresh. Never
                 # attach old evidence to a device whose identity is unavailable.
@@ -188,7 +195,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
                 "name": target["name"],
                 **binding,
                 **{key: cfg.get(key) for key in ("protocol", "host", "port")},
-                "monitor": manager.monitoring.status(target["name"]) if hasattr(manager, "monitoring") else None,
+                "monitor": observation,
                 **{key: target[key] for key in ("last_check", "observed_at") if key in target},
             })
         checks = manager.store.latest_target_checks(bindings)
@@ -360,7 +367,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         return result(await manager.dispatch(method, params))
 
     app.router.add_get("/ui/", static)
-    app.router.add_get("/ui/{asset:index.html|app.js|console.js|testing.js|files.js|monitor.js|environment.js|inspections.js|terminal-text.js|style.css}", static)
+    app.router.add_get("/ui/{asset:index.html|app.js|console.js|testing.js|files.js|monitor.js|environment.js|inspections.js|device-list.js|terminal-text.js|style.css}", static)
     app.router.add_get("/ui/api/overview", overview)
     app.router.add_get("/ui/api/update", update_state)
     app.router.add_post("/ui/api/update/check", update_check)

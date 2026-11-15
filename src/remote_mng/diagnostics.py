@@ -209,7 +209,7 @@ async def _inspect_sftp(cfg, checks, timing):
                 async with transports.ssh_connection(transfer_cfg, file_channel=True) as conn:
                     async with asyncio.timeout(transfer_cfg.get("connect_timeout", 15)):
                         async with conn.start_sftp_client():
-                            pass
+                            transports.report_connected(cfg, "file")
                     checks.append(check("sftp", "pass", "SFTP subsystem opened; no file was written"))
             except Exception as exc:
                 error = exc if isinstance(exc, RemoteError) else transports._error(exc, "SFTP channel", stage="sftp")
@@ -229,7 +229,7 @@ async def inspect_target(manager, target, directory=None, *, timing=None, expect
         declared = declared_profile(manager, binding)
         if expected_binding is not None and (binding != expected_binding or declared != expected_profile):
             raise RemoteError("target_binding_changed", "The target changed before inspection started")
-        cfg = manager.config.target(target, "check")
+        cfg = manager.connection_target(target, "check", binding)
     redactor = Redactor(target_secrets(cfg))
     checks = []
     timing = timing or InspectionTiming()

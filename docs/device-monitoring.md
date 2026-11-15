@@ -1,10 +1,12 @@
 # 设备状态与变化记录
 
-控制台进入 **设备 → 卡片上的「实时状态」**，点击「开启监测」。默认每 15 秒采集一次；本地管理器运行时生效，关掉浏览器不影响采集。「暂停监测」停止自动连接；需要临时查看时在「状态、来源与时间线」中点击「立即采集」。未开启的设备不会因为打开页面而自动连接。
+打开 **设备** 可查看连接状态、最近确认时间、本工具终端和系统登录记录。控制台、CLI 或 MCP 成功连接设备后，管理器自动开始基础监测，默认间隔 15 秒。关闭浏览器后继续采集，管理器运行期间持续跟踪，直到设备被删除。仅保存配置的设备显示待首次连接。文件通道单独取得的成功证据只确认文件入口。
+
+列表只在 CPU 或内存使用率达到 90% 时提示相应资源异常，详细读数在设备详情中。无法取得的指标和系统登录记录显示为未知。受限入口可以提供连接证据，Linux 系统指标则需要可用的 Shell。
 
 详情集中显示 CPU、内存、根目录可用空间、运行时长、采集时间，以及系统能识别的登录账号、终端、来源地址。CPU 使用率需要同一次开机期间的两次成功采集；设备不提供的数据显示「未提供」。连接失败、登录失败、数据过期和不支持采集分别显示，旧数据不会继续显示为在线。
 
-「监测设置」可以选择刷新间隔、填写需要对照内容的文件和需要采集的日志，每行一个路径，无需 JSON。openUBMC 常用日志可一键填入。路径不存在、没有读取权限或命令缺失只影响对应项，不会改动设备权限或自动安装软件。
+设备详情中的监测设置可以选择采集间隔、填写要跟踪的文件和日志，每行一个路径。新设备默认没有跟踪路径，旧设备已保存的范围继续生效。关闭附加跟踪后，已连接设备继续更新基础状态。
 
 ## 登录记录不是实际人数
 
@@ -35,13 +37,13 @@ CLI、MCP、网页共用本地管理器。管理器在独立命令连接上发�
 ```sh
 rmg --json monitor status board
 rmg --json monitor refresh board
-rmg --json monitor start board --interval 15
+rmg --json monitor configure board --interval 15
 rmg --json monitor configure board --watch /etc/hostname --log /var/log/operation.log
 rmg --json monitor events board --limit 100
 rmg --json monitor stop board
 ```
 
-`--watch`/`--log` 可重复，替换相应列表；`--no-files`/`--no-logs` 清空相应列表。状态与事件查询只读本地缓存。MCP 对应 `monitor_status`、`monitor_refresh`、`monitor_configure`、`monitor_events`，不会绕过同一权限和边界。
+`monitor status` 返回与控制台一致的 `summary`。查看 `state`、`last_confirmed_at` 和 `channel` 判断当前可用入口。`local_sessions` 为本工具终端数，`system_logins` 为系统登录记录数。`--watch` 和 `--log` 可重复，分别替换文件、日志列表。`--no-files` 和 `--no-logs` 清空对应列表。`monitor start` 和 `monitor stop` 控制附加跟踪。状态与事件查询只读本地缓存。MCP 提供 `monitor_status`、`monitor_refresh`、`monitor_configure` 和 `monitor_events`。
 
 ## 无设备演示
 
@@ -49,4 +51,4 @@ rmg --json monitor stop board
 rmg monitor simulator --directory ./monitor-lab
 ```
 
-目录必须不存在。保留该进程，用首行返回的 `home` 执行 `rmg --home <home> ui`，在设备页对 `observe-ssh` 或 `observe-telnet` 开启监测。模拟器每 30 秒产生一次文件/日志变化，仅监听 127.0.0.1，不执行收到的 Shell 脚本。关闭时 Ctrl+C；这些是虚构观察数据，不是实际 openUBMC 命令或日志兼容证明。
+目录必须不存在。保留该进程，用首行返回的 `home` 执行 `rmg --home <home> ui`，在设备页测试连接 `observe-ssh` 或 `observe-telnet`。模拟器每 30 秒产生一次文件和日志变化，可在设备详情添加跟踪路径。模拟器仅监听 127.0.0.1，关闭时按 Ctrl+C。

@@ -14,7 +14,8 @@ function helperTarget(name,extra={}){return {name,target_generation:name+'-gener
 function helperHealth(name,extra){return {...helperTarget(name),...extra};}
 function storagePlan(extra={}){return {...helperTarget('lab'),revision:'rev-1',plan_id:'directory-plan',expires_at:Date.now()/1000+600,execution:{protocol:'telnet',username:'root',uid:0,home:'/root'},configured_directory:'~/.local/share/remote-mng',candidates:[{path:'/root/.local/share/remote-mng',resolved_path:'/root/.local/share/remote-mng',configured:true,writable:false,persistence:'unknown',reason:'原目录不可写'},{path:'/tmp/remote-mng-root',resolved_path:'/tmp/remote-mng-root',writable:true,persistence:'volatile',reason:'写入检查通过'}],relocation:{allowed:true,blockers:[]},...extra};}
 function helperPathButton(node,path){if(node.getAttribute('data-helper-path')===path)return node;for(const child of node.children){const result=helperPathButton(child,path);if(result)return result;}}
-async function initializeHelperCards(){configState.targets=configState.targets.map(item=>({...helperTarget(item.name),...item}));load();await flush();await document.emit('rmg:overview',{targets:configState.targets.map(item=>({name:item.name,target_generation:item.target_generation,target_config_fingerprint:item.target_config_fingerprint})),sessions:[]});await flush();}
+function helperElement(card,name){if(card.getAttribute('data-helper-target')===name)return card;for(const child of card.children){const found=helperElement(child,name);if(found)return found;}}
+async function initializeHelperCards(){configState.targets=configState.targets.map(item=>({...helperTarget(item.name),...item}));load();await flush();await document.emit('rmg:overview',{targets:configState.targets.map(item=>({name:item.name,target_generation:item.target_generation,target_config_fingerprint:item.target_config_fingerprint})),sessions:[]});await flush();for(const card of $('device-list').children)await expandDevice(card);}
 
 """ + script)
 
@@ -133,7 +134,7 @@ def test_directory_probe_for_replaced_target_is_discarded_and_stale_button_does_
  configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'auto'},authentication:{state:'ready'}}];
  let done;customApi=path=>path==='targets/lab/helper/storage'?new Promise(resolve=>{done=resolve;}):undefined;
  await initializeHelperCards();const old=findHelperAction($('device-list'),'directories');const pending=old.click();await flush();
- configState.targets[0].target_generation='replacement';await $('refresh-admin').click();done(storagePlan());await pending;
+ configState.targets[0].target_generation='replacement';await $('refresh-workspace').click();done(storagePlan());await pending;
  assert(!helperPathButton($('device-list'),'/tmp/remote-mng-root'));await old.click();
  assert.equal(calls.filter(c=>c.path==='targets/lab/helper/storage').length,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -184,7 +185,7 @@ def test_custom_directory_checks_only_user_path_and_rejects_relative_input_befor
  customApi=(path,method,params)=>{
   if(path==='targets/lab/helper/storage'){assert.equal(JSON.stringify(params.paths),JSON.stringify(['/data/my-helper']));return storagePlan();}
  };
- await initializeHelperCards();const panel=$('device-list').children[0].children.find(child=>child.getAttribute('data-helper-target')==='lab');
+ await initializeHelperCards();const panel=helperElement($('device-list'),'lab');
  function input(n){if(n.getAttribute('data-helper-input')==='directory')return n;for(const c of n.children){const r=input(c);if(r)return r;}}
  input(panel).value='relative';await findHelperAction(panel,'custom-directory').click();
  assert.equal(calls.filter(c=>c.path==='targets/lab/helper/storage').length,0);
@@ -302,7 +303,7 @@ def test_auto_detection_repair_does_not_apply_after_device_removed_during_previe
  let resolvePreview;
  customApi=(path,method,params)=>path==='admin/target.patch'?new Promise(resolve=>{resolvePreview=resolve;}):undefined;
  await initializeHelperCards();const pending=findHelperAction($('device-list'),'auto').click();await flush();
- configState.targets=[];await $('refresh-admin').click();
+ configState.targets=[];await $('refresh-workspace').click();
  resolvePreview({revision:'rev-1',config:{protocol:'telnet',host:'lab.test',shell:'auto'}});await pending;
  assert.equal(calls.filter(c=>c.path==='admin/target.patch'&&!c.params.dry_run).length,0);
  assert.equal(calls.filter(c=>c.path==='targets/lab/health').length,0);
@@ -315,7 +316,7 @@ def test_stale_auto_detection_button_cannot_change_a_replacement_with_same_name(
 (async()=>{
  configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'unknown'},authentication:{state:'ready'}}];
  await initializeHelperCards();const old=findHelperAction($('device-list'),'auto');
- configState.targets[0].target_generation='replacement';await $('refresh-admin').click();
+ configState.targets[0].target_generation='replacement';await $('refresh-workspace').click();
  await old.click();await flush();
  assert.equal(calls.filter(c=>c.method==='POST').length,0);
  assert.equal(configState.targets[0].config.shell,'unknown');
@@ -344,7 +345,7 @@ def test_auto_repair_missing_helper_is_a_successful_shell_check_with_install_nex
  assert(visible.includes('需要后台任务时点击“安装 Helper”'));
  assert(!visible.includes('检查未完成'));assert(!visible.includes('未确认成功'));
  assert(!visible.includes('已安装 · 可用'));
- const panel=$('device-list').children[0].children.find(child=>child.getAttribute('data-helper-target')==='lab');
+ const panel=helperElement($('device-list'),'lab');
  const feedback=panel.children.find(child=>child.className?.startsWith('helper-feedback'));
  assert.equal(feedback.getAttribute('role'),'status');assert(!feedback.className.includes('error-message'));
  assert.equal(findHelperAction($('device-list'),'install').textContent,'安装 Helper');
@@ -359,7 +360,7 @@ def test_cached_missing_helper_is_information_without_claiming_current_shell_sta
  configState.targets=[{name:'lab',config:{protocol:'telnet',host:'lab.test',shell:'auto'},authentication:{state:'ready'}}];
  await initializeHelperCards();
  await document.emit('rmg:overview',{targets:[{...helperTarget('lab'),storage:{checked_at:10,error:{code:'helper_not_installed',message:'No readable helper'}}}],sessions:[]});
- const panel=$('device-list').children[0].children.find(child=>child.getAttribute('data-helper-target')==='lab');
+ const panel=helperElement($('device-list'),'lab');
  const feedback=panel.children.find(child=>child.className?.startsWith('helper-feedback'));
  assert.equal(feedback.getAttribute('role'),'status');assert(!feedback.className.includes('error-message'));
  assert(textTree(panel).includes('上次检查：Helper 尚未安装'));
@@ -388,13 +389,13 @@ def test_helper_install_and_storage_error_cannot_leave_success_message():
 """)
 
 
-def test_helper_controls_are_visible_on_each_card_without_automatic_remote_calls():
+def test_helper_controls_are_available_in_device_details_without_automatic_remote_calls():
     run_node(r"""
 (async()=>{
  configState.targets=[{name:'lab',config:{protocol:'ssh',host:'127.0.0.1'},authentication:{state:'ready'}}];
  await initializeHelperCards();
  const card=$('device-list').children[0];
- const panel=card.children.find(n=>n.className==='device-helper-status');assert(panel);
+ const panel=helperElement(card,'lab');assert(panel);
  assert(!panel.hidden&&panel.tagName==='section');
  assert(textTree(panel).includes('尚未检查'));
  assert(findText(panel,'button','安装 / 更新'));

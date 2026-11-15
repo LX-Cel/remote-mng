@@ -146,11 +146,17 @@ class TargetLifecycle:
         return generation
 
     def committed(self, name, before, after):
+        replaced = before is not None and (after is None or _identity(before) != _identity(after))
+        previous = self._row(name) if replaced else None
         try:
             if after is None:
                 self.db.execute("UPDATE target_generations SET present=0 WHERE name=?", (name,))
-            elif before is None or _identity(before) != _identity(after):
-                self._register(name, after, fresh=True)
+            elif before is None or replaced:
+                generation = self._register(name, after, fresh=True)
+                # Moving Helper storage separates job histories but retains the
+                # same terminal and file endpoints. Keep their monitoring eligibility.
+                if previous and {**before, "helper_dir": None} == {**after, "helper_dir": None}:
+                    self.manager.monitoring.inherit_routes(previous[0], generation)
             elif not self._row(name):
                 self._register(name, after)
             self.db.commit()
@@ -158,6 +164,10 @@ class TargetLifecycle:
             # Never silently route historical work using an uncertain registry.
             self.failed = True
             raise
+        if previous:
+            # Synchronous remove/import/restore may commit without an async
+            # review. Cancel only the retired generation's local observations.
+            self.manager.monitoring.request_cancel(previous[0])
 
     def committed_document(self, before, after):
         for name in set(before.get("targets", {})) | set(after.get("targets", {})):
@@ -395,6 +405,7 @@ class TargetLifecycle:
         def incomplete(exc, kind, identifier=None):
             return self.cleanup_error(name, cleanup, exc, kind, identifier)
         try:
+            await self.manager.monitoring.cancel(generation)
             for item in plan["closeable_sessions"]:
                 session = self.manager.sessions.get(item["id"])
                 if not session:

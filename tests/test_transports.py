@@ -11,7 +11,7 @@ import telnetlib3
 
 from remote_mng.errors import RemoteError
 from remote_mng.config import Target
-from remote_mng.transports import COMMAND_OUTPUT_LIMIT
+from remote_mng.transports import COMMAND_OUTPUT_LIMIT, ConnectionTarget
 from remote_mng.transports import _safe_local_name, _transfer_target, connect_ssh, open_terminal, run_command, transfer
 
 
@@ -525,6 +525,8 @@ async def test_legacy_scp_archive_roundtrip(tmp_path, entry):
         target = Target(protocol="telnet", host="unreachable.invalid", port=23,
                         transfer=target).model_dump(exclude_none=True)
         assert target["shell"] == "auto"
+    observed = []
+    target = ConnectionTarget(target, observed.append)
     try:
         source = tmp_path / "local archive.tar"
         source.write_bytes(b"archive\x00\xff" * 300)
@@ -545,6 +547,7 @@ async def test_legacy_scp_archive_roundtrip(tmp_path, entry):
             await transfer(target, str(source), str(tmp_path / "race-target"), protocol="scp")
         assert error.value.code == "publish_failed"
         assert not list((tmp_path / "race-target").iterdir())
+        assert observed == ["file", "file"]
     finally:
         server.close()
         await server.wait_closed()

@@ -87,18 +87,27 @@ def create_server(home: str | Path | None = None) -> Any:
 
     @server.tool(annotations=read_only)
     async def monitor_status(target: str) -> dict[str, Any]:
-        """Read cached device observations. Check stale/coverage; zero login records do not prove nobody is using the device."""
+        """Read cached reachability, last confirmation, local terminals, system login records and resource alerts in summary."""
         return await rpc("monitor.status", {"target": target})
 
     @server.tool(annotations=read_only)
-    async def monitor_refresh(target: str) -> dict[str, Any]:
-        """Run a bounded read-only sample over an independent Shell connection. Never sends input into an existing frontend."""
-        return await rpc("monitor.refresh", {"target": target})
+    async def monitor_refresh(target: str, expected_generation: str | None = None,
+                              expected_config_fingerprint: str | None = None) -> dict[str, Any]:
+        """Take a bounded read-only observation on the device's confirmed channel, independently of business terminals."""
+        params = {"target": target}
+        if expected_generation is not None or expected_config_fingerprint is not None:
+            params.update(expected_generation=expected_generation, expected_config_fingerprint=expected_config_fingerprint)
+        return await rpc("monitor.refresh", params)
 
     @server.tool(annotations=mutate)
-    async def monitor_configure(target: str, settings: dict[str, Any], expected_revision: int | None = None, expected_generation: str | None = None) -> dict[str, Any]:
-        """Opt in/out of periodic read-only sampling; fields: enabled, interval (5-300), watch_paths, log_paths. No remote installation."""
-        return await rpc("monitor.configure", {"target": target, "settings": settings, "expected_revision": expected_revision, "expected_generation": expected_generation})
+    async def monitor_configure(target: str, settings: dict[str, Any], expected_revision: int | None = None,
+                                expected_generation: str | None = None, expected_config_fingerprint: str | None = None) -> dict[str, Any]:
+        """Set interval (5-300), watch_paths, log_paths and enabled for optional tracking. Previously connected devices retain basic monitoring."""
+        params = {"target": target, "settings": settings, "expected_revision": expected_revision,
+                  "expected_generation": expected_generation}
+        if expected_config_fingerprint is not None:
+            params["expected_config_fingerprint"] = expected_config_fingerprint
+        return await rpc("monitor.configure", params)
 
     @server.tool(annotations=read_only)
     async def monitor_events(target: str, before: int | None = None, limit: int = 100) -> dict[str, Any]:

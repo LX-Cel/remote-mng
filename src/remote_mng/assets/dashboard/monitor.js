@@ -1,5 +1,5 @@
 "use strict";
-/* Device text is evidence, never HTML. This module performs no remote read until opted in. */
+/* The dialog reads local observations. Only the explicit refresh action requests a remote sample. */
 (() => {
   const api = window.rmgDashboard;
   if (!api) return;
@@ -13,15 +13,14 @@
   const size = (value) => Number.isFinite(value) ? value >= 1073741824 ? (value / 1073741824).toFixed(1) + " GiB" : (value / 1048576).toFixed(1) + " MiB" : "未提供";
   const percent = (value) => Number.isFinite(value) ? value.toFixed(1) + "%" : "未提供";
   const statuses = {online: "在线 · 采集成功", unreachable: "连接不可达", auth_required: "需要检查登录信息", unverified: "状态待核实", unknown: "尚未采集"};
-  const cards = new Map();
-  const snapshots = new Map();
   const busy = new Set();
   let selected = null;
   let revision = null;
   let generation = null;
+  let fingerprint = null;
   let nextBefore = null;
   let requestSerial = 0;
-  let timelineBusy = false;
+  let timelineRequest = null;
   let viewingOlder = false;
   const endpoint = (target, suffix = "") => "targets/" + encodeURIComponent(target) + "/monitor" + suffix;
   function button(label, handler, cls = "quiet") {
@@ -35,20 +34,19 @@
   const heading = node("div", undefined, "dialog-heading");
   const title = node("h2", "设备状态"); title.id = "monitor-title";
   heading.append(title, button("关闭", () => dialog.close())); dialog.append(heading);
-  dialog.append(node("p", "查看设备状态、登录来源和变化记录。数据只反映采集时的观察，不用于自动判定故障责任。", "muted"));
   const feedback = node("p", "", "inline-message"); feedback.setAttribute("role", "status"); feedback.hidden = true;
   dialog.append(feedback);
   const summary = node("div", undefined, "monitor-metrics"); dialog.append(summary);
   const controls = node("div", undefined, "actions");
   const refresh = button("立即采集", () => {
     const target = selected;
-    run(target, async () => { const result = await api.api(endpoint(target, "/refresh"), "POST", {}); await api.refreshOverview(); if (selected === target) { viewingOlder = false; await load(); } return result.snapshot?.error?.message || "采集完成，已更新状态与时间线。"; });
+    run(target, async () => { const result = await api.api(endpoint(target, "/refresh"), "POST", expected()); await api.refreshOverview(); if (selected === target) { viewingOlder = false; await load(); } return result.snapshot?.error?.message || "采集完成，已更新状态与时间线。"; });
   });
   controls.append(refresh); dialog.append(controls);
   const form = node("form", undefined, "monitor-settings");
   const settingsDetails = node("details"); settingsDetails.append(node("summary", "监测设置 · 刷新频率与文件范围"));
   const enabled = node("input"); enabled.type = "checkbox";
-  const enabledLabel = node("label", undefined, "check-line"); enabledLabel.append(enabled, node("span", "后台自动监测（本地管理器运行时生效）"));
+  const enabledLabel = node("label", undefined, "check-line"); enabledLabel.append(enabled, node("span", "跟踪指定文件和日志"));
   const interval = node("select"); interval.setAttribute("aria-label", "状态刷新间隔");
   for (const seconds of [5, 15, 30, 60, 300]) { const option = node("option", `每 ${seconds} 秒`); option.value = String(seconds); interval.append(option); }
   const intervalLabel = node("label", "状态刷新间隔"); intervalLabel.append(interval);
@@ -58,16 +56,13 @@
   const logsLabel = node("label", "采集日志的文件（每行一个完整路径）"); logsLabel.append(logs);
   const preset = button("填入 openUBMC 常用日志", () => { logs.value = "/var/log/operation.log\n/var/log/security.log\n/var/log/app.log\n/var/log/framework.log"; });
   const save = node("button", "保存监测设置"); save.type = "submit";
-  form.append(enabledLabel, intervalLabel, watchLabel, logsLabel, preset,
-    node("p", "每类最多 8 个普通文件。变化检测支持最大 16 MiB 的文件；日志每次最多读取每个文件的最近 8 KiB。无权限或不支持会显示具体状态。", "small"), save);
+  form.append(intervalLabel, enabledLabel, watchLabel, logsLabel, preset, save);
   settingsDetails.append(form); dialog.append(settingsDetails);
   const sessionTitle = node("h3", "当前登录与来源"); dialog.append(sessionTitle);
   const sessionNote = node("p", "", "small"); dialog.append(sessionNote);
   const sessions = node("div", undefined, "monitor-table-wrap"); dialog.append(sessions);
-  dialog.append(node("h3", "文件与日志采集范围"));
-  const sources = node("div", undefined, "monitor-sources"); dialog.append(sources);
+  const sources = node("div", undefined, "monitor-sources"); settingsDetails.append(sources);
   dialog.append(node("h3", "环境变化与日志时间线"));
-  dialog.append(node("p", "按本机采集时间倒序排列，原始日志保留设备时间文字。最多保留 7 天、每台 1000 条、全部设备合计 10000 条；日志轮转或采集间断会标明。", "small"));
   const timeline = node("div", undefined, "monitor-timeline"); dialog.append(timeline);
   const older = button("加载更早记录", () => loadEvents(true)); older.hidden = true; dialog.append(older);
   const download = button("导出当前已加载记录", () => {
@@ -80,11 +75,11 @@
 
   async function run(target, action) {
     if (!target || busy.has(target)) return;
-    busy.add(target); renderCard(target); refresh.disabled = true; save.disabled = true;
+    busy.add(target); refresh.disabled = true; save.disabled = true;
     feedback.hidden = false; feedback.textContent = "正在处理，请稍候…";
     try { const message = await action(); if (selected === target) feedback.textContent = message || "设置已保存。"; }
     catch (error) { feedback.textContent = error.message || "操作未完成，请重试。"; api.notice(feedback.textContent, "bad"); }
-    finally { busy.delete(target); renderCard(target); refresh.disabled = false; save.disabled = false; }
+    finally { busy.delete(target); if (selected === target) { refresh.disabled = false; save.disabled = false; } }
   }
   function label(status) {
     const snapshot = status?.snapshot || {};
@@ -92,46 +87,19 @@
     if (snapshot.state === "online" && status.stale) return "数据已过期";
     return statuses[snapshot.state] || "状态待核实";
   }
-  function renderCard(target) {
-    const card = cards.get(target); if (!card) return;
-    const status = snapshots.get(target); const snapshot = status?.snapshot || {};
-    card.badge.textContent = label(status);
-    card.badge.className = "badge " + (snapshot.state === "online" && !status.stale ? "ok" : "neutral");
-    card.note.textContent = snapshot.error?.message || (snapshot.observed_at ? time(snapshot.observed_at) : "");
-    card.note.hidden = !card.note.textContent;
-    const count = snapshot.sessions?.count;
-    card.detail.textContent = `系统登录记录：${Number.isInteger(count) ? count + " 条（可能不完整）" : "暂不可用"} · 本工具终端：${status?.local_sessions || 0} 个`;
-    card.toggle.textContent = busy.has(target) ? "处理中…" : status?.settings?.enabled ? "暂停监测" : "开启监测";
-    card.toggle.disabled = busy.has(target) || !status;
-    if (selected === target && dialog.open) renderDetails(status);
-  }
-  function card(target) {
-    if (!cards.has(target)) {
-      const root = node("section", undefined, "device-monitor");
-      const row = node("div", undefined, "row-top"); const badge = node("span", "尚未采集", "badge");
-      row.append(node("strong", "实时状态"), badge);
-      const note = node("p", "", "small"); const detail = node("p", "", "small");
-      const actions = node("div", undefined, "actions");
-      const toggle = button("开启监测", () => run(target, async () => {
-        const current = await api.api(endpoint(target));
-        await api.api(endpoint(target, "/configure"), "POST", {settings: {enabled: !current.settings.enabled}, expected_revision: current.revision, expected_generation: current.target_generation});
-        await api.refreshOverview();
-      }));
-      actions.append(toggle, button("状态、来源与时间线", () => open(target)));
-      root.append(row, note, detail, actions); cards.set(target, {root, badge, note, detail, toggle});
-    }
-    renderCard(target); return cards.get(target).root;
-  }
   function metric(name, value) { const item = node("div"); item.append(node("span", name, "small"), node("strong", value)); summary.append(item); }
   function renderDetails(status) {
     if (!status) return;
     const snapshot = status.snapshot || {}; const m = snapshot.metrics || {};
-    summary.replaceChildren(); metric("采集状态", label(status)); metric("CPU", percent(m.cpu_percent));
-    metric("内存使用", percent(m.memory_percent)); metric("根目录可用空间", size(m.root_free_bytes));
-    metric("运行时长", Number.isFinite(m.uptime_seconds) ? (m.uptime_seconds / 3600).toFixed(1) + " 小时" : "未提供");
+    summary.replaceChildren(); metric("采集状态", snapshot.error?.message || label(status));
+    if (snapshot.metrics_unavailable) metric("系统指标", snapshot.metrics_unavailable);
+    else {
+      metric("CPU", percent(m.cpu_percent)); metric("内存使用", percent(m.memory_percent)); metric("根目录可用空间", size(m.root_free_bytes));
+      metric("运行时长", Number.isFinite(m.uptime_seconds) ? (m.uptime_seconds / 3600).toFixed(1) + " 小时" : "未提供");
+    }
     metric("最后采集", time(snapshot.observed_at));
-    if (snapshot.error) { feedback.hidden = false; feedback.textContent = snapshot.error.message; }
-    sessionNote.textContent = `本工具终端 ${status.local_sessions} 个（可能与下表重叠）。系统记录可能遗漏无终端连接，0 条记录不证明无人使用；共用 root 无法可靠识别真实人数。`;
+
+    sessionNote.textContent = `本工具终端 ${status.local_sessions} 个。下表为设备最近报告的系统登录记录，可能与本工具终端重叠。`;
     sessions.replaceChildren();
     const table = node("table"); const tr = node("tr"); for (const name of ["账号", "来源", "终端", "登录时间 / 标识"]) tr.append(node("th", name)); const thead = node("thead"); thead.append(tr); table.append(thead);
     const body = node("tbody");
@@ -142,9 +110,27 @@
     for (const file of snapshot.files || []) sources.append(node("p", `${file.path} · ${file.state === "available" ? "已建立内容对照" : "不可读、不支持或超出大小限制"}`, "small"));
     for (const log of snapshot.log_sources || []) sources.append(node("p", `${log.path} · ${log.state === "ok" ? "采集中" : log.state === "changed_during_read" ? "读取期间变化，下次重试" : "不可读或命令不支持"}`, "small"));
   }
-  async function open(target) {
-    selected = target; requestSerial++; revision = null; generation = null; nextBefore = null; viewingOlder = false; renderedEvents = []; timeline.replaceChildren();
-    settingsDetails.open = false; title.textContent = target + " · 设备状态"; feedback.hidden = true;
+  function expected() {
+    return generation && fingerprint ? {expected_generation: generation, expected_config_fingerprint: fingerprint} : {};
+  }
+  function matches(status) {
+    return (!status.target || status.target === selected) && (!generation || status.target_generation === generation) &&
+      (!fingerprint || status.target_config_fingerprint === fingerprint);
+  }
+  function acceptBinding(result) {
+    if (matches(result)) return true;
+    dialog.close(); api.notice("设备配置已变化，请从设备列表重新打开。", "bad"); return false;
+  }
+  function clearTimeline() {
+    nextBefore = null; viewingOlder = false; renderedEvents = []; timeline.replaceChildren();
+    older.hidden = true; download.disabled = true;
+  }
+  async function open(item) {
+    selected = item.name; requestSerial++; revision = null; generation = item.target_generation; fingerprint = item.target_config_fingerprint;
+    clearTimeline();
+    for (const section of [summary, sessions, sources]) section.replaceChildren();
+    sessionNote.textContent = ""; refresh.disabled = true; save.disabled = true;
+    settingsDetails.open = false; title.textContent = selected + " · 设备状态"; feedback.hidden = true;
     dialog.showModal(); await load(true);
   }
   async function load(settings = false) {
@@ -152,20 +138,23 @@
     try {
       const status = await api.api(endpoint(target));
       if (serial !== requestSerial || target !== selected || !dialog.open) return;
-      snapshots.set(target, status); renderDetails(status);
-      if (settings) { revision = status.revision; generation = status.target_generation; enabled.checked = status.settings.enabled; interval.value = String(status.settings.interval); if (!interval.value) { const option = node("option", `每 ${status.settings.interval} 秒`); option.value = String(status.settings.interval); interval.append(option); interval.value = option.value; } watch.value = status.settings.watch_paths.join("\n"); logs.value = status.settings.log_paths.join("\n"); }
+      if (!acceptBinding(status)) return;
+      renderDetails(status);
+      refresh.disabled = busy.has(target); save.disabled = busy.has(target);
+      if (settings) { revision = status.revision; generation = status.target_generation; fingerprint = status.target_config_fingerprint; enabled.checked = status.settings.enabled; interval.value = String(status.settings.interval); if (!interval.value) { const option = node("option", `每 ${status.settings.interval} 秒`); option.value = String(status.settings.interval); interval.append(option); interval.value = option.value; } watch.value = status.settings.watch_paths.join("\n"); logs.value = status.settings.log_paths.join("\n"); }
       await loadEvents();
     } catch (error) { feedback.hidden = false; feedback.textContent = error.message; }
   }
   async function loadEvents(more = false) {
-    if (timelineBusy || !selected || !dialog.open) return;
-    const target = selected, serial = requestSerial; timelineBusy = true; older.disabled = true;
+    if (timelineRequest === requestSerial || !selected || !dialog.open) return;
+    const target = selected, serial = requestSerial; timelineRequest = serial; older.disabled = true;
     try {
       const result = await api.api(endpoint(target, "/events") + (more && nextBefore ? "?before=" + nextBefore : ""));
       if (serial !== requestSerial || target !== selected || !dialog.open) return;
+      if (!acceptBinding(result)) return;
       renderedEvents = more ? [...renderedEvents, ...result.events] : result.events;
       viewingOlder = more;
-      nextBefore = result.next_before; older.hidden = !nextBefore;
+      nextBefore = result.next_before; older.hidden = !nextBefore; download.disabled = !renderedEvents.length;
       timeline.replaceChildren();
       for (const event of renderedEvents) {
         const item = node("article"); const types = {log: "设备日志", log_gap: "采集范围", environment: "环境变化", session: "登录记录", connection: "连接状态", monitor: "监测设置"};
@@ -175,25 +164,34 @@
         if (event.kind === "environment") item.append(node("p", "检测到变化，修改者与故障因果尚未确定。", "small"));
         timeline.append(item);
       }
-      if (!renderedEvents.length) timeline.append(node("p", "暂无记录。开启监测或点击“立即采集”建立首次观察。", "empty"));
+      if (!renderedEvents.length) timeline.append(node("p", "暂无变化记录。", "empty"));
     } catch (error) { feedback.hidden = false; feedback.textContent = error.message; }
-    finally { timelineBusy = false; older.disabled = false; }
+    finally { if (timelineRequest === serial) { timelineRequest = null; older.disabled = false; } }
   }
   form.addEventListener("submit", (event) => {
     event.preventDefault(); const target = selected;
     run(target, async () => {
       const paths = (input) => input.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-      await api.api(endpoint(target, "/configure"), "POST", {settings: {enabled: enabled.checked, interval: Number(interval.value), watch_paths: paths(watch), log_paths: paths(logs)}, expected_revision: revision, expected_generation: generation});
+      await api.api(endpoint(target, "/configure"), "POST", {settings: {enabled: enabled.checked, interval: Number(interval.value), watch_paths: paths(watch), log_paths: paths(logs)}, expected_revision: revision, expected_generation: generation, ...expected()});
       await api.refreshOverview(); await load(true); settingsDetails.open = false;
     });
   });
   document.addEventListener("rmg:overview", (event) => {
-    const names = new Set();
-    for (const target of event.detail.targets || []) { names.add(target.name); if (target.monitor) snapshots.set(target.name, target.monitor); renderCard(target.name); }
-    for (const target of cards.keys()) if (!names.has(target)) { cards.delete(target); snapshots.delete(target); }
-    if (selected && !names.has(selected)) dialog.close();
-    if (selected && dialog.open && !viewingOlder) loadEvents();
+    if (!selected || !dialog.open) return;
+    const current = (event.detail.targets || []).find(target => target.name === selected);
+    if (!current || !matches(current)) { dialog.close(); return; }
+    if (current.monitor && matches(current.monitor)) {
+      renderDetails(current.monitor);
+      if (revision !== null && !busy.has(selected)) { refresh.disabled = false; save.disabled = false; }
+    }
+    if (!viewingOlder) loadEvents();
   });
-  dialog.addEventListener("close", () => { selected = null; requestSerial++; });
-  window.rmgMonitor = {card, open};
+  document.addEventListener("rmg:overview-unavailable", () => {
+    if (!selected || !dialog.open) return;
+    summary.replaceChildren(); metric("采集状态", "管理器连接中断");
+    sessionNote.textContent = "以下为上次取得的系统登录记录。";
+    refresh.disabled = true; save.disabled = true;
+  });
+  dialog.addEventListener("close", () => { selected = null; requestSerial++; clearTimeline(); });
+  window.rmgMonitor = {open};
 })();
