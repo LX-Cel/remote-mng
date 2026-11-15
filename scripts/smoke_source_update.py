@@ -1,7 +1,7 @@
 """Real isolated uv -> frozen updater handoff, source upgrade and offline rollback.
 
-The predecessor is current source rebuilt as 0.3.99 solely for this test. It is
-not the official 0.3 release. gh serves only the supplied local release assets.
+The predecessor is current source rebuilt at a synthetic version compatible with
+the saved device identity format. gh serves only the supplied local release assets.
 """
 from __future__ import annotations
 
@@ -29,6 +29,9 @@ from remote_mng.runtime import subprocess_environment, wait_process_exit
 from smoke_update import digest, terminate_owned_terminal
 
 
+FIXTURE_VERSION = "0.10.99"
+
+
 def fixture_wheel(root, base):
     project = base / "fixture-source"
     project.mkdir()
@@ -36,14 +39,14 @@ def fixture_wheel(root, base):
     for name in ("README.md", "LICENSE", "pyproject.toml"):
         shutil.copyfile(root / name, project / name)
     config = project / "pyproject.toml"
-    config.write_text(re.sub(r'(?m)^version = "[^"]+"', 'version = "0.3.99"', config.read_text(encoding="utf-8"), count=1), encoding="utf-8")
+    config.write_text(re.sub(r'(?m)^version = "[^"]+"', f'version = "{FIXTURE_VERSION}"', config.read_text(encoding="utf-8"), count=1), encoding="utf-8")
     init = project / "src/remote_mng/__init__.py"
-    init.write_text(re.sub(r'__version__ = "[^"]+"', '__version__ = "0.3.99"', init.read_text(encoding="utf-8")), encoding="utf-8")
+    init.write_text(re.sub(r'__version__ = "[^"]+"', f'__version__ = "{FIXTURE_VERSION}"', init.read_text(encoding="utf-8")), encoding="utf-8")
     process = subprocess.run([sys.executable, "-m", "build", "--wheel", "--outdir", str(base / "fixture-wheels"), str(project)],
                              capture_output=True, timeout=90)
     if process.returncode:
-        raise RuntimeError("Could not build the isolated 0.3.99 predecessor wheel")
-    return base / "fixture-wheels/remote_mng-0.3.99-py3-none-any.whl"
+        raise RuntimeError("Could not build the isolated predecessor wheel")
+    return base / "fixture-wheels" / f"remote_mng-{FIXTURE_VERSION}-py3-none-any.whl"
 
 
 def dependency_snapshot(base):
@@ -174,7 +177,7 @@ async def smoke(build_result, dependency_wheels=None, *, expect_process_block=Fa
     assert process.returncode == 0, "Isolated uv predecessor installation failed"
     python = tools_dir / "remote-mng" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     ids, endpoint_history = set(), {}
-    result = {"state": "running", "fixture": str(base), "predecessor": "current-source fixture 0.3.99, not official 0.3",
+    result = {"state": "running", "fixture": str(base), "predecessor": f"current-source fixture {FIXTURE_VERSION}",
               "version": build["version"], "archive_sha256": build["sha256"], "wheel_sha256": build["wheel"]["sha256"],
               "global_install_changed": None, "release_transport": "local pinned fixture", "dependency_installation_offline": True,
               "real_uv_and_workers": True, "expect_process_block": expect_process_block, "checks": []}
@@ -251,11 +254,11 @@ async def smoke(build_result, dependency_wheels=None, *, expect_process_block=Fa
         assert len(endpoint_history[upgraded["id"]]) >= 2, "Did not observe both source and frozen monitor endpoints"
         if expect_process_block:
             blocker = assert_process_block(upgraded, home)
-            assert (await invoke("runtime-info"))["version"] == "0.3.99"
+            assert (await invoke("runtime-info"))["version"] == FIXTURE_VERSION
             after = await invoke("server", "status")
-            assert after["pid"] == original_daemon["pid"] and after["version"] == "0.3.99" and after["update"]["ready"]
+            assert after["pid"] == original_daemon["pid"] and after["version"] == FIXTURE_VERSION and after["update"]["ready"]
             skill = await invoke("skill", "status", "--claude-dir", claude)
-            assert skill["package_version"] == "0.3.99" and skill["integrity"] == "verified"
+            assert skill["package_version"] == FIXTURE_VERSION and skill["integrity"] == "verified"
             assert file_snapshot(python.parent.parent) == old_install_files, "The installed uv package or dependency bytes changed"
             assert file_snapshot(claude / "skills/remote-mng") == old_skill_files, "Managed Skill bytes changed"
             assert (await invoke("task", "get", task["id"])) == original_task
@@ -276,12 +279,12 @@ async def smoke(build_result, dependency_wheels=None, *, expect_process_block=Fa
         assert (await invoke("task", "get", task["id"]))["id"] == task["id"]
         assert (await invoke("server", "status"))["version"] == build["version"]
         result["checks"].append("Real original uv CLI exited; source updater prepared and exited; frozen updater changed monitor endpoint, installed new wheel and restarted manager")
-        submitted = await invoke("update", "rollback", "--to-version", "0.3.99", "--wait")
+        submitted = await invoke("update", "rollback", "--to-version", FIXTURE_VERSION, "--wait")
         assert submitted.get("wait_skipped")
         rolled_back = await observe(submitted["id"])
         assert rolled_back["state"] == "rolled_back", rolled_back.get("error")
-        assert (await invoke("runtime-info"))["version"] == "0.3.99"
-        assert (await invoke("server", "status"))["version"] == "0.3.99"
+        assert (await invoke("runtime-info"))["version"] == FIXTURE_VERSION
+        assert (await invoke("server", "status"))["version"] == FIXTURE_VERSION
         assert (await invoke("task", "get", task["id"]))["id"] == task["id"]
         assert (claude / "skills/remote-mng/.remote-mng-install.json").read_bytes() == old_skill
         assert personal.read_text() == "Preserve this personal smoke instruction.\n"

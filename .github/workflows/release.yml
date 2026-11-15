@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -27,9 +27,11 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install uv
       - run: uv sync --frozen --group bundle
-      - run: uv run --frozen pytest -q
+      - name: Use the locked virtual environment directly for release checks
+        run: uv run --frozen python -c "import os, sys; from pathlib import Path; print(Path(sys.executable).parent, file=open(os.environ['GITHUB_PATH'], 'a', encoding='utf-8'))"
+      - run: python -m pytest -q
       - id: build_bundle
-        run: uv run --frozen python scripts/build_release.py ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'v0.')) && '--prerelease' || '' }}
+        run: python scripts/build_release.py ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'v0.')) && '--prerelease' || '' }}
       - name: Verify tag matches the built package
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -39,13 +41,13 @@ jobs:
           python -c 'import json,os; from pathlib import Path; version=json.loads(Path("dist/release/build-result.json").read_text())["version"]; assert os.environ["RELEASE_TAG"] == "v" + version, "Release tag must match package version"'
       - name: Exercise bundled SSH and Telnet testing with isolated simulator
         if: steps.build_bundle.outcome == 'success'
-        run: uv run --frozen python scripts/smoke_testing_release.py --build-result dist/release/build-result.json
+        run: python scripts/smoke_testing_release.py --build-result dist/release/build-result.json
       - name: Exercise bundled files console with isolated SFTP
         if: steps.build_bundle.outcome == 'success'
-        run: uv run --frozen python scripts/smoke_files_release.py --build-result dist/release/build-result.json
+        run: python scripts/smoke_files_release.py --build-result dist/release/build-result.json
       - name: Exercise installed CLI discovery and console startup
         if: steps.build_bundle.outcome == 'success'
-        run: uv run --frozen python scripts/smoke_command_release.py --build-result dist/release/build-result.json
+        run: python scripts/smoke_command_release.py --build-result dist/release/build-result.json
       - name: Download the actual previous release for acceptance
         id: prepare_baseline
         shell: bash
@@ -71,22 +73,23 @@ jobs:
         run: |
           archive=$(python -c 'import json; from pathlib import Path; print(json.loads(Path("dist/previous/build-result.json").read_text())["artifact"])')
           digest=$(python -c 'import json; from pathlib import Path; print(json.loads(Path("dist/previous/build-result.json").read_text())["sha256"])')
-          uv run --frozen python scripts/smoke_release.py --build-result dist/release/build-result.json --previous-artifact "$archive" --previous-sha256 "$digest"
+          python scripts/smoke_release.py --build-result dist/release/build-result.json --previous-artifact "$archive" --previous-sha256 "$digest"
       - name: Exercise foreground first install, repeat and actual previous release upgrade
         if: always() && steps.prepare_baseline.outcome == 'success'
-        run: uv run --frozen python scripts/smoke_bootstrap.py --build-result dist/release/build-result.json --previous-build-result dist/previous/build-result.json
+        run: python scripts/smoke_bootstrap.py --build-result dist/release/build-result.json --previous-build-result dist/previous/build-result.json
       - name: Exercise self-contained offline installation with external transport forbidden
         if: always() && steps.prepare_baseline.outcome == 'success'
-        run: uv run --frozen python scripts/smoke_bootstrap.py --build-result dist/release/build-result.json --previous-build-result dist/previous/build-result.json --offline-installer-result dist/release/offline-installer-result.json
+        run: python scripts/smoke_bootstrap.py --build-result dist/release/build-result.json --previous-build-result dist/previous/build-result.json --offline-installer-result dist/release/offline-installer-result.json
       - name: Exercise independent update worker and manager recovery
         if: always() && steps.prepare_baseline.outcome == 'success'
-        run: uv run --frozen python scripts/smoke_update.py --build-result dist/release/build-result.json --previous-build-result dist/previous/build-result.json
+        run: python scripts/smoke_update.py --build-result dist/release/build-result.json --previous-build-result dist/previous/build-result.json
       - name: Exercise uv update process handoff and offline recovery
         if: always() && steps.build_bundle.outcome == 'success'
-        run: uv run --frozen python scripts/smoke_source_update.py --build-result dist/release/build-result.json
+        run: python scripts/smoke_source_update.py --build-result dist/release/build-result.json
       - uses: actions/upload-artifact@v4
         if: always() && steps.build_bundle.outcome == 'success'
         with:
+          retention-days: 7
           name: remote-mng-${{ runner.os }}-${{ runner.arch }}
           path: |
             dist/release/*.zip
@@ -111,6 +114,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always() && steps.build_bundle.outcome == 'success' && runner.os == 'Linux'
         with:
+          retention-days: 7
           name: remote-mng-python-wheel
           path: |
             dist/release/*.whl
@@ -135,6 +139,7 @@ jobs:
           sha256sum install-release.sh > install-release.sh.sha256
           sha256sum install-release.ps1 > install-release.ps1.sha256
           sha256sum install.sh > install.sh.sha256
+          for metadata in *.release.json; do sha256sum "$metadata" > "$metadata.sha256"; done
           sha256sum install.ps1 > install.ps1.sha256
       - name: Publish verified release assets
         env:

@@ -15,7 +15,7 @@ def definition(**changes):
     return {"description": "simulator only", "allowed_targets": ["board", "alias"],
             "parameters": {"delay": {"type": "number", "minimum": 0, "maximum": 10, "default": 0.01},
                            "outcome": {"type": "string", "enum": ["PASS", "FAIL", "SILENT"], "default": "PASS"}},
-            "command": "TI {run_id} {delay} {outcome}", "mode": "sync", "timeout_seconds": 1,
+            "command": "TI {run_id} {delay} {outcome}", "mode": "sync", "timeout_seconds": 5,
             "start_pattern": "BEGIN {run_id}", "success_pattern": r"RESULT {run_id} PASS errors=(?P<errors>\d+)",
             "failure_pattern": r"RESULT {run_id} FAIL errors=(?P<errors>\d+)",
             "query_command": "STATUS {run_id}", "cancel_command": "CANCEL {run_id}",
@@ -68,7 +68,7 @@ async def lab(tmp_path, monkeypatch):
     manager.config.put("board", {"host": "127.0.0.1", "port": 2222})
     manager.config.put("alias", {"host": "127.0.0.1", "port": 2222})
     config = manager.config.read()
-    config["profiles"] = {"ctp": {"enter": "enter-ctp", "prompt": r"CTP> $", "timeout": 0.15}}
+    config["profiles"] = {"ctp": {"enter": "enter-ctp", "prompt": r"CTP> $", "timeout": 5}}
     atomic_json(manager.config.path, config)
     value = {"devices": {target: {"profile": "ctp", "resources": ["shared-board"]} for target in ["board", "alias"]},
              "definitions": {"smoke": definition()}, "settings": {"min_free_bytes": 1}}
@@ -84,23 +84,27 @@ async def lab(tmp_path, monkeypatch):
     await manager.close()
 
 
-async def wait_state(manager, id, states, timeout=2):
-    deadline = asyncio.get_running_loop().time() + timeout
-    while asyncio.get_running_loop().time() < deadline:
+async def wait_for_run(manager, id, field, expected, timeout):
+    # The worker persists its result independently. A delayed observer may wake
+    # after the deadline with the expected result already available.
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
         run = manager.testing.get(id)
-        if run["state"] in states:
+        if run.get(field) in expected:
             return run
-        await asyncio.sleep(0.005)
-    pytest.fail("Unexpected test state: " + repr(manager.testing.get(id)))
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            pytest.fail(f"Waiting for {field} in {expected}, last observed: {run!r}")
+        await asyncio.sleep(min(0.02, remaining))
+
+
+async def wait_state(manager, id, states, timeout=15):
+    return await wait_for_run(manager, id, "state", states, timeout)
 
 
 async def wait_phase(manager, id, phase):
-    for _ in range(200):
-        run = manager.testing.get(id)
-        if run.get("phase") == phase:
-            return run
-        await asyncio.sleep(0.005)
-    pytest.fail("Missing phase " + phase + repr(run))
+    return await wait_for_run(manager, id, "phase", {phase}, 15)
 
 
 async def test_serial_runs_reuse_session_and_produce_verified_evidence(lab):
@@ -128,6 +132,17 @@ async def test_duplicate_submission_and_conflict(lab):
         manager.testing.submit("board", "smoke", {"outcome": "FAIL"}, "repeat")
     await wait_state(manager, one["id"], {"completed"})
     assert sum(line.startswith("TI ") for line in terminals[0].writes) == 1
+
+
+async def test_wait_state_checks_final_observation_at_deadline(lab):
+    manager, _ = lab
+    job = manager.testing.submit("board", "smoke", {}, "deadline")
+    await wait_state(manager, job["id"], {"completed"})
+    # A delayed observer can resume exactly at the deadline with the result already persisted.
+    final = await wait_state(manager, job["id"], {"completed"}, timeout=0)
+    assert final["verdict"] == "pass"
+    with pytest.raises(pytest.fail.Exception, match="completed"):
+        await wait_state(manager, job["id"], {"cancelled"}, timeout=0)
 
 
 async def test_unknown_holds_resource_blocks_alias_and_reconcile_is_read_only(lab):

@@ -127,6 +127,18 @@ def test_describe_requires_matching_uv_tool_ownership(monkeypatch, tmp_path):
     monkeypatch.setattr(source.shutil, "which", lambda _: str(uv))
     monkeypatch.setattr(source, "_run", lambda *a, **k: str(prefix.parent).encode())
     assert source.describe_installation()["source_updatable"] is True
+    alias = {"name": "remote-mng", "install-path": str(entry.parent / "remote-mng.exe"), "from": "remote-mng"}
+    def with_alias(record):
+        fields = ", ".join(f"{key}={json.dumps(value)}" for key, value in record.items())
+        return receipt.replace("entrypoints = [", "entrypoints = [{" + fields + "}, ")
+
+    (prefix / "uv-receipt.toml").write_text(with_alias(alias))
+    assert source.describe_installation()["source_updatable"] is True
+    for change in ({"name": "other"}, {"from": "other"}, {"install-path": "remote-mng.exe"},
+                   {"install-path": str(tmp_path / "elsewhere/remote-mng.exe")}):
+        (prefix / "uv-receipt.toml").write_text(with_alias({**alias, **change}))
+        assert source.describe_installation()["source_updatable"] is False
+    (prefix / "uv-receipt.toml").write_text(receipt)
     monkeypatch.setattr(source, "_run", lambda *a, **k: str(tmp_path / "another-owner").encode())
     assert source.describe_installation()["source_updatable"] is False
     monkeypatch.setattr(source, "_run", lambda *a, **k: str(prefix.parent).encode())

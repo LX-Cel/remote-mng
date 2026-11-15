@@ -97,6 +97,25 @@ def _constraints(receipt):
     return "".join(lines)
 
 
+def _entrypoint_directory(entries):
+    """Accept the original rmg launcher and its optional packaged alias in one bin directory."""
+    if not isinstance(entries, list) or len(entries) not in (1, 2):
+        return None
+    names, directories = set(), set()
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("from", "remote-mng") != "remote-mng":
+            return None
+        name, location = entry.get("name"), entry.get("install-path")
+        if name not in ("rmg", "remote-mng") or name in names or not isinstance(location, str):
+            return None
+        path = Path(location)
+        if not path.is_absolute() or ".." in path.parts or path.name not in (name, name + ".exe"):
+            return None
+        names.add(name)
+        directories.add(path.parent)
+    return directories.pop() if "rmg" in names and len(directories) == 1 else None
+
+
 def describe_installation():
     """Identify only the currently executing, ordinary remote-mng uv tool."""
     prefix = Path(os.path.abspath(sys.prefix))
@@ -117,12 +136,11 @@ def describe_installation():
         result["kind"] = "uv_tool"
         receipt = tomllib.loads(_bytes(receipt_path, 1024 * 1024).decode("utf-8"))["tool"]
         requirements = receipt.get("requirements", [])
-        entries = receipt.get("entrypoints", [])
+        entry_dir = _entrypoint_directory(receipt.get("entrypoints"))
         if (prefix.name != "remote-mng" or len(requirements) != 1
                 or _normal(requirements[0].get("name", "")) != "remote-mng"
-                or requirements[0].get("editable") or len(entries) != 1
+                or requirements[0].get("editable") or entry_dir is None
                 or requirements[0].get("extras")
-                or entries[0].get("name") != "rmg" or entries[0].get("from", "remote-mng") != "remote-mng"
                 or set(receipt) - {"requirements", "entrypoints", "constraints", "python", "options"}
                 or set(receipt.get("options", {})) - {"find-links"}):
             raise ValueError("custom or unowned receipt")
@@ -137,14 +155,11 @@ def describe_installation():
         uv_dir = Path(_run([uv, "tool", "dir"]).decode().strip()).absolute()
         if uv_dir != prefix.parent:
             raise ValueError("uv belongs to another tool directory")
-        entry = Path(entries[0]["install-path"]).absolute()
-        if not entry.is_absolute() or entry.name not in {"rmg", "rmg.exe"}:
-            raise ValueError("unknown entry point")
         base_python = Path(os.path.abspath(getattr(sys, "_base_executable", sys.executable)))
         if not base_python.is_file() or base_python.is_relative_to(prefix):
             raise ValueError("no independent base Python")
         return {**result, "source_updatable": True, "site_packages": str(site), "uv": str(Path(uv).absolute()),
-                "base_python": str(base_python), "uv_tool_dir": str(prefix.parent), "uv_bin_dir": str(entry.parent),
+                "base_python": str(base_python), "uv_tool_dir": str(prefix.parent), "uv_bin_dir": str(entry_dir),
                 "cli_command": [str(Path(os.path.abspath(sys.executable))), "-P", "-m", "remote_mng"]}
     except (metadata.PackageNotFoundError, OSError, ValueError, KeyError, TypeError, RemoteError):
         result["blockers"] = [{"code": "source_installation_unsupported",
@@ -398,8 +413,10 @@ async def activate_source(prepared, home, claude):
             runtime = await asyncio.to_thread(_verify_tool, installation, prepared["version"], home, claude, install_skill=True)
         finally:
             current = _skill_snapshot(claude)
+            executable, *arguments = installation["cli_command"]
+            # Skill manifests store the executable with forward slashes on both platforms.
             if (current["manifest"] and current["manifest"].get("package_version") == prepared["version"]
-                    and current["manifest"].get("bound_command") == installation["cli_command"]):
+                    and current["manifest"].get("bound_command") == [Path(executable).as_posix(), *arguments]):
                 _private_json(work / "source-skill-after.json", current)
         return {"kind": "uv_tool", "version": prepared["version"], "cli_command": prepared["cli_command"],
                 "runtime": runtime, "remote_helpers_changed": False, "data_migrated": False}
@@ -439,8 +456,7 @@ def _rollback_guard(prepared, installation, work, private):
             if (len(requirements) == 1 and requirements[0].get("name") == "remote-mng"
                     and isinstance(requirements[0].get("path"), str)
                     and str(Path(requirements[0]["path"]).absolute()) in wheel_paths
-                    and len(entries) == 1 and entries[0].get("name") == "rmg"
-                    and Path(entries[0].get("install-path", "")).absolute().parent == Path(installation["uv_bin_dir"])):
+                    and _entrypoint_directory(entries) == Path(installation["uv_bin_dir"])):
                 return
     _fail("source_installation_changed", "A later installer changed the uv tool; this recovery will not replace it")
 

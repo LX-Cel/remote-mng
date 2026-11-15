@@ -224,10 +224,13 @@ async def test_login_timeout_redacts_fragmented_echo_and_never_replays(monkeypat
         with pytest.raises(RemoteError) as err:
             await open_terminal({**target, "login_steps": [
                 {"expect": "password: ", "send_env": "RMG_LOGIN_SECRET_TEST"},
+                # Observe the complete split echo before timing out on the missing prompt.
+                {"expect": "CHANGED MENU> ", "timeout": 5},
                 {"expect": "expected> ", "timeout": 0.1}]})
     evidence = err.value.details["diagnostic"]
     assert evidence["stage"] == "login"
     assert evidence["business_input"] == "not_sent"
+    assert err.value.code == "timeout"
     assert "CHANGED MENU" in evidence["evidence"]
     assert "[REDACTED]" in evidence["evidence"]
     assert secret not in json.dumps(err.value.as_dict())
