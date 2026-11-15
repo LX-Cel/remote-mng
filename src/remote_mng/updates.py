@@ -704,11 +704,6 @@ async def _execute(home, record):
         prepared = await dist.prepare_artifact(archive, release["sha256"], source=source, **options)
         if prepared["version"] != plan["target_version"]:
             raise RemoteError("invalid_release", "The prepared version does not match the reviewed plan")
-    checks = []
-    for candidate in (previous, prepared):
-        executable = Path(candidate["directory"]) / candidate["manifest"]["executable"]
-        checks.append(await _preflight_process(home, record, [str(executable)], candidate["version"]))
-    _progress(home, record, "preparing", process_preflight=checks)
     switch = home / "runtime/update-switch.json"
     lock = FileLock(str(home / "runtime/startup.lock"), timeout=0)
     try:
@@ -723,7 +718,16 @@ async def _execute(home, record):
             raise RemoteError("update_blocked", "Local activity changed while preparing the update", {"blockers": blockers})
         if _installation(root)["current_version"] != plan["current_version"]:
             raise RemoteError("update_plan_stale", "Another installer changed the current version")
-        was_running = status.get("running", False) or plan.get("restore_daemon", False)
+        # A stopped, explicitly --no-start foreground installation never detaches a daemon.
+        # Decide under the startup lock so a newly arrived live manager still gets both probes.
+        restart_required = bool(status.get("running") or plan.get("restore_daemon"))
+        if restart_required or not (record.get("external_installer") and plan.get("restore_daemon") is False):
+            checks = []
+            for candidate in (previous, prepared):
+                executable = Path(candidate["directory"]) / candidate["manifest"]["executable"]
+                checks.append(await _preflight_process(home, record, [str(executable)], candidate["version"]))
+            _progress(home, record, "preparing", process_preflight=checks)
+        was_running = restart_required
         _progress(home, record, "quiescing", daemon_was_running=was_running)
         dist._json(switch, {"id": record["id"], "created_at": time.time()})
         await _stop_for_update(home, record)

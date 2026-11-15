@@ -196,6 +196,20 @@ async def test_idle_update_restarts_and_preserves_database_jobs(journey):
     assert Path(record["backup"]["database"]).is_file()
 
 
+@pytest.mark.parametrize("running", [True, False])
+async def test_foreground_no_start_probes_only_if_manager_needs_restoring(journey, monkeypatch, running):
+    home, root, claude, state = journey
+    state["running"] = running
+    record = await checked_record(journey)
+    record["external_installer"] = True
+    record["plan"]["restore_daemon"] = False
+    probe = AsyncMock(return_value={"state": "passed"})
+    monkeypatch.setattr(upd, "_preflight_process", probe)
+    await upd._execute(home, record)
+    assert probe.await_count == (2 if running else 0)
+    assert record["state"] == "succeeded" and state["running"] == running
+
+
 async def test_activity_arriving_during_download_prevents_switch(journey, monkeypatch):
     home, root, claude, state = journey
     record = await checked_record(journey)

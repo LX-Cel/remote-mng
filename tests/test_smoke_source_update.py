@@ -20,7 +20,8 @@ def blocked_record(tmp_path):
     return {"state": "blocked", "events": [{"state": "preparing"}, {"state": "blocked"}],
             "source_prepared": {"work": str(tmp_path / "prepared")},
             "error": {"code": "update_blocked", "details": {"installation_changed": False,
-                      "blockers": [{"code": "independent_process_unavailable", "winerror": 5}]}}}
+                      "blockers": [{"code": "independent_process_unavailable", "winerror": 5,
+                                    "spawned": False, "process_context": {"in_job": True}}]}}}
 
 
 def test_process_block_requires_exact_pre_mutation_failure(smoke_module, blocked_record, tmp_path):
