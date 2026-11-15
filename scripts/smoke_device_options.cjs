@@ -7,7 +7,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const completed = [], errors = [], forbidden = [];
-const passwords = [crypto.randomBytes(24).toString("hex"), crypto.randomBytes(24).toString("hex")];
+const passwords = Array.from({length: 3}, () => crypto.randomBytes(24).toString("hex"));
 let browser, page, stage = "environment";
 const check = (value, message) => assert.ok(value, message);
 const secretsAbsent = text => check(!passwords.some(value => text.includes(value)), "A temporary password escaped its input/request");
@@ -34,6 +34,13 @@ async function openGroup(name) {
 }
 async function preview() {
   await page.locator('#device-form button[type="submit"]:not(#device-test-saved)').click();
+  await page.locator("#change-dialog[open], #vault-dialog[open]").waitFor();
+  if (await page.locator("#vault-dialog").isVisible()) {
+    // Hosts without a keyring ask the user to protect the disposable vault first.
+    await page.locator("#vault-passphrase").fill(passwords[2]);
+    await page.locator("#vault-confirm").fill(passwords[2]);
+    await page.locator("#vault-submit").click();
+  }
   await page.locator("#change-dialog[open]").waitFor();
   for (const id of ["device-password", "device-jump-password", "device-transfer-password"]) check(await page.locator("#" + id).inputValue() === "", "Password input was not cleared after preview");
   secretsAbsent(await page.locator("#change-dialog").textContent());
@@ -58,7 +65,7 @@ async function main() {
   const context = await browser.newContext({viewport: {width: 1440, height: 1000}});
   await context.route("**/*", route => {
     const request = route.request(), target = new URL(request.url());
-    if (target.origin !== url.origin || request.method() === "POST" && !/^\/ui\/api\/admin\/(target\.save|config\.export)$/.test(target.pathname)) {
+    if (target.origin !== url.origin || request.method() === "POST" && !/^\/ui\/api\/admin\/(target\.save|config\.export|vault\.setup)$/.test(target.pathname)) {
       forbidden.push(target.pathname); return route.abort("blockedbyclient");
     }
     return route.continue();
