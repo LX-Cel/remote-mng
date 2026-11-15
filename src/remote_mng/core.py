@@ -20,6 +20,7 @@ import regex
 from .config import Config
 from .errors import RemoteError, definite_rejection
 from .redact import Redactor, target_secrets
+from .rpc_dispatch import call_handler, remember_operation
 from .store import Store
 from . import transports
 
@@ -180,10 +181,7 @@ class Manager:
         if params is not None and not isinstance(params, dict):
             raise RemoteError("invalid_params", "Parameters must be an object")
         if method.startswith("test."):
-            try:
-                return await self.testing.call(method, params or {})
-            except TypeError as exc:
-                raise RemoteError("invalid_params", f"Invalid parameters for {method}") from exc
+            return await self.testing.call(method, params or {})
         if method in {"session.claim", "session.open"} and isinstance(params, dict) and params.get("controller", "agent") != "agent":
             raise RemoteError("developer_control_required", "Developer ownership is only granted by the local console")
         methods = {
@@ -224,13 +222,7 @@ class Manager:
         }
         if method not in methods:
             raise RemoteError("unknown_method", f"Unknown method: {method}")
-        if params is not None and not isinstance(params, dict):
-            raise RemoteError("invalid_params", "Parameters must be an object")
-        try:
-            result = methods[method](**(params or {}))
-            return await result if inspect.isawaitable(result) else result
-        except TypeError as exc:
-            raise RemoteError("invalid_params", f"Invalid parameters for {method}") from exc
+        return await call_handler(method, methods[method], params or {})
 
     def target_list(self):
         return [{"name": name, "config": config} for name, config in self.config.read().get("targets", {}).items()]
@@ -311,8 +303,10 @@ class Manager:
         id = uuid.uuid4().hex
         self.lifecycle.current(target)
         revision = self.config._revision(self.config.read())
-        return self.store.put({"id": id, "kind": kind, "target": target, "state": "running",
-                               "config_revision": revision, "source": REQUEST_SOURCE.get(), **meta})
+        record = self.store.put({"id": id, "kind": kind, "target": target, "state": "running",
+                                 "config_revision": revision, "source": REQUEST_SOURCE.get(), **meta})
+        remember_operation(record)
+        return record
 
     async def execute_operation(self, record, worker, redactor):
         id = record["id"]
@@ -331,7 +325,9 @@ class Manager:
             self.store.update(id, state="unknown", reason="local_observation_stopped", finished_at=time.time())
             raise
         except Exception as exc:
-            err = redactor.structured(exc.as_dict()) if isinstance(exc, RemoteError) else {"code": "execution_error", "message": redactor.clean(str(exc))}
+            err = redactor.structured(exc.as_dict()) if isinstance(exc, RemoteError) else {
+                "code": "execution_error", "message": "Unable to confirm the result; inspect the original operation",
+                "details": {"outcome": "unknown", "operation_id": id}}
             uncertain = err["code"] in ("timeout", "connection_lost", "connection_error") or err.get("details", {}).get("outcome") == "unknown"
             if err.get("details", {}).get("diagnostic", {}).get("business_input") == "not_sent":
                 uncertain = False
@@ -341,12 +337,16 @@ class Manager:
     def wrap_command(cfg, command, cwd, env):
         if not isinstance(command, str) or not command or "\x00" in command:
             raise RemoteError("invalid_command", "A nonempty command without NUL is required")
+        if cwd is not None and not isinstance(cwd, str):
+            raise RemoteError("invalid_params", "cwd must be a string", {"business_input": "not_sent"})
+        if env is not None and not isinstance(env, dict):
+            raise RemoteError("invalid_params", "env must be an object", {"business_input": "not_sent"})
         if cwd or env:
             if cfg.get("shell") not in ("posix", "auto"):
                 raise RemoteError("unsupported", "cwd/env wrapping requires shell=posix or auto")
             exports = []
             for name, value in (env or {}).items():
-                if not regex.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", name):
+                if not isinstance(name, str) or not regex.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", name):
                     raise RemoteError("invalid_environment", "Invalid environment variable name")
                 exports.append(f"export {name}={shlex.quote(str(value))}")
             prefix = ([f"cd {shlex.quote(cwd)}"] if cwd else []) + exports
@@ -1267,7 +1267,8 @@ class Manager:
         try:
             result = await client.start(command, cwd=cwd, env=env, job_id=job_id)
         except Exception as exc:
-            error = exc.as_dict() if isinstance(exc, RemoteError) else {"code": "job_error", "message": str(exc)}
+            error = exc.as_dict() if isinstance(exc, RemoteError) else {
+                "code": "job_error", "message": "Unable to confirm the job submission", "details": {"outcome": "unknown"}}
             rejected = definite_rejection(error)
             self.store.update(ref["id"], state="failed" if rejected else "unknown", error=error)
             details = error.get("details", {})

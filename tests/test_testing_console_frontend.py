@@ -238,6 +238,71 @@ def test_cancel_queued_confirmation_does_not_become_a_running_device_cancel():
 """)
 
 
+def test_switch_hides_old_actions_until_the_matching_detail_loads():
+    run_node(r"""
+(async()=>{
+ records[0]={...records[0],state:'needs_attention',verdict:'unknown'};
+ records.push({...records[0],id:'run-2',test:'other'});
+ await load();await $('test-runs').children[0].click();await flush();
+ await $('test-resolve').click();$('test-resolve-note').value='Checked first device';$('test-resolve-confirm').checked=true;
+ let rejectDetail;customApi=path=>path==='testing/runs/run-2'?new Promise((_,reject)=>{rejectDetail=reject;}):undefined;
+ const pending=$('test-runs').children[1].click();await flush();
+ assert.equal($('test-run-detail').hidden,true);
+ await $('test-resolve').click();$('test-resolve-confirm').checked=true;
+ await $('test-resolve-form').fire('submit');await $('test-reconcile').click();await $('test-report-json').click();
+ assert.equal(calls.filter(c=>c.method==='POST').length,0);
+ rejectDetail(Error('detail unavailable'));await pending;await flush();assert($('test-run-detail').hidden);
+ customApi=null;await $('test-runs').children[1].click();await flush();assert(!$('test-run-detail').hidden);
+ assert(allText($('test-detail-subtitle')).includes('run-2'));assert.equal($('test-resolve-note').value,'');
+ await $('test-resolve').click();$('test-resolve-note').value='Checked second device';$('test-resolve-confirm').checked=true;
+ await $('test-resolve-form').fire('submit');await flush();
+ const sent=calls.filter(c=>c.method==='POST');assert.equal(sent.length,1);assert.equal(sent[0].path,'testing/runs/run-2/resolve');
+ assert.deepEqual(sent[0].body,{note:'Checked second device',confirm:true,expected_state:'needs_attention'});
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_returning_to_a_run_requires_a_fresh_confirmation_and_cleanup_plan():
+    run_node(r"""
+(async()=>{
+ let accept;context.window.rmgDashboard.confirm=()=>new Promise(resolve=>{accept=resolve;});
+ records.push({...records[0],id:'run-2'});await load();
+ const select=async index=>{await $('test-runs').children[index].click();await flush();};
+ await select(0);
+ const staleCancel=$('test-cancel').click();await flush();
+ await select(1);await select(0);accept(true);await staleCancel;
+ assert(!calls.some(c=>c.path.endsWith('/cancel')));
+ const freshCancel=$('test-cancel').click();await flush();accept(true);await freshCancel;
+ const cancels=calls.filter(c=>c.path.endsWith('/cancel'));
+ assert.equal(cancels.length,1);assert.equal(cancels[0].path,'testing/runs/run-1/cancel');
+ assert.equal(cancels[0].body.expected_state,'queued');
+ records[0]={...records[0],state:'completed'};await select(0);
+ let complete;customApi=path=>path.endsWith('/cleanup')?new Promise(resolve=>{complete=resolve;}):undefined;
+ const stalePreview=$('test-cleanup').click();await flush();await select(1);await select(0);
+ complete({plan:'old-plan',files:[]});await stalePreview;
+ assert($('test-cleanup-preview').hidden);await $('test-cleanup-apply').click();
+ assert(!calls.some(c=>c.path.endsWith('/cleanup')&&c.body.dry_run===false));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_out_of_order_refresh_cannot_restore_an_older_state_or_wrong_details():
+    run_node(r"""
+(async()=>{
+ await load();await $('test-runs').children[0].click();await flush();
+ let finish;customApi=path=>path==='testing/runs/run-1'?new Promise(resolve=>{finish=resolve;}):undefined;
+ const poll=$('testing-refresh').click();await flush();
+ customApi=null;records[0]={...records[0],state:'running'};await $('test-runs').children[0].click();await flush();
+ finish({...records[0],state:'queued'});await poll;
+ assert.equal($('test-cancel').textContent,'请求设备取消');
+ customApi=path=>path==='testing/runs/run-1'?{...records[0],id:'other'}:undefined;
+ await $('test-runs').children[0].click();await flush();
+ assert($('test-run-detail').hidden);await $('test-cancel').click();
+ assert(!calls.some(c=>c.method==='POST'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_ending_uncertain_query_does_not_unlock_an_inflight_retry():
     run_node(r"""
 (async()=>{

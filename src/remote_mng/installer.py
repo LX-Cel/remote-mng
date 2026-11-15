@@ -198,7 +198,7 @@ async def install(archive, sha256, *, home=None, install_dir=None, claude_dir=No
             target = work / release["asset"]
             if target != cached:
                 await asyncio.to_thread(shutil.copyfile, cached, target)
-        dist._json(directory / f"update-{update_id}.json", record)
+        updates.write_receipt(directory / f"update-{update_id}.json", record)
         # The installer is already a dedicated foreground operation. Keep the
         # journal/recovery semantics without creating another worker process.
         result = await updates.run_worker(home, update_id, monitor_lifetime=0)

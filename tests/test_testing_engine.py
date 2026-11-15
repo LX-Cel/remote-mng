@@ -200,6 +200,30 @@ async def test_cancel_queued_and_wait_for_device_cancel_ack(lab):
     assert sum(line.startswith("CANCEL ") for line in terminals[0].writes) == 1
 
 
+async def test_run_actions_reject_a_stale_confirmed_state_before_device_input(lab):
+    manager, terminals = lab
+    manager.testing.pause("board")
+    queued = manager.testing.submit("board", "smoke", {"outcome": "SILENT"}, "stale-confirmation")
+    manager.testing.resume("board")
+    await wait_phase(manager, queued["id"], "observing")
+    for method, params in [
+        ("test.cancel", {"request_id": "old-queue-confirmation"}),
+        ("test.reconcile", {}),
+        ("test.resolve", {"note": "old confirmation", "confirm": True}),
+        ("test.cleanup", {"dry_run": False, "expected_plan": "old-plan"}),
+    ]:
+        with pytest.raises(RemoteError) as error:
+            await manager.dispatch(method, {"id": queued["id"], "expected_state": "queued", **params})
+        assert error.value.code == "test_state_changed"
+        assert error.value.details == {"id": queued["id"], "state": "running"}
+    writes = terminals[0].writes
+    assert not any(line.startswith(("CANCEL ", "STATUS ")) for line in writes)
+    assert manager.testing.get(queued["id"])["resource_held"]
+    await manager.testing.cancel(queued["id"], "fresh-confirmation", expected_state="running")
+    assert (await wait_state(manager, queued["id"], {"cancelled"}))["state"] == "cancelled"
+    assert sum(line.startswith("CANCEL ") for line in writes) == 1
+
+
 async def test_disconnect_keeps_unknown_and_prevents_new_operation(lab):
     manager, terminals = lab
     result = manager.testing.submit("board", "smoke", {"outcome": "SILENT"}, "disconnect")

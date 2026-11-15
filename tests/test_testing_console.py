@@ -72,6 +72,13 @@ async def test_read_routes_use_exact_methods_and_never_expose_control_or_raw(tes
     ("resume", {"target": "lab"}, "test.resume", {"target": "lab"}),
     ("pause", {"target": "lab"}, "test.pause", {"target": "lab"}),
     ("runs/test-1/cleanup", {"dry_run": False, "expected_plan": "plan-1"}, "test.cleanup", {"id": "test-1", "dry_run": False, "expected_plan": "plan-1"}),
+    ("runs/test-1/cancel", {"request_id": "cancel-1", "expected_state": "queued"},
+     "test.cancel", {"id": "test-1", "request_id": "cancel-1", "expected_state": "queued"}),
+    ("runs/test-1/reconcile", {"expected_state": "running"}, "test.reconcile", {"id": "test-1", "expected_state": "running"}),
+    ("runs/test-1/resolve", {"note": "PRIVATE_NOTE", "confirm": True, "expected_state": "needs_attention"},
+     "test.resolve", {"id": "test-1", "note": "PRIVATE_NOTE", "confirm": True, "expected_state": "needs_attention"}),
+    ("runs/test-1/cleanup", {"dry_run": True, "expected_state": "completed"},
+     "test.cleanup", {"id": "test-1", "dry_run": True, "expected_state": "completed"}),
 ])
 async def test_actions_forward_validated_intent_and_audit_identifiers_only(testing_ui, path, body, method, params):
     client, manager = testing_ui

@@ -49,9 +49,9 @@ const $=id=>document.getElementById(id);
 const calls=[]; const notices=[];
 let configState={revision:'rev-1',targets:[],profiles:[],operation_templates:[],credentials:[],settings:{},paths:{},diagnostics:{checks:[]}};
 let customApi=null, confirmValue=false;
-async function api(path,method='GET',params={}) {
+async function api(path,method='GET',params={},headers={}) {
  calls.push({path,method,params:structuredClone(params)});
- if(customApi){const custom=customApi(path,method,params);if(custom!==undefined)return custom;}
+ if(customApi){const custom=customApi(path,method,params,headers);if(custom!==undefined)return custom;}
  if(path==='admin')return structuredClone(configState);
  if(path==='admin/target.save'){
    const config=structuredClone(params.config); if(params.password)config.password_ref='memory:1234567890abcdef1234:device-auto';
@@ -67,7 +67,7 @@ async function api(path,method='GET',params={}) {
 const dashboard={api,confirm:async()=>confirmValue,notice:value=>notices.push(value),hasToken:()=>true,refreshOverview:async()=>{}};
 const windowEvents={};
 const scrollCalls=[],elementScrollCalls=[];
-const context={document,window:{rmgDashboard:dashboard,scrollTo(options){scrollCalls.push(structuredClone(options));},addEventListener(name,fn){(windowEvents[name]||=[]).push(fn);}},crypto:webcrypto,structuredClone,Date,Map,Set,URL,URLSearchParams,
+const context={document,window:{rmgDashboard:dashboard,scrollTo(options){scrollCalls.push(structuredClone(options));},addEventListener(name,fn){(windowEvents[name]||=[]).push(fn);}},crypto:webcrypto,structuredClone,Date,Map,Set,URL,URLSearchParams,TextEncoder,
  CustomEvent:class{constructor(type,{detail,cancelable=false}){this.type=type;this.detail=detail;this.cancelable=cancelable;}preventDefault(){if(this.cancelable)this.defaultPrevented=true;}},
  RmgTerminalText:{createView:element=>({reset:(value='')=>{element.textContent=value;},write:value=>{element.textContent+=value;},breakStream:value=>{element.textContent+=value;}})},
  queueMicrotask,setInterval(){},setTimeout,confirm:()=>confirmValue,Blob,console};
@@ -673,6 +673,79 @@ def test_session_open_and_input_receipts_never_resend_new_requests():
  await $('session-retry').click();await flush();assert.equal($('session-retry').hidden,true);
  assert.equal(seenInput,2);assert.equal(seenOpen,2);
  assert.deepEqual(calls.filter(call=>call.method==='POST').map(call=>call.path),['sessions/open','sessions/s1/write']);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_pending_input_receipt_survives_session_switch_refresh_and_late_response():
+    run_node(r"""
+(async()=>{
+ const stored=new Map(); context.sessionStorage={getItem:k=>stored.get(k)||null,setItem:(k,v)=>stored.set(k,v),removeItem:k=>stored.delete(k)};
+ let rid,lateWrite,owned=true,seen=0;
+ customApi=(path,method,params)=>{
+   if(path==='sessions/s1'||path==='sessions/s2')return {id:path.split('/')[1],target:'lab',state:'open',control_state:'owned',owned_by_requester:owned};
+   if(path.startsWith('logs?'))return {data:'',next_offset:0};
+   if(path==='sessions/s1/write'){rid=params.request_id;return new Promise(resolve=>{lateWrite=resolve;});}
+   if(path==='sessions/s1/steps/'+rid){assert.equal(method,'GET');return {session_id:'s1',request_id:rid,written:++seen>1};}
+   if(path.endsWith('/release'))return {};
+ };
+ load();await flush();await document.emit('rmg:select-session',{id:'s1'});
+ $('session-input').value='PRIVATE_SENT_ONCE';$('session-sensitive').checked=true;
+ await $('session-input-form').fire('submit');await flush();assert(rid);
+ assert(![...stored.values()].some(v=>v.includes('PRIVATE_SENT_ONCE')));
+ await document.emit('rmg:select-session',{id:'s2'});await flush();
+ $('session-input').value='draft-on-s2';lateWrite({written:true});await flush();
+ assert.equal($('session-input').value,'draft-on-s2');
+ assert.equal($('session-retry').hidden,true);
+ await document.emit('rmg:select-session',{id:'s1'});await flush();
+ assert.equal($('session-send').disabled,true);assert.equal($('session-retry').hidden,false);
+ let mutations=calls.filter(c=>c.method==='POST').length;
+ $('session-input').value='unsent-draft';
+ await $('session-retry').click();await flush();assert.equal($('session-retry').hidden,false);
+ assert.equal($('session-input').value,'unsent-draft');
+ // Rebuild the document with the same tab storage and a new page controller.
+ elements.clear();document.handlers={};owned=false;load();await flush();
+ await document.emit('rmg:select-session',{id:'s1'});await flush();
+ assert.equal($('session-retry').hidden,false);assert.equal($('session-send').disabled,true);
+ await $('session-retry').click();await flush();
+ assert.equal($('session-retry').hidden,true);assert.equal($('session-send').disabled,true);
+ assert.equal(calls.filter(c=>c.method==='POST').length,mutations);
+ assert.equal(calls.filter(c=>c.path==='sessions/s1/write').length,1);
+ assert(![...stored.values()].some(v=>v.includes(rid)));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_open_receipt_after_page_reload_uses_only_a_read_only_locator():
+    run_node(r"""
+(async()=>{
+ const stored=new Map();context.sessionStorage={getItem:k=>stored.get(k)||null,setItem:(k,v)=>stored.set(k,v),removeItem:k=>stored.delete(k)};
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'lab.invalid'}}];
+ let rid,controller,receipt,read=0;
+ customApi=(path,method,params,headers)=>{
+   if(path==='sessions/open'){
+     rid=params.request_id;controller=headers['X-RMG-Controller'];
+     receipt='console-open-'+require('node:crypto').createHash('sha256').update(controller+'\0'+rid).digest('hex').slice(0,40);
+     throw Error('lost reply');
+   }
+   if(/^sessions\/open\/receipts\/console-open-[a-f0-9]{40}$/.test(path)){
+     assert.equal(path,'sessions/open/receipts/'+receipt);
+     assert.notEqual(headers['X-RMG-Controller'],controller);
+     assert.equal(method,'GET');++read;return read===1?{request_state:'pending',outcome:'unknown'}:{id:'s1',request_id:rid};
+   }
+   if(path==='sessions/s1')return {id:'s1',target:'lab',state:'open',control_state:'developer_hold'};
+   if(path.startsWith('logs?'))return {data:'',next_offset:0};
+ };
+ load();await flush();$('session-target').value='lab';$('session-command').value='PRIVATE_INITIAL_COMMAND';
+ await $('session-open-form').fire('submit');await flush();assert(rid);
+ assert(![...stored.values()].some(v=>v.includes('PRIVATE_INITIAL_COMMAND')||v.includes(controller)));
+ elements.clear();document.handlers={};load();await flush();
+ assert.equal($('session-open-submit').disabled,true);assert.equal($('session-open-retry').hidden,false);
+ await $('session-open-retry').click();await flush();assert.equal($('session-open-submit').disabled,true);
+ await $('session-open-retry').click();await flush();assert.equal($('session-open-submit').disabled,false);
+ assert.equal($('session-send').disabled,true);
+ assert.deepEqual(calls.filter(c=>c.method==='POST').map(c=>c.path),['sessions/open']);
+ assert.equal(read,2);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 

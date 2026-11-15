@@ -24,10 +24,10 @@ _ACTIONS = {
     "pause": ("test.pause", {"target"}),
 }
 _RUN_ACTIONS = {
-    "cancel": ("test.cancel", {"request_id"}),
-    "reconcile": ("test.reconcile", set()),
-    "resolve": ("test.resolve", {"note", "confirm"}),
-    "cleanup": ("test.cleanup", {"dry_run", "expected_plan"}),
+    "cancel": ("test.cancel", {"request_id", "expected_state"}),
+    "reconcile": ("test.reconcile", {"expected_state"}),
+    "resolve": ("test.resolve", {"note", "confirm", "expected_state"}),
+    "cleanup": ("test.cleanup", {"dry_run", "expected_plan", "expected_state"}),
 }
 
 

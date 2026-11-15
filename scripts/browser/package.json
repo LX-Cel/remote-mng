@@ -1,0 +1,7 @@
+{
+  "name": "remote-mng-browser-checks",
+  "private": true,
+  "devDependencies": {
+    "playwright": "1.60.0"
+  }
+}

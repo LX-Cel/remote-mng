@@ -1,0 +1,93 @@
+"""Run the real console in Chromium against an isolated foreground manager per suite."""
+import asyncio
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+from remote_mng.client import Client
+from smoke_manager import start_manager
+
+
+SCRIPTS = Path(__file__).resolve().parent
+SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_browser_recovery.cjs")
+
+
+async def run_suite(name, root):
+    home = root / "state"
+    home.mkdir(parents=True)
+    env = dict(os.environ, HOME=str(root), USERPROFILE=str(root), RMG_HOME=str(home),
+               RMG_SMOKE_HOME=str(home), CLAUDE_CONFIG_DIR=str(root / "claude"))
+    env.setdefault("RMG_PLAYWRIGHT_MODULE", str(SCRIPTS / "browser/node_modules/playwright"))
+    binary = Path(sys.executable).with_name("rmg.exe" if os.name == "nt" else "rmg")
+    manager = await start_manager(binary, home, root, env)
+    client = Client(home, autostart=False)
+    listener = None
+    peers = set()
+    received = bytearray()
+
+    async def terminal(reader, writer):
+        peers.add(writer)
+        try:
+            writer.write(b"local console fixture\r\nfixture# ")
+            await writer.drain()
+            while chunk := await reader.read(4096):
+                received.extend(chunk)
+        finally:
+            peers.discard(writer)
+            writer.close()
+
+    try:
+        env["RMG_UI_URL"] = (await client.call("server.ui"))["url"]
+        if name == "smoke_browser_recovery.cjs":
+            listener = await asyncio.start_server(terminal, "127.0.0.1", 0)
+            config = {"protocol": "telnet", "shell": "unknown", "host": "127.0.0.1",
+                      "port": listener.sockets[0].getsockname()[1], "allowed_actions": ["session", "check"]}
+            sessions = []
+            for target in ("receipt-a", "receipt-b"):
+                await client.call("target.put", {"name": target, "config": config})
+                sessions.append((await client.call("session.open", {"target": target}))["id"])
+            env["RMG_SMOKE_SESSIONS"] = json.dumps(sessions)
+        args = ["--passphrase-vault"] if name == "smoke_console_usability.cjs" else []
+        proc = await asyncio.create_subprocess_exec("node", str(SCRIPTS / name), *args, cwd=root, env=env)
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=200)
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+        if proc.returncode:
+            raise RuntimeError(f"{name} exited with status {proc.returncode}")
+        if listener and received.count(b"receipt-once") != 1:
+            raise AssertionError("The loopback device must receive the original input exactly once")
+    finally:
+        if listener:
+            listener.close()
+            await listener.wait_closed()
+        for peer in tuple(peers):
+            peer.close()
+        try:
+            await client.call("server.stop")
+        finally:
+            try:
+                await asyncio.wait_for(asyncio.to_thread(manager.wait, 15), 20)
+            finally:
+                if manager.poll() is None:
+                    manager.terminate()
+                    await asyncio.to_thread(manager.wait, 10)
+
+
+async def main():
+    suites = sys.argv[1:] or SUITES
+    if any(name not in SUITES for name in suites):
+        raise SystemExit("Choose one of: " + ", ".join(SUITES))
+    output = SCRIPTS.parent / ".test-state"
+    output.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="chromium-", dir=output) as directory:
+        for name in suites:
+            await run_suite(name, Path(directory) / name.removesuffix(".cjs"))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

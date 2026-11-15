@@ -55,6 +55,8 @@ rmg task get trial-001 --refresh --json
 | 一次交互输入 | session `id` + `request_id` | `session step-get`，必要时原请求继续观察 |
 | 整体任务 | task `id` | `task get`；需要远端新证据时加 `--refresh` |
 
+若返回 `dispatch_error` 且 `details.outcome=unknown`，处理器已开始执行。保留原请求，优先用返回的 `operation_id`、`job_id` 或任务步骤查询。参数绑定失败会返回 `invalid_params` 和 `business_input=not_sent`，此时可以更正参数。
+
 `task get` 默认只读取本地证据并同步已有 operation/job_reference 状态；`--refresh` 还会查询关联远端 job。连接失败时步骤进入 unknown，保留 `last_confirmed_state`。观察时间与最后确认的状态应一起读取，不把历史 running 当成刚刚确认的状态。
 
 异步提交成功、文件上传成功和业务验证成功分别判断。普通 `exec` 在执行返回后才保存捕获的 stdout/stderr，不提供实时过程日志；长命令、部署及需要断线后重新查询的任务使用 helper 管理的 `job`。在设备尚未安装或需要更新 helper 时安装，不为每次作业重复安装。

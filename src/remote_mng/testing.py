@@ -20,6 +20,7 @@ import regex
 
 from .config import atomic_json
 from .errors import RemoteError
+from .rpc_dispatch import call_handler
 from .testing_models import (DEFAULT_SETTINGS, fingerprint, is_loopback, parameter_values,
                              render_command, validate_config, validate_definition)
 from .testing_evidence import Archive, Normalizer, ResultParser, replay
@@ -180,11 +181,7 @@ class Testing:
                    "test.replay": self.replay, "test.report": self.report, "test.cleanup": self.cleanup}
         if method not in methods or not isinstance(params or {}, dict):
             raise RemoteError("invalid_params", "Unknown testing method or invalid parameters")
-        try:
-            result = methods[method](**(params or {}))
-            return await result if hasattr(result, "__await__") else result
-        except TypeError as exc:
-            raise RemoteError("invalid_params", "Invalid parameters for " + method) from exc
+        return await call_handler(method, methods[method], params or {})
 
     def configure(self, config, expected_revision, dry_run=True):
         if type(dry_run) is not bool:
@@ -210,11 +207,15 @@ class Testing:
     def _runs(self):
         return [json.loads(row[0]) for row in self.db.execute("SELECT data FROM testing_runs ORDER BY rowid")]
 
-    def _get(self, id):
+    def _get(self, id, expected_state=None):
         row = self.db.execute("SELECT data FROM testing_runs WHERE id=?", (id,)).fetchone()
         if row is None:
             raise RemoteError("test_not_found", "Unknown interactive test run")
-        return json.loads(row[0])
+        run = json.loads(row[0])
+        if expected_state is not None and run["state"] != expected_state:
+            raise RemoteError("test_state_changed", "Refresh the test and review its current state before acting",
+                              {"id": id, "state": run["state"]})
+        return run
 
     @staticmethod
     def _may_have_sent(run):
@@ -890,8 +891,8 @@ class Testing:
         self._kick()
         return {"target": target, **self._control(target)}
 
-    async def cancel(self, id, request_id):
-        run = self._get(id)
+    async def cancel(self, id, request_id, expected_state=None):
+        run = self._get(id, expected_state)
         if not isinstance(request_id, str) or not 1 <= len(request_id) <= 200:
             raise RemoteError("invalid_request_id", "A stable cancellation request ID is required")
         if run["state"] == "queued":
@@ -925,16 +926,18 @@ class Testing:
             raise
         return self.get(id)
 
-    async def reconcile(self, id):
+    async def reconcile(self, id, expected_state=None):
+        if expected_state is not None:
+            self._get(id, expected_state)
         task = self.reconciling.get(id)
         if task is None or task.done():
-            task = self.manager.launch(self._reconcile(id))
+            task = self.manager.launch(self._reconcile(id, expected_state))
             self.reconciling[id] = task
             task.add_done_callback(lambda complete: self.reconciling.pop(id, None))
         return await asyncio.shield(task)
 
-    async def _reconcile(self, id):
-        run = self._get(id)
+    async def _reconcile(self, id, expected_state=None):
+        run = self._get(id, expected_state)
         if run["state"] in {"completed", "cancelled", "rejected"}:
             return self._public(run)
         if run["state"] == "queued":
@@ -945,7 +948,7 @@ class Testing:
         if run.get("manually_intervened") or run.get("log_incomplete"):
             raise RemoteError("test_manual_resolution_required", "Intervened or incomplete evidence needs explicit developer resolution")
         session = await self._session(run, reconnect=run.get("session_id") not in self.manager.sessions)
-        run = self._get(id)
+        run = self._get(id, expected_state)
         if run["state"] in _FINISHED:
             return self._public(run)
         self._bind(run, session, restore=True)
@@ -955,10 +958,10 @@ class Testing:
             await self.manager.session_write(session.id, command, session.token, newline=True)
         return self.get(id)
 
-    def resolve(self, id, note, confirm=False):
+    def resolve(self, id, note, confirm=False, expected_state=None):
         if confirm is not True or not isinstance(note, str) or not note.strip() or len(note) > 2000:
             raise RemoteError("test_resolution_required", "Explicit confirmation and a short reason are required to release device ownership")
-        run = self._get(id)
+        run = self._get(id, expected_state)
         if run["state"] == "queued":
             raise RemoteError("test_not_started", "Cancel an unsent queued test instead")
         if run["state"] == "running":
@@ -1026,10 +1029,10 @@ class Testing:
         ET.SubElement(case, "system-out").text = json.dumps({"id": id, "evidence": run["evidence"], "log_incomplete": run["log_incomplete"]})
         return {**base, "content": ET.tostring(root, encoding="unicode")}
 
-    def cleanup(self, id, dry_run=True, expected_plan=None):
+    def cleanup(self, id, dry_run=True, expected_plan=None, expected_state=None):
         if type(dry_run) is not bool:
             raise RemoteError("invalid_params", "dry_run must be a boolean")
-        run = self._get(id)
+        run = self._get(id, expected_state)
         if run["state"] not in {"completed", "cancelled", "rejected"} or run.get("resource_held"):
             raise RemoteError("test_cleanup_active", "Export and resolve the test before cleaning its evidence")
         archive = self._archive(run)

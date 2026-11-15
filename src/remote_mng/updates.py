@@ -14,7 +14,6 @@ from pathlib import Path
 import re
 import secrets
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -28,6 +27,10 @@ from . import __version__, distribution as dist, skill_install
 from .client import Client, runtime_dir
 from .errors import RemoteError
 from .runtime import CONTRACTS, command_prefix, external_environment, process_context, subprocess_environment, wait_process_exit
+from .update_receipts import (
+    compact_legacy_receipts, database_snapshot as _database_snapshot, read_receipt,
+    verify_original_receipt, verify_references as _verify_references, write_receipt,
+)
 
 DEFAULT_REPOSITORY = "LX-Cel/remote-mng"
 TERMINAL = {"succeeded", "failed", "rolled_back", "blocked", "interrupted", "cancelled"}
@@ -183,7 +186,7 @@ def _is_running(pid):
 
 
 def _record_status(home, update_id):
-    record = _read(_directory(home) / f"update-{_id(update_id)}.json")
+    record = read_receipt(_directory(home) / f"update-{_id(update_id)}.json")
     # This is an observation, not an automatic replay of an uncertain update.
     if record["state"] not in TERMINAL and not _is_running(record.get("pid")):
         if record.get("pid") or time.time() - record["created_at"] > 30:
@@ -472,13 +475,13 @@ async def start_update(home=None, install_dir=None, claude_dir=None, plan_id=Non
             record = {"id": update_id, "state": "queued", "created_at": time.time(), "updated_at": time.time(),
                       "installation": plan["installation"],
                       "plan": plan, "events": [], "remote_helpers_changed": False, "data_migrated": False}
-            dist._json(directory / f"update-{update_id}.json", record)
+            write_receipt(directory / f"update-{update_id}.json", record)
             try:
                 prefix = plan.get("updater_command") or command_prefix()
                 if plan.get("source_prepared"):
                     record["source_prepared"] = plan["source_prepared"]
                     record["updater_command"] = prefix
-                    dist._json(directory / f"update-{update_id}.json", record)
+                    write_receipt(directory / f"update-{update_id}.json", record)
                 process = _spawn([*prefix, "--home", str(home), "update", "_run", "--id", update_id], home, update_id)
             except RemoteError as exc:
                 _progress(home, record, "failed", error=exc.as_dict())
@@ -496,10 +499,11 @@ async def start_update(home=None, install_dir=None, claude_dir=None, plan_id=Non
 
 
 def _progress(home, record, state, **fields):
-    record.update(state=state, updated_at=time.time(), **fields)
-    record["action"] = record["plan"]["action"]
-    record["events"] = [*record.get("events", []), {"state": state, "at": record["updated_at"]}][-100:]
-    dist._json(_directory(home) / f"update-{record['id']}.json", record)
+    updated = dict(record, state=state, updated_at=time.time(), **fields)
+    updated["action"] = record["plan"]["action"]
+    updated["events"] = [*record.get("events", []), {"state": state, "at": updated["updated_at"]}][-100:]
+    write_receipt(_directory(home) / f"update-{record['id']}.json", updated)
+    record.update(updated)
     return record
 
 
@@ -557,7 +561,7 @@ async def recover_update(home=None, install_dir=None, claude_dir=None, update_id
             if source:
                 record.update(source_prepared=prepared, updater_command=original["updater_command"])
                 prefix = record["updater_command"]
-            dist._json(directory / f"update-{recovery_id}.json", record)
+            write_receipt(directory / f"update-{recovery_id}.json", record)
             try:
                 _spawn([*prefix, "--home", str(home), "update", "_run", "--id", recovery_id], home, recovery_id)
             except RemoteError as exc:
@@ -571,35 +575,6 @@ async def recover_update(home=None, install_dir=None, claude_dir=None, update_id
             return result
         await asyncio.sleep(0.1)
     return _record_status(home, recovery_id)
-
-
-def _database_snapshot(home, directory):
-    source = home / "state.sqlite3"
-    result = {"database": None, "job_references": []}
-    if not source.exists():
-        return result
-    backup = directory / "state-before.sqlite3"
-    dist._safe_path(backup)
-    with sqlite3.connect(source.as_uri() + "?mode=ro", uri=True) as origin:
-        with sqlite3.connect(backup) as target:
-            origin.backup(target)
-        for raw, in origin.execute("SELECT data FROM records WHERE kind='job_reference'"):
-            record = json.loads(raw)
-            result["job_references"].append({key: record[key] for key in ("id", "target", "job_id") if key in record})
-    backup.chmod(0o600)
-    result["database"] = str(backup)
-    return result
-
-
-def _verify_references(home, snapshot):
-    if not snapshot["job_references"]:
-        return
-    with sqlite3.connect((home / "state.sqlite3").as_uri() + "?mode=ro", uri=True) as connection:
-        available = {item["id"]: item for row in connection.execute("SELECT data FROM records WHERE kind='job_reference'")
-                     for item in [json.loads(row[0])]}
-    if any(any(available.get(ref["id"], {}).get(key) != value for key, value in ref.items())
-           for ref in snapshot["job_references"]):
-        raise RemoteError("update_verification_failed", "Original durable job identities changed or could not be found after updating")
 
 
 async def _stop_for_update(home, record):
@@ -675,6 +650,14 @@ async def _verify_live(home, root, claude, version, restart):
     return doctor
 
 
+def _verify_update_jobs(home, record, work, snapshot):
+    if snapshot is not None:
+        _verify_references(home, work, snapshot)
+    if record.get("recovery_of"):
+        original = _id(record["recovery_of"])
+        verify_original_receipt(home, _directory(home) / f"update-{original}.json")
+
+
 async def _execute(home, record):
     plan = record["plan"]
     root, claude = Path(plan["install_dir"]), Path(plan["claude_dir"])
@@ -711,6 +694,7 @@ async def _execute(home, record):
     except Timeout:
         raise RemoteError("update_blocked", "A manager startup is in progress; retry after it completes") from None
     was_running, switched, quiesced, clear_gate = False, False, False, False
+    snapshot = None
     try:
         status = await _daemon(home)
         blockers = _blockers(_installation(root), status, skill_install.skill_status(claude))
@@ -741,7 +725,7 @@ async def _execute(home, record):
             await _start_daemon(home, root, record, plan["target_version"])
         doctor = await _verify_live(home, root, claude, plan["target_version"], was_running)
         # Query local references without contacting targets or replaying commands.
-        await asyncio.to_thread(_verify_references, home, snapshot)
+        await asyncio.to_thread(_verify_update_jobs, home, record, work, snapshot)
         await _release_manager(home)
         clear_gate = True
         from .command_install import install_command
@@ -749,7 +733,7 @@ async def _execute(home, record):
         _progress(home, record, "rolled_back" if plan["action"] == "rollback" else "succeeded",
                   version=plan["target_version"], daemon_restarted=was_running, doctor=doctor,
                   command_integration=command,
-                  retained_job_references=len(snapshot["job_references"]),
+                  retained_job_references=snapshot["job_reference_count"],
                   advice="Open a new Claude Code session to load the updated Skill. Existing durable job IDs are retained; query them before submitting new work.")
     except BaseException as exc:
         if quiesced or was_running:
@@ -765,6 +749,7 @@ async def _execute(home, record):
                     if not (await _daemon(home)).get("running"):
                         await _start_daemon(home, root, record, prior["current_version"])
                 await _verify_live(home, root, claude, prior["current_version"], was_running)
+                await asyncio.to_thread(_verify_update_jobs, home, record, work, snapshot)
                 await _release_manager(home)
                 record["recovery"] = {"state": "restored", "version": prior["current_version"], "database_restored": False}
                 clear_gate = True
@@ -849,7 +834,7 @@ async def _monitor(home, record):
 async def run_worker(home, update_id, *, monitor_lifetime=None):
     home = Path(home).expanduser().absolute()
     directory = _directory(home, create=True)
-    record = _read(directory / f"update-{_id(update_id)}.json")
+    record = read_receipt(directory / f"update-{_id(update_id)}.json")
     if record["state"] in TERMINAL:
         return record
     # The source parent deliberately releases this lock immediately after
@@ -864,8 +849,9 @@ async def run_worker(home, update_id, *, monitor_lifetime=None):
     monitor = None
     handed_off = False
     try:
-        _progress(home, record, "queued", pid=os.getpid())
         try:
+            await asyncio.to_thread(compact_legacy_receipts, directory)
+            _progress(home, record, "queued", pid=os.getpid())
             monitor = await _monitor(home, record)
             if record["plan"]["installation"]["kind"] == "uv_tool":
                 if not getattr(sys, "frozen", False) and not record.get("external_installer"):
@@ -995,6 +981,7 @@ async def _execute_source(home, record):
     except Timeout:
         raise RemoteError("update_blocked", "A daemon startup is in progress; the uv environment was not changed") from None
     was_running, attempted, clear_gate = False, False, False
+    snapshot = None
     try:
         blockers = _blockers(installation, await _daemon(home), skill_install.skill_status(claude))
         if blockers:
@@ -1017,7 +1004,7 @@ async def _execute_source(home, record):
         if was_running:
             await _source_daemon(home, record, prepared["cli_command"], plan["target_version"])
         doctor = await _source_verify(home, claude, prepared, plan["target_version"])
-        await asyncio.to_thread(_verify_references, home, snapshot)
+        await asyncio.to_thread(_verify_update_jobs, home, record, work, snapshot)
         await _release_manager(home)
         clear_gate = True
         dist._json(_directory(home) / "source-install.json", {
@@ -1028,7 +1015,7 @@ async def _execute_source(home, record):
             "updater_command": record["updater_command"]})
         _progress(home, record, "rolled_back" if plan["action"] == "rollback" else "succeeded",
                   version=plan["target_version"], daemon_restarted=was_running, doctor=doctor,
-                  retained_job_references=len(snapshot["job_references"]),
+                  retained_job_references=snapshot["job_reference_count"],
                   advice="Open a new Claude Code session to load the updated Skill; keep querying the original remote job IDs.")
     except BaseException as exc:
         external_change = isinstance(exc, RemoteError) and exc.code == "source_installation_changed"
@@ -1047,6 +1034,7 @@ async def _execute_source(home, record):
                 if was_running:
                     await _source_daemon(home, record, prepared["cli_command"], recovered_version)
                 await _source_verify(home, claude, prepared, recovered_version)
+                await asyncio.to_thread(_verify_update_jobs, home, record, work, snapshot)
                 await _release_manager(home)
                 clear_gate = True
                 record["recovery"] = {"state": "restored", "version": recovered_version, "database_restored": False}

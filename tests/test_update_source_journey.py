@@ -63,7 +63,6 @@ def source_journey(tmp_path, monkeypatch):
     monkeypatch.setattr(upd, "_source_verify", verify)
     monkeypatch.setattr(upd, "_release_manager", AsyncMock())
     monkeypatch.setattr(upd, "_preflight_process", AsyncMock(return_value={"state": "passed", "scope": "independent_process_creation"}))
-    monkeypatch.setattr(upd, "_database_snapshot", lambda *args: {"job_references": []})
     monkeypatch.setattr(upd.skill_install, "skill_status", lambda *args: {"installed": False, "integrity": "absent"})
     monkeypatch.setattr(source, "activate_source", activate)
     monkeypatch.setattr(source, "rollback_source", rollback)

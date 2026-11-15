@@ -779,6 +779,16 @@ async def test_real_ssh_console_input_takeover_expiry_and_explicit_handback(real
     assert "control_token" not in opened
     assert opened["controller"] == "developer:" + TAB
     assert (await client.get(open_receipt, headers=headers(client, tab=OTHER_TAB))).status == 404
+    locator = "console-open-" + hashlib.sha256(f"{TAB}\0open-1".encode()).hexdigest()[:40]
+    observed = await client.get("/ui/api/sessions/open/receipts/" + locator, headers=headers(client, tab=OTHER_TAB))
+    assert observed.status == 200
+    observed_result = (await observed.json())["result"]
+    assert observed_result["id"] == id and observed_result["open_request_id"] == locator
+    assert "controller" not in observed_result and "control_token" not in observed_result
+    assert manager.session_get(id)["controller"] == "developer:" + TAB
+    fake = "/ui/api/sessions/open/receipts/console-open-" + "0" * 40
+    manager.store.put({"id": fake.split("/")[-1], "kind": "exec", "session_id": id})
+    assert (await client.get(fake, headers=headers(client))).status == 404
     for _ in range(2):
         receipt = await client.get(open_receipt, headers=headers(client))
         assert (await receipt.json())["result"]["id"] == id

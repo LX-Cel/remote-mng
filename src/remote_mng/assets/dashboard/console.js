@@ -58,13 +58,28 @@
   let sessionOffset = 0;
   let sessionBusy = false;
   let sessionPollBusy = false;
-  let pendingInput = null;
+  const pendingInputs = new Map();
   const pendingPreparations = new Map();
   let prepareViewRevision = 0;
   let prepareReportSignature = "";
   let prepareReport = null;
   let heartbeatBusy = false;
   let pendingOpen = null;
+  // Recovery stores read-only locators, never the control identity, input or opening command.
+  const receiptStorageKey = "rmg.terminal.receipts";
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(receiptStorageKey) || "{}");
+    if (/^console-open-[a-f0-9]{40}$/.test(saved.open)) pendingOpen = {locator: saved.open};
+    const valid = value => typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(value);
+    for (const [sid, rid] of saved.inputs || []) if (valid(sid) && valid(rid)) pendingInputs.set(sid, rid);
+  } catch { /* Storage can be unavailable in a private browser context. */ }
+  function saveReceipts() {
+    try {
+      if (pendingInputs.size || pendingOpen) {
+        sessionStorage.setItem(receiptStorageKey, JSON.stringify({inputs: [...pendingInputs], open: pendingOpen?.locator}));
+      } else sessionStorage.removeItem(receiptStorageKey);
+    } catch { /* In-memory locators still work in this tab until it reloads. */ }
+  }
   let terminalOutput = null;
   let renderedDevices = "", renderedSessions = "", renderedTemplates = "";
   const pendingProfileTests = new Map();
@@ -1375,7 +1390,7 @@
     if (force !== true && !await discardDraft("设备配置")) return false;
     drafts.get("设备配置").baseline = null; closeChange(); $("device-editor-panel").hidden = true; clearDevicePasswords(); updateDraftStatus(); $("add-device").focus(); return true;
   };
-  $("logout").addEventListener("click", () => { navigationGeneration += 1; closePasswordEditor(); closeVaultDialog(false); closeDeviceEditor(true); closeChange(); $("credential-value").value = ""; $("session-input").value = ""; pendingInput = null; }, {capture: true});
+  $("logout").addEventListener("click", () => { navigationGeneration += 1; closePasswordEditor(); closeVaultDialog(false); closeDeviceEditor(true); closeChange(); $("credential-value").value = ""; $("session-input").value = ""; }, {capture: true});
   $("add-device").addEventListener("click", () => editDevice());
   $("close-device-editor").addEventListener("click", closeDeviceEditor);
   $("reset-device").addEventListener("click", closeDeviceEditor);
@@ -1856,15 +1871,18 @@
   async function sessionApi(path, body, keepalive = false) {
     return dashboard.api(path, body === undefined ? "GET" : "POST", body || {}, {"X-RMG-Controller": controllerId}, keepalive);
   }
-  const openingReceipt = (request) => sessionApi("sessions/open/requests/" + encodeURIComponent(request.request_id));
+  const openingReceipt = (request) => request.request_id ? sessionApi("sessions/open/requests/" + encodeURIComponent(request.request_id))
+    : sessionApi("sessions/open/receipts/" + encodeURIComponent(request.locator));
   function ownsSession(record = sessionRecord) {
     return Boolean(record && record.state === "open" && (record.controller === controllerName || record.controller === controllerId || record.control_state === "owned" && record.owned_by_requester === true));
   }
   function renderSessionList() {
     const list = $("session-list");
     const query = ($("session-search")?.value || "").trim().toLowerCase(), filter = $("session-state")?.value || "all";
-    const all = overview?.sessions || [];
-    const signature = stringify([all.map((item) => [item.id, item.target, item.state, item.state_label]), activeSession, query, filter]);
+    const recent = overview?.sessions || [];
+    const shown = new Set(recent.map(item => item.id));
+    const all = [...pendingInputs.keys()].filter(id => !shown.has(id)).map(id => ({id, state: "unknown"})).concat(recent);
+    const signature = stringify([all.map((item) => [item.id, item.target, item.state, item.state_label, pendingInputs.has(item.id)]), activeSession, query, filter]);
     if (signature === renderedSessions) return; renderedSessions = signature; list.replaceChildren();
     const sessions = all.filter((item) => (filter === "all" || filter === "open" && item.state === "open" || filter === "disconnected" && item.state !== "open") && [item.target, item.id, item.state_label].some((value) => String(value || "").toLowerCase().includes(query)));
     if ($("session-count")) $("session-count").textContent = `${sessions.length} / ${all.length} 个会话`;
@@ -1873,6 +1891,7 @@
       const button = actionButton("", () => selectSession(item.id), "task-row" + (activeSession === item.id ? " selected" : ""));
       button.setAttribute("aria-pressed", String(activeSession === item.id));
       button.append(node("strong", item.target || "终端会话"), node("p", sessionStatus(item), "small"), node("p", item.id, "small monospace"));
+      if (pendingInputs.has(item.id)) button.append(node("span", "输入待核实", "badge"));
       list.append(button);
     }
   }
@@ -1909,7 +1928,7 @@
   const preparationPath = (sid, rid) => "sessions/" + encodeURIComponent(sid) + "/preparations/" + encodeURIComponent(rid);
   async function selectSession(id) {
     if (activeSession !== id) {
-      abandonSession(); activeSession = id; sessionRecord = null; sessionOffset = 0; pendingInput = null;
+      abandonSession(); activeSession = id; sessionRecord = null; sessionOffset = 0;
       prepareViewRevision++; displayPreparation(null);
       $("prepare-status").textContent = "";
       terminalDisplay().reset(); $("session-input").value = ""; $("session-sensitive").checked = false; $("session-retry").hidden = true; message("session-feedback");
@@ -1918,6 +1937,7 @@
   }
   function renderSession() {
     const record = sessionRecord;
+    const pendingInput = pendingInputs.get(activeSession);
     const open = record?.state === "open";
     const owns = ownsSession(record);
     $("session-title").textContent = record ? `${record.target || "终端"} · 终端` : "终端输出";
@@ -1992,38 +2012,59 @@
     } catch (error) { message("session-feedback", errorText(error), true); await pollSession(); }
     finally { sessionBusy = false; renderSession(); }
   }
+  function renderOpening() {
+    const busy = $("session-open-submit").getAttribute("aria-busy") === "true";
+    $("session-open-submit").disabled = busy || Boolean(pendingOpen);
+    for (const id of ["session-open-retry", "session-open-forget"]) {
+      $(id).hidden = !pendingOpen;
+      $(id).disabled = busy;
+    }
+  }
   async function openSession(retry = false) {
     const submit = $("session-open-submit");
-    if (!retry && pendingOpen) return;
-    if (submit.getAttribute("aria-busy") === "true") return;
-    submit.disabled = true; submit.setAttribute("aria-busy", "true"); $("session-open-retry").disabled = true;
+    if (retry !== Boolean(pendingOpen) || !dashboard.hasToken() || submit.getAttribute("aria-busy") === "true") return;
+    const selected = activeSession, navigation = navigationGeneration;
+    submit.setAttribute("aria-busy", "true"); renderOpening();
     try {
+      let params;
       if (!retry) {
-        const params = {target: $("session-target").value, request_id: identifier()};
+        params = {target: $("session-target").value, request_id: identifier()};
         if (!params.target) throw new Error("请先在设备页面添加目标。");
         if ($("session-profile").value) params.profile = $("session-profile").value;
         if ($("session-command").value) params.command = $("session-command").value;
-        pendingOpen = params;
+        // Match the manager's open_request_key before dispatch. Even a lost first
+        // response then has a lookup key that cannot grant an input lease.
+        const key = new TextEncoder().encode(controllerId + "\0" + params.request_id);
+        const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", key));
+        if (!dashboard.hasToken() || navigation !== navigationGeneration) return;
+        const locator = "console-open-" + Array.from(hash.slice(0, 20), byte => byte.toString(16).padStart(2, "0")).join("");
+        pendingOpen = {request_id: params.request_id, locator};
+        saveReceipts();
       }
-      if (!pendingOpen) return;
-      const result = retry ? await openingReceipt(pendingOpen) : await sessionApi("sessions/open", pendingOpen);
+      const result = retry ? await openingReceipt(pendingOpen) : await sessionApi("sessions/open", params);
+      if (!dashboard.hasToken()) return;
       if (!result.id) {
         message("session-open-error", "连接结果未确认。请查询上次连接，不要重复打开。请求编号：" + (result.open_request_id || result.request_id), true);
         return;
       }
-      pendingOpen = null;
-      await dashboard.refreshOverview(); await selectSession(result.id); message("session-open-error");
+      pendingOpen = null; saveReceipts();
+      await dashboard.refreshOverview();
+      if (selected !== activeSession || navigation !== navigationGeneration || retry && activeSession && activeSession !== result.id) {
+        message("session-open-error", "已核对原连接，会话编号：" + result.id); return;
+      }
+      await selectSession(result.id); message("session-open-error");
       $("session-output").scrollIntoView({behavior: "smooth", block: "center"}); $("session-input").focus();
-    } catch (error) { message("session-open-error", errorText(error) + "\n点击“查询上次连接结果”，不要重复打开终端。", true); await dashboard.refreshOverview(); }
-    finally { submit.disabled = Boolean(pendingOpen); submit.removeAttribute("aria-busy"); $("session-open-retry").hidden = !pendingOpen; $("session-open-forget").hidden = !pendingOpen; $("session-open-retry").disabled = false; }
+    } catch (error) { message("session-open-error", errorText(error) + (pendingOpen ? "\n点击“查询上次连接结果”，不要重复打开终端。" : ""), true); await dashboard.refreshOverview(); }
+    finally { submit.removeAttribute("aria-busy"); renderOpening(); }
   }
-  $("session-open-form").addEventListener("submit", (event) => { event.preventDefault(); openSession(); });
+  renderOpening();
+  $("session-open-form").addEventListener("submit", (event) => { event.preventDefault(); return openSession(); });
   $("session-open-retry").addEventListener("click", () => openSession(true));
   $("session-open-forget").addEventListener("click", async () => {
     const request = pendingOpen;
     if (!request || $("session-open-submit").getAttribute("aria-busy") === "true" || !await confirmAction("结束查询不会取消已发出的连接或命令。请先检查会话列表，再决定是否新建连接。继续？")) return;
     if (pendingOpen !== request || $("session-open-submit").getAttribute("aria-busy") === "true" || !dashboard.hasToken()) return;
-    pendingOpen = null; $("session-open-submit").disabled = false; $("session-open-retry").hidden = true; $("session-open-forget").hidden = true;
+    pendingOpen = null; saveReceipts(); renderOpening();
     message("session-open-error", "已结束查询，原连接或命令不会因此取消。");
   });
   $("refresh-sessions").addEventListener("click", async () => { await dashboard.refreshOverview(); await pollSession(); });
@@ -2053,10 +2094,10 @@
     let rid = pendingPreparation(sid);
     const tools = ["mdbctl", "ipmitool"].filter(name => $("prepare-" + name).checked);
     if (mode === "prepare") {
-      if (rid || !tools.length || !ownsSession() || pendingInput || sessionRecord?.shell?.state !== "ready") return;
+      if (rid || !tools.length || !ownsSession() || pendingInputs.has(sid) || sessionRecord?.shell?.state !== "ready") return;
       rid = identifier(); keepPreparation(sid, rid);
     }
-    if (mode === "resume" && (!mayResumePreparation() || pendingInput)) return;
+    if (mode === "resume" && (!mayResumePreparation() || pendingInputs.has(sid))) return;
     if (!rid) return;
     const revision = ++prepareViewRevision;
     sessionBusy = true; renderSession(); displayPreparation(null);
@@ -2096,43 +2137,44 @@
   $("session-resize").addEventListener("click", () => performSession("resize", {cols: Number($("session-cols").value), rows: Number($("session-rows").value)}));
   async function sendInput(retry = false) {
     if (!activeSession || sessionBusy || !dashboard.hasToken() || (!retry && !ownsSession())) return;
+    const id = activeSession;
+    let rid = pendingInputs.get(id);
     let params;
     if (!retry) {
-      if (pendingInput) return;
+      if (rid) return;
       const data = $("session-input").value;
       if (!data && !$("session-newline").checked) return;
-      pendingInput = {id: activeSession, request_id: identifier()};
-      params = {data, newline: $("session-newline").checked, sensitive: $("session-sensitive").checked, request_id: pendingInput.request_id};
+      rid = identifier();
+      pendingInputs.set(id, rid); saveReceipts();
+      params = {data, newline: $("session-newline").checked, sensitive: $("session-sensitive").checked, request_id: rid};
+      $("session-input").value = ""; $("session-sensitive").checked = false;
     }
-    if (!pendingInput || pendingInput.id !== activeSession) return;
-    const request = pendingInput, id = request.id;
-    sessionBusy = true; renderSession();
+    if (!rid) return;
+    sessionBusy = true; renderSession(); renderSessionList();
     try {
       const path = "sessions/" + encodeURIComponent(id);
-      const result = retry ? await sessionApi(path + "/steps/" + encodeURIComponent(request.request_id)) : await sessionApi(path + "/write", params);
-      if (pendingInput !== request || !dashboard.hasToken()) return;
-      $("session-input").value = ""; $("session-sensitive").checked = false;
+      const result = retry ? await sessionApi(path + "/steps/" + encodeURIComponent(rid)) : await sessionApi(path + "/write", params);
+      if (activeSession !== id || pendingInputs.get(id) !== rid || !dashboard.hasToken()) return;
       if (result.written === true) {
-        pendingInput = null;
+        pendingInputs.delete(id); saveReceipts();
         sessionFeedback("已记录终端输入，请查看输出并核实执行结果。", result);
       } else {
-        sessionFeedback("已找到原请求，发送结果仍待核实。请求编号：" + request.request_id, result);
+        sessionFeedback("已找到原请求，发送结果仍待核实。请求编号：" + rid, result);
       }
       await pollSession();
     } catch (error) {
-      if (pendingInput !== request || !dashboard.hasToken()) return;
-      message("session-feedback", errorText(error) + "\n结果未确认。请查询原请求：" + request.request_id, true);
-      $("session-input").value = "";
-    } finally { sessionBusy = false; renderSession(); }
+      if (activeSession !== id || pendingInputs.get(id) !== rid || !dashboard.hasToken()) return;
+      message("session-feedback", errorText(error) + "\n结果未确认。请查询原请求：" + rid, true);
+    } finally { sessionBusy = false; renderSession(); renderSessionList(); }
   }
   $("session-input-form").addEventListener("submit", (event) => { event.preventDefault(); sendInput(); });
   $("session-input").addEventListener("keydown", (event) => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.isComposing) { event.preventDefault(); sendInput(); } });
   $("session-retry").addEventListener("click", () => sendInput(true));
   $("session-input-forget").addEventListener("click", async () => {
-    const request = pendingInput;
-    if (!request || sessionBusy || !await confirmAction("请先核对终端输出。结束查询不会取消原输入。确认结束查询？")) return;
-    if (pendingInput !== request || sessionBusy || !dashboard.hasToken()) return;
-    pendingInput = null; renderSession(); message("session-feedback", "已结束查询。原请求编号：" + request.request_id);
+    const id = activeSession, rid = pendingInputs.get(id);
+    if (!rid || sessionBusy || !await confirmAction("请先核对终端输出。结束查询不会取消原输入。确认结束查询？")) return;
+    if (activeSession !== id || pendingInputs.get(id) !== rid || sessionBusy || !dashboard.hasToken()) return;
+    pendingInputs.delete(id); saveReceipts(); renderSession(); renderSessionList(); message("session-feedback", "已结束查询。原请求编号：" + rid);
   });
   function abandonSession() {
     if (!activeSession || !ownsSession()) return;

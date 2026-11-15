@@ -22,8 +22,9 @@
   const api = (path, method = 'GET', body = {}) => dashboard.api('testing/' + path, method, body);
   let config = {devices: {}, definitions: {}, settings: {}};
   let revision = null, admin = {targets: [], profiles: []}, catalog = {devices: []};
-  let selected = null, selectedRecord = null, runs = [], offset = 0, generation = 0;
-  let refreshBusy = false, referencesPending = false, logBusy = false, logView = null, loaded = false;
+  let selected = null, displayedRun = null, runs = [], offset = 0, generation = 0, detailRequest = 0;
+  let resolvingRun = null;
+  let refreshBusy = false, referencesPending = false, logGeneration = null, logView = null, loaded = false;
   let definitionOriginal = {}, editingName = null, definitionBase = null, parameterRows = [], metricRows = [];
   let runFields = [], pendingRun = null, pendingChange = null, replayDefinition = null, pendingCleanup = null;
   let requestInDoubt = false, previewGeneration = 0, configGeneration = 0, acceptedRunId = null;
@@ -60,15 +61,15 @@
     $('testing-message').setAttribute('role', error ? 'alert' : 'status');
   }
   function errorMessage(error) {
-    const messages = {config_conflict: '配置已在另一个入口更新。刷新后重新检查变更。', test_resource_busy: '设备资源仍被占用，请先查看当前测试。', test_unverified: '这项测试尚未验证，不能自动执行。', test_unknown: '原测试结果仍不确定，请先核实，不要重新提交。', credential_missing: '管理器缺少登录信息，请在设备连接中补填。'};
+    const messages = {config_conflict: '配置已在另一个入口更新。刷新后重新检查变更。', test_resource_busy: '设备资源仍被占用，请先查看当前测试。', test_state_changed: '测试状态已改变。刷新并核对当前记录后再操作。', test_unverified: '这项测试尚未验证，不能自动执行。', test_unknown: '原测试结果仍不确定，请先核实，不要重新提交。', credential_missing: '管理器缺少登录信息，请在设备连接中补填。'};
     return messages[error.code] || error.message || String(error);
   }
-  async function busy(button, callback) {
+  async function busy(button, callback, relevant = () => true) {
     if (button?.disabled) return;
     if (button) { button.disabled = true; button.setAttribute('aria-busy', 'true'); }
     try { await callback(); }
-    catch (error) { message(errorMessage(error), true); }
-    finally { if (button) { button.disabled = button.id === 'test-preflight' && requestInDoubt; button.removeAttribute('aria-busy'); } }
+    catch (error) { if (relevant()) message(errorMessage(error), true); }
+    finally { if (button && relevant()) { button.disabled = button.id === 'test-preflight' && requestInDoubt; button.removeAttribute('aria-busy'); } }
   }
   const button = (label, callback, css = 'quiet') => {
     const item = text('button', label, css); item.type = 'button';
@@ -237,8 +238,41 @@
     }
     if (!visible.length) root.append(text('p', runs.length ? '没有匹配的记录。清除搜索或切换状态试试。' : '还没有测试记录。选择上方的设备与测试，检查参数后运行。', 'empty'));
   }
+  function resetRunControls() {
+    for (const control of displayedRun?.busyControls || []) {
+      control.disabled = false; control.removeAttribute('aria-busy');
+    }
+    resolvingRun = null;
+    $('test-resolve-form').hidden = true;
+    $('test-resolve-note').value = '';
+    $('test-resolve-confirm').checked = false;
+    pendingCleanup = null;
+    $('test-cleanup-preview').hidden = true;
+  }
+  function hideDetail() {
+    resetRunControls();
+    displayedRun = null;
+    $('test-run-detail').hidden = true;
+  }
+  function isDisplayed(view) {
+    return Boolean(view && view === displayedRun && dashboard.hasToken());
+  }
+  async function runAction(control, callback) {
+    const view = displayedRun;
+    if (!isDisplayed(view) || control?.hidden || control?.disabled) return;
+    if (control) view.busyControls.add(control);
+    try { await busy(control, () => callback(view), () => isDisplayed(view)); }
+    finally { view.busyControls.delete(control); }
+  }
   function renderDetail(record) {
-    selectedRecord = record; $('test-run-detail').hidden = false;
+    // A poll with the same action state preserves an in-progress confirmation.
+    // Leaving the selection or changing its state invalidates every captured view.
+    if (!displayedRun || displayedRun.record.state !== record.state ||
+        Boolean(displayedRun.record.archive_cleaned) !== Boolean(record.archive_cleaned)) {
+      resetRunControls();
+      displayedRun = {path: 'runs/' + encodeURIComponent(record.id), record, busyControls: new Set()};
+    } else { displayedRun.record = record; }
+    $('test-run-detail').hidden = false;
     if (record.id === acceptedRunId) { showResult($('test-run-preview'), record, '已提交'); progress(3); }
     $('test-detail-title').textContent = record.test || record.test_name || record.definition_name || '测试详情';
     $('test-detail-subtitle').textContent = record.target + ' · ' + record.id;
@@ -254,7 +288,7 @@
     $('test-resolve').hidden = record.state !== 'needs_attention';
     $('test-terminal').hidden = !record.session_id;
     $('test-cleanup').hidden = Boolean(record.archive_cleaned || record.resource_held || !['completed', 'cancelled', 'rejected'].includes(record.state));
-    $('test-export').disabled = Boolean(record.archive_cleaned);
+    $('test-export').disabled = Boolean(record.archive_cleaned) || displayedRun.busyControls.has($('test-export'));
     if (record.archive_cleaned) { displayLog().reset('[归档已按明确操作清理。任务结果、请求编号和审计仍保留。]'); $('test-log-note').textContent = '归档已清理，不能再读取完整日志。'; }
     const evidence = $('test-evidence'); evidence.replaceChildren();
     const values = record.evidence || record.result?.evidence || [];
@@ -291,25 +325,46 @@
   }
   function displayLog() { if (!logView) logView = globalThis.RmgTerminalText.createView($('test-log-output')); return logView; }
   async function selectRun(id) {
-    if (selected !== id) { selected = id; selectedRecord = null; offset = 0; generation += 1; displayLog().reset(); $('test-resolve-form').hidden = true; pendingCleanup = null; $('test-cleanup-preview').hidden = true; }
-    renderRuns(); const current = generation;
-    const [record, report] = await Promise.all([api('runs/' + encodeURIComponent(id)), api('runs/' + encodeURIComponent(id) + '/report')]);
-    if (current !== generation || selected !== id) return;
-    renderDetail(record); renderReport(report); await loadLogs();
+    if (selected !== id) {
+      selected = id; generation++; offset = 0;
+      hideDetail(); displayLog().reset(); $('test-log-note').textContent = '';
+    }
+    renderRuns();
+    await loadDetail(id, true);
+  }
+  async function loadDetail(id, withLogs) {
+    const serial = ++detailRequest, path = 'runs/' + encodeURIComponent(id);
+    const current = () => serial === detailRequest && selected === id && dashboard.hasToken();
+    try {
+      const [record, report] = await Promise.all([api(path), api(path + '/report')]);
+      if (!current()) return;
+      if (record.id !== id || (report.id && report.id !== id)) throw Error('收到的测试记录与选择不一致。请刷新重试。');
+      renderDetail(record); renderReport(report);
+    } catch (error) {
+      if (!current()) return;
+      hideDetail(); throw error;
+    }
+    if (withLogs) await loadLogs();
   }
   async function loadLogs() {
-    if (!selected || logBusy || selectedRecord?.archive_cleaned) return;
-    const id = selected, current = generation; logBusy = true;
+    if (!isDisplayed(displayedRun) || logGeneration === generation || displayedRun.record.archive_cleaned) return;
+    const id = selected, current = generation;
+    const relevant = () => generation === current && isDisplayed(displayedRun) && !displayedRun.record.archive_cleaned;
+    logGeneration = current;
     try {
       const value = await api(`runs/${encodeURIComponent(id)}/logs?offset=${offset}&limit=65536`);
-      if (current !== generation || id !== selected) return;
+      if (!relevant()) return;
       if (value.gap) displayLog().breakStream('[日志存在缺口，请检查归档完整性。]');
       displayLog().write(value.data || ''); offset = value.next_offset ?? offset;
       $('test-load-log').textContent = value.eof ? '检查新输出' : '读取下一页';
       $('test-log-note').textContent = value.log_incomplete ? '日志不完整，请结合设备状态核实结果。' : value.eof ? '已显示当前收到的输出。' : '还有较早输出可读取。';
       $('test-log-note').title = '读取位置：' + offset + ' 字节。网页保留最近 600000 个字符；完整记录请下载报告或证据包。';
       if ($('test-follow-log').checked) $('test-log-output').scrollTop = $('test-log-output').scrollHeight;
-    } finally { logBusy = false; if (current !== generation && selected) queueMicrotask(() => loadLogs().catch((error) => message(errorMessage(error), true))); }
+    } catch (error) {
+      if (relevant()) throw error;
+    } finally {
+      if (logGeneration === current) logGeneration = null;
+    }
   }
   async function refresh(reloadConfig = false, reloadReferences = false) {
     if (reloadReferences) referencesPending = true;
@@ -329,7 +384,7 @@
       const values = await Promise.all([api('runs?limit=100'), api('catalog')]);
       runs = values[0].runs || []; catalog = values[1]; renderRuns();
       renderDevices(loadConfig);
-      if (selected) { const id = selected, current = generation; const [record, report] = await Promise.all([api('runs/' + encodeURIComponent(id)), api('runs/' + encodeURIComponent(id) + '/report')]); if (current === generation) { renderDetail(record); renderReport(report); } if ($('test-follow-log').checked) await loadLogs(); }
+      if (selected) await loadDetail(selected, $('test-follow-log').checked);
     } catch (error) { message(errorMessage(error), true); }
     finally { refreshBusy = false; if (referencesPending && dashboard.hasToken()) queueMicrotask(() => refresh()); }
   }
@@ -432,7 +487,8 @@
       if (!value.id) throw Error('没有收到测试编号。');
       requestInDoubt = false; pendingRun = null; acceptedRunId = value.id; lockRun(false);
       showResult($('test-run-preview'), value, '已提交'); message('测试已提交，运行编号：' + value.id);
-      await selectRun(value.id); await refresh(); $('test-run-detail').scrollIntoView({behavior: 'smooth', block: 'start'});
+      await selectRun(value.id); await refresh();
+      if (displayedRun?.record.id === value.id) $('test-run-detail').scrollIntoView({behavior: 'smooth', block: 'start'});
     } catch (error) {
       if (current !== previewGeneration) return;
       if (pendingRun) { $('test-submit-retry').hidden = false; $('test-submit-dismiss').hidden = false; message(errorMessage(error) + ' 提交结果未确认。请查询原请求：' + pendingRun.request_id, true); }
@@ -449,6 +505,7 @@
     try {
       if (!await showTab('run')) return;
       await selectRun(event.detail.id);
+      if (displayedRun?.record.id !== event.detail.id) return;
       $('test-run-detail').scrollIntoView({behavior: 'smooth', block: 'start'});
       $('test-run-detail').tabIndex = -1; $('test-run-detail').focus({preventScroll: true});
     } catch (error) { message(errorMessage(error), true); }
@@ -475,18 +532,70 @@
   $('test-submit-retry').textContent = '查询本次提交';
   $('test-submit-retry').addEventListener('click', () => busy($('test-submit-retry'), () => submitRun(true)));
   $('test-submit-dismiss').addEventListener('click', async () => { const request = pendingRun; if (!request || submitting || !await confirmAction('结束查询不会取消已提交的测试。请先按请求编号核对记录，避免重复执行。继续？')) return; if (pendingRun !== request || submitting || !dashboard.hasToken()) return; requestInDoubt = false; lockRun(false); invalidatePreview(); $('test-submit-dismiss').hidden = true; });
-  $('test-load-log').addEventListener('click', () => busy($('test-load-log'), loadLogs));
-  $('test-cancel').addEventListener('click', () => busy($('test-cancel'), async () => { const record = selectedRecord; if (!record || !await confirmAction(record.state === 'queued' ? '取消这个尚未开始的排队测试？' : '向设备请求取消？只有设备确认结束后才能解除占用。')) return; if (selected !== record.id || selectedRecord?.state !== record.state || !dashboard.hasToken()) return; if (!cancelRequests.has(record.id)) cancelRequests.set(record.id, identifier()); await api(`runs/${encodeURIComponent(record.id)}/cancel`, 'POST', {request_id: cancelRequests.get(record.id)}); await refresh(); }));
-  $('test-reconcile').addEventListener('click', () => busy($('test-reconcile'), async () => { if (!selected) return; await api(`runs/${encodeURIComponent(selected)}/reconcile`, 'POST'); await refresh(); }));
-  $('test-terminal').addEventListener('click', () => { if (selectedRecord?.session_id) document.dispatchEvent(new CustomEvent('rmg:select-session', {detail: {id: selectedRecord.session_id}})); });
-  $('test-resolve').addEventListener('click', () => { $('test-resolve-form').hidden = false; $('test-resolve-confirm').checked = false; $('test-resolve-note').value = ''; });
-  $('test-resolve-dismiss').addEventListener('click', () => { $('test-resolve-form').hidden = true; });
-  $('test-resolve-form').addEventListener('submit', (event) => { event.preventDefault(); const id = selected; if (!$('test-resolve-confirm').checked || !id) return; busy(event.submitter, async () => { await api(`runs/${encodeURIComponent(id)}/resolve`, 'POST', {note: $('test-resolve-note').value.trim(), confirm: true}); $('test-resolve-form').hidden = true; message('已解除占用，测试结论保持不变。队列已暂停时，请到“设备与规则”恢复。'); await refresh(); }); });
-  for (const format of ['json', 'junit']) $('test-report-' + format).addEventListener('click', () => busy($('test-report-' + format), async () => { if (!selected) return; const id = selected; const report = await api(`runs/${encodeURIComponent(id)}/report?format=${format}`); const value = format === 'junit' ? (typeof report === 'string' ? report : report.content || report.xml || JSON.stringify(report)) : JSON.stringify(report, null, 2); download(id + (format === 'junit' ? '.xml' : '.json'), value, format === 'junit' ? 'application/xml' : 'application/json'); }));
-  $('test-export').addEventListener('click', () => busy($('test-export'), async () => { const id = selected, current = generation; if (!id) return; const includeRaw = $('test-export-raw').checked; if (includeRaw && !await confirmAction('原始流可能包含设备敏感数据，且不保证识别所有未知秘密。确认将受限原始流一起导出到本机？')) return; if (selected !== id || current !== generation || !dashboard.hasToken()) return; const blob = await dashboard.download(`testing/runs/${encodeURIComponent(id)}/export`, {include_raw: includeRaw, confirm_raw: includeRaw}); download(id + '-evidence.zip', blob, 'application/zip'); }));
-  $('test-cleanup').addEventListener('click', () => busy($('test-cleanup'), async () => { const id = selected; if (!id) return; const value = await api(`runs/${encodeURIComponent(id)}/cleanup`, 'POST', {dry_run: true}); if (selected !== id) return; pendingCleanup = {id, plan: value.expected_plan || value.plan}; $('test-cleanup-summary').textContent = `将清理本任务的 ${value.files?.length || 0} 个归档文件，共 ${value.bytes || 0} 字节。`; $('test-cleanup-preview').hidden = false; }));
+  $('test-load-log').addEventListener('click', () => runAction($('test-load-log'), loadLogs));
+  $('test-cancel').addEventListener('click', () => runAction($('test-cancel'), async view => {
+    const {id, state} = view.record;
+    if (!await confirmAction(state === 'queued' ? '取消这个尚未开始的排队测试？' : '向设备请求取消？只有设备确认结束后才能解除占用。') || !isDisplayed(view)) return;
+    if (!cancelRequests.has(id)) cancelRequests.set(id, identifier());
+    await api(view.path + '/cancel', 'POST', {request_id: cancelRequests.get(id), expected_state: state});
+    if (isDisplayed(view)) await refresh();
+  }));
+  $('test-reconcile').addEventListener('click', () => runAction($('test-reconcile'), async view => {
+    await api(view.path + '/reconcile', 'POST', {expected_state: view.record.state});
+    if (isDisplayed(view)) await refresh();
+  }));
+  $('test-terminal').addEventListener('click', () => {
+    if (isDisplayed(displayedRun) && displayedRun.record.session_id) document.dispatchEvent(new CustomEvent('rmg:select-session', {detail: {id: displayedRun.record.session_id}}));
+  });
+  $('test-resolve').addEventListener('click', () => {
+    if (!isDisplayed(displayedRun) || displayedRun.record.state !== 'needs_attention') return;
+    resolvingRun = displayedRun;
+    $('test-resolve-form').hidden = false; $('test-resolve-confirm').checked = false; $('test-resolve-note').value = '';
+  });
+  $('test-resolve-dismiss').addEventListener('click', () => { resolvingRun = null; $('test-resolve-form').hidden = true; });
+  $('test-resolve-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const view = resolvingRun;
+    if (!isDisplayed(view) || !$('test-resolve-confirm').checked) return;
+    return runAction(event.submitter, async () => {
+      await api(view.path + '/resolve', 'POST', {note: $('test-resolve-note').value.trim(), confirm: true, expected_state: view.record.state});
+      if (!isDisplayed(view)) return;
+      resolvingRun = null; $('test-resolve-form').hidden = true;
+      message('已解除占用，测试结论保持不变。队列已暂停时，请到“设备与规则”恢复。');
+      await refresh();
+    });
+  });
+  for (const format of ['json', 'junit']) {
+    const control = $('test-report-' + format);
+    control.addEventListener('click', () => runAction(control, async view => {
+      const report = await api(view.path + '/report?format=' + format);
+      if (!isDisplayed(view)) return;
+      const value = format === 'junit' ? (typeof report === 'string' ? report : report.content || report.xml || JSON.stringify(report)) : JSON.stringify(report, null, 2);
+      download(view.record.id + (format === 'junit' ? '.xml' : '.json'), value, format === 'junit' ? 'application/xml' : 'application/json');
+    }));
+  }
+  $('test-export').addEventListener('click', () => runAction($('test-export'), async view => {
+    if (view.record.archive_cleaned) return;
+    const includeRaw = $('test-export-raw').checked;
+    if (includeRaw && !await confirmAction('原始流可能包含设备敏感数据，且不保证识别所有未知秘密。确认将受限原始流一起导出到本机？')) return;
+    if (!isDisplayed(view) || view.record.archive_cleaned) return;
+    const blob = await dashboard.download('testing/' + view.path + '/export', {include_raw: includeRaw, confirm_raw: includeRaw});
+    if (isDisplayed(view)) download(view.record.id + '-evidence.zip', blob, 'application/zip');
+  }));
+  $('test-cleanup').addEventListener('click', () => runAction($('test-cleanup'), async view => {
+    const value = await api(view.path + '/cleanup', 'POST', {dry_run: true, expected_state: view.record.state});
+    if (!isDisplayed(view) || view.record.archive_cleaned) return;
+    pendingCleanup = {view, plan: value.expected_plan || value.plan};
+    $('test-cleanup-summary').textContent = `将清理本任务的 ${value.files?.length || 0} 个归档文件，共 ${value.bytes || 0} 字节。`;
+    $('test-cleanup-preview').hidden = false;
+  }));
   $('test-cleanup-dismiss').addEventListener('click', () => { pendingCleanup = null; $('test-cleanup-preview').hidden = true; });
-  $('test-cleanup-apply').addEventListener('click', () => busy($('test-cleanup-apply'), async () => { if (!pendingCleanup || selected !== pendingCleanup.id) return; await api(`runs/${encodeURIComponent(pendingCleanup.id)}/cleanup`, 'POST', {dry_run: false, expected_plan: pendingCleanup.plan}); pendingCleanup = null; $('test-cleanup-preview').hidden = true; await refresh(); }));
+  $('test-cleanup-apply').addEventListener('click', () => runAction($('test-cleanup-apply'), async view => {
+    if (pendingCleanup?.view !== view || view.record.archive_cleaned) return;
+    await api(view.path + '/cleanup', 'POST', {dry_run: false, expected_plan: pendingCleanup.plan, expected_state: view.record.state});
+    if (!isDisplayed(view)) return;
+    pendingCleanup = null; $('test-cleanup-preview').hidden = true; await refresh();
+  }));
   $('test-add-definition').addEventListener('click', () => editDefinition()); $('test-close-definition').addEventListener('click', async () => { if (await discardForm('test-definition-form')) $('test-definition-editor').hidden = true; });
   $('test-add-parameter').addEventListener('click', () => { parameterRow(); markDirty('test-definition-form'); });
   $('test-add-metric').addEventListener('click', () => { metricRow(); markDirty('test-definition-form'); });
@@ -516,7 +625,7 @@
   $('test-config-export').addEventListener('click', () => download('remote-mng-tests.json', JSON.stringify(config, null, 2)));
   $('test-config-import').addEventListener('click', () => $('test-config-file').click());
   $('test-config-file').addEventListener('change', () => busy($('test-config-import'), async () => { const file = $('test-config-file').files[0]; $('test-config-file').value = ''; if (!file) return; if (file.size > 250000) throw Error('测试配置文件最大 250 KB。'); await previewConfig(JSON.parse(await file.text()), '导入测试配置', revision); }));
-  $('logout').addEventListener('click', () => { tabGeneration += 1; previewGeneration += 1; configGeneration += 1; referencesPending = false; pendingRun = pendingChange = replayDefinition = null; requestInDoubt = false; lockRun(false); $('test-replay-text').value = ''; $('test-resolve-note').value = ''; $('test-change-dialog').close(); }, {capture: true});
+  $('logout').addEventListener('click', () => { tabGeneration += 1; previewGeneration += 1; configGeneration += 1; referencesPending = false; selected = null; generation++; hideDetail(); pendingRun = pendingChange = replayDefinition = null; requestInDoubt = false; lockRun(false); $('test-replay-text').value = ''; $('test-resolve-note').value = ''; $('test-change-dialog').close(); }, {capture: true});
   progress();
   if (document.querySelector('[data-page="testing"]')?.hidden === false && window.location) refresh();
   setInterval(() => { const page = document.querySelector('[data-page="testing"]'); if (page && !page.hidden && loaded) refresh(); }, 3000);

@@ -84,7 +84,7 @@ def _digest(path):
     return result.hexdigest()
 
 
-def _json(path, data):
+def _json(path, data, *, max_bytes=None):
     _safe_path(path)
     temporary = path.with_name(f".{path.name}-{uuid.uuid4().hex}.tmp")
     try:
@@ -92,6 +92,8 @@ def _json(path, data):
             json.dump(data, out, indent=2, ensure_ascii=False)
             out.write("\n")
             out.flush()
+            if max_bytes is not None and out.tell() > max_bytes:
+                raise RemoteError("invalid_update_record", "Update metadata exceeded the local receipt size limit")
             os.fsync(out.fileno())
         temporary.chmod(0o600)
         os.replace(temporary, path)

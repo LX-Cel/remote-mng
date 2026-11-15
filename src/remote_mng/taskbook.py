@@ -447,8 +447,10 @@ class TaskBook:
                 elif params.get("request_id") and hasattr(self.manager, "step_record_id"):
                     resource["operation_id"] = self.manager.step_record_id(id, params["request_id"])
             return resource
-        if method in {"exec.start", "transfer.start"} and result.get("id"):
-            return {"kind": "operation", "id": result["id"], "target": target}
+        if method in {"exec.start", "transfer.start"}:
+            operation_id = result.get("id") or result.get("operation_id")
+            if operation_id:
+                return {"kind": "operation", "id": operation_id, "target": target}
         return None
 
     async def invoke(self, task_id, method, params, request_id, label=None):

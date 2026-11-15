@@ -329,20 +329,28 @@ def install_console_api(app, manager):
     def open_request_key(identity, request_id):
         return "console-open-" + hashlib.sha256(f"{identity}\0{request_id}".encode()).hexdigest()[:40]
 
-    def open_result(record):
+    def open_result(record, *, include_session=True):
         if record.get("error"):
             error = record["error"]
             raise RemoteError(error["code"], error["message"], error.get("details", {}))
         receipt = {"request_id": record["request_id"], "open_request_id": record["id"],
                    "request_state": record.get("state", "unknown")}
         if record.get("session_id"):
-            return {**manager.session_get(record["session_id"]), **receipt, "outcome": "existing_session"}
+            session = manager.session_get(record["session_id"]) if include_session else {"id": record["session_id"]}
+            return {**session, **receipt, "outcome": "existing_session"}
         return {**receipt, "state": "unknown", "outcome": "unknown",
                 "advice": "Inspect existing sessions before opening a new request; this request was not replayed"}
 
     async def open_receipt(request):
         if request.query:
             raise RemoteError("invalid_params", "Opening receipt lookup does not accept query parameters")
+        if locator := request.match_info.get("locator"):
+            if not re.fullmatch(r"console-open-[a-f0-9]{40}", locator):
+                raise RemoteError("not_found", "Opening receipt not found")
+            record = manager.store.get(locator)
+            if record.get("kind") != "console_open_request":
+                raise RemoteError("not_found", "Opening receipt not found")
+            return response(open_result(record, include_session=False))
         request_id = _name(request.match_info["request_id"], task=True)
         return response(open_result(manager.store.get(open_request_key(controller(request), request_id))))
 
@@ -549,6 +557,7 @@ def install_console_api(app, manager):
     app.router.add_post("/ui/api/targets/{name}/helper/storage/{action:install}", helper_storage)
     app.router.add_get("/ui/api/sessions/{id}", session_get)
     app.router.add_get("/ui/api/sessions/open/requests/{request_id}", open_receipt)
+    app.router.add_get("/ui/api/sessions/open/receipts/{locator}", open_receipt)
     app.router.add_get("/ui/api/sessions/{id}/steps/{request_id}", input_receipt)
     app.router.add_get("/ui/api/sessions/{id}/preparations/{request_id}", prepare_receipt)
     app.router.add_post("/ui/api/sessions/open", open_session)
