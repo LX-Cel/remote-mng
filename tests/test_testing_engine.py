@@ -1,6 +1,8 @@
 """Interactive tests exercise the shared manager and actual single-reader pump."""
 import asyncio
 import copy
+import json
+import sqlite3
 
 import pytest
 
@@ -125,7 +127,17 @@ async def test_serial_runs_reuse_session_and_produce_verified_evidence(lab):
 
 async def test_duplicate_submission_and_conflict(lab):
     manager, terminals = lab
+    with pytest.raises(RemoteError) as missing:
+        manager.testing.get_request("board", "repeat")
+    assert missing.value.code == "not_found"
+    assert manager.testing.list()["runs"] == [] and not terminals
     one = manager.testing.submit("board", "smoke", {}, "repeat")
+    with pytest.raises(RemoteError) as wrong_target:
+        manager.testing.get_request("alias", "repeat")
+    assert wrong_target.value.code == "not_found"
+    for _ in range(2):
+        assert manager.testing.get_request("board", "repeat")["id"] == one["id"]
+    assert len(manager.testing.list()["runs"]) == 1
     two = manager.testing.submit("board", "smoke", {}, "repeat")
     assert one["id"] == two["id"]
     with pytest.raises(RemoteError, match="different"):
@@ -209,6 +221,7 @@ async def test_restart_preserves_history_claims_and_does_not_replay(lab):
     replacement = type(manager.testing)(manager)
     run = replacement.get(result["id"])
     assert run["state"] == "needs_attention" and run["resource_held"]
+    assert replacement.get_request("board", "restart") == run
     assert replacement.submit("board", "smoke", {"outcome": "SILENT"}, "restart")["id"] == result["id"]
     assert sum(line.startswith("TI ") for line in terminals[0].writes) == 1
     assert "BEGIN" in replacement.logs(result["id"])["data"]
@@ -355,12 +368,17 @@ async def test_impossible_archive_budget_never_sends_a_test(lab):
     assert not terminals
 
 
-async def test_restart_between_local_claim_and_dispatch_can_resume_unsent_queue(lab):
+@pytest.mark.parametrize("saved_flag", [False, True])
+async def test_restart_between_local_claim_and_dispatch_can_resume_unsent_queue(lab, saved_flag):
     manager, terminals = lab
     manager.testing.pause("board")
     result = manager.testing.submit("board", "smoke", {}, "claimed-not-dispatched")
     record = manager.testing._get(result["id"])
-    assert manager.testing._claims(record)
+    record["resource_held"] = saved_flag
+    with manager.testing.db:
+        manager.testing.db.executemany("INSERT INTO testing_claims VALUES (?,?)",
+                                       [(key, record["id"]) for key in record["resources"]])
+        manager.testing.db.execute("UPDATE testing_runs SET data=? WHERE id=?", (json.dumps(record), record["id"]))
     await manager.testing.close()
     replacement = type(manager.testing)(manager)
     manager.testing = replacement
@@ -369,6 +387,164 @@ async def test_restart_between_local_claim_and_dispatch_can_resume_unsent_queue(
     done = await wait_state(manager, result["id"], {"completed"})
     assert done["verdict"] == "pass"
     assert sum(line.startswith("TI ") for line in terminals[0].writes) == 1
+
+
+async def test_failed_run_update_rolls_back_claim_and_release(lab):
+    manager, terminals = lab
+    engine = manager.testing
+    engine.pause("board")
+    run = engine._get(engine.submit("board", "smoke", {}, "atomic")["id"])
+
+    def fail_write():
+        engine.db.execute("""CREATE TEMP TRIGGER fail_projection BEFORE INSERT ON records
+                             WHEN NEW.kind='test_run' BEGIN SELECT RAISE(ABORT,'projection fault'); END""")
+
+    fail_write()
+    with pytest.raises(sqlite3.IntegrityError, match="projection fault"):
+        engine._start(run)
+    assert engine._conflicts(run["resources"]) == []
+    assert engine.get(run["id"])["state"] == manager.store.get(run["id"])["state"] == "queued"
+    engine.db.execute("DROP TRIGGER fail_projection")
+    run = engine._get(run["id"])
+    assert engine._start(run)
+    engine._change(run, "needs_attention", "connection_lost", verdict="unknown")
+    fail_write()
+    with pytest.raises(sqlite3.IntegrityError, match="projection fault"):
+        engine.resolve(run["id"], "operator checked the board", confirm=True)
+    assert engine.get(run["id"])["state"] == manager.store.get(run["id"])["state"] == "needs_attention"
+    assert engine._conflicts(run["resources"]) == [run["id"]]
+    assert not terminals
+
+
+async def test_manual_resolution_commits_pause_with_release_and_requires_resume_after_restart(lab):
+    manager, terminals = lab
+    engine = manager.testing
+    run = engine._get(engine.submit("board", "smoke", {}, "resolve-pause")["id"])
+    assert engine._start(run)
+    engine._change(run, "needs_attention", "connection_lost", verdict="unknown")
+    prior_run = engine._get(run["id"])
+    prior_record = manager.store.get(run["id"])
+    def events():
+        return engine.db.execute("SELECT data FROM testing_events WHERE run_id=? ORDER BY seq", (run["id"],)).fetchall()
+    prior_events = events()
+    engine.db.execute("""CREATE TEMP TRIGGER refuse_pause BEFORE INSERT ON testing_controls
+                         BEGIN SELECT RAISE(ABORT, 'pause fault'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="pause fault"):
+        engine.resolve(run["id"], "operator verified idle", confirm=True)
+    assert engine._get(run["id"]) == prior_run and manager.store.get(run["id"]) == prior_record
+    assert engine._conflicts(run["resources"]) == [run["id"]]
+    assert events() == prior_events
+    assert engine._control("board") == {"paused": False, "reason": None}
+
+    engine.db.execute("DROP TRIGGER refuse_pause")
+    resolved = engine.resolve(run["id"], "operator verified idle", confirm=True)
+    assert resolved["state"] == "completed" and resolved["verdict"] == "unknown"
+    assert len(events()) == len(prior_events) + 1
+    await engine.close()
+    engine = manager.testing = type(engine)(manager)
+    assert engine.get(run["id"])["control"] == {"paused": True, "reason": "resolution_requires_resume"}
+    assert not engine._conflicts(run["resources"])
+    queued = engine.submit("board", "smoke", {}, "after-resolution")
+    await engine.scheduler
+    assert engine.get(queued["id"])["state"] == "queued" and not terminals
+    engine.resume("board")
+    assert (await wait_state(manager, queued["id"], {"completed"}))["verdict"] == "pass"
+    assert sum(line.startswith("TI ") for terminal in terminals for line in terminal.writes) == 1
+
+
+async def test_restart_repairs_only_missing_or_stale_history_using_the_original_device(lab):
+    manager, terminals = lab
+    engine = manager.testing
+    engine.pause("board")
+    original_generation = manager.lifecycle.current("board")
+    pending = {}
+    for name in ("missing", "cancelled", "healthy"):
+        accepted = engine.submit("board", "smoke", {}, name)
+        pending[name] = engine._get(accepted["id"])
+        await engine.cancel(accepted["id"], "cancel-" + name)
+    await engine.close()
+    manager.config.put("board", {"host": "127.0.0.2", "port": 2222})
+    new_generation = manager.lifecycle.current("board")
+    assert new_generation != original_generation
+    queued, cancelled, healthy = (pending[name] for name in ("missing", "cancelled", "healthy"))
+    stale = manager.store.get(cancelled["id"])
+    stale.update(state="queued", status="queued", reason=None, target_generation=new_generation)
+    with engine.db:
+        engine.db.execute("UPDATE testing_runs SET data=? WHERE id=?", (json.dumps(queued), queued["id"]))
+        engine.db.execute("DELETE FROM records WHERE id=?", (queued["id"],))
+        engine.db.execute("UPDATE records SET data=? WHERE id=?", (json.dumps(stale), cancelled["id"]))
+    stable_history = manager.store.get(healthy["id"])
+    for _ in range(2):
+        engine = manager.testing = type(engine)(manager)
+        for run, expected_state in ((queued, "queued"), (cancelled, "cancelled")):
+            history = manager.store.get(run["id"])
+            assert history["state"] == history["status"] == expected_state
+            assert history["target_generation"] == original_generation
+            assert history["created_at"] == run["created_at"]
+            assert history["reason"] == engine.get(run["id"]).get("reason")
+        assert manager.store.get(healthy["id"]) == stable_history
+        await engine.close()
+    assert not terminals
+
+
+@pytest.mark.parametrize("resolved_first", [0, 1])
+async def test_restart_repairs_missing_claims_without_displacing_another_uncertain_run(lab, resolved_first):
+    manager, terminals = lab
+    engine = manager.testing
+    engine.pause("board")
+    engine.pause("alias")
+    one = engine._get(engine.submit("board", "smoke", {}, "uncertain")["id"])
+    two = engine._get(engine.submit("alias", "smoke", {}, "owner")["id"])
+    done = engine._get(engine.submit("board", "smoke", {}, "finished")["id"])
+    await engine.close()
+    with engine.db:
+        # Even a queued row must not be replayed if send intent survived.
+        one.update(sent_at=1, resource_held=False)
+        two.update(state="needs_attention", resource_held=True, sent_at=2, verdict="unknown")
+        done.update(state="completed", verdict="pass", resource_held=True)
+        for run in (one, two, done):
+            engine.db.execute("UPDATE testing_runs SET data=? WHERE id=?", (json.dumps(run), run["id"]))
+        engine.db.executemany("INSERT INTO testing_claims VALUES (?,?)", [(key, two["id"]) for key in two["resources"]])
+        engine.db.execute("INSERT INTO testing_claims VALUES (?,?)", ("target:board", done["id"]))
+    engine = manager.testing = type(engine)(manager)
+    assert engine.get(done["id"])["verdict"] == "pass"
+    assert not engine.get(done["id"])["resource_held"]
+    assert engine.get(one["id"])["state"] == engine.get(two["id"])["state"] == "needs_attention"
+    assert engine.get(one["id"])["resource_held"] and engine.get(two["id"])["resource_held"]
+    assert set(engine._conflicts(["resource:shared-board"])) == {one["id"], two["id"]}
+    first, remaining = (one, two) if resolved_first == 0 else (two, one)
+    engine.resolve(first["id"], "operator checked test", confirm=True)
+    assert engine._conflicts(["resource:shared-board"]) == [remaining["id"]]
+    await engine.close()
+    engine = manager.testing = type(engine)(manager)
+    with pytest.raises(RemoteError, match="unknown test"):
+        engine.resume("board")
+    engine.resolve(remaining["id"], "checked second test", confirm=True)
+    assert not engine._conflicts(one["resources"] + two["resources"])
+    assert engine.get(first["id"])["verdict"] == engine.get(remaining["id"])["verdict"] == "unknown"
+    assert not terminals
+
+
+async def test_legacy_cancel_with_incomplete_evidence_stays_blocked_until_manual_resolution(lab, monkeypatch):
+    manager, terminals = lab
+    engine = manager.testing
+    engine.pause("board")
+    run = engine._get(engine.submit("board", "smoke", {}, "cancel-unknown")["id"])
+    await engine.close()
+    run.update(state="cancelled", sent_at=1, cancel_request="cancel-once", log_incomplete=True, resource_held=True)
+    with engine.db:
+        engine.db.execute("UPDATE testing_runs SET data=? WHERE id=?", (json.dumps(run), run["id"]))
+    engine = manager.testing = type(engine)(manager)
+    assert engine.get(run["id"])["state"] == "needs_attention"
+    assert engine._conflicts(run["resources"]) == [run["id"]]
+    def disk_full(*args):
+        raise OSError("out of space")
+    monkeypatch.setattr(Archive, "append", disk_full)
+    resolved = engine.resolve(run["id"], "operator verified idle", confirm=True)
+    assert (resolved["state"], resolved["verdict"], resolved["log_incomplete"]) == ("completed", "unknown", True)
+    assert not engine._conflicts(run["resources"])
+    assert engine.get(run["id"])["resolution_note"] == "operator verified idle"
+    assert not terminals
 
 
 def test_replay_requires_this_run_start_and_final_line_and_extracts_metrics():

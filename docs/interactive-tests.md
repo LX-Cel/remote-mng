@@ -67,7 +67,7 @@ rmg --json test report RUN_ID
 
 `--params` 可直接传 JSON 对象，与 `--params-file` 二选一。参数是业务输入，不是原始终端命令。`--expected-revision` 使用预检返回的 `revision`，新提交遇到配置变化即拒绝，避免执行未预览的规则。提交前固定逻辑请求 ID；同一设备重复提交同 ID、同执行意图只返回已有运行，不产生第二次 TI。相同 ID 改参数会冲突。响应丢失后通过原 ID 找回记录，不为“重试”创建新 ID。
 
-测试有独立运行档案，不套用通用 `--task/--step-id/--label`。普通部署任务的步骤完成与 TI 的测试结论分别判断。
+测试有独立运行档案，不套用通用 `--task/--step-id/--label`。普通部署任务的步骤完成与 TI 的测试结论分别判断。如果提交后没有收到运行 ID，可以用 `rmg --json test request-get --target TARGET --request-id REQUEST_ID` 查询原目标的本地回执。MCP 提供只读工具 `test_request_get`，网页提供“查询本次提交”。查不到回执时保留结果未知，等待后再查询。
 
 状态等待只读同一运行：
 

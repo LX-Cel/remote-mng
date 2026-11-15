@@ -11,6 +11,8 @@ from test_cli_mcp import fake_client  # noqa: F401
 
 @pytest.mark.parametrize("argv,method,params", [
     (["catalog"], "test.catalog", {}),
+    (["request-get", "--target", "bmc", "--request-id", "r-1"],
+     "test.request.get", {"target": "bmc", "request_id": "r-1"}),
     (["catalog", "--target", "bmc"], "test.catalog", {"target": "bmc"}),
     (["preflight", "prbs", "--target", "bmc", "--params", '{"duration":12}'],
      "test.preflight", {"test": "prbs", "target": "bmc", "parameters": {"duration": 12}}),
@@ -159,6 +161,7 @@ def test_junit_export_is_exact_and_cannot_overwrite(fake_client, tmp_path, capsy
 
 @pytest.mark.parametrize("tool,arguments,method,expected", [
     ("test_config_get", {}, "test.config.get", {}),
+    ("test_request_get", {"target": "bmc", "request_id": "r"}, "test.request.get", {"target": "bmc", "request_id": "r"}),
     ("test_config_put", {"config": {}, "expected_revision": "r"}, "test.config.put",
      {"config": {}, "expected_revision": "r", "dry_run": True}),
     ("test_catalog", {}, "test.catalog", {}),
@@ -194,7 +197,7 @@ async def test_mcp_annotations_distinguish_query_commands_from_observation(fake_
     from mcp.server.mcpserver.exceptions import ToolError
     server = mcp_server.create_server()
     definitions = {item.name: item for item in await server.list_tools()}
-    for name in ("test_catalog", "test_get", "test_logs", "test_report", "test_preflight", "test_replay"):
+    for name in ("test_catalog", "test_get", "test_request_get", "test_logs", "test_report", "test_preflight", "test_replay"):
         assert definitions[name].annotations.read_only_hint
     for name in ("test_run", "test_cancel", "test_reconcile", "test_resolve", "test_pause", "test_resume", "test_config_put", "test_cleanup"):
         assert definitions[name].annotations.destructive_hint

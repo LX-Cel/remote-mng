@@ -69,6 +69,12 @@ def install_testing_console(app, manager):
             raise RemoteError("invalid_params", "Test status takes no query parameters")
         return result(await call("test.get", {"id": _name(request.match_info["id"], task=True)}))
 
+    async def request_receipt(request):
+        if set(request.query) != {"target", "request_id"} or len(request.query) != 2:
+            raise RemoteError("invalid_params", "Provide the original target and request ID")
+        return result(await call("test.request.get", {"target": _name(request.query["target"]),
+                                                     "request_id": request.query["request_id"]}))
+
     async def logs(request):
         if set(request.query) - {"offset", "limit"}:
             # Raw archives have a different disclosure policy. Normal UI reads
@@ -184,6 +190,7 @@ def install_testing_console(app, manager):
     app.router.add_get("/ui/api/testing/config", get_config)
     app.router.add_get("/ui/api/testing/catalog", catalog)
     app.router.add_get("/ui/api/testing/runs", runs)
+    app.router.add_get("/ui/api/testing/requests", request_receipt)
     app.router.add_get("/ui/api/testing/runs/{id}", run_get)
     app.router.add_get("/ui/api/testing/runs/{id}/logs", logs)
     app.router.add_get("/ui/api/testing/runs/{id}/report", report)

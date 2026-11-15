@@ -345,7 +345,7 @@ async def test_opening_retries_observe_original_session_without_taking_it_back(c
 
 
 async def test_simultaneous_opening_requests_share_one_background_attempt(console):
-    _, manager = console
+    client, manager = console
     entered, finish = asyncio.Event(), asyncio.Event()
     original = manager.session_open
 
@@ -358,6 +358,8 @@ async def test_simultaneous_opening_requests_share_one_background_attempt(consol
     body = {"target": "lab", "request_id": "same-open"}
     first = asyncio.create_task(post(console, "sessions/open", body))
     await asyncio.wait_for(entered.wait(), 2)
+    receipt = await client.get("/ui/api/sessions/open/requests/same-open", headers=headers(client))
+    assert (await receipt.json())["result"]["request_state"] == "pending"
     second = asyncio.create_task(post(console, "sessions/open", body))
     finish.set()
     results = await asyncio.gather(first, second)
@@ -643,12 +645,23 @@ async def test_real_ssh_console_input_takeover_expiry_and_explicit_handback(real
     client, manager, target = real_console
     manager.config.put("lab", target)
     console = (client, manager)
+    open_receipt = "/ui/api/sessions/open/requests/open-1"
+    assert (await client.get(open_receipt, headers=headers(client))).status == 404
+    assert not manager.sessions and not manager.store.list("console_open_request")
     opened_response = await post(console, "sessions/open", {"target": "lab", "request_id": "open-1"})
     assert opened_response.status == 200, await opened_response.text()
     opened = (await opened_response.json())["result"]
     id = opened["id"]
     assert "control_token" not in opened
     assert opened["controller"] == "developer:" + TAB
+    assert (await client.get(open_receipt, headers=headers(client, tab=OTHER_TAB))).status == 404
+    for _ in range(2):
+        receipt = await client.get(open_receipt, headers=headers(client))
+        assert (await receipt.json())["result"]["id"] == id
+    assert list(manager.sessions) == [id]
+    input_receipt = f"/ui/api/sessions/{id}/steps/input-1"
+    assert (await client.get(input_receipt, headers=headers(client))).status == 404
+    assert not manager.store.list("session_step")
     with pytest.raises(RemoteError, match="explicitly hand") as blocked:
         await manager.session_claim(id, force=True)
     assert blocked.value.code == "developer_control"
@@ -656,6 +669,10 @@ async def test_real_ssh_console_input_takeover_expiry_and_explicit_handback(real
     first = await post(console, f"sessions/{id}/write", sent)
     assert first.status == 200, await first.text()
     assert (await first.json())["result"]["observation"]["matched"] is True
+    for _ in range(2):
+        receipt = await client.get(input_receipt, headers=headers(client))
+        assert (await receipt.json())["result"]["written"] is True
+        assert "control_token" not in await receipt.text()
     assert (await post(console, f"sessions/{id}/write", sent)).status == 200
     output = manager.session_read(id)["data"]
     # PTY echo and this test server's echo can both appear, while the durable
@@ -793,7 +810,7 @@ async def test_real_manager_restart_preserves_unknown_open_request(tmp_path):
     install_dashboard(app, restarted, TOKEN, lambda: {})
     try:
         async with TestClient(TestServer(app, host="127.0.0.1")) as client:
-            response = await post((client, restarted), "sessions/open", {"target": "lab", "request_id": request_id})
+            response = await client.get("/ui/api/sessions/open/requests/" + request_id, headers=headers(client))
             assert response.status == 200, await response.text()
             result = (await response.json())["result"]
             assert result["outcome"] == "unknown"

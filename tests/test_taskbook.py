@@ -528,6 +528,59 @@ async def test_legacy_unknown_helper_failure_never_becomes_replayable(setup):
     assert [method for method, _ in manager.calls] == ["job.start", "job.status"]
 
 
+@pytest.mark.parametrize("code", ["helper_home_unavailable", "helper_shell_required"])
+async def test_explicitly_retry_corrected_preflight_with_original_ids(setup, code):
+    manager, book = setup
+    params = {"command": "sample"}
+    manager.reply = RemoteError(code, "Prerequisite failed", {"business_input": "not_sent"})
+    with pytest.raises(RemoteError) as failure:
+        await book.invoke("deploy-1", "job.start", params, "run")
+    assert failure.value.details["state"] == "failed"
+    job_id = manager.calls[0][1]["job_id"]
+    assert (await book.get("deploy-1", refresh=True))["steps"][0]["state"] == "failed"
+    assert len(manager.calls) == 1
+    manager.reply = {"job_id": job_id, "state": "running"}
+    retried = await book.invoke("deploy-1", "job.start", params, "run")
+    assert retried["attempt_count"] == 2 and retried["last_rejection"]["error"]["code"] == code
+    assert [p["job_id"] for _, p in manager.calls] == [job_id, job_id]
+
+
+@pytest.mark.parametrize("observed", [False, True])
+async def test_restart_separates_old_start_rejection_from_status_failure(tmp_path, observed):
+    home = tmp_path / "state"
+    manager = ManagerStub(home)
+    book = TaskBook(manager)
+    book.create("first", "Job", "lab")
+    params = {"command": "sample", "job_id": "same"}
+    evidence = {"code": "helper_home_unavailable", "details": {"business_input": "not_sent"}}
+    manager.store.put({"kind": "job_reference", "id": "attempt", "job_id": "same", "target": "lab",
+                       "state": "running" if observed else "unknown",
+                       **({"result": {"state": "running"}} if observed else {"error": evidence})})
+    manager.reply = {"state": "running", "operation_id": "attempt"} if observed else RemoteError(
+        evidence["code"], "No HOME", {**evidence["details"], "operation_id": "attempt"})
+    if observed:
+        await book.invoke("first", "job.start", params, "run")
+        manager.reply = RemoteError(evidence["code"], "Status preflight failed", evidence["details"])
+        await book.get("first", refresh=True)
+    else:
+        with pytest.raises(RemoteError):
+            await book.invoke("first", "job.start", params, "run")
+        step = book._steps("first")[0]
+        step.update(state="unknown", _definite_failure=False)
+        book._save_step("first", step)
+    manager.store.close()
+    restarted = ManagerStub(home)
+    try:
+        task = TaskBook(restarted)
+        assert (await task.get("first"))["steps"][0]["state"] == ("unknown" if observed else "failed")
+        restarted.reply = {"state": "succeeded", "job_id": "same"}
+        retry = await task.invoke("first", "job.start", params, "run")
+        assert len(restarted.calls) == (0 if observed else 1)
+        assert retry["duplicate"] is observed
+    finally:
+        restarted.store.close()
+
+
 async def test_concurrent_missing_helper_retry_dispatches_only_one_new_attempt(setup):
     manager, book = setup
     manager.reply = RemoteError("helper_not_installed", "Helper is absent")

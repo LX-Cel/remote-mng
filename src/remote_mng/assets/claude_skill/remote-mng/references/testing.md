@@ -22,7 +22,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json test run TEST --target TARGET --pa
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json test status RUN_ID
 ```
 
-`PREFLIGHT_REVISION` 使用刚才预检返回的 `revision`，避免观察规则后配置已改变却执行另一份定义。配置冲突时重新预检；已经受理的同 ID 查询仍返回原任务。保存返回的 `id`（测试运行 ID）、`request_id`、设备、规则版本和证据游标。测试自带持久档案，不套用通用 `--task/--step-id/--label`。提交 `queued/running` 是受理和执行阶段，不是通过。连接准备、排队与解析由 daemon 负责，不要求 Agent 持续占用一次工具调用。
+`PREFLIGHT_REVISION` 使用刚才预检返回的 `revision`，避免观察规则后配置已改变却执行另一份定义。配置冲突时重新预检。保存返回的 `id`（测试运行 ID）、`request_id`、设备、规则版本和证据游标。响应丢失时使用 `test request-get --target TARGET --request-id REQUEST_ID`（MCP 对应 `test_request_get`）查询原目标的本地回执，暂时查不到就保留结果未知，稍后继续查询。测试自带持久档案，不套用通用 `--task/--step-id/--label`。提交 `queued/running` 是受理和执行阶段，不是通过。连接准备、排队与解析由 daemon 负责，不要求 Agent 持续占用一次工具调用。
 
 多个测试可依次提交，由资源占用规则决定何时实际执行。不要为了加速切换到另一个会话、目标别名、Windows/WSL daemon 或直接 SSH；跨独立管理器的互斥不能凭本地锁保证。
 

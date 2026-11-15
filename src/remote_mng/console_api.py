@@ -256,6 +256,33 @@ def install_console_api(app, manager):
         owners[id] = (identity, token)
         return result
 
+    def open_request_key(identity, request_id):
+        return "console-open-" + hashlib.sha256(f"{identity}\0{request_id}".encode()).hexdigest()[:40]
+
+    def open_result(record):
+        if record.get("error"):
+            error = record["error"]
+            raise RemoteError(error["code"], error["message"], error.get("details", {}))
+        receipt = {"request_id": record["request_id"], "open_request_id": record["id"],
+                   "request_state": record.get("state", "unknown")}
+        if record.get("session_id"):
+            return {**manager.session_get(record["session_id"]), **receipt, "outcome": "existing_session"}
+        return {**receipt, "state": "unknown", "outcome": "unknown",
+                "advice": "Inspect existing sessions before opening a new request; this request was not replayed"}
+
+    async def open_receipt(request):
+        if request.query:
+            raise RemoteError("invalid_params", "Opening receipt lookup does not accept query parameters")
+        request_id = _name(request.match_info["request_id"], task=True)
+        return response(open_result(manager.store.get(open_request_key(controller(request), request_id))))
+
+    async def input_receipt(request):
+        if request.query:
+            raise RemoteError("invalid_params", "Input receipt lookup does not accept query parameters")
+        id = _name(request.match_info["id"], task=True)
+        request_id = _name(request.match_info["request_id"], task=True)
+        return response(manager.session_step_get(id, request_id))
+
     async def open_session(request):
         identity = controller(request)
         testing = "name" in request.match_info
@@ -270,23 +297,9 @@ def install_console_api(app, manager):
         if "profile" in params:
             _name(params["profile"])
 
-        identifier = "console-open-" + hashlib.sha256(f"{identity}\0{request_id}".encode()).hexdigest()[:40]
+        identifier = open_request_key(identity, request_id)
         fingerprint = hashlib.sha256(json.dumps(params, sort_keys=True, separators=(",", ":"),
                                                 ensure_ascii=False).encode()).hexdigest()
-
-        def answer(record):
-            if record.get("error"):
-                error = record["error"]
-                raise RemoteError(error["code"], error["message"], error.get("details", {}))
-            if record.get("session_id"):
-                # A retry only observes the original session. It must never
-                # reclaim it from a developer who took over in the meantime.
-                return {**manager.session_get(record["session_id"]), "request_id": request_id,
-                        "open_request_id": identifier, "request_state": record["state"],
-                        "outcome": "existing_session"}
-            return {"request_id": request_id, "open_request_id": identifier, "state": "unknown",
-                    "request_state": record.get("state", "unknown"), "outcome": "unknown",
-                    "advice": "Inspect existing sessions before opening a new request; this request was not replayed"}
 
         async def opening():
             try:
@@ -300,7 +313,7 @@ def install_console_api(app, manager):
                     raise RemoteError("request_conflict", "This opening request ID was already used with different parameters")
                 if identifier in open_requests:
                     record = await asyncio.shield(open_requests[identifier])
-                return answer(record)
+                return open_result(record)
             # Commit the intent before scheduling or awaiting any remote work.
             record = manager.store.put({"id": identifier, "kind": "console_open_request", "state": "pending",
                 "target": params["target"], "request_id": request_id, "request_fingerprint": fingerprint,
@@ -343,7 +356,7 @@ def install_console_api(app, manager):
             task = manager.launch(run()) if hasattr(manager, "launch") else asyncio.create_task(run())
             open_requests[identifier] = task
             task.add_done_callback(lambda completed: open_requests.pop(identifier, None))
-            return answer(await asyncio.shield(task))
+            return open_result(await asyncio.shield(task))
 
         value = await perform("profile.test" if testing else "session.open", request,
                               {**params, "request_id": request_id}, opening)
@@ -441,6 +454,8 @@ def install_console_api(app, manager):
     app.router.add_post("/ui/api/targets/{name}/helper/storage", helper_storage)
     app.router.add_post("/ui/api/targets/{name}/helper/storage/{action:install}", helper_storage)
     app.router.add_get("/ui/api/sessions/{id}", session_get)
+    app.router.add_get("/ui/api/sessions/open/requests/{request_id}", open_receipt)
+    app.router.add_get("/ui/api/sessions/{id}/steps/{request_id}", input_receipt)
     app.router.add_post("/ui/api/sessions/open", open_session)
     app.router.add_post("/ui/api/sessions/{id}/{action:claim|heartbeat|release|write|interrupt|leave|close|resize}", session_action)
     app.router.add_post("/ui/api/profiles/{name}/test", open_session)

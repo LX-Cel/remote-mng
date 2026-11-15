@@ -102,12 +102,15 @@ def _test_commands(groups: Any) -> None:
         inputs.add_argument("--params", help="JSON parameter object; no passwords or raw commands")
         inputs.add_argument("--params-file", help="JSON parameter object file; '-' reads standard input")
         if action == "run":
-            item.add_argument("--request-id", required=True, help="Stable logical request ID; reuse after a lost response")
+            item.add_argument("--request-id", required=True, help="Stable logical request ID; use test request-get after a lost response")
             item.add_argument("--expected-revision", help="Revision returned by preflight; rejects a changed plan before new submission")
             _wait_option(item)
     listed = _sub(commands, "list", "List recorded tests without remote polling")
     listed.add_argument("--target")
     listed.add_argument("--limit", type=int, default=100)
+    receipt = _sub(commands, "request-get", "Look up a submitted test by its original target and request ID without queuing it")
+    receipt.add_argument("--target", required=True)
+    receipt.add_argument("--request-id", required=True)
     for action in ("status", "get"):
         item = _sub(commands, action, "Read an existing test and completion evidence without sending input")
         item.add_argument("id", help="Existing test task ID")
@@ -611,6 +614,9 @@ async def _dispatch_test(client: Client, args: argparse.Namespace) -> dict[str, 
             params["target"] = args.target
         if args.action == "list":
             params["limit"] = args.limit
+    elif args.action == "request-get":
+        method = "test.request.get"
+        params = {"target": args.target, "request_id": args.request_id}
     elif args.action in {"preflight", "run"}:
         parameters = (_read_json(args.params_file) if args.params_file else
                       json.loads(args.params) if args.params is not None else {})

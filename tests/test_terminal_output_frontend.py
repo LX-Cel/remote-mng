@@ -2,9 +2,10 @@
 import json
 from pathlib import Path
 import shutil
-import subprocess
 
 import pytest
+
+from frontend_scenario import run_scenario
 
 
 NODE = shutil.which("node")
@@ -101,8 +102,7 @@ function outputHasNoTerminalCodes(text) {
 
 def run_node(script):
     source = HARNESS.replace("ASSETS_PATH", json.dumps(str(ASSETS))) + script
-    completed = subprocess.run([NODE, "-e", source], capture_output=True, text=True, encoding="utf-8", timeout=20)
-    assert completed.returncode == 0, completed.stdout + completed.stderr
+    run_scenario(NODE, source)
 
 
 def test_terminal_prompt_sequences_split_over_log_pages_are_not_shown():

@@ -12,7 +12,7 @@ import time
 import uuid
 
 from .config import atomic_json
-from .errors import RemoteError
+from .errors import RemoteError, definite_rejection
 
 
 _ACTIVE = {"running", "pending", "queued", "dispatching", "open", "unknown", "needs_attention", "cancel_requested"}
@@ -32,13 +32,6 @@ def _retained_resources():
 def _identity(config):
     from .administration import _identity as identity
     return hashlib.sha256(json.dumps(identity(config), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-
-
-def _definite(record):
-    from .taskbook import _definite_rejection
-    error = record.get("error") or {}
-    return (_definite_rejection(error.get("code"))
-            or error.get("details", {}).get("diagnostic", {}).get("business_input") == "not_sent")
 
 
 class TargetLifecycle:
@@ -266,10 +259,19 @@ class TargetLifecycle:
                 continue
             if kind not in {"job_reference", "exec", "transfer", "session_step", "session_exec", "console_file_request"}:
                 continue
-            if state in {"unknown", "needs_attention"} and kind != "job_reference" and not _definite(record):
+            rejected = definite_rejection(record.get("error") or {})
+            if kind == "job_reference" and record.get("result"):
+                # Older releases attached subsequent remote observations to rejected attempts.
+                if rejected and state in {"succeeded", "failed"}:
+                    state = record["result"].get("state", "unknown")
+                rejected = False
+            if kind == "job_reference" and state not in _ACTIVE and state not in {"succeeded", "failed"}:
+                # Legacy helpers could have returned an unrecognized state.
+                state = "unknown"
+            if state in {"unknown", "needs_attention"} and kind != "job_reference" and not rejected:
                 uncertain(kind, record["id"], state, "tasks")
                 counts["operations"] += 1
-            elif state in _ACTIVE and not _definite(record):
+            elif state in _ACTIVE and not rejected:
                 navigation = {"operation_id": record["id"]}
                 task_id = operation_tasks.get(record["id"])
                 if kind == "job_reference":

@@ -419,13 +419,15 @@
     const url = URL.createObjectURL(content instanceof Blob ? content : new Blob([content], {type})), link = text('a');
     link.href = url; link.download = name; document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-  async function submitRun() {
-    if (!pendingRun || submitting) return;
+  async function submitRun(lookup = false) {
+    if (!pendingRun || submitting || requestInDoubt !== lookup) return;
     submitting = true; const current = previewGeneration;
     requestInDoubt = true; lockRun(true); progress(3); $('test-submit').hidden = true; $('test-submit-retry').hidden = true; $('test-submit-dismiss').hidden = true;
-    message('正在提交测试…');
+    message(lookup ? '正在查询原请求…' : '正在提交测试…');
     try {
-      const value = await api('run', 'POST', pendingRun);
+      const value = lookup
+        ? await api('requests?target=' + encodeURIComponent(pendingRun.target) + '&request_id=' + encodeURIComponent(pendingRun.request_id))
+        : await api('run', 'POST', pendingRun);
       if (current !== previewGeneration || !dashboard.hasToken()) return;
       if (!value.id) throw Error('没有收到测试编号。');
       requestInDoubt = false; pendingRun = null; acceptedRunId = value.id; lockRun(false);
@@ -433,7 +435,7 @@
       await selectRun(value.id); await refresh(); $('test-run-detail').scrollIntoView({behavior: 'smooth', block: 'start'});
     } catch (error) {
       if (current !== previewGeneration) return;
-      if (pendingRun) { $('test-submit-retry').hidden = false; $('test-submit-dismiss').hidden = false; message(errorMessage(error) + ' 提交结果未确认。点击“查询本次提交”核对原请求，不要重新运行。', true); }
+      if (pendingRun) { $('test-submit-retry').hidden = false; $('test-submit-dismiss').hidden = false; message(errorMessage(error) + ' 提交结果未确认。请查询原请求：' + pendingRun.request_id, true); }
       else message('测试已经提交，但详情暂时无法读取。刷新后按运行编号查看。', true);
     } finally { submitting = false; }
   }
@@ -471,7 +473,7 @@
   }); });
   $('test-submit').addEventListener('click', () => busy($('test-submit'), submitRun));
   $('test-submit-retry').textContent = '查询本次提交';
-  $('test-submit-retry').addEventListener('click', () => busy($('test-submit-retry'), submitRun));
+  $('test-submit-retry').addEventListener('click', () => busy($('test-submit-retry'), () => submitRun(true)));
   $('test-submit-dismiss').addEventListener('click', async () => { const request = pendingRun; if (!request || submitting || !await confirmAction('结束查询不会取消已提交的测试。请先按请求编号核对记录，避免重复执行。继续？')) return; if (pendingRun !== request || submitting || !dashboard.hasToken()) return; requestInDoubt = false; lockRun(false); invalidatePreview(); $('test-submit-dismiss').hidden = true; });
   $('test-load-log').addEventListener('click', () => busy($('test-load-log'), loadLogs));
   $('test-cancel').addEventListener('click', () => busy($('test-cancel'), async () => { const record = selectedRecord; if (!record || !await confirmAction(record.state === 'queued' ? '取消这个尚未开始的排队测试？' : '向设备请求取消？只有设备确认结束后才能解除占用。')) return; if (selected !== record.id || selectedRecord?.state !== record.state || !dashboard.hasToken()) return; if (!cancelRequests.has(record.id)) cancelRequests.set(record.id, identifier()); await api(`runs/${encodeURIComponent(record.id)}/cancel`, 'POST', {request_id: cancelRequests.get(record.id)}); await refresh(); }));

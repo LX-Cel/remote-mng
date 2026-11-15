@@ -7,7 +7,7 @@ import sqlite3
 import time
 import uuid
 
-from .errors import RemoteError
+from .errors import RemoteError, business_input_not_sent
 
 
 class Store:
@@ -26,8 +26,16 @@ class Store:
                     record.get("kind") == "helper_storage_plan" and record.get("state") == "applying"):
                 self.update(record["id"], state="unknown" if record["kind"] != "session" else "disconnected",
                             reason="local_manager_restarted")
+            elif (record.get("kind") == "job_reference" and record.get("state") == "unknown"
+                    and not record.get("result") and business_input_not_sent(record.get("error", {}))):
+                self.update(record["id"], state="failed")
 
     def put(self, record):
+        with self.db:
+            return self.write_record(record)
+
+    def write_record(self, record):
+        """Write within the caller's transaction, for records sharing a state transition."""
         record = dict(record)
         if self.record_binding:
             record = self.record_binding(record)
@@ -36,7 +44,6 @@ class Store:
         record["status"] = record.get("state")
         self.db.execute("INSERT OR REPLACE INTO records VALUES (?,?,?)",
                         (record["id"], record["kind"], json.dumps(record, ensure_ascii=False)))
-        self.db.commit()
         return record
 
     def get(self, id):

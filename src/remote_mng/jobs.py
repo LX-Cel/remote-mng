@@ -16,7 +16,7 @@ from importlib.resources import files
 from functools import lru_cache
 from typing import Any
 
-from .errors import RemoteError
+from .errors import RemoteError, business_input_not_sent
 from .helper_storage import SUPPORT, execution, installation_expectation, storage_command, storage_result, validate_paths
 from .redact import Redactor, target_secrets
 from .transports import run_command
@@ -29,6 +29,7 @@ _NUMERIC = {"pid", "started_at", "finished_at", "exit_code", "offset", "next_off
             "storage_protocol", "free_bytes", "used_bytes", "base_offset", "script_exit_code", "script_finished_at"}
 _BOOL = {"supported", "reused", "cancel_requested", "eof", "gap", "logs_deleted", "log_incomplete",
          "log_rotation", "cleanup", "cleaned", "logs_draining", "linux", "helper_present", "helper_directory_writable"}
+_JOB_STATES = {"unknown", "running", "succeeded", "failed"}
 
 
 @lru_cache(maxsize=1)
@@ -45,9 +46,17 @@ _STORAGE_ADVICE = ("Set helper_dir to a writable directory approved for this dev
                    "No automatic directory migration was performed; keep the old directory to query existing jobs.")
 
 
+def job_directory_required(reference: dict) -> bool:
+    """A rejected attempt can share its job ID with an actual remote job."""
+    error = reference.get("error", {})
+    return (bool(reference.get("result")) or error.get("code") == "job_id_conflict"
+            or not business_input_not_sent(error))
+
+
 def _job_id(value: str) -> str:
     if not isinstance(value, str) or not _ID.fullmatch(value):
-        raise RemoteError("invalid_job_id", "Job id must be 1–64 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit")
+        raise RemoteError("invalid_job_id", "Job id must be 1–64 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit",
+                          {"business_input": "not_sent"})
     return value
 
 
@@ -338,17 +347,18 @@ class JobClient:
     async def start(self, command: str, cwd: str | None = None, env: dict[str, str] | None = None, job_id: str | None = None) -> dict[str, Any]:
         job_id = _job_id(job_id if job_id is not None else uuid.uuid4().hex)
         if not isinstance(command, str) or not command.strip() or "\x00" in command:
-            raise RemoteError("invalid_command", "A nonempty command without NUL bytes is required")
+            raise RemoteError("invalid_command", "A nonempty command without NUL bytes is required", {"business_input": "not_sent"})
         lines = ["#!/bin/sh"]
         if env is not None and (not isinstance(env, dict) or any(not isinstance(key, str) for key in env)):
-            raise RemoteError("invalid_environment", "Environment must be a mapping of string names to string values")
+            raise RemoteError("invalid_environment", "Environment must be a mapping of string names to string values", {"business_input": "not_sent"})
         for key, value in sorted((env or {}).items()):
             if not _ENV.fullmatch(key) or not isinstance(value, str) or "\x00" in value:
-                raise RemoteError("invalid_environment", "Environment names must be shell identifiers and values must be strings without NUL bytes")
+                raise RemoteError("invalid_environment", "Environment names must be shell identifiers and values must be strings without NUL bytes",
+                                  {"business_input": "not_sent"})
             lines.append(f"export {key}={shlex.quote(value)}")
         if cwd is not None:
             if not isinstance(cwd, str) or not cwd or "\x00" in cwd:
-                raise RemoteError("invalid_cwd", "cwd must be a nonempty POSIX path without NUL bytes")
+                raise RemoteError("invalid_cwd", "cwd must be a nonempty POSIX path without NUL bytes", {"business_input": "not_sent"})
             directory = "./" + cwd if cwd.startswith("-") else cwd
             lines.append(f"cd {shlex.quote(directory)} || exit 125")
         lines.append(command)
@@ -380,12 +390,19 @@ class JobClient:
                 if details.get("business_input") == "not_sent" else
                 "Query this job id before submitting new work; the remote command may have started"))
             raise RemoteError(exc.code, str(exc), details=details) from exc
-        if result.get("job_id") != job_id or "state" not in result:
-            raise RemoteError("helper_protocol_error", "Helper did not confirm submission state", details={"job_id": job_id})
+        return self._confirmed_job(job_id, result)
+
+    @staticmethod
+    def _confirmed_job(job_id: str, result: dict) -> dict:
+        # A cancellation request sets a separate flag. Its job still reports
+        # one of the four states emitted by job_status in Helper protocol v1.
+        if result.get("job_id") != job_id or result.get("state") not in _JOB_STATES:
+            raise RemoteError("helper_protocol_error", "Helper did not confirm this job's state", {"job_id": job_id})
         return result
 
     async def status(self, job_id: str) -> dict[str, Any]:
-        return _parse_lines(await self._raw(["status", _job_id(job_id)]))
+        result = _parse_lines(await self._raw(["status", _job_id(job_id)]))
+        return self._confirmed_job(job_id, result)
 
     async def list(self) -> list[dict[str, Any]]:
         raw = await self._raw(["list"])

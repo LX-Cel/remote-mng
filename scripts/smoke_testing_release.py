@@ -49,7 +49,7 @@ async def smoke(build_result: Path):
         stderr_path = base / "simulator.stderr.log"
         cleanup_errors = []
 
-        async def invoke(*arguments, expect=(0,), timeout=90):
+        async def invoke(*arguments, expect=(0,), error_code=None, timeout=90):
             process = await asyncio.create_subprocess_exec(
                 str(executable), "--json", "--home", str(home), *map(str, arguments),
                 cwd=base, env=env, stdin=subprocess.DEVNULL,
@@ -67,6 +67,10 @@ async def smoke(build_result: Path):
                     f"stdout={stdout.decode('utf-8', errors='replace')[-8000:]}; "
                     f"stderr={stderr.decode('utf-8', errors='replace')[-4000:]}")
             payload = json.loads(stdout.decode("utf-8"))
+            if error_code:
+                require(payload.get("error", {}).get("code") == error_code,
+                        f"Expected {error_code} from the frozen CLI: {payload}")
+                return payload
             require(isinstance(payload, dict) and "error" not in payload,
                     f"Frozen CLI did not return a successful JSON object: {payload}")
             return payload
@@ -125,6 +129,8 @@ async def smoke(build_result: Path):
                                            "--params-file", parameters)
                     require(preview.get("allowed") is True, f"Preflight blocked {target}: {preview}")
                     request_id = "frozen-smoke-" + target
+                    receipt_args = ("test", "request-get", "--target", target, "--request-id", request_id)
+                    await invoke(*receipt_args, expect=(1,), error_code="not_found")
                     arguments = ("test", "run", "sim-prbs", "--target", target,
                                  "--params-file", parameters, "--request-id", request_id,
                                  "--expected-revision", preview["revision"])
@@ -138,6 +144,9 @@ async def smoke(build_result: Path):
                             f"Unexpected {target} verdict: {status}")
                     require(not status["resource_held"] and not status["log_incomplete"] and status["evidence"],
                             f"Completed {target} lacks complete evidence or retains ownership")
+                    receipt = await invoke(*receipt_args, expect=(exit_code,))
+                    require(receipt["id"] == run_id and receipt["verdict"] == verdict,
+                            "Read-only receipt lookup did not return the original completed run")
                     duplicate = await invoke(*arguments, expect=(exit_code,))
                     require(duplicate["id"] == run_id and duplicate["state"] == "completed",
                             "A repeated stable request ID did not return the original completed run")
@@ -168,7 +177,7 @@ async def smoke(build_result: Path):
                             and xml.get("failures") == str(exit_code), "JUnit verdict does not match the device result")
                     require(run_id in junit["content"], "JUnit does not identify its evidence run")
                     observed.append({"check": target, "id": run_id, "state": status["state"], "verdict": verdict,
-                                     "deduplicated": True, "normalized_bytes": logs["next_offset"],
+                                     "deduplicated": True, "request_receipt_checked": True, "normalized_bytes": logs["next_offset"],
                                      "event_count": len(event_rows), "json_report": True, "junit_report": True})
                 listed = await invoke("test", "list")
                 require(len(listed["runs"]) == 2 and {item["id"] for item in listed["runs"]} == set(run_ids),

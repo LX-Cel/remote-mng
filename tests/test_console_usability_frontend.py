@@ -2,9 +2,10 @@
 import json
 from pathlib import Path
 import shutil
-import subprocess
 
 import pytest
+
+from frontend_scenario import run_scenario
 
 
 NODE = shutil.which("node")
@@ -79,14 +80,8 @@ async function newDevice(){await $('add-device').click();$('device-name').value=
 
 
 def run_node(script):
-    asynchronous = "})().catch" in script
-    if asynchronous:
-        script = script.replace("})().catch", "})().then(()=>console.log('RMG_FRONTEND_COMPLETED')).catch")
     source = HARNESS.replace("SCRIPT_PATH", json.dumps(str(SCRIPT))) + script
-    completed = subprocess.run([NODE, "-e", source], capture_output=True, text=True, encoding="utf-8", timeout=20)
-    assert completed.returncode == 0, completed.stdout + completed.stderr
-    if asynchronous:
-        assert "RMG_FRONTEND_COMPLETED" in completed.stdout, "Async scenario did not finish; a pending promise may have been abandoned"
+    run_scenario(NODE, source)
 
 
 def test_navigation_starts_at_document_top_without_scrolling_the_focused_heading():
@@ -308,6 +303,34 @@ def test_navigation_restores_url_and_rejects_leaving_an_unsaved_device():
 def test_selecting_linked_terminal_drops_late_previous_session_and_polls_new_one():
     run_node(r"""
 (async()=>{load();await flush();let resolve;customApi=path=>{if(path==='sessions/old')return new Promise(r=>resolve=r);if(path==='sessions/new')return {id:'new',target:'linked-device',state:'open'};if(path.startsWith('logs?'))return {data:'NEW_SESSION_OUTPUT',next_offset:18};};const first=document.emit('rmg:select-session',{id:'old'});await flush();await document.emit('rmg:select-session',{id:'new'});resolve({id:'old',target:'old-device',state:'open'});await first;await flush();assert.equal($('session-title').textContent,'linked-device · 终端');assert.equal($('session-output').textContent,'NEW_SESSION_OUTPUT');assert.equal(calls.filter(c=>c.path==='sessions/new').length,1);})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_session_open_and_input_receipts_never_resend_new_requests():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:'lab',config:{protocol:'ssh',host:'lab.invalid'}}];
+ let openLookup,inputLookup,seenOpen=0,seenInput=0,owned=true;
+ customApi=(path,method,body)=>{
+   if(path==='sessions/open'){openLookup='sessions/open/requests/'+body.request_id;throw Error('lost response');}
+   if(path===openLookup){assert.equal(method,'GET');if(++seenOpen===1)throw Error('not yet recorded');return {id:'s1'};}
+   if(path==='sessions/s1')return {id:'s1',target:'lab',state:'open',control_state:'owned',owned_by_requester:owned};
+   if(path.startsWith('logs?'))return {data:'',next_offset:0};
+   if(path==='sessions/s1/write'){inputLookup='sessions/s1/steps/'+body.request_id;throw Error('lost response');}
+   if(path===inputLookup){assert.equal(method,'GET');assert.equal(Object.keys(body).length,0);return {written:++seenInput>1};}
+ };
+ load();await flush();$('session-target').value='lab';
+ await $('session-open-form').fire('submit');await flush();
+ await $('session-open-retry').click();await flush();assert.equal($('session-open-retry').hidden,false);
+ await $('session-open-retry').click();await flush();assert.equal($('session-open-retry').hidden,true);
+ $('session-input').value='sensitive test input';$('session-sensitive').checked=true;
+ await $('session-input-form').fire('submit');await flush();
+ owned=false;await $('refresh-sessions').click();await flush();assert.equal($('session-send').disabled,true);
+ await $('session-retry').click();await flush();assert.equal($('session-retry').hidden,false);
+ await $('session-retry').click();await flush();assert.equal($('session-retry').hidden,true);
+ assert.equal(seenInput,2);assert.equal(seenOpen,2);
+ assert.deepEqual(calls.filter(call=>call.method==='POST').map(call=>call.path),['sessions/open','sessions/s1/write']);
+})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 

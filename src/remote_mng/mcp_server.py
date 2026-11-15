@@ -43,7 +43,8 @@ the same --home setting) before connecting MCP. Windows MCP hosts can kill desce
 on disconnect, so the MCP adapter deliberately does not auto-start the daemon there.
 For configured interactive CTP/TI tests, use test_catalog/preflight/run/get/logs rather
 than raw terminal input or helper jobs. The daemon owns the test queue and parser.
-Keep one stable request_id per logical test. A queued/running receipt is not PASS;
+Keep one stable request_id per logical test. Use test_request_get for a missing receipt.
+A queued/running receipt is not PASS;
 only the deterministic verdict and its evidence establish pass/fail. needs_attention
 or unknown retains the resource reservation. Never bypass it by opening another session,
 using exec/job, changing target aliases, or submitting a new ID. test_reconcile uses a
@@ -135,8 +136,8 @@ def create_server(home: str | Path | None = None) -> Any:
     async def test_run(target: str, test: str, request_id: str,
                        parameters: dict[str, Any] | None = None,
                        expected_revision: str | None = None) -> dict[str, Any]:
-        """Queue one interactive test and return its persistent ID immediately. Reuse
-        request_id after a lost response; never replay an uncertain test under a new ID.
+        """Queue one interactive test and return its persistent ID immediately. Use
+        test_request_get with the original target and request_id after a lost response.
         Query test_get for its deterministic verdict and evidence. No helper is installed.
         """
         params: dict[str, Any] = {"target": target, "test": test, "parameters": parameters or {},
@@ -144,6 +145,13 @@ def create_server(home: str | Path | None = None) -> Any:
         if expected_revision is not None:
             params["expected_revision"] = expected_revision
         return await rpc("test.run", params)
+
+    @server.tool(annotations=read_only)
+    async def test_request_get(target: str, request_id: str) -> dict[str, Any]:
+        """Look up the original local test receipt without connecting or queueing work.
+        If there is no record yet, keep the submission outcome unknown.
+        """
+        return await rpc("test.request.get", {"target": target, "request_id": request_id})
 
     @server.tool(annotations=read_only)
     async def test_list(target: str | None = None, limit: int = 100) -> dict[str, Any]:

@@ -45,6 +45,7 @@ def headers(client):
     ("catalog?target=lab", "test.catalog", {"target": "lab"}),
     ("runs?target=lab&limit=10", "test.list", {"target": "lab", "limit": 10}),
     ("runs/test-1", "test.get", {"id": "test-1"}),
+    ("requests?target=lab&request_id=lost", "test.request.get", {"target": "lab", "request_id": "lost"}),
     ("runs/test-1/logs?offset=21&limit=512", "test.logs", {"id": "test-1", "stream": "normalized", "offset": 21, "limit": 512}),
     ("runs/test-1/report?format=junit", "test.report", {"id": "test-1", "format": "junit"}),
 ])
@@ -91,6 +92,7 @@ async def test_actions_forward_validated_intent_and_audit_identifiers_only(testi
     ("get", "catalog?command=exit", None, 400),
     ("get", "runs?limit=1001", None, 400),
     ("get", "runs/test-1?target=other", None, 400),
+    ("get", "requests?target=lab&request_id=one&request_id=two", None, 400),
     ("get", "runs/test-1/logs?stream=raw", None, 400),
     ("get", "runs/test-1/logs?offset=-1", None, 400),
     ("get", "runs/test-1/report?format=html", None, 400),

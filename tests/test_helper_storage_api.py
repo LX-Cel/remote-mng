@@ -120,6 +120,180 @@ async def test_missing_home_allows_reviewed_absolute_recovery_but_rechecks_old_h
     assert all(None not in probe["paths"] for probe in state["probes"] if probe["paths"] is not None)
 
 
+@pytest.mark.parametrize("next_action", ["install", "delete"])
+async def test_rejected_initial_submission_allows_directory_recovery_or_removal(recovery, monkeypatch, next_action):
+    manager, state = recovery
+    state["missing_home"] = True
+    actions = []
+
+    async def missing_home(client, arguments, **kwargs):
+        actions.append(arguments[0])
+        raise RemoteError("helper_home_unavailable", "Shell has no HOME")
+
+    monkeypatch.setattr(JobClient, "_raw", missing_home)
+    manager.taskbook.create("first", "First job", "board")
+    with pytest.raises(RemoteError) as rejected:
+        await manager.taskbook.invoke("first", "job.start", {"command": "sample"}, "run")
+    assert actions == ["probe"]
+    assert rejected.value.details["business_input"] == "not_sent"
+    record_id = rejected.value.details["operation_id"]
+    assert manager.store.get(record_id)["state"] == "failed"
+    assert (await manager.taskbook.get("first", refresh=True))["state"] == "failed"
+    assert actions == ["probe"]
+    plan = await manager.job_storage("board")
+    assert plan["relocation"]["allowed"] is True
+    if next_action == "delete":
+        remove = await manager.target_remove("board", dry_run=True)
+        assert remove["can_delete"] and not remove["unknown_records"]
+        assert (await manager.target_remove("board", plan_id=remove["plan_id"]))["removed"]
+    else:
+        await manager.job_storage_install(**arguments(plan))
+        assert len(state["installs"]) == 1
+    assert manager.store.get(record_id)["error"]["code"] == "helper_home_unavailable"
+
+
+@pytest.mark.parametrize("existing", ["running", "uncertain", "conflict", "legacy_observed"])
+async def test_failed_preflight_does_not_release_history_for_the_same_job(recovery, monkeypatch, existing):
+    manager, _ = recovery
+    original = manager.new_operation("job_reference", "board", job_id="same")
+    if existing == "uncertain":
+        manager.store.update(original["id"], state="unknown", error={"code": "connection_lost"})
+    elif existing == "conflict":
+        manager.store.update(original["id"], state="failed", error={"code": "job_id_conflict"})
+    elif existing == "legacy_observed":
+        manager.store.update(original["id"], state="running", result={"state": "running"},
+                             error={"code": "helper_home_unavailable", "details": {"business_input": "not_sent"}})
+
+    async def rejected_probe(client):
+        raise RemoteError("helper_home_unavailable", "No HOME")
+
+    monkeypatch.setattr(JobClient, "inspect", rejected_probe)
+    with pytest.raises(RemoteError):
+        await manager.job_start("board", "sample", job_id="same")
+    plan = await manager.job_storage("board")
+    assert not plan["relocation"]["allowed"]
+    with pytest.raises(RemoteError) as blocked:
+        await manager.job_storage_install(**arguments(plan))
+    assert blocked.value.code == "helper_storage_change_blocked"
+    if existing != "conflict":
+        assert not (await manager.target_remove("board", dry_run=True))["can_delete"]
+
+
+async def test_status_for_rejected_id_records_independent_remote_evidence(recovery, monkeypatch):
+    manager, _ = recovery
+    with pytest.raises(RemoteError) as rejected:
+        await manager.job_start("board", "", job_id="same")
+
+    output = "job_id\tother\nstate\trunning\n"
+
+    async def status(client, arguments):
+        assert arguments == ["status", "same"]
+        return output
+
+    monkeypatch.setattr(JobClient, "_raw", status)
+    with pytest.raises(RemoteError) as malformed:
+        await manager.job_status("board", "same")
+    assert malformed.value.code == "helper_protocol_error"
+    assert (await manager.job_storage("board"))["relocation"]["allowed"]
+    output = "job_id\tsame\nstate\trunning\n"
+    for _ in range(2):
+        assert (await manager.job_status("board", "same"))["state"] == "running"
+    rejected_record = manager.store.get(rejected.value.details["operation_id"])
+    assert rejected_record["state"] == "failed" and "result" not in rejected_record
+    assert sorted(r["state"] for r in manager.store.list("job_reference")) == ["failed", "running"]
+    assert not (await manager.job_storage("board"))["relocation"]["allowed"]
+    assert not (await manager.target_remove("board", dry_run=True))["can_delete"]
+
+
+async def test_lost_start_ack_then_failed_status_never_releases_the_original_job(recovery, monkeypatch):
+    manager, _ = recovery
+    actions = []
+
+    async def helper(client, arguments, **kwargs):
+        action = arguments[0]
+        actions.append(action)
+        if action == "probe":
+            return "protocol\t1\nsupported\ttrue\nstorage_protocol\t1\nlog_rotation\ttrue\n"
+        if action == "start":
+            raise RemoteError("connection_lost", "Lost start acknowledgement", {"outcome": "unknown"})
+        assert action == "status"
+        raise RemoteError("helper_home_unavailable", "Status preflight failed", {"business_input": "not_sent"})
+
+    monkeypatch.setattr(JobClient, "_raw", helper)
+    manager.taskbook.create("first", "First job", "board")
+    with pytest.raises(RemoteError) as lost:
+        await manager.taskbook.invoke("first", "job.start", {"command": "sample"}, "run")
+    assert lost.value.details["state"] == "unknown"
+    assert (await manager.taskbook.get("first", refresh=True))["state"] == "needs_attention"
+    repeated = await manager.taskbook.invoke("first", "job.start", {"command": "sample"}, "run")
+    assert repeated["duplicate"] and repeated["state"] == "unknown"
+    assert actions == ["probe", "start", "status"]
+    assert not (await manager.job_storage("board"))["relocation"]["allowed"]
+    assert not (await manager.target_remove("board", dry_run=True))["can_delete"]
+
+
+async def test_confirmed_status_normalizes_old_mixed_reference_after_failed_reads(recovery, monkeypatch):
+    manager, _ = recovery
+    error = {"code": "helper_home_unavailable", "details": {"business_input": "not_sent"}}
+    ref = manager.new_operation("job_reference", "board", job_id="occupied")
+    manager.store.update(ref["id"], state="running", error=error,
+                         result={"job_id": "occupied", "state": "running"})
+    reply = None
+
+    async def raw(client, args):
+        if reply is None:
+            raise RemoteError("connection_lost", "Observation failed")
+        return reply
+
+    monkeypatch.setattr(JobClient, "_raw", raw)
+    for reply in [None, "job_id\toccupied\nstate\tcancel_requested\n", "job_id\tother\nstate\tsucceeded\n"]:
+        with pytest.raises(RemoteError):
+            await manager.job_status("board", "occupied")
+        assert not (await manager.target_remove("board", dry_run=True))["can_delete"]
+        assert manager.store.get(ref["id"])["result"]["state"] == "running"
+    reply = "job_id\toccupied\nstate\trunning\ncancel_requested\ttrue\n"
+    await manager.job_status("board", "occupied")
+    original = manager.store.get(ref["id"])
+    assert original["error"] == error and original["state"] == "failed" and "result" not in original
+    independent_id = original["observed_job_operation_id"]
+    assert manager.store.get(independent_id)["result"]["cancel_requested"] is True
+    assert not (await manager.target_remove("board", dry_run=True))["can_delete"]
+    reply = "job_id\toccupied\nstate\tsucceeded\nexit_code\t0\nfinished_at\t123\n"
+    await manager.job_status("board", "occupied")
+    assert manager.store.get(independent_id)["state"] == "succeeded"
+    assert manager.store.get(ref["id"]) == original
+    assert (await manager.target_remove("board", dry_run=True))["can_delete"]
+    assert not (await manager.job_storage("board"))["relocation"]["allowed"]
+
+    manager.store.put({"id": "previous-generation", "kind": "job_reference", "target": "board",
+                       "target_generation": "previous", "job_id": "occupied", "state": "running",
+                       "error": error, "result": {"job_id": "occupied", "state": "running"}})
+    with pytest.raises(RemoteError) as other_generation:
+        await manager.job_status("board", "occupied")
+    assert other_generation.value.code == "target_binding_changed"
+    assert manager.store.get("previous-generation")["state"] == "running"
+    assert manager.store.get(ref["id"]) == original
+
+
+async def test_unknown_helper_status_on_start_preserves_uncertainty_and_legacy_guard(recovery, monkeypatch):
+    manager, _ = recovery
+    async def raw(client, args, **kwargs):
+        if args[0] == "probe":
+            return "protocol\t1\nsupported\ttrue\nstorage_protocol\t1\nlog_rotation\ttrue\n"
+        assert args[0] == "start"
+        return "job_id\tnew\nstate\tdone_maybe\n"
+
+    monkeypatch.setattr(JobClient, "_raw", raw)
+    with pytest.raises(RemoteError) as malformed:
+        await manager.job_start("board", "sample", job_id="new")
+    assert malformed.value.code == "helper_protocol_error"
+    assert manager.store.get(malformed.value.details["operation_id"])["state"] == "unknown"
+    legacy = manager.new_operation("job_reference", "board", job_id="legacy")
+    manager.store.update(legacy["id"], state="done_maybe", result={"job_id": "legacy", "state": "done_maybe"})
+    preview = await manager.target_remove("board", dry_run=True)
+    assert {b["job_id"]: b["state"] for b in preview["blockers"]} == {"new": "unknown", "legacy": "unknown"}
+
+
 @pytest.mark.parametrize("change", [{"uid": 1000, "username": "Administrator"}, {"home": "/different-home"}])
 async def test_changed_execution_identity_during_recheck_never_changes_directory(recovery, change):
     manager, state = recovery

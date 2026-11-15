@@ -39,7 +39,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json task get deploy-01 --refresh
 
 等待前一步实际完成后才启动依赖它的步骤。`job start` 返回 running 表示仍在运行，不能直接执行验证。`task get --refresh` 查询关联远端作业，默认 get/list 只观察本地记录。网络失败时保留的 `last_confirmed_state` 不是当前状态。
 
-步骤出现错误时先检查其 `error.code`。仅 `helper_not_installed` 明确表示本次作业未执行：完成已授权安装并检查通过后，工具允许用原 task/step/job ID 和相同参数继续该步骤。`job_id_conflict` 不授予对旧作业的管理权，不能把旧作业关联为本次成功或取消旧作业；先核对冲突，再为确属新的工作创建新的步骤和作业 ID。
+步骤出现错误时先检查该次提交的 `error.code`。遇到 `helper_not_installed` 或 `helper_upgrade_required`，请在授权范围内安装或更新 Helper。对于同时带有 `business_input=not_sent` 的 `helper_home_unavailable` 或 `helper_shell_required`，请先修复目录或 Shell。在这些前置条件修复后，使用原 task/step/job ID 和相同参数显式继续。后续查询失败只影响该次观察。`job_id_conflict` 表示旧作业归属于另一请求，先核对冲突，再为确属新的工作创建新步骤和作业 ID。
 
 其他 `unknown`、超时或响应丢失应使用 `task get --refresh`、原 `job status` 和日志查询，**不要循环原 `task invoke` 或 `job start`**。重复步骤返回旧记录不代表重新执行。`job_not_found` 也不能证明从未执行；检查目标与状态目录后仍无足够证据，就说明任务暂时阻塞及需要核实的内容，保留原 ID，不靠重发命令推进。
 

@@ -2,9 +2,10 @@
 import json
 from pathlib import Path
 import shutil
-import subprocess
 
 import pytest
+
+from frontend_scenario import run_scenario
 
 
 NODE = shutil.which("node")
@@ -76,8 +77,7 @@ async function preflight(){await $('test-run-form').fire('submit',{submitter:$('
 
 def run_node(script):
     source = HARNESS.replace("SCRIPT_PATH", json.dumps(str(SCRIPT))).replace("TERMINAL_PATH", json.dumps(str(TERMINAL))) + script
-    result = subprocess.run([NODE, "-e", source], capture_output=True, text=True, encoding="utf-8", timeout=25)
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_scenario(NODE, source, timeout=25)
 
 
 def test_unselected_test_is_distinct_from_device_without_applicable_definitions():
@@ -101,9 +101,21 @@ def test_open_and_poll_are_read_only_and_preflight_never_runs_a_test():
 """)
 
 
-def test_lost_response_retries_same_request_and_freezes_parameters():
+def test_lost_submission_queries_only_original_receipt_and_freezes_parameters():
     run_node(r"""
-(async()=>{await load();await choose();await preflight();let attempts=0;customApi=(path)=>{if(path==='testing/run'&&++attempts===1)return Promise.reject(Error('response lost'));};await $('test-submit').click();await flush();assert.equal($('test-run-target').disabled,true);assert.equal($('test-submit-retry').hidden,false);await $('test-submit-retry').click();await flush();const sends=calls.filter(c=>c.path==='testing/run');assert.equal(sends.length,2);assert.deepEqual(sends[0].body,sends[1].body);assert.equal($('test-run-target').disabled,false);assert.equal($('test-submit-retry').hidden,true);})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{
+ await load();await choose();await preflight();
+ let query,lookups=0;
+ customApi=(path,method,body)=>{
+   if(path==='testing/run'){query='testing/requests?target=lab&request_id='+encodeURIComponent(body.request_id);throw Error('response lost');}
+   if(path===query){assert.equal(method,'GET');assert.equal(Object.keys(body).length,0);if(++lookups===1)throw Error('no receipt yet');return {...records[0]};}
+ };
+ await $('test-submit').click();await flush();await $('test-submit-retry').click();await flush();
+ assert.equal($('test-run-target').disabled,true);assert.equal($('test-submit-retry').hidden,false);
+ await $('test-submit-retry').click();await flush();assert.equal(lookups,2);
+ assert.equal(calls.filter(c=>c.path==='testing/run').length,1);
+ assert.equal($('test-run-target').disabled,false);assert.equal($('test-submit-retry').hidden,true);
+})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
@@ -190,10 +202,10 @@ def test_raw_export_confirmation_cannot_follow_a_changed_run_selection():
 (async()=>{
  let accept;context.window.rmgDashboard.confirm=()=>new Promise(resolve=>{accept=resolve;});
  records.push({...records[0],id:'run-2'});await load();await $('test-runs').children[0].click();await flush();
- $('test-export-raw').checked=true;await $('test-export').click();await flush();
- await $('test-runs').children[1].click();await flush();accept(true);await flush();
+ $('test-export-raw').checked=true;const firstExport=$('test-export').click();await flush();
+ await $('test-runs').children[1].click();await flush();accept(true);await firstExport;
  assert.equal(downloads.length,0);
- await $('test-export').click();await flush();accept(true);await flush();
+ const secondExport=$('test-export').click();await flush();accept(true);await secondExport;
  assert.equal(downloads.length,1);assert.equal(downloads[0].path,'testing/runs/run-2/export');assert.equal(downloads[0].body.confirm_raw,true);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -217,10 +229,10 @@ def test_cancel_queued_confirmation_does_not_become_a_running_device_cancel():
     run_node(r"""
 (async()=>{
  let accept;context.window.rmgDashboard.confirm=()=>new Promise(resolve=>{accept=resolve;});
- await load();await $('test-runs').children[0].click();await flush();await $('test-cancel').click();await flush();
- records[0]={...records[0],state:'running'};await $('testing-refresh').click();await flush();accept(true);await flush();
+ await load();await $('test-runs').children[0].click();await flush();const queuedCancel=$('test-cancel').click();await flush();
+ records[0]={...records[0],state:'running'};await $('testing-refresh').click();await flush();accept(true);await queuedCancel;
  assert.equal(calls.filter(call=>call.path.endsWith('/cancel')).length,0);
- await $('test-cancel').click();await flush();accept(true);await flush();
+ const runningCancel=$('test-cancel').click();await flush();accept(true);await runningCancel;
  assert.equal(calls.filter(call=>call.path.endsWith('/cancel')).length,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -234,11 +246,11 @@ def test_ending_uncertain_query_does_not_unlock_an_inflight_retry():
  customApi=path=>path==='testing/run'?Promise.reject(Error('response lost')):undefined;
  await $('test-submit').click();await flush();
  const dismiss=$('test-submit-dismiss').click();await flush();
- customApi=path=>path==='testing/run'?new Promise(resolve=>{retryResolve=resolve;}):undefined;
- await $('test-submit-retry').click();await flush();accept(true);await dismiss;await flush();
+ customApi=path=>path.startsWith('testing/requests?')?new Promise(resolve=>{retryResolve=resolve;}):undefined;
+ const lookup=$('test-submit-retry').click();await flush();accept(true);await dismiss;await flush();
  assert.equal($('test-run-target').disabled,true);assert.equal($('test-submit').hidden,true);
- retryResolve({...records[0]});await flush();assert.equal($('test-run-target').disabled,false);
- assert.equal(calls.filter(call=>call.path==='testing/run').length,2);
+ retryResolve({...records[0]});await lookup;await flush();assert.equal($('test-run-target').disabled,false);
+ assert.equal(calls.filter(call=>call.path==='testing/run').length,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -254,9 +266,9 @@ def test_old_config_apply_response_cannot_close_a_new_preview():
 (async()=>{
  await load();$('test-setting-queue').value='7';await $('test-settings-form').fire('input');await $('test-settings-form').fire('submit');await flush();
  let applied;customApi=(path,method,body)=>path==='testing/config'&&method==='POST'&&!body.dry_run?new Promise(resolve=>{applied=resolve;}):undefined;
- await $('test-change-apply').click();await flush();await $('test-change-close').click();
+ const previousApply=$('test-change-apply').click();await flush();await $('test-change-close').click();
  $('test-setting-queue').value='9';await $('test-settings-form').fire('input');await $('test-settings-form').fire('submit');await flush();
- applied({revision:'rev-2'});await flush();
+ applied({revision:'rev-2'});await previousApply;
  assert.equal($('test-change-dialog').open,true);assert.equal($('test-setting-queue').value,'9');
  assert.notEqual($('testing-message').textContent,'测试配置已保存。');
 })().catch(e=>{console.error(e);process.exitCode=1});

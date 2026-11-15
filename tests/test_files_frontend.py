@@ -2,9 +2,10 @@
 import json
 from pathlib import Path
 import shutil
-import subprocess
 
 import pytest
+
+from frontend_scenario import run_scenario
 
 
 NODE = shutil.which("node")
@@ -57,8 +58,7 @@ async function submitUpload(){await $('files-upload-form').fire('submit');await 
 
 def run_node(script):
     source = HARNESS.replace("SCRIPT_PATH", json.dumps(str(SCRIPT))) + script
-    result = subprocess.run([NODE, "-e", source], capture_output=True, text=True, timeout=25)
-    assert result.returncode == 0, result.stdout + result.stderr
+    run_scenario(NODE, source, timeout=25)
 
 
 def test_open_refresh_and_device_selection_do_not_connect_or_transfer():

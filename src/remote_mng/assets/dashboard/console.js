@@ -1500,20 +1500,22 @@
       });
       finishTest.hidden = !pendingProfileTests.has(item.name);
       const test = actionButton(pendingProfileTests.has(item.name) ? "查询上次测试结果" : "测试并打开会话", async () => {
-        if (!target.value) throw new Error("请先添加设备。");
-        if (!pendingProfileTests.has(item.name)) {
+        const lookup = pendingProfileTests.has(item.name);
+        if (!lookup) {
+          if (!target.value) throw new Error("请先添加设备。");
           const selectedTarget = target.value;
           if (!await confirmAction(`在 ${selectedTarget} 打开会话并发送模板 ${item.name} 的进入命令？测试后会话保留，可手动退出或关闭。`) || target.value !== selectedTarget) return;
           pendingProfileTests.set(item.name, {target: selectedTarget, request_id: identifier()});
         }
         finishTest.hidden = false;
         test.textContent = "查询上次测试结果";
-        const result = await sessionApi("profiles/" + encodeURIComponent(item.name) + "/test", pendingProfileTests.get(item.name));
+        const original = pendingProfileTests.get(item.name);
+        const result = lookup ? await openingReceipt(original) : await sessionApi("profiles/" + encodeURIComponent(item.name) + "/test", original);
         if (!result.id) throw new Error("连接结果未确认，请查询原请求，不要重新测试。请求编号：" + (result.open_request_id || result.request_id));
         pendingProfileTests.delete(item.name); test.textContent = "测试并打开会话"; finishTest.hidden = true;
         await dashboard.refreshOverview(); if (!await navigate("sessions")) return; await selectSession(result.id);
       });
-      test.disabled = !(admin.targets || []).length;
+      test.disabled = !pendingProfileTests.has(item.name) && !(admin.targets || []).length;
       actions.append(actionButton("编辑", () => editProfile(item)), target, test, finishTest, actionButton("删除", () => previewChange("profile.delete", {name: item.name, expected_revision: admin.revision}, "删除前台模板 " + item.name), "danger"));
       card.append(actions); list.append(card);
     }
@@ -1710,6 +1712,7 @@
   async function sessionApi(path, body, keepalive = false) {
     return dashboard.api(path, body === undefined ? "GET" : "POST", body || {}, {"X-RMG-Controller": controllerId}, keepalive);
   }
+  const openingReceipt = (request) => sessionApi("sessions/open/requests/" + encodeURIComponent(request.request_id));
   function ownsSession(record = sessionRecord) {
     return Boolean(record && record.state === "open" && (record.controller === controllerName || record.controller === controllerId || record.control_state === "owned" && record.owned_by_requester === true));
   }
@@ -1755,7 +1758,9 @@
     $("session-leave").disabled ||= !record?.profile?.exit;
     $("session-leave").title = record?.profile?.exit ? "按当前前台模板退出" : "当前会话未配置前台退出命令";
     $("session-retry").hidden = !pendingInput;
-    $("session-retry").disabled = !owns || sessionBusy;
+    $("session-retry").disabled = sessionBusy;
+    $("session-input-forget").hidden = !pendingInput;
+    $("session-input-forget").disabled = sessionBusy;
     $("session-input").placeholder = !open ? "连接已关闭，无法发送输入。" : !owns ? "点击“由我接管”后输入命令。" : pendingInput ? "上次发送结果待确认，请先查询原请求。" : "输入命令，Ctrl+Enter 发送。Enter 换行。";
   }
   function sessionFeedback(text, result) {
@@ -1814,7 +1819,7 @@
         pendingOpen = params;
       }
       if (!pendingOpen) return;
-      const result = await sessionApi("sessions/open", pendingOpen);
+      const result = retry ? await openingReceipt(pendingOpen) : await sessionApi("sessions/open", pendingOpen);
       if (!result.id) {
         message("session-open-error", "连接结果未确认。请查询上次连接，不要重复打开。请求编号：" + (result.open_request_id || result.request_id), true);
         return;
@@ -1859,31 +1864,45 @@
   $("session-close").addEventListener("click", () => confirmSessionAction("close", "关闭此终端连接？这不保证远端程序结束，也不取消独立运行的 Helper 作业。"));
   $("session-resize").addEventListener("click", () => performSession("resize", {cols: Number($("session-cols").value), rows: Number($("session-rows").value)}));
   async function sendInput(retry = false) {
-    if (!activeSession || !ownsSession() || sessionBusy) return;
+    if (!activeSession || sessionBusy || !dashboard.hasToken() || (!retry && !ownsSession())) return;
+    let params;
     if (!retry) {
       if (pendingInput) return;
       const data = $("session-input").value;
       if (!data && !$("session-newline").checked) return;
-      pendingInput = {id: activeSession, params: {data, newline: $("session-newline").checked, sensitive: $("session-sensitive").checked, request_id: identifier()}};
+      pendingInput = {id: activeSession, request_id: identifier()};
+      params = {data, newline: $("session-newline").checked, sensitive: $("session-sensitive").checked, request_id: pendingInput.request_id};
     }
     if (!pendingInput || pendingInput.id !== activeSession) return;
     const request = pendingInput, id = request.id;
     sessionBusy = true; renderSession();
     try {
-      const result = await sessionApi("sessions/" + encodeURIComponent(id) + "/write", request.params);
-      if (id !== activeSession) return;
-      pendingInput = null; $("session-input").value = ""; $("session-sensitive").checked = false;
-      sessionFeedback("已发送，请查看终端输出。", result);
+      const path = "sessions/" + encodeURIComponent(id);
+      const result = retry ? await sessionApi(path + "/steps/" + encodeURIComponent(request.request_id)) : await sessionApi(path + "/write", params);
+      if (pendingInput !== request || !dashboard.hasToken()) return;
+      $("session-input").value = ""; $("session-sensitive").checked = false;
+      if (result.written === true) {
+        pendingInput = null;
+        sessionFeedback("已记录终端输入，请查看输出并核实执行结果。", result);
+      } else {
+        sessionFeedback("已找到原请求，发送结果仍待核实。请求编号：" + request.request_id, result);
+      }
       await pollSession();
     } catch (error) {
-      if (id !== activeSession) return;
-      message("session-feedback", errorText(error) + "\n结果未确认。点击“查询上次发送结果”，不要重复输入命令。", true);
+      if (pendingInput !== request || !dashboard.hasToken()) return;
+      message("session-feedback", errorText(error) + "\n结果未确认。请查询原请求：" + request.request_id, true);
       $("session-input").value = "";
     } finally { sessionBusy = false; renderSession(); }
   }
   $("session-input-form").addEventListener("submit", (event) => { event.preventDefault(); sendInput(); });
   $("session-input").addEventListener("keydown", (event) => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.isComposing) { event.preventDefault(); sendInput(); } });
   $("session-retry").addEventListener("click", () => sendInput(true));
+  $("session-input-forget").addEventListener("click", async () => {
+    const request = pendingInput;
+    if (!request || sessionBusy || !await confirmAction("请先核对终端输出。结束查询不会取消原输入。确认结束查询？")) return;
+    if (pendingInput !== request || sessionBusy || !dashboard.hasToken()) return;
+    pendingInput = null; renderSession(); message("session-feedback", "已结束查询。原请求编号：" + request.request_id);
+  });
   function abandonSession() {
     if (!activeSession || !ownsSession()) return;
     const id = activeSession;

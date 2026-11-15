@@ -12,7 +12,7 @@ import re
 import time
 import uuid
 
-from .errors import RemoteError
+from .errors import RemoteError, business_input_not_sent, definite_rejection
 from .redact import Redactor, target_secrets
 
 
@@ -26,21 +26,12 @@ _TARGET_METHODS.add("session.open")
 _TERMINAL = {"succeeded", "failed", "cancelled"}
 _SECRET_KEY = re.compile(r"(?:token|password|passphrase|secret|authorization|api[_-]?key|private[_-]?key)", re.I)
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
-_DEFINITE_REJECTIONS = frozenset({
-    "action_denied", "control_required", "unknown_method", "unsupported", "session_disconnected",
-    "session_busy", "profile_exit_missing", "task_target_mismatch", "session_limit",
-    "job_id_conflict", "request_conflict", "helper_not_installed", "credential_missing",
-    "host_key_untrusted", "authentication_failed", "target_not_found", "profile_not_found",
-    "shell_confirmation_required", "shell_not_ready", "shell_command_pending", "insufficient_space",
-    "helper_upgrade_required",
-    "target_binding_changed", "target_deleting", "target_registry_unavailable",
-    "developer_control", "developer_control_required", "control_expired",
-})
 
 
-def _definite_rejection(code):
-    """These failures explicitly reject the new request before its execution."""
-    return isinstance(code, str) and (code.startswith("invalid_") or code in _DEFINITE_REJECTIONS)
+def _retryable_helper_rejection(error):
+    code = error.get("code")
+    return (code in {"helper_not_installed", "helper_upgrade_required"}
+            or code in {"helper_home_unavailable", "helper_shell_required"} and business_input_not_sent(error))
 
 
 def _json(value):
@@ -68,6 +59,25 @@ class TaskBook:
                     step.update(state="unknown", error={"code": "observation_interrupted",
                                 "message": "Local dispatch was interrupted; inspect the resource before new work"})
                     self._save_step(task["id"], step)
+                elif (step["state"] == "unknown" and step.get("method") == "job.start"
+                      and not step.get("last_confirmed_state") and not step.get("result")):
+                    # An older task may hold a preflight rejection as unknown.
+                    # Accept only its own original submission error, not a later
+                    # job.status error (which can also say its input was not sent).
+                    error = step.get("error", {})
+                    resource = step.get("resource", {})
+                    operation_id = error.get("details", {}).get("operation_id")
+                    if operation_id and operation_id == resource.get("operation_id") and business_input_not_sent(error):
+                        try:
+                            ref = self.manager.store.get(operation_id)
+                        except RemoteError:
+                            continue
+                        if (ref.get("kind") == "job_reference" and ref.get("state") in {"failed", "unknown"}
+                                and ref.get("error", {}).get("code") == error.get("code") and ref.get("target") == task["target"]
+                                and ref.get("job_id") == resource.get("job_id") and not ref.get("result")
+                                and business_input_not_sent(ref.get("error", {}))):
+                            step.update(state="failed", _definite_failure=True)
+                            self._save_step(task["id"], step)
 
     def _tasks(self):
         return [json.loads(row[0]) for row in self.db.execute(
@@ -210,7 +220,7 @@ class TaskBook:
         for record in self.manager.store.list("job_reference"):
             if record.get("target_generation") != generation:
                 continue
-            if _definite_rejection(record.get("error", {}).get("code")):
+            if definite_rejection(record.get("error", {})):
                 # A rejected submission is not an observation of the different
                 # request already occupying the same remote job ID.
                 continue
@@ -432,10 +442,9 @@ class TaskBook:
             self._observe_local(task_id)
             old = next(step for step in self._steps(task_id) if step["id"] == request_id)
             if (method == "job.start" and old["state"] == "failed" and old.get("_definite_failure")
-                    and old.get("error", {}).get("code") in {"helper_not_installed", "helper_upgrade_required"}):
-                # The explicit helper existence preflight proves that no start
-                # request reached the helper. Only this rejection can be retried
-                # after repair; legacy/generic unknown failures never qualify.
+                    and _retryable_helper_rejection(old.get("error", {}))):
+                # Retry a known Helper prerequisite rejection only on an explicit
+                # invocation of the same step, with its original job ID.
                 retry_previous = old
             else:
                 if method in {"session.step", "session.exec"} and old["state"] == "unknown":
@@ -479,11 +488,11 @@ class TaskBook:
         except BaseException as exc:
             error = self._error(exc)
             code = error["code"]
-            definite = (_definite_rejection(code) or
-                        error.get("details", {}).get("diagnostic", {}).get("business_input") == "not_sent")
+            definite = definite_rejection(error)
             step.update(state="failed" if definite else "unknown", error=self._safe(error, redactor),
                         observed_at=time.time(), _definite_failure=definite)
-            if method == "job.start" and code in {"helper_not_installed", "helper_upgrade_required"} and definite:
+            retryable = method == "job.start" and definite and _retryable_helper_rejection(error)
+            if retryable:
                 step["last_rejection"] = {"error": self._safe(error, redactor),
                                           "observed_at": step["observed_at"], "attempt": step["attempt_count"]}
             details = error.get("details", {})
@@ -496,8 +505,8 @@ class TaskBook:
             raise RemoteError(code, redactor.clean(error["message"]),
                               {**self._safe(details, redactor), "task_id": task_id, "step_id": request_id,
                                "state": step["state"], "resource": step.get("resource"), "attempt_count": step["attempt_count"],
-                               "advice": "Install the helper, then invoke this same task step with unchanged parameters; no job was started"
-                                         if method == "job.start" and code in {"helper_not_installed", "helper_upgrade_required"} and definite else
+                               "advice": "Correct the Helper prerequisite, then invoke this same task step with unchanged parameters; no job was started"
+                                         if retryable else
                                          "Inspect this task and resource; do not resubmit uncertain work"}) from exc
         redactor.secrets.update(self._redactor(task["target"], result if isinstance(result, dict) else {}).secrets)
         step.update(state=self._result_state(method, result), result=self._safe(result, redactor),

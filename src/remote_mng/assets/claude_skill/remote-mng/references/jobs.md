@@ -80,6 +80,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json operation list
 
 - `helper_not_installed`：工具确认辅助程序缺失、此次作业命令未执行。按上面的授权范围安装并复查后，可以用**相同** task ID、step ID、job ID 和参数继续；这是工具允许的确定拒绝恢复分支。
 - `helper_upgrade_required`：旧 helper 缺少日志配额协议，此次提交在业务执行前被拒绝。按已授权范围重新 `helper install` 后，可保持相同 task/step/job ID 与参数继续。旧作业仍可查询、读取和取消。
+- **提交时**遇到 `helper_home_unavailable` 或 `helper_shell_required` 且 `business_input=not_sent`，先按授权选定已通过检查的绝对目录或修复 Shell 入口，再显式使用原 task/step/job ID 和相同参数继续。状态查询出现这两个错误时，请保留原作业状态并在连接恢复后继续观察。
 - `helper_path_conflict`：正式脚本路径被目录或特殊文件占用。先核对返回的路径及内容归属，不自动删除冲突数据；按用户确认的目录调整配置后再安装。
 - `helper_install_unverified`：安装后的正式路径未通过验证。先检查路径、登录账号与权限，再执行 `helper health` / `target inspect`；这不证明此前业务任务未执行，不因此重放已有任务。
 - `job_id_conflict`：该 ID 已对应不同请求。不能把旧作业的结果当成本次成功，也不能接管或取消旧作业。先核对记录；确属新的工作时使用新的步骤与作业 ID，保留冲突记录。

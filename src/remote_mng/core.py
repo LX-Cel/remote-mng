@@ -17,7 +17,7 @@ from functools import wraps
 import regex
 
 from .config import Config
-from .errors import RemoteError
+from .errors import RemoteError, definite_rejection
 from .redact import Redactor, target_secrets
 from .store import Store
 from . import transports
@@ -1005,10 +1005,11 @@ class Manager:
         return {"revision": current, **self.target_check_binding(target)}
 
     def _helper_relocation(self, target, report):
+        from .jobs import job_directory_required
         generation = self.lifecycle.current(target)
         blockers = []
         if any(r.get("target") == target and r.get("target_generation") == generation
-               and r.get("kind") == "job_reference" for r in self.store.list()):
+               and job_directory_required(r) for r in self.store.list("job_reference")):
             blockers.append("此设备已有作业记录。请保留原 Helper 目录，避免旧任务失去查询入口。")
         current = next((c for c in report.get("candidates", []) if c.get("configured")), {})
         if current.get("existing_helper") or current.get("existing_jobs"):
@@ -1193,23 +1194,40 @@ class Manager:
         ref = self.new_operation("job_reference", target, job_id=job_id)
         try:
             result = await client.start(command, cwd=cwd, env=env, job_id=job_id)
-            self.store.update(ref["id"], state=result.get("state", "unknown"), result=result, observed_at=time.time())
-            return {"target": target, "operation_id": ref["id"], **result}
         except Exception as exc:
             error = exc.as_dict() if isinstance(exc, RemoteError) else {"code": "job_error", "message": str(exc)}
-            self.store.update(ref["id"], state="unknown", error=error)
+            rejected = definite_rejection(error)
+            self.store.update(ref["id"], state="failed" if rejected else "unknown", error=error)
+            details = error.get("details", {})
             raise RemoteError(error["code"], error["message"],
-                              {**error.get("details", {}), "job_id": job_id, "operation_id": ref["id"],
-                               "advice": "Query this job ID before deciding whether to submit again"}) from exc
+                              {**details, "job_id": job_id, "operation_id": ref["id"],
+                               "advice": details.get("advice") or details.get("recovery") or
+                               ("Inspect the rejected submission" if rejected else "Query this job ID before deciding whether to submit again")}) from exc
+        self.store.update(ref["id"], state=result.get("state", "unknown"), result=result, observed_at=time.time())
+        return {"target": target, "operation_id": ref["id"], **result}
 
     @track_remote("job.status")
     async def job_status(self, target, job_id):
         generation = self.lifecycle.require_job(target, job_id)
         result = {"target": target, **await self.jobs(target).status(job_id)}
-        for record in self.store.list("job_reference"):
-            if (record.get("target") == target and record.get("job_id") == job_id
-                    and record.get("target_generation") == generation):
-                self.store.update(record["id"], state=result.get("state", "unknown"), result=result, observed_at=time.time())
+        references = [r for r in self.store.list("job_reference") if r.get("target") == target
+                      and r.get("job_id") == job_id and r.get("target_generation") == generation]
+        observable = [r for r in references if not definite_rejection(r.get("error", {}))]
+        if references and not observable:
+            # The remote ID exists independently of the rejected attempt.
+            observable.append(self.new_operation("job_reference", target, job_id=job_id))
+        with self.store.db:
+            observed_at = time.time()
+            for record in observable:
+                self.store.write_record({**record, "state": result["state"], "result": result, "observed_at": observed_at})
+            for record in references:
+                if record.get("result") and definite_rejection(record.get("error", {})):
+                    # Older releases attached observations of the occupying job
+                    # to rejected attempts. Link to its independently updated
+                    # record while preserving the original submission error.
+                    record.pop("result")
+                    record.pop("observed_at", None)
+                    self.store.write_record({**record, "state": "failed", "observed_job_operation_id": observable[0]["id"]})
         return result
 
     @track_remote("job.list")

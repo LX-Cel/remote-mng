@@ -2,9 +2,10 @@
 import json
 from pathlib import Path
 import shutil
-import subprocess
 
 import pytest
+
+from frontend_scenario import run_scenario
 
 
 NODE = shutil.which("node")
@@ -47,8 +48,8 @@ function run(path) { vm.runInNewContext(fs.readFileSync(path, 'utf8'), context);
 
 
 def run_node(script):
-    completed = subprocess.run([NODE, "-e", HARNESS + script], capture_output=True, text=True, timeout=20)
-    assert completed.returncode == 0, completed.stdout + completed.stderr
+    source = HARNESS + script
+    run_scenario(NODE, source)
 
 
 def test_page_confirmation_waits_for_choice_esc_cancels_and_blocks_duplicate_actions():
