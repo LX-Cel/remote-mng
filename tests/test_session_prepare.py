@@ -267,6 +267,21 @@ async def test_takeover_does_not_continue_source_or_reuse_cached_receipt(shell):
     assert not manager.session_prepare_get(sid, "tools")["current"]
 
 
+async def test_takeover_while_preparation_is_queued_records_no_input(shell):
+    manager, terminal, sid, _ = shell
+    await enable(shell)
+    hi1712(manager)
+    probes = ProbeResponses(shell)
+    before = len(terminal.writes)
+    original, duplicate, takeover = await asyncio.gather(
+        request(shell), request(shell),
+        manager.session_claim(sid, force=True, controller="developer:abcdefghijklmnop"))
+    assert takeover["controller"].startswith("developer:")
+    assert original == duplicate == manager.session_prepare_get(sid, "tools")
+    assert original["state"] == "failed" and original["phase"] == "not_sent" and not original["current"]
+    assert len(terminal.writes) == before and probes.loads == 0
+
+
 async def test_changed_shell_flags_keep_verified_load_but_stop_probes(shell):
     manager, terminal, sid, _ = shell
     await enable(shell)

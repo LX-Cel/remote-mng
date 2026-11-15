@@ -11,12 +11,19 @@ import re
 import secrets
 import shlex
 import time
+from typing import NamedTuple
 
 from .errors import RemoteError
 from .session_shell import frame_command
 
 _TOOL_PROBES = {"mdbctl": "mdbctl help", "ipmitool": "ipmitool -V"}
 _PROFILE = "/etc/profile"
+
+
+class _Observer(NamedTuple):
+    task: asyncio.Task
+    session_id: str
+    result: asyncio.Future
 
 
 def _probe_command(tool, marker):
@@ -98,11 +105,11 @@ class SessionPreparation:
                               {"session_id": sid, "tool": tool, "business_input": "not_sent"})
 
     async def stop_observer(self, sid, token):
-        for task, session_id in list(self.observers.values()):
-            if session_id == sid and not task.done():
+        for observer in list(self.observers.values()):
+            if observer.session_id == sid and not observer.task.done():
                 self.manager.live_session(sid).authorize(token)
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+                observer.task.cancel()
+                await asyncio.gather(observer.task, return_exceptions=True)
 
     async def prepare(self, sid, tools, token, rid, timeout):
         manager = self.manager
@@ -123,7 +130,7 @@ class SessionPreparation:
             if sorted(record["tools"]) != tools:
                 raise RemoteError("request_conflict", "This prepare request belongs to a different set of tools")
             if op in self.observers:
-                return await asyncio.shield(self.observers[op][0])
+                return await asyncio.shield(self.observers[op].result)
             if record.get("reason") != "observation_timeout" or sid not in manager.sessions:
                 return self.get(sid, rid)
 
@@ -132,7 +139,7 @@ class SessionPreparation:
         original = manager.store.get(sid)
         if record is None:
             binding = manager.shell_commands.environment_binding(original)
-            if any(session_id == sid and not task.done() for task, session_id in self.observers.values()):
+            if any(o.session_id == sid and not o.task.done() for o in self.observers.values()):
                 raise RemoteError("shell_command_pending", "Observe the existing preparation before new input")
             shell = manager.shell_commands.state(session)
             if shell.get("state") != "ready" or shell.get("active_operation"):
@@ -146,14 +153,27 @@ class SessionPreparation:
             manager.store.update(sid, last_prepare_request_id=rid)
         task = manager.launch(self.run(session, record, token, timeout))
         manager.control_observers[task] = sid
-        self.observers[op] = (task, sid)
+        result = asyncio.get_running_loop().create_future()
+        self.observers[op] = _Observer(task, sid, result)
 
         def finished(done):
             manager.control_observers.pop(done, None)
             self.observers.pop(op, None)
+            try:
+                if done.cancelled():
+                    # Takeover can cancel a worker before its coroutine even starts.
+                    # A resumed operation still owns its previously sent frame.
+                    saved = manager.store.get(op)
+                    if saved["phase"] == "queued" and saved["state"] == "pending" and not saved.get("frame"):
+                        manager.store.update(op, state="failed", phase="not_sent", reason="control_changed_before_input")
+                    result.set_result(self.get(sid, rid))
+                else:
+                    result.set_result(done.result())
+            except Exception as exc:
+                result.set_exception(exc)
 
         task.add_done_callback(finished)
-        return await asyncio.shield(task)
+        return await asyncio.shield(result)
 
     @staticmethod
     def next_stage(record):
