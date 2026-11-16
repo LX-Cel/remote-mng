@@ -87,9 +87,12 @@ async def run_suite(name, root):
     finally:
         if listener:
             listener.close()
-            await listener.wait_closed()
         for peer in tuple(peers):
             peer.close()
+        if listener:
+            # Python 3.12+ waits for accepted connections too. Close the fixture
+            # peers before waiting for the listener, while the manager is live.
+            await listener.wait_closed()
         try:
             await client.call("server.stop")
         finally:
