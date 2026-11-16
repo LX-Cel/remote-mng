@@ -21,25 +21,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  prepare:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Prepare version-matched draft
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: python scripts/publish_verified_release.py prepare
-
   bundle:
-    needs: prepare
-    permissions:
-      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -47,16 +29,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.11'
-      - run: python -m pip install uv
+      - run: python -m pip install uv==0.13.8
       - run: uv sync --frozen --group bundle
       - name: Use the locked virtual environment directly for release checks
-        run: uv run --frozen python -c "import os, sys; from pathlib import Path; print(Path(sys.executable).parent, file=open(os.environ['GITHUB_PATH'], 'a', encoding='utf-8'))"
+        run: uv run --frozen --group bundle python -c "import os, sys; from pathlib import Path; print(Path(sys.executable).parent, file=open(os.environ['GITHUB_PATH'], 'a', encoding='utf-8'))"
       - name: Test packaging, installer and release checks
         run: python -m pytest -q tests/test_distribution.py tests/test_releases.py tests/test_installer.py tests/test_offline_setup.py tests/test_offline_updates.py tests/test_updates.py tests/test_update_receipts.py tests/test_source_updates.py tests/test_smoke_release.py tests/test_smoke_source_update.py tests/test_smoke_hosted_worker.py tests/test_publish_verified_release.py
       - name: Use foreground managers for bundled checks on hosted Windows
@@ -122,7 +104,7 @@ jobs:
       - name: Exercise uv update process handoff and offline recovery
         if: always() && steps.build_bundle.outcome == 'success'
         run: python scripts/smoke_source_update.py --build-result dist/release/build-result.json ${{ runner.os == 'Windows' && '--allow-process-block' || '' }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && inputs.retain_artifacts && steps.build_bundle.outcome == 'success'
         with:
           retention-days: 7
@@ -146,8 +128,9 @@ jobs:
             dist/release/testing-release-smoke-result.json
             dist/release/files-release-smoke-result.json
             dist/release/command-release-smoke-result.json
+            dist/release/monitor-release-smoke-result.json
       - name: Retain one canonical universal Python package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && inputs.retain_artifacts && steps.build_bundle.outcome == 'success' && runner.os == 'Linux'
         with:
           retention-days: 7
@@ -156,12 +139,32 @@ jobs:
             dist/release/*.whl
             dist/release/*.whl.sha256
 
-      - name: Stage validated platform files in the draft
+      - name: Record build inputs and installed dependencies
+        if: always() && steps.build_bundle.outcome == 'success'
+        run: python scripts/release_environment.py
+      - name: Retain validation evidence
+        if: always() && steps.build_bundle.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: validation-${{ runner.os }}
+          retention-days: 7
+          path: |
+            dist/release/build-environment.json
+            dist/release/*smoke-result.json
+      - name: Hand off validated packages to the publisher
         if: success() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: python scripts/publish_verified_release.py stage --platform ${{ runner.os == 'Windows' && 'windows' || 'linux' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: packages-${{ runner.os }}
+          retention-days: 1
+          compression-level: 0
+          path: |
+            dist/release/*.zip
+            dist/release/*-setup.exe
+            dist/release/*-setup.run
+            dist/release/*.release.json
+            dist/release/*.whl
+            dist/release/*.sha256
 
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -170,11 +173,25 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Retrieve validated Linux packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: packages-Linux
+          path: dist/linux
+      - name: Retrieve validated Windows packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: packages-Windows
+          path: dist/windows
       - name: Publish both verified packages
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
-        run: python scripts/publish_verified_release.py publish
+        run: |
+          python scripts/publish_verified_release.py prepare
+          python scripts/publish_verified_release.py stage --platform linux --directory dist/linux
+          python scripts/publish_verified_release.py stage --platform windows --directory dist/windows
+          python scripts/publish_verified_release.py publish

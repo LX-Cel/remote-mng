@@ -40,6 +40,23 @@ def setup(tmp_path):
     manager.store.close()
 
 
+async def test_failed_201st_step_has_a_direct_redacted_locator(setup):
+    manager, book = setup
+    with book.db:
+        for i in range(201):
+            step = {"id": f"step-{i}", "state": "failed" if i == 200 else "succeeded", "method": "target.check",
+                    "parameters": {"control_token": "private-control-value"}, "result": {"password": "private-secret"}}
+            book.db.execute("INSERT INTO taskbook_steps VALUES (?,?,?)", ("deploy-1", step["id"], json.dumps(step)))
+    first = await book.get("deploy-1")
+    assert first["state"] == "failed" and first["step_count"] == 201 and first["next_offset"] == 200
+    assert len(first["steps"]) == 200 and first["decisive_step_id"] == "step-200"
+    direct = await book.get("deploy-1", step_id=first["decisive_step_id"])
+    assert direct == await book.get("deploy-1", offset=first["next_offset"])
+    assert direct["steps"][0]["state"] == "failed" and direct["next_offset"] is None
+    assert "private-" not in json.dumps(direct) and "private-" not in json.dumps(first)
+    assert not manager.calls
+
+
 def test_task_creation_is_stable_and_conflict_preserves_original(setup):
     manager, book = setup
     original = book.list()[0]

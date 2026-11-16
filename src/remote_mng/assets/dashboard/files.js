@@ -83,21 +83,18 @@
     controls();
   }
   function endpoint(value) {
-    const cfg = admin.targets.find((item) => item.name === value)?.config || {};
-    const host = cfg.transfer?.host || cfg.host;
-    const port = cfg.transfer?.port || (cfg.protocol === 'ssh' ? cfg.port : null) || 22;
-    const username = cfg.transfer && Object.hasOwn(cfg.transfer, 'username') ? cfg.transfer.username : cfg.username;
+    const {host, port, username} = admin.targets.find((item) => item.name === value)?.file_endpoint || {};
     return `SSH · ${username || '系统默认账号'}（配置值） · ${host ? host + ':' + port : '使用已保存的 SSH 配置'}`;
   }
   function targetNote() {
     const value = selectedTarget;
-    const target = admin.targets.find((item) => item.name === value), cfg = target?.config || {};
-    const independent = cfg.protocol === 'telnet' || cfg.login_flow || cfg.login_steps?.length;
-    const missingChannel = Boolean(independent && !cfg.transfer?.host);
+    const target = admin.targets.find((item) => item.name === value);
+    const missingChannel = Boolean(target && !target.file_endpoint?.available);
     $('files-workspace').hidden = !target || missingChannel;
     $('files-configure-channel').hidden = !missingChannel;
     $('files-add-device').hidden = admin.targets.length > 0;
-    $('files-target-note').textContent = !target ? '' : missingChannel ? '尚未配置 SSH 传包通道' : endpoint(value);
+    $('files-target-note').textContent = !target ? '' : target.file_endpoint?.reason === 'action_denied' ? '设备设置未允许文件传输'
+      : missingChannel ? '尚未配置 SSH 传包通道' : endpoint(value);
   }
   function fillTargets() {
     const wanted = selectedTarget, select = $('files-target');
@@ -162,13 +159,33 @@
     generation += 1; currentFile = staged = null; $('files-input').value = ''; $('files-selected').textContent = ''; $('files-clear').hidden = true; controls();
   }
   function recordId(record) { return record.operation_id || record.id; }
+  let historyCursor = null, nextCursor = null, historyStack = [], historyPending = false;
+  const historyPath = () => {
+    const parts = [], query = ($('files-history-search')?.value || '').trim(), state = $('files-history-state')?.value;
+    if (query) parts.push('query=' + encodeURIComponent(query));
+    if (state) parts.push('state=' + encodeURIComponent(state));
+    if (historyCursor != null) parts.push('cursor=' + encodeURIComponent(historyCursor));
+    return 'transfers' + (parts.length ? '?' + parts.join('&') : '');
+  };
+  const historyRowSignatures = new WeakMap();
   function renderHistory() {
     const signature = JSON.stringify([records, [...saving], Boolean(pending), submitting]);
     if (signature === historySignature) return; historySignature = signature;
-    const container = $('files-history'); container.replaceChildren();
+    const container = $('files-history'), open = new Set(), existing = new Map();
+    let focus = null;
+    for (const row of container.querySelectorAll?.('[data-transfer-id]') || []) {
+      existing.set(row.dataset.transferId, row);
+      if (row.querySelector('details')?.open) open.add(row.dataset.transferId);
+      if (row.contains(document.activeElement)) focus = {id: row.dataset.transferId, tag: document.activeElement.tagName};
+    }
+    const next = [];
+    container.replaceChildren();
     if (!records.length) container.append(text('p', '暂无传输记录', 'empty'));
     for (const record of records) {
-      const id = recordId(record), row = text('article', undefined, 'files-record'), top = text('div', undefined, 'row-top');
+      const id = recordId(record), old = existing.get(id), signature = JSON.stringify([record, saving.has(id)]);
+      if (old && historyRowSignatures.get(old) === signature) { next.push(old); continue; }
+      const row = text('article', undefined, 'files-record'), top = text('div', undefined, 'row-top');
+      row.dataset ||= {}; row.dataset.transferId = id; historyRowSignatures.set(row, signature);
       top.append(text('h3', `${record.direction === 'upload' ? '上传到' : '下载自'} ${record.target || '设备'}`), text('span', labels[record.state] || record.state || '尚未确认', 'badge ' + (record.state === 'succeeded' ? 'good' : record.state === 'failed' ? 'bad' : record.state === 'unknown' ? 'warn' : '')));
       row.append(top, text('p', record.remote_path || record.name || '文件路径未记录', 'files-record-path'));
       row.append(text('p', `${record.source === 'developer_console' ? '网页发起' : 'CLI / Agent 发起'} · ${stamp(record.created_at || record.updated_at)} · ${id}`, 'small'));
@@ -188,24 +205,35 @@
       if (record.can_download) actions.append(button(saving.has(id) ? '正在保存…' : '保存到电脑', () => saveDownload(record), saving.has(id)));
       else if (record.direction === 'download' && record.source === 'developer_console' && record.state === 'succeeded') row.append(text('p', '本机暂存已清理或不可用，需要时重新确认下载。', 'small'));
       const details = text('details'); details.append(text('summary', '查看传输详情'), text('pre', JSON.stringify(record, null, 2)));
-      row.append(actions, details); container.append(row);
+      details.open = open.has(id); row.append(actions, details); next.push(row);
     }
+    container.append(...next);
+    if (focus) next.find(row => row.dataset.transferId === focus.id)?.querySelector(focus.tag)?.focus({preventScroll: true});
   }
-  function refresh() {
+  function refresh(poll = false) {
     if (refreshPromise) return refreshPromise;
     if (!dashboard.hasToken()) return Promise.resolve();
-    refreshPromise = refreshNow().finally(() => { refreshPromise = null; });
+    refreshPromise = refreshNow(poll).finally(() => {
+      refreshPromise = null;
+      if (historyPending && dashboard.hasToken()) { historyPending = false; refresh(); }
+    });
     return refreshPromise;
   }
-  async function refreshNow() {
+  async function refreshNow(poll) {
     refreshing = true; controls();
     try {
-      const [next, history] = await Promise.all([dashboard.api('admin'), api('transfers')]);
-      if (!dashboard.hasToken()) return;
+      const path = historyPath();
+      const [initial, history] = await Promise.all([poll && revision ? null : dashboard.api('admin'), api(path)]);
+      if (!dashboard.hasToken() || path !== historyPath()) return;
+      const next = initial || (history.config_revision === revision ? admin : await dashboard.api('admin'));
+      if (!dashboard.hasToken() || path !== historyPath()) return;
       if (revision && next.revision !== revision && selectedTarget) { generation += 1; browseGeneration += 1; browsing = false; clearListing('设备配置已更新，请重新核对设备并浏览目录。'); notice('设备配置已更新，请重新核对当前文件通道和路径；未自动发起传输。', true); }
       admin = next; revision = next.revision || history.config_revision; records = history.transfers || [];
       fillTargets(); targetNote(); renderHistory();
-      $('files-history-note').textContent = records.length ? '最近 ' + records.length + ' 条' : '';
+      nextCursor = history.next_cursor ?? null;
+      if ($('files-history-next')) $('files-history-next').hidden = nextCursor == null;
+      if ($('files-history-prev')) $('files-history-prev').hidden = !historyStack.length;
+      $('files-history-note').textContent = records.length ? '第 ' + (historyStack.length + 1) + ' 页 · ' + records.length + ' 条' : '';
     } catch (error) { if (active) notice(errorText(error), true); }
     finally { refreshing = false; controls(); }
   }
@@ -238,7 +266,7 @@
     if (submitting || pending || !dashboard.hasToken()) return;
     const target = selectedTarget, context = generation, file = currentFile, expectedRevision = revision;
     try {
-      if (!target || !admin.targets.some((item) => item.name === target)) throw new Error('请先选择一台已保存的设备。');
+      if (!admin.targets.find((item) => item.name === target)?.file_endpoint?.available) throw new Error('请选择已配置文件通道的设备。');
       pathValue(remotePath);
       if (!expectedRevision) throw new Error('设备配置尚未读取，请先刷新记录。');
       if (direction === 'upload' && !file) throw new Error('请先选择一个本地文件。');
@@ -304,7 +332,19 @@
   });
   $('files-upload-form').addEventListener('submit', (event) => { event.preventDefault(); submit('upload', $('files-destination').value.trim()); });
   $('files-download-form').addEventListener('submit', (event) => { event.preventDefault(); submitDownload($('files-download-path').value.trim()); });
-  $('files-refresh').addEventListener('click', refresh);
+  function refreshHistory() { if (refreshPromise) historyPending = true; return refresh(); }
+  function searchHistory() { historyStack = []; historyCursor = nextCursor = null; return refreshHistory(); }
+  $('files-history-search')?.addEventListener('input', searchHistory);
+  $('files-history-state')?.addEventListener('change', searchHistory);
+  $('files-history-next')?.addEventListener('click', () => {
+    if (nextCursor == null) return;
+    historyStack.push(historyCursor); historyCursor = nextCursor; nextCursor = null; return refreshHistory();
+  });
+  $('files-history-prev')?.addEventListener('click', () => {
+    if (!historyStack.length) return;
+    historyCursor = historyStack.pop(); nextCursor = null; return refreshHistory();
+  });
+  $('files-refresh').addEventListener('click', refreshHistory);
   $('files-query').addEventListener('click', queryPending);
   $('files-release-pending').addEventListener('click', async () => {
     if (!pending || submitting || querying || !dashboard.hasToken()) return;
@@ -334,5 +374,5 @@
   $('logout').addEventListener('click', () => { generation += 1; browseGeneration += 1; currentFile = staged = null; $('files-input').value = ''; }, {capture: true});
   rememberPending();
   if (document.querySelector('[data-page="files"]')?.hidden === false) { active = true; refresh(); }
-  setInterval(() => { if (active) refresh(); }, 3000);
+  setInterval(() => { if (active && !document.hidden) refresh(true); }, 3000);
 })();

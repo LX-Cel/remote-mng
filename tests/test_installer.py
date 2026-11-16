@@ -144,6 +144,20 @@ async def test_fresh_install_verifies_binds_skill_and_reports_real_success(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_repeat_and_blocked_installs_leave_no_unreferenced_staging(tmp_path, environment):
+    await install_version(tmp_path, environment)
+    updates_dir = updates._directory(environment["paths"]["home"])
+    for _ in range(10):
+        result = await install_version(tmp_path, environment)
+        assert result["action"] == "unchanged"
+    environment["daemon"].update(running=True, update={"ready": False, "blockers": [{"code": "active_session"}]})
+    for _ in range(10):
+        with pytest.raises(RemoteError, match="activity"):
+            await install_version(tmp_path, environment, "0.6.0")
+    assert list(updates_dir.glob("work-*")) == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["checksum", "tag", "invalid_repository", "bad_checksum"])
 async def test_invalid_selected_artifact_never_activates_or_stops_existing_manager(tmp_path, environment, failure):
     await install_version(tmp_path, environment)

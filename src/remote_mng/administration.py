@@ -263,7 +263,7 @@ class Administration:
             if terminal_secrets is not None:
                 terminal_secrets.append(value)
 
-    def save_target(self, params, *, credential_endpoints=None):
+    async def save_target(self, params, *, credential_endpoints=None):
         """Review a device and atomically publish its credential references."""
         name = _name(params.get("name"))
         mode = params.get("mode")
@@ -351,10 +351,22 @@ class Administration:
             entries[name] = config
             return document
 
-        def persist_passwords():
+        prepared = None
+        if batch and params.get("dry_run", True) is False:
             status = self.vault.status()
             if not status["configured"] and status.get("automatic_unlock"):
-                self.vault.setup()
+                self._transaction("target.save", transform, params.get("expected_revision"), True, name=name)
+                preparation = asyncio.create_task(asyncio.to_thread(self.vault.prepare_setup))
+                try:
+                    prepared = await asyncio.shield(preparation)
+                except asyncio.CancelledError:
+                    prepared = await preparation
+                    await asyncio.to_thread(self.vault.discard_unused_setup, prepared)
+                    raise
+
+        def persist_passwords():
+            if prepared:
+                self.vault.finish_setup(prepared)
             self.vault.commit_batch(batch)
             return lambda: self.vault.rollback_batch(batch)
 
@@ -366,11 +378,17 @@ class Administration:
                     self._register_secret(resolve_reference(batch.references[item["name"]]))
                 else:
                     self._store_credential(item["name"], item["value"])
+            if getattr(self.manager, "monitoring", None):
+                self.manager.monitoring.repair_target(name, {entry["endpoint"] for entry in pending})
 
-        result = self._transaction("target.save", transform, params.get("expected_revision"),
-                                   params.get("dry_run", True), name=name,
-                                   before_write=persist_passwords if batch else None,
-                                   on_commit=activate_passwords if pending else None)
+        try:
+            result = self._transaction("target.save", transform, params.get("expected_revision"),
+                                       params.get("dry_run", True), name=name,
+                                       before_write=persist_passwords if batch else None,
+                                       on_commit=activate_passwords if pending else None)
+        finally:
+            if prepared and prepared[1]["kind"] == "secret_service":
+                await asyncio.to_thread(self.vault.discard_unused_setup, prepared)
         result["config"] = result["config"]["targets"][name]
         result["password_updated"] = bool(pending) and not result["dry_run"]
         if result["password_updated"] and not result["diff"]:
@@ -383,7 +401,7 @@ class Administration:
         result["vault"] = self.vault.status()
         return result
 
-    def save_password(self, params):
+    async def save_password(self, params):
         """Repair primary login credentials without resubmitting device fields."""
         name = _name(params.get("name"))
         config = self.config.snapshot(name)["config"]
@@ -396,7 +414,7 @@ class Administration:
         values = {key: params[key] for key in ("password", "remember_password", "expected_revision", "dry_run") if key in params}
         # Credential-only repair preserves independently configured hop and file
         # credentials; the ordinary editor can migrate those explicitly.
-        result = self.save_target({**values, "name": name, "mode": "replace", "config": config},
+        result = await self.save_target({**values, "name": name, "mode": "replace", "config": config},
                                   credential_endpoints={"target"})
         return result
 
@@ -413,6 +431,7 @@ class Administration:
 
     async def state(self):
         from .diagnostics import local_doctor
+        from .transports import file_endpoint
         with self.config.lock:
             value = self.config.read()
             targets = []
@@ -421,7 +440,8 @@ class Administration:
                     binding = self.manager.target_check_binding(name)
                 except RemoteError:
                     binding = {}
-                targets.append({"name": name, "config": cfg, "authentication": authentication(cfg), **binding})
+                targets.append({"name": name, "config": cfg, "authentication": authentication(cfg),
+                                "file_endpoint": file_endpoint(cfg), **binding})
         credentials = {entry["reference"]: {**entry, "used_by": []} for entry in self.vault.list()}
         for target in targets:
             for reference in target["authentication"]["references"]:
@@ -463,15 +483,17 @@ class Administration:
         if action == "target.get":
             return self.get_target(params.get("name"))
         if action == "target.save":
-            return self.save_target(params)
+            return await self.save_target(params)
         if action == "target.password.save":
-            return self.save_password(params)
+            return await self.save_password(params)
         if action in {"vault.setup", "vault.unlock", "vault.lock"}:
             if action == "vault.lock":
                 result = self.vault.lock()
             else:
                 method = self.vault.setup if action == "vault.setup" else self.vault.unlock
                 result = await asyncio.to_thread(method, params.get("passphrase"))
+                if getattr(self.manager, "monitoring", None):
+                    self.manager.monitoring.credentials_changed("vault:" + self.vault.scope + ":")
             self._audit(action)
             return result
         if action == "target.delete":
@@ -524,6 +546,8 @@ class Administration:
                                      params.get("expected_revision"), params.get("dry_run", True))
         if action == "credential.set":
             result = self._store_credential(params.get("name"), params.get("value"))
+            if getattr(self.manager, "monitoring", None):
+                self.manager.monitoring.credentials_changed(result["reference"])
             self._audit(action, name=result["name"])
             return result
         if action == "credential.delete":
@@ -688,6 +712,8 @@ class Administration:
             # Host-key additions only tighten verification and never redirect jobs.
             committed = self._transaction("hostkey.trust", lambda _: after, revision, False, name=probe["name"])
             result.update(revision=committed["revision"], trusted=True)
+            if getattr(self.manager, "monitoring", None):
+                self.manager.monitoring.repair_target(probe["name"], {probe["route"]}, "trust_required")
             self.probes.pop(probe_id, None)
             self._audit("hostkey.trust", name=probe["name"], revision=result["revision"])
             return result

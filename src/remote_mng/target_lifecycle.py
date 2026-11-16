@@ -34,6 +34,11 @@ def _identity(config):
     return hashlib.sha256(json.dumps(identity(config), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+def checked_binding(config, generation):
+    fingerprint = hashlib.sha256(json.dumps(config, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return {"target_generation": generation, "target_config_fingerprint": fingerprint}
+
+
 class TargetLifecycle:
     def __init__(self, manager):
         self.manager = manager
@@ -82,17 +87,19 @@ class TargetLifecycle:
     def _migrate_legacy(self):
         # Before this feature, identity edits/deletion were blocked by history.
         # Bind those existing records once, before allowing a name to be reused.
-        for record in self.manager.store.list():
-            if record.get("target") and not record.get("target_generation"):
-                row = self._row(record["target"])
-                record["target_generation"] = row[0] if row else "legacy-missing-" + uuid.uuid4().hex
-                self.db.execute("UPDATE records SET data=? WHERE id=?", (json.dumps(record, ensure_ascii=False), record["id"]))
-        for task in self.manager.taskbook._tasks():
-            if not task.get("target_generation"):
-                row = self._row(task["target"])
-                task["target_generation"] = row[0] if row else "legacy-missing-" + uuid.uuid4().hex
-                self.db.execute("UPDATE taskbook_tasks SET data=? WHERE id=?", (json.dumps(task, ensure_ascii=False), task["id"]))
-        self.db.commit()
+        name = "target_bindings_v1"
+        if self.db.execute("SELECT 1 FROM state_migrations WHERE name=?", (name,)).fetchone():
+            return
+        with self.db:
+            for table in ("records", "taskbook_tasks"):
+                rows = self.db.execute(f"""SELECT id,data FROM {table} WHERE json_extract(data,'$.target') IS NOT NULL
+                    AND COALESCE(json_extract(data,'$.target_generation'),'')=''""").fetchall()
+                for id, raw in rows:
+                    record = json.loads(raw)
+                    row = self._row(record["target"])
+                    record["target_generation"] = row[0] if row else "legacy-missing-" + uuid.uuid4().hex
+                    self.db.execute(f"UPDATE {table} SET data=? WHERE id=?", (json.dumps(record, ensure_ascii=False), id))
+            self.db.execute("INSERT INTO state_migrations VALUES (?)", (name,))
 
     def current(self, name, *, allow_deleting=False):
         if self.failed:
@@ -109,6 +116,25 @@ class TargetLifecycle:
             self.db.commit()
             return generation
         return row[0]
+
+    def bindings_for(self, targets):
+        """Caller holds the config lock and supplies one configuration snapshot."""
+        if self.failed:
+            return {}
+        current = {name: (gen, identity) for name, gen, identity in self.db.execute(
+            "SELECT name,generation,identity FROM target_generations WHERE present=1")}
+        result = {}
+        for name, cfg in targets.items():
+            if name in self.deleting:
+                continue
+            row = current.get(name)
+            if row and row[1] == _identity(cfg):
+                gen = row[0]
+            else:
+                with self.db:
+                    gen = self._register(name, cfg)
+            result[name] = checked_binding(cfg, gen)
+        return result
 
     def bind_record(self, record):
         if not record.get("target"):
@@ -138,11 +164,12 @@ class TargetLifecycle:
 
     def require_job(self, name, job_id):
         generation = self.current(name)
-        for record in self.manager.store.list("job_reference"):
-            if record.get("target") == name and record.get("job_id") == job_id:
-                if record.get("target_generation") != generation:
-                    raise RemoteError("target_binding_changed", "这个作业编号属于原设备，不会发送到同名新设备。",
-                                      {"target": name, "job_id": job_id, "reason": "historical_device_binding", "view": "tasks"})
+        stale = self.db.execute("""SELECT 1 FROM records WHERE kind='job_reference'
+            AND json_extract(data,'$.target')=? AND json_extract(data,'$.job_id')=?
+            AND json_extract(data,'$.target_generation') IS NOT ? LIMIT 1""", (name, job_id, generation)).fetchone()
+        if stale:
+            raise RemoteError("target_binding_changed", "这个作业编号属于原设备，不会发送到同名新设备。",
+                              {"target": name, "job_id": job_id, "reason": "historical_device_binding", "view": "tasks"})
         return generation
 
     def committed(self, name, before, after):
@@ -239,18 +266,14 @@ class TargetLifecycle:
         if opening:
             block("opening_session", None, "connecting", f"有 {opening} 个终端正在连接，请稍后重试。", "sessions")
         testing = getattr(self.manager, "testing", None)
-        held_tests = []
         if testing:
-            relevant = [r for r in testing._runs() if r["target"] == name]
-            counts["tests"] = sum(r["state"] not in {"queued", "running", "needs_attention"} and not r.get("resource_held") for r in relevant)
             try:
                 conflicts = set(testing._conflicts(testing._resources(name)))
             except RemoteError:
                 conflicts = set()
-            held_tests = [r for r in testing._runs() if (r["target"] == name or r["id"] in conflicts)
-                          and (r["state"] in {"queued", "running", "needs_attention"} or r.get("resource_held"))]
-            for run in held_tests:
-                block("test", run["id"], run["state"], "交互测试仍在排队、运行或等待核实，请先处理该测试。", "testing")
+            counts["tests"], held_tests = testing.target_ownership(name, conflicts)
+            for run_id, state in held_tests:
+                block("test", run_id, state, "交互测试仍在排队、运行或等待核实，请先处理该测试。", "testing")
             for run_id in testing.target_runtime_blockers(name):
                 if not any(item["id"] == run_id and item["kind"] == "test" for item in blockers):
                     block("test", run_id, "running", "测试正在完成本地收尾，请稍后重新检查。", "testing")

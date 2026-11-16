@@ -97,11 +97,7 @@
     $("monitor-advice").textContent = advice;
     $("monitor-advice").hidden = !advice;
     $("monitor-claude").hidden = !successful;
-    const recoveryPhases = new Set(["quiescing", "activating", "verifying", "recovering"]);
-    const recoverable = ["failed", "blocked", "interrupted"].includes(state) && record.recovery?.state !== "restored"
-      && /^[0-9a-f]{32}$/.test(record.id || "") && record.plan?.current_version
-      && (record.recovery?.state === "needs_attention" || recoveryPhases.has(record.last_state)
-        || (record.events || []).some((event) => recoveryPhases.has(event.state)));
+    const recoverable = record.can_recover === true && /^[0-9a-f]{32}$/.test(record.id || "");
     $("monitor-recovery").hidden = !recoverable;
     if (recoverable) {
       const command = "rmg update recover --id " + record.id;

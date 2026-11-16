@@ -6,7 +6,7 @@
   let token = "";
   try {
     const fragment = location.hash.slice(1);
-    if (fragment) {
+    if (fragment.startsWith("token=") || /^[A-Za-z0-9_-]{64}$/.test(fragment)) {
       token = fragment.startsWith("token=") ? new URLSearchParams(fragment).get("token") : decodeURIComponent(fragment);
       sessionStorage.setItem(storageKey, token || "");
       history.replaceState(null, "", location.pathname + location.search);
@@ -20,6 +20,7 @@
   let snapshot = null;
   let selectedTask = null;
   let displayedTaskId = null;
+  let taskPage = "", taskRequest = 0;
   let selectedLog = null;
   let offset = 0;
   let overviewBusy = false;
@@ -211,14 +212,6 @@
     return explanations[raw] || raw;
   }
 
-  function canRecoverUpdate(record, pending) {
-    const phases = new Set(["quiescing", "activating", "verifying", "recovering"]);
-    return ["failed", "interrupted", "blocked"].includes(record.state) && record.recovery?.state !== "restored"
-      && /^[0-9]+\.[0-9]+\.[0-9]+$/.test(record.plan?.current_version || "")
-      && (record.recovery?.state === "needs_attention" || pending?.id === record.id || phases.has(record.last_state)
-        || (record.events || []).some((event) => phases.has(event.state)));
-  }
-
   function renderUpdates(value) {
     updateSnapshot = value;
     const offline = value.delivery === "offline" || value.latest_plan?.delivery === "offline";
@@ -294,7 +287,7 @@
         try { location.assign(localUpdateUrl(record.monitor_url, "/update/")); }
         catch (error) { notice(error.message + " 更新 ID：" + record.id); }
       }));
-      if (canRecoverUpdate(record, value.pending_recovery)) {
+      if (record.can_recover) {
         const recover = button("恢复此更新", async () => {
           if (!await confirmAction(`确认恢复更新 ${record.id} 之前的 ${record.plan.current_version} 版本？将核对恢复记录，并可能停止和重启本地管理器。保留配置与远端任务 ID，不回退数据库或远端部署，也不重发业务命令。`)) return;
           runUpdateAction("recover", {update_id: record.id});
@@ -363,7 +356,8 @@
   }
 
   function renderAttention(items) {
-    if (!changed("attention", items)) return;
+    const total = snapshot?.counts?.attention ?? items.length;
+    if (!changed("attention", [items, total])) return;
     const container = $("attention");
     container.replaceChildren();
     if (!items.length) container.append(empty("暂无待处理事项"));
@@ -371,7 +365,8 @@
       const target = !item.task_id && snapshot?.targets.find((target) => target.name === item.target);
       const checks = (target?.inspection || target?.last_check)?.checks;
       const check = Array.isArray(checks) && checks.find((check) => ["fail", "warning", "warn"].includes(check.state) && check.message === item.message && JSON.stringify(check.diagnostic || null) === JSON.stringify(item.evidence || null));
-      const explanation = !item.task_id && diagnosticRenderer ? diagnosticRenderer.explainCheck(check || {state: "fail", message: item.message, advice: item.advice, diagnostic: item.evidence}) : item;
+      const explanation = item.device_summary ? {message: item.device_summary.state_label, advice: ""} :
+        !item.task_id && diagnosticRenderer ? diagnosticRenderer.explainCheck(check || {state: "fail", message: item.message, advice: item.advice, diagnostic: item.evidence}) : item;
       const card = el("article", null, "target-card");
       const top = el("div", null, "row-top");
       top.append(el("h3", item.target || "本地任务"), badge(item.state));
@@ -381,7 +376,7 @@
         card.append(el("p", `失败位置：${stageNames[item.evidence.stage] || item.evidence.stage} · ${sent[item.evidence.business_input] || "检查原记录"}`, "advice"));
       }
       if (explanation.advice) card.append(el("p", explanation.advice, "advice"));
-      if (item.evidence || explanation.message !== item.message || explanation.advice !== item.advice) {
+      if (!item.device_summary && (item.evidence || explanation.message !== item.message || explanation.advice !== item.advice)) {
         const details = el("details");
         details.append(el("summary", "技术详情", "small"), el("pre", JSON.stringify(check || item, null, 2)));
         card.append(details);
@@ -401,6 +396,14 @@
       }));
       container.append(card);
     }
+    if (total > items.length) {
+      container.append(el("p", `显示 ${items.length} / ${total} 项`, "small"));
+      container.append(button("查看全部设备", () => document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "devices"}))));
+      container.append(button("查看待处理任务", () => {
+        $("task-state").value = "attention"; $("task-search").value = ""; groupPages.delete("attention");
+        document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "tasks"})); renderTasks(snapshot.tasks);
+      }));
+    }
   }
 
   function renderTargets(targets) {
@@ -415,9 +418,12 @@
       const check = target.inspection;
       const card = el("article", null, "target-card");
       const top = el("div", null, "row-top");
-      top.append(el("h3", target.name), badge(check?.state || "not_checked"));
+      const current = target.monitor?.summary;
+      const status = current ? el("span", current.state_label, "badge " + (current.needs_attention ? "warn" : "neutral")) : badge("not_checked");
+      top.append(el("h3", target.name), status);
       const address = `${(target.protocol || "").toUpperCase()} · ${target.host || "—"}${target.port ? ":" + target.port : ""}`;
       card.append(top, el("p", address, "small"));
+      if (current?.last_confirmed_at) card.append(el("p", "最近确认 · " + stamp(current.last_confirmed_at), "small"));
       if (check?.checks) {
         const details = el("details");
         details.append(el("summary", "查看检查结果", "small"));
@@ -434,7 +440,7 @@
         card.append(details);
       }
       const bottom = el("div", null, "row-bottom");
-      if (target.storage) {
+      if (Number.isFinite(target.storage?.free_bytes)) {
         card.append(el("p", `Helper 存储：已用 ${bytes(target.storage.used_bytes)} · 可用 ${bytes(target.storage.free_bytes)} · 每流上限 ${bytes(target.storage.max_log_bytes)}`, "small"));
         card.append(el("p", "存储观测 · " + stamp(target.storage.checked_at), "small"));
       }
@@ -469,7 +475,7 @@
 
   async function selectTask(id) {
     const page = currentPage, generation = pageGeneration;
-    if (selectedTask !== id) clearTaskLog();
+    if (selectedTask !== id) { clearTaskLog(); taskPage = ""; }
     selectedTask = id;
     if (displayedTaskId !== id) {
       displayedTaskId = null;
@@ -488,15 +494,22 @@
     return true;
   }
 
+  const groupPages = new Map();
   function renderTasks(tasks) {
     const query = ($("task-search")?.value || "").trim().toLowerCase();
     const state = $("task-state")?.value || "all";
-    if (!changed("tasks", [tasks, selectedTask, query, state])) return;
+    const group = snapshot?.[state + "_tasks"];
+    const page = group && groupPages.get(state);
+    if (group) tasks = page?.tasks || group;
+    const offset = page?.offset || 0, total = page?.total ?? snapshot?.counts?.[state + "_tasks"] ?? tasks.length;
+    if (!changed("tasks", [tasks, selectedTask, query, state, offset, total])) return;
     const container = $("tasks");
     container.replaceChildren();
     const matches = tasks.filter((task) => taskMatches(task, query, state));
     if ($("task-filter-count")) $("task-filter-count").textContent = query || state !== "all" ? `${matches.length} / ${tasks.length} 条` : `${tasks.length} 条记录`;
     if ($("task-clear-filters")) $("task-clear-filters").hidden = !query && state === "all";
+    if ($("task-list-scope")) $("task-list-scope").textContent = group ? "全部任务中的匹配项" : `最近 ${snapshot?.limits?.tasks || 100} 条内的任务`;
+    if (group && $("task-filter-count")) $("task-filter-count").textContent = `本页 ${matches.length} 条 · 共 ${total} 条`;
     if ($("task-selection-note")) $("task-selection-note").hidden = !selectedTask || matches.some((task) => task.id === selectedTask);
     if (!tasks.length) container.append(empty("暂无任务。运行常用操作，或让 Agent 开始工作。"));
     else if (!matches.length) container.append(empty("没有匹配的任务。试试其他关键词或清除筛选。"));
@@ -508,6 +521,18 @@
       row.append(top, el("p", `${task.target || "未指定设备"} · ${task.step_count ?? task.steps?.length ?? 0} 个步骤 · ${short(task.id)}`, "small"));
       row.append(el("p", stamp(task.updated_at || task.created_at), "small"));
       container.append(row);
+    }
+    if (group) {
+      const move = async next => {
+        try {
+          const result = await api("task-groups/" + state + "?offset=" + next);
+          if (!token || $("task-state").value !== state) return;
+          if (next && result.tasks.length) groupPages.set(state, result); else groupPages.delete(state);
+          renderTasks(snapshot.tasks);
+        } catch (error) { notice(error.message, "error"); }
+      };
+      if (offset) container.append(button("上一页任务", () => move(Math.max(0, offset - 100))));
+      if (offset + tasks.length < total) container.append(button("下一页任务", () => move(offset + tasks.length)));
     }
   }
 
@@ -579,6 +604,19 @@
       container.append(plan);
     }
     if (["unknown", "needs_attention", "uncertain"].includes(task.state)) container.append(el("p", "结果尚未确认。先查询原任务，再决定下一步。", "advice"));
+    function goToPage(query) {
+      if (selectedTask !== task.id) return;
+      taskPage = query;
+      return refreshTask();
+    }
+    if (task.step_count > (task.steps || []).length || task.offset > 0) {
+      const pager = el("div", null, "actions");
+      pager.append(el("span", `步骤 ${task.offset + 1}–${task.offset + task.steps.length} / ${task.step_count}`));
+      if (task.offset > 0) pager.append(button("上一页步骤", () => goToPage("?offset=" + Math.max(0, task.offset - 200))));
+      if (task.next_offset != null) pager.append(button("下一页步骤", () => goToPage("?offset=" + task.next_offset)));
+      if (task.decisive_step_id) pager.append(button("定位异常步骤 " + task.decisive_step_id, () => goToPage("?step_id=" + encodeURIComponent(task.decisive_step_id))));
+      container.append(pager);
+    }
     const timeline = el("ol", null, "timeline");
     for (const [index, step] of (task.steps || []).entries()) {
       const stepKey = "step:" + (step.id || index);
@@ -680,10 +718,12 @@
 
   async function refreshTask(remote = false) {
     if (!selectedTask) return;
-    const requested = selectedTask;
+    const requested = selectedTask, sequence = ++taskRequest;
     try {
-      const task = await api("tasks/" + encodeURIComponent(requested) + (remote ? "/refresh" : ""), remote ? "POST" : "GET");
-      if (selectedTask === requested) renderTask(task);
+      const path = "tasks/" + encodeURIComponent(requested);
+      let task = await api(path + (remote ? "/refresh" : taskPage), remote ? "POST" : "GET");
+      if (remote && taskPage && selectedTask === requested && sequence === taskRequest) task = await api(path + taskPage);
+      if (selectedTask === requested && sequence === taskRequest) renderTask(task);
     } catch (error) {
       if (selectedTask === requested && displayedTaskId !== requested) {
         $("task-title").textContent = "无法读取任务";
@@ -705,10 +745,9 @@
       $("server-version").textContent = "v" + (snapshot.server.version || "—");
       $("last-update").textContent = "刷新于 " + new Date().toLocaleTimeString("zh-CN", {hour12: false});
       $("count-targets").textContent = snapshot.targets.length;
-      $("count-running").textContent = snapshot.tasks.filter((task) => taskMatches(task, "", "active")).length;
-      $("count-attention").textContent = (snapshot.attention || []).length;
+      $("count-running").textContent = snapshot.counts?.active_tasks ?? snapshot.tasks.filter((task) => taskMatches(task, "", "active")).length;
+      $("count-attention").textContent = snapshot.counts?.attention ?? (snapshot.attention || []).length;
       $("count-sessions").textContent = snapshot.counts?.active_sessions ?? snapshot.sessions.filter((session) => session.state === "open").length;
-      $("task-list-scope").textContent = `最近 ${snapshot.limits?.tasks || 100} 条内的任务`;
       $("activity-scope").textContent = `操作 ${Math.min(30, snapshot.operations.length)} / ${snapshot.counts?.operations_total ?? snapshot.operations.length} · 会话 ${Math.min(30, snapshot.sessions.length)} / ${snapshot.counts?.sessions_total ?? snapshot.sessions.length}`;
       if (connectionError && $("notice").textContent === connectionError) notice();
       connectionError = "";
@@ -719,8 +758,8 @@
       renderActivities(snapshot.operations, "operations", "operation");
       renderActivities(snapshot.sessions, "sessions", "session");
       if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview", {detail: snapshot}));
-      await refreshTask();
-      await refreshUpdates();
+      if (currentPage === "tasks") await refreshTask();
+      if (currentPage === "settings" || acceptedUpdate) await refreshUpdates();
     } catch (error) {
       if (!received && typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview-unavailable", {detail: {}}));
       $("connection-state").textContent = snapshot ? "连接中断 · 显示旧记录" : "无法连接管理器";
@@ -877,6 +916,7 @@
       if (noticeKind === "success" && noticePage !== nextPage) notice();
     }
     currentPage = nextPage;
+    if (token && !document.hidden && nextPage === "settings") refreshUpdates();
     const names = {files: "文件", overview: "概览", devices: "设备", tasks: "任务", sessions: "终端", testing: "测试", operations: "常用操作", settings: "设置"};
     if ($("breadcrumb-current")) $("breadcrumb-current").textContent = names[currentPage] || "概览";
     setMenu(false);
@@ -904,8 +944,10 @@
   } else {
     refreshOverview();
     setInterval(async () => {
-      await refreshOverview();
-      if ($("follow-log").checked) await loadLog();
+      if (document.hidden) return;
+      if (["overview", "tasks", "devices", "sessions"].includes(currentPage)) await refreshOverview();
+      else if (currentPage === "settings" || acceptedUpdate) await refreshUpdates();
+      if (currentPage === "tasks" && $("follow-log").checked) await loadLog();
     }, 3000);
   }
 })();

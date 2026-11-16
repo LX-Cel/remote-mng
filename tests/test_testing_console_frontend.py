@@ -419,6 +419,27 @@ def test_entering_during_poll_queues_one_reference_refresh_instead_of_losing_it(
 """)
 
 
+def test_edit_immediately_after_saving_during_a_slow_poll_uses_committed_revision():
+    run_node(r"""
+(async()=>{
+ await load();let finishPoll;
+ customApi=path=>path==='testing/runs?limit=100'&&!finishPoll ? new Promise(resolve=>finishPoll=resolve):undefined;
+ ticks[0]();await flush();
+ $('test-setting-queue').value='7';await $('test-settings-form').fire('input');
+ await $('test-settings-form').fire('submit');await flush();await $('test-change-apply').click();await flush();
+ assert.equal(configuration.settings.max_queue,7);
+ $('test-setting-queue').value='9';await $('test-settings-form').fire('input');
+ await $('test-settings-form').fire('submit');await flush();
+ const preview=calls.filter(c=>c.path==='testing/config'&&c.method==='POST').at(-1);
+ assert.equal(preview.body.expected_revision,'rev-2');assert.equal(preview.body.config.settings.max_queue,9);
+ const reads=calls.filter(c=>c.method==='GET'&&c.path==='testing/config').length;
+ finishPoll({runs:records});await flush();
+ assert.equal(calls.filter(c=>c.method==='GET'&&c.path==='testing/config').length,reads+1);
+ assert.equal($('test-setting-queue').value,'9');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_devices_tab_refreshes_references_only_after_confirmed_tab_change():
     run_node(r"""
 (async()=>{
@@ -430,6 +451,8 @@ def test_devices_tab_refreshes_references_only_after_confirmed_tab_change():
  confirmValue=false;await tab.click();await flush();assert.equal(calls.filter(call=>call.path==='admin').length,adminReads);
  confirmValue=true;await tab.click();await flush();assert.equal(calls.filter(call=>call.path==='admin').length,adminReads+1);
  assert($('test-device-target').options.some(option=>option.value==='new-from-tab'));assert.equal($('test-setting-queue').value,'7');
+ calls.length=0;ticks[0]();await flush();assert(calls.some(c=>c.path==='testing/catalog'));assert(!calls.some(c=>c.path.startsWith('testing/runs')));
+ document.hidden=true;calls.length=0;ticks[0]();await flush();assert.equal(calls.length,0);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 

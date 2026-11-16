@@ -75,6 +75,19 @@ async def test_tracking_flags_route_one_action_through_taskbook(connected_cli, m
     assert InProcessClient.calls[-2][0] == "task.invoke"
 
 
+async def test_cli_paginates_and_can_open_one_exact_task_step(connected_cli, monkeypatch):
+    async def check(target):
+        return {"target": target, "connected": True}
+
+    monkeypatch.setattr(connected_cli, "target_check", check)
+    for step in ("first", "second"):
+        await command("--task", "task-1", "--step-id", step, "target", "check", "lab")
+    first = await command("task", "get", "task-1", "--limit", "1")
+    second = await command("task", "get", "task-1", "--offset", str(first["next_offset"]))
+    assert second == await command("task", "get", "task-1", "--from-step", "second")
+    assert [step["id"] for step in second["steps"]] == ["second"]
+
+
 @pytest.mark.parametrize("flags", [["--task", "task-1"], ["--step-id", "check"]])
 async def test_incomplete_tracking_flags_never_dispatch(connected_cli, flags):
     before = len(InProcessClient.calls)

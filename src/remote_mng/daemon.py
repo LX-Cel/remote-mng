@@ -63,7 +63,9 @@ async def run(home=None):
                 if not isinstance(payload, dict) or not isinstance(payload.get("method"), str):
                     raise RemoteError("invalid_request", "Expected method and params")
                 method, params = payload["method"], payload.get("params")
-                if method == "server.status":
+                if method == "server.ping":
+                    result = overview_status()
+                elif method == "server.status":
                     result = server_status()
                 elif method == "server.ui":
                     result = {"url": f"http://127.0.0.1:{port}/ui/#token={ui_token}",

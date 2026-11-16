@@ -16,6 +16,7 @@ import posixpath
 import re
 import shlex
 import socket
+import stat
 import time
 import uuid
 from contextvars import ContextVar
@@ -785,6 +786,18 @@ async def run_command(target: dict[str, Any], command: str, timeout: float = 30,
             await _close_ssh_channel(process)
 
 
+def file_endpoint(target):
+    """Public SSH destination derived from the transport's actual resolver."""
+    if target.get("allowed_actions") is not None and "transfer" not in target["allowed_actions"]:
+        return {"available": False, "reason": "action_denied"}
+    try:
+        resolved = _transfer_target(target)
+    except RemoteError as exc:
+        return {"available": False, "reason": exc.code}
+    return {"available": True, "protocol": "ssh", "host": resolved.get("host"),
+            "port": resolved.get("port") or 22, "username": resolved.get("username")}
+
+
 def _transfer_target(target: dict[str, Any]) -> dict[str, Any]:
     if target.get("protocol", "ssh") == "telnet" and not target.get("transfer"):
         raise RemoteError("unsupported", "Telnet has no file channel; configure an SSH transfer endpoint")
@@ -899,7 +912,27 @@ async def _open_sftp_file(sftp: Any, path: str, mode: str):
             await asyncio.wait_for(stream.close(), 3)
 
 
+def local_transfer_path(value) -> Path:
+    """Keep the caller's selected path intact and reject link traversal at any level."""
+    path = Path(value) if isinstance(value, (str, Path)) else None
+    if path is None or not path.is_absolute() or "\x00" in str(path):
+        raise RemoteError("invalid_path", "Specify an absolute local transfer path", {"business_input": "not_sent"})
+    for component in (*reversed(path.parents), path):
+        try:
+            info = component.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise RemoteError("invalid_path", "The selected local transfer path cannot be inspected",
+                              {"business_input": "not_sent"}) from exc
+        if stat.S_ISLNK(info.st_mode) or (os.name == "nt" and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT):
+            raise RemoteError("unsafe_path", "Select a local transfer path without symbolic links or junctions",
+                              {"business_input": "not_sent"})
+    return path
+
+
 def _publish_local(temporary: Path, destination: Path, overwrite: bool) -> None:
+    local_transfer_path(destination)
     if overwrite:
         if destination.is_symlink() or destination.is_dir():
             raise RemoteError("unsafe_path", "Refusing to replace a symlink or directory")
@@ -929,6 +962,7 @@ def _progress(callback, transferred, total, phase, remote):
 
 async def _sftp_file(sftp: Any, local: Path, remote: str, direction: str, overwrite: bool,
                      progress=None, *, max_bytes: int | None = None) -> dict[str, Any]:
+    local_transfer_path(local)
     temporary_remote = remote + ".remote-mng-" + uuid.uuid4().hex + ".partial"
     temporary_local = local.with_name(local.name + ".remote-mng-" + uuid.uuid4().hex + ".partial")
     if direction == "upload":
@@ -1008,6 +1042,7 @@ async def _sftp_file(sftp: Any, local: Path, remote: str, direction: str, overwr
 async def _legacy_scp(conn: Any, target: dict[str, Any], local: Path, remote: str,
                       direction: str, overwrite: bool, recursive: bool, progress=None,
                       *, max_bytes: int | None = None) -> dict[str, Any]:
+    local_transfer_path(local)
     if recursive:
         raise RemoteError("unsupported", "Recursive legacy SCP is not supported; use SFTP or upload an archive")
     if target.get("shell", "posix") != "posix":
@@ -1110,7 +1145,7 @@ async def transfer(target: dict[str, Any], local_path: str, remote_path: str,
         # Exact absolute paths also prevent legacy tools from treating names as options.
         raise RemoteError("invalid_path", "Remote transfer path must be absolute")
     resolved = _transfer_target(target)
-    local = Path(local_path).expanduser().absolute()
+    local = local_transfer_path(local_path)
     conn = await connect_ssh(resolved)
     manifest = []
     try:

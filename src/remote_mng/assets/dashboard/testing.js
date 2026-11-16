@@ -24,7 +24,18 @@
   let revision = null, admin = {targets: [], profiles: []}, catalog = {devices: []};
   let selected = null, displayedRun = null, runs = [], offset = 0, generation = 0, detailRequest = 0;
   let resolvingRun = null;
-  let refreshBusy = false, referencesPending = false, logGeneration = null, logView = null, loaded = false;
+  let refreshBusy = false, referencesPending = false, configPending = false, historyPending = false;
+  let configEpoch = 0;
+  let historyCursor = null, nextCursor = null, historyStack = [], loadedHistory = null;
+  const historyQuery = () => {
+    let path = 'runs?limit=100';
+    const query = ($('test-run-search')?.value || '').trim(), state = $('test-run-state')?.value;
+    if (query) path += '&query=' + encodeURIComponent(query);
+    if (state && state !== 'all') path += '&state=' + encodeURIComponent(state);
+    if (historyCursor != null) path += '&cursor=' + encodeURIComponent(historyCursor);
+    return path;
+  };
+  let logGeneration = null, logView = null, loaded = false;
   let definitionOriginal = {}, editingName = null, definitionBase = null, parameterRows = [], metricRows = [];
   let runFields = [], pendingRun = null, pendingChange = null, replayDefinition = null, pendingCleanup = null;
   let requestInDoubt = false, previewGeneration = 0, configGeneration = 0, acceptedRunId = null;
@@ -116,6 +127,7 @@
     const current = ++tabGeneration;
     if (name !== currentTab && dirtyForms.size && !await confirmAction('有未保存的配置。切换页面？草稿会保留到关闭网页。')) return false;
     if (current !== tabGeneration) return false;
+    const changed = currentTab !== name;
     currentTab = name;
     for (const page of document.querySelectorAll('[data-test-page]')) page.hidden = page.dataset.testPage !== name;
     for (const tab of document.querySelectorAll('[data-test-tab]')) {
@@ -123,6 +135,7 @@
       else { tab.removeAttribute('aria-current'); tab.classList.add('quiet'); }
     }
     if (name === 'devices') refresh(false, true);
+    if (changed && name === 'run') { historyPending = true; refresh(); }
     return true;
   }
   function invalidatePreview() {
@@ -224,11 +237,13 @@
   function renderRuns() {
     const root = $('test-runs');
     const query = ($('test-run-search')?.value || '').trim().toLowerCase(), filter = $('test-run-state')?.value || 'all';
-    const signature = JSON.stringify([runs, selected, query, filter]); if (signature === renderedRuns) return; renderedRuns = signature;
+    const signature = JSON.stringify([runs, selected, query, filter, nextCursor, historyStack.length, loadedHistory]); if (signature === renderedRuns) return; renderedRuns = signature;
     const focused = root.contains?.(document.activeElement) ? document.activeElement?.dataset?.runId : null;
     root.replaceChildren();
-    const visible = runs.filter((run) => (filter === 'all' || filter === 'active' && ['queued', 'running'].includes(run.state) || filter === 'attention' && (run.state === 'needs_attention' || run.verdict === 'unknown') || filter === 'completed' && ['completed', 'cancelled', 'rejected'].includes(run.state)) && [run.id, run.target, run.test, run.test_name, run.definition_name].some((value) => String(value || '').toLowerCase().includes(query)));
-    if ($('test-run-count')) $('test-run-count').textContent = `${visible.length} / ${runs.length} 条`;
+    const visible = loadedHistory === historyQuery() ? runs : runs.filter((run) => (filter === 'all' || filter === 'active' && ['queued', 'running'].includes(run.state) || filter === 'attention' && (run.state === 'needs_attention' || run.verdict === 'unknown') || filter === 'completed' && ['completed', 'cancelled', 'rejected'].includes(run.state)) && [run.id, run.target, run.test, run.test_name, run.definition_name].some((value) => String(value || '').toLowerCase().includes(query)));
+    if ($('test-history-next')) $('test-history-next').hidden = nextCursor == null;
+    if ($('test-history-prev')) $('test-history-prev').hidden = !historyStack.length;
+    if ($('test-run-count')) $('test-run-count').textContent = '第 ' + (historyStack.length + 1) + ' 页 · ' + `${visible.length} / ${runs.length} 条`;
     for (const run of visible) {
       const item = button('', () => selectRun(run.id), 'test-run-row' + (run.id === selected ? ' selected' : ''));
       item.dataset ||= {}; item.dataset.runId = run.id;
@@ -290,14 +305,28 @@
     $('test-cleanup').hidden = Boolean(record.archive_cleaned || record.resource_held || !['completed', 'cancelled', 'rejected'].includes(record.state));
     $('test-export').disabled = Boolean(record.archive_cleaned) || displayedRun.busyControls.has($('test-export'));
     if (record.archive_cleaned) { displayLog().reset('[归档已按明确操作清理。任务结果、请求编号和审计仍保留。]'); $('test-log-note').textContent = '归档已清理，不能再读取完整日志。'; }
-    const evidence = $('test-evidence'); evidence.replaceChildren();
     const values = record.evidence || record.result?.evidence || [];
+    $('test-events').textContent = JSON.stringify(record, null, 2);
+    const evidenceSignature = JSON.stringify([record.id, record.archive_cleaned, values]);
+    if (evidenceSignature === displayedRun.evidenceSignature) return;
+    displayedRun.evidenceSignature = evidenceSignature;
+    const evidence = $('test-evidence');
+    const opened = new Set(), disclosures = evidence.querySelectorAll?.('details') || [];
+    let focused = null;
+    for (const detail of disclosures) {
+      if (detail.open) opened.add(detail.dataset.key);
+      if (detail.contains(document.activeElement)) focused = detail.dataset.key;
+    }
+    evidence.replaceChildren();
     for (const value of Array.isArray(values) ? values : [values]) {
       if (typeof value === 'string') { evidence.append(text('pre', value)); continue; }
       const card = text('div', null, 'testing-evidence-card');
       card.append(text('strong', ({started: '确认测试开始', pass: '最终通过证据', fail: '最终失败证据', cancelled: '取消确认'}[value.event] || '结果证据')));
       const excerpt = text('pre', record.archive_cleaned ? '原始归档已清理；下方仍保留证据位置与摘要。' : '正在读取对应的日志片段…'); card.append(excerpt);
-      const details = text('details'); details.append(text('summary', '证据位置与校验摘要'), text('pre', JSON.stringify(value, null, 2))); card.append(details); evidence.append(card);
+      const details = text('details'); details.dataset ||= {}; details.dataset.key = JSON.stringify(value);
+      details.open = opened.has(details.dataset.key);
+      details.append(text('summary', '证据位置与校验摘要'), text('pre', JSON.stringify(value, null, 2))); card.append(details); evidence.append(card);
+      if (focused === details.dataset.key) details.querySelector('summary').focus({preventScroll: true});
       if (!record.archive_cleaned && value.stream === 'normalized' && Number.isInteger(value.start) && value.end > value.start) {
         const key = record.id + ':' + value.start + ':' + value.end + ':' + value.sha256;
         if (evidenceCache.has(key)) excerpt.textContent = evidenceCache.get(key);
@@ -311,17 +340,20 @@
       } else if (!record.archive_cleaned) excerpt.textContent = '请查看证据位置和完整日志核对。';
     }
     if (!values.length) evidence.append(text('p', '还没有本次测试的完成证据。', 'small'));
-    $('test-events').textContent = JSON.stringify(record, null, 2);
   }
   function renderReport(value) {
-    const report = value.report || value, root = $('test-metrics'); root.replaceChildren();
+    const report = value.report || value, root = $('test-metrics');
+    if (report.events) $('test-events').textContent = JSON.stringify({events: report.events, run: report.run}, null, 2);
+    const signature = JSON.stringify([report.metrics, report.comparison]);
+    if (displayedRun.reportSignature === signature) return;
+    displayedRun.reportSignature = signature;
+    root.replaceChildren();
     const data = text('dl', null, 'facts');
     facts(data, Object.entries(report.metrics || {}).map(([name, value]) => [name, typeof value === 'object' && value !== null ? value.value ?? JSON.stringify(value) : value])); root.append(data);
     if (!Object.keys(report.metrics || {}).length) root.append(text('p', '尚未提取指标，或此测试未配置指标规则。', 'small'));
     for (const old of report.comparison || []) {
       const row = text('div', null, 'testing-comparison-row'); row.append(badge(old.verdict, verdicts[old.verdict]), text('span', stamp(old.created_at), 'small'), button('查看历史结果', () => selectRun(old.id))); root.append(row);
     }
-    if (report.events) $('test-events').textContent = JSON.stringify({events: report.events, run: report.run}, null, 2);
   }
   function displayLog() { if (!logView) logView = globalThis.RmgTerminalText.createView($('test-log-output')); return logView; }
   async function selectRun(id) {
@@ -367,26 +399,33 @@
     }
   }
   async function refresh(reloadConfig = false, reloadReferences = false) {
+    if (reloadConfig) configPending = true;
     if (reloadReferences) referencesPending = true;
     if (refreshBusy || !dashboard.hasToken()) return;
     refreshBusy = true;
-    const loadReferences = referencesPending; referencesPending = false;
+    const epoch = configEpoch, loadReferences = referencesPending, loadConfig = !loaded || configPending, path = historyQuery();
+    referencesPending = configPending = historyPending = false;
     try {
-      const loadConfig = !loaded || reloadConfig;
       if (loadConfig) {
         const values = await Promise.all([api('config'), dashboard.api('admin')]);
+        if (epoch !== configEpoch || !dashboard.hasToken()) return;
         revision = values[0].revision; config = {...config, ...values[0].config}; config.devices ||= {}; config.definitions ||= {}; config.settings ||= {};
         admin = values[1]; loaded = true; renderRunChoices(); renderCatalog();
       }
       else if (loadReferences) admin = await dashboard.api('admin');
       // Updating available connections must not reload drafts or run parameters.
       if (loadConfig || loadReferences) renderDeviceReferences();
-      const values = await Promise.all([api('runs?limit=100'), api('catalog')]);
-      runs = values[0].runs || []; catalog = values[1]; renderRuns();
+      const values = await Promise.all([currentTab === 'run' ? api(path) : null, api('catalog')]);
+      if (path !== historyQuery() || !dashboard.hasToken()) return;
+      catalog = values[1];
+      if (currentTab === 'run' && values[0]) {
+        runs = values[0].runs || []; loadedHistory = path; nextCursor = values[0].next_cursor ?? null;
+        renderRuns();
+      }
       renderDevices(loadConfig);
-      if (selected) await loadDetail(selected, $('test-follow-log').checked);
+      if (currentTab === 'run' && selected) await loadDetail(selected, $('test-follow-log').checked);
     } catch (error) { message(errorMessage(error), true); }
-    finally { refreshBusy = false; if (referencesPending && dashboard.hasToken()) queueMicrotask(() => refresh()); }
+    finally { refreshBusy = false; if ((referencesPending || configPending || historyPending) && dashboard.hasToken()) queueMicrotask(() => refresh()); }
   }
   async function previewConfig(next, title, expectedRevision, formId = null) {
     const current = ++configGeneration;
@@ -512,7 +551,19 @@
   });
   document.addEventListener('rmg:before-navigate', (event) => { if (event.detail?.from === 'testing' && dirtyForms.size) event.detail.confirmations.push(confirmAction('测试配置尚未保存。离开此页？草稿会保留到关闭网页。', {title: '保留草稿并离开？', acceptLabel: '离开此页', cancelLabel: '继续编辑'})); });
   window.addEventListener?.('beforeunload', (event) => { if (dirtyForms.size || requestInDoubt) { event.preventDefault(); event.returnValue = ''; } });
-  $('test-run-search')?.addEventListener('input', renderRuns); $('test-run-state')?.addEventListener('change', renderRuns);
+  function searchHistory() {
+    historyStack = []; historyCursor = nextCursor = null; historyPending = true;
+    renderRuns(); return refresh();
+  }
+  $('test-run-search')?.addEventListener('input', searchHistory); $('test-run-state')?.addEventListener('change', searchHistory);
+  $('test-history-next')?.addEventListener('click', () => {
+    if (nextCursor == null) return;
+    historyStack.push(historyCursor); historyCursor = nextCursor; nextCursor = null; historyPending = true; return refresh();
+  });
+  $('test-history-prev')?.addEventListener('click', () => {
+    if (!historyStack.length) return;
+    historyCursor = historyStack.pop(); nextCursor = null; historyPending = true; return refresh();
+  });
   $('testing-refresh').addEventListener('click', () => busy($('testing-refresh'), () => refresh(true)));
   $('test-run-target').addEventListener('change', renderRunChoices); $('test-run-name').addEventListener('change', renderRunDefinition);
   $('test-run-form').addEventListener('submit', (event) => { event.preventDefault(); busy($('test-preflight'), async () => {
@@ -610,9 +661,13 @@
     const change = pendingChange, current = configGeneration, form = pendingForm;
     if (!change) return;
     try {
-      await api('config', 'POST', {...change, dry_run: false});
+      const saved = await api('config', 'POST', {...change, dry_run: false});
       if (current !== configGeneration || pendingChange !== change || !dashboard.hasToken()) return;
       pendingChange = null; dirtyForms.delete(form); if (form === 'test-definition-form') $('test-definition-editor').hidden = true;
+      configEpoch++;
+      revision = saved.revision;
+      config = clone(saved.config || change.config);
+      renderDevices(true);
       pendingForm = null; $('test-change-dialog').close(); await refresh(true); message('测试配置已保存。');
     } catch (error) {
       if (current !== configGeneration || pendingChange !== change || !dashboard.hasToken()) return;
@@ -628,5 +683,5 @@
   $('logout').addEventListener('click', () => { tabGeneration += 1; previewGeneration += 1; configGeneration += 1; referencesPending = false; selected = null; generation++; hideDetail(); pendingRun = pendingChange = replayDefinition = null; requestInDoubt = false; lockRun(false); $('test-replay-text').value = ''; $('test-resolve-note').value = ''; $('test-change-dialog').close(); }, {capture: true});
   progress();
   if (document.querySelector('[data-page="testing"]')?.hidden === false && window.location) refresh();
-  setInterval(() => { const page = document.querySelector('[data-page="testing"]'); if (page && !page.hidden && loaded) refresh(); }, 3000);
+  setInterval(() => { const page = document.querySelector('[data-page="testing"]'); if (!document.hidden && page && !page.hidden && loaded && currentTab !== 'catalog') refresh(); }, 3000);
 })();

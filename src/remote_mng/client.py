@@ -73,9 +73,17 @@ class Client:
         if not info:
             return False
         try:
-            await self.request(info, "server.status", timeout=2)
+            await self.request(info, "server.ping", timeout=2)
             return True
-        except RemoteError:
+        except RemoteError as exc:
+            # Older releases dispatch ping through the maintenance gate before
+            # method lookup. Their authenticated status RPC works during rollback.
+            if exc.code in {"unknown_method", "update_in_progress"}:
+                try:
+                    await self.request(info, "server.status", timeout=2)
+                    return True
+                except RemoteError:
+                    pass
             return False
 
     async def ensure(self):

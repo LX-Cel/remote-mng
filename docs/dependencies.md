@@ -1,5 +1,13 @@
 # 依赖版本与许可证记录
 
+## 当前版本的审计与追溯
+
+运行 `uv sync --frozen --group bundle` 安装锁定依赖，再用 `uv run --frozen --group bundle pip-audit --skip-editable` 核对运行、测试和打包工具。每周在 Windows 与 Ubuntu 分别审计，报告保留七天。每次发布的 `validation-Windows` 和 `validation-Linux` 记录工具版本、包版本、提交和锁文件摘要，同一工作流也保存监测和其他发行验收结果。
+
+托管 Windows 验收会记录系统拒绝创建独立更新进程的结果。可在具备正常进程创建能力的专用 Windows 验收机运行 `uv run --frozen python scripts/smoke_published_windows_worker.py`，使用只读 GitHub 登录核验最近两版发行包，完整运行升级和回退。在仓库变量 `RMG_WINDOWS_ACCEPTANCE_RUNNER` 配置该机的专用 runner 标签后，每月自动运行；只有独立更新和回退均成功才通过。
+
+## 0.3 依赖与许可证历史快照
+
 下表的运行时依赖在 0.3 继续沿用已锁定版本；0.3 新增独立的 `bundle` 构建依赖组（PyInstaller 与其构建依赖），不改变 Python 运行时业务依赖。版本以 `uv.lock` 和 `runtime-info` 为准。许可证优先记录 `License-Expression`，没有该字段时记录 `License` 原文。项目链接来自包自己的 `Project-URL` 或 `Home-page` 元数据。
 
 本轮主任务已经对包含传递依赖的环境运行 `pip-audit`，结果通过。本项目自身采用 [MIT License](../LICENSE)，第三方依赖仍按各自许可证分发。漏洞数据库审计与许可证核查是不同事项；本表不作许可证兼容性、分发义务或法律结论。随依赖包提供的完整许可证、版权和 NOTICE 文件仍是分发时需要核对的材料。

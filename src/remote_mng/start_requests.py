@@ -1,0 +1,44 @@
+"""A caller-selected ID identifies one durable command, transfer or terminal opening."""
+import hashlib
+import json
+import re
+
+from .errors import RemoteError
+
+
+def _resource_id(request_id):
+    if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", request_id):
+        raise RemoteError("invalid_request_id", "Use 1 to 128 ASCII characters for a start request ID")
+    return hashlib.sha256(("direct-start\0" + request_id).encode()).hexdigest()[:32]
+
+
+def get_start_request(store, request_id):
+    record = store.get(_resource_id(request_id))
+    if record.get("request_id") != request_id or record["kind"] not in {"exec", "transfer", "session"}:
+        raise RemoteError("not_found", "No start request with this ID")
+    return record
+
+
+def start_intent(manager, kind, target, request_id, params):
+    """Check duplicates before any dispatch. New records are committed before yielding."""
+    if request_id is None:
+        return {}, None
+    resource = _resource_id(request_id)
+    try:
+        encoded = json.dumps(params, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise RemoteError("invalid_params", "Start parameters must be valid JSON",
+                          {"business_input": "not_sent"}) from exc
+    digest = hashlib.sha256(encoded.encode()).hexdigest()
+    try:
+        old = manager.store.get(resource)
+    except RemoteError as exc:
+        if exc.code != "not_found":
+            raise
+        return {"id": resource, "request_id": request_id, "start_parameters_hash": digest}, None
+    if (old.get("request_id"), old["kind"], old.get("target"), old.get("start_parameters_hash")) != (
+            request_id, kind, target, digest):
+        raise RemoteError("request_conflict", "This request ID already identifies another start",
+                          {"operation_id": old["id"], "request_id": request_id, "business_input": "not_sent"})
+    manager.lifecycle.require(target, old["target_generation"])
+    return {}, {**old, "duplicate": True}

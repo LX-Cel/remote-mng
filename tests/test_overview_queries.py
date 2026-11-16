@@ -88,7 +88,8 @@ async def test_overview_with_history_queries_only_this_page(tmp_path):
         assert result["tasks"][1]["state"] == "succeeded"
         assert result["tasks"][0]["step_count"] == 1 and "steps" not in result["tasks"][0]
         assert result["counts"] == {"tasks_returned": 100, "operations_total": 1109,
-                                    "sessions_total": 120, "active_sessions": 60}
+                                    "sessions_total": 120, "active_sessions": 60,
+                                    "active_tasks": 0, "attention_tasks": 1, "attention": 1}
         assert result["truncated"] == {"sessions": True, "operations": True}
         assert [op["id"] for op in result["operations"]] == [f"other-{i}" for i in range(999, 899, -1)]
         assert [s["id"] for s in result["sessions"]] == [f"s-{i}" for i in range(119, 19, -1)]

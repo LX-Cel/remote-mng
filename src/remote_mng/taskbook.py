@@ -54,31 +54,39 @@ class TaskBook:
             task_id TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(task_id,id))""")
         self.db.commit()
         # A daemon restart is not evidence that the remote action failed.
-        for task in self._tasks():
-            for step in self._steps(task["id"]):
-                if step["state"] == "dispatching":
-                    step.update(state="unknown", error={"code": "observation_interrupted",
-                                "message": "Local dispatch was interrupted; inspect the resource before new work"})
-                    self._save_step(task["id"], step)
-                elif (step["state"] == "unknown" and step.get("method") == "job.start"
-                      and not step.get("last_confirmed_state") and not step.get("result")):
-                    # An older task may hold a preflight rejection as unknown.
-                    # Accept only its own original submission error, not a later
-                    # job.status error (which can also say its input was not sent).
-                    error = step.get("error", {})
-                    resource = step.get("resource", {})
-                    operation_id = error.get("details", {}).get("operation_id")
-                    if operation_id and operation_id == resource.get("operation_id") and business_input_not_sent(error):
-                        try:
-                            ref = self.manager.store.get(operation_id)
-                        except RemoteError:
-                            continue
-                        if (ref.get("kind") == "job_reference" and ref.get("state") in {"failed", "unknown"}
-                                and ref.get("error", {}).get("code") == error.get("code") and ref.get("target") == task["target"]
-                                and ref.get("job_id") == resource.get("job_id") and not ref.get("result")
-                                and business_input_not_sent(ref.get("error", {}))):
-                            step.update(state="failed", _definite_failure=True)
-                            self._save_step(task["id"], step)
+        self.db.execute("""CREATE INDEX IF NOT EXISTS taskbook_recovery_state
+            ON taskbook_steps(json_extract(data,'$.state'),json_extract(data,'$.method'))""")
+        rows = self.db.execute("""SELECT task_id,data FROM taskbook_steps WHERE json_extract(data,'$.state')='dispatching'
+            OR (json_extract(data,'$.state')='unknown' AND json_extract(data,'$.method')='job.start'
+                AND COALESCE(json_extract(data,'$.last_confirmed_state'),'')=''
+                AND COALESCE(json_extract(data,'$.result'),'') IN ('','{}','[]',0)
+                AND json_extract(data,'$.error.details.operation_id') IS NOT NULL)""").fetchall()
+        for task_id, raw in rows:
+            task = self._task(task_id)
+            step = json.loads(raw)
+            if step["state"] == "dispatching":
+                step.update(state="unknown", error={"code": "observation_interrupted",
+                            "message": "Local dispatch was interrupted; inspect the resource before new work"})
+                self._save_step(task["id"], step)
+            elif (step["state"] == "unknown" and step.get("method") == "job.start"
+                  and not step.get("last_confirmed_state") and not step.get("result")):
+                # An older task may hold a preflight rejection as unknown.
+                # Accept only its own original submission error, not a later
+                # job.status error (which can also say its input was not sent).
+                error = step.get("error", {})
+                resource = step.get("resource", {})
+                operation_id = error.get("details", {}).get("operation_id")
+                if operation_id and operation_id == resource.get("operation_id") and business_input_not_sent(error):
+                    try:
+                        ref = self.manager.store.get(operation_id)
+                    except RemoteError:
+                        continue
+                    if (ref.get("kind") == "job_reference" and ref.get("state") in {"failed", "unknown"}
+                            and ref.get("error", {}).get("code") == error.get("code") and ref.get("target") == task["target"]
+                            and ref.get("job_id") == resource.get("job_id") and not ref.get("result")
+                            and business_input_not_sent(ref.get("error", {}))):
+                        step.update(state="failed", _definite_failure=True)
+                        self._save_step(task["id"], step)
 
     def _tasks(self, limit=-1):
         return [json.loads(row[0]) for row in self.db.execute(
@@ -215,8 +223,41 @@ class TaskBook:
             raise RemoteError("invalid_limit", "Task list limit must be 1..1000")
         return self._views(self._tasks(limit))
 
-    def summaries(self, limit):
-        return self._views(self._tasks(limit), summary=True)
+    def summaries(self, limit, *, redactor=None):
+        return self._views(self._tasks(limit), summary=True, redactor=redactor)
+
+    def summary_redactor(self, configs):
+        return cache(lambda target: Redactor(target_secrets(configs.get(target, {}))))
+
+    def dashboard_groups(self, offset=0, *, redactor=None):
+        """Global counts and bounded actionable rows from the same local step journal."""
+        redact = redactor or cache(self._redactor)
+        pending = [json.loads(data) for data, in self.db.execute("""SELECT t.data FROM taskbook_tasks t
+            WHERE t.id IN (SELECT s.task_id FROM taskbook_steps s
+                WHERE json_extract(s.data,'$.state') IN ('running','pending','unknown','cancel_requested','needs_attention')
+                  AND json_extract(s.data,'$.resource.kind') IN ('operation','session','job'))""")]
+        if pending:
+            self._observe_tasks(pending, redact)
+        rows = self.db.execute("""WITH states AS (
+            SELECT t.rowid seq,t.data,count(s.id) step_count,CASE
+                WHEN max(json_extract(s.data,'$.state')='failed') THEN 'failed'
+                WHEN max(json_extract(s.data,'$.state') IN ('unknown','needs_attention')) THEN 'needs_attention'
+                WHEN max(json_extract(s.data,'$.state') IN ('running','dispatching','cancel_requested','pending'))
+                    OR NOT json_extract(t.data,'$.sealed') THEN 'running'
+                WHEN count(s.id)=0 THEN 'needs_attention' END state
+            FROM taskbook_tasks t LEFT JOIN taskbook_steps s ON t.id=s.task_id GROUP BY t.rowid
+        ), ranked AS (
+            SELECT *,row_number() OVER (PARTITION BY state='running' ORDER BY seq DESC) rn,
+                count(*) OVER (PARTITION BY state='running') total FROM states WHERE state IS NOT NULL
+        ) SELECT data,state,total,step_count FROM ranked WHERE rn>? AND rn<=? ORDER BY seq DESC""", (offset, offset + 100))
+        result = {"active": [], "attention": [], "active_count": 0, "attention_count": 0}
+        for raw, state, count, steps in rows:
+            task = json.loads(raw)
+            group = "active" if state == "running" else "attention"
+            result[group + "_count"] = count
+            view = {key: task[key] for key in ("id", "title", "target", "updated_at", "created_at") if key in task}
+            result[group].append(self._safe({**view, "state": state, "step_count": steps}, redact(task["target"])))
+        return result
 
     def _observe_local(self, task_id):
         self._observe_tasks([self._task(task_id)], cache(self._redactor))
@@ -285,8 +326,8 @@ class TaskBook:
                 self.db.execute("""INSERT INTO taskbook_steps SELECT t.key,json_extract(s.value,'$.id'),s.value
                     FROM json_each(?) t, json_each(t.value) s WHERE 1
                     ON CONFLICT(task_id,id) DO UPDATE SET data=excluded.data""", (_json(changed_steps),))
-                self.db.execute("""INSERT OR REPLACE INTO taskbook_tasks
-                    SELECT json_extract(value,'$.id'),value FROM json_each(?) ORDER BY key""", (_json(changed_tasks),))
+                self.db.execute("""INSERT INTO taskbook_tasks SELECT json_extract(value,'$.id'),value
+                    FROM json_each(?) WHERE 1 ON CONFLICT(id) DO UPDATE SET data=excluded.data""", (_json(changed_tasks),))
         return steps
 
     def _apply_observation(self, step, record, target_redactor):
@@ -317,15 +358,15 @@ class TaskBook:
             step.pop("error", None)
         return True
 
-    def _view(self, id):
-        return self._views([self._task(id)])[0]
+    def _view(self, id, **page):
+        return self._views([self._task(id)], **page)[0]
 
-    def _views(self, tasks, summary=False):
-        target_redactor = cache(self._redactor)
+    def _views(self, tasks, summary=False, *, redactor=None, **page):
+        target_redactor = redactor or cache(self._redactor)
         steps = self._observe_tasks(tasks, target_redactor)
-        return [self._task_view(task, steps[task["id"]], target_redactor(task["target"]), summary) for task in tasks]
+        return [self._task_view(task, steps[task["id"]], target_redactor(task["target"]), summary, **page) for task in tasks]
 
-    def _task_view(self, task, steps, redactor, summary):
+    def _task_view(self, task, steps, redactor, summary, *, offset=0, limit=200, step_id=None):
         states = {step["state"] for step in steps}
         if "failed" in states:
             state = "failed"
@@ -348,10 +389,26 @@ class TaskBook:
                       "outcome", "business_verification")
             return {**self._safe({key: task[key] for key in fields if key in task}, redactor),
                     "step_count": len(steps)}
-        task["steps"] = [{key: value for key, value in step.items() if not key.startswith("_")} for step in steps]
-        return self._safe({key: value for key, value in task.items() if not key.startswith("_")}, redactor)
+        public = self._safe({key: value for key, value in task.items() if not key.startswith("_")}, redactor)
+        decisive = next((step["id"] for step in steps if step["state"] == "failed"), None)
+        if decisive is None:
+            decisive = next((step["id"] for step in steps if step["state"] in {"unknown", "needs_attention"}), None)
+        if step_id is not None:
+            offset = next((i for i, step in enumerate(steps) if step["id"] == step_id), None)
+            if offset is None:
+                raise RemoteError("task_step_not_found", "Unknown step in this task", {"task_id": task["id"], "step_id": step_id})
+        end = offset + limit
+        public.update(step_count=len(steps), offset=offset, next_offset=end if end < len(steps) else None,
+                      decisive_step_id=redactor.clean(decisive) if decisive else None,
+                      steps=[self._safe({k: v for k, v in step.items() if not k.startswith("_")}, redactor)
+                             for step in steps[offset:end]])
+        return public
 
-    async def get(self, id, refresh=False):
+    async def get(self, id, refresh=False, offset=0, limit=200, step_id=None):
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 200:
+            raise RemoteError("invalid_params", "Task step offset must be nonnegative and limit must be 1..200")
+        if step_id is not None:
+            _identifier(step_id, "Step id")
         task = self._task(id)
         if refresh:
             self._require_target(task)
@@ -365,7 +422,7 @@ class TaskBook:
                     self._observe_job(id, target, job_id, error=self._error(exc))
                 else:
                     self._observe_job(id, target, job_id, result=result)
-        return self._view(id)
+        return self._view(id, offset=offset, limit=limit, step_id=step_id)
 
     def _observe_job(self, task_id, target, job_id, result=None, error=None):
         redactor = self._redactor(target, result)

@@ -13,6 +13,7 @@
     <script src="/ui/environment.js" defer></script>
     <script src="/ui/inspections.js" defer></script>
     <script src="/ui/device-list.js" defer></script>
+    <script src="/ui/settings-draft.js" defer></script>
     <script src="/ui/console.js" defer>
     </script>
     <script src="/ui/testing.js" defer>
@@ -514,7 +515,12 @@
             </div>
             <section class="panel" aria-labelledby="files-history-heading">
               <div class="panel-heading"><div><h2 id="files-history-heading">传输记录</h2></div><div class="actions"><button id="files-refresh" type="button" class="quiet">刷新记录</button><button id="files-cleanup" type="button" class="quiet">清理本机暂存</button></div></div>
-              <p id="files-history-note" class="small files-inset"></p>
+              <div class="list-toolbar">
+                <label class="sr-only" for="files-history-search">搜索传输记录</label><input id="files-history-search" type="search" placeholder="编号、设备、路径或日期">
+                <label class="sr-only" for="files-history-state">传输状态</label><select id="files-history-state"><option value="">全部状态</option><option value="running">进行中</option><option value="succeeded">已完成</option><option value="failed">失败</option><option value="unknown">待核实</option></select>
+                <button id="files-history-prev" type="button" hidden>上一页</button><button id="files-history-next" type="button" hidden>下一页</button>
+                <span id="files-history-note" class="small" role="status"></span>
+              </div>
               <div id="files-history" class="files-history"></div>
             </section>
           </div>
@@ -727,7 +733,7 @@
               <div class="testing-workspace">
                 <section class="panel testing-run-list">
                   <div class="panel-heading"><div><h2>测试记录</h2></div></div>
-                  <div class="list-toolbar"><label class="sr-only" for="test-run-search">搜索测试记录</label><input id="test-run-search" type="search" placeholder="搜索测试、设备或运行编号"><label class="sr-only" for="test-run-state">测试状态</label><select id="test-run-state"><option value="all">全部状态</option><option value="active">进行中</option><option value="attention">待处理</option><option value="completed">已结束</option></select><span id="test-run-count" class="toolbar-count" role="status"></span></div>
+                  <div class="list-toolbar"><label class="sr-only" for="test-run-search">搜索测试记录</label><input id="test-run-search" type="search" placeholder="测试、设备、编号或日期"><label class="sr-only" for="test-run-state">测试状态</label><select id="test-run-state"><option value="all">全部状态</option><option value="active">进行中</option><option value="attention">待处理</option><option value="completed">已结束</option></select><button type="button" id="test-history-prev" hidden>上一页</button><button type="button" id="test-history-next" hidden>下一页</button><span id="test-run-count" class="toolbar-count" role="status"></span></div>
                   <div id="test-runs"></div>
                 </section>
                 <section id="test-run-detail" class="panel testing-detail" hidden>
@@ -908,6 +914,13 @@
                   <div id="update-history-list">
                   </div>
                 </details>
+              </div>
+            </section>
+            <section class="panel local-storage-panel">
+              <div class="panel-heading"><h2>本机存储</h2></div>
+              <div class="editor-form"><label>保留最近多少天的操作日志<input id="local-log-days" type="number" min="1" max="3650" value="30"></label>
+                <div class="actions"><button id="local-log-preview" type="button">查看占用与清理预览</button><button id="local-log-apply" type="button" hidden>清理已预览的日志</button></div>
+                <p id="local-log-result" role="status"></p>
               </div>
             </section>
             <section class="panel credential-vault-panel">

@@ -107,6 +107,9 @@ def _test_commands(groups: Any) -> None:
             _wait_option(item)
     listed = _sub(commands, "list", "List recorded tests without remote polling")
     listed.add_argument("--target")
+    listed.add_argument("--cursor", type=int, help="Continue from next_cursor in the previous result")
+    listed.add_argument("--query", help="Search all runs by ID, request ID, target, test or local date")
+    listed.add_argument("--state", choices=["all", "active", "attention", "completed"])
     listed.add_argument("--limit", type=int, default=100)
     receipt = _sub(commands, "request-get", "Look up a submitted test by its original target and request ID without queuing it")
     receipt.add_argument("--target", required=True)
@@ -156,6 +159,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.set_defaults(home=None, json=False, task=None, step_id=None, label=None)
     parser.add_argument("--version", action="version", version=f"remote-mng {__version__}")
     groups = parser.add_subparsers(dest="group", required=True)
+    storage = _sub(groups, "storage", "Inspect local disk usage and preview cleanup of completed operation logs")
+    cleanup = _sub(storage.add_subparsers(dest="action", required=True), "cleanup", "Preview or apply a retention plan")
+    cleanup.add_argument("--keep-days", type=int, default=30)
+    cleanup.add_argument("--apply", action="store_true")
+    cleanup.add_argument("--expected-plan", help="Exact plan ID from the preview")
     _test_commands(groups)
 
     _sub(groups, "schema", "Describe available CLI commands and machine-result conventions without connecting")
@@ -276,6 +284,9 @@ def build_parser() -> argparse.ArgumentParser:
         item.add_argument("id")
         if action == "get":
             item.add_argument("--refresh", action="store_true", help="Query linked remote jobs and retain last confirmed state on disconnect")
+            item.add_argument("--offset", type=int, help="First step index from next_offset")
+            item.add_argument("--limit", type=int, help="Steps to return (1..200)")
+            item.add_argument("--from-step", help="Start at this exact step ID in the task")
         if action == "invoke":
             item.add_argument("--method", required=True)
             item.add_argument("--params-file", required=True, help="JSON RPC parameters, or '-' for standard input")
@@ -376,6 +387,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     execute = _sub(groups, "exec", "Start an independent remote command; use job for disconnect-safe long tasks")
     execute.add_argument("target")
+    execute.add_argument("--request-id", help="Stable start ID for read-only recovery after a lost response")
     execute.add_argument("command", nargs="?", help="Remote command, quoted as one argument")
     execute.add_argument("--script", help="Read the command from a local UTF-8 script file; '-' reads stdin")
     _env(execute)
@@ -385,6 +397,8 @@ def build_parser() -> argparse.ArgumentParser:
     operation = _sub(groups, "operation", "Query command and transfer operations")
     operations = operation.add_subparsers(dest="action", required=True)
     _sub(operations, "list", "List local command/transfer operation records")
+    request = _sub(operations, "request-get", "Query a direct start by its client request ID")
+    request.add_argument("request_id")
     get_op = _sub(operations, "get", "Get operation state and result")
     get_op.add_argument("id")
     log_op = _sub(operations, "logs", "Read an operation's output incrementally")
@@ -425,6 +439,7 @@ def build_parser() -> argparse.ArgumentParser:
     _token(interrupt)
     opened = _sub(sessions, "open", "Open a session and obtain its input-control token")
     opened.add_argument("target")
+    opened.add_argument("--request-id", help="Stable start ID for read-only recovery after a lost response")
     opened.add_argument("--command", help="Optional program to start in the remote terminal")
     opened.add_argument("--profile-file", help="JSON interaction profile, or '-' for stdin")
     opened.add_argument("--profile", help="Named interactive profile configured in the developer console")
@@ -483,6 +498,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     file_group = _sub(groups, "file", "Transfer files over SSH, independently of terminal protocol")
     files = file_group.add_subparsers(dest="action", required=True)
+    _sub(files, "endpoint", "Show the effective SSH file endpoint from local configuration").add_argument("target")
     file_list = _sub(files, "list", "List a remote directory over SFTP (at most 500 entries)")
     file_list.add_argument("target")
     file_list.add_argument("path", nargs="?", default="/")
@@ -494,6 +510,7 @@ def build_parser() -> argparse.ArgumentParser:
         item.add_argument("--protocol", choices=("sftp", "scp"), default="sftp",
                           help="Explicit transfer protocol; scp selects legacy SCP")
         item.add_argument("--overwrite", action="store_true")
+        item.add_argument("--request-id", help="Stable transfer start ID for read-only recovery")
         item.add_argument("--recursive", action="store_true")
         item.add_argument("--concurrency", type=int, default=1)
         item.add_argument("--conflict", choices=("error", "overwrite", "skip-identical"))
@@ -648,6 +665,9 @@ async def _dispatch_test(client: Client, args: argparse.Namespace) -> dict[str, 
             params["target"] = args.target
         if args.action == "list":
             params["limit"] = args.limit
+            for key in ("cursor", "query", "state"):
+                if getattr(args, key) is not None:
+                    params[key] = getattr(args, key)
     elif args.action == "request-get":
         method = "test.request.get"
         params = {"target": args.target, "request_id": args.request_id}
@@ -855,6 +875,11 @@ async def dispatch(args: argparse.Namespace) -> Any:
         return None
     no_start = args.group == "server" and args.action in {"status", "stop"}
     client = Client(home=args.home, autostart=not no_start)
+    if args.group == "storage":
+        if args.task or args.step_id or args.label:
+            raise RemoteError("invalid_arguments", "Local storage plans are independent of remote tasks")
+        return await client.call("console.call", {"action": "storage.cleanup", "params": {
+            "keep_days": args.keep_days, "apply": args.apply, "expected_plan": args.expected_plan}})
     if args.group == "test":
         return await _dispatch_test(client, args)
     if args.group == "monitor":
@@ -922,6 +947,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
             params["id"] = args.id
             if args.action == "get":
                 params["refresh"] = args.refresh
+                params.update({key: value for key, value in (("offset", args.offset), ("limit", args.limit),
+                              ("step_id", args.from_step)) if value is not None})
         return await client.call("task." + args.action, params)
     if args.task or args.step_id:
         if not args.task or not args.step_id:
@@ -975,6 +1002,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
         return await client.call("target.check", {"target": args.target})
     if args.group == "exec":
         params: dict[str, Any] = {"target": args.target, "command": _command(args), "env": _environment(args.env)}
+        if args.request_id is not None:
+            params["request_id"] = args.request_id
         if args.cwd is not None:
             params["cwd"] = args.cwd
         if args.timeout is not None:
@@ -988,6 +1017,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return result
         return await _wait_result(client, result, method="operation.get", params={"id": result["id"]}, timeout=args.wait_timeout) if args.wait else result
     if args.group == "operation":
+        if args.action == "request-get":
+            return await client.call("operation.request.get", {"request_id": args.request_id})
         if args.action == "list":
             return await client.call("operation.list", {})
         params = {"id": args.id}
@@ -1020,6 +1051,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return await client.call("session.list", {})
         if args.action == "open":
             params = {"target": args.target}
+            if args.request_id is not None:
+                params["request_id"] = args.request_id
             if args.command is not None:
                 params["command"] = args.command
             if args.profile_file and args.profile:
@@ -1062,6 +1095,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
             params.update(cols=args.cols, rows=args.rows)
         return await client.call("session." + args.action, params)
     if args.group == "file":
+        if args.action == "endpoint":
+            return await client.call("file.endpoint", {"target": args.target})
         if args.action == "list":
             return await client.call("file.list", {"target": args.target, "path": args.path})
         if args.wait_timeout < 0:
@@ -1069,7 +1104,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
         upload = args.action == "upload"
         result = await client.call("transfer.start", {
             "target": args.target, "direction": args.action,
-            "local_path": str(Path(args.source if upload else args.destination).expanduser().resolve()),
+            "local_path": str(Path(args.source if upload else args.destination).expanduser().absolute()),
+            **({"request_id": args.request_id} if args.request_id is not None else {}),
             "remote_path": args.destination if upload else args.source,
             "protocol": args.protocol, "overwrite": args.overwrite, "recursive": args.recursive,
             **({"concurrency": args.concurrency} if args.concurrency != 1 else {}),
@@ -1238,8 +1274,11 @@ async def attach(client: Client, session_id: str, *, force: bool = False,
                 if output.get("data"):
                     sys.stdout.write(output["data"])
                     sys.stdout.flush()
+                previous_offset = offset
                 offset = output.get("next_offset", offset)
-                if _state(output) in {"closed", "disconnected"}:
+                if _state(output) in {"closed", "disconnected", "close_failed"}:
+                    if output.get("eof") is False and offset > previous_offset:
+                        continue
                     print("\r\nRemote terminal connection ended.\r", file=sys.stderr, flush=True)
                     break
                 data = terminal.read_available()

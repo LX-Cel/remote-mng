@@ -1,5 +1,8 @@
 "use strict";
 
+const observeFailure = require("./browser/failure-evidence.cjs");
+let writeFailure;
+
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const {chromium} = require(process.env.RMG_PLAYWRIGHT_MODULE || "playwright");
@@ -95,6 +98,111 @@ async function testLostInput(page, [original, other]) {
   assert.deepEqual({sends, claims, lookups}, {sends: 1, claims: 1, lookups: 2});
 }
 
+async function navigate(page, view) {
+  const tab = page.locator('[data-view="' + view + '"]');
+  if (!await tab.isVisible()) await page.locator("#navigation-toggle").click();
+  await tab.click();
+  await page.locator('[data-page="' + view + '"]').waitFor();
+}
+
+async function testSettingsConflict(page) {
+  await navigate(page, "settings");
+  const agentPatch = timeout => page.evaluate(async value => {
+    const admin = await window.rmgDashboard.api("admin");
+    await window.rmgDashboard.api("admin/settings.patch", "POST", {
+      expected_revision: admin.revision, dry_run: false, patch: {default_timeout: value},
+    });
+  }, timeout);
+  await page.locator("#settings-log-limit").fill("12");
+  await agentPatch(41);
+  const save = page.locator('#settings-form button[type="submit"]');
+  const dryRun = page.waitForRequest(req => new URL(req.url()).pathname.endsWith("/settings.patch") && req.postDataJSON().dry_run);
+  // requestSubmit() without a submitter also covers keyboard/accessibility callers.
+  await save.evaluate(button => button.form.requestSubmit());
+  assert.deepEqual((await dryRun).postDataJSON().patch, {local_log_max_bytes: 12 * 1048576});
+  await page.locator("#change-dialog[open] #change-apply").click();
+  await page.locator("#notice", {hasText: "设置已保存"}).waitFor();
+  const current = () => page.evaluate(async () => (await window.rmgDashboard.api("admin")).settings);
+  assert.equal((await current()).default_timeout, 41);
+  assert.equal((await current()).local_log_max_bytes, 12 * 1048576);
+  await page.locator("#settings-timeout").fill("36");
+  await agentPatch(47);
+  await save.click();
+  const conflict = page.locator("#action-dialog[open]");
+  assert.match(await conflict.innerText(), /原值 41，当前 47，草稿 36/);
+  await conflict.locator("#action-cancel").click();
+  assert.equal((await current()).default_timeout, 47);
+  assert.equal(await page.locator("#settings-timeout").inputValue(), "36");
+  await save.click();
+  await conflict.locator("#action-confirm").click();
+  const applied = page.waitForResponse(res => new URL(res.url()).pathname.endsWith("/settings.patch") && !res.request().postDataJSON().dry_run);
+  await page.locator("#change-dialog[open] #change-apply").click();
+  await applied;
+  await page.waitForFunction(() => !document.getElementById("change-dialog").open && !document.querySelector("#settings-form button").disabled);
+  assert.equal((await current()).default_timeout, 36);
+}
+
+async function testHistoryAndFocus(page) {
+  // Simulate an update to the opened receipt between successive real history responses.
+  let generation = 0;
+  await page.route("**/ui/api/files/transfers**", async route => {
+    const response = await route.fetch(), body = await response.json();
+    const row = body.result.transfers.find(item => item.id === "history-file-000");
+    if (row) row.updated_at = ++generation;
+    await route.fulfill({response, json: body});
+  });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({width, height: 900});
+    await navigate(page, "files");
+    const search = page.locator("#files-history-search");
+    await search.fill("");
+    await page.locator("#files-history-next").waitFor();
+    assert.equal(await page.locator('[data-transfer-id="history-file-000"]').count(), 0);
+    await search.fill("history-file-000");
+    const details = page.locator('[data-transfer-id="history-file-000"] details');
+    await details.locator("summary").click();
+    for (let i = 0; i < 3; i++) {
+      const previous = await details.locator("pre").textContent();
+      await page.locator("#files-refresh").evaluate(b => b.click());
+      await page.waitForFunction(old => document.querySelector('[data-transfer-id="history-file-000"] pre')?.textContent !== old, previous);
+      assert.ok(await details.evaluate(d => d.open && d.querySelector("summary") === document.activeElement));
+    }
+    await navigate(page, "testing");
+    const tests = page.locator("#test-run-search");
+    await tests.fill("");
+    await page.locator("#test-history-next").waitFor();
+    await tests.fill("history-run-000");
+    await page.locator('[data-run-id="history-run-000"]').click();
+    await page.locator("#test-detail-subtitle", {hasText: "history-run-000"}).waitFor();
+    const evidence = page.locator("#test-evidence details").first();
+    if (!await evidence.evaluate(d => d.open)) await evidence.locator("summary").click();
+    await evidence.locator("summary").focus();
+    for (let i = 0; i < 3; i++) {
+      const report = page.waitForResponse(res => new URL(res.url()).pathname.endsWith("/history-run-000/report"));
+      await page.locator("#testing-refresh").evaluate(b => b.click());
+      await report;
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.ok(await evidence.evaluate(d => d.open && d.querySelector("summary") === document.activeElement));
+    }
+  }
+  await page.setViewportSize({width: 1440, height: 900});
+}
+
+async function testDocumentAnchor(page) {
+  await navigate(page, "settings");
+  await page.locator(".skip-link").focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => location.hash === "#main-content");
+  await page.reload();
+  await page.waitForFunction(() => window.rmgDashboard?.hasToken());
+  assert.ok(await page.evaluate(async () => Boolean((await window.rmgDashboard.api("admin")).revision)));
+  await page.goBack();
+  assert.ok(await page.evaluate(async () => Boolean((await window.rmgDashboard.api("admin")).revision)));
+  await page.locator("#logout").click();
+  await page.reload();
+  await page.waitForFunction(() => window.rmgDashboard && !window.rmgDashboard.hasToken());
+}
+
 async function main() {
   const url = new URL(process.env.RMG_UI_URL);
   assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(url.hostname));
@@ -108,9 +216,18 @@ async function main() {
     await page.waitForFunction(() => window.rmgDashboard?.hasToken());
     const admin = await page.evaluate(() => window.rmgDashboard.api("admin"));
     assert.equal(path.resolve(admin.paths.home), path.resolve(process.env.RMG_SMOKE_HOME));
+    writeFailure = observeFailure(page, "recovery");
+    await testSettingsConflict(page);
+    await testHistoryAndFocus(page);
+    await navigate(page, "overview");
+    await page.reload();
     await testRunSelection(page);
     await testLostInput(page, JSON.parse(process.env.RMG_SMOKE_SESSIONS));
-    console.log("Chromium passed: delayed test selection, lost input, read-only lookup across reload");
+    await testDocumentAnchor(page);
+    console.log("Chromium passed: settings conflict, archive search, focus across refresh, keyboard anchor, delayed selection and lost input");
+  } catch (error) {
+    await writeFailure?.();
+    throw error;
   } finally { await browser.close(); }
 }
 main().catch(error => {

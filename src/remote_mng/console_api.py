@@ -19,6 +19,7 @@ from .errors import RemoteError
 
 
 _ADMIN_FIELDS = {
+    "storage.cleanup": {"keep_days", "apply", "expected_plan"},
     "target.get": {"name"},
     "target.save": {"name", "config", "mode", "password", "connection_passwords", "remember_password", "expected_revision", "dry_run"},
     "target.password.save": {"name", "password", "remember_password", "expected_revision", "dry_run"},

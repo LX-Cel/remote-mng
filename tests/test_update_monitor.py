@@ -17,6 +17,7 @@ async def monitor(tmp_path):
     home.mkdir()
     directory = updates._directory(home, create=True)
     record = {"id": "a" * 32, "pid": os.getpid(), "state": "queued", "created_at": time.time(),
+              "worker_started": updates.process_stamp(os.getpid()), "worker_instance": "live-fixture",
               "plan": {"action": "update", "current_version": "0.3.0", "target_version": "0.4.0"},
               "events": []}
     record_path = directory / f"update-{record['id']}.json"

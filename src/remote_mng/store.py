@@ -32,10 +32,29 @@ class Store:
         self.db.execute("""CREATE INDEX IF NOT EXISTS records_check_kind_binding ON records(
             kind, json_extract(data,'$.target'), json_extract(data,'$.target_generation'), json_extract(data,'$.target_config_fingerprint')
         ) WHERE kind IN ('target_inspection','storage_health')""")
-        for record in self.list():
+        self.db.execute("CREATE TABLE IF NOT EXISTS state_migrations (name TEXT PRIMARY KEY)")
+        self.db.execute("""CREATE INDEX IF NOT EXISTS records_by_state ON records(json_extract(data,'$.state'),kind)""")
+        self.db.execute("""CREATE INDEX IF NOT EXISTS records_job_target_id ON records(
+            json_extract(data,'$.target'),json_extract(data,'$.job_id')) WHERE kind='job_reference'""")
+        self.db.execute("""CREATE INDEX IF NOT EXISTS records_file_owner ON records(json_extract(data,'$.operation_id'))
+            WHERE kind='console_file_request'""")
+        self.db.execute("""CREATE INDEX IF NOT EXISTS records_file_history ON records(
+            json_extract(data,'$.created_at') DESC, id DESC) WHERE kind='transfer'
+            OR (kind='console_file_request' AND json_extract(data,'$.operation_id') IS NULL)""")
+        self.db.commit()
+        candidates = self.db.execute("""SELECT data FROM records WHERE json_extract(data,'$.state') IN ('running','pending','open')
+            OR (kind='helper_storage_plan' AND json_extract(data,'$.state')='applying')
+            OR (kind='job_reference' AND json_extract(data,'$.state')='unknown'
+                AND COALESCE(json_extract(data,'$.result'),'') IN ('','{}','[]',0) AND
+                (json_extract(data,'$.error.details.business_input')='not_sent' OR
+                 json_extract(data,'$.error.details.diagnostic.business_input')='not_sent'))""").fetchall()
+        for raw, in candidates:
+            record = json.loads(raw)
             if record.get("state") in ("running", "pending", "open") or (
                     record.get("kind") == "helper_storage_plan" and record.get("state") == "applying"):
-                self.update(record["id"], state="unknown" if record["kind"] != "session" else "disconnected",
+                # A reserved session ID can exist before the transport confirms opening.
+                confirmed_session = record["kind"] == "session" and record["state"] == "open"
+                self.update(record["id"], state="disconnected" if confirmed_session else "unknown",
                             reason="local_manager_restarted")
             elif (record.get("kind") == "job_reference" and record.get("state") == "unknown"
                     and not record.get("result") and business_input_not_sent(record.get("error", {}))):
@@ -70,6 +89,12 @@ class Store:
             rows = self.db.execute("SELECT data FROM records ORDER BY rowid DESC LIMIT ?", (limit,))
         return [json.loads(row[0]) for row in rows]
 
+    def job_references(self, target, job_id, generation):
+        rows = self.db.execute("""SELECT data FROM records WHERE kind='job_reference'
+            AND json_extract(data,'$.target_generation')=? AND json_extract(data,'$.target')=?
+            AND json_extract(data,'$.job_id')=? ORDER BY rowid DESC""", (generation, target, job_id))
+        return [json.loads(row[0]) for row in rows]
+
     def operation_records(self, limit=-1):
         kinds = ",".join("?" for _ in _OPERATION_KINDS)
         rows = self.db.execute(f"SELECT data FROM records WHERE kind IN ({kinds}) ORDER BY rowid DESC LIMIT ?",
@@ -85,10 +110,12 @@ class Store:
                               _OPERATION_KINDS).fetchone()
         return dict(zip(("operations_total", "sessions_total", "active_sessions"), row))
 
-    def latest_target_checks(self, bindings):
-        rows = self.db.execute("""WITH types(kind) AS (VALUES('target_inspection'),('storage_health'))
+    def latest_target_checks(self, bindings, *, compact=False):
+        fields = ("json_object('state',json_extract(r.data,'$.state'),'checked_at',json_extract(r.data,'$.checked_at'),"
+                  "'environment',json_extract(r.data,'$.environment'))" if compact else "r.data")
+        rows = self.db.execute(f"""WITH types(kind) AS (VALUES('target_inspection'),('storage_health'))
             SELECT json_extract(b.value,'$[0]'), types.kind, (
-                SELECT data FROM records r WHERE r.kind=types.kind AND r.kind IN ('target_inspection','storage_health')
+                SELECT {fields} FROM records r WHERE r.kind=types.kind AND r.kind IN ('target_inspection','storage_health')
                   AND json_extract(r.data,'$.target')=json_extract(b.value,'$[0]')
                   AND json_extract(r.data,'$.target_generation')=json_extract(b.value,'$[1]')
                   AND json_extract(r.data,'$.target_config_fingerprint')=json_extract(b.value,'$[2]')

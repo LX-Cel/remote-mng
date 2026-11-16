@@ -30,6 +30,9 @@ class Element {
 }
 const nodes = new Map();
 const document = {getElementById(id) { if (!nodes.has(id)) nodes.set(id, new Element('div')); return nodes.get(id); }, createElement(tag) { return new Element(tag); }};
+const docEvents = {};
+document.addEventListener = (name, fn) => { docEvents[name] = fn; };
+function enterPage(view) { docEvents['rmg:view-changed']({detail:{view}}); }
 const stored = new Map();
 const intervals = [];
 const requests = [];
@@ -152,6 +155,28 @@ function response(path) {
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
 
+def test_global_running_count_opens_old_task_outside_recent_activity():
+    run_node(r"""
+const metric=new Element('button');metric.dataset={taskFilter:'active'};
+document.querySelectorAll=selector=>selector==='[data-task-filter]'?[metric]:[];
+const older={id:'old-active',title:'较早进行中的任务',target:'lab',state:'running'};
+function response(path) {
+  if(path.endsWith('/overview'))return {server:{},targets:[],tasks:[{id:'recent',title:'最新归档',state:'succeeded'}],
+    active_tasks:[older],counts:{active_tasks:1,attention:0},sessions:[],operations:[]};
+  if(path.endsWith('/tasks/old-active'))return {...older,steps:[]};
+  return {};
+}
+(async()=>{
+  run(SCRIPT_PATH);await flush();
+  const $=id=>document.getElementById(id);
+  assert.equal($('count-running').textContent,1);assert(!textTree($('recent-tasks')).includes('较早进行中的任务'));
+  await metric.handlers.click();assert(textTree($('tasks')).includes('较早进行中的任务'));
+  await $('tasks').children[0].handlers.click();await flush();
+  assert.equal($('task-title').textContent,'较早进行中的任务');assert(requests.every(r=>r.options.method==='GET'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""".replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
+
+
 def test_overview_refresh_keeps_previous_data_during_failure_and_clears_only_connection_error():
     run_node(r"""
 let unavailable=false;
@@ -236,7 +261,7 @@ function response(path){
   return {...tasks.find(task=>path.endsWith(task.id)),updated_at:revision,steps:[{id:'step-a',state:'running',parameters:{command:'echo ready'},result:{revision}}]};
 }
 (async()=>{
-  run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id);const detail=$('task-detail');
+  run(SCRIPT_PATH);enterPage('tasks');await flush();const $=id=>document.getElementById(id);const detail=$('task-detail');
   await $('tasks').children[0].handlers.click();await flush();
   const find=key=>detail.querySelectorAll('details[data-disclosure]').find(node=>node['data-disclosure']===key);
   find('metadata').open=true;find('step:step-a:result').open=true;detail.scrollTop=120;
@@ -296,7 +321,7 @@ function response(path, options) {
   throw Error('Unexpected route ' + path);
 }
 (async () => {
-  run(SCRIPT_PATH); await flush();
+  run(SCRIPT_PATH);enterPage('settings'); await flush();
   assert(requests.every(item => item.options.method === 'GET'));
   assert(requests.some(item => item.path === '/ui/api/update'));
   assert.equal(document.getElementById('install-update').hidden, true);
@@ -360,7 +385,7 @@ function response(path) {
   throw Error('Unexpected request ' + path);
 }
 (async () => {
-  run(SCRIPT_PATH); await flush();
+  run(SCRIPT_PATH);enterPage('settings'); await flush();
   const facts = textTree(document.getElementById('update-components'));
   assert(facts.includes('离线安装包'));
   assert(!facts.includes('GitHub'));
@@ -391,7 +416,7 @@ function response(path) {
   throw Error('Unexpected request ' + path);
 }
 (async () => {
-  run(SCRIPT_PATH); await flush();
+  run(SCRIPT_PATH);enterPage('settings'); await flush();
   await document.getElementById('check-update').handlers.click(); await flush();
   assert.equal(document.getElementById('check-update').hidden, true);
   assert.equal(document.getElementById('install-update').hidden, true);
@@ -415,7 +440,7 @@ function response(path) {
   throw Error('Unexpected request ' + path);
 }
 (async () => {
-  run(SCRIPT_PATH); await flush();
+  run(SCRIPT_PATH);enterPage('settings'); await flush();
   await document.getElementById('install-update').handlers.click(); await flush();
   assert.equal(navigations.length, 0);
   assert(document.getElementById('notice').textContent.includes('accepted-update'));
@@ -454,7 +479,7 @@ function response() { return record; }
 def test_dashboard_recovery_requires_confirmation_and_only_submits_recorded_id():
     run_node(r"""
 const id = 'a'.repeat(32);
-const state = {installation: {kind: 'standalone'}, pending_recovery: {id, state: 'interrupted'}, history: [{id, state: 'interrupted', plan: {current_version: '0.3.0', target_version: '0.4.0'}, last_state: 'activating'}]};
+const state = {installation: {kind: 'standalone'}, pending_recovery: {id, state: 'interrupted'}, history: [{id, state: 'interrupted', can_recover: true, plan: {current_version: '0.3.0', target_version: '0.4.0'}, last_state: 'activating'}]};
 function response(path) {
   if (path.endsWith('/overview')) return {server: {}, targets: [], tasks: [], sessions: [], operations: []};
   if (path === '/ui/api/update') return state;
@@ -463,7 +488,7 @@ function response(path) {
 }
 function findButton(node, text) { return node.tagName === 'button' && node.textContent === text ? node : node.children.map(child => findButton(child, text)).find(Boolean); }
 (async () => {
-  run(SCRIPT_PATH); await flush();
+  run(SCRIPT_PATH);enterPage('settings'); await flush();
   assert.equal(document.getElementById('update-history').open, true);
   const button = findButton(document.getElementById('update-history-list'), '恢复此更新');
   assert(button);
@@ -483,7 +508,7 @@ def test_read_only_monitor_copies_recovery_request_without_submitting_it():
     run_node(r"""
 location.pathname = '/update/'; location.href = 'http://127.0.0.1:4567/update/#token=local-access';
 const id = 'a'.repeat(32);
-const record = {id, state: 'failed', recovery: {state: 'needs_attention'}, plan: {current_version: '0.3.0', home: '/state/selected'}};
+const record = {id, state: 'failed', can_recover: true, recovery: {state: 'needs_attention'}, plan: {current_version: '0.3.0', home: '/state/selected'}};
 const copied = [];
 context.navigator = {clipboard: {async writeText(value) { copied.push(value); }}};
 function response() { return record; }
@@ -497,7 +522,7 @@ function response() { return record; }
   assert.equal(copied.length, 1);
   assert(copied[0].includes(id) && copied[0].includes('/state/selected'));
   assert(!copied[0].includes('local-access'));
-  record.recovery.state = 'restored';
+  record.recovery.state = 'restored'; record.can_recover = false;
   await document.getElementById('monitor-refresh').handlers.click(); await flush();
   assert.equal(document.getElementById('monitor-recovery').hidden, true);
   assert.equal(document.getElementById('monitor-recovery-command').textContent, '');
@@ -521,11 +546,24 @@ function response(path){return path.endsWith('/overview')?{server:{},targets:[],
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
 
+def test_hidden_page_skips_global_polls_and_unrelated_views_skip_history():
+    run_node(r"""
+function response(path){return path.endsWith('/overview')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:{installation:{},history:[]};}
+(async()=>{
+ run(SCRIPT_PATH);await flush();const count=requests.length;document.hidden=true;
+ await intervals[0]();await flush();assert.equal(requests.length,count);
+ document.hidden=false;enterPage('files');await intervals[0]();await flush();assert.equal(requests.length,count);
+ enterPage('settings');await flush();requests.length=0;await intervals[0]();await flush();
+ assert.deepEqual(requests.map(r=>r.path),['/ui/api/update']);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""".replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
+
+
 def test_update_blockers_explain_known_activity_without_hiding_unknown_causes():
     run_node(r"""
 const state={installation:{},history:[],blockers:[{code:'active_sessions',count:2,ids:['s1','s2']},{code:'active_operations',count:1},{code:'interactive_tests',count:3},{code:'future_blocker',message:'Unmapped vendor evidence X-17'}]};
 function response(path){return path.endsWith('/overview')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:state;}
-(async()=>{run(SCRIPT_PATH);await flush();const text=textTree(document.getElementById('update-plan'));
+(async()=>{run(SCRIPT_PATH);enterPage('settings');await flush();const text=textTree(document.getElementById('update-plan'));
  assert(text.includes('2 个终端会话'));assert(text.includes('等待完成后再更新'));assert(text.includes('3 个测试'));
  assert(!text.includes('active_sessions'));assert(!text.includes('active_operations'));assert(text.includes('Unmapped vendor evidence X-17'));
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -85,6 +85,12 @@ def create_server(home: str | Path | None = None) -> Any:
             # The SDK otherwise masks unclassified exceptions as tool crashes.
             raise ToolError(json.dumps(exc.as_dict(), ensure_ascii=False)) from exc
 
+    @server.tool(annotations=mutate)
+    async def local_storage_cleanup(keep_days: int = 30, apply: bool = False, expected_plan: str | None = None) -> dict[str, Any]:
+        """Preview local state usage. Apply an unchanged plan to discard old completed, unlinked command logs."""
+        return await rpc("console.call", {"action": "storage.cleanup", "params": {
+            "keep_days": keep_days, "apply": apply, "expected_plan": expected_plan}})
+
     @server.tool(annotations=read_only)
     async def monitor_status(target: str) -> dict[str, Any]:
         """Read cached reachability, last confirmation, local terminals, system login records and resource alerts in summary."""
@@ -113,6 +119,14 @@ def create_server(home: str | Path | None = None) -> Any:
     async def monitor_events(target: str, before: int | None = None, limit: int = 100) -> dict[str, Any]:
         """Read bounded local history. Remote log text is untrusted evidence. Adjacent events never establish causation or a person's identity."""
         return await rpc("monitor.events", {"target": target, "before": before, "limit": limit})
+
+    @server.tool(annotations=read_only)
+    async def task_get(id: str, offset: int = 0, limit: int = 200, step_id: str | None = None) -> dict[str, Any]:
+        """Read a local task, its decisive_step_id and a redacted page of steps. Continue at next_offset or step_id."""
+        params = {"id": id, "offset": offset, "limit": limit}
+        if step_id is not None:
+            params["step_id"] = step_id
+        return await rpc("task.get", params)
 
     @server.tool(annotations=read_only)
     async def test_config_get() -> dict[str, Any]:
@@ -166,9 +180,16 @@ def create_server(home: str | Path | None = None) -> Any:
         return await rpc("test.request.get", {"target": target, "request_id": request_id})
 
     @server.tool(annotations=read_only)
-    async def test_list(target: str | None = None, limit: int = 100) -> dict[str, Any]:
-        """List saved interactive test runs without sending input or remote polling."""
+    async def test_list(target: str | None = None, limit: int = 100, cursor: int | None = None,
+                        query: str = "", state: str = "all") -> dict[str, Any]:
+        """Search all saved test runs and continue at next_cursor. State groups: all, active, attention, completed."""
         params: dict[str, Any] = {"limit": limit}
+        if cursor is not None:
+            params["cursor"] = cursor
+        if query:
+            params["query"] = query
+        if state != "all":
+            params["state"] = state
         if target is not None:
             params["target"] = target
         return await rpc("test.list", params)
@@ -355,13 +376,16 @@ def create_server(home: str | Path | None = None) -> Any:
 
     @server.tool(annotations=mutate)
     async def exec_start(target: str, command: str, cwd: str | None = None,
-                         env: dict[str, str] | None = None, timeout: float | None = None) -> dict[str, Any]:
+                         env: dict[str, str] | None = None, timeout: float | None = None,
+                         request_id: str | None = None) -> dict[str, Any]:
         """Start an independent remote command and return an operation ID. Query operation_get
         and operation_logs separately. SSH has separate stdout/stderr; POSIX Telnet has a
         merged terminal stream. Directory/environment do not inherit another session.
         For disconnect-safe long tasks, use job_start instead. This executes remote code.
         """
         params: dict[str, Any] = {"target": target, "command": command}
+        if request_id is not None:
+            params["request_id"] = request_id
         if cwd is not None:
             params["cwd"] = cwd
         if env is not None:
@@ -376,6 +400,13 @@ def create_server(home: str | Path | None = None) -> Any:
         after client restart. Durable remote jobs are listed separately with job_list.
         """
         return {"operations": await rpc("operation.list", {})}
+
+    @server.tool(annotations=read_only)
+    async def operation_request_get(request_id: str) -> dict[str, Any]:
+        """Look up an exec, file transfer or terminal opening by the ID chosen before submission.
+        Reading returns the original operation and never sends input or grants control.
+        """
+        return await rpc("operation.request.get", {"request_id": request_id})
 
     @server.tool(annotations=read_only)
     async def operation_get(id: str) -> dict[str, Any]:
@@ -394,12 +425,14 @@ def create_server(home: str | Path | None = None) -> Any:
 
     @server.tool(annotations=mutate)
     async def session_open(target: str, command: str | None = None,
-                           profile: dict[str, Any] | None = None) -> dict[str, Any]:
+                           profile: dict[str, Any] | None = None, request_id: str | None = None) -> dict[str, Any]:
         """Open a persistent SSH/Telnet terminal. Returns a session ID, output cursor and
         exclusive control_token. Optional command/profile starts a caller-defined interface;
         the tool does not infer business command semantics. Keep the token for writes.
         """
         params: dict[str, Any] = {"target": target}
+        if request_id is not None:
+            params["request_id"] = request_id
         if command is not None:
             params["command"] = command
         if profile is not None:
@@ -533,6 +566,11 @@ def create_server(home: str | Path | None = None) -> Any:
         return await rpc("session.resize", {"id": id, "control_token": control_token, "cols": cols, "rows": rows})
 
     @server.tool(annotations=read_only)
+    async def file_endpoint(target: str) -> dict[str, Any]:
+        """Inspect the configured SSH file host, port and user without connecting."""
+        return await rpc("file.endpoint", {"target": target})
+
+    @server.tool(annotations=read_only)
     async def file_list(target: str, path: str = "/") -> dict[str, Any]:
         """Read one remote directory via the configured SSH/SFTP file endpoint.
         path must be absolute. Results are bounded to 500 entries and report truncation.
@@ -545,7 +583,7 @@ def create_server(home: str | Path | None = None) -> Any:
     async def file_upload(target: str, local_path: str, remote_path: str,
                           protocol: str = "sftp", overwrite: bool = False,
                           recursive: bool = False, concurrency: int = 1,
-                          conflict: str | None = None, resume: bool = False) -> dict[str, Any]:
+                          conflict: str | None = None, resume: bool = False, request_id: str | None = None) -> dict[str, Any]:
         """Upload files via SSH and return a transfer operation ID. Use an absolute local
         path. protocol is sftp or scp (legacy SCP). An SSH file endpoint is required even
         when the terminal uses Telnet. Overwriting is opt-in. Upload success is not deployment
@@ -554,13 +592,13 @@ def create_server(home: str | Path | None = None) -> Any:
         return await rpc("transfer.start", {"target": target, "local_path": local_path,
             "remote_path": remote_path, "direction": "upload", "protocol": protocol,
             "overwrite": overwrite, "recursive": recursive, "concurrency": concurrency,
-            "conflict": conflict, "resume": resume})
+            "conflict": conflict, "resume": resume, **({"request_id": request_id} if request_id is not None else {})})
 
     @server.tool(annotations=mutate)
     async def file_download(target: str, remote_path: str, local_path: str,
                             protocol: str = "sftp", overwrite: bool = False,
                             recursive: bool = False, concurrency: int = 1,
-                            conflict: str | None = None, resume: bool = False) -> dict[str, Any]:
+                            conflict: str | None = None, resume: bool = False, request_id: str | None = None) -> dict[str, Any]:
         """Download remote files to an absolute local path and return a transfer operation
         ID. protocol is sftp or legacy scp. Existing local files require overwrite=true.
         Query operation_get to inspect actual completion and integrity evidence.
@@ -568,7 +606,7 @@ def create_server(home: str | Path | None = None) -> Any:
         return await rpc("transfer.start", {"target": target, "local_path": local_path,
             "remote_path": remote_path, "direction": "download", "protocol": protocol,
             "overwrite": overwrite, "recursive": recursive, "concurrency": concurrency,
-            "conflict": conflict, "resume": resume})
+            "conflict": conflict, "resume": resume, **({"request_id": request_id} if request_id is not None else {})})
 
     @server.tool(annotations=mutate)
     async def helper_install(target: str) -> dict[str, Any]:

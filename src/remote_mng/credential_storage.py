@@ -180,6 +180,12 @@ def _secret_store(key, scope, backend):
     return {"kind": "secret_service", "key_id": key_id}
 
 
+def discard_key(protection, scope, backend):
+    key_id = protection.get("key_id")
+    if protection.get("kind") == "secret_service" and isinstance(key_id, str) and re.fullmatch(r"[0-9a-f]{32}", key_id):
+        _run([_secret_command(backend), "clear", "application", "remote-mng", "scope", scope, "key_id", key_id])
+
+
 def _secret_load(protection, scope, backend):
     key_id = protection.get("key_id")
     if not isinstance(key_id, str) or not re.fullmatch(r"[0-9a-f]{32}", key_id):

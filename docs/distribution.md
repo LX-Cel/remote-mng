@@ -1,6 +1,6 @@
 # 安装与手动更新
 
-**[0.10.1 预览版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.10.1) 提供单文件离线安装器，完善设备移除清理与 Telnet 无认证直连，并保留本机加密记住密码。** 下载对应系统的一个文件后，可直接带入内网安装和更新；联网脚本与历史包维护保留在高级说明中。仓库目前为私有，下载需登录有访问权限的 GitHub 账号。
+**[0.15.0 预览版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.15.0) 提供单文件离线安装器。** 下载对应系统的一个文件后，可直接带入内网安装和更新；联网脚本与历史包维护保留在高级说明中。仓库目前为私有，下载需登录有访问权限的 GitHub 账号。
 
 ## 推荐：下载一个离线安装包
 
@@ -8,19 +8,19 @@
 
 | 本机系统 | 离线安装包 | 运行方式 |
 | --- | --- | --- |
-| Windows x86_64 | [remote-mng-0.10.1-windows-x86_64-setup.exe](https://github.com/LX-Cel/remote-mng/releases/download/v0.10.1/remote-mng-0.10.1-windows-x86_64-setup.exe) | 双击 |
-| Linux / WSL x86_64（glibc ≥ 2.39） | [remote-mng-0.10.1-linux-x86_64-setup.run](https://github.com/LX-Cel/remote-mng/releases/download/v0.10.1/remote-mng-0.10.1-linux-x86_64-setup.run) | 在当前环境中赋予执行权限后运行 |
+| Windows x86_64 | [remote-mng-0.15.0-windows-x86_64-setup.exe](https://github.com/LX-Cel/remote-mng/releases/download/v0.15.0/remote-mng-0.15.0-windows-x86_64-setup.exe) | 双击 |
+| Linux / WSL x86_64（glibc ≥ 2.39） | [remote-mng-0.15.0-linux-x86_64-setup.run](https://github.com/LX-Cel/remote-mng/releases/download/v0.15.0/remote-mng-0.15.0-linux-x86_64-setup.run) | 在当前环境中赋予执行权限后运行 |
 
 Linux / WSL：
 
 ```sh
-chmod +x ./remote-mng-0.10.1-linux-x86_64-setup.run
-./remote-mng-0.10.1-linux-x86_64-setup.run
+chmod +x ./remote-mng-0.15.0-linux-x86_64-setup.run
+./remote-mng-0.15.0-linux-x86_64-setup.run
 ```
 
 `.run` 是包含运行时的原生可执行文件，不是需要下载依赖的 Shell 脚本。安装器检查内含文件，安装到个人目录、同步 Skill 并启动管理器；默认不需要管理员权限，安装器配置当前用户的命令入口。只有最终验证通过才报告成功。
 
-本次 Linux 制品来自 glibc 2.39 的本地 Linux/WSL 构建，不能用于 glibc 更低的系统；不承诺 Ubuntu 22.04 兼容。Windows 原生 Claude Code 仍需自身的 Git Bash。
+本次 Linux 制品来自 glibc 2.39 的 Ubuntu 24.04 发行构建，不能用于 glibc 更低的系统；不承诺 Ubuntu 22.04 兼容。Windows 原生 Claude Code 仍需自身的 Git Bash。
 
 **离线更新：带入并运行新版安装包。** 它识别已有受管安装，检查活动，完成版本切换并保留任务、远端 job ID 及个人 `USER.md`。重复运行同版本用于核对已有安装，不会下载新版；旧包也不会自动将新版本降级。需要替换程序时，活动前台、正在执行的操作或托管 Skill 改动会明确阻止切换。
 
@@ -39,19 +39,19 @@ chmod +x ./remote-mng-0.10.1-linux-x86_64-setup.run
 <details>
 <summary>展开：网络可用时，使用 install.ps1 / install.sh</summary>
 
-在普通系统终端下载对应脚本，查看内容后运行。两个入口都自动完成选版、下载、摘要与文件检查、安装程序和 Claude Code Skill，以及启动本地管理器。公开仓库不要求 GitHub 登录，不需要预装 Python、uv、jq 或 GitHub CLI。
+在普通系统终端下载对应脚本，查看内容后运行。两个入口都自动完成选版、下载、摘要与文件检查、安装程序和 Claude Code Skill，以及启动本地管理器。使用有私库下载权限的账号取得所选标签的脚本与资产。离线包还适用于未配置 GitHub 身份的目标电脑。
 
 Windows PowerShell：
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/LX-Cel/remote-mng/206ec39503bc21a23733fd0fb2a27204dbb67d2a/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.15.0/install.ps1 -OutFile install.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 Linux / WSL：
 
 ```sh
-curl -fL https://raw.githubusercontent.com/LX-Cel/remote-mng/206ec39503bc21a23733fd0fb2a27204dbb67d2a/install.sh -o install.sh
+curl -fL https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.15.0/install.sh -o install.sh
 sh ./install.sh
 ```
 
@@ -125,7 +125,7 @@ Windows `.exe` 和 Linux `.run` 使用相同参数；通常无需填写。更新
 
 精确版本必须实际存在且提供兼容制品。入口校验 GitHub 元数据及精确 SHA256，再检查 ZIP 路径和链接，校验通过后才执行候选安装程序；候选还会核对逐文件清单和运行条件。摘要从选中 release 获取，无需人工复制。
 
-Linux 包依赖 glibc，清单记录构建基线；正式 CI 使用 Ubuntu 22.04 / glibc 2.35。本地 Ubuntu 24.04 的 glibc 2.39 构建不能当作 2.35 已验证。0.6 安装器采用 PyInstaller 单文件封装，内含完整独立包，运行时需有可写并允许执行的临时目录。安装后的版本目录仍需完整保留，包括 `_internal`，不能只替换 `rmg.exe`。
+Linux 包依赖 glibc，清单记录构建基线；当前发行 CI 使用 Ubuntu 24.04 / glibc 2.39。0.6 安装器采用 PyInstaller 单文件封装，内含完整独立包，运行时需有可写并允许执行的临时目录。安装后的版本目录仍需完整保留，包括 `_internal`，不能只替换 `rmg.exe`。
 
 ## 已发布的 0.4.0 和离线安装
 
@@ -193,7 +193,7 @@ rmg setup --start-daemon
 
 ```sh
 uv sync --frozen --group bundle
-uv run --frozen python scripts/build_release.py
+uv run --frozen --group bundle python scripts/build_release.py
 uv run --frozen python scripts/smoke_release.py --build-result dist/release/build-result.json
 ```
 
@@ -201,8 +201,12 @@ uv run --frozen python scripts/smoke_release.py --build-result dist/release/buil
 
 smoke 的 Python 充当测试服务器与断言工具；被测 CLI、后台 daemon、Skill 绑定来自独立包，使用隔离安装和状态目录。分发层覆盖含中文、空格与单引号的路径、SSH 返回码、SFTP、Telnet 去重和兼容回退；Linux 还运行真实 detached helper 作业并核对副作用恰好一次。worker 层另验证真实更新进程、管理器停启、进度页和离线回退，GitHub 传输使用固定本地资产夹具，不替换安装器或管理器。边界与实际结果见 [0.4 验收记录](v04-validation.md)。
 
-`.github/workflows/release.yml` 默认要求两平台的真实前驱分发升级、前台安装、单文件离线安装、worker 更新和 uv 更新／回退全部通过；手动工作流保存制品，tag 工作流在全部成功后正式发布。0.6 的 Ubuntu 22.04 发行验收全部通过，Windows 仍受宿主进程创建等条件限制，正式自动发布未执行。当前 [v0.6.0 预发布](https://github.com/LX-Cel/remote-mng/releases/tag/v0.6.0) 使用通过验收的 Linux CI 制品和经过完整本地离线安装、官方 0.5 升级及分发回退的 Windows 制品，未使用失败的 Windows CI 包。完整来源与摘要见 [0.6 验收记录](v06-validation.md)。
+双平台验收发布包、前驱升级和回退后，发布任务逐项核对资产并发布草稿。托管 Windows 如遇进程限制，会验证安装和管理器均已保留。普通 Windows 的周期任务要求完成独立更新和回退。[发布流水线](../.github/workflows/release.yml) · [依赖与验收环境](dependencies.md)
 
-0.4.0 本地 Windows 分发层验收通过；当前 Codex 宿主中的 worker 自动更新受到嵌套 Job Object 限制，已验证会提前报告阻碍并保留原状态，结果标记为 `passed_blocked_safely`，不能称为自动更新成功。发布 CI 不使用这个诊断模式替代完整成功条件。普通终端也须经过实际检查，预启动不能保证后续更新进程具有相同权限。
+## 历史发行验收
+
+0.6 的 Ubuntu 22.04 发行验收全部通过，Windows 仍受宿主进程创建等条件限制，正式自动发布未执行。当时的 [v0.6.0 预发布](https://github.com/LX-Cel/remote-mng/releases/tag/v0.6.0) 使用通过验收的 Linux CI 制品和经过完整本地离线安装、官方 0.5 升级及分发回退的 Windows 制品，未使用失败的 Windows CI 包。完整来源与摘要见 [0.6 验收记录](v06-validation.md)。
+
+0.4.0 本地 Windows 分发层验收通过；当时 Codex 宿主中的 worker 自动更新受到嵌套 Job Object 限制，已验证会提前报告阻碍并保留原状态，结果标记为 `passed_blocked_safely`，不能称为自动更新成功。该版本的完整自动更新成功记录需在允许独立进程的环境取得。普通终端也须经过实际检查，预启动不能保证后续更新进程具有相同权限。
 
 历史 0.3.0 验收中，GitHub 托管 Windows runner 的独立 daemon 启动被拒绝；该版 Windows 资产在普通本机环境从固定提交构建并通过当时的完整分发 smoke，Linux 资产来自通过 smoke 的 Ubuntu 22.04 CI。具体来源、摘要与历史检查见 [0.3 交付总表](v03-validation.md)，不据此推断 0.4 发布流水线已经通过。

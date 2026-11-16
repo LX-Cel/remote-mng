@@ -1,4 +1,5 @@
 """The browser can observe state, but cannot become a general RPC client."""
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -18,8 +19,15 @@ class FakeTaskBook:
     def __init__(self):
         self.calls = []
 
-    def summaries(self, limit):
+    def summaries(self, limit, **kw):
         return [{"id": "task-1", "title": "Deploy", "state": "running", "step_count": 1}]
+
+    def summary_redactor(self, configs):
+        return None
+
+    def dashboard_groups(self, offset=0, **kw):
+        rows = self.summaries(100)
+        return {"active": rows, "active_count": len(rows), "attention": [], "attention_count": 0}
 
     async def get(self, id, refresh=False):
         self.calls.append(("get", id, refresh))
@@ -37,13 +45,19 @@ class FakeManager:
         self.taskbook = FakeTaskBook()
         self.calls = []
         self.store = SimpleNamespace(
-            latest_target_checks=lambda bindings: {("设备-one", "target_inspection"): {"state": "ready", "checked_at": 123}},
+            latest_target_checks=lambda bindings, **kw: {("设备-one", "target_inspection"): {"state": "ready", "checked_at": 123}},
             operation_records=lambda limit: self.operation_list()[:limit],
             activity_counts=lambda: {"operations_total": len(self.operation_list()), "sessions_total": len(self.session_list()),
                                      "active_sessions": sum(r["state"] == "open" for r in self.session_list())},
             list=lambda kind, limit: [])
 
-    def target_check_binding(self, target):
+        self.monitoring = SimpleNamespace(overview_rows=self.overview_rows)
+
+    def overview_rows(self, document=None):
+        return [{"name": t["name"], **{k: v for k, v in t["config"].items() if k in {"host", "protocol", "port"}},
+                 **self.target_check_binding(t["name"]), "monitor": None} for t in self.target_list()]
+
+    def target_check_binding(self, target, *reviewed):
         return {"target_generation": "fixture-generation", "target_config_fingerprint": "fixture-config"}
 
     def target_list(self):
@@ -70,7 +84,7 @@ class FakeManager:
 @pytest.fixture
 async def dashboard(tmp_path):
     manager = FakeManager()
-    manager.config = SimpleNamespace(home=tmp_path / "custom-home")
+    manager.config = SimpleNamespace(home=tmp_path / "custom-home", lock=nullcontext(), read=dict)
     app = web.Application()
 
     async def unrelated(request):
@@ -112,17 +126,14 @@ async def test_device_list_counts_live_terminals_once_and_checks_observation_ide
     client, manager = dashboard
     manager.target_list = lambda: [{"name": name, "config": {}} for name in ("a", "b")]
     binding = manager.target_check_binding("a")
-    counts = {("a", binding["target_generation"]): 2}
-    manager.monitoring = SimpleNamespace(
-        local_session_counts=Mock(return_value=counts),
-        status=Mock(side_effect=[{**binding, "summary": {"local_sessions": 2, "system_logins": None}},
-                                 {**binding, "target_config_fingerprint": "obsolete", "summary": {"local_sessions": 9}}]))
+    first, second = manager.overview_rows()
+    first["monitor"] = {**binding, "summary": {"local_sessions": 2, "system_logins": None}}
+    manager.monitoring.overview_rows = Mock(return_value=[first, second])
     result = await (await client.get("/ui/api/overview", headers=auth(client))).json()
     first, second = result["result"]["targets"]
     assert first["monitor"]["summary"] == {"local_sessions": 2, "system_logins": None}
     assert second["monitor"] is None
-    manager.monitoring.local_session_counts.assert_called_once_with()
-    assert all(c.kwargs == {"session_counts": counts} for c in manager.monitoring.status.call_args_list)
+    manager.monitoring.overview_rows.assert_called_once_with({})
 
 
 async def test_overview_only_reveals_typed_identity_fields_from_bound_inspections(dashboard):
@@ -130,7 +141,7 @@ async def test_overview_only_reveals_typed_identity_fields_from_bound_inspection
     marker = "PRIVATE_FIXTURE_VALUE"
     identity = {"platform": {"source": "ipmcget_version", "value": "iBMC", "observed_at": 12345}, "os_family": {
         "source": "/etc/os-release", "value": ["debian"]}, "conflicting_fields": ["platform"]}
-    manager.store.latest_target_checks = lambda bindings: {("设备-one", "target_inspection"): {
+    manager.store.latest_target_checks = lambda bindings, **kw: {("设备-one", "target_inspection"): {
         "environment": {**identity, "UNRELATED": marker},
         "checks": [{"diagnostic": {"environment": {"DISPLAY": marker}}}]}}
     result = await client.get("/ui/api/overview", headers=auth(client))
@@ -145,7 +156,7 @@ async def test_overview_summarizes_steps_but_details_remain_available(dashboard)
     task = {"id": "large-task", "title": "Large evidence", "state": "running", "artifact": "build.tar.gz",
             "steps": [{"id": "step-1", "params": {"command": "x" * 16384},
                        "result": {"evidence": "y" * 16384}}]}
-    manager.taskbook.summaries = lambda limit: [{**{k: v for k, v in task.items() if k != "steps"}, "step_count": 1}]
+    manager.taskbook.summaries = lambda limit, **kw: [{**{k: v for k, v in task.items() if k != "steps"}, "step_count": 1}]
 
     async def get_task(id, refresh=False):
         return task
@@ -172,7 +183,8 @@ async def test_overview_bounds_records_and_reports_full_counts(dashboard):
     assert data["operations"][0] == {"id": "op-0", "kind": "exec", "state": "running"}
     assert data["operations"][-1]["id"] == "op-99"
     assert data["counts"] == {"tasks_returned": 1, "operations_total": 150,
-                              "sessions_total": 120, "active_sessions": 120}
+                              "sessions_total": 120, "active_sessions": 120, "attention": 0,
+                              "active_tasks": 1, "attention_tasks": 0}
     assert data["truncated"] == {"operations": True, "sessions": True}
     assert data["limits"] == {"tasks": 100, "operations": 100, "sessions": 100}
     assert manager.calls == []
@@ -376,16 +388,17 @@ async def test_cleanup_only_uses_jobs_owned_by_task_and_forwards_preview_token(d
     assert manager.calls[-1][1]["apply"] is True
 
 
-async def test_attention_includes_stage_evidence_without_remote_probe(dashboard):
+async def test_historical_failure_is_available_in_device_detail_without_alerting(dashboard):
     client, manager = dashboard
-    manager.store.latest_target_checks = lambda bindings: {("设备-one", "target_inspection"): {
+    manager.store.latest_target_checks = lambda bindings, **kw: {("设备-one", "target_inspection"): {
         "target": "设备-one", "checked_at": 456, **manager.target_check_binding("设备-one"), "checks": [
         {"state": "fail", "message": "Login prompt changed", "advice": "Inspect login_flow",
          "diagnostic": {"stage": "login_flow", "business_input": "not_sent"}}
     ]}}
     data = (await (await client.get("/ui/api/overview", headers=auth(client))).json())["result"]
-    assert data["attention"][0]["evidence"]["business_input"] == "not_sent"
-    assert data["attention"][0]["observed_at"] == 456
+    assert data["attention"] == []
+    details = (await (await client.get("/ui/api/targets/设备-one/observations?generation=g&fingerprint=f", headers=auth(client))).json())["result"]
+    assert details["inspection"]["checks"][0]["diagnostic"]["business_input"] == "not_sent"
     assert manager.calls == []
 
 

@@ -69,6 +69,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["prepare", "stage", "publish"])
     parser.add_argument("--platform", choices=["windows", "linux"])
+    parser.add_argument("--directory", type=Path, default=Path("dist/release"))
     args = parser.parse_args()
     tag, commit = os.environ["RELEASE_TAG"], os.environ["GITHUB_SHA"]
     if not re.fullmatch(r"v\d+\.\d+\.\d+", tag) or not re.fullmatch(r"[0-9a-f]{40}", commit):
@@ -85,7 +86,7 @@ def main():
     elif args.action == "stage":
         if not args.platform:
             parser.error("stage requires --platform")
-        stage(tag, commit, Path("dist/release"), packages(version, args.platform))
+        stage(tag, commit, args.directory, packages(version, args.platform))
     else:
         scripts = [Path(n) for n in ("scripts/install-release.sh", "scripts/install-release.ps1", "install.sh", "install.ps1")]
         directory = Path("dist/release-bootstrap")

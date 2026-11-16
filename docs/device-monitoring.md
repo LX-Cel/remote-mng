@@ -34,6 +34,10 @@ CLI、MCP、网页共用本地管理器。管理器在独立命令连接上发�
 
 ## Agent 用法（CLI 优先）
 
+控制台概览、设备列表和 Agent 共用设备摘要。终端与文件入口各有独立的 `channels.terminal`、`channels.file`，分别返回状态、确认时间及失败原因。终端不可达而文件入口可用时，`primary_action` 为 `file`。曾通过的完整诊断可以在设备详情中查看，其日期与本次连接确认时间分别显示。
+
+交互测试独占设备时，`summary.collection_deferred.runs` 给出占用的运行 ID。监测保留上次确认时间，释放占用后自动继续。凭据库解锁、对应密码更新或 SSH 身份核验后，会重新检查相应入口。状态详情的 `schedule` 给出排队或执行状态、等待时间、最近调度时间和最近一次采集器异常。
+
 ```sh
 rmg --json monitor status board
 rmg --json monitor refresh board

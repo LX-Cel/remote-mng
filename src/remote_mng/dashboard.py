@@ -84,19 +84,6 @@ def _number(query, name, default, lower, upper):
     return int(value)
 
 
-def _can_recover(record, pending_id=None):
-    if (record.get("state") not in {"failed", "interrupted", "blocked"}
-            or record.get("recovery", {}).get("state") == "restored"):
-        return False
-    original = record.get("plan", {}).get("current_version")
-    if not isinstance(original, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", original):
-        return False
-    phases = {"quiescing", "activating", "verifying", "recovering"}
-    return (record.get("recovery", {}).get("state") == "needs_attention"
-            or record.get("id") == pending_id or record.get("last_state") in phases
-            or any(event.get("state") in phases for event in record.get("events", []) if isinstance(event, dict)))
-
-
 def install_dashboard(app, manager, ui_token, status_provider):
     """Install a bounded UI API. The token must differ from the daemon's RPC token.
 
@@ -157,7 +144,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
     async def static(request):
         name = request.match_info.get("asset", "index.html")
         types = {"index.html": "text/html", "app.js": "application/javascript",
-                 "console.js": "application/javascript", "terminal-text.js": "application/javascript",
+                 "settings-draft.js": "application/javascript", "console.js": "application/javascript", "terminal-text.js": "application/javascript",
                  "testing.js": "application/javascript",
                  "files.js": "application/javascript",
                  "monitor.js": "application/javascript", "environment.js": "application/javascript",
@@ -170,39 +157,18 @@ def install_dashboard(app, manager, ui_token, status_provider):
 
     async def overview(request):
         server = await _resolve(status_provider())
-        targets = await _resolve(manager.target_list())
-        visible_targets = []
-        bindings = []
-        monitoring = getattr(manager, "monitoring", None)
-        session_counts = monitoring.local_session_counts() if monitoring else {}
-        for target in targets:
-            cfg = target.get("config", {})
-            observation = None
-            try:
-                binding = manager.target_check_binding(target["name"])
-                if monitoring:
-                    record = monitoring.status(target["name"], session_counts=session_counts)
-                    if all(record.get(k) == v for k, v in binding.items()):
-                        observation = record
-            except RemoteError:
-                # Deletion or an external edit can race a local refresh. Never
-                # attach old evidence to a device whose identity is unavailable.
-                binding = {}
-
-            if binding:
-                bindings.append((target["name"], binding["target_generation"], binding["target_config_fingerprint"]))
-            visible_targets.append({
-                "name": target["name"],
-                **binding,
-                **{key: cfg.get(key) for key in ("protocol", "host", "port")},
-                "monitor": observation,
-                **{key: target[key] for key in ("last_check", "observed_at") if key in target},
-            })
-        checks = manager.store.latest_target_checks(bindings)
+        with manager.config.lock:
+            config = manager.config.read()
+            visible_targets = manager.monitoring.overview_rows(config)
+        redact = manager.taskbook.summary_redactor(config.get("targets", {}))
+        bindings = [(t["name"], t["target_generation"], t["target_config_fingerprint"])
+                    for t in visible_targets if t.get("target_generation")]
+        checks = manager.store.latest_target_checks(bindings, compact=True)
         for target in visible_targets:
             target["inspection"] = checks.get((target["name"], "target_inspection"))
             target["storage"] = checks.get((target["name"], "storage_health"))
-        tasks = manager.taskbook.summaries(100)
+            target["details_available"] = bool(target["inspection"] or target["storage"])
+        tasks = manager.taskbook.summaries(100, redactor=redact)
         operations = manager.store.operation_records(limit=100)
         sessions = manager.session_summaries(100)
         counts = manager.store.activity_counts()
@@ -210,36 +176,66 @@ def install_dashboard(app, manager, ui_token, status_provider):
                          "error", "shell", "controller", "control_state", "control_expires_at", "profile")
         attention = []
         for target in visible_targets:
-            report = target.get("inspection") or {}
-            for check in report.get("checks", []):
-                if check.get("state") in {"fail", "warning", "warn"}:
-                    attention.append({"target": target["name"], "state": "needs_attention",
-                                      "message": check.get("message"), "advice": check.get("advice"),
-                                      "observed_at": report.get("checked_at"), "evidence": check.get("diagnostic")})
+            view = (target.get("monitor") or {}).get("summary", {})
+            if view.get("needs_attention"):
+                attention.append({"target": target["name"], "state": "needs_attention", "device_summary": view,
+                                  "observed_at": view.get("last_confirmed_at")})
+        groups = manager.taskbook.dashboard_groups(redactor=redact)
+        device_attention = len(attention)
         attention.extend({"task_id": item["id"], "target": item.get("target"), "state": item["state"],
                           "message": item.get("title", item["id"]), "observed_at": item.get("updated_at")}
-                         for item in tasks if item.get("state") in {"failed", "unknown", "needs_attention"})
+                         for item in groups["attention"])
         public = _public({
             "attention": attention[:100],
             "server": {key: server[key] for key in ("running", "pid", "version", "started_at") if key in server},
             "targets": visible_targets,
             "tasks": tasks,
+            "active_tasks": groups["active"],
+            "attention_tasks": groups["attention"],
             "operations": [{key: record[key] for key in record_fields if key in record}
                            for record in operations],
             "sessions": [{key: record[key] for key in record_fields if key in record}
                          for record in sessions],
             "audit": manager.store.list("console_audit", limit=100),
-            "counts": {"tasks_returned": len(tasks), **counts},
+            "counts": {"tasks_returned": len(tasks), "active_tasks": groups["active_count"],
+                       "attention_tasks": groups["attention_count"], "attention": device_attention + groups["attention_count"], **counts},
             "limits": {"tasks": 100, "operations": 100, "sessions": 100},
             "truncated": {"operations": counts["operations_total"] > 100, "sessions": counts["sessions_total"] > 100},
         })
         for original, target in zip(visible_targets, public["targets"]):
             if original["inspection"] and "environment" in original["inspection"]:
                 target["inspection"] = _public_target_report(original["inspection"])
-        return web.json_response({"ok": True, "result": public})
+        return web.json_response({"ok": True, "result": public},
+                                 dumps=lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
     async def task(request):
-        return result(await _resolve(manager.taskbook.get(_name(request.match_info["id"], task=True))))
+        if set(request.query) - {"offset", "limit", "step_id"}:
+            raise RemoteError("invalid_params", "Unsupported task detail parameter")
+        page = {}
+        if "step_id" in request.query:
+            page["step_id"] = _name(request.query["step_id"], task=True)
+        for key, lower, upper in (("offset", 0, 2**53-1), ("limit", 1, 200)):
+            if key in request.query:
+                page[key] = _number(request.query, key, lower, lower, upper)
+        return result(await _resolve(manager.taskbook.get(_name(request.match_info["id"], task=True), **page)))
+
+    async def observations(request):
+        name = _name(request.match_info["name"])
+        gen, fingerprint = request.query.get("generation"), request.query.get("fingerprint")
+        if not gen or not fingerprint:
+            raise RemoteError("invalid_params", "Both reviewed device identifiers are required")
+        binding = manager.target_check_binding(name, gen, fingerprint)
+        checks = manager.store.latest_target_checks([(name, gen, fingerprint)])
+        report = checks.get((name, "target_inspection"))
+        return web.json_response({"ok": True, "result": {**binding, "inspection": _public_target_report(report) if report else None,
+            "storage": _public(checks.get((name, "storage_health")))}})
+
+    async def task_group(request):
+        group = request.match_info["group"]
+        offset = _number(request.query, "offset", 0, 0, 2**53 - 1)
+        redact = manager.taskbook.summary_redactor(manager.config.read().get("targets", {}))
+        groups = manager.taskbook.dashboard_groups(offset=offset, redactor=redact)
+        return result({"tasks": groups[group], "offset": offset, "total": groups[group + "_count"]})
 
     async def task_action(request):
         id = _name(request.match_info["id"], task=True)
@@ -315,7 +311,8 @@ def install_dashboard(app, manager, ui_token, status_provider):
         state = await _resolve(updates.update_status(home=manager.config.home))
         record = next((item for item in state.get("history", []) if item.get("id") == update_id), None)
         pending_id = (state.get("pending_recovery") or {}).get("id")
-        if record is None or not _can_recover(record, pending_id):
+        from .update_receipts import can_recover
+        if record is None or not can_recover(record, pending_id):
             raise RemoteError("recovery_unavailable", "Select a failed or interrupted update with a recorded recovery requirement")
         return result(await _resolve(updates.recover_update(home=manager.config.home, update_id=update_id)))
 
@@ -330,7 +327,11 @@ def install_dashboard(app, manager, ui_token, status_provider):
                 or not isinstance(body.get("apply", False), bool)):
             raise RemoteError("invalid_params", "Cleanup accepts apply and expected_plan only")
         target = task_record.get("target")
-        ids = sorted({step["resource"]["job_id"] for step in task_record.get("steps", [])
+        steps = list(task_record.get("steps", []))
+        while task_record.get("next_offset") is not None:
+            task_record = await _resolve(manager.taskbook.get(id, offset=task_record["next_offset"]))
+            steps.extend(task_record.get("steps", []))
+        ids = sorted({step["resource"]["job_id"] for step in steps
                       if step.get("method") == "job.start" and not step.get("error")
                       and step.get("resource", {}).get("kind") == "job"
                       and step["resource"].get("target") == target and step["resource"].get("job_id")})
@@ -367,7 +368,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         return result(await manager.dispatch(method, params))
 
     app.router.add_get("/ui/", static)
-    app.router.add_get("/ui/{asset:index.html|app.js|console.js|testing.js|files.js|monitor.js|environment.js|inspections.js|device-list.js|terminal-text.js|style.css}", static)
+    app.router.add_get("/ui/{asset:index.html|app.js|console.js|settings-draft.js|testing.js|files.js|monitor.js|environment.js|inspections.js|device-list.js|terminal-text.js|style.css}", static)
     app.router.add_get("/ui/api/overview", overview)
     app.router.add_get("/ui/api/update", update_state)
     app.router.add_post("/ui/api/update/check", update_check)
@@ -377,6 +378,8 @@ def install_dashboard(app, manager, ui_token, status_provider):
     app.router.add_get("/ui/api/tasks/{id}", task)
     app.router.add_post("/ui/api/tasks/{id}/{action:refresh|cancel}", task_action)
     app.router.add_post("/ui/api/targets/{name}/check", check)
+    app.router.add_get("/ui/api/targets/{name}/observations", observations)
+    app.router.add_get("/ui/api/task-groups/{group:active|attention}", task_group)
     app.router.add_post("/ui/api/targets/{name}/health", health)
     app.router.add_post("/ui/api/tasks/{id}/cleanup", cleanup)
     app.router.add_get("/ui/api/logs", logs)

@@ -62,6 +62,24 @@ class Testing:
         self.db.execute("CREATE TABLE IF NOT EXISTS testing_claims (resource TEXT PRIMARY KEY, run_id TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS testing_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, data TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS testing_controls (target TEXT PRIMARY KEY, data TEXT NOT NULL)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS testing_state ON testing_runs(json_extract(data,'$.state'))")
+        self.db.execute("CREATE INDEX IF NOT EXISTS testing_held ON testing_runs(json_extract(data,'$.resource_held'))")
+        self.db.execute("""CREATE INDEX IF NOT EXISTS testing_comparisons ON testing_runs
+            (target,json_extract(data,'$.test'),json_extract(data,'$.definition_version'),json_extract(data,'$.state'))""")
+        self.db.execute("CREATE INDEX IF NOT EXISTS testing_event_run ON testing_events(run_id,seq)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS testing_history_dirty (id TEXT PRIMARY KEY)")
+        # Old binaries may still update either side independently after a rollback.
+        # Track changed identities transactionally, instead of comparing all archived runs at startup.
+        for table, event, row in (("records", "DELETE", "OLD"), ("records", "UPDATE", "NEW"), ("records", "INSERT", "NEW"),
+                                  ("testing_runs", "INSERT", "NEW"), ("testing_runs", "UPDATE", "NEW")):
+            guard = f"WHEN {row}.kind='test_run'" if table == "records" else ""
+            self.db.execute(f"""CREATE TRIGGER IF NOT EXISTS history_dirty_{table}_{event} AFTER {event} ON {table}
+                               {guard} BEGIN INSERT INTO testing_history_dirty VALUES ({row}.id)
+                               ON CONFLICT(id) DO NOTHING; END""")
+        if not self.db.execute("SELECT 1 FROM testing_meta WHERE key='history_index_v1'").fetchone():
+            with self.db:
+                self.db.execute("INSERT OR IGNORE INTO testing_history_dirty SELECT id FROM testing_runs")
+                self.db.execute("INSERT INTO testing_meta VALUES ('history_index_v1','1')")
         self.db.commit()
         self.sessions = {}
         self.session_bindings = {}
@@ -82,7 +100,10 @@ class Testing:
         self._recover_runs()
 
     def _recover_runs(self):
-        runs = self._runs()
+        runs = [json.loads(row[0]) for row in self.db.execute("""SELECT data FROM testing_runs WHERE id IN (
+            SELECT id FROM testing_history_dirty UNION SELECT run_id FROM testing_claims
+            UNION SELECT id FROM testing_runs WHERE json_extract(data,'$.state') IN ('queued','running','needs_attention')
+            UNION SELECT id FROM testing_runs WHERE json_extract(data,'$.resource_held')=1) ORDER BY rowid""")]
         owners = {}
         for resource, id in self.db.execute("SELECT resource,run_id FROM testing_claims"):
             owners.setdefault(id, set()).add(resource)
@@ -133,7 +154,8 @@ class Testing:
 
     def _restore_operation_history(self, runs):
         # Older releases committed the test row before its normal operation record.
-        records = {record["id"]: record for record in self.manager.store.list("test_run")}
+        records = {id: json.loads(raw) for id, raw in self.db.execute("""SELECT id,data FROM records
+            WHERE kind='test_run' AND id IN (SELECT value FROM json_each(?))""", (json.dumps([r["id"] for r in runs]),))}
         with self.db:
             for run in runs:
                 existing = records.get(run["id"], {})
@@ -148,6 +170,7 @@ class Testing:
                     # this derived row inside the same transaction when it is wrong.
                     self.db.execute("DELETE FROM records WHERE id=? AND kind='test_run'", (run["id"],))
                 self.manager.store.write_record({**existing, **expected})
+            self.db.execute("DELETE FROM testing_history_dirty")
 
     @staticmethod
     def is_internal():
@@ -204,8 +227,17 @@ class Testing:
             return {"revision": revision, "config": parsed, "dry_run": dry_run, "changed": changed,
                     "diff": [] if not changed else [{"field": "testing", "before": current.get("testing"), "after": parsed}]}
 
-    def _runs(self):
-        return [json.loads(row[0]) for row in self.db.execute("SELECT data FROM testing_runs ORDER BY rowid")]
+    def _active_run_ids(self, target=None, generation=None):
+        sql = """SELECT id FROM testing_runs WHERE
+            (json_extract(data,'$.state') IN ('queued','running','needs_attention') OR json_extract(data,'$.resource_held')=1)"""
+        args = []
+        if target is not None:
+            sql += " AND target=?"
+            args.append(target)
+        if generation is not None:
+            sql += " AND json_extract(data,'$.target_generation')=?"
+            args.append(generation)
+        return [id for id, in self.db.execute(sql + " ORDER BY rowid", args)]
 
     def _get(self, id, expected_state=None):
         row = self.db.execute("SELECT data FROM testing_runs WHERE id=?", (id,)).fetchone()
@@ -236,6 +268,7 @@ class Testing:
         if not record["target_generation"]:
             record["target_generation"] = "unbound-" + run["id"]
         self.manager.store.write_record(record)
+        self.db.execute("DELETE FROM testing_history_dirty WHERE id=?", (run["id"],))
 
     def _save(self, run, *, release=False, event=None, pause_reason=None):
         with self.db:
@@ -302,8 +335,37 @@ class Testing:
     def _resources(self, target, device=None):
         cfg = self.manager.config.target(target)
         device = device or self._document().get("devices", {}).get(target, {})
-        endpoint = fingerprint([cfg["protocol"], cfg["host"].lower(), cfg.get("port")])[:24]
+        return self.resource_keys(target, cfg, device)
+
+    @staticmethod
+    def resource_keys(target, cfg, device):
+        protocol = cfg.get("protocol", "ssh")
+        endpoint = fingerprint([protocol, cfg["host"].lower(), cfg.get("port") or (22 if protocol == "ssh" else 23)])[:24]
         return sorted(set(["target:" + target, "endpoint:" + endpoint] + ["resource:" + key for key in device.get("resources", [])]))
+
+    def claimed_resources(self):
+        claims = {}
+        for resource, run in self.db.execute("SELECT resource,run_id FROM testing_claims"):
+            claims.setdefault(resource, set()).add(run)
+        for run, resources in self._overlapping_runs.items():
+            for resource in resources:
+                claims.setdefault(resource, set()).add(run)
+        return claims
+
+    def monitor_resources(self, targets, devices):
+        keys = {name: self.resource_keys(name, cfg, devices.get(name, {})) for name, cfg in targets.items()}
+        owners = {}
+        for order, (name, device) in enumerate(devices.items()):
+            if device.get("enabled", True):
+                for key in keys.get(name, ()):
+                    owners.setdefault(key, (order, device))
+        for name, resources in keys.items():
+            if name in devices and devices[name].get("enabled", True):
+                continue
+            owner = min((owners[key] for key in resources if key in owners), key=lambda pair: pair[0], default=None)
+            if owner:
+                keys[name] = self.resource_keys(name, targets[name], owner[1])
+        return keys
 
     def _managed_device(self, target):
         """An unlabelled alias is not permission to bypass a managed endpoint."""
@@ -345,17 +407,24 @@ class Testing:
         return True
 
     def snapshot(self):
-        runs = self._runs()
-        return {"testing": {"running": sum(item["state"] == "running" for item in runs),
-                            "queued": sum(item["state"] == "queued" for item in runs),
-                            "needs_attention": sum(item["state"] == "needs_attention" for item in runs)},
+        counts = dict(self.db.execute("""SELECT json_extract(data,'$.state'),count(*) FROM testing_runs
+            WHERE json_extract(data,'$.state') IN ('running','queued','needs_attention') GROUP BY json_extract(data,'$.state')"""))
+        return {"testing": {state: counts.get(state, 0) for state in ("running", "queued", "needs_attention")},
                 "controls": {row[0]: json.loads(row[1]) for row in self.db.execute("SELECT target,data FROM testing_controls")}}
 
-    def _public(self, run):
+    def _public(self, run, *, controls=None, claims=None):
         value = {key: copy.deepcopy(item) for key, item in run.items()
                  if key not in {"definition", "profile_snapshot", "target_snapshot", "storage", "fingerprint"}}
-        value["control"] = self._control(run["target"])
-        value["blocked_by"] = self._conflicts(run["resources"], run["id"]) if run["state"] == "queued" else []
+        value["control"] = (self._control(run["target"]) if controls is None
+                            else controls.get(run["target"], {"paused": False, "reason": None}))
+        value["blocked_by"] = []
+        if run["state"] == "queued":
+            if claims is None:
+                value["blocked_by"] = self._conflicts(run["resources"], run["id"])
+            else:
+                owners = {claims[key] for key in run["resources"] if key in claims}
+                owners.update(id for id, keys in self._overlapping_runs.items() if keys.intersection(run["resources"]))
+                value["blocked_by"] = sorted(owners - {run["id"]})
         value["connection_state"] = ("connected" if run.get("session_id") in self.manager.sessions else "disconnected")
         value["advice"] = ("Query this same run ID; do not replay the test. Verify device state before releasing resources."
                            if run["state"] == "needs_attention" else "Execution and evidence are managed by the local daemon.")
@@ -380,10 +449,39 @@ class Testing:
                               {"target": target, "request_id": request_id})
         return self._public(run)
 
-    def list(self, target=None, limit=100):
-        if type(limit) is not int or not 1 <= limit <= 1000:
-            raise RemoteError("invalid_params", "limit must be 1..1000")
-        return {"runs": [self._public(run) for run in reversed(self._runs()) if target is None or run["target"] == target][:limit]}
+    def list(self, target=None, limit=100, cursor=None, query="", state="all"):
+        if type(limit) is not int or not 1 <= limit <= 1000 or (cursor is not None and (type(cursor) is not int or not 0 < cursor < 2**63)):
+            raise RemoteError("invalid_params", "Invalid test history page")
+        if not isinstance(query, str) or len(query) > 256 or state not in ("all", "active", "attention", "completed"):
+            raise RemoteError("invalid_params", "Invalid test history filter")
+        conditions, args = [], []
+        if target is not None:
+            conditions.append("target=?")
+            args.append(target)
+        if cursor is not None:
+            conditions.append("rowid < ?")
+            args.append(cursor)
+        if query:
+            conditions.append("""(instr(lower(id),lower(?)) OR instr(lower(target),lower(?))
+                OR instr(lower(json_extract(data,'$.test')),lower(?)) OR instr(lower(request_id),lower(?))
+                OR instr(strftime('%Y-%m-%d',json_extract(data,'$.created_at'),'unixepoch','localtime'),?))""")
+            args.extend([query] * 5)
+        if state != "all":
+            conditions.append({"active": "json_extract(data,'$.state') IN ('queued','running')",
+                               "attention": "(json_extract(data,'$.state')='needs_attention' OR json_extract(data,'$.verdict')='unknown')",
+                               "completed": "json_extract(data,'$.state') IN ('completed','cancelled','rejected')"}[state])
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        rows = self.db.execute("SELECT rowid,data FROM testing_runs" + where + " ORDER BY rowid DESC LIMIT ?",
+                               (*args, limit + 1)).fetchall()
+        page = [json.loads(raw) for _, raw in rows[:limit]]
+        targets = list({run["target"] for run in page})
+        resources = list({key for run in page if run["state"] == "queued" for key in run["resources"]})
+        controls = {name: json.loads(raw) for name, raw in self.db.execute("""SELECT target,data FROM testing_controls
+            WHERE target IN (SELECT value FROM json_each(?))""", (json.dumps(targets),))}
+        claims = dict(self.db.execute("""SELECT resource,run_id FROM testing_claims
+            WHERE resource IN (SELECT value FROM json_each(?))""", (json.dumps(resources),)))
+        return {"runs": [self._public(run, controls=controls, claims=claims) for run in page],
+                "next_cursor": rows[limit - 1][0] if len(rows) > limit else None}
 
     def catalog(self, target=None):
         doc = self._document()
@@ -444,7 +542,7 @@ class Testing:
             raise RemoteError("test_not_allowed", "The test is not approved for this device", preview)
         doc = self._document()
         storage = {**DEFAULT_SETTINGS, **doc.get("settings", {})}
-        if sum(run["state"] == "queued" for run in self._runs()) >= storage["max_queue"]:
+        if self.db.execute("SELECT count(*) FROM testing_runs WHERE json_extract(data,'$.state')='queued'").fetchone()[0] >= storage["max_queue"]:
             raise RemoteError("test_queue_full", "The pending test queue is full")
         definition = validate_definition(doc["definitions"][test])
         id = uuid.uuid4().hex
@@ -472,7 +570,8 @@ class Testing:
 
     async def _schedule(self):
         await asyncio.sleep(0)
-        for run in self._runs():
+        for raw, in self.db.execute("SELECT data FROM testing_runs WHERE json_extract(data,'$.state')='queued' ORDER BY rowid").fetchall():
+            run = json.loads(raw)
             if self.closed:
                 break
             if run["state"] != "queued" or self._control(run["target"])["paused"] or self._conflicts(run["resources"]):
@@ -819,7 +918,7 @@ class Testing:
         # an already-running test's endpoint, command, parser or resource map.
         if before is not None and after is not None and _without_auth(before) == _without_auth(after):
             return
-        active = [run["id"] for run in self._runs() if run["target"] == target and (run["state"] in _LIVE or run.get("resource_held"))]
+        active = self._active_run_ids(target)
         if before is not None:
             try:
                 active = sorted(set(active) | set(self._conflicts(self._resources(target))))
@@ -831,29 +930,40 @@ class Testing:
     def guard_config_change(self, before, after):
         if before.get("testing") == after.get("testing") and before.get("profiles") == after.get("profiles"):
             return
-        active = [run["id"] for run in self._runs() if run["state"] in _LIVE or run.get("resource_held")]
+        active = self._active_run_ids()
         if active:
             raise RemoteError("test_configuration_busy", "Resolve or cancel pending tests before changing test definitions or profiles", {"runs": active})
 
     def update_blockers(self):
-        runs = [run["id"] for run in self._runs() if run["state"] in {"queued", "running"} or run.get("resource_held")]
+        runs = [id for id, in self.db.execute("""SELECT id FROM testing_runs WHERE
+            json_extract(data,'$.state') IN ('queued','running') OR json_extract(data,'$.resource_held')=1 ORDER BY rowid""")]
         return [{"code": "interactive_tests", "ids": runs, "count": len(runs)}] if runs else []
 
     def target_runtime_blockers(self, target):
-        runs = {run["id"] for run in self._runs() if run["target"] == target}
-        return sorted(id for id in runs if any(id in group and not group[id].done()
-                                              for group in (self.workers, self.reconciling)))
+        live = {id for group in (self.workers, self.reconciling) for id, work in group.items() if not work.done()}
+        return sorted(id for id, in self.db.execute("""SELECT id FROM testing_runs WHERE target=?
+            AND id IN (SELECT value FROM json_each(?))""", (target, json.dumps(sorted(live)))))
+
+    def target_ownership(self, target, conflicts):
+        active = "json_extract(data,'$.state') IN ('queued','running','needs_attention') OR json_extract(data,'$.resource_held') IS 1"
+        completed = self.db.execute(f"SELECT count(*) FROM testing_runs WHERE target=? AND NOT ({active})", (target,)).fetchone()[0]
+        held = self.db.execute(f"""SELECT id,json_extract(data,'$.state') FROM testing_runs
+            WHERE (target=? OR id IN (SELECT value FROM json_each(?))) AND ({active}) ORDER BY rowid""",
+            (target, json.dumps(sorted(conflicts))))
+        return completed, list(held)
 
     def release_target_runtime(self, target, generation):
         """Drop inactive runtime caches; retain results, archives and dedup IDs."""
-        runs = [run for run in self._runs() if run["target"] == target
-                and run.get("target_generation") == generation]
-        if (self.target_runtime_blockers(target)
-                or any(run["state"] in _LIVE or run.get("resource_held") for run in runs)):
+        if self.target_runtime_blockers(target) or self._active_run_ids(target, generation):
             raise RemoteError("test_configuration_busy", "Testing still owns runtime resources for this device")
-        ids = {run["id"] for run in runs}
+        rows = self.db.execute("""SELECT id,json_extract(data,'$.session_id') FROM testing_runs WHERE target=?
+            AND json_extract(data,'$.target_generation')=?""", (target, generation))
+        ids = set()
         sessions = {id for name, id in self.sessions.items() if name == target}
-        sessions.update(run["session_id"] for run in runs if run.get("session_id"))
+        for id, sid in rows:
+            ids.add(id)
+            if sid:
+                sessions.add(sid)
         shared_sessions = {id for name, id in self.sessions.items() if name != target}
         count = 0
         for mapping in (self.parsers, self.normalizers, self.archives, self.events):
@@ -1007,9 +1117,16 @@ class Testing:
         if format not in {"json", "junit"}:
             raise RemoteError("invalid_format", "Report format must be json or junit")
         events = [json.loads(row[0]) for row in self.db.execute("SELECT data FROM testing_events WHERE run_id=? ORDER BY seq", (id,))]
-        comparable = [item for item in self._runs() if item["id"] != id and item["test"] == run["test"]
-                      and item["definition_version"] == run["definition_version"] and item["parameters"] == run["parameters"]
-                      and item["target"] == run["target"] and item["state"] == "completed"][-20:]
+        # Parameters are flat, validated scalars. Compare key/value pairs so different
+        # serialization orders in historical records remain equivalent.
+        expected = json.dumps(run["parameters"])
+        rows = self.db.execute("""SELECT data FROM testing_runs WHERE target=? AND id!=?
+            AND json_extract(data,'$.test')=? AND json_extract(data,'$.definition_version')=?
+            AND json_extract(data,'$.state')='completed'
+            AND NOT EXISTS (SELECT key,atom FROM json_each(data,'$.parameters') EXCEPT SELECT key,atom FROM json_each(?))
+            AND NOT EXISTS (SELECT key,atom FROM json_each(?) EXCEPT SELECT key,atom FROM json_each(data,'$.parameters'))
+            ORDER BY rowid DESC LIMIT 20""", (run["target"], id, run["test"], run["definition_version"], expected, expected))
+        comparable = [json.loads(raw) for raw, in rows][::-1]
         report = {"run": self._public(run), "events": events, "evidence": run["evidence"], "metrics": run["metrics"],
                   "comparison": [{"id": item["id"], "verdict": item["verdict"], "metrics": item["metrics"], "created_at": item["created_at"]}
                                  for item in comparable],
@@ -1067,9 +1184,8 @@ class Testing:
 
     async def close(self):
         self.closed = True
-        for run in self._runs():
-            if run["state"] == "running":
-                self._change(run, "needs_attention", "local_manager_stopped", verdict="unknown")
+        for raw, in self.db.execute("SELECT data FROM testing_runs WHERE json_extract(data,'$.state')='running'").fetchall():
+            self._change(json.loads(raw), "needs_attention", "local_manager_stopped", verdict="unknown")
         tasks = list(self.workers.values()) + list(self.reconciling.values()) + ([self.scheduler] if self.scheduler and not self.scheduler.done() else [])
         for task in tasks:
             task.cancel()

@@ -90,14 +90,25 @@
   function metric(name, value) { const item = node("div"); item.append(node("span", name, "small"), node("strong", value)); summary.append(item); }
   function renderDetails(status) {
     if (!status) return;
-    const snapshot = status.snapshot || {}; const m = snapshot.metrics || {};
-    summary.replaceChildren(); metric("采集状态", snapshot.error?.message || label(status));
+    const last = status.snapshot || {}, snapshot = status.system_sample || last, m = snapshot.metrics || {};
+    summary.replaceChildren(); metric("采集状态", last.error?.message || label(status));
+    for (const [channel, title] of [["terminal", "终端入口"], ["file", "文件入口"]]) {
+      const route = status.summary?.channels?.[channel];
+      if (route?.last_confirmed_at || route?.error) metric(title, [route.error?.message || (route.state === "online" ? "可用" : "确认已过期"), time(route.last_confirmed_at)].join(" · "));
+    }
+    if (status.summary?.collection_deferred?.reason === "test_resource_busy") metric("采集暂缓", "测试占用");
+    if (status.schedule?.state === "queued") metric("排队", Math.floor(status.schedule.wait_seconds) + " 秒");
+    if (status.schedule?.state === "running") metric("正在采集", time(status.schedule.started_at));
+    if (status.schedule?.last_scheduled_at) metric("最后调度", time(status.schedule.last_scheduled_at));
+    if (status.schedule?.overdue_seconds >= 1) metric("调度滞后", Math.floor(status.schedule.overdue_seconds) + " 秒");
+    if (status.schedule?.last_error) metric("采集器异常", status.schedule.last_error.code + " · " + time(status.schedule.last_error.at));
     if (snapshot.metrics_unavailable) metric("系统指标", snapshot.metrics_unavailable);
     else {
       metric("CPU", percent(m.cpu_percent)); metric("内存使用", percent(m.memory_percent)); metric("根目录可用空间", size(m.root_free_bytes));
       metric("运行时长", Number.isFinite(m.uptime_seconds) ? (m.uptime_seconds / 3600).toFixed(1) + " 小时" : "未提供");
     }
-    metric("最后采集", time(snapshot.observed_at));
+    metric("最后采集", time(last.observed_at));
+    if (snapshot.observed_at && snapshot.observed_at !== last.observed_at) metric("系统样本时间", time(snapshot.observed_at));
 
     sessionNote.textContent = `本工具终端 ${status.local_sessions} 个。下表为设备最近报告的系统登录记录，可能与本工具终端重叠。`;
     sessions.replaceChildren();
@@ -142,7 +153,7 @@
       renderDetails(status);
       refresh.disabled = busy.has(target); save.disabled = busy.has(target);
       if (settings) { revision = status.revision; generation = status.target_generation; fingerprint = status.target_config_fingerprint; enabled.checked = status.settings.enabled; interval.value = String(status.settings.interval); if (!interval.value) { const option = node("option", `每 ${status.settings.interval} 秒`); option.value = String(status.settings.interval); interval.append(option); interval.value = option.value; } watch.value = status.settings.watch_paths.join("\n"); logs.value = status.settings.log_paths.join("\n"); }
-      await loadEvents();
+      if (settings || !viewingOlder) await loadEvents();
     } catch (error) { feedback.hidden = false; feedback.textContent = error.message; }
   }
   async function loadEvents(more = false) {
@@ -180,11 +191,12 @@
     if (!selected || !dialog.open) return;
     const current = (event.detail.targets || []).find(target => target.name === selected);
     if (!current || !matches(current)) { dialog.close(); return; }
-    if (current.monitor && matches(current.monitor)) {
+    if (current.monitor?.snapshot && matches(current.monitor)) {
       renderDetails(current.monitor);
       if (revision !== null && !busy.has(selected)) { refresh.disabled = false; save.disabled = false; }
     }
-    if (!viewingOlder) loadEvents();
+    if (!current.monitor?.snapshot) load();
+    else if (!viewingOlder) loadEvents();
   });
   document.addEventListener("rmg:overview-unavailable", () => {
     if (!selected || !dialog.open) return;

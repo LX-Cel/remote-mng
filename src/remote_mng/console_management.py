@@ -1,11 +1,13 @@
 """The local console and RPC share configuration, safety rules and task evidence."""
 from .administration import Administration
+from .local_storage import LocalStorage
 from .operation_templates import OperationTemplates, validate_templates
 
 
 class ConsoleManagement:
     def __init__(self, manager):
         self.administration = Administration(manager)
+        self.local_storage = LocalStorage(manager.store)
         self.templates = OperationTemplates(manager)
         manager.config.extra_validators["operation_templates"] = validate_templates
         manager.config.mutation_guard = self.administration.guard_target_change
@@ -24,6 +26,9 @@ class ConsoleManagement:
             raise RemoteError("invalid_params", "An action and parameter object are required")
         if action.startswith("template."):
             return await self.templates.call(action, params or {})
+        if action == "storage.cleanup":
+            from .rpc_dispatch import call_handler
+            return await call_handler(action, self.local_storage.cleanup, params or {})
         result = await self.administration.call(action, params or {})
         if action == "state":
             result["operation_templates"] = self.templates.list()

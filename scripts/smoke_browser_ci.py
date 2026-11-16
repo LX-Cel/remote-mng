@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import sqlite3
 from pathlib import Path
 import sys
 import tempfile
@@ -12,6 +13,27 @@ from smoke_manager import start_manager
 
 SCRIPTS = Path(__file__).resolve().parent
 SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_browser_recovery.cjs")
+
+
+def seed_readonly_history(home):
+    # One older record beyond the default page in each real SQLite history.
+    db = sqlite3.connect(home / "state.sqlite3")
+    try:
+        with db:
+            for i in range(101):
+                key = f"{i:03d}"
+                file_id = "history-file-" + key
+                entry = {"id": file_id, "kind": "transfer", "state": "succeeded", "created_at": 1700000000 + i,
+                         "direction": "upload", "target": "historical-fixture", "remote_path": "/tmp/" + key}
+                db.execute("INSERT INTO records VALUES (?,?,?)", (file_id, "transfer", json.dumps(entry)))
+                run_id = "history-run-" + key
+                run = {"id": run_id, "test": "history-smoke", "target": "historical-fixture", "state": "completed",
+                       "verdict": "pass", "request_id": run_id, "target_snapshot_format": 2,
+                       "created_at": 1700000000 + i, "definition_version": "v1", "parameters": {},
+                       "metrics": {}, "archive_cleaned": True, "evidence": [{"event": "pass", "start": 0, "end": 10}]}
+                db.execute("INSERT INTO testing_runs VALUES (?,?,?,?,?)", (run_id, run["target"], run_id, key, json.dumps(run)))
+    finally:
+        db.close()
 
 
 async def run_suite(name, root):
@@ -49,6 +71,7 @@ async def run_suite(name, root):
                 await client.call("target.put", {"name": target, "config": config})
                 sessions.append((await client.call("session.open", {"target": target}))["id"])
             env["RMG_SMOKE_SESSIONS"] = json.dumps(sessions)
+            seed_readonly_history(home)
         args = ["--passphrase-vault"] if name == "smoke_console_usability.cjs" else []
         proc = await asyncio.create_subprocess_exec("node", str(SCRIPTS / name), *args, cwd=root, env=env)
         try:

@@ -80,6 +80,7 @@ async function expandDevice(card=$('device-list').children[0]){
 }
 function load(){
   vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'device-list.js'),'utf8'),context);
+  vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'settings-draft.js'),'utf8'),context);
   vm.runInNewContext(fs.readFileSync(ENVIRONMENT_PATH,'utf8'),context);
   vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'inspections.js'),'utf8'),context);
   vm.runInNewContext(fs.readFileSync(SCRIPT_PATH,'utf8'),context);
@@ -105,6 +106,7 @@ def test_compact_rows_prioritize_attention_preserve_focus_and_separate_debug_act
  const now=Date.now()/1000;
  const reports=items.map((item,i)=>({...item,monitor:{summary:{
    state:['never_connected','online','file_only','online'][i],enrolled:i>0,last_confirmed_at:i?now-12:null,
+   state_label:['待首次连接','可连接','仅文件入口可连接','可连接'][i],primary_action:['test','terminal','file','terminal'][i],
    local_sessions:i===3?1:0,system_logins:i===3?0:null,needs_attention:false,alerts:i===3?[{metric:'cpu',percent:94}]:[]}}}));
  const publish=()=>document.emit('rmg:overview',{targets:reports,sessions:[]});
  load();await flush();await publish();
@@ -122,7 +124,7 @@ def test_compact_rows_prioritize_attention_preserve_focus_and_separate_debug_act
  assert(!details.hidden);assert(textTree(details).includes('Helper'));assert(textTree(details).includes('完整诊断'));
  const name=findText(line('board'),'button','board');name.focus();
  reports[3].monitor.summary.alerts=[];reports[2].monitor.summary.needs_attention=true;
- reports[2].monitor.summary.state='trust_required';await publish();
+ Object.assign(reports[2].monitor.summary,{state:'trust_required',state_label:'需要核对身份',primary_action:'repair'});await publish();
  assert.equal(list.children[0],row('file-box'));assert(findText(line('file-box'),'button','处理异常'));
  assert.equal(details,row('board').children[1]);assert.equal(document.activeElement,name);
  await document.emit('rmg:overview-unavailable',{});
@@ -135,13 +137,32 @@ def test_compact_rows_prioritize_attention_preserve_focus_and_separate_debug_act
 """)
 
 
+def test_expanding_a_device_reads_only_the_bound_helper_report():
+    run_node(r"""
+(async()=>{
+ const item={name:'lab',target_generation:'gen',target_config_fingerprint:'cfg',config:{protocol:'ssh',host:'fixture.invalid'}};
+ configState.targets=[item];load();await flush();
+ const summary={...item,storage:{checked_at:500},details_available:true};
+ let reads=0;dashboard.api=async(path,...args)=>{
+   if(!path.includes('/observations?'))return api(path,...args);
+   reads++;assert.equal(path,'targets/lab/observations?generation=gen&fingerprint=cfg');assert.equal(args.length,0);
+   return {...item,storage:{checked_at:500,protocol:1,supported:true,storage_protocol:1,free_bytes:10485760,used_bytes:1024,space_ready:true}};
+ };
+ const publish=()=>document.emit('rmg:overview',{targets:[summary],sessions:[]});
+ await publish();assert.equal(reads,0);
+ await expandDevice();await flush();assert.equal(reads,1);assert(textTree($('device-list')).includes('10 MiB'));
+ await publish();await flush();assert.equal(reads,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_monitor_repair_uses_the_observed_file_endpoint():
     run_node(r"""
 (async()=>{
  const item={name:'board',target_generation:'g',target_config_fingerprint:'f',config:{protocol:'ssh',
    host:'terminal.test',password_ref:'memory:terminal',transfer:{host:'files.test',username:'files',password_ref:'memory:files'}}};
  configState.targets=[item];load();await flush();
- const report={...item,monitor:{summary:{state:'auth_required',enrolled:true,channel:'file',needs_attention:true}}};
+ const report={...item,monitor:{summary:{state:'auth_required',state_label:'需要登录凭据',primary_action:'repair',enrolled:true,channel:'file',needs_attention:true}}};
  const publish=()=>document.emit('rmg:overview',{targets:[report],sessions:[]});
  const repair=()=>findText($('device-list').children[0].children[0],'button','处理异常').click();
  await publish();await repair();await flush();

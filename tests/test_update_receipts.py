@@ -13,7 +13,7 @@ from test_updates import checked_record, journey  # noqa: F401
 
 
 def reference(index):
-    return {"id": f"{index:032x}", "target": "board-实验", "job_id": f"job-{index:032x}"}
+    return {"id": f"{index:032x}", "target": "board-瀹為獙", "job_id": f"job-{index:032x}"}
 
 
 def seed(home, count):
@@ -55,10 +55,11 @@ async def test_large_history_survives_update_status_rollback_and_explicit_recove
         p = directory / f"update-{update_id}.json"
         queued = read_receipt(p)
         # Signal monitor readiness without starting a second process.
-        upd._progress(home, queued, "queued", pid=123)
-        upd.dist._json(directory / f"monitor-{update_id}.json", {"url": "fixture"})
+        upd._progress(home, queued, "queued", pid=123, worker_started="synthetic")
+        upd.dist._json(directory / f"monitor-{update_id}.json", {"url": "fixture", "pid": 123})
     monkeypatch.setattr(upd, "_spawn", fake_start)
     monkeypatch.setattr(upd, "_is_running", lambda pid: pid == 123)
+    monkeypatch.setattr("remote_mng.update_ownership.process_stamp", lambda pid: "synthetic")
     recovery = await upd.recover_update(home, root, claude, record["id"])
     assert recovery["recovery_of"] == record["id"]
     async def no_monitor(*args):
@@ -155,7 +156,7 @@ def test_unrelated_oversized_progress_keeps_previous_valid_receipt(tmp_path):
     record = {"id": "d" * 32, "plan": {"action": "rollback"}, "state": "queued", "pid": 0, "created_at": 0}
     upd._progress(tmp_path, record, "preparing")
     with pytest.raises(RemoteError) as exc:
-        upd._progress(tmp_path, record, "verifying", diagnostic="ü" * RECEIPT_LIMIT)
+        upd._progress(tmp_path, record, "verifying", diagnostic="眉" * RECEIPT_LIMIT)
     assert exc.value.code == "invalid_update_record"
     path = upd._directory(tmp_path) / f"update-{record['id']}.json"
     assert record["state"] == read_receipt(path)["state"] == "preparing"

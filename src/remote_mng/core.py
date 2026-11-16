@@ -21,7 +21,9 @@ from .config import Config
 from .errors import RemoteError, definite_rejection
 from .redact import Redactor, target_secrets
 from .rpc_dispatch import call_handler, remember_operation
+from .start_requests import get_start_request, start_intent
 from .store import Store
+from .target_lifecycle import checked_binding
 from . import transports
 
 
@@ -199,6 +201,7 @@ class Manager:
             "task.seal": self.taskbook.seal, "task.cancel": self.taskbook.cancel,
             "profile.list": lambda: self.config.read().get("profiles", {}),
             "exec.start": self.exec_start, "operation.get": self.store.get,
+            "operation.request.get": self.operation_request_get,
             "operation.list": self.operation_list, "operation.logs": self.store.read,
             "session.open": self.session_open, "session.list": self.session_list,
             "session.get": self.session_get, "session.read": self.session_read,
@@ -212,7 +215,7 @@ class Manager:
             "session.exec": self.session_exec, "session.exec.get": self.session_exec_get,
             "session.prepare": self.session_prepare, "session.prepare.get": self.session_prepare_get,
             "session.interrupt": self.session_interrupt,
-            "transfer.start": self.transfer_start, "file.list": self.file_list,
+            "transfer.start": self.transfer_start, "file.list": self.file_list, "file.endpoint": self.file_endpoint,
             "job.install": self.job_install, "job.start": self.job_start,
             "job.status": self.job_status, "job.list": self.job_list,
             "job.logs": self.job_logs, "job.cancel": self.job_cancel,
@@ -299,8 +302,11 @@ class Manager:
     def operation_list(self):
         return self.store.operation_records()
 
-    def new_operation(self, kind, target, **meta):
-        id = uuid.uuid4().hex
+    def operation_request_get(self, request_id):
+        return get_start_request(self.store, request_id)
+
+    def new_operation(self, kind, target, *, id=None, **meta):
+        id = id or uuid.uuid4().hex
         self.lifecycle.current(target)
         revision = self.config._revision(self.config.read())
         record = self.store.put({"id": id, "kind": kind, "target": target, "state": "running",
@@ -353,7 +359,11 @@ class Manager:
             return " && ".join(prefix + [f"( {command}\n)"])
         return command
 
-    async def exec_start(self, target, command, cwd=None, env=None, timeout=None):
+    async def exec_start(self, target, command, cwd=None, env=None, timeout=None, request_id=None):
+        intent, previous = start_intent(self, "exec", target, request_id,
+                                        [command, cwd, {} if env is None else env, timeout])
+        if previous is not None:
+            return previous
         self.testing.guard_target(target, "exec.start")
         cfg = self.connection_target(target, "exec")
         if timeout is None:
@@ -362,10 +372,13 @@ class Manager:
             raise RemoteError("invalid_timeout", "Timeout must be in (0, 86400] seconds")
         wrapped = self.wrap_command(cfg, command, cwd, env)
         redactor = Redactor(target_secrets(cfg))
-        record = self.new_operation("exec", target, command=redactor.clean(command))
+        record = self.new_operation("exec", target, command=redactor.clean(command), **intent)
         self.launch(self.execute_operation(record,
                     lambda: transports.run_command(cfg, wrapped, timeout=timeout), redactor))
         return record
+
+    def file_endpoint(self, target):
+        return transports.file_endpoint(self.config.target(target))
 
     @track_remote("file.list")
     async def file_list(self, target, path="/"):
@@ -377,11 +390,18 @@ class Manager:
             raise RemoteError(error["code"], error["message"], error["details"]) from None
 
     async def transfer_start(self, target, local_path, remote_path, direction="upload", protocol="sftp", overwrite=False, recursive=False,
-                             concurrency=1, conflict=None, resume=False, max_bytes=None):
+                             concurrency=1, conflict=None, resume=False, max_bytes=None, request_id=None):
+        intent, previous = start_intent(self, "transfer", target, request_id,
+                                        [local_path, remote_path, direction, protocol, overwrite, recursive,
+                                         concurrency, conflict, resume, max_bytes])
+        if previous is not None:
+            return previous
+        transports.local_transfer_path(local_path)
         if direction == "upload":
             self.testing.guard_target(target, "transfer.start")
         cfg = self.connection_target(target, "transfer")
-        record = self.new_operation("transfer", target, local_path=local_path, remote_path=remote_path, direction=direction)
+        record = self.new_operation("transfer", target, local_path=local_path, remote_path=remote_path,
+                                    direction=direction, **intent)
         self.launch(self.execute_operation(record, lambda: transports.transfer(
             cfg, local_path, remote_path, direction=direction, protocol=protocol, overwrite=overwrite, recursive=recursive,
             concurrency=concurrency, conflict=conflict, resume=resume,
@@ -391,7 +411,11 @@ class Manager:
         return record
 
     @track_remote("session.open", "mutation")
-    async def session_open(self, target, command=None, profile=None, controller="agent", lease_seconds=None):
+    async def session_open(self, target, command=None, profile=None, controller="agent", lease_seconds=None, request_id=None):
+        intent, previous = start_intent(self, "session", target, request_id,
+                                        [command, profile, controller, lease_seconds])
+        if previous is not None:
+            return previous
         self.lifecycle.current(target)
         developer = self._validate_controller(controller)
         self.testing.guard_target(target, "session.open.developer" if developer else "session.open")
@@ -407,6 +431,10 @@ class Manager:
                 spec.setdefault("timeout", self.config.read().get("settings", {}).get("default_timeout", 30))
         if len(self.sessions) + self.opening >= 32:
             raise RemoteError("session_limit", "Close an existing session before opening another (limit 32)")
+        redactor = Redactor(target_secrets(cfg))
+        fields = {"command": redactor.clean(command) if command else None,
+                  "state_label": spec.get("name", "unclassified"), "config_revision": opening_revision, **opening_binding}
+        record = self.new_operation("session", target, **fields, **intent) if intent else None
         self.opening += 1
         self.opening_targets[target] = self.opening_targets.get(target, 0) + 1
         try:
@@ -414,15 +442,24 @@ class Manager:
                 terminal = await transports.open_terminal(cfg, command=command, capture_bytes=True)
             else:
                 terminal = await transports.open_terminal(cfg, command=command)
+        except BaseException as exc:
+            if record:
+                error = redactor.structured(exc.as_dict()) if isinstance(exc, RemoteError) else {
+                    "code": "connection_lost", "message": "Could not confirm the terminal opening"}
+                self.store.update(record["id"], state="failed" if definite_rejection(error) else "unknown",
+                                  error=error, finished_at=time.time())
+                if isinstance(exc, RemoteError):
+                    raise RemoteError(error["code"], error["message"],
+                                      {**error.get("details", {}), "operation_id": record["id"],
+                                       "request_id": request_id, "session_id": record["id"]}) from exc
+            raise
         finally:
             self.opening -= 1
             self.opening_targets[target] -= 1
             if not self.opening_targets[target]:
                 del self.opening_targets[target]
-        redactor = Redactor(target_secrets(cfg))
-        record = self.new_operation("session", target, command=redactor.clean(command) if command else None,
-                                    state_label=spec.get("name", "unclassified"), config_revision=opening_revision,
-                                    **opening_binding)
+        if record is None:
+            record = self.new_operation("session", target, **fields)
         id = record["id"]
         self.store.update(id, state="open")
         session = Session(id, terminal, redactor, profile=spec)
@@ -1055,7 +1092,7 @@ class Manager:
         with self.config.lock:
             generation = self.lifecycle.current(target)
             config = self.config.read()["targets"][target]
-            fingerprint = hashlib.sha256(json.dumps(config, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            fingerprint = checked_binding(config, generation)["target_config_fingerprint"]
             if expected_generation is not None or expected_fingerprint is not None:
                 if not all(isinstance(v, str) and v for v in (expected_generation, expected_fingerprint)):
                     raise RemoteError("invalid_params", "Provide both expected target generation and configuration fingerprint")
@@ -1283,8 +1320,7 @@ class Manager:
     async def job_status(self, target, job_id):
         generation = self.lifecycle.require_job(target, job_id)
         result = {"target": target, **await self.jobs(target).status(job_id)}
-        references = [r for r in self.store.list("job_reference") if r.get("target") == target
-                      and r.get("job_id") == job_id and r.get("target_generation") == generation]
+        references = self.store.job_references(target, job_id, generation)
         observable = [r for r in references if not definite_rejection(r.get("error", {}))]
         if references and not observable:
             # The remote ID exists independently of the rejected attempt.

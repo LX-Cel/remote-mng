@@ -225,3 +225,17 @@ def verify_original_receipt(home, receipt):
                     raise ValueError("legacy receipt changed")
     except (KeyError, TypeError, ValueError, OSError, sqlite3.Error, RecursionError):
         raise RemoteError("update_verification_failed", "The original update receipt's job identities could not be verified") from None
+
+
+def can_recover(record, pending_id=None):
+    if (record.get("state") not in {"failed", "interrupted", "blocked"}
+            or record.get("recovery", {}).get("state") == "restored"
+            or (pending_id and pending_id not in {record.get("id"), record.get("recovery_of")})):
+        return False
+    original = record.get("plan", {}).get("current_version")
+    if not isinstance(original, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", original):
+        return False
+    phases = {"quiescing", "activating", "verifying", "recovering"}
+    return (record.get("recovery", {}).get("state") == "needs_attention"
+            or record.get("id") == pending_id or record.get("last_state") in phases
+            or any(event.get("state") in phases for event in record.get("events", []) if isinstance(event, dict)))

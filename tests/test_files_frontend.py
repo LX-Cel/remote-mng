@@ -32,7 +32,10 @@ class Element {
 const elements=new Map(),page=new Element('div');page.hidden=true;
 const document={handlers:{},body:new Element('body'),getElementById(id){if(!elements.has(id))elements.set(id,new Element(['files-target','files-protocol'].includes(id)?'select':'div',id));return elements.get(id);},createElement(tag){return new Element(tag);},querySelector(){return page;},addEventListener(name,fn){(this.handlers[name]||=[]).push(fn);},async emit(name,detail){for(const fn of this.handlers[name]||[])await fn({type:name,detail});}};
 const $=id=>document.getElementById(id),calls=[],uploads=[],downloads=[],saves=[],confirmations=[],ticks=[],memory=new Map();
-let authenticated=true,confirmValue=true,customApi=null,customUpload=null,admin={revision:'r1',targets:[{name:'lab',config:{protocol:'ssh'}},{name:'other',config:{protocol:'telnet',transfer:{host:'transfer.local'}}}]},records=[];
+let authenticated=true,confirmValue=true,customApi=null,customUpload=null,admin={revision:'r1',targets:[
+ {name:'lab',config:{protocol:'ssh'},file_endpoint:{available:true,protocol:'ssh',host:'lab.test',port:22}},
+ {name:'other',config:{protocol:'telnet',transfer:{host:'transfer.local'}},file_endpoint:{available:true,protocol:'ssh',host:'transfer.local',port:22}}
+]},records=[];
 const listing={path:'/tmp',parent:'/',entries:[{name:'output',path:'/tmp/output',kind:'directory',size:0,modified:1},{name:'log.txt',path:'/tmp/log.txt',kind:'file',size:12,modified:1},{name:'link',path:'/tmp/link',kind:'symlink'}],truncated:false};
 async function api(path,method='GET',body={}){
  calls.push({path,method,body:structuredClone(body)});if(customApi){const v=customApi(path,method,body);if(v!==undefined)return v;}
@@ -70,7 +73,8 @@ def test_open_refresh_and_device_selection_do_not_connect_or_transfer():
 def test_file_channel_names_ssh_account_and_never_inherits_telnet_root_permission():
     run_node(r"""
 (async()=>{
- admin.targets=[{name:'lab',config:{protocol:'telnet',username:'root',host:'bmc.test',transfer:{host:'bmc.test',username:'Administrator'}}}];
+ admin.targets=[{name:'lab',config:{protocol:'telnet',username:'root',host:'bmc.test',transfer:{host:'bmc.test',username:'Administrator'}},
+   file_endpoint:{available:true,protocol:'ssh',host:'bmc.test',port:22,username:'Administrator'}}];
  await load();await choose();
  assert.equal($('files-path').value,'/tmp');
  const note=$('files-target-note').textContent;
@@ -82,6 +86,16 @@ def test_file_channel_names_ssh_account_and_never_inherits_telnet_root_permissio
 """)
 
 
+def test_menu_transfer_confirmation_displays_resolved_file_route():
+    run_node(r"""
+(async()=>{admin.targets=[{name:'lab',config:{protocol:'ssh',host:'menu',port:2222,login_steps:[{expect:'menu'}],
+transfer:{host:'files'}},file_endpoint:{available:true,host:'files',port:22,username:'uploader'}}];
+await load();await choose();await selectFile();confirmValue=false;await submitUpload();
+assert(confirmations[0].message.includes('uploader（配置值） · files:22'));assert(!confirmations[0].message.includes(':2222'));
+assert.equal(uploads.length,0);})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_telnet_without_transfer_channel_shows_configuration_action_and_history():
     run_node(r"""
 (async()=>{
@@ -90,6 +104,7 @@ def test_telnet_without_transfer_channel_shows_configuration_action_and_history(
  assert($('files-workspace').hidden);assert(!$('files-configure-channel').hidden);
  assert(!$('files-refresh').disabled);assert(calls.every(c=>c.method==='GET'));
  admin.targets[0].config.transfer={host:'files.test',username:'Administrator'};
+ admin.targets[0].file_endpoint={available:true,protocol:'ssh',host:'files.test',port:22,username:'Administrator'};
  await $('files-refresh').click();await flush();
  assert(!$('files-workspace').hidden);assert($('files-configure-channel').hidden);
  assert($('files-target-note').textContent.includes('Administrator'));
@@ -219,7 +234,7 @@ def test_recovered_failed_request_shows_rejection_instead_of_claiming_transfer()
 
 def test_listing_from_new_config_requires_refresh_and_explicit_rebrowse():
     run_node(r"""
-(async()=>{await load();await choose();customApi=(path)=>{if(path==='files/list'){admin.revision='r2';admin.targets[0].config.host='new-host';return {...listing,config_revision:'r2'};}};await $('files-browse-form').fire('submit');await flush();assert.equal($('files-entries').children.length,0);assert($('files-target-note').textContent.includes('new-host:22'));assert($('files-notice').textContent.includes('重新核对'));assert.equal(calls.filter(c=>c.path==='files/list').length,1);})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{await load();await choose();customApi=(path)=>{if(path==='files/list'){admin.revision='r2';admin.targets[0].config.host='new-host';admin.targets[0].file_endpoint.host='new-host';return {...listing,config_revision:'r2'};}};await $('files-browse-form').fire('submit');await flush();assert.equal($('files-entries').children.length,0);assert($('files-target-note').textContent.includes('new-host:22'));assert($('files-notice').textContent.includes('重新核对'));assert.equal(calls.filter(c=>c.path==='files/list').length,1);})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 

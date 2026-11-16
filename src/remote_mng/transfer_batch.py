@@ -11,22 +11,19 @@ from .connection_routes import enrich
 
 
 async def transfer_batch(sftp, local, remote, direction, recursive, conflict, resume, concurrency, progress, conn, manifest_sink=None):
-    from .transports import _sftp_file, _hash_local, _hash_remote, _safe_local_name, _error
+    from .transports import _sftp_file, _hash_local, _hash_remote, _safe_local_name, _error, local_transfer_path
     manifest = []
     directories = []
     created_directories = []
 
     async def scan(path, remote_path):
+        local_transfer_path(path)
         if direction == "upload":
-            if path.is_symlink():
-                raise RemoteError("unsafe_path", "Upload refuses symlinks")
             directory = path.is_dir()
             if not directory and not path.is_file():
                 raise RemoteError("unsafe_path", "Upload source must be a regular file")
             size = 0 if directory else path.stat().st_size
         else:
-            if path.is_symlink():
-                raise RemoteError("unsafe_path", "Download refuses local symlinks")
             attrs = await sftp.lstat(remote_path)
             directory = attrs.type == asyncssh.FILEXFER_TYPE_DIRECTORY
             if not directory and attrs.type != asyncssh.FILEXFER_TYPE_REGULAR:
@@ -55,6 +52,7 @@ async def transfer_batch(sftp, local, remote, direction, recursive, conflict, re
     if manifest_sink:
         manifest_sink(manifest)
     for path, remote_path in directories:
+        local_transfer_path(path)
         if direction == "upload":
             if await sftp.lexists(remote_path):
                 if (await sftp.lstat(remote_path)).type != asyncssh.FILEXFER_TYPE_DIRECTORY:
@@ -99,6 +97,7 @@ async def transfer_batch(sftp, local, remote, direction, recursive, conflict, re
             path, remote_path = Path(item["local_path"]), item["path"]
             try:
                 item["state"] = "running"
+                local_transfer_path(path)
                 exists = await client.lexists(remote_path) if direction == "upload" else path.exists() or path.is_symlink()
                 if exists and (resume or conflict == "skip-identical"):
                     remote_attrs = await client.lstat(remote_path)

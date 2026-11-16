@@ -1,5 +1,8 @@
 "use strict";
 
+const observeFailure = require("./browser/failure-evidence.cjs");
+let writeFailure;
+
 // Actual browser coverage for the connection form. Uses the same disposable
 // loopback daemon contract as smoke_console_usability.cjs; never connects a device.
 const assert = require("node:assert/strict");
@@ -77,6 +80,7 @@ async function main() {
   await page.locator("#count-targets").filter({hasText: "0"}).waitFor();
   const original = await api("admin");
   check(path.resolve(original.paths.home) === path.resolve(home) && original.targets.length === 0 && original.credentials.length === 0, "Refuse nonempty or unowned home");
+  writeFailure = observeFailure(page, "devices");
   await page.locator('[data-view="devices"]').click();
 
   stage = "structured SSH, jump and independent transfer";
@@ -159,6 +163,7 @@ async function main() {
 (async () => {
   let failure;
   try { await main(); } catch (error) {
+    await writeFailure?.();
     let message = String(error.message || error);
     for (const value of [...passwords, process.env.RMG_UI_URL].filter(Boolean)) message = message.split(value).join("[redacted]");
     failure = {stage, message: message.replace(/([#?&]token=)[^\s"']+/g, "$1[redacted]").slice(0, 2200)};

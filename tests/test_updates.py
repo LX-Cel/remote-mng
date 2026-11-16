@@ -392,3 +392,19 @@ async def test_retry_completed_plan_returns_original_record_after_version_change
     assert result["id"] == record["id"] and result["state"] == "succeeded"
     assert state["calls"] == previous_calls
     assert len(list(upd._directory(home).glob("update-*.json"))) == 1
+
+
+@pytest.mark.parametrize("code", ["unknown_method", "update_in_progress"])
+async def test_older_manager_health_during_rollback_uses_status(tmp_path, monkeypatch, code):
+    client = upd.Client(tmp_path, autostart=False)
+    calls = []
+
+    async def request(info, method, timeout):
+        calls.append(method)
+        if method == "server.ping":
+            raise RemoteError(code, "Legacy manager")
+        return {"running": True, "version": "0.14.1"}
+
+    monkeypatch.setattr(client, "request", request)
+    assert await client.healthy({"pid": 123})
+    assert calls == ["server.ping", "server.status"]

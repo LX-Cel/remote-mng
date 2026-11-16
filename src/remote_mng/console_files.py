@@ -20,7 +20,7 @@ from aiohttp import web
 from aiohttp.helpers import content_disposition_header
 
 from .console_api import _body
-from .dashboard import _HEADERS, _name, _public
+from .dashboard import _HEADERS, _name, _number, _public
 from .errors import RemoteError
 
 
@@ -87,10 +87,10 @@ class ConsoleFiles:
             raise RemoteError("not_found", "没有找到该暂存文件")
         return value
 
-    def cache_available(self, cache_id):
+    def cache_available(self, cache_id, cache=None):
         try:
-            cache = self.cached(cache_id)
-            if cache.get("removed"):
+            cache = self.cached(cache_id) if cache is None else cache
+            if cache.get("cache_id") != cache_id or cache.get("removed"):
                 return False
             info = self.path(cache_id).lstat()
             return _plain(info) and stat.S_ISREG(info.st_mode) and info.st_size <= MAX_FILE_BYTES
@@ -126,7 +126,9 @@ class ConsoleFiles:
         return record
 
     def owner(self, operation_id):
-        return next((r for r in self.store.list(_REQUEST_KIND) if r.get("operation_id") == operation_id), None)
+        row = self.store.db.execute("""SELECT data FROM records WHERE kind='console_file_request'
+            AND json_extract(data,'$.operation_id')=? ORDER BY rowid DESC LIMIT 1""", (operation_id,)).fetchone()
+        return json.loads(row[0]) if row else None
 
     def clean_public(self, value, local_path=None):
         if isinstance(value, dict):
@@ -140,28 +142,72 @@ class ConsoleFiles:
                     value = value.replace(private, "[本地暂存目录]")
         return value
 
-    def summary(self, record, owner=None):
+    def summary(self, record, owner=None, *, owner_known=False, cache=None):
         operation_id = record.get("operation_id") if record.get("kind") == _REQUEST_KIND else record.get("id")
         if record.get("kind") == _REQUEST_KIND:
             owner = record
             if operation_id:
                 record = self.operation(operation_id)
-        owner = owner or (self.owner(operation_id) if operation_id else None)
+        if owner is None and operation_id and not owner_known:
+            owner = self.owner(operation_id)
         fields = ("id", "state", "direction", "target", "remote_path", "source", "created_at", "updated_at",
                   "progress", "result", "error", "config_revision", "reason")
         result = {field: record[field] for field in fields if field in record}
         result["operation_id"] = operation_id
-        result["request_id"] = owner.get("request_id") if owner else None
+        result["request_id"] = (owner or record).get("request_id")
         result["name"] = owner.get("name") if owner else PurePosixPath(record.get("remote_path") or "file").name
         result["size"] = (record.get("result") or {}).get("bytes", (record.get("progress") or {}).get("total_bytes"))
         if result["size"] is None and owner:
             result["size"] = owner.get("size")
         result["can_download"] = bool(owner and owner.get("direction") == "download"
                                       and record.get("state") == "succeeded"
-                                      and self.cache_available(owner["cache_id"]))
+                                      and self.cache_available(owner["cache_id"], cache))
         if owner and owner.get("direction") == "download" and record.get("state") == "succeeded":
             result["cache_expired"] = not result["can_download"]
         return self.clean_public(result, record.get("local_path"))
+
+    def history(self, limit=100, cursor=None, query="", state=None):
+        where = ["(r.kind='transfer' OR (r.kind='console_file_request' AND json_extract(r.data,'$.operation_id') IS NULL))"]
+        params = []
+        if cursor is not None:
+            try:
+                created, id = json.loads(cursor)
+                if (type(created) not in (float, int) or not -2**63 <= created < 2**63
+                        or not isinstance(id, str) or not 1 <= len(id) <= 200):
+                    raise ValueError
+            except (ValueError, TypeError):
+                raise RemoteError("invalid_params", "Invalid transfer history cursor") from None
+            where.append("(json_extract(r.data,'$.created_at'),r.id) < (?,?)")
+            params.extend((created, id))
+        if query:
+            if len(query) > 256:
+                raise RemoteError("invalid_params", "Search text must be at most 256 characters")
+            where.append("""(instr(lower(r.id),lower(?)) OR instr(lower(json_extract(r.data,'$.target')),lower(?))
+                OR instr(lower(json_extract(r.data,'$.remote_path')),lower(?)) OR instr(lower(json_extract(r.data,'$.request_id')),lower(?))
+                OR instr(lower(json_extract(o.data,'$.request_id')),lower(?))
+                OR instr(strftime('%Y-%m-%d',json_extract(r.data,'$.created_at'),'unixepoch','localtime'),?))""")
+            params.extend([query] * 6)
+        if state:
+            where.append("json_extract(r.data,'$.state')=?")
+            params.append(state)
+        # Scan the ordered transfer index and seek each owner. Unary + removes
+        # TEXT affinity from the RHS so SQLite can seek the JSON expression index.
+        rows = self.store.db.execute("""SELECT r.data,o.data,c.data FROM records AS r INDEXED BY records_file_history
+            LEFT JOIN records AS o ON o.rowid=(SELECT own.rowid FROM records own INDEXED BY records_file_owner
+                WHERE own.kind='console_file_request' AND json_extract(own.data,'$.operation_id')=+r.id ORDER BY own.rowid DESC LIMIT 1)
+            LEFT JOIN records AS c ON c.id='console-file-cache-' || json_extract(o.data,'$.cache_id')
+                AND c.kind='console_file_cache' WHERE """ + " AND ".join(where) +
+            " ORDER BY json_extract(r.data,'$.created_at') DESC,r.id DESC LIMIT ?", (*params, limit + 1)).fetchall()
+        page = []
+        last = None
+        for raw, owner, cache in rows[:limit]:
+            last = json.loads(raw)
+            page.append(self.summary(last, json.loads(owner) if owner else None, owner_known=True,
+                                     cache=json.loads(cache) if cache else {}))
+        more = len(rows) > limit
+        return {"transfers": page, "truncated": more,
+                "next_cursor": json.dumps([last["created_at"], last["id"]]) if more else None,
+                "limits": self.limits(), "config_revision": self.revision()}
 
     def active_cache(self, cache):
         cache_id = cache["cache_id"]
@@ -589,13 +635,10 @@ def install_files_console(app, manager):
         return response(await service.start(await _body(request, _FIELDS)))
 
     async def history(request):
-        no_query(request)
-        records = [r for r in manager.operation_list() if r.get("kind") == "transfer"]
-        records.extend(r for r in service.store.list(_REQUEST_KIND) if not r.get("operation_id"))
-        records.sort(key=lambda r: r.get("created_at", 0), reverse=True)
-        return response({"transfers": [service.summary(r) for r in records[:100]],
-                         "truncated": len(records) > 100, "limits": service.limits(),
-                         "config_revision": service.revision()})
+        if set(request.query) - {"query", "state", "cursor", "limit"}:
+            raise RemoteError("invalid_params", "Unsupported transfer history parameter")
+        return response(service.history(_number(request.query, "limit", 100, 1, 100), request.query.get("cursor"),
+                                        request.query.get("query", ""), request.query.get("state")))
 
     async def request_status(request):
         no_query(request)

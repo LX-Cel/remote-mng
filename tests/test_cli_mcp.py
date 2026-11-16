@@ -275,6 +275,16 @@ async def test_mcp_exposes_typed_explicit_tools_and_ownership_contract(fake_clie
     assert fake_client.calls == []  # Listing tools does not connect to a target.
 
 
+async def test_mcp_task_and_history_paging_use_readonly_shared_methods(fake_client):
+    server = mcp_server.create_server()
+    await server.call_tool("task_get", {"id": "task-1", "step_id": "step-201"})
+    await server.call_tool("test_list", {"query": "older-record", "state": "completed", "cursor": 42})
+    assert fake_client.calls[-2:] == [
+        ("task.get", {"id": "task-1", "offset": 0, "limit": 200, "step_id": "step-201"}),
+        ("test.list", {"limit": 100, "cursor": 42, "query": "older-record", "state": "completed"}),
+    ]
+
+
 async def test_mcp_target_remove_schema_exposes_reviewed_deletion_without_required_flags(fake_client):
     server = mcp_server.create_server()
     tool = next(tool for tool in await server.list_tools() if tool.name == "target_remove")

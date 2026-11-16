@@ -4,6 +4,8 @@
 
 ## 短命令
 
+直接启动 `exec`、`file upload/download` 或 `session open` 前，为本次意图选定唯一的 `--request-id`。首个响应丢失时，先用 `operation request-get REQUEST_ID --json` 查询。相同参数和编号只会返回已有记录。查询打开终端的收据可找回会话 ID，取得输入控制权仍需显式接管。记录不存在只代表查询当时还没有本地记录，继续使用原编号。
+
 ```sh
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json exec TARGET "uname -a" --timeout 30 --wait --wait-timeout 35
 ```
@@ -23,6 +25,8 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json exec TARGET --script ./remote-chec
 ## 上传和下载
 
 确认本地构建已经产出所需文件，记录产物版本、源路径和预期远端最终路径。本技能不要求迁移或重新实现本地构建系统。
+
+先用 `file endpoint TARGET --json` 核对文件通道的主机、端口和配置账号。CLI 用调用方工作目录解释本地相对路径。MCP 和管理器接受本机绝对路径，传输路径中的符号链接和目录联接会被拒绝。
 
 需要确认远端目录时，使用 `file list TARGET /REMOTE/DIRECTORY`。该只读操作通过已配置的 SFTP 通道列出最多 500 项；留意 `truncated`，不要将截断列表当成完整目录。它不执行 Shell 命令，也不自动跟随列表中的符号链接。
 
@@ -66,3 +70,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json operation logs OPERATION_ID --stre
 `succeeded`/`failed` 结合退出码或传输结果判断；`unknown`、响应丢失、超时都不能直接视为未执行。使用 `operation get` 或 `operation list` 找回原记录，不自动重发相同命令。普通操作记录属于本地管理进程，不能替代远端受管作业的恢复证据。
 
 向用户报告时区分：产物已传完、部署命令退出、程序已启动、业务测试已通过。只有实际取得对应输出、退出码、版本或健康检查证据，才能报告那一步完成。
+
+## 本地日志保留
+
+本地空间不足时，通过技能包装脚本运行 `storage cleanup --keep-days 30 --json` 返回容量、预计释放量及 `plan_id`。用户确认后使用相同的保留天数和 `--apply --expected-plan <plan_id>`。计划变更时先重新预览。操作回执、任务引用、未知结果和恢复文件会保留。

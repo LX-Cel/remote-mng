@@ -57,11 +57,16 @@ def install_testing_console(app, manager):
         return result(await call("test.catalog", params))
 
     async def runs(request):
-        if set(request.query) - {"target", "limit"}:
+        if set(request.query) - {"target", "limit", "cursor", "query", "state"}:
             raise RemoteError("invalid_params", "Unsupported test list parameter")
         params = {"limit": _number(request.query, "limit", 100, 1, 1000)}
         if "target" in request.query:
             params["target"] = _name(request.query["target"])
+        if "cursor" in request.query:
+            params["cursor"] = _number(request.query, "cursor", 1, 1, 2**53-1)
+        for key in ("query", "state"):
+            if key in request.query:
+                params[key] = request.query[key]
         return result(await call("test.list", params))
 
     async def run_get(request):

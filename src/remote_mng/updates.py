@@ -26,9 +26,10 @@ from filelock import FileLock, Timeout
 from . import __version__, distribution as dist, skill_install
 from .client import Client, runtime_dir
 from .errors import RemoteError
+from .update_ownership import observe_worker, process_stamp
 from .runtime import CONTRACTS, command_prefix, external_environment, process_context, subprocess_environment, wait_process_exit
 from .update_receipts import (
-    compact_legacy_receipts, database_snapshot as _database_snapshot, read_receipt,
+    can_recover, compact_legacy_receipts, database_snapshot as _database_snapshot, read_receipt,
     verify_original_receipt, verify_references as _verify_references, write_receipt,
 )
 
@@ -46,7 +47,7 @@ def _id(value):
     return value
 
 
-def _read(path):
+def _read(path, *, optional=False):
     dist._safe_path(path)
     try:
         if path.stat().st_size > 2 * 1024 * 1024:
@@ -55,6 +56,10 @@ def _read(path):
         if not isinstance(value, dict):
             raise ValueError("record must be an object")
         return value
+    except FileNotFoundError:
+        if optional:
+            return {}
+        raise RemoteError("invalid_update_record", "The local update record is missing") from None
     except (OSError, ValueError):
         raise RemoteError("invalid_update_record", "The local update record could not be read safely") from None
 
@@ -185,16 +190,21 @@ def _is_running(pid):
         return True
 
 
-def _record_status(home, update_id):
+def _record_status(home, update_id, *, gate=None):
     record = read_receipt(_directory(home) / f"update-{_id(update_id)}.json")
     # This is an observation, not an automatic replay of an uncertain update.
-    if record["state"] not in TERMINAL and not _is_running(record.get("pid")):
-        if record.get("pid") or time.time() - record["created_at"] > 30:
-            record = {**record, "state": "interrupted", "last_state": record["state"],
-                      "advice": "The updater stopped before reporting completion. Inspect installed versions and use an explicit compatible rollback; remote job IDs must not be resubmitted."}
+    owner, launching = observe_worker(_directory(home), record, _is_running)
+    if record["state"] not in TERMINAL and not (owner or launching):
+        record = {**record, "state": "interrupted", "last_state": record["state"],
+                  "advice": "The updater stopped before reporting completion. Inspect installed versions and use an explicit compatible rollback; remote job IDs must not be resubmitted."}
     endpoint = _directory(home) / f"monitor-{record['id']}.json"
-    if endpoint.exists() and _is_running(record.get("pid")):
-        record["monitor_url"] = _read(endpoint).get("url")
+    if owner:
+        monitor = _read(endpoint, optional=True)
+        if monitor.get("pid") == record.get("pid") and monitor.get("instance") == record.get("worker_instance"):
+            record["monitor_url"] = monitor.get("url")
+    if gate is None:
+        gate = _read(home / "runtime/update-switch.json", optional=True)
+    record["can_recover"] = can_recover(record, gate.get("id"))
     return record
 
 
@@ -209,18 +219,17 @@ async def update_status(home=None, install_dir=None, claude_dir=None, update_id=
     skill = skill_install.skill_status(claude)
     directory = _directory(home)
     history = []
+    gate = _read(home / "runtime/update-switch.json", optional=True)
     if directory.is_dir():
         for path in sorted(directory.glob("update-*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:20]:
-            history.append(_record_status(home, path.stem.removeprefix("update-")))
+            history.append(_record_status(home, path.stem.removeprefix("update-"), gate=gate))
     plan_path = directory / "latest-plan.json"
     plan = _read(plan_path) if plan_path.exists() else None
-    gate_path = home / "runtime/update-switch.json"
     pending = None
-    if gate_path.exists():
-        gate = _read(gate_path)
+    if gate:
         pending = {"id": gate.get("id"), "advice": "Inspect this update and explicitly recover it before starting new work."}
         if _ID.fullmatch(str(gate.get("id", ""))) and not any(item["id"] == gate["id"] for item in history):
-            history.append(_record_status(home, gate["id"]))
+            history.append(_record_status(home, gate["id"], gate=gate))
     return {"installation": installation, "components": {
         "cli": {"version": __version__, "command": command_prefix()},
         "daemon": {key: daemon.get(key) for key in ("version", "running", "unreachable", "update")},
@@ -519,8 +528,11 @@ async def recover_update(home=None, install_dir=None, claude_dir=None, update_id
     claude = Path(saved["claude_dir"])
     directory = _directory(home, create=True)
     gate = home / "runtime/update-switch.json"
-    if gate.exists() and _read(gate).get("id") not in {original["id"], original.get("recovery_of")}:
+    pending_id = _read(gate, optional=True).get("id")
+    if pending_id and pending_id not in {original["id"], original.get("recovery_of")}:
         raise RemoteError("update_busy", "A different update owns the pending switch")
+    if not can_recover(original, pending_id):
+        raise RemoteError("update_recovery_unavailable", "This update has no pending program restoration")
     current = _installation(root)
     source = saved["installation"]["kind"] == "uv_tool"
     if source:
@@ -827,7 +839,8 @@ async def _monitor(home, record):
     await web.TCPSite(runner, "127.0.0.1", 0).start()
     port = runner.addresses[0][1]
     dist._json(_directory(home) / f"monitor-{record['id']}.json",
-               {"url": f"http://127.0.0.1:{port}/update/#token={token}", "pid": os.getpid()})
+               {"url": f"http://127.0.0.1:{port}/update/#token={token}", "pid": os.getpid(),
+                "instance": record.get("worker_instance")})
     return runner
 
 
@@ -851,7 +864,11 @@ async def run_worker(home, update_id, *, monitor_lifetime=None):
     try:
         try:
             await asyncio.to_thread(compact_legacy_receipts, directory)
-            _progress(home, record, "queued", pid=os.getpid())
+            record = read_receipt(directory / f"update-{_id(update_id)}.json")
+            if record["state"] in TERMINAL:
+                return record
+            _progress(home, record, "queued", pid=os.getpid(), worker_started=process_stamp(os.getpid()),
+                      worker_instance=uuid.uuid4().hex)
             monitor = await _monitor(home, record)
             if record["plan"]["installation"]["kind"] == "uv_tool":
                 if not getattr(sys, "frozen", False) and not record.get("external_installer"):

@@ -35,6 +35,7 @@
   const loginResults = new Map();
   const deviceRows = new Map();
   const expandedDevices = new Set();
+  const deviceDetails = new Map(), pendingDetails = new Map();
   let currentView = "overview";
   let navigationGeneration = 0;
   let interactionGeneration = 0;
@@ -117,6 +118,14 @@
   watchDraft("前台模板", "sessions", ["profile-name", "profile-label", "profile-enter", "profile-prompt", "profile-exit", "profile-exit-prompt", "profile-timeout"], "profile-form");
   watchDraft("常用操作", "operations", ["template-name", "template-kind", "template-description", "template-command", "template-cwd", "template-timeout"], "template-form");
   watchDraft("本地设置", "settings", ["settings-log-limit", "settings-timeout"]);
+  const settingsDraft = globalThis.RmgSettingsDraft.create({
+    field: $, latest: () => dashboard.api("admin"), context: configActionContext,
+    confirm: confirmAction, label: (key) => configFieldLabel("settings." + key),
+    remember: () => rememberDraft("本地设置"), error: (value) => message("settings-error", value, Boolean(value)),
+    errorText, preview: (patch, revision) => previewChange("settings.patch", {patch, expected_revision: revision}, "更新本地设置", () => {
+      settingsDraft.load(admin.settings); dashboard.notice("设置已保存。", "success");
+    }),
+  });
   const namedStates = {open: "已连接", disconnected: "连接断开", closed: "已关闭", unknown: "结果待确认", ready: "检查通过", missing: "缺少登录信息", failed: "检查失败", succeeded: "已完成", not_checked: "尚未测试", needs_attention: "需要处理", warning: "需要处理", developer_hold: "等待开发者归还", unclaimed: "无人控制", owned: "已取得控制权"};
   const stateLabel = (value) => namedStates[value] || value || "未确认";
   const environmentLabel = (value) => ({unclassified: "终端环境未识别", unknown: "终端环境未识别", shell: "Shell", application: "应用前台", frontend: "应用前台", disconnected: "连接断开"})[value] || value || "默认终端";
@@ -350,9 +359,7 @@
       fillSelect("session-profile", (admin.profiles || []).map((item) => item.name), "普通终端");
       updateDeviceContext();
       if (!isDirty("本地设置") && document.activeElement !== $("settings-log-limit") && document.activeElement !== $("settings-timeout")) {
-        $("settings-log-limit").value = (admin.settings?.local_log_max_bytes || 67108864) / 1048576;
-        $("settings-timeout").value = admin.settings?.default_timeout ?? 30;
-        rememberDraft("本地设置");
+        settingsDraft.load(admin.settings);
       }
       return true;
     } catch (error) { dashboard.notice(errorText(error), "bad"); return false; }
@@ -536,6 +543,32 @@
     const target = overview?.targets?.find((entry) => entry.name === item.name);
     return stringify([item.config, helperIdentity(item), helperIdentity(target)]);
   }
+  function detailKey(target) {
+    return JSON.stringify([helperIdentity(target), target.inspection?.checked_at, target.storage?.checked_at]);
+  }
+  function fullObservation(item, target) {
+    if (!helperIdentityMatches(item, target)) return null;
+    const cached = deviceDetails.get(item.name);
+    return cached?.key === detailKey(target) ? {...target, ...cached.value} : target;
+  }
+  async function loadDeviceDetails(item, target) {
+    if (!target?.details_available || !helperIdentityMatches(item, target)) return;
+    const key = detailKey(target), name = item.name;
+    if (deviceDetails.get(name)?.key === key || pendingDetails.get(name) === key) return;
+    pendingDetails.set(name, key);
+    try {
+      const query = new URLSearchParams({generation: item.target_generation, fingerprint: item.target_config_fingerprint});
+      const result = await dashboard.api("targets/" + encodeURIComponent(name) + "/observations?" + query);
+      const current = overview?.targets?.find(entry => entry.name === name);
+      if (!dashboard.hasToken() || !helperIdentityMatches(item, current) || !helperIdentityMatches(item, result) || detailKey(current) !== key) return;
+      deviceDetails.set(name, {key, value: result});
+      if (expandedDevices.has(name)) { renderedDevices = ""; renderDevices(); }
+    } catch (error) {
+      if (expandedDevices.has(name) && reviewedDevice(item)) message("device-feedback", error.message, "warn");
+    } finally {
+      if (pendingDetails.get(name) === key) pendingDetails.delete(name);
+    }
+  }
   function helperState(item) {
     const binding = helperBinding(item);
     let state = helperStates.get(item.name);
@@ -543,7 +576,8 @@
       state = {binding, status: "unchecked", pending: null, message: ""};
       helperStates.set(item.name, state);
     }
-    const target = overview?.targets?.find((entry) => entry.name === item.name && helperIdentityMatches(item, entry));
+    const target = fullObservation(item, overview?.targets?.find(entry => entry.name === item.name));
+    if (target?.details_available && deviceDetails.get(item.name)?.key !== detailKey(target)) return state;
     const stored = target?.storage;
     if (!state.pending && !state.ignoreCache && stored?.checked_at && stored.checked_at > (state.checkedAt || 0)) {
       state.checkedAt = stored.checked_at; state.cached = true; state.storage = null;
@@ -979,6 +1013,7 @@
     if (!reviewedDevice(item)) return;
     if (open) expandedDevices.add(item.name); else expandedDevices.delete(item.name);
     deviceRows.get(item.name)?.expand(open);
+    if (open) loadDeviceDetails(item, overview?.targets?.find(entry => entry.name === item.name));
   }
   function buildDeviceDetails(card, item, check, inspection) {
     const {config} = item;
@@ -1020,11 +1055,12 @@
     const observations = new Map((overview?.targets || []).map(t => [t.name, t]));
     const observation = item => {
       const target = observations.get(item.name);
-      return helperIdentityMatches(item, target) ? target : null;
+      return fullObservation(item, target);
     };
     const summary = item => {
       const report = observation(item)?.monitor?.summary;
       return overviewAvailable || !report ? report : {...report, state: report.enrolled ? "stale" : "unknown",
+        state_label: report.enrolled ? "确认已过期" : "状态待确认", collection_deferred: null,
         local_sessions: null, system_logins: null, needs_attention: report.enrolled, alerts: []};
     };
     const matched = (admin.targets || []).filter(item => (protocol === "all" || item.config.protocol === protocol) &&
@@ -1045,6 +1081,7 @@
       renderedDevices = signature;
       list.replaceChildren(); deviceRows.clear(); inspections?.prune();
       for (const name of expandedDevices) if (!deviceByName(name)) expandedDevices.delete(name);
+      for (const name of deviceDetails.keys()) if (!deviceByName(name)) deviceDetails.delete(name);
       for (const name of loginResults.keys()) if (!deviceByName(name)) loginResults.delete(name);
       for (const name of helperStates.keys()) if (!deviceByName(name)) { helperStates.delete(name); helperPanels.delete(name); }
       if ((query || protocol !== "all") && !matched.length) list.append(node("p", "没有匹配的设备。", "empty"));
@@ -1054,9 +1091,13 @@
         const row = window.rmgDeviceRow({item, observation: observed, node, button: actionButton,
           openDetails: open => setDeviceExpanded(item, open), buildDetails: box => buildDeviceDetails(box, item, observed?.inspection, inspection),
           test: () => testDevice(item), terminal: () => prepareTerminal(item.name),
+          ownedTest: async id => {
+            if (reviewedDevice(item) && await navigate("testing")) document.dispatchEvent(new CustomEvent("rmg:select-test", {detail: {id}}));
+          },
           files: () => document.dispatchEvent(new CustomEvent("rmg:files-target", {detail: item.name})),
           repair: report => repairConnection(item, report)});
         deviceRows.set(item.name, row); row.expand(expandedDevices.has(item.name)); list.append(row.root);
+        if (expandedDevices.has(item.name)) loadDeviceDetails(item, observations.get(item.name));
       }
       if (focus && helperPanels.get(focus[0]) === focus[1] && list.contains(previousFocus)) previousFocus.focus({preventScroll: true});
     }
@@ -1549,6 +1590,24 @@
     else if (vault.state === "locked" || vault.state === "unavailable" && vault.configured) await openVaultDialog("unlock");
     else await refreshAdmin();
   }));
+  let localLogPlan;
+  $("local-log-days")?.addEventListener("input", () => { localLogPlan = null; $("local-log-apply").hidden = true; });
+  $("local-log-preview")?.addEventListener("click", () => runButton($("local-log-preview"), async () => {
+    localLogPlan = null; $("local-log-apply").hidden = true;
+    const days = Number($("local-log-days").value);
+    const result = await adminCall("storage.cleanup", {keep_days: days});
+    if (days !== Number($("local-log-days").value)) return;
+    localLogPlan = result;
+    $("local-log-result").textContent = `状态目录共 ${helperBytes(result.total_bytes)}，可清理 ${result.eligible_streams} 份已结束的独立操作日志，共 ${helperBytes(result.eligible_bytes)}。`;
+    $("local-log-apply").hidden = !result.eligible_streams;
+  }));
+  $("local-log-apply")?.addEventListener("click", () => runButton($("local-log-apply"), async () => {
+    const plan = localLogPlan;
+    if (!plan || !await confirmAction(`清理已预览的 ${plan.eligible_streams} 份本机日志？清理后只能查询操作结果。`) || localLogPlan !== plan) return;
+    $("local-log-apply").hidden = true; localLogPlan = null;
+    const result = await adminCall("storage.cleanup", {keep_days: plan.keep_days, expected_plan: plan.plan_id, apply: true});
+    $("local-log-result").textContent = `已释放 ${helperBytes(result.released_bytes)}。`;
+  }));
   $("vault-lock").addEventListener("click", () => runButton($("vault-lock"), async () => { await adminCall("vault.lock"); await refreshAdmin(); message("vault-feedback", "已锁定。现有连接保持，后续需要密码的新连接请先解锁。"); }));
   $("vault-use-passphrase").addEventListener("click", () => runButton($("vault-use-passphrase"), async () => { if (!vaultState().configured) await openVaultDialog("setup", true); }));
   function offerVaultFallback(id, error, resume) {
@@ -1816,14 +1875,6 @@
     const details = node("details"); details.append(node("summary", "本地诊断与 Skill 就绪状态"), node("pre", stringify(admin.diagnostics || {})));
     container.append(details, node("p", "本地配置版本 · " + (admin.revision || "未记录"), "small monospace"));
   }
-  $("settings-form").addEventListener("submit", async (event) => {
-    event.preventDefault(); const submit = event.submitter; if (submit.disabled) return; submit.disabled = true;
-    try {
-      await previewChange("settings.patch", {patch: {local_log_max_bytes: Math.round(Number($("settings-log-limit").value) * 1048576), default_timeout: Number($("settings-timeout").value)}, expected_revision: admin.revision}, "更新本地设置", () => { rememberDraft("本地设置"); dashboard.notice("设置已保存。", "success"); });
-      message("settings-error");
-    } catch (error) { message("settings-error", errorText(error), true); }
-    finally { submit.disabled = false; }
-  });
   $("export-config").addEventListener("click", (event) => runButton(event.currentTarget, async () => {
     const isCurrent = configActionContext();
     const result = await adminCall("config.export");
@@ -2185,10 +2236,11 @@
   window.addEventListener("pagehide", abandonSession);
   function clearFormSecrets() { $("device-password").value = ""; $("credential-value").value = ""; pendingChange = null; helperStates.clear(); helperPanels.clear(); loginResults.clear(); deviceRows.clear(); expandedDevices.clear(); inspections?.clear(); renderedDevices = ""; }
   window.addEventListener("pagehide", clearFormSecrets);
+  window.addEventListener("pagehide", () => { deviceDetails.clear(); pendingDetails.clear(); });
   $("logout").addEventListener("click", clearFormSecrets);
   $("logout").addEventListener("click", abandonSession, {capture: true});
   setInterval(async () => {
-    if (currentView === "sessions") await pollSession();
+    if (!document.hidden && currentView === "sessions") await pollSession();
     if (!activeSession || !ownsSession() || heartbeatBusy) return;
     heartbeatBusy = true;
     try { await sessionApi("sessions/" + encodeURIComponent(activeSession) + "/heartbeat", {}); }

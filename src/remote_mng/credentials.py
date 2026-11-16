@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass, field
 import hashlib
+import logging
 import os
 from pathlib import Path
 import re
@@ -150,22 +151,51 @@ class CredentialVault:
         raise RemoteError(self._error or "credential_store_unavailable", "Saved credentials could not be opened; the existing vault was preserved")
 
     def setup(self, passphrase=None):
+        prepared = self.prepare_setup(passphrase)
+        try:
+            return self.finish_setup(prepared)
+        finally:
+            self.discard_unused_setup(prepared)
+
+    def discard_unused_setup(self, prepared):
+        _, protection = prepared
+        if protection["kind"] != "secret_service":
+            return
+        with self._lock:
+            if (self._document or {}).get("protection") == protection:
+                return
+            backend = self._backend
+        try:
+            storage.discard_key(protection, self.scope, backend)
+        except RemoteError as exc:
+            logging.getLogger(__name__).warning("Unused keyring item cleanup failed (%s)", exc.code)
+
+    def prepare_setup(self, passphrase=None):
         with self._lock:
             if self._document is not None or self._raw is not None or self._error is not None:
                 raise RemoteError("credential_already_configured", "The credential vault already exists; unlock it instead of replacing it")
             if self.file.read() is not None:
                 raise RemoteError("credential_conflict", "A credential vault was created elsewhere; refresh before continuing")
-            key = os.urandom(32)
-            try:
-                protection = storage.protect_key(key, self.scope, self._backend, passphrase)
-            except RemoteError as exc:
-                if passphrase is None and self._backend["kind"] != "passphrase":
+            backend = self._backend
+        key = os.urandom(32)
+        try:
+            protection = storage.protect_key(key, self.scope, backend, passphrase)
+        except RemoteError as exc:
+            with self._lock:
+                if passphrase is None and backend["kind"] != "passphrase" and self._document is None:
                     # An executable's presence is not proof that user/session
                     # protection works. Cache a failed first attempt and expose
                     # the explicit passphrase alternative for this empty vault.
                     self._backend = {"kind": "passphrase", "automatic_unlock": False,
                                      "unavailable_reason": exc.code}
-                raise
+            raise
+        return key, protection
+
+    def finish_setup(self, prepared):
+        key, protection = prepared
+        with self._lock:
+            if self._document is not None or self._error is not None:
+                raise RemoteError("credential_conflict", "Credential protection changed during setup")
             document = storage.encrypt_document({}, key, protection, self.scope)
             raw = storage.serialize(document)
             self.file.write(raw, None)

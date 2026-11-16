@@ -37,6 +37,8 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json job start lab --script ./deploy.sh
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json task get deploy-01 --refresh
 ```
 
+长任务详情返回 `step_count` 和 `next_offset`。用 `task get TASK_ID --offset N` 读取下一页，用 `task get TASK_ID --from-step STEP_ID` 直接查看 `decisive_step_id` 指向的异常步骤。控制台与 MCP 的 `task_get` 采用同一分页和脱敏规则。
+
 等待前一步实际完成后才启动依赖它的步骤。`job start` 返回 running 表示仍在运行，不能直接执行验证。`task get --refresh` 查询关联远端作业，默认 get/list 只观察本地记录。网络失败时保留的 `last_confirmed_state` 不是当前状态。
 
 步骤出现错误时先检查该次提交的 `error.code`。遇到 `helper_not_installed` 或 `helper_upgrade_required`，请在授权范围内安装或更新 Helper。对于同时带有 `business_input=not_sent` 的 `helper_home_unavailable` 或 `helper_shell_required`，请先修复目录或 Shell。在这些前置条件修复后，使用原 task/step/job ID 和相同参数显式继续。后续查询失败只影响该次观察。`job_id_conflict` 表示旧作业归属于另一请求，先核对冲突，再为确属新的工作创建新步骤和作业 ID。

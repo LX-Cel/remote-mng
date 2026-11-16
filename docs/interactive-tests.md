@@ -83,7 +83,7 @@ rmg --json test status RUN_ID --wait --wait-timeout 30
 | 124 | 本地等待期限到达，测试没有因此取消 |
 | 130 | 本地观察被中断，远端结束状态没有因此确定 |
 
-`test list --target TARGET` 可以找回近期运行；`test get` 是 `test status` 的同义入口。`test logs --stream events` 查询事件流。每条日志流独立保存 `next_offset`，不要用字符数计算字节游标。
+`test list --target TARGET` 支持全历史筛选。加 `--query` 按编号、请求编号、设备、测试名或本地日期搜索，加 `--state attention` 筛出待处理记录。返回 `next_cursor` 时，用相同筛选和 `--cursor N` 继续；`test get` 是 `test status` 的同义入口。`test logs --stream events` 查询事件流。每条日志流独立保存 `next_offset`，不要用字符数计算字节游标。
 
 ## 结果、控制权和故障恢复
 

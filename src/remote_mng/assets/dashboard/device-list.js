@@ -1,8 +1,6 @@
 "use strict";
 
-window.rmgDeviceRow = function ({item, observation, node, button, openDetails, buildDetails, test, terminal, files, repair}) {
-  const labels = {never_connected: "待首次连接", online: "可连接", file_only: "仅文件入口可连接", unreachable: "连接不可达",
-    auth_required: "需要登录凭据", trust_required: "需要核对身份", stale: "确认已过期", unknown: "状态待确认"};
+window.rmgDeviceRow = function ({item, observation, node, button, openDetails, buildDetails, test, terminal, files, repair, ownedTest}) {
   const root = node("article", null, "device-row");
   root.dataset.deviceName = item.name;
   const line = node("div", null, "device-summary");
@@ -18,6 +16,11 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
   identity.append(node("span", [protocol, endpoint, ...platform].join(" · "), "device-endpoint"));
   const state = node("span", null, "device-state");
   const warnings = node("div", null, "device-warnings");
+  const owned = button("查看占用测试", () => {
+    const id = lastReport?.collection_deferred?.runs?.[0];
+    if (id) ownedTest(id);
+  }, "quiet");
+  owned.hidden = true;
   const time = node("time");
   const sessions = node("span"), logins = node("span");
   function cell(label, ...content) {
@@ -33,7 +36,7 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
   }, "device-primary");
   const secondary = button("传文件", () => action === "file" ? test() : files());
   actions.append(main, secondary);
-  line.append(identity, cell("连接状态", state, warnings), cell("最近确认", time),
+  line.append(identity, cell("连接状态", state, warnings, owned), cell("最近确认", time),
     cell("本工具终端", sessions), cell("系统登录记录", logins), actions);
   const details = node("div", null, "device-details");
   details.id = "device-details-" + encodeURIComponent(item.name);
@@ -56,8 +59,8 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
   function update(summary, testing) {
     const currentState = summary?.state || "unknown";
     lastReport = summary;
-    state.textContent = labels[currentState] || labels.unknown;
-    state.className = "device-state " + (currentState === "online" || currentState === "file_only" ? "ok" : summary?.needs_attention ? "warn" : "neutral");
+    state.textContent = summary?.state_label || "状态待确认";
+    state.className = "device-state " + (summary?.needs_attention ? "warn" : currentState === "online" || currentState === "file_only" ? "ok" : "neutral");
     const confirmed = summary?.last_confirmed_at;
     if (Number.isFinite(confirmed)) {
       const date = new Date(confirmed * 1000);
@@ -70,10 +73,12 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
     logins.textContent = Number.isInteger(summary?.system_logins) ? summary.system_logins + " 条" : "—";
     logins.title = Number.isInteger(summary?.system_logins) ? "设备当前提供的系统登录记录" : "尚无有效的系统登录记录数据";
     const alerts = (summary?.alerts || []).filter(a => ["cpu", "memory"].includes(a.metric) && Number.isFinite(a.percent));
-    warnings.textContent = alerts.map(a => (a.metric === "cpu" ? "CPU " : "内存 ") + Math.round(a.percent) + "%").join(" · ");
-    warnings.hidden = alerts.length === 0;
-    action = currentState === "file_only" ? "file" : currentState === "auth_required" || currentState === "trust_required" ? "repair" :
-      currentState === "online" || (summary?.enrolled && ["stale", "unknown"].includes(currentState)) ? "terminal" : "test";
+    const notes = alerts.map(a => (a.metric === "cpu" ? "CPU " : "内存 ") + Math.round(a.percent) + "%");
+    if (summary?.collection_deferred?.reason === "test_resource_busy") notes.unshift("测试占用，采集暂缓");
+    owned.hidden = !summary?.collection_deferred?.runs?.length;
+    warnings.textContent = notes.join(" · ");
+    warnings.hidden = notes.length === 0;
+    action = summary?.primary_action || "test";
     main.textContent = action === "file" ? "传文件" : action === "repair" ? "处理异常" : action === "terminal" ? "打开终端" : testing ? "正在连接…" : "测试连接";
     if (!main.getAttribute("aria-busy")) main.disabled = Boolean(testing && action === "test");
     secondary.textContent = action === "file" ? "测试连接" : "传文件";

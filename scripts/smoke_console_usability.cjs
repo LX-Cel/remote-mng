@@ -1,5 +1,8 @@
 "use strict";
 
+const observeFailure = require("./browser/failure-evidence.cjs");
+let writeFailure;
+
 /**
  * Real-browser regression for the developer console, against a fresh daemon.
  *
@@ -299,6 +302,7 @@ async function main() {
   check(path.resolve(state.paths.home) === path.resolve(expectedHome), "The daemon home does not match RMG_SMOKE_HOME");
   check(state.targets.length === 0 && state.operation_templates.length === 0 && state.credentials.length === 0, "The smoke home must have no devices, operations, or credentials");
   homeVerified = true;
+  writeFailure = observeFailure(page, "usability");
   const overview = await api("overview");
   check(!overview.tasks?.length && !overview.sessions?.length && !overview.operations?.length, "The smoke home must have no previous activity");
   stage = "stable workspace headers";
@@ -562,7 +566,7 @@ async function main() {
 (async () => {
   let error;
   try { await main(); }
-  catch (caught) { error = caught; }
+  catch (caught) { error = caught; await writeFailure?.(); }
   try {
     await removeCreatedResources();
     if (homeVerified) {

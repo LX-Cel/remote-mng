@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import time
 
+STATE_LABELS = {"never_connected": "待首次连接", "online": "可连接", "file_only": "仅文件入口可连接",
+                "unreachable": "连接不可达", "auth_required": "需要登录凭据", "trust_required": "需要核对身份",
+                "stale": "确认已过期", "unknown": "状态待确认"}
+
 
 class ConnectionEvidence:
     def __init__(self, manager):
@@ -53,6 +57,14 @@ class ConnectionEvidence:
         return {channel: (fingerprint, confirmed, revision) for channel, fingerprint, confirmed, revision in self.db.execute(
             "SELECT channel,fingerprint,confirmed,rowid FROM monitor_connections WHERE generation=?", (generation,))}
 
+    def all_routes(self):
+        routes = {}
+        for gen, channel, fingerprint, confirmed, revision in self.db.execute("""
+                SELECT c.generation,c.channel,c.fingerprint,c.confirmed,c.rowid FROM monitor_connections c
+                JOIN target_generations g ON g.generation=c.generation WHERE g.present=1"""):
+            routes.setdefault(gen, {})[channel] = (fingerprint, confirmed, revision)
+        return routes
+
     def monitored_targets(self):
         return self.db.execute("""SELECT g.name,g.generation FROM target_generations g
             WHERE g.present=1 AND (EXISTS (SELECT 1 FROM monitor_connections c WHERE c.generation=g.generation)
@@ -71,27 +83,42 @@ def preferred_channel(binding, routes):
     return None
 
 
-def summary(binding, record, routes, local_sessions):
-    # Never borrow a file server's successful login to claim the terminal works.
-    channel = preferred_channel(binding, routes)
+def channel_status(channel, binding, record, routes, now):
     fingerprint, confirmed, revision = routes.get(channel, (None, None, None))
     if fingerprint != binding["target_config_fingerprint"]:
         confirmed = None
-    snapshot = record["snapshot"]
-    if snapshot.get("binding") != binding or snapshot.get("channel", "terminal") != (channel or "terminal"):
+    snapshot = record.get("route_observations", {}).get(channel, record["snapshot"])
+    if snapshot.get("binding") != binding or snapshot.get("channel", "terminal") != channel:
         snapshot = {}
     max_age = max(30, 2 * record["settings"]["interval"])
-    now = time.time()
-    state = "never_connected" if not routes else "unknown"
+    state = "unknown" if channel in routes else "never_connected"
     if confirmed is not None:
-        state = ("file_only" if channel == "file" else "online") if now - confirmed <= max_age else "stale"
+        state = "online" if now - confirmed <= max_age else "stale"
+    error = None
     if snapshot.get("error"):
         current_error = (snapshot["connection_revision"] == revision if "connection_revision" in snapshot
                          else snapshot.get("started_at", snapshot["observed_at"]) >= (confirmed or 0))
         if current_error:
             state = snapshot["state"] if snapshot["state"] in ("unreachable", "auth_required", "trust_required") else "unknown"
+            error = snapshot["error"]
+    return {"state": state, "last_confirmed_at": confirmed, "observed_at": snapshot.get("observed_at"), "error": error}
+
+
+def summary(binding, record, routes, local_sessions):
+    now = time.time()
+    channels = {key: channel_status(key, binding, record, routes, now) for key in ("terminal", "file")}
+    available = next((key for key in channels if channels[key]["state"] == "online"), None)
+    channel = available or preferred_channel(binding, routes)
+    snapshot = record["snapshot"]
+    if not channel and snapshot.get("binding") == binding and snapshot.get("error"):
+        channel = snapshot.get("channel", "terminal")
+    selected = channels[channel or "terminal"]
+    state = "file_only" if available == "file" else selected["state"]
+    confirmed = selected["last_confirmed_at"]
+    max_age = max(30, 2 * record["settings"]["interval"])
     good = record.get("last_good", {})
-    usable = (state == "online" and good.get("binding") == binding and not snapshot.get("metrics_unavailable")
+    terminal = record.get("route_observations", {}).get("terminal", snapshot if snapshot.get("channel", "terminal") == "terminal" else {})
+    usable = (state == "online" and good.get("binding") == binding and not terminal.get("metrics_unavailable")
               and now - good.get("observed_at", 0) <= max_age)
     sessions = good.get("sessions", {}).get("count") if usable else None
     alerts = []
@@ -100,6 +127,17 @@ def summary(binding, record, routes, local_sessions):
             percent = good.get("metrics", {}).get(metric + "_percent")
             if percent is not None and percent >= 90:
                 alerts.append({"metric": metric, "percent": percent})
-    return {"state": state, "enrolled": bool(routes), "channel": channel, "last_confirmed_at": confirmed,
+    attention = any(route["state"] in ("unreachable", "auth_required", "trust_required", "stale", "unknown")
+                    for route in channels.values())
+    label = STATE_LABELS[state]
+    if all(channels[key]["state"] != "never_connected" for key in channels):
+        label = " · ".join(name + ("可用" if channels[key]["state"] == "online" else STATE_LABELS[channels[key]["state"]])
+                           for key, name in (("terminal", "终端"), ("file", "传包")))
+    primary = ("file" if state == "file_only" else "repair" if state in ("auth_required", "trust_required")
+               else "terminal" if state == "online" or routes and state in ("stale", "unknown") else "test")
+    return {"state": state, "enrolled": bool(routes), "channel": channel, "channels": channels,
+            "state_label": label, "primary_action": primary,
+            "collection_deferred": record.get("deferred") if record.get("deferred", {}).get("binding") == binding else None,
+            "last_confirmed_at": confirmed,
             "local_sessions": local_sessions, "system_logins": sessions, "alerts": alerts,
-            "needs_attention": state in ("unreachable", "auth_required", "trust_required", "stale", "unknown") or bool(alerts)}
+            "needs_attention": attention or bool(alerts)}

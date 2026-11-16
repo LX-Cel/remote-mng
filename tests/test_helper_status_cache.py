@@ -36,13 +36,26 @@ def headers(client):
     return {"Authorization": "Bearer " + TOKEN, "Origin": str(client.make_url("/")).rstrip("/")}
 
 
-async def storage(client):
+async def reviewed_target(client):
     response = await client.get("/ui/api/overview", headers=headers(client))
     assert response.status == 200, await response.text()
-    return (await response.json())["result"]["targets"][0]["storage"]
+    return (await response.json())["result"]["targets"][0]
 
 
-async def test_failed_storage_check_replaces_previous_success_in_overview(helper_console):
+async def observations(client, target):
+    return await client.get("/ui/api/targets/lab/observations", headers=headers(client),
+                            params={"generation": target["target_generation"], "fingerprint": target["target_config_fingerprint"]})
+
+
+async def storage(client):
+    row = await reviewed_target(client)
+    assert set(row["storage"] or {}) <= {"state", "checked_at"}
+    response = await observations(client, row)
+    assert response.status == 200, await response.text()
+    return (await response.json())["result"]["storage"]
+
+
+async def test_failed_storage_check_replaces_previous_success_in_local_details(helper_console):
     client, _, health = helper_console
     assert (await client.post("/ui/api/targets/lab/health", headers=headers(client), json={})).status == 200
     first = await storage(client)
@@ -51,6 +64,7 @@ async def test_failed_storage_check_replaces_previous_success_in_overview(helper
     response = await client.post("/ui/api/targets/lab/health", headers=headers(client), json={})
     assert response.status == 400
     current = await storage(client)
+    assert health.await_count == 2
     assert current.get("error", {}).get("code") == "helper_not_installed", current
     assert current["available"] is False
     assert current["checked_at"] >= first["checked_at"]
@@ -122,12 +136,15 @@ async def test_inspection_is_bound_and_invalidated_with_helper_configuration(hel
     terminal = AsyncMock(conn=None, diagnostic=None, login_tail="CTP> ")
     monkeypatch.setattr("remote_mng.transports.open_terminal", AsyncMock(return_value=terminal))
     report = await inspect_target(manager, "lab")
-    response = await client.get("/ui/api/overview", headers=headers(client))
-    target = (await response.json())["result"]["targets"][0]
-    assert target["inspection"]["target_generation"] == target["target_generation"] == report["target_generation"]
+    target = await reviewed_target(client)
+    assert target["details_available"] and "checks" not in target["inspection"]
+    detail = (await (await observations(client, target)).json())["result"]
+    assert detail["inspection"]["target_generation"] == target["target_generation"] == report["target_generation"]
+    assert detail["inspection"]["checks"]
     config = manager.config.read()["targets"]["lab"]
     config["helper_dir"] = "/opt/new-helper"
     manager.config.put("lab", config)
+    assert (await (await observations(client, target)).json())["error"]["code"] == "target_binding_changed"
     response = await client.get("/ui/api/overview", headers=headers(client))
     assert (await response.json())["result"]["targets"][0]["inspection"] is None
 

@@ -87,18 +87,20 @@ async def install(archive, sha256, *, home=None, install_dir=None, claude_dir=No
         lock.acquire()
     except Timeout:
         raise RemoteError("update_busy", "Another installation or update is already running") from None
+    work = None
     try:
         for path in directory.glob("update-*.json"):
             active = updates._record_status(home, path.stem.removeprefix("update-"))
             if active["state"] not in updates.TERMINAL:
                 raise RemoteError("update_busy", "An existing update is still running; inspect it before starting another.", {"id": active["id"]})
         update_id = uuid.uuid4().hex
-        work = directory / f"work-{update_id}"
-        dist._safe_path(work)
-        work.mkdir(mode=0o700)
         archive = Path(archive).expanduser().absolute()
-        if dist._digest(archive) != sha256.lower():
+        if await asyncio.to_thread(dist._digest, archive) != sha256.lower():
             raise RemoteError("artifact_checksum_mismatch", "Package checksum mismatch; the existing installation was retained")
+        stage = directory / f"work-{update_id}"
+        dist._safe_path(stage)
+        stage.mkdir(mode=0o700)
+        work = stage
         cached = work / f"remote-mng-{tag[1:]}.zip"
         await asyncio.to_thread(shutil.copyfile, archive, cached)
         candidate = work / "updater"
@@ -212,4 +214,11 @@ async def install(archive, sha256, *, home=None, install_dir=None, claude_dir=No
                     actual_version = None
         return _response(result, reported_root, actual_version, "updated")
     finally:
-        lock.release()
+        try:
+            # Only a published journal can depend on this call's private staging
+            # directory. Failed preflight and unchanged installs never publish one.
+            if work is not None and not (directory / f"update-{update_id}.json").exists():
+                dist._safe_path(work)
+                await asyncio.to_thread(shutil.rmtree, work)
+        finally:
+            lock.release()
