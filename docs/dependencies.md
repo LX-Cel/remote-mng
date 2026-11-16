@@ -2,7 +2,7 @@
 
 ## 当前版本的审计与追溯
 
-运行 `uv sync --frozen --group bundle` 安装锁定依赖，再用 `uv run --frozen --group bundle pip-audit --skip-editable` 核对运行、测试和打包工具。每周在 Windows 与 Ubuntu 分别审计，报告保留七天。每次发布的 `validation-Windows` 和 `validation-Linux` 记录工具版本、包版本、提交和锁文件摘要，同一工作流也保存监测和其他发行验收结果。
+运行 `uv sync --frozen --group bundle` 安装锁定依赖，再用 `uv run --frozen --group bundle pip-audit --skip-editable` 核对运行、测试和打包工具。每周在 Windows 与 Ubuntu 分别审计，报告保留七天。每次发布的双平台工作流日志在 `RMG_BUILD_ENVIRONMENT` 行记录工具版本、包版本、提交、锁文件和各项验收报告的 SHA-256。Actions 文件存储可用时，`validation-Windows` 和 `validation-Linux` 额外保留完整报告七天。两个平台通过后，发布任务对照构建任务输出的 SHA-256，逐项核对本次运行的临时包并上传，随后清理交接缓存。
 
 托管 Windows 验收会记录系统拒绝创建独立更新进程的结果。可在具备正常进程创建能力的专用 Windows 验收机运行 `uv run --frozen python scripts/smoke_published_windows_worker.py`，使用只读 GitHub 登录核验最近两版发行包，完整运行升级和回退。在仓库变量 `RMG_WINDOWS_ACCEPTANCE_RUNNER` 配置该机的专用 runner 标签后，每月自动运行；只有独立更新和回退均成功才通过。
 

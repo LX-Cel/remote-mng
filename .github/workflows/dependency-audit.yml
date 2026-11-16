@@ -23,8 +23,12 @@ jobs:
       - run: python -m pip install uv==0.13.8
       - run: uv sync --frozen --group bundle
       - run: uv run --frozen --group bundle pip-audit --skip-editable --progress-spinner off --format json --output dependency-audit.json
+      - name: Record the advisory IDs and evaluated versions
+        if: always()
+        run: python -c "import json; from pathlib import Path; p=Path('dependency-audit.json'); deps=json.loads(p.read_text(encoding='utf-8'))['dependencies']; print(json.dumps({item['name'] + '==' + item.get('version','editable'):[v['id'] for v in item.get('vulns',[])] for item in deps}, sort_keys=True))"
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dependency-audit-${{ runner.os }}
           retention-days: 7

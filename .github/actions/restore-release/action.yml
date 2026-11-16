@@ -1,0 +1,36 @@
+name: Restore validated release packages
+description: Check each archive against the digest produced by its successful native build
+inputs:
+  linux-digest:
+    description: SHA-256 from the Linux job
+    required: true
+  windows-digest:
+    description: SHA-256 from the Windows job
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Retrieve Linux packages
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: dist/handoff/linux/packages.zip
+        key: rmg-handoff-${{ github.run_id }}-Linux-${{ inputs.linux-digest }}
+        enableCrossOsArchive: true
+        fail-on-cache-miss: true
+    - name: Retrieve Windows packages
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: dist/handoff/windows/packages.zip
+        key: rmg-handoff-${{ github.run_id }}-Windows-${{ inputs.windows-digest }}
+        enableCrossOsArchive: true
+        fail-on-cache-miss: true
+    - name: Verify Linux release files
+      shell: bash
+      env:
+        EXPECTED_DIGEST: ${{ inputs.linux-digest }}
+      run: python scripts/release_handoff.py verify --platform linux
+    - name: Verify Windows release files
+      shell: bash
+      env:
+        EXPECTED_DIGEST: ${{ inputs.windows-digest }}
+      run: python scripts/release_handoff.py verify --platform windows

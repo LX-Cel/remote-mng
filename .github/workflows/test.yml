@@ -50,10 +50,18 @@ jobs:
       - run: scripts/browser/node_modules/.bin/playwright install --with-deps chromium
       - run: uv run --frozen python scripts/smoke_browser_ci.py
       - if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: evidence
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: chromium-failure-evidence
           path: .test-state/browser-evidence/
           retention-days: 7
           if-no-files-found: ignore
           include-hidden-files: true
+      - name: Retain browser failure evidence when artifact storage is unavailable
+        if: failure() && steps.evidence.outcome == 'failure'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: chromium-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .test-state/browser-evidence/

@@ -1271,6 +1271,9 @@ async def attach(client: Client, session_id: str, *, force: bool = False,
                         await client.call("session.resize", {"id": session_id, "control_token": token, "cols": size[0], "rows": size[1]})
                     last_size = size
                 output = await client.call("session.read", {"id": session_id, "offset": offset, "limit": 65536})
+                if output.get("gap") and output["offset"] > offset:
+                    print(f"\r\nTerminal output gap from byte {offset} to {output['offset']}. "
+                          f"Resuming at byte {output['offset']}.\r", file=sys.stderr, flush=True)
                 if output.get("data"):
                     sys.stdout.write(output["data"])
                     sys.stdout.flush()

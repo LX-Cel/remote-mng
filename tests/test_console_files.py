@@ -135,6 +135,42 @@ async def test_stale_revision_does_not_transmit(files_ui):
     assert unbound["request_id"] == params["request_id"] and unbound["operation_id"] is None
 
 
+@pytest.mark.parametrize("direction", ["upload", "download"])
+async def test_same_name_replacement_after_review_cannot_receive_transfer(files_ui, direction):
+    client, manager, calls = files_ui
+    config = manager.config.read()["targets"]["lab"]
+    # Normalize the empty monitoring/settings sections created by target cleanup.
+    manager.config.remove("lab")
+    manager.config.put("lab", config)
+    binding = manager.target_check_binding("lab")
+    params = intent(manager, direction=direction, **{"expected_" + k: v for k, v in binding.items()})
+    manager.config.remove("lab")
+    manager.config.put("lab", config)
+    current = manager.target_check_binding("lab")
+    assert current["target_generation"] != binding["target_generation"]
+    assert manager.config._revision(manager.config.read()) == params["expected_revision"]
+    if direction == "upload":
+        # The browser can finish staging after the reviewed device has been replaced.
+        params["upload_id"] = (await (await stage(files_ui)).json())["result"]["upload_id"]
+    response = await post(files_ui, "transfers", params)
+    assert response.status == 400 and (await response.json())["error"]["code"] == "target_binding_changed"
+    url = "/ui/api/files/requests/" + params["request_id"]
+    historical = (await (await client.get(url, headers=headers(client))).json())["result"]
+    assert historical["state"] == "failed" and historical["operation_id"] is None and not calls
+
+    fresh = {**params, "request_id": "confirmed-replacement", **{"expected_" + k: v for k, v in current.items()}}
+    accepted = await post(files_ui, "transfers", fresh)
+    assert accepted.status == 200
+    original = (await accepted.json())["result"]["operation_id"]
+    await finished(files_ui, original)
+    manager.config.remove("lab")
+    manager.config.put("lab", config)
+    recovered = await client.get("/ui/api/files/requests/confirmed-replacement", headers=headers(client))
+    assert (await recovered.json())["result"]["operation_id"] == original
+    duplicate = await post(files_ui, "transfers", fresh)
+    assert (await duplicate.json())["result"]["operation_id"] == original and len(calls) == 1
+
+
 async def test_history_includes_unknown_request_before_operation_id_was_attached(files_ui):
     client, manager, calls = files_ui
     params = intent(manager)
@@ -151,6 +187,8 @@ async def test_history_includes_unknown_request_before_operation_id_was_attached
     {"local_path": "/etc/passwd"}, {"direction": "erase"}, {"remote_path": "relative.txt"},
     {"remote_path": "/tmp/../secrets"}, {"remote_path": "/tmp/a\ncommand"}, {"overwrite": "yes"},
     {"protocol": "telnet"}, {"expected_revision": None}, {"upload_id": "../../secrets"},
+    {"expected_target_generation": "generation"}, {"expected_target_config_fingerprint": "fingerprint"},
+    {"expected_target_generation": None, "expected_target_config_fingerprint": None},
 ])
 async def test_invalid_intents_never_reach_shared_transfer(files_ui, change):
     _, manager, calls = files_ui

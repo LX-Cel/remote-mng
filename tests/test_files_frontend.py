@@ -33,8 +33,8 @@ const elements=new Map(),page=new Element('div');page.hidden=true;
 const document={handlers:{},body:new Element('body'),getElementById(id){if(!elements.has(id))elements.set(id,new Element(['files-target','files-protocol'].includes(id)?'select':'div',id));return elements.get(id);},createElement(tag){return new Element(tag);},querySelector(){return page;},addEventListener(name,fn){(this.handlers[name]||=[]).push(fn);},async emit(name,detail){for(const fn of this.handlers[name]||[])await fn({type:name,detail});}};
 const $=id=>document.getElementById(id),calls=[],uploads=[],downloads=[],saves=[],confirmations=[],ticks=[],memory=new Map();
 let authenticated=true,confirmValue=true,customApi=null,customUpload=null,admin={revision:'r1',targets:[
- {name:'lab',config:{protocol:'ssh'},file_endpoint:{available:true,protocol:'ssh',host:'lab.test',port:22}},
- {name:'other',config:{protocol:'telnet',transfer:{host:'transfer.local'}},file_endpoint:{available:true,protocol:'ssh',host:'transfer.local',port:22}}
+ {name:'lab',target_generation:'lab-generation',target_config_fingerprint:'lab-config',config:{protocol:'ssh'},file_endpoint:{available:true,protocol:'ssh',host:'lab.test',port:22}},
+ {name:'other',target_generation:'other-generation',target_config_fingerprint:'other-config',config:{protocol:'telnet',transfer:{host:'transfer.local'}},file_endpoint:{available:true,protocol:'ssh',host:'transfer.local',port:22}}
 ]},records=[];
 const listing={path:'/tmp',parent:'/',entries:[{name:'output',path:'/tmp/output',kind:'directory',size:0,modified:1},{name:'log.txt',path:'/tmp/log.txt',kind:'file',size:12,modified:1},{name:'link',path:'/tmp/link',kind:'symlink'}],truncated:false};
 async function api(path,method='GET',body={}){
@@ -73,7 +73,7 @@ def test_open_refresh_and_device_selection_do_not_connect_or_transfer():
 def test_file_channel_names_ssh_account_and_never_inherits_telnet_root_permission():
     run_node(r"""
 (async()=>{
- admin.targets=[{name:'lab',config:{protocol:'telnet',username:'root',host:'bmc.test',transfer:{host:'bmc.test',username:'Administrator'}},
+ admin.targets=[{...admin.targets[0],name:'lab',config:{protocol:'telnet',username:'root',host:'bmc.test',transfer:{host:'bmc.test',username:'Administrator'}},
    file_endpoint:{available:true,protocol:'ssh',host:'bmc.test',port:22,username:'Administrator'}}];
  await load();await choose();
  assert.equal($('files-path').value,'/tmp');
@@ -88,7 +88,7 @@ def test_file_channel_names_ssh_account_and_never_inherits_telnet_root_permissio
 
 def test_menu_transfer_confirmation_displays_resolved_file_route():
     run_node(r"""
-(async()=>{admin.targets=[{name:'lab',config:{protocol:'ssh',host:'menu',port:2222,login_steps:[{expect:'menu'}],
+(async()=>{admin.targets=[{...admin.targets[0],name:'lab',config:{protocol:'ssh',host:'menu',port:2222,login_steps:[{expect:'menu'}],
 transfer:{host:'files'}},file_endpoint:{available:true,host:'files',port:22,username:'uploader'}}];
 await load();await choose();await selectFile();confirmValue=false;await submitUpload();
 assert(confirmations[0].message.includes('uploader（配置值） · files:22'));assert(!confirmations[0].message.includes(':2222'));
@@ -188,6 +188,29 @@ def test_changed_target_during_staging_never_dispatches_old_intent():
     run_node(r"""
 (async()=>{await load();await choose();await selectFile();let reply;customUpload=()=>new Promise(r=>reply=r);await $('files-upload-form').fire('submit');await flush();await choose('other');reply({upload_id:'old-file'});await flush();assert(!calls.some(c=>c.path==='files/transfers'&&c.method==='POST'));})().catch(e=>{console.error(e);process.exitCode=1});
 """)
+
+
+@pytest.mark.parametrize("phase", ["confirmation", "staging"])
+def test_same_name_same_revision_replacement_invalidates_browser_confirmation(phase):
+    run_node(r"""
+(async()=>{
+  await load(); await choose(); await selectFile();
+  let release;
+  if (PHASE === 'confirmation') confirmValue = () => new Promise(resolve => release = resolve);
+  else customUpload = () => new Promise(resolve => release = resolve);
+  await $('files-upload-form').fire('submit'); await flush(); assert(release);
+  admin = {...admin, targets: [{...admin.targets[0], target_generation: 'replacement'}, admin.targets[1]]};
+  await $('files-refresh').click(); await flush();
+  release(PHASE === 'confirmation' ? true : {upload_id:'stage-1'}); await flush();
+  assert(!calls.some(c=>c.path==='files/transfers'&&c.method==='POST'));
+  assert.equal(uploads.length, PHASE === 'confirmation' ? 0 : 1);
+  confirmValue = true; customUpload = null;
+  await submitUpload();
+  const request = calls.find(c=>c.path==='files/transfers'&&c.method==='POST');
+  assert.equal(request.body.expected_target_generation,'replacement');
+  assert.equal(request.body.expected_target_config_fingerprint,'lab-config');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""".replace("PHASE", json.dumps(phase)))
 
 
 def test_lock_and_draft_navigation_boundary():

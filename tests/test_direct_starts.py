@@ -234,10 +234,14 @@ async def test_mcp_exposes_shared_request_ids_and_read_only_lookups(fake_client)
     assert fake_client.calls[-1] == ("operation.request.get", {"request_id": "original"})
 
 
-async def test_attach_drains_closed_session_to_the_end_of_the_utf8_snapshot(manager, monkeypatch, capsys):
+@pytest.mark.parametrize("rotated", [False, True])
+async def test_attach_drains_closed_session_to_the_end_of_the_utf8_snapshot(manager, monkeypatch, capsys, rotated):
     record = manager.new_operation("session", "lab")
     content = "A" * 65535 + "结束" * 16000 + "\nEND\n"
-    manager.store.append(record["id"], content)
+    encoded_size = len(content.encode())
+    monkeypatch.setenv("RMG_MAX_LOG_BYTES", str(2 * encoded_size))
+    prefix = "x" * (encoded_size + 1) if rotated else ""
+    manager.store.append(record["id"], prefix + content)
     manager.store.update(record["id"], state="disconnected")
     offsets = []
 
@@ -252,4 +256,8 @@ async def test_attach_drains_closed_session_to_the_end_of_the_utf8_snapshot(mana
 
     monkeypatch.setattr(cli, "_TerminalInput", lambda _: nullcontext())
     await cli.attach(Attached(), record["id"])
-    assert capsys.readouterr().out == content and len(offsets) >= 3 and offsets[1] == 65535
+    displayed = capsys.readouterr()
+    assert displayed.out == content and len(offsets) >= 3 and offsets[1] == len(prefix) + 65535
+    assert displayed.err.count("Terminal output gap") == int(rotated)
+    if rotated:
+        assert f"Resuming at byte {len(prefix)}" in displayed.err

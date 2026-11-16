@@ -18,8 +18,11 @@ def main():
             "uv": subprocess.check_output(["uv", "--version"], text=True).strip(),
             "lock_sha256": hashlib.sha256(Path("uv.lock").read_bytes()).hexdigest(),
             "packages": dict(sorted((d.metadata["Name"], d.version) for d in metadata.distributions()))}
+    info["reports"] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                       for p in sorted(directory.glob("*smoke-result.json"))}
     (directory / "build-environment.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({key: info[key] for key in ("version", "commit", "platform", "uv", "lock_sha256")}))
+    # The workflow log remains available if the account has exhausted its artifact quota.
+    print("RMG_BUILD_ENVIRONMENT " + json.dumps(info, sort_keys=True))
 
 
 if __name__ == "__main__":

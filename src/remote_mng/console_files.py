@@ -32,7 +32,7 @@ _CACHE_KIND = "console_file_cache"
 _REQUEST_KIND = "console_file_request"
 _OPAQUE = re.compile(r"[a-f0-9]{32}")
 _FIELDS = {"request_id", "target", "direction", "remote_path", "upload_id", "overwrite",
-           "protocol", "expected_revision"}
+           "protocol", "expected_revision", "expected_target_generation", "expected_target_config_fingerprint"}
 
 
 def _remote_path(value):
@@ -467,6 +467,11 @@ class ConsoleFiles:
         normalized = {"request_id": request_id, "target": target, "direction": params["direction"],
                       "remote_path": _remote_path(params.get("remote_path")), "protocol": params.get("protocol", "sftp"),
                       "overwrite": params.get("overwrite", False), "expected_revision": revision}
+        binding_fields = ("expected_target_generation", "expected_target_config_fingerprint")
+        if any(key in params for key in binding_fields):
+            if not all(isinstance(params.get(key), str) and 0 < len(params[key]) <= 128 for key in binding_fields):
+                raise RemoteError("invalid_params", "请同时提供确认时的设备代次和配置指纹")
+            normalized.update({key: params[key] for key in binding_fields})
         if params["direction"] == "upload":
             upload_id = params.get("upload_id")
             if not isinstance(upload_id, str) or not _OPAQUE.fullmatch(upload_id):
@@ -496,7 +501,10 @@ class ConsoleFiles:
                 # Persist intent before the network operation. A process exit
                 # before its operation ID is attached leaves an unknown request;
                 # observing that identity can never start another transfer.
-                self.store.put(record)
+                if "expected_target_generation" in params:
+                    record.update(target_generation=params["expected_target_generation"],
+                                  target_config_fingerprint=params["expected_target_config_fingerprint"])
+                record = self.store.put(record)
                 task = self.manager.launch(self.begin(record))
                 self.requests[record["id"]] = task
                 def finished(completed):
@@ -514,6 +522,11 @@ class ConsoleFiles:
             with self.manager.config.lock:
                 if self.revision() != request["expected_revision"]:
                     raise RemoteError("config_conflict", "设备配置已改变，请刷新并重新确认，未发起传输")
+                if "expected_target_generation" in request:
+                    self.manager.target_check_binding(request["target"], request["expected_target_generation"],
+                                                      request["expected_target_config_fingerprint"])
+                elif request.get("target_generation"):
+                    self.manager.lifecycle.require(request["target"], request["target_generation"])
                 self.manager.config.target(request["target"], "transfer")
                 if request["direction"] == "upload":
                     cache = self.cached(cache_id)

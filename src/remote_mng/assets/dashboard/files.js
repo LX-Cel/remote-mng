@@ -29,6 +29,7 @@
     item.className = 'notice' + (bad ? ' bad' : '');
   }
   function errorText(error) {
+    if (error.code === 'target_binding_changed') return '设备身份已改变，请刷新并重新确认文件通道和路径。';
     const hints = {revision_conflict: '设备配置已经变化。已刷新配置，请重新核对设备和路径后提交。', config_conflict: '设备配置已经变化。请刷新并重新核对设备和路径。', unknown_target: '这台设备已被删除。请重新选择设备。', credential_missing: '登录信息已失效，请到设备页补填密码。', host_key_untrusted: '请先在设备页核对并保存 SSH 主机指纹。', already_exists: '远端已有同名文件。需要替换时，明确勾选“允许覆盖”后再次确认。', file_too_large: '文件超过网页单文件 512 MiB 的上限。', cache_full: '本机文件暂存空间不足。请先清理已完成的暂存，或释放磁盘空间。', transfer_endpoint_required: '请在设备配置中设置独立 SSH 传包通道。', unsupported: '此操作需要 SSH 文件通道；目录浏览需要 SFTP。可检查设备配置，或使用 SCP 直接填写文件路径。'};
     if (error.code === 'file_cache_full') return hints.cache_full;
     if (error.code === 'file_cache_expired') return '本机暂存已清理或过期，请重新选择上传文件，或重新确认下载。';
@@ -227,7 +228,14 @@
       if (!dashboard.hasToken() || path !== historyPath()) return;
       const next = initial || (history.config_revision === revision ? admin : await dashboard.api('admin'));
       if (!dashboard.hasToken() || path !== historyPath()) return;
-      if (revision && next.revision !== revision && selectedTarget) { generation += 1; browseGeneration += 1; browsing = false; clearListing('设备配置已更新，请重新核对设备并浏览目录。'); notice('设备配置已更新，请重新核对当前文件通道和路径；未自动发起传输。', true); }
+      const current = admin.targets.find(item => item.name === selectedTarget);
+      const replacement = next.targets.find(item => item.name === selectedTarget);
+      if (revision && selectedTarget && (next.revision !== revision || current?.target_generation !== replacement?.target_generation ||
+          current?.target_config_fingerprint !== replacement?.target_config_fingerprint)) {
+        generation += 1; browseGeneration += 1; browsing = false;
+        clearListing('设备配置已更新，请重新核对设备并浏览目录。');
+        notice('设备已变化，请重新核对当前文件通道和路径。', true);
+      }
       admin = next; revision = next.revision || history.config_revision; records = history.transfers || [];
       fillTargets(); targetNote(); renderHistory();
       nextCursor = history.next_cursor ?? null;
@@ -258,7 +266,7 @@
       throw new Error('未收到传输编号，请查询原请求。');
     } catch (error) {
       // Validation responses are definite rejections; uncertain transport failures keep the original ID.
-      if (['revision_conflict', 'config_conflict', 'invalid_params', 'invalid_path', 'unknown_target', 'upload_not_found', 'cache_full', 'file_cache_full', 'file_cache_expired', 'file_too_large'].includes(error.code)) { pending = null; if (error.code === 'file_cache_expired') staged = null; rememberPending(); }
+      if (['revision_conflict', 'config_conflict', 'target_binding_changed', 'target_not_found', 'invalid_params', 'invalid_path', 'unknown_target', 'upload_not_found', 'cache_full', 'file_cache_full', 'file_cache_expired', 'file_too_large'].includes(error.code)) { pending = null; if (error.code === 'file_cache_expired') staged = null; rememberPending(); }
       throw error;
     }
   }
@@ -266,17 +274,26 @@
     if (submitting || pending || !dashboard.hasToken()) return;
     const target = selectedTarget, context = generation, file = currentFile, expectedRevision = revision;
     try {
-      if (!admin.targets.find((item) => item.name === target)?.file_endpoint?.available) throw new Error('请选择已配置文件通道的设备。');
+      const reviewed = admin.targets.find(item => item.name === target);
+      if (!reviewed?.file_endpoint?.available) throw new Error('请选择已配置文件通道的设备。');
+      const {target_generation, target_config_fingerprint} = reviewed;
       pathValue(remotePath);
-      if (!expectedRevision) throw new Error('设备配置尚未读取，请先刷新记录。');
+      if (!expectedRevision || !target_generation || !target_config_fingerprint) throw new Error('设备身份尚未读取，请先刷新记录。');
+      const stillCurrent = () => {
+        const current = admin.targets.find(item => item.name === target);
+        return context === generation && selectedTarget === target && expectedRevision === revision && dashboard.hasToken() &&
+          current?.target_generation === target_generation && current?.target_config_fingerprint === target_config_fingerprint;
+      };
       if (direction === 'upload' && !file) throw new Error('请先选择一个本地文件。');
       const overwrite = direction === 'upload' && $('files-overwrite').checked;
       const protocol = $('files-protocol').value;
       submitting = true; controls(); renderHistory();
       const message = `${direction === 'upload' ? '上传到设备' : '从设备下载'}：${target}\n文件通道：${endpoint(target)}\n远端路径：${remotePath}${file && direction === 'upload' ? '\n本地文件：' + file.name + ' · ' + bytes(file.size) : ''}\n${overwrite ? '允许替换该路径的同名文件。' : direction === 'upload' ? '遇到同名文件会停止，不覆盖。' : '先取回到本机缓存，成功后再保存到电脑。'}${protocol === 'scp' ? '\n旧版 SCP 不提供 SHA-256 完整性校验。' : ''}`;
       if (!await dashboard.confirm(message, {title: overwrite ? '确认覆盖并上传' : direction === 'upload' ? '确认上传文件' : '确认下载文件', acceptLabel: overwrite ? '覆盖并上传' : direction === 'upload' ? '开始上传' : '开始下载'})) return;
-      if (context !== generation || selectedTarget !== target || expectedRevision !== revision || !dashboard.hasToken()) { notice('设备、路径或配置已变化，本次未提交。请核对后重新确认。', true); return; }
-      const body = {request_id: identifier(), target, direction, remote_path: remotePath, overwrite, protocol, expected_revision: expectedRevision};
+      if (!stillCurrent()) { notice('设备、路径或配置已变化，本次未提交。请核对后重新确认。', true); return; }
+      const body = {request_id: identifier(), target, direction, remote_path: remotePath, overwrite, protocol,
+        expected_revision: expectedRevision, expected_target_generation: target_generation,
+        expected_target_config_fingerprint: target_config_fingerprint};
       if (direction === 'upload') {
         $('files-staging').hidden = false; $('files-stage-progress').value = 0;
         $('files-stage-note').textContent = '正在将所选文件暂存到本机管理器；尚未发送到设备。';
@@ -285,7 +302,7 @@
           if (total) $('files-stage-progress').value = Math.min(100, loaded / total * 100);
           $('files-stage-note').textContent = `暂存到本机 · ${bytes(loaded)}${total ? ' / ' + bytes(total) : ''} · 尚未发送到设备`;
         });
-        if (context !== generation || selectedTarget !== target || expectedRevision !== revision || !dashboard.hasToken()) { notice('设备、路径或配置已变化，文件仅暂存到本机，未提交到设备。请核对后重新确认。', true); return; }
+        if (!stillCurrent()) { notice('设备、路径或配置已变化，文件仅暂存到本机，未提交到设备。请核对后重新确认。', true); return; }
         body.upload_id = staged.upload_id;
       }
       await startTransfer(body);
@@ -294,7 +311,7 @@
         if (direction === 'upload') { clearFile(); $('files-overwrite').checked = false; }
       }
       await refresh();
-    } catch (error) { notice(errorText(error) + (pending ? ' 请点击“查询原请求”，不要重复提交。' : ''), true); if (error.code === 'revision_conflict' || error.code === 'config_conflict') await refresh(); }
+    } catch (error) { notice(errorText(error) + (pending ? ' 请点击“查询原请求”，不要重复提交。' : ''), true); if (['revision_conflict', 'config_conflict', 'target_binding_changed', 'target_not_found'].includes(error.code)) await refresh(); }
     finally { submitting = false; $('files-staging').hidden = true; controls(); renderHistory(); }
   }
   const submitDownload = (path) => submit('download', path);
