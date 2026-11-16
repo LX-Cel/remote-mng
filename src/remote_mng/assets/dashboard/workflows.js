@@ -207,7 +207,7 @@
         if(pending[rec.id]===rid)remember(rec.id,null);
         if(live(token))viewRun(run.id,rec,run);
       } catch(error) {
-        if (["target_binding_changed","workflow_conflict","workflow_binding_required","invalid_workflow_package","invalid_workflow_step","invalid_workflow"].includes(error.code) && pending[rec.id]===rid) remember(rec.id,null);
+        if (["target_binding_changed","workflow_conflict","workflow_binding_required","workflow_workspace_required","workflow_revision_conflict","invalid_workflow_package","invalid_workflow_step","invalid_workflow"].includes(error.code) && pending[rec.id]===rid) remember(rec.id,null);
         if(live(token))failure(error);
       } finally {
         busy=false;form.inert=false;launch.textContent="运行工作流";recovery();bindingsChanged();
@@ -291,11 +291,24 @@
     const mode=select([["flow","只分享工作流"],["bundle","同时打包脚本"]],"flow");mode.id="wf-export-mode";
     form.append(field("分享内容",mode));
     const scripts=el("div",null,"wf-inputs");scripts.hidden=true;
-    const checks=doc.requires.map(path=>{
-      const check=el("input");check.type="checkbox";check.checked=true;check.value=path;
-      const label=el("label",null,"wf-check");label.append(check,el("span",path+(attachments.has(path)?"（已有附件）":"")));scripts.append(label);return check;
-    });
     const roles=doc.roles.filter(r=>r.kind==="workspace");
+    const owners=new Map();
+    const checks=doc.requires.map(path=>{
+      const sources = new Set();
+      for (const step of doc.steps) {
+        if (step.script===path) {
+          const key=step.kind==="local"?step.role:step.workspace;
+          if (key) sources.add(key);
+        } else if (step.kind==="transfer" && step.source===path) {
+          sources.add(step.workspace);
+        }
+      }
+      owners.set(path,sources);
+      const check=el("input");check.type="checkbox";check.checked=true;check.value=path;
+      const names=roles.filter(r=>sources.has(r.key)).map(r=>r.label);
+      const origin=attachments.has(path)?"已有附件":names.join("、");
+      const label=el("label",null,"wf-check");label.append(check,el("span",path+(origin?"（"+origin+"）":"")));scripts.append(label);return check;
+    });
     const role=select(roles.map(r=>[r.key,r.label]),roles[0]?.key||"");
     const source=el("div",null,"wf-inputs"), roleChoice=field("其余脚本来自哪个项目",role);
     source.append(roleChoice);
@@ -305,33 +318,41 @@
       source.append(item);
       return {key:r.key,control,item};
     });
-    scripts.append(source);
+    const conflict=el("p",null,"advice");
+    conflict.setAttribute("role","status");
+    scripts.append(source,conflict);
     if(!checks.length)scripts.append(el("p","这份工作流没有列出脚本。可在「编辑步骤」选择项目脚本或填写所需文件。","muted"));
     function sources(paths) {
       const required=new Set();
+      const ambiguous=[];
       let fallback=false;
       for(const path of paths.filter(p=>!attachments.has(p))) {
-        const owners=new Set(doc.steps.filter(s=>s.script===path).map(s=>s.kind==="local"?s.role:s.workspace).filter(Boolean));
-        if(owners.size===1)required.add([...owners][0]);
+        const keys=owners.get(path);
+        if(keys.size===1)required.add([...keys][0]);
+        else if(keys.size>1)ambiguous.push(path);
         else {fallback=true;required.add(role.value);}
       }
-      return {required,fallback};
+      return {required,fallback,ambiguous};
     }
     function options(){
       scripts.hidden=mode.value!=="bundle";
-      const {required,fallback}=sources(checks.filter(c=>c.checked).map(c=>c.value));
+      const {required,fallback,ambiguous}=sources(checks.filter(c=>c.checked).map(c=>c.value));
+      conflict.hidden=!ambiguous.length;
+      conflict.textContent=ambiguous.length ? "多个项目使用同一路径："+ambiguous.join("、")+"。请为不同文件使用不同的项目相对路径，或取消勾选。" : "";
+      save.disabled=!scripts.hidden && ambiguous.length>0;
       source.hidden=!required.size;
       roleChoice.hidden=!fallback||roles.length<2;
       for(const project of projects)project.item.hidden=!required.has(project.key);
     }
-    mode.addEventListener("change",options);scripts.addEventListener("change",options);options();
+    mode.addEventListener("change",options);scripts.addEventListener("change",options);
     form.append(scripts,commandList(doc),el("p","分享前请核对命令和脚本中手填的地址或口令。设备绑定、凭据配置和运行记录留在本机。","muted"));
-    const save=el("button","下载工作流文件","primary");save.type="submit";form.append(save);space.append(form);
+    const save=el("button","下载工作流文件","primary");save.type="submit";form.append(save);space.append(form);options();
     form.addEventListener("submit",async event=>{
       event.preventDefault();if(busy||!live(token))return;message();
       const selected=mode.value==="bundle"?checks.filter(c=>c.checked).map(c=>c.value):[];
       if(mode.value==="bundle"&&!selected.length){message("请选择至少一个脚本，或改选「只分享工作流」。",true);return;}
-      const {required,fallback}=sources(selected);
+      const {required,fallback,ambiguous}=sources(selected);
+      if(ambiguous.length)return;
       const bindings={...rec.bindings};
       for(const key of required) {
         const value=projects.find(p=>p.key===key)?.control.value.trim();

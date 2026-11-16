@@ -1,15 +1,18 @@
 import base64
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
 import io
 import json
 import os
+from pathlib import Path
 import stat
 from zipfile import ZipFile, ZipInfo
 
 import pytest
 
+from remote_mng.core import Manager
 from remote_mng.errors import RemoteError
 from remote_mng.workflow_definition import validate_definition
 from remote_mng.workflow_library import WorkflowLibrary
@@ -141,6 +144,11 @@ def test_multi_workspace_requires_unambiguous_selection(sender, document, tmp_pa
     with pytest.raises(RemoteError, match="项目目录"):
         lib.export(record["id"], ["scripts/extra.py"])
     (other / "scripts/extra.py").write_text("# extra", encoding="utf-8")
+    assert lib.export(record["id"], ["scripts/extra.py"])["scripts"][0]["workspace_role"] == "other"
+    assert lib.export(record["id"], ["scripts/extra.py"], "other")["scripts"][0]["workspace_role"] == "other"
+    (project / "scripts/extra.py").write_text("# different", encoding="utf-8")
+    with pytest.raises(RemoteError, match="多个已绑定项目"):
+        lib.export(record["id"], ["scripts/extra.py"])
     assert lib.export(record["id"], ["scripts/extra.py"], "other")["scripts"][0]["workspace_role"] == "other"
     document["steps"][1].update(source="scripts/extra.py", workspace="other")
     record = lib.save(document, record["id"], record["revision"])
@@ -149,6 +157,64 @@ def test_multi_workspace_requires_unambiguous_selection(sender, document, tmp_pa
     record = lib.save(document, record["id"], record["revision"])
     with pytest.raises(RemoteError, match="同名"):
         lib.export(record["id"], ["scripts/build.py"], "other")
+
+
+async def test_template_only_reads_support_file_from_receivers_other_project(tmp_path):
+    project_role = {"key": "main", "kind": "workspace", "label": "主要项目"}
+    doc = {"format": "remote-mng.workflow", "version": 1, "name": "拆分的代码库", "description": "",
+           "roles": [project_role, {**project_role, "key": "lib", "label": "库项目"}],
+           "requires": ["tools/run.py", "tools/common.py"],
+           "steps": [{"id": "call", "label": "调用函数", "kind": "local", "role": "main",
+                      "script": "tools/run.py", "needs": [], "when": "success"}]}
+    author = WorkflowLibrary(tmp_path / "author")
+    shared = author.export(author.save(doc)["id"])
+    assert not shared["scripts"]
+    receiver = Manager(tmp_path / "recipient")
+    try:
+        service = receiver.workflows
+        rec = await service.call("import", {"content_b64": shared["content_b64"], "sha256": shared["sha256"],
+                                            "request_id": "import"})
+        assert rec["bindings"] == {}
+        main, lib = tmp_path / "app", tmp_path / "lib"
+        for root in (main, lib):
+            (root / "tools").mkdir(parents=True)
+        (main / "tools/run.py").write_text("from common import value\nprint(value)", encoding="utf-8")
+        (lib / "tools/common.py").write_text("value = 'secondary repo'", encoding="utf-8")
+        bound = await service.call("bind", {"id": rec["id"], "revision": rec["revision"],
+                                            "bindings": {"main": str(main), "lib": str(lib)}})
+        run = await service.call("run", {"id": rec["id"], "revision": bound["revision"], "request_id": "once"})
+        async with asyncio.timeout(10):
+            while run["state"] == "running":
+                await asyncio.sleep(.03)
+                run = await service.call("status", {"run_id": run["id"]})
+        assert run["state"] == "succeeded" and run["steps"][0]["output"] == "secondary repo", run
+        assert not (main / "tools/common.py").exists()
+    finally:
+        await receiver.close()
+
+
+def test_unreadable_or_linked_candidate_never_silently_loses_to_other_project(sender, document, tmp_path, monkeypatch):
+    lib, record, project = sender
+    other = tmp_path / "other"
+    other.mkdir()
+    document["roles"].append({"key": "other", "kind": "workspace", "label": "其他"})
+    document["requires"].append("util.py")
+    updated = lib.save(document, record["id"], record["revision"])
+    bound = lib.bind(record["id"], {"project": str(project), "other": str(other)}, updated["revision"])
+    first, second = project / "util.py", other / "util.py"
+    second.write_text("print(1)")
+    os.link(second, first)
+    with pytest.raises(RemoteError, match="普通文件"):
+        lib.export(bound["id"], ["util.py"])
+    first.unlink()
+    original = Path.lstat
+    def denied(path):
+        if path == first:
+            raise PermissionError("fixture: inaccessible")
+        return original(path)
+    monkeypatch.setattr(Path, "lstat", denied)
+    with pytest.raises(RemoteError, match="访问权限"):
+        lib.export(bound["id"], ["util.py"])
 
 
 def test_same_portable_parser_for_cli_save_and_import(document):

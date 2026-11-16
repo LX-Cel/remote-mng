@@ -188,6 +188,19 @@ class StepExecutor:
         record.setdefault("resource", {}).update(resource)
         self.checkpoint()
 
+    def blocked_reason(self):
+        if self.run.get("stop_requested"):
+            return "stop_requested"
+        if any(step["state"] == "unknown" for step in self.run["steps"]):
+            return "prior_result_unknown"
+        return None
+
+    def _skip_before_dispatch(self):
+        reason = self.blocked_reason()
+        if reason:
+            return {"state": "skipped", "reason": reason, "evidence": {"business_input": "not_sent"}}
+        return None
+
     def _script(self, relative):
         path = project_path(self.directory / "scripts", relative)
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != self.context["scripts"].get(
@@ -197,11 +210,15 @@ class StepExecutor:
         return path
 
     async def execute(self, spec, record):
+        if skipped := self._skip_before_dispatch():
+            return skipped
         kind = spec["kind"]
         if kind == "local":
             workspace = self._workspace(spec["role"])
             lock = self.workspace_locks.setdefault(workspace, asyncio.Lock())
             async with lock:
+                if skipped := self._skip_before_dispatch():
+                    return skipped
                 return await self._local(spec, record, self._workspace(spec["role"]))
         if kind == "report":
             counts = {s["id"]: s["state"] for s in self.run["steps"] if s["id"] in spec["needs"]}
@@ -384,7 +401,14 @@ class StepExecutor:
             source_path = project_path(workspace, source)
             expected = None
         staged = self.directory / "uploads" / ("step-" + spec["id"])
-        receipt = await asyncio.to_thread(snapshot_file, source_path, staged)
+        try:
+            receipt = await asyncio.to_thread(snapshot_file, source_path, staged)
+        except (RemoteError, OSError):
+            if skipped := self._skip_before_dispatch():
+                return skipped
+            raise
+        if skipped := self._skip_before_dispatch():
+            return skipped
         if expected and receipt["sha256"] != expected:
             raise invalid("本次文件快照已变化，请核对产物或脚本。")
         self._target(spec["role"])
@@ -428,12 +452,11 @@ class StepExecutor:
             opened = await self.manager.session_open(target, request_id=open_request)
             sid = opened["id"]
             self.tokens[sid] = opened["control_token"]
-        self._mark(
-            record,
-            session_id=sid,
-            operation_id=self.manager.step_record_id(sid, record["resource"]["request_id"]),
-        )
+        self._mark(record, session_id=sid)
+        if skipped := self._skip_before_dispatch():
+            return skipped
         self._target(spec["role"])
+        self._mark(record, operation_id=self.manager.step_record_id(sid, record["resource"]["request_id"]))
         result = await self.manager.session_step(
             sid,
             spec["action"],

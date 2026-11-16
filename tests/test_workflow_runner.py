@@ -4,12 +4,14 @@ import asyncio
 import hashlib
 import json
 import os
+import threading
 
 import pytest
 
 from remote_mng.core import Manager
 from remote_mng.errors import RemoteError
 from remote_mng.config import atomic_json
+from remote_mng import workflow_execution
 from test_transports import ssh_target  # noqa: F401
 from test_testing_journeys import lab  # noqa: F401
 from test_jobs import client  # noqa: F401
@@ -369,3 +371,91 @@ async def test_explicit_upload_uses_frozen_shared_dependency(manager, ssh_target
         assert (project / relative).read_bytes() == b"local-only\n"
     else:
         assert list(project.iterdir()) == []
+
+
+@pytest.mark.parametrize("reason", ["stop_requested", "prior_result_unknown"])
+async def test_dispatch_barrier_after_waiting_for_local_lock_copy_or_login(
+    manager,
+    ssh_target,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    reason,
+):
+    cfg, remote = ssh_target
+    manager.config.put("lab", cfg)
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "source.txt").write_bytes(b"data")
+    runner = manager.workflows.runner
+    lock = asyncio.Lock()
+    runner.workspace_locks[project] = lock
+    await lock.acquire()
+    copy_started, login_done, submitted = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    allow_copy, allow_input, allow_receipt = threading.Event(), asyncio.Event(), asyncio.Event()
+    loop = asyncio.get_running_loop()
+    snapshot = workflow_execution.snapshot_file
+    open_session = manager.session_open
+
+    def gated_copy(source, dest):
+        loop.call_soon_threadsafe(copy_started.set)
+        assert allow_copy.wait(timeout=10)
+        return snapshot(source, dest)
+
+    async def gated_login(*args, **kwargs):
+        opened = await open_session(*args, **kwargs)
+        login_done.set()
+        await allow_input.wait()
+        return opened
+
+    async def submitted_job(*args, **kwargs):
+        submitted.set()
+        await allow_receipt.wait()
+        if reason == "prior_result_unknown":
+            raise RemoteError(
+                "lost_receipt", "original job outcome unknown", {"operation_id": "original-ref"}
+            )
+        return {"state": "succeeded", "operation_id": "original-ref", "exit_code": 0}
+
+    monkeypatch.setattr(workflow_execution, "snapshot_file", gated_copy)
+    monkeypatch.setattr(manager, "session_open", gated_login)
+    monkeypatch.setattr(manager, "job_start", submitted_job)
+    scripts = {"write.py": "from pathlib import Path\nPath('unexpected').touch()\n"}
+    doc = definition(
+        step("build", "local", script="write.py"),
+        step("copy", "transfer", workspace="project", source="source.txt", destination="/unexpected"),
+        step("input", "session", "unexpected", expect="unexpected", timeout=2),
+        step("dispatched", "job", "existing operation"),
+        roles=[WORK, DEVICE],
+        requires=scripts,
+    )
+    try:
+        run = await runner.start("gated", doc, {"project": str(project), "board": "lab"}, scripts, "one", 1)
+        async with asyncio.timeout(8):
+            await asyncio.gather(copy_started.wait(), login_done.wait(), submitted.wait())
+            if reason == "stop_requested":
+                await runner.stop(run["id"])
+            else:
+                allow_receipt.set()
+                while runner.get(run["id"])["steps"][3]["state"] != "unknown":
+                    await asyncio.sleep(0)
+    finally:
+        lock.release()
+        allow_copy.set()
+        allow_input.set()
+        allow_receipt.set()
+    final = await wait_run(runner, run["id"])
+    assert final["state"] == ("stopped" if reason == "stop_requested" else "unknown")
+    build, copy, shell, accepted = final["steps"]
+    for pending in (build, copy, shell):
+        assert (pending["state"], pending["reason"]) == ("skipped", reason)
+        assert pending["evidence"]["business_input"] == "not_sent"
+        assert "operation_id" not in pending["resource"]
+    assert not (project / "unexpected").exists() and not (remote / "unexpected").exists()
+    assert not manager.store.list("session_step")
+    assert accepted["resource"]["operation_id"] == "original-ref"
+    assert accepted["state"] == ("succeeded" if reason == "stop_requested" else "unknown")
+    # Login succeeded before stopping. Preserve the actual session/receipt so
+    # another client can take control, even though the input was never sent.
+    sid = shell["resource"]["session_id"]
+    owner = await manager.session_claim(sid)
+    await manager.session_close(sid, owner["control_token"])

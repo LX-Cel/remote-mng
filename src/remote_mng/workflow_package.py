@@ -49,7 +49,7 @@ def parse_definition_json(data):
     return validate_definition(_json(data))
 
 
-def script_workspace(definition, filename, fallback=None):
+def script_workspace(definition, filename, fallback=None, *, bindings=None):
     """Infer one project's role for a dependency from the steps that actually use it."""
     projects = {r["key"] for r in definition["roles"] if r["kind"] == "workspace"}
     if fallback is not None and (not isinstance(fallback, str) or fallback not in projects):
@@ -70,7 +70,19 @@ def script_workspace(definition, filename, fallback=None):
         return fallback
     if len(projects) == 1:
         return projects.pop()
-    raise RemoteError("workflow_workspace_required", f"请指定提供 {filename} 的项目目录，或使用已附带的脚本。")
+    # Unreferenced support files (such as a module imported by a script) have
+    # no step role. Only compare this exact path in the user's bound projects.
+    relative_file(filename)
+    matched = {}
+    for role in sorted(projects.intersection(bindings or {})):
+        root = workspace_path(bindings[role])
+        if root not in matched and _contains_script(root, filename):
+            matched[root] = role
+    if len(matched) == 1:
+        return next(iter(matched.values()))
+    if matched:
+        raise RemoteError("workflow_workspace_required", f"多个已绑定项目中都有 {filename}。请明确指定项目目录或附带脚本。")
+    raise RemoteError("workflow_workspace_required", f"所有已绑定的项目目录都未找到 {filename}。请准备文件或附带脚本。")
 
 
 def sha256(data):
@@ -88,6 +100,26 @@ def _script_text(data):
 
 def _plain(info):
     return not (stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def _contains_script(root, relative):
+    file = root.joinpath(*relative.split("/"))
+    try:
+        current = root
+        for part in relative.split("/"):
+            current = current / part
+            try:
+                info = current.lstat()
+            except FileNotFoundError:
+                return False
+            if not _plain(info) or (current != file and not stat.S_ISDIR(info.st_mode)):
+                _error(f"无法安全核对 {relative}：请检查所绑定项目中的链接或目录。")
+        # Also verify readability, link count and handle identity. An
+        # inaccessible candidate must not silently give another project priority.
+        with open_project_file(file):
+            return True
+    except OSError as exc:
+        raise RemoteError("invalid_workflow_package", f"无法核对项目文件 {relative} 的访问权限。") from exc
 
 
 def workspace_path(value):

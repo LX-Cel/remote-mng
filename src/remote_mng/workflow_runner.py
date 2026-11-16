@@ -30,7 +30,7 @@ def _stage_scripts(directory, definition, bindings, attachments):
     for filename in definition["requires"]:
         source = attachments.get(filename)
         if source is None:
-            role = script_workspace(definition, filename)
+            role = script_workspace(definition, filename, bindings=bindings)
             source = read_project_script(bindings[role], filename)
         data = source.encode("utf-8")
         destination = project_path(directory / "scripts", filename)
@@ -352,17 +352,14 @@ class WorkflowRunner:
     def _schedule(self, executor, specs, children):
         run = executor.run
         states = {s["id"]: s["state"] for s in run["steps"]}
-        blocked = run.get("stop_requested") or "unknown" in states.values()
+        blocked = executor.blocked_reason()
         changed = False
         for step in run["steps"]:
             if step["state"] not in {"queued", "waiting"}:
                 continue
             spec = specs[step["id"]]
             if blocked:
-                step.update(
-                    state="skipped",
-                    reason="stop_requested" if run.get("stop_requested") else "prior_result_unknown",
-                )
+                step.update(state="skipped", reason=blocked)
             elif step["state"] == "waiting":
                 continue
             else:

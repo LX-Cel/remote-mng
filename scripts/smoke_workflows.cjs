@@ -236,6 +236,40 @@ async function main() {
   await page.locator("#action-confirm").click();
   await page.locator("#workflow-notice").filter({hasText:"已重新绑定"}).waitFor();
   assert.notEqual((await cli("get",imported.id)).binding_generations.device,saved.binding_generations.device);
+
+  stage = "两个项目有同名脚本，导出只使用上传步骤指定的项目";
+  const sharedPath=paths[1];
+  const multi={...template,name:"双项目传文件",requires:[sharedPath],
+    roles:[{key:"a",kind:"workspace",label:"第一个项目"},{key:"b",kind:"workspace",label:"上传来源项目"},template.roles[1]],
+    steps:[{id:"upload",kind:"transfer",label:"上传现场脚本",role:"device",workspace:"b",source:sharedPath,
+      destination:"/tmp/site.sh",needs:[],when:"success"}]};
+  const two=await api("save",{definition:multi,request_id:"two-projects"});
+  let edited=await api("bind",{id:two.id,revision:two.revision,bindings:{b:receiver}});
+  await button("← 返回工作流").click();
+  await panel.locator('[data-wf-use="'+two.id+'"]').click();
+  await button("导出分享").click();
+  await page.locator("#wf-export-mode").selectOption("bundle");
+  assert(await panel.getByLabel("第一个项目",{exact:true}).isHidden());
+  assert(await panel.getByLabel("其余脚本来自哪个项目").isHidden());
+  assert.equal(await panel.getByLabel("上传来源项目",{exact:true}).inputValue(),receiver);
+  assert((await panel.innerText()).includes(sharedPath+"（上传来源项目）"));
+  const actualBundle=await download();
+  const inspected=await api("import-preview",{content_b64:actualBundle.buffer.toString("base64")});
+  assert.equal(inspected.scripts[0].content,"# receiver site\n");
+  assert.deepEqual((await cli("get",two.id)).bindings,{b:receiver});
+
+  stage = "同一声明对应两个来源时阻止打包并保留绑定";
+  multi.steps.push({...multi.steps[0],id:"upload_a",workspace:"a",needs:["upload"]});
+  edited=await api("save",{id:two.id,revision:edited.revision,definition:multi,request_id:"two-projects-conflict"});
+  edited=await api("bind",{id:two.id,revision:edited.revision,bindings:{a:sender,b:receiver}});
+  await button("← 返回流程").click();
+  await button("导出分享").click();
+  await page.locator("#wf-export-mode").selectOption("bundle");
+  await panel.getByText("多个项目使用同一路径：",{exact:false}).waitFor();
+  assert(await button("下载工作流文件").isDisabled());
+  assert.equal((await cli("get",two.id)).revision,edited.revision);
+  await page.locator("#wf-export-mode").selectOption("flow");
+  assert.deepEqual(JSON.parse((await download()).buffer),multi);
   assert.deepEqual(errors,[]);
   console.log("Workflow browser checks passed (creation, shared CLI/UI history, lost receipt, switching, JSON/ZIP sharing and receiver bindings).");
 }

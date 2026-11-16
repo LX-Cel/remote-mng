@@ -215,7 +215,7 @@ class WorkflowLibrary:
                 selected[path] = attached[path]
                 source = {"source": "attachment"}
             else:
-                role = script_workspace(definition, path, workspace_role)
+                role = script_workspace(definition, path, workspace_role, bindings=bindings)
                 if role not in bindings:
                     raise RemoteError("workflow_workspace_required", f"请先绑定提供 {path} 的项目目录。")
                 selected[path] = read_project_script(bindings[role], path)
