@@ -12,7 +12,8 @@ from smoke_manager import start_manager
 
 
 SCRIPTS = Path(__file__).resolve().parent
-SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_browser_recovery.cjs")
+SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_browser_recovery.cjs",
+          "smoke_workflows.cjs")
 
 
 def seed_readonly_history(home):
@@ -62,6 +63,11 @@ async def run_suite(name, root):
 
     try:
         env["RMG_UI_URL"] = (await client.call("server.ui"))["url"]
+        if name == "smoke_workflows.cjs":
+            env["RMG_SMOKE_CLI"] = str(binary)
+            await client.call("target.put", {"name": "workflow-loopback", "config": {
+                "protocol": "telnet", "host": "127.0.0.1", "port": 9, "shell": "unknown",
+                "allowed_actions": ["check"]}})
         if name == "smoke_browser_recovery.cjs":
             listener = await asyncio.start_server(terminal, "127.0.0.1", 0)
             config = {"protocol": "telnet", "shell": "unknown", "host": "127.0.0.1",

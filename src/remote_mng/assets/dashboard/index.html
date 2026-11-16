@@ -20,6 +20,8 @@
     </script>
     <script src="/ui/files.js" defer>
     </script>
+    <script src="/ui/workflow-editor.js" defer></script>
+    <script src="/ui/workflows.js" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">跳到主要内容</a>
@@ -667,10 +669,14 @@
             </section>
           </div>
           <div data-page="operations" hidden>
-            <section class="panel">
+            <section class="panel" aria-label="工作流">
+              <div id="workflow-notice" class="notice" role="status" hidden></div>
+              <div id="workflow-space"><h2>工作流</h2></div>
+            </section>
+            <section id="single-command-panel" class="panel">
               <div class="panel-heading">
                 <div>
-                  <h2>操作列表</h2>
+                  <h2>单条命令</h2>
 
                 </div>
                 <button id="add-template">新建操作</button>

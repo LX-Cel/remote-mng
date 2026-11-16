@@ -8,7 +8,7 @@ module.exports = function observe(page, suite) {
   const directory = process.env.RMG_BROWSER_EVIDENCE;
   if (!directory) return async () => {};
   const recent = [];
-  const categories = new Set(["admin", "files", "operations", "overview", "sessions", "targets", "tasks", "testing", "update"]);
+  const categories = new Set(["admin", "files", "operations", "overview", "sessions", "targets", "tasks", "testing", "update", "workflows"]);
   const started = Date.now();
   function append(request, status) {
     const url = new URL(request.url());

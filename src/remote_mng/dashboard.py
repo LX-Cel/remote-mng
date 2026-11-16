@@ -146,6 +146,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         types = {"index.html": "text/html", "app.js": "application/javascript",
                  "settings-draft.js": "application/javascript", "console.js": "application/javascript", "terminal-text.js": "application/javascript",
                  "testing.js": "application/javascript",
+                 "workflows.js": "application/javascript", "workflow-editor.js": "application/javascript",
                  "files.js": "application/javascript",
                  "monitor.js": "application/javascript", "environment.js": "application/javascript",
                  "inspections.js": "application/javascript", "device-list.js": "application/javascript",
@@ -368,7 +369,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         return result(await manager.dispatch(method, params))
 
     app.router.add_get("/ui/", static)
-    app.router.add_get("/ui/{asset:index.html|app.js|console.js|settings-draft.js|testing.js|files.js|monitor.js|environment.js|inspections.js|device-list.js|terminal-text.js|style.css}", static)
+    app.router.add_get("/ui/{asset:index.html|app.js|console.js|settings-draft.js|testing.js|files.js|monitor.js|environment.js|inspections.js|device-list.js|terminal-text.js|workflows.js|workflow-editor.js|style.css}", static)
     app.router.add_get("/ui/api/overview", overview)
     app.router.add_get("/ui/api/update", update_state)
     app.router.add_post("/ui/api/update/check", update_check)

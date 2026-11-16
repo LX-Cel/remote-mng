@@ -277,6 +277,7 @@ class TargetLifecycle:
             for run_id in testing.target_runtime_blockers(name):
                 if not any(item["id"] == run_id and item["kind"] == "test" for item in blockers):
                     block("test", run_id, "running", "测试正在完成本地收尾，请稍后重新检查。", "testing")
+        blockers.extend(self.manager.workflows.target_blockers(name, generation))
         for record in records:
             kind, state = record.get("kind"), record.get("state")
             if kind == "session":

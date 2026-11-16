@@ -68,6 +68,9 @@ jobs:
       - name: Exercise installed CLI discovery and console startup
         if: always() && !cancelled() && steps.build_bundle.outcome == 'success'
         run: python scripts/smoke_command_release.py --build-result dist/release/build-result.json
+      - name: Share and run workflows between independent managers
+        if: always() && !cancelled() && steps.build_bundle.outcome == 'success'
+        run: python scripts/smoke_workflow_release.py --build-result dist/release/build-result.json
       - name: Download the actual previous release for acceptance
         if: always() && !cancelled() && steps.build_bundle.outcome == 'success'
         id: prepare_baseline
@@ -131,6 +134,7 @@ jobs:
             dist/release/testing-release-smoke-result.json
             dist/release/files-release-smoke-result.json
             dist/release/command-release-smoke-result.json
+            dist/release/workflow-release-smoke-result.json
             dist/release/monitor-release-smoke-result.json
       - name: Retain one canonical universal Python package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,0 +1,465 @@
+"""Durable, shared execution of a reviewed workflow revision and its local bindings."""
+
+from __future__ import annotations
+
+import asyncio
+from copy import deepcopy
+import hashlib
+import json
+import shutil
+import time
+import uuid
+import weakref
+
+from .errors import RemoteError, definite_rejection
+from .workflow_definition import validate_definition
+from .workflow_execution import StepExecutor, directory_identity, invalid, project_path
+from .workflow_package import read_project_script, script_workspace, workspace_path
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
+
+
+def _missing():
+    return RemoteError("workflow_run_not_found", "未找到这次工作流运行。")
+
+
+def _stage_scripts(directory, definition, bindings, attachments):
+    scripts = {}
+    for filename in definition["requires"]:
+        source = attachments.get(filename)
+        if source is None:
+            role = script_workspace(definition, filename)
+            source = read_project_script(bindings[role], filename)
+        data = source.encode("utf-8")
+        destination = project_path(directory / "scripts", filename)
+        destination.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        destination.write_bytes(data)
+        destination.chmod(0o700)
+        scripts[filename] = hashlib.sha256(data).hexdigest()
+    return scripts
+
+
+class WorkflowRunner:
+    def __init__(self, manager):
+        self.manager = manager
+        self.db = manager.store.db
+        self.root = manager.config.home / "workflow-runs"
+        self.active = {}
+        self.drivers = {}
+        self.children = {}
+        self.workspace_locks = weakref.WeakValueDictionary()
+        self.start_lock = asyncio.Lock()
+        self.closing = False
+        self.db.execute("""CREATE TABLE IF NOT EXISTS workflow_runs(
+            id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, request_id TEXT NOT NULL, revision INTEGER NOT NULL,
+            name TEXT NOT NULL, state TEXT NOT NULL, intent TEXT NOT NULL, created_at REAL NOT NULL,
+            updated_at REAL NOT NULL, record TEXT NOT NULL, context TEXT NOT NULL,
+            UNIQUE(workflow_id,request_id))""")
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS workflow_runs_recent ON workflow_runs(created_at DESC,id)"
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS workflow_runs_by_workflow ON workflow_runs(workflow_id,created_at DESC,id)"
+        )
+        self.db.execute("CREATE INDEX IF NOT EXISTS workflow_runs_by_state ON workflow_runs(state)")
+        self.db.commit()
+        # A driver that lost its process cannot safely infer the extent of a write.
+        # A checkpoint waiting only for human approval has no outstanding dispatch.
+        for (raw,) in self.db.execute("SELECT record FROM workflow_runs WHERE state='running'").fetchall():
+            run = json.loads(raw)
+            self._interrupt(run)
+
+    def _interrupt(self, run):
+        unknown = False
+        for step in run["steps"]:
+            if step["state"] == "running":
+                step.update(state="unknown", reason="manager_interrupted")
+            if step["state"] == "unknown":
+                unknown = True
+            elif step["state"] in {"queued", "waiting"}:
+                step.update(state="skipped", reason="manager_interrupted")
+        run.update(state="unknown" if unknown else "stopped", reason="manager_interrupted")
+        self._save(run)
+
+    def _save(self, run):
+        run["updated_at"] = time.time()
+        with self.db:
+            self.db.execute(
+                "UPDATE workflow_runs SET state=?,updated_at=?,record=? WHERE id=?",
+                (run["state"], run["updated_at"], _json(run), run["id"]),
+            )
+
+    def get(self, run_id):
+        row = self.db.execute(
+            "SELECT record,json_extract(context,'$.definition') FROM workflow_runs WHERE id=?", (run_id,)
+        ).fetchone()
+        if not row:
+            raise _missing()
+        return {**json.loads(row[0]), "definition": json.loads(row[1])}
+
+    def request_get(self, workflow_id, request_id):
+        row = self.db.execute(
+            "SELECT record FROM workflow_runs WHERE workflow_id=? AND request_id=?", (workflow_id, request_id)
+        ).fetchone()
+        if not row:
+            raise _missing()
+        return json.loads(row[0])
+
+    def list(self, workflow_id=None, limit=100, offset=0):
+        if type(limit) is not int or type(offset) is not int or not (1 <= limit <= 200 and offset >= 0):
+            raise RemoteError("invalid_params", "请选择有效的分页范围。")
+        where = "" if workflow_id is None else " WHERE workflow_id=?"
+        args = () if workflow_id is None else (workflow_id,)
+        fields = ("id", "workflow_id", "request_id", "revision", "name", "state", "created_at", "updated_at")
+        total = self.db.execute("SELECT count(*) FROM workflow_runs" + where, args).fetchone()[0]
+        rows = self.db.execute(
+            "SELECT "
+            + ",".join(fields)
+            + " FROM workflow_runs"
+            + where
+            + " ORDER BY created_at DESC,id LIMIT ? OFFSET ?",
+            (*args, limit, offset),
+        )
+        return {
+            "runs": [dict(zip(fields, row)) for row in rows],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }
+
+    def update_blockers(self):
+        ids = [
+            row[0]
+            for row in self.db.execute("SELECT id FROM workflow_runs WHERE state IN ('running','waiting')")
+        ]
+        return [{"code": "active_workflows", "count": len(ids), "ids": ids}] if ids else []
+
+    def target_blockers(self, name, generation):
+        rows = self.db.execute(
+            """
+            SELECT DISTINCT r.id,r.state FROM workflow_runs r, json_each(r.context,'$.devices') d
+            WHERE r.state IN ('running','waiting')
+              AND json_extract(d.value,'$.target_generation')=?
+              AND EXISTS (SELECT 1 FROM json_each(r.context,'$.bindings') b
+                          WHERE b.key=d.key AND b.value=?)
+        """,
+            (generation, name),
+        )
+        return [
+            {
+                "kind": "workflow",
+                "id": id,
+                "state": state,
+                "target": name,
+                "view": "operations",
+                "message": "工作流仍在运行或等待确认，请先查看该次运行。",
+            }
+            for id, state in rows
+        ]
+
+    def _context(self, definition, bindings, generations):
+        roles = definition["roles"]
+        if set(bindings) != {r["key"] for r in roles} or not all(
+            isinstance(v, str) and v for v in bindings.values()
+        ):
+            raise RemoteError("workflow_binding_required", "请先绑定本机设备和项目目录。")
+        context = {"definition": definition, "bindings": dict(bindings), "devices": {}, "workspaces": {}}
+        for role in roles:
+            key = role["key"]
+            value = bindings[key]
+            if role["kind"] == "workspace":
+                root = workspace_path(value)
+                context["bindings"][key] = str(root)
+                context["workspaces"][key] = directory_identity(root)
+            else:
+                identity = self.manager.target_check_binding(value)
+                if generations is not None and generations.get(key) != identity["target_generation"]:
+                    raise RemoteError("target_binding_changed", "此名称对应的设备已经变化，请重新绑定。")
+                context["devices"][key] = identity
+        for step in definition["steps"]:
+            if step["kind"] == "transfer" and not all(
+                step.get(k) for k in ("workspace", "source", "destination")
+            ):
+                raise invalid("请在传输步骤设置本地项目、来源文件和远端目标。")
+            if step["kind"] == "session" and "{{" in step["action"]:
+                raise invalid("前台会话输入须为已核对的固定单行命令。")
+        return context
+
+    async def start(
+        self, workflow_id, definition, bindings, attachments, request_id, revision, target_generations=None
+    ):
+        if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 160:
+            raise RemoteError("invalid_request_id", "请在启动前提供稳定的请求编号。")
+        definition = deepcopy(validate_definition(definition))
+        bindings = dict(bindings)
+        attachment_hashes = {
+            p: hashlib.sha256(text.encode("utf-8")).hexdigest() for p, text in attachments.items()
+        }
+        intent = hashlib.sha256(
+            _json([definition, bindings, attachment_hashes, revision, target_generations]).encode()
+        ).hexdigest()
+        async with self.start_lock:
+            row = self.db.execute(
+                "SELECT intent,record FROM workflow_runs WHERE workflow_id=? AND request_id=?",
+                (workflow_id, request_id),
+            ).fetchone()
+            if row:
+                if row[0] != intent:
+                    raise RemoteError("request_conflict", "这个请求编号已用于其他工作流参数或版本。")
+                return json.loads(row[1])
+            context = self._context(definition, bindings, target_generations)
+            run_id = uuid.uuid4().hex
+            directory = self.root / run_id
+            directory.mkdir(parents=True, mode=0o700)
+            try:
+                context["scripts"] = await asyncio.to_thread(
+                    _stage_scripts, directory, definition, context["bindings"], attachments
+                )
+                if self.closing or self.manager.closing or self.manager.maintenance:
+                    raise RemoteError("update_in_progress", "管理器正在退出或更新。")
+                # The binding may have changed while scripts were being read.
+                for role, identity in context["devices"].items():
+                    self.manager.target_check_binding(
+                        bindings[role], identity["target_generation"], identity["target_config_fingerprint"]
+                    )
+                now = time.time()
+                steps = [
+                    {"id": s["id"], "label": s["label"], "kind": s["kind"], "state": "queued"}
+                    for s in definition["steps"]
+                ]
+                run = {
+                    "id": run_id,
+                    "workflow_id": workflow_id,
+                    "revision": revision,
+                    "request_id": request_id,
+                    "name": definition["name"],
+                    "state": "running",
+                    "created_at": now,
+                    "updated_at": now,
+                    "bindings": dict(bindings),
+                    "target_bindings": context["devices"],
+                    "script_sha256": context["scripts"],
+                    "steps": steps,
+                }
+                with self.db:
+                    self.db.execute(
+                        "INSERT INTO workflow_runs VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            run_id,
+                            workflow_id,
+                            request_id,
+                            revision,
+                            run["name"],
+                            "running",
+                            intent,
+                            now,
+                            now,
+                            _json(run),
+                            _json(context),
+                        ),
+                    )
+            except BaseException:
+                shutil.rmtree(directory, ignore_errors=True)
+                raise
+            self._attach(run, context)
+            self._launch(run_id)
+            return deepcopy(run)
+
+    def _attach(self, run, context):
+        executor = StepExecutor(
+            self.manager, run, context, self.root / run["id"], lambda: self._save(run), self.workspace_locks
+        )
+        self.active[run["id"]] = executor
+        self.children[run["id"]] = {}
+        return executor
+
+    def _executor(self, run_id):
+        if run_id in self.active:
+            current = self.active[run_id]
+            return current if current.run["state"] in {"waiting", "running"} else None
+        run = self.get(run_id)
+        run.pop("definition")
+        if run["state"] not in ("waiting", "running"):
+            return None
+        raw = self.db.execute("SELECT context FROM workflow_runs WHERE id=?", (run_id,)).fetchone()[0]
+        return self._attach(run, json.loads(raw))
+
+    def _launch(self, run_id):
+        task = self.drivers.get(run_id)
+        if not task or task.done():
+            self.drivers[run_id] = self.manager.launch(self._drive(run_id))
+
+    async def approve(self, run_id, step_id):
+        run = self.get(run_id)
+        step = next((s for s in run["steps"] if s["id"] == step_id), None)
+        if not step or step["kind"] != "confirm":
+            raise RemoteError("invalid_workflow_approval", "请选择等待人工确认的步骤。")
+        if step["state"] == "succeeded":
+            return run
+        if step["state"] != "waiting" or run.get("stop_requested"):
+            raise RemoteError("workflow_not_waiting", "该步骤当前没有等待确认。")
+        executor = self._executor(run_id)
+        current = next(s for s in executor.run["steps"] if s["id"] == step_id)
+        current.update(
+            state="succeeded", output="已确认", finished_at=time.time(), evidence={"confirmed": True}
+        )
+        executor.run["state"] = "running"
+        self._save(executor.run)
+        self._launch(run_id)
+        return deepcopy(executor.run)
+
+    async def stop(self, run_id):
+        executor = self._executor(run_id)
+        if not executor:
+            return self.get(run_id)
+        executor.run["stop_requested"] = True
+        for step in executor.run["steps"]:
+            if step["state"] in ("queued", "waiting"):
+                step.update(state="skipped", reason="stop_requested")
+        self._save(executor.run)
+        self._launch(run_id)
+        return deepcopy(executor.run)
+
+    async def _one(self, executor, spec, step):
+        try:
+            result = await executor.execute(spec, step)
+        except asyncio.CancelledError:
+            step.update(state="unknown", reason="manager_interrupted")
+            raise
+        except RemoteError as exc:
+            error = executor.redact_error(spec, exc)
+            for field in ("session_id", "operation_id", "job_id"):
+                if error["details"].get(field):
+                    step["resource"][field] = error["details"][field]
+            rejected = definite_rejection(error) or exc.code in {"test_managed_target", "test_resource_busy"}
+            state = "failed" if rejected else "unknown"
+            result = {"state": state, "error": error}
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            result = {
+                "state": "failed",
+                "error": {"code": "workflow_file_unavailable", "message": "请检查绑定目录、文件和读写权限。"},
+            }
+        except Exception:
+            result = {
+                "state": "unknown",
+                "error": {"code": "workflow_result_unknown", "message": "无法确认步骤结果，请查阅原资源。"},
+            }
+        step.update(result, finished_at=time.time())
+        self._save(executor.run)
+
+    def _schedule(self, executor, specs, children):
+        run = executor.run
+        states = {s["id"]: s["state"] for s in run["steps"]}
+        blocked = run.get("stop_requested") or "unknown" in states.values()
+        changed = False
+        for step in run["steps"]:
+            if step["state"] not in {"queued", "waiting"}:
+                continue
+            spec = specs[step["id"]]
+            if blocked:
+                step.update(
+                    state="skipped",
+                    reason="stop_requested" if run.get("stop_requested") else "prior_result_unknown",
+                )
+            elif step["state"] == "waiting":
+                continue
+            else:
+                parents = [states[id] for id in spec["needs"]]
+                if not all(s in {"succeeded", "failed", "skipped"} for s in parents):
+                    continue
+                allowed = spec["when"] == "settled" or (
+                    any(s == "failed" for s in parents)
+                    if spec["when"] == "failure"
+                    else all(s == "succeeded" for s in parents)
+                )
+                if not allowed:
+                    step.update(state="skipped", reason="condition_unmet")
+                elif spec["kind"] == "confirm":
+                    try:
+                        instruction = executor._text(spec.get("action", ""))
+                        step.update(state="waiting", instruction=instruction)
+                    except RemoteError as exc:
+                        step.update(state="failed", error=exc.as_dict())
+                elif len(children) < 4:
+                    req = hashlib.sha256((run["id"] + "/" + step["id"]).encode()).hexdigest()[:32]
+                    step.update(state="running", started_at=time.time(), resource={"request_id": req})
+                    # Before the coroutine executes any external operation, durably record its intent.
+                    self._save(run)
+                    children[step["id"]] = asyncio.create_task(self._one(executor, spec, step))
+                else:
+                    continue
+            states[step["id"]] = step["state"]
+            changed = True
+        return changed
+
+    async def _drive(self, run_id):
+        executor = self.active[run_id]
+        run = executor.run
+        children = self.children[run_id]
+        specs = {s["id"]: s for s in executor.context["definition"]["steps"]}
+        try:
+            while True:
+                changed = self._schedule(executor, specs, children)
+                if changed:
+                    self._save(run)
+                if children:
+                    done, _ = await asyncio.wait(
+                        tuple(children.values()), return_when=asyncio.FIRST_COMPLETED
+                    )
+                    for task in done:
+                        task.result()
+                    for id in [id for id, t in children.items() if t in done]:
+                        del children[id]
+                    continue
+                states = {s["id"]: s["state"] for s in run["steps"]}
+                if "queued" in states.values() and changed:
+                    continue
+                if "waiting" in states.values():
+                    run["state"] = "waiting"
+                elif "unknown" in states.values():
+                    run["state"] = "unknown"
+                elif run.get("stop_requested"):
+                    run["state"] = "stopped"
+                elif "failed" in states.values():
+                    parents = {id for spec in specs.values() for id in spec["needs"]}
+                    run["state"] = (
+                        "partial"
+                        if any(states[id] == "succeeded" for id in states.keys() - parents)
+                        else "failed"
+                    )
+                else:
+                    run["state"] = "succeeded"
+                break
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self._interrupt(run)
+        finally:
+            if children:
+                for child in children.values():
+                    child.cancel()
+                await asyncio.gather(*children.values(), return_exceptions=True)
+                children.clear()
+            if run["state"] == "running":
+                self._interrupt(run)
+            if run["state"] != "waiting":
+                await executor.release_sessions()
+            self._save(run)
+            if run["state"] != "waiting":
+                self.active.pop(run_id, None)
+                self.children.pop(run_id, None)
+                if run["state"] != "unknown":
+                    await asyncio.to_thread(shutil.rmtree, executor.directory, True)
+            self.drivers.pop(run_id, None)
+
+    async def close(self):
+        self.closing = True
+        tasks = list(self.drivers.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for executor in list(self.active.values()):
+            await executor.release_sessions()
+        self.active.clear()

@@ -436,6 +436,7 @@
         row.append(node("strong", blocker.title || labels[blocker.kind] || "这项工作需要先处理"), node("p", blocker.message && /[\u4e00-\u9fff]/.test(blocker.message) ? blocker.message : `状态：${stateLabel(blocker.state)}。先查看结果或结束相关工作，再回到这里删除。`));
         if (blocker.id) row.append(node("p", "记录编号：" + blocker.id, "small monospace"));
         if (blocker.kind === "remote_operation") row.append(node("p", "等待当前操作结束，再点击“重新检查删除条件”。无需清理历史任务。", "small"));
+        else if (blocker.kind === "workflow") row.append(actionButton("查看工作流记录", () => openDeleteBlocker(blocker, params.name)));
         else row.append(actionButton(blocker.view === "testing" ? "查看这项测试" : blocker.view === "sessions" || blocker.kind === "session" ? "查看终端" : blocker.kind === "job_reference" && !blocker.task_id ? "查看作业日志" : "查看相关任务", () => openDeleteBlocker(blocker, params.name)));
         summary.append(row);
       }
@@ -467,6 +468,7 @@
     const view = blocker.view || (blocker.kind?.startsWith("test") ? "testing" : blocker.kind === "session" ? "sessions" : "tasks");
     if (!await navigate(view)) return;
     if (view === "sessions" && blocker.id) document.dispatchEvent(new CustomEvent("rmg:select-session", {detail: {id: blocker.id}}));
+    else if (view === "operations" && blocker.kind === "workflow" && blocker.id) document.dispatchEvent(new CustomEvent("rmg:select-workflow-run", {detail:{id:blocker.id}}));
     else if (view === "testing" && blocker.id) document.dispatchEvent(new CustomEvent("rmg:select-test", {detail: {id: blocker.id}}));
     else if (view === "tasks" && (blocker.task_id || blocker.kind === "task")) await dashboard.selectTask?.(blocker.task_id || blocker.id);
     else if (view === "tasks" && blocker.kind === "job_reference" && blocker.job_id) await dashboard.selectJob?.(target, blocker.job_id);

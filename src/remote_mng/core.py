@@ -131,6 +131,8 @@ class Manager:
         self.monitoring = DeviceMonitoring(self)
         from .inspection_runs import InspectionRuns
         self.inspections = InspectionRuns(self)
+        from .workflows import Workflows
+        self.workflows = Workflows(self)
 
     def launch(self, coro):
         task = asyncio.create_task(coro)
@@ -163,6 +165,7 @@ class Manager:
         """Only local ownership matters here; remote durable jobs keep running."""
         blockers = []
         blockers.extend(self.testing.update_blockers())
+        blockers.extend(self.workflows.update_blockers())
         if self.sessions or self.opening:
             blockers.append({"code": "active_sessions", "count": len(self.sessions) + self.opening,
                              "ids": sorted(self.sessions)})
@@ -184,6 +187,8 @@ class Manager:
             raise RemoteError("invalid_params", "Parameters must be an object")
         if method.startswith("test."):
             return await self.testing.call(method, params or {})
+        if method.startswith("workflow."):
+            return await self.workflows.call(method[9:], params or {})
         if method in {"session.claim", "session.open"} and isinstance(params, dict) and params.get("controller", "agent") != "agent":
             raise RemoteError("developer_control_required", "Developer ownership is only granted by the local console")
         methods = {
@@ -1412,6 +1417,7 @@ class Manager:
 
     async def close(self):
         self.closing = True
+        await self.workflows.close()
         await self.monitoring.close()
         await self.testing.close()
         for session in list(self.sessions.values()):

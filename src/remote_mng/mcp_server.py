@@ -698,6 +698,8 @@ def create_server(home: str | Path | None = None) -> Any:
         """
         return await rpc("job.cancel", {"target": target, "job_id": job_id})
 
+    from .workflow_mcp import register as register_workflows
+    register_workflows(server, rpc, read_only, mutate)
     return server
 
 

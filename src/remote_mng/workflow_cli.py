@@ -1,0 +1,144 @@
+"""Local file handling for the workflow commands; execution belongs to the manager."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+from pathlib import Path
+import tempfile
+import time
+
+from .errors import RemoteError
+from .transports import _publish_local
+from .workflow_definition import MAX_DEFINITION
+from .workflow_package import MAX_PACKAGE, parse_definition_json
+
+
+def commands(groups, sub):
+    root = sub(groups, "workflow", "Create, share and run the same workflows as the developer console")
+    actions = root.add_subparsers(dest="action", required=True)
+    listing = sub(actions, "list", "List saved workflows")
+    listing.add_argument("--limit", type=int, default=100)
+    listing.add_argument("--offset", type=int, default=0)
+    get = sub(actions, "get", "Read a definition, its local bindings and current revision")
+    get.add_argument("id")
+    save = sub(actions, "save", "Save a new or edited workflow from a definition JSON file")
+    save.add_argument("--file", required=True)
+    save.add_argument("--id", help="Existing workflow to edit")
+    save.add_argument("--revision", type=int, help="Required when editing an existing workflow")
+    save.add_argument("--request-id", required=True)
+    bind = sub(actions, "bind", "Bind role names to your own device aliases and absolute project directories")
+    bind.add_argument("id")
+    bind.add_argument("--binding", action="append", metavar="ROLE=VALUE", required=True)
+    bind.add_argument("--revision", type=int, required=True)
+    bind.add_argument("--expected-generation", action="append", default=[], metavar="ROLE=GENERATION",
+                      help="Pin the device identity reviewed using target environment")
+    bind.add_argument("--request-id", help="Identify this same binding after a lost reply")
+    export = sub(actions, "export", "Write a portable definition or bundle selected scripts")
+    export.add_argument("id")
+    export.add_argument("--revision", type=int, required=True)
+    export.add_argument("--output", required=True, help="New .rmg-flow.json or .rmg-flow.zip file")
+    export.add_argument("--script", action="append", default=[], help="Project-relative script to include (repeatable)")
+    export.add_argument("--workspace-role", help="Source project role when the workflow has multiple projects")
+    load = sub(actions, "import", "Preview a shared file; use --apply to save a separate copy")
+    load.add_argument("file")
+    load.add_argument("--apply", action="store_true")
+    load.add_argument("--sha256", help="SHA-256 of the file you previewed")
+    load.add_argument("--request-id", help="Stable import request, required with --apply")
+    run = sub(actions, "run", "Start the exact reviewed revision using its saved local bindings")
+    run.add_argument("id")
+    run.add_argument("--revision", required=True, type=int)
+    run.add_argument("--request-id", required=True)
+    find = sub(actions, "request-get", "Find the original run after a lost submit response")
+    find.add_argument("id")
+    find.add_argument("--request-id", required=True)
+    runs = sub(actions, "runs", "List workflow runs across CLI and console")
+    runs.add_argument("--id", help="Restrict to a workflow")
+    runs.add_argument("--limit", type=int, default=100)
+    runs.add_argument("--offset", type=int, default=0)
+    status = sub(actions, "status", "Read the original run and its step evidence")
+    status.add_argument("run_id")
+    status.add_argument("--wait", action="store_true")
+    status.add_argument("--wait-timeout", type=int, default=60)
+    approve = sub(actions, "approve", "Confirm one waiting manual step on an existing run")
+    approve.add_argument("run_id")
+    approve.add_argument("workflow_step", metavar="STEP_ID")
+    stop = sub(actions, "stop", "Stop dispatching further steps; consult the evidence for any active operation")
+    stop.add_argument("run_id")
+
+
+def _role_values(items):
+    result = {}
+    for item in items:
+        role, separator, value = item.partition("=")
+        if not separator or not role or role in result:
+            raise RemoteError("invalid_arguments", "请使用「角色=值」，每项内的角色不能重复。")
+        result[role] = value
+    return result
+
+
+def _file(path, limit):
+    with Path(path).expanduser().open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise RemoteError("workflow_file_too_large", "工作流文件超过大小限制。")
+    return raw
+
+
+def _export_file(output, result):
+    raw = base64.b64decode(result["content_b64"], validate=True)
+    if len(raw) != result["size"] or hashlib.sha256(raw).hexdigest() != result["sha256"]:
+        raise RemoteError("workflow_digest_mismatch", "导出数据与管理器的校验不一致。")
+    dest = Path(output).expanduser().absolute()
+    if dest.exists() or dest.is_symlink():
+        raise RemoteError("workflow_file_exists", "请为导出文件选择一个新名称。")
+    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+    try:
+        tmp.write_bytes(raw)
+        _publish_local(tmp, dest, overwrite=False)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return {**{k: v for k, v in result.items() if k != "content_b64"}, "path": str(dest)}
+
+
+async def dispatch(client, args):
+    if args.task or args.step_id or args.label:
+        raise RemoteError("invalid_arguments", "工作流使用自己的运行和步骤编号。")
+    action = args.action
+    params = {k: getattr(args, k) for k in ("id", "revision", "request_id", "run_id", "limit", "offset")
+              if getattr(args, k, None) is not None}
+    if action == "save":
+        if bool(args.id) != bool(args.revision):
+            raise RemoteError("invalid_arguments", "修改工作流时同时提供 --id 和 --revision。")
+        params["definition"] = parse_definition_json(_file(args.file, MAX_DEFINITION))
+    elif action == "bind":
+        params["bindings"] = _role_values(args.binding)
+        if args.expected_generation:
+            params["expected_target_generations"] = _role_values(args.expected_generation)
+    elif action == "export":
+        result = await client.call("workflow.export", {**params, "scripts": args.script,
+                                                       "workspace_role": args.workspace_role})
+        return _export_file(args.output, result)
+    elif action == "import":
+        raw = _file(args.file, MAX_PACKAGE)
+        params = {"content_b64": base64.b64encode(raw).decode("ascii")}
+        if not args.apply:
+            return await client.call("workflow.import-preview", params)
+        if not args.request_id or not args.sha256:
+            raise RemoteError("invalid_arguments", "先预览文件，再提供 --sha256 和 --request-id 导入。")
+        params.update(sha256=args.sha256, request_id=args.request_id)
+    elif action == "approve":
+        params["step_id"] = args.workflow_step
+    if action == "status" and args.wait and not 1 <= args.wait_timeout <= 86400:
+        raise RemoteError("invalid_arguments", "等待时长应为 1 到 86400 秒。")
+    result = await client.call("workflow." + action, params)
+    if action == "status" and args.wait:
+        deadline = time.monotonic() + args.wait_timeout
+        while result["state"] == "running":
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return {**result, "wait_timed_out": True}
+            await asyncio.sleep(min(0.4, remaining))
+            result = await client.call("workflow.status", params)
+    return result

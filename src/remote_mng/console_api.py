@@ -551,6 +551,28 @@ def install_console_api(app, manager):
         value = await perform("session." + action, request, params, execute)
         return response(value)
 
+    async def workflow(request):
+        from .workflows import FIELDS
+        action = request.match_info["action"]
+        if action not in FIELDS:
+            raise web.HTTPNotFound()
+        required, optional = FIELDS[action]
+        limit = 2 * 1024 * 1024 if action in {"import", "import-preview", "save"} else 262144
+        params = await _body(request, set(required + optional), limit=limit)
+        method = "workflow." + action
+        if action in {"list", "get", "runs", "status", "request-get", "import-preview", "export"}:
+            value = await manager.dispatch(method, params)
+        else:
+            value = await perform(method, request, params, lambda: manager.dispatch(method, params))
+        public = _admin_public(value)
+        # These maps have user-chosen role names or file paths as keys, and
+        # contain only validated bindings, generations or script digests.
+        for field in ("bindings", "binding_generations", "script_sha256"):
+            if field in value:
+                public[field] = value[field]
+        return web.json_response({"ok": True, "result": public})
+
+    app.router.add_post("/ui/api/workflows/{action}", workflow)
     app.router.add_get("/ui/api/admin", administration)
     app.router.add_post("/ui/api/admin/{action}", administration)
     app.router.add_post("/ui/api/targets/{name}/helper/{action:install|cleanup}", helper)

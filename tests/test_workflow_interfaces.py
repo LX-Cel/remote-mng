@@ -1,0 +1,107 @@
+"""A console submit and an Agent handoff must identify exactly the same execution."""
+import asyncio
+import json
+import sys
+from urllib.parse import parse_qs, urlsplit
+
+import aiohttp
+import pytest
+
+from remote_mng import cli, mcp_server
+from remote_mng.client import Client
+from remote_mng.core import Manager
+from remote_mng.errors import RemoteError
+
+
+async def test_shared_run_across_console_cli_and_mcp(tmp_path):
+    home = tmp_path / "shared manager"
+    client = Client(home, autostart=False)
+    manager = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "remote_mng", "--home", str(home), "server", "run",
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+    )
+    parser = cli.build_parser()
+
+    async def command(*args):
+        return await cli.dispatch(parser.parse_args(["--json", "--home", str(home), "workflow", *args]))
+
+    try:
+        async with asyncio.timeout(30):
+            while not await client.healthy(client.info()):
+                assert manager.returncode is None
+                await asyncio.sleep(0.05)
+        doc = {"format": "remote-mng.workflow", "version": 1, "name": "Handoff", "description": "",
+               "roles": [{"key": "value", "label": "项目", "kind": "workspace"}], "requires": [], "steps": [
+                   {"id": "review", "kind": "confirm", "label": "核对结果", "role": "", "action": "",
+                    "needs": [], "when": "success"},
+                   {"id": "receipt", "kind": "report", "label": "记录", "role": "", "action": "shared-receipt",
+                    "needs": ["review"], "when": "success"}]}
+        file = tmp_path / "source.json"
+        file.write_text(json.dumps(doc), encoding="utf-8")
+        flow = await command("save", "--file", str(file), "--request-id", "create")
+        url = urlsplit((await client.call("server.ui"))["url"])
+        origin = f"{url.scheme}://{url.netloc}"
+        token = parse_qs(url.fragment)["token"][0]
+        headers = {"Origin": origin, "Authorization": "Bearer " + token}
+        async with aiohttp.ClientSession(headers=headers) as http:
+            async def console(action, fields):
+                async with http.post(f"{origin}/ui/api/workflows/{action}", json=fields) as resp:
+                    result = await resp.json()
+                    assert result["ok"], result.get("error")
+                    return result["result"]
+            assert (await console("get", {"id": flow["id"]}))["definition"] == doc
+            flow = await console("bind", {"id": flow["id"], "revision": flow["revision"],
+                                          "bindings": {"value": str(tmp_path)}})
+            assert flow["bindings"] == (await command("get", flow["id"]))["bindings"] == {"value": str(tmp_path)}
+            run = await console("run", {"id": flow["id"], "revision": flow["revision"], "request_id": "one-start"})
+            rid = run["id"]
+            assert (await command("request-get", flow["id"], "--request-id", "one-start"))["id"] == rid
+            assert (await command("status", rid, "--wait"))["state"] == "waiting"
+            # Reloading the library or reconnecting an Agent cannot create a duplicate run.
+            assert (await command("run", flow["id"], "--revision", str(flow["revision"]), "--request-id", "one-start"))["id"] == rid
+            server = mcp_server.create_server(home)
+            approved = await server.call_tool("workflow_approve", {"run_id": rid, "step_id": "review"})
+            assert approved.structured_content["id"] == rid
+            finished = await command("status", rid, "--wait")
+            from_mcp = await server.call_tool("workflow_status", {"run_id": rid})
+            assert finished == from_mcp.structured_content == await console("status", {"run_id": rid})
+            assert finished["state"] == "succeeded" and finished["steps"][1]["output"] == "shared-receipt"
+            assert (await console("runs", {"id": flow["id"]}))["total"] == 1
+    finally:
+        try:
+            if manager.returncode is None and await client.healthy(client.info()):
+                await client.call("server.stop")
+        finally:
+            try:
+                await asyncio.wait_for(manager.wait(), 12)
+            except TimeoutError:
+                manager.kill()
+                await manager.wait()
+
+async def test_changing_project_never_adopts_a_replaced_device(tmp_path):
+    manager = Manager(tmp_path / "manager")
+    call = manager.dispatch
+    try:
+        doc = {"format": "remote-mng.workflow", "version": 1, "name": "Bound roles", "description": "",
+               "roles": [{"key": "device", "label": "设备", "kind": "device"},
+                         {"key": "project", "label": "项目", "kind": "workspace"}],
+               "requires": [], "steps": [{"id": "gate", "kind": "confirm", "role": "", "label": "确认",
+                                          "action": "", "needs": [], "when": "success"}]}
+        await call("target.put", {"name": "board", "config": {"host": "127.0.0.1"}})
+        record = await call("workflow.save", {"definition": doc})
+        bindings = {"device": "board", "project": str(tmp_path)}
+        args = {"id": record["id"], "revision": record["revision"], "bindings": bindings}
+        bound = await call("workflow.bind", args)
+        first = bound["binding_generations"]["device"]
+        await call("target.put", {"name": "board", "config": {"host": "127.0.0.2"}})
+        current = manager.lifecycle.current("board")
+        assert current != first
+        args.update(revision=bound["revision"], bindings={**bindings, "project": str(manager.config.home)})
+        for review in ({}, {"expected_target_generations": {"device": first}}):
+            with pytest.raises(RemoteError, match="设备身份") as rejected:
+                await call("workflow.bind", {**args, **review})
+            assert rejected.value.code == "target_binding_changed"
+        updated = await call("workflow.bind", {**args, "expected_target_generations": {"device": current}})
+        assert updated["binding_generations"]["device"] == current and updated["revision"] > bound["revision"]
+    finally:
+        await manager.close()

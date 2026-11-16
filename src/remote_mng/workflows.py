@@ -1,0 +1,126 @@
+"""Shared workflow entry points for the local CLI, console and MCP."""
+from __future__ import annotations
+
+import asyncio
+from functools import cached_property
+
+from .errors import RemoteError
+
+
+# Required and optional names form the same public contract at all three entry points.
+FIELDS = {
+    "list": ((), ("offset", "limit")),
+    "get": (("id",), ()),
+    "save": (("definition",), ("id", "revision", "request_id")),
+    "bind": (("id", "bindings", "revision"), ("request_id", "expected_target_generations")),
+    "export": (("id", "revision"), ("scripts", "workspace_role")),
+    "import-preview": (("content_b64",), ()),
+    "import": (("content_b64", "sha256", "request_id"), ()),
+    "run": (("id", "revision", "request_id"), ()),
+    "request-get": (("id", "request_id"), ()),
+    "runs": ((), ("id", "limit", "offset")),
+    "status": (("run_id",), ()),
+    "approve": (("run_id", "step_id"), ()),
+    "stop": (("run_id",), ()),
+}
+
+
+class Workflows:
+    def __init__(self, manager):
+        self.manager = manager
+
+    @cached_property
+    def library(self):
+        from .workflow_library import WorkflowLibrary
+        return WorkflowLibrary(self.manager.config.home)
+
+    @cached_property
+    def runner(self):
+        from .workflow_runner import WorkflowRunner
+        return WorkflowRunner(self.manager)
+
+    def update_blockers(self):
+        return self.runner.update_blockers()
+
+    def target_blockers(self, name, generation):
+        return self.runner.target_blockers(name, generation)
+
+    async def close(self):
+        if "runner" in self.__dict__:
+            await self.runner.close()
+
+    async def call(self, action, params):
+        if action not in FIELDS:
+            raise RemoteError("unknown_method", "Unknown workflow action")
+        required, optional = FIELDS[action]
+        if set(required) - params.keys() or params.keys() - set(required + optional):
+            raise RemoteError("invalid_params", "工作流参数不完整或包含未知字段。", {"action": action})
+        for field in ("id", "run_id", "step_id", "request_id"):
+            if field in params and (not isinstance(params[field], str) or not 1 <= len(params[field]) <= 160):
+                raise RemoteError("invalid_params", "工作流标识无效。", {"field": field})
+        if "revision" in params and (type(params["revision"]) is not int or params["revision"] < 1):
+            raise RemoteError("invalid_params", "请重新读取工作流的版本。")
+        if action == "status":
+            return self.runner.get(params["run_id"])
+        if action == "request-get":
+            return self.runner.request_get(params["id"], params["request_id"])
+        if action == "runs":
+            return self.runner.list(params.get("id"), params.get("limit", 100), params.get("offset", 0))
+        if action == "approve":
+            return await self.runner.approve(params["run_id"], params["step_id"])
+        if action == "stop":
+            return await self.runner.stop(params["run_id"])
+        if action == "run":
+            return await self._run(**params)
+        if action == "bind":
+            return await self._bind(**params)
+        methods = {
+            "list": self.library.list, "get": self.library.get, "save": self.library.save,
+            "export": self.library.export, "import-preview": self.library.preview_import,
+            "import": self.library.import_copy,
+        }
+        return await asyncio.to_thread(methods[action], **params)
+
+    async def _bind(self, id, bindings, revision, request_id=None, expected_target_generations=None):
+        if not isinstance(bindings, dict):
+            raise RemoteError("invalid_params", "请按角色指定要使用的设备和项目目录。")
+        record = await asyncio.to_thread(self.library.get, id)
+        expected = {} if expected_target_generations is None else expected_target_generations
+        if not isinstance(expected, dict):
+            raise RemoteError("invalid_params", "设备身份必须与选定的角色对应。")
+        generations = {}
+        for role in record["definition"]["roles"]:
+            alias = bindings.get(role["key"])
+            if role["kind"] == "device" and alias not in (None, ""):
+                if not isinstance(alias, str):
+                    raise RemoteError("invalid_params", "请选择已配置的设备。")
+                key = role["key"]
+                generation = self.manager.lifecycle.current(alias)
+                reviewed = expected.get(key)
+                if key not in expected and record["bindings"].get(key) == alias:
+                    reviewed = record["binding_generations"].get(key)
+                if (key in expected or reviewed is not None) and reviewed != generation:
+                    raise RemoteError("target_binding_changed", "设备身份已变化，请核对当前设备后重新绑定。",
+                                      {"role": key, "target": alias})
+                generations[key] = generation
+        if not expected.keys() <= generations.keys():
+            raise RemoteError("invalid_params", "核对的设备身份与此次选择不一致。")
+        return await asyncio.to_thread(self.library.bind, id, bindings, revision,
+                                       target_generations=generations, request_id=request_id)
+
+    async def _run(self, id, revision, request_id):
+        try:
+            prior = self.runner.request_get(id, request_id)
+        except RemoteError as exc:
+            if exc.code != "workflow_run_not_found":
+                raise
+        else:
+            if prior["revision"] != revision:
+                raise RemoteError("request_conflict", "这个请求编号已用于另一版工作流。")
+            return prior
+        record = await asyncio.to_thread(self.library.get, id)
+        if record["revision"] != revision:
+            raise RemoteError("workflow_conflict", "工作流或设备绑定已变更，请重新查看后再运行。")
+        attachments = await asyncio.to_thread(self.library.attachments, id, revision)
+        return await self.runner.start(id, record["definition"], record["bindings"], attachments,
+                                       request_id, revision, target_generations=record["binding_generations"])

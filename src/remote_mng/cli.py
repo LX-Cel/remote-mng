@@ -165,6 +165,8 @@ def build_parser() -> argparse.ArgumentParser:
     cleanup.add_argument("--apply", action="store_true")
     cleanup.add_argument("--expected-plan", help="Exact plan ID from the preview")
     _test_commands(groups)
+    from .workflow_cli import commands as workflow_commands
+    workflow_commands(groups, _sub)
 
     _sub(groups, "schema", "Describe available CLI commands and machine-result conventions without connecting")
     _sub(groups, "runtime-info", "Read installed runtime, resources and protocol compatibility without starting services")
@@ -875,6 +877,9 @@ async def dispatch(args: argparse.Namespace) -> Any:
         return None
     no_start = args.group == "server" and args.action in {"status", "stop"}
     client = Client(home=args.home, autostart=not no_start)
+    if args.group == "workflow":
+        from .workflow_cli import dispatch as dispatch_workflow
+        return await dispatch_workflow(client, args)
     if args.group == "storage":
         if args.task or args.step_id or args.label:
             raise RemoteError("invalid_arguments", "Local storage plans are independent of remote tasks")
@@ -1333,6 +1338,8 @@ def main(argv: list[str] | None = None) -> int:
             if result.get("wait_timed_out"):
                 return 124
             state = _state(result)
+            if args.group == "workflow" and state in {"partial", "stopped"}:
+                return 1
             if args.group == "test":
                 if result.get("verdict") == "fail" or state in {"cancelled", "rejected"}:
                     return 1

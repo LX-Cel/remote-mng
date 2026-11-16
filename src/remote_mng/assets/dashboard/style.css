@@ -6,6 +6,44 @@
   --shadow: 0 1px 2px #18223005;
   --ink: var(--text); --line: var(--edge); --accent: var(--cyan); --surface: var(--panel);
 }
+
+#workflow-space { padding: 19px 22px; overflow-wrap: anywhere; }
+#workflow-notice { margin: 14px 22px 0; }
+#workflow-space .wf-heading { padding: 0; margin-bottom: 15px; }
+.wf-heading h2 { flex: 1; }
+.wf-library { margin: 0 0 12px; }
+.wf-row { padding: 14px 0; display: flex; align-items: center; justify-content: space-between; gap: 14px; border-bottom: 1px solid var(--edge); }
+.wf-row h3, .wf-row p { margin: 0 0 3px; }
+.wf-row p, .wf-empty p, .wf-bind-form > p { font-size: 13px; color: var(--muted); }
+.wf-row button { flex: none; }
+.wf-empty { margin: 12px 0; padding: 12px 16px; background: var(--card); border-radius: 6px; }
+.wf-editor, .wf-bind-form, .wf-inputs { display: grid; gap: 12px; min-width: 0; }
+.wf-editor, .wf-bind-form { max-width: 760px; }
+.wf-bind-form > button, .wf-editor > button { justify-self: start; }
+.wf-editor h3, .wf-editor-list, .wf-bind-form > p { margin: 0; }
+.wf-field { display: grid; gap: 4px; min-width: 0; }
+.wf-editor .wf-add select { width: auto; max-width: 100%; }
+.wf-field > input, .wf-field > select, .wf-field > textarea { width: 100%; min-width: 0; margin: 0; }
+.wf-editor-list { list-style: none; padding: 0; }
+.wf-editor-list > li { padding: 10px 12px; border-top: 1px solid var(--edge); }
+.wf-editor-list .wf-inputs { padding: 12px 0 0; }
+.wf-editor-list .wf-step-toggle { text-align: left; padding: 3px 6px 3px 0; border: none; color: var(--blue); background: transparent; box-shadow: none; }
+.wf-details > summary { cursor: pointer; color: var(--blue); font-size: 13px; }
+.wf-details > .wf-field, .wf-details > .wf-inputs, .wf-details > div { margin: 8px 0; }
+.wf-check { display: flex; align-items: center; gap: 7px; }
+.wf-check input { width: auto; margin: 0; }
+.wf-command-list { padding-left: 23px; }
+.wf-command-list li { margin: 9px 0; }
+#workflow-space pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
+.wf-import-preview { margin-top: 12px; }
+.wf-import-preview > p { font-size: 13px; }
+.wf-run .wf-editor-list { margin: 10px 0; }
+.wf-recovery:not(:empty) { padding: 10px; border-left: 3px solid var(--amber); background: var(--card); }
+@media (max-width:600px) {
+  #workflow-space { padding: 14px 12px; }
+  #workflow-space .wf-heading { flex-wrap: wrap; align-items: flex-start; gap: 9px; }
+  #workflow-space .wf-heading .actions { flex-wrap: wrap; }
+}
 * { box-sizing: border-box; }
 html { scrollbar-gutter: stable; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; }
