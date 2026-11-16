@@ -178,6 +178,40 @@ async def test_lost_supervisor_reports_unknown(client):
         await client.cancel("lost-runner")
 
 
+async def test_exit_published_during_status_identity_probe(client, tmp_path, monkeypatch):
+    root = Path(client.helper_dir)
+    release = root / "release"
+    launched = await client.start("while [ ! -e release ]; do sleep 0.02; done; printf X >> count; exit 7",
+                                  cwd=str(root), job_id="finish-during-status")
+    assert launched["state"] == "running"
+    # Release the real supervisor while a single observer is examining /proc.
+    # Wait until that PID is gone or a zombie: the original exit receipt has
+    # been atomically published, but the PID can no longer prove liveness.
+    wrapper = tmp_path / "cat"
+    wrapper.write_text("""#!/bin/sh
+if [ "$1" = "$RMG_TEST_STAT" ]; then
+    : > "$RMG_TEST_RELEASE"
+    n=0
+    while raw=$(/bin/cat "$1" 2>/dev/null) && [ "$n" -lt 500 ]; do
+        case "${raw##*) }" in Z*|X*) break;; esac
+        n=$((n + 1))
+        sleep 0.01
+    done
+fi
+exec /bin/cat "$@"
+""")
+    wrapper.chmod(0o700)
+    monkeypatch.setenv("RMG_TEST_STAT", f"/proc/{launched['pid']}/stat")
+    monkeypatch.setenv("RMG_TEST_RELEASE", str(release))
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    try:
+        status = await client.status("finish-during-status")
+    finally:
+        release.touch()
+    assert (root / "count").read_text() == "X"
+    assert (status["state"], status.get("reason"), status.get("exit_code")) == ("failed", None, 7)
+
+
 async def test_persisted_unacknowledged_submission_is_never_replayed(client):
     import hashlib
 

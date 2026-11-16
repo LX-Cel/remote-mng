@@ -336,11 +336,53 @@ async def test_real_detached_job_receipt_and_logs(manager, client, monkeypatch):
     args = ("saved", doc, {"board": "lab"}, script, "submit", 1)
     run = await runner.start(*args)
     final = await wait_run(runner, run["id"])
-    assert final["state"] == "succeeded", final
+    assert final["state"] == "succeeded", json.dumps(final["steps"], ensure_ascii=False)
     resource = final["steps"][0]["resource"]
     assert (await client.logs(resource["job_id"]))["data"] == "detached evidence"
     assert manager.store.get(resource["operation_id"])["state"] == "succeeded"
     assert (await runner.start(*args))["id"] == run["id"]
+
+
+@pytest.mark.parametrize(
+    ("reason", "observed", "expected"),
+    [
+        ("missing_exit_record", "succeeded", "succeeded"),
+        ("process_identity_changed", "failed", "failed"),
+        ("missing_exit_record", "unknown", "unknown"),
+        ("process_identity_changed", "unknown", "unknown"),
+        ("host_restarted", None, "unknown"),
+        ("corrupt_exit_record", None, "unknown"),
+    ],
+)
+async def test_legacy_helper_exit_sample_only_observes_original_id(
+    manager, monkeypatch, reason, observed, expected
+):
+    manager.config.put("lab", {"host": "127.0.0.1"})
+    starts, reads = [], []
+
+    class Helper:
+        async def start(self, command, *, job_id, **kwargs):
+            starts.append(job_id)
+            return {"job_id": job_id, "state": "unknown", "reason": reason}
+
+        async def status(self, job_id):
+            reads.append(job_id)
+            assert observed is not None
+            if observed == "unknown":
+                return {"job_id": job_id, "state": "unknown", "reason": reason}
+            return {"job_id": job_id, "state": observed, "exit_code": 0 if observed == "succeeded" else 7}
+
+    monkeypatch.setattr(manager, "jobs", lambda target: Helper())
+    runner = manager.workflows.runner
+    doc = definition(step("job", "job", "approved"), roles=[DEVICE])
+    run = await runner.start("f", doc, {"board": "lab"}, {}, "submit", 1)
+    result = await wait_run(runner, run["id"])
+    (record,) = result["steps"]
+    id = record["resource"]["job_id"]
+    assert result["state"] == expected and record["state"] == expected
+    assert starts == [id] and reads == ([id] if observed else [])
+    assert record["evidence"]["reason"] == (reason if expected == "unknown" else None)
+    assert record["evidence"]["prior_reason"] == (reason if observed else None)
 
 
 @pytest.mark.parametrize("same_name", [False, True])

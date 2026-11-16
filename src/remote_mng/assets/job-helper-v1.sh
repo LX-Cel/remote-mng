@@ -145,6 +145,13 @@ identity_matches() {
 }
 job_status() {
     emit job_id "$id"
+    # The supervisor publishes exit before terminating. It may do both while
+    # this observer reads /proc. Sample liveness first and then commit to the
+    # published receipt, including the script and log evidence preceding it.
+    supervisor_alive=false
+    if [ ! -f "$dir/exit" ] && identity_matches; then supervisor_alive=true; fi
+    terminal=false
+    if [ -f "$dir/exit" ]; then terminal=true; fi
     script_known=false
     if [ -f "$dir/script-exit" ]; then
         IFS=' ' read -r script_result script_finished_at < "$dir/script-exit"
@@ -157,14 +164,14 @@ job_status() {
     if [ -f "$dir/log-incomplete" ]; then emit log_incomplete true; else emit log_incomplete false; fi
     if [ -f "$dir/cancel-requested" ]; then emit cancel_requested true; else emit cancel_requested false; fi
     if read_meta; then emit pid "$pid"; emit started_at "$started_at"; fi
-    if [ -f "$dir/exit" ]; then
+    if [ "$terminal" = true ]; then
         emit logs_draining false
         IFS=' ' read -r result finished_at < "$dir/exit"
         case "$result:$finished_at" in *[!0-9:]*|:*|*:) emit state unknown; emit reason corrupt_exit_record; return;; esac
         if [ "$result" -eq 0 ]; then emit state succeeded; else emit state failed; fi
         emit exit_code "$result"
         emit finished_at "$finished_at"
-    elif identity_matches; then
+    elif [ "$supervisor_alive" = true ]; then
         emit state running
         if [ "$script_known" = true ]; then
             emit logs_draining true

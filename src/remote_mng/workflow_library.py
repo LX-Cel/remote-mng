@@ -4,14 +4,14 @@ from __future__ import annotations
 import base64
 from contextlib import closing, contextmanager
 import json
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import re
 import sqlite3
 import time
 import uuid
 
 from .errors import RemoteError
-from .workflow_definition import validate_definition
+from .workflow_definition import validate_definition, windows_reserved_name
 from .workflow_package import (
     MAX_SCRIPTS, decode_package, package_bytes, read_project_script, script_info, script_workspace,
     sha256, workspace_path,
@@ -28,7 +28,7 @@ def _attachments(scripts):
 
 def _filename(name, zipped):
     stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", name).rstrip(" .")[:80].rstrip(" .") or "workflow"
-    if PureWindowsPath(stem).is_reserved():
+    if windows_reserved_name(stem):
         stem = "workflow-" + stem
     return stem + (".rmg-flow.zip" if zipped else ".rmg-flow.json")
 

@@ -247,12 +247,19 @@ def test_shared_terminal_order_preserves_independent_and_exclusive_branches(docu
         validate_definition(document)
 
 
-@pytest.mark.parametrize("value", ["../parent", "file/../inside", "/root", "c:/local", "scripts/CON.txt",
+@pytest.mark.parametrize("value", ["../parent", "file/../inside", "/root", "c:/local", "scripts/CON", "scripts/CON.txt",
                                    "scripts/boot:other", "scripts/a\\b", "scripts/.", "s/a.", "s//a"])
 def test_requires_are_portable_relative_paths(document, value):
     document["requires"].append(value)
     with pytest.raises(RemoteError):
         validate_definition(document)
+
+
+@pytest.mark.parametrize("name", ["CON", "CON.txt"])
+def test_export_replaces_reserved_windows_file_names(document, tmp_path, name):
+    lib = WorkflowLibrary(tmp_path)
+    saved = lib.save({**document, "name": name})
+    assert lib.export(saved["id"])["name"] == f"workflow-{name}.rmg-flow.json"
 
 
 def test_invalid_runtime_fields_and_old_plain_recipe(document):

@@ -2,10 +2,17 @@
 from __future__ import annotations
 
 import json
-from pathlib import PureWindowsPath
 import re
 
 from .errors import RemoteError
+
+try:
+    from ntpath import isreserved as windows_reserved_name
+except ImportError:  # Python 3.11 and 3.12
+    from pathlib import PureWindowsPath
+
+    def windows_reserved_name(name):
+        return PureWindowsPath(name).is_reserved()
 
 
 FORMAT = "remote-mng.workflow"
@@ -45,7 +52,7 @@ def relative_file(value):
     for part in value.split("/"):
         if (not part or part in {".", ".."} or part.endswith((" ", "."))
                 or re.search(r'[<>:"\\|?*\x00-\x1f]', part)
-                or PureWindowsPath(part).is_reserved()):
+                or windows_reserved_name(part)):
             invalid("请使用可在 Windows 和 Linux 使用的项目相对路径。")
     return value
 

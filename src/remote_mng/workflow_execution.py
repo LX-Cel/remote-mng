@@ -429,16 +429,39 @@ class StepExecutor:
         end = time.monotonic() + timeout
         result = await self.manager.job_start(target, command, cwd=cwd, env=env, job_id=job_id)
         self._mark(record, operation_id=result["operation_id"])
-        while result["state"] in {"running", "pending"} and time.monotonic() < end:
-            await asyncio.sleep(min(1, max(0, end - time.monotonic())))
+        rechecked_reason = None
+        while (remaining := end - time.monotonic()) > 0:
+            if result["state"] in {"running", "pending"}:
+                await asyncio.sleep(min(1, remaining / 2))
+            elif (
+                result["state"] == "unknown"
+                and result.get("job_id") == job_id
+                and result.get("reason") in {"missing_exit_record", "process_identity_changed"}
+                and rechecked_reason is None
+            ):
+                # Older Helper v1 could observe the PID disappearing just after
+                # checking the terminal receipt. Inspect only this accepted ID.
+                rechecked_reason = result["reason"]
+            else:
+                break
             try:
                 self._target(spec["role"])
-                result = await self.manager.job_status(target, job_id)
+                async with asyncio.timeout(max(0, end - time.monotonic())):
+                    result = await self.manager.job_status(target, job_id)
+            except TimeoutError:
+                return _result(
+                    "unknown", job_id, reason="workflow_step_timeout", prior_reason=rechecked_reason
+                )
             except RemoteError as exc:
                 # Submission was accepted. A rejected observation cannot undo it.
-                return _result("unknown", job_id, reason=exc.code)
+                return _result("unknown", job_id, reason=exc.code, prior_reason=rechecked_reason)
         state = result["state"] if result["state"] in ("succeeded", "failed") else "unknown"
-        return _result(state, job_id, exit_code=result.get("exit_code"))
+        reason = result.get("reason")
+        if result["state"] in {"running", "pending"}:
+            reason = "workflow_step_timeout"
+        return _result(
+            state, job_id, exit_code=result.get("exit_code"), reason=reason, prior_reason=rechecked_reason
+        )
 
     async def _session(self, spec, record, target):
         if spec.get("session_from"):
