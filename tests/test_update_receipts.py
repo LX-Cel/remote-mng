@@ -2,6 +2,7 @@
 # ruff: noqa: F811 -- pytest injects the imported journey fixture.
 from contextlib import closing
 import json
+import os
 import sqlite3
 
 import pytest
@@ -160,3 +161,36 @@ def test_unrelated_oversized_progress_keeps_previous_valid_receipt(tmp_path):
     assert exc.value.code == "invalid_update_record"
     path = upd._directory(tmp_path) / f"update-{record['id']}.json"
     assert record["state"] == read_receipt(path)["state"] == "preparing"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows sharing semantics")
+@pytest.mark.parametrize("release_reader", [True, False])
+def test_rollback_first_progress_with_active_receipt_reader(tmp_path, monkeypatch, release_reader):
+    directory = upd._directory(tmp_path, create=True)
+    record = {"id": "c" * 32, "plan": {"action": "rollback"}, "state": "queued", "events": []}
+    path = directory / f"update-{record['id']}.json"
+    upd.write_receipt(path, record)
+    rename = os.replace
+    conflicts = []
+    with path.open("rb") as reader:
+        def observed(source, target):
+            try:
+                return rename(source, target)
+            except PermissionError as exc:
+                conflicts.append((source, exc.winerror))
+                if release_reader:
+                    reader.close()
+                raise
+
+        monkeypatch.setattr(os, "replace", observed)
+        if release_reader:
+            upd._progress(tmp_path, record, "queued", pid=123)
+        else:
+            with pytest.raises(PermissionError) as exhausted:
+                upd._progress(tmp_path, record, "queued", pid=123)
+            assert exhausted.value.winerror in (5, 32)
+    assert conflicts and all(code in (5, 32) for _, code in conflicts)
+    assert len({source for source, _ in conflicts}) == 1
+    assert read_receipt(path) == record
+    assert len(record["events"]) == (1 if release_reader else 0)
+    assert not list(directory.glob(".*.tmp"))

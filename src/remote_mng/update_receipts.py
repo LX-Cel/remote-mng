@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import sqlite3
+import time
 import uuid
 
 from . import distribution as dist
@@ -19,8 +20,22 @@ _CHUNK = 64 * 1024
 _LEGACY_ARRAY = re.compile(rb'(?<!\\)"job_references"\s*:\s*\[')
 
 
+def _publish_receipt(temporary, path):
+    # Windows readers can briefly hold the previous receipt without delete
+    # sharing. Keep the fully flushed candidate and retry only its rename.
+    for delay in (0.01, 0.025, 0.05, 0.1, 0.2, 0.4):
+        try:
+            os.replace(temporary, path)
+            return
+        except OSError as exc:
+            if os.name != "nt" or getattr(exc, "winerror", None) not in (5, 32):
+                raise
+            time.sleep(delay)
+    os.replace(temporary, path)
+
+
 def write_receipt(path, record):
-    dist._json(path, record, max_bytes=RECEIPT_LIMIT)
+    dist._json(path, record, max_bytes=RECEIPT_LIMIT, replace=_publish_receipt)
 
 
 def _legacy_array(stream, visit):
