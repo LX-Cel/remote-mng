@@ -35,7 +35,8 @@ def stage(directory, tag, *, unpack=False):
             raise ValueError("Archive version differs from release tag")
     result = directory / "build-result.json"
     result.write_text(json.dumps({"version": tag[1:], "platform": "windows-x86_64",
-                                 "artifact": str(archive), "sha256": digest}), encoding="utf-8")
+                                 "artifact": str(archive), "bytes": archive.stat().st_size,
+                                 "sha256": digest}), encoding="utf-8")
     return result
 
 
