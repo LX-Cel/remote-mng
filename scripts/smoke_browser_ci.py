@@ -13,7 +13,22 @@ from smoke_manager import start_manager
 
 SCRIPTS = Path(__file__).resolve().parent
 SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_browser_recovery.cjs",
-          "smoke_workflows.cjs")
+          "smoke_workflows.cjs", "smoke_sessions.cjs")
+
+
+def seed_session_history(home):
+    db = sqlite3.connect(home / "state.sqlite3")
+    try:
+        with db:
+            for index in range(151):
+                record = {"id": f"archived-session-{index:03d}", "kind": "session", "target": "sessions-loopback",
+                          "state": "closed", "created_at": 1700000000 + index, "updated_at": 1700000100 + index,
+                          "finished_at": 1700000100 + index,
+                          "created_by": {"kind": "agent", "id": "earlier-agent", "name": "历史验证"},
+                          "disconnect": {"code": "update_shutdown", "at": 1700000100 + index, "update_id": "history-update"}}
+                db.execute("INSERT INTO records VALUES (?,?,?)", (record["id"], "session", json.dumps(record)))
+    finally:
+        db.close()
 
 
 def seed_readonly_history(home):
@@ -78,6 +93,25 @@ async def run_suite(name, root):
                 sessions.append((await client.call("session.open", {"target": target}))["id"])
             env["RMG_SMOKE_SESSIONS"] = json.dumps(sessions)
             seed_readonly_history(home)
+        if name == "smoke_sessions.cjs":
+            listener = await asyncio.start_server(terminal, "127.0.0.1", 0)
+            await client.call("target.put", {"name": "sessions-loopback", "config": {
+                "protocol": "telnet", "shell": "unknown", "host": "127.0.0.1",
+                "port": listener.sockets[0].getsockname()[1], "allowed_actions": ["session", "check"]}})
+
+            async def independent_agent(identifier, label):
+                process = await asyncio.create_subprocess_exec(str(binary), "--home", str(home), "--json", "session", "open",
+                    "sessions-loopback", "--client-id", identifier, "--client-name", label,
+                    env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                output, error = await process.communicate()
+                if process.returncode:
+                    raise RuntimeError("Isolated Agent CLI failed to open a session")
+                return json.loads(output)
+
+            sessions = await asyncio.gather(independent_agent("agent-build", "Build Agent"),
+                                            independent_agent("agent-debug", "Debug Agent"))
+            env["RMG_SMOKE_SESSIONS"] = json.dumps([record["id"] for record in sessions])
+            seed_session_history(home)
         args = ["--passphrase-vault"] if name == "smoke_console_usability.cjs" else []
         proc = await asyncio.create_subprocess_exec("node", str(SCRIPTS / name), *args, cwd=root, env=env)
         try:
@@ -88,7 +122,7 @@ async def run_suite(name, root):
                 await proc.wait()
         if proc.returncode:
             raise RuntimeError(f"{name} exited with status {proc.returncode}")
-        if listener and received.count(b"receipt-once") != 1:
+        if name == "smoke_browser_recovery.cjs" and received.count(b"receipt-once") != 1:
             raise AssertionError("The loopback device must receive the original input exactly once")
     finally:
         if listener:

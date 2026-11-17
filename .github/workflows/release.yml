@@ -107,6 +107,9 @@ jobs:
       - name: Exercise independent update worker and manager recovery
         if: always() && steps.prepare_baseline.outcome == 'success'
         run: python scripts/smoke_update.py --build-result dist/release/build-result.json --previous-build-result dist/previous/build-result.json ${{ runner.os == 'Windows' && '--expect-process-block' || '' }}
+      - name: Upgrade active sessions and repair with exact release packages
+        if: always() && steps.prepare_baseline.outcome == 'success'
+        run: python scripts/smoke_active_upgrade.py --build-result dist/release/build-result.json --previous-build-result dist/previous/build-result.json ${{ runner.os == 'Windows' && '--expect-process-block' || '' }}
       - name: Exercise uv update process handoff and offline recovery
         if: always() && steps.build_bundle.outcome == 'success'
         run: python scripts/smoke_source_update.py --build-result dist/release/build-result.json ${{ runner.os == 'Windows' && '--allow-process-block' || '' }}
@@ -130,6 +133,7 @@ jobs:
             dist/release/offline-installer-result.json
             dist/release/offline-installer-smoke-result.json
             dist/release/worker-smoke-result.json
+            dist/release/active-upgrade-smoke-result.json
             dist/release/source-worker-smoke-result.json
             dist/release/testing-release-smoke-result.json
             dist/release/files-release-smoke-result.json

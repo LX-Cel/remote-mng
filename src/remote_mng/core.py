@@ -22,6 +22,7 @@ from .errors import RemoteError, definite_rejection
 from .redact import Redactor, target_secrets
 from .rpc_dispatch import call_handler, remember_operation
 from .start_requests import get_start_request, start_intent
+from .session_identity import session_source
 from .store import Store
 from .target_lifecycle import checked_binding
 from . import transports
@@ -70,6 +71,8 @@ class Session:
         self.profile = profile or {}
         self.leave_task = None
         self.controller = "agent"
+        self.controller_source = session_source()
+        self.last_activity_at = time.time()
         self.control_expires_at = None
         self.developer_hold = False
         self.cleanup_stats = {"observers": 0, "console_leases": 0, "console_requests": 0}
@@ -104,7 +107,11 @@ class Manager:
         self.opening_targets = {}
         self.maintenance = False
         self.active_requests = 0
+        self.request_tasks = set()
         self.remote_operations = {}
+        self.remote_operation_tasks = {}
+        self.update_shutdown = None
+        self.closed = False
         self.session_observers = {}
         self.session_cleanup_handlers = []
         from .taskbook import TaskBook
@@ -147,19 +154,27 @@ class Manager:
         self.remote_operations[identifier] = {
             "id": identifier, "target": target, "target_generation": generation,
             "method": method, "activity": activity, "started_at": time.time()}
+        self.remote_operation_tasks[identifier] = asyncio.current_task()
         try:
             yield
         finally:
             self.remote_operations.pop(identifier, None)
+            self.remote_operation_tasks.pop(identifier, None)
 
     async def dispatch(self, method, params=None):
         if self.maintenance:
-            raise RemoteError("update_in_progress", "The manager is reserved for an update; query update status before starting more work")
+            from .update_shutdown import READ_METHODS
+            if method not in READ_METHODS:
+                raise RemoteError("update_in_progress", "The manager is ending current work for an update",
+                                  {"update_id": self.update_shutdown.id if self.update_shutdown else None})
         self.active_requests += 1
+        task = asyncio.current_task()
+        self.request_tasks.add(task)
         try:
             return await self._dispatch(method, params)
         finally:
             self.active_requests -= 1
+            self.request_tasks.discard(task)
 
     def update_readiness(self):
         """Only local ownership matters here; remote durable jobs keep running."""
@@ -169,11 +184,24 @@ class Manager:
         if self.sessions or self.opening:
             blockers.append({"code": "active_sessions", "count": len(self.sessions) + self.opening,
                              "ids": sorted(self.sessions)})
-        background = sum(not task.done() for task in self.tasks)
+        terminal_readers = {session.pump for session in self.sessions.values()}
+        background = sum(not task.done() for task in self.tasks if task not in terminal_readers)
         if background or self.active_requests:
             blockers.append({"code": "active_operations", "count": background + self.active_requests})
-        return {"ready": not blockers, "blockers": blockers, "maintenance": self.maintenance,
-                "durable_jobs": "continue_remotely", "remote_checked": False}
+        result = {"ready": not blockers, "blockers": blockers, "maintenance": self.maintenance,
+                  "durable_jobs": "continue_remotely", "remote_checked": False,
+                  "automatic_shutdown": True}
+        if self.update_shutdown:
+            result["shutdown"] = self.update_shutdown.snapshot()
+        return result
+
+    def shutdown_for_update(self, update_id, stopped):
+        from .update_shutdown import UpdateShutdown
+        UpdateShutdown.validate_id(update_id)
+        if self.update_shutdown is None:
+            self.update_shutdown = UpdateShutdown(self, update_id, stopped)
+            self.update_shutdown.start()
+        return self.update_shutdown.snapshot()
 
     def prepare_update(self):
         readiness = self.update_readiness()
@@ -209,6 +237,7 @@ class Manager:
             "operation.request.get": self.operation_request_get,
             "operation.list": self.operation_list, "operation.logs": self.store.read,
             "session.open": self.session_open, "session.list": self.session_list,
+            "session.page": self.session_page,
             "session.get": self.session_get, "session.read": self.session_read,
             "session.write": self.session_write, "session.wait": self.session_wait,
             "session.claim": self.session_claim, "session.release": self.session_release,
@@ -416,11 +445,14 @@ class Manager:
         return record
 
     @track_remote("session.open", "mutation")
-    async def session_open(self, target, command=None, profile=None, controller="agent", lease_seconds=None, request_id=None):
+    async def session_open(self, target, command=None, profile=None, controller="agent", lease_seconds=None, request_id=None, source=None):
+        identity = session_source(source, controller=controller)
         intent, previous = start_intent(self, "session", target, request_id,
                                         [command, profile, controller, lease_seconds])
         if previous is not None:
             return previous
+        if self.closing or self.maintenance:
+            raise RemoteError("update_in_progress", "The manager is ending its sessions for an update")
         self.lifecycle.current(target)
         developer = self._validate_controller(controller)
         self.testing.guard_target(target, "session.open.developer" if developer else "session.open")
@@ -438,7 +470,8 @@ class Manager:
             raise RemoteError("session_limit", "Close an existing session before opening another (limit 32)")
         redactor = Redactor(target_secrets(cfg))
         fields = {"command": redactor.clean(command) if command else None,
-                  "state_label": spec.get("name", "unclassified"), "config_revision": opening_revision, **opening_binding}
+                  "state_label": spec.get("name", "unclassified"), "config_revision": opening_revision,
+                  "created_by": redactor.structured(identity), **opening_binding}
         record = self.new_operation("session", target, **fields, **intent) if intent else None
         self.opening += 1
         self.opening_targets[target] = self.opening_targets.get(target, 0) + 1
@@ -447,6 +480,9 @@ class Manager:
                 terminal = await transports.open_terminal(cfg, command=command, capture_bytes=True)
             else:
                 terminal = await transports.open_terminal(cfg, command=command)
+            if self.closing or self.maintenance:
+                await terminal.close()
+                raise RemoteError("update_in_progress", "The manager began updating while the connection opened")
         except BaseException as exc:
             if record:
                 error = redactor.structured(exc.as_dict()) if isinstance(exc, RemoteError) else {
@@ -469,6 +505,7 @@ class Manager:
         self.store.update(id, state="open")
         session = Session(id, terminal, redactor, profile=spec)
         session.controller = controller
+        session.controller_source = redactor.structured(identity)
         session.developer_hold = developer
         # Initial profile observation has no browser session ID to heartbeat
         # yet. Reserve enough time, then the HTTP response begins a 30s lease.
@@ -502,6 +539,7 @@ class Manager:
     async def pump_session(self, session):
         try:
             while data := await session.terminal.read(4096):
+                session.last_activity_at = time.time()
                 clean = session.redactor.feed(data)
                 if clean:
                     self.store.append(session.id, clean)
@@ -510,7 +548,14 @@ class Manager:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            self.store.update(session.id, reason=session.redactor.clean(str(exc)))
+            record = self.store.get(session.id)
+            if record["state"] == "open" and not record.get("disconnect"):
+                detail = session.redactor.structured(exc.as_dict()) if isinstance(exc, RemoteError) else {
+                    "code": "transport_error", "message": "The terminal connection ended unexpectedly"}
+                cause = detail.get("details", {})
+                self.store.update(session.id, reason=session.redactor.clean(str(exc)), disconnect={
+                    "code": detail["code"], "message": detail["message"], "at": time.time(),
+                    "error_type": cause.get("error_type", type(exc).__name__), "errno": cause.get("errno", getattr(exc, "errno", None))})
         finally:
             close_error = None
             try:
@@ -522,7 +567,9 @@ class Manager:
                 self.store.append(session.id, tail)
                 self.testing.feed(session.id, tail)
             if self.store.get(session.id)["state"] == "open":
-                self.store.update(session.id, state="disconnected")
+                existing = self.store.get(session.id).get("disconnect")
+                self.store.update(session.id, state="disconnected", finished_at=time.time(), last_activity_at=session.last_activity_at, disconnect=existing or {
+                    "code": "remote_closed", "message": "The remote terminal closed", "at": time.time()})
             self.shell_commands.invalidate(session, "connection_lost")
             self.testing.disconnected(session.id)
             if close_error is None:
@@ -538,7 +585,8 @@ class Manager:
         if not session.runtime_released:
             session.token = session.controller = session.control_expires_at = None
             session.developer_hold = False
-            self.store.update(session.id, controller=None, control_state="unavailable", control_expires_at=None)
+            self.store.update(session.id, controller=None, controller_source=None,
+                              control_state="unavailable", control_expires_at=None)
             for release in self.session_cleanup_handlers:
                 counts = release({session.id}) or {}
                 for key, count in counts.items():
@@ -580,7 +628,10 @@ class Manager:
             if control_token is not None:
                 session.authorize(control_token)
             self._control_event(session, action)
-            self.store.update(session.id, state="closing")
+            fields = {"state": "closing"}
+            if not self.store.get(session.id).get("disconnect"):
+                fields["disconnect"] = {"code": "user_closed", "message": "The terminal was closed", "at": time.time()}
+            self.store.update(session.id, **fields)
             try:
                 closed = await session.terminal.close()
             except Exception:
@@ -590,7 +641,7 @@ class Manager:
                 session.pump.cancel()
                 await asyncio.gather(session.pump, return_exceptions=True)
             self.sessions.pop(session.id, None)
-            self.store.update(session.id, state="closed")
+            self.store.update(session.id, state="closed", finished_at=time.time(), last_activity_at=session.last_activity_at)
             counts = self.release_session_runtime(session)
             return {"id": session.id, "forced": bool((closed or {}).get("forced")), "runtime_released": counts}
         finally:
@@ -599,6 +650,20 @@ class Manager:
     def session_list(self):
         return [{**self._session_view(record), "cursor": self.store.size(record["id"])}
                 for record in self.store.list("session")]
+
+    def session_page(self, query="", offset=0, limit=25):
+        if not isinstance(query, str) or len(query) > 200:
+            raise RemoteError("invalid_params", "Session search must contain at most 200 characters")
+        if (isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 2**53 - 1
+                or isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100):
+            raise RemoteError("invalid_params", "Use a non-negative session offset and a limit between 1 and 100")
+        for session in self.sessions.values():
+            if session.expire_control():
+                self._record_control(session, "expired")
+        page = self.store.session_page(self.sessions, query=query.strip(), offset=offset, limit=limit)
+        for key in ("active", "history"):
+            page[key] = [self._session_view(record) for record in page[key]]
+        return page
 
     def session_summaries(self, limit):
         records = self.store.list("session", limit=limit)
@@ -621,8 +686,9 @@ class Manager:
             if session.expire_control():
                 self._record_control(session, "expired")
                 record = self.store.get(record["id"])
+            record["last_activity_at"] = session.last_activity_at
         else:
-            record.update(controller=None, control_state="unavailable", control_expires_at=None)
+            record.update(controller=None, controller_source=None, control_state="unavailable", control_expires_at=None)
         return {**record, "controlled": bool(session and session.token),
                 "profile": session.redactor.structured(session.profile) if session else record.get("profile", {})}
 
@@ -668,9 +734,11 @@ class Manager:
                 session.terminal._secrets.append(data)
         record = self.store.get(session.id)
         before = self.store.size(session.id)
+        session.last_activity_at = time.time()
         self.store.update(session.id, state_label="unknown",
                           input_generation=record.get("input_generation", 0) + 1,
-                          last_input_cursor=before, last_input_source=session.controller)
+                          last_input_cursor=before, last_input_source=session.controller,
+                          last_activity_at=session.last_activity_at)
         self._control_event(session, "input", input="[REDACTED]" if sensitive else session.redactor.clean(data),
                             sensitive=sensitive, newline=newline, cursor=before)
         with self.remote_activity(record["target"], "session.input", "mutation"):
@@ -918,6 +986,7 @@ class Manager:
         if action or "control_changed_at" not in self.store.get(session.id):
             changed["control_changed_at"] = time.time()
         self.store.update(session.id, controller=session.controller,
+                          controller_source=session.controller_source if session.controller else None,
                           control_state="owned" if session.token else
                           "developer_hold" if session.developer_hold else "unclaimed",
                           control_expires_at=session.control_expires_at,
@@ -938,7 +1007,8 @@ class Manager:
             raise RemoteError("invalid_lease", "Developer control leases must be 5..120 seconds")
         return float(lease_seconds)
 
-    async def session_claim(self, id, force=False, controller="agent", lease_seconds=None):
+    async def session_claim(self, id, force=False, controller="agent", lease_seconds=None, source=None):
+        identity = session_source(source, controller=controller)
         if not isinstance(force, bool):
             raise RemoteError("invalid_params", "force must be a boolean")
         developer = self._validate_controller(controller)
@@ -973,6 +1043,7 @@ class Manager:
                 raise RemoteError("session_busy", "Another controller owns this session; explicit takeover required")
             session.token = "rmg_" + secrets.token_urlsafe(32)
             session.controller = controller
+            session.controller_source = session.redactor.structured(identity)
             session.control_expires_at = time.time() + lease if developer else None
             session.developer_hold = developer
             self._record_control(session, "claim")
@@ -1053,32 +1124,38 @@ class Manager:
         async with session.lock:
             self.live_session(id)
             session.authorize(control_token)
-            record = self.store.get(id)
-            if record.get("state_label") == "outer_prompt_matched":
-                return {"id": id, "written": False, "outcome": "already_left", "cursor": self.store.size(id)}
-            previous = record.get("last_leave", {})
-            repeated = previous.get("input_generation") == record.get("input_generation", 0)
-            if repeated:
-                cursor = previous["cursor"]
-            else:
-                cursor = self.store.size(id)
-                # Remember intent before sending so a failed write is not an
-                # invitation to blindly send the same exit command again.
-                self.store.update(id, last_leave={"cursor": cursor,
-                                  "input_generation": record.get("input_generation", 0) + 1})
-                await self._session_send(session, session.profile["exit"], True, False)
-            result = {"id": id, "written": not repeated,
-                      "outcome": "unknown" if repeated else "input_sent", "cursor": cursor}
-            state_label = "unknown"
-            if session.profile.get("exit_prompt"):
-                observed = await self.session_wait(id, session.profile["exit_prompt"], offset=cursor,
-                                                   timeout=session.profile.get("timeout", 15), regex=True)
-                result["observation"] = observed
-                if observed["matched"]:
-                    state_label = "outer_prompt_matched"
-                    result["outcome"] = "outer_prompt_matched"
-            self.store.update(id, state_label=state_label)
-            return result
+            return await self._session_leave_locked(session)
+
+    async def _session_leave_locked(self, session, timeout=None):
+        """Reuse the exit intent under the caller's authorized input lock."""
+        id = session.id
+        record = self.store.get(id)
+        if record.get("state_label") == "outer_prompt_matched":
+            return {"id": id, "written": False, "outcome": "already_left", "cursor": self.store.size(id)}
+        previous = record.get("last_leave", {})
+        repeated = previous.get("input_generation") == record.get("input_generation", 0)
+        if repeated:
+            cursor = previous["cursor"]
+        else:
+            cursor = self.store.size(id)
+            # Remember intent before sending so a failed write is not an
+            # invitation to blindly send the same exit command again.
+            self.store.update(id, last_leave={"cursor": cursor,
+                              "input_generation": record.get("input_generation", 0) + 1})
+            await self._session_send(session, session.profile["exit"], True, False)
+        result = {"id": id, "written": not repeated,
+                  "outcome": "unknown" if repeated else "input_sent", "cursor": cursor}
+        state_label = "unknown"
+        if session.profile.get("exit_prompt"):
+            observed = await self.session_wait(id, session.profile["exit_prompt"], offset=cursor,
+                                               timeout=session.profile.get("timeout", 15) if timeout is None else timeout,
+                                               regex=True)
+            result["observation"] = observed
+            if observed["matched"]:
+                state_label = "outer_prompt_matched"
+                result["outcome"] = "outer_prompt_matched"
+        self.store.update(id, state_label=state_label)
+        return result
 
     def jobs(self, target):
         from .jobs import JobClient
@@ -1416,6 +1493,10 @@ class Manager:
         return await self.jobs(target).cancel(job_id)
 
     async def close(self):
+        if self.closed:
+            return
+        if self.update_shutdown and self.update_shutdown.task and not self.update_shutdown.task.done():
+            await asyncio.wait({self.update_shutdown.task}, timeout=32)
         self.closing = True
         await self.workflows.close()
         await self.monitoring.close()
@@ -1427,3 +1508,4 @@ class Manager:
         await asyncio.gather(*self.tasks, return_exceptions=True)
         self.console.close()
         self.store.close()
+        self.closed = True

@@ -56,8 +56,33 @@ def _response(result, root, version, action):
 
 async def _finish(home, root, claude, record, version, no_start):
     status = await updates._daemon(home)
-    if status.get("running") and status.get("version") != version:
-        raise RemoteError("update_blocked", "The running manager has a different version; review its sessions before restarting it.")
+    if status.get("unreachable") or (status.get("running") and status.get("version") != version):
+        plan = {"id": record["id"], "action": "update", "state": "ready", "created_at": time.time(),
+                "current_version": status.get("version") or version, "target_version": version,
+                "home": str(home), "install_dir": str(root), "claude_dir": str(claude),
+                "installation": updates._installation(root)}
+        record.update(updates.foreground_record(record["id"], plan))
+        executable = dist._manifest(root / "versions" / version)["executable"]
+        await updates._preflight_process(home, record, [str(root / "versions" / version / executable)], version)
+        switch = home / "runtime/update-switch.json"
+        with FileLock(str(home / "runtime/startup.lock"), timeout=0):
+            dist._json(switch, {"id": record["id"], "created_at": time.time()})
+            try:
+                updates._progress(home, record, "quiescing", daemon_was_running=True)
+                await updates._stop_for_update(home, record)
+                await updates._start_daemon(home, root, record, version)
+                doctor = await updates._verify_live(home, root, claude, version, True)
+                await updates._release_manager(home)
+                updates._progress(home, record, "succeeded", doctor=doctor, daemon_restarted=True, version=version)
+                return doctor
+            except Exception as exc:
+                error = exc.as_dict() if isinstance(exc, RemoteError) else {
+                    "code": "installation_restart_failed", "message": "The installed manager could not restart"}
+                updates._progress(home, record, "failed", error=error)
+                raise
+            finally:
+                if switch.exists() and updates._read(switch).get("id") == record["id"]:
+                    switch.unlink()
     if not no_start and not status.get("running"):
         await updates._start_daemon(home, root, record, version)
     doctor = await updates._verify_live(home, root, claude, version, not no_start or bool(status.get("running")))
@@ -125,9 +150,6 @@ async def install(archive, sha256, *, home=None, install_dir=None, claude_dir=No
                                    "network_checked": False})
             from .bootstrap_source import prepare_existing_uv
             from .releases import get_release
-            if daemon.get("running") and not daemon.get("update", {}).get("ready"):
-                raise RemoteError("update_blocked", "The existing manager has activity or needs a one-time legacy migration.",
-                                  {"advice": "Finish interactive work and use the existing console to stop a legacy manager, then run this installer again."})
             release = await asyncio.to_thread(get_release, repository, tag, channel="preview" if preview else "stable")
             if release["sha256"] != sha256.lower():
                 raise RemoteError("invalid_release_source", "The selected package differs from the published release")
@@ -160,7 +182,7 @@ async def install(archive, sha256, *, home=None, install_dir=None, claude_dir=No
                               "delivery": "offline" if offline else "online"}, root, version, "installed")
         blockers = updates._blockers(installation, daemon, skill)
         if blockers:
-            raise RemoteError("update_blocked", "Finish the reported activity, then run this same installer again.", {"blockers": blockers})
+            raise RemoteError("update_blocked", "The selected installation could not be prepared for replacement.", {"blockers": blockers})
         # Source updates retain their uv prefix; root is only the standalone
         # coordination context and must not be reported as the program location.
         reported_root = Path(installation["prefix"]) if source_binding else root
@@ -175,7 +197,15 @@ async def install(archive, sha256, *, home=None, install_dir=None, claude_dir=No
                 if not no_start and not daemon.get("running"):
                     await updates._source_daemon(home, {"id": update_id}, prepared["cli_command"], version)
             else:
-                await dist.prepare_artifact(cached, sha256, install_dir=root, home=home, claude_dir=claude, source=source)
+                try:
+                    await dist.prepare_artifact(cached, sha256, install_dir=root, home=home, claude_dir=claude, source=source)
+                except RemoteError as exc:
+                    if exc.code != "release_integrity_failed":
+                        raise
+                    from .install_repair import repair
+                    result = await repair(home, root, claude, candidate, manifest, source, update_id,
+                                          no_start=no_start, offline=offline)
+                    return _response(result, reported_root, version, "repaired")
                 await _finish(home, root, claude, {"id": update_id}, version, no_start)
             updates.save_channel(home, "preview" if preview else "stable")
             updates.save_delivery(home, "offline" if offline else "online")
@@ -187,11 +217,8 @@ async def install(archive, sha256, *, home=None, install_dir=None, claude_dir=No
                 "installation": installation, "release": release,
                 "restore_daemon": not no_start, "channel": "preview" if preview else "stable",
                 "offline": bool(offline), "delivery": "offline" if offline else "online"}
-        record = {"id": update_id, "state": "queued", "created_at": time.time(), "updated_at": time.time(),
-                  "plan": plan, "installation": installation, "events": [], "external_installer": True,
-                  "updater_command": [str(candidate / manifest["executable"])],
-                  "offline": bool(offline),
-                  "remote_helpers_changed": False, "data_migrated": False}
+        record = updates.foreground_record(update_id, plan,
+                    updater_command=[str(candidate / manifest["executable"])], offline=bool(offline))
         if prepared is not None:
             record["source_prepared"] = prepared
         else:

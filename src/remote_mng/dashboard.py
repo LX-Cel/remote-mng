@@ -1,6 +1,7 @@
 """A local, separately authenticated developer console for the manager."""
 from __future__ import annotations
 
+import asyncio
 import hmac
 import inspect
 import json
@@ -115,15 +116,25 @@ def install_dashboard(app, manager, ui_token, status_provider):
                     raise web.HTTPUnauthorized(text="Open the dashboard using rmg ui")
             counted = request.path.startswith("/ui/api/") and not (
                 request.path == "/ui/api/update" or request.path.startswith("/ui/api/update/"))
-            if counted and getattr(manager, "maintenance", False):
-                raise RemoteError("update_in_progress", "The manager is preparing an update; follow the update progress page")
+            observing = request.method == "GET" and (request.path in {
+                "/ui/api/overview", "/ui/api/admin", "/ui/api/sessions", "/ui/api/logs"}
+                or request.path.startswith("/ui/api/sessions/"))
+            if counted and not observing and getattr(manager, "maintenance", False):
+                shutdown = getattr(manager, "update_shutdown", None)
+                raise RemoteError("update_in_progress", "The manager is ending current activity for an update",
+                                  {"update_id": getattr(shutdown, "id", None)})
             if counted:
                 manager.active_requests = getattr(manager, "active_requests", 0) + 1
+                tracked_requests = getattr(manager, "request_tasks", None)
+                if tracked_requests is not None:
+                    tracked_requests.add(asyncio.current_task())
             try:
                 response = await handler(request)
             finally:
                 if counted:
                     manager.active_requests -= 1
+                    if tracked_requests is not None:
+                        tracked_requests.discard(asyncio.current_task())
         except RemoteError as exc:
             status = 404 if exc.code in {"not_found", "task_not_found", "unknown_target"} else 400
             response = web.json_response({"ok": False, "error": _public(exc.as_dict())}, status=status)
@@ -185,7 +196,8 @@ def install_dashboard(app, manager, ui_token, status_provider):
         sessions = manager.session_summaries(100)
         counts = manager.store.activity_counts()
         record_fields = ("id", "target", "kind", "state", "created_at", "updated_at", "state_label", "progress",
-                         "error", "shell", "controller", "control_state", "control_expires_at", "profile")
+                         "error", "shell", "controller", "control_state", "control_expires_at", "profile",
+                         "created_by", "controller_source", "disconnect", "reason", "finished_at", "last_activity_at")
         attention = []
         for target in visible_targets:
             view = (target.get("monitor") or {}).get("summary", {})

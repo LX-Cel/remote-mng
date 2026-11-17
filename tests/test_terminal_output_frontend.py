@@ -20,7 +20,7 @@ const path = require('node:path');
 const {webcrypto} = require('node:crypto');
 class Element {
   constructor(tag='div', id='') {
-    this.tagName=tag; this.id=id; this.children=[]; this.handlers={};
+    this.tagName=tag; this.id=id; this.children=[]; this.handlers={};this.dataset={};
     this.textContent=''; this.value=''; this.hidden=false; this.disabled=false;
     this.scrollHeight=100; this.scrollTop=100; this.clientHeight=100;
     this.classList={toggle(){},add(){},remove(){}};
@@ -64,6 +64,7 @@ const context={document,location,URL,URLSearchParams,Date,Map,Set,queueMicrotask
     if(url==='/ui/api/overview')result=overview;
     else if(url==='/ui/api/update')result={installation:{kind:'standalone'},history:[]};
     else if(url==='/ui/api/admin')result={revision:'r1',targets:[],profiles:[],operation_templates:[],credentials:[],settings:{},paths:{},diagnostics:{checks:[]}};
+    else if(url.startsWith('/ui/api/sessions?'))result={active:overview.sessions,history:[],matched_active:overview.sessions.length,matched_history:0,offset:0,limit:25,next_offset:null};
     else if(url.startsWith('/ui/api/sessions/'))result={...session,id:url.split('/').at(-1)};
     else if(url.startsWith('/ui/api/logs?')) {
       const query=new URL('http://127.0.0.1'+url).searchParams;
@@ -89,6 +90,7 @@ function loadThrough(last) {
 async function flush() { for(let i=0;i<10;i++)await new Promise(setImmediate); }
 async function selectSession() {
   document.dispatchEvent(new context.CustomEvent('rmg:navigate',{detail:'sessions'}));
+  await flush();
   await $('session-list').children[0].click(); await flush();
 }
 async function pollSession() { await $('refresh-sessions').click(); await flush(); }

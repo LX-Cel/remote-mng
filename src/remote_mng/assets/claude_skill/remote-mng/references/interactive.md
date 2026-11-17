@@ -6,8 +6,10 @@
 
 ## 打开会话与交互配置
 
+为当前 Agent 对话生成一个唯一的 `CLIENT_ID`，并在这次对话后续所有 `session open` 和 `session claim` 中沿用。使用简短的 `--client-name` 说明当前工作，控制台会显示创建者和当前控制者。多个 Agent 使用各自的 ID。也可在每次调用时传递 `RMG_CLIENT_ID`、`RMG_CLIENT_NAME` 环境变量。
+
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session open TARGET
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session open TARGET --client-id CLIENT_ID --client-name "编译验证"
 ```
 
 这会建立持续的 SSH/Telnet 终端。保存返回的 `id`、`control_token`、输出游标。每次 CLI 退出不关闭该终端，只要本地管理进程和远端连接仍存活即可继续操作。
@@ -26,7 +28,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session open TARGET
 ```
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session open TARGET --profile-file ./interactive-profile.json
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session open TARGET --profile-file ./interactive-profile.json --client-id CLIENT_ID --client-name "编译验证"
 ```
 
 这些模式是正则表达式，只说明观察到对应文本；工具不理解应用自己的业务成功条件。配置必须来自实际程序，不假定所有会话都是 Shell，也不内置特定测试命令或端口。没有配置退出命令时，不使用 `session leave`；按应用约定通过 `write` 发送明确的退出输入。
@@ -71,7 +73,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session write SESSION_ID --key ctr
 同一会话只有一个写入者。`open` 直接返回控制令牌；已释放的会话可重新领取：
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session claim SESSION_ID
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session claim SESSION_ID --client-id CLIENT_ID --client-name "编译验证"
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session release SESSION_ID --token CONTROL_TOKEN
 ```
 

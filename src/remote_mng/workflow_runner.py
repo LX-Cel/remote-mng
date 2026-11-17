@@ -72,15 +72,16 @@ class WorkflowRunner:
             self._interrupt(run)
 
     def _interrupt(self, run):
+        reason = "update_shutdown" if run.get("update_id") else "manager_interrupted"
         unknown = False
         for step in run["steps"]:
             if step["state"] == "running":
-                step.update(state="unknown", reason="manager_interrupted")
+                step.update(state="unknown", reason=reason)
             if step["state"] == "unknown":
                 unknown = True
             elif step["state"] in {"queued", "waiting"}:
-                step.update(state="skipped", reason="manager_interrupted")
-        run.update(state="unknown" if unknown else "stopped", reason="manager_interrupted")
+                step.update(state="skipped", reason=reason)
+        run.update(state="unknown" if unknown else "stopped", reason=reason)
         self._save(run)
 
     def _save(self, run):
@@ -135,6 +136,21 @@ class WorkflowRunner:
             for row in self.db.execute("SELECT id FROM workflow_runs WHERE state IN ('running','waiting')")
         ]
         return [{"code": "active_workflows", "count": len(ids), "ids": ids}] if ids else []
+
+    def prepare_update_shutdown(self, update_id):
+        self.closing = True
+        result = []
+        for executor in self.active.values():
+            run = executor.run
+            run.update(stop_requested=True, update_id=update_id)
+            for step in run["steps"]:
+                if step["state"] in {"queued", "waiting"}:
+                    step.update(state="skipped", reason="update_shutdown")
+            if run["state"] == "waiting":
+                run.update(state="stopped", reason="update_shutdown")
+            self._save(run)
+            result.append({"id": run["id"], "state": run["state"]})
+        return result
 
     def target_blockers(self, name, generation):
         rows = self.db.execute(
@@ -326,7 +342,7 @@ class WorkflowRunner:
         try:
             result = await executor.execute(spec, step)
         except asyncio.CancelledError:
-            step.update(state="unknown", reason="manager_interrupted")
+            step.update(state="unknown", reason="update_shutdown" if executor.run.get("update_id") else "manager_interrupted")
             raise
         except RemoteError as exc:
             error = executor.redact_error(spec, exc)
@@ -351,6 +367,8 @@ class WorkflowRunner:
 
     def _schedule(self, executor, specs, children):
         run = executor.run
+        if self.closing:
+            return False
         states = {s["id"]: s["state"] for s in run["steps"]}
         blocked = executor.blocked_reason()
         changed = False

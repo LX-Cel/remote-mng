@@ -43,6 +43,7 @@ class Store:
             OR (kind='console_file_request' AND json_extract(data,'$.operation_id') IS NULL)""")
         self.db.commit()
         candidates = self.db.execute("""SELECT data FROM records WHERE json_extract(data,'$.state') IN ('running','pending','open')
+            OR (kind='session' AND json_extract(data,'$.state') IN ('closing','close_failed'))
             OR (kind='helper_storage_plan' AND json_extract(data,'$.state')='applying')
             OR (kind='job_reference' AND json_extract(data,'$.state')='unknown'
                 AND COALESCE(json_extract(data,'$.result'),'') IN ('','{}','[]',0) AND
@@ -51,11 +52,17 @@ class Store:
         for raw, in candidates:
             record = json.loads(raw)
             if record.get("state") in ("running", "pending", "open") or (
+                    record["kind"] == "session" and record["state"] in {"closing", "close_failed"}) or (
                     record.get("kind") == "helper_storage_plan" and record.get("state") == "applying"):
                 # A reserved session ID can exist before the transport confirms opening.
-                confirmed_session = record["kind"] == "session" and record["state"] == "open"
-                self.update(record["id"], state="disconnected" if confirmed_session else "unknown",
-                            reason="local_manager_restarted")
+                confirmed_session = record["kind"] == "session" and record["state"] in {"open", "closing", "close_failed"}
+                fields = {"reason": "local_manager_restarted"}
+                if confirmed_session:
+                    shutdown = (record.get("disconnect") or {}).get("code") == "update_shutdown"
+                    fields.update(reason="update_shutdown" if shutdown else "local_manager_restarted",
+                                  finished_at=time.time(), disconnect=record["disconnect"] if shutdown else {
+                        "code": "local_manager_restarted", "message": "The local manager restarted", "at": time.time()})
+                self.update(record["id"], state="disconnected" if confirmed_session else "unknown", **fields)
             elif (record.get("kind") == "job_reference" and record.get("state") == "unknown"
                     and not record.get("result") and business_input_not_sent(record.get("error", {}))):
                 self.update(record["id"], state="failed")
@@ -88,6 +95,29 @@ class Store:
         else:
             rows = self.db.execute("SELECT data FROM records ORDER BY rowid DESC LIMIT ?", (limit,))
         return [json.loads(row[0]) for row in rows]
+
+    def session_page(self, active_ids, *, query="", offset=0, limit=25):
+        """Keep every live connection visible while paging historical records."""
+        live = """(id IN (SELECT value FROM json_each(?)) OR
+            json_extract(data,'$.state') IN ('open','closing','pending','close_failed'))"""
+        search = """instr(lower(COALESCE(json_extract(data,'$.target'),'') || ' ' || id || ' ' ||
+            COALESCE(json_extract(data,'$.created_by.name'),'') || ' ' ||
+            COALESCE(json_extract(data,'$.created_by.id'),'') || ' ' ||
+            COALESCE(json_extract(data,'$.controller_source.name'),'') || ' ' ||
+            COALESCE(json_extract(data,'$.controller_source.id'),'')), lower(?)) > 0"""
+        identifiers = json.dumps(list(active_ids))
+        rows = self.db.execute(f"""SELECT
+            COALESCE(sum({live}),0), count(*) - COALESCE(sum({live}),0),
+            COALESCE(sum({live} AND {search}),0), COALESCE(sum(NOT {live} AND {search}),0)
+            FROM records WHERE kind='session'""",
+            (identifiers, identifiers, identifiers, query, identifiers, query)).fetchone()
+        active = self.db.execute(f"SELECT data FROM records WHERE kind='session' AND {live} AND {search} ORDER BY rowid DESC",
+                                 (identifiers, query))
+        history = self.db.execute(f"SELECT data FROM records WHERE kind='session' AND NOT {live} AND {search} ORDER BY rowid DESC LIMIT ? OFFSET ?",
+                                  (identifiers, query, limit, offset))
+        return {"active": [json.loads(row[0]) for row in active], "history": [json.loads(row[0]) for row in history],
+                "active_total": rows[0], "history_total": rows[1], "matched_active": rows[2], "matched_history": rows[3],
+                "offset": offset, "limit": limit, "next_offset": offset + limit if offset + limit < rows[3] else None}
 
     def job_references(self, target, job_id, generation):
         rows = self.db.execute("""SELECT data FROM records WHERE kind='job_reference'

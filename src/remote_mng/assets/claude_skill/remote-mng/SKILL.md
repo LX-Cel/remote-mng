@@ -25,7 +25,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --help
 
 首次接入或升级先运行 `doctor --json`。只核对登录用 `target check TARGET --json`，部署或传包前用 `target inspect TARGET --json` 检查所需能力。逐项查看完整诊断时用 `target inspect-start` 和 `target inspect-get`，详见[连接与修复](references/recovery.md)。普通 Shell 命令通过实际会话连接取得诊断。缺少 helper 不影响普通终端，不要未经任务需要就安装。参数可从 `schema --json` 和各命令的 `--help` 获取。
 
-安装器生成的脚本绑定工具入口：源码安装绑定 Python，独立发行包绑定稳定启动器，可在任意项目使用。它不依赖当前仓库、`CLAUDE.md`、`uv run`、Claude 的 `rmg` PATH 或 MCP。只有手工复制的源码版脚本需要 `rmg` 已在当前 PATH；若入口缺失或绑定环境已移除，使用有效工具环境执行 `rmg setup` 修复，不要猜其他解释器或自动改用 MCP。升级前停止添加新任务，核对活动会话；不得在任务中途静默升级。
+安装器生成的脚本绑定工具入口：源码安装绑定 Python，独立发行包绑定稳定启动器，可在任意项目使用。它不依赖当前仓库、`CLAUDE.md`、`uv run`、Claude 的 `rmg` PATH 或 MCP。只有手工复制的源码版脚本需要 `rmg` 已在当前 PATH；若入口缺失或绑定环境已移除，使用有效工具环境执行 `rmg setup` 修复，不要猜其他解释器或自动改用 MCP。用户明确要求更新时，调用统一更新入口，由工具自动结束当前管理器的全部活动会话并升级。保存更新编号，持续查询至完成，核对程序、管理器和 Skill 版本。
 
 脚本在其子进程中关闭 MSYS 参数路径转换，并使用 UTF-8 标准输入输出，保留远端 POSIX 路径及非 ASCII 文本。Windows 本地文件使用原生路径（例如 `C:/work/package.tar.gz`）或项目相对路径，不使用 `/c/...` 自动转换；远端文件仍使用真实的 `/...`。WSL/Linux 使用其自身的本地路径和工具环境。
 

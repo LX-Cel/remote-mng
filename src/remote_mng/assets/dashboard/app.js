@@ -263,7 +263,7 @@
       for (const item of [updatePlan.advice, updatePlan.compatibility?.advice, value.advice]) {
         if (item) info.append(el("p", updateMessage(item), "small"));
       }
-      if (updatePlan.state === "ready") info.append(el("p", "更新程序和 Skill，并在空闲时重启管理器。完成后新开 Claude Code 会话。", "small"));
+      if (updatePlan.state === "ready") info.append(el("p", "自动结束当前会话，更新程序和 Skill，并启动新版管理器。", "small"));
       plan.append(info);
     }
     $("install-update").hidden = updatePlan?.state !== "ready" || !updatePlan?.id;
@@ -840,7 +840,7 @@
   });
   $("rollback-update").addEventListener("click", async () => {
     const version = updateSnapshot?.installation?.previous_version;
-    if (!version || !await confirmAction(`确认回退到 ${version}？会在空闲时重启本地管理器，并恢复兼容的程序与托管 Skill。数据库、远端 helper 和部署内容保持当前状态。`)) return;
+    if (!version || !await confirmAction(`确认回退到 ${version}？将自动结束当前会话，安装兼容版本并启动管理器。`)) return;
     runUpdateAction("rollback", {version});
   });
   $("refresh-task").addEventListener("click", async () => {

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +70,7 @@ def create_server(home: str | Path | None = None) -> Any:
     # A Windows host may kill every descendant when its stdio transport closes.
     # An independently started daemon gives CLI/MCP a verifiable shared lifetime.
     client = Client(home=home, autostart=os.name != "nt")
+    source_id = os.environ.get("RMG_CLIENT_ID") or "mcp-" + uuid.uuid4().hex
     read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
     mutate = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)
 
@@ -425,12 +427,14 @@ def create_server(home: str | Path | None = None) -> Any:
 
     @server.tool(annotations=mutate)
     async def session_open(target: str, command: str | None = None,
-                           profile: dict[str, Any] | None = None, request_id: str | None = None) -> dict[str, Any]:
+                           profile: dict[str, Any] | None = None, request_id: str | None = None,
+                           client_id: str | None = None, client_name: str | None = None) -> dict[str, Any]:
         """Open a persistent SSH/Telnet terminal. Returns a session ID, output cursor and
         exclusive control_token. Optional command/profile starts a caller-defined interface;
         the tool does not infer business command semantics. Keep the token for writes.
         """
-        params: dict[str, Any] = {"target": target}
+        params: dict[str, Any] = {"target": target, "source": {"kind": "agent",
+            "id": client_id or source_id, "name": client_name or os.environ.get("RMG_CLIENT_NAME") or "MCP Agent"}}
         if request_id is not None:
             params["request_id"] = request_id
         if command is not None:
@@ -443,6 +447,11 @@ def create_server(home: str | Path | None = None) -> Any:
     async def session_list() -> dict[str, Any]:
         """List shared interactive sessions; listing does not grant input control."""
         return {"sessions": await rpc("session.list", {})}
+
+    @server.tool(annotations=read_only)
+    async def session_page(query: str = "", offset: int = 0, limit: int = 25) -> dict[str, Any]:
+        """Read every matching active terminal and a page of historical sessions, with source identities."""
+        return await rpc("session.page", {"query": query, "offset": offset, "limit": limit})
 
     @server.tool(annotations=read_only)
     async def session_get(id: str) -> dict[str, Any]:
@@ -532,12 +541,14 @@ def create_server(home: str | Path | None = None) -> Any:
         return await rpc("session.interrupt", {"id": id, "control_token": control_token})
 
     @server.tool(annotations=mutate)
-    async def session_claim(id: str, force: bool = False) -> dict[str, Any]:
+    async def session_claim(id: str, force: bool = False,
+                            client_id: str | None = None, client_name: str | None = None) -> dict[str, Any]:
         """Acquire exclusive terminal input control and return a new token. force=true
         explicitly revokes the previous writer's token; use only for an intended handoff.
         Inspect state and fresh output after a human hands control back to the agent.
         """
-        return await rpc("session.claim", {"id": id, "force": force})
+        return await rpc("session.claim", {"id": id, "force": force, "source": {"kind": "agent",
+            "id": client_id or source_id, "name": client_name or os.environ.get("RMG_CLIENT_NAME") or "MCP Agent"}})
 
     @server.tool(annotations=mutate)
     async def session_release(id: str, control_token: str) -> dict[str, Any]:

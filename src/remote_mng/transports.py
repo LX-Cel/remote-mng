@@ -155,6 +155,7 @@ def _error(exc: Exception, operation: str, *, unknown: bool = False, stage=None,
         "sftp": ["inspect_transfer_endpoint", "configure_separate_transfer_endpoint"],
     }.get(stage, ["inspect_configuration"])
     details = {"diagnostic": diagnostic(stage, route=route, business_input="unknown" if unknown else "not_sent", actions=actions, trace=trace)}
+    details.update(error_type=type(exc).__name__, errno=getattr(exc, "errno", None))
     if unknown:
         details["outcome"] = "unknown"
     if isinstance(exc, (TimeoutError, asyncssh.TimeoutError)):

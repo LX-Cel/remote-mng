@@ -17,6 +17,9 @@ import time
 from .errors import RemoteError
 from .redact import Redactor, target_secrets
 from .runtime import external_environment
+from .runtime import wait_process_exit
+from .process_ownership import capture_descendants, signal_process
+from .update_ownership import process_stamp
 from .transports import local_transfer_path
 from .workflow_package import open_project_file
 
@@ -98,6 +101,32 @@ def _interpreter(script_path):
         if found:
             return [found, str(script_path)]
     raise invalid("本机构建环境缺少脚本解释器，请使用合适的管理器环境。")
+
+
+async def _stop_local_process(process):
+    """End this owned process group, including Windows interpreter launchers."""
+    if os.name != "nt":
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        return
+    # The transport keeps the original process handle alive. This handle and
+    # its returncode bind cleanup to the process we actually launched.
+    if process.returncode is None:
+        try:
+            identity = {"pid": process.pid, "started": process_stamp(process.pid)}
+            children = await asyncio.to_thread(capture_descendants, identity)
+            for child in reversed(children):
+                if process_stamp(child["pid"]) == child["started"]:
+                    await asyncio.to_thread(signal_process, child, force=True)
+            if process.returncode is None:
+                await asyncio.to_thread(signal_process, identity, force=True)
+            for child in children:
+                await wait_process_exit(child["pid"], timeout=3)
+        except (OSError, RemoteError):
+            if process.returncode is None:
+                process.kill()
 
 
 class StepExecutor:
@@ -333,13 +362,7 @@ class StepExecutor:
                 await asyncio.shield(readers)
                 await proc.wait()
         except (TimeoutError, asyncio.CancelledError) as exc:
-            if os.name != "nt":
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            elif proc.returncode is None:
-                proc.kill()
+            await _stop_local_process(proc)
             # Descendants can retain inherited handles, particularly on Windows.
             # Do not claim that they, or their side effects, were cancelled.
             for pipe in (proc.stdout, proc.stderr):

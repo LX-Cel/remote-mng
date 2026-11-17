@@ -932,14 +932,41 @@ customApi=(path,method,params)=>{
 """)
 
 
-def test_session_list_and_detail_share_environment_and_disconnection_labels():
+def test_session_list_uses_full_active_query_and_exposes_source_and_disconnect_reason():
     run_node(r"""
-const records=[{id:'s1',target:'lab',state:'open',state_label:'unclassified'},{id:'s2',target:'lab',state:'disconnected',state_label:'unknown'}];
-customApi=path=>{if(path.startsWith('sessions/'))return records.find(record=>path.endsWith(record.id));if(path.startsWith('logs?'))return {data:'',next_offset:0};};
-(async()=>{load();await flush();await document.emit('rmg:overview',{sessions:records,targets:[]});
- const list=textTree($('session-list'));assert(list.includes('已连接 · 终端环境未识别'));assert(list.includes('连接断开 · 终端环境未识别'));
- assert(!list.includes('unclassified'));assert(!list.includes('unknown'));
- for(const record of records){await document.emit('rmg:select-session',{id:record.id});assert(list.includes($('session-status').textContent));}
+const records=[{id:'s1',target:'lab',state:'open',state_label:'unclassified',controller:'agent',control_state:'owned',controller_source:{kind:'agent',id:'agent-b',name:'调试'},created_by:{kind:'agent',id:'agent-a',name:'构建验证'}},
+ {id:'s2',target:'lab',state:'disconnected',state_label:'unknown',disconnect:{code:'update_shutdown',at:1700000000,update_id:'update-1'}}];
+customApi=path=>{if(path.startsWith('sessions?'))return {active:[records[0]],history:[records[1]],active_total:1,history_total:101,matched_active:1,matched_history:101,offset:0,limit:25,next_offset:25};
+ if(path.startsWith('sessions/'))return records.find(record=>path.endsWith(record.id));if(path.startsWith('logs?'))return {data:'',next_offset:0};};
+(async()=>{load();await flush();await document.emit('rmg:navigate','sessions');await flush();
+ await document.emit('rmg:overview',{sessions:[records[1]],targets:[]});await flush();
+ const list=textTree($('session-list'));assert(list.includes('已连接'));assert(list.includes('控制 · 调试'));assert(!list.includes('创建 · 构建验证'));assert(!list.includes('终端环境未识别'));
+ assert.equal($('session-count').textContent,'1 个当前连接');
+ records[0].controller=null;records[0].control_state='developer_hold';
+ await $('refresh-sessions').click();await flush();assert(textTree($('session-list')).includes('创建 · 构建验证'));
+ await document.emit('rmg:select-session',{id:'s1'});assert.equal($('session-owner').textContent,'人工保留');
+ $('session-state').value='disconnected';await $('session-state').fire('change');await flush();
+ assert(textTree($('session-list')).includes('因版本更新关闭'));assert.equal($('session-count').textContent,'101 条历史');
+ await document.emit('rmg:select-session',{id:'s2'});assert($('session-disconnect').textContent.includes('update-1'));
+ delete records[1].disconnect;await $('refresh-sessions').click();await flush();
+ assert(textTree($('session-list')).includes('创建 · 来源未知'));assert($('session-disconnect').textContent.includes('断开原因未记录'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_session_list_coalesces_slow_refresh_and_ignores_older_search_results():
+    run_node(r"""
+const pending=[];
+customApi=path=>{if(path.startsWith('sessions?'))return new Promise(resolve=>pending.push({path,resolve}));};
+const page=(id)=>({active:[{id,target:id,state:'open'}],history:[],matched_active:1,matched_history:0,offset:0,limit:25,next_offset:null});
+(async()=>{load();await flush();await document.emit('rmg:navigate','sessions');await flush();
+ for(let i=0;i<3;i++)await document.emit('rmg:overview',{sessions:[],targets:[]});
+ await flush();assert.equal(pending.length,1);
+ pending[0].resolve(page('original'));await flush();assert(textTree($('session-list')).includes('original'));
+ $('session-search').value='older';await $('session-search').fire('input');await flush();
+ $('session-search').value='newer';await $('session-search').fire('input');await flush();
+ pending[2].resolve(page('latest'));await flush();pending[1].resolve(page('stale'));await flush();
+ assert(textTree($('session-list')).includes('latest'));assert(!textTree($('session-list')).includes('stale'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 

@@ -210,7 +210,7 @@ async def test_foreground_no_start_probes_only_if_manager_needs_restoring(journe
     assert record["state"] == "succeeded" and state["running"] == running
 
 
-async def test_activity_arriving_during_download_prevents_switch(journey, monkeypatch):
+async def test_activity_arriving_during_download_is_closed_before_switch(journey, monkeypatch):
     home, root, claude, state = journey
     record = await checked_record(journey)
 
@@ -219,10 +219,9 @@ async def test_activity_arriving_during_download_prevents_switch(journey, monkey
         return {"version": "0.4.0", "directory": str(root / "versions/0.4.0"), "manifest": {"executable": "rmg"}}
 
     monkeypatch.setattr(upd.dist, "prepare_artifact", candidate)
-    with pytest.raises(RemoteError, match="activity changed"):
-        await upd._execute(home, record)
-    assert state["version"] == "0.3.0" and state["running"]
-    assert not any(action in {"stop", "activate"} for action, _ in state["calls"])
+    await upd._execute(home, record)
+    assert state["version"] == "0.4.0" and state["running"]
+    assert state["calls"].index(("stop", "0.3.0")) < state["calls"].index(("activate", "0.4.0"))
 
 
 async def test_post_switch_failure_restores_old_program_and_manager(journey, monkeypatch):
@@ -309,9 +308,11 @@ def test_current_process_liveness():
     assert not upd._is_running(-1)
 
 
-def test_legacy_manager_and_source_have_explicit_blockers():
+def test_legacy_manager_activity_does_not_block_supported_installation():
     blockers = upd._blockers({"kind": "source_checkout"}, {"running": True, "version": "0.3.0"}, {"installed": False})
-    assert {x["code"] for x in blockers} == {"source_installation", "legacy_daemon"}
+    assert {x["code"] for x in blockers} == {"source_installation"}
+    assert upd._blockers({"kind": "standalone"}, {"running": True, "update": {
+        "blockers": [{"code": "active_sessions"}, {"code": "interactive_tests"}]}}, {"installed": False}) == []
 
 
 async def test_latest_release_behind_development_version_never_downgrades(journey, monkeypatch):

@@ -54,7 +54,7 @@ async function testRunSelection(page) {
 }
 
 async function testLostInput(page, [original, other]) {
-  const select = async sid => page.locator("#session-list button").filter({hasText: sid}).click();
+  const select = async sid => page.locator(`#session-list button[data-session-id="${sid}"]`).click();
   let sends = 0, claims = 0, lookups = 0, rid;
   page.on("request", req => {
     if (req.method() === "POST" && new URL(req.url()).pathname.endsWith("/claim")) claims++;

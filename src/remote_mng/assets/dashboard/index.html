@@ -563,8 +563,14 @@
                   <h2>已有终端</h2>
                   <button id="refresh-sessions" class="quiet">刷新</button>
                 </div>
-                <div class="list-toolbar"><label class="sr-only" for="session-search">搜索终端</label><input id="session-search" type="search" placeholder="搜索设备或会话编号"><label class="sr-only" for="session-state">连接状态</label><select id="session-state"><option value="all">全部状态</option><option value="open">已连接</option><option value="disconnected">已断开</option></select><span id="session-count" class="toolbar-count" role="status"></span></div>
+                <div class="list-toolbar"><label class="sr-only" for="session-search">搜索终端</label><input id="session-search" type="search" placeholder="搜索设备、Agent 或会话编号"><label class="sr-only" for="session-state">终端范围</label><select id="session-state"><option value="open">当前连接</option><option value="disconnected">历史记录</option></select><span id="session-count" class="toolbar-count" role="status"></span></div>
+                <p id="session-list-error" class="error-message" hidden></p>
                 <div id="session-list">
+                </div>
+                <div id="session-history-pager" class="actions" hidden>
+                  <button id="session-history-prev" class="quiet">上一页</button>
+                  <span id="session-history-page" class="small"></span>
+                  <button id="session-history-next" class="quiet">下一页</button>
                 </div>
               </section>
               <section class="panel">
@@ -572,6 +578,8 @@
                   <div>
                     <h2 id="session-title">终端输出</h2>
                     <p id="session-status"></p>
+                    <p id="session-source" class="small"></p>
+                    <p id="session-disconnect" class="small"></p>
                   </div>
                   <span id="session-owner" class="badge">尚未选择</span>
                 </div>

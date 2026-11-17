@@ -14,7 +14,7 @@
   } catch {
     history.replaceState(null, "", location.pathname);
   }
-  const names = {queued: "准备更新", downloading: "下载发布包", preparing: "验证候选版本", handoff: "正在交接更新进程", quiescing: "等待管理器停止", activating: "切换程序与 Skill", verifying: "验证更新结果", recovering: "恢复原有版本", succeeded: "更新完成", failed: "更新失败", rolled_back: "已回退", blocked: "等待处理", interrupted: "更新中断", cancelled: "已取消更新"};
+  const names = {queued: "准备更新", downloading: "下载发布包", preparing: "验证候选版本", handoff: "正在交接更新进程", quiescing: "正在结束当前会话", activating: "安装新版程序与 Skill", verifying: "验证更新结果", recovering: "恢复原有版本", succeeded: "更新完成", failed: "更新失败", rolled_back: "已回退", blocked: "等待处理", interrupted: "更新中断", cancelled: "已取消更新"};
   const terminal = new Set(["succeeded", "failed", "rolled_back", "blocked", "interrupted", "cancelled"]);
   let finished = false;
   let busy = false;
@@ -77,6 +77,11 @@
     facts.replaceChildren();
     for (const [label, value] of [["更新 ID", record.id], ["操作", (record.action || record.plan?.action) === "rollback" ? "兼容回退" : "安装更新"], ["原版本", record.current_version || record.previous_version || record.plan?.current_version], ["目标版本", record.target_version || record.plan?.target_version], ["开始时间", stamp(record.started_at || record.created_at)], ["记录更新", stamp(record.updated_at)]]) {
       if (value !== undefined && value !== null) facts.append(el("dt", label), el("dd", value));
+    }
+    if (record.shutdown) {
+      const sessions = record.shutdown.sessions || [];
+      const closed = sessions.filter(item => item.state === "closed").length;
+      facts.append(el("dt", "会话收尾"), el("dd", `已结束 ${closed} / ${sessions.length} 个会话`));
     }
     const timeline = $("monitor-events");
     timeline.replaceChildren();

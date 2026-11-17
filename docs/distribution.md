@@ -1,6 +1,6 @@
 # 安装与手动更新
 
-**[0.17.0 预览版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.17.0) 提供单文件离线安装器。** 下载对应系统的一个文件后，可直接带入内网安装和更新；联网脚本与历史包维护保留在高级说明中。仓库目前为私有，下载需登录有访问权限的 GitHub 账号。
+**[0.18.0 预览版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.18.0) 提供单文件离线安装器。** 下载对应系统的一个文件后，可直接带入内网安装和更新；联网脚本与历史包维护保留在高级说明中。仓库目前为私有，下载需登录有访问权限的 GitHub 账号。
 
 ## 推荐：下载一个离线安装包
 
@@ -8,21 +8,21 @@
 
 | 本机系统 | 离线安装包 | 运行方式 |
 | --- | --- | --- |
-| Windows x86_64 | [remote-mng-0.17.0-windows-x86_64-setup.exe](https://github.com/LX-Cel/remote-mng/releases/download/v0.17.0/remote-mng-0.17.0-windows-x86_64-setup.exe) | 双击 |
-| Linux / WSL x86_64（glibc ≥ 2.39） | [remote-mng-0.17.0-linux-x86_64-setup.run](https://github.com/LX-Cel/remote-mng/releases/download/v0.17.0/remote-mng-0.17.0-linux-x86_64-setup.run) | 在当前环境中赋予执行权限后运行 |
+| Windows x86_64 | [remote-mng-0.18.0-windows-x86_64-setup.exe](https://github.com/LX-Cel/remote-mng/releases/download/v0.18.0/remote-mng-0.18.0-windows-x86_64-setup.exe) | 双击 |
+| Linux / WSL x86_64（glibc ≥ 2.39） | [remote-mng-0.18.0-linux-x86_64-setup.run](https://github.com/LX-Cel/remote-mng/releases/download/v0.18.0/remote-mng-0.18.0-linux-x86_64-setup.run) | 在当前环境中赋予执行权限后运行 |
 
 Linux / WSL：
 
 ```sh
-chmod +x ./remote-mng-0.17.0-linux-x86_64-setup.run
-./remote-mng-0.17.0-linux-x86_64-setup.run
+chmod +x ./remote-mng-0.18.0-linux-x86_64-setup.run
+./remote-mng-0.18.0-linux-x86_64-setup.run
 ```
 
 `.run` 是包含运行时的原生可执行文件，不是需要下载依赖的 Shell 脚本。安装器检查内含文件，安装到个人目录、同步 Skill 并启动管理器；默认不需要管理员权限，安装器配置当前用户的命令入口。只有最终验证通过才报告成功。
 
 本次 Linux 制品来自 glibc 2.39 的 Ubuntu 24.04 发行构建，不能用于 glibc 更低的系统；不承诺 Ubuntu 22.04 兼容。Windows 原生 Claude Code 仍需自身的 Git Bash。
 
-**离线更新：带入并运行新版安装包。** 它识别已有受管安装，检查活动，完成版本切换并保留任务、远端 job ID 及个人 `USER.md`。重复运行同版本用于核对已有安装，不会下载新版；旧包也不会自动将新版本降级。需要替换程序时，活动前台、正在执行的操作或托管 Skill 改动会明确阻止切换。
+**离线更新时带入并运行新版安装包。** 它核验已有安装和候选程序，自动收尾当前管理器的活动会话，再切换版本并验证。任务、远端 job ID 及个人 `USER.md` 可继续查询和使用。同版本完整性校验通过后直接完成，修复运行文件时执行同一退出流程。托管 Skill 完整性、安装来源及兼容性按实际检查结果处理。
 
 成功后重新打开终端，执行 `rmg ui` 或 `remote-mng ui` 即可打开控制台。无需先启动 Agent；旧终端不会自动获得新的 PATH。也可以新开 Claude Code 会话，对它说：
 
@@ -44,14 +44,14 @@ chmod +x ./remote-mng-0.17.0-linux-x86_64-setup.run
 Windows PowerShell：
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.17.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.18.0/install.ps1 -OutFile install.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 Linux / WSL：
 
 ```sh
-curl -fL https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.17.0/install.sh -o install.sh
+curl -fL https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.18.0/install.sh -o install.sh
 sh ./install.sh
 ```
 

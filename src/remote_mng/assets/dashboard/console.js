@@ -59,6 +59,10 @@
   let sessionOffset = 0;
   let sessionBusy = false;
   let sessionPollBusy = false;
+  let sessionPage = null;
+  let sessionHistoryOffset = 0;
+  let sessionListGeneration = 0;
+  let sessionListRequest = null;
   const pendingInputs = new Map();
   const pendingPreparations = new Map();
   let prepareViewRevision = 0;
@@ -73,11 +77,16 @@
     if (/^console-open-[a-f0-9]{40}$/.test(saved.open)) pendingOpen = {locator: saved.open};
     const valid = value => typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(value);
     for (const [sid, rid] of saved.inputs || []) if (valid(sid) && valid(rid)) pendingInputs.set(sid, rid);
+    if (valid(saved.selected)) activeSession = saved.selected;
+    else if (pendingInputs.size) activeSession = pendingInputs.keys().next().value;
+    if (saved.scope === "disconnected") $("session-state").value = saved.scope;
+    if (Number.isSafeInteger(saved.offset) && saved.offset >= 0) sessionHistoryOffset = saved.offset;
   } catch { /* Storage can be unavailable in a private browser context. */ }
   function saveReceipts() {
     try {
-      if (pendingInputs.size || pendingOpen) {
-        sessionStorage.setItem(receiptStorageKey, JSON.stringify({inputs: [...pendingInputs], open: pendingOpen?.locator}));
+      if (pendingInputs.size || pendingOpen || activeSession) {
+        sessionStorage.setItem(receiptStorageKey, JSON.stringify({inputs: [...pendingInputs], open: pendingOpen?.locator,
+          selected: activeSession, scope: $("session-state").value, offset: sessionHistoryOffset}));
       } else sessionStorage.removeItem(receiptStorageKey);
     } catch { /* In-memory locators still work in this tab until it reloads. */ }
   }
@@ -129,7 +138,19 @@
   const namedStates = {open: "已连接", disconnected: "连接断开", closed: "已关闭", unknown: "结果待确认", ready: "检查通过", missing: "缺少登录信息", failed: "检查失败", succeeded: "已完成", not_checked: "尚未测试", needs_attention: "需要处理", warning: "需要处理", developer_hold: "等待开发者归还", unclaimed: "无人控制", owned: "已取得控制权"};
   const stateLabel = (value) => namedStates[value] || value || "未确认";
   const environmentLabel = (value) => ({unclassified: "终端环境未识别", unknown: "终端环境未识别", shell: "Shell", application: "应用前台", frontend: "应用前台", disconnected: "连接断开"})[value] || value || "默认终端";
-  const sessionStatus = (record) => `${stateLabel(record.state)} · ${environmentLabel(record.state_label)}`;
+  const sessionStatus = (record) => stateLabel(record.state) + (record.state_label && !["unclassified", "unknown"].includes(record.state_label) ? " · " + environmentLabel(record.state_label) : "");
+  const sourceLabel = (source) => {
+    const label = {agent: "Agent", cli: "本机终端", console: "控制台", unknown: "来源未知"}[source?.kind] || "来源未知";
+    if (source?.name) return `${source.name}${source.id ? " · " + source.id.slice(0, 8) : ""}`;
+    return source?.id ? `${label} · ${source.id.slice(0, 8)}` : label;
+  };
+  const disconnectLabel = (record) => {
+    const code = record?.disconnect?.code || record?.reason_code || record?.reason;
+    return {update_shutdown: "因版本更新关闭", version_update: "因版本更新关闭", local_manager_restarted: "管理器重启后断开",
+      remote_closed: "远端关闭连接", user_closed: "已主动关闭", timeout: "连接读取超时", transport_timeout: "连接读取超时",
+      transport_error: "连接异常", connection_lost: "连接丢失"}[code] || record?.disconnect?.message || record?.reason
+      || (["closed", "disconnected"].includes(record?.state) ? "断开原因未记录" : "");
+  };
   const timestamp = (value) => value ? new Date(typeof value === "number" ? value * 1000 : value).toLocaleString("zh-CN", {hour12: false}) : "未记录";
 
   function message(id, value = "", error = false) {
@@ -287,7 +308,7 @@
       window.scrollTo({top: 0, left: 0, behavior: "instant"});
     }
     if (["devices", "settings", "sessions", "operations"].includes(view)) refreshAdmin();
-    if (view === "sessions") renderSessionList();
+    if (view === "sessions") refreshSessionList();
     if (view === "devices") inspections?.poll();
     if (window.location && typeof window.history?.pushState === "function" && typeof window.history?.replaceState === "function") {
       const url = new URL(window.location.href); url.searchParams.set("view", view);
@@ -320,7 +341,7 @@
         if (changed) refreshAdmin();
       }
     }
-    renderSessionList();
+    if (currentView === "sessions") refreshSessionList();
     if (activeSession && currentView === "sessions") pollSession();
   });
   document.addEventListener("rmg:overview-unavailable", () => {
@@ -1929,27 +1950,66 @@
   function ownsSession(record = sessionRecord) {
     return Boolean(record && record.state === "open" && (record.controller === controllerName || record.controller === controllerId || record.control_state === "owned" && record.owned_by_requester === true));
   }
+  function refreshSessionList() {
+    if (!dashboard.hasToken()) return;
+    const query = ($("session-search")?.value || "").trim();
+    const path = "sessions?query=" + encodeURIComponent(query) + "&offset=" + sessionHistoryOffset + "&limit=25";
+    if (sessionListRequest?.path === path) return sessionListRequest.promise;
+    const generation = ++sessionListGeneration;
+    const promise = loadSessionList(path, generation);
+    sessionListRequest = {path, promise};
+    return promise;
+  }
+  async function loadSessionList(path, generation) {
+    try {
+      const page = await sessionApi(path);
+      if (generation !== sessionListGeneration) return;
+      sessionPage = page;
+      message("session-list-error");
+      renderSessionList();
+      saveReceipts();
+      if (activeSession && !sessionRecord && currentView === "sessions") pollSession();
+    } catch (error) {
+      if (generation === sessionListGeneration) message("session-list-error", errorText(error), true);
+    } finally {
+      if (generation === sessionListGeneration) sessionListRequest = null;
+    }
+  }
   function renderSessionList() {
     const list = $("session-list");
-    const query = ($("session-search")?.value || "").trim().toLowerCase(), filter = $("session-state")?.value || "all";
-    const recent = overview?.sessions || [];
-    const shown = new Set(recent.map(item => item.id));
-    const all = [...pendingInputs.keys()].filter(id => !shown.has(id)).map(id => ({id, state: "unknown"})).concat(recent);
-    const signature = stringify([all.map((item) => [item.id, item.target, item.state, item.state_label, pendingInputs.has(item.id)]), activeSession, query, filter]);
+    const filter = $("session-state")?.value || "open";
+    const page = sessionPage;
+    if (!page) return;
+    const history = filter === "disconnected";
+    const sessions = history ? page.history : page.active;
+    const signature = stringify([sessions, activeSession, filter, page.offset, page.matched_active, page.matched_history, [...pendingInputs.keys()]]);
     if (signature === renderedSessions) return; renderedSessions = signature; list.replaceChildren();
-    const sessions = all.filter((item) => (filter === "all" || filter === "open" && item.state === "open" || filter === "disconnected" && item.state !== "open") && [item.target, item.id, item.state_label].some((value) => String(value || "").toLowerCase().includes(query)));
-    if ($("session-count")) $("session-count").textContent = `${sessions.length} / ${all.length} 个会话`;
-    if (!sessions.length) list.append(node("p", all.length ? "没有匹配的会话。" : "还没有会话。选择设备后打开终端。", "empty"));
-    for (const item of sessions.slice(0, 100)) {
+    $("session-count").textContent = history ? `${page.matched_history} 条历史` : `${page.matched_active} 个当前连接`;
+    $("session-history-pager").hidden = !history || page.matched_history <= page.limit;
+    $("session-history-prev").disabled = page.offset === 0;
+    $("session-history-next").disabled = page.next_offset === null;
+    $("session-history-page").textContent = `${Math.floor(page.offset / page.limit) + 1} / ${Math.max(1, Math.ceil(page.matched_history / page.limit))}`;
+    if (!sessions.length) list.append(node("p", history ? "没有匹配的历史会话。" : "当前没有匹配的连接。", "empty"));
+    for (const item of sessions) {
       const button = actionButton("", () => selectSession(item.id), "task-row" + (activeSession === item.id ? " selected" : ""));
       button.setAttribute("aria-pressed", String(activeSession === item.id));
-      button.append(node("strong", item.target || "终端会话"), node("p", sessionStatus(item), "small"), node("p", item.id, "small monospace"));
+      button.dataset.sessionId = item.id;
+      const controlled = item.controller && item.control_state === "owned";
+      const source = controlled ? "控制 · " + sourceLabel(item.controller_source) : "创建 · " + sourceLabel(item.created_by);
+      button.append(node("strong", item.target || "终端会话"), node("p", sessionStatus(item) + " · " + source, "small"));
+      if (history && disconnectLabel(item)) button.append(node("p", disconnectLabel(item), "small"));
+      const lastActivity = history ? item.finished_at || item.updated_at : item.last_activity_at || item.created_at;
+      button.append(node("p", (history ? "结束于 " : "最近活动 ") + timestamp(lastActivity) + " · " + item.id.slice(0, 8), "small"));
       if (pendingInputs.has(item.id)) button.append(node("span", "输入待核实", "badge"));
       list.append(button);
     }
   }
-  $("session-search")?.addEventListener("input", renderSessionList);
-  $("session-state")?.addEventListener("change", renderSessionList);
+  $("session-search")?.addEventListener("input", () => { sessionHistoryOffset = 0; refreshSessionList(); });
+  $("session-state")?.addEventListener("change", () => { sessionHistoryOffset = 0; refreshSessionList(); });
+  $("session-history-prev").addEventListener("click", () => { sessionHistoryOffset = Math.max(0, sessionHistoryOffset - 25); refreshSessionList(); });
+  $("session-history-next").addEventListener("click", () => {
+    if (sessionPage?.next_offset != null) { sessionHistoryOffset = sessionPage.next_offset; refreshSessionList(); }
+  });
   function terminalDisplay() {
     if (!terminalOutput) terminalOutput = globalThis.RmgTerminalText.createView($("session-output"));
     return terminalOutput;
@@ -1985,6 +2045,7 @@
       prepareViewRevision++; displayPreparation(null);
       $("prepare-status").textContent = "";
       terminalDisplay().reset(); $("session-input").value = ""; $("session-sensitive").checked = false; $("session-retry").hidden = true; message("session-feedback");
+      saveReceipts();
     }
     renderSession(); renderSessionList(); await pollSession();
   }
@@ -1995,7 +2056,10 @@
     const owns = ownsSession(record);
     $("session-title").textContent = record ? `${record.target || "终端"} · 终端` : "终端输出";
     $("session-status").textContent = record ? sessionStatus(record) : activeSession ? "正在读取会话…" : "";
-    $("session-owner").textContent = owns ? "由此页面控制" : record?.control_state === "developer_hold" ? "人工保留" : record?.controller === "agent" ? "Agent 控制" : record?.controller ? "其他页面控制" : "仅观察";
+    $("session-owner").textContent = owns ? "由此页面控制" : record?.control_state === "developer_hold" ? "人工保留" : record?.controller ? sourceLabel(record.controller_source) + " 控制" : "仅观察";
+    $("session-source").textContent = record ? `创建者 ${sourceLabel(record.created_by)} · ${timestamp(record.created_at)} · ${record.id}` : "";
+    const disconnected = disconnectLabel(record);
+    $("session-disconnect").textContent = disconnected ? `${disconnected} · ${timestamp(record.disconnect?.at || record.finished_at || record.updated_at)}${record.disconnect?.update_id ? " · 更新 " + record.disconnect.update_id : ""}` : "";
     $("session-claim").disabled = !open || owns || sessionBusy;
     const pending = pendingPreparation(activeSession);
     const shellReady = record?.shell?.state === "ready";
@@ -2120,7 +2184,7 @@
     pendingOpen = null; saveReceipts(); renderOpening();
     message("session-open-error", "已结束查询，原连接或命令不会因此取消。");
   });
-  $("refresh-sessions").addEventListener("click", async () => { await dashboard.refreshOverview(); await pollSession(); });
+  $("refresh-sessions").addEventListener("click", async () => { await refreshSessionList(); await pollSession(); });
   function sessionContext() {
     const record = sessionRecord;
     return stringify([activeSession, currentView, record?.state, record?.controller, record?.control_state, record?.control_changed_at, record?.input_generation, record?.state_label, record?.profile]);

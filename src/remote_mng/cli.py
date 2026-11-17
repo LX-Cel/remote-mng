@@ -22,6 +22,7 @@ from typing import Any
 
 from .client import Client
 from .errors import RemoteError
+from .session_identity import cli_source
 from . import __version__
 
 
@@ -445,7 +446,13 @@ def build_parser() -> argparse.ArgumentParser:
     opened.add_argument("--command", help="Optional program to start in the remote terminal")
     opened.add_argument("--profile-file", help="JSON interaction profile, or '-' for stdin")
     opened.add_argument("--profile", help="Named interactive profile configured in the developer console")
+    opened.add_argument("--client-id", help="Stable Agent conversation ID; defaults to RMG_CLIENT_ID")
+    opened.add_argument("--client-name", help="Agent display name; defaults to RMG_CLIENT_NAME")
     _sub(sessions, "list", "List interactive sessions")
+    page = _sub(sessions, "page", "List all active terminals and a searchable page of history")
+    page.add_argument("--query", default="", help="Search device, session or client identity")
+    page.add_argument("--offset", type=int, default=0)
+    page.add_argument("--limit", type=int, default=25)
     step = _sub(sessions, "step", "Send once and observe; repeat the same request id to query without resending")
     step.add_argument("id")
     step.add_argument("data", nargs="?")
@@ -474,6 +481,9 @@ def build_parser() -> argparse.ArgumentParser:
             "resize": "Resize the remote terminal",
         }[action])
         item.add_argument("id")
+        if action == "claim":
+            item.add_argument("--client-id", help="Stable Agent conversation ID; defaults to RMG_CLIENT_ID")
+            item.add_argument("--client-name", help="Agent display name; defaults to RMG_CLIENT_NAME")
         if action == "read":
             _logs(item, stream=False)
         if action in {"write", "release", "leave", "close", "resize"}:
@@ -1054,8 +1064,10 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return await client.call("session.interrupt", {"id": args.id, "control_token": _control_token(args)})
         if args.action == "list":
             return await client.call("session.list", {})
+        if args.action == "page":
+            return await client.call("session.page", {"query": args.query, "offset": args.offset, "limit": args.limit})
         if args.action == "open":
-            params = {"target": args.target}
+            params = {"target": args.target, "source": cli_source(args.client_id, args.client_name)}
             if args.request_id is not None:
                 params["request_id"] = args.request_id
             if args.command is not None:
@@ -1096,6 +1108,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
             params.update(pattern=args.pattern, offset=args.offset, timeout=args.timeout, regex=args.regex)
         if args.action == "claim":
             params["force"] = args.force
+            params["source"] = cli_source(args.client_id, args.client_name)
         if args.action == "resize":
             params.update(cols=args.cols, rows=args.rows)
         return await client.call("session." + args.action, params)
@@ -1263,7 +1276,7 @@ async def attach(client: Client, session_id: str, *, force: bool = False,
     # Validate the terminal before claiming, so a script cannot take away a
     # writer's lease and only then discover that it cannot interact.
     with _TerminalInput(line_mode) as terminal:
-        claimed = await client.call("session.claim", {"id": session_id, "force": force})
+        claimed = await client.call("session.claim", {"id": session_id, "force": force, "source": cli_source(interactive=True)})
         token = claimed["control_token"]
         print("\r\nAttached. Ctrl+] detaches and releases input control.\r", file=sys.stderr, flush=True)
         last_size: tuple[int, int] | None = None

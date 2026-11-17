@@ -6,6 +6,7 @@ the production implementations, isolated below pytest's temporary directory.
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -150,9 +151,9 @@ async def test_repeat_and_blocked_installs_leave_no_unreferenced_staging(tmp_pat
     for _ in range(10):
         result = await install_version(tmp_path, environment)
         assert result["action"] == "unchanged"
-    environment["daemon"].update(running=True, update={"ready": False, "blockers": [{"code": "active_session"}]})
+    (environment["paths"]["claude_dir"] / "skills/remote-mng/SKILL.md").write_text("Personal instructions")
     for _ in range(10):
-        with pytest.raises(RemoteError, match="activity"):
+        with pytest.raises(RemoteError, match="local changes"):
             await install_version(tmp_path, environment, "0.6.0")
     assert list(updates_dir.glob("work-*")) == []
 
@@ -180,19 +181,11 @@ async def test_invalid_selected_artifact_never_activates_or_stops_existing_manag
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("blocker", ["sessions", "legacy", "unreachable", "skill"])
-async def test_activity_and_skill_conflicts_preserve_original_installation(tmp_path, environment, blocker):
+async def test_skill_conflicts_preserve_original_installation(tmp_path, environment):
     await install_version(tmp_path, environment)
     baseline = list(environment["calls"])
     paths = environment["paths"]
-    if blocker == "sessions":
-        environment["daemon"]["update"] = {"ready": False, "blockers": [{"code": "active_sessions", "count": 1}]}
-    elif blocker == "legacy":
-        environment["daemon"].pop("update")
-    elif blocker == "unreachable":
-        environment["daemon"] = {"running": False, "unreachable": True}
-    else:
-        (paths["claude_dir"] / "skills/remote-mng/SKILL.md").write_text("Personal changes: preserve me", encoding="utf-8")
+    (paths["claude_dir"] / "skills/remote-mng/SKILL.md").write_text("Personal changes: preserve me", encoding="utf-8")
     with pytest.raises(RemoteError) as caught:
         await install_version(tmp_path, environment, "0.6.0")
     assert caught.value.code in {"update_blocked", "skill_conflict"}
@@ -203,6 +196,7 @@ async def test_activity_and_skill_conflicts_preserve_original_installation(tmp_p
 @pytest.mark.asyncio
 async def test_repeat_same_version_preserves_user_state_and_does_not_restart_manager(tmp_path, environment):
     await install_version(tmp_path, environment)
+    environment["daemon"]["update"] = {"ready": False, "blockers": [{"code": "active_sessions", "count": 2}]}
     paths = environment["paths"]
     extension = paths["claude_dir"] / "remote-mng/USER.md"
     extension.parent.mkdir()
@@ -215,6 +209,119 @@ async def test_repeat_same_version_preserves_user_state_and_does_not_restart_man
     assert result["state"] == "succeeded" and result["action"] == "unchanged" and not result["changed"]
     assert before == {path: path.read_bytes() for path in before}
     assert [call for call in environment["calls"] if call[0] in {"stop", "start", "setup"}] == old_starts
+
+
+@pytest.mark.asyncio
+async def test_same_version_repair_closes_activity_after_candidate_is_validated(tmp_path, environment, monkeypatch):
+    await install_version(tmp_path, environment)
+    paths = environment["paths"]
+    manifest = dist._manifest(paths["install_dir"] / "versions/0.5.0")
+    executable = paths["install_dir"] / "versions/0.5.0" / manifest["executable"]
+    executable.write_bytes(b"damaged executable")
+    environment["daemon"]["update"] = {"ready": False, "blockers": [{"code": "active_sessions", "count": 2}]}
+    original_stop = updates._stop_for_update
+    async def observe_owner(home, record):
+        assert updates._record_status(home, record["id"])["state"] == "quiescing"
+        return await original_stop(home, record)
+    monkeypatch.setattr(updates, "_stop_for_update", observe_owner)
+    before = len(environment["calls"])
+    result = await install_version(tmp_path, environment)
+    assert result["state"] == "succeeded" and result["action"] == "repaired" and result["changed"]
+    calls = environment["calls"][before:]
+    assert calls.index(("health", "0.5.0")) < calls.index(("stop", "0.5.0"))
+    assert ("start", "0.5.0") in calls
+    dist._verify(executable.parent, manifest)
+    backup = Path(result["repair_backup"])
+    assert (backup / manifest["executable"]).read_bytes() == b"damaged executable"
+    assert not (paths["home"] / "runtime/update-switch.json").exists()
+    assert result["plan"]["id"] == result["id"]
+    plan = dict(result["plan"], id="a" * 32, target_version="0.6.0")
+    monkeypatch.setattr(updates, "check_update", AsyncMock(return_value=plan))
+    def spawn(command, home, update_id):
+        record = updates._record_status(home, update_id)
+        updates._progress(home, record, "succeeded")
+    monkeypatch.setattr(updates, "_spawn", spawn)
+    following = await updates.start_update(**paths)
+    assert following["state"] == "succeeded" and following["plan"]["id"] == plan["id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unreachable", [False, True])
+async def test_repeat_install_restarts_old_or_unreachable_manager_with_terminal_receipt(tmp_path, environment, monkeypatch, unreachable):
+    await install_version(tmp_path, environment)
+    paths = environment["paths"]
+    environment["daemon"].update(running=not unreachable, unreachable=unreachable, version="0.4.0")
+    original_stop = updates._stop_for_update
+    async def observe_owner(home, record):
+        observed = updates._record_status(home, record["id"])
+        assert observed["state"] == "quiescing" and observed["plan"]["id"] == record["id"]
+        assert observed["plan"]["home"] == str(paths["home"])
+        assert observed["plan"]["claude_dir"] == str(paths["claude_dir"])
+        return await original_stop(home, record)
+    monkeypatch.setattr(updates, "_stop_for_update", observe_owner)
+    assert (await install_version(tmp_path, environment))["state"] == "succeeded"
+    records = list(updates._directory(paths["home"]).glob("update-*.json"))
+    assert len(records) == 1
+    record = updates._record_status(paths["home"], records[0].stem.removeprefix("update-"))
+    assert record["state"] == "succeeded"
+    assert (await install_version(tmp_path, environment))["action"] == "unchanged"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["snapshot", "verify", "restore_rename"])
+async def test_same_version_repair_recovers_or_retains_gate_after_shutdown(tmp_path, environment, monkeypatch, failure):
+    await install_version(tmp_path, environment)
+    paths = environment["paths"]
+    directory = paths["install_dir"] / "versions/0.5.0"
+    manifest = dist._manifest(directory)
+    (directory / "_internal/resource.txt").write_bytes(b"damaged optional resource")
+    skill_dir = paths["claude_dir"] / "skills/remote-mng"
+    original_skill = {p.relative_to(skill_dir): p.read_bytes() for p in skill_dir.rglob("*") if p.is_file()}
+    if failure == "snapshot":
+        monkeypatch.setattr(updates, "_database_snapshot", lambda *a: (_ for _ in ()).throw(OSError("snapshot failed")))
+    else:
+        original_verify = updates._verify_live
+        calls = 0
+        async def failed_once(*args):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RemoteError("update_verification_failed", "Injected final verification failure")
+            return await original_verify(*args)
+        monkeypatch.setattr(updates, "_verify_live", failed_once)
+        if failure == "restore_rename":
+            original_rename = Path.rename
+            def rename(path, target):
+                if path.name.startswith(".repair-backup-"):
+                    raise OSError("Injected recovery rename failure")
+                return original_rename(path, target)
+            monkeypatch.setattr(Path, "rename", rename)
+    result = await install_version(tmp_path, environment)
+    assert result["state"] == "failed"
+    gate = paths["home"] / "runtime/update-switch.json"
+    if failure == "restore_rename":
+        assert result["recovery"]["state"] == "needs_attention" and gate.exists()
+        assert Path(result["repair_backup"]).exists()
+        assert result["recovery"]["verified_candidate_retained"] is True
+        dist._verify(directory, manifest)
+        monkeypatch.setattr(Path, "rename", original_rename)
+        workers = []
+        def spawn(command, home, update_id):
+            workers.append(asyncio.create_task(updates.run_worker(home, update_id, monitor_lifetime=0)))
+        monkeypatch.setattr(updates, "_spawn", spawn)
+        recovery = await updates.recover_update(**paths, update_id=result["id"])
+        await asyncio.gather(*workers)
+        recovered = updates._record_status(paths["home"], recovery["id"])
+        assert recovered["state"] == "succeeded", recovered
+        assert recovered["recovery_of"] == result["id"] and not gate.exists()
+        assert environment["daemon"]["running"] and environment["daemon"]["version"] == "0.5.0"
+        dist._verify(directory, manifest)
+    else:
+        assert result["recovery"]["state"] == "restored" and not gate.exists()
+        assert environment["daemon"]["running"] and environment["daemon"]["version"] == "0.5.0"
+        assert (directory / "_internal/resource.txt").read_bytes() == b"damaged optional resource"
+        assert original_skill == {p.relative_to(skill_dir): p.read_bytes() for p in skill_dir.rglob("*") if p.is_file()}
+    assert manifest["version"] == "0.5.0"
 
 
 @pytest.mark.asyncio
@@ -382,12 +489,16 @@ async def test_activity_or_skill_change_during_preparation_is_rechecked_before_s
 
     monkeypatch.setattr(dist, "_health", change_after_initial_check)
     result = await install_version(tmp_path, environment, "0.6.0")
-    assert result["state"] == "blocked"
-    assert sum(call[0] == "stop" for call in environment["calls"]) == old_stops
-    assert environment["daemon"]["running"] and environment["daemon"]["version"] == "0.5.0"
-    assert dist.installation_status(paths["install_dir"])["current_version"] == "0.5.0"
     if change == "skill":
+        assert result["state"] == "blocked"
+        assert sum(call[0] == "stop" for call in environment["calls"]) == old_stops
+        assert environment["daemon"]["running"] and environment["daemon"]["version"] == "0.5.0"
+        assert dist.installation_status(paths["install_dir"])["current_version"] == "0.5.0"
         assert edited_skill.read_text(encoding="utf-8") == "Concurrent user instructions: retain these bytes"
+    else:
+        assert result["state"] == "succeeded"
+        assert sum(call[0] == "stop" for call in environment["calls"]) == old_stops + 1
+        assert environment["daemon"]["version"] == "0.6.0"
 
 
 @pytest.mark.parametrize("state,exit_code", [("succeeded", 0), ("blocked", 1), ("failed", 1), ("interrupted", 1)])

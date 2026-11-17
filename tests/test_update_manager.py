@@ -1,0 +1,214 @@
+"""Updates close real local managers and preserve uncertain execution evidence."""
+# ruff: noqa: F811 -- pytest injects the imported fixture.
+import asyncio
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+
+import pytest
+
+from remote_mng import __version__, update_manager, updates
+from remote_mng.client import Client
+from remote_mng.config import Config, atomic_json
+from remote_mng.errors import RemoteError
+from remote_mng.process_ownership import signal_process
+from remote_mng.runtime import command_prefix, subprocess_environment
+from remote_mng.update_ownership import process_stamp
+from test_transports import ssh_target  # noqa: F401
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_update_closes_active_real_manager_and_attributes_sessions(tmp_path, ssh_target, monkeypatch, legacy):
+    home = tmp_path / "state's 中文"
+    target, _ = ssh_target
+    Config(home).put("loopback", target)
+    prefix = command_prefix()
+    with (tmp_path / "manager.log").open("wb") as log:
+        process = subprocess.Popen([*prefix, "--home", str(home), "server", "run"],
+                                   stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                   env=subprocess_environment(independent=True),
+                                   creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        try:
+            client = Client(home, autostart=False)
+            for _ in range(150):
+                if await client.healthy(client.info()):
+                    break
+                assert process.poll() is None, (tmp_path / "manager.log").read_text(errors="replace")
+                await asyncio.sleep(0.05)
+            info = client.info()
+            opened = await client.request(info, "session.open", {"target": "loopback"})
+            record = {"id": "e" * 32, "events": [], "plan": {
+                "action": "update", "installation": {"kind": "uv_tool", "cli_command": prefix},
+                "current_version": __version__, "target_version": __version__, "install_dir": str(tmp_path / "install")}}
+            identity = await asyncio.to_thread(update_manager.capture_manager, home, info, record)
+            assert identity["pid"] == info["pid"] and identity["started"] == process_stamp(info["pid"])
+            if legacy:
+                request = Client.request
+                async def old_request(self, info, method, params=None, timeout=90):
+                    if method == "server.update.shutdown":
+                        raise RemoteError("unknown_method", "Legacy manager")
+                    return await request(self, info, method, params, timeout)
+                monkeypatch.setattr(Client, "request", old_request)
+            updates._directory(home, create=True)
+            atomic_json(home / "runtime/update-switch.json", {"id": record["id"]})
+            assert await updates._stop_for_update(home, record)
+            await asyncio.to_thread(process.wait, timeout=5)
+            assert record["shutdown"]["state"] == "completed"
+            with sqlite3.connect(home / "state.sqlite3") as db:
+                saved = json.loads(db.execute("SELECT data FROM records WHERE id=?", (opened["id"],)).fetchone()[0])
+            assert saved["state"] == "closed"
+            assert saved["disconnect"]["code"] == "update_shutdown"
+            assert saved["disconnect"]["update_id"] == record["id"]
+            assert not client.info_path.exists()
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            await asyncio.to_thread(process.wait, timeout=10)
+
+
+def test_process_stop_rejects_changed_creation_identity():
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                               creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    try:
+        with pytest.raises(RemoteError, match="changed"):
+            signal_process({"pid": process.pid, "started": "different-process"}, force=True)
+        assert process.poll() is None
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+
+
+def test_legacy_shutdown_marks_sent_work_unknown_and_queued_tests_cancelled(tmp_path):
+    home = tmp_path
+    with sqlite3.connect(home / "state.sqlite3") as db:
+        db.execute("CREATE TABLE records (id TEXT PRIMARY KEY,kind TEXT,data TEXT)")
+        db.execute("CREATE TABLE testing_runs (id TEXT PRIMARY KEY,data TEXT)")
+        db.execute("CREATE TABLE workflow_runs (id TEXT PRIMARY KEY,state TEXT,updated_at REAL,record TEXT)")
+        records = [
+            {"id": "session", "kind": "session", "state": "open"},
+            {"id": "operation", "kind": "exec", "state": "running"},
+            {"id": "background", "kind": "job_reference", "state": "running", "job_id": "original-job"},
+        ]
+        for value in records:
+            db.execute("INSERT INTO records VALUES (?,?,?)", (value["id"], value["kind"], json.dumps(value)))
+        for state in ("queued", "running"):
+            db.execute("INSERT INTO testing_runs VALUES (?,?)", (state, json.dumps({"id": state, "state": state})))
+        flow = {"id": "flow", "state": "running", "steps": [{"id": "sent", "state": "running"}, {"id": "later", "state": "queued"}]}
+        db.execute("INSERT INTO workflow_runs VALUES (?,?,?,?)", ("flow", "running", 0, json.dumps(flow)))
+    receipt = {"id": "e" * 32, "update_id": "e" * 32, "sessions": []}
+    update_manager.finish_shutdown(home, receipt)
+    with sqlite3.connect(home / "state.sqlite3") as db:
+        records = {id: json.loads(raw) for id, raw in db.execute("SELECT id,data FROM records")}
+        tests = {id: json.loads(raw) for id, raw in db.execute("SELECT id,data FROM testing_runs")}
+        flow = json.loads(db.execute("SELECT record FROM workflow_runs").fetchone()[0])
+    assert records["session"]["state"] == "closed"
+    assert records["operation"]["state"] == "unknown"
+    assert records["background"]["job_id"] == "original-job"
+    assert records["background"]["state"] == "running"
+    assert tests["queued"]["state"] == "cancelled"
+    assert tests["running"]["state"] == "needs_attention"
+    assert tests["running"]["verdict"] == "unknown"
+    assert flow["state"] == "unknown" and flow["steps"][1]["state"] == "skipped"
+    assert receipt["state"] == "completed"
+
+
+async def test_legacy_shutdown_captures_child_spawned_during_test_cancellation(tmp_path, monkeypatch):
+    """Use an OS process tree; only the legacy RPC transport is simulated."""
+    home = tmp_path / "state"
+    runtime = home / "runtime"
+    runtime.mkdir(parents=True)
+    fixture = tmp_path / "fixture"
+    package = fixture / "remote_mng"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    trigger, marker, stop = (tmp_path / name for name in ("spawn", "grandchild.pid", "stop"))
+    launcher = (
+        "import subprocess,sys,time;from pathlib import Path\n"
+        f"while not Path({str(trigger)!r}).exists(): time.sleep(.02)\n"
+        "child=subprocess.Popen([sys._base_executable,'-c','import time;time.sleep(300)'])\n"
+        f"Path({str(marker)!r}).write_text(str(child.pid))\n"
+        "time.sleep(300)\n"
+    )
+    (package / "__main__.py").write_text(
+        "import json,os,subprocess,sys,time\nfrom pathlib import Path\nfrom filelock import FileLock\n"
+        f"with FileLock({str(runtime / 'daemon.lock')!r}):\n"
+        f" child=subprocess.Popen([sys._base_executable,'-c',{launcher!r}])\n"
+        f" Path({str(runtime / 'server.json')!r}).write_text(json.dumps(dict(pid=os.getpid(),port=1,token='fixture-only')))\n"
+        f" while not Path({str(stop)!r}).exists(): time.sleep(.02)\n"
+        " child.terminate();child.wait()\n", encoding="utf-8")
+    env = subprocess_environment(independent=True)
+    env["PYTHONPATH"] = str(fixture)
+    prefix = [sys.executable, "-P", "-m", "remote_mng"]
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    process = subprocess.Popen([*prefix, "--home", str(home), "server", "run"], env=env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+    unrelated = subprocess.Popen([sys._base_executable, "-c", "import time;time.sleep(300)"], creationflags=flags)
+    client = Client(home, autostart=False)
+    record = {"id": "d" * 32, "events": [], "plan": {"action": "update", "current_version": __version__,
+        "target_version": __version__, "install_dir": str(tmp_path / "install"),
+        "installation": {"kind": "uv_tool", "cli_command": prefix}}}
+    grandchild = None
+    try:
+        for _ in range(200):
+            if client.info():
+                break
+            assert process.poll() is None
+            await asyncio.sleep(.02)
+        info = client.info()
+        assert info
+        async def request(self, endpoint, method, params=None, timeout=90):
+            nonlocal grandchild
+            assert endpoint == info
+            if method == "server.update.shutdown":
+                raise RemoteError("unknown_method", "Legacy fixture")
+            if method == "server.status":
+                return {"running": True, "update": {"blockers": [
+                    {"code": "interactive_tests", "ids": ["test"]}, {"code": "active_workflows", "ids": ["flow"]}]}}
+            if method == "test.get":
+                return {"id": "test", "target": "fixture"}
+            if method == "test.cancel":
+                initial = list(record["local_executions"])
+                trigger.write_text("spawn")
+                for _ in range(200):
+                    if marker.exists():
+                        break
+                    await asyncio.sleep(.02)
+                grandchild = {"pid": int(marker.read_text()), "started": process_stamp(int(marker.read_text()))}
+                assert grandchild["started"] and grandchild not in initial
+            if method == "workflow.stop":
+                assert grandchild in record["local_executions"]
+            if method == "server.stop":
+                stop.write_text("exit")
+            return {}
+        monkeypatch.setattr(Client, "request", request)
+        updates._directory(home, create=True)
+        assert await updates._stop_for_update(home, record)
+        await asyncio.to_thread(process.wait, 5)
+        assert grandchild in record["local_executions"]
+        assert not updates._is_running(grandchild["pid"]) or process_stamp(grandchild["pid"]) != grandchild["started"]
+        assert unrelated.poll() is None
+        assert record["shutdown"]["state"] == "completed"
+    finally:
+        stop.write_text("exit")
+        if grandchild:
+            await update_manager.finish_local_executions([grandchild])
+        try:
+            await asyncio.to_thread(process.wait, 5)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            await asyncio.to_thread(process.wait, 5)
+        unrelated.terminate()
+        await asyncio.to_thread(unrelated.wait, 5)
+
+
+async def test_legacy_shutdown_never_swallows_process_identity_error(tmp_path):
+    from unittest.mock import AsyncMock
+    client = AsyncMock()
+    client.request.return_value = {"update": {"blockers": [{"code": "active_workflows", "ids": ["flow"]}]}}
+    refresh = AsyncMock(side_effect=RemoteError("update_manager_identity", "Fixture identity changed"))
+    with pytest.raises(RemoteError, match="identity changed"):
+        await update_manager.legacy_shutdown(tmp_path, client, {"pid": os.getpid()}, "f" * 32,
+                                             refresh_local_executions=refresh)
+    assert [call.args[1] for call in client.request.await_args_list] == ["server.status"]

@@ -14,7 +14,7 @@ import uuid
 
 from aiohttp import web
 
-from .dashboard import _name, _public, _public_target_report, _resolve
+from .dashboard import _name, _number, _public, _public_target_report, _resolve
 from .errors import RemoteError
 
 
@@ -314,6 +314,13 @@ def install_console_api(app, manager):
         method = "job.storage.install" if installing else "job.storage"
         return response(await perform(method, request, params, lambda: manager.dispatch(method, params)))
 
+    async def session_page(request):
+        if set(request.query) - {"query", "offset", "limit"}:
+            raise RemoteError("invalid_params", "Unsupported session list parameter")
+        return response(manager.session_page(query=request.query.get("query", ""),
+            offset=_number(request.query, "offset", 0, 0, 2**53 - 1),
+            limit=_number(request.query, "limit", 25, 1, 100)))
+
     async def session_get(request):
         if request.query:
             raise RemoteError("invalid_params", "Session details do not accept query parameters")
@@ -578,6 +585,7 @@ def install_console_api(app, manager):
     app.router.add_post("/ui/api/targets/{name}/helper/{action:install|cleanup}", helper)
     app.router.add_post("/ui/api/targets/{name}/helper/storage", helper_storage)
     app.router.add_post("/ui/api/targets/{name}/helper/storage/{action:install}", helper_storage)
+    app.router.add_get("/ui/api/sessions", session_page)
     app.router.add_get("/ui/api/sessions/{id}", session_get)
     app.router.add_get("/ui/api/sessions/open/requests/{request_id}", open_receipt)
     app.router.add_get("/ui/api/sessions/open/receipts/{locator}", open_receipt)

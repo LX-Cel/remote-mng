@@ -816,7 +816,7 @@ class Testing:
             parser = self.parsers[run_id]
             parse_allowed = run["state"] == "running" or (run["state"] == "needs_attention" and run.get("reason") in {
                 "test_timeout", "connection_lost", "local_manager_restarted", "local_manager_stopped",
-                "test_frontend_not_ready", "test_cancel_uncertain"})
+                "test_frontend_not_ready", "test_cancel_uncertain", "update_shutdown"})
             for line in self.normalizers[run_id].feed(text):
                 start = archive.size("normalized")
                 end = archive.append("normalized", line)
@@ -837,7 +837,7 @@ class Testing:
                 run["last_mapped_raw_offset"] = raw_end
             self._save(run)
             self.events[run_id].set()
-            if parser.result is not None and run_id not in self.workers and parse_allowed:
+            if parser.result is not None and run_id not in self.workers and parse_allowed and not self.closed:
                 session = self.manager.sessions.get(id)
                 if session:
                     task = self.manager.launch(self._settle(run, session))
@@ -861,6 +861,8 @@ class Testing:
             return
         run = self._get(run_id)
         if run["state"] in {"running", "needs_attention"}:
+            if getattr(self, "shutdown_update_id", None):
+                reason = "update_shutdown"
             self._change(run, "needs_attention", reason, verdict="unknown")
 
     def handoff(self, id):
@@ -938,6 +940,59 @@ class Testing:
         runs = [id for id, in self.db.execute("""SELECT id FROM testing_runs WHERE
             json_extract(data,'$.state') IN ('queued','running') OR json_extract(data,'$.resource_held')=1 ORDER BY rowid""")]
         return [{"code": "interactive_tests", "ids": runs, "count": len(runs)}] if runs else []
+
+    def prepare_update_shutdown(self, update_id):
+        """Freeze scheduling before the updater cancels or closes frontends."""
+        self.closed = True
+        self.shutdown_update_id = update_id
+        records = [json.loads(raw) for raw, in self.db.execute("""SELECT data FROM testing_runs
+            WHERE json_extract(data,'$.state') IN ('queued','running','needs_attention')""").fetchall()]
+        results = []
+        for run in records:
+            run["update_id"] = update_id
+            self._pause(run["target"], "update_shutdown")
+            if run["state"] == "queued" and not self._may_have_sent(run):
+                self._change(run, "cancelled", "update_shutdown", verdict="not_evaluated", finished_at=time.time())
+            else:
+                self._save(run)
+            results.append({"id": run["id"], "state": run["state"]})
+        return results
+
+    async def cancel_for_update(self, id, update_id, timeout):
+        """Send a configured cancellation once, retaining uncertain outcomes."""
+        run = self._get(id)
+        if run["state"] in _FINISHED:
+            return {"id": id, "state": run["state"], "outcome": "already_finished"}
+        session = self.manager.sessions.get(run.get("session_id"))
+        command = run["definition"].get("cancel_command")
+        parser = self.parsers.get(id)
+        try:
+            async with asyncio.timeout(timeout):
+                if session and command and parser and self.active.get(session.id) == id:
+                    if not run.get("cancel_request"):
+                        text = render_command(command, run["parameters"], id, run.get("remote_id"))
+                        run.update(cancel_request=f"update-{update_id}-{id}", cancel_requested_at=time.time())
+                        self._save(run)
+                        self._event(run, "cancel_requested", reason="update_shutdown")
+                        parser.cancel_requested = True
+                        async with session.lock:
+                            with self.internal():
+                                await self.manager._session_send(session, text, True, False)
+                    while self._get(id)["state"] not in _FINISHED:
+                        if parser.result is not None:
+                            await self._settle(self._get(id), session)
+                            break
+                        self.events[id].clear()
+                        await self.events[id].wait()
+        except Exception:
+            # The request may have reached the device. Preserve its ID and
+            # close the connection without replaying cancellation or business input.
+            pass
+        current = self._get(id)
+        if current["state"] not in _FINISHED:
+            self._change(current, "needs_attention", "update_shutdown", verdict="unknown", update_id=update_id)
+        return {"id": id, "state": current["state"], "outcome":
+                "confirmed" if current["state"] in _FINISHED else "unknown"}
 
     def target_runtime_blockers(self, target):
         live = {id for group in (self.workers, self.reconciling) for id, work in group.items() if not work.done()}
@@ -1185,7 +1240,8 @@ class Testing:
     async def close(self):
         self.closed = True
         for raw, in self.db.execute("SELECT data FROM testing_runs WHERE json_extract(data,'$.state')='running'").fetchall():
-            self._change(json.loads(raw), "needs_attention", "local_manager_stopped", verdict="unknown")
+            reason = "update_shutdown" if getattr(self, "shutdown_update_id", None) else "local_manager_stopped"
+            self._change(json.loads(raw), "needs_attention", reason, verdict="unknown")
         tasks = list(self.workers.values()) + list(self.reconciling.values()) + ([self.scheduler] if self.scheduler and not self.scheduler.done() else [])
         for task in tasks:
             task.cancel()

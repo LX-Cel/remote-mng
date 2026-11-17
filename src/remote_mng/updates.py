@@ -147,14 +147,8 @@ def _blockers(installation, daemon, skill):
         blockers.extend(installation.get("blockers") or [{"code": "source_installation", "message": "The uv tool environment could not be verified for an update."}])
     if skill.get("installed") and skill.get("integrity") != "verified":
         blockers.append({"code": "skill_conflict", "message": "Preserve edited managed Skill files; keep future customizations in the external USER.md."})
-    if daemon.get("unreachable"):
-        blockers.append({"code": "daemon_unreachable", "message": "Inspect the existing manager before updating; its activity could not be verified."})
-    if daemon.get("running"):
-        readiness = daemon.get("update")
-        if readiness is None:
-            blockers.append({"code": "legacy_daemon", "message": "This older manager cannot reserve an idle update window. Review operations and stop it once before upgrading."})
-        else:
-            blockers.extend(readiness.get("blockers", []))
+    # Starting an update authorizes closing this manager's active work. Its
+    # identity is verified during shutdown, after the candidate is prepared.
     return blockers
 
 
@@ -237,7 +231,8 @@ async def update_status(home=None, install_dir=None, claude_dir=None, update_id=
                   "installed": skill.get("installed"), "user_extension": skill.get("user_extension")},
         "helper": {"state": "not_checked", "protocol": CONTRACTS["helper_protocol"],
                    "advice": "Remote helpers are unchanged. Run target inspect on a selected target before new durable jobs; query existing IDs first."}},
-        "blockers": _blockers(installation, daemon, skill), "history": history, "latest_plan": plan, "pending_recovery": pending,
+        "blockers": _blockers(installation, daemon, skill), "activity": daemon.get("update", {}).get("blockers", []),
+        "history": history, "latest_plan": plan, "pending_recovery": pending,
         "channel": update_channel(home), "delivery": update_delivery(home),
         "automatic_updates": False, "remote_checked": False, "network_checked": False}
 
@@ -460,7 +455,7 @@ async def start_update(home=None, install_dir=None, claude_dir=None, plan_id=Non
     # Recheck creates a new plan when an intentional retry is needed.
     for path in directory.glob("update-*.json"):
         previous = _record_status(home, path.stem.removeprefix("update-"))
-        if previous["plan"]["id"] == plan["id"]:
+        if previous.get("plan", {}).get("id") == plan["id"]:
             return previous
     installation = _installation(root)
     if installation["current_version"] != plan["current_version"]:
@@ -475,10 +470,10 @@ async def start_update(home=None, install_dir=None, claude_dir=None, plan_id=Non
             for path in directory.glob("update-*.json"):
                 previous = _record_status(home, path.stem.removeprefix("update-"))
                 if previous["state"] not in TERMINAL:
-                    if previous["plan"]["id"] == plan["id"]:
+                    if previous.get("plan", {}).get("id") == plan["id"]:
                         return previous
                     raise RemoteError("update_busy", "Another update is in progress", {"id": previous["id"]})
-                if previous["plan"]["id"] == plan["id"] and previous["state"] in {"succeeded", "rolled_back"}:
+                if previous.get("plan", {}).get("id") == plan["id"] and previous["state"] in {"succeeded", "rolled_back"}:
                     return previous
             update_id = uuid.uuid4().hex
             record = {"id": update_id, "state": "queued", "created_at": time.time(), "updated_at": time.time(),
@@ -505,6 +500,15 @@ async def start_update(home=None, install_dir=None, claude_dir=None, plan_id=Non
             return _progress(home, record, "failed", error={"code": "update_worker_exited", "message": "The updater exited before opening its monitor; inspect the local worker log"})
         await asyncio.sleep(0.1)
     return _record_status(home, update_id)
+
+
+def foreground_record(update_id, plan, **fields):
+    """Canonical ownership for synchronous installer operations."""
+    now = time.time()
+    return {"id": update_id, "state": "queued", "created_at": now, "updated_at": now,
+            "plan": plan, "installation": plan["installation"], "events": [],
+            "external_installer": True, "pid": os.getpid(), "worker_started": process_stamp(os.getpid()),
+            "remote_helpers_changed": False, "data_migrated": False, **fields}
 
 
 def _progress(home, record, state, **fields):
@@ -590,10 +594,9 @@ async def recover_update(home=None, install_dir=None, claude_dir=None, update_id
 
 
 async def _stop_for_update(home, record):
+    from . import update_manager
     status = await _daemon(home)
-    if not status.get("running"):
-        if status.get("unreachable"):
-            raise RemoteError("update_blocked", "The existing manager did not respond; no forced stop was attempted")
+    if not status.get("running") and not status.get("unreachable"):
         if status.get("stale_runtime"):
             client = Client(home, autostart=False)
             try:
@@ -609,19 +612,69 @@ async def _stop_for_update(home, record):
         return False
     client = Client(home, autostart=False)
     info = client.info()
-    await client.request(info, "server.update.prepare", timeout=5)
+    if not info:
+        raise RemoteError("update_manager_identity", "The selected manager endpoint could not be verified")
+    identity = await asyncio.to_thread(update_manager.capture_manager, home, info, record)
+    children = await asyncio.to_thread(update_manager._child_processes, identity)
+    _progress(home, record, "quiescing", local_executions=children)
+
+    async def refresh_local_executions():
+        def capture():
+            if client.info() != info or update_manager.capture_manager(home, info, record) != identity:
+                raise RemoteError("update_manager_identity", "The manager changed during shutdown preparation")
+            latest = update_manager._child_processes(identity)
+            if client.info() != info or update_manager.capture_manager(home, info, record) != identity:
+                raise RemoteError("update_manager_identity", "The manager changed during local execution inspection")
+            return latest
+        latest = await asyncio.to_thread(capture)
+        known = {(item["pid"], item["started"]) for item in children}
+        children.extend(item for item in latest if (item["pid"], item["started"]) not in known)
+        _progress(home, record, "quiescing", local_executions=children)
+
+    receipt = None
+    path = update_manager.receipt_path(home, record["id"])
     try:
-        await client.request(info, "server.update.stop", timeout=5)
-    except BaseException:
-        # A lost response can still mean the server accepted the delayed stop.
-        # Observe its exit before declaring recovery; cancel cannot unschedule it.
-        if await wait_process_exit(info["pid"], timeout=5):
-            return True
-        if await client.healthy(info):
-            await client.request(info, "server.update.cancel", timeout=3)
-        raise
-    if not await wait_process_exit(info["pid"], timeout=15):
-        raise RemoteError("update_stop_timeout", "The idle manager did not exit; the release pointer has not been changed")
+        receipt = await client.request(info, "server.update.shutdown", {"update_id": record["id"]}, timeout=3)
+    except RemoteError as exc:
+        if exc.code in {"unknown_method", "invalid_params"}:
+            receipt = await update_manager.legacy_shutdown(home, client, info, record["id"],
+                                                           refresh_local_executions=refresh_local_executions)
+        elif exc.code not in {"daemon_unreachable", "update_in_progress"}:
+            raise
+    deadline = time.monotonic() + (8 if receipt and receipt.get("mode") == "legacy" else 40)
+    while not await wait_process_exit(info["pid"], timeout=0.2):
+        observed = _read(path, optional=True)
+        if observed and observed.get("manager_pid") == info["pid"] and observed.get("manager_started") == identity["started"]:
+            receipt = observed
+            _progress(home, record, "quiescing", shutdown=receipt)
+        if time.monotonic() >= deadline:
+            if receipt is None:
+                receipt = {"id": record["id"], "update_id": record["id"], "state": "closing",
+                           "manager_pid": info["pid"], "manager_started": identity["started"],
+                           "started_at": time.time(), "sessions": []}
+            receipt["forced_manager_stop"] = True
+            update_manager.save_shutdown(home, receipt)
+            await update_manager.terminate_manager(home, client, info, record, identity)
+            break
+        await asyncio.sleep(0.3)
+    # Process exit releases all sockets. Reconcile records only after its sole
+    # database writer has stopped, retaining uncertain remote outcomes.
+    observed = _read(path, optional=True)
+    if observed and observed.get("manager_pid") == info["pid"] and observed.get("manager_started") == identity["started"]:
+        receipt = observed
+    receipt = receipt or {"id": record["id"], "update_id": record["id"], "started_at": time.time(), "sessions": [],
+                          "manager_pid": info["pid"], "manager_started": identity["started"]}
+    await update_manager.finish_local_executions(children)
+    receipt["local_executions_closed"] = len(children)
+    receipt = await asyncio.to_thread(update_manager.finish_shutdown, home, receipt)
+    _progress(home, record, "quiescing", shutdown=receipt,
+              shutdown_history=[*record.get("shutdown_history", []), receipt])
+    try:
+        with FileLock(str(home / "runtime/daemon.lock"), timeout=2):
+            if client.info() == info:
+                client.info_path.unlink(missing_ok=True)
+    except Timeout:
+        raise RemoteError("update_stop_timeout", "The manager runtime is still owned by a process") from None
     return True
 
 
@@ -716,7 +769,7 @@ async def _execute(home, record):
             raise RemoteError("update_plan_stale", "Another installer changed the current version")
         # A stopped, explicitly --no-start foreground installation never detaches a daemon.
         # Decide under the startup lock so a newly arrived live manager still gets both probes.
-        restart_required = bool(status.get("running") or plan.get("restore_daemon"))
+        restart_required = bool(status.get("running") or status.get("unreachable") or plan.get("restore_daemon"))
         if restart_required or not (record.get("external_installer") and plan.get("restore_daemon") is False):
             checks = []
             for candidate in (previous, prepared):
@@ -1004,7 +1057,7 @@ async def _execute_source(home, record):
         if blockers:
             raise RemoteError("update_blocked", "Resolve local activity before replacing the uv environment", {"blockers": blockers})
         status = await _daemon(home)
-        was_running = bool(status.get("running")) or plan.get("restore_daemon", False)
+        was_running = bool(status.get("running") or status.get("unreachable")) or plan.get("restore_daemon", False)
         _progress(home, record, "quiescing", daemon_was_running=was_running)
         dist._json(switch, {"id": record["id"], "created_at": time.time()})
         await _stop_for_update(home, record)

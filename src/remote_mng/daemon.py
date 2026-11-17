@@ -71,6 +71,8 @@ async def run(home=None):
                     result = {"url": f"http://127.0.0.1:{port}/ui/#token={ui_token}",
                               "scope": "personal_local_console", "advice": "The URL contains a local access key; do not share it."}
                 elif method == "server.stop":
+                    if manager.update_shutdown:
+                        return web.json_response({"ok": True, "result": manager.update_shutdown.snapshot()})
                     blockers = manager.testing.update_blockers()
                     if blockers:
                         raise RemoteError("test_tasks_active", "Resolve or cancel interactive test work before stopping its observer",
@@ -79,7 +81,14 @@ async def run(home=None):
                     result = {"stopping": True, "durable_jobs": "continue_remotely"}
                 elif method == "server.update.prepare":
                     result = manager.prepare_update()
+                elif method == "server.update.shutdown":
+                    if not isinstance(params, dict) or set(params) != {"update_id"}:
+                        raise RemoteError("invalid_params", "An update_id is required for manager shutdown")
+                    result = manager.shutdown_for_update(params["update_id"], stop.set)
                 elif method == "server.update.cancel":
+                    if manager.update_shutdown:
+                        raise RemoteError("update_in_progress", "The manager is already ending current work",
+                                          {"update_id": manager.update_shutdown.id})
                     manager.maintenance = False
                     result = {"maintenance": False}
                 elif method == "server.update.stop":
