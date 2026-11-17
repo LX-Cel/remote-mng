@@ -4,16 +4,16 @@
 
 ## 下载与安装
 
-**当前可下载：v0.16.0 预览版。** 选择对应系统的离线安装包，内含程序、依赖、Claude Code Skill 和远端 helper，安装时无需联网下载依赖。
+**当前可下载：v0.17.0 预览版。** 选择对应系统的离线安装包，内含程序、依赖、Claude Code Skill 和远端 helper，安装时无需联网下载依赖。
 
 | 使用环境 | 下载离线安装包 | 安装方式 |
 | --- | --- | --- |
-| Windows x86_64 | **[下载 Windows 安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.16.0/remote-mng-0.16.0-windows-x86_64-setup.exe)** | 双击安装 |
-| Linux / WSL x86_64（glibc 2.39 基线） | **[下载 Linux / WSL 安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.16.0/remote-mng-0.16.0-linux-x86_64-setup.run)** | 添加执行权限后运行，见[安装步骤](#一次安装之后用自然语言) |
+| Windows x86_64 | **[下载 Windows 安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.17.0/remote-mng-0.17.0-windows-x86_64-setup.exe)** | 双击安装 |
+| Linux / WSL x86_64（glibc 2.39 基线） | **[下载 Linux / WSL 安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.17.0/remote-mng-0.17.0-linux-x86_64-setup.run)** | 添加执行权限后运行，见[安装步骤](#一次安装之后用自然语言) |
 
-[查看所有版本和校验文件](https://github.com/LX-Cel/remote-mng/releases) · [查看 v0.16.0 发布说明](https://github.com/LX-Cel/remote-mng/releases/tag/v0.16.0)
+[查看所有版本和校验文件](https://github.com/LX-Cel/remote-mng/releases) · [查看 v0.17.0 发布说明](https://github.com/LX-Cel/remote-mng/releases/tag/v0.17.0)
 
-仓库目前为私有，下载前请登录有访问权限的 GitHub 账号。v0.16.0 新增可分享的工作流。打开常用操作，导入或创建流程，绑定自己的设备和项目目录即可使用。[工作流入门](docs/workflows.md)
+仓库目前为私有，下载前请登录有访问权限的 GitHub 账号。打开「常用操作」，可以把项目命令、设备命令和传文件按顺序存成工作流，也可以请 Agent 根据描述制作。首次运行时选择自己的设备或项目目录。[工作流入门](docs/workflows.md)
 
 Windows 与 Linux 安装包通过安装、升级和回退验收后发布。保留 v0.10.4 初版基线。openUBMC 的平台和执行边界见[嵌入式 Helper 指南](docs/helper-embedded.md)。
 
@@ -82,8 +82,8 @@ rmg test simulator --directory ./ctp-simulator-lab
 从[页面开头的下载入口](#下载与安装)选择安装包，带入需要安装的电脑。Windows 双击 EXE；Linux / WSL 执行：
 
 ```sh
-chmod +x ./remote-mng-0.16.0-linux-x86_64-setup.run
-./remote-mng-0.16.0-linux-x86_64-setup.run
+chmod +x ./remote-mng-0.17.0-linux-x86_64-setup.run
+./remote-mng-0.17.0-linux-x86_64-setup.run
 ```
 
 安装器默认安装到个人目录、安装 Skill 并启动本地管理器，不需要管理员权限，并配置当前用户的命令入口。安装成功后会显示实际结果；遇到活动任务或配置冲突时说明原因。**离线更新同样只需带入并运行新版安装包**，已有任务和个人配置会保留。重新运行旧安装包不会获取新版。
@@ -256,7 +256,7 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 
 在线安装则按保存的正式或预览通道查询 GitHub，支持让 Agent 更新，或重跑在线脚本。活动前台、正在执行的操作、Skill 本地修改或兼容性不明会阻止切换；安装器不为了更新强行关闭它们。0.3 等旧版缺少安全更新协议，正在运行的旧管理器会明确阻碍迁移，先让 Agent 核对活动和作业 ID，在你允许普通前台断开后处理。详情见 [更新与恢复](docs/updates.md)。
 
-独立安装保留兼容版本供回退；受支持的 uv 在线更新在替换前缓存原程序和依赖，供恢复。更新不重新提交远端作业，也不批量更新设备 helper。失败后恢复旧版不等于升级成功；更新后新开 Claude Code 会话加载新版 Skill。**0.10.0 的设备身份记录和加密凭据库需要兼容程序；存在这些记录时会阻止回退到 0.10.0 之前，防止旧版本误用历史设备身份或丢失凭据能力。** 先审查并恢复兼容配置，不会为回退自动删除你的设置。各版本实际验证范围见对应发布说明；本轮见 [0.16.0 发布说明](docs/releases/v0.16.0.md)。
+独立安装保留兼容版本供回退；受支持的 uv 在线更新在替换前缓存原程序和依赖，供恢复。更新不重新提交远端作业，也不批量更新设备 helper。失败后恢复旧版不等于升级成功；更新后新开 Claude Code 会话加载新版 Skill。**0.10.0 的设备身份记录和加密凭据库需要兼容程序；存在这些记录时会阻止回退到 0.10.0 之前，防止旧版本误用历史设备身份或丢失凭据能力。** 先审查并恢复兼容配置，不会为回退自动删除你的设置。各版本实际验证范围见对应发布说明；本轮见 [0.17.0 发布说明](docs/releases/v0.17.0.md)。
 
 个人部署规范可以保存在 `~/.claude/remote-mng/USER.md`，自定义 Claude 配置目录时跟随该目录。安装、升级和卸载都不修改这个文件；不要直接修改托管的 `skills/remote-mng` 目录。已存在的用户修改会被保护并报告冲突，不能靠强制覆盖跳过。
 
@@ -282,7 +282,7 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 | 管理远端长任务、日志和空间 | [helper 存储与维护](docs/helper-storage-v03.md) |
 | 查看更新状态、回退和失败恢复 | [更新指南](docs/updates.md) |
 | 在网页配置、管理和接管 | [开发者控制台指南](docs/console.md) |
-| 了解当前版本和验证边界 | [0.16.0 发布说明](docs/releases/v0.16.0.md) · [0.10.0 密码管理](docs/releases/v0.10.0.md) · [0.9.4 标题栏修复](docs/releases/v0.9.4.md) |
+| 了解当前版本和验证边界 | [0.17.0 发布说明](docs/releases/v0.17.0.md) · [0.10.0 密码管理](docs/releases/v0.10.0.md) · [0.9.4 标题栏修复](docs/releases/v0.9.4.md) |
 | 了解原理和历史演示 | [当前工作原理与实现框架](#工作原理与实现框架) · [交互原理演示](docs/explainer-v02.html) · [0.5 历史记录](docs/v05-validation.md) |
 
 版本命名的历史文档记录当时的范围，不代表新版验证已完成。Agent 的完整参数可从 `rmg schema --json` 和各命令的 `--help` 获取；`python -m remote_mng` 与 `rmg` 使用同一入口。
@@ -306,7 +306,7 @@ uv run --frozen --group bundle python scripts/build_release.py
 uv run --frozen python scripts/smoke_release.py --build-result dist/release/build-result.json
 ```
 
-每个发行标签分别验证 Windows 和 Linux 的离线安装、前一版升级、回退及命令入口。托管 Windows 遇到系统阻止独立进程时会单列结果。具体机型和固件的现场验收单独记录。[本版发布说明](docs/releases/v0.16.0.md) · [发布流水线](.github/workflows/release.yml)
+每个发行标签分别验证 Windows 和 Linux 的离线安装、前一版升级、回退及命令入口。托管 Windows 遇到系统阻止独立进程时会单列结果。具体机型和固件的现场验收单独记录。[本版发布说明](docs/releases/v0.17.0.md) · [发布流水线](.github/workflows/release.yml)
 
 历史验收可按版本查询。[v0.10.4 精简环境](docs/validation-embedded-helper-v0104-20261030.md) · [v0.10.2 Helper 安装](docs/validation-helper-20261030.md) · [v0.10.1 设备移除与 Telnet 直连](docs/validation-device-cleanup-20261028.md)
 

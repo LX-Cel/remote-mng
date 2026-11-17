@@ -55,16 +55,10 @@
     return {format: "remote-mng.workflow", version: 1, name: "", description: "", roles: [], requires: [], steps: []};
   }
 
-  function sample() {
-    return {...blank(), name: "查看设备系统信息", description: "读取设备的操作系统信息，供人和 Agent 查看。",
-      roles: [{key: "device", label: "目标设备", kind: "device"}],
-      steps: [{id: "inspect", kind: "remote", label: "读取系统信息", role: "device", action: "uname -a", needs: [], when: "success"}]};
-  }
-
-  function editor(host, definition, {save, cancel, error}) {
+  function detailedEditor(host, definition, {save, cancel, error}, expandedStep = null) {
     const doc = JSON.parse(JSON.stringify(definition));
     const createdRoles = new Set();
-    let expanded = null, busy = false, dirty = false;
+    let expanded = expandedStep, busy = false, dirty = false;
     const title = input(doc.name, "例如：收集设备日志");
     const description = input(doc.description, "用一句话说明这份工作流的用途（可选）");
     const requires = input(doc.requires.join("\n"), "每行一个项目相对路径，如 scripts/build.sh", true);
@@ -280,8 +274,10 @@
       try { await save(copy); }
       finally {busy=false;form.inert=false;}
     });
-    host.append(form);renderSteps();title.focus();
+    host.append(form);renderSteps();
+    if (expandedStep) (list.querySelector("textarea") || list.querySelector("[data-wf-step-name]") || title).focus();
+    else title.focus();
     return {dirty:()=>dirty};
   }
-  window.rmgWorkflowEditor = {el,button,input,select,details,field,kinds,conditions,blank,sample,editor};
+  window.rmgWorkflowEditor = {el,button,input,select,details,field,kinds,conditions,blank,detailedEditor};
 })();

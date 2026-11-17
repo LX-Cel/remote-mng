@@ -1,6 +1,6 @@
 # Agent 操作指南：0.3 个人试用
 
-已有工作流可从 `rmg --json workflow list` 查找。接续运行用原运行编号查询 `workflow status`。导出、导入和本机绑定见[工作流上手与分享](workflows.md)。
+用户希望下次还能复用某个操作时，先在授权的项目里核对命令和脚本，再用 `workflow save` 保存定义，用 `workflow get` 读回。用户要求修改已有工作流时，保留其编号并携带刚读到的修订号。用户要求执行时才启动运行。控制台复制的委托给出了同一管理器的 CLI 参数。接续运行用原编号查询 `workflow status`。[工作流上手与分享](workflows.md)
 
 用户用自然语言表达任务，你通过已安装的 remote-mng Skill 调用 CLI。开发者主要通过本地网页查看和管理执行状态；不要求用户记住日常命令。MCP 可选，下面以 CLI 为准。
 

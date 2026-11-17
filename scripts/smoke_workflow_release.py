@@ -11,6 +11,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request, urlopen
 
 from smoke_manager import start_manager
 
@@ -118,6 +120,20 @@ def exercise(binary, directory, checks):
     recipient = directory / "接收方项目"
     recipient.mkdir()
     with manager_cli(binary, directory / "first user") as cli:
+        address = urlsplit(cli("ui", "--no-open")["url"])
+        require(address.hostname == "127.0.0.1", "Unexpected manager address")
+        token = parse_qs(address.fragment)["token"][0]
+        request = Request(f"{address.scheme}://{address.netloc}/ui/api/workflows/authoring",
+                          headers={"Authorization": "Bearer " + token})
+        with urlopen(request, timeout=15) as response:
+            handoff = json.load(response)["result"]
+        require(Path(handoff["home"]).resolve() == (directory / "first user" / "state").resolve()
+                and "workflow save" in Path(handoff["guide"]).read_text(encoding="utf-8"),
+                "Workflow handoff points outside the expected manager or has no authoring guide")
+        listed = subprocess.check_output([*handoff["argv"], "--home", handoff["home"], "--json", "workflow", "list"],
+                                         env=subprocess_environment(independent=True), cwd=directory, timeout=30)
+        require(json.loads(listed)["total"] == 0, "The delegated CLI opened the wrong library")
+        checks.append("bundled_console_delegates_to_same_manager_and_readable_guide")
         export_workflow(cli, directory, sender, files, checks)
     sender.rename(directory / "unavailable sender project")
 
@@ -126,6 +142,16 @@ def exercise(binary, directory, checks):
         template, bundled = [import_workflow(cli, files[mode], mode, checks) for mode in (False, True)]
         require(template["name"] != bundled["name"], "Import replaced an existing same-name workflow")
         require(cli("workflow", "runs")["total"] == 0 and not list(recipient.iterdir()), "Import caused side effects")
+        edited = dict(bundled["definition"], description="Reviewed on the receiving manager")
+        edit_file = directory / "reviewed-workflow.json"
+        edit_file.write_text(json.dumps(edited, ensure_ascii=False), encoding="utf-8")
+        receipt = cli("workflow", "save", "--id", bundled["id"], "--revision", bundled["revision"],
+                      "--file", edit_file, "--request-id", "edit-imported")
+        bundled = cli("workflow", "get", bundled["id"])
+        require(bundled["id"] == receipt["id"] and bundled["definition"] == edited
+                and bundled["revision"] == receipt["revision"] and not bundled["bindings"]
+                and cli("workflow", "runs")["total"] == 0, "A definition edit must be shared without starting a run")
+        checks.append("edit_imported_definition_without_running_or_losing_script")
         local_script = recipient / SCRIPT
         local_script.parent.mkdir()
         local_source = script_text("from-receiver")

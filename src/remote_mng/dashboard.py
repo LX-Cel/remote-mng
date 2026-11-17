@@ -4,12 +4,15 @@ from __future__ import annotations
 import hmac
 import inspect
 import json
+import os
+import platform
 import re
 from importlib.resources import files
 
 from aiohttp import web
 
 from .errors import RemoteError
+from .runtime import command_prefix
 from .target_environment import IDENTITY_FIELDS
 
 
@@ -141,20 +144,28 @@ def install_dashboard(app, manager, ui_token, status_provider):
     def result(value):
         return web.json_response({"ok": True, "result": _public(value)})
 
+    assets = {name: "application/javascript" for name in (
+        "app.js", "settings-draft.js", "console.js", "terminal-text.js", "testing.js", "workflows.js",
+        "workflow-editor.js", "workflow-editor-checklist.js", "files.js", "monitor.js", "environment.js",
+        "inspections.js", "device-list.js",
+    )}
+    assets.update({"index.html": "text/html", "style.css": "text/css", "workflow-checklist.css": "text/css"})
+
     async def static(request):
         name = request.match_info.get("asset", "index.html")
-        types = {"index.html": "text/html", "app.js": "application/javascript",
-                 "settings-draft.js": "application/javascript", "console.js": "application/javascript", "terminal-text.js": "application/javascript",
-                 "testing.js": "application/javascript",
-                 "workflows.js": "application/javascript", "workflow-editor.js": "application/javascript",
-                 "files.js": "application/javascript",
-                 "monitor.js": "application/javascript", "environment.js": "application/javascript",
-                 "inspections.js": "application/javascript", "device-list.js": "application/javascript",
-                 "style.css": "text/css"}
-        if name not in types:
+        if name not in assets:
             raise web.HTTPNotFound()
         content = files("remote_mng").joinpath("assets", "dashboard", name).read_bytes()
-        return web.Response(body=content, content_type=types[name], charset="utf-8")
+        return web.Response(body=content, content_type=assets[name], charset="utf-8")
+
+    async def workflow_authoring(request):
+        system = platform.system()
+        if system == "Windows":
+            system = "Windows PowerShell"
+        elif system == "Linux" and os.environ.get("WSL_DISTRO_NAME"):
+            system = "WSL " + os.environ["WSL_DISTRO_NAME"]
+        guide = files("remote_mng").joinpath("assets", "claude_skill", "remote-mng", "references", "workflows.md")
+        return result({"home": str(manager.config.home), "system": system, "argv": command_prefix(), "guide": str(guide)})
 
     async def overview(request):
         server = await _resolve(status_provider())
@@ -369,7 +380,8 @@ def install_dashboard(app, manager, ui_token, status_provider):
         return result(await manager.dispatch(method, params))
 
     app.router.add_get("/ui/", static)
-    app.router.add_get("/ui/{asset:index.html|app.js|console.js|settings-draft.js|testing.js|files.js|monitor.js|environment.js|inspections.js|device-list.js|terminal-text.js|workflows.js|workflow-editor.js|style.css}", static)
+    app.router.add_get("/ui/{asset}", static)
+    app.router.add_get("/ui/api/workflows/authoring", workflow_authoring)
     app.router.add_get("/ui/api/overview", overview)
     app.router.add_get("/ui/api/update", update_state)
     app.router.add_post("/ui/api/update/check", update_check)

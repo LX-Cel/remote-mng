@@ -1,6 +1,32 @@
-# 使用、分享和接续工作流
+# 编写、分享和接续工作流
 
-先用本 Skill 的绑定包装脚本运行 `--json workflow list`，按名称找到 ID，再用 `--json workflow get ID` 读取步骤、脚本依赖、当前修订号与本机绑定。每个 CLI 示例均通过 SKILL.md 指定的包装脚本执行。控制台和 Agent 使用同一管理器时共用定义与运行记录。
+从正常对话发起时，通过 SKILL.md 指定的绑定包装脚本调用 CLI。从控制台复制的委托带有管理器所在系统、CLI 参数和 `--home` 时，在该系统使用给定入口和目录。每次调用都使用同一个管理器，控制台即可看到同一份定义和运行记录。
+
+## 根据一句话制作并保存
+
+1. 用 `--json workflow list` 定位已有工作流。编辑时再用 `--json workflow get FLOW_ID` 读取最新定义和修订号。只改用户提出的部分，保留已有步骤编号、脚本和条件。
+2. 从授权的项目文件核对实际命令、脚本位置和运行需要的输入。只追问影响结果且从项目中查不明白的信息。把项目目录和设备写成角色，接收方可在首次运行时选取自己的实际位置。
+3. 在临时目录写 UTF-8 定义文件。下面的最小示例假设项目确实有 `tools/summarize.py`。使用项目脚本时，把相对路径写入 `requires` 和对应步骤的 `script`。直接输入命令时改用 `action`，不需要脚本的工作流使用空的 `requires`。普通顺序清单从第二步起用 `needs` 引用上一步的编号。
+
+```json
+{
+  "format": "remote-mng.workflow",
+  "version": 1,
+  "name": "汇总项目测试结果",
+  "description": "",
+  "roles": [{"key": "project", "kind": "workspace", "label": "项目目录"}],
+  "requires": ["tools/summarize.py"],
+  "steps": [{
+    "id": "summary", "kind": "local", "role": "project", "label": "汇总测试结果",
+    "script": "tools/summarize.py", "needs": [], "when": "success"
+  }]
+}
+```
+
+4. 使用 `--json workflow save --file FILE --request-id REQUEST` 保存，修改时附上 `--id FLOW_ID --revision N`。保存会校验定义。每次新编辑使用新的请求编号，同一次保存丢回执时用相同定义和原请求编号重新查询保存结果。若提示修订冲突，先重新读取、核对并合并用户修改。
+5. 用 `--json workflow get FLOW_ID` 回读，向用户报告名称、步骤摘要、工作流编号及还需提供的位置。用户可以从控制台「常用操作」按名称打开并继续修改。用户只要求制作或保存时，到此完成；收到执行指令后才绑定本次所需的位置并启动。
+
+## 使用已保存的工作流
 
 - 用户要查看或接手既有运行时，先 `workflow status RUN_ID`。只有流程名时用 `workflow runs --id FLOW_ID` 找到原运行。
 - 导入同事的文件时，先 `workflow import FILE` 读取步骤、脚本全文和缺失依赖。核对与需求一致后用 `workflow import FILE --apply --sha256 DIGEST --request-id REQUEST`。新副本的设备和目录均从接收方本机选取。

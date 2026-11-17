@@ -117,7 +117,9 @@ def runtime_manifest():
     required = ("dashboard/index.html", "dashboard/app.js", "dashboard/console.js", "dashboard/terminal-text.js", "dashboard/testing.js", "dashboard/files.js", "dashboard/style.css",
                 "dashboard/update.html", "dashboard/update.js", "dashboard/environment.js", "dashboard/inspections.js", "dashboard/device-list.js",
                 "job-helper-v1.sh", "job-storage-v1.sh", "helper-runtime-v1.sh", "monitor-v1.sh", "dashboard/monitor.js", "claude_skill/remote-mng/SKILL.md", "claude_skill/remote-mng/scripts/rmg.sh",
-                "claude_skill/remote-mng/references/testing.md")
+                "claude_skill/remote-mng/references/testing.md", "claude_skill/remote-mng/references/workflows.md",
+                "dashboard/workflows.js", "dashboard/workflow-editor.js", "dashboard/workflow-editor-checklist.js",
+                "dashboard/workflow-checklist.css")
     available = {name: bool(base.joinpath(*name.split("/")).read_bytes()) for name in required}
     return {"version": __version__, "platform": platform_tag(), "frozen": bool(getattr(sys, "frozen", False)),
             "process_context": process_context(),

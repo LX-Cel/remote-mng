@@ -59,14 +59,19 @@ async function main() {
 
   stage = "从空库新建顺序工作流";
   await page.locator('[data-view="operations"]').click();
-  await button("用示例创建").waitFor();
+  await button("让 Agent 创建").waitFor();
   await capture("01-library");
   await button("新建工作流").click();
   await panel.getByLabel("工作流名称").fill("核对交付清单");
+  assert.equal(await panel.locator("[data-wf-row]").count(),0);
+  await panel.getByText("更多操作",{exact:true}).click();
+  await button("添加人工确认").click();
   await panel.getByLabel("用途").fill("确认交付文件后保存本次记录。");
   for (const [kind,name,explanation] of [["confirm","核对目录","确认已经查看本次交付目录。"],["report","生成检查记录","已核对交付清单"]]) {
-    await panel.getByLabel("添加的步骤类型").selectOption(kind);
-    await button("＋ 添加一步").click();
+    if (kind === "report") {
+      await panel.getByLabel("添加的步骤类型").selectOption(kind);
+      await button("＋ 添加一步").click();
+    }
     await panel.getByLabel("这一步做什么").fill(name);
     await panel.getByLabel("说明",{exact:true}).fill(explanation);
   }
@@ -146,18 +151,33 @@ async function main() {
   await fs.writeFile(path.join(receiver,paths[1]),"# receiver site\n");
   await button("新建工作流").click();
   await panel.getByLabel("工作流名称").fill("发布准备");
-  await panel.getByLabel("添加的步骤类型").selectOption("local");
-  await button("＋ 添加一步").click();
-  await panel.getByLabel("执行内容").selectOption("script");
-  await panel.getByLabel("项目脚本",{exact:true}).fill(paths[0]);
-  await panel.getByLabel("添加的步骤类型").selectOption("remote");
-  await button("＋ 添加一步").click();
-  await panel.getByLabel("执行命令").fill("pwd");
+  await button("在项目里执行").click();
+  assert(await panel.getByLabel("命令",{exact:true}).evaluate(el=>el === document.activeElement));
+  await button("用项目脚本").click();
+  await panel.getByLabel("项目脚本的相对路径",{exact:true}).fill(paths[0]);
+  await button("传文件到设备").click();
+  await panel.getByLabel("项目中的文件").fill("build/future.tar.gz");
+  await panel.getByLabel("设备上的目标文件").fill("/tmp/future.tar.gz");
+  await button("在设备上执行").click();
+  const shellBlock="pwd\necho ready";
+  await panel.getByLabel("命令",{exact:true}).fill(shellBlock);
+  await page.setViewportSize({width:390,height:844});
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth + 1));
+  await capture("02-checklist");
+  await page.setViewportSize({width:1240,height:920});
   await button("保存工作流").click();
+  await button("运行工作流").waitFor();
+  assert(await panel.getByLabel("项目目录",{exact:true}).isHidden());
+  const creator=(await cli("list")).workflows.find(r=>r.name==="发布准备");
+  const authored=await cli("get",creator.id);
+  assert.deepEqual(authored.bindings,{});
+  assert.equal(authored.definition.steps[1].source,"build/future.tar.gz");
+  assert.equal(authored.definition.steps[2].action,shellBlock);
+  assert.deepEqual(authored.definition.steps.map(s=>s.needs),[[],[authored.definition.steps[0].id],[authored.definition.steps[1].id]]);
+  await button("运行工作流").click();
   await panel.getByLabel("项目目录").fill(sender);
   await button("仅保存绑定").click();
-  await page.locator("#workflow-notice").filter({hasText:"已保存绑定"}).waitFor();
-  const creator=(await cli("list")).workflows.find(r=>r.name==="发布准备");
+  await page.locator("#workflow-notice").filter({hasText:"已保存运行位置"}).waitFor();
   assert.deepEqual((await cli("get",creator.id)).bindings,{workspace:sender});
   await button("导出分享").click();
   await page.locator("#wf-export-mode").selectOption("bundle");
@@ -173,8 +193,8 @@ async function main() {
   assert((await panel.innerText()).includes(paths[1]));
   await button("导入为副本").click();
   await button("运行工作流").waitFor();
-  assert.equal(await panel.getByLabel("项目目录").inputValue(),"");
-  assert.equal(await panel.getByLabel("目标设备").inputValue(),"");
+  assert(await panel.getByLabel("项目目录").isHidden());
+  assert(await panel.getByLabel("目标设备").isHidden());
   await button("导出分享").click();
   const definitionOnly=await download();
   assert(definitionOnly.name.endsWith(".rmg-flow.json"));
@@ -200,12 +220,13 @@ async function main() {
   await button("导入为副本").click();
   await panel.getByRole("heading",{name:"现场检查（副本）",exact:true}).waitFor();
   assert.equal((await api("runs")).total,before.total);
+  await button("运行工作流").click();
   assert.equal(await panel.getByLabel("项目目录").inputValue(),"");
   await panel.getByLabel("目标设备").selectOption("workflow-loopback");
   await panel.getByLabel("项目目录").fill(receiver);
   await capture("06-bind-and-use");
   await button("仅保存绑定").click();
-  await page.locator("#workflow-notice").filter({hasText:"已保存绑定"}).waitFor();
+  await page.locator("#workflow-notice").filter({hasText:"已保存运行位置"}).waitFor();
   const imported=(await cli("list")).workflows.find(r=>r.name==="现场检查（副本）");
   const saved=(await cli("get",imported.id));
   assert.deepEqual(saved.bindings,{project:receiver,device:"workflow-loopback"});
@@ -222,6 +243,7 @@ async function main() {
   stage = "改目录不会悄悄绑定同名的新设备";
   await button("← 返回记录").click();
   await button("← 返回流程").click();
+  await button("更改运行位置").click();
   await panel.getByLabel("项目目录").waitFor();
   await command("target","add","workflow-loopback","--host","127.0.0.2","--protocol","telnet","--port","9");
   await panel.getByLabel("项目目录").fill(sender);
@@ -259,7 +281,7 @@ async function main() {
   assert.deepEqual((await cli("get",two.id)).bindings,{b:receiver});
 
   stage = "同一声明对应两个来源时阻止打包并保留绑定";
-  multi.steps.push({...multi.steps[0],id:"upload_a",workspace:"a",needs:["upload"]});
+  multi.steps.push({...multi.steps[0],id:"upload_a",workspace:"a",when:"settled",needs:[]});
   edited=await api("save",{id:two.id,revision:edited.revision,definition:multi,request_id:"two-projects-conflict"});
   edited=await api("bind",{id:two.id,revision:edited.revision,bindings:{a:sender,b:receiver}});
   await button("← 返回流程").click();
@@ -270,8 +292,87 @@ async function main() {
   assert.equal((await cli("get",two.id)).revision,edited.revision);
   await page.locator("#wf-export-mode").selectOption("flow");
   assert.deepEqual(JSON.parse((await download()).buffer),multi);
+  stage = "复杂定义在完整编辑器中保留多项目与独立运行条件";
+  await button("← 返回流程").click();
+  await button("编辑步骤").click();
+  await panel.locator("form.wf-editor").waitFor();
+  await panel.getByLabel("工作流名称").fill("现场双项目");
+  await button("保存工作流").click();
+  await button("运行工作流").waitFor();
+  const preserved=await cli("get",two.id);
+  assert.deepEqual(preserved.definition,{...multi,name:"现场双项目"});
+  assert.deepEqual(preserved.bindings,edited.bindings);
+
+  stage = "Agent 制作、命名和修改后由人接手同一份定义";
+  await button("← 返回工作流").click();
+  await button("让 Agent 创建").click();
+  const goal="把项目检查保存成工作流";
+  await panel.getByRole("textbox").fill(goal);
+  // Exercise the browser-denied clipboard fallback without touching the host clipboard.
+  await page.evaluate(()=>Object.defineProperty(navigator.clipboard,"writeText",{
+    configurable:true,value:async()=>{throw new DOMException("Denied","NotAllowedError");}
+  }));
+  await button("复制给 Agent").click();
+  const instructions=await panel.locator("textarea[readonly]").inputValue();
+  assert(instructions.includes(goal));
+  assert(!instructions.includes(url.hash.slice(7)));
+  const argv=JSON.parse(instructions.split("\n").find(line=>line.startsWith("[")));
+  assert.deepEqual(argv.slice(-3),["--home",home,"--json"]);
+  async function agent(...args) {
+    const result=await promisify(execFile)(argv[0],[...argv.slice(1),"workflow",...args],
+      {encoding:"utf8",env:{...process.env,PYTHONIOENCODING:"utf-8"}});
+    return JSON.parse(result.stdout);
+  }
+  const authoredFile=path.join(sender,"workflow.json");
+  const fromAgent={format:"remote-mng.workflow",version:1,name:"项目检查",description:"Agent 根据项目生成",
+    roles:[{key:"source",kind:"workspace",label:"项目目录"}],requires:[],
+    steps:[{id:"inspect",kind:"local",role:"source",label:"检查版本",action:"echo check",needs:[],when:"success"}]};
+  await fs.writeFile(authoredFile,JSON.stringify(fromAgent));
+  const made=await agent("save","--file",authoredFile,"--request-id","agent-from-description");
+  fromAgent.steps[0].action="echo updated-by-agent";
+  await fs.writeFile(authoredFile,JSON.stringify(fromAgent));
+  const revised=await agent("save","--file",authoredFile,"--id",made.id,"--revision",String(made.revision),
+    "--request-id","agent-modify-project-check");
+  assert.equal(made.id,revised.id);
+  await button("← 返回工作流").click();
+  await panel.locator('[data-wf-use="'+made.id+'"]').click();
+  await button("编辑步骤").click();
+  await panel.locator('[data-wf-step="inspect"]').click();
+  assert.equal(await panel.getByLabel("命令",{exact:true}).inputValue(),fromAgent.steps[0].action);
+  await panel.getByLabel("命令",{exact:true}).fill("echo reviewed-by-user");
+  await button("保存工作流").click();
+  await button("运行工作流").waitFor();
+  const reviewed=await agent("get",made.id);
+  assert.equal(reviewed.revision,revised.revision+1);
+  assert.deepEqual(reviewed.definition,{...fromAgent,steps:[{...fromAgent.steps[0],action:"echo reviewed-by-user"}]});
+  assert.equal((await agent("runs","--id",made.id)).total,0);
+  stage = "Agent 更新后保留人正在编辑的草稿，避免覆盖较新版本";
+  await button("编辑步骤").click();
+  await panel.locator('[data-wf-step="inspect"]').click();
+  await panel.getByLabel("命令",{exact:true}).fill("echo stale-local-edit");
+  const updatedDescription={...reviewed.definition,description:"更新后的项目检查"};
+  await fs.writeFile(authoredFile,JSON.stringify(updatedDescription));
+  await agent("save","--file",authoredFile,"--id",made.id,"--revision",String(reviewed.revision),"--request-id","agent-concurrent-edit");
+  await button("保存工作流").click();
+  await page.locator("#workflow-notice").filter({hasText:"已修改"}).waitFor();
+  assert.equal(await panel.getByLabel("命令",{exact:true}).inputValue(),"echo stale-local-edit");
+  assert.deepEqual((await agent("get",made.id)).definition,updatedDescription);
+  await button("取消").click();
+  await page.locator("#action-confirm").click();
+  await panel.getByText(updatedDescription.description,{exact:true}).waitFor();
+  stage = "首次绑定后双方共用一次运行";
+  await button("运行工作流").click();
+  await panel.getByLabel("项目目录").fill(sender);
+  await button("确认并运行").click();
+  await panel.locator(".wf-run > p").filter({hasText:"已完成"}).waitFor();
+  const sharedRuns=await agent("runs","--id",made.id);
+  assert.equal(sharedRuns.total,1);
+  const shared=await agent("status",sharedRuns.runs[0].id);
+  assert.equal(shared.state,"succeeded");
+  assert.match(shared.steps[0].output,/reviewed-by-user/);
+  assert((await panel.innerText()).includes(shared.id));
   assert.deepEqual(errors,[]);
-  console.log("Workflow browser checks passed (creation, shared CLI/UI history, lost receipt, switching, JSON/ZIP sharing and receiver bindings).");
+  console.log("Workflow browser checks passed (checklist, advanced editing, Agent authoring, shared run, lost receipt, navigation, JSON/ZIP import and receiver bindings).");
 }
 
 main().catch(async error=>{
