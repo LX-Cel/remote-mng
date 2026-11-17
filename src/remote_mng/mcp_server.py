@@ -428,13 +428,18 @@ def create_server(home: str | Path | None = None) -> Any:
     @server.tool(annotations=mutate)
     async def session_open(target: str, command: str | None = None,
                            profile: dict[str, Any] | None = None, request_id: str | None = None,
-                           client_id: str | None = None, client_name: str | None = None) -> dict[str, Any]:
+                           client_id: str | None = None, client_name: str | None = None,
+                           expected_target_generation: str | None = None,
+                           expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Open a persistent SSH/Telnet terminal. Returns a session ID, output cursor and
         exclusive control_token. Optional command/profile starts a caller-defined interface;
-        the tool does not infer business command semantics. Keep the token for writes.
+        Pass both reviewed target identifiers to reject a changed device. Keep the token for writes.
         """
         params: dict[str, Any] = {"target": target, "source": {"kind": "agent",
             "id": client_id or source_id, "name": client_name or os.environ.get("RMG_CLIENT_NAME") or "MCP Agent"}}
+        if expected_target_generation is not None or expected_target_config_fingerprint is not None:
+            params.update(expected_target_generation=expected_target_generation,
+                          expected_target_config_fingerprint=expected_target_config_fingerprint)
         if request_id is not None:
             params["request_id"] = request_id
         if command is not None:

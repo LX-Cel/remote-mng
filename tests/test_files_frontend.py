@@ -154,6 +154,43 @@ def test_ambiguous_response_queries_original_request_without_replay():
 """)
 
 
+def test_original_upload_receipt_after_unrelated_config_change_clears_original_draft():
+    run_node(r"""
+(async()=>{
+  await load(); await choose(); await selectFile();
+  $('files-overwrite').checked=true;
+  customApi=(path,method)=>{if(path==='files/transfers' && method==='POST')throw Error('lost receipt');};
+  await submitUpload();
+  admin.revision='changed-another-device';
+  await $('files-refresh').click(); await flush();
+  await $('files-query').click(); await flush();
+  assert($('files-pending').hidden);
+  assert($('files-upload').disabled);
+  assert.equal($('files-selected').textContent,'');
+  assert.equal($('files-overwrite').checked,false);
+  assert.equal(calls.filter(c=>c.path==='files/transfers' && c.method==='POST').length,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_device_readdress_and_directory_navigation_reset_overwrite():
+    run_node(r"""
+(async()=>{
+  await load(); await choose(); await selectFile();
+  $('files-overwrite').checked=true;
+  admin.targets[0].target_generation='new-device';
+  await $('files-refresh').click(); await flush();
+  assert.equal($('files-overwrite').checked,false);
+  await $('files-browse-form').fire('submit'); await flush();
+  $('files-overwrite').checked=true;
+  await find($('files-entries'),'output').click(); await flush();
+  assert.equal($('files-destination').value,'/tmp/output/package.tar.gz');
+  assert.equal($('files-overwrite').checked,false);
+  assert.equal(calls.filter(c=>c.path==='files/transfers' && c.method==='POST').length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_late_directory_response_cannot_replace_new_target_or_path():
     run_node(r"""
 (async()=>{await load();await choose();let reply;customApi=(path,method,body)=>{if(path==='files/list'&&body.target==='lab')return new Promise(r=>reply=r);};await $('files-browse-form').fire('submit');await flush();await choose('other');$('files-path').value='/opt';await $('files-browse-form').fire('submit');await flush();reply({...listing,path:'/secret-old'});await flush();assert.equal($('files-path').value,'/opt');assert($('files-list-note').textContent.includes('other'));assert(!$('files-list-note').textContent.includes('secret-old'));assert.equal($('files-browse').disabled,false);})().catch(e=>{console.error(e);process.exitCode=1});

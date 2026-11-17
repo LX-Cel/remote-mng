@@ -61,7 +61,8 @@
   let sessionPollBusy = false;
   let sessionPage = null;
   let sessionHistoryOffset = 0;
-  let sessionListGeneration = 0;
+  const sessionListInterval = 3000, sessionListTimeout = 5000;
+  let sessionListPath = "", sessionListError = "", sessionListCheckedAt = 0;
   let sessionListRequest = null;
   const pendingInputs = new Map();
   const pendingPreparations = new Map();
@@ -70,6 +71,8 @@
   let prepareReport = null;
   let heartbeatBusy = false;
   let pendingOpen = null;
+  let terminalTarget = null;
+  let terminalNeedsSelection = false;
   // Recovery stores read-only locators, never the control identity, input or opening command.
   const receiptStorageKey = "rmg.terminal.receipts";
   try {
@@ -341,7 +344,6 @@
         if (changed) refreshAdmin();
       }
     }
-    if (currentView === "sessions") refreshSessionList();
     if (activeSession && currentView === "sessions") pollSession();
   });
   document.addEventListener("rmg:overview-unavailable", () => {
@@ -376,7 +378,7 @@
       renderDevices(); renderProfiles(); renderTemplates(); renderCredentials(); renderVault(); renderDiagnostics();
       const names = (admin.targets || []).map((item) => item.name);
       fillSelect("manage-target", names);
-      fillSelect("session-target", names);
+      refreshTerminalTargets();
       fillSelect("session-profile", (admin.profiles || []).map((item) => item.name), "普通终端");
       updateDeviceContext();
       if (!isDirty("本地设置") && document.activeElement !== $("settings-log-limit") && document.activeElement !== $("settings-timeout")) {
@@ -1046,7 +1048,7 @@
     const directTelnet = config.protocol === "telnet" && !config.login_flow && !config.login_steps?.length;
     const tools = node("div", null, "device-detail-actions");
     if (window.rmgMonitor) tools.append(actionButton("状态、来源与时间线", () => window.rmgMonitor.open(item)));
-    const test = actionButton("测试连接", () => testDevice(item)), terminal = actionButton("打开终端", () => prepareTerminal(item.name));
+    const test = actionButton("测试连接", () => testDevice(item)), terminal = actionButton("打开终端", () => prepareTerminal(item));
     tools.append(actionButton("完整诊断", () => startInspection(item)), test, terminal, actionButton("编辑", () => editDevice(item)));
     if (auth.state === "locked" || savedPassword?.locked) tools.append(actionButton("解锁密码", () => openVaultDialog("unlock")));
     if (!directTelnet && (passwordRef || auth.state === "missing" && !config.client_keys?.length)) {
@@ -1113,7 +1115,7 @@
         const inspection = inspections?.mount(item);
         const row = window.rmgDeviceRow({item, observation: observed, node, button: actionButton,
           openDetails: open => setDeviceExpanded(item, open), buildDetails: box => buildDeviceDetails(box, item, observed?.inspection, inspection),
-          test: () => testDevice(item), terminal: () => prepareTerminal(item.name),
+          test: () => testDevice(item), terminal: () => prepareTerminal(item),
           ownedTest: async id => {
             if (reviewedDevice(item) && await navigate("testing")) document.dispatchEvent(new CustomEvent("rmg:select-test", {detail: {id}}));
           },
@@ -1170,10 +1172,53 @@
     if (item.config.password_ref) return openPasswordEditor(item);
     return editDevice(item);
   }
-  async function prepareTerminal(name) {
-    if (!await navigate("sessions")) return; await refreshAdmin(); $("session-target").value = name;
+  function resetTerminalDraft() {
+    $("session-command").value = "";
+    $("session-profile").value = "";
+  }
+  function requireTerminalSelection() {
+    terminalTarget = null;
+    terminalNeedsSelection = true;
+    resetTerminalDraft();
+    $("session-target").value = "";
+    message("session-open-error", "设备配置已变化，请核对地址并重新选择设备。", true);
+  }
+  function refreshTerminalTargets() {
+    const devices = admin?.targets || [];
+    if (terminalTarget) {
+      const current = deviceByName(terminalTarget.name);
+      if (!current || loginBinding(terminalTarget) !== loginBinding(current)) requireTerminalSelection();
+    }
+    const options = devices.map(({name, config}) => {
+      const port = config.port || (config.protocol === "telnet" ? 23 : 22);
+      return {value: name, label: name + " · " + config.host + ":" + port};
+    });
+    fillSelect("session-target", options, "请选择设备");
+    $("session-target").value = terminalTarget?.name || (!terminalNeedsSelection && devices[0]?.name) || "";
+    terminalTarget = deviceByName($("session-target").value) || null;
+  }
+  $("session-target").addEventListener("change", () => {
+    resetTerminalDraft();
+    terminalTarget = deviceByName($("session-target").value) || null;
+    terminalNeedsSelection = !terminalTarget;
+    if (!pendingOpen) message("session-open-error");
+  });
+  async function prepareTerminal(subject) {
+    const expected = typeof subject === "string" ? deviceByName(subject) : subject;
+    if (!await navigate("sessions")) return;
+    const navigation = navigationGeneration;
+    if (!await refreshAdmin() || navigation !== navigationGeneration) return;
+    const current = deviceByName(typeof subject === "string" ? subject : expected?.name);
+    if (!current || helperIdentity(expected) && !helperIdentityMatches(expected, current)) {
+      requireTerminalSelection(); return;
+    }
+    terminalNeedsSelection = false;
+    terminalTarget = current;
+    $("session-target").value = current.name;
+    resetTerminalDraft();
+    if (!pendingOpen) message("session-open-error");
     $("session-open-form").scrollIntoView({behavior: "smooth", block: "start"}); $("session-open-submit").focus();
-    dashboard.notice("已选择设备 " + name + "。点击“打开终端”建立连接。", "success");
+    dashboard.notice("已选择设备 " + current.name + "。点击“打开终端”建立连接。", "success");
   }
   function loginBinding(item) { return JSON.stringify(helperIdentity(item) || item.config); }
   async function testDevice(subject) {
@@ -1206,7 +1251,7 @@
     message("device-feedback", name + " " + outcome + "。", !connected);
     const ready = config.protocol === "telnet" && !config.login_steps?.length && !config.login_flow ? "Telnet 连接已建立。" : "终端登录成功。";
     showResult("device-action-result", "测试连接 · " + name, connected ? ready : errorText(failure || new Error("未取得登录成功回执。")));
-    if (connected) resultBox.append(actionButton("打开终端", () => prepareTerminal(name), "primary"));
+    if (connected) resultBox.append(actionButton("打开终端", () => prepareTerminal(configured), "primary"));
     else {
       $("device-maintenance").open = true;
       const diagnostic = failure?.details?.diagnostic;
@@ -1733,7 +1778,8 @@
       const card = node("article", null, "target-card");
       card.append(node("h3", item.name), node("p", item.config.enter || "直接观察默认终端", "monospace"), node("p", "提示符 · " + (item.config.prompt || "未设置，无法验证已进入"), "small"));
       const target = node("select"); target.setAttribute("aria-label", item.name + " 的测试设备");
-      for (const device of admin.targets || []) { const option = node("option", device.name); option.value = device.name; target.append(option); }
+      const devices = admin.targets || [];
+      for (const device of devices) { const option = node("option", device.name); option.value = device.name; target.append(option); }
       const actions = node("div", null, "actions");
       const finishTest = actionButton("结束本次查询", async () => {
         if (!await confirmAction("结束查询不会关闭已打开的会话。请先检查会话列表，确认后再开始新测试。继续？")) return;
@@ -1745,13 +1791,23 @@
         if (!lookup) {
           if (!target.value) throw new Error("请先添加设备。");
           const selectedTarget = target.value;
+          const reviewed = devices.find(device => device.name === selectedTarget);
+          if (!helperIdentity(reviewed)) throw new Error("请刷新并重新选择设备。");
           if (!await confirmAction(`在 ${selectedTarget} 打开会话并发送模板 ${item.name} 的进入命令？测试后会话保留，可手动退出或关闭。`) || target.value !== selectedTarget) return;
-          pendingProfileTests.set(item.name, {target: selectedTarget, request_id: identifier()});
+          pendingProfileTests.set(item.name, {target: selectedTarget, ...expectedBinding(reviewed), request_id: identifier()});
         }
         finishTest.hidden = false;
         test.textContent = "查询上次测试结果";
         const original = pendingProfileTests.get(item.name);
-        const result = lookup ? await openingReceipt(original) : await sessionApi("profiles/" + encodeURIComponent(item.name) + "/test", original);
+        let result;
+        try { result = lookup ? await openingReceipt(original) : await sessionApi("profiles/" + encodeURIComponent(item.name) + "/test", original); }
+        catch (error) {
+          if (error.details?.open_outcome === "not_started") {
+            pendingProfileTests.delete(item.name); test.textContent = "测试并打开会话"; finishTest.hidden = true;
+            await refreshAdmin();
+          }
+          throw error;
+        }
         if (!result.id) throw new Error("连接结果未确认，请查询原请求，不要重新测试。请求编号：" + (result.open_request_id || result.request_id));
         pendingProfileTests.delete(item.name); test.textContent = "测试并打开会话"; finishTest.hidden = true;
         await dashboard.refreshOverview(); if (!await navigate("sessions")) return; await selectSession(result.id);
@@ -1805,7 +1861,8 @@
       card.append(node("h3", item.name), node("p", item.config.description || (item.config.kind === "job" ? "持久作业" : "短命令"), "small"), node("pre", item.config.command));
       const target = node("select"); target.setAttribute("aria-label", item.name + " 的执行设备");
       target.dataset ||= {}; target.dataset.templateTarget = item.name;
-      for (const device of admin.targets || []) { const option = node("option", device.name); option.value = device.name; target.append(option); }
+      const devices = admin.targets || [];
+      for (const device of devices) { const option = node("option", device.name); option.value = device.name; target.append(option); }
       if (!templateTargets.has(item.name)) templateTargets.set(item.name, target.value);
       const selected = templateTargets.get(item.name);
       if (selected && !targets.includes(selected)) {
@@ -1950,46 +2007,75 @@
   function ownsSession(record = sessionRecord) {
     return Boolean(record && record.state === "open" && (record.controller === controllerName || record.controller === controllerId || record.control_state === "owned" && record.owned_by_requester === true));
   }
-  function refreshSessionList() {
+  function refreshSessionList(replace = false) {
     if (!dashboard.hasToken()) return;
     const query = ($("session-search")?.value || "").trim();
     const path = "sessions?query=" + encodeURIComponent(query) + "&offset=" + sessionHistoryOffset + "&limit=25";
-    if (sessionListRequest?.path === path) return sessionListRequest.promise;
-    const generation = ++sessionListGeneration;
-    const promise = loadSessionList(path, generation);
-    sessionListRequest = {path, promise};
-    return promise;
+    if (path !== sessionListPath) {
+      sessionListPath = path;
+      sessionPage = null; sessionListCheckedAt = 0; sessionListError = "";
+    } else if (sessionPage && !sessionListError && Date.now() - sessionListCheckedAt >= sessionListInterval + sessionListTimeout) {
+      sessionListError = "等待重新确认。";
+    }
+    renderSessionList();
+    if (!replace && sessionListRequest?.path === path) return sessionListRequest.promise;
+    sessionListRequest?.controller.abort();
+    const request = {path, controller: new AbortController()};
+    sessionListRequest = request;
+    request.promise = loadSessionList(request);
+    return request.promise;
   }
-  async function loadSessionList(path, generation) {
+  async function loadSessionList(request) {
+    const timeout = setTimeout(() => {
+      if (request !== sessionListRequest) return;
+      sessionListRequest = null;
+      request.controller.abort();
+      sessionListError = "读取超时，正在重试。";
+      if (dashboard.hasToken()) renderSessionList();
+    }, sessionListTimeout);
     try {
-      const page = await sessionApi(path);
-      if (generation !== sessionListGeneration) return;
+      const page = await dashboard.api(request.path, "GET", {}, {"X-RMG-Controller": controllerId}, false, request.controller.signal);
+      if (request !== sessionListRequest || !dashboard.hasToken()) return;
       sessionPage = page;
-      message("session-list-error");
-      renderSessionList();
+      sessionListCheckedAt = Date.now();
+      sessionListError = "";
       saveReceipts();
       if (activeSession && !sessionRecord && currentView === "sessions") pollSession();
     } catch (error) {
-      if (generation === sessionListGeneration) message("session-list-error", errorText(error), true);
+      if (request !== sessionListRequest) return;
+      sessionListError = errorText(error);
     } finally {
-      if (generation === sessionListGeneration) sessionListRequest = null;
+      clearTimeout(timeout);
+      if (request === sessionListRequest) {
+        sessionListRequest = null;
+        if (dashboard.hasToken()) renderSessionList();
+      }
     }
   }
   function renderSessionList() {
     const list = $("session-list");
     const filter = $("session-state")?.value || "open";
     const page = sessionPage;
-    if (!page) return;
+    const stale = Boolean(sessionListError);
+    const checked = sessionListCheckedAt ? "上次确认 " + timestamp(sessionListCheckedAt / 1000) : "";
+    if ($("session-list-checked").textContent !== checked) $("session-list-checked").textContent = checked;
+    if ($("session-list-error").textContent !== sessionListError) message("session-list-error", sessionListError, stale);
+    if (!page) {
+      renderedSessions = ""; list.replaceChildren();
+      $("session-count").textContent = stale ? "状态待确认" : "正在读取…";
+      $("session-history-pager").hidden = true;
+      return;
+    }
     const history = filter === "disconnected";
     const sessions = history ? page.history : page.active;
-    const signature = stringify([sessions, activeSession, filter, page.offset, page.matched_active, page.matched_history, [...pendingInputs.keys()]]);
+    const signature = stringify([sessions, activeSession, filter, stale, page.offset, page.matched_active, page.matched_history, [...pendingInputs.keys()]]);
     if (signature === renderedSessions) return; renderedSessions = signature; list.replaceChildren();
-    $("session-count").textContent = history ? `${page.matched_history} 条历史` : `${page.matched_active} 个当前连接`;
+    $("session-count").textContent = stale ? "状态待确认" : history ? `${page.matched_history} 条历史` : `${page.matched_active} 个当前连接`;
     $("session-history-pager").hidden = !history || page.matched_history <= page.limit;
     $("session-history-prev").disabled = page.offset === 0;
     $("session-history-next").disabled = page.next_offset === null;
     $("session-history-page").textContent = `${Math.floor(page.offset / page.limit) + 1} / ${Math.max(1, Math.ceil(page.matched_history / page.limit))}`;
-    if (!sessions.length) list.append(node("p", history ? "没有匹配的历史会话。" : "当前没有匹配的连接。", "empty"));
+    if (!sessions.length && !stale) list.append(node("p", history ? "没有匹配的历史会话。" : "当前没有匹配的连接。", "empty"));
     for (const item of sessions) {
       const button = actionButton("", () => selectSession(item.id), "task-row" + (activeSession === item.id ? " selected" : ""));
       button.setAttribute("aria-pressed", String(activeSession === item.id));
@@ -2125,6 +2211,7 @@
         const explanation = {claim: "已接管，可以输入命令。完成后请归还给 Agent。", release: "已归还给 Agent。", interrupt: "已发送 Ctrl+C，请检查输出确认程序状态。", leave: "已发送退出命令，请检查是否回到外层终端。未确认时不要重复退出。", close: "连接已关闭。远端后台进程可能仍在运行。", resize: "终端尺寸已调整。"};
         sessionFeedback(action === "shell-enable" ? (result.shell?.state === "ready" ? "已确认 POSIX Shell，可准备本会话的工具。" : "未确认 POSIX Shell，请核对终端输出。") : explanation[action] || "操作已记录。", result);
       }
+      refreshSessionList(true);
       await dashboard.refreshOverview(); await pollSession();
     } catch (error) { message("session-feedback", errorText(error), true); await pollSession(); }
     finally { sessionBusy = false; renderSession(); }
@@ -2145,15 +2232,20 @@
     try {
       let params;
       if (!retry) {
-        params = {target: $("session-target").value, request_id: identifier()};
-        if (!params.target) throw new Error("请先在设备页面添加目标。");
+        const target = $("session-target").value, reviewed = terminalTarget;
+        if (!target || reviewed?.name !== target || !helperIdentity(reviewed)) {
+          throw new Error("请先选择已核对地址的设备。");
+        }
+        params = {target, ...expectedBinding(reviewed), request_id: identifier()};
         if ($("session-profile").value) params.profile = $("session-profile").value;
         if ($("session-command").value) params.command = $("session-command").value;
         // Match the manager's open_request_key before dispatch. Even a lost first
         // response then has a lookup key that cannot grant an input lease.
         const key = new TextEncoder().encode(controllerId + "\0" + params.request_id);
         const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", key));
-        if (!dashboard.hasToken() || navigation !== navigationGeneration) return;
+        if (!dashboard.hasToken() || navigation !== navigationGeneration || target !== $("session-target").value
+            || !helperIdentityMatches(reviewed, terminalTarget) || (params.profile || "") !== $("session-profile").value
+            || (params.command || "") !== $("session-command").value) return;
         const locator = "console-open-" + Array.from(hash.slice(0, 20), byte => byte.toString(16).padStart(2, "0")).join("");
         pendingOpen = {request_id: params.request_id, locator};
         saveReceipts();
@@ -2165,13 +2257,30 @@
         return;
       }
       pendingOpen = null; saveReceipts();
+      refreshSessionList(true);
       await dashboard.refreshOverview();
       if (selected !== activeSession || navigation !== navigationGeneration || retry && activeSession && activeSession !== result.id) {
         message("session-open-error", "已核对原连接，会话编号：" + result.id); return;
       }
       await selectSession(result.id); message("session-open-error");
       $("session-output").scrollIntoView({behavior: "smooth", block: "center"}); $("session-input").focus();
-    } catch (error) { message("session-open-error", errorText(error) + (pendingOpen ? "\n点击“查询上次连接结果”，不要重复打开终端。" : ""), true); await dashboard.refreshOverview(); }
+    } catch (error) {
+      if (error.details?.open_outcome === "not_started") {
+        pendingOpen = null; saveReceipts();
+        if (error.code === "target_binding_changed") {
+          requireTerminalSelection();
+          await refreshAdmin();
+        } else {
+          message("session-open-error", errorText(error), true);
+          if (error.code === "authentication_failed") {
+            $("session-open-error").append(actionButton("检查设备登录信息", () => navigate("devices")));
+          }
+        }
+      } else {
+        message("session-open-error", errorText(error) + (pendingOpen ? "\n点击“查询上次连接结果”，不要重复打开终端。" : ""), true);
+      }
+      await dashboard.refreshOverview();
+    }
     finally { submit.removeAttribute("aria-busy"); renderOpening(); }
   }
   renderOpening();
@@ -2184,7 +2293,12 @@
     pendingOpen = null; saveReceipts(); renderOpening();
     message("session-open-error", "已结束查询，原连接或命令不会因此取消。");
   });
-  $("refresh-sessions").addEventListener("click", async () => { await refreshSessionList(); await pollSession(); });
+  $("refresh-sessions").addEventListener("click", async () => { await refreshSessionList(true); await pollSession(); });
+  function refreshVisibleSessionList() {
+    if (!document.hidden && currentView === "sessions") refreshSessionList();
+  }
+  setInterval(refreshVisibleSessionList, sessionListInterval);
+  document.addEventListener("visibilitychange", refreshVisibleSessionList);
   function sessionContext() {
     const record = sessionRecord;
     return stringify([activeSession, currentView, record?.state, record?.controller, record?.control_state, record?.control_changed_at, record?.input_generation, record?.state_label, record?.profile]);

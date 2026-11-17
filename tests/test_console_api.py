@@ -143,6 +143,12 @@ async def post(console, path, body=None, *, tab=TAB):
     return await client.post("/ui/api/" + path, headers=headers(client, tab=tab), json=body or {})
 
 
+def reviewed_open(manager, request_id):
+    binding = ({"target_generation": "test-generation", "target_config_fingerprint": "test-fingerprint"}
+               if isinstance(manager, Manager) else manager.target_check_binding("lab"))
+    return {"target": "lab", "request_id": request_id, **{"expected_" + key: value for key, value in binding.items()}}
+
+
 async def take(console, *, tab=TAB, force=False):
     return await post(console, "sessions/session-1/claim", {"force": force}, tab=tab)
 
@@ -322,17 +328,18 @@ async def test_abandon_does_not_resume_agent_but_explicit_handback_does(console)
 
 async def test_profile_test_opens_saved_profile_and_transfers_ownership(console):
     _, manager = console
-    response = await post(console, "profiles/test-console/test", {"target": "lab", "request_id": "profile-open-1"})
+    response = await post(console, "profiles/test-console/test", reviewed_open(manager, "profile-open-1"))
     assert response.status == 200
     assert manager.calls[0] == ("session.open", {"target": "lab", "profile": "test-console",
-                              "controller": "developer:" + TAB, "lease_seconds": 120})
+                              "controller": "developer:" + TAB, "lease_seconds": 120,
+                              "expected_target_generation": "test-generation", "expected_target_config_fingerprint": "test-fingerprint"})
     assert manager.owner == "developer:" + TAB
     assert "SECRET" not in await response.text()
 
 
 async def test_opening_retries_observe_original_session_without_taking_it_back(console):
     _, manager = console
-    body = {"target": "lab", "request_id": "open-1"}
+    body = reviewed_open(manager, "open-1")
     original = await post(console, "sessions/open", body)
     assert original.status == 200
     assert (await take(console, tab=OTHER_TAB, force=True)).status == 200
@@ -356,7 +363,7 @@ async def test_simultaneous_opening_requests_share_one_background_attempt(consol
         return await original(**params)
 
     manager.session_open = slow_open
-    body = {"target": "lab", "request_id": "same-open"}
+    body = reviewed_open(manager, "same-open")
     first = asyncio.create_task(post(console, "sessions/open", body))
     await asyncio.wait_for(entered.wait(), 2)
     receipt = await client.get("/ui/api/sessions/open/requests/same-open", headers=headers(client))
@@ -380,7 +387,7 @@ async def test_lost_opening_response_does_not_cancel_or_repeat_background_entry(
         return await original(**params)
 
     manager.session_open = slow_open
-    body = {"target": "lab", "request_id": "lost-response-open"}
+    body = reviewed_open(manager, "lost-response-open")
     first = asyncio.create_task(post(console, "sessions/open", body))
     await asyncio.wait_for(entered.wait(), 2)
     first.cancel()
@@ -413,7 +420,7 @@ async def test_failed_opening_preserves_the_error_without_retrying(console):
         raise RemoteError("ssh_auth_failed", "SSH authentication failed", {"stage": "authentication"})
 
     manager.session_open = fail
-    body = {"target": "lab", "request_id": "failed-open"}
+    body = reviewed_open(manager, "failed-open")
     for _ in range(2):
         result = await post(console, "sessions/open", body)
         assert result.status == 400
@@ -421,6 +428,34 @@ async def test_failed_opening_preserves_the_error_without_retrying(console):
         assert error["code"] == "ssh_auth_failed"
         assert error["details"]["stage"] == "authentication"
     assert len(attempts) == 1
+
+
+async def test_fresh_unbound_open_rejects_before_dispatch_and_can_be_looked_up(console):
+    client, manager = console
+    body = {"target": "lab", "command": "must-not-send", "request_id": "unreviewed"}
+    result = await post(console, "sessions/open", body)
+    error = (await result.json())["error"]
+    assert error["code"] == "target_binding_changed"
+    assert error["details"]["open_outcome"] == "not_started"
+    lookup = await client.get("/ui/api/sessions/open/requests/unreviewed", headers=headers(client))
+    assert (await lookup.json())["error"] == error
+    assert manager.calls == []
+
+
+async def test_stale_open_returns_recoverable_refusal_before_transport(real_console, monkeypatch):
+    client, manager, target = real_console
+    manager.config.put("lab", target)
+    body = {**reviewed_open(manager, "changed"), "command": "only-old-target"}
+    manager.config.put("lab", {**target, "port": 1})
+    transport = AsyncMock()
+    monkeypatch.setattr("remote_mng.transports.open_terminal", transport)
+    result = await post((client, manager), "sessions/open", body)
+    lookup = await client.get("/ui/api/sessions/open/requests/changed", headers=headers(client))
+    error = (await result.json())["error"]
+    assert error["code"] == "target_binding_changed"
+    assert error["details"]["open_outcome"] == "not_started"
+    assert (await lookup.json())["error"] == error
+    transport.assert_not_awaited()
 
 
 async def test_console_cannot_control_during_update_maintenance(console):
@@ -772,7 +807,7 @@ async def test_real_ssh_console_input_takeover_expiry_and_explicit_handback(real
     open_receipt = "/ui/api/sessions/open/requests/open-1"
     assert (await client.get(open_receipt, headers=headers(client))).status == 404
     assert not manager.sessions and not manager.store.list("console_open_request")
-    opened_response = await post(console, "sessions/open", {"target": "lab", "request_id": "open-1"})
+    opened_response = await post(console, "sessions/open", reviewed_open(manager, "open-1"))
     assert opened_response.status == 200, await opened_response.text()
     opened = (await opened_response.json())["result"]
     id = opened["id"]
@@ -870,7 +905,7 @@ async def test_real_manager_sensitive_echo_and_helper_only_on_explicit_action(re
                                                                "expected_plan": "exact-reviewed-plan"})
     assert applied.status == 200
     assert calls[-1] == ("cleanup", ["job-1"], True, "exact-reviewed-plan")
-    opened = await post(console, "sessions/open", {"target": "lab", "request_id": "open-1"})
+    opened = await post(console, "sessions/open", reviewed_open(manager, "open-1"))
     id = (await opened.json())["result"]["id"]
     secret = "SENSITIVE_TERMINAL_ENTRY"
     sent = await post(console, f"sessions/{id}/write", {"data": secret, "request_id": "sensitive-1",
@@ -887,7 +922,7 @@ async def test_real_force_takeover_stops_observation_without_replaying_input(rea
     client, manager, target = real_console
     manager.config.put("lab", target)
     console = (client, manager)
-    opened = await post(console, "sessions/open", {"target": "lab", "request_id": "open-1"})
+    opened = await post(console, "sessions/open", reviewed_open(manager, "open-1"))
     id = (await opened.json())["result"]["id"]
     waiting = asyncio.create_task(post(console, f"sessions/{id}/write", {
         "data": "start-one-work", "request_id": "long-observation", "pattern": "will-not-appear", "timeout": 20}))
@@ -914,7 +949,7 @@ async def test_real_profile_test_retries_do_not_reenter_or_reclaim(real_console)
         "name": "test-frontend", "enter": "enter-frontend-once", "prompt": "enter-frontend-once", "timeout": 2},
         "expected_revision": revision, "dry_run": False})
     console = (client, manager)
-    body = {"target": "lab", "request_id": "profile-opening-1"}
+    body = reviewed_open(manager, "profile-opening-1")
     first = await post(console, "profiles/test-frontend/test", body)
     assert first.status == 200, await first.text()
     id = (await first.json())["result"]["id"]

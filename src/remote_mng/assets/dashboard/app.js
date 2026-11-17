@@ -122,10 +122,10 @@
     }
   }
 
-  async function api(path, method = "GET", body = {}, extraHeaders = {}, keepalive = false) {
+  async function api(path, method = "GET", body = {}, extraHeaders = {}, keepalive = false, signal) {
     if (!token) throw new Error("控制台已锁定。重新打开控制台启动器，或让 Agent 提供新的本地链接。");
     const response = await request("/ui/api/" + path, {
-      method, cache: "no-store", credentials: "omit", keepalive,
+      method, cache: "no-store", credentials: "omit", keepalive, signal,
       headers: {Authorization: "Bearer " + token, ...extraHeaders, ...(method === "POST" ? {"Content-Type": "application/json"} : {})},
       ...(method === "POST" ? {body: JSON.stringify(body)} : {}),
     });
@@ -445,7 +445,7 @@
         card.append(el("p", "存储观测 · " + stamp(target.storage.checked_at), "small"));
       }
       const editButton = button("编辑连接", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:edit-target", {detail: target.name})); });
-      const terminalButton = button("打开终端", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:terminal-target", {detail: target.name})); });
+      const terminalButton = button("打开终端", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:terminal-target", {detail: target})); });
       const filesButton = button("传文件", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:files-target", {detail: target.name})); });
       const checkButton = button(busyTargets.has(target.name) ? "检查中…" : "测试连接", async () => {
         if (typeof CustomEvent !== "undefined") { document.dispatchEvent(new CustomEvent("rmg:test-target", {detail: target})); return; }

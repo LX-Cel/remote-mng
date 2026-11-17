@@ -220,6 +220,15 @@ async def test_restart_during_open_preserves_unknown_request_without_replay(tmp_
         await second.close()
 
 
+def test_cli_can_pin_reviewed_terminal_identity(fake_client):
+    assert cli.main(["session", "open", "lab", "--expected-generation", "reviewed-device",
+                     "--expected-fingerprint", "reviewed-settings", "--json"]) == 0
+    method, params = fake_client.calls[-1]
+    assert method == "session.open"
+    assert (params["expected_target_generation"], params["expected_target_config_fingerprint"]) == (
+        "reviewed-device", "reviewed-settings")
+
+
 async def test_mcp_exposes_shared_request_ids_and_read_only_lookups(fake_client):
     server = mcp_server.create_server()
     tools = {item.name: item for item in await server.list_tools()}
@@ -229,6 +238,9 @@ async def test_mcp_exposes_shared_request_ids_and_read_only_lookups(fake_client)
         assert "request_id" in tools[name].input_schema["properties"]
         await server.call_tool(name, {"target": "lab", "request_id": "original", **args})
         assert fake_client.calls[-1][1]["request_id"] == "original"
+    binding = {"expected_target_generation": "reviewed-device", "expected_target_config_fingerprint": "reviewed-settings"}
+    await server.call_tool("session_open", {"target": "lab", **binding})
+    assert binding.items() <= fake_client.calls[-1][1].items()
     assert tools["operation_request_get"].annotations.read_only_hint and tools["file_endpoint"].annotations.read_only_hint
     await server.call_tool("operation_request_get", {"request_id": "original"})
     assert fake_client.calls[-1] == ("operation.request.get", {"request_id": "original"})

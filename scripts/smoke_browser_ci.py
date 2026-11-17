@@ -1,5 +1,6 @@
 """Run the real console in Chromium against an isolated foreground manager per suite."""
 import asyncio
+from contextlib import AsyncExitStack
 import json
 import os
 import sqlite3
@@ -13,7 +14,8 @@ from smoke_manager import start_manager
 
 SCRIPTS = Path(__file__).resolve().parent
 SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_browser_recovery.cjs",
-          "smoke_workflows.cjs", "smoke_sessions.cjs")
+          "smoke_workflows.cjs", "smoke_sessions.cjs", "smoke_terminal_intents.cjs",
+          "smoke_file_intents.cjs", "smoke_session_freshness.cjs")
 
 
 def seed_session_history(home):
@@ -76,6 +78,7 @@ async def run_suite(name, root):
             peers.discard(writer)
             writer.close()
 
+    fixtures = AsyncExitStack()
     try:
         env["RMG_UI_URL"] = (await client.call("server.ui"))["url"]
         if name == "smoke_workflows.cjs":
@@ -112,6 +115,20 @@ async def run_suite(name, root):
                                             independent_agent("agent-debug", "Debug Agent"))
             env["RMG_SMOKE_SESSIONS"] = json.dumps([record["id"] for record in sessions])
             seed_session_history(home)
+        if name == "smoke_terminal_intents.cjs":
+            from smoke_terminal_intents import terminal_intents
+            verify_commands = await fixtures.enter_async_context(terminal_intents(client, root, env, binary))
+        if name == "smoke_file_intents.cjs":
+            from smoke_file_intents import start_file_fixture
+            file_server = await start_file_fixture(client, root)
+            fixtures.push_async_callback(file_server.wait_closed)
+            fixtures.callback(file_server.close)
+        if name == "smoke_session_freshness.cjs":
+            env["RMG_SMOKE_CLI"] = str(binary)
+            listener = await asyncio.start_server(terminal, "127.0.0.1", 0)
+            await client.call("target.put", {"name": "freshness-loopback", "config": {
+                "protocol": "telnet", "shell": "unknown", "host": "127.0.0.1",
+                "port": listener.sockets[0].getsockname()[1], "allowed_actions": ["session", "check"]}})
         args = ["--passphrase-vault"] if name == "smoke_console_usability.cjs" else []
         proc = await asyncio.create_subprocess_exec("node", str(SCRIPTS / name), *args, cwd=root, env=env)
         try:
@@ -122,6 +139,8 @@ async def run_suite(name, root):
                 await proc.wait()
         if proc.returncode:
             raise RuntimeError(f"{name} exited with status {proc.returncode}")
+        if name == "smoke_terminal_intents.cjs":
+            verify_commands()
         if name == "smoke_browser_recovery.cjs" and received.count(b"receipt-once") != 1:
             raise AssertionError("The loopback device must receive the original input exactly once")
     finally:
@@ -134,7 +153,10 @@ async def run_suite(name, root):
             # peers before waiting for the listener, while the manager is live.
             await listener.wait_closed()
         try:
-            await client.call("server.stop")
+            try:
+                await client.call("server.stop")
+            finally:
+                await fixtures.aclose()
         finally:
             try:
                 await asyncio.wait_for(asyncio.to_thread(manager.wait, 15), 20)

@@ -145,6 +145,8 @@ async def test_connection_finishing_after_update_freeze_is_closed(manager, monke
     with pytest.raises(RemoteError) as error:
         await task
     assert error.value.code == "update_in_progress"
+    assert "open_outcome" not in error.value.details
+    assert manager.operation_request_get("during-update")["state"] == "unknown"
     assert terminal.closed
     assert manager.sessions == {}
 

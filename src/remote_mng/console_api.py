@@ -340,7 +340,13 @@ def install_console_api(app, manager):
     def open_result(record, *, include_session=True):
         if record.get("error"):
             error = record["error"]
-            raise RemoteError(error["code"], error["message"], error.get("details", {}))
+            details = dict(error.get("details", {}))
+            # Earlier managers saved authentication refusals without an opening outcome.
+            if (not record.get("session_id") and error["code"] in {"authentication_failed", "host_key_untrusted"}
+                    and details.get("outcome") != "unknown"
+                    and details.get("diagnostic", {}).get("business_input", "not_sent") == "not_sent"):
+                details.setdefault("open_outcome", "not_started")
+            raise RemoteError(error["code"], error["message"], details)
         receipt = {"request_id": record["request_id"], "open_request_id": record["id"],
                    "request_state": record.get("state", "unknown")}
         if record.get("session_id"):
@@ -379,8 +385,9 @@ def install_console_api(app, manager):
     async def open_session(request):
         identity = controller(request)
         testing = "name" in request.match_info
-        params = await _body(request, {"target", "request_id"} if testing else
-                             {"target", "profile", "command", "request_id"})
+        binding_fields = {"expected_target_generation", "expected_target_config_fingerprint"}
+        allowed = {"target", "request_id"} | binding_fields
+        params = await _body(request, allowed if testing else allowed | {"profile", "command"})
         request_id = _name(params.pop("request_id", None), task=True)
         _name(params.get("target"))
         if testing:
@@ -415,8 +422,10 @@ def install_console_api(app, manager):
 
             async def run():
                 try:
-                    # The initial lease covers a bounded profile entry wait;
-                    # reduce it to the normal browser lease once it opens.
+                    if not all(isinstance(params.get(key), str) and params[key] for key in binding_fields):
+                        raise RemoteError("target_binding_changed", "Refresh and select the device before opening",
+                                          {"open_outcome": "not_started"})
+                    # The initial lease covers a bounded profile entry wait.
                     opened = await manager.session_open(**params, controller="developer:" + identity, lease_seconds=120)
                     id = _name(opened["id"], task=True)
                     record["session_id"] = id
@@ -438,12 +447,13 @@ def install_console_api(app, manager):
                     error = _public(exc.as_dict())
                     if record.get("session_id"):
                         error["details"] = {**error.get("details", {}), "session_id": record["session_id"]}
-                    return manager.store.put({**record, "state": "failed", "error": error})
+                    state = "failed" if error.get("details", {}).get("open_outcome") == "not_started" else "unknown"
+                    return manager.store.put({**record, "state": state, "error": error})
                 except asyncio.CancelledError:
                     manager.store.put({**record, "state": "unknown", "reason": "local_observation_stopped"})
                     raise
                 except Exception:
-                    return manager.store.put({**record, "state": "failed", "error": {
+                    return manager.store.put({**record, "state": "unknown", "error": {
                         "code": "session_open_failed", "message": "Session opening failed; inspect the local manager"}})
 
             task = manager.launch(run()) if hasattr(manager, "launch") else asyncio.create_task(run())

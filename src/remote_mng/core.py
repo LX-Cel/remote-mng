@@ -18,7 +18,7 @@ from functools import wraps
 import regex
 
 from .config import Config
-from .errors import RemoteError, definite_rejection
+from .errors import RemoteError, business_input_not_sent, definite_rejection
 from .redact import Redactor, target_secrets
 from .rpc_dispatch import call_handler, remember_operation
 from .start_requests import get_start_request, start_intent
@@ -445,29 +445,36 @@ class Manager:
         return record
 
     @track_remote("session.open", "mutation")
-    async def session_open(self, target, command=None, profile=None, controller="agent", lease_seconds=None, request_id=None, source=None):
+    async def session_open(self, target, command=None, profile=None, controller="agent", lease_seconds=None, request_id=None, source=None,
+                           expected_target_generation=None, expected_target_config_fingerprint=None):
         identity = session_source(source, controller=controller)
-        intent, previous = start_intent(self, "session", target, request_id,
-                                        [command, profile, controller, lease_seconds])
+        parameters = [command, profile, controller, lease_seconds]
+        if expected_target_generation is not None or expected_target_config_fingerprint is not None:
+            parameters.extend([expected_target_generation, expected_target_config_fingerprint])
+        intent, previous = start_intent(self, "session", target, request_id, parameters)
         if previous is not None:
             return previous
-        if self.closing or self.maintenance:
-            raise RemoteError("update_in_progress", "The manager is ending its sessions for an update")
-        self.lifecycle.current(target)
-        developer = self._validate_controller(controller)
-        self.testing.guard_target(target, "session.open.developer" if developer else "session.open")
-        lease = self._control_lease(30 if lease_seconds is None else lease_seconds) if developer else None
-        if not developer and lease_seconds is not None:
-            raise RemoteError("invalid_lease", "Only developer sessions use a control lease")
-        with self.config.lock:
-            opening_binding = self.target_check_binding(target)
-            cfg = self.connection_target(target, "session", opening_binding)
-            opening_revision = self.config._revision(self.config.read())
-            spec = dict(self.config.profile(profile))
-            if spec:
-                spec.setdefault("timeout", self.config.read().get("settings", {}).get("default_timeout", 30))
-        if len(self.sessions) + self.opening >= 32:
-            raise RemoteError("session_limit", "Close an existing session before opening another (limit 32)")
+        try:
+            if self.closing or self.maintenance:
+                raise RemoteError("update_in_progress", "The manager is ending its sessions for an update")
+            self.lifecycle.current(target)
+            developer = self._validate_controller(controller)
+            self.testing.guard_target(target, "session.open.developer" if developer else "session.open")
+            lease = self._control_lease(30 if lease_seconds is None else lease_seconds) if developer else None
+            if not developer and lease_seconds is not None:
+                raise RemoteError("invalid_lease", "Only developer sessions use a control lease")
+            with self.config.lock:
+                opening_binding = self.target_check_binding(target, expected_target_generation,
+                                                                expected_target_config_fingerprint)
+                cfg = self.connection_target(target, "session", opening_binding)
+                opening_revision = self.config._revision(self.config.read())
+                spec = dict(self.config.profile(profile))
+                if spec:
+                    spec.setdefault("timeout", self.config.read().get("settings", {}).get("default_timeout", 30))
+            if len(self.sessions) + self.opening >= 32:
+                raise RemoteError("session_limit", "Close an existing session before opening another (limit 32)")
+        except RemoteError as exc:
+            raise RemoteError(exc.code, exc.message, {**exc.details, "open_outcome": "not_started"}) from exc
         redactor = Redactor(target_secrets(cfg))
         fields = {"command": redactor.clean(command) if command else None,
                   "state_label": spec.get("name", "unclassified"), "config_revision": opening_revision,
@@ -475,6 +482,7 @@ class Manager:
         record = self.new_operation("session", target, **fields, **intent) if intent else None
         self.opening += 1
         self.opening_targets[target] = self.opening_targets.get(target, 0) + 1
+        terminal = None
         try:
             if self.testing.is_internal():
                 terminal = await transports.open_terminal(cfg, command=command, capture_bytes=True)
@@ -484,10 +492,13 @@ class Manager:
                 await terminal.close()
                 raise RemoteError("update_in_progress", "The manager began updating while the connection opened")
         except BaseException as exc:
+            # After the transport returned, an initial command may already have run.
+            if terminal is None and isinstance(exc, RemoteError) and business_input_not_sent(exc.as_dict()):
+                exc.details["open_outcome"] = "not_started"
             if record:
                 error = redactor.structured(exc.as_dict()) if isinstance(exc, RemoteError) else {
                     "code": "connection_lost", "message": "Could not confirm the terminal opening"}
-                self.store.update(record["id"], state="failed" if definite_rejection(error) else "unknown",
+                self.store.update(record["id"], state="failed" if error.get("details", {}).get("open_outcome") == "not_started" else "unknown",
                                   error=error, finished_at=time.time())
                 if isinstance(exc, RemoteError):
                     raise RemoteError(error["code"], error["message"],

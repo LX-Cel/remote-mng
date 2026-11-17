@@ -22,6 +22,8 @@
   let selectedTarget = '', parentPath = null, generation = 0, browseGeneration = 0, targetIntent = 0;
   let submitting = false, refreshing = false, browsing = false, querying = false, active = false;
   let pending = null, autoDestination = true, historySignature = '', refreshPromise = null;
+  // Kept only in this page. A recovered receipt must never clear a newer file selection.
+  let submittedUploadDraft = null;
   const saving = new Set(), directoryDownloads = new Set();
 
   function notice(value = '', bad = false) {
@@ -56,7 +58,7 @@
     $('files-tmp').hidden = $('files-path').value.trim() === '/tmp';
     $('files-tmp').disabled = browsing || submitting || locked || !selectedTarget;
     $('files-up').disabled = browsing || submitting || locked || !selectedTarget || !parentPath;
-    $('files-query').disabled = querying || locked;
+    $('files-query').disabled = querying || submitting || locked;
     $('files-release-pending').disabled = querying || submitting || locked;
     $('files-cleanup').disabled = submitting || locked;
     $('files-refresh').disabled = refreshing || locked;
@@ -70,13 +72,23 @@
     if (!value || !value.startsWith('/') || /[\x00\r\n]/.test(value)) throw new Error('请输入以 / 开头的远端绝对路径，不要输入命令。');
     return value;
   }
+  function resetOverwrite() {
+    submittedUploadDraft = null;
+    $('files-overwrite').checked = false;
+  }
   function defaultDestination() {
-    if (currentFile && autoDestination) $('files-destination').value = ($('files-path').value.trim().replace(/\/+$/, '') || '') + '/' + currentFile.name;
+    if (!currentFile || !autoDestination) return;
+    const path = ($('files-path').value.trim().replace(/\/+$/, '') || '') + '/' + currentFile.name;
+    if ($('files-destination').value !== path) {
+      generation += 1;
+      resetOverwrite();
+      $('files-destination').value = path;
+    }
   }
   function selectTarget(value) {
     generation += 1; browseGeneration += 1; targetIntent += 1; browsing = false; selectedTarget = value;
     $('files-target').value = value;
-    $('files-overwrite').checked = false;
+    resetOverwrite();
     $('files-path').value = '/tmp'; $('files-download-path').value = ''; $('files-destination').value = '';
     autoDestination = true; defaultDestination();
     clearListing();
@@ -131,33 +143,39 @@
   }
   async function browse(path) {
     if (!dashboard.hasToken() || !selectedTarget || submitting) return;
-    const target = selectedTarget, context = generation, request = ++browseGeneration;
+    const target = selectedTarget, request = ++browseGeneration;
     browsing = true; controls(); $('files-list-note').textContent = '正在读取 ' + target + ' 的目录…';
     try {
       const result = await api('list', 'POST', {target, path: pathValue(path)});
-      if (context !== generation || request !== browseGeneration || target !== selectedTarget || !dashboard.hasToken()) return;
+      if (request !== browseGeneration || target !== selectedTarget || !dashboard.hasToken()) return;
       if (result.config_revision && result.config_revision !== revision) {
         await refresh(); clearListing('设备配置已经变化，刚才的目录结果未采用。请重新核对设备后浏览。');
         notice('设备配置已经变化，请重新核对文件通道和目录。', true); return;
       }
       renderListing(result); notice();
-    } catch (error) { if (context === generation && request === browseGeneration) { clearListing('目录未读取成功，可修正路径后重试。'); notice(errorText(error), true); } }
+    } catch (error) { if (request === browseGeneration) { clearListing('目录未读取成功，可修正路径后重试。'); notice(errorText(error), true); } }
     finally { if (request === browseGeneration) browsing = false; controls(); }
   }
   function selectFile(files) {
     if (submitting) return;
-    generation += 1; staged = null;
-    if (!files || files.length !== 1) { currentFile = null; $('files-selected').textContent = '请选择一个文件；目录或多个文件请先打包。'; $('files-clear').hidden = true; controls(); return; }
+    if (!files || files.length !== 1) {
+      clearFile();
+      notice('请选择一个文件；目录或多个文件请先打包。', true);
+      return;
+    }
     const file = files[0];
     if (file.size > MAX_BYTES || !file.name || /[\x00\r\n/\\]/.test(file.name)) {
-      currentFile = null; $('files-input').value = ''; $('files-selected').textContent = ''; $('files-clear').hidden = true;
+      clearFile();
       notice(file.size > MAX_BYTES ? '文件超过 512 MiB，未向本机管理器或设备发送。' : '文件名包含不支持的路径或控制字符，请重命名后选择。', true); controls(); return;
     }
+    generation += 1; staged = null; resetOverwrite();
     currentFile = file; $('files-selected').textContent = file.name + ' · ' + bytes(file.size); $('files-clear').hidden = false;
     autoDestination = true; defaultDestination(); notice(); controls();
   }
   function clearFile() {
-    generation += 1; currentFile = staged = null; $('files-input').value = ''; $('files-selected').textContent = ''; $('files-clear').hidden = true; controls();
+    generation += 1; currentFile = staged = null; resetOverwrite();
+    $('files-input').value = ''; $('files-selected').textContent = ''; $('files-clear').hidden = true;
+    $('files-destination').value = ''; autoDestination = true; controls();
   }
   function recordId(record) { return record.operation_id || record.id; }
   let historyCursor = null, nextCursor = null, historyStack = [], historyPending = false;
@@ -230,9 +248,11 @@
       if (!dashboard.hasToken() || path !== historyPath()) return;
       const current = admin.targets.find(item => item.name === selectedTarget);
       const replacement = next.targets.find(item => item.name === selectedTarget);
-      if (revision && selectedTarget && (next.revision !== revision || current?.target_generation !== replacement?.target_generation ||
-          current?.target_config_fingerprint !== replacement?.target_config_fingerprint)) {
+      const targetChanged = current?.target_generation !== replacement?.target_generation ||
+        current?.target_config_fingerprint !== replacement?.target_config_fingerprint;
+      if (revision && selectedTarget && (next.revision !== revision || targetChanged)) {
         generation += 1; browseGeneration += 1; browsing = false;
+        if (targetChanged) resetOverwrite();
         clearListing('设备配置已更新，请重新核对设备并浏览目录。');
         notice('设备已变化，请重新核对当前文件通道和路径。', true);
       }
@@ -245,23 +265,30 @@
     } catch (error) { if (active) notice(errorText(error), true); }
     finally { refreshing = false; controls(); }
   }
+  function acceptTransfer(request) {
+    if (request.request_id === submittedUploadDraft) clearFile();
+    pending = null;
+    submittedUploadDraft = null;
+    rememberPending();
+  }
   async function queryPending() {
-    if (!pending || querying || !dashboard.hasToken()) return;
+    if (!pending || querying || submitting || !dashboard.hasToken()) return;
     const original = pending; querying = true; controls();
     try {
       const result = await api('requests/' + encodeURIComponent(original.request_id));
       if (pending !== original || !dashboard.hasToken()) return;
-      if (result.operation_id) { pending = null; rememberPending(); notice('已找到原传输记录。请在下方查看进度与结果。'); await refresh(); }
+      if (result.operation_id) { acceptTransfer(original); notice('已找到原传输记录：' + result.operation_id + '。请在下方查看进度与结果。'); await refresh(); }
       else if (result.state === 'failed') { pending = null; if (result.error?.code === 'file_cache_expired' || result.error?.code === 'source_changed') staged = null; rememberPending(); notice('原请求未执行：' + errorText(result.error || {}) + ' 核对后可以重新确认提交。', true); await refresh(); }
       else notice('原请求仍未确认，请稍后继续查询。未重新提交传输。', true);
     } catch (error) { if (pending === original) notice('原请求尚未确认：' + errorText(error) + ' 请继续查询，未重新提交。', true); }
     finally { querying = false; controls(); }
   }
   async function startTransfer(body) {
+    submittedUploadDraft = body.direction === 'upload' ? body.request_id : null;
     pending = {request_id: body.request_id, target: body.target, direction: body.direction, remote_path: body.remote_path}; rememberPending();
     try {
       const result = await api('transfers', 'POST', body);
-      if (result.operation_id) { pending = null; rememberPending(); return result; }
+      if (result.operation_id) { acceptTransfer(body); return result; }
       if (result.state === 'failed') { pending = null; rememberPending(); const error = new Error(errorText(result.error || {})); error.code = result.error?.code; throw error; }
       throw new Error('未收到传输编号，请查询原请求。');
     } catch (error) {
@@ -306,9 +333,8 @@
         body.upload_id = staged.upload_id;
       }
       await startTransfer(body);
-      if (context === generation) {
+      if (active && selectedTarget === target && dashboard.hasToken()) {
         notice(direction === 'upload' ? '上传已提交。下方记录会显示设备传输进度与校验结果。' : '下载已提交。完成后点击“保存到电脑”。');
-        if (direction === 'upload') { clearFile(); $('files-overwrite').checked = false; }
       }
       await refresh();
     } catch (error) { notice(errorText(error) + (pending ? ' 请点击“查询原请求”，不要重复提交。' : ''), true); if (['revision_conflict', 'config_conflict', 'target_binding_changed', 'target_not_found'].includes(error.code)) await refresh(); }
@@ -334,7 +360,13 @@
   });
   $('files-target').addEventListener('change', () => selectTarget($('files-target').value));
   $('files-path').addEventListener('input', () => { generation += 1; browseGeneration += 1; browsing = false; clearListing('目录路径已修改，请点击“浏览目录”。'); defaultDestination(); });
-  for (const id of ['files-destination', 'files-overwrite', 'files-protocol', 'files-download-path']) for (const event of ['input', 'change']) $(id).addEventListener(event, () => { generation += 1; if (id === 'files-destination') autoDestination = false; });
+  for (const id of ['files-destination', 'files-overwrite', 'files-protocol', 'files-download-path']) {
+    for (const event of ['input', 'change']) $(id).addEventListener(event, () => {
+      generation += 1;
+      if (id === 'files-destination') { autoDestination = false; resetOverwrite(); }
+      if (id === 'files-protocol' || id === 'files-overwrite') submittedUploadDraft = null;
+    });
+  }
   $('files-browse-form').addEventListener('submit', (event) => { event.preventDefault(); browse($('files-path').value.trim()); });
   $('files-up').addEventListener('click', () => { if (parentPath) browse(parentPath); });
   $('files-tmp').addEventListener('click', () => { if (!$('files-tmp').disabled) browse('/tmp'); });
@@ -343,8 +375,8 @@
   for (const event of ['dragenter', 'dragover']) $('files-dropzone').addEventListener(event, (e) => { e.preventDefault(); $('files-dropzone').classList.add('dragging'); });
   for (const event of ['dragleave', 'drop']) $('files-dropzone').addEventListener(event, (e) => {
     e.preventDefault(); $('files-dropzone').classList.remove('dragging');
-    if (event !== 'drop') return;
-    if (Array.from(e.dataTransfer?.items || []).some((item) => item.webkitGetAsEntry?.()?.isDirectory)) { notice('目录请先打包为一个文件，再拖入上传。', true); return; }
+    if (event !== 'drop' || submitting) return;
+    if (Array.from(e.dataTransfer?.items || []).some((item) => item.webkitGetAsEntry?.()?.isDirectory)) { clearFile(); notice('目录请先打包为一个文件，再拖入上传。', true); return; }
     selectFile(e.dataTransfer?.files);
   });
   $('files-upload-form').addEventListener('submit', (event) => { event.preventDefault(); submit('upload', $('files-destination').value.trim()); });
@@ -388,7 +420,7 @@
     event.detail.confirmations.push(dashboard.confirm('所选文件尚未提交到设备。离开此页会保留选择，关闭网页后需重新选择。继续离开？'));
   });
   window.addEventListener('beforeunload', (event) => { if (currentFile && !pending) { event.preventDefault(); event.returnValue = ''; } });
-  $('logout').addEventListener('click', () => { generation += 1; browseGeneration += 1; currentFile = staged = null; $('files-input').value = ''; }, {capture: true});
+  $('logout').addEventListener('click', () => { browseGeneration += 1; clearFile(); }, {capture: true});
   rememberPending();
   if (document.querySelector('[data-page="files"]')?.hidden === false) { active = true; refresh(); }
   setInterval(() => { if (active && !document.hidden) refresh(true); }, 3000);

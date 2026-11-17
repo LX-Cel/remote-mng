@@ -57,7 +57,7 @@ const context={document,location,URL,URLSearchParams,Date,Map,Set,queueMicrotask
   crypto:webcrypto,structuredClone,Blob,console,
   CustomEvent:class { constructor(type,options={}) { this.type=type;this.detail=options.detail; } },
   sessionStorage:{setItem(){},getItem(){return '';},removeItem(){}},history:{replaceState(){}},
-  addEventListener(){},scrollTo(){},setInterval(){},setTimeout,confirm:()=>false,
+  addEventListener(){},scrollTo(){},setInterval(){},setTimeout,clearTimeout,AbortController,confirm:()=>false,
   fetch:async (url,options)=>{
     calls.push({url,options});
     let result;

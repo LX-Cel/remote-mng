@@ -70,7 +70,7 @@ const scrollCalls=[],elementScrollCalls=[];
 const context={document,window:{rmgDashboard:dashboard,scrollTo(options){scrollCalls.push(structuredClone(options));},addEventListener(name,fn){(windowEvents[name]||=[]).push(fn);}},crypto:webcrypto,structuredClone,Date,Map,Set,URL,URLSearchParams,TextEncoder,
  CustomEvent:class{constructor(type,{detail,cancelable=false}){this.type=type;this.detail=detail;this.cancelable=cancelable;}preventDefault(){if(this.cancelable)this.defaultPrevented=true;}},
  RmgTerminalText:{createView:element=>({reset:(value='')=>{element.textContent=value;},write:value=>{element.textContent+=value;},breakStream:value=>{element.textContent+=value;}})},
- queueMicrotask,setInterval(){},setTimeout,confirm:()=>confirmValue,Blob,console};
+ queueMicrotask,setInterval(){},setTimeout,clearTimeout,AbortController,confirm:()=>confirmValue,Blob,console};
 function textTree(node){return node.textContent+node.children.map(textTree).join('');}
 function findText(node,tag,text){if(node.tagName===tag&&node.textContent===text)return node;for(const c of node.children){const found=findText(c,tag,text);if(found)return found;}}
 async function flush(){for(let i=0;i<6;i++)await new Promise(setImmediate);}
@@ -673,7 +673,7 @@ def test_selecting_linked_terminal_drops_late_previous_session_and_polls_new_one
 def test_session_open_and_input_receipts_never_resend_new_requests():
     run_node(r"""
 (async()=>{
- configState.targets=[{name:'lab',config:{protocol:'ssh',host:'lab.invalid'}}];
+ configState.targets=[{name:'lab',target_generation:'lab-gen',target_config_fingerprint:'lab-fp',config:{protocol:'ssh',host:'lab.invalid'}}];
  let openLookup,inputLookup,seenOpen=0,seenInput=0,owned=true;
  customApi=(path,method,body)=>{
    if(path==='sessions/open'){openLookup='sessions/open/requests/'+body.request_id;throw Error('lost response');}
@@ -741,7 +741,7 @@ def test_open_receipt_after_page_reload_uses_only_a_read_only_locator():
     run_node(r"""
 (async()=>{
  const stored=new Map();context.sessionStorage={getItem:k=>stored.get(k)||null,setItem:(k,v)=>stored.set(k,v),removeItem:k=>stored.delete(k)};
- configState.targets=[{name:'lab',config:{protocol:'ssh',host:'lab.invalid'}}];
+ configState.targets=[{name:'lab',target_generation:'lab-gen',target_config_fingerprint:'lab-fp',config:{protocol:'ssh',host:'lab.invalid'}}];
  let rid,controller,receipt,read=0;
  customApi=(path,method,params,headers)=>{
    if(path==='sessions/open'){
@@ -956,17 +956,39 @@ customApi=path=>{if(path.startsWith('sessions?'))return {active:[records[0]],his
 
 def test_session_list_coalesces_slow_refresh_and_ignores_older_search_results():
     run_node(r"""
-const pending=[];
+const pending=[], ticks=[];
+context.setInterval=(callback,ms)=>{if(ms===3000)ticks.push(callback);};
 customApi=path=>{if(path.startsWith('sessions?'))return new Promise(resolve=>pending.push({path,resolve}));};
 const page=(id)=>({active:[{id,target:id,state:'open'}],history:[],matched_active:1,matched_history:0,offset:0,limit:25,next_offset:null});
 (async()=>{load();await flush();await document.emit('rmg:navigate','sessions');await flush();
- for(let i=0;i<3;i++)await document.emit('rmg:overview',{sessions:[],targets:[]});
+ assert.equal(ticks.length,1);
+ for(let i=0;i<3;i++)ticks[0]();
  await flush();assert.equal(pending.length,1);
  pending[0].resolve(page('original'));await flush();assert(textTree($('session-list')).includes('original'));
  $('session-search').value='older';await $('session-search').fire('input');await flush();
  $('session-search').value='newer';await $('session-search').fire('input');await flush();
  pending[2].resolve(page('latest'));await flush();pending[1].resolve(page('stale'));await flush();
  assert(textTree($('session-list')).includes('latest'));assert(!textTree($('session-list')).includes('stale'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_session_list_timeout_releases_read_and_late_reply_cannot_restore_old_count():
+    run_node(r"""
+const deadlines=new Map(),pending=[];
+context.setTimeout=(fn,ms)=>{deadlines.set(fn,ms); return fn;};
+context.clearTimeout=key=>deadlines.delete(key);
+customApi=path=>{if(path.startsWith('sessions?'))return new Promise(resolve=>pending.push(resolve));};
+const page=id=>({active:id?[{id,target:id,state:'open'}]:[],history:[],matched_active:id?1:0,matched_history:0,offset:0,limit:25,next_offset:null});
+(async()=>{
+ load();await flush();await document.emit('rmg:navigate','sessions');await flush();
+ assert.equal($('session-count').textContent,'正在读取…');
+ const expire=[...deadlines].find(([,ms])=>ms===5000)[0];
+ expire();assert.equal($('session-count').textContent,'状态待确认');assert.equal($('session-list-checked').textContent,'');
+ const next=$('refresh-sessions').click();await flush();pending[1](page('real-agent'));await next;
+ pending[0](page(null));await flush();
+ assert.match(textTree($('session-list')),/real-agent/);assert.equal($('session-count').textContent,'1 个当前连接');
+ assert.match($('session-list-checked').textContent,/上次确认/);assert.equal($('session-list-error').hidden,true);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 

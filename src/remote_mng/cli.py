@@ -442,6 +442,8 @@ def build_parser() -> argparse.ArgumentParser:
     _token(interrupt)
     opened = _sub(sessions, "open", "Open a session and obtain its input-control token")
     opened.add_argument("target")
+    opened.add_argument("--expected-generation", help="Reviewed target_generation; use with --expected-fingerprint")
+    opened.add_argument("--expected-fingerprint", help="Reviewed target_config_fingerprint; use with --expected-generation")
     opened.add_argument("--request-id", help="Stable start ID for read-only recovery after a lost response")
     opened.add_argument("--command", help="Optional program to start in the remote terminal")
     opened.add_argument("--profile-file", help="JSON interaction profile, or '-' for stdin")
@@ -1068,6 +1070,9 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return await client.call("session.page", {"query": args.query, "offset": args.offset, "limit": args.limit})
         if args.action == "open":
             params = {"target": args.target, "source": cli_source(args.client_id, args.client_name)}
+            if args.expected_generation is not None or args.expected_fingerprint is not None:
+                params.update(expected_target_generation=args.expected_generation,
+                              expected_target_config_fingerprint=args.expected_fingerprint)
             if args.request_id is not None:
                 params["request_id"] = args.request_id
             if args.command is not None:
