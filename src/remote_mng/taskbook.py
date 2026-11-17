@@ -15,6 +15,7 @@ from functools import cache
 
 from .errors import RemoteError, business_input_not_sent, definite_rejection
 from .redact import Redactor, target_secrets
+from .session_identity import request_actor
 
 
 ALLOWED_METHODS = frozenset({
@@ -43,6 +44,19 @@ def _identifier(value, name):
     if not isinstance(value, str) or not _ID.fullmatch(value):
         raise RemoteError("invalid_task_id", f"{name} must be 1..128 ASCII letters, digits, '.', '_', ':' or '-'")
     return value
+
+
+_TASK_STATES = """WITH states AS (
+            SELECT t.rowid seq,t.data,count(s.id) step_count,CASE
+                WHEN max(json_extract(s.data,'$.state')='failed') THEN 'failed'
+                WHEN max(json_extract(s.data,'$.state') IN ('unknown','needs_attention')) THEN 'needs_attention'
+                WHEN max(json_extract(s.data,'$.state') IN ('running','dispatching','cancel_requested','pending'))
+                    OR NOT json_extract(t.data,'$.sealed') THEN 'running'
+                WHEN count(s.id)=0 THEN 'needs_attention'
+                WHEN max(json_extract(s.data,'$.state')='cancelled') THEN 'cancelled'
+                ELSE 'succeeded' END state
+            FROM taskbook_tasks t LEFT JOIN taskbook_steps s ON t.id=s.task_id GROUP BY t.rowid
+)"""
 
 
 class TaskBook:
@@ -198,7 +212,7 @@ class TaskBook:
         from .core import REQUEST_SOURCE
         safe = self._safe({"title": title, "artifact": artifact, "plan": plan},
                           self._redactor(target, {"artifact": artifact, "plan": plan}))
-        metadata = {"source": REQUEST_SOURCE.get()}
+        metadata = {"source": REQUEST_SOURCE.get(), "created_by": request_actor()}
         lifecycle = getattr(self.manager, "lifecycle", None)
         if lifecycle:
             try:
@@ -232,32 +246,60 @@ class TaskBook:
     def dashboard_groups(self, offset=0, *, redactor=None):
         """Global counts and bounded actionable rows from the same local step journal."""
         redact = redactor or cache(self._redactor)
+        self._observe_pending(redact)
+        rows = self.db.execute(_TASK_STATES + """, ranked AS (
+            SELECT *,row_number() OVER (PARTITION BY state='running' ORDER BY seq DESC) rn,
+                count(*) OVER (PARTITION BY state='running') total FROM states WHERE state IN ('running','failed','needs_attention')
+        ) SELECT data,state,total,step_count FROM ranked WHERE rn>? AND rn<=? ORDER BY seq DESC""", (offset, offset + 100))
+        result = {"active": [], "attention": [], "active_count": 0, "attention_count": 0}
+        for raw, state, count, steps in rows:
+            group = "active" if state == "running" else "attention"
+            result[group + "_count"] = count
+            result[group].append(self._summary_row(raw, state, steps, redact))
+        return result
+
+    def page(self, query="", state="all", offset=0, limit=50):
+        """Search the local journal before selecting a page, without polling devices."""
+        groups = {"all": ("running", "needs_attention", "failed", "cancelled", "succeeded"),
+                  "active": ("running",), "attention": ("needs_attention", "failed"),
+                  "completed": ("succeeded", "cancelled", "failed")}
+        if (not isinstance(query, str) or len(query) > 512 or not isinstance(state, str) or state not in groups
+                or type(offset) is not int or not 0 <= offset < 2**53 or type(limit) is not int or not 1 <= limit <= 200):
+            raise RemoteError("invalid_params", "Expected a task search, state group, nonnegative offset and limit 1..200")
+        redact = cache(self._redactor)
+        self._observe_pending(redact)
+        states = groups[state]
+        slots = ",".join("?" for _ in states)
+        # A left join retains the total when a refresh leaves this page empty.
+        sql = _TASK_STATES + f""", matches AS (
+            SELECT * FROM states WHERE state IN ({slots}) AND (
+                instr(lower(json_extract(data,'$.title')),lower(?)) OR
+                instr(lower(json_extract(data,'$.id')),lower(?)) OR
+                instr(lower(json_extract(data,'$.target')),lower(?))))
+            SELECT p.data,p.state,p.step_count,t.total FROM (SELECT count(*) total FROM matches) t
+            LEFT JOIN (SELECT * FROM matches ORDER BY seq DESC LIMIT ? OFFSET ?) p ON 1
+            ORDER BY p.seq DESC"""
+        term = query.strip()
+        rows = self.db.execute(sql, (*states, term, term, term, limit, offset))
+        items = []
+        for raw, status, steps, total in rows:
+            if raw is not None:
+                items.append(self._summary_row(raw, status, steps, redact))
+        return {"items": items, "total": total, "offset": offset, "limit": limit,
+                "next_offset": offset + limit if offset + limit < total else None}
+
+    def _summary_row(self, raw, state, steps, redact):
+        task = json.loads(raw)
+        view = {key: task[key] for key in ("id", "title", "target", "updated_at", "created_at") if key in task}
+        return self._safe({**view, "state": state, "step_count": steps}, redact(task["target"]))
+
+    def _observe_pending(self, redact):
         pending = [json.loads(data) for data, in self.db.execute("""SELECT t.data FROM taskbook_tasks t
             WHERE t.id IN (SELECT s.task_id FROM taskbook_steps s
                 WHERE json_extract(s.data,'$.state') IN ('running','pending','unknown','cancel_requested','needs_attention')
                   AND json_extract(s.data,'$.resource.kind') IN ('operation','session','job'))""")]
         if pending:
             self._observe_tasks(pending, redact)
-        rows = self.db.execute("""WITH states AS (
-            SELECT t.rowid seq,t.data,count(s.id) step_count,CASE
-                WHEN max(json_extract(s.data,'$.state')='failed') THEN 'failed'
-                WHEN max(json_extract(s.data,'$.state') IN ('unknown','needs_attention')) THEN 'needs_attention'
-                WHEN max(json_extract(s.data,'$.state') IN ('running','dispatching','cancel_requested','pending'))
-                    OR NOT json_extract(t.data,'$.sealed') THEN 'running'
-                WHEN count(s.id)=0 THEN 'needs_attention' END state
-            FROM taskbook_tasks t LEFT JOIN taskbook_steps s ON t.id=s.task_id GROUP BY t.rowid
-        ), ranked AS (
-            SELECT *,row_number() OVER (PARTITION BY state='running' ORDER BY seq DESC) rn,
-                count(*) OVER (PARTITION BY state='running') total FROM states WHERE state IS NOT NULL
-        ) SELECT data,state,total,step_count FROM ranked WHERE rn>? AND rn<=? ORDER BY seq DESC""", (offset, offset + 100))
-        result = {"active": [], "attention": [], "active_count": 0, "attention_count": 0}
-        for raw, state, count, steps in rows:
-            task = json.loads(raw)
-            group = "active" if state == "running" else "attention"
-            result[group + "_count"] = count
-            view = {key: task[key] for key in ("id", "title", "target", "updated_at", "created_at") if key in task}
-            result[group].append(self._safe({**view, "state": state, "step_count": steps}, redact(task["target"])))
-        return result
 
     def _observe_local(self, task_id):
         self._observe_tasks([self._task(task_id)], cache(self._redactor))
@@ -573,7 +615,7 @@ class TaskBook:
         now = time.time()
         from .core import REQUEST_SOURCE
         step = {"id": request_id, "label": redactor.clean(label or method), "method": method,
-                "source": REQUEST_SOURCE.get(),
+                "source": REQUEST_SOURCE.get(), "created_by": request_actor(),
                 "state": "dispatching", "created_at": retry_previous["created_at"] if retry_previous else now,
                 "attempt_count": retry_previous.get("attempt_count", 1) + 1 if retry_previous else 1,
                 "observed_at": None,

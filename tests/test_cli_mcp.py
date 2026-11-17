@@ -55,6 +55,10 @@ def test_global_options_work_at_each_command_level(argv):
 
 
 @pytest.mark.parametrize("argv,method,params", [
+    (["activity", "list", "--target", "lab", "--target-generation", "current", "--source", "qa",
+      "--kind", "command", "--state", "active", "--query", "req-", "--offset", "3"], "activity.page",
+     {"target": "lab", "target_generation": "current", "source": "qa", "kind": "command", "state": "active",
+      "query": "req-", "offset": 3, "limit": 25}),
     (["target", "environment", "board"], "target.environment", {"target": "board"}),
     (["target", "check", "board"], "target.check", {"target": "board"}),
     (["target", "inspect-start", "board", "--request-id", "check-1", "--directory", "/tmp"],

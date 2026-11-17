@@ -8,7 +8,7 @@
 
 打开前通过 `target environment TARGET --json` 核对设备，保存返回的 `target_generation` 和 `target_config_fingerprint`。下面命令中的 GENERATION、FINGERPRINT 使用这次核对的原值。为每次新连接单独生成 OPEN_REQUEST_ID 并在发送前记下；首个响应丢失时用 `operation request-get OPEN_REQUEST_ID --json` 查询。设备已更换时请重新核对地址。
 
-为当前 Agent 对话生成一个唯一的 `CLIENT_ID`，并在这次对话后续所有 `session open` 和 `session claim` 中沿用。使用简短的 `--client-name` 说明当前工作，控制台会显示创建者和当前控制者。多个 Agent 使用各自的 ID。也可在每次调用时传递 `RMG_CLIENT_ID`、`RMG_CLIENT_NAME` 环境变量。
+工具可使用宿主提供的对话编号。自选来源时，为当前对话生成一个唯一的 `CLIENT_ID`，通过 `RMG_CLIENT_ID` 或每次调用的 `--client-id` 沿用到打开、输入、接管和查询。可用 `--client-name` 说明当前工作，控制台会显示创建者和当前控制者。多个 Agent 使用各自的 ID。打开回执丢失且请求编号未记下时，先用 `operation requests --client-id CLIENT_ID --target TARGET --kind session` 查询，再用原请求编号读取回执。
 
 ```sh
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session open TARGET --client-id CLIENT_ID --client-name "编译验证" --expected-generation GENERATION --expected-fingerprint FINGERPRINT --request-id OPEN_REQUEST_ID

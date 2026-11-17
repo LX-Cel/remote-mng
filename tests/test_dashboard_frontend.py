@@ -125,6 +125,11 @@ function response(path) {
   if(path.endsWith('/overview'))return {server:{},targets:[],tasks,sessions:[],operations:[]};
   if(path.endsWith('/update'))return {installation:{},history:[]};
   if(path.includes('/tasks/'))return {...tasks.find(t=>path.endsWith(t.id)),steps:[]};
+  if(path.includes('/tasks?')){
+    const q=new URL(path,'http://localhost').searchParams;
+    const items=tasks.filter(t=>(q.get('state')!=='attention'||t.state==='unknown') && t.target.includes(q.get('query').toLowerCase()));
+    return {items,total:items.length,offset:0,limit:50,next_offset:null};
+  }
   throw Error('Unexpected route '+path);
 }
 (async()=>{
@@ -136,20 +141,20 @@ function response(path) {
   await $('tasks').children[0].handlers.click();await flush();
   assert.equal($('task-title').textContent,'部署服务');
   const before=requests.length;
-  $('task-state').value='attention';$('task-state').handlers.change();
+  $('task-state').value='attention';await $('task-state').handlers.change();
   assert.equal($('tasks').children.length,1);
   assert(textTree($('tasks')).includes('检查日志'));
-  assert.equal($('task-filter-count').textContent,'1 / 3 条');
+  assert.equal($('task-filter-count').textContent,'1–1 / 1 条');
   assert.equal($('task-selection-note').hidden,false);
   assert.equal($('task-title').textContent,'部署服务');
-  $('task-search').value='LAB-SSH';$('task-search').handlers.input();
+  $('task-search').value='LAB-SSH';await $('task-search').handlers.input();
   assert(textTree($('tasks')).includes('没有匹配的任务'));
   assert.equal($('task-clear-filters').hidden,false);
-  $('task-clear-filters').handlers.click();
+  await $('task-clear-filters').handlers.click();
   assert.equal($('tasks').children.length,3);
   assert.equal($('task-selection-note').hidden,true);
   assert.equal($('task-clear-filters').hidden,true);
-  assert.equal(requests.length,before);
+  assert.equal(requests.slice(before).filter(r=>r.path.includes('/tasks?')).length,3);
   assert(requests.every(r=>r.options.method==='GET'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
@@ -163,6 +168,7 @@ const older={id:'old-active',title:'较早进行中的任务',target:'lab',state
 function response(path) {
   if(path.endsWith('/overview'))return {server:{},targets:[],tasks:[{id:'recent',title:'最新归档',state:'succeeded'}],
     active_tasks:[older],counts:{active_tasks:1,attention:0},sessions:[],operations:[]};
+  if(path.includes('/tasks?'))return {items:[older],total:1,offset:0,limit:50,next_offset:null};
   if(path.endsWith('/tasks/old-active'))return {...older,steps:[]};
   return {};
 }
@@ -255,6 +261,7 @@ Element.prototype.querySelector=function(selector){return this.querySelectorAll(
 Element.prototype.focus=function(){focused=this;};
 const tasks=[{id:'one',title:'第一条任务',state:'running'},{id:'two',title:'第二条任务',state:'running'}];
 function response(path){
+  if(path.includes('/tasks?'))return {items:tasks,total:tasks.length,offset:0,limit:50,next_offset:null};
   if(path.endsWith('/overview'))return {server:{},targets:[],tasks,sessions:[],operations:[]};
   if(path.endsWith('/update'))return {installation:{},history:[]};
   if(path.endsWith('/two')&&failSecond)throw Error('任务记录暂时不可用');

@@ -52,6 +52,7 @@ class FakeManager:
             list=lambda kind, limit: [])
 
         self.monitoring = SimpleNamespace(overview_rows=self.overview_rows)
+        self.device_activity_counts = Mock(return_value={})
 
     def overview_rows(self, document=None):
         return [{"name": t["name"], **{k: v for k, v in t["config"].items() if k in {"host", "protocol", "port"}},

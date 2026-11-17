@@ -16,6 +16,7 @@ from .client import runtime_dir
 from .config import atomic_json, home_path
 from .core import Manager
 from .errors import RemoteError
+from .session_identity import caller_scope, session_source
 
 
 async def run(home=None):
@@ -97,7 +98,9 @@ async def run(home=None):
                     result = manager.prepare_update()
                     asyncio.get_running_loop().call_later(0.1, stop.set)
                 else:
-                    result = await manager.dispatch(method, params)
+                    caller = session_source(payload["caller"]) if "caller" in payload else None
+                    with caller_scope(caller):
+                        result = await manager.dispatch(method, params)
                 return web.json_response({"ok": True, "result": result})
             except RemoteError as exc:
                 return web.json_response({"ok": False, "error": exc.as_dict()})

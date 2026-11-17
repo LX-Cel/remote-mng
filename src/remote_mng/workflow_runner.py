@@ -12,6 +12,7 @@ import uuid
 import weakref
 
 from .errors import RemoteError, definite_rejection
+from .session_identity import caller_scope, request_actor, session_source
 from .workflow_definition import validate_definition
 from .workflow_execution import StepExecutor, directory_identity, invalid, project_path
 from .workflow_package import read_project_script, script_workspace, workspace_path
@@ -248,6 +249,7 @@ class WorkflowRunner:
                 run = {
                     "id": run_id,
                     "workflow_id": workflow_id,
+                    "created_by": request_actor(),
                     "revision": revision,
                     "request_id": request_id,
                     "name": definition["name"],
@@ -305,7 +307,9 @@ class WorkflowRunner:
     def _launch(self, run_id):
         task = self.drivers.get(run_id)
         if not task or task.done():
-            self.drivers[run_id] = self.manager.launch(self._drive(run_id))
+            run = self.active[run_id].run if run_id in self.active else self.get(run_id)
+            with caller_scope(run.get("created_by") or session_source()):
+                self.drivers[run_id] = self.manager.launch(self._drive(run_id))
 
     async def approve(self, run_id, step_id):
         run = self.get(run_id)

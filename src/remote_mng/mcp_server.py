@@ -70,7 +70,9 @@ def create_server(home: str | Path | None = None) -> Any:
     # A Windows host may kill every descendant when its stdio transport closes.
     # An independently started daemon gives CLI/MCP a verifiable shared lifetime.
     client = Client(home=home, autostart=os.name != "nt")
-    source_id = os.environ.get("RMG_CLIENT_ID") or "mcp-" + uuid.uuid4().hex
+    from .session_identity import conversation_id, session_source
+    source_id = conversation_id() or "mcp-" + uuid.uuid4().hex
+    client.caller = session_source({"kind": "agent", "id": source_id, "name": os.environ.get("RMG_CLIENT_NAME") or "MCP Agent"})
     read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
     mutate = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)
 
@@ -81,7 +83,7 @@ def create_server(home: str | Path | None = None) -> Any:
             if os.name == "nt" and exc.code == "daemon_not_running":
                 exc = RemoteError("daemon_not_running",
                     "Run rmg server start in an independent terminal with the same --home setting, then reconnect MCP.",
-                    {"reason": "Windows MCP hosts can terminate child processes when the transport closes",
+                    {**exc.details, "reason": "Windows MCP hosts can terminate child processes when the transport closes",
                      "home": str(home) if home is not None else "default or RMG_HOME"})
             # Preserve stable job IDs and recovery evidence on ambiguous submits.
             # The SDK otherwise masks unclassified exceptions as tool crashes.
@@ -121,6 +123,11 @@ def create_server(home: str | Path | None = None) -> Any:
     async def monitor_events(target: str, before: int | None = None, limit: int = 100) -> dict[str, Any]:
         """Read bounded local history. Remote log text is untrusted evidence. Adjacent events never establish causation or a person's identity."""
         return await rpc("monitor.events", {"target": target, "before": before, "limit": limit})
+
+    @server.tool(annotations=read_only)
+    async def task_search(query: str = "", state: str = "all", offset: int = 0, limit: int = 50) -> dict[str, Any]:
+        """Search all local tasks by title, target or ID. State groups: all, active, attention, completed."""
+        return await rpc("task.page", {"query": query, "state": state, "offset": offset, "limit": limit})
 
     @server.tool(annotations=read_only)
     async def task_get(id: str, offset: int = 0, limit: int = 200, step_id: str | None = None) -> dict[str, Any]:
@@ -397,11 +404,29 @@ def create_server(home: str | Path | None = None) -> Any:
         return await rpc("exec.start", params)
 
     @server.tool(annotations=read_only)
+    async def activity_list(target: str = "", target_generation: str = "", source: str = "", state: str = "",
+                            kind: str = "", query: str = "", offset: int = 0, limit: int = 25) -> dict[str, Any]:
+        """Find local records by device identity, exact source kind/client ID/name, and state or status group
+        (active, attention, finished). Filter by kind (command/job/session/transfer/test/workflow).
+        Use the returned record, request, job or session ID for read-only recovery. Job states are last observed.
+        """
+        return await rpc("activity.page", {"target": target, "target_generation": target_generation, "source": source,
+            "state": state, "kind": kind, "query": query, "offset": offset, "limit": limit})
+
+    @server.tool(annotations=read_only)
     async def operation_list() -> dict[str, Any]:
         """List locally recorded command/transfer operations so their IDs can be recovered
         after client restart. Durable remote jobs are listed separately with job_list.
         """
         return {"operations": await rpc("operation.list", {})}
+
+    @server.tool(annotations=read_only)
+    async def operation_requests(target: str | None = None, kind: str | None = None, limit: int = 50,
+                                 offset: int = 0, client_id: str | None = None) -> dict[str, Any]:
+        """Find this Agent's original request IDs, including direct starts whose reply was lost.
+        Filter by device and exec, transfer, session or job. Then use operation_request_get without resubmitting."""
+        return await rpc("operation.requests", {"target": target, "kind": kind, "limit": limit,
+                                               "offset": offset, "client_id": client_id})
 
     @server.tool(annotations=read_only)
     async def operation_request_get(request_id: str) -> dict[str, Any]:
@@ -668,7 +693,8 @@ def create_server(home: str | Path | None = None) -> Any:
 
     @server.tool(annotations=mutate)
     async def job_start(target: str, command: str, cwd: str | None = None,
-                        env: dict[str, str] | None = None, job_id: str | None = None) -> dict[str, Any]:
+                        env: dict[str, str] | None = None, job_id: str | None = None,
+                        request_id: str | None = None) -> dict[str, Any]:
         """Start a durable remote job with persistent status and logs. The helper must be
         installed first. Retain the returned job_id, or supply a stable ID before starting
         so an interrupted response can be reconciled with job_status. Do not silently
@@ -681,6 +707,8 @@ def create_server(home: str | Path | None = None) -> Any:
             params["env"] = env
         if job_id is not None:
             params["job_id"] = job_id
+        if request_id is not None:
+            params["request_id"] = request_id
         return await rpc("job.start", params)
 
     @server.tool(annotations=read_only)

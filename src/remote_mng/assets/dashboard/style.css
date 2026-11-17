@@ -345,7 +345,7 @@ dialog pre { background: #f3f5f8; border: 1px solid var(--edge); border-radius: 
 .device-directory { container: directory / inline-size; }
 .device-list-heading, .device-summary {
   display: grid; align-items: center; gap: 14px; padding: 10px 20px;
-  grid-template-columns: minmax(132px,2.2fr) minmax(108px,1.25fr) minmax(78px,1fr) minmax(68px,.7fr) minmax(78px,.8fr) minmax(142px,1fr);
+  grid-template-columns: minmax(122px,1.6fr) minmax(96px,1fr) minmax(72px,.8fr) minmax(144px,1.6fr) minmax(72px,.7fr) minmax(130px,1fr);
 }
 .device-list-heading { color: var(--muted); font-size: 12px; background: #f6f8fb; border-top: 1px solid var(--edge); }
 .device-row { min-width: 0; border-top: 1px solid var(--edge); }
@@ -359,6 +359,15 @@ dialog pre { background: #f3f5f8; border: 1px solid var(--edge); border-radius: 
 .device-endpoint { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .device-cell { font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .device-cell-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.device-activity-counts { display: flex; flex-wrap: wrap; gap: 1px 10px; }
+.device-activity-link { border: 0; background: transparent; color: var(--blue); font-size: 12px; padding: 2px 0; min-height: 24px; white-space: nowrap; }
+.device-activity-link:hover { color: var(--blue); background: transparent; text-decoration: underline; }
+.activity-filters { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,160px),1fr)); gap: 12px; padding: 0 20px; }
+.activity-filters label { min-width: 0; }
+.activity-results { padding: 10px 20px 20px; }
+.activity-results .panel-heading { padding: 8px 0; }
+.activity-results .activity-row, .activity-results .activity-row p { overflow-wrap: anywhere; }
+.activity-results .activity-status { flex: none; }
 .device-state { display: inline-flex; align-items: center; gap: 6px; }
 .device-state::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: #8794a5; }
 .device-state.ok::before { background: #258154; }

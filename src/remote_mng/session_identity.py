@@ -1,8 +1,36 @@
-"""Display-only caller identities for shared terminal ownership."""
+"""Display-only caller identities shared by operations and terminal ownership."""
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from .errors import RemoteError
+
+
+REQUEST_SOURCE = ContextVar("remote_mng_request_source", default="cli_or_rpc")
+_CALLER = ContextVar("remote_mng_caller", default=None)
+
+
+@contextmanager
+def caller_scope(identity):
+    token = _CALLER.set(identity)
+    try:
+        yield
+    finally:
+        _CALLER.reset(token)
+
+
+def request_actor(source=None, *, controller="agent"):
+    if source is not None:
+        return session_source(source, controller=controller)
+    if isinstance(controller, str) and controller.startswith("developer:"):
+        return session_source(controller=controller)
+    actor = _CALLER.get()
+    if actor is not None:
+        return actor
+    if REQUEST_SOURCE.get() == "developer_console":
+        return session_source({"kind": "console", "name": "控制台"})
+    return session_source()
 
 
 def session_source(source=None, *, controller="agent"):
@@ -25,11 +53,22 @@ def session_source(source=None, *, controller="agent"):
     return {"kind": kind, "id": identifier, "name": name.strip() if name else None}
 
 
+def conversation_id():
+    configured = os.environ.get("RMG_CLIENT_ID")
+    if configured:
+        return configured
+    for provider, variable in (("claude", "CLAUDE_CODE_SESSION_ID"), ("codex", "CODEX_THREAD_ID")):
+        value = os.environ.get(variable, "")
+        if re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", value):
+            return provider + "-" + value
+    return None
+
+
 def cli_source(client_id=None, client_name=None, *, interactive=False):
     """A supplied Agent ID stays stable across short-lived CLI invocations."""
     if interactive:
         return session_source({"kind": "cli", "name": "本机终端"})
-    identifier = client_id or os.environ.get("RMG_CLIENT_ID")
+    identifier = client_id or conversation_id()
     name = client_name or os.environ.get("RMG_CLIENT_NAME")
     if name and not identifier:
         raise RemoteError("invalid_session_source", "Use --client-id or RMG_CLIENT_ID with an Agent name")

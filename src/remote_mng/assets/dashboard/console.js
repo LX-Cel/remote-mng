@@ -155,6 +155,8 @@
       || (["closed", "disconnected"].includes(record?.state) ? "断开原因未记录" : "");
   };
   const timestamp = (value) => value ? new Date(typeof value === "number" ? value * 1000 : value).toLocaleString("zh-CN", {hour12: false}) : "未记录";
+  const deviceActivities = window.rmgDeviceActivities?.({dashboard, node, button: actionButton, navigate, timestamp,
+    targets: () => admin?.targets || []});
 
   function message(id, value = "", error = false) {
     const target = $(id);
@@ -1114,6 +1116,10 @@
         const observed = observation(item);
         const inspection = inspections?.mount(item);
         const row = window.rmgDeviceRow({item, observation: observed, node, button: actionButton,
+          openActivity: (subject, kind, trigger) => {
+            const current = reviewedDevice(subject);
+            if (current?.target_generation) deviceActivities?.open(current, kind, trigger);
+          },
           openDetails: open => setDeviceExpanded(item, open), buildDetails: box => buildDeviceDetails(box, item, observed?.inspection, inspection),
           test: () => testDevice(item), terminal: () => prepareTerminal(item),
           ownedTest: async id => {
@@ -1130,7 +1136,8 @@
     for (const [index, item] of matched.entries()) {
       const row = deviceRows.get(item.name);
       const login = loginResults.get(item.name);
-      row.update(summary(item), login?.pending && login.binding === loginBinding(item));
+      row.update(summary(item), login?.pending && login.binding === loginBinding(item),
+        overviewAvailable ? observation(item)?.activity : null);
       if (list.children[index] !== row.root) {
         if (list.moveBefore) list.moveBefore(row.root, list.children[index] || null);
         else list.insertBefore(row.root, list.children[index] || null);

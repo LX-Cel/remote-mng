@@ -54,7 +54,37 @@ async function main() {
     await page.waitForFunction(() => document.querySelector("#session-disconnect").textContent.includes("history-update"));
     assert.match(await page.locator("#session-source").innerText(), /历史验证/);
     assert.equal(takeovers, 0);
-    console.log("Chromium passed: independent Agent sources, complete active sessions, history pagination/search, disconnect reason and stable selection");
+
+    await page.locator('[data-view="devices"]').click();
+    const device = page.locator('[data-device-name="sessions-loopback"]');
+    const terminals = device.locator('[data-activity-kind="session"]');
+    await page.waitForFunction(() => document.querySelector('[data-device-name="sessions-loopback"] [data-activity-kind="session"]')?.textContent === "可接管终端 2");
+    assert.match(await device.locator('[data-activity-kind="command"]').innerText(), /执行中命令 0/);
+    assert.match(await device.locator('[data-activity-kind="job"]').innerText(), /已知后台作业 0/);
+    await terminals.click();
+    await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "共 2 条操作");
+    const activity = page.locator("#activity-list article");
+    assert.deepEqual((await activity.evaluateAll(rows => rows.map(row => row.dataset.activityId))).sort(), [...sessions].sort());
+    await page.locator("#activity-source").fill("agent-debug");
+    await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "共 1 条操作");
+    assert.equal(await activity.getAttribute("data-activity-id"), sessions[1]);
+    await activity.locator("summary").click();
+    assert.match(await activity.innerText(), /来源 · agent-debug/);
+    await activity.getByRole("button", {name: "查看终端"}).click();
+    await page.waitForFunction(id => document.querySelector("#session-source").textContent.includes(id), sessions[1]);
+    assert.equal(takeovers, 0);
+
+    await page.locator('[data-view="devices"]').click();
+    await page.locator("#open-device-activities").click();
+    await page.locator("#activity-state").selectOption("finished");
+    await page.locator("#activity-source").fill("earlier-agent");
+    await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "共 151 条操作");
+    await page.locator("#activity-next").click();
+    await page.waitForFunction(() => document.querySelector("#activity-page").textContent === "2 / 7");
+    await page.locator("#activity-query").fill("archived-session-000");
+    await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "共 1 条操作");
+    assert.equal(await activity.getAttribute("data-activity-id"), "archived-session-000");
+    console.log("Chromium passed: device activity counts, source-scoped lookup, read-only drill-down, complete history search and stable selection");
   } catch (error) {
     await failure?.();
     throw error;

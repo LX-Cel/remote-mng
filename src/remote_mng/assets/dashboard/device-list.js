@@ -1,6 +1,6 @@
 "use strict";
 
-window.rmgDeviceRow = function ({item, observation, node, button, openDetails, buildDetails, test, terminal, files, repair, ownedTest}) {
+window.rmgDeviceRow = function ({item, observation, node, button, openDetails, buildDetails, openActivity, test, terminal, files, repair, ownedTest}) {
   const root = node("article", null, "device-row");
   root.dataset.deviceName = item.name;
   const line = node("div", null, "device-summary");
@@ -22,7 +22,15 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
   }, "quiet");
   owned.hidden = true;
   const time = node("time");
-  const sessions = node("span"), logins = node("span");
+  const logins = node("span");
+  const activity = node("div", null, "device-activity-counts");
+  const categories = [["command", "执行中命令", "commands"], ["job", "已知后台作业", "jobs"], ["session", "可接管终端", "sessions"]];
+  const links = categories.map(([kind, label]) => {
+    const link = button(label, () => openActivity(item, kind, link), "device-activity-link");
+    link.dataset.activityKind = kind;
+    activity.append(link);
+    return link;
+  });
   function cell(label, ...content) {
     const cell = node("div", null, "device-cell");
     cell.append(node("span", label, "device-cell-label"), ...content);
@@ -37,7 +45,7 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
   const secondary = button("传文件", () => action === "file" ? test() : files());
   actions.append(main, secondary);
   line.append(identity, cell("连接状态", state, warnings, owned), cell("最近确认", time),
-    cell("本工具终端", sessions), cell("系统登录记录", logins), actions);
+    cell("工具活动", activity), cell("系统登录记录", logins), actions);
   const details = node("div", null, "device-details");
   details.id = "device-details-" + encodeURIComponent(item.name);
   details.hidden = true;
@@ -56,7 +64,7 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
     name.setAttribute("aria-expanded", String(value));
     details.hidden = !value;
   }
-  function update(summary, testing) {
+  function update(summary, testing, counts) {
     const currentState = summary?.state || "unknown";
     lastReport = summary;
     state.textContent = summary?.state_label || "状态待确认";
@@ -69,7 +77,16 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
         seconds < 86400 ? Math.floor(seconds / 3600) + " 小时前" : date.toLocaleDateString();
       time.dateTime = date.toISOString(); time.title = date.toLocaleString();
     } else { time.textContent = "尚无记录"; time.removeAttribute("datetime"); time.removeAttribute("title"); }
-    sessions.textContent = Number.isInteger(summary?.local_sessions) ? String(summary.local_sessions) : "—";
+    categories.forEach(([kind, label, key], index) => {
+      const link = links[index];
+      const count = counts?.[key];
+      const value = Number.isInteger(count) ? String(count) : "—";
+      link.textContent = label + " " + value;
+      link.title = kind === "job" ? (counts?.jobs_observed_at
+        ? "上次确认作业状态于 " + new Date(counts.jobs_observed_at * 1000).toLocaleString()
+        : "尚无远端运行状态的确认记录") : "查看" + item.name + "的" + label;
+      link.setAttribute("aria-label", item.name + " · " + label + " " + value);
+    });
     logins.textContent = Number.isInteger(summary?.system_logins) ? summary.system_logins + " 条" : "—";
     logins.title = Number.isInteger(summary?.system_logins) ? "设备当前提供的系统登录记录" : "尚无有效的系统登录记录数据";
     const alerts = (summary?.alerts || []).filter(a => ["cpu", "memory"].includes(a.metric) && Number.isFinite(a.percent));

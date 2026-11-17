@@ -659,3 +659,19 @@ async def test_missing_helper_retry_cannot_change_intent_or_adopt_other_job(setu
     assert len(manager.calls) == 2
     await book.cancel("deploy-1")
     assert len(manager.calls) == 2
+
+
+def test_task_page_filters_all_history_before_paging_without_remote_poll(setup):
+    manager, book = setup
+    for i in range(105):
+        book.create(f"old-{i}", f"编译 {i}", "Target-A")
+    first = book.page("target-a", "active", limit=100)
+    assert first["total"] == 105 and first["next_offset"] == 100
+    second = book.page("编译", "active", offset=100)
+    assert [item["id"] for item in second["items"]] == [f"old-{i}" for i in range(4, -1, -1)]
+    assert book.page("OLD-0")["items"][0]["id"] == "old-0"
+    assert book.page("编译", offset=150)["total"] == 105
+    assert book.page("old-0", "completed")["total"] == 0
+    book.seal("old-0")
+    assert book.page("编译 0", "attention")["items"][0]["state"] == "needs_attention"
+    assert manager.calls == []

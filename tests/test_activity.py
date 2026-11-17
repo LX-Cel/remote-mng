@@ -1,0 +1,110 @@
+"""Discovery projects shared local evidence without rerunning the remote work."""
+import json
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from remote_mng.core import Manager
+from remote_mng.dashboard import install_dashboard
+from remote_mng.errors import RemoteError
+
+
+@pytest.fixture
+async def manager(tmp_path):
+    manager = Manager(tmp_path)
+    try:
+        yield manager
+    finally:
+        await manager.close()
+
+
+async def test_device_counts_and_drill_down_agree_across_bindings_and_job_observations(manager):
+    manager.config.put("lab", {"host": "127.0.0.1"})
+    generation = manager.lifecycle.current("lab")
+    def save(id, kind, state, gen=generation, **metadata):
+        manager.store.put({"id": id, "kind": kind, "target": "lab", "target_generation": gen,
+                           "state": state, **metadata})
+    save("exec", "exec", "running", created_by={"kind": "agent", "id": "debug", "name": "调试"})
+    save("step", "session_step", "pending", session_id="live")
+    save("old", "exec", "running", gen="replaced-device")
+    save("stale-session", "session", "open")
+    save("live", "session", "open")
+    save("unknown-start", "job_reference", "running", job_id="unconfirmed")
+    save("prior", "job_reference", "running", job_id="job", observed_at=10)
+    save("active", "job_reference", "running", job_id="job", observed_at=20)
+    save("other-binding", "job_reference", "succeeded", gen="old", job_id="job", observed_at=99)
+    save("ended", "job_reference", "running", job_id="ended-job", observed_at=5)
+    save("end-observation", "job_reference", "succeeded", job_id="ended-job", observed_at=15)
+    manager.sessions["live"] = object()
+    try:
+        counts = manager.device_activity_counts([("lab", generation, "fingerprint")])["lab", generation]
+        assert counts == {"commands": 2, "sessions": 1, "jobs": 1, "jobs_observed_at": 20}
+        for kind, ids in {"command": {"exec", "step"}, "session": {"live"}, "job": {"active"}}.items():
+            result = await manager.dispatch("activity.page", {"kind": kind, "state": "active",
+                                           "target": "lab", "target_generation": generation})
+            assert {row["id"] for row in result["items"]} == ids
+            assert len(ids) == counts[kind + "s"]
+        for source in ("agent", "debug", "调试"):
+            assert [r["id"] for r in manager.activity_page(source=source)["items"]] == ["exec"]
+        assert manager.activity_page(query="unknown-start")["items"][0]["status_group"] == "attention"
+        assert manager.activity_page(query="prior")["items"][0]["state"] == "superseded"
+        assert manager.activity_page(query="step")["items"][0]["session_id"] == "live"
+    finally:
+        manager.sessions.clear()
+
+
+async def test_full_filtered_history_identical_in_console_and_rpc_without_private_payloads(manager):
+    secret = "private-fixture-value"
+    for i in range(150):
+        manager.store.put({"id": f"resource-{i}", "kind": "exec", "target": "lab", "state": "succeeded",
+                           "source": "cli_or_rpc", "request_id": f"start-{i}", "command": secret,
+                           "created_by": {"kind": "agent", "id": "agent-B" if i else "agent-A",
+                                          "name": "调试", "token": secret}})
+    manager.store.put({"id": "legacy", "kind": "session", "source": "cli_or_rpc", "state": "closed"})
+    manager.store.put({"id": "upload", "kind": "transfer", "target": "lab", "state": "succeeded",
+                       "direction": "upload", "source": "developer_console", "local_path": secret})
+    manager.store.put({"id": "browser-submit", "kind": "console_file_request", "target": "lab", "state": "accepted",
+                       "request_id": "browser-request", "operation_id": "upload"})
+    filters = {"target": "lab", "source": "agent-A", "state": "finished", "limit": 1}
+    expected = await manager.dispatch("activity.page", filters)
+    assert expected["total"] == 1 and expected["items"][0]["request_id"] == "start-0"
+    assert secret not in json.dumps(expected)
+    assert manager.activity_page(source="agent-B", limit=2)["next_offset"] == 2
+    assert manager.activity_page(source="agent-B", offset=155)["total"] == 149
+    assert manager.activity_page(source="agent-B", offset=155)["items"] == []
+    assert manager.activity_page(source="unknown")["items"][0]["id"] == "legacy"
+    transfer = manager.activity_page(kind="transfer", query="browser-request")
+    assert transfer["total"] == 1 and transfer["items"][0]["id"] == "upload"
+    assert transfer["items"][0]["source"]["kind"] == "console"
+    assert secret not in json.dumps(transfer)
+    app = web.Application()
+    token = "local-test-" + "x" * 48
+    install_dashboard(app, manager, token, lambda: {})
+    async with TestClient(TestServer(app, host="127.0.0.1")) as client:
+        response = await client.get("/ui/api/activities", params=filters, headers={"Authorization": "Bearer " + token})
+        assert (await response.json())["result"] == expected
+    for invalid in ({"limit": True}, {"offset": -1}, {"kind": "' or 1=1"}, {"source": []}):
+        with pytest.raises(RemoteError) as err:
+            await manager.dispatch("activity.page", invalid)
+        assert err.value.code == "invalid_params"
+
+
+async def test_workflow_and_test_rows_use_the_original_run_and_bound_device_roles(manager):
+    run = {"id": "workflow-run", "workflow_id": "shared", "request_id": "launch",
+           "name": "打包上传", "state": "waiting", "created_at": 1, "updated_at": 2,
+           "bindings": {"one": "lab", "two": "board", "workspace": "/private/project"},
+           "target_bindings": {"one": {"target_generation": "lab-old"}, "two": {"target_generation": "board-current"}}}
+    test = {"id": "test-run", "request_id": "qa", "target": "board", "target_generation": "board-current",
+            "test": "smoke", "state": "completed", "verdict": "fail", "session_id": "session-used"}
+    with manager.store.db as db:
+        db.execute("INSERT INTO workflow_runs VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                   ("workflow-run", "shared", "launch", 1, "打包上传", "waiting", "", 1, 2, json.dumps(run), "{}"))
+        db.execute("INSERT INTO testing_runs VALUES (?,?,?,?,?)", ("test-run", "board", "qa", "", json.dumps(test)))
+    page = manager.activity_page(target="board", target_generation="board-current", state="attention")
+    assert page["total"] == 2 and "/private/project" not in json.dumps(page)
+    rows = {r["kind"]: r for r in page["items"]}
+    assert rows["workflow"]["id"] == "workflow-run" and rows["workflow"]["target"] == "board"
+    assert rows["test"]["session_id"] == "session-used"
+    assert manager.activity_page(target="lab", target_generation="board-current")["total"] == 0
+    assert manager.activity_page(query="打包上传")["total"] == 1

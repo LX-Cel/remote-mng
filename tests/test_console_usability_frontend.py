@@ -104,7 +104,7 @@ def test_compact_rows_prioritize_attention_preserve_focus_and_separate_debug_act
    target_generation:name+'-g',target_config_fingerprint:'cfg'}));
  configState.targets=items;
  const now=Date.now()/1000;
- const reports=items.map((item,i)=>({...item,monitor:{summary:{
+ const reports=items.map((item,i)=>({...item,activity:{commands:i===3?2:0,jobs:i===3?3:0,sessions:i===3?1:0,jobs_observed_at:i===3?now-5:null},monitor:{summary:{
    state:['never_connected','online','file_only','online'][i],enrolled:i>0,last_confirmed_at:i?now-12:null,
    state_label:['待首次连接','可连接','仅文件入口可连接','可连接'][i],primary_action:['test','terminal','file','terminal'][i],
    local_sessions:i===3?1:0,system_logins:i===3?0:null,needs_attention:false,alerts:i===3?[{metric:'cpu',percent:94}]:[]}}}));
@@ -114,7 +114,7 @@ def test_compact_rows_prioritize_attention_preserve_focus_and_separate_debug_act
  const row=name=>list.children.find(child=>child.dataset.deviceName===name);
  const line=name=>row(name).children[0];
  assert.equal(list.children[0],row('board'));
- assert(textTree(line('board')).includes('本工具终端1系统登录记录0 条'));
+ assert(textTree(line('board')).includes('执行中命令 2已知后台作业 3可接管终端 1系统登录记录0 条'));
  assert(textTree(line('board')).includes('CPU 94%'));
  assert(!textTree(line('working')).includes('CPU'));assert(!textTree(line('board')).includes('内存'));
  assert(textTree(line('file-box')).includes('仅文件入口可连接'));
@@ -129,9 +129,11 @@ def test_compact_rows_prioritize_attention_preserve_focus_and_separate_debug_act
  assert.equal(details,row('board').children[1]);assert.equal(document.activeElement,name);
  await document.emit('rmg:overview-unavailable',{});
  assert(textTree(line('board')).includes('确认已过期'));assert(!textTree(line('board')).includes('系统登录记录0 条'));
+ assert(textTree(line('board')).includes('执行中命令 —已知后台作业 —可接管终端 —'));
  await publish();assert(textTree(line('board')).includes('可连接'));
  reports[3].target_config_fingerprint='a-different-device';await publish();
  assert(textTree(line('board')).includes('状态待确认'));assert(!textTree(line('board')).includes('可连接'));
+ assert(textTree(line('board')).includes('执行中命令 —'));
  assert(!calls.some(call=>call.path.startsWith('targets/')));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)

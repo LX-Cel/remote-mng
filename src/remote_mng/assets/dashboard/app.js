@@ -400,8 +400,8 @@
       container.append(el("p", `显示 ${items.length} / ${total} 项`, "small"));
       container.append(button("查看全部设备", () => document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "devices"}))));
       container.append(button("查看待处理任务", () => {
-        $("task-state").value = "attention"; $("task-search").value = ""; groupPages.delete("attention");
-        document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "tasks"})); renderTasks(snapshot.tasks);
+        $("task-state").value = "attention"; $("task-search").value = ""; taskOffset = 0;
+        document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "tasks"})); loadTaskPage(0);
       }));
     }
   }
@@ -467,12 +467,6 @@
     }
   }
 
-  const taskMatches = (task, query, state) => {
-    const groups = {active: ["running", "pending", "dispatching", "submitted", "cancel_requested"], attention: ["failed", "unknown", "needs_attention", "uncertain", "interrupted"], completed: ["succeeded", "completed", "failed", "cancelled"]};
-    return (!query || [task.title, task.id, task.target].some((value) => String(value || "").toLowerCase().includes(query)))
-      && (state === "all" || (groups[state] || []).includes(task.state));
-  };
-
   async function selectTask(id) {
     const page = currentPage, generation = pageGeneration;
     if (selectedTask !== id) { clearTaskLog(); taskPage = ""; }
@@ -494,25 +488,60 @@
     return true;
   }
 
-  const groupPages = new Map();
-  function renderTasks(tasks) {
-    const query = ($("task-search")?.value || "").trim().toLowerCase();
-    const state = $("task-state")?.value || "all";
-    const group = snapshot?.[state + "_tasks"];
-    const page = group && groupPages.get(state);
-    if (group) tasks = page?.tasks || group;
-    const offset = page?.offset || 0, total = page?.total ?? snapshot?.counts?.[state + "_tasks"] ?? tasks.length;
-    if (!changed("tasks", [tasks, selectedTask, query, state, offset, total])) return;
+  let taskOffset = 0, taskSearchPage = null, taskSearchRequest = null;
+  function taskFilters() {
+    return {query: ($("task-search")?.value || "").trim(), state: $("task-state")?.value || "all"};
+  }
+
+  async function loadTaskPage(offset = taskOffset) {
+    if (!token) return;
+    const {query, state} = taskFilters();
+    const key = new URLSearchParams({query, state, offset: String(offset)}).toString();
+    if (taskSearchRequest?.key === key) return taskSearchRequest.promise;
+    taskOffset = offset;
+    const request = {key};
+    taskSearchRequest = request;
+    if (taskSearchPage?.key !== key) {
+      taskSearchPage = null;
+      $("tasks").replaceChildren(empty("正在搜索任务…"));
+      $("task-filter-count").textContent = "";
+      rendered.delete("tasks");
+    }
+    request.promise = (async () => {
+      try {
+        const signal = globalThis.AbortSignal?.timeout?.(12000);
+        const page = await api("tasks?" + key, "GET", {}, {}, false, signal);
+        if (taskSearchRequest !== request || !token) return;
+        if (!page.items.length && offset > 0 && offset >= page.total) {
+          return loadTaskPage(Math.max(0, Math.floor((page.total - 1) / page.limit) * page.limit));
+        }
+        taskSearchPage = {...page, key};
+        renderTasks();
+      } catch (error) {
+        if (taskSearchRequest !== request || !token) return;
+        taskSearchPage = null;
+        rendered.delete("tasks");
+        $("task-filter-count").textContent = "";
+        $("tasks").replaceChildren(empty("任务列表读取失败 · " + error.message), button("重新读取", () => loadTaskPage()));
+      } finally {
+        if (taskSearchRequest === request) taskSearchRequest = null;
+      }
+    })();
+    return request.promise;
+  }
+
+  function renderTasks(preview = []) {
+    const {query, state} = taskFilters();
+    if (!taskSearchPage && (currentPage === "tasks" || taskSearchRequest)) return;
+    const matches = taskSearchPage?.items || preview;
+    const offset = taskSearchPage?.offset || 0, total = taskSearchPage?.total ?? matches.length;
+    if (!changed("tasks", [matches, selectedTask, query, state, offset, total])) return;
     const container = $("tasks");
     container.replaceChildren();
-    const matches = tasks.filter((task) => taskMatches(task, query, state));
-    if ($("task-filter-count")) $("task-filter-count").textContent = query || state !== "all" ? `${matches.length} / ${tasks.length} 条` : `${tasks.length} 条记录`;
+    if ($("task-filter-count")) $("task-filter-count").textContent = total ? `${offset+1}–${offset+matches.length} / ${total} 条` : "0 条";
     if ($("task-clear-filters")) $("task-clear-filters").hidden = !query && state === "all";
-    if ($("task-list-scope")) $("task-list-scope").textContent = group ? "全部任务中的匹配项" : `最近 ${snapshot?.limits?.tasks || 100} 条内的任务`;
-    if (group && $("task-filter-count")) $("task-filter-count").textContent = `本页 ${matches.length} 条 · 共 ${total} 条`;
     if ($("task-selection-note")) $("task-selection-note").hidden = !selectedTask || matches.some((task) => task.id === selectedTask);
-    if (!tasks.length) container.append(empty("暂无任务。运行常用操作，或让 Agent 开始工作。"));
-    else if (!matches.length) container.append(empty("没有匹配的任务。试试其他关键词或清除筛选。"));
+    if (!matches.length) container.append(empty(query || state !== "all" ? "没有匹配的任务。试试其他关键词或清除筛选。" : "暂无任务。运行常用操作，或让 Agent 开始工作。"));
     for (const task of matches) {
       const row = button("", () => selectTask(task.id), "task-row" + (selectedTask === task.id ? " selected" : ""));
       row.setAttribute("aria-pressed", String(selectedTask === task.id));
@@ -522,18 +551,8 @@
       row.append(el("p", stamp(task.updated_at || task.created_at), "small"));
       container.append(row);
     }
-    if (group) {
-      const move = async next => {
-        try {
-          const result = await api("task-groups/" + state + "?offset=" + next);
-          if (!token || $("task-state").value !== state) return;
-          if (next && result.tasks.length) groupPages.set(state, result); else groupPages.delete(state);
-          renderTasks(snapshot.tasks);
-        } catch (error) { notice(error.message, "error"); }
-      };
-      if (offset) container.append(button("上一页任务", () => move(Math.max(0, offset - 100))));
-      if (offset + tasks.length < total) container.append(button("下一页任务", () => move(offset + tasks.length)));
-    }
+    if (offset) container.append(button("上一页任务", () => loadTaskPage(Math.max(0, offset - taskSearchPage.limit))));
+    if (taskSearchPage?.next_offset != null) container.append(button("下一页任务", () => loadTaskPage(taskSearchPage.next_offset)));
   }
 
   function renderRecentTasks(tasks) {
@@ -745,7 +764,7 @@
       $("server-version").textContent = "v" + (snapshot.server.version || "—");
       $("last-update").textContent = "刷新于 " + new Date().toLocaleTimeString("zh-CN", {hour12: false});
       $("count-targets").textContent = snapshot.targets.length;
-      $("count-running").textContent = snapshot.counts?.active_tasks ?? snapshot.tasks.filter((task) => taskMatches(task, "", "active")).length;
+      $("count-running").textContent = snapshot.counts?.active_tasks ?? snapshot.tasks.filter((task) => task.state === "running").length;
       $("count-attention").textContent = snapshot.counts?.attention ?? (snapshot.attention || []).length;
       $("count-sessions").textContent = snapshot.counts?.active_sessions ?? snapshot.sessions.filter((session) => session.state === "open").length;
       $("activity-scope").textContent = `操作 ${Math.min(30, snapshot.operations.length)} / ${snapshot.counts?.operations_total ?? snapshot.operations.length} · 会话 ${Math.min(30, snapshot.sessions.length)} / ${snapshot.counts?.sessions_total ?? snapshot.sessions.length}`;
@@ -758,7 +777,7 @@
       renderActivities(snapshot.operations, "operations", "operation");
       renderActivities(snapshot.sessions, "sessions", "session");
       if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview", {detail: snapshot}));
-      if (currentPage === "tasks") await refreshTask();
+      if (currentPage === "tasks") await Promise.all([refreshTask(), loadTaskPage()]);
       if (currentPage === "settings" || acceptedUpdate) await refreshUpdates();
     } catch (error) {
       if (!received && typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview-unavailable", {detail: {}}));
@@ -873,10 +892,10 @@
   const resetTaskFilters = () => {
     if ($("task-search")) $("task-search").value = "";
     if ($("task-state")) $("task-state").value = "all";
-    if (snapshot) renderTasks(snapshot.tasks);
+    return loadTaskPage(0);
   };
-  $("task-search")?.addEventListener("input", () => { if (snapshot) renderTasks(snapshot.tasks); });
-  $("task-state")?.addEventListener("change", () => { if (snapshot) renderTasks(snapshot.tasks); });
+  $("task-search")?.addEventListener("input", () => loadTaskPage(0));
+  $("task-state")?.addEventListener("change", () => loadTaskPage(0));
   $("task-clear-filters")?.addEventListener("click", resetTaskFilters);
   $("refresh-workspace")?.addEventListener("click", async () => {
     const refresh = $("refresh-workspace");
@@ -887,7 +906,7 @@
   for (const metric of document.querySelectorAll?.("[data-task-filter]") || []) {
     metric.addEventListener("click", () => {
       $("task-search").value = ""; $("task-state").value = metric.dataset.taskFilter;
-      if (snapshot) renderTasks(snapshot.tasks);
+      return loadTaskPage(0);
     });
   }
   for (const metric of document.querySelectorAll?.("[data-overview-attention]") || []) {
@@ -916,6 +935,7 @@
       if (noticeKind === "success" && noticePage !== nextPage) notice();
     }
     currentPage = nextPage;
+    if (nextPage === "tasks") loadTaskPage();
     if (token && !document.hidden && nextPage === "settings") refreshUpdates();
     const names = {files: "文件", overview: "概览", devices: "设备", tasks: "任务", sessions: "终端", testing: "测试", operations: "常用操作", settings: "设置"};
     if ($("breadcrumb-current")) $("breadcrumb-current").textContent = names[currentPage] || "概览";

@@ -14,6 +14,7 @@ import time
 from typing import NamedTuple
 
 from .errors import RemoteError
+from .session_identity import request_actor
 from .session_shell import frame_command
 
 _TOOL_PROBES = {"mdbctl": "mdbctl help", "ipmitool": "ipmitool -V"}
@@ -146,6 +147,7 @@ class SessionPreparation:
                 raise RemoteError("shell_not_ready", "Confirm the original POSIX Shell before preparing tools",
                                   {"business_input": "not_sent", "session_id": sid})
             record = manager.store.put({"id": op, "kind": "session_prepare", "session_id": sid, "target": original["target"],
+                "created_by": session.redactor.structured(request_actor()),
                 "request_id": rid, "binding": binding, "control_changed_at": original.get("control_changed_at"),
                 "input_generation": original.get("input_generation", 0),
                 "state": "pending", "phase": "queued", "profile_load": "not_needed",

@@ -117,7 +117,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
             counted = request.path.startswith("/ui/api/") and not (
                 request.path == "/ui/api/update" or request.path.startswith("/ui/api/update/"))
             observing = request.method == "GET" and (request.path in {
-                "/ui/api/overview", "/ui/api/admin", "/ui/api/sessions", "/ui/api/logs"}
+                "/ui/api/overview", "/ui/api/admin", "/ui/api/sessions", "/ui/api/logs", "/ui/api/activities"}
                 or request.path.startswith("/ui/api/sessions/"))
             if counted and not observing and getattr(manager, "maintenance", False):
                 shutdown = getattr(manager, "update_shutdown", None)
@@ -158,7 +158,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
     assets = {name: "application/javascript" for name in (
         "app.js", "settings-draft.js", "console.js", "terminal-text.js", "testing.js", "workflows.js",
         "workflow-editor.js", "workflow-editor-checklist.js", "files.js", "monitor.js", "environment.js",
-        "inspections.js", "device-list.js",
+        "inspections.js", "device-list.js", "device-activities.js",
     )}
     assets.update({"index.html": "text/html", "style.css": "text/css", "workflow-checklist.css": "text/css"})
 
@@ -187,7 +187,9 @@ def install_dashboard(app, manager, ui_token, status_provider):
         bindings = [(t["name"], t["target_generation"], t["target_config_fingerprint"])
                     for t in visible_targets if t.get("target_generation")]
         checks = manager.store.latest_target_checks(bindings, compact=True)
+        activity = manager.device_activity_counts(bindings)
         for target in visible_targets:
+            target["activity"] = activity.get((target["name"], target.get("target_generation")))
             target["inspection"] = checks.get((target["name"], "target_inspection"))
             target["storage"] = checks.get((target["name"], "storage_health"))
             target["details_available"] = bool(target["inspection"] or target["storage"])
@@ -231,6 +233,13 @@ def install_dashboard(app, manager, ui_token, status_provider):
                 target["inspection"] = _public_target_report(original["inspection"])
         return web.json_response({"ok": True, "result": public},
                                  dumps=lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+
+    async def task_page(request):
+        if set(request.query) - {"query", "state", "offset", "limit"}:
+            raise RemoteError("invalid_params", "Unsupported task search parameter")
+        return result(manager.taskbook.page(query=request.query.get("query", ""), state=request.query.get("state", "all"),
+                                            offset=_number(request.query, "offset", 0, 0, 2**53-1),
+                                            limit=_number(request.query, "limit", 50, 1, 200)))
 
     async def task(request):
         if set(request.query) - {"offset", "limit", "step_id"}:
@@ -400,6 +409,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
     app.router.add_post("/ui/api/update/start", update_start)
     app.router.add_post("/ui/api/update/rollback", update_rollback)
     app.router.add_post("/ui/api/update/recover", update_recover)
+    app.router.add_get("/ui/api/tasks", task_page)
     app.router.add_get("/ui/api/tasks/{id}", task)
     app.router.add_post("/ui/api/tasks/{id}/{action:refresh|cancel}", task_action)
     app.router.add_post("/ui/api/targets/{name}/check", check)

@@ -325,7 +325,8 @@ class StepExecutor:
                 argv = ["/bin/sh", "-c", command]
         rid = record["resource"]["request_id"]
         self.manager.store.put(
-            {"id": rid, "kind": "workflow_local", "state": "running", "run_id": self.run["id"]}
+            {"id": rid, "kind": "workflow_local", "state": "running", "run_id": self.run["id"],
+             "request_id": rid, "created_by": self.run.get("created_by")}
         )
         self._mark(record, operation_id=rid)
         secrets = []

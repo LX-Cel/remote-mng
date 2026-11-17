@@ -13,6 +13,8 @@ from filelock import FileLock
 
 from .config import home_path
 from .errors import RemoteError
+from . import request_journal
+from .session_identity import cli_source, session_source
 from . import __version__
 from .runtime import command_prefix, subprocess_environment, process_context
 
@@ -42,6 +44,7 @@ class Client:
         self.autostart = autostart
         self.runtime = runtime_dir(self.home)
         self.info_path = self.runtime / "server.json"
+        self.caller = None
 
     def info(self):
         try:
@@ -57,17 +60,21 @@ class Client:
             async with aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=timeout)) as client:
                 async with client.post(f"http://127.0.0.1:{info['port']}/rpc",
                                        headers={"Authorization": f"Bearer {info['token']}"},
-                                       json={"method": method, "params": params or {}}) as response:
+                                       json={"method": method, "params": params or {},
+                                             **({"caller": self.caller} if self.caller else {})}) as response:
                     if response.status != 200:
                         raise RemoteError("daemon_rejected", f"Local daemon returned HTTP {response.status}")
                     payload = await response.json()
-        except (aiohttp.ClientError, TimeoutError, OSError) as exc:
+        except (aiohttp.ClientError, TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise RemoteError("daemon_unreachable", "Cannot reach the local daemon",
                               {"outcome": "unknown", "advice": "Query existing operation/job IDs before repeating a mutation"}) from exc
-        if not payload.get("ok"):
-            err = payload.get("error", {})
+        if isinstance(payload, dict) and payload.get("ok") is True and "result" in payload:
+            return payload["result"]
+        if isinstance(payload, dict) and payload.get("ok") is False and isinstance(payload.get("error"), dict):
+            err = payload["error"]
             raise RemoteError(err.get("code", "daemon_error"), err.get("message", "Local daemon error"), err.get("details"))
-        return payload["result"]
+        raise RemoteError("daemon_receipt_unreadable", "The manager response did not confirm the request",
+                          {"outcome": "unknown"})
 
     async def healthy(self, info):
         if not info:
@@ -140,6 +147,28 @@ class Client:
             raise RemoteError("update_in_progress", "An update owns daemon startup. Query rmg update status; do not repeat remote commands.", {"update_id": update_id})
 
     async def call(self, method, params=None):
+        if method == "operation.requests":
+            return await asyncio.to_thread(request_journal.list_requests, self.runtime, self.caller or cli_source(), **(params or {}))
+        if self.caller and method in request_journal.STARTS:
+            params = dict(params or {})
+            actor = session_source(params.get("source") or self.caller)
+            request_id = await asyncio.to_thread(request_journal.reserve, self.runtime, method, params, actor)
+            params["request_id"] = request_id
+            try:
+                return await self._call(method, params)
+            except RemoteError as exc:
+                raise RemoteError(exc.code, exc.message,
+                                  {**exc.details, "request_id": request_id, "created_by": actor}) from exc
+        try:
+            return await self._call(method, params)
+        except RemoteError as exc:
+            if self.caller and method == "operation.request.get" and exc.code == "not_found":
+                record = await asyncio.to_thread(request_journal.unconfirmed, self.runtime, params["request_id"])
+                if record is not None:
+                    return record
+            raise
+
+    async def _call(self, method, params):
         info = await self.ensure()
         if method not in {"server.status", "server.stop"} and info.get("version") and info["version"] != __version__:
             raise RemoteError("daemon_version_mismatch", "The running daemon and installed CLI use different versions",

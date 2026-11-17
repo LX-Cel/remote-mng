@@ -19,8 +19,8 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --help
 
 - **“帮我做成工作流”“保存下来以后用”或修改已有工作流**。先读[编写和保存工作流](references/workflows.md)，从用户授权访问的项目核对命令和脚本。保存后回读并报告名称、步骤和编号。保存本身不需要连接设备或启动运行。
 - **已有工作流或运行编号**：读[共享工作流](references/workflows.md)。按原工作流或运行编号查找，和控制台共用定义、绑定及记录。
-- **续办已命名的任务**：第一条业务查询是 `--json task get TASK_ID --refresh`；不知道 ID 才用 `task list`。先读 [个人任务与控制台](references/tasks.md)，根据原步骤和结果确定还缺什么，再检查目标或提交新动作。已有部署成功就复用；不能因为进入新的对话或测试阶段从头部署。
-- **查询已有操作、作业或测试**：直接按原 ID 查询对应记录；不创建替代任务。
+- **续办已命名的任务**：第一条业务查询是 `--json task get TASK_ID --refresh`；不知道 ID 时用 `task search --query 关键词` 检索全部任务。先读 [个人任务与控制台](references/tasks.md)，根据原步骤和结果确定还缺什么，再检查目标或提交新动作。已有部署成功就复用；不能因为进入新的对话或测试阶段从头部署。
+- **查询已有操作、作业或测试**：用原 ID 查询对应记录。若只知道设备、来源或状态，用 `activity list --target 设备 --source 客户端编号 --state active` 找到原操作，可省略未知的筛选项。
 - **新工作**：用 `--json target list` 找到目标，再加载对应参考。更新工具走更新参考，无须连接设备。
 
 首次接入或升级先运行 `doctor --json`。只核对登录用 `target check TARGET --json`，部署或传包前用 `target inspect TARGET --json` 检查所需能力。逐项查看完整诊断时用 `target inspect-start` 和 `target inspect-get`，详见[连接与修复](references/recovery.md)。普通 Shell 命令通过实际会话连接取得诊断。缺少 helper 不影响普通终端，不要未经任务需要就安装。参数可从 `schema --json` 和各命令的 `--help` 获取。
@@ -58,6 +58,8 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --help
 这个文件位于托管 Skill 之外，安装、更新和卸载均保留其内容。需要新增个人约定时修改该文件，不直接修改 `SKILL.md`、包装脚本或 `references`；原有托管目录中的用户修改仍会被保护，不自动搬移或覆盖。
 
 ## 执行约定
+
+每个 Agent 对话沿用一个来源编号。宿主提供对话编号时工具自动识别，也可给每次调用传同一个 `--client-id` 或 `RMG_CLIENT_ID`。同一对话并行启动相似操作时，先为各次意图分别选定 `--request-id`。直接启动命令、传输、作业或终端时，工具会在派发前保存请求编号。回执丢失后用 `operation requests --client-id CLIENT --target TARGET --json` 找回该来源的编号，再用 `operation request-get REQUEST_ID --json` 读取原记录。多条相似记录通过已保存的编号核对；不能确定对应关系时保留未知。
 
 1. 复用用户指定或项目已明确的目标；没有配置时，集中取得缺失的主机、端口、认证引用、路径与执行规则，不猜服务器或部署命令。已有工作流中的本地构建步骤使用绑定目录的工具链。单独部署已有产物时，沿用用户明确的构建方式。
 2. 常规调用加 `--json`，同时检查 JSON 和 CLI 退出状态。可复用操作用 `workflow save` 保存，已启动的工作流用原运行编号查询和交接。需要跟踪的一次性多步骤工作创建或复用 `task`，行动使用 `--task` 和稳定的 `--step-id`；已完成的步骤不能换成独立 `exec`、新 task/step/job ID 再做一遍。短命令用 `exec`；受管 TI 使用 `test`，保留稳定请求 ID 与返回任务 ID；其他交互用 `session step --request-id ... --expect ...`；需要跨断线跟踪的非交互任务用 `job`。测试任务使用自身的档案，不套用 `--task/--step-id`。

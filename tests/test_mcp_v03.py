@@ -7,6 +7,9 @@ from test_cli_mcp import fake_client  # noqa: F401
 
 
 @pytest.mark.parametrize("tool,arguments,method,expected", [
+    ("activity_list", {"target": "lab", "source": "qa", "state": "active"}, "activity.page",
+     {"target": "lab", "target_generation": "", "source": "qa", "kind": "", "state": "active",
+      "query": "", "offset": 0, "limit": 25}),
     ("target_environment", {"target": "board"}, "target.environment", {"target": "board"}),
     ("target_inspect", {"target": "board"}, "target.inspect", {"target": "board", "directory": None}),
     ("target_check", {"target": "board"}, "target.check", {"target": "board"}),

@@ -14,6 +14,7 @@ import uuid
 
 from aiohttp import web
 
+from .activity import FILTERS as ACTIVITY_FILTERS
 from .dashboard import _name, _number, _public, _public_target_report, _resolve
 from .errors import RemoteError
 
@@ -314,6 +315,13 @@ def install_console_api(app, manager):
         method = "job.storage.install" if installing else "job.storage"
         return response(await perform(method, request, params, lambda: manager.dispatch(method, params)))
 
+    async def activities(request):
+        if set(request.query) - {*ACTIVITY_FILTERS, "offset", "limit"}:
+            raise RemoteError("invalid_params", "Unsupported activity search parameter")
+        filters = {key: request.query[key] for key in ACTIVITY_FILTERS if key in request.query}
+        return response(manager.activity_page(**filters, offset=_number(request.query, "offset", 0, 0, 2**53 - 1),
+                        limit=_number(request.query, "limit", 25, 1, 100)))
+
     async def session_page(request):
         if set(request.query) - {"query", "offset", "limit"}:
             raise RemoteError("invalid_params", "Unsupported session list parameter")
@@ -596,6 +604,7 @@ def install_console_api(app, manager):
     app.router.add_post("/ui/api/targets/{name}/helper/storage", helper_storage)
     app.router.add_post("/ui/api/targets/{name}/helper/storage/{action:install}", helper_storage)
     app.router.add_get("/ui/api/sessions", session_page)
+    app.router.add_get("/ui/api/activities", activities)
     app.router.add_get("/ui/api/sessions/{id}", session_get)
     app.router.add_get("/ui/api/sessions/open/requests/{request_id}", open_receipt)
     app.router.add_get("/ui/api/sessions/open/receipts/{locator}", open_receipt)

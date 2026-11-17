@@ -15,6 +15,7 @@ import shlex
 import time
 
 from .errors import RemoteError
+from .session_identity import request_actor
 
 
 PROTOCOL = "posix-framed-v1"
@@ -213,6 +214,7 @@ class ShellCommands:
                 session.redactor.add(shlex.quote(command))
             record = manager.store.put({
                 "id": operation_id, "kind": "session_exec", "session_id": id, "target": current["target"],
+                "created_by": session.redactor.structured(request_actor()),
                 "request_id": request_id, "request_fingerprint": fingerprint, "protocol": PROTOCOL,
                 "command": "[REDACTED]" if sensitive else session.redactor.clean(command),
                 "sensitive": sensitive, "nonce": nonce, "state": "pending", "phase": "queued",

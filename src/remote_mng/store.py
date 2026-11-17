@@ -29,6 +29,10 @@ class Store:
         ) WHERE kind='job_reference'""")
         self.db.execute("""CREATE INDEX IF NOT EXISTS records_session_state
             ON records(json_extract(data,'$.state')) WHERE kind='session'""")
+        self.db.execute("""CREATE INDEX IF NOT EXISTS records_observed_job ON records(
+            json_extract(data,'$.target_generation'),json_extract(data,'$.target'),json_extract(data,'$.job_id'),
+            json_extract(data,'$.observed_at') DESC,json_extract(data,'$.created_at'),id)
+            WHERE kind='job_reference' AND json_extract(data,'$.observed_at') IS NOT NULL""")
         self.db.execute("""CREATE INDEX IF NOT EXISTS records_check_kind_binding ON records(
             kind, json_extract(data,'$.target'), json_extract(data,'$.target_generation'), json_extract(data,'$.target_config_fingerprint')
         ) WHERE kind IN ('target_inspection','storage_health')""")

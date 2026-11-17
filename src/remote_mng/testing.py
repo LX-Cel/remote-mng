@@ -21,6 +21,7 @@ import regex
 from .config import atomic_json
 from .errors import RemoteError
 from .rpc_dispatch import call_handler
+from .session_identity import caller_scope, request_actor, session_source
 from .testing_models import (DEFAULT_SETTINGS, fingerprint, is_loopback, parameter_values,
                              render_command, validate_config, validate_definition)
 from .testing_evidence import Archive, Normalizer, ResultParser, replay
@@ -546,7 +547,7 @@ class Testing:
             raise RemoteError("test_queue_full", "The pending test queue is full")
         definition = validate_definition(doc["definitions"][test])
         id = uuid.uuid4().hex
-        run = {"id": id, "target": target, "test": test, "request_id": request_id,
+        run = {"id": id, "target": target, "test": test, "request_id": request_id, "created_by": request_actor(),
                "parameters": preview["parameters"], "definition": definition,
                "definition_version": preview["definition_version"], "parser_version": definition["parser_version"],
                "validation": definition["validation"], "profile_snapshot": self.manager.config.profile(doc["devices"][target]["profile"]),
@@ -582,7 +583,8 @@ class Testing:
                 continue
             if run.get("log_incomplete"):
                 continue
-            task = self.manager.launch(self._execute(run["id"]))
+            with caller_scope(run.get("created_by") or session_source()):
+                task = self.manager.launch(self._execute(run["id"]))
             self.workers[run["id"]] = task
             def done(completed, id=run["id"]):
                 self.workers.pop(id, None)

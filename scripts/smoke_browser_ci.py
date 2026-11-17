@@ -40,6 +40,10 @@ def seed_readonly_history(home):
         with db:
             for i in range(101):
                 key = f"{i:03d}"
+                task_id = "history-task-" + key
+                task = {"id": task_id, "target": "historical-fixture", "title": "历史编译 " + key,
+                        "created_at": 1700000000 + i, "sealed": False}
+                db.execute("INSERT INTO taskbook_tasks VALUES (?,?)", (task_id, json.dumps(task)))
                 file_id = "history-file-" + key
                 entry = {"id": file_id, "kind": "transfer", "state": "succeeded", "created_at": 1700000000 + i,
                          "direction": "upload", "target": "historical-fixture", "remote_path": "/tmp/" + key}

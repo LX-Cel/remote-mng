@@ -153,6 +153,15 @@ async function testHistoryAndFocus(page) {
   });
   for (const width of [1440, 390]) {
     await page.setViewportSize({width, height: 900});
+    await navigate(page, "tasks");
+    await page.locator("#task-state").selectOption("active");
+    await page.locator("#task-search").fill("历史编译");
+    await page.locator("#tasks").getByRole("button", {name: "下一页任务"}).click();
+    await page.locator("#task-filter-count", {hasText: "51–100 / 101"}).waitFor();
+    await page.locator("#task-search").fill("HISTORY-TASK-000");
+    await page.locator("#tasks").getByRole("button", {name: /历史编译 000/}).click();
+    await page.locator("#task-title", {hasText: "历史编译 000"}).waitFor();
+    await page.locator("#task-filter-count", {hasText: "1–1 / 1"}).waitFor();
     await navigate(page, "files");
     const search = page.locator("#files-history-search");
     await search.fill("");

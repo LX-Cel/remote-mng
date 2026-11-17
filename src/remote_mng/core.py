@@ -11,24 +11,21 @@ import secrets
 import shlex
 import time
 import uuid
-from contextvars import ContextVar
 from contextlib import AsyncExitStack, contextmanager
 from functools import wraps
 
 import regex
 
+from . import activity
 from .config import Config
 from .errors import RemoteError, business_input_not_sent, definite_rejection
 from .redact import Redactor, target_secrets
 from .rpc_dispatch import call_handler, remember_operation
 from .start_requests import get_start_request, start_intent
-from .session_identity import session_source
+from .session_identity import REQUEST_SOURCE, request_actor, session_source
 from .store import Store
 from .target_lifecycle import checked_binding
 from . import transports
-
-
-REQUEST_SOURCE = ContextVar("remote_mng_request_source", default="cli_or_rpc")
 
 
 def track_remote(method, activity="read", argument="target"):
@@ -229,7 +226,7 @@ class Manager:
             "target.environment": self.target_environment,
             "target.environment.set": self.target_environment_set,
             "target.snapshot": self.config.snapshot, "target.patch": self.config.patch,
-            "task.create": self.taskbook.create, "task.list": self.taskbook.list,
+            "task.create": self.taskbook.create, "task.list": self.taskbook.list, "task.page": self.taskbook.page,
             "task.get": self.taskbook.get, "task.invoke": self.taskbook.invoke,
             "task.seal": self.taskbook.seal, "task.cancel": self.taskbook.cancel,
             "profile.list": lambda: self.config.read().get("profiles", {}),
@@ -237,7 +234,7 @@ class Manager:
             "operation.request.get": self.operation_request_get,
             "operation.list": self.operation_list, "operation.logs": self.store.read,
             "session.open": self.session_open, "session.list": self.session_list,
-            "session.page": self.session_page,
+            "activity.page": self.activity_page, "session.page": self.session_page,
             "session.get": self.session_get, "session.read": self.session_read,
             "session.write": self.session_write, "session.wait": self.session_wait,
             "session.claim": self.session_claim, "session.release": self.session_release,
@@ -336,6 +333,9 @@ class Manager:
     def operation_list(self):
         return self.store.operation_records()
 
+    activity_page = activity.activity_page
+    device_activity_counts = activity.device_counts
+
     def operation_request_get(self, request_id):
         return get_start_request(self.store, request_id)
 
@@ -344,7 +344,8 @@ class Manager:
         self.lifecycle.current(target)
         revision = self.config._revision(self.config.read())
         record = self.store.put({"id": id, "kind": kind, "target": target, "state": "running",
-                                 "config_revision": revision, "source": REQUEST_SOURCE.get(), **meta})
+                                 "config_revision": revision, "source": REQUEST_SOURCE.get(),
+                                 "created_by": request_actor(), **meta})
         remember_operation(record)
         return record
 
@@ -447,11 +448,11 @@ class Manager:
     @track_remote("session.open", "mutation")
     async def session_open(self, target, command=None, profile=None, controller="agent", lease_seconds=None, request_id=None, source=None,
                            expected_target_generation=None, expected_target_config_fingerprint=None):
-        identity = session_source(source, controller=controller)
+        identity = request_actor(source, controller=controller)
         parameters = [command, profile, controller, lease_seconds]
         if expected_target_generation is not None or expected_target_config_fingerprint is not None:
             parameters.extend([expected_target_generation, expected_target_config_fingerprint])
-        intent, previous = start_intent(self, "session", target, request_id, parameters)
+        intent, previous = start_intent(self, "session", target, request_id, parameters, actor=identity)
         if previous is not None:
             return previous
         try:
@@ -914,6 +915,7 @@ class Manager:
                 session.redactor.add(data)
             record = self.store.put({
                 "id": operation_id, "kind": "session_step", "session_id": id,
+                "created_by": session.redactor.structured(request_actor()),
                 "target": session_record["target"], "request_id": request_id,
                 "request_fingerprint": fingerprint, "state": "pending", "phase": "queued",
                 "input": "[REDACTED]" if sensitive else session.redactor.clean(data),
@@ -1019,7 +1021,7 @@ class Manager:
         return float(lease_seconds)
 
     async def session_claim(self, id, force=False, controller="agent", lease_seconds=None, source=None):
-        identity = session_source(source, controller=controller)
+        identity = request_actor(source, controller=controller)
         if not isinstance(force, bool):
             raise RemoteError("invalid_params", "force must be a boolean")
         developer = self._validate_controller(controller)
@@ -1388,12 +1390,17 @@ class Manager:
         return {"target": target, **await self.jobs(target).cleanup(job_ids, apply, expected_plan)}
 
     @track_remote("job.start", "mutation")
-    async def job_start(self, target, command, cwd=None, env=None, job_id=None):
+    async def job_start(self, target, command, cwd=None, env=None, job_id=None, request_id=None):
+        intent, previous = start_intent(self, "job_reference", target, request_id, [command, cwd, env or {}, job_id])
+        if previous is not None:
+            return {**previous.get("result", {}), "target": target, "job_id": previous["job_id"],
+                    "state": previous["state"], "operation_id": previous["id"],
+                    "request_id": request_id, "duplicate": True}
         self.testing.guard_target(target, "job.start")
         client = self.jobs(target)
-        job_id = job_id or uuid.uuid4().hex
+        job_id = job_id or intent.get("id") or uuid.uuid4().hex
         self.lifecycle.require_job(target, job_id)
-        ref = self.new_operation("job_reference", target, job_id=job_id)
+        ref = self.new_operation("job_reference", target, job_id=job_id, **intent)
         try:
             result = await client.start(command, cwd=cwd, env=env, job_id=job_id)
         except Exception as exc:
@@ -1407,7 +1414,8 @@ class Manager:
                                "advice": details.get("advice") or details.get("recovery") or
                                ("Inspect the rejected submission" if rejected else "Query this job ID before deciding whether to submit again")}) from exc
         self.store.update(ref["id"], state=result.get("state", "unknown"), result=result, observed_at=time.time())
-        return {"target": target, "operation_id": ref["id"], **result}
+        return {"target": target, "operation_id": ref["id"], **result,
+                **({"request_id": request_id} if request_id is not None else {})}
 
     @track_remote("job.status")
     async def job_status(self, target, job_id):
@@ -1417,7 +1425,7 @@ class Manager:
         observable = [r for r in references if not definite_rejection(r.get("error", {}))]
         if references and not observable:
             # The remote ID exists independently of the rejected attempt.
-            observable.append(self.new_operation("job_reference", target, job_id=job_id))
+            observable.append(self.new_operation("job_reference", target, job_id=job_id, created_by=session_source()))
         with self.store.db:
             observed_at = time.time()
             for record in observable:

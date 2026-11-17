@@ -27,17 +27,16 @@ FIELDS = {
 
 class Workflows:
     def __init__(self, manager):
+        from .workflow_runner import WorkflowRunner
         self.manager = manager
+        # Activity discovery can be the first request after a restart. Reconcile
+        # interrupted runs before serving any read-only view of their state.
+        self.runner = WorkflowRunner(manager)
 
     @cached_property
     def library(self):
         from .workflow_library import WorkflowLibrary
         return WorkflowLibrary(self.manager.config.home)
-
-    @cached_property
-    def runner(self):
-        from .workflow_runner import WorkflowRunner
-        return WorkflowRunner(self.manager)
 
     def update_blockers(self):
         return self.runner.update_blockers()
@@ -46,8 +45,7 @@ class Workflows:
         return self.runner.target_blockers(name, generation)
 
     async def close(self):
-        if "runner" in self.__dict__:
-            await self.runner.close()
+        await self.runner.close()
 
     async def call(self, action, params):
         if action not in FIELDS:

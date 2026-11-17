@@ -1,29 +1,30 @@
-"""A caller-selected ID identifies one durable command, transfer or terminal opening."""
+"""A caller-selected ID identifies one direct command, transfer, job or terminal opening."""
 import hashlib
 import json
 import re
 
 from .errors import RemoteError
+from .session_identity import request_actor
 
 
-def _resource_id(request_id):
+def start_resource_id(request_id):
     if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", request_id):
         raise RemoteError("invalid_request_id", "Use 1 to 128 ASCII characters for a start request ID")
     return hashlib.sha256(("direct-start\0" + request_id).encode()).hexdigest()[:32]
 
 
 def get_start_request(store, request_id):
-    record = store.get(_resource_id(request_id))
-    if record.get("request_id") != request_id or record["kind"] not in {"exec", "transfer", "session"}:
+    record = store.get(start_resource_id(request_id))
+    if record.get("request_id") != request_id or record["kind"] not in {"exec", "transfer", "session", "job_reference"}:
         raise RemoteError("not_found", "No start request with this ID")
     return record
 
 
-def start_intent(manager, kind, target, request_id, params):
+def start_intent(manager, kind, target, request_id, params, *, actor=None):
     """Check duplicates before any dispatch. New records are committed before yielding."""
     if request_id is None:
         return {}, None
-    resource = _resource_id(request_id)
+    resource = start_resource_id(request_id)
     try:
         encoded = json.dumps(params, sort_keys=True, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError, RecursionError) as exc:
@@ -36,7 +37,10 @@ def start_intent(manager, kind, target, request_id, params):
         if exc.code != "not_found":
             raise
         return {"id": resource, "request_id": request_id, "start_parameters_hash": digest}, None
-    if (old.get("request_id"), old["kind"], old.get("target"), old.get("start_parameters_hash")) != (
+    owner = old.get("created_by") or {}
+    actor = actor or request_actor()
+    different_agent = (owner.get("kind") == actor["kind"] == "agent" and owner.get("id") != actor["id"])
+    if different_agent or (old.get("request_id"), old["kind"], old.get("target"), old.get("start_parameters_hash")) != (
             request_id, kind, target, digest):
         raise RemoteError("request_conflict", "This request ID already identifies another start",
                           {"operation_id": old["id"], "request_id": request_id, "business_input": "not_sent"})

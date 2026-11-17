@@ -40,6 +40,8 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--task", default=argparse.SUPPRESS, help="Record this action in an existing personal task")
     parser.add_argument("--step-id", default=argparse.SUPPRESS, help="Stable request id within the task; reuse it after an uncertain response")
     parser.add_argument("--label", default=argparse.SUPPRESS, help="Short label for the tracked task step")
+    parser.add_argument("--client-id", default=argparse.SUPPRESS, help="Stable Agent conversation ID; defaults to RMG_CLIENT_ID")
+    parser.add_argument("--client-name", default=argparse.SUPPRESS, help="Agent display name; defaults to RMG_CLIENT_NAME")
 
 
 class ArgumentErrorParser(argparse.ArgumentParser):
@@ -157,7 +159,7 @@ def _test_commands(groups: Any) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = ArgumentErrorParser(prog="rmg", description="Remote sessions, transfers and durable jobs for agents. Use --json for structured results.")
     _common(parser)
-    parser.set_defaults(home=None, json=False, task=None, step_id=None, label=None)
+    parser.set_defaults(home=None, json=False, task=None, step_id=None, label=None, client_id=None, client_name=None)
     parser.add_argument("--version", action="version", version=f"remote-mng {__version__}")
     groups = parser.add_subparsers(dest="group", required=True)
     storage = _sub(groups, "storage", "Inspect local disk usage and preview cleanup of completed operation logs")
@@ -281,6 +283,11 @@ def build_parser() -> argparse.ArgumentParser:
     create.add_argument("--plan-file", help="Optional proposed step list as JSON; displayed in the console, never auto-executed")
     listed = _sub(tasks, "list", "List recent personal tasks without remote polling")
     listed.add_argument("--limit", type=int, default=100)
+    search = _sub(tasks, "search", "Search all local tasks before paging")
+    search.add_argument("--query", default="", help="Text in a title, task ID or target")
+    search.add_argument("--state", choices=("all", "active", "attention", "completed"), default="all")
+    search.add_argument("--limit", type=int, default=50)
+    search.add_argument("--offset", type=int, default=0)
     for action in ("get", "seal", "cancel", "invoke"):
         item = _sub(tasks, action, {"get": "Read task progress and evidence", "seal": "Finish submitting steps; derive completion from actual evidence",
                                    "cancel": "Request cancellation of this task's durable jobs", "invoke": "Execute one tracked action from a JSON parameter file"}[action])
@@ -397,11 +404,27 @@ def build_parser() -> argparse.ArgumentParser:
     execute.add_argument("--timeout", type=float, help="Execution observation timeout in seconds")
     _wait_option(execute)
 
+    activity = _sub(groups, "activity", "Find shared operations by device, source or state")
+    listing = _sub(activity.add_subparsers(dest="action", required=True), "list", "Search local records before paging")
+    listing.add_argument("--target", help="Device alias, including its retained history")
+    listing.add_argument("--target-generation", help="Limit results to this exact device identity")
+    listing.add_argument("--source", help="Exact source kind, client ID or display name")
+    listing.add_argument("--state", help="active, attention, finished or an exact recorded state")
+    listing.add_argument("--kind", choices=("command", "job", "session", "transfer", "test", "workflow"))
+    listing.add_argument("--query", help="Search operation and request IDs, name or device")
+    listing.add_argument("--offset", type=int, default=0)
+    listing.add_argument("--limit", type=int, default=25)
+
     operation = _sub(groups, "operation", "Query command and transfer operations")
     operations = operation.add_subparsers(dest="action", required=True)
     _sub(operations, "list", "List local command/transfer operation records")
     request = _sub(operations, "request-get", "Query a direct start by its client request ID")
     request.add_argument("request_id")
+    requests = _sub(operations, "requests", "Find this caller's original direct request IDs, including lost replies")
+    requests.add_argument("--target", help="Exact device alias")
+    requests.add_argument("--kind", choices=["exec", "transfer", "job", "session"])
+    requests.add_argument("--limit", type=int, default=50)
+    requests.add_argument("--offset", type=int, default=0)
     get_op = _sub(operations, "get", "Get operation state and result")
     get_op.add_argument("id")
     log_op = _sub(operations, "logs", "Read an operation's output incrementally")
@@ -448,8 +471,6 @@ def build_parser() -> argparse.ArgumentParser:
     opened.add_argument("--command", help="Optional program to start in the remote terminal")
     opened.add_argument("--profile-file", help="JSON interaction profile, or '-' for stdin")
     opened.add_argument("--profile", help="Named interactive profile configured in the developer console")
-    opened.add_argument("--client-id", help="Stable Agent conversation ID; defaults to RMG_CLIENT_ID")
-    opened.add_argument("--client-name", help="Agent display name; defaults to RMG_CLIENT_NAME")
     _sub(sessions, "list", "List interactive sessions")
     page = _sub(sessions, "page", "List all active terminals and a searchable page of history")
     page.add_argument("--query", default="", help="Search device, session or client identity")
@@ -483,9 +504,6 @@ def build_parser() -> argparse.ArgumentParser:
             "resize": "Resize the remote terminal",
         }[action])
         item.add_argument("id")
-        if action == "claim":
-            item.add_argument("--client-id", help="Stable Agent conversation ID; defaults to RMG_CLIENT_ID")
-            item.add_argument("--client-name", help="Agent display name; defaults to RMG_CLIENT_NAME")
         if action == "read":
             _logs(item, stream=False)
         if action in {"write", "release", "leave", "close", "resize"}:
@@ -560,6 +578,7 @@ def build_parser() -> argparse.ArgumentParser:
     start_job.add_argument("command", nargs="?", help="Remote command, quoted as one argument")
     start_job.add_argument("--script", help="Read command from local UTF-8 file; '-' reads stdin")
     start_job.add_argument("--job-id", help="Caller-supplied stable job identifier")
+    start_job.add_argument("--request-id", help="Stable start ID for read-only recovery")
     _env(start_job)
     _wait_option(start_job)
     for action in ("status", "list", "logs", "cancel"):
@@ -889,6 +908,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
         return None
     no_start = args.group == "server" and args.action in {"status", "stop"}
     client = Client(home=args.home, autostart=not no_start)
+    client.caller = cli_source(args.client_id, args.client_name)
     if args.group == "workflow":
         from .workflow_cli import dispatch as dispatch_workflow
         return await dispatch_workflow(client, args)
@@ -940,6 +960,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
                           expected_revision=args.revision, dry_run=not args.apply)
         return await client.call("console.call", {"action": args.group + "." + args.action, "params": params})
     if args.group == "task":
+        if args.action == "search":
+            return await client.call("task.page", {key: getattr(args, key) for key in ("query", "state", "limit", "offset")})
         params = {}
         if args.action == "create":
             params = {"id": args.id, "title": args.title, "target": args.target}
@@ -1033,7 +1055,13 @@ async def dispatch(args: argparse.Namespace) -> Any:
         if _state(result) in TERMINAL_STATES:
             return result
         return await _wait_result(client, result, method="operation.get", params={"id": result["id"]}, timeout=args.wait_timeout) if args.wait else result
+    if args.group == "activity":
+        fields = ("target", "target_generation", "source", "state", "kind", "query", "offset", "limit")
+        return await client.call("activity.page", {k: getattr(args, k) for k in fields if getattr(args, k) is not None})
     if args.group == "operation":
+        if args.action == "requests":
+            return await client.call("operation.requests", {"kind": args.kind, "target": args.target,
+                                     "limit": args.limit, "offset": args.offset})
         if args.action == "request-get":
             return await client.call("operation.request.get", {"request_id": args.request_id})
         if args.action == "list":
@@ -1161,6 +1189,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
                 params["cwd"] = args.cwd
             if args.job_id:
                 params["job_id"] = args.job_id
+            if args.request_id is not None:
+                params["request_id"] = args.request_id
         elif args.action != "list":
             params["job_id"] = args.job_id
         if args.action == "logs":
