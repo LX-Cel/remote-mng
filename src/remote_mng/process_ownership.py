@@ -38,9 +38,15 @@ def signal_process(identity, *, force=False):
             if kernel.WaitForSingleObject(handle, 0) == 0:
                 return
             if not kernel.TerminateProcess(handle, 1):
-                if kernel.WaitForSingleObject(handle, 0) == 0:
+                winerror = ctypes.get_last_error()
+                # Another owner may already have requested termination (for
+                # example a venv redirector's kill-on-close Job). The process
+                # remains unsignaled until Windows finishes pending I/O cleanup.
+                # Only completion on this verified handle confirms it is gone.
+                if kernel.WaitForSingleObject(handle, 5000) == 0:
                     return
-                raise RemoteError("update_manager_stop_failed", "The selected manager process did not terminate")
+                raise RemoteError("update_manager_stop_failed", "The selected local process did not terminate",
+                                  {"pid": pid, "winerror": winerror})
         finally:
             kernel.CloseHandle(handle)
         return

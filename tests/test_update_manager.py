@@ -287,3 +287,32 @@ def test_shutdown_database_connections_close_before_file_replacement(tmp_path, m
     finally:
         for connection in connections:
             connection.close()
+
+
+@pytest.mark.skipif(os.name != "nt" or sys.executable == sys._base_executable,
+                    reason="Windows venv redirector lifecycle")
+async def test_local_cleanup_waits_for_real_venv_process_tree_exit():
+    unrelated = subprocess.Popen([sys._base_executable, "-c", "import time;time.sleep(120)"],
+                                 creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        for _ in range(5):
+            process = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(120)"],
+                                       creationflags=subprocess.CREATE_NO_WINDOW)
+            identity = {"pid": process.pid, "started": process_stamp(process.pid)}
+            try:
+                children = await asyncio.to_thread(update_manager._child_processes, identity)
+                assert children, "The venv redirector did not create its base interpreter"
+                # The redirector owns a kill-on-close Job. Ending it can leave
+                # the base interpreter in asynchronous termination while its
+                # already captured creation identity still matches.
+                await asyncio.to_thread(signal_process, identity, force=True)
+                await update_manager.finish_local_executions([identity, *children])
+                await asyncio.to_thread(process.wait, 5)
+                assert unrelated.poll() is None
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                await asyncio.to_thread(process.wait, 5)
+    finally:
+        unrelated.terminate()
+        await asyncio.to_thread(unrelated.wait, 5)
