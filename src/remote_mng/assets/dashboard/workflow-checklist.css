@@ -1,0 +1,85 @@
+/* Isolated checklist preview. */
+.wf-checklist {
+  display: grid;
+  gap: 18px;
+  max-width: 810px;
+  min-width: 0;
+}
+.wf-checklist > .wf-field { gap: 6px; }
+.wf-checklist > .wf-field input { font-size: 15px; min-height: 43px; }
+.wf-checklist-steps { padding: 0; margin: 0; list-style: none; }
+.wf-checklist-row {
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  margin: 0;
+}
+.wf-checklist-row + .wf-checklist-row { margin-top: 8px; }
+.wf-checklist-row.is-open { border-color: var(--cyan); }
+.wf-checklist-head { display: flex; align-items: center; gap: 4px; padding: 5px 10px; }
+.wf-checklist-toggle, .wf-checklist-toggle:where(:not(:disabled)):hover {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 2px;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  text-align: left;
+}
+.wf-checklist-toggle:hover .wf-checklist-kind { color: var(--blue); }
+.wf-checklist-number {
+  display: inline-grid;
+  place-items: center;
+  min-width: 23px;
+  height: 23px;
+  color: var(--muted);
+  background: var(--card);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  font: 500 12px/1 ui-monospace, Consolas, monospace;
+}
+.wf-checklist-summary { min-width: 0; color: var(--text); font-weight: normal; overflow-wrap: anywhere; }
+.wf-checklist-custom { color: var(--muted); font-weight: normal; }
+.wf-checklist-body { display: grid; gap: 10px; min-width: 0; padding: 1px 14px 12px 43px; }
+.wf-checklist-body > textarea, .wf-checklist-body > input { width: 100%; margin: 0; min-width: 0; }
+.wf-checklist-body textarea { min-height: 70px; line-height: 1.5; }
+.wf-checklist-paths { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; }
+.wf-checklist-extras, .wf-checklist-add, .wf-checklist-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.wf-checklist-extras button, .wf-checklist-extras button:where(:not(:disabled)):hover {
+  min-height: 26px; padding: 1px 4px; color: var(--blue); border: 0; background: transparent; font-weight: 500;
+}
+.wf-checklist-extras button:hover { text-decoration: underline; }
+.wf-project-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.wf-project-picker select { width: auto; max-width: 100%; margin: 0; }
+.wf-project-picker button { min-height: 30px; padding-block: 2px; }
+.wf-checklist-add > button { min-height: 38px; }
+.wf-checklist-add > button::before { content: "+"; font-size: 17px; font-weight: 400; color: var(--blue); }
+.wf-checklist-tools, .wf-checklist-more { position: relative; }
+.wf-checklist-tools summary, .wf-checklist-more summary {
+  display: inline-flex; justify-content: center; align-items: center; min-height: 32px; min-width: 32px;
+  padding: 2px 6px; border-radius: 5px; cursor: pointer; color: var(--muted); list-style: none;
+}
+.wf-checklist-tools summary:hover, .wf-checklist-more summary:hover { background: var(--card); color: var(--blue); }
+.wf-checklist-tools summary::-webkit-details-marker, .wf-checklist-more summary::-webkit-details-marker { display: none; }
+.wf-checklist-more summary { font-size: 13px; }
+.wf-checklist-more summary::after { content: "⌄"; padding-left: 4px; }
+.wf-checklist-options {
+  display: grid; position: absolute; top: calc(100% + 3px); right: 0; z-index: 4; width: max-content;
+  min-width: 112px; border: 1px solid var(--edge); padding: 4px; border-radius: 6px;
+  background: var(--panel); box-shadow: 0 4px 12px #11182714;
+}
+.wf-checklist-options button { justify-content: flex-start; background: transparent; border: 0; min-height: 30px; }
+.wf-checklist-footer { padding-top: 14px; border-top: 1px solid var(--edge); }
+@media(max-width:600px) {
+  .wf-checklist { gap: 14px; }
+  .wf-checklist-body { padding-left: 12px; }
+  .wf-checklist-paths { grid-template-columns: minmax(0,1fr); }
+  .wf-checklist-add { gap: 6px; }
+  .wf-checklist-add > button { padding-inline: 8px; }
+  .wf-checklist-add .wf-checklist-options { left: 0; right: auto; }
+}

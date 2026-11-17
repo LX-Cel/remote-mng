@@ -8,9 +8,11 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+from importlib.resources import files
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import time
 import uuid
@@ -21,6 +23,7 @@ from .config import ConsoleSettings, Target, atomic_json
 from .credentials import CredentialVault, authentication
 from .errors import RemoteError
 from .core import track_remote
+from .runtime import command_prefix
 
 
 _NAME = re.compile(r"[\w.-]{1,80}\Z")
@@ -464,7 +467,13 @@ class Administration:
                                  log_limit_source="RMG_MAX_LOG_BYTES")
             except ValueError:
                 effective.update(local_log_max_bytes=None, log_limit_source="invalid_RMG_MAX_LOG_BYTES")
+        system = "Windows PowerShell" if os.name == "nt" else platform.system()
+        if distro := os.environ.get("WSL_DISTRO_NAME"):
+            system = f"WSL {distro}"
         return {"revision": self.config._revision(value),
+                "workflow_cli": {"argv": command_prefix(), "system": system,
+                                 "guide": str(files("remote_mng").joinpath("assets", "claude_skill", "remote-mng",
+                                                                           "references", "workflows.md"))},
                 "targets": targets,
                 "profiles": [{"name": name, "config": cfg} for name, cfg in value.get("profiles", {}).items()],
                 "settings": settings, "settings_effective": effective,

@@ -12,7 +12,7 @@
   const states = {queued:"待执行",running:"运行中",waiting:"需要确认",succeeded:"已完成",partial:"部分完成",failed:"失败",unknown:"结果待核实",skipped:"已跳过",stopped:"已停止"};
   const recoveryKey = "remote-mng.workflow.pending.v1";
   const pageSize = 25;
-  let pending = {}, screen = "library", active = !page.hidden, generation = 0, visit = 0, current = null, runId = null, draft = null;
+  let pending = {}, screen = "library", active = !page.hidden, generation = 0, visit = 0, current = null, runId = null, draft = null, libraryOffset = 0;
   let polling = false, runSignature = "", displayedRun = null, historySignature = "", historyOffset = 0, runRead = 0, historyRead = 0;
   try {
     const stored = JSON.parse(sessionStorage.getItem(recoveryKey) || "{}");
@@ -48,20 +48,27 @@
     if (live(token)) {failure(error);space.append(button("重新读取",fn));}
   }
   function formatted(value) { return typeof value === "string" ? value : JSON.stringify(value,null,2); }
-  function commandList(doc) {
+  function commandList(doc, visible = false) {
     const list=el("ol",null,"wf-command-list");
     for(const step of doc.steps) {
-      const line=el("li"); const role=doc.roles.find(r=>r.key===step.role)?.label || "";
-      line.append(el("strong",step.label),el("small"," · "+(ui.kinds[step.kind] || step.kind)+(role?" · "+role:"")));
+      const line=el("li");
+      const action={local:"在项目里执行",remote:"在设备上执行",transfer:"传文件到设备"}[step.kind] || ui.kinds[step.kind];
+      const locations=[step.workspace,step.role].filter(Boolean).map(key=>doc.roles.find(r=>r.key===key))
+        .filter(r=>r && doc.roles.filter(other=>other.kind===r.kind).length>1).map(r=>r.label);
+      const context=[action,...locations].join(" · ");
       const content=[
         step.script?"项目脚本："+step.script:step.action,
         step.kind==="transfer" ? (step.source || "未指定源文件")+" → "+(step.destination || "未指定目的路径") : "",
         step.artifact?"产物："+step.artifact:"",step.cwd?"工作目录："+step.cwd:"",step.expect?"等待："+step.expect:""
       ].filter(Boolean).join("\n");
+      const first = content.split("\n")[0];
+      if (step.label && ![first,step.action,step.script,ui.kinds[step.kind],action].includes(step.label)) {
+        line.append(el("strong",step.label),el("small"," · "+context,"muted"));
+      } else line.append(el("small",context,"muted"));
       if(content)line.append(el("pre",content));
       list.append(line);
     }
-    return details("查看 "+doc.steps.length+" 个步骤与命令",list);
+    return visible ? list : details("查看 "+doc.steps.length+" 个步骤与命令",list);
   }
   function showEditor(rec, definition) {
     const token=open("edit");
@@ -89,20 +96,19 @@
     host.append(nav);
   }
   async function library(offset=0) {
-    const token=open("library");current=null;
-    space.append(heading("我的工作流",button("新建工作流",()=>showEditor(null,ui.blank())),button("导入工作流",beginImport,"primary")),waiting());
+    const token=open("library");current=null;libraryOffset=offset;
+    space.append(heading("我的工作流",button("新建工作流",()=>showEditor(null,ui.blank()),"primary"),button("让 Agent 创建",()=>agentHandoff()),button("导入工作流",beginImport)),waiting());
     try {
       const result=await api("list",{offset,limit:pageSize});if(!live(token))return;
       space.lastChild.remove();
       if (!result.workflows.length) {
-        const empty=el("div",null,"wf-empty");empty.append(el("p","还没有工作流。导入同事的文件，或从一个简单的设备检查开始。"),
-          button("用示例创建",()=>showEditor(null,ui.sample())));space.append(empty);
+        space.append(el("p","还没有保存的工作流。","empty"));
       }
       const list=el("div",null,"wf-library");
       for(const row of result.workflows) {
         const card=el("article",null,"wf-row"),summary=el("div");
         summary.append(el("h3",row.name));if(row.description)summary.append(el("p",row.description));
-        summary.append(el("small",row.step_count+" 步","muted"));const use=button("使用",()=>setup(row.id),"primary");
+        summary.append(el("small",row.step_count+" 步","muted"));const use=button("打开",()=>setup(row.id));
         use.dataset.wfUse=row.id;card.append(summary,use);list.append(card);
       }
       space.append(list);
@@ -110,34 +116,83 @@
       space.append(button("查看运行记录",()=>history(null)));
     } catch(error) {retry(token,()=>library(offset),error);}
   }
-  async function setup(workflowId) {
+  async function agentHandoff(rec = null) {
+    const token=open("agent");current=rec;
+    const leave=back(rec?"返回流程":"返回工作流",()=>rec?setup(rec.id):library());
+    space.append(heading(rec?"让 Agent 修改工作流":"让 Agent 创建工作流",leave));
+    const form=el("form",null,"wf-bind-form");
+    const goal=input("",rec?"例如：在最后加一步查看设备剩余空间。":"例如：收集项目的版本信息，再到设备上检查磁盘空间。",true);
+    goal.required=true;
+    const copy=el("button","复制给 Agent","primary");copy.type="submit";copy.disabled=true;
+    const fallback=el("div");fallback.hidden=true;
+    form.append(field(rec?"要改什么":"想把什么操作做成工作流？",goal),copy,fallback);
+    space.append(form);goal.focus();
+    let managerHome, cliPrefix, shell, guide;
+    try {
+      const admin=await dashboard.api("admin");
+      managerHome=admin.paths?.home;
+      if(!managerHome)throw Error("暂时读不到管理器目录，请重试。");
+      cliPrefix=admin.workflow_cli?.argv;
+      guide=admin.workflow_cli?.guide;
+      if(!Array.isArray(cliPrefix)||!cliPrefix.length||!cliPrefix.every(a=>typeof a==="string"&&a.length))cliPrefix=["rmg"];
+      shell=admin.workflow_cli?.system || (managerHome.startsWith("/")?"该目录所在的 Linux／WSL 终端":"Windows PowerShell");
+      if(!live(token))return;
+      copy.disabled=false;
+    } catch(error) { retry(token,()=>agentHandoff(rec),error);return; }
+    form.addEventListener("submit",async event=>{
+      event.preventDefault();
+      const task=goal.value.trim();
+      if(!task){goal.focus();return;}
+      const target=rec ? "请修改现有工作流 "+JSON.stringify(rec.name)+"（ID "+rec.id+"）。先用 workflow get 读取当前修订号，保存时带上原 ID 和已读取的修订号。" :
+        "请根据需求制作一份可复用的 remote-mng 工作流，并保存到工作流库。";
+      const argv=[...cliPrefix,"--home",managerHome,"--json"];
+      const prompt=[target,"我的需求：",task,"","管理器终端："+shell,"每次调用使用以下起始参数（JSON 数组，后接 workflow 子命令）：",
+        JSON.stringify(argv),guide && "工作流格式和保存示例见本机文件 "+guide,
+        "根据授权核对项目命令和脚本。用 workflow save 保存，再用 workflow get 读回名称、编号和步骤给我。本次只制作和保存，设备与项目可以等我首次运行时再选。"].filter(line=>line!==undefined).join("\n");
+      try {
+        await navigator.clipboard.writeText(prompt);
+        if(live(token)){fallback.hidden=true;message("已复制。粘贴到你平时使用的 Agent 对话即可。");}
+      } catch {
+        if(!live(token))return;
+        const text=input(prompt,"",true);text.readOnly=true;text.rows=6;
+        fallback.replaceChildren(field("复制到 Agent 对话",text));fallback.hidden=false;text.focus();text.select();
+        message("浏览器未允许自动复制，请复制已选中的请求。");
+      }
+    });
+  }
+  async function setup(workflowId, configure = false) {
     const token=open("setup");current=null;
     space.append(heading(panels.setup,back()),waiting());
     try {
-      const [rec,admin]=await Promise.all([api("get",{id:workflowId}),dashboard.api("admin")]);
-      if(!live(token))return;current=rec;showSetup(token,rec,admin.targets || []);
-    } catch(error){retry(token,()=>setup(workflowId),error);}
+      const [rec,admin]=await Promise.all([api("get",{id:workflowId}),configure?dashboard.api("admin"):{}]);
+      if(!live(token))return;current=rec;showSetup(token,rec,admin,configure);
+    } catch(error){retry(token,()=>setup(workflowId,configure),error);}
   }
-  function showSetup(token,rec,targets) {
-    const doc=rec.definition;
+  function showSetup(token,rec,admin,configure) {
+    const doc=rec.definition,targets=admin.targets || [];
     space.replaceChildren(heading(rec.name,back(),button("编辑步骤",()=>showEditor(rec,doc)),button("导出分享",()=>exportFlow(rec))));
     if(doc.description)space.append(el("p",doc.description,"muted"));
-    const form=el("form",null,"wf-bind-form"),choices=new Map();let busy=false;
+    space.append(commandList(doc,true));
+    const form=el("form",null,"wf-bind-form"),locations=el("div",null,"wf-inputs"),choices=new Map();
+    form.noValidate=true;
+    locations.append(el("h3","选择运行位置"));
+    let busy=false,choosing=configure && doc.roles.length>0;
     for(const role of doc.roles) {
       const saved=rec.bindings[role.key] || "";
       const options = [["","请选择已配置设备"],...targets.map(t=>[t.name,[t.name,t.config?.host].filter(Boolean).join(" · ")])];
       if (saved && role.kind==="device" && !targets.some(t=>t.name===saved)) options.push([saved,saved+" · 已移除"]);
       const control=role.kind==="device" ? select(options,saved) : input(saved,"管理器所在系统的项目绝对路径");
       control.setAttribute("data-wf-role",role.key);control.required=true;choices.set(role.key,control);
-      form.append(field(role.label,control));
+      locations.append(field(role.label,control));
+      if(role.kind==="workspace" && admin.paths?.home) control.placeholder=admin.paths.home.startsWith("/") ?
+        "管理器上的项目目录，如 /home/me/project" : "管理器上的项目目录，如 D:\\projects\\app";
     }
     if(doc.roles.some(r=>r.kind==="device")&&!targets.length) {
-      form.append(el("p","请先添加设备，再回来使用这个工作流。","muted"),button("去设备页",()=>document.dispatchEvent(new CustomEvent("rmg:navigate",{detail:"devices"}))));
+      locations.append(el("p","还没有配置设备。","muted"),button("去设备页",()=>document.dispatchEvent(new CustomEvent("rmg:navigate",{detail:"devices"}))));
     }
     const attached=new Set((rec.attachments||[]).map(a=>a.path));
     const needed=doc.requires.filter(p=>!attached.has(p));
-    if(needed.length)form.append(el("p","项目需准备："+needed.join("、"),"muted"));
-    form.append(commandList(doc));
+    if(needed.length)locations.append(el("p","项目需准备："+needed.join("、"),"muted"));
     const values = () => Object.fromEntries([...choices].map(([key,control])=>[key,control.value.trim()]));
     const changed = bindings => Object.entries(bindings).some(([key,value])=>(rec.bindings[key]||"")!==value);
     async function bind(bindings,reviewDevice=false) {
@@ -161,24 +216,42 @@
         try { await bind(bindings,true); if(live(token))message("已重新绑定。"); }
         catch(error) { if(live(token))failure(error); }
         finally {busy=false;form.inert=false;bindingsChanged();}
-      }),button("重新读取设备列表",()=>setup(rec.id)));
-    form.append(reconcile);
+      }),button("重新读取设备列表",()=>setup(rec.id,true)));
+    locations.append(reconcile);
     const actions=el("div",null,"actions"),launch=el("button","运行工作流","primary");launch.type="submit";
     const recover=el("div",null,"wf-recovery");
     const saveBindings=button("仅保存绑定",async()=>{
       if(busy || !live(token))return;
       busy=true;form.inert=true;
-      try {await bind(values());if(live(token))message("已保存绑定，人和 Agent 都可以使用。");}
+      try {await bind(values());if(live(token)){choosing=false;message("已保存运行位置。");}}
       catch(error){if(live(token))failure(error);}
       finally{busy=false;form.inert=false;bindingsChanged();}
     });
+    const changeLocation=button("更改运行位置",()=>{
+      if(!configure)return setup(rec.id,true);
+      choosing=!choosing;
+      if(!choosing)for(const [key,control] of choices)control.value=rec.bindings[key]||"";
+      bindingsChanged();
+      if(choosing)choices.values().next().value?.focus();
+    });
+    const destination=el("p",null,"muted");
+    const records=button("查看运行记录",()=>history(rec));
+    const delegate=button("让 Agent 修改",()=>agentHandoff(rec));
     function bindingsChanged() {
-      saveBindings.hidden=!changed(values());
+      const bound=doc.roles.filter(r=>rec.bindings[r.key]);
+      destination.textContent=bound.map(r=>r.label+" · "+rec.bindings[r.key]).join("　");
+      destination.hidden=choosing || !bound.length;
+      locations.hidden=!choosing;
+      launch.textContent=choosing?"确认并运行":"运行工作流";
+      changeLocation.textContent=choosing?"取消选择":bound.length?"更改运行位置":"选择运行位置";
+      changeLocation.hidden=!doc.roles.length;
+      records.hidden=choosing;delegate.hidden=choosing;
+      saveBindings.hidden=!choosing||!changed(values());
       reconcile.hidden=!doc.roles.some(r=>r.kind==="device" && rec.bindings[r.key]);
     }
     form.addEventListener("input",bindingsChanged);
     form.addEventListener("change",bindingsChanged);
-    actions.append(launch,saveBindings,button("查看运行记录",()=>history(rec)));form.append(actions,recover);space.append(form);bindingsChanged();
+    actions.append(launch,saveBindings,changeLocation,records,delegate);form.append(destination,locations,actions,recover);space.append(form);bindingsChanged();
     function recovery() {
       const rid=pending[rec.id];launch.disabled=busy||Boolean(rid);recover.replaceChildren();if(!rid)return;
       recover.append(el("p","本次提交还没有收到回执。请求编号："+rid));
@@ -193,7 +266,14 @@
       }));
     }
     recovery();form.addEventListener("submit",async event=>{
-      event.preventDefault();if(!live(token)||busy||pending[rec.id]||!form.reportValidity())return;
+      event.preventDefault();if(!live(token)||busy||pending[rec.id])return;
+      if(!choosing && doc.roles.some(r=>!rec.bindings[r.key])) {
+        if(!configure){setup(rec.id,true);return;}
+        choosing=true;bindingsChanged();
+        [...choices.values()].find(control=>!control.value)?.focus();
+        return;
+      }
+      if(!form.reportValidity())return;
       const startedVisit=visit,rid=id();
       const bindings=values();
       busy=true;form.inert=true;message();launch.textContent="正在提交…";
@@ -386,19 +466,18 @@
         const encoded=bytesToBase64(new Uint8Array(await file.arrayBuffer()));if(!valid())return;
         const result=await api("import-preview",{content_b64:encoded});if(!valid())return;
         const doc=result.definition;preview.append(el("h3",doc.name),el("p",doc.description),commandList(doc));
-        if(doc.roles.length)preview.append(el("p","导入后选择："+doc.roles.map(r=>r.label).join("、")));
+        if(doc.roles.length)preview.append(el("p","首次运行时选择："+doc.roles.map(r=>r.label).join("、")));
         if(result.scripts.length){
           const content=el("div");for(const s of result.scripts)content.append(details(s.path+" · "+s.size+" B",el("pre",s.content)));
           preview.append(details("查看随包的 "+result.scripts.length+" 个脚本",content));
         }
         if(result.missing.length)preview.append(el("p","接收方项目需自备："+result.missing.join("、"),"muted"));
-        preview.append(el("p","导入会保存一份独立副本。之后由你选择设备和项目目录，再运行。","muted"));
         const requestKey="import:"+result.sha256, requestId=pending[requestKey]||id();
         const accept=button("导入为副本",async()=>{
           if(!valid()||accept.disabled)return;accept.disabled=true;picker.disabled=true;remember(requestKey,requestId);
           try{
             const saved=await api("import",{content_b64:encoded,sha256:result.sha256,request_id:requestId});
-            remember(requestKey,null);if(valid()){await setup(saved.id);if(current?.id===saved.id)message("工作流已导入。请选择自己的运行位置。");}
+            remember(requestKey,null);if(valid()){await setup(saved.id);if(screen==="setup"&&current?.id===saved.id)message("工作流已导入。");}
           }catch(error){if(valid())failure(error);}
           finally{accept.disabled=false;picker.disabled=false;}
         },"primary");preview.append(accept);
@@ -415,6 +494,9 @@
   });
   document.addEventListener("rmg:select-workflow-run",event=>{
     if (active && event.detail?.id) viewRun(event.detail.id,null);
+  });
+  window.addEventListener("focus",()=>{
+    if(active && screen==="library" && dashboard.hasToken())library(libraryOffset);
   });
   document.addEventListener("rmg:before-navigate",event=>{
     if(event.detail?.from==="operations"&&draft?.dirty())event.detail.confirmations.push(dashboard.confirm("工作流尚未保存。离开后，本页草稿会保留到关闭网页。"));

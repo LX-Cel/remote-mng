@@ -150,7 +150,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
                  "files.js": "application/javascript",
                  "monitor.js": "application/javascript", "environment.js": "application/javascript",
                  "inspections.js": "application/javascript", "device-list.js": "application/javascript",
-                 "style.css": "text/css"}
+                 "style.css": "text/css", "workflow-checklist.css": "text/css"}
         if name not in types:
             raise web.HTTPNotFound()
         content = files("remote_mng").joinpath("assets", "dashboard", name).read_bytes()
@@ -369,7 +369,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         return result(await manager.dispatch(method, params))
 
     app.router.add_get("/ui/", static)
-    app.router.add_get("/ui/{asset:index.html|app.js|console.js|settings-draft.js|testing.js|files.js|monitor.js|environment.js|inspections.js|device-list.js|terminal-text.js|workflows.js|workflow-editor.js|style.css}", static)
+    app.router.add_get("/ui/{asset:index.html|app.js|console.js|settings-draft.js|testing.js|files.js|monitor.js|environment.js|inspections.js|device-list.js|terminal-text.js|workflows.js|workflow-editor.js|style.css|workflow-checklist.css}", static)
     app.router.add_get("/ui/api/overview", overview)
     app.router.add_get("/ui/api/update", update_state)
     app.router.add_post("/ui/api/update/check", update_check)
