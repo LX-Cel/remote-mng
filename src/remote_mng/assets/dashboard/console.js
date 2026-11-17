@@ -2228,11 +2228,13 @@
     const submit = $("session-open-submit");
     if (retry !== Boolean(pendingOpen) || !dashboard.hasToken() || submit.getAttribute("aria-busy") === "true") return;
     const selected = activeSession, navigation = navigationGeneration;
+    const reviewed = retry ? pendingOpen.reviewed : terminalTarget;
+    const sameTarget = () => reviewed?.name === terminalTarget?.name && helperIdentityMatches(reviewed, terminalTarget);
     submit.setAttribute("aria-busy", "true"); renderOpening();
     try {
       let params;
       if (!retry) {
-        const target = $("session-target").value, reviewed = terminalTarget;
+        const target = $("session-target").value;
         if (!target || reviewed?.name !== target || !helperIdentity(reviewed)) {
           throw new Error("请先选择已核对地址的设备。");
         }
@@ -2247,7 +2249,7 @@
             || !helperIdentityMatches(reviewed, terminalTarget) || (params.profile || "") !== $("session-profile").value
             || (params.command || "") !== $("session-command").value) return;
         const locator = "console-open-" + Array.from(hash.slice(0, 20), byte => byte.toString(16).padStart(2, "0")).join("");
-        pendingOpen = {request_id: params.request_id, locator};
+        pendingOpen = {request_id: params.request_id, locator, reviewed};
         saveReceipts();
       }
       const result = retry ? await openingReceipt(pendingOpen) : await sessionApi("sessions/open", params);
@@ -2258,8 +2260,8 @@
       }
       pendingOpen = null; saveReceipts();
       refreshSessionList(true);
-      await dashboard.refreshOverview();
-      if (selected !== activeSession || navigation !== navigationGeneration || retry && activeSession && activeSession !== result.id) {
+      if (selected !== activeSession || navigation !== navigationGeneration || reviewed && !sameTarget()
+          || retry && activeSession && activeSession !== result.id) {
         message("session-open-error", "已核对原连接，会话编号：" + result.id); return;
       }
       await selectSession(result.id); message("session-open-error");
@@ -2268,8 +2270,9 @@
       if (error.details?.open_outcome === "not_started") {
         pendingOpen = null; saveReceipts();
         if (error.code === "target_binding_changed") {
-          requireTerminalSelection();
-          await refreshAdmin();
+          if (sameTarget()) requireTerminalSelection();
+          else message("session-open-error", "上次选定的设备已变更，连接未发起。", true);
+          refreshAdmin();
         } else {
           message("session-open-error", errorText(error), true);
           if (error.code === "authentication_failed") {
@@ -2279,7 +2282,6 @@
       } else {
         message("session-open-error", errorText(error) + (pendingOpen ? "\n点击“查询上次连接结果”，不要重复打开终端。" : ""), true);
       }
-      await dashboard.refreshOverview();
     }
     finally { submit.removeAttribute("aria-busy"); renderOpening(); }
   }

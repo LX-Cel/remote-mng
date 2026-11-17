@@ -698,6 +698,37 @@ def test_session_open_and_input_receipts_never_resend_new_requests():
 """)
 
 
+def test_opening_recovers_and_selects_without_waiting_for_auxiliary_reads():
+    run_node(r"""
+(async()=>{
+ configState.targets=['a','b'].map(name=>({name,target_generation:name,target_config_fingerprint:'fp',
+   config:{protocol:'ssh',host:name+'.test'}}));
+ load();await flush();
+ let resolveOpen,rejectOpen,finishAdmin;
+ dashboard.refreshOverview=()=>new Promise(()=>{});
+ customApi=(path,method)=>{
+   if(path==='sessions/open')return new Promise((r,j)=>{resolveOpen=r;rejectOpen=j;});
+   if(path==='admin')return new Promise(r=>{finishAdmin=r;});
+   if(path==='sessions/session-b')return {id:'session-b',target:'b',state:'open'};
+   if(path.startsWith('logs?'))return {data:'',next_offset:0};
+ };
+ const refuse=code=>Object.assign(Error('opening refused'),{code,details:{open_outcome:'not_started'}});
+ const first=$('session-open-form').fire('submit');await flush();
+ rejectOpen(refuse('authentication_failed'));await first;
+ assert.equal($('session-open-submit').disabled,false);assert.equal($('session-open-retry').hidden,true);
+ const old=$('session-open-form').fire('submit');await flush();
+ $('session-target').value='b';await $('session-target').fire('change');$('session-command').value='only-b';
+ rejectOpen(refuse('target_binding_changed'));await old;
+ assert.equal(typeof finishAdmin,'function');assert.equal($('session-open-submit').disabled,false);
+ assert.equal($('session-target').value,'b');assert.equal($('session-command').value,'only-b');
+ const next=$('session-open-form').fire('submit');await flush();
+ resolveOpen({id:'session-b'});await next;
+ assert.equal($('session-title').textContent,'b · 终端');
+ finishAdmin(structuredClone(configState));await flush();assert.equal($('session-command').value,'only-b');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_pending_input_receipt_survives_session_switch_refresh_and_late_response():
     run_node(r"""
 (async()=>{
