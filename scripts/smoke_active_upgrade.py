@@ -64,17 +64,20 @@ async def exercise(build, previous, binary, checks, *, expect_process_block=Fals
                 "--install-dir", root, "--claude-dir", claude)
 
         simulator = await CTPSimulator(base / "simulator").start()
+        terminals = await CTPSimulator(base / "terminals").start()
         manager = None
         client = Client(home, autostart=False)
         try:
             document = simulator.document()
-            document["targets"]["sim-plain"] = dict(document["targets"]["sim-telnet"])
+            document["targets"]["sim-plain"] = dict(terminals.document()["targets"]["sim-telnet"])
+            document["targets"]["plain-ssh"] = dict(terminals.document()["targets"]["sim-ssh"])
+            document["targets"]["plain-telnet"] = dict(terminals.document()["targets"]["sim-telnet"])
             # An old test without a cancellation contract must not prevent upgrade
             # or be reported as known complete after its local connection closes.
             definition = document["testing"]["definitions"]["sim-prbs"]
             definition.pop("cancel_command")
             definition.pop("cancel_pattern")
-            home.mkdir()
+            home.mkdir(exist_ok=True)
             atomic_json(home / "config.json", document)
             code, result = await cli("distribution", "install", previous["artifact"], "--sha256", previous["sha256"],
                                      "--install-dir", root, "--claude-dir", claude)
@@ -87,7 +90,7 @@ async def exercise(build, previous, binary, checks, *, expect_process_block=Fals
             async def rpc(method, params=None):
                 return await client.request(client.info(), method, params or {}, timeout=20)
 
-            sessions = [await rpc("session.open", {"target": target}) for target in ("sim-ssh", "sim-telnet")]
+            sessions = [await rpc("session.open", {"target": target}) for target in ("plain-ssh", "plain-telnet")]
             params = {"target": "sim-ssh", "test": "sim-prbs", "parameters": {"duration": 300, "mode": "async", "outcome": "pass"}}
             preview = await rpc("test.preflight", params)
             run = await rpc("test.run", {**params, "request_id": "active-upgrade-test", "expected_revision": preview["revision"]})
@@ -98,10 +101,12 @@ async def exercise(build, previous, binary, checks, *, expect_process_block=Fals
             assert simulator.starts, "The old manager never dispatched its interactive test"
             marker = project / "child.pid"
             source = f"import os,time;from pathlib import Path;Path({str(marker)!r}).write_text(str(os.getpid()));time.sleep(300)"
+            script = project / "wait.py"
+            script.write_text(source, encoding="utf-8")
             if os.name == "nt":
-                command = "& '" + str(Path(sys.executable)).replace("'", "''") + "' -c '" + source.replace("'", "''") + "'"
+                command = "& '" + str(Path(sys.executable)).replace("'", "''") + "' '" + str(script).replace("'", "''") + "'"
             else:
-                command = shlex.quote(sys.executable) + " -c " + shlex.quote(source)
+                command = shlex.quote(sys.executable) + " " + shlex.quote(str(script))
             workflow = await rpc("workflow.save", {"request_id": "active-upgrade-workflow", "definition": {
                 "format": "remote-mng.workflow", "version": 1, "name": "Active local command", "description": "",
                 "roles": [{"key": "project", "label": "Project", "kind": "workspace"}], "requires": [],
@@ -168,10 +173,12 @@ async def exercise(build, previous, binary, checks, *, expect_process_block=Fals
                 plan = {"id": uuid.uuid4().hex, "action": "update", "installation": {"kind": "standalone"},
                         "current_version": previous["version"], "target_version": build["version"], "install_dir": str(root)}
                 record = updates.foreground_record(plan["id"], plan)
+                updates._directory(home, create=True)
                 await updates._stop_for_update(home, record)
             if manager:
                 await asyncio.to_thread(manager.wait, 15)
             await simulator.close()
+            await terminals.close()
 
 
 async def main():

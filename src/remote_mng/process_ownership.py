@@ -21,7 +21,9 @@ def signal_process(identity, *, force=False):
         kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
         kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
         kernel.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
-        handle = kernel.OpenProcess(0x1000 | 0x0001, False, pid)
+        kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        handle = kernel.OpenProcess(0x1000 | 0x0001 | 0x00100000, False, pid)
         if not handle:
             if process_stamp(pid) is None:
                 return
@@ -33,7 +35,11 @@ def signal_process(identity, *, force=False):
             stamp = f"{values[0].dwHighDateTime:08x}{values[0].dwLowDateTime:08x}"
             if stamp != identity["started"]:
                 raise RemoteError("update_manager_identity", "The selected manager process has changed")
+            if kernel.WaitForSingleObject(handle, 0) == 0:
+                return
             if not kernel.TerminateProcess(handle, 1):
+                if kernel.WaitForSingleObject(handle, 0) == 0:
+                    return
                 raise RemoteError("update_manager_stop_failed", "The selected manager process did not terminate")
         finally:
             kernel.CloseHandle(handle)

@@ -212,3 +212,78 @@ async def test_legacy_shutdown_never_swallows_process_identity_error(tmp_path):
         await update_manager.legacy_shutdown(tmp_path, client, {"pid": os.getpid()}, "f" * 32,
                                              refresh_local_executions=refresh)
     assert [call.args[1] for call in client.request.await_args_list] == ["server.status"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows retains exited process objects while handles are open")
+def test_process_stop_accepts_already_exited_owned_process():
+    process = subprocess.Popen([sys._base_executable, "-c", "import time;time.sleep(.2)"],
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+    identity = {"pid": process.pid, "started": process_stamp(process.pid)}
+    assert identity["started"]
+    process.wait(timeout=5)
+    # Keep Popen's process handle alive: Windows can still open this PID even
+    # though it has released all executable files and sockets.
+    signal_process(identity, force=True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process-handle race")
+@pytest.mark.parametrize("exits_during_signal", [True, False])
+def test_failed_terminate_only_accepts_confirmed_exit(monkeypatch, exits_during_signal):
+    from remote_mng import process_ownership
+    process = subprocess.Popen([sys._base_executable, "-c", "import time;time.sleep(30)"],
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+    identity = {"pid": process.pid, "started": process_stamp(process.pid)}
+    library = process_ownership.ctypes.WinDLL
+    kernel = library("kernel32", use_last_error=True)
+    def raced_terminate(handle, exit_code):
+        if exits_during_signal:
+            process.terminate()
+            process.wait(timeout=5)
+        process_ownership.ctypes.set_last_error(5)
+        return 0
+    kernel.TerminateProcess = raced_terminate
+    monkeypatch.setattr(process_ownership.ctypes, "WinDLL", lambda name, **options:
+                        kernel if name == "kernel32" else library(name, **options))
+    try:
+        if exits_during_signal:
+            signal_process(identity, force=True)
+        else:
+            with pytest.raises(RemoteError, match="did not terminate"):
+                signal_process(identity, force=True)
+            assert process.poll() is None
+    finally:
+        if process.poll() is None:
+            process.terminate()
+        process.wait(timeout=5)
+
+
+def test_shutdown_database_connections_close_before_file_replacement(tmp_path, monkeypatch):
+    from contextlib import closing
+    database = tmp_path / "state.sqlite3"
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("CREATE TABLE records (id TEXT PRIMARY KEY,kind TEXT,data TEXT)")
+        value = {"id": "session", "kind": "session", "state": "open"}
+        db.execute("INSERT INTO records VALUES (?,?,?)", ("session", "session", json.dumps(value)))
+    connections = []
+    connect = sqlite3.connect
+    class ObservedConnection(sqlite3.Connection):
+        closed = False
+        def close(self):
+            self.closed = True
+            return super().close()
+    def tracked(*args, **kwargs):
+        connection = connect(*args, **kwargs, factory=ObservedConnection)
+        connections.append(connection)
+        return connection
+    monkeypatch.setattr(update_manager.sqlite3, "connect", tracked)
+    try:
+        assert update_manager._session_snapshot(tmp_path)[0]["id"] == "session"
+        update_manager.finish_shutdown(tmp_path, {"id": "e" * 32, "update_id": "e" * 32, "sessions": []})
+        assert len(connections) == 2 and all(connection.closed for connection in connections)
+        moved = database.with_name("closed.sqlite3")
+        database.rename(moved)
+        moved.unlink()
+        assert not moved.exists()
+    finally:
+        for connection in connections:
+            connection.close()

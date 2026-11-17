@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -148,7 +149,7 @@ def _session_snapshot(home):
     path = home / "state.sqlite3"
     if not path.exists():
         return []
-    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         rows = db.execute("SELECT data FROM records WHERE kind='session' AND json_extract(data,'$.state') IN ('open','opening','closing','pending','running','close_failed')")
         return [{key: value.get(key) for key in ("id", "target", "state")}
                 for (raw,) in rows if (value := json.loads(raw))]
@@ -236,7 +237,7 @@ def finish_shutdown(home, receipt):
     ids = {item["id"] for item in receipt.get("sessions", [])}
     path = home / "state.sqlite3"
     if path.exists():
-        with sqlite3.connect(path, timeout=10) as db:
+        with closing(sqlite3.connect(path, timeout=10)) as db, db:
             for id, raw in db.execute("SELECT id,data FROM records WHERE kind='session'").fetchall():
                 record = json.loads(raw)
                 if id not in ids and record.get("state") not in {"open", "opening", "closing", "pending", "running", "close_failed"}:
