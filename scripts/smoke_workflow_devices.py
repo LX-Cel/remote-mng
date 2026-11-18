@@ -22,13 +22,19 @@ async def workflow_devices(client, root):
         ledger.write_text(json.dumps(commands), encoding="utf-8")
 
     class ReceiverFiles(asyncssh.SFTPServer):
-        def rename(self, oldpath, newpath):
-            result = super().rename(oldpath, newpath)
+        def published(self, newpath):
             record("receiver", "publish " + newpath.decode())
             if disconnect.exists():
                 disconnect.unlink()
                 self.connection.abort()
-            return result
+
+        def rename(self, oldpath, newpath):
+            super().rename(oldpath, newpath)
+            self.published(newpath)
+
+        def posix_rename(self, oldpath, newpath):
+            super().posix_rename(oldpath, newpath)
+            self.published(newpath)
 
     async def compile(process):
         if process.command == "build-ctp":

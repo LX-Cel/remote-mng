@@ -229,7 +229,7 @@ async def test_migrated_local_output_supplies_original_named_upload(manager, tmp
 
 
 @pytest.mark.parametrize(("existing", "overwrite", "expected_state"), [
-    (b"old", False, "failed"), (b"same", False, "succeeded"), (b"old", True, "succeeded")])
+    (b"old", False, "waiting"), (b"same", False, "succeeded"), (b"old", True, "succeeded")])
 async def test_local_receiver_respects_conflict_choice(manager, tmp_path, existing, overwrite, expected_state):  # noqa: F811
     repo = tmp_path / "project"
     repo.mkdir()
@@ -242,10 +242,10 @@ async def test_local_receiver_respects_conflict_choice(manager, tmp_path, existi
         destination.write_bytes(existing)
         runner = manager.workflows.runner
         run = await runner.start("copy", doc, {"dev": "compile", "project": str(repo)}, {}, "once", 1)
-        done = await wait_run(runner, run["id"])
+        done = await wait_run(runner, run["id"], [expected_state])
         assert done["state"] == expected_state, done
-        if expected_state == "failed":
-            assert "同名文件" in done["steps"][0]["error"]["message"]
+        if expected_state == "waiting":
+            assert done["steps"][0]["conflict"]["destination_bytes"] == len(existing)
             assert destination.read_bytes() == existing
         else:
             assert done["steps"][0]["output"] == str(destination)

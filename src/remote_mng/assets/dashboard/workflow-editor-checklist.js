@@ -305,7 +305,7 @@
       for(const key of new Set([step.from_role,step.role]))if(locations.role(key).kind==="workspace")body.append(locations.project(key));
       const overwrite=el("input");overwrite.type="checkbox";overwrite.checked=Boolean(step.overwrite);overwrite.dataset.wfOverwrite="";
       overwrite.addEventListener("change",()=>{if(overwrite.checked)step.overwrite=true;else delete step.overwrite;dirty=true;});
-      const check=el("label",null,"wf-check");check.append(overwrite,el("span","允许覆盖目标同名文件"));body.append(check);
+      const check=el("label",null,"wf-check");check.append(overwrite,el("span","每次运行都允许覆盖同名文件"));body.append(check);
       const names=el("details",null,"wf-details");names.append(el("summary","命名传输环境"));
       names.append(locations.name(step.from_role,"来源环境名称"));
       if(step.role!==step.from_role)names.append(locations.name(step.role,"接收环境名称"));

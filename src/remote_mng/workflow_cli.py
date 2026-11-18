@@ -71,6 +71,12 @@ def commands(groups, sub):
     choose.add_argument("workflow_step", metavar="STEP_ID")
     choose.add_argument("--path", required=True, help="Exact path from this step's candidates")
     choose.add_argument("--expected-request-id", required=True, help="Original step resource.request_id")
+    conflict = sub(actions, "resolve-conflict", "Keep the existing file and stop, or authorize one replacement and continue")
+    conflict.add_argument("run_id")
+    conflict.add_argument("workflow_step", metavar="STEP_ID")
+    conflict.add_argument("--decision", required=True, choices=("keep", "overwrite"))
+    conflict.add_argument("--conflict-id", required=True, help="Reviewed conflict.id from the waiting step")
+    conflict.add_argument("--expected-request-id", required=True, help="Original step resource.request_id")
     retry = sub(actions, "retry", "Continue a failed sequential run from its reviewed failed attempt")
     retry.add_argument("run_id")
     retry.add_argument("workflow_step", metavar="STEP_ID")
@@ -140,12 +146,14 @@ async def dispatch(client, args):
         if not args.request_id or not args.sha256:
             raise RemoteError("invalid_arguments", "先预览文件，再提供 --sha256 和 --request-id 导入。")
         params.update(sha256=args.sha256, request_id=args.request_id)
-    elif action in {"approve", "retry", "select-file"}:
+    elif action in {"approve", "retry", "select-file", "resolve-conflict"}:
         params["step_id"] = args.workflow_step
-        if action in {"retry", "select-file"}:
+        if action != "approve":
             params["expected_request_id"] = args.expected_request_id
         if action == "select-file":
             params["path"] = args.path
+        elif action == "resolve-conflict":
+            params.update(conflict_id=args.conflict_id, decision=args.decision)
     if action == "status" and args.wait and not 1 <= args.wait_timeout <= 86400:
         raise RemoteError("invalid_arguments", "等待时长应为 1 到 86400 秒。")
     result = await client.call("workflow." + action, params)

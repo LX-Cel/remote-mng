@@ -75,6 +75,10 @@ def _has_snapshot(step):
     return evidence.get("artifact") or evidence.get("produced_file")
 
 
+def _has_file_choice(step):
+    return bool(step.get("selected_file") or step.get("conflict_resolution", {}).get("decision") == "overwrite")
+
+
 class WorkflowRunner:
     def __init__(self, manager):
         self.manager = manager
@@ -104,9 +108,9 @@ class WorkflowRunner:
         for (raw,) in self.db.execute("SELECT record FROM workflow_runs WHERE state='running'").fetchall():
             run = json.loads(raw)
             if (not run.get("stop_requested")
-                    and any(s["state"] == "waiting" and s.get("selected_file") for s in run["steps"])
+                    and any(s["state"] == "waiting" and (_has_file_choice(s) or s.get("conflict")) for s in run["steps"])
                     and all(s["state"] not in {"running", "unknown"} for s in run["steps"])):
-                # The choice was saved but its file operation was never dispatched.
+                # A durable file checkpoint precedes dispatch of any approved write.
                 run["state"] = "waiting"
                 self._save(run)
             else:
@@ -117,7 +121,8 @@ class WorkflowRunner:
             return
         rows = self.db.execute("""SELECT DISTINCT r.id FROM workflow_runs r, json_each(r.record, '$.steps') s
             WHERE r.state='waiting' AND json_extract(s.value,'$.state')='waiting'
-            AND json_extract(s.value,'$.selected_file') IS NOT NULL""").fetchall()
+            AND (json_extract(s.value,'$.selected_file') IS NOT NULL
+                 OR json_extract(s.value,'$.conflict_resolution.decision')='overwrite')""").fetchall()
         for (run_id,) in rows:
             self._executor(run_id)
             self._launch(run_id)
@@ -232,15 +237,25 @@ class WorkflowRunner:
                     'reason',COALESCE(json_extract(s.value,'$.diagnostic.reason'),json_extract(s.value,'$.error.message')))
                 FROM json_each(r.record,'$.steps') s WHERE json_extract(s.value,'$.state') IN ('failed','unknown')
                 ORDER BY CASE json_extract(s.value,'$.state') WHEN 'unknown' THEN 0 ELSE 1 END,CAST(s.key AS INTEGER)
-                LIMIT 1) FROM workflow_runs r""" + where + " ORDER BY created_at DESC,id LIMIT ? OFFSET ?")
+                LIMIT 1),
+                CASE WHEN r.state IN ('running','waiting') AND NOT coalesce(json_extract(r.record,'$.stop_requested'),0)
+                THEN (SELECT json_object('step_id',json_extract(s.value,'$.id'),'step_number',CAST(s.key AS INTEGER)+1,
+                      'label',json_extract(s.value,'$.label'),'destination_location',json_extract(s.value,'$.conflict.destination_location'),
+                      'destination_path',json_extract(s.value,'$.conflict.destination_path'))
+                      FROM json_each(r.record,'$.steps') s WHERE json_extract(s.value,'$.state')='waiting'
+                      AND json_type(s.value,'$.conflict')='object' AND json_type(s.value,'$.conflict_resolution') IS NULL
+                      ORDER BY CAST(s.key AS INTEGER) LIMIT 1) END
+                FROM workflow_runs r""" + where + " ORDER BY created_at DESC,id LIMIT ? OFFSET ?")
         rows = self.db.execute(query,
             (*args, limit, offset),
         )
         items = []
         for row in rows:
-            item = dict(zip(fields, row[:-1], strict=True))
+            item = dict(zip(fields, row[:-2], strict=True))
             if row[-1]:
-                issue = json.loads(row[-1])
+                item["conflict"] = json.loads(row[-1])
+            if row[-2]:
+                issue = json.loads(row[-2])
                 if issue["location"] is None or issue["reason"] is None:
                     # Pre-diagnostic receipts have only the archived environment and evidence.
                     run, context, _ = self._record(item["id"])
@@ -583,6 +598,52 @@ class WorkflowRunner:
         self._launch(run_id)
         return deepcopy(executor.run)
 
+    async def resolve_conflict(self, run_id, step_id, expected_request_id, conflict_id, decision):
+        if decision not in ("keep", "overwrite"):
+            raise RemoteError("invalid_params", "请选择仅本次覆盖或保留原文件并停止。")
+        run = self.get(run_id)
+        step = next((s for s in run["steps"] if s["id"] == step_id), {})
+        if step.get("resource", {}).get("request_id") != expected_request_id:
+            raise RemoteError("workflow_selection_conflict", "这次选择与原传输冲突不匹配，请刷新运行记录。")
+        prior = next((entry["resolution"] for entry in step.get("previous_conflicts", [])
+                      if entry["conflict"]["id"] == conflict_id), None)
+        if step.get("conflict", {}).get("id") == conflict_id:
+            prior = step.get("conflict_resolution")
+        elif prior is None:
+            raise RemoteError("workflow_selection_conflict", "接收文件状态已变化，请核对最新的同名文件。")
+        if prior:
+            if prior["decision"] == decision:
+                return run
+            raise RemoteError("workflow_selection_conflict", "这次冲突已作出其他选择，请查看原记录。")
+        if self.closing or self.manager.maintenance or step.get("state") != "waiting" or run.get("stop_requested"):
+            raise RemoteError("workflow_not_waiting", "该步骤当前未等待覆盖选择。")
+        executor = self._executor(run_id)
+        if decision == "overwrite":
+            if run["revision_changed"] or executor.blocked_reason():
+                raise RemoteError("workflow_conflict", "工作流已变更或存在待核实操作，请核对原运行。")
+            self._check_retry_bindings(executor.context)
+        current = next(s for s in executor.run["steps"] if s["id"] == step_id)
+        current["conflict_resolution"] = {"decision": decision, "conflict_id": conflict_id,
+                                          "decided_by": request_actor(), "decided_at": time.time()}
+        current.pop("instruction", None)
+        if decision == "keep":
+            executor.run["stop_requested"] = True
+            for pending in executor.run["steps"]:
+                if pending["state"] in ("queued", "waiting"):
+                    reason = "file_conflict_kept" if pending is current else "stop_requested"
+                    pending.update(state="skipped", reason=reason, finished_at=time.time())
+        else:
+            # Preserve the first upload receipt on the conflict. A guarded overwrite has
+            # its own request ID, so a lost acknowledgement cannot resolve to the conflict.
+            resource = current["resource"]
+            for key in ("upload_request_id", "upload_operation_id", "operation_id"):
+                resource.pop(key, None)
+            resource.get("original_requests", {}).pop("upload", None)
+        executor.run["state"] = "running"
+        self._save(executor.run)
+        self._launch(run_id)
+        return deepcopy(executor.run)
+
     async def stop(self, run_id):
         executor = self._executor(run_id)
         if not executor:
@@ -597,7 +658,10 @@ class WorkflowRunner:
 
     async def _one(self, executor, spec, step):
         try:
-            if "selected_file" in step:
+            if step.get("conflict_resolution", {}).get("decision") == "overwrite":
+                with caller_scope(step["conflict_resolution"]["decided_by"]):
+                    result = await executor.files.overwrite(spec, step)
+            elif "selected_file" in step:
                 result = await executor.select_file(spec, step, step["selected_file"])
             else:
                 result = await executor.execute(spec, step)
@@ -644,7 +708,7 @@ class WorkflowRunner:
             if blocked:
                 step.update(state="skipped", reason=blocked)
             elif step["state"] == "waiting":
-                if "selected_file" not in step or len(children) >= 4:
+                if not _has_file_choice(step) or len(children) >= 4:
                     continue
                 step["state"] = "running"
                 run["state"] = "running"

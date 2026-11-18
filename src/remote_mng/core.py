@@ -19,7 +19,7 @@ import regex
 from . import activity
 from .config import Config
 from .errors import RemoteError, business_input_not_sent, definite_rejection
-from .redact import Redactor, target_secrets
+from .redact import Redactor, TransferReceiptRedactor, target_secrets
 from .rpc_dispatch import call_handler, remember_operation
 from .start_requests import get_start_request, start_intent
 from .session_identity import REQUEST_SOURCE, request_actor, session_source
@@ -425,10 +425,17 @@ class Manager:
             raise RemoteError(error["code"], error["message"], error["details"]) from None
 
     async def transfer_start(self, target, local_path, remote_path, direction="upload", protocol="sftp", overwrite=False, recursive=False,
-                             concurrency=1, conflict=None, resume=False, max_bytes=None, request_id=None):
-        intent, previous = start_intent(self, "transfer", target, request_id,
-                                        [local_path, remote_path, direction, protocol, overwrite, recursive,
-                                         concurrency, conflict, resume, max_bytes])
+                             concurrency=1, conflict=None, resume=False, max_bytes=None, request_id=None,
+                             expected_destination_sha256=None, expected_source_sha256=None):
+        parameters = [local_path, remote_path, direction, protocol, overwrite, recursive,
+                      concurrency, conflict, resume, max_bytes]
+        if expected_destination_sha256 is not None:
+            parameters.append(expected_destination_sha256)
+        if expected_source_sha256 is not None:
+            if expected_destination_sha256 is None:
+                raise RemoteError("invalid_argument", "源文件校验需要与本次确认的目标文件一起提供。")
+            parameters.append(expected_source_sha256)
+        intent, previous = start_intent(self, "transfer", target, request_id, parameters)
         if previous is not None:
             return previous
         transports.local_transfer_path(local_path)
@@ -441,8 +448,10 @@ class Manager:
             cfg, local_path, remote_path, direction=direction, protocol=protocol, overwrite=overwrite, recursive=recursive,
             concurrency=concurrency, conflict=conflict, resume=resume,
             **({"max_bytes": max_bytes} if max_bytes is not None else {}),
+            **({"expected_destination_sha256": expected_destination_sha256} if expected_destination_sha256 is not None else {}),
+            **({"expected_source_sha256": expected_source_sha256} if expected_source_sha256 is not None else {}),
             progress=lambda value: self.store.update(record["id"], progress=value)),
-            Redactor(target_secrets(cfg))))
+            TransferReceiptRedactor(target_secrets(cfg))))
         return record
 
     @track_remote("session.open", "mutation")

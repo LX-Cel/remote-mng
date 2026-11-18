@@ -107,6 +107,32 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
             selected = await command("status", run_id, "--wait")
             assert selected["state"] == "succeeded" and selected["steps"][0]["output"] == path
             assert (await server.call_tool("workflow_status", {"run_id": run_id})).structured_content == selected
+
+            # An Agent finds the very same collision displayed in the browser, then
+            # another caller looks up the recorded decision with the original IDs.
+            receiver = tmp_path / "receiver"
+            receiver.mkdir()
+            (receiver / "two.pkg").write_bytes(b"previous")
+            doc.update(name="Confirm one replacement", requires=[])
+            doc["roles"].append({"key": "dest", "label": "接收项目", "kind": "workspace"})
+            doc["steps"] = [{"id": "ship", "kind": "transfer", "label": "传文件", "role": "dest",
+                             "from_role": "value", "source": "two.pkg", "destination_dir": ".", "needs": [], "when": "success"}]
+            file.write_text(json.dumps(doc), encoding="utf-8")
+            saved = await command("save", "--file", str(file), "--request-id", "save-ship")
+            bound = await console("bind", {"id": saved["id"], "revision": saved["revision"],
+                                           "bindings": {"value": str(tmp_path), "dest": str(receiver)}})
+            started = await console("run", {"id": saved["id"], "revision": bound["revision"], "request_id": "ship-once"})
+            rid = started["id"]
+            waiting = (await command("status", rid, "--wait"))["steps"][0]
+            conflict = waiting["conflict"]
+            assert (await console("status", {"run_id": rid}))["steps"][0]["conflict"] == conflict
+            intent = {"run_id": rid, "step_id": "ship", "expected_request_id": waiting["resource"]["request_id"],
+                      "conflict_id": conflict["id"], "decision": "overwrite"}
+            assert (await server.call_tool("workflow_resolve_conflict", intent)).structured_content["id"] == rid
+            assert (await command("status", rid, "--wait"))["state"] == "succeeded"
+            assert (await command("resolve-conflict", rid, "ship", "--expected-request-id", intent["expected_request_id"],
+                                  "--conflict-id", conflict["id"], "--decision", "overwrite"))["id"] == rid
+            assert (receiver / "two.pkg").read_bytes() == (tmp_path / "two.pkg").read_bytes()
     finally:
         try:
             if manager.returncode is None and await client.healthy(client.info()):

@@ -155,10 +155,23 @@ def run_places(cli, directory, share, checks):
     require(waiting["state"] == "waiting" and {Path(p) for p in step.get("candidates", [])} == expected
             and not list(incoming.iterdir()), "Candidate screening included old files, omitted a new file or dispatched early")
     chosen = next(p for p in step["candidates"] if Path(p).name == "package-two.bin")
+    package = incoming / Path(chosen).name
+    package.write_bytes(b"recipient copy")
     select = ["workflow", "select-file", run["id"], step["id"], "--path", chosen,
               "--expected-request-id", step["resource"]["request_id"]]
     cli(*select)
+    pending = cli("workflow", "status", run["id"], "--wait", "--wait-timeout", 45)
+    transfer = pending["steps"][1]
+    conflict = transfer["conflict"]
+    require(pending["state"] == "waiting" and Path(conflict["destination_path"]) == package
+            and conflict["destination_sha256"] == hashlib.sha256(b"recipient copy").hexdigest()
+            and conflict["source_sha256"] == hashlib.sha256(Path(chosen).read_bytes()).hexdigest()
+            and package.read_bytes() == b"recipient copy", "Conflict did not identify and preserve the original file")
+    resolve = ["workflow", "resolve-conflict", run["id"], transfer["id"], "--expected-request-id",
+               transfer["resource"]["request_id"], "--conflict-id", conflict["id"], "--decision", "overwrite"]
+    cli(*resolve)
     final = cli("workflow", "status", run["id"], "--wait", "--wait-timeout", 45)
+    cli(*resolve)  # Recover the exact decision after its response is lost.
     cli(*select)  # The first selection's response might never reach the caller.
     require(final["state"] == "succeeded" and cli("workflow", "request-get", saved["id"], "--request-id", "start-places")["id"] == run["id"],
             "The selected workflow could not be recovered using its original request")
@@ -166,7 +179,7 @@ def run_places(cli, directory, share, checks):
     require(package.name == "package-two.bin" and package.read_bytes() == Path(chosen).read_bytes()
             and (development / "compiled").read_text().splitlines() == ["once"], "Wrong environment, bytes or execution count")
     checks.extend(["share_and_bind_places_on_recipient", "exclude_old_package_and_choose_new_output",
-                   "verify_cross_environment_package_without_recompiling"])
+                   "verify_cross_environment_package_without_recompiling", "resolve_filename_conflict_once"])
 
 
 def diagnose_build(cli, directory, checks):

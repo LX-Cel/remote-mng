@@ -1,7 +1,7 @@
 """MCP entry points for the same workflow library and run receipts as rmg workflow."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 
 def register(server, rpc, read_only, mutate):
@@ -93,6 +93,14 @@ def register(server, rpc, read_only, mutate):
         """Select a reviewed file from the waiting step's candidates. Use its original resource.request_id."""
         return await rpc("workflow.select-file", {"run_id": run_id, "step_id": step_id, "path": path,
                                                  "expected_request_id": expected_request_id})
+
+    @server.tool(annotations=mutate)
+    async def workflow_resolve_conflict(run_id: str, step_id: str, expected_request_id: str,
+                                        conflict_id: str, decision: Literal["keep", "overwrite"]) -> dict[str, Any]:
+        """Apply the user's choice for this exact file. Keep stops the run. Overwrite replaces it once and continues.
+        Use the waiting step's resource.request_id and conflict.id. Read workflow_status after a lost reply."""
+        return await rpc("workflow.resolve-conflict", {"run_id": run_id, "step_id": step_id,
+                         "expected_request_id": expected_request_id, "conflict_id": conflict_id, "decision": decision})
 
     @server.tool(annotations=mutate)
     async def workflow_retry(run_id: str, step_id: str, expected_request_id: str) -> dict[str, Any]:

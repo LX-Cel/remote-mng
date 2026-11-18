@@ -82,6 +82,9 @@
 .wf-diagnostic { margin: 12px 0; padding: 14px 16px; border: 1px solid var(--edge); border-left: 3px solid var(--red, #ad2534); border-radius: 6px; }
 .wf-diagnostic h3, .wf-diagnostic p { margin: 0 0 8px; }
 .wf-diagnostic .actions { margin-top: 12px; }
+.wf-file-conflict { border-left-color: #a66a12; }
+.wf-file-conflict dd > * { display: block; }
+.wf-conflict-actions { margin-inline: 0; padding: 0; border: 0; min-width: 0; }
 .wf-evidence { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 10px 0; }
 .wf-evidence dt { color: var(--muted); }
 .wf-evidence dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

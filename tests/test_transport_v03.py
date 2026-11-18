@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import socket
 
@@ -12,7 +13,7 @@ import telnetlib3
 
 from remote_mng.config import Config, Target
 from remote_mng.errors import RemoteError
-from remote_mng.redact import target_secrets, Redactor
+from remote_mng.redact import target_secrets, Redactor, TransferReceiptRedactor
 from remote_mng.transports import connect_ssh, open_terminal, run_command, transfer
 
 
@@ -300,10 +301,83 @@ async def test_equal_size_changed_file_is_not_resumed(endpoints, tmp_path):
     with pytest.raises(RemoteError) as err:
         await transfer(target, str(source), "/file", resume=True)
     assert err.value.code == "content_conflict"
+    observed = err.value.details["manifest"][0]["error"]["details"]
+    assert observed["destination_sha256"] == hashlib.sha256(b"bbbb").hexdigest()
+    assert observed["destination_bytes"] == 4
     assert (root / "file").read_bytes() == b"bbbb"
     result = await transfer(target, str(source), "/file", conflict="overwrite", resume=True)
     assert result["skipped_files"] == 0
     assert (root / "file").read_bytes() == b"aaaa"
+
+
+@pytest.mark.parametrize("incoming", [b"from another writer", b"new package"])
+async def test_file_appearing_during_no_replace_publish_is_inspected(endpoints, tmp_path, incoming):
+    (target, _), (root, _) = endpoints
+    source = tmp_path / "package"
+    source.write_bytes(b"new package")
+    destination = root / "package"
+
+    def appeared(event):
+        if event["phase"] == "transferring" and not destination.exists():
+            destination.write_bytes(incoming)
+
+    if incoming == source.read_bytes():
+        result = await transfer(target, str(source), "/package", conflict="skip-identical", progress=appeared)
+        assert result["skipped_files"] == 1
+    else:
+        with pytest.raises(RemoteError) as failure:
+            await transfer(target, str(source), "/package", conflict="skip-identical", progress=appeared)
+        assert failure.value.code == "content_conflict"
+        assert failure.value.details["manifest"][0]["error"]["details"]["destination_bytes"] == len(incoming)
+    assert destination.read_bytes() == incoming
+    assert not list(root.glob("*.partial"))
+
+
+async def test_only_one_competing_overwrite_uses_the_confirmed_file(endpoints, tmp_path):
+    (target, _), (root, _) = endpoints
+    destination = root / "package"
+    destination.write_bytes(b"old")
+    approved = hashlib.sha256(b"old").hexdigest()
+    sources = [tmp_path / "first", tmp_path / "second"]
+    for source in sources:
+        source.write_bytes(source.name.encode())
+    results = await asyncio.gather(*(transfer(target, str(source), "/package", conflict="overwrite",
+                                              expected_destination_sha256=approved)
+                                     for source in sources), return_exceptions=True)
+    applied = [index for index, row in enumerate(results) if isinstance(row, dict)]
+    assert len(applied) == 1
+    assert destination.read_bytes() == sources[applied[0]].read_bytes()
+    changed = results[1 - applied[0]]
+    assert isinstance(changed, RemoteError) and changed.code == "destination_changed"
+    observed = changed.details["manifest"][0]["error"]["details"]
+    assert observed["destination_sha256"] == hashlib.sha256(destination.read_bytes()).hexdigest()
+    assert not list(root.glob("*.partial"))
+
+
+async def test_guarded_upload_declines_changed_source_before_publish(endpoints, tmp_path):
+    (target, _), (root, _) = endpoints
+    destination = root / "file"
+    destination.write_bytes(b"approved target")
+    source = tmp_path / "source"
+    source.write_bytes(b"changed staged file")
+    with pytest.raises(RemoteError) as changed:
+        await transfer(target, str(source), "/file", conflict="overwrite",
+                       expected_source_sha256=hashlib.sha256(b"approved source").hexdigest(),
+                       expected_destination_sha256=hashlib.sha256(destination.read_bytes()).hexdigest())
+    assert changed.value.code == "source_changed" and destination.read_bytes() == b"approved target"
+    assert not list(root.glob("*.partial"))
+
+
+def test_transfer_conflict_proof_survives_secret_redaction():
+    digest = hashlib.sha256(b"old file").hexdigest()
+    # A short credential can coincide with metadata keys as well as bytes in a checksum.
+    mask = TransferReceiptRedactor(["a", digest[:3], 'a private path'])
+    failure = RemoteError("content_conflict", "File at a private path differs", {
+        "manifest": [{"error": {"details": {"destination_sha256": digest, "destination_bytes": 8}}}]})
+    record = mask.structured(failure.as_dict())
+    assert record["code"] == "content_conflict" and "a private path" not in record["message"]
+    assert record["details"]["manifest"][0]["error"]["details"] == {"destination_bytes": 8, "destination_sha256": digest}
+    assert mask.structured({"sha256": digest, "verification": "sha256"}) == {"sha256": digest, "verification":"sha256"}
 
 
 def test_config_patch_review_backup_and_revision_conflict(tmp_path):

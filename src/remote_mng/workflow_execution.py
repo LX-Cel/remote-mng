@@ -71,7 +71,8 @@ def _file_stamp(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def snapshot_file(source, dest, *, native=False, expected=None, publish=False, overwrite=False):
+def snapshot_file(source, dest, *, native=False, expected=None, publish=False, overwrite=False,
+                  expected_destination_sha256=None):
     """Copy exactly the regular file opened and reject changes during the copy."""
     digest = hashlib.sha256()
     if not publish:
@@ -90,7 +91,8 @@ def snapshot_file(source, dest, *, native=False, expected=None, publish=False, o
             raise invalid("文件内容与本次记录的 SHA-256 不一致，请核对来源。")
         if publish:
             from .transports import _publish_local
-            _publish_local(temporary, dest, overwrite)
+            guard = {"expected_destination_sha256": expected_destination_sha256} if expected_destination_sha256 else {}
+            _publish_local(temporary, dest, overwrite, **guard)
         else:
             os.replace(temporary, dest)
     finally:
@@ -540,7 +542,8 @@ class StepExecutor:
         workspace = self._workspace(spec["workspace"])
         source = self._text(spec["source"])
         dest = self._text(spec["destination"])
-        self._mark(record, source_location=str(workspace), source_path=source, destination_path=dest)
+        self._mark(record, source_location=str(workspace), source_path=source,
+                   destination_location=target, destination_path=dest)
         if (
             not dest.startswith("/")
             or ".." in PurePosixPath(dest).parts
@@ -577,20 +580,7 @@ class StepExecutor:
             return skipped
         if expected and receipt["sha256"] != expected:
             raise invalid("本次文件快照已变化，请核对产物或脚本。")
-        self._target(spec["role"])
-        self.remember_start(record, spec["role"], "upload", "transfer", record["resource"]["request_id"],
-                            [str(staged), dest, "upload", "sftp", False, False, 1, None, False, None],
-                            local_path=str(staged), remote_path=dest, direction="upload")
-        op = await self.manager.transfer_start(
-            target, str(staged), dest, request_id=record["resource"]["request_id"]
-        )
-        done = await self._operation(record, op)
-        remote = done.get("result", {})
-        if done["state"] == "succeeded" and remote.get("sha256") != receipt["sha256"]:
-            return _result("unknown", reason="remote_digest_unconfirmed", **receipt)
-        return _result(
-            done["state"], dest, verification=remote.get("verification"), error=done.get("error"), **receipt
-        )
+        return await self.files.deliver(spec, record, staged, receipt)
 
     async def _job(self, spec, record, target, command, env, cwd, timeout):
         job_id = record["resource"]["request_id"]

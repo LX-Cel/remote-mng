@@ -456,7 +456,7 @@ async function main() {
   await panel.locator("[data-wf-file-source]").selectOption("{{steps.step_1.output}}");
   const inlinePattern=panel.locator('[data-wf-inline-produces="step_1"]');
   assert.equal(await inlinePattern.inputValue(),"/opt/ctp-*.tar.gz");
-  const overwrite=panel.getByLabel("允许覆盖目标同名文件");
+  const overwrite=panel.getByLabel("每次运行都允许覆盖同名文件");
   await overwrite.check();
   await panel.getByLabel("接收目录").fill("/tmp/incoming");
   assert.equal(await overwrite.isChecked(),false);

@@ -1,5 +1,7 @@
 """Redact known secrets even when a terminal splits echoes across packets."""
 
+import re
+
 
 def target_secrets(target):
     values = []
@@ -59,3 +61,26 @@ class Redactor:
                         keep = max(keep, n)
         self.pending = text[-keep:] if keep else ""
         return text[:-keep] if keep else text
+
+
+class TransferReceiptRedactor(Redactor):
+    """Keep locally computed file proofs usable when their hex happens to contain a short password."""
+
+    _fields = {"code", "message", "details", "error", "manifest", "state", "outcome", "diagnostic", "business_input",
+               "sha256", "bytes", "destination_sha256", "destination_bytes", "verification"}
+    _values = {"code": {"content_conflict", "destination_changed", "source_changed", "timeout", "connection_lost",
+                        "connection_error"}, "state": {"failed", "unknown"}, "outcome": {"unknown"},
+               "business_input": {"sent", "not_sent", "unknown"}, "verification": {"sha256", "not_performed"}}
+
+    def structured(self, value):
+        if not isinstance(value, dict):
+            return super().structured(value)
+        result = {}
+        for key, item in value.items():
+            field = key if key in self._fields or not isinstance(key, str) else self.clean(key)
+            if isinstance(item, str) and (item in self._values.get(key, ()) or
+                    (key in {"sha256", "destination_sha256"} and re.fullmatch(r"[a-f0-9]{64}", item))):
+                result[field] = item
+            else:
+                result[field] = self.structured(item)
+        return result

@@ -259,7 +259,7 @@
           roleField(step,"role",null,"传到哪里"),stepField(step,"destination_dir","接收目录"));
         const overwrite=el("input");overwrite.type="checkbox";overwrite.checked=Boolean(step.overwrite);overwrite.dataset.wfOverwrite="";
         overwrite.addEventListener("change",()=>{if(overwrite.checked)step.overwrite=true;else delete step.overwrite;dirty=true;});
-        const label=el("label",null,"wf-check");label.append(overwrite,el("span","允许覆盖目标同名文件"));fields.append(label);
+        const label=el("label",null,"wf-check");label.append(overwrite,el("span","每次运行都允许覆盖同名文件"));fields.append(label);
       }else if (step.kind === "transfer") {
         fields.append(roleField(step, "workspace", "workspace", "取文件的项目目录"));
         const pathField=stepField(step,"source","上传哪个文件","项目相对路径，如 build/package.tar.gz");

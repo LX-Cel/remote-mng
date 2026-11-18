@@ -79,7 +79,7 @@
       const content=[
         step.script?"项目脚本："+step.script:ui.readable(doc,step.action),
         step.kind==="transfer" ? ui.readable(doc,step.source)+" → "+(step.destination_dir || step.destination || "未指定目的路径") : "",
-        step.from_role?(step.overwrite?"允许覆盖同名文件":"保留不同内容的同名文件"):"",
+        step.kind==="transfer"?(step.overwrite?"每次运行都允许覆盖同名文件":"同名文件内容不同时，暂停并询问"):"",
         step.produces||step.artifact?"输出文件："+(step.produces||step.artifact):"",step.cwd?"工作目录："+step.cwd:"",step.expect?"等待："+step.expect:""
       ].filter(Boolean).join("\n");
       const first = content.split("\n")[0];
@@ -463,7 +463,11 @@
           const issue=run.issue;
           summary.append(el("p",["第 "+issue.step_number+" 步",issue.label,issue.location,issue.reason].filter(Boolean).join(" · "),"wf-history-issue"));
         }
-        row.append(summary,button("查看",()=>viewRun(run.id,current)));list.append(row);
+        if(run.conflict){
+          summary.append(el("p",["第 "+run.conflict.step_number+" 步","等待选择是否覆盖",
+            run.conflict.destination_location,run.conflict.destination_path].filter(Boolean).join(" · "),"wf-history-issue"));
+        }
+        row.append(summary,button(run.conflict?"处理同名文件":"查看",()=>viewRun(run.id,current)));list.append(row);
       }
       if(!result.runs.length)list.append(el("p","暂无运行记录。","empty"));
       paginate(list,historyOffset,result.total,n=>history(current,n));
@@ -577,25 +581,68 @@
     }
     card.append(links,output);return card;
   }
+  function conflictCard(step,spec,run,mutate) {
+    const conflict=step.conflict;
+    const card=el("section",null,"wf-diagnostic wf-file-conflict");
+    card.dataset.wfConflict=step.id;
+    const number=run.steps.indexOf(step)+1;
+    const canOverwrite=!run.revision_changed && !run.steps.some(s=>s.state==="unknown");
+    const question=step.previous_conflicts?.length?"接收端文件已变化。是否用本次文件覆盖现在的文件？":"两个文件内容不同。是否用本次文件覆盖接收端的文件？";
+    card.append(el("h3","第 "+number+" 步 · "+step.label+" · 目标已有同名文件"),
+      el("p",canOverwrite?question:run.revision_changed?"工作流已修改。请保留现有文件，停止这次旧版本运行。":"有其他步骤的结果待核实。可以保留现有文件并停止后续步骤。"));
+    const files=el("dl",null,"wf-evidence");
+    function file(label,role,location,path,bytes){
+      const roleName=run.definition?.roles.find(r=>r.key===role)?.label;
+      const place=[...new Set([roleName,location].filter(Boolean))].join(" · ");
+      const value=el("dd");
+      value.append(el("span",place),el("code",path),el("small",Number(bytes).toLocaleString()+" 字节","muted"));
+      files.append(el("dt",label),value);
+    }
+    file("本次文件",spec?.from_role||spec?.workspace,conflict.source_location,conflict.source_path,conflict.source_bytes);
+    file("现有文件",spec?.role,conflict.destination_location,conflict.destination_path,conflict.destination_bytes);
+    const hashes=el("dl",null,"wf-evidence");
+    hashes.append(el("dt","本次文件"),el("dd",conflict.source_sha256),el("dt","现有文件"),el("dd",conflict.destination_sha256));
+    const actions=el("fieldset",null,"actions wf-conflict-actions");
+    // A lost response is recovered from this run. Either decision is tied to the
+    // exact pair of files reviewed here, including across two open consoles.
+    const choices=[["keep","保留现有文件并停止"]];
+    if(canOverwrite)choices.push(["overwrite","仅覆盖这一次并继续"]);
+    for(const [value,label] of choices){
+      const choice=button(label,async()=>{
+        actions.disabled=true;
+        try {
+          await mutate("resolve-conflict",{step_id:step.id,expected_request_id:step.resource.request_id,
+            conflict_id:conflict.id,decision:value},choice);
+        } finally {actions.disabled=false;}
+      },value==="keep"?"quiet":"primary");
+      choice.dataset.wfDecision=value;
+      actions.append(choice);
+    }
+    card.append(files,details("核对文件 SHA-256",hashes),actions);
+    return card;
+  }
   function paintRun(token,run) {
     const signature=JSON.stringify(run);if(signature===runSignature)return;
     runSignature=signature;displayedRun=run;
     const box=space.querySelector(".wf-run"), opened=new Set([...box.querySelectorAll("details[open]")].map(d=>d.dataset.step));
     const choices=new Map([...box.querySelectorAll("[data-file-attempt]")].map(control=>[control.dataset.fileAttempt,control.value]));
-    box.replaceChildren(el("h3",run.name),el("p",(states[run.state]||run.state)+" · "+run.id));
+    const waitingOnFile = run.state==="waiting" && run.steps.some(step=>step.state==="waiting" && step.conflict && !step.conflict_resolution);
+    box.replaceChildren(el("h3",run.name),el("p",(waitingOnFile?"等待选择是否覆盖":states[run.state]||run.state)+" · "+run.id));
     async function mutate(action, extra, trigger) {
       if(!live(token)||runId!==run.id||trigger.disabled)return;trigger.disabled=true;
       try{await api(action,{run_id:run.id,...extra});if(live(token)&&runId===run.id)await refreshRun(token);}
       catch(error){
         if(live(token)&&runId===run.id){
-          if(["retry","select-file"].includes(action)&&(!error.code||error.code==="manager_unreachable")){
+          if(["retry","select-file","resolve-conflict"].includes(action)&&(!error.code||error.code==="manager_unreachable")){
             message("回执未收到，正在查询这次运行。");
             const observed=await refreshRun(token);
             if(observed)message((action==="retry" && observed.retryable_step?.request_id===extra.expected_request_id) ||
-              (action==="select-file" && observed.steps.some(s=>s.id===extra.step_id&&s.state==="waiting"))
+              (action==="select-file" && observed.steps.some(s=>s.id===extra.step_id&&s.state==="waiting")) ||
+              (action==="resolve-conflict" && observed.steps.some(s=>s.id===extra.step_id && s.state==="waiting" &&
+                s.conflict?.id===extra.conflict_id && !s.conflict_resolution))
               ?"暂未查到新的执行记录，可刷新状态。":"");
           }else{
-            if(action==="retry")await refreshRun(token);
+            if(action==="retry" || action==="resolve-conflict")await refreshRun(token);
             if(live(token))failure(error);
           }
         }
@@ -605,6 +652,9 @@
     const list=el("ol",null,"wf-editor-list");
     const spec=new Map((run.definition?.steps||[]).map(step=>[step.id,step]));
     for(const step of run.steps||[]){
+      if(["running","waiting"].includes(run.state) && !run.stop_requested && step.state==="waiting" && step.conflict && !step.conflict_resolution){
+        box.append(conflictCard(step, spec.get(step.id), run, mutate));
+      }
       if(step.diagnostic)box.append(diagnosticCard(run,step,spec.get(step.id),{token,mutate,refresh:()=>refreshRun(token)}));
     }
     if(run.skipped_steps?.length){
@@ -635,7 +685,12 @@
         if(step.evidence?.produced_file)item.append(el("p","生成文件："+step.evidence.produced_file));
         if(step.evidence?.delivered_file)item.append(el("p","收到文件："+step.evidence.delivered_file));
       }
-      if(step.instruction)item.append(el("p",step.instruction));
+      if(step.instruction && !step.conflict)item.append(el("p",step.instruction));
+      if(step.reason==="file_conflict_kept" && step.conflict_resolution?.decision==="keep"){
+        item.append(el("p","已保留接收端现有文件，本次运行已停止。"));
+      }else if(step.state==="succeeded" && step.conflict_resolution?.decision==="overwrite"){
+        item.append(el("p","已按本次选择覆盖接收端文件。"));
+      }
       const evidence=[step.output,step.evidence,step.error,step.reason,step.resource].filter(v=>v!=null&&v!=="").map(formatted).join("\n");
       if(evidence){const section=details(step.diagnostic?"技术详情":"查看输出与依据",el("pre",evidence));section.dataset.step=step.id;section.open=opened.has(step.id);item.append(section);}
       if(step.attempts?.length){
@@ -653,12 +708,12 @@
         },"primary");
         accept.disabled=!choice.value;choice.addEventListener("change",()=>{accept.disabled=!choice.value;});
         item.append(field("本次生成了多个文件",choice),accept);
-      }else if(step.state==="waiting")item.append(button("确认并继续",e=>mutate("approve",{step_id:step.id},e.currentTarget),"primary"));
+      }else if(step.state==="waiting" && !step.conflict)item.append(button("确认并继续",e=>mutate("approve",{step_id:step.id},e.currentTarget),"primary"));
       if(step.resource?.session_id)item.append(button("打开此终端",()=>document.dispatchEvent(new CustomEvent("rmg:select-session",{detail:{id:step.resource.session_id}}))));
       list.append(item);
     }
     box.append(list);
-    if(["running","waiting"].includes(run.state))box.append(button("停止后续步骤",async e=>{
+    if(["running","waiting"].includes(run.state) && !run.steps.some(s=>s.state==="waiting" && s.conflict))box.append(button("停止后续步骤",async e=>{
       const trigger=e.currentTarget;
       if(await dashboard.confirm("停止派发后续步骤？已启动的操作仍需按其运行记录核实。"))await mutate("stop",{},trigger);
     }));

@@ -17,8 +17,10 @@ import re
 import shlex
 import socket
 import stat
+import threading
 import time
 import uuid
+import weakref
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable
@@ -34,6 +36,10 @@ from .connection_routes import diagnostic, enrich, proxy_socket
 COMMAND_OUTPUT_LIMIT = 16 * 1024 * 1024
 _CLOSE_TIMEOUT = 3
 _ABORT_TIMEOUT = 1
+# Coordinate final publication by this manager. A third-party writer on the
+# device is outside the lock, so re-read the selected file immediately before rename.
+_REMOTE_PUBLICATIONS = weakref.WeakValueDictionary()
+_LOCAL_PUBLICATIONS = tuple(threading.Lock() for _ in range(64))
 
 
 class ConnectionTarget(dict):
@@ -890,6 +896,11 @@ def _hash_local(path: Path) -> str:
 
 
 async def _hash_remote(sftp: Any, path: str, max_bytes: int | None = None) -> str:
+    digest, _ = await _remote_digest_size(sftp, path, max_bytes)
+    return digest
+
+
+async def _remote_digest_size(sftp, path, max_bytes=None):
     digest = hashlib.sha256()
     size = 0
     async with _open_sftp_file(sftp, path, "rb") as stream:
@@ -897,7 +908,7 @@ async def _hash_remote(sftp: Any, path: str, max_bytes: int | None = None) -> st
             size += len(chunk)
             _check_download_size(size, max_bytes)
             digest.update(chunk)
-    return digest.hexdigest()
+    return digest.hexdigest(), size
 
 
 @contextlib.asynccontextmanager
@@ -932,12 +943,26 @@ def local_transfer_path(value) -> Path:
     return path
 
 
-def _publish_local(temporary: Path, destination: Path, overwrite: bool) -> None:
+def _destination_changed(**observed):
+    return RemoteError("destination_changed", "接收文件在确认后已变化，请重新核对。", observed)
+
+
+def _publish_local(temporary: Path, destination: Path, overwrite: bool, *, expected_destination_sha256=None) -> None:
     local_transfer_path(destination)
     if overwrite:
-        if destination.is_symlink() or destination.is_dir():
-            raise RemoteError("unsafe_path", "Refusing to replace a symlink or directory")
-        os.replace(temporary, destination)
+        with _LOCAL_PUBLICATIONS[hash(destination) % len(_LOCAL_PUBLICATIONS)]:
+            if expected_destination_sha256 is not None:
+                from .workflow_package import open_project_file
+                if not destination.is_file() or destination.is_symlink():
+                    raise _destination_changed()
+                with open_project_file(destination, portable=False) as stream:
+                    size = os.fstat(stream.fileno()).st_size
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                if digest != expected_destination_sha256:
+                    raise _destination_changed(destination_sha256=digest, destination_bytes=size)
+            if destination.is_symlink() or destination.is_dir():
+                raise RemoteError("unsafe_path", "Refusing to replace a symlink or directory")
+            os.replace(temporary, destination)
     else:
         try:
             os.link(temporary, destination)
@@ -962,7 +987,8 @@ def _progress(callback, transferred, total, phase, remote):
 
 
 async def _sftp_file(sftp: Any, local: Path, remote: str, direction: str, overwrite: bool,
-                     progress=None, *, max_bytes: int | None = None) -> dict[str, Any]:
+                     progress=None, *, max_bytes: int | None = None, expected_destination_sha256=None,
+                     expected_source_sha256=None) -> dict[str, Any]:
     local_transfer_path(local)
     temporary_remote = remote + ".remote-mng-" + uuid.uuid4().hex + ".partial"
     temporary_local = local.with_name(local.name + ".remote-mng-" + uuid.uuid4().hex + ".partial")
@@ -970,6 +996,8 @@ async def _sftp_file(sftp: Any, local: Path, remote: str, direction: str, overwr
         if local.is_symlink() or not local.is_file():
             raise RemoteError("unsafe_path", "Upload source must be a regular file, not a symlink")
         attrs = await sftp.lstat(remote) if await sftp.lexists(remote) else None
+        if expected_destination_sha256 is not None and (not attrs or attrs.type != asyncssh.FILEXFER_TYPE_REGULAR):
+            raise _destination_changed()
         if attrs and not overwrite:
             raise RemoteError("already_exists", "Remote destination already exists")
         if attrs and (attrs.type != asyncssh.FILEXFER_TYPE_REGULAR):
@@ -991,14 +1019,34 @@ async def _sftp_file(sftp: Any, local: Path, remote: str, direction: str, overwr
             if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
                 raise RemoteError("source_changed", "Upload source changed during transfer; temporary data was not published")
             expected = digest.hexdigest()
+            if expected_source_sha256 is not None and expected != expected_source_sha256:
+                raise RemoteError("source_changed", "本次待传文件与确认时的内容不同，已保留接收文件。")
             _progress(progress, size, total, "verifying", remote)
             if await _hash_remote(sftp, temporary_remote) != expected:
                 raise RemoteError("verification_failed", "Uploaded file SHA-256 differs")
             if overwrite:
                 # Server must support atomic replacement. No remove-then-rename fallback.
-                await sftp.posix_rename(temporary_remote, remote)
+                key = (asyncio.get_running_loop(), posixpath.normpath(remote))
+                async with _REMOTE_PUBLICATIONS.setdefault(key, asyncio.Lock()):
+                    if expected_destination_sha256 is not None:
+                        try:
+                            if (await sftp.lstat(remote)).type != asyncssh.FILEXFER_TYPE_REGULAR:
+                                raise _destination_changed()
+                            digest, old_size = await _remote_digest_size(sftp, remote)
+                        except (asyncssh.SFTPNoSuchFile, asyncssh.SFTPNoSuchPath):
+                            raise _destination_changed() from None
+                        if digest != expected_destination_sha256:
+                            raise _destination_changed(destination_sha256=digest, destination_bytes=old_size)
+                    await sftp.posix_rename(temporary_remote, remote)
             else:
-                await sftp.rename(temporary_remote, remote)
+                try:
+                    await sftp.rename(temporary_remote, remote)
+                except (asyncssh.SFTPFileAlreadyExists, asyncssh.SFTPFailure):
+                    # SFTP v3 often replies FAILURE for a no-replace rename collision.
+                    # The continued presence of our unique staged file proves it was never published.
+                    if await sftp.lexists(temporary_remote) and await sftp.lexists(remote):
+                        raise RemoteError("already_exists", "Remote destination already exists") from None
+                    raise
             _progress(progress, size, total, "completed", remote)
             return {"bytes": size, "sha256": expected}
         finally:
@@ -1032,7 +1080,7 @@ async def _sftp_file(sftp: Any, local: Path, remote: str, direction: str, overwr
         if await _hash_remote(sftp, remote, max_bytes=max_bytes) != expected:
             raise RemoteError("verification_failed", "Remote file changed during download")
         size = temporary_local.stat().st_size
-        _publish_local(temporary_local, local, overwrite)
+        await asyncio.to_thread(_publish_local, temporary_local, local, overwrite)
         _progress(progress, size, attrs.size, "completed", remote)
         return {"bytes": size, "sha256": expected}
     finally:
@@ -1104,7 +1152,7 @@ async def _legacy_scp(conn: Any, target: dict[str, Any], local: Path, remote: st
         await asyncssh.scp((conn, shlex.quote(remote)), temporary_local, progress_handler=on_progress, **options)
         size = temporary_local.stat().st_size
         _check_download_size(size, max_bytes)
-        _publish_local(temporary_local, local, overwrite)
+        await asyncio.to_thread(_publish_local, temporary_local, local, overwrite)
         _progress(progress, size, size, "completed", remote)
         return {"bytes": size, "verification": "not_performed", "protocol": "scp"}
     finally:
@@ -1117,7 +1165,8 @@ async def transfer(target: dict[str, Any], local_path: str, remote_path: str,
                    recursive: bool = False,
                    progress: Callable[[dict], None] | None = None, *, concurrency: int = 1,
                    conflict: str | None = None, resume: bool = False,
-                   max_bytes: int | None = None) -> dict[str, Any]:
+                   max_bytes: int | None = None, expected_destination_sha256: str | None = None,
+                   expected_source_sha256: str | None = None) -> dict[str, Any]:
     """Transfer to an exact destination path, with explicit opt-in replacement.
 
     SFTP verifies each file with SHA-256. Recursive transfer can partially finish;
@@ -1133,6 +1182,14 @@ async def transfer(target: dict[str, Any], local_path: str, remote_path: str,
     if overwrite and conflict not in (None, "overwrite"):
         raise RemoteError("invalid_argument", "overwrite conflicts with the explicit conflict policy")
     conflict = conflict or ("overwrite" if overwrite else "error")
+    if expected_destination_sha256 is not None and (
+        not isinstance(expected_destination_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_destination_sha256)
+        or direction != "upload" or protocol != "sftp" or recursive or resume or concurrency != 1 or conflict != "overwrite"
+    ):
+        raise RemoteError("invalid_argument", "确认覆盖需要单文件 SFTP 上传和有效的目标 SHA-256。")
+    if expected_source_sha256 is not None and (expected_destination_sha256 is None
+            or not isinstance(expected_source_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_source_sha256)):
+        raise RemoteError("invalid_argument", "确认覆盖需要有效的源文件和目标文件 SHA-256。")
     if max_bytes is not None:
         if type(max_bytes) is not int or max_bytes <= 0:
             raise RemoteError("invalid_argument", "max_bytes must be a positive integer")
@@ -1167,7 +1224,9 @@ async def transfer(target: dict[str, Any], local_path: str, remote_path: str,
                                                   progress, max_bytes=max_bytes)
                     else:
                         from .transfer_batch import transfer_batch
-                        result = await transfer_batch(sftp, local, remote_path, direction, recursive, conflict, resume, concurrency, progress, conn, manifest.extend)
+                        result = await transfer_batch(sftp, local, remote_path, direction, recursive, conflict, resume,
+                                                      concurrency, progress, conn, manifest.extend,
+                                                      expected_destination_sha256, expected_source_sha256)
                     result.update({"protocol": "sftp", "verification": "sha256"})
                 finally:
                     # The owning connection is closed below. Avoid waiting

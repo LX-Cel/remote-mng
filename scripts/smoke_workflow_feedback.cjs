@@ -35,8 +35,8 @@ async function main() {
     await button("运行工作流").click();
     await button("确认并运行").click();
   }
-  async function save(name, roles, steps, bindings) {
-    const definition = {format:"remote-mng.workflow", version:2, name, roles, steps, requires:[], description:""};
+  async function save(name, roles, steps, bindings, version=2) {
+    const definition = {format:"remote-mng.workflow", version, name, roles, steps, requires:[], description:""};
     const saved = await call("save", {definition, request_id:randomUUID()});
     return call("bind", {id:saved.id, revision:saved.revision, bindings});
   }
@@ -57,21 +57,44 @@ async function main() {
   ], {dev:"compiler", lab:"receiver"});
   stage = "传输同名冲突，核对目标内容及停步位置";
   await launch(deploy.id);
-  const conflict = panel.locator('[data-wf-diagnostic="send"]');
+  const conflict = panel.locator('[data-wf-conflict="send"]');
   await conflict.waitFor();
   const message = await conflict.innerText();
-  for (const text of ["compiler", "receiver", "/drop/ctp.tgz"]) assert(message.includes(text), message);
+  for (const text of ["compiler", "/opt/ctp.tgz", "receiver", "/drop/ctp.tgz"]) assert(message.includes(text), message);
+  assert.equal(await button("确认并继续").count(), 0);
+  if (process.env.RMG_WORKFLOW_SCREENSHOTS) {
+    await fs.mkdir(process.env.RMG_WORKFLOW_SCREENSHOTS,{recursive:true});
+    await panel.screenshot({path:path.join(process.env.RMG_WORKFLOW_SCREENSHOTS,"transfer-conflict.png")});
+  }
   assert.equal(await fs.readFile(received,"utf8"), "previous package");
   const original = await latest(deploy.id);
-  assert.equal(original.steps[1].state, "failed");
+  const pending=original.steps[1];
+  assert.equal(original.state,"waiting");
+  assert.equal(pending.state,"waiting");
   assert.deepEqual(await counts(), [["compiler", "build-ctp"]]);
 
-  stage = "处理冲突后重试，解压失败禁止启动";
-  await fs.unlink(received);
-  await panel.locator('[data-wf-retry="send"]').click();
-  await page.locator("#action-confirm").click();
+  stage = "重开原记录，覆盖一次，丢回执后查回原运行";
+  await openFlow(deploy.id);
+  await button("查看运行记录").click();
+  const waitingHistory=panel.locator("article").filter({hasText:original.id});
+  await waitingHistory.getByText(/等待选择是否覆盖.*receiver.*\/drop\/ctp.tgz/).waitFor();
+  await waitingHistory.getByRole("button",{name:"处理同名文件"}).click();
+  await conflict.waitFor();
+  let decisions=0;
+  await page.route("**/ui/api/workflows/resolve-conflict", async route=>{
+    decisions++;
+    assert.deepEqual(route.request().postDataJSON(),{run_id:original.id,step_id:"send",expected_request_id:pending.resource.request_id,
+      conflict_id:pending.conflict.id,decision:"overwrite"});
+    assert((await route.fetch()).ok());
+    await route.abort("failed");
+  });
+  await button("仅覆盖这一次并继续").click();
   const unpack = panel.locator('[data-wf-diagnostic="unpack"]');
   await unpack.waitFor();
+  await panel.getByText("已按本次选择覆盖接收端文件。",{exact:true}).waitFor();
+  assert.equal(decisions,1);
+  await page.unroute("**/ui/api/workflows/resolve-conflict");
+  assert.equal(await fs.readFile(received,"utf8"),"build-1");
   assert((await unpack.innerText()).includes("archive header is invalid"));
   if (process.env.RMG_WORKFLOW_SCREENSHOTS) {
     await fs.mkdir(process.env.RMG_WORKFLOW_SCREENSHOTS,{recursive:true});
@@ -96,15 +119,17 @@ async function main() {
   await button("确认并运行").waitFor();
   assert((await panel.locator(".wf-run-preview").innerText()).includes("unpack-fixed"));
   assert.equal((await call("runs", {id:deploy.id})).total, 1);
-  await fs.unlink(received);
   await button("确认并运行").click();
+  await conflict.waitFor();
+  await button("仅覆盖这一次并继续").click();
   await panel.locator(".wf-run > p").filter({hasText:"已完成"}).waitFor();
   assert.equal((await latest(deploy.id)).state, "succeeded");
 
   stage = "目标已写入但 SFTP 回执丢失，只核对原请求";
-  await fs.unlink(received);
   await fs.writeFile(process.env.RMG_WORKFLOW_DROP_ACK, "drop once");
   await launch(deploy.id);
+  await conflict.waitFor();
+  await button("仅覆盖这一次并继续").click();
   await panel.locator('[data-wf-inspect="send"]').waitFor();
   const uncertain = await latest(deploy.id);
   assert.equal(uncertain.state, "unknown");
@@ -121,9 +146,46 @@ async function main() {
   assert.equal(commands.filter(([,c]) => c === "publish /drop/ctp.tgz").length, 3);
   assert.equal(commands.filter(([,c]) => c === "load-ctp").length, 1);
 
-  stage = "长编译错误不打开详情即可定位，并能跨页搜索原日志";
+  stage = "保留现有文件，停止当前运行，后续命令没有派发";
+  const retained=await fs.readFile(received);
+  await launch(deploy.id);
+  await conflict.waitFor();
+  await button("保留现有文件并停止").click();
+  await panel.locator(".wf-run > p").filter({hasText:"已停止"}).waitFor();
+  await panel.getByText("已保留接收端现有文件，本次运行已停止。",{exact:true}).waitFor();
+  assert.equal((await latest(deploy.id)).state,"stopped");
+  assert.deepEqual(await fs.readFile(received),retained);
+  assert.deepEqual(await counts(),[...commands,["compiler","build-ctp"]]);
+
   const project = path.join(process.env.RMG_SMOKE_HOME, "compile-project");
   await fs.mkdir(project);
+  stage = "旧版上传在原目标又被改动时重新询问，仍覆盖以运行时保留的源文件";
+  const legacySource = path.join(project, "from-build.tgz");
+  await fs.writeFile(legacySource,"original source snapshot");
+  const legacy = await save("旧版传包", [
+    {key:"p",kind:"workspace",label:"编译项目"}, {key:"lab",kind:"device",label:"测试机"},
+  ], [step("send","transfer","lab",[],{workspace:"p",source:"from-build.tgz",destination:"/drop/ctp.tgz"})],
+    {p:project,lab:"receiver"},1);
+  await openFlow(legacy.id);
+  await button("运行工作流").click();
+  await conflict.waitFor();
+  const previous=(await latest(legacy.id)).steps[0].conflict;
+  assert.equal(previous.destination_path,"/drop/ctp.tgz");
+  await fs.writeFile(legacySource,"changed on sender");
+  await fs.writeFile(received,"changed on receiver");
+  await button("仅覆盖这一次并继续").click();
+  await conflict.getByText("接收端文件已变化。是否用本次文件覆盖现在的文件？",{exact:true}).waitFor();
+  const changed=(await latest(legacy.id)).steps[0].conflict;
+  assert.notEqual(changed.id,previous.id);
+  assert.notEqual(changed.destination_sha256,previous.destination_sha256);
+  assert.equal(changed.source_sha256,previous.source_sha256);
+  assert.equal(await fs.readFile(received,"utf8"),"changed on receiver");
+  await button("仅覆盖这一次并继续").click();
+  await panel.locator(".wf-run > p").filter({hasText:"已完成"}).waitFor();
+  assert.equal(await fs.readFile(received,"utf8"),"original source snapshot");
+  assert.equal((await counts()).filter(([,c])=>c==="publish /drop/ctp.tgz").length,4);
+
+  stage = "长编译错误不打开详情即可定位，并能跨页搜索原日志";
   await fs.writeFile(path.join(project, "compile.cjs"), [
     "const err='fatal: sdk.ready missing\\n';",
     "const pad=65533-Buffer.byteLength(err);",

@@ -10,8 +10,9 @@ from .errors import RemoteError
 from .connection_routes import enrich
 
 
-async def transfer_batch(sftp, local, remote, direction, recursive, conflict, resume, concurrency, progress, conn, manifest_sink=None):
-    from .transports import _sftp_file, _hash_local, _hash_remote, _safe_local_name, _error, local_transfer_path
+async def transfer_batch(sftp, local, remote, direction, recursive, conflict, resume, concurrency, progress, conn,
+                         manifest_sink=None, expected_destination_sha256=None, expected_source_sha256=None):
+    from .transports import _sftp_file, _hash_local, _remote_digest_size, _safe_local_name, _error, local_transfer_path
     manifest = []
     directories = []
     created_directories = []
@@ -89,6 +90,29 @@ async def transfer_batch(sftp, local, remote, direction, recursive, conflict, re
                       "failed_files": sum(i["state"] in ("failed", "unknown") for i in manifest),
                       "verified_bytes": sum(i["bytes"] for i in manifest if i["state"] in ("completed", "skipped_verified"))})
 
+    async def verify_existing(client, path, remote_path, index):
+        remote_attrs = await client.lstat(remote_path)
+        if remote_attrs.type != asyncssh.FILEXFER_TYPE_REGULAR or path.is_symlink() or not path.is_file():
+            raise RemoteError("unsafe_path", "Verified resume requires regular source and destination files")
+        emit(index, {"path": remote_path, "phase": "verifying_existing"})
+        before = path.stat()
+        local_hash = await asyncio.to_thread(_hash_local, path)
+        remote_hash, remote_size = await _remote_digest_size(client, remote_path)
+        after = path.stat()
+        if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
+            raise RemoteError("source_changed", "Local file changed during resume verification")
+        if local_hash == remote_hash:
+            manifest[index].update(state="skipped_verified", phase="completed", sha256=local_hash,
+                                   verification="sha256", bytes=after.st_size)
+            emit(index, {"path": remote_path, "phase": "completed"})
+            return True
+        if conflict == "overwrite":
+            return False
+        upload = direction == "upload"
+        raise RemoteError("content_conflict", "Existing file differs; choose overwrite explicitly or a different destination",
+                          {"destination_sha256": remote_hash if upload else local_hash,
+                           "destination_bytes": remote_size if upload else after.st_size})
+
     async def worker(client):
         from pathlib import Path
         while not queue.empty():
@@ -100,23 +124,18 @@ async def transfer_batch(sftp, local, remote, direction, recursive, conflict, re
                 local_transfer_path(path)
                 exists = await client.lexists(remote_path) if direction == "upload" else path.exists() or path.is_symlink()
                 if exists and (resume or conflict == "skip-identical"):
-                    remote_attrs = await client.lstat(remote_path)
-                    if remote_attrs.type != asyncssh.FILEXFER_TYPE_REGULAR or path.is_symlink() or not path.is_file():
-                        raise RemoteError("unsafe_path", "Verified resume requires regular source and destination files")
-                    emit(index, {"path": remote_path, "phase": "verifying_existing", "bytes_transferred": 0})
-                    before = path.stat()
-                    local_hash = await asyncio.to_thread(_hash_local, path)
-                    remote_hash = await _hash_remote(client, remote_path)
-                    after = path.stat()
-                    if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
-                        raise RemoteError("source_changed", "Local file changed during resume verification")
-                    if local_hash == remote_hash:
-                        item.update(state="skipped_verified", phase="completed", sha256=local_hash, verification="sha256", bytes=after.st_size)
-                        emit(index, {"path": remote_path, "phase": "completed", "bytes_transferred": 0})
+                    if await verify_existing(client, path, remote_path, index):
                         continue
-                    if conflict != "overwrite":
-                        raise RemoteError("content_conflict", "Existing file differs; choose overwrite explicitly or a different destination")
-                result = await _sftp_file(client, path, remote_path, direction, conflict == "overwrite", lambda event: emit(index, event))
+                try:
+                    result = await _sftp_file(client, path, remote_path, direction, conflict == "overwrite",
+                                              lambda event: emit(index, event), expected_destination_sha256=expected_destination_sha256,
+                                              expected_source_sha256=expected_source_sha256)
+                except RemoteError as error:
+                    if error.code == "already_exists" and conflict == "skip-identical":
+                        # A new file appeared during staging. Inspect it once, without replaying the upload.
+                        await verify_existing(client, path, remote_path, index)
+                        continue
+                    raise
                 item.update(result, state="completed", phase="completed", verification="sha256")
                 emit(index, {"path": remote_path, "phase": "completed", "bytes_transferred": result["bytes"]})
             except Exception as exc:

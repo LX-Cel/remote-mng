@@ -7,6 +7,7 @@ import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import stat
+import uuid
 
 import asyncssh
 
@@ -47,6 +48,15 @@ def local_environment_path(root, value):
 def _hash_local(path):
     with open_project_file(path, portable=False) as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _existing_local(path):
+    try:
+        with open_project_file(path, portable=False) as stream:
+            size = os.fstat(stream.fileno()).st_size
+            return hashlib.file_digest(stream, "sha256").hexdigest(), size
+    except (RemoteError, OSError) as exc:
+        raise file_error(f"无法核对接收位置的普通文件：{path}", field="destination_dir") from exc
 
 
 def _checked_count(observed):
@@ -211,18 +221,29 @@ class WorkflowFiles:
                    if evidence.get("command_completed") else file_error(message, field="produces"))
         return {"state": "failed", "error": failure.as_dict(), "evidence": evidence}
 
-    async def _remote_copy(self, role, path, staged, direction, record, *, conflict="error"):
+    async def _remote_copy(self, role, path, staged, direction, record, *, conflict="error", expected_destination=None,
+                           legacy_upload=False):
         stage = "upload" if direction == "upload" else "download"
         target = self.executor._target(role)
-        request = record["resource"]["request_id"] + "-" + stage
+        suffix = "-ow-" + record["conflict"]["id"] if expected_destination else "-" + stage
+        request = record["resource"]["request_id"] + suffix
+        if legacy_upload and not expected_destination:
+            request = record["resource"]["request_id"]
+        params = [str(staged), path, direction, "sftp", False, False, 1, conflict, False, None]
+        guard = {}
+        if expected_destination:
+            source_sha256 = record["conflict"]["source_sha256"]
+            params.extend([expected_destination, source_sha256])
+            guard["expected_destination_sha256"] = expected_destination
+            guard["expected_source_sha256"] = source_sha256
         self.executor._mark(record, **{stage + "_request_id": request, stage + "_target": target})
         manager = self.executor.manager
         intent = self.executor.remember_start(record, role, stage, "transfer", request,
-                    [str(staged), path, direction, "sftp", False, False, 1, conflict, False, None],
+                    params,
                     local_path=str(staged), remote_path=path, direction=direction)
         try:
             op = await manager.transfer_start(target, str(staged), path, direction=direction,
-                                              conflict=conflict, request_id=request)
+                                              conflict=conflict, request_id=request, **guard)
         except (RemoteError, OSError) as exc:
             if isinstance(exc, RemoteError) and definite_rejection(exc.as_dict()):
                 raise
@@ -234,6 +255,8 @@ class WorkflowFiles:
                         "error": RemoteError("workflow_transfer_unconfirmed", "未找到与本次传输完全匹配的回执，请按原请求编号核对。",
                                              {"request_id": request, "outcome": "unknown"}).as_dict()}
             op = original
+        if legacy_upload:
+            self.executor._mark(record, operation_id=op["id"])
         done = await self.executor._operation(record, op, stage + "_operation_id")
         if done["state"] != "succeeded":
             return {"state": done["state"], "error": done.get("error"), "reason": stage + "_unconfirmed"}
@@ -324,29 +347,88 @@ class WorkflowFiles:
             digest = result["evidence"]
             if expected is not None and expected != digest["sha256"]:
                 raise file_error("源文件已变化，未写入目标环境。")
+        return await self.deliver(spec, record, staged, digest)
+
+    def _conflict(self, record, staged, digest, existing_hash, size):
+        info = record["resource"]
+        conflict = {key: info[key] for key in ("source_location", "source_path", "destination_location", "destination_path")}
+        conflict.update(id=uuid.uuid4().hex, source_sha256=digest["sha256"], source_bytes=digest["bytes"],
+                        destination_sha256=existing_hash, destination_bytes=size)
+        if info.get("upload_operation_id"):
+            conflict["operation_id"] = info["upload_operation_id"]
+        if "conflict_resolution" in record:
+            record.setdefault("previous_conflicts", []).append(
+                {"conflict": record["conflict"], "resolution": record.pop("conflict_resolution")}
+            )
+        info["staged_relative_path"] = staged.relative_to(self.executor.directory).as_posix()
+        return {"state": "waiting", "conflict": conflict, "instruction": "接收位置已有同名文件，内容不同。"}
+
+    async def overwrite(self, spec, record):
+        info = record["resource"]
+        conflict = record["conflict"]
+        staged = self.executor.directory / info["staged_relative_path"]
+        digest = {"sha256": conflict["source_sha256"], "bytes": conflict["source_bytes"]}
+        try:
+            actual = await asyncio.to_thread(_hash_local, staged)
+        except (RemoteError, OSError) as exc:
+            raise file_error("本次运行保留的待传文件不可读，未覆盖目标。", field="source") from exc
+        if actual != digest["sha256"]:
+            raise file_error("本次运行保留的待传文件已变化，未覆盖目标。", field="source")
+        return await self.deliver(spec, record, staged, digest, expected_destination=conflict["destination_sha256"])
+
+    def _observed_conflict(self, record, staged, digest, details):
+        manifest = details.get("manifest") or []
+        if len(manifest) == 1:
+            details = (manifest[0].get("error") or {}).get("details") or details
+        old, size = details.get("destination_sha256"), details.get("destination_bytes")
+        if (isinstance(old, str) and re.fullmatch("[a-f0-9]{64}", old) and old != digest["sha256"]
+                and type(size) is int and size >= 0):
+            return self._conflict(record, staged, digest, old, size)
+        return None
+
+    async def deliver(self, spec, record, staged, digest, *, expected_destination=None):
+        executor = self.executor
         if skipped := executor._skip_before_dispatch():
             return skipped
-        self._place(src)
+        self._place(spec.get("from_role") or spec["workspace"])
+        dst = spec["role"]
         self._place(dst)
-        overwrite = spec.get("overwrite", False)
+        destination = record["resource"]["destination_path"]
+        overwrite = expected_destination is not None or spec.get("overwrite", False)
         if self._local(dst):
+            destination = local_environment_path(executor._workspace(dst), destination)
             if not destination.parent.is_dir():
                 raise file_error(f"接收目录不存在：{destination.parent}", field="destination_dir")
-            if not overwrite and destination.exists():
-                if await asyncio.to_thread(_hash_local, destination) != digest["sha256"]:
-                    raise file_error(f"接收目录中已有不同内容的同名文件：{destination}", field="destination_dir")
-            else:
+            existing = not overwrite and destination.exists()
+            if not existing:
+                guard = {"expected_destination_sha256": expected_destination} if expected_destination else {}
                 try:
                     await asyncio.to_thread(self.snapshot, staged, destination, native=True, expected=digest["sha256"],
-                                            publish=True, overwrite=overwrite)
+                                            publish=True, overwrite=overwrite, **guard)
                 except RemoteError as error:
-                    if error.code == "already_exists":
-                        raise file_error(f"传输时接收目录中出现了同名文件：{destination}", field="destination_dir") from None
-                    raise
+                    if expected_destination and error.code == "destination_changed":
+                        renewed = self._observed_conflict(record, staged, digest, error.details)
+                        if renewed:
+                            return renewed
+                        raise file_error(error.message, field="destination_dir") from error
+                    if error.code != "already_exists" or overwrite:
+                        raise
+                    existing = True
+            if existing:
+                old, size = await asyncio.to_thread(_existing_local, destination)
+                if old != digest["sha256"]:
+                    return self._conflict(record, staged, digest, old, size)
         else:
             result = await self._remote_copy(dst, str(destination), staged, "upload", record,
-                                             conflict="overwrite" if overwrite else "skip-identical")
+                                             conflict="overwrite" if overwrite else "skip-identical",
+                                             expected_destination=expected_destination, legacy_upload="from_role" not in spec)
             if result["state"] != "succeeded":
+                error = result.get("error") or {}
+                conflict_code = "destination_changed" if expected_destination else "content_conflict"
+                if result["state"] == "failed" and error.get("code") == conflict_code:
+                    waiting = self._observed_conflict(record, staged, digest, error.get("details") or {})
+                    if waiting:
+                        return waiting
                 return result
             if result["evidence"]["sha256"] != digest["sha256"]:
                 return {"state": "unknown", "reason": "remote_digest_unconfirmed", "evidence": digest}
