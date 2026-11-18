@@ -100,7 +100,24 @@ class WorkflowRunner:
         # A checkpoint waiting only for human approval has no outstanding dispatch.
         for (raw,) in self.db.execute("SELECT record FROM workflow_runs WHERE state='running'").fetchall():
             run = json.loads(raw)
-            self._interrupt(run)
+            if (not run.get("stop_requested")
+                    and any(s["state"] == "waiting" and s.get("selected_file") for s in run["steps"])
+                    and all(s["state"] not in {"running", "unknown"} for s in run["steps"])):
+                # The choice was saved but its file operation was never dispatched.
+                run["state"] = "waiting"
+                self._save(run)
+            else:
+                self._interrupt(run)
+
+    def resume_file_selections(self):
+        if self.closing or self.manager.maintenance:
+            return
+        rows = self.db.execute("""SELECT DISTINCT r.id FROM workflow_runs r, json_each(r.record, '$.steps') s
+            WHERE r.state='waiting' AND json_extract(s.value,'$.state')='waiting'
+            AND json_extract(s.value,'$.selected_file') IS NOT NULL""").fetchall()
+        for (run_id,) in rows:
+            self._executor(run_id)
+            self._launch(run_id)
 
     def _interrupt(self, run):
         reason = "update_shutdown" if run.get("update_id") else "manager_interrupted"
@@ -550,6 +567,7 @@ class WorkflowRunner:
                 if "selected_file" not in step or len(children) >= 4:
                     continue
                 step["state"] = "running"
+                run["state"] = "running"
                 self._save(run)
                 children[step["id"]] = asyncio.create_task(self._one(executor, spec, step))
             else:

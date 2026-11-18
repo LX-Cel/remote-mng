@@ -91,6 +91,7 @@ async def run(home=None):
                         raise RemoteError("update_in_progress", "The manager is already ending current work",
                                           {"update_id": manager.update_shutdown.id})
                     manager.maintenance = False
+                    manager.workflows.runner.resume_file_selections()
                     result = {"maintenance": False}
                 elif method == "server.update.stop":
                     if not manager.maintenance:
@@ -120,6 +121,7 @@ async def run(home=None):
         site = web.TCPSite(runner, "127.0.0.1", 0)
         await site.start()
         manager.monitoring.start()
+        manager.workflows.runner.resume_file_selections()
         port = runner.addresses[0][1]
         atomic_json(info_path, {"port": port, "token": token, "pid": os.getpid(), "version": __version__})
         loop = asyncio.get_running_loop()

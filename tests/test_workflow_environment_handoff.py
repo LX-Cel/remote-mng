@@ -125,8 +125,8 @@ def test_cross_device_file_requires_transfer_even_when_both_devices_have_the_pat
         validate_definition(doc)
 
 
-@pytest.mark.parametrize("resume", [True, False], ids=["choose-original-file", "upgrade-while-waiting"])
-async def test_restart_while_choosing_a_build(tmp_path, resume):
+@pytest.mark.parametrize("mode", ["choose-after-restart", "upgrade-while-waiting", "choice-journaled"])
+async def test_restart_while_choosing_a_build(tmp_path, monkeypatch, mode):
     home, project = tmp_path / "state", tmp_path / "project"
     project.mkdir()
     (project / "build.py").write_text("from pathlib import Path\nfor p in ('a.pkg','b.pkg'):\n"
@@ -139,16 +139,23 @@ async def test_restart_while_choosing_a_build(tmp_path, resume):
         runner = instance.workflows.runner
         run = await runner.start("choose", doc, {"project": str(project)}, {}, "build-original", 1)
         waiting = await wait_run(runner, run["id"], ["waiting"])
+        choice = (run["id"], "build", str(project / "b.pkg"), waiting["steps"][0]["resource"]["request_id"])
+        if mode == "choice-journaled":
+            monkeypatch.setattr(runner, "_launch", lambda run_id: None)
+            await runner.select_file(*choice)
     finally:
         await instance.close()
     instance = Manager(home)
     try:
         runner = instance.workflows.runner
         assert runner.update_blockers()[0]["ids"] == [run["id"]]
-        choice = (run["id"], "build", str(project / "b.pkg"), waiting["steps"][0]["resource"]["request_id"])
-        if resume:
+        if mode != "upgrade-while-waiting":
             (project / "build.py").unlink()
-            await runner.select_file(*choice)
+            if mode == "choose-after-restart":
+                await runner.select_file(*choice)
+            else:
+                # The daemon restarts the saved choice itself. No frontend needs to send it again.
+                runner.resume_file_selections()
             done = await wait_run(runner, run["id"])
             assert done["state"] == "succeeded" and done["steps"][0]["output"] == choice[2]
         else:
