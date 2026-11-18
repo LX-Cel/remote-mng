@@ -67,16 +67,35 @@ async def test_first_error_survives_long_stderr_and_revisions(manager, tmp_path)
 async def test_silent_exit_and_directory_change(manager, tmp_path):  # noqa: F811
     project = tmp_path / "workspace"
     project.mkdir()
-    doc = definition(step("quiet", "local", "exit 9", command_mode="checked"), roles=[WORK])
+    doc = definition(step("quiet", "local", "echo building\nexit 9", command_mode="checked"), roles=[WORK])
     run = await bind_and_run(manager, doc, {"project": str(project)})
     issue = run["steps"][0]["diagnostic"]
-    assert issue["exit_code"] == 9 and issue["command"] == "exit 9" and "excerpt" not in issue
+    assert issue["exit_code"] == 9 and issue["command"] == "exit 9" and issue["excerpt"] == "building"
     assert "退出码 9" in issue["reason"] and "具体报错" in issue["reason"]
     assert "retryable_step" in run
     project.rename(tmp_path / "old")
     project.mkdir()
     stale = manager.workflows.runner.get(run["id"])
     assert "retryable_step" not in stale and stale["retry_blocked_reason"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="PowerShell command-block unwind semantics")
+@pytest.mark.parametrize(("commands", "line", "code"), [
+    (["echo building", "exit 37", "Set-Content ran unexpectedly"], 2, 37),
+    (["echo building", "exit 0", "Set-Content ran unexpectedly"], 2, 1),
+    (["echo building", "throw 'last command fault'"], 2, 1),
+])
+async def test_powershell_stops_once_and_preserves_nonzero(manager, tmp_path, commands, line, code):  # noqa: F811
+    doc = definition(step("cmd", "local", "\n".join(commands), command_mode="checked"),
+                     step("next", "local", "Set-Content ran unexpectedly", needs=["cmd"]), roles=[WORK])
+    run = await bind_and_run(manager, doc, {"project": str(tmp_path)})
+    issue = run["steps"][0]["diagnostic"]
+    assert run["state"] == "failed" and not (tmp_path / "ran").exists()
+    assert issue["exit_code"] == code and issue["line_number"] == line and issue["command"] == commands[line-1]
+    if "throw" in commands[-1]:
+        assert issue["reason"] == "last command fault"
+    else:
+        assert issue["excerpt"] == "building" and "没有记录到具体报错" in issue["reason"]
 
 
 async def test_unknown_transfer_late_exact_receipt_never_resumes(manager, tmp_path, monkeypatch):  # noqa: F811

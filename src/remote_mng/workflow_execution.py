@@ -26,7 +26,7 @@ from .update_ownership import process_stamp
 from .transports import local_transfer_path
 from .workflow_package import open_project_file
 from .workflow_files import WorkflowFiles, local_environment_path
-from .workflow_diagnostics import command_logs
+from .workflow_diagnostics import command_lines, command_logs
 from .session_identity import request_actor
 from .start_requests import parameters_hash
 
@@ -126,6 +126,7 @@ try {
 } catch {
     $rmgComplete=$false
     [Console]::Error.WriteLine($_.Exception.Message)
+    exit $rmgExitCode
 } finally {
     try {
         $rmgReceipt=[IO.File]::Open($rmgReceiptPath, 'CreateNew', 'Write', 'None')
@@ -136,7 +137,6 @@ try {
     } catch { }
     if (-not $rmgComplete) {
         [Console]::Error.WriteLine("Command line $rmgLineNumber failed or stopped early.")
-        exit $rmgExitCode
     }
 }"""
     entries = " ".join(shlex.quote(line) for line in lines)
@@ -277,7 +277,7 @@ class StepExecutor:
 
         text = spec["action"]
         if spec.get("command_mode") == "checked":
-            lines = [self._command_line(line, env, powershell) for line in text.rstrip().replace("\r\n", "\n").split("\n")]
+            lines = [self._command_line(line, env, powershell) for line in command_lines(text)]
             return _checked_command(lines, powershell, env, marker), env
         return self._command_line(text, env, powershell), env
 
@@ -497,18 +497,36 @@ class StepExecutor:
                     {"outcome": "unknown"},
                 ) from exc
             raise
-        state = "succeeded" if proc.returncode == 0 else "failed"
-        self.manager.store.update(rid, state=state, result={"exit_code": proc.returncode})
-        output, evidence = command_logs(self.manager.store, rid, failed=state == "failed", marker=marker)
-        evidence["exit_code"] = proc.returncode
-        if checked and use_ps and state == "failed":
+        exit_code = proc.returncode
+        failed_line = None
+        reached = None
+        if checked and use_ps:
+            line_count = len(command_lines(spec["action"]))
             try:
                 with open_project_file(line_file) as stream:
                     value = stream.read(8)
-                if value.isdigit():
-                    evidence["failed_line"] = int(value)
+                if value.isdigit() and 1 <= int(value) <= line_count:
+                    reached = int(value)
+                    # An explicit PowerShell exit unwinds finally without exposing
+                    # its code there. Preserve its actual nonzero process status.
+                    if exit_code == 0 and reached < line_count:
+                        exit_code = 1
+                    if exit_code != 0:
+                        failed_line = reached
             except (OSError, RemoteError):
-                pass  # A missing line receipt does not change the command result.
+                pass
+            if exit_code == 0 and reached is None:
+                # A missing receipt cannot distinguish a completed block from
+                # an early "exit 0". Do not dispatch the next business step.
+                self.manager.store.update(rid, state="unknown", result={"exit_code": exit_code})
+                output, evidence = command_logs(self.manager.store, rid, failed=True)
+                return _result("unknown", output, exit_code=exit_code, reason="line_receipt_unconfirmed", **evidence)
+        state = "succeeded" if exit_code == 0 else "failed"
+        self.manager.store.update(rid, state=state, result={"exit_code": exit_code})
+        output, evidence = command_logs(self.manager.store, rid, failed=state == "failed", marker=marker)
+        evidence["exit_code"] = exit_code
+        if failed_line is not None:
+            evidence["failed_line"] = failed_line
         if artifact and state == "succeeded":
             if not artifact.is_file() or previous == _file_stamp(artifact.lstat()):
                 return _result("failed", reason="artifact_not_created_or_updated", command_completed=True, **evidence)

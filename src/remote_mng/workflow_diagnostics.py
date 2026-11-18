@@ -25,18 +25,24 @@ def safe_text(value):
     return _TERMINAL.sub("", str(value)).strip()
 
 
-def log_excerpt(*parts):
+def command_lines(text):
+    """Use exactly the line boundaries the workflow executes on both shell families."""
+    return text.rstrip().replace("\r\n", "\n").split("\n") if text else []
+
+
+def _log_excerpt(stderr, stdout):
     first = None
-    for part in parts:
-        for raw in (part or "").splitlines():
-            line = safe_text(raw)
-            if not line or _WRAPPER.match(line):
-                continue
-            if _ERROR_WORD.search(line):
-                return line[:480]
-            if first is None:
-                first = line[:480]
-    return first
+    for stream, parts in (("stderr", stderr), ("stdout", stdout)):
+        for part in parts:
+            for raw in (part or "").splitlines():
+                line = safe_text(raw)
+                if not line or _WRAPPER.match(line):
+                    continue
+                if _ERROR_WORD.search(line) or any(pattern.search(line) for pattern, _ in _LOG_REASONS):
+                    return {"log_excerpt": line[:480], "excerpt_stream": stream, "error_in_excerpt": True}
+                if first is None:
+                    first = {"log_excerpt": line[:480], "excerpt_stream": stream}
+    return first or {}
 
 
 def command_logs(store, operation, *, failed, marker=None):
@@ -60,9 +66,7 @@ def command_logs(store, operation, *, failed, marker=None):
             matches = re.findall(pattern, tails["stderr"])
             if len(matches) == 1:
                 evidence["failed_line"] = int(matches[0])
-        excerpt = log_excerpt(heads.get("stderr"), tails["stderr"], heads.get("stdout"), tails["stdout"])
-        if excerpt:
-            evidence["log_excerpt"] = excerpt
+        evidence.update(_log_excerpt((heads.get("stderr"), tails["stderr"]), (heads.get("stdout"), tails["stdout"])))
     return tails["stdout"].rstrip("\r\n"), evidence
 
 
@@ -95,6 +99,8 @@ def _cause(step, evidence, error, spec):
         return "命令已结束，本次没有生成或更新匹配的文件：" + (spec.get("produces") or spec.get("artifact") or "")
     if reason == "remote_digest_unconfirmed":
         return "接收端文件校验尚未确认，请核对本次传输记录。"
+    if reason == "line_receipt_unconfirmed":
+        return "命令进程已退出，但管理器未能读取本次逐行执行记录，无法确认所有命令是否完成。"
     if step["kind"] == "transfer":
         details = error.get("details") or {}
         for item in details.get("manifest", ()):
@@ -110,14 +116,15 @@ def _cause(step, evidence, error, spec):
             return "目标已存在同名文件，内容与本次要传的文件不同。"
     if step["state"] == "unknown":
         return error.get("message") or "已派发操作的最终结果待核实，请查看本次操作记录。"
-    if evidence.get("exit_code") not in (None, 0) and evidence.get("log_excerpt"):
+    if (evidence.get("exit_code") not in (None, 0) and evidence.get("log_excerpt")
+            and (evidence.get("error_in_excerpt") or evidence.get("excerpt_stream") == "stderr")):
         excerpt = evidence["log_excerpt"]
         return next((description for pattern, description in _LOG_REASONS if pattern.search(excerpt)), excerpt)
     if error.get("message"):
         return error["message"]
     if evidence.get("exit_code") is not None:
         desc = f"命令退出，退出码 {evidence['exit_code']}。"
-        return desc if evidence.get("log_excerpt") else desc + "没有记录到具体报错。"
+        return desc + "没有记录到具体报错。"
     return "步骤失败，现有记录未提供具体原因。"
 
 
@@ -137,9 +144,8 @@ def step_diagnostic(run, step, spec, number, store=None):
             if any(logs["stream_sizes"].values()):
                 evidence = {**evidence, **logs}
     if "log_excerpt" not in evidence:
-        excerpt = log_excerpt(evidence.get("stderr"), step.get("output") if spec["kind"] in {"local","remote"} else "")
-        if excerpt:
-            evidence = {**evidence, "log_excerpt": excerpt}
+        stdout = step.get("output") if spec["kind"] in {"local", "remote"} else ""
+        evidence = {**evidence, **_log_excerpt((evidence.get("stderr"),), (stdout,))}
     error = step.get("error") or evidence.get("error") or {}
     bindings = run.get("bindings", {})
     location = bindings.get(spec["role"], "")
@@ -165,7 +171,7 @@ def step_diagnostic(run, step, spec, number, store=None):
             result["cwd"] = safe_text(cwd)
         elif spec["kind"] == "local" and location:
             result["cwd"] = location
-        lines = spec.get("action", "").rstrip().splitlines()
+        lines = command_lines(spec.get("action", ""))
         line = evidence.get("failed_line")
         if spec.get("command_mode") == "checked" and type(line) is int and 1 <= line <= len(lines):
             result.update(line_number=line, command=safe_text(lines[line - 1]))
