@@ -16,6 +16,8 @@ from .errors import RemoteError
 
 
 RECEIPT_LIMIT = 2 * 1024 * 1024
+RECOVERY_STATES = {"failed", "interrupted", "blocked"}
+_SHARING_DELAYS = (0.01, 0.025, 0.05, 0.1, 0.2, 0.4)
 _CHUNK = 64 * 1024
 _LEGACY_ARRAY = re.compile(rb'(?<!\\)"job_references"\s*:\s*\[')
 
@@ -23,7 +25,7 @@ _LEGACY_ARRAY = re.compile(rb'(?<!\\)"job_references"\s*:\s*\[')
 def _publish_receipt(temporary, path):
     # Windows readers can briefly hold the previous receipt without delete
     # sharing. Keep the fully flushed candidate and retry only its rename.
-    for delay in (0.01, 0.025, 0.05, 0.1, 0.2, 0.4):
+    for delay in _SHARING_DELAYS:
         try:
             os.replace(temporary, path)
             return
@@ -36,6 +38,19 @@ def _publish_receipt(temporary, path):
 
 def write_receipt(path, record):
     dist._json(path, record, max_bytes=RECEIPT_LIMIT, replace=_publish_receipt)
+
+
+def open_update_record(path):
+    """Open one snapshot, retrying transient Windows sharing conflicts."""
+    for delay in (*_SHARING_DELAYS, 0):
+        try:
+            dist._safe_path(path)
+            return path.open("rb")
+        except PermissionError as exc:
+            # CPython's Windows CRT open can report EACCES without a winerror.
+            if os.name != "nt" or not delay or getattr(exc, "winerror", None) not in (None, 5, 32, 33):
+                raise
+            time.sleep(delay)
 
 
 def _legacy_array(stream, visit):
@@ -111,9 +126,8 @@ def _read_legacy(file, visit=None):
 
 
 def read_receipt(path):
-    dist._safe_path(path)
     try:
-        with path.open("rb") as file:
+        with open_update_record(path) as file:
             if os.fstat(file.fileno()).st_size > RECEIPT_LIMIT:
                 record = _read_legacy(file)
             else:
@@ -243,7 +257,7 @@ def verify_original_receipt(home, receipt):
 
 
 def can_recover(record, pending_id=None):
-    if (record.get("state") not in {"failed", "interrupted", "blocked"}
+    if (record.get("state") not in RECOVERY_STATES
             or record.get("recovery", {}).get("state") == "restored"
             or (pending_id and pending_id not in {record.get("id"), record.get("recovery_of")})):
         return False

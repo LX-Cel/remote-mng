@@ -3,11 +3,13 @@
 from contextlib import closing
 import json
 import os
+from pathlib import Path
 import sqlite3
+from unittest.mock import AsyncMock
 
 import pytest
 
-from remote_mng import updates as upd
+from remote_mng import cli, updates as upd
 from remote_mng.errors import RemoteError
 from remote_mng.update_receipts import RECEIPT_LIMIT, compact_legacy_receipts, read_receipt
 from test_updates import checked_record, journey  # noqa: F401
@@ -161,6 +163,78 @@ def test_unrelated_oversized_progress_keeps_previous_valid_receipt(tmp_path):
     assert exc.value.code == "invalid_update_record"
     path = upd._directory(tmp_path) / f"update-{record['id']}.json"
     assert record["state"] == read_receipt(path)["state"] == "preparing"
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_rollback_wait_queries_original_receipt_despite_retiring_gate(tmp_path, monkeypatch, capsys, damaged):
+    home, root, claude = tmp_path / "home", tmp_path / "install", tmp_path / "claude"
+    directory = upd._directory(home, create=True)
+    queued = {"id": "a" * 32, "state": "queued", "created_at": 0}
+    path = directory / f"update-{queued['id']}.json"
+    upd.write_receipt(path, {**queued, "state": "rolled_back"})
+    (home / "runtime" / "update-switch.json").write_bytes(b"unreadable unrelated gate")
+    if damaged:
+        path.write_bytes(b"corrupt original receipt")
+    submit = AsyncMock(return_value=queued)
+    monkeypatch.setattr(upd, "start_update", submit)
+    observe = AsyncMock(wraps=upd.update_status)
+    monkeypatch.setattr(upd, "update_status", observe)
+    code = cli.main(["--home", str(home), "update", "rollback", "--install-dir", str(root),
+                     "--claude-dir", str(claude), "--wait", "--json"])
+    result = json.loads(capsys.readouterr().out)
+    assert submit.await_count == observe.await_count == 1
+    assert observe.await_args.kwargs["update_id"] == queued["id"]
+    if damaged:
+        assert code == 1 and result["error"]["code"] == "invalid_update_record"
+        assert result["error"]["details"]["update_id"] == queued["id"]
+    else:
+        assert code == 0 and (result["id"], result["state"]) == (queued["id"], "rolled_back")
+        assert result["can_recover"] is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows sharing semantics")
+@pytest.mark.parametrize("release_reader", [True, False])
+def test_update_metadata_reader_retries_only_temporary_exclusive_handle(tmp_path, monkeypatch, release_reader):
+    import ctypes
+    from ctypes import wintypes
+
+    path = tmp_path / "monitor.json"
+    upd.dist._json(path, {"instance": "original"})
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    api.CreateFileW.restype = wintypes.HANDLE
+    api.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = api.CreateFileW(str(path), 0x80000000, 0, None, 3, 0, None)  # Read-only, deny sharing.
+    assert handle != ctypes.c_void_p(-1).value
+    conflicts = []
+    opened = Path.open
+
+    def checked_open(self, *args, **kwargs):
+        nonlocal handle
+        try:
+            return opened(self, *args, **kwargs)
+        except PermissionError as exc:
+            assert self == path
+            conflicts.append(exc.errno)
+            if release_reader:
+                api.CloseHandle(handle)
+                handle = None
+            raise
+
+    monkeypatch.setattr(Path, "open", checked_open)
+    try:
+        if release_reader:
+            assert upd._read(path, optional=True) == {"instance": "original"}
+            assert len(conflicts) == 1
+        else:
+            with pytest.raises(RemoteError) as error:
+                upd._read(path, optional=True)
+            assert error.value.code == "invalid_update_record"
+            assert 1 < len(conflicts) <= 8
+    finally:
+        if handle is not None:
+            api.CloseHandle(handle)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Native Windows sharing semantics")

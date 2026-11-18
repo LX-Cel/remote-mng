@@ -29,7 +29,8 @@ from .errors import RemoteError
 from .update_ownership import observe_worker, process_stamp
 from .runtime import CONTRACTS, command_prefix, external_environment, process_context, subprocess_environment, wait_process_exit
 from .update_receipts import (
-    can_recover, compact_legacy_receipts, database_snapshot as _database_snapshot, read_receipt,
+    RECEIPT_LIMIT, RECOVERY_STATES, can_recover, compact_legacy_receipts,
+    database_snapshot as _database_snapshot, open_update_record, read_receipt,
     verify_original_receipt, verify_references as _verify_references, write_receipt,
 )
 
@@ -48,11 +49,12 @@ def _id(value):
 
 
 def _read(path, *, optional=False):
-    dist._safe_path(path)
     try:
-        if path.stat().st_size > 2 * 1024 * 1024:
+        with open_update_record(path) as file:
+            raw = file.read(RECEIPT_LIMIT + 1)
+        if len(raw) > RECEIPT_LIMIT:
             raise ValueError("record too large")
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(raw.decode("utf-8"))
         if not isinstance(value, dict):
             raise ValueError("record must be an object")
         return value
@@ -60,7 +62,7 @@ def _read(path, *, optional=False):
         if optional:
             return {}
         raise RemoteError("invalid_update_record", "The local update record is missing") from None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raise RemoteError("invalid_update_record", "The local update record could not be read safely") from None
 
 
@@ -185,20 +187,24 @@ def _is_running(pid):
 
 
 def _record_status(home, update_id, *, gate=None):
-    record = read_receipt(_directory(home) / f"update-{_id(update_id)}.json")
-    # This is an observation, not an automatic replay of an uncertain update.
-    owner, launching = observe_worker(_directory(home), record, _is_running)
-    if record["state"] not in TERMINAL and not (owner or launching):
-        record = {**record, "state": "interrupted", "last_state": record["state"],
-                  "advice": "The updater stopped before reporting completion. Inspect installed versions and use an explicit compatible rollback; remote job IDs must not be resubmitted."}
-    endpoint = _directory(home) / f"monitor-{record['id']}.json"
-    if owner:
-        monitor = _read(endpoint, optional=True)
-        if monitor.get("pid") == record.get("pid") and monitor.get("instance") == record.get("worker_instance"):
-            record["monitor_url"] = monitor.get("url")
-    if gate is None:
-        gate = _read(home / "runtime/update-switch.json", optional=True)
-    record["can_recover"] = can_recover(record, gate.get("id"))
+    directory = _directory(home)
+    try:
+        record = read_receipt(directory / f"update-{_id(update_id)}.json")
+        owner, launching = observe_worker(directory, record, _is_running)
+        if record["state"] not in TERMINAL and not (owner or launching):
+            record = {**record, "state": "interrupted", "last_state": record["state"],
+                      "advice": "The updater stopped before reporting completion. Inspect installed versions and use an explicit compatible rollback; remote job IDs must not be resubmitted."}
+        if owner:
+            monitor = _read(directory / f"monitor-{record['id']}.json", optional=True)
+            if monitor.get("pid") == record.get("pid") and monitor.get("instance") == record.get("worker_instance"):
+                record["monitor_url"] = monitor.get("url")
+        if gate is None and record["state"] in RECOVERY_STATES:
+            gate = _read(home / "runtime/update-switch.json", optional=True)
+    except RemoteError as exc:
+        if exc.code == "invalid_update_record":
+            exc.details["update_id"] = update_id
+        raise
+    record["can_recover"] = can_recover(record, (gate or {}).get("id"))
     return record
 
 
@@ -524,7 +530,7 @@ async def recover_update(home=None, install_dir=None, claude_dir=None, update_id
     """Explicitly restore a failed update's retained original program; never replay it."""
     home, root, claude = _context(home, install_dir, claude_dir)
     original = _record_status(home, _id(update_id))
-    if original["state"] not in {"failed", "interrupted", "blocked"}:
+    if original["state"] not in RECOVERY_STATES:
         raise RemoteError("update_recovery_unavailable", "Only failed, blocked or interrupted update records can be recovered")
     saved = original["plan"]
     if saved["home"] != str(home) or saved["install_dir"] != str(root):
