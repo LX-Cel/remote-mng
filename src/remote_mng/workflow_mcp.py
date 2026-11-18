@@ -55,6 +55,11 @@ def register(server, rpc, read_only, mutate):
         """Import the reviewed bytes as an independent unbound copy; the request ID prevents duplicate imports."""
         return await rpc("workflow.import", {"content_b64": content_b64, "sha256": sha256, "request_id": request_id})
 
+    @server.tool(annotations=read_only)
+    async def workflow_preflight(id: str, revision: int) -> dict[str, Any]:
+        """Validate the bound roles and configured channels. Show the location and file route for each step."""
+        return await rpc("workflow.preflight", {"id": id, "revision": revision})
+
     @server.tool(annotations=mutate)
     async def workflow_run(id: str, revision: int, request_id: str) -> dict[str, Any]:
         """Run the bound workflow once. Save the request ID before submitting and query it after a lost reply."""
@@ -82,6 +87,12 @@ def register(server, rpc, read_only, mutate):
     async def workflow_approve(run_id: str, step_id: str) -> dict[str, Any]:
         """Record an explicit approval for the named waiting step."""
         return await rpc("workflow.approve", {"run_id": run_id, "step_id": step_id})
+
+    @server.tool(annotations=mutate)
+    async def workflow_select_file(run_id: str, step_id: str, path: str, expected_request_id: str) -> dict[str, Any]:
+        """Select a reviewed file from the waiting step's candidates. Use its original resource.request_id."""
+        return await rpc("workflow.select-file", {"run_id": run_id, "step_id": step_id, "path": path,
+                                                 "expected_request_id": expected_request_id})
 
     @server.tool(annotations=mutate)
     async def workflow_retry(run_id: str, step_id: str, expected_request_id: str) -> dict[str, Any]:

@@ -151,17 +151,17 @@ async function main() {
   await fs.writeFile(path.join(receiver,paths[1]),"# receiver site\n");
   await button("新建工作流").click();
   await panel.getByLabel("工作流名称").fill("发布准备");
-  await button("在项目里执行").click();
+  await button("运行命令").click();
   assert(await panel.getByLabel("命令",{exact:true}).evaluate(el=>el === document.activeElement));
   await button("用项目脚本").click();
   await panel.getByLabel("项目脚本的相对路径",{exact:true}).fill(paths[0]);
-  await button("传文件到设备").click();
-  await panel.getByLabel("项目中的文件").fill("build/future.tar.gz");
-  await panel.getByLabel("设备上的目标文件").fill("/tmp/future.tar.gz");
-  await button("在设备上执行").click();
+  await button("传文件").click();
+  await panel.getByLabel("源文件",{exact:true}).fill("build/future.tar.gz");
+  await panel.getByLabel("接收目录").fill("/tmp");
+  await button("运行命令").click();
   const shellBlock="pwd\necho ready";
   await panel.getByLabel("命令",{exact:true}).fill(shellBlock);
-  await panel.getByLabel("运行目录（可选）").fill("/tmp");
+  await panel.getByLabel("工作目录",{exact:true}).fill("/tmp");
   await page.setViewportSize({width:390,height:844});
   assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth + 1));
   await capture("02-checklist");
@@ -172,6 +172,9 @@ async function main() {
   const creator=(await cli("list")).workflows.find(r=>r.name==="发布准备");
   const authored=await cli("get",creator.id);
   assert.deepEqual(authored.bindings,{});
+  assert.equal(authored.definition.version,2);
+  assert.equal(authored.definition.steps[1].from_role,authored.definition.steps[0].role);
+  assert.equal(authored.definition.steps[1].role,authored.definition.steps[2].role);
   assert.equal(authored.definition.steps[1].source,"build/future.tar.gz");
   assert.equal(authored.definition.steps[2].action,shellBlock);
   assert.equal(authored.definition.steps[2].command_mode,"checked");
@@ -424,8 +427,128 @@ async function main() {
   assert.equal(shared.state,"succeeded");
   assert.match(shared.steps[0].output,/reviewed-by-user/);
   assert((await panel.innerText()).includes(shared.id));
+  stage = "在清单选择两台不同设备，绑定随定义保存，修改目标时清除旧命令";
+  await button("← 返回记录").click();
+  await button("← 返回流程").click();
+  await button("← 返回工作流").click();
+  for (const [name,host] of [["place-build","127.0.0.1"],["place-test","127.0.0.2"]]) {
+    await command("target","add",name,"--host",host,"--protocol","ssh","--port","9");
+  }
+  await button("新建工作流").click();
+  await panel.getByLabel("工作流名称").fill("双设备交付");
+  await button("运行命令").click();
+  const where=panel.getByLabel("在哪里运行",{exact:true});
+  const action=panel.getByLabel("命令",{exact:true});
+  await where.selectOption("device:place-build");
+  await panel.getByLabel("工作目录",{exact:true}).fill("/project");
+  await action.fill("./build.sh");
+  await panel.getByLabel("本步生成的文件（可选）").fill("/opt/ctp-*.tar.gz");
+  await button("传文件").click();
+  assert.equal(await panel.getByLabel("要传哪个文件").inputValue(),"{{steps.step_1.output}}");
+  await panel.getByLabel("传到哪里").selectOption("device:place-test");
+  await panel.getByLabel("接收目录").fill("/tmp");
+  const overwrite=panel.getByLabel("允许覆盖目标同名文件");
+  await overwrite.check();
+  await panel.getByLabel("接收目录").fill("/tmp/incoming");
+  assert.equal(await overwrite.isChecked(),false);
+  await button("运行命令").click();
+  assert((await where.locator("option:checked").innerText()).includes("place-test"));
+  await action.fill("tar -xf ");
+  await panel.getByLabel("插入文件参数").selectOption("{{steps.step_2.output}}");
+  assert.equal(await action.inputValue(),"tar -xf {{steps.step_2.output}}");
+  assert.equal(await panel.getByLabel("插入文件参数").locator("option").count(),2);
+  await button("运行命令").click();
+  await panel.getByLabel("工作目录",{exact:true}).fill("/tmp/ctp");
+  await action.fill("./load.sh");
+  await button("保存工作流").click();
+  await button("运行工作流").waitFor();
+  const deployed=(await api("list")).workflows.find(w=>w.name==="双设备交付");
+  const savedPlaces=await cli("get",deployed.id);
+  const [build,copy,unpack,load]=savedPlaces.definition.steps;
+  assert.deepEqual(savedPlaces.bindings,{[build.role]:"place-build",[copy.role]:"place-test"});
+  assert.equal(copy.from_role,build.role);assert.equal(unpack.role,copy.role);assert.equal(load.role,copy.role);
+  assert.equal(build.timeout,3600);
+  assert.deepEqual(savedPlaces.definition.roles.map(r=>r.kind),["device","device"]);
+  await button("编辑步骤").click();
+  await panel.locator('form.wf-checklist [data-wf-step="'+load.id+'"]').click();
+  await where.selectOption(build.role);
+  await page.locator("#action-confirm").click();
+  assert.equal(await action.inputValue(),"");
+  assert.equal(await panel.getByLabel("工作目录",{exact:true}).inputValue(),"");
+  await button("取消").click();
+  await page.locator("#action-confirm").click();
+  await button("运行工作流").waitFor();
+  assert.deepEqual((await cli("get",deployed.id)).definition,savedPlaces.definition);
+  await button("← 返回工作流").click();
+
+  stage = "在预览核对传输位置，多文件中选择一个，丢回执时查询原运行";
+  await fs.writeFile(path.join(sender,"make-packs.cjs"),[
+    "const fs=require('node:fs');",
+    "fs.appendFileSync('build-count','1');",
+    "for(const f of ['one-alpha.tgz','one-beta.tgz'])fs.writeFileSync(f,f);"
+  ].join("\n"));
+  await fs.writeFile(path.join(sender,"one-older.tgz"),"older");
+  const placeFlow={format:"remote-mng.workflow",version:2,name:"本次的包",description:"",requires:[],
+    roles:[{key:"p",kind:"workspace",label:"编译项目"},{key:"q",kind:"workspace",label:"接收项目"}],
+    steps:[{id:"pack",kind:"local",role:"p",label:"编译",action:"node make-packs.cjs",produces:"one-*.tgz",needs:[],when:"success"},
+      {id:"send",kind:"transfer",role:"q",from_role:"p",label:"传包",source:"{{steps.pack.output}}",destination_dir:".",needs:["pack"],when:"success"}]};
+  const pick=await api("save",{definition:placeFlow,request_id:"browser-choose-place-file"});
+  await api("bind",{id:pick.id,revision:pick.revision,bindings:{p:sender,q:receiver}});
+  await button("新建工作流").click();
+  await button("取消").click();
+  await panel.locator('[data-wf-use="'+pick.id+'"]').click();
+  await button("运行工作流").click();
+  const preview=panel.locator(".wf-run-preview");
+  await preview.getByRole("heading",{name:"核对本次运行"}).waitFor();
+  for (const dir of [sender,receiver])assert((await preview.innerText()).includes(dir));
+  assert.equal((await api("runs",{id:pick.id})).total,0);
+  await button("确认并运行").click();
+  const files=panel.getByLabel("本次生成了多个文件");
+  await files.waitFor();
+  const choices=await files.locator("option").evaluateAll(options=>options.map(o=>o.value).filter(Boolean));
+  assert.deepEqual(choices.map(p=>path.basename(p)).sort(),["one-alpha.tgz","one-beta.tgz"]);
+  const chosen=choices.find(v=>path.basename(v)==="one-beta.tgz");
+  const pendingRun=(await api("runs",{id:pick.id})).runs[0];
+  const waitingRun=await api("status",{run_id:pendingRun.id});
+  const fileRequest=waitingRun.steps[0].resource.request_id;
+  let fileCalls=0;
+  await page.route("**/ui/api/workflows/select-file",async route=>{
+    fileCalls++;
+    assert.deepEqual(route.request().postDataJSON(),{run_id:pendingRun.id,step_id:"pack",expected_request_id:fileRequest,path:chosen});
+    assert((await route.fetch()).ok());
+    await route.abort("failed");
+  });
+  await files.selectOption(chosen);
+  await button("使用所选文件并继续").click();
+  await panel.locator(".wf-run > p").filter({hasText:"已完成"}).waitFor();
+  await panel.getByText("收到文件："+path.join(receiver,"one-beta.tgz"),{exact:true}).waitFor();
+  assert.equal(fileCalls,1);
+  assert.equal(await fs.readFile(path.join(sender,"build-count"),"utf8"),"1");
+  assert.equal(await fs.readFile(path.join(receiver,"one-beta.tgz"),"utf8"),"one-beta.tgz");
+  await assert.rejects(fs.access(path.join(receiver,"one-alpha.tgz")));
+  assert.deepEqual((await cli("runs","--id",pick.id)).runs.map(r=>r.id),[pendingRun.id]);
+  stage = "旧版产物未修改时保留，改成绝对路径模式时升级";
+  const legacy={...fromAgent,name:"旧版编译",steps:[{...fromAgent.steps[0],artifact:"out/app.tgz"}]};
+  const prior=await api("save",{definition:legacy,request_id:"old-workflow-output"});
+  await button("← 返回记录").click();
+  await button("← 返回流程").click();
+  await button("← 返回工作流").click();
+  await panel.locator('[data-wf-use="'+prior.id+'"]').click();
+  await button("编辑步骤").click();
+  await button("保存工作流").click();
+  await button("运行工作流").waitFor();
+  assert.deepEqual((await cli("get",prior.id)).definition,legacy);
+  await button("编辑步骤").click();
+  await panel.locator('[data-wf-step="inspect"]').click();
+  await panel.getByLabel("本步生成的文件（可选）").fill("/opt/app-*.tgz");
+  await button("保存工作流").click();
+  await button("运行工作流").waitFor();
+  const converted=(await cli("get",prior.id)).definition;
+  assert.equal(converted.version,2);
+  assert.equal(converted.steps[0].produces,"/opt/app-*.tgz");
+  assert(!Object.hasOwn(converted.steps[0],"artifact"));
   assert.deepEqual(errors,[]);
-  console.log("Workflow browser checks passed: first-device return kept the project, changed devices required reselection, readiness failed before downstream dispatch, and a lost retry receipt recovered the same run (prepare/probe/verified/finish: 1/2/1/1).");
+  console.log("Workflow browser checks passed, including separate build/test device bindings, file selection and lost-receipt recovery with exactly one build and transfer.");
 }
 
 main().catch(async error=>{

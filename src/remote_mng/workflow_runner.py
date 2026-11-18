@@ -6,6 +6,7 @@ import asyncio
 from copy import deepcopy
 import hashlib
 import json
+from pathlib import Path
 import shutil
 import time
 import uuid
@@ -15,6 +16,7 @@ from .errors import RemoteError, definite_rejection
 from .session_identity import caller_scope, request_actor, session_source
 from .workflow_definition import validate_definition
 from .workflow_execution import StepExecutor, directory_identity, invalid, project_path
+from .workflow_files import local_environment_path
 from .workflow_package import read_project_script, script_workspace, workspace_path
 
 
@@ -38,6 +40,8 @@ def _retryable_index(run, definition):
         if failed is None and step["state"] == "succeeded":
             continue
         if failed is None and step["state"] == "failed" and step.get("resource", {}).get("request_id"):
+            if spec.get("produces") and step.get("evidence", {}).get("command_completed"):
+                return None
             failed = index
         elif failed is None or step["state"] != "skipped" or step.get("resource") or step.get("reason") != "condition_unmet":
             return None
@@ -61,6 +65,11 @@ def _stage_scripts(directory, definition, bindings, attachments):
         destination.chmod(0o700)
         scripts[filename] = hashlib.sha256(data).hexdigest()
     return scripts
+
+
+def _has_snapshot(step):
+    evidence = step.get("evidence", {})
+    return evidence.get("artifact") or evidence.get("produced_file")
 
 
 class WorkflowRunner:
@@ -134,7 +143,7 @@ class WorkflowRunner:
         directory = self.root / run["id"]
         return (all((directory / "scripts" / name).is_file() for name in run.get("script_sha256", {}))
                 and all((directory / "artifacts" / ("step-" + step["id"])).is_file()
-                        for step in run["steps"] if step.get("evidence", {}).get("artifact")))
+                        for step in run["steps"] if _has_snapshot(step)))
 
     def request_get(self, workflow_id, request_id):
         row = self.db.execute(
@@ -176,7 +185,9 @@ class WorkflowRunner:
     def prepare_update_shutdown(self, update_id):
         self.closing = True
         result = []
-        for executor in self.active.values():
+        records = self.db.execute("SELECT id FROM workflow_runs WHERE state IN ('running','waiting')").fetchall()
+        for (run_id,) in records:
+            executor = self._executor(run_id)
             run = executor.run
             run.update(stop_requested=True, update_id=update_id)
             for step in run["steps"]:
@@ -231,13 +242,62 @@ class WorkflowRunner:
                     raise RemoteError("target_binding_changed", "此名称对应的设备已经变化，请重新绑定。")
                 context["devices"][key] = identity
         for step in definition["steps"]:
-            if step["kind"] == "transfer" and not all(
+            if step["kind"] == "transfer" and "from_role" not in step and not all(
                 step.get(k) for k in ("workspace", "source", "destination")
             ):
                 raise invalid("请在传输步骤设置本地项目、来源文件和远端目标。")
             if step["kind"] == "session" and "{{" in step["action"]:
                 raise invalid("前台会话输入须为已核对的固定单行命令。")
+            if definition["version"] == 2:
+                self._check_channels(step, context)
+                locations = [(step["role"], field) for field in ("cwd", "produces", "destination_dir")]
+                if "from_role" in step:
+                    locations.append((step["from_role"], "source"))
+                for role, field in locations:
+                    value = step.get(field)
+                    if role in context["workspaces"] and value and "{{" not in value:
+                        # Validate the path on its own host before any earlier command can run.
+                        # The file itself may only come into existence during this workflow.
+                        path = value.replace("*", "x").replace("?", "x") if field == "produces" else value
+                        try:
+                            local_environment_path(Path(context["bindings"][role]), path)
+                        except RemoteError as exc:
+                            raise RemoteError(exc.code, f"「{step['label']}」{exc.message}",
+                                              {**(exc.details or {}), "step_id": step["id"], "role": role}) from exc
         return context
+
+    def _check_channels(self, step, context):
+        """Fail before dispatch when a route or permission is missing from the saved configuration."""
+        role = step["role"]
+        devices, bindings = context["devices"], context["bindings"]
+        action = {"remote": "exec", "job": "job", "session": "session"}.get(step["kind"])
+        if action and role in devices:
+            self.manager.config.target(bindings[role], action)
+        file_roles = set()
+        if step["kind"] == "transfer":
+            file_roles.update((role, step.get("from_role")))
+        if "produces" in step:
+            file_roles.add(role)
+        for key in file_roles.intersection(devices):
+            endpoint = self.manager.file_endpoint(bindings[key])
+            if not endpoint["available"]:
+                raise RemoteError("workflow_file_channel_unavailable",
+                                  f"「{step['label']}」需要设备 {bindings[key]} 的 SSH 文件通道。",
+                                  {"step_id": step["id"], "role": key, "reason": endpoint["reason"]})
+
+    def preflight(self, record):
+        definition = record["definition"]
+        context = self._context(definition, record["bindings"], record["binding_generations"])
+        bindings = context["bindings"]
+        steps = []
+        for spec in definition["steps"]:
+            row = {key: spec[key] for key in ("id", "kind", "label", "cwd", "produces", "source",
+                                               "destination", "destination_dir") if key in spec}
+            row["location"] = bindings.get(spec["role"])
+            if spec["kind"] == "transfer":
+                row["source_location"] = bindings.get(spec.get("from_role") or spec.get("workspace"))
+            steps.append(row)
+        return {"id": record["id"], "revision": record["revision"], "steps": steps}
 
     async def start(
         self, workflow_id, definition, bindings, attachments, request_id, revision, target_generations=None
@@ -405,6 +465,30 @@ class WorkflowRunner:
         self._launch(run_id)
         return deepcopy(executor.run)
 
+    async def select_file(self, run_id, step_id, path, expected_request_id):
+        if not isinstance(path, str) or not 1 <= len(path) <= 4096:
+            raise invalid("请选择本次运行列出的文件。")
+        run = self.get(run_id)
+        step = next((s for s in run["steps"] if s["id"] == step_id), {})
+        if step.get("resource", {}).get("request_id") != expected_request_id:
+            raise RemoteError("workflow_selection_conflict", "步骤状态已变化，请刷新原运行后选择。")
+        if "selected_file" in step:
+            if step["selected_file"] == path:
+                return run
+            raise RemoteError("workflow_selection_conflict", "这次运行已选择其他文件，请查看原记录。")
+        if (step.get("state") != "waiting" or path not in step.get("candidates", [])
+                or run.get("stop_requested") or self.closing):
+            raise RemoteError("workflow_not_waiting", "该步骤未等待所选文件，请查看原运行。")
+        executor = self._executor(run_id)
+        current = next(s for s in executor.run["steps"] if s["id"] == step_id)
+        # Journal the choice before the driver may read the file or dispatch a dependent step.
+        current.update(selected_file=path, selected_by=request_actor())
+        current.pop("instruction", None)
+        executor.run["state"] = "running"
+        self._save(executor.run)
+        self._launch(run_id)
+        return deepcopy(executor.run)
+
     async def stop(self, run_id):
         executor = self._executor(run_id)
         if not executor:
@@ -419,7 +503,10 @@ class WorkflowRunner:
 
     async def _one(self, executor, spec, step):
         try:
-            result = await executor.execute(spec, step)
+            if "selected_file" in step:
+                result = await executor.select_file(spec, step, step["selected_file"])
+            else:
+                result = await executor.execute(spec, step)
         except asyncio.CancelledError:
             step.update(state="unknown", reason="update_shutdown" if executor.run.get("update_id") else "manager_interrupted")
             raise
@@ -441,7 +528,9 @@ class WorkflowRunner:
                 "state": "unknown",
                 "error": {"code": "workflow_result_unknown", "message": "无法确认步骤结果，请查阅原资源。"},
             }
-        step.update(result, finished_at=time.time())
+        step.update(result)
+        if step["state"] != "waiting":
+            step["finished_at"] = time.time()
         self._save(executor.run)
 
     def _schedule(self, executor, specs, children):
@@ -458,7 +547,11 @@ class WorkflowRunner:
             if blocked:
                 step.update(state="skipped", reason=blocked)
             elif step["state"] == "waiting":
-                continue
+                if "selected_file" not in step or len(children) >= 4:
+                    continue
+                step["state"] = "running"
+                self._save(run)
+                children[step["id"]] = asyncio.create_task(self._one(executor, spec, step))
             else:
                 parents = [states[id] for id in spec["needs"]]
                 if not all(s in {"succeeded", "failed", "skipped"} for s in parents):
@@ -549,7 +642,7 @@ class WorkflowRunner:
                 self.children.pop(run_id, None)
                 if run["state"] != "unknown":
                     retryable = _retryable_index(run, executor.context["definition"]) is not None
-                    frozen = run.get("script_sha256") or any(s.get("evidence", {}).get("artifact") for s in run["steps"])
+                    frozen = run.get("script_sha256") or any(_has_snapshot(s) for s in run["steps"])
                     # Upload staging belongs to the finished attempt. Only script
                     # and artifact snapshots are used to continue a failed run.
                     discard = executor.directory / "uploads" if retryable and frozen else executor.directory

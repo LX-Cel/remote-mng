@@ -49,6 +49,9 @@ def commands(groups, sub):
     run.add_argument("id")
     run.add_argument("--revision", required=True, type=int)
     run.add_argument("--request-id", required=True)
+    preview = sub(actions, "preflight", "Check a bound revision and show execution locations before starting")
+    preview.add_argument("id")
+    preview.add_argument("--revision", required=True, type=int)
     find = sub(actions, "request-get", "Find the original run after a lost submit response")
     find.add_argument("id")
     find.add_argument("--request-id", required=True)
@@ -63,6 +66,11 @@ def commands(groups, sub):
     approve = sub(actions, "approve", "Confirm one waiting manual step on an existing run")
     approve.add_argument("run_id")
     approve.add_argument("workflow_step", metavar="STEP_ID")
+    choose = sub(actions, "select-file", "Choose one file produced by the original build without rebuilding")
+    choose.add_argument("run_id")
+    choose.add_argument("workflow_step", metavar="STEP_ID")
+    choose.add_argument("--path", required=True, help="Exact path from this step's candidates")
+    choose.add_argument("--expected-request-id", required=True, help="Original step resource.request_id")
     retry = sub(actions, "retry", "Continue a failed sequential run from its reviewed failed attempt")
     retry.add_argument("run_id")
     retry.add_argument("workflow_step", metavar="STEP_ID")
@@ -132,10 +140,12 @@ async def dispatch(client, args):
         if not args.request_id or not args.sha256:
             raise RemoteError("invalid_arguments", "先预览文件，再提供 --sha256 和 --request-id 导入。")
         params.update(sha256=args.sha256, request_id=args.request_id)
-    elif action in {"approve", "retry"}:
+    elif action in {"approve", "retry", "select-file"}:
         params["step_id"] = args.workflow_step
-        if action == "retry":
+        if action in {"retry", "select-file"}:
             params["expected_request_id"] = args.expected_request_id
+        if action == "select-file":
+            params["path"] = args.path
     if action == "status" and args.wait and not 1 <= args.wait_timeout <= 86400:
         raise RemoteError("invalid_arguments", "等待时长应为 1 到 86400 秒。")
     result = await client.call("workflow." + action, params)

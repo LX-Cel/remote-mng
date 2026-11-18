@@ -80,6 +80,33 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
             assert finished["state"] == "succeeded" and finished["steps"][1]["output"] == "shared-receipt"
             assert len(finished["steps"][2]["attempts"]) == 1
             assert (await console("runs", {"id": flow["id"]}))["total"] == 1
+
+            # A second workflow is authored via CLI, started via MCP and resumed
+            # in the console. Repeating a lost selection from the CLI must be read-only.
+            script = tmp_path / "build.py"
+            script.write_text("from pathlib import Path\nfor name in ('one.pkg', 'two.pkg'):\n"
+                              "    Path(name).write_bytes(b'pkg')\n", encoding="utf-8")
+            doc.update(version=2, name="Choose a build", requires=["build.py"], steps=[
+                {"id": "build", "kind": "local", "role": "value", "label": "Build", "script": "build.py",
+                 "produces": "*.pkg", "needs": [], "when": "success"}])
+            file.write_text(json.dumps(doc), encoding="utf-8")
+            choice_flow = await command("save", "--file", str(file), "--request-id", "create-build")
+            ref = {"id": choice_flow["id"], "revision": choice_flow["revision"]}
+            ref["revision"] = (await console("bind", {**ref, "bindings": {"value": str(tmp_path)}}))["revision"]
+            preview = await command("preflight", ref["id"], "--revision", str(ref["revision"]))
+            assert (await server.call_tool("workflow_preflight", ref)).structured_content == preview
+            started = await server.call_tool("workflow_run", {**ref, "request_id": "build-once"})
+            run_id = started.structured_content["id"]
+            waiting = await command("status", run_id, "--wait")
+            attempt = waiting["steps"][0]["resource"]["request_id"]
+            path = str(tmp_path / "two.pkg")
+            await console("select-file", {"run_id": run_id, "step_id": "build", "path": path,
+                                          "expected_request_id": attempt})
+            assert (await command("select-file", run_id, "build", "--path", path,
+                                  "--expected-request-id", attempt))["id"] == run_id
+            selected = await command("status", run_id, "--wait")
+            assert selected["state"] == "succeeded" and selected["steps"][0]["output"] == path
+            assert (await server.call_tool("workflow_status", {"run_id": run_id})).structured_content == selected
     finally:
         try:
             if manager.returncode is None and await client.healthy(client.info()):

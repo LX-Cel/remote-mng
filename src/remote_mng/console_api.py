@@ -588,7 +588,7 @@ def install_console_api(app, manager):
         limit = 2 * 1024 * 1024 if action in {"import", "import-preview", "save"} else 262144
         params = await _body(request, set(required + optional), limit=limit)
         method = "workflow." + action
-        if action in {"list", "get", "runs", "status", "request-get", "import-preview", "export"}:
+        if action in {"list", "get", "runs", "status", "request-get", "import-preview", "export", "preflight"}:
             value = await manager.dispatch(method, params)
         else:
             value = await perform(method, request, params, lambda: manager.dispatch(method, params))

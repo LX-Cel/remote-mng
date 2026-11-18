@@ -60,7 +60,7 @@ def script_workspace(definition, filename, fallback=None, *, bindings=None):
             role = step["role"] if step["kind"] == "local" else step.get("workspace")
             if role:
                 sources.add(role)
-        elif step["kind"] == "transfer" and step.get("source") == filename:
+        elif step["kind"] == "transfer" and "workspace" in step and step.get("source") == filename:
             sources.add(step["workspace"])
     if len(sources) == 1:
         return sources.pop()
@@ -158,11 +158,12 @@ def _windows_handle_path(fd):
 
 
 @contextmanager
-def open_project_file(file):
+def open_project_file(file, *, portable=True):
     """Open a regular file without following links; verify its identity through consumption."""
     file = Path(file)
     workspace_path(str(file.parent))
-    relative_file(file.name)
+    if portable:
+        relative_file(file.name)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     flags |= getattr(os, "O_NONBLOCK", 0)
     try:

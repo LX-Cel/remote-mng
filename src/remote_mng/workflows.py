@@ -17,10 +17,12 @@ FIELDS = {
     "import-preview": (("content_b64",), ()),
     "import": (("content_b64", "sha256", "request_id"), ()),
     "run": (("id", "revision", "request_id"), ()),
+    "preflight": (("id", "revision"), ()),
     "request-get": (("id", "request_id"), ()),
     "runs": ((), ("id", "limit", "offset")),
     "status": (("run_id",), ()),
     "approve": (("run_id", "step_id"), ()),
+    "select-file": (("run_id", "step_id", "path", "expected_request_id"), ()),
     "retry": (("run_id", "step_id", "expected_request_id"), ()),
     "stop": (("run_id",), ()),
 }
@@ -67,12 +69,17 @@ class Workflows:
             return self.runner.list(params.get("id"), params.get("limit", 100), params.get("offset", 0))
         if action == "approve":
             return await self.runner.approve(params["run_id"], params["step_id"])
+        if action == "select-file":
+            return await self.runner.select_file(**params)
         if action == "retry":
             return await self.runner.retry(**params)
         if action == "stop":
             return await self.runner.stop(params["run_id"])
         if action == "run":
             return await self._run(**params)
+        if action == "preflight":
+            record = await self._reviewed(params["id"], params["revision"])
+            return self.runner.preflight(record)
         if action == "bind":
             return await self._bind(**params)
         methods = {
@@ -109,6 +116,12 @@ class Workflows:
         return await asyncio.to_thread(self.library.bind, id, bindings, revision,
                                        target_generations=generations, request_id=request_id)
 
+    async def _reviewed(self, id, revision):
+        record = await asyncio.to_thread(self.library.get, id)
+        if record["revision"] != revision:
+            raise RemoteError("workflow_conflict", "工作流或设备绑定已变更，请重新查看后再运行。")
+        return record
+
     async def _run(self, id, revision, request_id):
         try:
             prior = self.runner.request_get(id, request_id)
@@ -119,9 +132,7 @@ class Workflows:
             if prior["revision"] != revision:
                 raise RemoteError("request_conflict", "这个请求编号已用于另一版工作流。")
             return prior
-        record = await asyncio.to_thread(self.library.get, id)
-        if record["revision"] != revision:
-            raise RemoteError("workflow_conflict", "工作流或设备绑定已变更，请重新查看后再运行。")
+        record = await self._reviewed(id, revision)
         attachments = await asyncio.to_thread(self.library.attachments, id, revision)
         return await self.runner.start(id, record["definition"], record["bindings"], attachments,
                                        request_id, revision, target_generations=record["binding_generations"])

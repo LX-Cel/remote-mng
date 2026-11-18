@@ -114,6 +114,61 @@ def import_workflow(cli, package, with_scripts, checks):
     return record
 
 
+def export_places(cli, directory):
+    development = {"key": "development", "label": "开发环境", "kind": "workspace"}
+    test = {"key": "test", "label": "测试环境", "kind": "workspace"}
+    commands = (
+        "Add-Content compiled 'once'\nSet-Content out/package-one.bin 'one'\nSet-Content out/package-two.bin 'two'"
+        if os.name == "nt" else
+        "printf 'once\\n' >> compiled\nprintf 'one\\n' > out/package-one.bin\nprintf 'two\\n' > out/package-two.bin"
+    )
+    make = {"id": "build", "label": "编译", "kind": "local", "role": "development", "action": commands,
+            "when": "success", "needs": [], "command_mode": "checked", "produces": "out/package-*.bin"}
+    copy = {"id": "copy", "label": "传包", "kind": "transfer", "role": "test", "needs": ["build"],
+            "when": "success", "from_role": "development", "source": "{{steps.build.output}}", "destination_dir": "incoming"}
+    doc = {"format": "remote-mng.workflow", "version": 2, "name": "异地编译产物", "description": "",
+           "roles": [development, test], "requires": [], "steps": [make, copy]}
+    path = directory / "places.json"
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    saved = cli("workflow", "save", "--file", path, "--request-id", "author-places")
+    share = directory / "places.rmg-flow.json"
+    cli("workflow", "export", saved["id"], "--revision", saved["revision"], "--output", share)
+    require(json.loads(share.read_bytes()) == doc, "A shared places definition changed")
+    return share
+
+
+def run_places(cli, directory, share, checks):
+    development, test = directory / "development", directory / "test"
+    output, incoming = development / "out", test / "incoming"
+    output.mkdir(parents=True)
+    incoming.mkdir(parents=True)
+    (output / "package-old.bin").write_bytes(b"old")
+    digest = cli("workflow", "import", share)["sha256"]
+    saved = cli("workflow", "import", share, "--apply", "--sha256", digest, "--request-id", "receive-places")
+    require(not saved["bindings"], "A shared workflow must be bound to the recipient's environments")
+    bound = cli("workflow", "bind", saved["id"], "--revision", saved["revision"],
+                "--binding", f"development={development}", "--binding", f"test={test}")
+    run = cli("workflow", "run", saved["id"], "--revision", bound["revision"], "--request-id", "start-places")
+    waiting = cli("workflow", "status", run["id"], "--wait", "--wait-timeout", 45)
+    step = waiting["steps"][0]
+    expected = {output / "package-one.bin", output / "package-two.bin"}
+    require(waiting["state"] == "waiting" and {Path(p) for p in step.get("candidates", [])} == expected
+            and not list(incoming.iterdir()), "Candidate screening included old files, omitted a new file or dispatched early")
+    chosen = next(p for p in step["candidates"] if Path(p).name == "package-two.bin")
+    select = ["workflow", "select-file", run["id"], step["id"], "--path", chosen,
+              "--expected-request-id", step["resource"]["request_id"]]
+    cli(*select)
+    final = cli("workflow", "status", run["id"], "--wait", "--wait-timeout", 45)
+    cli(*select)  # The first selection's response might never reach the caller.
+    require(final["state"] == "succeeded" and cli("workflow", "request-get", saved["id"], "--request-id", "start-places")["id"] == run["id"],
+            "The selected workflow could not be recovered using its original request")
+    package, = incoming.iterdir()
+    require(package.name == "package-two.bin" and package.read_bytes() == Path(chosen).read_bytes()
+            and (development / "compiled").read_text().splitlines() == ["once"], "Wrong environment, bytes or execution count")
+    checks.extend(["share_and_bind_places_on_recipient", "exclude_old_package_and_choose_new_output",
+                   "verify_cross_environment_package_without_recompiling"])
+
+
 def exercise(binary, directory, checks):
     files = {False: directory / "portable.rmg-flow.json", True: directory / "portable.rmg-flow.zip"}
     sender = directory / "author's project"
@@ -135,6 +190,7 @@ def exercise(binary, directory, checks):
         require(json.loads(listed)["total"] == 0, "The delegated CLI opened the wrong library")
         checks.append("bundled_console_delegates_to_same_manager_and_readable_guide")
         export_workflow(cli, directory, sender, files, checks)
+        places_share = export_places(cli, directory)
     sender.rename(directory / "unavailable sender project")
 
     with manager_cli(binary, directory / "second user") as cli:
@@ -172,6 +228,7 @@ def exercise(binary, directory, checks):
         require(cli("workflow", "runs")["total"] == 2, "Run history count mismatch")
         checks.extend(["run_template_with_recipient_script", "run_bundle_without_sender_project",
                        "recover_both_run_receipts_without_replay", "recipient_files_preserved"])
+        run_places(cli, directory, places_share, checks)
 
 
 def main():

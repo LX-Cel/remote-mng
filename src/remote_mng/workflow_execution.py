@@ -24,6 +24,7 @@ from .process_ownership import capture_descendants, signal_process
 from .update_ownership import process_stamp
 from .transports import local_transfer_path
 from .workflow_package import open_project_file
+from .workflow_files import WorkflowFiles, local_environment_path
 
 
 _REFERENCE = re.compile(r"\{\{\s*(roles\.([\w-]+)|steps\.([\w-]+)\.output)\s*\}\}")
@@ -64,21 +65,28 @@ def _file_stamp(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def snapshot_file(source, dest):
+def snapshot_file(source, dest, *, native=False, expected=None, publish=False, overwrite=False):
     """Copy exactly the regular file opened and reject changes during the copy."""
     digest = hashlib.sha256()
-    dest.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if not publish:
+        dest.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     size = 0
     writer = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
     temporary = Path(writer.name)
     try:
         with writer:
-            with open_project_file(source) as reader:
+            with (open_project_file(source, portable=False) if native else open_project_file(source)) as reader:
                 while chunk := reader.read(1024 * 1024):
                     writer.write(chunk)
                     digest.update(chunk)
                     size += len(chunk)
-        os.replace(temporary, dest)
+        if expected is not None and expected != digest.hexdigest():
+            raise invalid("文件内容与本次记录的 SHA-256 不一致，请核对来源。")
+        if publish:
+            from .transports import _publish_local
+            _publish_local(temporary, dest, overwrite)
+        else:
+            os.replace(temporary, dest)
     finally:
         temporary.unlink(missing_ok=True)
     return {"sha256": digest.hexdigest(), "bytes": size}
@@ -199,6 +207,7 @@ class StepExecutor:
         self.checkpoint = checkpoint
         self.tokens = {}
         self.workspace_locks = workspace_locks
+        self.files = WorkflowFiles(self, snapshot_file)
 
     def _workspace(self, role):
         root = Path(self.context["bindings"][role])
@@ -309,6 +318,8 @@ class StepExecutor:
     async def execute(self, spec, record):
         if skipped := self._skip_before_dispatch():
             return skipped
+        if spec.get("from_role"):
+            return await self.files.transfer(spec, record)
         kind = spec["kind"]
         if kind == "local":
             workspace = self._workspace(spec["role"])
@@ -316,16 +327,26 @@ class StepExecutor:
             async with lock:
                 if skipped := self._skip_before_dispatch():
                     return skipped
+                if spec.get("produces"):
+                    return await self.files.produce(spec, record, lambda: self._local(spec, record, self._workspace(spec["role"])))
                 return await self._local(spec, record, self._workspace(spec["role"]))
         if kind == "report":
             counts = {s["id"]: s["state"] for s in self.run["steps"] if s["id"] in spec["needs"]}
             return _result(output=self._text(spec.get("action", "")), predecessors=counts)
         target = self._target(spec["role"])
         self._mark(record, target=target)
+        if spec.get("produces"):
+            return await self.files.produce(spec, record, lambda: self._device_command(spec, record, self._target(spec["role"])))
         if kind == "transfer":
             return await self._upload(spec, record, target)
         if kind == "session":
             return await self._session(spec, record, target)
+        return await self._device_command(spec, record, target)
+
+    async def select_file(self, spec, record, path):
+        return await self.files.select_file(spec, record, path)
+
+    async def _device_command(self, spec, record, target):
         if spec.get("script"):
             command = self._script(spec["script"]).read_text(encoding="utf-8-sig")
             env = {}
@@ -333,7 +354,7 @@ class StepExecutor:
             command, env = self._command(spec)
         cwd = self._text(spec["cwd"]) if spec.get("cwd") else None
         timeout = spec.get("timeout", 60)
-        if kind == "job":
+        if spec["kind"] == "job":
             return await self._job(spec, record, target, command, env, cwd, timeout)
         op = await self.manager.exec_start(
             target, command, cwd=cwd, env=env, timeout=timeout, request_id=record["resource"]["request_id"]
@@ -354,15 +375,16 @@ class StepExecutor:
             error=done.get("error"),
         )
 
-    async def _operation(self, record, op):
-        self._mark(record, operation_id=op["id"])
+    async def _operation(self, record, op, key="operation_id"):
+        self._mark(record, **{key: op["id"]})
         while op["state"] in {"running", "pending"}:
             await asyncio.sleep(0.12)
             op = self.manager.store.get(op["id"])
         return op
 
     async def _local(self, spec, record, workspace):
-        cwd = project_path(workspace, spec.get("cwd") or ".")
+        cwd = (local_environment_path(workspace, spec.get("cwd") or ".")
+               if self.context["definition"]["version"] >= 2 else project_path(workspace, spec.get("cwd") or "."))
         if not cwd.is_dir():
             raise invalid("本地步骤的工作目录不存在。")
         artifact = project_path(workspace, spec["artifact"]) if spec.get("artifact") else None
@@ -482,7 +504,10 @@ class StepExecutor:
         if match and match[3]:
             upstream = next(s for s in self.run["steps"] if s["id"] == match[3])
             proof = upstream.get("evidence", {})
-            if proof.get("artifact") != source or proof.get("workspace") != spec["workspace"]:
+            project = spec["workspace"]
+            legacy_file = proof.get("artifact") == source and proof.get("workspace") == project
+            native_file = proof.get("produced_file") == source and proof.get("file_role") == project
+            if not (legacy_file or native_file) or not proof.get("sha256"):
                 raise invalid("请选择相同项目中已确认的本轮构建产物。")
             source_path = self.directory / "artifacts" / ("step-" + match[3])
             expected = proof["sha256"]

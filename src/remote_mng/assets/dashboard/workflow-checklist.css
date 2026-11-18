@@ -44,6 +44,9 @@
 }
 .wf-checklist-summary { min-width: 0; color: var(--text); font-weight: normal; overflow-wrap: anywhere; }
 .wf-checklist-custom { color: var(--muted); font-weight: normal; }
+.wf-checklist-place { font-weight: 500; overflow-wrap: anywhere; }
+.wf-run-preview:not(:empty) { margin-top: 12px; padding: 14px; border: 1px solid var(--edge); border-radius: 8px; }
+.wf-run-preview .wf-command-list { overflow-wrap: anywhere; }
 .wf-checklist-body { display: grid; gap: 10px; min-width: 0; padding: 1px 14px 12px 43px; }
 .wf-checklist-body > textarea, .wf-checklist-body > input { width: 100%; margin: 0; min-width: 0; }
 .wf-checklist-body textarea { min-height: 70px; line-height: 1.5; }

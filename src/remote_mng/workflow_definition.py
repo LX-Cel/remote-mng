@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import PurePosixPath, PureWindowsPath
 import re
 
 from .errors import RemoteError
@@ -9,8 +10,6 @@ from .errors import RemoteError
 try:
     from ntpath import isreserved as windows_reserved_name
 except ImportError:  # Python 3.11 and 3.12
-    from pathlib import PureWindowsPath
-
     def windows_reserved_name(name):
         return PureWindowsPath(name).is_reserved()
 
@@ -75,11 +74,40 @@ def _unique_paths(paths):
             invalid("所需文件和目录的名称发生冲突。")
 
 
-def _step(step, roles, requires):
+def _environment_path(value, role_kind, *, pattern=False, directory=False):
+    if (not text(value, 4096) or any(ord(c) < 32 for c in value)
+            or "{{" in value or "}}" in value):
+        invalid("请填写所选环境中的文件或目录路径。")
+    if role_kind == "device":
+        path = PurePosixPath(value)
+        if not path.is_absolute():
+            invalid("请填写所选设备上的绝对路径，例如 /opt。")
+    else:
+        # Definitions may be authored or imported from another OS. Resolve on
+        # the bound manager only when running.
+        path = PurePosixPath(value) if value.startswith("/") and not value.startswith("//") else PureWindowsPath(value)
+        if isinstance(path, PureWindowsPath) and (
+            ((path.drive or path.root) and not path.is_absolute()) or value.startswith(("\\\\?\\", "\\\\.\\"))
+        ):
+            invalid("请填写完整的本机绝对路径或项目相对路径。")
+    if ".." in path.parts or (not directory and (not path.name or value.endswith(("/", "\\")))):
+        invalid("请填写确定的路径，文件路径须包含文件名。")
+    literal = str(path.parent) if pattern else str(path)
+    if any(c in literal for c in "*?") or ("**" in path.name and pattern):
+        invalid("匹配多个文件时，仅文件名支持 * 或 ?。")
+
+
+def _step(step, roles, requires, version):
     if not isinstance(step, dict) or not isinstance(step.get("kind"), str) or step["kind"] not in EXTRA:
         invalid("发现未支持的步骤类型。")
     kind = step["kind"]
-    _fields(step, STEP_FIELDS, STEP_FIELDS | {"action"} | EXTRA[kind], "步骤")
+    extra = EXTRA[kind]
+    if version == 2 and kind in {"local", "remote"}:
+        extra = extra | {"produces"}
+    relay = version == 2 and kind == "transfer" and ("from_role" in step or "destination_dir" in step)
+    if relay:
+        extra = {"from_role", "source", "destination_dir", "overwrite"}
+    _fields(step, STEP_FIELDS, STEP_FIELDS | {"action"} | extra, "步骤")
     if not identifier(step["id"]) or not text(step["label"], 120):
         invalid("请填写有效的步骤编号和名称。")
     script = step.get("script")
@@ -100,7 +128,7 @@ def _step(step, roles, requires):
                 "session": "device", "transfer": "device"}.get(kind)
     role = step["role"]
     if (not isinstance(role, str) or (role and role not in roles)
-            or (expected and roles.get(role) != expected)):
+            or (expected and not relay and roles.get(role) != expected) or (relay and role not in roles)):
         invalid("步骤需要绑定匹配的设备或项目目录。")
     needs = step["needs"]
     if (not isinstance(needs, list) or len(needs) > 96 or not all(identifier(k) for k in needs)
@@ -112,14 +140,31 @@ def _step(step, roles, requires):
         invalid("超时需为 1 至 86400 之间的整秒数。")
     if "artifact" in step:
         relative_file(step["artifact"])
+    if "produces" in step:
+        if "artifact" in step:
+            invalid("请只指定一次本步生成的文件。")
+        _environment_path(step["produces"], roles[role], pattern=True)
     if "cwd" in step:
         cwd = step["cwd"]
-        if kind == "local":
+        if version == 2 and kind in {"local", "remote"}:
+            _environment_path(cwd, roles[role], directory=True)
+        elif kind == "local":
             if cwd != ".":
                 relative_file(cwd)
         elif not text(cwd, 4096) or not cwd.startswith("/") or any(c in cwd for c in "\r\n"):
             invalid("远端工作目录需为绝对路径。")
-    if kind == "transfer" and any(field in step for field in ("source", "destination", "workspace")):
+    if relay:
+        if action.strip():
+            invalid("传文件步骤只接收来源和目的地；要执行命令请另加一步。")
+        if "overwrite" in step and type(step["overwrite"]) is not bool:
+            invalid("是否覆盖同名文件须为布尔值。")
+        origin = step.get("from_role")
+        if not isinstance(origin, str) or origin not in roles or not text(step.get("source"), 4096):
+            invalid("请选择文件的来源环境、源文件和接收目录。")
+        if not REFERENCE.fullmatch(step["source"]):
+            _environment_path(step["source"], roles[origin])
+        _environment_path(step.get("destination_dir"), roles[role], directory=True)
+    elif kind == "transfer" and any(field in step for field in ("source", "destination", "workspace")):
         if not all(text(step.get(k), 4096) for k in ("source", "destination", "workspace")):
             invalid("上传步骤需指定项目目录、来源和目标路径。")
         if not REFERENCE.fullmatch(step["source"]):
@@ -155,7 +200,7 @@ def _check_session_order(steps, ancestors):
 
 def validate_definition(doc):
     _fields(doc, REQUIRED_FIELDS, REQUIRED_FIELDS, "工作流")
-    if doc["format"] != FORMAT or type(doc["version"]) is not int or doc["version"] != 1:
+    if doc["format"] != FORMAT or type(doc["version"]) is not int or doc["version"] not in {1, 2}:
         invalid("工作流格式或版本不受支持。")
     if not text(doc["name"], 100) or not text(doc["description"], 1600, empty=True):
         invalid("请填写工作流名称和有效说明。")
@@ -175,7 +220,7 @@ def validate_definition(doc):
     _unique_paths(doc["requires"])
     steps = {}
     for step in doc["steps"]:
-        _step(step, roles, doc["requires"])
+        _step(step, roles, doc["requires"], doc["version"])
         if step["id"] in steps:
             invalid("步骤编号不能重复。")
         steps[step["id"]] = step
@@ -204,9 +249,20 @@ def validate_definition(doc):
             value = step.get(field, "")
             for match in REFERENCE.finditer(value):
                 parts = match[1].split(".")
+                if field == "source" and "from_role" in step:
+                    previous = steps.get(parts[1], {}) if len(parts) == 3 else {}
+                    if (not previous or parts[0] != "steps" or parts[2] != "output" or parts[1] not in parents
+                            or previous["role"] != step["from_role"]
+                            or not (previous.get("produces") or previous.get("artifact") or previous["kind"] == "transfer")):
+                        invalid("传输来源必须是同一来源环境中，上游步骤实际生成或收到的文件。")
                 if len(parts) == 2 and parts[0] == "roles" and parts[1] in roles:
                     continue
                 if len(parts) == 3 and parts[0] == "steps" and parts[1] in parents and parts[2] == "output":
+                    previous = steps[parts[1]]
+                    if (doc["version"] == 2 and field == "action" and step["kind"] in {"local", "remote", "job"}
+                            and (previous.get("produces") or previous.get("artifact") or previous["kind"] == "transfer")
+                            and previous["role"] != step["role"]):
+                        invalid(f"步骤 {key} 使用的文件在另一个环境。请先传文件，再引用接收后的文件。")
                     continue
                 invalid(f"步骤 {key} 引用了不存在的绑定位置或上游输出。")
             if "{{" in REFERENCE.sub("", value):

@@ -41,6 +41,7 @@
 
   function field(label, control) {
     const wrapper = el("label", label, "wf-field");
+    if (control.tagName === "SELECT" && !control.hasAttribute("aria-label")) control.setAttribute("aria-label",label);
     wrapper.append(control);
     return wrapper;
   }
@@ -55,7 +56,16 @@
     return {format: "remote-mng.workflow", version: 1, name: "", description: "", roles: [], requires: [], steps: []};
   }
 
-  function detailedEditor(host, definition, {save, cancel, error}, expandedStep = null) {
+  function outputField(doc, step, key, value) {
+    if (key === "artifact" && /^(?:[a-z]:[\\/]|[\\/])|[*?]/i.test(value)) {
+      delete step.artifact;
+      doc.version = 2;
+      return "produces";
+    }
+    return key;
+  }
+
+  function detailedEditor(host, definition, {save, cancel, error, confirm}, expandedStep = null) {
     const doc = JSON.parse(JSON.stringify(definition));
     const createdRoles = new Set();
     let expanded = expandedStep, busy = false, dirty = false;
@@ -101,6 +111,10 @@
 
     function changeField(step, key, value) {
       if (busy) return;
+      if(step.from_role && ["source","destination_dir","role","from_role"].includes(key) && value!==step[key]){
+        delete step.overwrite;
+        const overwrite=list.querySelector("[data-wf-overwrite]");if(overwrite)overwrite.checked=false;
+      }
       if (value === "" && !["action", "label", "role"].includes(key)) delete step[key];
       else step[key] = value;
       dirty = true;
@@ -110,6 +124,7 @@
       const control = input(step[key], placeholder, multiline);
       if (key === "label") control.dataset.wfStepName = step.id;
       control.addEventListener("input", () => {
+        key = outputField(doc,step,key,control.value);
         changeField(step, key, control.value);
         if(key==="label") {
           const index=doc.steps.indexOf(step);
@@ -121,13 +136,29 @@
     }
 
     function roleField(step, key, kind, label) {
-      const choices = doc.roles.filter(r => r.kind === kind);
+      const choices = doc.roles.filter(r => !kind || r.kind === kind);
       const values = choices.map(r => [r.key, r.label]);
-      values.unshift(["", "请选择"]); values.push(["+", kind === "workspace" ? "＋ 另一个项目目录" : "＋ 另一台设备"]);
+      values.unshift(["", "请选择"]);
+      for(const type of kind ? [kind] : ["workspace","device"])values.push(["+"+type,type==="workspace"?"＋ 另一个项目目录":"＋ 另一台设备"]);
       const control = select(values, step[key] || "");
-      control.addEventListener("change", () => {
-        changeField(step, key, control.value === "+" ? addRole(kind) : control.value);
-        if (control.value === "+") renderSteps();
+      control.addEventListener("change", async () => {
+        const value=control.value, previous=step[key] || "";
+        if(value===previous)return;
+        control.value=previous;
+        if(!value)return;
+        if(key==="role" && stepReference(step.id)){
+          error("后续步骤正在使用这里的输出或会话，请先修改引用。");return;
+        }
+        const fields=step.kind==="transfer"
+          ? key==="role"?["destination_dir","destination"]:["source"]
+          : key==="workspace"?["script"]:["script","action","cwd","expect","artifact","produces","session_from"];
+        if(previous && fields.some(field=>step[field])){
+          if(!await confirm("更换「"+label+"」？请在新环境重新填写这一步的命令或路径。") || !control.isConnected)return;
+          for(const field of fields)delete step[field];
+          delete step.overwrite;
+        }
+        changeField(step,key,value.startsWith("+")?addRole(value.slice(1)):value);
+        renderSteps();
       });
       return field(label, control);
     }
@@ -190,8 +221,14 @@
       const fields = el("div", null, "wf-inputs");
       fields.append(stepField(step,"label","这一步做什么"));
       if (step.kind === "local") fields.append(roleField(step, "role", "workspace", "项目目录"));
-      if (deviceKinds.has(step.kind)) fields.append(roleField(step, "role", "device", "运行设备"));
-      if (step.kind === "transfer") {
+      if (deviceKinds.has(step.kind) && !step.from_role) fields.append(roleField(step, "role", "device", "运行设备"));
+      if(step.kind==="transfer" && step.from_role){
+        fields.append(roleField(step,"from_role",null,"从哪里取"),stepField(step,"source","源文件"),
+          roleField(step,"role",null,"传到哪里"),stepField(step,"destination_dir","接收目录"));
+        const overwrite=el("input");overwrite.type="checkbox";overwrite.checked=Boolean(step.overwrite);overwrite.dataset.wfOverwrite="";
+        overwrite.addEventListener("change",()=>{if(overwrite.checked)step.overwrite=true;else delete step.overwrite;dirty=true;});
+        const label=el("label",null,"wf-check");label.append(overwrite,el("span","允许覆盖目标同名文件"));fields.append(label);
+      }else if (step.kind === "transfer") {
         fields.append(roleField(step, "workspace", "workspace", "取文件的项目目录"));
         const pathField=stepField(step,"source","上传哪个文件","项目相对路径，如 build/package.tar.gz");
         const artifacts=doc.steps.slice(0,i).filter(s=>s.kind==="local" && s.artifact && s.role===step.workspace);
@@ -235,7 +272,10 @@
         from.addEventListener("change",()=>changeField(step,"session_from",from.value));
         fields.append(field("使用哪个终端",from), stepField(step,"expect","本次输出中要等到的文字","如 CTP>"));
       }
-      if (step.kind === "local") fields.append(stepField(step,"artifact","本步生成的文件（可选）","项目内相对路径，如 build/package.tar.gz"));
+      if(step.kind==="local" || step.kind==="remote"){
+        if(doc.version>=2 && !step.artifact)fields.append(stepField(step,"produces","本步生成的文件（可选）","例如 /opt/ctp-*.tar.gz"));
+        else if(step.kind==="local")fields.append(stepField(step,"artifact","本步生成的文件（可选）","项目内相对路径，如 build/package.tar.gz"));
+      }
       if (["local","remote","job"].includes(step.kind)) fields.append(details("工作目录（可选）",stepField(step,"cwd","在哪个目录执行",step.kind === "local" ? "项目内相对路径" : "设备上的绝对路径")));
       fields.append(advanced(step));
       const tools = el("div", null, "actions"); const up = button("上移",()=>move(i,-1)), down = button("下移",()=>move(i,1));
@@ -270,7 +310,7 @@
       const copy = JSON.parse(JSON.stringify(doc));
       copy.requires = [...new Set([...doc.requires, ...doc.steps.map(s=>s.script).filter(Boolean)])];
       copy.roles = doc.roles.filter(r => !createdRoles.has(r.key) || copy.steps.some(s =>
-        s.role===r.key || s.workspace===r.key || Object.values(s).some(v =>
+        s.role===r.key || s.workspace===r.key || s.from_role===r.key || Object.values(s).some(v =>
           typeof v==="string" && [...v.matchAll(/\{\{\s*roles\.([\w-]+)\s*\}\}/g)].some(match=>match[1]===r.key))));
       if (copy.requires.length && !copy.roles.some(r=>r.kind==="workspace") && !definition.requires.length) {
         copy.roles.push({key:unique("workspace",copy.roles.map(r=>r.key)),label:"项目目录",kind:"workspace"});
@@ -284,5 +324,5 @@
     else title.focus();
     return {dirty:()=>dirty};
   }
-  window.rmgWorkflowEditor = {el,button,input,select,details,field,kinds,conditions,blank,detailedEditor};
+  window.rmgWorkflowEditor = {el,button,input,select,details,field,kinds,conditions,blank,detailedEditor,outputField};
 })();

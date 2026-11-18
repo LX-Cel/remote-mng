@@ -26,12 +26,30 @@
 4. 使用 `--json workflow save --file FILE --request-id REQUEST` 保存，修改时附上 `--id FLOW_ID --revision N`。保存会校验定义。每次新编辑使用新的请求编号，同一次保存丢回执时用相同定义和原请求编号重新查询保存结果。若提示修订冲突，先重新读取、核对并合并用户修改。
 5. 用 `--json workflow get FLOW_ID` 回读，向用户报告名称、步骤摘要、工作流编号及还需提供的位置。用户可以从控制台「常用操作」按名称打开并继续修改。用户只要求制作或保存时，到此完成；收到执行指令后才绑定本次所需的位置并启动。
 
+## 在多个环境之间传递文件
+
+为新建的跨环境工作流设置 `"version": 2`。每个执行位置一个角色。管理器上的项目用 `workspace`，远端开发机和测试机各用独立的 `device`。角色留给接收方绑定。先核对各环境、编译命令、产物名或模式、接收及解压目录、实际启动命令，再制作。所在环境决定路径含义，远端 Linux 的 `/opt` 可以直接保存。共享包中的 `requires` 和 `script` 仍使用可移植的相对路径。
+
+例如，已定义设备角色 `dev` 和 `test` 时，下面是一个顺序清单的 `steps`。示例中的项目路径和脚本名需要换成现场值。
+
+```json
+[
+  {"id":"build","label":"编译","kind":"remote","role":"dev","cwd":"/work/ctp","action":"./build.sh","command_mode":"checked","timeout":3600,"produces":"/opt/ctp-*.tar.gz","needs":[],"when":"success"},
+  {"id":"ship","label":"传包","kind":"transfer","from_role":"dev","role":"test","source":"{{steps.build.output}}","destination_dir":"/data/incoming","needs":["build"],"when":"success"},
+  {"id":"unpack","label":"解压","kind":"remote","role":"test","cwd":"/data/incoming","action":"tar -xzf {{steps.ship.output}}","command_mode":"checked","timeout":3600,"needs":["ship"],"when":"success"},
+  {"id":"load","label":"启动","kind":"remote","role":"test","cwd":"/data/incoming/ctp","action":"./load.sh","command_mode":"checked","timeout":3600,"needs":["unpack"],"when":"success"}
+]
+```
+
+命令在指定目录运行，下一步等待成功退出。长时间构建可设置合适的 `timeout`。生成文件支持明确路径或文件名中的 `*`、`?`，先后两次检查用于识别本步生成或更新的普通文件。传输的 `role` 是接收方，`from_role` 是来源。可以直接填写已知源文件，也可以引用同一来源前一步的文件。把收到的文件传给目标命令时将引用写成独立参数。默认保护同名文件；只有用户明确需要替换才设置 `overwrite: true`。
+
 ## 使用已保存的工作流
 
 - 用户要查看或接手既有运行时，先 `workflow status RUN_ID`。只有流程名时用 `workflow runs --id FLOW_ID` 找到原运行。
 - 导入同事的文件时，先 `workflow import FILE` 读取步骤、脚本全文和缺失依赖。核对与需求一致后用 `workflow import FILE --apply --sha256 DIGEST --request-id REQUEST`。新副本的设备和目录均从接收方本机选取。
 - 用 `workflow bind FLOW_ID --revision N --binding project=/absolute/path --binding device=ALIAS` 绑定实际声明的角色，并核对返回的新修订号。设备别名对应的身份有变动时，先用 `target environment ALIAS` 核对目标，再用 `--expected-generation device=GENERATION` 明确绑定该设备。需要本地脚本或构建工具时核对绑定项目能提供这些依赖。
-- 在执行授权范围内，用 `workflow run FLOW_ID --revision N --request-id REQUEST` 开始一次运行。保存请求编号，丢回执后使用 `workflow request-get FLOW_ID --request-id REQUEST`，后续用 `workflow status RUN_ID --wait` 查询。不得因超时另起一次部署。
+- 先用 `workflow preflight FLOW_ID --revision N` 核对实际执行位置、传输两端及路径。在执行授权范围内，用 `workflow run FLOW_ID --revision N --request-id REQUEST` 开始一次运行。保存请求编号，丢回执后使用 `workflow request-get FLOW_ID --request-id REQUEST`，后续用 `workflow status RUN_ID --wait` 查询。不得因超时另起一次部署。
+- 生成多个文件时，读取等待步骤的 `candidates`。按用户指定的文件选择；无法判定时让用户选择。使用 `workflow select-file RUN_ID STEP_ID --path PATH --expected-request-id STEP_REQUEST_ID`，编号取自原步骤的 `resource.request_id`。选择丢回执时读取原运行。传输收据或执行结果未知时按原资源编号核对。
 - 等待人工确认时，报告步骤名和输出。取得对应确认后才使用 `workflow approve RUN_ID STEP_ID`。已派发操作的结果未知时，根据步骤中的原操作、会话、作业编号查证，避免重放。
 - 顺序流程明确失败后查看 `workflow status RUN_ID` 的 `retryable_step`，先排查失败证据和本步已有副作用。得到用户对此次再次执行的授权后，使用 `workflow retry RUN_ID STEP_ID --expected-request-id FAILED_REQUEST_ID` 接续；编号取自该字段。原成功步骤保留，失败步骤从头执行；丢回执后读原运行。
 - 导出使用 `workflow export FLOW_ID --revision N --output FILE`。仅在确实要随包分享时逐个添加 `--script 相对路径`。分享前核对命令与脚本中的内容。

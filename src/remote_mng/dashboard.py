@@ -157,7 +157,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
 
     assets = {name: "application/javascript" for name in (
         "app.js", "settings-draft.js", "console.js", "terminal-text.js", "testing.js", "workflows.js",
-        "workflow-editor.js", "workflow-editor-checklist.js", "files.js", "monitor.js", "environment.js",
+        "workflow-editor.js", "workflow-places.js", "workflow-editor-checklist.js", "files.js", "monitor.js", "environment.js",
         "inspections.js", "device-list.js", "device-activities.js",
     )}
     assets.update({"index.html": "text/html", "style.css": "text/css", "workflow-checklist.css": "text/css"})
