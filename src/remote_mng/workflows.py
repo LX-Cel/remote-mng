@@ -21,6 +21,7 @@ FIELDS = {
     "runs": ((), ("id", "limit", "offset")),
     "status": (("run_id",), ()),
     "approve": (("run_id", "step_id"), ()),
+    "retry": (("run_id", "step_id", "expected_request_id"), ()),
     "stop": (("run_id",), ()),
 }
 
@@ -53,7 +54,7 @@ class Workflows:
         required, optional = FIELDS[action]
         if set(required) - params.keys() or params.keys() - set(required + optional):
             raise RemoteError("invalid_params", "工作流参数不完整或包含未知字段。", {"action": action})
-        for field in ("id", "run_id", "step_id", "request_id"):
+        for field in ("id", "run_id", "step_id", "request_id", "expected_request_id"):
             if field in params and (not isinstance(params[field], str) or not 1 <= len(params[field]) <= 160):
                 raise RemoteError("invalid_params", "工作流标识无效。", {"field": field})
         if "revision" in params and (type(params["revision"]) is not int or params["revision"] < 1):
@@ -66,6 +67,8 @@ class Workflows:
             return self.runner.list(params.get("id"), params.get("limit", 100), params.get("offset", 0))
         if action == "approve":
             return await self.runner.approve(params["run_id"], params["step_id"])
+        if action == "retry":
+            return await self.runner.retry(**params)
         if action == "stop":
             return await self.runner.stop(params["run_id"])
         if action == "run":

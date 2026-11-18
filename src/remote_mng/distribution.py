@@ -486,16 +486,20 @@ def _launchers(root, home=None):
     home = str(Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng").absolute())
     payloads = {"rmg": shell.encode(), "rmg.ps1": powershell.encode("utf-8-sig")}
     for filename, arguments in (("start-manager", ["server", "start", "--json"]), ("open-console", ["ui"])):
+        is_console = filename == "open-console"
+        shell_env = "export RMG_UI_LAUNCHER=1\n" if is_console else ""
+        ps_args = " @args" if is_console else ""
         payloads[filename + ".sh"] = ("#!/bin/sh\nset -eu\n"
             "base=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n"
-            f"exec \"$base/rmg\" --home {shlex.quote(home)} {' '.join(arguments)} \"$@\"\n").encode("utf-8")
+            f"{shell_env}exec \"$base/rmg\" --home {shlex.quote(home)} {' '.join(arguments)} \"$@\"\n").encode("utf-8")
         payloads[filename + ".ps1"] = ("$ErrorActionPreference = 'Stop'\n"
             "$record = [System.IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) '.remote-mng-install.json')) | ConvertFrom-Json\n"
-            f"& (Join-Path $PSScriptRoot 'rmg.ps1') --home ([string]$record.home) {' '.join(arguments)}\n"
+            f"& (Join-Path $PSScriptRoot 'rmg.ps1') --home ([string]$record.home) {' '.join(arguments)}{ps_args}\n"
             "exit $LASTEXITCODE\n").encode("utf-8-sig")
     payloads["Open remote-mng.cmd"] = (
-        '@echo off\r\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile '
-        '-ExecutionPolicy Bypass -File "%~dp0open-console.ps1"\r\nif errorlevel 1 pause\r\n').encode("ascii")
+        '@echo off\r\nsetlocal\r\nset "RMG_UI_LAUNCHER=1"\r\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile '
+        '-ExecutionPolicy Bypass -File "%~dp0open-console.ps1"\r\n'
+        'set "rmgExit=%errorlevel%"\r\nif not "%rmgExit%"=="0" pause\r\nexit /b %rmgExit%\r\n').encode("ascii")
     record_path = root / ".remote-mng-launchers.json"
     _safe_path(record_path)
     recorded = json.loads(record_path.read_text(encoding="utf-8")) if record_path.exists() else {}

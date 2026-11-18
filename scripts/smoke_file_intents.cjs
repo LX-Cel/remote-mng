@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const {createHash} = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const {chromium} = require(process.env.RMG_PLAYWRIGHT_MODULE || "playwright");
@@ -99,6 +100,66 @@ async function checkLostReceipts(page, home) {
   assert.equal(starts.length, 2);
   assert.equal(new Set(files).size, 2);
   assert.equal(queries.length, 2);
+
+  // The receiver's original upload remains discoverable while the next draft is unsent.
+  const original = starts[0];
+  await page.locator('[data-view="tasks"]').click();
+  await page.locator("#action-dialog[open] #action-confirm").click();
+  await page.getByRole("button", {name:"查找全部操作", exact:true}).click();
+  await page.locator("#activity-kind").selectOption("transfer");
+  await page.locator("#activity-query").fill(original.body.request_id);
+  const activity = page.locator(`#activity-list [data-activity-id="${original.operation}"]`);
+  await activity.getByRole("button", {name:"查看传输详情", exact:true}).click();
+  const detail = page.locator(`#files-history [data-transfer-id="${original.operation}"] details[open] pre`);
+  await detail.waitFor();
+  assert.equal(await page.locator("#files-history-search").inputValue(), original.operation);
+  const record = JSON.parse(await detail.innerText());
+  assert.equal(record.operation_id || record.id, original.operation);
+  assert.equal(record.remote_path, "/tmp/original.bin");
+  assert.equal(await fs.readFile(path.join(path.dirname(home), "file-device", "tmp", "next.bin"), "utf8"), "next.bin");
+  await checkDispatchTransition(page, original);
+  assert.equal(starts.length, 2);
+}
+
+async function checkDispatchTransition(page, original) {
+  const requestId = original.body.request_id, operationId = original.operation;
+  const pendingId = "console-file-request-" + createHash("sha256").update(requestId).digest("hex");
+  // Deliver snapshots from just before dispatch. The final history, record IDs
+  // and device file come from the real upload, with no second transfer request.
+  await page.route("**/ui/api/activities?**", async route => {
+    if (new URL(route.request().url()).searchParams.get("query") !== requestId) return route.continue();
+    const response = await route.fetch(), body = await response.json();
+    const item = body.result.items.find(record => record.id === operationId);
+    Object.assign(item, {id: pendingId, record_kind: "console_file_request", state: "pending", status_group: "active"});
+    await route.fulfill({response, json: body});
+  });
+  let pendingHistory = false;
+  await page.route("**/ui/api/files/transfers?**", async route => {
+    if (!pendingHistory || new URL(route.request().url()).searchParams.get("query") !== requestId) return route.continue();
+    const response = await route.fetch(), body = await response.json();
+    const item = body.result.transfers.find(record => record.operation_id === operationId);
+    Object.assign(item, {id: pendingId, state: "pending", operation_id: null});
+    await route.fulfill({response, json: body});
+  });
+  const detail = id => page.locator(`#files-history [data-transfer-id="${id}"] details[open]`);
+  for (const stillPending of [false, true]) {
+    pendingHistory = stillPending;
+    await page.locator('[data-view="tasks"]').click();
+    await page.locator("#action-dialog[open] #action-confirm").click();
+    await page.getByRole("button", {name:"查找全部操作", exact:true}).click();
+    await page.locator("#activity-query").fill(requestId);
+    await page.locator(`#activity-list [data-activity-id="${pendingId}"]`)
+      .getByRole("button", {name:"查看传输详情", exact:true}).click();
+    if (stillPending) {
+      await detail(pendingId).waitFor();
+      pendingHistory = false;
+      await page.locator("#files-refresh").click();
+    }
+    await detail(operationId).waitFor();
+    assert.equal(await page.locator("#files-history-search").inputValue(), requestId);
+    const result = JSON.parse(await detail(operationId).locator("pre").innerText());
+    assert.deepEqual([result.request_id, result.operation_id, result.state], [requestId, operationId, "succeeded"]);
+  }
 }
 
 async function main() {
@@ -118,7 +179,7 @@ async function main() {
     await page.locator('[data-view="files"]').click();
     await checkDraft(page);
     await checkLostReceipts(page, admin.paths.home);
-    console.log("Chromium passed: file, path and target changes reset overwrite; browse, lost SFTP receipts and newer drafts recover independently");
+    console.log("Chromium passed: overwrite follows the draft, lost SFTP receipts recover independently, and searching all activities opens the original upload without resubmission");
   } catch (error) {
     await failure?.();
     throw error;

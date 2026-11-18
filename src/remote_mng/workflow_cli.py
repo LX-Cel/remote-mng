@@ -63,6 +63,10 @@ def commands(groups, sub):
     approve = sub(actions, "approve", "Confirm one waiting manual step on an existing run")
     approve.add_argument("run_id")
     approve.add_argument("workflow_step", metavar="STEP_ID")
+    retry = sub(actions, "retry", "Continue a failed sequential run from its reviewed failed attempt")
+    retry.add_argument("run_id")
+    retry.add_argument("workflow_step", metavar="STEP_ID")
+    retry.add_argument("--expected-request-id", required=True, help="Request ID from retryable_step in workflow status")
     stop = sub(actions, "stop", "Stop dispatching further steps; consult the evidence for any active operation")
     stop.add_argument("run_id")
 
@@ -128,8 +132,10 @@ async def dispatch(client, args):
         if not args.request_id or not args.sha256:
             raise RemoteError("invalid_arguments", "先预览文件，再提供 --sha256 和 --request-id 导入。")
         params.update(sha256=args.sha256, request_id=args.request_id)
-    elif action == "approve":
+    elif action in {"approve", "retry"}:
         params["step_id"] = args.workflow_step
+        if action == "retry":
+            params["expected_request_id"] = args.expected_request_id
     if action == "status" and args.wait and not 1 <= args.wait_timeout <= 86400:
         raise RemoteError("invalid_arguments", "等待时长应为 1 到 86400 秒。")
     result = await client.call("workflow." + action, params)

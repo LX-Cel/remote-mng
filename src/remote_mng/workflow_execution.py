@@ -7,11 +7,13 @@ import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shlex
 import shutil
 import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 from .errors import RemoteError
@@ -67,16 +69,75 @@ def snapshot_file(source, dest):
     digest = hashlib.sha256()
     dest.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     size = 0
-    with open_project_file(source) as reader, dest.open("xb") as writer:
-        while chunk := reader.read(1024 * 1024):
-            writer.write(chunk)
-            digest.update(chunk)
-            size += len(chunk)
+    writer = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
+    temporary = Path(writer.name)
+    try:
+        with writer:
+            with open_project_file(source) as reader:
+                while chunk := reader.read(1024 * 1024):
+                    writer.write(chunk)
+                    digest.update(chunk)
+                    size += len(chunk)
+        os.replace(temporary, dest)
+    finally:
+        temporary.unlink(missing_ok=True)
     return {"sha256": digest.hexdigest(), "bytes": size}
 
 
 def _result(state="succeeded", output="", **evidence):
     return {"state": state, "output": output, "evidence": evidence}
+
+
+def _checked_command(lines, powershell, env):
+    """Require every command to be reached, preserving shell state and the final exit code."""
+    if powershell:
+        env["RMG_WORKFLOW_COMMAND_LINES"] = "\n".join(lines)
+        return """$rmgLineNumber=0; $rmgComplete=$false; $rmgExitCode=1
+try {
+    $rmgLines=@($env:RMG_WORKFLOW_COMMAND_LINES -split "\\n")
+    foreach ($rmgLine in $rmgLines) {
+        $rmgLineNumber++
+        $rmgComplete=$rmgLineNumber -eq $rmgLines.Count
+        if ([string]::IsNullOrWhiteSpace($rmgLine)) { continue }
+        $global:LASTEXITCODE=0
+        . ([ScriptBlock]::Create($rmgLine))
+        if (-not $? -or $LASTEXITCODE -ne 0) {
+            $rmgComplete=$false
+            if ($LASTEXITCODE) { $rmgExitCode=$LASTEXITCODE }
+            exit $rmgExitCode
+        }
+    }
+    $rmgComplete=$true
+} catch {
+    $rmgComplete=$false
+    [Console]::Error.WriteLine($_.Exception.Message)
+} finally {
+    if (-not $rmgComplete) {
+        [Console]::Error.WriteLine("Command line $rmgLineNumber failed or stopped early.")
+        exit $rmgExitCode
+    }
+}"""
+    entries = " ".join(shlex.quote(line) for line in lines)
+    # fd 3 forwards stdout unchanged. The separate completion receipt detects an
+    # early "exit 0" or "exec", which otherwise masks an unexecuted readiness check.
+    return f"""(
+_rmg_complete=$(
+    {{
+        _rmg_n=0
+        trap '_rmg_rc=$?; if [ "$_rmg_rc" -ne 0 ]; then printf "Command line %s failed (exit %s).\\n" "$_rmg_n" "$_rmg_rc" >&2; fi' 0
+        for _rmg_line in {entries}; do
+            _rmg_n=$((_rmg_n+1))
+            if [ "$_rmg_n" -eq {len(lines)} ]; then printf done >&4; fi
+            eval "$_rmg_line" 3>&- 4>&-
+            _rmg_rc=$?
+            [ "$_rmg_rc" -eq 0 ] || exit "$_rmg_rc"
+        done
+    }} 4>&1 >&3
+)
+_rmg_rc=$?
+[ "$_rmg_rc" -eq 0 ] || exit "$_rmg_rc"
+[ "$_rmg_complete" = done ] || {{ printf 'Command block stopped early.\\n' >&2; exit 1; }}
+) 3>&1"""
 
 
 def _interpreter(script_path):
@@ -184,17 +245,24 @@ class StepExecutor:
                 return Redactor(target_secrets(target)).structured(exc.as_dict())
         return exc.as_dict()
 
-    def _command(self, text, powershell=False):
+    def _command(self, spec, powershell=False):
         # Values received from devices never become executable shell text.
         env = {}
 
+        text = spec["action"]
+        if spec.get("command_mode") == "checked":
+            lines = [self._command_line(line, env, powershell) for line in text.rstrip().replace("\r\n", "\n").split("\n")]
+            return _checked_command(lines, powershell, env), env
+        return self._command_line(text, env, powershell), env
+
+    def _command_line(self, text, env, powershell):
         def parameter(match):
             key = f"RMG_WORKFLOW_VALUE_{len(env)}"
             env[key] = self._value(match)
             return f'"$env:{key}"' if powershell else '"${' + key + '}"'
 
         if not _REFERENCE.search(text):
-            return text, env
+            return text
         args = []
         tail = text.strip()
         while tail:
@@ -211,7 +279,7 @@ class StepExecutor:
                 raise invalid("请将引用作为独立的命令参数。")
             args.append(word)
             tail = tail[token.end() :].lstrip()
-        return " ".join(args), env
+        return " ".join(args)
 
     def _mark(self, record, **resource):
         record.setdefault("resource", {}).update(resource)
@@ -262,7 +330,7 @@ class StepExecutor:
             command = self._script(spec["script"]).read_text(encoding="utf-8-sig")
             env = {}
         else:
-            command, env = self._command(spec["action"])
+            command, env = self._command(spec)
         cwd = self._text(spec["cwd"]) if spec.get("cwd") else None
         timeout = spec.get("timeout", 60)
         if kind == "job":
@@ -306,7 +374,7 @@ class StepExecutor:
             if spec["script"].lower().endswith(".py"):
                 env.pop("PYTHONSAFEPATH", None)  # Allow explicit script siblings to be imported.
         else:
-            command, values = self._command(spec["action"], use_ps)
+            command, values = self._command(spec, use_ps)
             env.update(values)
             if use_ps:
                 shell = shutil.which("pwsh") or shutil.which("powershell")
@@ -326,7 +394,7 @@ class StepExecutor:
         rid = record["resource"]["request_id"]
         self.manager.store.put(
             {"id": rid, "kind": "workflow_local", "state": "running", "run_id": self.run["id"],
-             "request_id": rid, "created_by": self.run.get("created_by")}
+             "request_id": rid, "created_by": self.run.get("continued_by") or self.run.get("created_by")}
         )
         self._mark(record, operation_id=rid)
         secrets = []
@@ -424,7 +492,7 @@ class StepExecutor:
         else:
             source_path = project_path(workspace, source)
             expected = None
-        staged = self.directory / "uploads" / ("step-" + spec["id"])
+        staged = self.directory / "uploads" / record["resource"]["request_id"]
         try:
             receipt = await asyncio.to_thread(snapshot_file, source_path, staged)
         except (RemoteError, OSError):

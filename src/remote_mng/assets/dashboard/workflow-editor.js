@@ -214,10 +214,15 @@
           const sourceBox = el("div", null, "wf-inputs");
           function sourceFields() {
             sourceBox.replaceChildren(source.value === "script" ? stepField(step,"script","项目脚本","如 scripts/build.sh") : stepField(step,"action","执行命令","填写已核对的命令",true));
+            if (source.value === "command" && ["local","remote"].includes(step.kind)) {
+              const mode=select([["checked","逐行执行，失败时停止"],["","整段 Shell 脚本"]],step.command_mode || "");
+              mode.addEventListener("change",()=>changeField(step,"command_mode",mode.value));
+              sourceBox.append(field("命令执行方式",mode));
+            }
             if (source.value === "script" && step.kind !== "local") sourceBox.append(roleField(step,"workspace","workspace","脚本所在的项目目录"));
           }
           source.addEventListener("change", () => {
-            delete step.script; delete step.workspace; step.action = "";
+            delete step.script; delete step.workspace; delete step.command_mode; step.action = "";
             if (source.value==="script" && step.kind!=="local") step.workspace=doc.roles.find(r=>r.kind==="workspace")?.key || addRole("workspace");
             dirty = true; sourceFields();
           });

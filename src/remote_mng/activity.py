@@ -64,7 +64,8 @@ def _fields(item):
     return item
 
 
-def activity_page(manager, *, target="", target_generation="", source="", state="", kind="", query="", offset=0, limit=25):
+def activity_page(manager, *, target="", target_generation="", source="", state="", kind="", query="", offset=0, limit=25,
+                  since=None, until=None):
     for value in (target, target_generation, source, state, kind, query):
         if not isinstance(value, str) or len(value) > 256:
             raise RemoteError("invalid_params", "Activity filters must be strings up to 256 characters")
@@ -74,6 +75,16 @@ def activity_page(manager, *, target="", target_generation="", source="", state=
     args = {"target": target, "generation": target_generation, "source": source, "state": state,
             "query": query.strip(), "offset": offset, "limit": limit, "live": json.dumps(list(manager.sessions))}
     filters = []
+    if any(value is not None and (type(value) is not int or not 0 <= value < 2**53) for value in (since, until)):
+        raise RemoteError("invalid_params", "Activity time bounds must be nonnegative Unix seconds")
+    if since is not None and until is not None and since >= until:
+        raise RemoteError("invalid_params", "The start of the interval must precede its end")
+    if since is not None:
+        filters.append("updated_at >= :since")
+        args["since"] = since
+    if until is not None:
+        filters.append("updated_at < :until")
+        args["until"] = until
     if target or target_generation:
         filters.append("""((kind!='workflow' AND (:target='' OR target=:target)
             AND (:generation='' OR target_generation=:generation)) OR

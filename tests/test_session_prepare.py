@@ -308,8 +308,12 @@ async def test_real_posix_alias_activation_only_in_original_session(real_shell, 
     result = await request(real_shell, names=["mdbctl"], timeout=2)
     assert result["current"] and result["tools"]["mdbctl"]["after"] == "alias"
     assert result["tools"]["mdbctl"]["startup"] == "verified" and counter.read_text() == "x"
-    command = await manager.session_exec(sid, "mdbctl help", token, "real-query", timeout=2,
-                                         prepared_request_id="tools", prepared_tool="mdbctl")
+    marker = tmp_path / "command-counter"
+    query = f"mdbctl help && printf x >> {shlex.quote(str(marker))}"
+    params = dict(id=sid, command=query, control_token=token, request_id="real-query",
+                  timeout=2, prepared_request_id="tools", prepared_tool="mdbctl")
+    command = await manager.session_exec(**params)
+    assert await manager.session_exec(**params) == command and marker.read_text() == "x"
     assert command["state"] == "succeeded" and "Usage: lsmc" in command["observation"]["data"]
     assert (await request(real_shell, "new-check", ["mdbctl"], timeout=2))["profile_load"] == "not_needed"
     assert counter.read_text() == "x"

@@ -87,6 +87,12 @@ def smoke(build_result):
             ui = shell("rmg --json ui --no-open")
             assert ui["url"].startswith("http://127.0.0.1:"), "Expected a loopback console URL"
             manager_pid = shell("rmg --json server status").get("pid")
+            launcher = ([powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", root / "bin/open-console.ps1"]
+                        if os.name == "nt" else [root / "bin/open-console.sh"])
+            direct = run([*launcher, "--json", "--no-open"], environment=private)
+            assert direct["manager_status"] == "ready" and direct["browser_status"] == "not_requested"
+            assert direct["url"] == ui["url"], "Both installed launchers must reach the same local console"
+            checks.append("installed_console_launcher_reports_ready_and_returns_the_same_address")
             checks.append("bare_rmg_ui_connects_foreground_console" if foreground_mode() else "bare_rmg_ui_starts_local_console")
         finally:
             shell("rmg --json server stop")

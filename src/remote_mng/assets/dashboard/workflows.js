@@ -14,6 +14,7 @@
   const pageSize = 25;
   let pending = {}, screen = "library", active = !page.hidden, generation = 0, visit = 0, current = null, runId = null, draft = null, libraryOffset = 0;
   let polling = false, runSignature = "", displayedRun = null, historySignature = "", historyOffset = 0, runRead = 0, historyRead = 0;
+  let setupId = null, refreshLocations = null;
   try {
     const stored = JSON.parse(sessionStorage.getItem(recoveryKey) || "{}");
     if (stored && typeof stored === "object" && !Array.isArray(stored)) pending = stored;
@@ -46,6 +47,7 @@
     return saved;
   }
   function open(name) {
+    setupId = null; refreshLocations = null;
     screen = name; draft = null; runId = null; displayedRun = null; runSignature = ""; historySignature = "";
     generation++; message(); space.replaceChildren(); legacy.hidden = name !== "library"; return generation;
   }
@@ -68,7 +70,8 @@
       const action={local:"在项目里执行",remote:"在设备上执行",transfer:"传文件到设备"}[step.kind] || ui.kinds[step.kind];
       const locations=[step.workspace,step.role].filter(Boolean).map(key=>doc.roles.find(r=>r.key===key))
         .filter(r=>r && doc.roles.filter(other=>other.kind===r.kind).length>1).map(r=>r.label);
-      const context=[action,...locations].join(" · ");
+      const multiline=step.action?.includes("\n")&&["local","remote"].includes(step.kind);
+      const context=[action,...locations,...(multiline?[step.command_mode==="checked"?"逐行检查":"整段 Shell 脚本"]:[])].join(" · ");
       const content=[
         step.script?"项目脚本："+step.script:step.action,
         step.kind==="transfer" ? (step.source || "未指定源文件")+" → "+(step.destination || "未指定目的路径") : "",
@@ -189,7 +192,7 @@
     });
   }
   async function setup(workflowId, configure = false) {
-    const token=open(configure?"locations":"setup");current=null;
+    const token=open(configure?"locations":"setup");current=null;setupId=workflowId;
     space.append(heading(panels.setup,back()),waiting());
     try {
       const rec=await api("get",{id:workflowId});
@@ -263,19 +266,23 @@
 
   function showLocations(token,rec,context,targets) {
     const doc=rec.definition, choices=new Map();
+    const devices=doc.roles.filter(role=>role.kind==="device");
+    const reselect=new Set();
     const write=repeatableWrite("bind");
-    let busy=false;
+    let busy=false, reading=false, read=0;
     space.replaceChildren(heading(rec.name,back()),commandList(doc,true));
     const form=el("form",null,"wf-bind-form");
     form.noValidate=true;
     form.append(el("h3","选择运行位置"));
+    const deviceOptions=rows=>[["","请选择已配置设备"],...rows.map(t=>[t.name,[t.name,t.config?.host].filter(Boolean).join(" · ")])];
     for(const role of doc.roles){
       const saved=rec.bindings[role.key]||"";
       let control;
       if(role.kind==="device"){
-        const options=[["","请选择已配置设备"],...targets.map(t=>[t.name,[t.name,t.config?.host].filter(Boolean).join(" · ")])];
-        if(saved&&!targets.some(t=>t.name===saved))options.push([saved,saved+" · 已移除"]);
-        control=select(options,saved);
+        const current=targets.find(item=>item.name===saved);
+        if(saved&&(!current||rec.binding_generations[role.key]!==current.target_generation))reselect.add(role.key);
+        const selected=reselect.has(role.key)?"":saved;
+        control=select(deviceOptions(targets),selected);
       } else {
         control=input(saved,context.home.startsWith("/")?"例如 /home/me/project":"例如 D:\\projects\\app");
       }
@@ -283,18 +290,20 @@
       form.append(field(role.label,control));
       if(role.kind==="workspace")form.append(el("small","管理器 · "+context.system,"muted"));
     }
-    if(doc.roles.some(role=>role.kind==="device")&&!targets.length)
-      form.append(el("p","还没有配置设备。","muted"),button("去设备页",()=>document.dispatchEvent(new CustomEvent("rmg:navigate",{detail:"devices"}))));
+    const addDevice=button("去设备页",()=>document.dispatchEvent(new CustomEvent("rmg:navigate",{detail:"devices"})));
+    const noDevices=el("div");
+    noDevices.append(el("p","还没有配置设备。","muted"),addDevice);
+    noDevices.hidden=!devices.length||Boolean(targets.length);form.append(noDevices);
     const attached=new Set((rec.attachments||[]).map(a=>a.path));
     const needed=doc.requires.filter(path=>!attached.has(path));
     if(needed.length)form.append(el("p","项目需准备："+needed.join("、"),"muted"));
     const values=()=>Object.fromEntries([...choices].map(([key,control])=>[key,control.value.trim()]));
-    const changed=()=>Object.entries(values()).some(([key,value])=>(rec.bindings[key]||"")!==value);
+    const changed=()=>Object.entries(values()).some(([key,value])=>(rec.bindings[key]||"")!==value||reselect.has(key)&&value);
     async function bind(reviewDevice){
       const bindings=values(),generations={};
       for(const role of doc.roles.filter(r=>r.kind==="device"&&bindings[r.key])){
         const alias=bindings[role.key], target=targets.find(t=>t.name===alias);
-        const generation=reviewDevice||rec.bindings[role.key]!==alias?target?.target_generation:rec.binding_generations[role.key];
+        const generation=reviewDevice||reselect.has(role.key)||rec.bindings[role.key]!==alias?target?.target_generation:rec.binding_generations[role.key];
         if(!generation)throw Error("设备列表已变化，请重新读取并选择设备。");
         generations[role.key]=generation;
       }
@@ -307,13 +316,43 @@
     save.hidden=!changed();
     const update=()=>{save.hidden=!changed();};
     form.addEventListener("input",update);form.addEventListener("change",update);
+    if(devices.length)refreshLocations=async()=>{
+      const attempt=++read, origin=visit;
+      reading=true;launch.disabled=true;save.disabled=true;
+      try {
+        const admin=await dashboard.api("admin");
+        if(!live(token)||origin!==visit||attempt!==read)return;
+        const next=admin.targets;
+        let invalid=false;
+        for(const role of devices){
+          const control=choices.get(role.key), alias=control.value;
+          const before=targets.find(item=>item.name===alias), after=next.find(item=>item.name===alias);
+          const changedDevice=Boolean(alias)&&(!after||before?.target_generation!==after.target_generation);
+          if(changedDevice)reselect.add(role.key);
+          const selected=changedDevice?"":alias;
+          const options=select(deviceOptions(next),selected);
+          control.replaceChildren(...options.children);control.value=selected;
+          invalid ||= changedDevice;
+        }
+        targets=next;noDevices.hidden=Boolean(next.length);retryDevices.hidden=true;reading=false;
+        launch.disabled=false;save.disabled=false;update();
+        message(invalid?"设备地址或身份已变化，请重新选择运行设备。":"");
+      } catch(error) {
+        if(live(token)&&origin===visit&&attempt===read){
+          failure(error);
+          retryDevices.hidden=false;
+        }
+      }
+    };
+    const retryDevices=button("重试读取设备",()=>{retryDevices.hidden=true;refreshLocations();});
+    retryDevices.hidden=true;form.append(retryDevices);
     if(doc.roles.some(role=>role.kind==="device"&&rec.bindings[role.key])){
       form.append(details("设备地址或身份已变更？",button("重新绑定当前选择",()=>apply("review")),
-        button("重新读取设备列表",()=>setup(rec.id,true))));
+        button("重新读取设备列表",()=>refreshLocations())));
     }
     const actions=el("div",null,"actions");actions.append(launch,save,button("取消选择",()=>setup(rec.id)));
     async function apply(mode){
-      if(!live(token)||busy || (mode!=="save"&&!form.reportValidity()))return;
+      if(!live(token)||busy||reading || (mode!=="save"&&!form.reportValidity()))return;
       const startedVisit=visit;
       busy=true;form.inert=true;message();
       try{
@@ -332,6 +371,7 @@
     }
     form.addEventListener("submit",event=>{event.preventDefault();apply("run");});
     form.append(actions);space.append(form);
+    if(reselect.size)message("设备地址或身份已变化，请重新选择运行设备。");
     const focus=[...choices.values()].find(control=>!control.value)||choices.values().next().value;
     focus?.focus();
   }
@@ -363,7 +403,8 @@
   }
   async function refreshRun(token) {
     const wanted=runId,read=++runRead;try{
-      const run=await api("status",{run_id:wanted});if(live(token)&&read===runRead&&runId===wanted&&run.id===wanted)paintRun(token,run);
+      const run=await api("status",{run_id:wanted});
+      if(live(token)&&read===runRead&&runId===wanted&&run.id===wanted){paintRun(token,run);return run;}
     }catch(error){if(live(token)&&read===runRead)failure(error);}
   }
   function paintRun(token,run) {
@@ -374,7 +415,15 @@
     async function mutate(action, extra, trigger) {
       if(!live(token)||runId!==run.id||trigger.disabled)return;trigger.disabled=true;
       try{await api(action,{run_id:run.id,...extra});if(live(token)&&runId===run.id)await refreshRun(token);}
-      catch(error){if(live(token))failure(error);}
+      catch(error){
+        if(live(token)&&runId===run.id){
+          if(action==="retry"&&(!error.code||error.code==="manager_unreachable")){
+            message("续办回执未收到，正在查询这次运行。");
+            const observed=await refreshRun(token);
+            if(observed)message(observed.retryable_step?.request_id===extra.expected_request_id?"暂未查到新的执行记录，可刷新状态。":"");
+          }else failure(error);
+        }
+      }
       finally{trigger.disabled=false;}
     }
     const list=el("ol",null,"wf-editor-list");
@@ -383,6 +432,17 @@
       if(step.instruction)item.append(el("p",step.instruction));
       const evidence=[step.output,step.evidence,step.error,step.reason,step.resource].filter(v=>v!=null&&v!=="").map(formatted).join("\n");
       if(evidence){const section=details("查看输出与依据",el("pre",evidence));section.dataset.step=step.id;section.open=opened.has(step.id);item.append(section);}
+      if(step.attempts?.length){
+        const key="previous:"+step.id, section=details("之前的执行记录（"+step.attempts.length+"）",el("pre",formatted(step.attempts)));
+        section.dataset.step=key;section.open=opened.has(key);item.append(section);
+      }
+      if(run.retryable_step?.id===step.id){
+        item.append(button("从这一步继续",async e=>{
+          const trigger=e.currentTarget;
+          if(await dashboard.confirm("重新执行「"+step.label+"」并继续后续步骤？这一步可能已部分执行，之前成功的步骤将保留。")&&trigger.isConnected)
+            await mutate("retry",{step_id:step.id,expected_request_id:run.retryable_step.request_id},trigger);
+        },"primary"));
+      }
       if(step.state==="waiting")item.append(button("确认并继续",e=>mutate("approve",{step_id:step.id},e.currentTarget),"primary"));
       if(step.resource?.session_id)item.append(button("打开此终端",()=>document.dispatchEvent(new CustomEvent("rmg:select-session",{detail:{id:step.resource.session_id}}))));
       list.append(item);
@@ -532,7 +592,8 @@
     if(screen==="library")library();
     else if(screen==="history")history(current,historyOffset);
     else if(screen==="run"&&runId)refreshRun(generation);
-    else if(["setup","locations"].includes(screen)&&!current)library();
+    else if(screen==="locations"&&refreshLocations)refreshLocations();
+    else if(["setup","locations"].includes(screen)&&!current&&setupId)setup(setupId,screen==="locations");
   });
   document.addEventListener("rmg:select-workflow-run",event=>{
     if (active && event.detail?.id) viewRun(event.detail.id,null);

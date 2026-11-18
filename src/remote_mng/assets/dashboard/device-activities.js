@@ -13,11 +13,15 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, naviga
   const sourceKinds = {agent: "Agent", console: "控制台", cli: "本机终端", unknown: "来源未知"};
   const targetValue = item => JSON.stringify([item.name, item.target_generation]);
   let pickerSignature = "", origin = opener, offset = 0, page = null, rendered = "", request = null, debounce = null;
-  let visible = false;
+  let view = "overview", host = "devices";
+  const taskOpener = $("task-activities");
 
   function updateTargets(selected = picker.value) {
     const available = new Map(targets().filter(item => item.target_generation).map(item => [targetValue(item), item.name]));
-    if (selected && !available.has(selected)) available.set(selected, JSON.parse(selected)[0] + "（历史设备）");
+    if (selected && !available.has(selected)) {
+      const [name, generation] = JSON.parse(selected);
+      available.set(selected, name + (generation ? "（历史设备）" : "（含同名历史）"));
+    }
     const signature = JSON.stringify([...available]);
     if (signature !== pickerSignature) {
       pickerSignature = signature;
@@ -55,6 +59,16 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, naviga
       document.dispatchEvent(new CustomEvent("rmg:select-session", {detail: {id: item.session_id || item.id}}))));
     if (item.kind === "command") row.append(button("查看输出", async () => {
       if (await navigate("tasks")) await dashboard.selectOperation(item.id, [device, name].filter(Boolean).join(" · "));
+    }));
+    if (item.kind === "job" && item.job_id && item.target_generation) row.append(button("读取作业日志", async () => {
+      if (await navigate("tasks")) await dashboard.selectJob(item.target, item.job_id, item.target_generation);
+    }));
+    if (item.kind === "transfer") row.append(button("查看传输详情", async () => {
+      if (await navigate("files")) {
+        const detail = {id: item.id};
+        if (item.record_kind === "console_file_request") detail.request_id = item.request_id;
+        document.dispatchEvent(new CustomEvent("rmg:transfer-history", {detail}));
+      }
     }));
     if (item.kind === "test" || item.kind === "workflow") row.append(button("查看运行", async () => {
       const test = item.kind === "test";
@@ -106,14 +120,17 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, naviga
   }
 
   async function refresh() {
-    if (!visible || panel.hidden || request || debounce || document.hidden || !dashboard.hasToken()) return;
+    if (view !== host || panel.hidden || request || debounce || document.hidden || !dashboard.hasToken()) return;
     const controller = new AbortController();
     request = controller;
     const timeout = setTimeout(() => controller.abort(), 5000);
     const query = new URLSearchParams({offset, limit});
+    const period = Number($("activity-period").value);
+    if (period > 0) query.set("since", Math.floor(Date.now() / 1000) - period);
     if (picker.value) {
       const [name, generation] = JSON.parse(picker.value);
-      query.set("target", name); query.set("target_generation", generation);
+      query.set("target", name);
+      if (generation) query.set("target_generation", generation);
     }
     for (const key of ["source", "state", "kind", "query"]) {
       const value = $("activity-" + key).value.trim();
@@ -148,19 +165,26 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, naviga
   }
 
   function open(item, kind, trigger = opener) {
-    origin = trigger; panel.hidden = false;
-    opener.setAttribute("aria-expanded", "true");
+    origin = trigger;
+    host = view === "tasks" ? "tasks" : "devices";
+    $(host === "tasks" ? "task-activity-position" : "device-activity-position").after(panel);
+    panel.hidden = false;
+    opener.setAttribute("aria-expanded", String(host === "devices"));
+    taskOpener.setAttribute("aria-expanded", String(host === "tasks"));
     updateTargets(item ? targetValue(item) : "");
     $("activity-kind").value = kind || ""; $("activity-state").value = kind ? "active" : "";
-    $("activity-source").value = ""; $("activity-query").value = "";
+    $("activity-source").value = ""; $("activity-query").value = ""; $("activity-period").value = "";
     offset = 0; reload(); $("activity-heading").focus();
   }
   opener.addEventListener("click", () => open());
+  taskOpener.addEventListener("click", () => open(null, "", taskOpener));
   $("close-device-activities").addEventListener("click", () => {
     cancelRead(); panel.hidden = true; opener.setAttribute("aria-expanded", "false");
-    (origin.isConnected ? origin : opener).focus();
+    taskOpener.setAttribute("aria-expanded", "false");
+    const fallback = host === "tasks" ? taskOpener : opener;
+    (origin.isConnected && origin.closest("[data-page]")?.hidden === false ? origin : fallback).focus();
   });
-  for (const key of ["target", "state", "kind", "source", "query"]) {
+  for (const key of ["target", "state", "kind", "source", "query", "period"]) {
     const text = ["source", "query"].includes(key);
     $("activity-" + key).addEventListener(text ? "input" : "change", () => { offset = 0; reload(text ? 180 : 0); });
   }
@@ -168,11 +192,11 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, naviga
   $("activity-prev").addEventListener("click", () => { offset = Math.max(0, offset - limit); reload(); });
   $("activity-next").addEventListener("click", () => { if (page?.next_offset != null) { offset = page.next_offset; reload(); } });
   document.addEventListener("rmg:view-changed", event => {
-    visible = event.detail.view === "devices";
-    if (visible) refresh(); else cancelRead();
+    view = event.detail.view;
+    if (view === host) refresh(); else cancelRead();
   });
   document.addEventListener("rmg:overview", () => {
-    if (visible && !panel.hidden) { updateTargets(); refresh(); }
+    if (view === host && !panel.hidden) { updateTargets(); refresh(); }
   });
   return {open};
 };

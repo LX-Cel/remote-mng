@@ -34,7 +34,7 @@ async function main() {
   const cli=(...args)=>command("workflow",...args);
   const admin = await page.evaluate(() => window.rmgDashboard.api("admin"));
   assert.equal(path.resolve(admin.paths.home),home);
-  assert.deepEqual(admin.targets.map(t=>[t.name,t.config.host]),[["workflow-loopback","127.0.0.1"]]);
+  assert.deepEqual(admin.targets,[]);
   assert.equal((await api("list")).total,0);
   writeFailure = observeFailure(page,"workflows");
 
@@ -161,6 +161,7 @@ async function main() {
   await button("在设备上执行").click();
   const shellBlock="pwd\necho ready";
   await panel.getByLabel("命令",{exact:true}).fill(shellBlock);
+  await panel.getByLabel("运行目录（可选）").fill("/tmp");
   await page.setViewportSize({width:390,height:844});
   assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth + 1));
   await capture("02-checklist");
@@ -173,6 +174,8 @@ async function main() {
   assert.deepEqual(authored.bindings,{});
   assert.equal(authored.definition.steps[1].source,"build/future.tar.gz");
   assert.equal(authored.definition.steps[2].action,shellBlock);
+  assert.equal(authored.definition.steps[2].command_mode,"checked");
+  assert.equal(authored.definition.steps[2].cwd,"/tmp");
   assert.deepEqual(authored.definition.steps.map(s=>s.needs),[[],[authored.definition.steps[0].id],[authored.definition.steps[1].id]]);
   await button("运行工作流").click();
   await panel.getByLabel("项目目录").fill(sender);
@@ -185,9 +188,19 @@ async function main() {
   assert.equal((await cli("runs","--id",creator.id)).total,0);
   await button("← 返回流程").click();
   await button("← 返回工作流").click();
+  // Native Node exit status and project-relative files work with both supported local shells.
+  await fs.writeFile(path.join(receiver,"scripts","probe.cjs"), [
+    "const fs=require('node:fs'), label=process.argv[2];",
+    "fs.appendFileSync('attempts.txt',label+'\\n');",
+    "if(label==='probe'&&!fs.existsSync('ready')){console.error('NOT_READY');process.exitCode=7;}",
+  ].join("\n"));
+  const localStep=(id,action,needs)=>({id,kind:"local",label:id,action,role:"project",needs,cwd:"scripts",command_mode:"checked",when:"success"});
   const template={format:"remote-mng.workflow",version:1,name:"现场检查",description:"核对项目和设备，再记录结果。",
     roles:[{key:"project",kind:"workspace",label:"项目目录"},{key:"device",kind:"device",label:"目标设备"}],requires:paths,
-    steps:[{id:"review",kind:"confirm",label:"核对现场",action:"请核实项目目录及设备。",role:"",needs:[],when:"success"}]};
+    steps:[{id:"review",kind:"confirm",label:"核对现场",action:"请核实项目目录及设备。",role:"",needs:[],when:"success"},
+      localStep("prepare","node probe.cjs prepare",["review"]),
+      localStep("probe","node probe.cjs probe\nnode probe.cjs verified",["prepare"]),
+      localStep("finish","node probe.cjs finish",["probe"])]};
   await importPreview({name:"check.rmg-flow.json",buffer:Buffer.from(JSON.stringify(template))});
   assert.equal((await api("list")).total,2);
   assert((await panel.innerText()).includes(paths[1]));
@@ -222,8 +235,20 @@ async function main() {
   assert.equal((await api("runs")).total,before.total);
   await button("运行工作流").click();
   assert.equal(await panel.getByLabel("项目目录").inputValue(),"");
-  await panel.getByLabel("目标设备").selectOption("workflow-loopback");
   await panel.getByLabel("项目目录").fill(receiver);
+  stage="导入工作流后添加首台设备，返回同一绑定表单";
+  await button("去设备页").click();
+  await page.locator("#add-device").click();
+  await page.locator("#device-name").fill("workflow-loopback");
+  await page.locator("#device-protocol").selectOption("telnet");
+  await page.locator("#device-host").fill("127.0.0.1");
+  await page.locator("#device-port").fill("9");
+  await page.locator('#device-form button[type="submit"]:not(#device-test-saved)').click();
+  await page.locator("#change-dialog[open] #change-apply").click();
+  await page.locator("#device-list").getByRole("heading",{name:"workflow-loopback",exact:true}).waitFor();
+  await page.locator('[data-view="operations"]').click();
+  assert.equal(await panel.getByLabel("项目目录").inputValue(),receiver);
+  await panel.getByLabel("目标设备").selectOption("workflow-loopback");
   await capture("06-bind-and-use");
   await button("仅保存绑定").click();
   await page.locator("#workflow-notice").filter({hasText:"已保存运行位置"}).waitFor();
@@ -239,7 +264,33 @@ async function main() {
   assert.equal(receipt.script_sha256[paths[0]],require("node:crypto").createHash("sha256").update(script).digest("hex"));
   assert.deepEqual((await cli("get",imported.id)).attachments.map(a=>a.path),[paths[0]]);
   await cli("approve",receipt.id,"review");
+  stage="就绪检查失败，修正后续办原运行，核对每步执行次数";
+  const attempts=()=>fs.readFile(path.join(receiver,"scripts","attempts.txt"),"utf8");
+  const retry=button("从这一步继续");
+  await retry.waitFor();
+  assert.equal(await attempts(),"prepare\nprobe\n");
+  const failed=await cli("status",receipt.id).catch(error=>{
+    const record=JSON.parse(error.stdout);
+    assert.equal(record.id,receipt.id);assert(["failed","partial"].includes(record.state));return record;
+  });
+  assert.equal(failed.retryable_step.id,"probe");
+  assert.equal(failed.steps.find(s=>s.id==="finish").state,"skipped");
+  assert((await retry.locator("..").innerText()).includes("probe"));
+  await fs.writeFile(path.join(receiver,"scripts","ready"),"ready");
+  let retryCalls=0;
+  await page.route("**/ui/api/workflows/retry",async route=>{
+    retryCalls++;
+    assert((await route.fetch()).ok());await route.abort("failed");
+  });
+  await retry.click();
+  await page.locator("#action-confirm").click();
   await panel.locator(".wf-run > p").filter({hasText:"已完成"}).waitFor();
+  assert.deepEqual((await api("runs",{id:imported.id})).runs.map(run=>run.id),[receipt.id]);
+  assert.equal(await attempts(),"prepare\nprobe\nprobe\nverified\nfinish\n");
+  const resumed=await cli("status",receipt.id);
+  assert.equal(retryCalls,1);
+  assert.equal(resumed.steps.find(s=>s.id==="probe").attempts.length,1);
+  await panel.getByText("之前的执行记录（1）",{exact:true}).waitFor();
   stage = "改目录不会悄悄绑定同名的新设备";
   await button("← 返回记录").click();
   await button("← 返回流程").click();
@@ -252,7 +303,9 @@ async function main() {
   assert.deepEqual((await cli("get",imported.id)).bindings,saved.bindings);
   await panel.getByText("设备地址或身份已变更？",{exact:true}).click();
   await button("重新读取设备列表").click();
-  await panel.getByText("设备地址或身份已变更？",{exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('[data-wf-role="device"]')?.value==="");
+  assert.equal(await panel.getByLabel("项目目录").inputValue(),sender);
+  await panel.getByLabel("目标设备").selectOption("workflow-loopback");
   assert((await panel.getByLabel("目标设备").locator("option:checked").innerText()).includes("127.0.0.2"));
   await button("重新绑定当前选择").click();
   await page.locator("#action-confirm").click();
@@ -372,7 +425,7 @@ async function main() {
   assert.match(shared.steps[0].output,/reviewed-by-user/);
   assert((await panel.innerText()).includes(shared.id));
   assert.deepEqual(errors,[]);
-  console.log("Workflow browser checks passed (checklist, advanced editing, Agent authoring, shared run, lost receipt, navigation, JSON/ZIP import and receiver bindings).");
+  console.log("Workflow browser checks passed: first-device return kept the project, changed devices required reselection, readiness failed before downstream dispatch, and a lost retry receipt recovered the same run (prepare/probe/verified/finish: 1/2/1/1).");
 }
 
 main().catch(async error=>{

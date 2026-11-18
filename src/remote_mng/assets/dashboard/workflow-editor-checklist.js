@@ -10,7 +10,7 @@
     if (new Set(doc.roles.map(role => role.kind)).size !== doc.roles.length) return false;
     if (doc.requires.some(path => !doc.steps.some(step => step.script === path))) return false;
     return doc.steps.every((step, i) => {
-      if (!(step.kind in quickKinds || step.kind === "session") || step.cwd || step.artifact ||
+      if (!(step.kind in quickKinds || step.kind === "session") || (step.cwd && !["local","remote"].includes(step.kind)) || step.artifact ||
           step.timeout || step.session_from || Object.values(step).some(v => typeof v === "string" && v.includes("{{"))) return false;
       if (step.kind === "transfer" && (!step.workspace || !step.source || !step.destination || step.action)) return false;
       if (step.kind === "remote" && step.workspace && !step.script) return false;
@@ -71,7 +71,7 @@
       const step = {id: nextStepId(), kind, label: quickKinds[kind], when: "success", needs: [],
         role: roleKey(kind === "local" ? "workspace" : "device")};
       if (kind === "transfer") Object.assign(step, {workspace: roleKey("workspace"), source: "", destination: ""});
-      else step.action = "";
+      else Object.assign(step, {action:"",command_mode:"checked"});
       doc.steps.push(step); opened = step.id; naming = null; dirty = true;
       render(kind === "transfer" ? "source" : "action");
     }
@@ -106,7 +106,9 @@
       item.dataset.wfField = key; item.autocomplete = "off";
       if (key !== "label") item.spellcheck = false;
       item.addEventListener("input", () => {
-        step[key] = item.value; dirty = true;
+        if (key === "cwd" && !item.value) delete step.cwd;
+        else step[key] = item.value;
+        dirty = true;
         if (key === "label") {
           if (item.value.trim()) custom.add(step.id);
           else custom.delete(step.id);
@@ -143,11 +145,14 @@
       const previous = alternates.get(step.id) || {};
       if (enabled) {
         previous.action = step.action;
+        previous.mode = step.command_mode;
+        delete step.command_mode;
         step.script = previous.script || ""; step.action = "";
         if (step.kind === "remote") step.workspace = roleKey("workspace");
       } else {
         previous.script = step.script;
         delete step.script; delete step.workspace; step.action = previous.action || "";
+        if (previous.mode || !Object.hasOwn(previous,"mode")) step.command_mode = "checked";
       }
       alternates.set(step.id, previous);
       if (!custom.has(step.id)) step.label = autoLabel(step);
@@ -214,7 +219,7 @@
       } else {
         const scriptMode = Object.hasOwn(step, "script");
         const entry = control(step, scriptMode ? "script" : "action",
-          scriptMode ? "scripts/build.sh" : step.kind === "session" ? "输入一行命令" : "输入或粘贴命令", !scriptMode && step.kind !== "session");
+          scriptMode ? "scripts/build.sh" : step.kind === "session" ? "输入一行命令" : step.command_mode === "checked" ? "每行一条命令，失败时停止" : "输入或粘贴 Shell 命令", !scriptMode && step.kind !== "session");
         entry.setAttribute("aria-label", scriptMode ? "项目脚本的相对路径" : "命令");
         body.append(scriptMode ? field("项目脚本", entry) : entry);
         if (scriptMode && typeof window.showDirectoryPicker === "function") body.append(projectPicker(entry));
@@ -224,6 +229,7 @@
           entry.setAttribute("list", choices.id); body.append(choices);
         }
         if (step.kind === "session") body.append(field("等到设备输出", control(step, "expect", "例如：Ready")));
+        else body.append(field("运行目录（可选）", control(step, "cwd", step.kind === "local" ? "项目内的目录，留空使用项目根目录" : "设备上的绝对路径，留空使用默认目录")));
         const extras = el("div", null, "wf-checklist-extras");
         if (step.kind !== "session") {
           extras.append(button(scriptMode ? "改为填写命令" : "用项目脚本", () => setScript(step, !scriptMode), "quiet"));
@@ -231,10 +237,20 @@
         if (!scriptMode && (step.kind === "session" || step.kind === "remote")) {
           const waiting = step.kind === "session";
           extras.append(button(waiting ? "取消等待输出" : "等待指定输出", () => {
+            if (!waiting && step.cwd) {
+              handlers.error("交互终端使用会话自身的目录。请先在命令中指定目录，再清空运行目录。"); return;
+            }
             if (!waiting && /[\r\n]/.test(step.action || "")) {
               handlers.error("等待设备提示时需要一行命令。请先把要发送的命令单独放在这一步。"); return;
             }
+            const previous = alternates.get(step.id) || {};
             step.kind = waiting ? "remote" : "session";
+            if (waiting) {
+              if (previous.waitMode || !Object.hasOwn(previous,"waitMode")) step.command_mode = "checked";
+            } else {
+              previous.waitMode = step.command_mode;
+              alternates.set(step.id,previous);delete step.command_mode;
+            }
             if (waiting) delete step.expect; else step.expect = "";
             if (!custom.has(step.id)) step.label = autoLabel(step);
             dirty = true; render(waiting ? "action" : "expect");

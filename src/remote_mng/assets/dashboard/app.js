@@ -957,7 +957,7 @@
       if (snapshot) { renderAttention(snapshot.attention || []); renderTargets(snapshot.targets); }
     },
     selectTask, selectOperation: (id, label) => chooseLog({kind: "operation", id}, label),
-    selectJob: (target, job_id) => chooseLog({kind: "job", target, job_id}, target + " · 远端作业")};
+    selectJob: (target, job_id, generation) => chooseLog({kind: "job", target, job_id, ...(generation ? {generation} : {})}, target + " · 远端作业")};
   if (!token) {
     $("connection-state").textContent = "控制台已锁定";
     notice("重新打开控制台启动器，或让 Agent 提供新的本地链接。");

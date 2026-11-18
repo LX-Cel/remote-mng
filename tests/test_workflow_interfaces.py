@@ -1,6 +1,7 @@
 """A console submit and an Agent handoff must identify exactly the same execution."""
 import asyncio
 import json
+import os
 import sys
 from urllib.parse import parse_qs, urlsplit
 
@@ -36,6 +37,9 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
                     "needs": [], "when": "success"},
                    {"id": "receipt", "kind": "report", "label": "记录", "role": "", "action": "shared-receipt",
                     "needs": ["review"], "when": "success"}]}
+        doc["steps"].append({"id": "ready", "kind": "local", "role": "value", "label": "Verify readiness",
+                             "needs": ["receipt"], "when": "success", "command_mode": "checked",
+                             "action": "Get-Item -LiteralPath ready" if os.name == "nt" else "test -f ready"})
         file = tmp_path / "source.json"
         file.write_text(json.dumps(doc), encoding="utf-8")
         flow = await command("save", "--file", str(file), "--request-id", "create")
@@ -62,10 +66,19 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
             server = mcp_server.create_server(home)
             approved = await server.call_tool("workflow_approve", {"run_id": rid, "step_id": "review"})
             assert approved.structured_content["id"] == rid
+            failed = await command("status", rid, "--wait")
+            retry = (await console("status", {"run_id": rid}))["retryable_step"]
+            assert retry["id"] == "ready" and failed["retryable_step"] == retry
+            (tmp_path / "ready").touch()
+            assert (await command("retry", rid, "ready", "--expected-request-id", retry["request_id"]))["id"] == rid
+            recovered = await server.call_tool("workflow_retry", {"run_id": rid, "step_id": "ready",
+                                                                 "expected_request_id": retry["request_id"]})
+            assert recovered.structured_content["id"] == rid
             finished = await command("status", rid, "--wait")
             from_mcp = await server.call_tool("workflow_status", {"run_id": rid})
             assert finished == from_mcp.structured_content == await console("status", {"run_id": rid})
             assert finished["state"] == "succeeded" and finished["steps"][1]["output"] == "shared-receipt"
+            assert len(finished["steps"][2]["attempts"]) == 1
             assert (await console("runs", {"id": flow["id"]}))["total"] == 1
     finally:
         try:

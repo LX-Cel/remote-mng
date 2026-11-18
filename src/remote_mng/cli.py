@@ -408,6 +408,8 @@ def build_parser() -> argparse.ArgumentParser:
     listing = _sub(activity.add_subparsers(dest="action", required=True), "list", "Search local records before paging")
     listing.add_argument("--target", help="Device alias, including its retained history")
     listing.add_argument("--target-generation", help="Limit results to this exact device identity")
+    listing.add_argument("--since", type=int, help="Include records last updated at or after this Unix timestamp")
+    listing.add_argument("--until", type=int, help="Include records last updated before this Unix timestamp")
     listing.add_argument("--source", help="Exact source kind, client ID or display name")
     listing.add_argument("--state", help="active, attention, finished or an exact recorded state")
     listing.add_argument("--kind", choices=("command", "job", "session", "transfer", "test", "workflow"))
@@ -942,11 +944,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
                     settings[field] = [] if empty else option
         return await client.call("monitor.configure", {"target": args.target, "settings": settings})
     if args.group == "ui":
-        result = await client.call("server.ui", {})
-        if not args.no_open:
-            import webbrowser
-            result["browser_opened"] = webbrowser.open(result["url"])
-        return result
+        return await client.call("server.ui", {})
     if args.group in {"template", "profile"}:
         if args.task or args.step_id or args.label:
             raise RemoteError("invalid_arguments", "Named templates manage their own task IDs; query the returned task")
@@ -1056,7 +1054,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return result
         return await _wait_result(client, result, method="operation.get", params={"id": result["id"]}, timeout=args.wait_timeout) if args.wait else result
     if args.group == "activity":
-        fields = ("target", "target_generation", "source", "state", "kind", "query", "offset", "limit")
+        fields = ("target", "target_generation", "source", "state", "kind", "query", "since", "until", "offset", "limit")
         return await client.call("activity.page", {k: getattr(args, k) for k in fields if getattr(args, k) is not None})
     if args.group == "operation":
         if args.action == "requests":
@@ -1352,6 +1350,38 @@ async def attach(client: Client, session_id: str, *, force: bool = False,
                 await client.call("session.release", {"id": session_id, "control_token": token})
 
 
+def _show_console(result, *, no_open, as_json):
+    """Keep the local URL available even when no browser can accept it."""
+    if not sys.stdout.isatty() and callable(getattr(sys.stdout, "reconfigure", None)):
+        # Redirected Windows launchers and C locales may otherwise lose even the
+        # ASCII fallback address when encoding the first line of Chinese guidance.
+        sys.stdout.reconfigure(encoding="utf-8")
+    result["manager_status"] = "ready"
+    result["browser_status"] = "not_requested"
+    if not as_json:
+        print("本机管理器已就绪。请仅在自己的浏览器中使用此地址。", flush=True)
+        print(result["url"], flush=True)
+    if not no_open:
+        import webbrowser
+        try:
+            opened = bool(webbrowser.open(result["url"]))
+        except Exception:
+            # A desktop/browser handler can fail after the daemon is already ready.
+            # Its exception may contain the private URL.
+            opened = False
+        result.update(browser_opened=opened, browser_status="requested" if opened else "unavailable")
+        if not as_json:
+            if opened:
+                print("已请求系统打开浏览器。")
+            else:
+                print("浏览器未能自动打开。请将上方完整地址复制到本机浏览器。", flush=True)
+                if os.environ.get("RMG_UI_LAUNCHER") == "1" and sys.stdin.isatty() and sys.stdout.isatty():
+                    with contextlib.suppress(EOFError):
+                        input("复制完成后按回车关闭此窗口。")
+    if as_json:
+        _print_result(result, as_json=True)
+
+
 def _print_result(result: Any, as_json: bool) -> None:
     if result is None:
         return
@@ -1381,6 +1411,9 @@ def main(argv: list[str] | None = None) -> int:
             run_mcp(args.home)
             return 0
         result = asyncio.run(dispatch(args))
+        if args.group == "ui":
+            _show_console(result, no_open=args.no_open, as_json=args.json)
+            return 0
         _print_result(result, args.json)
         if isinstance(result, dict):
             if result.get("wait_timed_out"):

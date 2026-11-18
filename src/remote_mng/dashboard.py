@@ -377,7 +377,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
 
     async def logs(request):
         query = request.query
-        if set(query) - {"kind", "id", "target", "job_id", "offset", "limit", "stream"}:
+        if set(query) - {"kind", "id", "target", "job_id", "generation", "offset", "limit", "stream"}:
             raise RemoteError("invalid_params", "Unsupported log query parameter")
         stream = query.get("stream", "stdout")
         if stream not in ("stdout", "stderr"):
@@ -394,6 +394,8 @@ def install_dashboard(app, manager, ui_token, status_provider):
             method = "session.read"
             params["id"] = _name(query.get("id"))
         elif kind == "job":
+            if "generation" in query:
+                manager.lifecycle.require(_name(query.get("target")), _name(query["generation"]))
             method = "job.logs"
             params.update(target=_name(query.get("target")), job_id=_name(query.get("job_id")), stream=stream)
         else:

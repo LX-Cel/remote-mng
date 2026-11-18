@@ -23,7 +23,7 @@
   let submitting = false, refreshing = false, browsing = false, querying = false, active = false;
   let pending = null, autoDestination = true, historySignature = '', refreshPromise = null;
   // Kept only in this page. A recovered receipt must never clear a newer file selection.
-  let submittedUploadDraft = null;
+  let submittedUploadDraft = null, revealTransfer = null;
   const saving = new Set(), directoryDownloads = new Set();
 
   function notice(value = '', bad = false) {
@@ -178,6 +178,9 @@
     $('files-destination').value = ''; autoDestination = true; controls();
   }
   function recordId(record) { return record.operation_id || record.id; }
+  function historyKey(record) {
+    return record.source === 'developer_console' && record.request_id ? 'request/' + record.request_id : 'operation/' + recordId(record);
+  }
   let historyCursor = null, nextCursor = null, historyStack = [], historyPending = false;
   const historyPath = () => {
     const parts = [], query = ($('files-history-search')?.value || '').trim(), state = $('files-history-state')?.value;
@@ -194,8 +197,8 @@
     let focus = null;
     for (const row of container.querySelectorAll?.('[data-transfer-id]') || []) {
       existing.set(row.dataset.transferId, row);
-      if (row.querySelector('details')?.open) open.add(row.dataset.transferId);
-      if (row.contains(document.activeElement)) focus = {id: row.dataset.transferId, tag: document.activeElement.tagName};
+      if (row.querySelector('details')?.open) open.add(row.dataset.historyKey);
+      if (row.contains(document.activeElement)) focus = {key: row.dataset.historyKey, tag: document.activeElement.tagName};
     }
     const next = [];
     container.replaceChildren();
@@ -204,7 +207,8 @@
       const id = recordId(record), old = existing.get(id), signature = JSON.stringify([record, saving.has(id)]);
       if (old && historyRowSignatures.get(old) === signature) { next.push(old); continue; }
       const row = text('article', undefined, 'files-record'), top = text('div', undefined, 'row-top');
-      row.dataset ||= {}; row.dataset.transferId = id; historyRowSignatures.set(row, signature);
+      row.dataset ||= {}; row.dataset.transferId = id; row.dataset.historyKey = historyKey(record);
+      historyRowSignatures.set(row, signature);
       top.append(text('h3', `${record.direction === 'upload' ? '上传到' : '下载自'} ${record.target || '设备'}`), text('span', labels[record.state] || record.state || '尚未确认', 'badge ' + (record.state === 'succeeded' ? 'good' : record.state === 'failed' ? 'bad' : record.state === 'unknown' ? 'warn' : '')));
       row.append(top, text('p', record.remote_path || record.name || '文件路径未记录', 'files-record-path'));
       row.append(text('p', `${record.source === 'developer_console' ? '网页发起' : 'CLI / Agent 发起'} · ${stamp(record.created_at || record.updated_at)} · ${id}`, 'small'));
@@ -224,10 +228,10 @@
       if (record.can_download) actions.append(button(saving.has(id) ? '正在保存…' : '保存到电脑', () => saveDownload(record), saving.has(id)));
       else if (record.direction === 'download' && record.source === 'developer_console' && record.state === 'succeeded') row.append(text('p', '本机暂存已清理或不可用，需要时重新确认下载。', 'small'));
       const details = text('details'); details.append(text('summary', '查看传输详情'), text('pre', JSON.stringify(record, null, 2)));
-      details.open = open.has(id); row.append(actions, details); next.push(row);
+      details.open = open.has(row.dataset.historyKey); row.append(actions, details); next.push(row);
     }
     container.append(...next);
-    if (focus) next.find(row => row.dataset.transferId === focus.id)?.querySelector(focus.tag)?.focus({preventScroll: true});
+    if (focus) next.find(row => row.dataset.historyKey === focus.key)?.querySelector(focus.tag)?.focus({preventScroll: true});
   }
   function refresh(poll = false) {
     if (refreshPromise) return refreshPromise;
@@ -258,6 +262,15 @@
       }
       admin = next; revision = next.revision || history.config_revision; records = history.transfers || [];
       fillTargets(); targetNote(); renderHistory();
+      if (revealTransfer && active && $('files-history-search').value === (revealTransfer.request_id || revealTransfer.id)) {
+        const row = [...$('files-history').children].find(item => item.dataset?.transferId === revealTransfer.id ||
+          (revealTransfer.request_id && item.dataset?.historyKey === 'request/' + revealTransfer.request_id));
+        if (row) {
+          row.querySelector('details').open = true;
+          row.querySelector('summary').focus();
+          revealTransfer = null;
+        }
+      }
       nextCursor = history.next_cursor ?? null;
       if ($('files-history-next')) $('files-history-next').hidden = nextCursor == null;
       if ($('files-history-prev')) $('files-history-prev').hidden = !historyStack.length;
@@ -383,7 +396,14 @@
   $('files-download-form').addEventListener('submit', (event) => { event.preventDefault(); submitDownload($('files-download-path').value.trim()); });
   function refreshHistory() { if (refreshPromise) historyPending = true; return refresh(); }
   function searchHistory() { historyStack = []; historyCursor = nextCursor = null; return refreshHistory(); }
-  $('files-history-search')?.addEventListener('input', searchHistory);
+  document.addEventListener('rmg:transfer-history', event => {
+    if (!active || !event.detail?.id) return;
+    revealTransfer = event.detail;
+    $('files-history-state').value = '';
+    $('files-history-search').value = revealTransfer.request_id || revealTransfer.id;
+    searchHistory();
+  });
+  $('files-history-search')?.addEventListener('input', () => { revealTransfer = null; return searchHistory(); });
   $('files-history-state')?.addEventListener('change', searchHistory);
   $('files-history-next')?.addEventListener('click', () => {
     if (nextCursor == null) return;
@@ -411,7 +431,7 @@
   });
   document.addEventListener('rmg:view-changed', (event) => {
     const view = event.detail?.view || event.detail; active = view === 'files';
-    if (!active) { generation += 1; browseGeneration += 1; targetIntent += 1; browsing = false; }
+    if (!active) { revealTransfer = null; generation += 1; browseGeneration += 1; targetIntent += 1; browsing = false; }
     else refresh();
   });
   document.addEventListener('rmg:files-select', async (event) => { const intent = ++targetIntent; await refresh(); if (intent === targetIntent && dashboard.hasToken() && active) selectTarget(admin.targets.some((item) => item.name === event.detail) ? event.detail : ''); });

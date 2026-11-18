@@ -22,8 +22,8 @@ REFERENCE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
 REQUIRED_FIELDS = {"format", "version", "name", "description", "roles", "requires", "steps"}
 STEP_FIELDS = {"id", "label", "kind", "role", "needs", "when"}
 EXTRA = {
-    "local": {"script", "artifact", "cwd", "timeout"},
-    "remote": {"script", "workspace", "cwd", "timeout"},
+    "local": {"script", "artifact", "cwd", "timeout", "command_mode"},
+    "remote": {"script", "workspace", "cwd", "timeout", "command_mode"},
     "job": {"script", "workspace", "cwd", "timeout"},
     "session": {"expect", "session_from", "timeout"},
     "transfer": {"workspace", "source", "destination"},
@@ -84,6 +84,8 @@ def _step(step, roles, requires):
         invalid("请填写有效的步骤编号和名称。")
     script = step.get("script")
     action = step.get("action", "")
+    if "command_mode" in step and (step["command_mode"] != "checked" or script is not None):
+        invalid("逐行检查只适用于直接填写的普通命令。")
     if not text(action, 9600, empty=True):
         invalid("动作或命令需要 UTF-8 文本。")
     if script is not None:

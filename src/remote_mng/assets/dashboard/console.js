@@ -158,6 +158,11 @@
   const deviceActivities = window.rmgDeviceActivities?.({dashboard, node, button: actionButton, navigate, timestamp,
     targets: () => admin?.targets || []});
 
+  $("session-activities")?.addEventListener("click", async () => {
+    const item = activeSession ? sessionRecord && {name: sessionRecord.target, target_generation: sessionRecord.target_generation} : terminalTarget;
+    if (await navigate("devices")) deviceActivities?.open(item, "", $("session-activities"));
+  });
+
   function message(id, value = "", error = false) {
     const target = $(id);
     target.textContent = value;

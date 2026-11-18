@@ -6,7 +6,7 @@
 
 1. 用 `--json workflow list` 定位已有工作流。编辑时再用 `--json workflow get FLOW_ID` 读取最新定义和修订号。只改用户提出的部分，保留已有步骤编号、脚本和条件。
 2. 从授权的项目文件核对实际命令、脚本位置和运行需要的输入。只追问影响结果且从项目中查不明白的信息。把项目目录和设备写成角色，接收方可在首次运行时选取自己的实际位置。
-3. 在临时目录写 UTF-8 定义文件。下面的最小示例假设项目确实有 `tools/summarize.py`。使用项目脚本时，把相对路径写入 `requires` 和对应步骤的 `script`。直接输入命令时改用 `action`，不需要脚本的工作流使用空的 `requires`。普通顺序清单从第二步起用 `needs` 引用上一步的编号。
+3. 在临时目录写 UTF-8 定义文件。下面的最小示例假设项目确实有 `tools/summarize.py`。使用项目脚本时，把相对路径写入 `requires` 和对应步骤的 `script`。直接输入命令时改用 `action`，不需要脚本的工作流使用空的 `requires`。制作新的普通命令步骤时给 `local` 或 `remote` 设置 `"command_mode":"checked"`。每行一条命令；同一步内共享 Shell，失败即停。需要运行目录时设置 `cwd`，本地用项目相对路径，设备用绝对路径。可把服务就绪检查单列为一步。编辑已有的高级命令或脚本时保持原执行方式。普通顺序清单从第二步起用 `needs` 引用上一步的编号。
 
 ```json
 {
@@ -33,4 +33,5 @@
 - 用 `workflow bind FLOW_ID --revision N --binding project=/absolute/path --binding device=ALIAS` 绑定实际声明的角色，并核对返回的新修订号。设备别名对应的身份有变动时，先用 `target environment ALIAS` 核对目标，再用 `--expected-generation device=GENERATION` 明确绑定该设备。需要本地脚本或构建工具时核对绑定项目能提供这些依赖。
 - 在执行授权范围内，用 `workflow run FLOW_ID --revision N --request-id REQUEST` 开始一次运行。保存请求编号，丢回执后使用 `workflow request-get FLOW_ID --request-id REQUEST`，后续用 `workflow status RUN_ID --wait` 查询。不得因超时另起一次部署。
 - 等待人工确认时，报告步骤名和输出。取得对应确认后才使用 `workflow approve RUN_ID STEP_ID`。已派发操作的结果未知时，根据步骤中的原操作、会话、作业编号查证，避免重放。
+- 顺序流程明确失败后查看 `workflow status RUN_ID` 的 `retryable_step`，先排查失败证据和本步已有副作用。得到用户对此次再次执行的授权后，使用 `workflow retry RUN_ID STEP_ID --expected-request-id FAILED_REQUEST_ID` 接续；编号取自该字段。原成功步骤保留，失败步骤从头执行；丢回执后读原运行。
 - 导出使用 `workflow export FLOW_ID --revision N --output FILE`。仅在确实要随包分享时逐个添加 `--script 相对路径`。分享前核对命令与脚本中的内容。

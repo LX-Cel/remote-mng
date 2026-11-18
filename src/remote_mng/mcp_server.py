@@ -405,13 +405,16 @@ def create_server(home: str | Path | None = None) -> Any:
 
     @server.tool(annotations=read_only)
     async def activity_list(target: str = "", target_generation: str = "", source: str = "", state: str = "",
-                            kind: str = "", query: str = "", offset: int = 0, limit: int = 25) -> dict[str, Any]:
+                            kind: str = "", query: str = "", offset: int = 0, limit: int = 25,
+                            since: int | None = None, until: int | None = None) -> dict[str, Any]:
         """Find local records by device identity, exact source kind/client ID/name, and state or status group
         (active, attention, finished). Filter by kind (command/job/session/transfer/test/workflow).
+        since (inclusive) and until (exclusive) filter by last update in Unix seconds.
         Use the returned record, request, job or session ID for read-only recovery. Job states are last observed.
         """
         return await rpc("activity.page", {"target": target, "target_generation": target_generation, "source": source,
-            "state": state, "kind": kind, "query": query, "offset": offset, "limit": limit})
+            "state": state, "kind": kind, "query": query, "offset": offset, "limit": limit,
+            **{k: v for k, v in (("since", since), ("until", until)) if v is not None}})
 
     @server.tool(annotations=read_only)
     async def operation_list() -> dict[str, Any]:

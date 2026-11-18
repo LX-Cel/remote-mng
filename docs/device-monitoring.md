@@ -60,3 +60,5 @@ rmg monitor simulator --directory ./monitor-lab
 ```
 
 目录必须不存在。保留该进程，用首行返回的 `home` 执行 `rmg --home <home> ui`，在设备页测试连接 `observe-ssh` 或 `observe-telnet`。模拟器每 30 秒产生一次文件和日志变化，可在设备详情添加跟踪路径。模拟器仅监听 127.0.0.1，关闭时按 Ctrl+C。
+
+在设备页打开「操作记录」，或在任务页打开「查找全部操作」，可按更新时间筛选。终端页的「查看设备操作」使用选中会话的设备身份。Agent 使用 `rmg --json activity list --since 起始秒 --until 结束秒` 查询同一时间段，按 Unix 时间包含起点、不含终点。设置页的「数据目录」可用来核对当前管理器。

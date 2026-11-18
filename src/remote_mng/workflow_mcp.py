@@ -84,6 +84,13 @@ def register(server, rpc, read_only, mutate):
         return await rpc("workflow.approve", {"run_id": run_id, "step_id": step_id})
 
     @server.tool(annotations=mutate)
+    async def workflow_retry(run_id: str, step_id: str, expected_request_id: str) -> dict[str, Any]:
+        """After explicit authorization, rerun the reviewed failed step and its unstarted suffix in the original run.
+        Read retryable_step from workflow_status. Earlier lines of the failed step might already have had effects."""
+        return await rpc("workflow.retry", {"run_id": run_id, "step_id": step_id,
+                                           "expected_request_id": expected_request_id})
+
+    @server.tool(annotations=mutate)
     async def workflow_stop(run_id: str) -> dict[str, Any]:
         """Stop future dispatch; consult evidence for the status of previously dispatched work."""
         return await rpc("workflow.stop", {"run_id": run_id})

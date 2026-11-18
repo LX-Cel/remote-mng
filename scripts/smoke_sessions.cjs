@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const path = require("node:path");
+const fs = require("node:fs/promises");
 const {chromium} = require(process.env.RMG_PLAYWRIGHT_MODULE || "playwright");
 const observeFailure = require("./browser/failure-evidence.cjs");
 
@@ -59,7 +60,24 @@ async function main() {
     const device = page.locator('[data-device-name="sessions-loopback"]');
     const terminals = device.locator('[data-activity-kind="session"]');
     await page.waitForFunction(() => document.querySelector('[data-device-name="sessions-loopback"] [data-activity-kind="session"]')?.textContent === "可接管终端 2");
-    assert.match(await device.locator('[data-activity-kind="command"]').innerText(), /执行中命令 0/);
+    const commands = device.locator('[data-activity-kind="command"]');
+    await commands.getByText("执行中命令 1").waitFor();
+    await commands.click();
+    const command = page.locator(`#activity-list [data-activity-id="${process.env.RMG_SMOKE_COMMAND_ID}"]`);
+    await command.waitFor();
+    assert.match(await command.innerText(), /Build Agent/);
+    await command.getByRole("button", {name: "查看输出"}).click();
+    await page.locator("#log-description", {hasText: process.env.RMG_SMOKE_COMMAND_ID}).waitFor();
+    await fs.writeFile(process.env.RMG_SMOKE_RELEASE_COMMAND, "finish");
+    await page.locator('[data-view="devices"]').click();
+    await commands.getByText("执行中命令 0").waitFor();
+    await commands.click();
+    await page.locator("#activity-state").selectOption("finished");
+    await command.waitFor();
+    await command.getByRole("button", {name: "查看输出"}).click();
+    await page.locator("#log-output", {hasText: "received activity marker"}).waitFor();
+    assert.equal(takeovers, 0);
+    await page.locator('[data-view="devices"]').click();
     assert.match(await device.locator('[data-activity-kind="job"]').innerText(), /已知后台作业 0/);
     await terminals.click();
     await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "共 2 条操作");
@@ -74,8 +92,22 @@ async function main() {
     await page.waitForFunction(id => document.querySelector("#session-source").textContent.includes(id), sessions[1]);
     assert.equal(takeovers, 0);
 
-    await page.locator('[data-view="devices"]').click();
-    await page.locator("#open-device-activities").click();
+    // Leave an observed session for all operations on its exact device.
+    await page.locator("#session-activities").click();
+    await page.locator("#activity-heading").waitFor();
+    const binding = JSON.parse(await page.locator("#activity-target").inputValue());
+    assert.equal(binding[0], "sessions-loopback");
+    assert.ok(binding[1]);
+    assert.equal(await page.locator("#activity-kind").inputValue(), "");
+    assert.equal(takeovers, 0);
+
+    // The task page reuses the same catalog, including time filtering over old pages.
+    await page.locator('[data-view="tasks"]').click();
+    await page.locator("#task-activities").click();
+    await page.locator('#activity-period').selectOption("86400");
+    await page.locator("#activity-source").fill("earlier-agent");
+    await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "没有匹配的操作记录");
+    await page.locator('#activity-period').selectOption("");
     await page.locator("#activity-state").selectOption("finished");
     await page.locator("#activity-source").fill("earlier-agent");
     await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "共 151 条操作");

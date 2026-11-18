@@ -3,7 +3,9 @@ import asyncio
 from contextlib import AsyncExitStack
 import json
 import os
+import shutil
 import sqlite3
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -58,6 +60,38 @@ def seed_readonly_history(home):
         db.close()
 
 
+def launcher_fallback(root, home, env, binary, expected):
+    """Use the installed console launcher; simulate only the unavailable desktop handler."""
+    from remote_mng import __version__
+    from remote_mng.distribution import _launchers, _pointer
+
+    install = root / "launcher"
+    version_dir = install / "versions" / __version__
+    version_dir.mkdir(parents=True)
+    shutil.copy2(binary, version_dir / binary.name)
+    _pointer(install, __version__)
+    (install / ".remote-mng-install.json").write_text(json.dumps({"home": str(home)}), encoding="utf-8")
+    _launchers(install, home)
+    hooks = root / "desktop"
+    hooks.mkdir()
+    (hooks / "sitecustomize.py").write_text(
+        "import webbrowser\ndef unavailable(url):\n    raise webbrowser.Error('desktop unavailable')\nwebbrowser.open = unavailable\n",
+        encoding="utf-8")
+    child_env = dict(env, PYTHONPATH=str(hooks), PYTHONIOENCODING="utf-8")
+    directory = install / "bin"
+    args = ([os.environ["COMSPEC"], "/d", "/c", "call", "Open remote-mng.cmd"] if os.name == "nt"
+            else [str(directory / "open-console.sh")])
+    run = subprocess.run(args, cwd=directory, env=child_env, stdin=subprocess.DEVNULL,
+                         capture_output=True, encoding="utf-8", timeout=30)
+    # Never put the access URL or raw launcher output into test logs.
+    lines = run.stdout.splitlines()
+    addresses = [line for line in lines if line.startswith("http://")]
+    if (run.returncode or "本机管理器已就绪" not in run.stdout or "浏览器未能自动打开" not in run.stdout
+            or addresses != [expected]):
+        raise AssertionError("The installed launcher must retain the authenticated address after a browser error")
+    return addresses[0]
+
+
 async def run_suite(name, root):
     home = root / "state"
     home.mkdir(parents=True)
@@ -85,11 +119,10 @@ async def run_suite(name, root):
     fixtures = AsyncExitStack()
     try:
         env["RMG_UI_URL"] = (await client.call("server.ui"))["url"]
+        if name == "smoke_console_usability.cjs":
+            env["RMG_UI_URL"] = await asyncio.to_thread(launcher_fallback, root, home, env, binary, env["RMG_UI_URL"])
         if name == "smoke_workflows.cjs":
             env["RMG_SMOKE_CLI"] = str(binary)
-            await client.call("target.put", {"name": "workflow-loopback", "config": {
-                "protocol": "telnet", "host": "127.0.0.1", "port": 9, "shell": "unknown",
-                "allowed_actions": ["check"]}})
         if name == "smoke_browser_recovery.cjs":
             listener = await asyncio.start_server(terminal, "127.0.0.1", 0)
             config = {"protocol": "telnet", "shell": "unknown", "host": "127.0.0.1",
@@ -101,23 +134,23 @@ async def run_suite(name, root):
             env["RMG_SMOKE_SESSIONS"] = json.dumps(sessions)
             seed_readonly_history(home)
         if name == "smoke_sessions.cjs":
-            listener = await asyncio.start_server(terminal, "127.0.0.1", 0)
-            await client.call("target.put", {"name": "sessions-loopback", "config": {
-                "protocol": "telnet", "shell": "unknown", "host": "127.0.0.1",
-                "port": listener.sockets[0].getsockname()[1], "allowed_actions": ["session", "check"]}})
+            from smoke_activity_device import activity_device
+            marker, gate, deliveries = await fixtures.enter_async_context(activity_device(client, root))
 
-            async def independent_agent(identifier, label):
-                process = await asyncio.create_subprocess_exec(str(binary), "--home", str(home), "--json", "session", "open",
-                    "sessions-loopback", "--client-id", identifier, "--client-name", label,
-                    env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-                output, error = await process.communicate()
+            async def independent_agent(identifier, label, *args):
+                process = await asyncio.create_subprocess_exec(str(binary), "--home", str(home), "--json",
+                    "--client-id", identifier, "--client-name", label, *args, env=env,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                output, _ = await process.communicate()
                 if process.returncode:
-                    raise RuntimeError("Isolated Agent CLI failed to open a session")
+                    raise RuntimeError("Isolated Agent CLI operation failed")
                 return json.loads(output)
 
-            sessions = await asyncio.gather(independent_agent("agent-build", "Build Agent"),
-                                            independent_agent("agent-debug", "Debug Agent"))
-            env["RMG_SMOKE_SESSIONS"] = json.dumps([record["id"] for record in sessions])
+            sessions = await asyncio.gather(independent_agent("agent-build", "Build Agent", "session", "open", "sessions-loopback"),
+                                            independent_agent("agent-debug", "Debug Agent", "session", "open", "sessions-loopback"))
+            command = await independent_agent("agent-build", "Build Agent", "exec", "sessions-loopback", marker, "--timeout", "120")
+            env.update(RMG_SMOKE_SESSIONS=json.dumps([record["id"] for record in sessions]),
+                       RMG_SMOKE_COMMAND_ID=command["id"], RMG_SMOKE_RELEASE_COMMAND=str(gate))
             seed_session_history(home)
         if name == "smoke_terminal_intents.cjs":
             from smoke_terminal_intents import terminal_intents
@@ -143,6 +176,8 @@ async def run_suite(name, root):
                 await proc.wait()
         if proc.returncode:
             raise RuntimeError(f"{name} exited with status {proc.returncode}")
+        if name == "smoke_sessions.cjs":
+            assert deliveries == [marker], "Reading sessions, activity and logs must never resend the command"
         if name == "smoke_terminal_intents.cjs":
             verify_commands()
         if name == "smoke_browser_recovery.cjs" and received.count(b"receipt-once") != 1:

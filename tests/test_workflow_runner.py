@@ -1,9 +1,11 @@
 """Shared workflow execution against real local processes and loopback channels."""
 
 import asyncio
+from contextlib import contextmanager
 import hashlib
 import json
 import os
+import signal
 import threading
 
 import pytest
@@ -19,6 +21,30 @@ from test_jobs import client  # noqa: F401
 
 WORK = {"key": "project", "label": "项目", "kind": "workspace"}
 DEVICE = {"key": "board", "label": "设备", "kind": "device"}
+
+
+def test_failed_snapshot_preserves_verified_copy_until_retry(tmp_path, monkeypatch):
+    source = tmp_path / "built"
+    source.write_bytes(b"rebuilt")
+    destination = tmp_path / "frozen" / "artifact"
+    destination.parent.mkdir()
+    destination.write_bytes(b"original")
+
+    @contextmanager
+    def changed_after_read(path):
+        with path.open("rb") as stream:
+            yield stream
+        raise RemoteError("invalid_workflow_package", "changed during copy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(workflow_execution, "open_project_file", changed_after_read)
+        with pytest.raises(RemoteError, match="changed during copy"):
+            workflow_execution.snapshot_file(source, destination)
+    assert destination.read_bytes() == b"original"
+    assert list(destination.parent.iterdir()) == [destination]
+    receipt = workflow_execution.snapshot_file(source, destination)
+    assert receipt["sha256"] == hashlib.sha256(b"rebuilt").hexdigest()
+    assert destination.read_bytes() == b"rebuilt"
 
 
 def step(id, kind, action=None, *, needs=(), when="success", **extra):
@@ -251,6 +277,9 @@ async def test_uncertain_submission_keeps_receipt_and_never_replays(manager, mon
     assert run["state"] == "unknown" and run["steps"][1]["state"] == "skipped", run
     original = run["steps"][0]["resource"]
     assert original["operation_id"] == "original" and original["job_id"] == submitted[0]
+    assert "retryable_step" not in run
+    with pytest.raises(RemoteError, match="无法按这次"):
+        await runner.retry(run["id"], "start", original["request_id"])
     assert (await runner.start(*args))["id"] == first["id"] and len(submitted) == 1
 
 
@@ -501,3 +530,143 @@ async def test_dispatch_barrier_after_waiting_for_local_lock_copy_or_login(
     sid = shell["resource"]["session_id"]
     owner = await manager.session_claim(sid)
     await manager.session_close(sid, owner["control_token"])
+
+
+async def test_checked_command_keeps_directory_and_environment_and_stops_on_failure(manager, tmp_path):
+    workspace = tmp_path / "project"
+    nested = workspace / "first" / "second"
+    nested.mkdir(parents=True)
+    if os.name == "nt":
+        action = "cd second\n$env:RMG_NOTE='ready'\nSet-Content seen $env:RMG_NOTE\ncmd /c exit 17\nSet-Content unexpected x"
+        legacy = "cmd /c exit 17\ncmd /c exit 0"
+    else:
+        action = "cd second\nexport RMG_NOTE=ready\nprintf %s \"$RMG_NOTE\" > seen\nsh -c 'exit 17'\ntouch unexpected"
+        legacy = "false\ntrue"
+    runner = manager.workflows.runner
+    doc = definition(step("build", "local", action, cwd="first", command_mode="checked"),
+                     step("after", "report", needs=["build"]), roles=[WORK])
+    original = await runner.start("checked", doc, {"project": str(workspace)}, {}, "submit", 1)
+    done = await wait_run(runner, original["id"])
+    build, after = done["steps"]
+    assert done["state"] == "failed" and after["state"] == "skipped"
+    assert build["evidence"]["exit_code"] == 17
+    assert "line 4" in build["evidence"]["stderr"]
+    assert (nested / "seen").read_text().strip() == "ready"
+    assert not (nested / "unexpected").exists()
+    doc = definition(step("raw", "local", legacy), roles=[WORK])
+    previous = await runner.start("legacy", doc, {"project": str(workspace)}, {}, "submit", 1)
+    assert (await wait_run(runner, previous["id"]))["state"] == "succeeded"
+    for action, state in (("exit 0\necho should-not-run", "failed"), ("echo ready\nexit 0\n", "succeeded")):
+        doc = definition(step("finish", "local", action, command_mode="checked"), roles=[WORK])
+        new = await runner.start("exit", doc, {"project": str(workspace)}, {}, state, 1)
+        assert (await wait_run(runner, new["id"]))["state"] == state
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX background process and descriptor inheritance")
+async def test_checked_step_returns_while_detached_service_is_alive(manager, tmp_path):
+    action = "sleep 30 </dev/null >/dev/null 2>&1 &\nprintf '%s' \"$!\" > service.pid\nkill -0 \"$!\"\nprintf ready"
+    doc = definition(step("start", "local", action, command_mode="checked"), roles=[WORK])
+    runner = manager.workflows.runner
+    run = await runner.start("service", doc, {"project": str(tmp_path)}, {}, "once", 1)
+    pid_file = tmp_path / "service.pid"
+    try:
+        done = await asyncio.wait_for(wait_run(runner, run["id"]), timeout=5)
+        assert done["state"] == "succeeded"
+        assert done["steps"][0]["output"] == "ready"
+        os.kill(int(pid_file.read_text()), 0)
+    finally:
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+
+@pytest.mark.skipif(os.name == "nt", reason="The loopback SSH command fixture runs POSIX commands on Linux")
+async def test_checked_remote_uses_same_shell_and_preserves_output_and_exit(manager, tmp_path, ssh_target):  # noqa: F811
+    cfg, _ = ssh_target
+    manager.config.put("lab", {**cfg, "shell": "posix"})
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    action = "cd sub\nexport RMG_TEST=ready\nprintf '%s' \"$RMG_TEST\" > receipt\nfalse\nprintf wrong > replay"
+    runner = manager.workflows.runner
+    doc = definition(step("deploy", "remote", action, command_mode="checked", cwd=str(tmp_path)), roles=[DEVICE])
+    run = await runner.start("remote", doc, {"board": "lab"}, {}, "once", 1)
+    done = await wait_run(runner, run["id"])
+    assert done["state"] == "failed" and done["steps"][0]["evidence"]["exit_code"] == 1
+    assert (sub / "receipt").read_text() == "ready" and not (sub / "replay").exists()
+
+
+async def test_retry_resumes_same_failed_step_without_replaying_prefix(manager, tmp_path):
+    from remote_mng.workflows import Workflows
+
+    project = tmp_path / "project"
+    project.mkdir()
+    scripts = {
+        "prefix.py": "from pathlib import Path\np=Path('prefix'); p.write_text(p.read_text()+'x' if p.exists() else 'x')",
+        "check.py": ("from pathlib import Path\np=Path('count'); p.write_text(p.read_text()+'x' if p.exists() else 'x')\n"
+                     "raise SystemExit(0 if Path('ready').exists() else 4)"),
+        "finish.py": "from pathlib import Path\nPath('finish').write_text('done')",
+    }
+    for name, code in scripts.items():
+        (project / name).write_text(code)
+    doc = definition(step("prefix", "local", script="prefix.py"), step("verify", "local", script="check.py", needs=["prefix"]),
+                     step("finish", "local", script="finish.py", needs=["verify"]), roles=[WORK], requires=list(scripts))
+    service = manager.workflows
+    saved = await service.call("save", {"definition": doc, "request_id": "save"})
+    bound = await service.call("bind", {"id": saved["id"], "revision": saved["revision"], "bindings": {"project": str(project)}})
+    run = await service.call("run", {"id": saved["id"], "revision": bound["revision"], "request_id": "original"})
+    rid = run["id"]
+    first = await wait_run(service.runner, rid)
+    prefix, verify, finish = first["steps"]
+    assert finish["state"] == "skipped" and "resource" not in finish
+    assert verify["resource"]["request_id"] == first["retryable_step"]["request_id"]
+    params = {"run_id": rid, "step_id": "verify", "expected_request_id": verify["resource"]["request_id"]}
+    # A second retry must refer to a newly observed failure, not a stale click on the first attempt.
+    a, b = await asyncio.gather(service.call("retry", params), service.call("retry", params))
+    assert a["id"] == b["id"] == rid
+    second = await wait_run(service.runner, rid)
+    assert len(second["steps"][1]["attempts"]) == 1 and second["steps"][0] == prefix
+    repeated = await service.call("retry", params)
+    assert repeated["retryable_step"] == second["retryable_step"] and (project / "count").read_text() == "xx"
+    # A new manager instance reads all evidence from SQLite and the frozen scripts.
+    await service.close()
+    service = Workflows(manager)
+    try:
+        (project / "ready").touch()
+        (project / "check.py").write_text("raise SystemExit(55)")
+        params["expected_request_id"] = second["retryable_step"]["request_id"]
+        again = await service.call("retry", params)
+        assert again["id"] == rid
+        final = await wait_run(service.runner, rid)
+        assert final["state"] == "succeeded" and "retryable_step" not in final
+        assert final["steps"][0] == prefix and final["steps"][2]["state"] == "succeeded"
+        attempts = final["steps"][1]["attempts"]
+        assert [a["evidence"]["exit_code"] for a in attempts] == [4, 4]
+        assert len({s["resource"]["request_id"] for s in [*attempts, final["steps"][1]]}) == 3
+        assert (project / "prefix").read_text() == "x" and (project / "count").read_text() == "xxx"
+        assert (project / "finish").is_file()
+        assert (await service.call("retry", params))["state"] == "succeeded"
+    finally:
+        await service.close()
+
+
+async def test_retry_rejects_rebound_flow_and_unknown_attempt(manager, tmp_path):
+    manager.config.put("board", {"host": "127.0.0.1"})
+    doc = definition(step("broken", "local", "exit 4"), roles=[WORK, DEVICE])
+    service = manager.workflows
+    saved = await service.call("save", {"definition": doc, "request_id": "s"})
+    bindings = {"project": str(tmp_path), "board": "board"}
+    bound = await service.call("bind", {"id": saved["id"], "revision": 1, "bindings": bindings})
+    run = await service.call("run", {"id": saved["id"], "revision": bound["revision"], "request_id": "r"})
+    done = await wait_run(service.runner, run["id"])
+    old = done["steps"][0]
+    params = {"run_id": done["id"], "step_id": old["id"], "expected_request_id": "other"}
+    with pytest.raises(RemoteError, match="无法按这次"):
+        await service.call("retry", params)
+    params["expected_request_id"] = old["resource"]["request_id"]
+    await service.call("save", {"id": saved["id"], "revision": bound["revision"], "request_id": "edit",
+                                "definition": {**doc, "description": "changed"}})
+    with pytest.raises(RemoteError, match="绑定已修改"):
+        await service.call("retry", params)
+    assert service.runner.get(done["id"])["steps"] == [old]

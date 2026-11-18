@@ -167,6 +167,7 @@
               <div id="device-list" class="device-list">
               </div>
             </section>
+            <span id="device-activity-position" hidden></span>
             <section id="device-activities" class="panel" aria-labelledby="activity-heading" hidden>
               <div class="panel-heading">
                 <h2 id="activity-heading" tabindex="-1">操作记录</h2>
@@ -176,6 +177,7 @@
                 <label>设备<select id="activity-target"><option value="">全部设备（含历史）</option></select></label>
                 <label>类型<select id="activity-kind"><option value="">全部类型</option><option value="command">命令</option><option value="job">后台作业</option><option value="session">终端</option><option value="transfer">文件传输</option><option value="test">测试</option><option value="workflow">工作流</option></select></label>
                 <label>状态<select id="activity-state"><option value="">全部状态</option><option value="active">进行中</option><option value="attention">需核实或处理</option><option value="finished">已结束</option></select></label>
+                <label>更新时间<select id="activity-period"><option value="">全部时间</option><option value="86400">最近 24 小时</option><option value="604800">最近 7 天</option><option value="2592000">最近 30 天</option></select></label>
                 <label>来源<input id="activity-source" type="search" placeholder="Agent 名称、编号或来源" maxlength="128" list="activity-sources"><datalist id="activity-sources"><option value="agent">全部 Agent</option><option value="console">控制台</option><option value="cli">本机终端</option><option value="unknown">来源未知</option></datalist></label>
                 <label>搜索记录<input id="activity-query" type="search" placeholder="设备名、操作或请求编号" maxlength="128"></label>
               </div>
@@ -424,6 +426,7 @@
             </details>
           </div>
           <div data-page="tasks" hidden>
+            <span id="task-activity-position" hidden></span>
             <div class="work-grid">
               <section class="panel task-panel">
                 <div class="panel-heading">
@@ -465,6 +468,7 @@
                   <p id="activity-scope">
                   </p>
                 </div>
+                <button id="task-activities" class="quiet" aria-controls="device-activities" aria-expanded="false">查找全部操作</button>
               </div>
               <div class="activity-grid">
                 <div>
@@ -580,10 +584,11 @@
             <div class="session-layout">
               <section class="panel">
                 <div class="panel-heading">
-                  <h2>已有终端</h2>
+                  <h2>可接管终端与历史连接</h2>
                   <button id="refresh-sessions" class="quiet">刷新</button>
                 </div>
                 <div class="list-toolbar"><label class="sr-only" for="session-search">搜索终端</label><input id="session-search" type="search" placeholder="搜索设备、Agent 或会话编号"><label class="sr-only" for="session-state">终端范围</label><select id="session-state"><option value="open">当前连接</option><option value="disconnected">历史记录</option></select><span id="session-count" class="toolbar-count" role="status"></span></div>
+                <button id="session-activities" type="button" class="quiet">查看设备操作</button>
                 <small id="session-list-checked" class="small"></small>
                 <p id="session-list-error" class="error-message" hidden></p>
                 <div id="session-list">

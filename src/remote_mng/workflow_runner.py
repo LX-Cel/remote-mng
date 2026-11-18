@@ -26,6 +26,27 @@ def _missing():
     return RemoteError("workflow_run_not_found", "未找到这次工作流运行。")
 
 
+def _retryable_index(run, definition):
+    """A completed prefix, one confirmed failure and an undispatched suffix."""
+    if run["state"] != "failed" or run.get("stop_requested") or len(run["steps"]) != len(definition["steps"]):
+        return None
+    failed = None
+    for index, (step, spec) in enumerate(zip(run["steps"], definition["steps"], strict=True)):
+        needs = [run["steps"][index-1]["id"]] if index else []
+        if step["id"] != spec["id"] or spec["when"] != "success" or spec["needs"] != needs:
+            return None
+        if failed is None and step["state"] == "succeeded":
+            continue
+        if failed is None and step["state"] == "failed" and step.get("resource", {}).get("request_id"):
+            failed = index
+        elif failed is None or step["state"] != "skipped" or step.get("resource") or step.get("reason") != "condition_unmet":
+            return None
+        # Finishing the first attempt released its input lease.
+        if spec.get("session_from") and any(s["id"] == spec["session_from"] for s in run["steps"][:failed]):
+            return None
+    return failed
+
+
 def _stage_scripts(directory, definition, bindings, attachments):
     scripts = {}
     for filename in definition["requires"]:
@@ -99,7 +120,21 @@ class WorkflowRunner:
         ).fetchone()
         if not row:
             raise _missing()
-        return {**json.loads(row[0]), "definition": json.loads(row[1])}
+        run, definition = json.loads(row[0]), json.loads(row[1])
+        index = _retryable_index(run, definition)
+        if index is not None and self._has_retry_inputs(run):
+            step = run["steps"][index]
+            run["retryable_step"] = {"id": step["id"], "label": step["label"],
+                                     "request_id": step["resource"]["request_id"]}
+        return {**run, "definition": definition}
+
+    def _has_retry_inputs(self, run):
+        # Older versions removed terminal run snapshots. A run with no frozen
+        # files can still be continued; never silently rebuild an old artifact.
+        directory = self.root / run["id"]
+        return (all((directory / "scripts" / name).is_file() for name in run.get("script_sha256", {}))
+                and all((directory / "artifacts" / ("step-" + step["id"])).is_file()
+                        for step in run["steps"] if step.get("evidence", {}).get("artifact")))
 
     def request_get(self, workflow_id, request_id):
         row = self.db.execute(
@@ -308,8 +343,48 @@ class WorkflowRunner:
         task = self.drivers.get(run_id)
         if not task or task.done():
             run = self.active[run_id].run if run_id in self.active else self.get(run_id)
-            with caller_scope(run.get("created_by") or session_source()):
+            with caller_scope(run.get("continued_by") or run.get("created_by") or session_source()):
                 self.drivers[run_id] = self.manager.launch(self._drive(run_id))
+
+    async def retry(self, run_id, step_id, expected_request_id):
+        async with self.start_lock:
+            run = self.get(run_id)
+            step = next((s for s in run["steps"] if s["id"] == step_id), {})
+            if any(prior["resource"]["request_id"] == expected_request_id for prior in step.get("attempts", [])):
+                return run
+            retryable = run.pop("retryable_step", {})
+            if retryable.get("id") != step_id or retryable.get("request_id") != expected_request_id:
+                raise RemoteError("workflow_not_retryable", "此步骤无法按这次失败记录继续，请查看原运行。")
+            driver = self.drivers.get(run_id)
+            if driver:
+                await asyncio.shield(driver)
+            # Always use the original revision, device identities and staged files.
+            # Check the current definition even if only its location bindings changed.
+            if self.manager.workflows.library.get(run["workflow_id"])["revision"] != run["revision"]:
+                raise RemoteError("workflow_conflict", "工作流或绑定已修改，请核对新版本和原运行。")
+            if self.closing or self.manager.closing or self.manager.maintenance:
+                raise RemoteError("update_in_progress", "管理器正在退出或更新。")
+            run.pop("definition")
+            context = json.loads(self.db.execute("SELECT context FROM workflow_runs WHERE id=?", (run_id,)).fetchone()[0])
+            for role, device in context["devices"].items():
+                self.manager.target_check_binding(context["bindings"][role], device["target_generation"],
+                                                 device["target_config_fingerprint"])
+            for role, identity in context["workspaces"].items():
+                if directory_identity(context["bindings"][role]) != identity:
+                    raise invalid("原项目目录已被替换，请核对原运行的绑定。")
+            index = run["steps"].index(step)
+            attempts = step.pop("attempts", [])
+            attempts.append(dict(step))
+            for pending in run["steps"][index:]:
+                metadata = {key: pending[key] for key in ("id", "label", "kind")}
+                pending.clear()
+                pending.update(metadata, state="queued")
+            step["attempts"] = attempts
+            run.update(state="running", continued_by=request_actor())
+            self._save(run)
+            self._attach(run, context)
+            self._launch(run_id)
+            return deepcopy(run)
 
     async def approve(self, run_id, step_id):
         run = self.get(run_id)
@@ -402,7 +477,10 @@ class WorkflowRunner:
                     except RemoteError as exc:
                         step.update(state="failed", error=exc.as_dict())
                 elif len(children) < 4:
-                    req = hashlib.sha256((run["id"] + "/" + step["id"]).encode()).hexdigest()[:32]
+                    intent = run["id"] + "/" + step["id"]
+                    if step.get("attempts"):
+                        intent += "/" + step["attempts"][-1]["resource"]["request_id"]
+                    req = hashlib.sha256(intent.encode()).hexdigest()[:32]
                     step.update(state="running", started_at=time.time(), resource={"request_id": req})
                     # Before the coroutine executes any external operation, durably record its intent.
                     self._save(run)
@@ -470,7 +548,12 @@ class WorkflowRunner:
                 self.active.pop(run_id, None)
                 self.children.pop(run_id, None)
                 if run["state"] != "unknown":
-                    await asyncio.to_thread(shutil.rmtree, executor.directory, True)
+                    retryable = _retryable_index(run, executor.context["definition"]) is not None
+                    frozen = run.get("script_sha256") or any(s.get("evidence", {}).get("artifact") for s in run["steps"])
+                    # Upload staging belongs to the finished attempt. Only script
+                    # and artifact snapshots are used to continue a failed run.
+                    discard = executor.directory / "uploads" if retryable and frozen else executor.directory
+                    await asyncio.to_thread(shutil.rmtree, discard, True)
             self.drivers.pop(run_id, None)
 
     async def close(self):

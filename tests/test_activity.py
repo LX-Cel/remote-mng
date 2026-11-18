@@ -1,5 +1,6 @@
 """Discovery projects shared local evidence without rerunning the remote work."""
 import json
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
@@ -54,9 +55,12 @@ async def test_device_counts_and_drill_down_agree_across_bindings_and_job_observ
         manager.sessions.clear()
 
 
-async def test_full_filtered_history_identical_in_console_and_rpc_without_private_payloads(manager):
+async def test_full_filtered_history_identical_in_console_and_rpc_without_private_payloads(manager, monkeypatch):
     secret = "private-fixture-value"
+    clock = SimpleNamespace(time=lambda: moment)
+    monkeypatch.setattr("remote_mng.store.time", clock)
     for i in range(150):
+        moment = 1000 + i
         manager.store.put({"id": f"resource-{i}", "kind": "exec", "target": "lab", "state": "succeeded",
                            "source": "cli_or_rpc", "request_id": f"start-{i}", "command": secret,
                            "created_by": {"kind": "agent", "id": "agent-B" if i else "agent-A",
@@ -70,6 +74,8 @@ async def test_full_filtered_history_identical_in_console_and_rpc_without_privat
     expected = await manager.dispatch("activity.page", filters)
     assert expected["total"] == 1 and expected["items"][0]["request_id"] == "start-0"
     assert secret not in json.dumps(expected)
+    interval = manager.activity_page(since=1001, until=1004, source="agent-B", limit=1, offset=1)
+    assert interval["total"] == 3 and [row["id"] for row in interval["items"]] == ["resource-2"]
     assert manager.activity_page(source="agent-B", limit=2)["next_offset"] == 2
     assert manager.activity_page(source="agent-B", offset=155)["total"] == 149
     assert manager.activity_page(source="agent-B", offset=155)["items"] == []
@@ -82,9 +88,9 @@ async def test_full_filtered_history_identical_in_console_and_rpc_without_privat
     token = "local-test-" + "x" * 48
     install_dashboard(app, manager, token, lambda: {})
     async with TestClient(TestServer(app, host="127.0.0.1")) as client:
-        response = await client.get("/ui/api/activities", params=filters, headers={"Authorization": "Bearer " + token})
+        response = await client.get("/ui/api/activities", params={**filters, "since": 1000, "until": 1001}, headers={"Authorization": "Bearer " + token})
         assert (await response.json())["result"] == expected
-    for invalid in ({"limit": True}, {"offset": -1}, {"kind": "' or 1=1"}, {"source": []}):
+    for invalid in ({"limit": True}, {"offset": -1}, {"since": True}, {"until": -1}, {"until": 8, "since": 8}, {"kind": "' or 1=1"}, {"source": []}):
         with pytest.raises(RemoteError) as err:
             await manager.dispatch("activity.page", invalid)
         assert err.value.code == "invalid_params"
@@ -108,3 +114,24 @@ async def test_workflow_and_test_rows_use_the_original_run_and_bound_device_role
     assert rows["test"]["session_id"] == "session-used"
     assert manager.activity_page(target="lab", target_generation="board-current")["total"] == 0
     assert manager.activity_page(query="打包上传")["total"] == 1
+
+
+async def test_history_job_logs_check_device_identity_on_every_read(manager, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    manager.config.put("lab", {"host": "127.0.0.1"})
+    original = manager.lifecycle.current("lab")
+    log_read = AsyncMock(return_value={"data": "first page"})
+    monkeypatch.setattr(manager, "dispatch", log_read)
+    token = "local-test-" + "a" * 48
+    app = web.Application()
+    install_dashboard(app, manager, token, lambda: {})
+    query = {"kind": "job", "target": "lab", "generation": original, "job_id": "build"}
+    async with TestClient(TestServer(app, host="127.0.0.1")) as client:
+        headers = {"Authorization": "Bearer " + token}
+        first = await client.get("/ui/api/logs", params=query, headers=headers)
+        assert (await first.json())["result"] == {"data": "first page"}
+        manager.config.put("lab", {"host": "127.0.0.2"})
+        second = await client.get("/ui/api/logs", params={**query, "offset": 10}, headers=headers)
+        assert (await second.json())["error"]["code"] == "target_binding_changed"
+    assert log_read.await_count == 1 and log_read.await_args.args[0] == "job.logs"

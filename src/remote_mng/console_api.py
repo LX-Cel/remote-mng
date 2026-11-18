@@ -316,9 +316,12 @@ def install_console_api(app, manager):
         return response(await perform(method, request, params, lambda: manager.dispatch(method, params)))
 
     async def activities(request):
-        if set(request.query) - {*ACTIVITY_FILTERS, "offset", "limit"}:
+        if set(request.query) - {*ACTIVITY_FILTERS, "since", "until", "offset", "limit"}:
             raise RemoteError("invalid_params", "Unsupported activity search parameter")
         filters = {key: request.query[key] for key in ACTIVITY_FILTERS if key in request.query}
+        for key in ("since", "until"):
+            if key in request.query:
+                filters[key] = _number(request.query, key, 0, 0, 2**53 - 1)
         return response(manager.activity_page(**filters, offset=_number(request.query, "offset", 0, 0, 2**53 - 1),
                         limit=_number(request.query, "limit", 25, 1, 100)))
 
