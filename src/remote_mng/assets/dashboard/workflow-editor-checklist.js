@@ -35,7 +35,7 @@
     const custom = new Set(doc.steps.filter(s => s.label !== autoLabel(s) && s.label !== kinds[s.kind] && s.label !== quickTitle(s)).map(s => s.id));
     const alternates = new Map();
     const usedIds = new Set(doc.steps.map(step => step.id));
-    let opened = null, dirty = false, busy = false, naming = null, full = null;
+    let opened = handlers.initialIssue?.step_id || null, dirty = false, busy = false, naming = null, full = null;
     const locations = ui.places(doc,handlers.places,()=>{dirty=true;});
     const form = el("form", null, "wf-checklist"), list = el("ol", null, "wf-checklist-steps");
     const title = input(doc.name, "例如：检查设备空间");
@@ -252,6 +252,12 @@
     function stepPlace(step,key,label) {
       return locations.picker(label,step[key],next=>changePlace(step,key,next));
     }
+    function pathField(label, role, entry) {
+      const place = locations.summary(role);
+      entry.setAttribute("aria-label",label);
+      entry.setAttribute("aria-description",place);
+      return field(label + " · " + place,entry);
+    }
     function transferFields(step,body) {
       // Preserve the exact destination filename on v1 imports, including deliberate renames.
       if (!step.from_role) {
@@ -265,19 +271,36 @@
           delete step.destination;doc.version=2;dirty=true;render();
         }));return;
       }
-      const options=previousFiles(step,step.from_role);
-      const known=refChoices(options), referred=known.some(([v])=>step.source===v);
+      const sources=doc.steps.slice(0,doc.steps.indexOf(step)).filter(s=>s.role===step.from_role &&
+        (fileOutput(s) || ["local","remote"].includes(s.kind)));
+      const upstream=sources.find(s=>ui.outputReference(s)===step.source);
       const from=el("div",null,"wf-checklist-paths");
       from.append(stepPlace(step,"from_role","从哪里取"));
-      if(options.length){
-        const choice=select([["","指定文件"],...known],referred?step.source:"");
-        choice.addEventListener("change",()=>{step.source=choice.value;delete step.overwrite;dirty=true;render("source");});
+      if(sources.length){
+        const options=sources.map(s=>[ui.outputReference(s), "使用第 "+(doc.steps.indexOf(s)+1)+" 步"+
+          (s.kind==="transfer"?"收到":"生成")+"的文件"]);
+        const choice=select([["","指定已有文件"],...options],upstream?step.source:"");
+        choice.dataset.wfFileSource = step.id;
+        if(upstream)choice.dataset.wfField="source";
+        choice.addEventListener("change",()=>{
+          const selected=sources.find(s=>ui.outputReference(s)===choice.value);
+          if (selected && !fileOutput(selected) && /[*?]/.test(step.source)) selected.produces=step.source;
+          step.source=choice.value;delete step.overwrite;doc.version=2;dirty=true;render();
+          (list.querySelector("[data-wf-inline-produces]") || list.querySelector('[data-wf-field="source"]'))?.focus();
+        });
         from.append(field("要传哪个文件",choice));
       }
-      if(!referred)from.append(field("源文件",control(step,"source",locations.role(step.from_role).kind==="workspace"?"项目内路径或本机绝对路径":"源设备上的绝对路径")));
+      if(!upstream){
+        from.append(pathField("源文件",step.from_role,control(step,"source",locations.role(step.from_role).kind==="workspace"?"项目内路径或本机绝对路径":"源设备上的绝对路径")));
+      }else if(upstream.kind!=="transfer"){
+        const entry=control(upstream,upstream.artifact?"artifact":"produces","如 /opt/ctp-*.tar.gz");
+        entry.dataset.wfInlineProduces=upstream.id;
+        entry.addEventListener("input",()=>{delete step.overwrite;const box=list.querySelector("[data-wf-overwrite]");if(box)box.checked=false;});
+        from.append(pathField("第 "+(doc.steps.indexOf(upstream)+1)+" 步生成的文件",step.from_role,entry));
+      }
       body.append(from);
       const to=el("div",null,"wf-checklist-paths");
-      to.append(stepPlace(step,"role","传到哪里"),field("接收目录",control(step,"destination_dir","目标环境中已有的目录")));
+      to.append(stepPlace(step,"role","传到哪里"),pathField("接收目录",step.role,control(step,"destination_dir","目标环境中已有的目录")));
       body.append(to);
       for(const key of new Set([step.from_role,step.role]))if(locations.role(key).kind==="workspace")body.append(locations.project(key));
       const overwrite=el("input");overwrite.type="checkbox";overwrite.checked=Boolean(step.overwrite);overwrite.dataset.wfOverwrite="";
@@ -302,7 +325,7 @@
         const row=el("div",null,"wf-checklist-paths");
         row.append(stepPlace(step,"role","在哪里运行"));
         if(step.kind==="local")row.append(locations.project(step.role));
-        else if(step.kind!=="session")row.append(field("工作目录",control(step,"cwd","此设备上的绝对路径")));
+        else if(step.kind!=="session")row.append(pathField("工作目录",step.role,control(step,"cwd","此设备上的绝对路径")));
         body.append(row);
         const scriptMode = Object.hasOwn(step, "script");
         if(scriptMode && step.kind==="remote"){
@@ -340,12 +363,12 @@
         }
         if(step.kind!=="session"){
           const optional=el("details",null,"wf-details");optional.append(el("summary","更多命令设置"));
-          if(step.kind==="local")optional.append(field("工作目录",control(step,"cwd","相对项目的目录或本机绝对路径")));
+          if(step.kind==="local")optional.append(pathField("工作目录",step.role,control(step,"cwd","相对项目的目录或本机绝对路径")));
           const limit=control(step,"timeout","沿用默认值");limit.type="number";limit.min=1;limit.max=86400;
           limit.addEventListener("input",()=>{if(limit.value)step.timeout=Number(limit.value);else delete step.timeout;});
           optional.append(field("最长等待（秒）",limit),locations.name(step.role));body.append(optional);
           const key=step.artifact?"artifact":"produces";
-          body.append(field("本步生成的文件（可选）",control(step,key,key==="artifact"?"项目内的文件":"例如 /opt/ctp-*.tar.gz")));
+          body.append(pathField("本步生成的文件（可选）",step.role,control(step,key,key==="artifact"?"项目内的文件":"例如 /opt/ctp-*.tar.gz")));
         }
         const extras = el("div", null, "wf-checklist-extras");
         if (step.kind !== "session") {
@@ -404,6 +427,17 @@
       if (focusKey) list.querySelector('[data-wf-field="' + focusKey + '"]')?.focus();
     }
 
+    function showIssue(issue, message) {
+      if (!doc.steps.some(step => step.id === issue.step_id)) return;
+      opened=issue.step_id; naming=null; render();
+      const entry=[...list.querySelectorAll("[data-wf-field]")].find(c=>c.dataset.wfField===issue.field);
+      if(entry)ui.focusField(entry,message,issue.line_number);
+      else{
+        if(message)handlers.error(message);
+        list.querySelector(".is-open [data-wf-step]")?.focus();
+      }
+    }
+
     function currentDefinition() {
       const copy = JSON.parse(JSON.stringify(doc));
       copy.name = title.value.trim();
@@ -436,16 +470,31 @@
           s.kind === "session" ? ["action","expect"] : ["action"];
         const key = required.find(k => !s[k]?.trim());
         if (key) {
-          opened = s.id; naming = null; render(key);
           const labels = {source:"源文件",destination_dir:"接收目录",destination:"设备上的目标文件",script:"项目脚本的路径",action:"命令",expect:"等待的输出"};
-          handlers.error("请填写第 " + (i+1) + " 步的" + labels[key] + "。"); return;
+          const message="请填写第 " + (i+1) + " 步的" + labels[key] + "。";
+          handlers.error(message);showIssue({step_id:s.id,field:key},message); return;
+        }
+        if (s.kind==="transfer" && s.from_role) {
+          const upstream = doc.steps.find(p => ui.outputReference(p)===s.source);
+          if (upstream && !fileOutput(upstream)) {
+            opened=s.id;render();
+            const message="请填写第 "+(doc.steps.indexOf(upstream)+1)+" 步生成的文件。";
+            handlers.error(message);ui.focusField(list.querySelector("[data-wf-inline-produces]"),message);return;
+          }
+          if (!upstream && /[*?]/.test(s.source)) {
+            const message="已有文件需要确切路径。要按文件名匹配本次产物，请选择生成它的命令步骤。";
+            handlers.error(message);showIssue({step_id:s.id,field:"source"},message);return;
+          }
         }
       }
       busy = true; form.inert = true;
-      try { const saved=currentDefinition();await handlers.save(saved,locations.binding(saved)); }
+      let problem;
+      try { const saved=currentDefinition();problem=await handlers.save(saved,locations.binding(saved)); }
       finally { busy = false; form.inert = false; }
+      if (problem?.details?.step_id) showIssue(problem.details, problem.message);
     });
-    render(); title.focus();
+    if(handlers.initialIssue)showIssue(handlers.initialIssue,handlers.initialIssue.message);
+    else{render();title.focus();}
     return {dirty: () => dirty || Boolean(full?.dirty())};
   }
 

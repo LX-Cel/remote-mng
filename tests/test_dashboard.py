@@ -1,4 +1,5 @@
 """The browser can observe state, but cannot become a general RPC client."""
+import base64
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -303,6 +304,28 @@ async def test_log_routes_only_dispatch_read_methods(dashboard, query, method, p
     payload = (await response.json())["result"]
     assert "data_base64" not in payload and "control_token" not in payload
     assert payload["data"].startswith("<script>")  # JSON preserves the content, the DOM uses textContent.
+
+
+async def test_job_text_pages_preserve_target_encoding_across_cursors(dashboard):
+    client, manager = dashboard
+    manager.config.target = lambda *_: {"encoding": "gbk"}
+    raw = "AB测试".encode("gbk")
+
+    async def log_page(method, params):
+        assert method == "job.logs"
+        start = params["offset"]
+        data = raw[start:start + params["limit"]]
+        end = start + len(data)
+        return {"offset": start, "next_offset": end, "eof": end == len(raw), "data": data.decode("gbk", "replace"),
+                "snapshot_size": len(raw), "data_base64": base64.b64encode(data).decode()}
+
+    manager.dispatch = log_page
+    route = "/ui/api/logs?kind=job&target=lab&job_id=job-1&text_page=1"
+    first = (await (await client.get(route + "&limit=3", headers=auth(client))).json())["result"]
+    assert first["data"] == "AB" and first["next_offset"] == 2
+    second = (await (await client.get(route + "&offset=2", headers=auth(client))).json())["result"]
+    assert second["data"] == "测试" and second["eof"]
+    assert "data_base64" not in first and "data_base64" not in second
 
 
 @pytest.mark.parametrize("query", [

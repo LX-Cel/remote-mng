@@ -15,9 +15,10 @@ import weakref
 from .errors import RemoteError, definite_rejection
 from .session_identity import caller_scope, request_actor, session_source
 from .workflow_definition import validate_definition
+from .workflow_diagnostics import observe_pending_receipts, step_diagnostic
 from .workflow_execution import StepExecutor, directory_identity, invalid, project_path
 from .workflow_files import local_environment_path
-from .workflow_package import read_project_script, script_workspace, workspace_path
+from .workflow_package import bound_workspace, read_project_script, script_workspace
 
 
 def _json(value):
@@ -40,7 +41,9 @@ def _retryable_index(run, definition):
         if failed is None and step["state"] == "succeeded":
             continue
         if failed is None and step["state"] == "failed" and step.get("resource", {}).get("request_id"):
-            if spec.get("produces") and step.get("evidence", {}).get("command_completed"):
+            proof = step.get("evidence", {})
+            if (spec.get("produces") or spec.get("artifact")) and (
+                    proof.get("command_completed") or proof.get("reason") == "artifact_not_created_or_updated"):
                 return None
             failed = index
         elif failed is None or step["state"] != "skipped" or step.get("resource") or step.get("reason") != "condition_unmet":
@@ -140,19 +143,55 @@ class WorkflowRunner:
                 (run["state"], run["updated_at"], _json(run), run["id"]),
             )
 
-    def get(self, run_id):
+    def _record(self, run_id):
         row = self.db.execute(
-            "SELECT record,json_extract(context,'$.definition') FROM workflow_runs WHERE id=?", (run_id,)
+            """SELECT r.record,r.context,l.revision
+               FROM workflow_runs r LEFT JOIN workflow_library l ON l.id=r.workflow_id WHERE r.id=?""", (run_id,)
         ).fetchone()
         if not row:
             raise _missing()
-        run, definition = json.loads(row[0]), json.loads(row[1])
+        return json.loads(row[0]), json.loads(row[1]), row[2]
+
+    def get(self, run_id):
+        run, context, current = self._record(run_id)
+        definition = context["definition"]
         index = _retryable_index(run, definition)
-        if index is not None and self._has_retry_inputs(run):
-            step = run["steps"][index]
-            run["retryable_step"] = {"id": step["id"], "label": step["label"],
-                                     "request_id": step["resource"]["request_id"]}
-        return {**run, "definition": definition}
+        if index is not None and run["revision"] == current and self._has_retry_inputs(run):
+            try:
+                self._check_retry_bindings(context)
+            except RemoteError as error:
+                run["retry_blocked_reason"] = error.message
+            else:
+                step = run["steps"][index]
+                run["retryable_step"] = {"id": step["id"], "label": step["label"],
+                                         "request_id": step["resource"]["request_id"]}
+        skipped = []
+        for number, (step, spec) in enumerate(zip(run["steps"], definition["steps"], strict=True), 1):
+            if step["state"] in {"failed", "unknown"} and "diagnostic" not in step:
+                step["diagnostic"] = self._diagnose(run, step, spec, number)
+            elif step["state"] == "skipped":
+                skipped.append({"id": step["id"], "label": step["label"], "step_number": number})
+            if step["state"] == "unknown":
+                observe_pending_receipts(self.manager, step["diagnostic"], step.get("resource") or {})
+        return {**run, "definition": definition, "current_revision": current,
+                "revision_changed": current is not None and current != run["revision"], "skipped_steps": skipped}
+
+    def _diagnose(self, run, step, spec, number):
+        from .redact import Redactor, target_secrets
+        diagnostic = step_diagnostic(run, step, spec, number, self.manager.store)
+        # Command text and bindings can contain known credentials as well as logs.
+        secrets = []
+        for key in run.get("target_bindings", {}):
+            try:
+                target = self.manager.config.target(run["bindings"][key])
+            except RemoteError:
+                continue
+            secrets.extend(target_secrets(target))
+        redactor = Redactor(secrets)
+        for field in ("location", "cwd", "source_location", "source_path", "destination_path", "reason", "command", "excerpt"):
+            if field in diagnostic:
+                diagnostic[field] = redactor.clean(diagnostic[field])
+        return diagnostic
 
     def _has_retry_inputs(self, run):
         # Older versions removed terminal run snapshots. A run with no frozen
@@ -162,13 +201,21 @@ class WorkflowRunner:
                 and all((directory / "artifacts" / ("step-" + step["id"])).is_file()
                         for step in run["steps"] if _has_snapshot(step)))
 
+    def _check_retry_bindings(self, context):
+        for role, device in context["devices"].items():
+            self.manager.target_check_binding(context["bindings"][role], device["target_generation"],
+                                             device["target_config_fingerprint"])
+        for role, identity in context["workspaces"].items():
+            if directory_identity(context["bindings"][role]) != identity:
+                raise invalid("原项目目录已被替换，请核对原运行的绑定。")
+
     def request_get(self, workflow_id, request_id):
         row = self.db.execute(
-            "SELECT record FROM workflow_runs WHERE workflow_id=? AND request_id=?", (workflow_id, request_id)
+            "SELECT id FROM workflow_runs WHERE workflow_id=? AND request_id=?", (workflow_id, request_id)
         ).fetchone()
         if not row:
             raise _missing()
-        return json.loads(row[0])
+        return self.get(row[0])
 
     def list(self, workflow_id=None, limit=100, offset=0):
         if type(limit) is not int or type(offset) is not int or not (1 <= limit <= 200 and offset >= 0):
@@ -177,16 +224,33 @@ class WorkflowRunner:
         args = () if workflow_id is None else (workflow_id,)
         fields = ("id", "workflow_id", "request_id", "revision", "name", "state", "created_at", "updated_at")
         total = self.db.execute("SELECT count(*) FROM workflow_runs" + where, args).fetchone()[0]
-        rows = self.db.execute(
-            "SELECT "
-            + ",".join(fields)
-            + " FROM workflow_runs"
-            + where
-            + " ORDER BY created_at DESC,id LIMIT ? OFFSET ?",
+        # Only the selected page is expanded. Full command output and raw histories
+        # stay in the run record until callers open the individual run.
+        query = ("SELECT " + ",".join(fields) + """, (
+                SELECT json_object('state',json_extract(s.value,'$.state'),'label',json_extract(s.value,'$.label'),
+                    'step_number',CAST(s.key AS INTEGER)+1,'location',json_extract(s.value,'$.diagnostic.location'),
+                    'reason',COALESCE(json_extract(s.value,'$.diagnostic.reason'),json_extract(s.value,'$.error.message')))
+                FROM json_each(r.record,'$.steps') s WHERE json_extract(s.value,'$.state') IN ('failed','unknown')
+                ORDER BY CASE json_extract(s.value,'$.state') WHEN 'unknown' THEN 0 ELSE 1 END,CAST(s.key AS INTEGER)
+                LIMIT 1) FROM workflow_runs r""" + where + " ORDER BY created_at DESC,id LIMIT ? OFFSET ?")
+        rows = self.db.execute(query,
             (*args, limit, offset),
         )
+        items = []
+        for row in rows:
+            item = dict(zip(fields, row[:-1], strict=True))
+            if row[-1]:
+                issue = json.loads(row[-1])
+                if issue["location"] is None or issue["reason"] is None:
+                    # Pre-diagnostic receipts have only the archived environment and evidence.
+                    run, context, _ = self._record(item["id"])
+                    number = issue["step_number"]
+                    diagnostic = self._diagnose(run, run["steps"][number - 1], context["definition"]["steps"][number - 1], number)
+                    issue.update(location=diagnostic["location"], reason=diagnostic["reason"])
+                item["issue"] = issue
+            items.append(item)
         return {
-            "runs": [dict(zip(fields, row)) for row in rows],
+            "runs": items,
             "total": total,
             "limit": limit,
             "offset": offset,
@@ -250,7 +314,7 @@ class WorkflowRunner:
             key = role["key"]
             value = bindings[key]
             if role["kind"] == "workspace":
-                root = workspace_path(value)
+                root = bound_workspace(role, value)
                 context["bindings"][key] = str(root)
                 context["workspaces"][key] = directory_identity(root)
             else:
@@ -258,7 +322,7 @@ class WorkflowRunner:
                 if generations is not None and generations.get(key) != identity["target_generation"]:
                     raise RemoteError("target_binding_changed", "此名称对应的设备已经变化，请重新绑定。")
                 context["devices"][key] = identity
-        for step in definition["steps"]:
+        for number, step in enumerate(definition["steps"], 1):
             if step["kind"] == "transfer" and "from_role" not in step and not all(
                 step.get(k) for k in ("workspace", "source", "destination")
             ):
@@ -266,7 +330,13 @@ class WorkflowRunner:
             if step["kind"] == "session" and "{{" in step["action"]:
                 raise invalid("前台会话输入须为已核对的固定单行命令。")
             if definition["version"] == 2:
-                self._check_channels(step, context)
+                try:
+                    self._check_channels(step, context)
+                except RemoteError as exc:
+                    raise RemoteError(exc.code, exc.message, {
+                        "step_id": step["id"], "step_number": number, "role": step["role"],
+                        "field": "role", "business_input": "not_sent", **exc.details,
+                    }) from exc
                 locations = [(step["role"], field) for field in ("cwd", "produces", "destination_dir")]
                 if "from_role" in step:
                     locations.append((step["from_role"], "source"))
@@ -277,10 +347,19 @@ class WorkflowRunner:
                         # The file itself may only come into existence during this workflow.
                         path = value.replace("*", "x").replace("?", "x") if field == "produces" else value
                         try:
-                            local_environment_path(Path(context["bindings"][role]), path)
+                            resolved = local_environment_path(Path(context["bindings"][role]), path)
+                            # Only independent starting steps can require a path to exist already.
+                            # A preceding command may generate a file or extract a working directory.
+                            if not step["needs"]:
+                                if field in {"cwd", "destination_dir"} and not resolved.is_dir():
+                                    raise invalid(f"{'工作目录' if field == 'cwd' else '接收目录'}不存在或不是目录：{resolved}")
+                                if field == "source" and not resolved.is_file():
+                                    raise invalid(f"找不到指定的源文件：{resolved}")
                         except RemoteError as exc:
-                            raise RemoteError(exc.code, f"「{step['label']}」{exc.message}",
-                                              {**(exc.details or {}), "step_id": step["id"], "role": role}) from exc
+                            raise RemoteError(exc.code, f"第 {number} 步「{step['label']}」{exc.message}", {
+                                **exc.details, "business_input": "not_sent", "step_id": step["id"],
+                                "step_number": number, "field": field, "role": role, "path": value,
+                            }) from exc
         return context
 
     def _check_channels(self, step, context):
@@ -300,7 +379,8 @@ class WorkflowRunner:
             if not endpoint["available"]:
                 raise RemoteError("workflow_file_channel_unavailable",
                                   f"「{step['label']}」需要设备 {bindings[key]} 的 SSH 文件通道。",
-                                  {"step_id": step["id"], "role": key, "reason": endpoint["reason"]})
+                                  {"step_id": step["id"], "role": key, "reason": endpoint["reason"],
+                                   "field": "from_role" if key == step.get("from_role") else "role"})
 
     def preflight(self, record):
         definition = record["definition"]
@@ -308,11 +388,13 @@ class WorkflowRunner:
         bindings = context["bindings"]
         steps = []
         for spec in definition["steps"]:
-            row = {key: spec[key] for key in ("id", "kind", "label", "cwd", "produces", "source",
-                                               "destination", "destination_dir") if key in spec}
+            row = {key: spec[key] for key in ("id", "kind", "label", "role", "action", "script", "command_mode",
+                                               "cwd", "produces", "artifact", "source", "destination",
+                                               "destination_dir") if key in spec}
             row["location"] = bindings.get(spec["role"])
             if spec["kind"] == "transfer":
                 row["source_location"] = bindings.get(spec.get("from_role") or spec.get("workspace"))
+                row["overwrite"] = spec.get("overwrite", False)
             steps.append(row)
         return {"id": record["id"], "revision": record["revision"], "steps": steps}
 
@@ -409,12 +491,10 @@ class WorkflowRunner:
         if run_id in self.active:
             current = self.active[run_id]
             return current if current.run["state"] in {"waiting", "running"} else None
-        run = self.get(run_id)
-        run.pop("definition")
+        run, context, _ = self._record(run_id)
         if run["state"] not in ("waiting", "running"):
             return None
-        raw = self.db.execute("SELECT context FROM workflow_runs WHERE id=?", (run_id,)).fetchone()[0]
-        return self._attach(run, json.loads(raw))
+        return self._attach(run, context)
 
     def _launch(self, run_id):
         task = self.drivers.get(run_id)
@@ -429,6 +509,8 @@ class WorkflowRunner:
             step = next((s for s in run["steps"] if s["id"] == step_id), {})
             if any(prior["resource"]["request_id"] == expected_request_id for prior in step.get("attempts", [])):
                 return run
+            if run["revision_changed"]:
+                raise RemoteError("workflow_conflict", "工作流或绑定已修改，请核对新版本和原运行。")
             retryable = run.pop("retryable_step", {})
             if retryable.get("id") != step_id or retryable.get("request_id") != expected_request_id:
                 raise RemoteError("workflow_not_retryable", "此步骤无法按这次失败记录继续，请查看原运行。")
@@ -441,14 +523,9 @@ class WorkflowRunner:
                 raise RemoteError("workflow_conflict", "工作流或绑定已修改，请核对新版本和原运行。")
             if self.closing or self.manager.closing or self.manager.maintenance:
                 raise RemoteError("update_in_progress", "管理器正在退出或更新。")
-            run.pop("definition")
-            context = json.loads(self.db.execute("SELECT context FROM workflow_runs WHERE id=?", (run_id,)).fetchone()[0])
-            for role, device in context["devices"].items():
-                self.manager.target_check_binding(context["bindings"][role], device["target_generation"],
-                                                 device["target_config_fingerprint"])
-            for role, identity in context["workspaces"].items():
-                if directory_identity(context["bindings"][role]) != identity:
-                    raise invalid("原项目目录已被替换，请核对原运行的绑定。")
+            run, context, _ = self._record(run_id)
+            step = next(s for s in run["steps"] if s["id"] == step_id)
+            self._check_retry_bindings(context)
             index = run["steps"].index(step)
             attempts = step.pop("attempts", [])
             attempts.append(dict(step))
@@ -530,7 +607,7 @@ class WorkflowRunner:
         except RemoteError as exc:
             error = executor.redact_error(spec, exc)
             for field in ("session_id", "operation_id", "job_id"):
-                if error["details"].get(field):
+                if error["details"].get(field) and exc.code != "request_conflict":
                     step["resource"][field] = error["details"][field]
             rejected = definite_rejection(error) or exc.code in {"test_managed_target", "test_resource_busy"}
             state = "failed" if rejected else "unknown"
@@ -546,6 +623,9 @@ class WorkflowRunner:
                 "error": {"code": "workflow_result_unknown", "message": "无法确认步骤结果，请查阅原资源。"},
             }
         step.update(result)
+        if step["state"] in {"failed", "unknown"}:
+            number = executor.run["steps"].index(step) + 1
+            step["diagnostic"] = self._diagnose(executor.run, step, spec, number)
         if step["state"] != "waiting":
             step["finished_at"] = time.time()
         self._save(executor.run)

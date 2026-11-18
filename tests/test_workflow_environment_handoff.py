@@ -125,6 +125,40 @@ def test_cross_device_file_requires_transfer_even_when_both_devices_have_the_pat
         validate_definition(doc)
 
 
+async def test_preflight_shows_command_and_overwrite_and_only_checks_current_inputs(manager, tmp_path):  # noqa: F811
+    workflow = definition(
+        step("build", "local", "echo first\necho second", cwd="out", produces="*.pkg", command_mode="checked"),
+        step("send", "transfer", role="other", from_role="project", source="{{steps.build.output}}",
+             destination_dir="incoming", needs=["build"], overwrite=True),
+        roles=[WORK, {"key": "other", "label": "接收项目", "kind": "workspace"}])
+    workflow["version"] = 2
+    call = manager.dispatch
+    saved = await call("workflow.save", {"definition": workflow})
+    bound = await call("workflow.bind", {"id": saved["id"], "revision": saved["revision"],
+                                        "bindings": {"project": str(tmp_path), "other": str(tmp_path)}})
+    args = {"id": saved["id"], "revision": bound["revision"]}
+    with pytest.raises(RemoteError) as missing:
+        await call("workflow.preflight", args)
+    assert str(tmp_path / "out") in missing.value.message
+    assert missing.value.details["field"] == "cwd" and missing.value.details["step_id"] == "build"
+    (tmp_path / "out").mkdir()
+    preview = await call("workflow.preflight", args)
+    assert preview["steps"][0]["action"] == "echo first\necho second"
+    assert preview["steps"][0]["command_mode"] == "checked"
+    assert preview["steps"][1]["overwrite"] and not (tmp_path / "incoming").exists()
+    assert (await call("workflow.runs", {"id": saved["id"]}))["total"] == 0
+
+
+def test_literal_transfer_pattern_points_back_to_the_input_and_the_producing_step():
+    doc = definition(step("build", "local", "echo compiling"),
+                     step("ship", "transfer", role="project", from_role="project", source="ctp-*.tgz",
+                          destination_dir=".", needs=["build"]), roles=[WORK])
+    doc["version"] = 2
+    with pytest.raises(RemoteError, match="前面步骤生成的文件") as invalid:
+        validate_definition(doc)
+    assert invalid.value.details == {"step_id": "ship", "step_number": 2, "field": "source"}
+
+
 @pytest.mark.parametrize("mode", ["choose-after-restart", "upgrade-while-waiting", "choice-journaled"])
 async def test_restart_while_choosing_a_build(tmp_path, monkeypatch, mode):
     home, project = tmp_path / "state", tmp_path / "project"

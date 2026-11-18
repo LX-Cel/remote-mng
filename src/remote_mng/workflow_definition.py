@@ -30,8 +30,10 @@ EXTRA = {
 }
 
 
-def invalid(message):
-    raise RemoteError("invalid_workflow", message)
+def invalid(message, field=None, **details):
+    if field:
+        details["field"] = field
+    raise RemoteError("invalid_workflow", message, details)
 
 
 def text(value, limit, *, empty=False):
@@ -44,15 +46,15 @@ def identifier(value):
             and value not in {"constructor", "prototype"})
 
 
-def relative_file(value):
+def relative_file(value, *, field=None):
     """Check a round-trippable POSIX relative file path on all supported hosts."""
     if not text(value, 360) or len(value.split("/")) > 64:
-        invalid("脚本或产物需要项目内的相对路径。")
+        invalid("脚本或产物需要项目内的相对路径。", field)
     for part in value.split("/"):
         if (not part or part in {".", ".."} or part.endswith((" ", "."))
                 or re.search(r'[<>:"\\|?*\x00-\x1f]', part)
                 or windows_reserved_name(part)):
-            invalid("请使用可在 Windows 和 Linux 使用的项目相对路径。")
+            invalid("请使用可在 Windows 和 Linux 使用的项目相对路径。", field)
     return value
 
 
@@ -74,14 +76,16 @@ def _unique_paths(paths):
             invalid("所需文件和目录的名称发生冲突。")
 
 
-def _environment_path(value, role_kind, *, pattern=False, directory=False):
+def _environment_path(value, role_kind, field):
+    pattern = field == "produces"
+    directory = field in {"cwd", "destination_dir"}
     if (not text(value, 4096) or any(ord(c) < 32 for c in value)
             or "{{" in value or "}}" in value):
-        invalid("请填写所选环境中的文件或目录路径。")
+        invalid("请填写所选环境中的文件或目录路径。", field)
     if role_kind == "device":
         path = PurePosixPath(value)
         if not path.is_absolute():
-            invalid("请填写所选设备上的绝对路径，例如 /opt。")
+            invalid("请填写所选设备上的绝对路径，例如 /opt。", field)
     else:
         # Definitions may be authored or imported from another OS. Resolve on
         # the bound manager only when running.
@@ -89,12 +93,16 @@ def _environment_path(value, role_kind, *, pattern=False, directory=False):
         if isinstance(path, PureWindowsPath) and (
             ((path.drive or path.root) and not path.is_absolute()) or value.startswith(("\\\\?\\", "\\\\.\\"))
         ):
-            invalid("请填写完整的本机绝对路径或项目相对路径。")
+            invalid("请填写完整的本机绝对路径或项目相对路径。", field)
     if ".." in path.parts or (not directory and (not path.name or value.endswith(("/", "\\")))):
-        invalid("请填写确定的路径，文件路径须包含文件名。")
+        invalid("请填写确定的路径，文件路径须包含文件名。", field)
     literal = str(path.parent) if pattern else str(path)
     if any(c in literal for c in "*?") or ("**" in path.name and pattern):
-        invalid("匹配多个文件时，仅文件名支持 * 或 ?。")
+        if field == "source":
+            invalid("指定已有文件时请填写完整文件名。要用 * 或 ? 匹配本次产物，请选择前面步骤生成的文件。", field)
+        if directory:
+            invalid("目录需要具体路径，不能包含 * 或 ?。", field)
+        invalid("产物匹配式只允许在文件名中使用 * 或 ?，不支持 **。", field)
 
 
 def _step(step, roles, requires, version):
@@ -115,69 +123,73 @@ def _step(step, roles, requires, version):
     if "command_mode" in step and (step["command_mode"] != "checked" or script is not None):
         invalid("逐行检查只适用于直接填写的普通命令。")
     if not text(action, 9600, empty=True):
-        invalid("动作或命令需要 UTF-8 文本。")
+        invalid("动作或命令需要 UTF-8 文本。", "action")
     if script is not None:
         if not isinstance(script, str) or script not in requires or action.strip():
-            invalid("选择脚本时请引用已声明的文件，并留空命令。")
+            invalid("选择脚本时请引用已声明的文件，并留空命令。", "script")
+        relative_file(script, field="script")
     elif not action.strip() and kind not in {"transfer", "confirm", "report"}:
-        invalid("请为步骤填写命令或选择脚本。")
+        invalid("请为步骤填写命令或选择脚本。", "action")
     if "workspace" in step and (not isinstance(step["workspace"], str)
                                 or roles.get(step["workspace"]) != "workspace"):
-        invalid("步骤的项目目录引用无效。")
+        invalid("步骤的项目目录引用无效。", "workspace")
     expected = {"local": "workspace", "remote": "device", "job": "device",
                 "session": "device", "transfer": "device"}.get(kind)
     role = step["role"]
     if (not isinstance(role, str) or (role and role not in roles)
             or (expected and not relay and roles.get(role) != expected) or (relay and role not in roles)):
-        invalid("步骤需要绑定匹配的设备或项目目录。")
+        invalid("步骤需要绑定匹配的设备或项目目录。", "role")
     needs = step["needs"]
     if (not isinstance(needs, list) or len(needs) > 96 or not all(identifier(k) for k in needs)
             or len(set(needs)) != len(needs)):
-        invalid("步骤前置依赖需要唯一有效的编号。")
+        invalid("步骤前置依赖需要唯一有效的编号。", "needs")
     if step["when"] not in ("success", "settled", "failure") or (not needs and step["when"] == "failure"):
-        invalid("步骤执行条件与前置依赖不匹配。")
+        invalid("步骤执行条件与前置依赖不匹配。", "when")
     if "timeout" in step and (type(step["timeout"]) is not int or not 1 <= step["timeout"] <= 86400):
-        invalid("超时需为 1 至 86400 之间的整秒数。")
+        invalid("超时需为 1 至 86400 之间的整秒数。", "timeout")
     if "artifact" in step:
-        relative_file(step["artifact"])
+        relative_file(step["artifact"], field="artifact")
     if "produces" in step:
         if "artifact" in step:
-            invalid("请只指定一次本步生成的文件。")
-        _environment_path(step["produces"], roles[role], pattern=True)
+            invalid("请只指定一次本步生成的文件。", "produces")
+        _environment_path(step["produces"], roles[role], "produces")
     if "cwd" in step:
         cwd = step["cwd"]
         if version == 2 and kind in {"local", "remote"}:
-            _environment_path(cwd, roles[role], directory=True)
+            _environment_path(cwd, roles[role], "cwd")
         elif kind == "local":
             if cwd != ".":
-                relative_file(cwd)
+                relative_file(cwd, field="cwd")
         elif not text(cwd, 4096) or not cwd.startswith("/") or any(c in cwd for c in "\r\n"):
-            invalid("远端工作目录需为绝对路径。")
+            invalid("远端工作目录需为绝对路径。", "cwd")
     if relay:
         if action.strip():
             invalid("传文件步骤只接收来源和目的地；要执行命令请另加一步。")
         if "overwrite" in step and type(step["overwrite"]) is not bool:
             invalid("是否覆盖同名文件须为布尔值。")
         origin = step.get("from_role")
-        if not isinstance(origin, str) or origin not in roles or not text(step.get("source"), 4096):
-            invalid("请选择文件的来源环境、源文件和接收目录。")
+        if not isinstance(origin, str) or origin not in roles:
+            invalid("请选择文件的来源环境。", "from_role")
+        if not text(step.get("source"), 4096):
+            invalid("请选择要传输的源文件。", "source")
         if not REFERENCE.fullmatch(step["source"]):
-            _environment_path(step["source"], roles[origin])
-        _environment_path(step.get("destination_dir"), roles[role], directory=True)
+            _environment_path(step["source"], roles[origin], "source")
+        _environment_path(step.get("destination_dir"), roles[role], "destination_dir")
     elif kind == "transfer" and any(field in step for field in ("source", "destination", "workspace")):
         if not all(text(step.get(k), 4096) for k in ("source", "destination", "workspace")):
             invalid("上传步骤需指定项目目录、来源和目标路径。")
         if not REFERENCE.fullmatch(step["source"]):
-            relative_file(step["source"])
+            relative_file(step["source"], field="source")
         if not step["destination"].startswith("/") or any(c in step["destination"] for c in "\r\n"):
-            invalid("上传到设备的文件路径必须是绝对路径。")
+            invalid("上传到设备的文件路径必须是绝对路径。", "destination")
     if kind == "session":
         if not text(step.get("expect"), 2048) or any(c in action for c in "\r\n"):
-            invalid("终端步骤需提供单行输入和最多 2048 字符的期望输出。")
+            invalid("终端步骤需提供单行输入和最多 2048 字符的期望输出。",
+                    "action" if any(c in action for c in "\r\n") else "expect")
         if step.get("timeout", 60) > 60:
-            invalid("终端步骤等待期望输出的时长最多为 60 秒。")
+            invalid("终端步骤等待期望输出的时长最多为 60 秒。", "timeout")
         if "session_from" in step and not identifier(step["session_from"]):
-            invalid("会话来源需要上游终端步骤编号。")
+            invalid("会话来源需要上游终端步骤编号。", "session_from")
 
 
 def _check_session_order(steps, ancestors):
@@ -217,13 +229,19 @@ def validate_definition(doc):
                 or not text(role["label"], 100)):
             invalid("绑定位置的编号、名称或类型不正确。")
         roles[key] = role["kind"]
-    _unique_paths(doc["requires"])
     steps = {}
-    for step in doc["steps"]:
-        _step(step, roles, doc["requires"], doc["version"])
+    for number, step in enumerate(doc["steps"], 1):
+        try:
+            _step(step, roles, doc["requires"], doc["version"])
+        except RemoteError as exc:
+            details = {**exc.details, "step_number": number}
+            if isinstance(step, dict) and identifier(step.get("id")):
+                details["step_id"] = step["id"]
+            raise RemoteError(exc.code, f"第 {number} 步：{exc.message}", details) from exc
         if step["id"] in steps:
             invalid("步骤编号不能重复。")
         steps[step["id"]] = step
+    _unique_paths(doc["requires"])
     ancestors = {}
     visiting = set()
 
@@ -239,7 +257,7 @@ def validate_definition(doc):
             ancestors[key] = result
         return ancestors[key]
 
-    for key, step in steps.items():
+    for number, (key, step) in enumerate(steps.items(), 1):
         parents = visit(key)
         if "session_from" in step:
             source = step["session_from"]
@@ -254,7 +272,8 @@ def validate_definition(doc):
                     if (not previous or parts[0] != "steps" or parts[2] != "output" or parts[1] not in parents
                             or previous["role"] != step["from_role"]
                             or not (previous.get("produces") or previous.get("artifact") or previous["kind"] == "transfer")):
-                        invalid("传输来源必须是同一来源环境中，上游步骤实际生成或收到的文件。")
+                        invalid("传输来源必须是同一来源环境中，上游步骤实际生成或收到的文件。",
+                                field, step_id=key, step_number=number)
                 if len(parts) == 2 and parts[0] == "roles" and parts[1] in roles:
                     continue
                 if len(parts) == 3 and parts[0] == "steps" and parts[1] in parents and parts[2] == "output":
@@ -262,11 +281,12 @@ def validate_definition(doc):
                     if (doc["version"] == 2 and field == "action" and step["kind"] in {"local", "remote", "job"}
                             and (previous.get("produces") or previous.get("artifact") or previous["kind"] == "transfer")
                             and previous["role"] != step["role"]):
-                        invalid(f"步骤 {key} 使用的文件在另一个环境。请先传文件，再引用接收后的文件。")
+                        invalid(f"第 {number} 步使用的文件在另一个环境。请先传文件，再引用接收后的文件。",
+                                field, step_id=key, step_number=number)
                     continue
-                invalid(f"步骤 {key} 引用了不存在的绑定位置或上游输出。")
+                invalid(f"第 {number} 步引用了不存在的绑定位置或上游输出。", field, step_id=key, step_number=number)
             if "{{" in REFERENCE.sub("", value):
-                invalid(f"步骤 {key} 的引用未闭合。")
+                invalid(f"第 {number} 步的引用未闭合。", field, step_id=key, step_number=number)
     _check_session_order(steps, ancestors)
     try:
         size = len(encode_json(doc))

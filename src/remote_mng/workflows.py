@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-from functools import cached_property
 
 from .errors import RemoteError
 
@@ -31,15 +30,12 @@ FIELDS = {
 class Workflows:
     def __init__(self, manager):
         from .workflow_runner import WorkflowRunner
+        from .workflow_library import WorkflowLibrary
         self.manager = manager
         # Activity discovery can be the first request after a restart. Reconcile
         # interrupted runs before serving any read-only view of their state.
+        self.library = WorkflowLibrary(manager.config.home)
         self.runner = WorkflowRunner(manager)
-
-    @cached_property
-    def library(self):
-        from .workflow_library import WorkflowLibrary
-        return WorkflowLibrary(self.manager.config.home)
 
     def update_blockers(self):
         return self.runner.update_blockers()

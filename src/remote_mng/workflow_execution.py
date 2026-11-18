@@ -7,6 +7,7 @@ import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -25,6 +26,9 @@ from .update_ownership import process_stamp
 from .transports import local_transfer_path
 from .workflow_package import open_project_file
 from .workflow_files import WorkflowFiles, local_environment_path
+from .workflow_diagnostics import command_logs
+from .session_identity import request_actor
+from .start_requests import parameters_hash
 
 
 _REFERENCE = re.compile(r"\{\{\s*(roles\.([\w-]+)|steps\.([\w-]+)\.output)\s*\}\}")
@@ -34,11 +38,13 @@ _ARGUMENT = re.compile(
     r"(?:\"\{\{[^{}]+\}\}\"|'\{\{[^{}]+\}\}'|\{\{[^{}]+\}\}|"
     r"[a-zA-Z0-9_./:@%+=,-]+|'[^'\\`\r\n]*'|\"[^\"\\$`\r\n]*\")(?=\s|$)"
 )
-_CAPTURE_BYTES = 4096
 
 
-def invalid(message):
-    return RemoteError("invalid_workflow_step", message, {"business_input": "not_sent"})
+def invalid(message, *, field=None):
+    details = {"business_input": "not_sent"}
+    if field:
+        details["field"] = field
+    return RemoteError("invalid_workflow_step", message, details)
 
 
 def project_path(root, relative):
@@ -96,11 +102,12 @@ def _result(state="succeeded", output="", **evidence):
     return {"state": state, "output": output, "evidence": evidence}
 
 
-def _checked_command(lines, powershell, env):
+def _checked_command(lines, powershell, env, marker):
     """Require every command to be reached, preserving shell state and the final exit code."""
     if powershell:
         env["RMG_WORKFLOW_COMMAND_LINES"] = "\n".join(lines)
         return """$rmgLineNumber=0; $rmgComplete=$false; $rmgExitCode=1
+$rmgReceiptPath=$env:RMG_WORKFLOW_LINE_RECEIPT
 try {
     $rmgLines=@($env:RMG_WORKFLOW_COMMAND_LINES -split "\\n")
     foreach ($rmgLine in $rmgLines) {
@@ -120,6 +127,13 @@ try {
     $rmgComplete=$false
     [Console]::Error.WriteLine($_.Exception.Message)
 } finally {
+    try {
+        $rmgReceipt=[IO.File]::Open($rmgReceiptPath, 'CreateNew', 'Write', 'None')
+        try {
+            $rmgBytes=[Text.Encoding]::ASCII.GetBytes([string]$rmgLineNumber)
+            $rmgReceipt.Write($rmgBytes, 0, $rmgBytes.Length)
+        } finally { $rmgReceipt.Dispose() }
+    } catch { }
     if (-not $rmgComplete) {
         [Console]::Error.WriteLine("Command line $rmgLineNumber failed or stopped early.")
         exit $rmgExitCode
@@ -132,10 +146,9 @@ try {
 _rmg_complete=$(
     {{
         _rmg_n=0
-        trap '_rmg_rc=$?; if [ "$_rmg_rc" -ne 0 ]; then printf "Command line %s failed (exit %s).\\n" "$_rmg_n" "$_rmg_rc" >&2; fi' 0
         for _rmg_line in {entries}; do
             _rmg_n=$((_rmg_n+1))
-            if [ "$_rmg_n" -eq {len(lines)} ]; then printf done >&4; fi
+            printf ' %s' "$_rmg_n" >&4
             eval "$_rmg_line" 3>&- 4>&-
             _rmg_rc=$?
             [ "$_rmg_rc" -eq 0 ] || exit "$_rmg_rc"
@@ -143,8 +156,12 @@ _rmg_complete=$(
     }} 4>&1 >&3
 )
 _rmg_rc=$?
-[ "$_rmg_rc" -eq 0 ] || exit "$_rmg_rc"
-[ "$_rmg_complete" = done ] || {{ printf 'Command block stopped early.\\n' >&2; exit 1; }}
+_rmg_last=${{_rmg_complete##* }}
+if [ "$_rmg_last" != "{len(lines)}" ] && [ "$_rmg_rc" -eq 0 ]; then _rmg_rc=1; fi
+if [ "$_rmg_rc" -ne 0 ]; then
+    printf '\\nCommand line %s failed (exit %s). [rmg:{marker}]\\n' "$_rmg_last" "$_rmg_rc" >&2
+fi
+exit "$_rmg_rc"
 ) 3>&1"""
 
 
@@ -254,14 +271,14 @@ class StepExecutor:
                 return Redactor(target_secrets(target)).structured(exc.as_dict())
         return exc.as_dict()
 
-    def _command(self, spec, powershell=False):
+    def _command(self, spec, powershell=False, marker=None):
         # Values received from devices never become executable shell text.
         env = {}
 
         text = spec["action"]
         if spec.get("command_mode") == "checked":
             lines = [self._command_line(line, env, powershell) for line in text.rstrip().replace("\r\n", "\n").split("\n")]
-            return _checked_command(lines, powershell, env), env
+            return _checked_command(lines, powershell, env, marker), env
         return self._command_line(text, env, powershell), env
 
     def _command_line(self, text, env, powershell):
@@ -293,6 +310,14 @@ class StepExecutor:
     def _mark(self, record, **resource):
         record.setdefault("resource", {}).update(resource)
         self.checkpoint()
+
+    def remember_start(self, record, role, purpose, kind, request, params, **fields):
+        requests = record["resource"].get("original_requests", {})
+        intent = {"kind": kind, "request_id": request, "target": self._target(role),
+                  "target_generation": self.context["devices"][role]["target_generation"],
+                  "owner": request_actor(), "start_parameters_hash": parameters_hash(params), **fields}
+        self._mark(record, original_requests={**requests, purpose: intent})
+        return intent
 
     def blocked_reason(self):
         if self.run.get("stop_requested"):
@@ -347,30 +372,28 @@ class StepExecutor:
         return await self.files.select_file(spec, record, path)
 
     async def _device_command(self, spec, record, target):
+        marker = secrets.token_hex(12) if spec.get("command_mode") == "checked" else None
         if spec.get("script"):
             command = self._script(spec["script"]).read_text(encoding="utf-8-sig")
             env = {}
         else:
-            command, env = self._command(spec)
+            command, env = self._command(spec, marker=marker)
         cwd = self._text(spec["cwd"]) if spec.get("cwd") else None
+        if cwd:
+            self._mark(record, cwd=cwd)
         timeout = spec.get("timeout", 60)
         if spec["kind"] == "job":
             return await self._job(spec, record, target, command, env, cwd, timeout)
+        self.remember_start(record, spec["role"], "command", "exec", record["resource"]["request_id"], [command, cwd, env, timeout])
         op = await self.manager.exec_start(
             target, command, cwd=cwd, env=env, timeout=timeout, request_id=record["resource"]["request_id"]
         )
         done = await self._operation(record, op)
-        size = self.manager.store.size(done["id"])
-        log = self.manager.store.read(done["id"], offset=max(0, size - _CAPTURE_BYTES), limit=_CAPTURE_BYTES)
-        err_size = self.manager.store.size(done["id"], "stderr")
-        stderr = self.manager.store.read(
-            done["id"], "stderr", max(0, err_size - _CAPTURE_BYTES), _CAPTURE_BYTES
-        )
+        output, evidence = command_logs(self.manager.store, done["id"], failed=done["state"] != "succeeded", marker=marker)
         return _result(
             done["state"],
-            log["data"].rstrip("\r\n"),
-            output_truncated=size > _CAPTURE_BYTES or log["gap"],
-            stderr=stderr["data"],
+            output,
+            **evidence,
             exit_code=done.get("result", {}).get("exit_code"),
             error=done.get("error"),
         )
@@ -385,20 +408,27 @@ class StepExecutor:
     async def _local(self, spec, record, workspace):
         cwd = (local_environment_path(workspace, spec.get("cwd") or ".")
                if self.context["definition"]["version"] >= 2 else project_path(workspace, spec.get("cwd") or "."))
+        self._mark(record, cwd=str(cwd))
         if not cwd.is_dir():
-            raise invalid("本地步骤的工作目录不存在。")
+            raise invalid(f"本地步骤的工作目录不存在：{cwd}", field="cwd")
         artifact = project_path(workspace, spec["artifact"]) if spec.get("artifact") else None
         previous = _file_stamp(artifact.lstat()) if artifact and artifact.exists() else None
         use_ps = os.name == "nt"
         env = external_environment()
+        checked = spec.get("command_mode") == "checked"
+        marker = secrets.token_hex(12) if checked else None
+        line_file = self.directory / ("line-" + record["resource"]["request_id"])
         if spec.get("script"):
             argv = _interpreter(self._script(spec["script"]))
             if spec["script"].lower().endswith(".py"):
                 env.pop("PYTHONSAFEPATH", None)  # Allow explicit script siblings to be imported.
         else:
-            command, values = self._command(spec, use_ps)
+            command, values = self._command(spec, use_ps, marker)
             env.update(values)
             if use_ps:
+                if checked:
+                    self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    env["RMG_WORKFLOW_LINE_RECEIPT"] = str(line_file)
                 shell = shutil.which("pwsh") or shutil.which("powershell")
                 if not shell:
                     raise invalid("找不到本机 PowerShell 解释器。")
@@ -419,9 +449,9 @@ class StepExecutor:
              "request_id": rid, "created_by": self.run.get("continued_by") or self.run.get("created_by")}
         )
         self._mark(record, operation_id=rid)
-        secrets = []
+        credentials = []
         for role in self.context["devices"]:
-            secrets.extend(target_secrets(self.manager.config.target(self.context["bindings"][role])))
+            credentials.extend(target_secrets(self.manager.config.target(self.context["bindings"][role])))
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv,
@@ -442,7 +472,7 @@ class StepExecutor:
             from codecs import getincrementaldecoder
 
             decoder = getincrementaldecoder("utf-8")(errors="replace")
-            redactor = Redactor(secrets)
+            redactor = Redactor(credentials)
             while chunk := await reader.read(32768):
                 self.manager.store.append(rid, redactor.feed(decoder.decode(chunk)), stream)
             self.manager.store.append(rid, redactor.feed(decoder.decode(b"", final=True), final=True), stream)
@@ -469,21 +499,19 @@ class StepExecutor:
             raise
         state = "succeeded" if proc.returncode == 0 else "failed"
         self.manager.store.update(rid, state=state, result={"exit_code": proc.returncode})
-        size = self.manager.store.size(rid)
-        err_size = self.manager.store.size(rid, "stderr")
-        stdout = self.manager.store.read(rid, offset=max(0, size - _CAPTURE_BYTES), limit=_CAPTURE_BYTES)
-        output = stdout["data"].rstrip("\r\n")
-        stderr = self.manager.store.read(rid, "stderr", max(0, err_size - _CAPTURE_BYTES), _CAPTURE_BYTES)[
-            "data"
-        ]
-        evidence = {
-            "exit_code": proc.returncode,
-            "stderr": stderr,
-            "output_truncated": size > _CAPTURE_BYTES or stdout["gap"],
-        }
+        output, evidence = command_logs(self.manager.store, rid, failed=state == "failed", marker=marker)
+        evidence["exit_code"] = proc.returncode
+        if checked and use_ps and state == "failed":
+            try:
+                with open_project_file(line_file) as stream:
+                    value = stream.read(8)
+                if value.isdigit():
+                    evidence["failed_line"] = int(value)
+            except (OSError, RemoteError):
+                pass  # A missing line receipt does not change the command result.
         if artifact and state == "succeeded":
             if not artifact.is_file() or previous == _file_stamp(artifact.lstat()):
-                return _result("failed", reason="artifact_not_created_or_updated", **evidence)
+                return _result("failed", reason="artifact_not_created_or_updated", command_completed=True, **evidence)
             frozen = self.directory / "artifacts" / ("step-" + spec["id"])
             evidence.update(await asyncio.to_thread(snapshot_file, artifact, frozen))
             evidence.update(artifact=spec["artifact"], workspace=spec["role"], output_truncated=False)
@@ -494,6 +522,7 @@ class StepExecutor:
         workspace = self._workspace(spec["workspace"])
         source = self._text(spec["source"])
         dest = self._text(spec["destination"])
+        self._mark(record, source_location=str(workspace), source_path=source, destination_path=dest)
         if (
             not dest.startswith("/")
             or ".." in PurePosixPath(dest).parts
@@ -516,6 +545,8 @@ class StepExecutor:
             expected = self.context["scripts"][spec["source"]]
         else:
             source_path = project_path(workspace, source)
+            if not source_path.is_file():
+                raise invalid(f"找不到要传输的源文件：{source_path}", field="source")
             expected = None
         staged = self.directory / "uploads" / record["resource"]["request_id"]
         try:
@@ -529,6 +560,9 @@ class StepExecutor:
         if expected and receipt["sha256"] != expected:
             raise invalid("本次文件快照已变化，请核对产物或脚本。")
         self._target(spec["role"])
+        self.remember_start(record, spec["role"], "upload", "transfer", record["resource"]["request_id"],
+                            [str(staged), dest, "upload", "sftp", False, False, 1, None, False, None],
+                            local_path=str(staged), remote_path=dest, direction="upload")
         op = await self.manager.transfer_start(
             target, str(staged), dest, request_id=record["resource"]["request_id"]
         )
@@ -589,6 +623,7 @@ class StepExecutor:
         else:
             open_request = record["resource"]["request_id"] + "-open"
             self._mark(record, open_request_id=open_request)
+            self.remember_start(record, spec["role"], "session", "session", open_request, [None, None, "agent", None])
             opened = await self.manager.session_open(target, request_id=open_request)
             sid = opened["id"]
             self.tokens[sid] = opened["control_token"]

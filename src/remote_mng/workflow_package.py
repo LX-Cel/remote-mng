@@ -138,6 +138,16 @@ def workspace_path(value):
         _error("无法访问绑定的项目目录。")
 
 
+def bound_workspace(role, value):
+    try:
+        return workspace_path(value)
+    except RemoteError as exc:
+        path = value if isinstance(value, str) and len(value) <= 4096 else ""
+        raise RemoteError(exc.code, f"项目「{role['label']}」{exc.message}" + (f" 位置：{path}" if path else ""),
+                          {**exc.details, "field": "workspace", "role": role["key"], "path": path,
+                           "business_input": "not_sent"}) from exc
+
+
 def _windows_handle_path(fd):
     import ctypes
     from ctypes import wintypes

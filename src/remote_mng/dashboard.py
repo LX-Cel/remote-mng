@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import codecs
 import hmac
 import inspect
 import json
@@ -157,7 +159,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
 
     assets = {name: "application/javascript" for name in (
         "app.js", "settings-draft.js", "console.js", "terminal-text.js", "testing.js", "workflows.js",
-        "workflow-editor.js", "workflow-places.js", "workflow-editor-checklist.js", "files.js", "monitor.js", "environment.js",
+        "workflow-editor.js", "workflow-log.js", "workflow-places.js", "workflow-editor-checklist.js", "files.js", "monitor.js", "environment.js",
         "inspections.js", "device-list.js", "device-activities.js",
     )}
     assets.update({"index.html": "text/html", "style.css": "text/css", "workflow-checklist.css": "text/css"})
@@ -377,7 +379,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
 
     async def logs(request):
         query = request.query
-        if set(query) - {"kind", "id", "target", "job_id", "generation", "offset", "limit", "stream"}:
+        if set(query) - {"kind", "id", "target", "job_id", "generation", "offset", "limit", "stream", "text_page"}:
             raise RemoteError("invalid_params", "Unsupported log query parameter")
         stream = query.get("stream", "stdout")
         if stream not in ("stdout", "stderr"):
@@ -385,6 +387,8 @@ def install_dashboard(app, manager, ui_token, status_provider):
         params = {"offset": _number(query, "offset", 0, 0, 2**53 - 1),
                   "limit": _number(query, "limit", 32768, 1, 262144)}
         kind = query.get("kind")
+        if "text_page" in query and (kind != "job" or query["text_page"] != "1"):
+            raise RemoteError("invalid_params", "Text pages are available for job logs")
         if kind == "operation":
             method = "operation.logs"
             params.update(id=_name(query.get("id")), stream=stream)
@@ -400,7 +404,18 @@ def install_dashboard(app, manager, ui_token, status_provider):
             params.update(target=_name(query.get("target")), job_id=_name(query.get("job_id")), stream=stream)
         else:
             raise RemoteError("invalid_kind", "Select operation, session or job logs")
-        return result(await manager.dispatch(method, params))
+        encoding = manager.config.target(params["target"], "job").get("encoding", "utf-8") if query.get("text_page") else None
+        record = await manager.dispatch(method, params)
+        if encoding and not record.get("eof") and record.get("data_base64"):
+            # job.logs has already masked known credentials. The UI receives text only.
+            # Leave a partial multibyte character for the next cursor, as operation.logs does.
+            decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
+            data = base64.b64decode(record["data_base64"], validate=True)
+            text = decoder.decode(data, final=False)
+            tail, _ = decoder.getstate()
+            if tail and len(tail) < len(data):
+                record = {**record, "data": text, "next_offset": record["next_offset"] - len(tail)}
+        return result(record)
 
     app.router.add_get("/ui/", static)
     app.router.add_get("/ui/{asset}", static)

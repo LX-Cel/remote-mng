@@ -13,8 +13,8 @@ import uuid
 from .errors import RemoteError
 from .workflow_definition import validate_definition, windows_reserved_name
 from .workflow_package import (
-    MAX_SCRIPTS, decode_package, package_bytes, read_project_script, script_info, script_workspace,
-    sha256, workspace_path,
+    MAX_SCRIPTS, bound_workspace, decode_package, package_bytes, read_project_script, script_info, script_workspace,
+    sha256,
 )
 
 
@@ -169,21 +169,21 @@ class WorkflowLibrary:
         def update(db):
             row = self._read(db, id)
             self._revision(row, revision)
-            roles = {item["key"]: item["kind"] for item in json.loads(row["definition"])["roles"]}
+            roles = {item["key"]: item for item in json.loads(row["definition"])["roles"]}
             if not bindings.keys() <= roles.keys():
                 raise RemoteError("invalid_workflow_binding", "绑定位置不在工作流定义中。")
             checked = {}
             for key, value in bindings.items():
                 if value == "":
                     continue
-                if roles[key] == "workspace":
-                    checked[key] = str(workspace_path(value))
+                if roles[key]["kind"] == "workspace":
+                    checked[key] = str(bound_workspace(roles[key], value))
                 elif isinstance(value, str) and re.fullmatch(r"[\w.-]{1,80}", value):
                     checked[key] = value
                 else:
                     raise RemoteError("invalid_workflow_binding", "设备位置需要本机已配置的设备别名。")
             generations = target_generations or {}
-            if not all(k in checked and roles[k] == "device" and isinstance(v, (str, int))
+            if not all(k in checked and roles[k]["kind"] == "device" and isinstance(v, (str, int))
                        for k, v in generations.items()):
                 raise RemoteError("invalid_workflow_binding", "设备身份与选定位置不匹配。")
             if checked != json.loads(row["bindings"]) or generations != json.loads(row["generations"]):

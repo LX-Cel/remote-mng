@@ -51,5 +51,7 @@
 - 先用 `workflow preflight FLOW_ID --revision N` 核对实际执行位置、传输两端及路径。在执行授权范围内，用 `workflow run FLOW_ID --revision N --request-id REQUEST` 开始一次运行。保存请求编号，丢回执后使用 `workflow request-get FLOW_ID --request-id REQUEST`，后续用 `workflow status RUN_ID --wait` 查询。不得因超时另起一次部署。
 - 生成多个文件时，读取等待步骤的 `candidates`。按用户指定的文件选择；无法判定时让用户选择。使用 `workflow select-file RUN_ID STEP_ID --path PATH --expected-request-id STEP_REQUEST_ID`，编号取自原步骤的 `resource.request_id`。选择丢回执时读取原运行。传输收据或执行结果未知时按原资源编号核对。
 - 等待人工确认时，报告步骤名和输出。取得对应确认后才使用 `workflow approve RUN_ID STEP_ID`。已派发操作的结果未知时，根据步骤中的原操作、会话、作业编号查证，避免重放。
-- 顺序流程明确失败后查看 `workflow status RUN_ID` 的 `retryable_step`，先排查失败证据和本步已有副作用。得到用户对此次再次执行的授权后，使用 `workflow retry RUN_ID STEP_ID --expected-request-id FAILED_REQUEST_ID` 接续；编号取自该字段。原成功步骤保留，失败步骤从头执行；丢回执后读原运行。
+- 运行失败时，从 `workflow status RUN_ID` 的 `steps[].diagnostic` 读取执行位置、工作目录、实际失败命令（有行号时）、退出码、关键报错及原日志引用，再用 `skipped_steps` 说明哪些步骤没有执行。分别核对标准输出和标准错误的截断状态。程序未给出原因时如实报告退出情况。操作日志、作业日志和会话日志按对应资源分页读取，遇到缺口保留未知。
+- 原日志引用按 `kind` 读取。普通命令用 `rmg --json operation logs ID --stream stderr --offset 0 --limit 65536`，后台作业用 `rmg --json job logs TARGET ID --stream stderr`，终端用 `rmg --json session read ID --offset 0`。按返回的 `next_offset` 翻页。上传或下载用 `rmg --json operation get ID` 核对原传输记录。
+- 顺序流程明确失败后查看 `retryable_step`，核实本步已有副作用。得到用户对此次再次执行的授权后，使用 `workflow retry RUN_ID STEP_ID --expected-request-id FAILED_REQUEST_ID` 接续，编号取自该字段。本步从头执行，之前成功的步骤保留。若 `revision_changed` 为真，原运行仍对应旧定义。读取和预检当前修订，列出重新执行的步骤，获得新运行授权后另取请求编号。已派发而结果待确认时只查原资源。
 - 导出使用 `workflow export FLOW_ID --revision N --output FILE`。仅在确实要随包分享时逐个添加 `--script 相对路径`。分享前核对命令与脚本中的内容。

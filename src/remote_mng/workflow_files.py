@@ -12,7 +12,7 @@ import asyncssh
 
 from . import transports
 from .errors import RemoteError, definite_rejection
-from .session_identity import request_actor
+from .workflow_diagnostics import original_receipt
 from .workflow_package import open_project_file
 
 
@@ -21,8 +21,11 @@ _OUTPUT = re.compile(r"\{\{\s*steps\.([\w-]+)\.output\s*\}\}")
 _MAX_MATCHES = 128
 
 
-def file_error(message):
-    return RemoteError("workflow_file_unavailable", message, {"business_input": "not_sent"})
+def file_error(message, *, field=None):
+    details = {"business_input": "not_sent"}
+    if field:
+        details["field"] = field
+    return RemoteError("workflow_file_unavailable", message, details)
 
 
 def local_environment_path(root, value):
@@ -204,7 +207,8 @@ class WorkflowFiles:
         place = self.executor.context["bindings"][spec["role"]]
         reason = (self.executor.redact_error(spec, error)["message"] if isinstance(error, RemoteError) else type(error).__name__)
         message = f"无法在 {place} 读取 {path}：{reason}"
-        failure = RemoteError("workflow_file_unavailable", message) if evidence.get("command_completed") else file_error(message)
+        failure = (RemoteError("workflow_file_unavailable", message, {"field": "produces"})
+                   if evidence.get("command_completed") else file_error(message, field="produces"))
         return {"state": "failed", "error": failure.as_dict(), "evidence": evidence}
 
     async def _remote_copy(self, role, path, staged, direction, record, *, conflict="error"):
@@ -213,7 +217,9 @@ class WorkflowFiles:
         request = record["resource"]["request_id"] + "-" + stage
         self.executor._mark(record, **{stage + "_request_id": request, stage + "_target": target})
         manager = self.executor.manager
-        actor = request_actor()
+        intent = self.executor.remember_start(record, role, stage, "transfer", request,
+                    [str(staged), path, direction, "sftp", False, False, 1, conflict, False, None],
+                    local_path=str(staged), remote_path=path, direction=direction)
         try:
             op = await manager.transfer_start(target, str(staged), path, direction=direction,
                                               conflict=conflict, request_id=request)
@@ -222,15 +228,8 @@ class WorkflowFiles:
                 raise
             # The file operation might already have changed the destination.
             # Only use the durable record for this exact intent. Never issue a second transfer.
-            try:
-                original = manager.operation_request_get(request)
-            except RemoteError:
-                original = {}
-            expected = {"kind": "transfer", "target": target, "target_generation": self.executor.context["devices"][role]["target_generation"],
-                        "request_id": request, "local_path": str(staged), "remote_path": path, "direction": direction}
-            owner = original.get("created_by") or {}
-            if (any(original.get(k) != v for k, v in expected.items())
-                    or (owner.get("kind"), owner.get("id")) != (actor.get("kind"), actor.get("id"))):
+            original = original_receipt(manager, intent)
+            if original is None:
                 return {"state": "unknown", "reason": stage + "_receipt_unconfirmed",
                         "error": RemoteError("workflow_transfer_unconfirmed", "未找到与本次传输完全匹配的回执，请按原请求编号核对。",
                                              {"request_id": request, "outcome": "unknown"}).as_dict()}
@@ -314,6 +313,8 @@ class WorkflowFiles:
             digest = {"sha256": expected, "bytes": proof["bytes"]}
         elif self._local(src):
             origin = local_environment_path(executor._workspace(src), source)
+            if not origin.is_file():
+                raise file_error(f"找不到要传输的源文件：{origin}", field="source")
             digest = await asyncio.to_thread(self.snapshot, origin, staged, native=True, expected=expected)
         else:
             staged.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -330,17 +331,17 @@ class WorkflowFiles:
         overwrite = spec.get("overwrite", False)
         if self._local(dst):
             if not destination.parent.is_dir():
-                raise file_error(f"接收目录不存在：{destination.parent}")
+                raise file_error(f"接收目录不存在：{destination.parent}", field="destination_dir")
             if not overwrite and destination.exists():
                 if await asyncio.to_thread(_hash_local, destination) != digest["sha256"]:
-                    raise file_error(f"接收目录中已有不同内容的同名文件：{destination}")
+                    raise file_error(f"接收目录中已有不同内容的同名文件：{destination}", field="destination_dir")
             else:
                 try:
                     await asyncio.to_thread(self.snapshot, staged, destination, native=True, expected=digest["sha256"],
                                             publish=True, overwrite=overwrite)
                 except RemoteError as error:
                     if error.code == "already_exists":
-                        raise file_error(f"传输时接收目录中出现了同名文件：{destination}") from None
+                        raise file_error(f"传输时接收目录中出现了同名文件：{destination}", field="destination_dir") from None
                     raise
         else:
             result = await self._remote_copy(dst, str(destination), staged, "upload", record,

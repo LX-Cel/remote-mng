@@ -17,7 +17,7 @@ from smoke_manager import start_manager
 SCRIPTS = Path(__file__).resolve().parent
 SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_browser_recovery.cjs",
           "smoke_workflows.cjs", "smoke_sessions.cjs", "smoke_terminal_intents.cjs",
-          "smoke_file_intents.cjs", "smoke_session_freshness.cjs")
+          "smoke_file_intents.cjs", "smoke_session_freshness.cjs", "smoke_workflow_feedback.cjs")
 
 
 def seed_session_history(home):
@@ -123,6 +123,9 @@ async def run_suite(name, root):
             env["RMG_UI_URL"] = await asyncio.to_thread(launcher_fallback, root, home, env, binary, env["RMG_UI_URL"])
         if name == "smoke_workflows.cjs":
             env["RMG_SMOKE_CLI"] = str(binary)
+        if name == "smoke_workflow_feedback.cjs":
+            from smoke_workflow_devices import workflow_devices
+            env.update(await fixtures.enter_async_context(workflow_devices(client, root)))
         if name == "smoke_browser_recovery.cjs":
             listener = await asyncio.start_server(terminal, "127.0.0.1", 0)
             config = {"protocol": "telnet", "shell": "unknown", "host": "127.0.0.1",

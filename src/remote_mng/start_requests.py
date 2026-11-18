@@ -20,17 +20,21 @@ def get_start_request(store, request_id):
     return record
 
 
-def start_intent(manager, kind, target, request_id, params, *, actor=None):
-    """Check duplicates before any dispatch. New records are committed before yielding."""
-    if request_id is None:
-        return {}, None
-    resource = start_resource_id(request_id)
+def parameters_hash(params):
     try:
         encoded = json.dumps(params, sort_keys=True, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError, RecursionError) as exc:
         raise RemoteError("invalid_params", "Start parameters must be valid JSON",
                           {"business_input": "not_sent"}) from exc
-    digest = hashlib.sha256(encoded.encode()).hexdigest()
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def start_intent(manager, kind, target, request_id, params, *, actor=None):
+    """Check duplicates before any dispatch. New records are committed before yielding."""
+    if request_id is None:
+        return {}, None
+    resource = start_resource_id(request_id)
+    digest = parameters_hash(params)
     try:
         old = manager.store.get(resource)
     except RemoteError as exc:

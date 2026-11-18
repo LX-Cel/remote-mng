@@ -52,6 +52,36 @@
     return section;
   }
 
+  function focusField(control, message, line) {
+    if (!control) return;
+    for (let parent = control.parentElement; parent; parent = parent.parentElement) {
+      if (parent.tagName === "DETAILS") parent.open = true;
+    }
+    if (message) {
+      const hint = el("span", message, "wf-field-error");
+      hint.id = "wf-current-field-error";
+      const old=document.getElementById(hint.id);
+      if(old){
+        const field=document.querySelector('[aria-errormessage="'+hint.id+'"]');
+        field?.removeAttribute("aria-invalid");field?.removeAttribute("aria-errormessage");old.remove();
+      }
+      control.setAttribute("aria-invalid", "true");
+      control.setAttribute("aria-errormessage", hint.id);
+      control.after(hint);
+      control.addEventListener("input", () => {
+        control.removeAttribute("aria-invalid"); control.removeAttribute("aria-errormessage"); hint.remove();
+      }, {once:true});
+    }
+    control.focus();
+    if(control.tagName==="TEXTAREA" && Number.isInteger(line) && line>0){
+      const lines=control.value.split("\n");
+      if(line<=lines.length){
+        const start=lines.slice(0,line-1).reduce((total,s)=>total+s.length+1,0);
+        control.setSelectionRange(start,start+lines[line-1].length);
+      }
+    }
+  }
+
   function blank() {
     return {format: "remote-mng.workflow", version: 1, name: "", description: "", roles: [], requires: [], steps: []};
   }
@@ -65,10 +95,10 @@
     return key;
   }
 
-  function detailedEditor(host, definition, {save, cancel, error, confirm}, expandedStep = null) {
+  function detailedEditor(host, definition, {save, cancel, error, confirm, initialIssue}, expandedStep = null) {
     const doc = JSON.parse(JSON.stringify(definition));
     const createdRoles = new Set();
-    let expanded = expandedStep, busy = false, dirty = false;
+    let expanded = expandedStep || initialIssue?.step_id, busy = false, dirty = false;
     const title = input(doc.name, "例如：收集设备日志");
     const description = input(doc.description, "用一句话说明这份工作流的用途（可选）");
     const requires = input(doc.requires.join("\n"), "每行一个项目相对路径，如 scripts/build.sh", true);
@@ -122,6 +152,7 @@
 
     function stepField(step, key, label, placeholder = "", multiline = false) {
       const control = input(step[key], placeholder, multiline);
+      control.dataset.wfField = key;
       if (key === "label") control.dataset.wfStepName = step.id;
       control.addEventListener("input", () => {
         key = outputField(doc,step,key,control.value);
@@ -141,6 +172,7 @@
       values.unshift(["", "请选择"]);
       for(const type of kind ? [kind] : ["workspace","device"])values.push(["+"+type,type==="workspace"?"＋ 另一个项目目录":"＋ 另一台设备"]);
       const control = select(values, step[key] || "");
+      control.dataset.wfField = key;
       control.addEventListener("change", async () => {
         const value=control.value, previous=step[key] || "";
         if(value===previous)return;
@@ -316,13 +348,27 @@
         copy.roles.push({key:unique("workspace",copy.roles.map(r=>r.key)),label:"项目目录",kind:"workspace"});
       }
       busy = true;form.inert = true;
-      try { await save(copy); }
+      let problem;
+      try { problem = await save(copy); }
       finally {busy=false;form.inert=false;}
+      if (problem?.details?.step_id) showIssue(problem.details, problem.message);
     });
     host.append(form);renderSteps();
-    if (expandedStep) (list.querySelector("textarea") || list.querySelector("[data-wf-step-name]") || title).focus();
+    function showIssue(issue, message) {
+      const step = doc.steps.find(s => s.id === issue.step_id);
+      if (!step) return;
+      expanded = step.id; renderSteps();
+      const target = [...list.querySelectorAll("[data-wf-field]")].find(c => c.dataset.wfField === issue.field);
+      if(target)focusField(target,message,issue.line_number);
+      else{
+        if(message)error(message);
+        list.querySelector('[aria-expanded="true"][data-wf-step]')?.focus();
+      }
+    }
+    if (initialIssue) showIssue(initialIssue, initialIssue.message);
+    else if (expandedStep) (list.querySelector("textarea") || list.querySelector("[data-wf-step-name]") || title).focus();
     else title.focus();
     return {dirty:()=>dirty};
   }
-  window.rmgWorkflowEditor = {el,button,input,select,details,field,kinds,conditions,blank,detailedEditor,outputField};
+  window.rmgWorkflowEditor = {el,button,input,select,details,field,kinds,conditions,blank,detailedEditor,outputField,focusField};
 })();

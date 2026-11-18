@@ -269,7 +269,7 @@ async function main() {
   await cli("approve",receipt.id,"review");
   stage="就绪检查失败，修正后续办原运行，核对每步执行次数";
   const attempts=()=>fs.readFile(path.join(receiver,"scripts","attempts.txt"),"utf8");
-  const retry=button("从这一步继续");
+  const retry=panel.locator('[data-wf-retry="probe"]');
   await retry.waitFor();
   assert.equal(await attempts(),"prepare\nprobe\n");
   const failed=await cli("status",receipt.id).catch(error=>{
@@ -278,7 +278,9 @@ async function main() {
   });
   assert.equal(failed.retryable_step.id,"probe");
   assert.equal(failed.steps.find(s=>s.id==="finish").state,"skipped");
-  assert((await retry.locator("..").innerText()).includes("probe"));
+  const diagnosis=panel.locator('[data-wf-diagnostic="probe"]');
+  assert((await diagnosis.innerText()).includes("NOT_READY"));
+  assert((await diagnosis.innerText()).includes("node probe.cjs probe"));
   await fs.writeFile(path.join(receiver,"scripts","ready"),"ready");
   let retryCalls=0;
   await page.route("**/ui/api/workflows/retry",async route=>{
@@ -441,16 +443,24 @@ async function main() {
   const action=panel.getByLabel("命令",{exact:true});
   await where.selectOption("device:place-build");
   await panel.getByLabel("工作目录",{exact:true}).fill("/project");
-  await action.fill("./build.sh");
-  await panel.getByLabel("本步生成的文件（可选）").fill("/opt/ctp-*.tar.gz");
+  await action.fill("echo preparing\n./build.sh");
   await button("传文件").click();
-  assert.equal(await panel.getByLabel("要传哪个文件").inputValue(),"{{steps.step_1.output}}");
   await panel.getByLabel("传到哪里").selectOption("device:place-test");
   await panel.getByLabel("接收目录").fill("/tmp");
+  await panel.getByLabel("源文件",{exact:true}).fill("/opt/ctp-*.tar.gz");
+  await button("保存工作流").click();
+  const wrongSource=panel.locator('[data-wf-field="source"][aria-invalid="true"]');
+  await wrongSource.waitFor();
+  assert(await wrongSource.evaluate(node=>node===document.activeElement));
+  assert(!(await api("list")).workflows.some(w=>w.name==="双设备交付"));
+  await panel.locator("[data-wf-file-source]").selectOption("{{steps.step_1.output}}");
+  const inlinePattern=panel.locator('[data-wf-inline-produces="step_1"]');
+  assert.equal(await inlinePattern.inputValue(),"/opt/ctp-*.tar.gz");
   const overwrite=panel.getByLabel("允许覆盖目标同名文件");
   await overwrite.check();
   await panel.getByLabel("接收目录").fill("/tmp/incoming");
   assert.equal(await overwrite.isChecked(),false);
+  await overwrite.check();
   await button("运行命令").click();
   assert((await where.locator("option:checked").innerText()).includes("place-test"));
   await action.fill("tar -xf ");
@@ -468,7 +478,15 @@ async function main() {
   assert.deepEqual(savedPlaces.bindings,{[build.role]:"place-build",[copy.role]:"place-test"});
   assert.equal(copy.from_role,build.role);assert.equal(unpack.role,copy.role);assert.equal(load.role,copy.role);
   assert.equal(build.timeout,3600);
+  assert.equal(build.produces,"/opt/ctp-*.tar.gz");
+  assert.equal(copy.overwrite,true);
   assert.deepEqual(savedPlaces.definition.roles.map(r=>r.kind),["device","device"]);
+  await button("运行工作流").click();
+  await panel.locator(".wf-run-preview").getByText("./build.sh",{exact:false}).waitFor();
+  const reviewedSteps=await panel.locator(".wf-run-preview").innerText();
+  assert(reviewedSteps.includes("echo preparing") && reviewedSteps.includes("/tmp/incoming") && reviewedSteps.includes("允许覆盖同名文件"));
+  assert.equal((await api("runs",{id:deployed.id})).total,0);
+  await button("取消运行").click();
   await button("编辑步骤").click();
   await panel.locator('form.wf-checklist [data-wf-step="'+load.id+'"]').click();
   await where.selectOption(build.role);

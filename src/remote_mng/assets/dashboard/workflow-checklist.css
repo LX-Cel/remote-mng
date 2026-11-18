@@ -77,6 +77,22 @@
 }
 .wf-checklist-options button { justify-content: flex-start; background: transparent; border: 0; min-height: 30px; }
 .wf-checklist-footer { padding-top: 14px; border-top: 1px solid var(--edge); }
+.wf-field-error { color: var(--red, #ad2534); font-weight: 500; }
+.wf-field [aria-invalid="true"] { border-color: var(--red, #ad2534); }
+.wf-diagnostic { margin: 12px 0; padding: 14px 16px; border: 1px solid var(--edge); border-left: 3px solid var(--red, #ad2534); border-radius: 6px; }
+.wf-diagnostic h3, .wf-diagnostic p { margin: 0 0 8px; }
+.wf-diagnostic .actions { margin-top: 12px; }
+.wf-evidence { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 10px 0; }
+.wf-evidence dt { color: var(--muted); }
+.wf-evidence dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wf-log { display: grid; max-width: 100%; gap: 10px; }
+.wf-log .wf-field { max-width: 32rem; }
+.wf-log-search { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
+.wf-log-search .wf-field { flex: 1 1 180px; }
+.wf-error-excerpt, .wf-log-output, .wf-command-list pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.wf-log-output { margin: 0; padding: 14px; min-height: 10rem; max-height: 55vh; overflow: auto; background: var(--card); }
+.wf-skipped, .wf-replay-note { display: block; margin: 8px 0; color: var(--muted); }
+.wf-history-issue { margin: 3px 0; overflow-wrap: anywhere; }
 @media(max-width:600px) {
   .wf-checklist { gap: 14px; }
   .wf-checklist-body { padding-left: 12px; }
