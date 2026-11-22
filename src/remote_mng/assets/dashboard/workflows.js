@@ -458,6 +458,7 @@
       if(signature===historySignature)return; historySignature=signature; list.replaceChildren();
       for(const run of result.runs){
         const row=el("article",null,"wf-row"),summary=el("div");
+        row.dataset.state=run.state;
         summary.append(el("strong",run.name),el("p",(states[run.state]||run.state)+" · "+new Date(run.created_at*1000).toLocaleString()+" · "+run.id,"muted"));
         if(run.issue){
           const issue=run.issue;
@@ -497,6 +498,7 @@
     const d=step.diagnostic,n=d.step_number,card=el("section",null,"wf-diagnostic");
     const unknown=step.state==="unknown", links=el("div",null,"actions"), output=el("div");
     card.dataset.wfDiagnostic=step.id;
+    card.dataset.state=step.state;
     const title=spec?.action?.includes("\n") && step.label===spec.action.split("\n")[0] ? "运行命令" : step.label;
     card.append(el("h3","第 "+n+" 步 · "+title+" · "+(unknown?"结果待核实":"失败")),el("p",d.reason));
     const meta=el("dl",null,"wf-evidence");
@@ -590,19 +592,21 @@
     const question=step.previous_conflicts?.length?"接收端文件已变化。是否用本次文件覆盖现在的文件？":"两个文件内容不同。是否用本次文件覆盖接收端的文件？";
     card.append(el("h3","第 "+number+" 步 · "+step.label+" · 目标已有同名文件"),
       el("p",canOverwrite?question:run.revision_changed?"工作流已修改。请保留现有文件，停止这次旧版本运行。":"有其他步骤的结果待核实。可以保留现有文件并停止后续步骤。"));
-    const files=el("dl",null,"wf-evidence");
+    const files=el("dl",null,"wf-file-pair");
     function file(label,role,location,path,bytes){
       const roleName=run.definition?.roles.find(r=>r.key===role)?.label;
       const place=[...new Set([roleName,location].filter(Boolean))].join(" · ");
-      const value=el("dd");
-      value.append(el("span",place),el("code",path),el("small",Number(bytes).toLocaleString()+" 字节","muted"));
-      files.append(el("dt",label),value);
+      const group=el("div"), value=el("dd");
+      value.append(el("strong",place),el("code",path),el("small",Number(bytes).toLocaleString()+" 字节","muted"));
+      group.append(el("dt",label),value);
+      files.append(group);
     }
     file("本次文件",spec?.from_role||spec?.workspace,conflict.source_location,conflict.source_path,conflict.source_bytes);
     file("现有文件",spec?.role,conflict.destination_location,conflict.destination_path,conflict.destination_bytes);
     const hashes=el("dl",null,"wf-evidence");
     hashes.append(el("dt","本次文件"),el("dd",conflict.source_sha256),el("dt","现有文件"),el("dd",conflict.destination_sha256));
     const actions=el("fieldset",null,"actions wf-conflict-actions");
+    actions.setAttribute("aria-label","本次文件处理方式");
     // A lost response is recovered from this run. Either decision is tied to the
     // exact pair of files reviewed here, including across two open consoles.
     const choices=[["keep","保留现有文件并停止"]];
@@ -614,7 +618,7 @@
           await mutate("resolve-conflict",{step_id:step.id,expected_request_id:step.resource.request_id,
             conflict_id:conflict.id,decision:value},choice);
         } finally {actions.disabled=false;}
-      },value==="keep"?"quiet":"primary");
+      });
       choice.dataset.wfDecision=value;
       actions.append(choice);
     }
@@ -627,7 +631,9 @@
     const box=space.querySelector(".wf-run"), opened=new Set([...box.querySelectorAll("details[open]")].map(d=>d.dataset.step));
     const choices=new Map([...box.querySelectorAll("[data-file-attempt]")].map(control=>[control.dataset.fileAttempt,control.value]));
     const waitingOnFile = run.state==="waiting" && run.steps.some(step=>step.state==="waiting" && step.conflict && !step.conflict_resolution);
-    box.replaceChildren(el("h3",run.name),el("p",(waitingOnFile?"等待选择是否覆盖":states[run.state]||run.state)+" · "+run.id));
+    const runStatus=el("p",null,"wf-run-status");
+    runStatus.append(el("strong",waitingOnFile?"等待选择是否覆盖":states[run.state]||run.state)," ",el("code",run.id));
+    box.replaceChildren(el("h3",run.name),runStatus);
     async function mutate(action, extra, trigger) {
       if(!live(token)||runId!==run.id||trigger.disabled)return;trigger.disabled=true;
       try{await api(action,{run_id:run.id,...extra});if(live(token)&&runId===run.id)await refreshRun(token);}
@@ -649,7 +655,7 @@
       }
       finally{trigger.disabled=false;}
     }
-    const list=el("ol",null,"wf-editor-list");
+    const list=el("ol",null,"wf-editor-list wf-run-steps");
     const spec=new Map((run.definition?.steps||[]).map(step=>[step.id,step]));
     for(const step of run.steps||[]){
       if(["running","waiting"].includes(run.state) && !run.stop_requested && step.state==="waiting" && step.conflict && !step.conflict_resolution){
@@ -678,6 +684,7 @@
     }
     for(const step of run.steps||[]){
       const item=el("li"), definition=spec.get(step.id);
+      item.dataset.state=step.state;
       item.append(el("strong",definition?ui.readable(run.definition,step.label):step.label),el("small"," · "+(states[step.state]||step.state),"muted"));
       if(definition?.role && run.definition.version>=2){
         const where=key=>ui.locationName(run.definition,key,run.bindings);

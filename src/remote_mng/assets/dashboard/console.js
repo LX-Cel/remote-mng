@@ -85,6 +85,11 @@
     if (saved.scope === "disconnected") $("session-state").value = saved.scope;
     if (Number.isSafeInteger(saved.offset) && saved.offset >= 0) sessionHistoryOffset = saved.offset;
   } catch { /* Storage can be unavailable in a private browser context. */ }
+  function showSessionSelection() {
+    $("session-view").classList.toggle("session-unselected", !activeSession);
+    if (activeSession) $("session-controls").open = true;
+  }
+  showSessionSelection();
   function saveReceipts() {
     try {
       if (pendingInputs.size || pendingOpen || activeSession) {
@@ -365,7 +370,7 @@
     document.dispatchEvent(new CustomEvent("rmg:files-select", {detail: event.detail}));
   });
   document.addEventListener("rmg:select-session", async (event) => { if (!event.detail?.id || !await navigate("sessions")) return; await refreshAdmin(); await selectSession(event.detail.id); $("session-output").focus(); });
-  document.addEventListener("rmg:manage-profiles", async () => { if (!await navigate("sessions")) return; await refreshAdmin(); const section = $("profile-list").closest?.("details"); if (section) section.open = true; $("profile-list").scrollIntoView({behavior: "smooth", block: "center"}); $("add-profile").focus(); });
+  document.addEventListener("rmg:manage-profiles", async () => { if (!await navigate("sessions")) return; await refreshAdmin(); const section = $("profile-list").closest?.("details"); if (section) section.open = true; $("profile-list").scrollIntoView({block: "center"}); $("add-profile").focus(); });
   window.addEventListener("popstate", async () => {
     const requested = new URL(window.location.href).searchParams.get("view");
     if (!await navigate(viewNames.has(requested) ? requested : "overview", {historyMode: "replace"})) {
@@ -821,7 +826,7 @@
         const current = admin?.targets?.find((target) => target.name === item.name);
         if (!current || !await editDevice(current)) return;
         $("device-auth-advanced").open = true; $("device-helper-settings").open = true;
-        $("device-helper-settings").scrollIntoView({behavior: "smooth", block: "center"});
+        $("device-helper-settings").scrollIntoView({block: "center"});
         $("device-helper").focus({preventScroll: true});
       });
       actions.append(auto, install, check, directories, settings);
@@ -1071,7 +1076,7 @@
     card.append(helperPanel(item));
     const more = node("details", null, "device-more"); more.append(node("summary", "设备维护"));
     const extra = node("div", null, "actions");
-    extra.append(actionButton("清理任务日志", () => { selectDeviceContext(item.name); $("device-maintenance").open = true; const section = $("helper-maintenance"); if (section) { section.open = true; section.scrollIntoView({behavior: "smooth", block: "center"}); } }), actionButton("复制配置", () => editDevice(item, true)), actionButton("删除设备", () => previewChange("target.delete", {name: item.name, expected_revision: admin.revision}, "删除设备 " + item.name, (result) => {
+    extra.append(actionButton("清理任务日志", () => { selectDeviceContext(item.name); $("device-maintenance").open = true; const section = $("helper-maintenance"); if (section) { section.open = true; section.scrollIntoView({block: "center"}); } }), actionButton("复制配置", () => editDevice(item, true)), actionButton("删除设备", () => previewChange("target.delete", {name: item.name, expected_revision: admin.revision}, "删除设备 " + item.name, (result) => {
       const completed = result.cleanup?.local_complete ? "设备已移除，本地连接和临时资源已清理。" : "设备已移除，历史记录已保留。";
       message("device-feedback", completed + (result.unknown_records?.length ? "远端状态未核实；未停止远端程序。" : "远端业务文件和服务未做改动。"));
       $("add-device").focus({preventScroll: true});
@@ -1229,7 +1234,7 @@
     $("session-target").value = current.name;
     resetTerminalDraft();
     if (!pendingOpen) message("session-open-error");
-    $("session-open-form").scrollIntoView({behavior: "smooth", block: "start"}); $("session-open-submit").focus();
+    $("session-open-form").scrollIntoView({block: "start"}); $("session-open-submit").focus();
     dashboard.notice("已选择设备 " + current.name + "。点击“打开终端”建立连接。", "success");
   }
   function loginBinding(item) { return JSON.stringify(helperIdentity(item) || item.config); }
@@ -1463,7 +1468,7 @@
     $("device-editor-panel").hidden = false;
     message("device-error"); updateAuthFields();
     rememberDraft("设备配置");
-    $("device-editor-panel").scrollIntoView({behavior: "smooth", block: "start"});
+    $("device-editor-panel").scrollIntoView({block: "start"});
     $(editingDevice ? "device-host" : "device-name").focus({preventScroll: true});
     return true;
   }
@@ -1584,7 +1589,7 @@
       await previewChange("target.save", params, editingDevice ? "保存设备 " + name : "添加设备 " + name, async (saved) => {
         closeDeviceEditor(true); selectDeviceContext(name);
         const card = revealDeviceCard({name, config});
-        if (card) { card.classList.add?.("is-highlighted"); card.tabIndex = -1; card.scrollIntoView({behavior: "smooth", block: "center"}); card.focus({preventScroll: true}); const timer = setTimeout(() => card.classList.remove?.("is-highlighted"), 4000); timer?.unref?.(); }
+        if (card) { card.classList.add?.("is-highlighted"); card.tabIndex = -1; card.scrollIntoView({block: "center"}); card.focus({preventScroll: true}); const timer = setTimeout(() => card.classList.remove?.("is-highlighted"), 4000); timer?.unref?.(); }
         message("device-feedback");
         if (testAfter) await testDevice(saved);
         else dashboard.notice("已保存设备 " + name + "。", "success");
@@ -1764,7 +1769,7 @@
     const item = deviceByName(name);
     if (item) { revealDeviceCard(item); setDeviceExpanded(item, true); }
     const panel = helperPanels.get(name);
-    panel?.element.scrollIntoView({behavior: "smooth", block: "center"});
+    panel?.element.scrollIntoView({block: "center"});
     panel?.check.focus({preventScroll: true});
   }
   $("helper-locate").addEventListener("click", locateHelperCard);
@@ -1837,7 +1842,7 @@
     $("profile-name").value = item?.name || ""; $("profile-name").disabled = Boolean(item);
     for (const [field, key] of [["label", "name"], ["enter", "enter"], ["prompt", "prompt"], ["exit", "exit"], ["exit-prompt", "exit_prompt"]]) $("profile-" + field).value = config[key] || "";
     $("profile-timeout").value = config.timeout || 15;
-    $("profile-form").hidden = false; message("profile-error"); $("profile-form").scrollIntoView({behavior: "smooth"});
+    $("profile-form").hidden = false; message("profile-error"); $("profile-form").scrollIntoView();
     rememberDraft("前台模板"); $(editingProfile ? "profile-enter" : "profile-name").focus();
   }
   $("add-profile").addEventListener("click", () => editProfile());
@@ -1907,7 +1912,7 @@
     $("template-kind").value = config.kind || "job";
     $("template-timeout").disabled = $("template-kind").value === "job";
     for (const key of ["description", "command", "cwd", "timeout"]) $("template-" + key).value = config[key] ?? "";
-    $("template-form").hidden = false; message("template-error"); $("template-form").scrollIntoView({behavior: "smooth"});
+    $("template-form").hidden = false; message("template-error"); $("template-form").scrollIntoView();
     rememberDraft("常用操作"); $(editingTemplate ? "template-command" : "template-name").focus();
   }
   $("add-template").addEventListener("click", () => editTemplate());
@@ -2152,6 +2157,7 @@
     const pendingInput = pendingInputs.get(activeSession);
     const open = record?.state === "open";
     const owns = ownsSession(record);
+    showSessionSelection();
     $("session-title").textContent = record ? `${record.target || "终端"} · 终端` : "终端输出";
     $("session-status").textContent = record ? sessionStatus(record) : activeSession ? "正在读取会话…" : "";
     $("session-owner").textContent = owns ? "由此页面控制" : record?.control_state === "developer_hold" ? "人工保留" : record?.controller ? sourceLabel(record.controller_source) + " 控制" : "仅观察";
@@ -2277,7 +2283,7 @@
         message("session-open-error", "已核对原连接，会话编号：" + result.id); return;
       }
       await selectSession(result.id); message("session-open-error");
-      $("session-output").scrollIntoView({behavior: "smooth", block: "center"}); $("session-input").focus();
+      $("session-output").scrollIntoView({block: "center"}); $("session-input").focus();
     } catch (error) {
       if (error.details?.open_outcome === "not_started") {
         pendingOpen = null; saveReceipts();

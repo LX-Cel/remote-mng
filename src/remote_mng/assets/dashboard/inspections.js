@@ -100,7 +100,7 @@ window.rmgInspectionPanels = function ({dashboard, node, button, identifier, ide
       if (run.rid && !finished(run) && !run.stale) return update(run);
       run.rid = identifier(); run.snapshot = null; run.error = ""; run.missing = false; run.stale = false;
       remember(run); render(run);
-      run.box.scrollIntoView({behavior: "smooth", block: "nearest"});
+      run.box.scrollIntoView({block: "nearest"});
       await update(run, true);
     },
     clear() { runs.clear(); },

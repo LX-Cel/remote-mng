@@ -31,8 +31,9 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
     activity.append(link);
     return link;
   });
-  function cell(label, ...content) {
+  function cell(field, label, ...content) {
     const cell = node("div", null, "device-cell");
+    cell.dataset.field = field;
     cell.append(node("span", label, "device-cell-label"), ...content);
     return cell;
   }
@@ -44,8 +45,8 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
   }, "device-primary");
   const secondary = button("传文件", () => action === "file" ? test() : files());
   actions.append(main, secondary);
-  line.append(identity, cell("连接状态", state, warnings, owned), cell("最近确认", time),
-    cell("工具活动", activity), cell("系统登录记录", logins), actions);
+  line.append(identity, cell("connection", "连接状态", state, warnings, owned), cell("confirmed", "最近确认", time),
+    cell("activity", "工具活动", activity), cell("logins", "系统登录记录", logins), actions);
   const details = node("div", null, "device-details");
   details.id = "device-details-" + encodeURIComponent(item.name);
   details.hidden = true;
@@ -81,11 +82,12 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
       const link = links[index];
       const count = counts?.[key];
       const value = Number.isInteger(count) ? String(count) : "—";
+      link.classList.toggle("has-activity", Number.isInteger(count) && count > 0);
       link.textContent = label + " " + value;
       link.title = kind === "job" ? (counts?.jobs_observed_at
         ? "上次确认作业状态于 " + new Date(counts.jobs_observed_at * 1000).toLocaleString()
         : "尚无远端运行状态的确认记录") : "查看" + item.name + "的" + label;
-      link.setAttribute("aria-label", item.name + " · " + label + " " + value);
+      link.setAttribute("aria-label", item.name + " · " + label + " " + (value === "—" ? "数量待确认" : value));
     });
     logins.textContent = Number.isInteger(summary?.system_logins) ? summary.system_logins + " 条" : "—";
     logins.title = Number.isInteger(summary?.system_logins) ? "设备当前提供的系统登录记录" : "尚无有效的系统登录记录数据";

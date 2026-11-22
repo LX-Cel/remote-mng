@@ -69,7 +69,8 @@
     finished = terminal.has(state);
     $("monitor-title").textContent = names[state] || state;
     $("monitor-state").textContent = names[state] || state;
-    $("monitor-state").className = "badge " + (successful ? "good" : finished ? "warn" : "");
+    const stateTone = state === "failed" ? "bad" : successful ? "good" : finished ? "warn" : "";
+    $("monitor-state").className = "badge " + stateTone;
     $("monitor-connection").textContent = finished ? "已读取最终记录" : "独立更新进程已连接";
     $("monitor-dot").className = "dot online";
     $("monitor-observed").textContent = "本地读取 · " + new Date().toLocaleTimeString("zh-CN", {hour12: false});

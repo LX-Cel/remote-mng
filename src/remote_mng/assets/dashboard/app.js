@@ -384,7 +384,7 @@
       if (item.task_id) card.append(button("查看任务", async () => {
         if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "tasks"}));
         await selectTask(item.task_id);
-        $("task-detail").scrollIntoView({behavior: "smooth", block: "nearest"});
+        $("task-detail").scrollIntoView({block: "nearest"});
       }));
       if (item.target) card.append(button("检查设备配置", () => {
         if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:edit-target", {detail: item.target}));
@@ -417,13 +417,14 @@
     for (const target of targets) {
       const check = target.inspection;
       const card = el("article", null, "target-card");
+      const identity = el("div", null, "overview-device-info");
       const top = el("div", null, "row-top");
       const current = target.monitor?.summary;
       const status = current ? el("span", current.state_label, "badge " + (current.needs_attention ? "warn" : "neutral")) : badge("not_checked");
       top.append(el("h3", target.name), status);
       const address = `${(target.protocol || "").toUpperCase()} · ${target.host || "—"}${target.port ? ":" + target.port : ""}`;
-      card.append(top, el("p", address, "small"));
-      if (current?.last_confirmed_at) card.append(el("p", "最近确认 · " + stamp(current.last_confirmed_at), "small"));
+      identity.append(top, el("p", address, "device-address"));
+      if (current?.last_confirmed_at) identity.append(el("p", "最近确认 · " + stamp(current.last_confirmed_at), "small"));
       if (check?.checks) {
         const details = el("details");
         details.append(el("summary", "查看检查结果", "small"));
@@ -437,12 +438,12 @@
             if (item.advice) details.append(el("p", item.advice, "advice"));
             if (item.diagnostic) details.append(evidence(item.diagnostic));
         }
-        card.append(details);
+        identity.append(details);
       }
       const bottom = el("div", null, "row-bottom");
       if (Number.isFinite(target.storage?.free_bytes)) {
-        card.append(el("p", `Helper 存储：已用 ${bytes(target.storage.used_bytes)} · 可用 ${bytes(target.storage.free_bytes)} · 每流上限 ${bytes(target.storage.max_log_bytes)}`, "small"));
-        card.append(el("p", "存储观测 · " + stamp(target.storage.checked_at), "small"));
+        identity.append(el("p", `Helper 存储：已用 ${bytes(target.storage.used_bytes)} · 可用 ${bytes(target.storage.free_bytes)} · 每流上限 ${bytes(target.storage.max_log_bytes)}`, "small"));
+        identity.append(el("p", "存储观测 · " + stamp(target.storage.checked_at), "small"));
       }
       const editButton = button("编辑连接", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:edit-target", {detail: target.name})); });
       const terminalButton = button("打开终端", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:terminal-target", {detail: target})); });
@@ -462,7 +463,7 @@
       checkButton.disabled = busyTargets.has(target.name);
       const fullCheck = button("完整诊断", () => document.dispatchEvent(new CustomEvent("rmg:inspect-target", {detail: target})));
       bottom.append(el("span", check ? "上次完整诊断 · " + stamp(check.checked_at || check.observed_at) : "尚无完整诊断", "small"), checkButton, fullCheck, terminalButton, filesButton, editButton);
-      card.append(bottom);
+      card.append(identity, bottom);
       container.append(card);
     }
   }
@@ -484,7 +485,7 @@
     await refreshTask();
     if (selectedTask !== id || currentPage !== page || pageGeneration !== generation || !token) return false;
     $("task-title")?.focus?.({preventScroll: true});
-    $("task-title")?.scrollIntoView({behavior: "smooth", block: "nearest"});
+    $("task-title")?.scrollIntoView({block: "nearest"});
     return true;
   }
 
@@ -765,7 +766,9 @@
       $("last-update").textContent = "刷新于 " + new Date().toLocaleTimeString("zh-CN", {hour12: false});
       $("count-targets").textContent = snapshot.targets.length;
       $("count-running").textContent = snapshot.counts?.active_tasks ?? snapshot.tasks.filter((task) => task.state === "running").length;
-      $("count-attention").textContent = snapshot.counts?.attention ?? (snapshot.attention || []).length;
+      const attentionCount = snapshot.counts?.attention ?? (snapshot.attention || []).length;
+      $("count-attention").textContent = attentionCount;
+      $("count-attention").className = attentionCount > 0 ? "needs-attention" : "";
       $("count-sessions").textContent = snapshot.counts?.active_sessions ?? snapshot.sessions.filter((session) => session.state === "open").length;
       $("activity-scope").textContent = `操作 ${Math.min(30, snapshot.operations.length)} / ${snapshot.counts?.operations_total ?? snapshot.operations.length} · 会话 ${Math.min(30, snapshot.sessions.length)} / ${snapshot.counts?.sessions_total ?? snapshot.sessions.length}`;
       if (connectionError && $("notice").textContent === connectionError) notice();
@@ -817,7 +820,7 @@
     $("load-log").disabled = false;
     $("log-note").textContent = reference.kind === "job" ? "读取远端日志。“持续读取”每 3 秒查询一次，不会重新执行任务。" : "读取本机已保存的输出。若历史日志已清理，会标明缺失位置。";
     await loadLog();
-    if (generation === logGeneration && currentPage === "tasks") $("log-output").scrollIntoView({behavior: "smooth", block: "nearest"});
+    if (generation === logGeneration && currentPage === "tasks") $("log-output").scrollIntoView({block: "nearest"});
   }
 
   async function loadLog() {
@@ -911,7 +914,7 @@
   }
   for (const metric of document.querySelectorAll?.("[data-overview-attention]") || []) {
     metric.addEventListener("click", () => {
-      $("attention-heading")?.scrollIntoView({behavior: "smooth", block: "center"});
+      $("attention-heading")?.scrollIntoView({block: "center"});
       $("attention-heading")?.focus({preventScroll: true});
     });
   }

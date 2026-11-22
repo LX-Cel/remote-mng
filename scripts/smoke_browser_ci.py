@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 import sys
 import tempfile
+import time
 
 from remote_mng.client import Client
 from smoke_manager import start_manager
@@ -17,7 +18,7 @@ from smoke_manager import start_manager
 SCRIPTS = Path(__file__).resolve().parent
 SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_browser_recovery.cjs",
           "smoke_workflows.cjs", "smoke_sessions.cjs", "smoke_terminal_intents.cjs",
-          "smoke_file_intents.cjs", "smoke_session_freshness.cjs", "smoke_workflow_feedback.cjs")
+          "smoke_file_intents.cjs", "smoke_session_freshness.cjs", "smoke_workflow_feedback.cjs", "smoke_console_layout.cjs")
 
 
 def seed_session_history(home):
@@ -126,6 +127,20 @@ async def run_suite(name, root):
         if name == "smoke_workflow_feedback.cjs":
             from smoke_workflow_devices import workflow_devices
             env.update(await fixtures.enter_async_context(workflow_devices(client, root)))
+        if name == "smoke_console_layout.cjs":
+            from remote_mng import updates
+            from smoke_activity_device import activity_device
+            await fixtures.enter_async_context(activity_device(client, root))
+            await client.call("session.open", {"target": "sessions-loopback"})
+            # Exercise the separate updater and its real stylesheet without starting an update.
+            directory = updates._directory(home, create=True)
+            record = {"id": "a" * 32, "pid": os.getpid(), "worker_started": updates.process_stamp(os.getpid()),
+                      "worker_instance": "layout-fixture", "state": "queued", "created_at": time.time(),
+                      "plan": {"action": "update"}, "events": []}
+            updates.dist._json(directory / f"update-{record['id']}.json", record)
+            monitor = await updates._monitor(home, record)
+            fixtures.push_async_callback(monitor.cleanup)
+            env["RMG_LAYOUT_MONITOR"] = updates._read(directory / f"monitor-{record['id']}.json")["url"]
         if name == "smoke_browser_recovery.cjs":
             listener = await asyncio.start_server(terminal, "127.0.0.1", 0)
             config = {"protocol": "telnet", "shell": "unknown", "host": "127.0.0.1",

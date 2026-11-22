@@ -103,6 +103,7 @@
     const value = selectedTarget;
     const target = admin.targets.find((item) => item.name === value);
     const missingChannel = Boolean(target && !target.file_endpoint?.available);
+    $('files-target-note').classList.toggle('channel-unavailable', missingChannel);
     $('files-workspace').hidden = !target || missingChannel;
     $('files-configure-channel').hidden = !missingChannel;
     $('files-add-device').hidden = admin.targets.length > 0;
@@ -129,13 +130,20 @@
     $('files-list-note').textContent = `${selectedTarget} · ${result.path} · ${result.entries.length} 项${result.truncated ? '（仅显示前 500 项；请进入更具体的目录，或直接填写文件路径）' : ''}`;
     if (!result.entries.length) { const row = text('tr'); const cell = text('td', '此目录为空。', 'empty'); cell.colSpan = 3; row.append(cell); body.append(row); }
     for (const entry of result.entries) {
-      const row = text('tr'), name = text('td'), details = text('td'), actions = text('td');
+      const row = text('tr', undefined, 'file-entry'), name = text('td'), details = text('td'), actions = text('td');
+      row.setAttribute('role', 'row');
+      for (const cell of [name, details, actions]) cell.setAttribute('role', 'cell');
       const kind = {directory: '文件夹', file: '文件', symlink: '符号链接', other: '特殊文件'}[entry.kind] || '特殊文件';
       if (entry.kind === 'directory') name.append(button(entry.name, () => browse(entry.path)));
       else name.append(text('strong', entry.name));
       name.append(text('span', kind, 'file-kind'));
       details.append(text('span', entry.kind === 'file' ? bytes(entry.size) : '—'), text('small', stamp(entry.modified)));
-      if (entry.kind === 'file') { const download = button('下载', () => submitDownload(entry.path), submitting || Boolean(pending)); directoryDownloads.add(download); actions.append(download); }
+      if (entry.kind === 'file') {
+        const download = button('下载', () => submitDownload(entry.path), submitting || Boolean(pending));
+        download.setAttribute('aria-label', '下载 ' + entry.path);
+        directoryDownloads.add(download);
+        actions.append(download);
+      }
       else if (entry.kind !== 'directory') actions.append(text('span', '不跟随或下载', 'small'));
       row.append(name, details, actions); body.append(row);
     }

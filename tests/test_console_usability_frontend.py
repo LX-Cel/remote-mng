@@ -392,7 +392,9 @@ function visibleText(node){return node.tagName==='details'&&!node.open?'':node.t
  assert(visibleText($('attention').children[1]).includes(unknown.message));
  assert(textTree($('attention').children[1]).includes('X-17'));
  assert(visibleText($('attention').children[2]).includes(known.message));
- const checkDetails=$('targets').children[0].children.find(node=>node.tagName==='details');checkDetails.open=true;
+ const checkDetails=findText($('targets').children[0],'details','');
+ assert(checkDetails && findText(checkDetails,'summary','查看检查结果'));
+ checkDetails.open=true;
  assert(visibleText(checkDetails).includes('设备未接受登录认证'));
  assert(!visibleText(checkDetails).includes(known.message));
  assert(textTree(checkDetails).includes(known.message));

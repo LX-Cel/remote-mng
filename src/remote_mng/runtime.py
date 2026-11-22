@@ -121,7 +121,7 @@ def runtime_manifest():
                 "claude_skill/remote-mng/references/testing.md", "claude_skill/remote-mng/references/workflows.md",
                 "dashboard/workflows.js", "dashboard/workflow-editor.js", "dashboard/workflow-log.js",
                 "dashboard/workflow-places.js", "dashboard/workflow-editor-checklist.js",
-                "dashboard/workflow-checklist.css")
+                "dashboard/workflow-checklist.css", "dashboard/console-views.css")
     available = {name: bool(base.joinpath(*name.split("/")).read_bytes()) for name in required}
     return {"version": __version__, "platform": platform_tag(), "frozen": bool(getattr(sys, "frozen", False)),
             "process_context": process_context(),

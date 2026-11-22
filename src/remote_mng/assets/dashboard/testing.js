@@ -527,7 +527,7 @@
       requestInDoubt = false; pendingRun = null; acceptedRunId = value.id; lockRun(false);
       showResult($('test-run-preview'), value, '已提交'); message('测试已提交，运行编号：' + value.id);
       await selectRun(value.id); await refresh();
-      if (displayedRun?.record.id === value.id) $('test-run-detail').scrollIntoView({behavior: 'smooth', block: 'start'});
+      if (displayedRun?.record.id === value.id) $('test-run-detail').scrollIntoView({block: 'start'});
     } catch (error) {
       if (current !== previewGeneration) return;
       if (pendingRun) { $('test-submit-retry').hidden = false; $('test-submit-dismiss').hidden = false; message(errorMessage(error) + ' 提交结果未确认。请查询原请求：' + pendingRun.request_id, true); }
@@ -545,7 +545,7 @@
       if (!await showTab('run')) return;
       await selectRun(event.detail.id);
       if (displayedRun?.record.id !== event.detail.id) return;
-      $('test-run-detail').scrollIntoView({behavior: 'smooth', block: 'start'});
+      $('test-run-detail').scrollIntoView({block: 'start'});
       $('test-run-detail').tabIndex = -1; $('test-run-detail').focus({preventScroll: true});
     } catch (error) { message(errorMessage(error), true); }
   });

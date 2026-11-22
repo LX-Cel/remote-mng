@@ -59,6 +59,16 @@ async function main() {
   await launch(deploy.id);
   const conflict = panel.locator('[data-wf-conflict="send"]');
   await conflict.waitFor();
+  const choices = [button("保留现有文件并停止"), button("仅覆盖这一次并继续")];
+  const treatments = [];
+  for (const choice of choices) {
+    assert(await choice.isVisible() && await choice.isEnabled());
+    treatments.push(await choice.evaluate(element => {
+      const css = getComputedStyle(element);
+      return [css.color, css.backgroundColor, css.borderColor, css.fontWeight, css.minHeight];
+    }));
+  }
+  assert.deepEqual(treatments[0], treatments[1], "Both conflict decisions should have equal visual emphasis");
   const message = await conflict.innerText();
   for (const text of ["compiler", "/opt/ctp.tgz", "receiver", "/drop/ctp.tgz"]) assert(message.includes(text), message);
   assert.equal(await button("确认并继续").count(), 0);
@@ -66,6 +76,22 @@ async function main() {
     await fs.mkdir(process.env.RMG_WORKFLOW_SCREENSHOTS,{recursive:true});
     await panel.screenshot({path:path.join(process.env.RMG_WORKFLOW_SCREENSHOTS,"transfer-conflict.png")});
   }
+  const pair = conflict.locator(".wf-file-pair > div");
+  const rectangles = () => pair.evaluateAll(files => files.map(file => file.getBoundingClientRect().toJSON()));
+  assert.equal(await pair.count(), 2);
+  const [source, target] = await rectangles();
+  assert.equal(source.top, target.top);
+  assert(source.right <= target.left, "Desktop should place the files side by side");
+  const desktop = page.viewportSize();
+  await page.setViewportSize({width:390, height:844});
+  const [mobileSource, mobileTarget] = await rectangles();
+  assert.equal(mobileSource.left, mobileTarget.left);
+  assert(mobileSource.bottom <= mobileTarget.top, "Narrow screens should place the receiving file below the sending file");
+  assert(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+  if (process.env.RMG_WORKFLOW_SCREENSHOTS) {
+    await conflict.screenshot({path:path.join(process.env.RMG_WORKFLOW_SCREENSHOTS,"transfer-conflict-narrow.png")});
+  }
+  await page.setViewportSize(desktop);
   assert.equal(await fs.readFile(received,"utf8"), "previous package");
   const original = await latest(deploy.id);
   const pending=original.steps[1];
@@ -91,6 +117,7 @@ async function main() {
   await button("仅覆盖这一次并继续").click();
   const unpack = panel.locator('[data-wf-diagnostic="unpack"]');
   await unpack.waitFor();
+  assert.equal(await panel.locator("[data-wf-decision]").count(), 0);
   await panel.getByText("已按本次选择覆盖接收端文件。",{exact:true}).waitFor();
   assert.equal(decisions,1);
   await page.unroute("**/ui/api/workflows/resolve-conflict");
@@ -152,6 +179,7 @@ async function main() {
   await conflict.waitFor();
   await button("保留现有文件并停止").click();
   await panel.locator(".wf-run > p").filter({hasText:"已停止"}).waitFor();
+  assert.equal(await panel.locator("[data-wf-decision]").count(), 0);
   await panel.getByText("已保留接收端现有文件，本次运行已停止。",{exact:true}).waitFor();
   assert.equal((await latest(deploy.id)).state,"stopped");
   assert.deepEqual(await fs.readFile(received),retained);

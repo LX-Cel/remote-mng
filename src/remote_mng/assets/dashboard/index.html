@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>remote-mng · 远程开发控制台</title>
     <link rel="stylesheet" href="/ui/style.css">
+    <link rel="stylesheet" href="/ui/console-views.css">
     <link rel="stylesheet" href="/ui/workflow-checklist.css">
     <script src="/ui/terminal-text.js" defer>
     </script>
@@ -41,42 +42,42 @@
         </div>
         <nav class="workspace-nav" aria-label="控制台页面">
           <button data-view="overview" aria-current="page">
-            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
             <span>概览</span>
           </button>
           <button data-view="devices">
-            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6"/></svg>
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6"/></svg>
             <span>设备</span>
           </button>
           <button data-view="files">
-            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/><path d="m9 13 3-3 3 3m-3-3v7"/></svg>
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/><path d="m9 13 3-3 3 3m-3-3v7"/></svg>
             <span>文件</span>
           </button>
           <button data-view="tasks">
-            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="4" width="16" height="17" rx="2"/><path d="M9 4V2M17 4V2M9 10h8M9 15h5"/></svg>
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="4" width="16" height="17" rx="2"/><path d="M9 4V2M17 4V2M9 10h8M9 15h5"/></svg>
             <span>任务</span>
           </button>
           <button data-view="testing">
-            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 3 0 6-5 9a2 2 0 0 0 2 3h14a2 2 0 0 0 2-3l-5-9V3M6 3h12M6 15h12"/></svg>
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 3 0 6-5 9a2 2 0 0 0 2 3h14a2 2 0 0 0 2-3l-5-9V3M6 3h12M6 15h12"/></svg>
             <span>测试</span>
           </button>
           <button data-view="sessions">
-            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3m7 0h5"/></svg>
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3m7 0h5"/></svg>
             <span>终端</span>
           </button>
           <button data-view="operations">
-            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 3 12 9-12 9V3Z"/></svg>
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 3 12 9-12 9V3Z"/></svg>
             <span>常用操作</span>
           </button>
           <button data-view="settings">
-            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>
             <span>设置</span>
           </button>
         </nav>
       </aside>
       <div class="workspace">
         <header class="topbar">
-          <div class="workspace-label"><button id="navigation-toggle" class="quiet icon-button" type="button" aria-controls="workspace-navigation" aria-expanded="false" aria-label="打开导航">☰</button><span class="workspace-breadcrumb">工作区 <span>/</span> <strong id="breadcrumb-current">概览</strong></span></div>
+          <div class="workspace-label"><button id="navigation-toggle" class="quiet icon-button" type="button" aria-controls="workspace-navigation" aria-expanded="false" aria-label="打开导航"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button><span class="workspace-breadcrumb">工作区 <span>/</span> <strong id="breadcrumb-current">概览</strong></span></div>
           <div class="connection">
             <span id="connection-dot" class="dot">
             </span>
@@ -128,7 +129,7 @@
                   <h2>设备</h2>
 
                 </div>
-                <button class="quiet" data-go-view="devices">管理设备 →</button>
+                <button class="quiet" data-go-view="devices">管理设备</button>
               </div>
               <div id="targets" class="target-grid">
               </div>
@@ -145,23 +146,20 @@
                 </div>
                 <div class="actions">
                   <button id="open-device-activities" type="button" class="quiet" aria-controls="device-activities" aria-expanded="false">操作记录</button>
-                  <button id="add-device">
-                    <span aria-hidden="true">＋</span> 添加设备</button>
+                  <button id="add-device">添加设备</button>
                 </div>
               </div>
               <div class="directory-tools">
                 <label class="search-field" for="device-search">
-                  <span aria-hidden="true">⌕</span>
+                  <svg class="directory-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5" stroke-linecap="round"/></svg>
                   <span class="sr-only">搜索设备</span>
                   <input id="device-search" type="search" autocomplete="off" placeholder="搜索设备名称、地址或用户名">
                 </label>
                 <label class="filter-label"><span class="sr-only">连接协议</span><select id="device-protocol-filter"><option value="all">全部协议</option><option value="ssh">SSH</option><option value="telnet">Telnet</option></select></label><span id="device-count" class="toolbar-count" aria-live="polite"></span>
               </div>
               <div id="device-list-empty" class="empty-state" hidden>
-                <span class="empty-state-icon" aria-hidden="true">↔</span>
                 <h3>暂无设备</h3>
-
-                <button type="button" data-add-device>＋ 添加第一台设备</button>
+                <button type="button" data-add-device>添加第一台设备</button>
               </div>
               <div id="device-list-heading" class="device-list-heading" aria-hidden="true" hidden>
                 <span>设备</span><span>连接状态</span><span>最近确认</span><span>工具活动</span><span>系统登录记录</span><span>操作</span>
@@ -433,7 +431,7 @@
               <section class="panel task-panel">
                 <div class="panel-heading">
                   <div>
-                    <h2>任务</h2>
+                    <h2>任务列表</h2>
                   </div>
                   <button id="refresh-overview" class="quiet">刷新列表</button>
                 </div>
@@ -453,7 +451,7 @@
                     <p id="task-selection-note" class="small" hidden>当前详情不在筛选结果中。</p>
                   </div>
                   <div class="actions">
-                    <button id="refresh-task" hidden>查询远端状态</button>
+                    <button id="refresh-task" class="quiet" hidden>查询远端状态</button>
                     <button id="cancel-task" class="danger" hidden>取消任务</button>
                   </div>
                 </div>
@@ -497,7 +495,7 @@
                     <option value="stdout">stdout</option>
                     <option value="stderr">stderr</option>
                   </select>
-                  <button id="load-log" disabled>读取下一页</button>
+                  <button id="load-log" class="quiet" disabled>读取下一页</button>
                   <label class="checkbox">
                     <input type="checkbox" id="follow-log">持续读取</label>
                 </div>
@@ -509,7 +507,7 @@
           </div>
           <div data-page="files" hidden>
             <section class="panel files-context" aria-label="文件传输设备">
-              <label for="files-target"><span>传输设备</span><select id="files-target"><option value="">请选择设备</option></select></label>
+              <label for="files-target"><span>传输设备</span><select id="files-target" aria-describedby="files-target-note"><option value="">请选择设备</option></select></label>
               <p id="files-target-note" class="small" role="status"></p>
               <button type="button" id="files-configure-channel" hidden>配置传包通道</button>
               <button type="button" id="files-add-device" data-add-device hidden>添加设备</button>
@@ -521,10 +519,15 @@
                 <div class="panel-heading"><div><h2 id="files-browser-heading">设备上的文件</h2></div></div>
                 <form id="files-browse-form" class="files-path-form">
                   <label for="files-path">远端目录<input id="files-path" value="/tmp" placeholder="例如 /tmp" spellcheck="false" required></label>
-                  <div class="actions"><button id="files-up" type="button" class="quiet" disabled>上一级</button><button id="files-browse" type="submit">浏览目录</button><button id="files-tmp" type="button" class="quiet">浏览 /tmp</button></div>
+                  <div class="actions"><button id="files-up" type="button" class="quiet" disabled>上一级</button><button id="files-browse" type="submit" class="quiet">浏览目录</button><button id="files-tmp" type="button" class="quiet">浏览 /tmp</button></div>
                 </form>
                 <p id="files-list-note" class="small files-inset" role="status"></p>
-                <div id="files-table-wrap" class="files-table-wrap" hidden><table class="files-table"><thead><tr><th scope="col">名称</th><th scope="col">大小 / 修改时间</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead><tbody id="files-entries"></tbody></table></div>
+                <div id="files-table-wrap" class="files-table-wrap" hidden>
+                  <table class="files-table" role="table" aria-labelledby="files-browser-heading">
+                    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">名称</th><th role="columnheader" scope="col">大小 / 修改时间</th><th role="columnheader" scope="col"><span class="sr-only">操作</span></th></tr></thead>
+                    <tbody id="files-entries" role="rowgroup"></tbody>
+                  </table>
+                </div>
                 <details class="files-manual"><summary>已知文件路径，直接下载</summary><form id="files-download-form"><label for="files-download-path">远端文件完整路径<input id="files-download-path" placeholder="例如 /var/log/application.log" spellcheck="false" required></label><button id="files-download" type="submit" class="quiet">准备下载</button></form><p class="small">先从设备取回到本机缓存，成功后点击记录中的“保存到电脑”。单文件最多 512 MiB。</p></details>
               </section>
               <section class="panel" aria-labelledby="files-upload-heading">
@@ -601,7 +604,7 @@
                   <button id="session-history-next" class="quiet">下一页</button>
                 </div>
               </section>
-              <section class="panel">
+              <section id="session-view" class="panel session-unselected" aria-labelledby="session-title">
                 <div class="panel-heading">
                   <div>
                     <h2 id="session-title">终端输出</h2>
@@ -609,9 +612,11 @@
                     <p id="session-source" class="small"></p>
                     <p id="session-disconnect" class="small"></p>
                   </div>
-                  <span id="session-owner" class="badge">尚未选择</span>
+                  <span id="session-owner" class="badge"></span>
                 </div>
-                <div class="editor-form">
+                <p class="session-empty">打开终端，或从已有终端中选择会话</p>
+                <details id="session-controls" class="editor-form">
+                  <summary>终端控制与输入选项</summary>
                   <div class="actions">
                     <button id="session-claim" disabled>由我接管</button>
                     <button id="session-release" class="quiet" disabled>归还给 Agent</button>
@@ -621,7 +626,7 @@
                   </div>
                   <p class="small">关闭连接后，远端进程可能继续运行。</p>
 
-                  <pre id="session-output" class="terminal-output" tabindex="0" aria-label="会话实时输出">尚未选择会话。</pre>
+                  <pre id="session-output" class="terminal-output" tabindex="0" aria-label="会话实时输出"></pre>
                   <details class="device-more" id="session-tools">
                     <summary>会话工具准备</summary>
                     <div class="actions">
@@ -637,7 +642,7 @@
                     <div id="prepare-result"></div>
                   </details>
                   <form id="session-input-form">
-                    <label for="session-input" class="input-label">输入命令 <span class="keyboard-hint">Ctrl / ⌘ + Enter 发送</span></label>
+                    <label for="session-input" class="input-label">输入命令 <span class="keyboard-hint"><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Enter</kbd> 发送</span></label>
                     <textarea id="session-input" rows="3" disabled spellcheck="false" placeholder="接管终端后输入命令">
                     </textarea>
                     <div class="actions">
@@ -659,7 +664,7 @@
                   </div>
                   <p id="session-feedback" class="inline-message" role="status" hidden>
                   </p>
-                </div>
+                </details>
               </section>
             </div>
             <section class="panel profile-section">
@@ -717,7 +722,7 @@
                   <h2>单条命令</h2>
 
                 </div>
-                <button id="add-template">新建操作</button>
+                <button id="add-template" class="quiet">新建操作</button>
               </div>
               <div id="template-list" class="target-grid">
               </div>
@@ -781,7 +786,7 @@
                   <div id="test-runs"></div>
                 </section>
                 <section id="test-run-detail" class="panel testing-detail" hidden>
-                  <div class="panel-heading"><div><h2 id="test-detail-title">测试详情</h2><p id="test-detail-subtitle"></p></div><span id="test-detail-verdict" class="badge"></span></div>
+                  <div class="panel-heading"><div><h2 id="test-detail-title">测试详情</h2><p id="test-detail-subtitle"></p></div><div class="test-verdict"><span>判定结果</span><strong id="test-detail-verdict" class="badge"></strong></div></div>
                   <div class="detail-content">
                     <dl id="test-detail-facts" class="facts"></dl>
                     <p id="test-detail-advice" class="context-note" hidden></p>
@@ -941,7 +946,7 @@
 
                 </div>
                 <div class="actions">
-                  <button id="check-update">检查新版</button>
+                  <button id="check-update" class="quiet">检查新版</button>
                   <button id="install-update" hidden>安装已检查的版本</button>
                   <button id="rollback-update" class="quiet" hidden>回退上一版本</button>
                 </div>
@@ -963,13 +968,13 @@
             <section class="panel local-storage-panel">
               <div class="panel-heading"><h2>本机存储</h2></div>
               <div class="editor-form"><label>保留最近多少天的操作日志<input id="local-log-days" type="number" min="1" max="3650" value="30"></label>
-                <div class="actions"><button id="local-log-preview" type="button">查看占用与清理预览</button><button id="local-log-apply" type="button" hidden>清理已预览的日志</button></div>
+                <div class="actions"><button id="local-log-preview" class="quiet" type="button">查看占用与清理预览</button><button id="local-log-apply" class="danger" type="button" hidden>清理已预览的日志</button></div>
                 <p id="local-log-result" role="status"></p>
               </div>
             </section>
             <section class="panel credential-vault-panel">
               <div class="panel-heading"><div><h2>已保存的密码</h2></div></div>
-              <div class="editor-form"><p id="vault-status" role="status"></p><p id="vault-description" class="small"></p><div class="actions"><button id="vault-manage" type="button">管理密码保存</button><button id="vault-lock" type="button" class="quiet" hidden>锁定已保存的密码</button><button id="vault-use-passphrase" type="button" class="quiet" hidden>改用凭据库密码</button></div><p id="vault-feedback" class="inline-message" role="status" hidden></p></div>
+              <div class="editor-form"><p id="vault-status" role="status"></p><p id="vault-description" class="small"></p><div class="actions"><button id="vault-manage" type="button" class="quiet">管理密码保存</button><button id="vault-lock" type="button" class="quiet" hidden>锁定已保存的密码</button><button id="vault-use-passphrase" type="button" class="quiet" hidden>改用凭据库密码</button></div><p id="vault-feedback" class="inline-message" role="status" hidden></p></div>
             </section>
             <section class="panel advanced-credentials">
               <details>

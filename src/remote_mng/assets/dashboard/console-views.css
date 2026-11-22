@@ -1,0 +1,212 @@
+/* Device identity and observations */
+.directory-search-icon {
+  flex: none;
+  color: var(--muted);
+}
+.device-directory:has(#device-list-empty:not([hidden])) #add-device {
+  background: var(--panel);
+  border-color: var(--edge);
+  color: var(--text);
+}
+.device-list-heading, .device-summary {
+  gap: 12px;
+  padding: 12px 20px;
+}
+.device-endpoint, #files-target-note, .files-record-path, #files-path,
+#files-destination, #files-download-path, #test-detail-subtitle, #session-source {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.device-summary .device-activity-link {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.device-summary .device-activity-link.has-activity {
+  color: var(--blue);
+  font-weight: 600;
+}
+.device-summary .device-activity-link:is(:hover, :focus-visible) {
+  color: var(--blue);
+  text-decoration: underline;
+}
+.device-activity-counts { gap: 0 12px; }
+.device-row-actions { gap: 8px; }
+.device-summary .device-state { font-weight: 500; }
+.device-summary .device-state.warn, .device-warnings { color: var(--amber); }
+.device-primary { color: var(--text); background: var(--card); border-color: var(--edge); }
+.device-primary:where(:not(:disabled)):hover { background: var(--blue); color: #fff; }
+.monitor-metrics {
+  gap: 0 16px;
+  border-block-start: 1px solid var(--edge);
+}
+.monitor-metrics > div {
+  padding: 12px 0;
+  border-block-end: 1px solid var(--edge);
+  border-radius: 0;
+  background: transparent;
+}
+.monitor-metrics > div:first-child { grid-column: 1 / -1; }
+.monitor-metrics strong { margin-top: 4px; font-weight: 500; font-variant-numeric: tabular-nums; }
+
+/* A transfer's destination stays readable beside the file controls. */
+.files-context { gap: 12px 24px; padding: 16px 20px; }
+#files-target-note { color: var(--text); font-size: 13px; }
+#files-target-note.channel-unavailable { color: var(--amber); }
+.files-path-form .actions { justify-content: flex-start; }
+.files-record-path { color: var(--text); }
+.files-dropzone { background: var(--card); padding: 16px; }
+.files-dropzone label { gap: 4px; padding: 8px; }
+.files-table td { vertical-align: middle; }
+.files-table td:nth-child(2) { font-variant-numeric: tabular-nums; }
+.files-table button:focus-visible { outline-offset: 0; }
+
+/* Session identity, output, and the current input owner */
+.session-empty { display: none; }
+.session-unselected .session-empty {
+  display: block;
+  margin: 0 20px 16px;
+  color: var(--muted);
+}
+#session-controls > summary { padding: 8px 0; color: var(--muted); }
+#session-view:not(.session-unselected) #session-controls > summary,
+.session-unselected :is(#session-output, #session-owner),
+#session-view :is(#session-owner, #session-source, #session-disconnect, #session-status):empty {
+  display: none;
+}
+#session-view .panel-heading { align-items: flex-start; }
+#session-disconnect:not(:empty) { color: var(--amber); }
+#session-output { margin-block: 16px; border-radius: 8px; }
+#session-view kbd {
+  padding: 0 4px;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  font: inherit;
+  font-family: var(--mono);
+}
+#session-activities, #session-list-checked, #session-list-error {
+  margin-inline: 20px;
+}
+#session-list-checked:not(:empty) { display: block; margin-block: 8px; }
+
+/* Test conclusions belong to the run whose evidence is displayed below. */
+.test-verdict {
+  display: grid;
+  gap: 4px;
+  justify-items: end;
+  color: var(--muted);
+  font-size: 12px;
+}
+#test-detail-verdict {
+  padding: 0;
+  background: transparent;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+#test-detail-subtitle { overflow-wrap: anywhere; }
+.testing-evidence-card {
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--edge);
+}
+.test-run-progress { gap: 12px; }
+.test-run-progress .active { border-block-end: 2px solid currentColor; }
+
+@container directory (max-width: 490px) {
+  .device-summary {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    grid-template-areas: "identity connection" "confirmed logins" "activity activity" "actions actions";
+    gap: 4px 12px;
+    padding: 8px 16px 12px;
+  }
+  .device-summary .device-identity { grid-area: identity; }
+  .device-cell[data-field="connection"] { grid-area: connection; justify-self: end; text-align: end; }
+  .device-cell[data-field="confirmed"] { grid-area: confirmed; }
+  .device-cell[data-field="logins"] { grid-area: logins; justify-self: end; }
+  .device-cell[data-field="activity"] { grid-area: activity; }
+  .device-summary .device-row-actions { grid-area: actions; }
+  .device-cell:is([data-field="confirmed"], [data-field="logins"]) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px;
+  }
+  .device-cell:is([data-field="connection"], [data-field="activity"]) .device-cell-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .device-activity-counts { gap: 0 8px; }
+}
+
+@media (max-width: 760px) {
+  .device-summary :is(.device-name, .device-activity-link),
+  .device-summary .device-row-actions button, .device-detail-actions button,
+  .files-table td button, .files-table td:first-child button,
+  .testing-tabs button { min-height: 40px; }
+  #session-view .keyboard-hint { font-size: 12px; }
+  .files-context { padding: 16px; }
+  #files-target { max-width: 100%; }
+  .session-empty { margin-inline: 16px; }
+  #session-activities, #session-list-checked, #session-list-error { margin-inline: 16px; }
+}
+
+@media (max-width: 560px) {
+  #session-open-form .form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
+    margin-bottom: 12px;
+  }
+  #session-open-form label:has(#session-target) { grid-column: 1 / -1; }
+  #session-open-form > .actions { margin-top: 12px; }
+  .session-layout .list-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    gap: 4px 8px;
+    padding: 0 16px 8px;
+  }
+  .session-layout .list-toolbar :is(input, select) { min-width: 0; margin: 0; }
+  .session-layout .list-toolbar .toolbar-count { grid-column: 1 / -1; margin: 0; }
+  #session-activities { margin-block: 4px; }
+  .files-table, .files-table tbody { display: block; }
+  .files-table thead {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .files-table .file-entry {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 12px;
+    align-items: center;
+    border-block-start: 1px solid var(--edge);
+    padding: 8px 16px;
+  }
+  .files-table .file-entry td { border: 0; padding: 0; }
+  .files-table .file-entry td:first-child { grid-area: 1 / 1; }
+  .files-table .file-entry td:nth-child(2) {
+    grid-area: 2 / 1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .files-table .file-entry td:last-child {
+    grid-area: 1 / 2 / span 2;
+    max-width: 6em;
+  }
+  .files-table .file-entry :is(.file-kind, small) {
+    display: inline;
+    margin: 0;
+    font-size: 12px;
+  }
+  .files-table .file-entry .file-kind { margin-inline-start: 8px; }
+}
+
+@media (max-width: 340px) {
+  #session-open-form .form-grid { grid-template-columns: minmax(0, 1fr); }
+}

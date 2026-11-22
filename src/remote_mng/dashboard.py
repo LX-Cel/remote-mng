@@ -162,7 +162,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         "workflow-editor.js", "workflow-log.js", "workflow-places.js", "workflow-editor-checklist.js", "files.js", "monitor.js", "environment.js",
         "inspections.js", "device-list.js", "device-activities.js",
     )}
-    assets.update({"index.html": "text/html", "style.css": "text/css", "workflow-checklist.css": "text/css"})
+    assets.update({"index.html": "text/html", "style.css": "text/css", "console-views.css": "text/css", "workflow-checklist.css": "text/css"})
 
     async def static(request):
         name = request.match_info.get("asset", "index.html")
