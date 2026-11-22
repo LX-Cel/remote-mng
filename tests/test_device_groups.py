@@ -1,0 +1,164 @@
+"""Local groups are separate from remote identities, tasks and transfer authorization."""
+import asyncio
+
+import pytest
+
+from remote_mng.core import Manager
+from remote_mng.config import atomic_json
+from remote_mng.errors import RemoteError
+from test_console_files import files_ui, finished, headers, intent, post, stage  # noqa: F401
+
+
+async def group(manager, action, **params):
+    return await manager.dispatch("console.call", {"action": "device_group." + action, "params": params})
+
+
+def device(manager, name):
+    return {"name": name, "generation": manager.lifecycle.current(name)}
+
+
+@pytest.fixture
+async def manager(tmp_path):
+    instance = Manager(tmp_path)
+    for alias in ("lab", "server"):
+        instance.config.put(alias, {"host": alias + ".invalid"})
+    yield instance
+    await instance.close()
+
+
+async def test_create_rename_move_and_dissolve_share_one_snapshot(manager):
+    assert await group(manager, "list") == {"revision": 0, "groups": [], "members": {}}
+    flat = manager.target_list()
+    before = manager.config.path.read_bytes()
+    original_binding = manager.target_check_binding("lab")
+    title = "硬件 Lab"
+    lab = device(manager, "lab")
+    server = device(manager, "server")
+    added = await group(manager, "create", expected_revision=0, name=" " + title + " ", targets=[lab, server])
+    group_id = added["group_id"]
+    assert added["groups"] == [{"name": title, "id": group_id}]
+    assert added["members"] == {"lab": group_id, "server": group_id}
+    with pytest.raises(RemoteError) as duplicate:
+        await group(manager, "create", expected_revision=1, name="硬件 LAB", targets=[])
+    assert duplicate.value.code == "group_name_exists"
+    with pytest.raises(RemoteError) as reserved:
+        await group(manager, "rename", expected_revision=1, group_id=group_id, name=" 未分组 ")
+    assert reserved.value.code == "invalid_group_name"
+    renamed = await group(manager, "rename", expected_revision=1, group_id=group_id, name="硬件验证")
+    assert renamed["groups"] == [{"name": "硬件验证", "id": group_id}]
+    with pytest.raises(RemoteError) as conflict:
+        await group(manager, "move", group_id=None, expected_revision=1, targets=[server])
+    assert conflict.value.code == "group_conflict" and conflict.value.details["revision"] == 2
+    emptied = await group(manager, "move", group_id=None, expected_revision=2, targets=[server])
+    assert emptied["members"] == {"lab": group_id}
+    same = await group(manager, "move", group_id=None, expected_revision=3, targets=[server])
+    assert same == emptied
+    second = await group(manager, "create", expected_revision=3, name="空组")
+    assert second["revision"] == 4
+    reassigned = await group(manager, "move", expected_revision=4, group_id=second["group_id"], targets=[lab])
+    assert reassigned["members"] == {"lab": second["group_id"]}
+    with manager.remote_activity("lab", "job.status"):
+        end = await group(manager, "dissolve", expected_revision=5, group_id=second["group_id"])
+    assert end["members"] == {} and end["groups"] == renamed["groups"]
+    assert manager.target_list() == flat and manager.target_check_binding("lab") == original_binding
+    assert manager.config.path.read_bytes() == before
+    assert await group(manager, "list") == (await manager.console.call("state"))["device_groups"]
+
+
+async def test_batch_rejects_stale_generation_and_never_partially_creates_or_moves(manager):
+    lab = device(manager, "lab")
+    old = device(manager, "server")
+    config = manager.config.target("server")
+    manager.config.remove("server")
+    manager.config.put("server", config)
+    current = await group(manager, "create", expected_revision=0, name="机房")
+    targets = [lab, old]
+    for action, params in [("create", {"name": "新组"}), ("move", {"group_id": current["group_id"]})]:
+        with pytest.raises(RemoteError) as stale:
+            await group(manager, action, expected_revision=1, targets=targets, **params)
+        assert stale.value.code == "target_binding_changed"
+        assert (await group(manager, "list")) == {"revision": 1, "members": {}, "groups": current["groups"]}
+    with pytest.raises(RemoteError) as missing_destination:
+        await group(manager, "move", expected_revision=1, targets=[lab])
+    assert missing_destination.value.code == "invalid_argument"
+
+
+async def test_group_membership_survives_restart_and_is_retired_with_original_device(tmp_path):
+    first = Manager(tmp_path)
+    try:
+        config = {"host": "lab.invalid"}
+        first.config.put("lab", config)
+        created = await group(first, "create", name="实验室", expected_revision=0, targets=[device(first, "lab")])
+    finally:
+        await first.close()
+    manager = Manager(tmp_path)
+    try:
+        snapshot = await group(manager, "list")
+        assert snapshot["groups"] == created["groups"] and snapshot["members"] == created["members"]
+        manager.config.remove("lab")
+        manager.config.put("lab", config)
+        now = await group(manager, "list")
+        assert now["revision"] == 2 and now["groups"] == created["groups"] and now["members"] == {}
+        assert not manager.store.db.execute("SELECT generation FROM device_group_members").fetchall()
+    finally:
+        await manager.close()
+
+
+async def test_concurrent_edits_require_review_of_winning_revision(manager):
+    results = await asyncio.gather(
+        group(manager, "create", name="A", expected_revision=0),
+        group(manager, "create", name="B", expected_revision=0), return_exceptions=True)
+    winners = [item for item in results if isinstance(item, dict)]
+    errors = [item for item in results if isinstance(item, RemoteError)]
+    assert len(winners) == len(errors) == 1
+    assert errors[0].code == "group_conflict" and errors[0].details == {"revision": 1}
+    assert (await group(manager, "list"))["groups"] == winners[0]["groups"]
+
+
+async def test_list_in_maintenance_never_writes_or_adopts_an_out_of_band_replacement(manager):
+    await group(manager, "create", expected_revision=0, name="A", targets=[device(manager, "lab")])
+    document = manager.config.read()
+    document["targets"]["lab"]["host"] = "replacement.invalid"
+    atomic_json(manager.config.path, document)
+    assert manager.prepare_update()["maintenance"]
+    writes = manager.store.db.total_changes
+    snapshot = await group(manager, "list")
+    assert snapshot["members"] == {} and snapshot["revision"] == 1
+    assert manager.store.db.total_changes == writes
+    with pytest.raises(RemoteError) as blocked:
+        await group(manager, "dissolve", group_id=snapshot["groups"][0]["id"], expected_revision=1)
+    assert blocked.value.code == "update_in_progress"
+
+
+async def test_reviewed_upload_still_dispatches_once_after_grouping(files_ui):  # noqa: F811
+    client, manager, calls = files_ui
+    manager.config.put("password", {"host": "second.invalid"})
+    upload = (await (await stage(files_ui)).json())["result"]
+    binding = manager.target_check_binding("lab")
+    params = intent(manager, direction="upload", remote_path="/tmp/build", upload_id=upload["upload_id"],
+                    **{"expected_" + k: v for k, v in binding.items()})
+    result = await client.post("/ui/api/admin/device_group.create", json={
+        "name": "Lab", "targets": [device(manager, "lab"), device(manager, "password")], "expected_revision": 0
+    }, headers=headers(client))
+    assert result.status == 200
+    created = (await result.json())["result"]
+    assert created["members"] == {"lab": created["group_id"], "password": created["group_id"]}
+    state = await client.get("/ui/api/admin", headers=headers(client))
+    assert (await state.json())["result"]["device_groups"] == await group(manager, "list")
+    first = (await (await post(files_ui, "transfers", params)).json())["result"]
+    assert (await finished(files_ui, first["operation_id"]))["state"] == "succeeded"
+    second = (await (await post(files_ui, "transfers", params)).json())["result"]
+    assert first["operation_id"] == second["operation_id"] and len(calls) == 1
+
+
+async def test_browser_can_observe_groups_during_maintenance_without_audit_writes(files_ui):  # noqa: F811
+    client, manager, _ = files_ui
+    assert manager.prepare_update()["maintenance"]
+    before = manager.store.db.total_changes
+    response = await client.post("/ui/api/admin/device_group.list", json={}, headers=headers(client))
+    assert response.status == 200
+    assert (await response.json())["result"] == {"groups": [], "members": {}, "revision": 0}
+    assert manager.store.db.total_changes == before
+    rejected = await client.post("/ui/api/admin/device_group.create", json={"name": "Lab", "expected_revision": 0},
+                                 headers=headers(client))
+    assert (await rejected.json())["error"]["code"] == "update_in_progress"

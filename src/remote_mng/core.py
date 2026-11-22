@@ -161,7 +161,8 @@ class Manager:
     async def dispatch(self, method, params=None):
         if self.maintenance:
             from .update_shutdown import READ_METHODS
-            if method not in READ_METHODS:
+            reading_groups = method == "console.call" and isinstance(params, dict) and params.get("action") == "device_group.list"
+            if method not in READ_METHODS and not reading_groups:
                 raise RemoteError("update_in_progress", "The manager is ending current work for an update",
                                   {"update_id": self.update_shutdown.id if self.update_shutdown else None})
         self.active_requests += 1

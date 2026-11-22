@@ -8,6 +8,28 @@
   border-color: var(--edge);
   color: var(--text);
 }
+.device-group-bar { display: flex; align-items: center; flex-wrap: wrap; column-gap: 12px; padding: 4px 20px; background: var(--panel); border-block-start: 1px solid var(--edge); }
+.device-group-bar h3 { min-width: 0; margin: 0; }
+.group-toggle, .group-menu summary { cursor: pointer; color: var(--text); }
+.group-toggle { padding: 6px 0; color: var(--text); background: transparent; border: 0; font-size: 15px; text-align: left; overflow-wrap: anywhere; }
+.group-toggle:hover { background: transparent; color: var(--blue); }
+.group-toggle::before { content: "▸"; display: inline-block; margin-inline-end: 8px; }
+.group-toggle[aria-expanded=true]::before { transform: rotate(90deg); }
+.group-count { color: var(--muted); font-size: 12px; }
+.group-menu { margin-inline-start: auto; }
+.group-menu summary { padding: 6px; font-size: 13px; }
+.group-menu[open] { flex-basis: 100%; }
+.group-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-block-end: 6px; }
+.device-group-members .device-name { margin-inline-start: 10px; }
+#device-group-dialog { max-width: 480px; }
+#device-group-dialog .editor-form { padding: 0; }
+#group-targets { max-height: 35vh; overflow-y: auto; }
+#group-targets .check-label { display: flex; flex-wrap: wrap; padding: 6px 0; overflow-wrap: anywhere; }
+@container directory (max-width: 490px) {
+  .device-group-bar { padding-inline: 12px; }
+  .device-group-bar .group-toggle, .group-menu summary { min-height: 40px; }
+  .device-group-members .device-name { margin-inline-start: 0; }
+}
 .device-list-heading, .device-summary {
   gap: 12px;
   padding: 12px 20px;

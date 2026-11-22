@@ -18,7 +18,8 @@ from smoke_manager import start_manager
 SCRIPTS = Path(__file__).resolve().parent
 SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_browser_recovery.cjs",
           "smoke_workflows.cjs", "smoke_sessions.cjs", "smoke_terminal_intents.cjs",
-          "smoke_file_intents.cjs", "smoke_session_freshness.cjs", "smoke_workflow_feedback.cjs", "smoke_console_layout.cjs")
+          "smoke_file_intents.cjs", "smoke_session_freshness.cjs", "smoke_workflow_feedback.cjs", "smoke_console_layout.cjs",
+          "smoke_device_groups.cjs")
 
 
 def seed_session_history(home):
@@ -151,6 +152,16 @@ async def run_suite(name, root):
                 sessions.append((await client.call("session.open", {"target": target}))["id"])
             env["RMG_SMOKE_SESSIONS"] = json.dumps(sessions)
             seed_readonly_history(home)
+        if name == "smoke_device_groups.cjs":
+            listener = await asyncio.start_server(terminal, "127.0.0.1", 0)
+            await client.call("target.put", {"name": "sample-bmc", "config": {
+                "protocol": "telnet", "shell": "unknown", "host": "127.0.0.1",
+                "port": listener.sockets[0].getsockname()[1]}})
+            await client.call("target.put", {"name": "sample-main", "config": {
+                "protocol": "ssh", "host": "127.0.0.2", "username": "fixture"}})
+            group_session = await client.call("session.open", {"target": "sample-bmc"})
+            view = await client.call("target.environment", {"target": "sample-bmc"})
+            group_binding = view["target_generation"], view["target_config_fingerprint"]
         if name == "smoke_sessions.cjs":
             from smoke_activity_device import activity_device
             marker, gate, deliveries = await fixtures.enter_async_context(activity_device(client, root))
@@ -194,6 +205,11 @@ async def run_suite(name, root):
                 await proc.wait()
         if proc.returncode:
             raise RuntimeError(f"{name} exited with status {proc.returncode}")
+        if name == "smoke_device_groups.cjs":
+            session = await client.call("session.get", {"id": group_session["id"]})
+            assert session["state"] == "open" and session["target"] == "sample-bmc"
+            view = await client.call("target.environment", {"target": "sample-bmc"})
+            assert (view["target_generation"], view["target_config_fingerprint"]) == group_binding
         if name == "smoke_sessions.cjs":
             assert deliveries == [marker], "Reading sessions, activity and logs must never resend the command"
         if name == "smoke_terminal_intents.cjs":

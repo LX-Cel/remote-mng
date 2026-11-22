@@ -79,6 +79,33 @@ def _wait_option(parser: argparse.ArgumentParser) -> None:
                         help="Local wait deadline in seconds; 0 means no deadline")
 
 
+def _target_group_commands(targets) -> None:
+    groups = _sub(targets, "group", "Organize saved devices into local groups")
+    actions = groups.add_subparsers(dest="group_action", required=True)
+    _sub(actions, "list", "Read group IDs, names, members and the current revision")
+    for action, description in (
+        ("create", "Create a group and optionally move reviewed devices into it"),
+        ("rename", "Rename a group"),
+        ("move", "Move reviewed devices into a group or to Ungrouped"),
+        ("dissolve", "Remove a group and return all its devices to Ungrouped"),
+    ):
+        item = _sub(actions, action, description)
+        if action in {"rename", "dissolve"}:
+            item.add_argument("group_id", help="Group ID from target group list")
+        if action in {"create", "rename"}:
+            item.add_argument("name", help="Group name")
+        if action in {"create", "move"}:
+            item.add_argument("--target", nargs=2, action="append", default=[], required=action == "move",
+                              metavar=("TARGET", "GENERATION"),
+                              help="Device alias and target_generation from target environment (repeatable)")
+        if action == "move":
+            destination = item.add_mutually_exclusive_group(required=True)
+            destination.add_argument("--to", dest="group_id", metavar="GROUP_ID", help="Group ID from target group list")
+            destination.add_argument("--ungrouped", dest="group_id", action="store_const", const=None,
+                                     help="Remove group membership")
+        item.add_argument("--revision", type=int, required=True, help="Reviewed revision from target group list")
+
+
 def _test_commands(groups: Any) -> None:
     test = _sub(groups, "test", "Manage queued interactive tests with deterministic results and evidence; no remote helper")
     commands = test.add_subparsers(dest="action", required=True)
@@ -324,6 +351,7 @@ def build_parser() -> argparse.ArgumentParser:
     target = _sub(groups, "target", "Manage explicit remote targets")
     targets = target.add_subparsers(dest="action", required=True)
     _sub(targets, "list", "List configured targets (credential values are not returned)")
+    _target_group_commands(targets)
     snapshot = _sub(targets, "snapshot", "Read target configuration with its revision before a repair")
     snapshot.add_argument("target")
     environment = _sub(targets, "environment", "Read this target's bound environment report without connecting")
@@ -987,6 +1015,18 @@ async def dispatch(args: argparse.Namespace) -> Any:
                 params.update({key: value for key, value in (("offset", args.offset), ("limit", args.limit),
                               ("step_id", args.from_step)) if value is not None})
         return await client.call("task." + args.action, params)
+    if args.group == "target" and args.action == "group":
+        if args.task or args.step_id or args.label:
+            raise RemoteError("invalid_arguments", "Device groups organize local configuration independently of remote tasks")
+        action = args.group_action
+        params = {} if action == "list" else {"expected_revision": args.revision}
+        if action in {"create", "rename"}:
+            params["name"] = args.name
+        if action in {"rename", "move", "dissolve"}:
+            params["group_id"] = args.group_id
+        if action in {"create", "move"}:
+            params["targets"] = [{"name": name, "generation": generation} for name, generation in args.target]
+        return await client.call("console.call", {"action": "device_group." + action, "params": params})
     if args.task or args.step_id:
         if not args.task or not args.step_id:
             raise RemoteError("invalid_arguments", "Tracked actions require both --task and --step-id")

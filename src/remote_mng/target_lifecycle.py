@@ -119,6 +119,11 @@ class TargetLifecycle:
 
     def bindings_for(self, targets):
         """Caller holds the config lock and supplies one configuration snapshot."""
+        return {name: checked_binding(targets[name], generation)
+                for name, generation in self.generations_for(targets, reconcile=True).items()}
+
+    def generations_for(self, targets, *, reconcile):
+        """Match registered identities to a locked config snapshot; pure reads skip replacements."""
         if self.failed:
             return {}
         current = {name: (gen, identity) for name, gen, identity in self.db.execute(
@@ -130,10 +135,12 @@ class TargetLifecycle:
             row = current.get(name)
             if row and row[1] == _identity(cfg):
                 gen = row[0]
-            else:
+            elif reconcile:
                 with self.db:
                     gen = self._register(name, cfg)
-            result[name] = checked_binding(cfg, gen)
+            else:
+                continue
+            result[name] = gen
         return result
 
     def bind_record(self, record):

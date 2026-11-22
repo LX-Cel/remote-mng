@@ -37,7 +37,7 @@ class Element {
   async fire(event, extra={}) { for(const handler of this.handlers[event]||[])await handler({currentTarget:this,target:this,preventDefault(){},...extra}); }
   click() { return this.fire('click'); }
 }
-const selectIds=new Set(['manage-target','session-target','session-profile']);
+const selectIds=new Set(['manage-target','session-target','session-profile','device-group','group-destination']);
 const elements=new Map();
 const document={handlers:{}, activeElement:null,
  getElementById(id){if(!elements.has(id))elements.set(id,new Element(selectIds.has(id)?'select':'div',id));return elements.get(id);},
@@ -79,6 +79,7 @@ async function expandDevice(card=$('device-list').children[0]){
  if(toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
 }
 function load(){
+  vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'device-groups.js'),'utf8'),context);
   vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'device-list.js'),'utf8'),context);
   vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'settings-draft.js'),'utf8'),context);
   vm.runInNewContext(fs.readFileSync(ENVIRONMENT_PATH,'utf8'),context);
@@ -135,6 +136,136 @@ def test_compact_rows_prioritize_attention_preserve_focus_and_separate_debug_act
  assert(textTree(line('board')).includes('状态待确认'));assert(!textTree(line('board')).includes('可连接'));
  assert(textTree(line('board')).includes('执行中命令 —'));
  assert(!calls.some(call=>call.path.startsWith('targets/')));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_device_groups_keep_independent_rows_filters_and_reviewed_move_destinations():
+    run_node(r"""
+(async()=>{
+ const devices=['main','bmc','spare'].map((name,i)=>({name,config:{host:'192.0.2.'+(i+1),protocol:i===1?'telnet':'ssh'},
+   target_generation:name+'-generation',target_config_fingerprint:'cfg'}));
+ configState.targets=devices;
+ configState.device_groups={revision:0,groups:[],members:{}};
+ const result=(revision,groups,members,group_id)=>{
+   configState.device_groups={revision,groups,members};return {...structuredClone(configState.device_groups),group_id};
+ };
+ const groups=[{id:'g1',name:'样机 A'}];
+ customApi=(path,method,params)=>{
+   if(path==='admin/device_group.create'){
+     assert.deepEqual(params.targets.map(({name,generation})=>name+':'+generation).join(','),'main:main-generation,bmc:bmc-generation');
+     assert.equal(params.expected_revision,0);
+     return result(1,groups,{main:'g1',bmc:'g1'},'g1');
+   }
+   if(path==='admin/device_group.move'){
+     assert.equal(params.targets[0].generation,'main-generation');
+     assert.equal(params.group_id,null);assert.equal(params.expected_revision,1);
+     return result(2,groups,{bmc:'g1'},null);
+   }
+ };
+ load();await flush();await document.emit('rmg:navigate','devices');await flush();
+ const list=$('device-list'), group=id=>list.children.find(c=>c.dataset.groupId===id);
+ assert.equal(list.children[0].dataset.deviceName,'main');
+ await $('new-device-group').click();$('group-name').value='样机 A';
+ for(const check of $('group-targets').children.slice(0,2))check.children[0].checked=true;
+ await $('device-group-form').fire('submit');assert.equal($('device-group-dialog').open,false);
+ const toggle=()=>findText(group('g1'),'button','样机 A');
+ await toggle().click();assert.equal(group('g1').children[1].hidden,true);
+ $('device-search').value='192.0.2.2';await $('device-search').fire('input');
+ assert.equal(group('g1').children[1].hidden,false);assert.equal(group('g1').children[1].children.length,1);
+ assert.equal(group('g1').children[1].children[0].dataset.deviceName,'bmc');
+ $('device-search').value='样机';$('device-protocol-filter').value='ssh';await $('device-search').fire('input');
+ assert.equal(group('g1').children[1].children[0].dataset.deviceName,'main');
+ $('device-search').value='';$('device-protocol-filter').value='all';await $('device-search').fire('input');
+ assert.equal(group('g1').children[1].hidden,true);await toggle().click();
+ const item=group('g1').children[1].children[0];await expandDevice(item);
+ await findText(item,'button','移至分组').click();
+ $('group-destination').value='';await $('device-group-form').fire('submit');
+ assert.equal(group('').children[1].children[0].dataset.deviceName,'main');
+ assert.equal(document.activeElement.textContent,'main');assert(!calls.some(c=>c.path.endsWith('/connection-test')));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_stale_group_dialog_reads_back_without_replaying_existing_targets():
+    run_node(r"""
+(async()=>{
+ const target={name:'lab',config:{protocol:'ssh',host:'example.test'},target_generation:'first',target_config_fingerprint:'fp'};
+ configState.targets=[target];configState.device_groups={revision:1,groups:[{id:'group',name:'机架'}],members:{}};
+ load();await flush();await document.emit('rmg:navigate','devices');await flush();
+ const group=$('device-list').children[0];
+ await findText(group,'button','移入已有连接').click();$('group-targets').children[0].children[0].checked=true;
+ configState.targets[0]={...target,target_generation:'second'};
+ customApi=(path,method,params)=>{
+   if(path==='admin/device_group.move'){
+     assert.equal(params.targets[0].generation,'first');
+     throw Object.assign(new Error('目标已更换'),{code:'target_binding_changed'});
+   }
+ };
+ await $('device-group-form').fire('submit');assert.equal($('group-submit').disabled,true);assert($('group-error').textContent.includes('核对'));
+ await $('device-group-form').fire('submit');assert.equal(calls.filter(c=>c.path==='admin/device_group.move').length,1);
+ await $('group-cancel').click();assert.equal($('device-group-dialog').open,false);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_saved_group_connection_reports_membership_failure_without_replaying_save_or_test():
+    run_node(r"""
+(async()=>{
+ configState.device_groups={revision:7,groups:[{id:'g1',name:'样机 A'}],members:{}};
+ customApi=(path,method,params)=>{
+   if(path==='admin/target.save'&&!params.dry_run){
+     const saved={name:params.name,config:params.config,target_generation:'created',target_config_fingerprint:'fp'};
+     configState.targets=[saved];return saved;
+   }
+   if(path==='admin/device_group.move'){
+     assert.equal(params.expected_revision,7);assert.equal(params.group_id,'g1');assert.equal(params.targets[0].generation,'created');
+     configState.device_groups={revision:8,groups:[],members:{}};
+     throw Object.assign(new Error('分组已解散'),{code:'group_not_found'});
+   }
+ };
+ load();await flush();await document.emit('rmg:navigate','devices');await flush();
+ await findText($('device-list'),'button','添加连接').click();assert.equal($('device-group').value,'g1');
+ $('device-name').value='lab';$('device-host').value='192.0.2.5';$('device-username').value='tester';$('device-password').value='PRIVATE';
+ await submit(true);await $('change-apply').click();
+ assert.equal($('device-editor-panel').hidden,true);assert.equal($('device-list').children[0].dataset.deviceName,'lab');
+ assert.equal(calls.filter(c=>c.path==='admin/target.save'&&!c.params.dry_run).length,1);
+ assert.equal(calls.filter(c=>c.path==='admin/device_group.move').length,1);
+ assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,1);
+ assert($('device-feedback').textContent.includes('已保存，分组未确认'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+@pytest.mark.parametrize("catalog_recovers", [True, False])
+def test_acknowledged_save_finishes_grouping_when_admin_read_fails(catalog_recovers):
+    run_node("const RECOVERS=" + json.dumps(catalog_recovers) + ";" + r"""
+(async()=>{
+ configState.device_groups={revision:0,groups:[{id:'g1',name:'机架'}],members:{}};
+ let saved=false,reads=0;
+ customApi=(path,method,params)=>{
+   if(path==='admin/target.save'&&!params.dry_run){
+     saved=true;
+     const item={name:params.name,config:params.config,target_generation:'confirmed-generation',target_config_fingerprint:'cfg'};
+     configState.targets=[item];return item;
+   }
+   if(path==='admin'&&saved){reads++;if(!RECOVERS||reads===1)throw Error('目录读取失败');}
+   if(path==='admin/device_group.move'){
+     assert.equal(params.expected_revision,0);assert.equal(params.targets[0].generation,'confirmed-generation');
+     configState.device_groups={revision:1,groups:configState.device_groups.groups,members:{lab:'g1'}};
+     return configState.device_groups;
+   }
+ };
+ load();await flush();await document.emit('rmg:navigate','devices');await flush();
+ await findText($('device-list'),'button','添加连接').click();
+ $('device-name').value='lab';$('device-host').value='192.0.2.4';$('device-username').value='tester';$('device-password').value='PRIVATE';
+ await submit(true);await $('change-apply').click();
+ assert($('device-editor-panel').hidden);assert(!$('change-dialog').open);
+ assert.equal(calls.filter(c=>c.path==='admin/target.save'&&!c.params.dry_run).length,1);
+ assert.equal(calls.filter(c=>c.path==='admin/device_group.move').length,1);
+ assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,RECOVERS?1:0);
+ if(RECOVERS)assert(textTree($('device-list')).includes('lab'));
+ else assert($('device-feedback').textContent.includes('已保存并已加入“机架”。 请刷新设备列表后测试连接。'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 

@@ -29,6 +29,7 @@
   let overview = null;
   let overviewAvailable = false;
   let adminRefresh = null;
+  let groupWrites = 0;
   let deviceCheckGeneration = 0;
   let deviceContext = null;
   let deviceContextBinding = null;
@@ -44,6 +45,7 @@
   let deviceShellSelected = false;
   let deviceOriginal = {};
   let deviceRevision = null;
+  let deviceGroupRevision = null;
   let editingProfile = null;
   let profileRevision = null;
   let editingTemplate = null;
@@ -131,7 +133,7 @@
   }
   const endpointFields = ["host", "port", "user", "auth", "password", "keys", "ref", "known-hosts"];
   const deviceOptionFields = ["device-term-type", "device-cols", "device-rows", "device-transfer-timeout", "device-known-hosts", "device-ssh-config-mode", "device-ssh-config-files", "device-passphrase-mode", "device-route", "device-proxy-host", "device-proxy-port", "device-proxy-auth", "device-proxy-user", "device-proxy-password", "device-transfer-mode", "device-helper-log", "device-helper-free", ...["jump", "transfer"].flatMap((prefix) => endpointFields.map((field) => `device-${prefix}-${field}`))];
-  watchDraft("设备配置", "devices", ["device-name", "device-protocol", "device-host", "device-port", "device-username", "device-auth", "device-password", "device-remember-password", "device-transfer-remember-password", "device-keys", "device-credential", "device-passphrase", "device-encoding", "device-timeout", "device-shell", "device-helper", "device-transfer-host", "device-transfer-user", "device-transfer-port", "device-transfer-ref", "telnet-login-mode", "telnet-user-prompt", "telnet-password-prompt", ...deviceOptionFields], "device-editor-panel");
+  watchDraft("设备配置", "devices", ["device-name", "device-group", "device-protocol", "device-host", "device-port", "device-username", "device-auth", "device-password", "device-remember-password", "device-transfer-remember-password", "device-keys", "device-credential", "device-passphrase", "device-encoding", "device-timeout", "device-shell", "device-helper", "device-transfer-host", "device-transfer-user", "device-transfer-port", "device-transfer-ref", "telnet-login-mode", "telnet-user-prompt", "telnet-password-prompt", ...deviceOptionFields], "device-editor-panel");
   watchDraft("前台模板", "sessions", ["profile-name", "profile-label", "profile-enter", "profile-prompt", "profile-exit", "profile-exit-prompt", "profile-timeout"], "profile-form");
   watchDraft("常用操作", "operations", ["template-name", "template-kind", "template-description", "template-command", "template-cwd", "template-timeout"], "template-form");
   watchDraft("本地设置", "settings", ["settings-log-limit", "settings-timeout"]);
@@ -162,6 +164,11 @@
   const timestamp = (value) => value ? new Date(typeof value === "number" ? value * 1000 : value).toLocaleString("zh-CN", {hour12: false}) : "未记录";
   const deviceActivities = window.rmgDeviceActivities?.({dashboard, node, button: actionButton, navigate, timestamp,
     targets: () => admin?.targets || []});
+  const deviceGroups = window.rmgDeviceGroups?.({field: $, node, button: actionButton, state: () => admin,
+    refresh: refreshAdmin, edit: groupId => editDevice(null, false, groupId), redraw: renderDevices,
+    revealTarget: item => { revealDeviceCard(item); return deviceRows.get(item.name)?.name; },
+    active: () => dashboard.hasToken() && currentView === "devices", errorText,
+    feedback: value => message("device-feedback", value), mutate: mutateGroup});
 
   $("session-activities")?.addEventListener("click", async () => {
     const item = activeSession ? sessionRecord && {name: sessionRecord.target, target_generation: sessionRecord.target_generation} : terminalTarget;
@@ -382,11 +389,25 @@
   async function adminCall(action, params = {}) {
     return dashboard.api("admin/" + action, "POST", params);
   }
+  async function mutateGroup(action, params) {
+    const result = await adminCall("device_group." + action, params);
+    if (dashboard.hasToken() && admin && result.revision >= (admin.device_groups?.revision ?? 0)) {
+      groupWrites += 1;
+      admin.device_groups = {revision: result.revision, groups: result.groups, members: result.members};
+      renderDevices();
+    }
+    return result;
+  }
   async function refreshAdmin() {
     if (!dashboard.hasToken()) return;
     if (adminRefresh) return adminRefresh;
     adminRefresh = (async () => { try {
-      admin = await dashboard.api("admin");
+      let fresh, writesBeforeRead;
+      do {
+        writesBeforeRead = groupWrites;
+        fresh = await dashboard.api("admin");
+      } while (writesBeforeRead !== groupWrites);
+      admin = fresh;
       renderDevices(); renderProfiles(); renderTemplates(); renderCredentials(); renderVault(); renderDiagnostics();
       const names = (admin.targets || []).map((item) => item.name);
       fillSelect("manage-target", names);
@@ -544,8 +565,11 @@
       closeChange();
       const completionGeneration = changeGeneration;
       const refreshed = await refreshAdmin(); await dashboard.refreshOverview();
-      if (refreshed === false || completionGeneration !== changeGeneration || !change.isCurrent()) return;
-      if (change.onApplied) await change.onApplied(result);
+      if (completionGeneration !== changeGeneration || !change.isCurrent()) return;
+      // An acknowledged save carries the device generation required to finish
+      // its grouping even when the subsequent local catalog read fails.
+      if (refreshed === false && change.action !== "target.save") return;
+      if (change.onApplied) await change.onApplied(result, refreshed !== false);
       else dashboard.notice(change.action.endsWith(".delete") ? "已删除。" : "已保存。", "success");
     } catch (error) {
       if (committed) {
@@ -1041,11 +1065,14 @@
   function revealDeviceCard(item) {
     const {name, config} = item;
     const query = ($("device-search")?.value || "").trim().toLowerCase();
-    if (query && ![name, config.host, config.username, config.protocol].some(value => String(value || "").toLowerCase().includes(query))) $("device-search").value = "";
+    const id = deviceGroups?.member(name);
+    const groupName = admin?.device_groups?.groups.length && deviceGroups?.groupName(id);
+    if (query && ![name, config.host, config.username, config.protocol, groupName].some(value => String(value || "").toLowerCase().includes(query))) $("device-search").value = "";
     const filter = $("device-protocol-filter");
     if (filter?.value && filter.value !== "all" && filter.value !== config.protocol) filter.value = "all";
     renderDevices();
-    return [...$("device-list").children].find(card => card.dataset?.deviceName === name);
+    deviceGroups?.reveal(id);
+    return deviceRows.get(name)?.root;
   }
   function setDeviceExpanded(item, open) {
     if (!reviewedDevice(item)) return;
@@ -1077,6 +1104,10 @@
     card.append(helperPanel(item));
     const more = node("details", null, "device-more"); more.append(node("summary", "设备维护"));
     const extra = node("div", null, "actions");
+    if (admin.device_groups?.groups.length && deviceGroups) extra.append(actionButton("移至分组", () => {
+      const current = reviewedDevice(item);
+      if (current) deviceGroups.move(current);
+    }));
     extra.append(actionButton("清理任务日志", () => { selectDeviceContext(item.name); $("device-maintenance").open = true; const section = $("helper-maintenance"); if (section) { section.open = true; section.scrollIntoView({block: "center"}); } }), actionButton("复制配置", () => editDevice(item, true)), actionButton("删除设备", () => previewChange("target.delete", {name: item.name, expected_revision: admin.revision}, "删除设备 " + item.name, (result) => {
       const completed = result.cleanup?.local_complete ? "设备已移除，本地连接和临时资源已清理。" : "设备已移除，历史记录已保留。";
       message("device-feedback", completed + (result.unknown_records?.length ? "远端状态未核实；未停止远端程序。" : "远端业务文件和服务未做改动。"));
@@ -1101,28 +1132,32 @@
         state_label: report.enrolled ? "确认已过期" : "状态待确认", collection_deferred: null,
         local_sessions: null, system_logins: null, needs_attention: report.enrolled, alerts: []};
     };
+    const grouped = Boolean(deviceGroups && admin.device_groups?.groups.length);
+    const groupNames = new Map((admin.device_groups?.groups || []).map(group => [group.id, group.name]));
     const matched = (admin.targets || []).filter(item => (protocol === "all" || item.config.protocol === protocol) &&
-      [item.name, item.config.host, item.config.username, item.config.protocol].some(value => String(value || "").toLowerCase().includes(query)));
+      [item.name, item.config.host, item.config.username, item.config.protocol, grouped ? groupNames.get(deviceGroups.member(item.name)) || "未分组" : ""]
+        .some(value => String(value || "").toLowerCase().includes(query)));
     const urgent = item => Boolean(summary(item)?.needs_attention || summary(item)?.alerts?.length);
     matched.sort((left, right) => Number(urgent(right)) - Number(urgent(left)));
     const total = admin.targets.length, attention = admin.targets.filter(urgent).length;
-    $("device-count").textContent = (matched.length === total ? total : matched.length + " / " + total) + " 台设备" + (attention ? " · " + attention + " 台需关注" : "");
-    $("device-list-empty").hidden = Boolean(total);
+    $("device-count").textContent = (matched.length === total ? total : matched.length + " / " + total) + (grouped ? " 个连接" : " 台设备") + (attention ? " · " + attention + (grouped ? " 个需关注" : " 台需关注") : "");
+    $("device-list-empty").hidden = Boolean(total || grouped);
     $("device-list-heading").hidden = !matched.length;
     // Sample updates change only the affected cells. Keep expanded controls,
     // selection, and keyboard focus in place while observations arrive.
-    const signature = stringify([admin.targets, (overview?.targets || []).map(t => [t.name, t.target_generation, t.target_config_fingerprint,
+    const signature = stringify([admin.targets, admin.device_groups?.revision, (overview?.targets || []).map(t => [t.name, t.target_generation, t.target_config_fingerprint,
       t.inspection, t.last_check, t.storage]), query, protocol]);
     if (renderedDevices !== signature) {
       const focus = [...helperPanels.entries()].find(([, panel]) => document.activeElement === panel.install || document.activeElement === panel.check || document.activeElement === panel.auto);
       const previousFocus = document.activeElement;
       renderedDevices = signature;
       list.replaceChildren(); deviceRows.clear(); inspections?.prune();
+      deviceGroups?.layout(list, matched, urgent, query, protocol, true);
       for (const name of expandedDevices) if (!deviceByName(name)) expandedDevices.delete(name);
       for (const name of deviceDetails.keys()) if (!deviceByName(name)) deviceDetails.delete(name);
       for (const name of loginResults.keys()) if (!deviceByName(name)) loginResults.delete(name);
       for (const name of helperStates.keys()) if (!deviceByName(name)) { helperStates.delete(name); helperPanels.delete(name); }
-      if ((query || protocol !== "all") && !matched.length) list.append(node("p", "没有匹配的设备。", "empty"));
+      if ((query || protocol !== "all") && !matched.length && !deviceGroups?.panels.size) list.append(node("p", "没有匹配的设备。", "empty"));
       for (const item of matched) {
         const observed = observation(item);
         const inspection = inspections?.mount(item);
@@ -1138,20 +1173,25 @@
           },
           files: () => document.dispatchEvent(new CustomEvent("rmg:files-target", {detail: item.name})),
           repair: report => repairConnection(item, report)});
-        deviceRows.set(item.name, row); row.expand(expandedDevices.has(item.name)); list.append(row.root);
+        deviceRows.set(item.name, row); row.expand(expandedDevices.has(item.name));
+        (grouped ? deviceGroups.panels.get(deviceGroups.member(item.name)).body : list).append(row.root);
         if (expandedDevices.has(item.name)) loadDeviceDetails(item, observations.get(item.name));
       }
       if (focus && helperPanels.get(focus[0]) === focus[1] && list.contains(previousFocus)) previousFocus.focus({preventScroll: true});
-    }
+    } else deviceGroups?.layout(list, matched, urgent, query, protocol, false);
     const focused = document.activeElement;
-    for (const [index, item] of matched.entries()) {
+    const positions = new Map();
+    for (const item of matched) {
       const row = deviceRows.get(item.name);
+      const container = grouped ? deviceGroups.panels.get(deviceGroups.member(item.name)).body : list;
+      const index = positions.get(container) || 0;
+      positions.set(container, index + 1);
       const login = loginResults.get(item.name);
       row.update(summary(item), login?.pending && login.binding === loginBinding(item),
         overviewAvailable ? observation(item)?.activity : null);
-      if (list.children[index] !== row.root) {
-        if (list.moveBefore) list.moveBefore(row.root, list.children[index] || null);
-        else list.insertBefore(row.root, list.children[index] || null);
+      if (container.children[index] !== row.root) {
+        if (container.moveBefore && row.root.parentNode === container) container.moveBefore(row.root, container.children[index] || null);
+        else container.insertBefore(row.root, container.children[index] || null);
       }
     }
     if (focused && focused !== document.activeElement && list.contains(focused)) focused.focus({preventScroll: true});
@@ -1431,7 +1471,7 @@
   }
   function clearDevicePasswords() { for (const id of ["device-password", "device-jump-password", "device-transfer-password"]) $(id).value = ""; }
 
-  async function editDevice(item = null, copy = false) {
+  async function editDevice(item = null, copy = false, groupId = "") {
     interactionGeneration += 1;
     if (!await discardDraft("设备配置")) return;
     const config = item?.config || {protocol: "ssh", encoding: "utf-8", connect_timeout: 15, shell: "posix", helper_dir: "~/.local/share/remote-mng"};
@@ -1439,6 +1479,9 @@
     deviceShellSelected = Boolean(item && config.shell);
     editingDevice = copy ? null : item?.name || null;
     deviceRevision = admin?.revision;
+    deviceGroupRevision = admin?.device_groups?.revision ?? null;
+    $("device-group-field").hidden = Boolean(editingDevice) || !admin?.device_groups?.groups.length;
+    deviceGroups?.fillOptions($("device-group"), groupId);
     $("device-name").value = copy ? item.name + "-copy" : item?.name || "";
     $("device-name").disabled = Boolean(editingDevice);
     $("device-protocol").value = config.protocol || "ssh";
@@ -1587,13 +1630,38 @@
       if (params.remember_password && savingSecrets && !await ensureVaultReady()) { keepDraftPasswords = true; return; }
       if (generation !== interactionGeneration || navigation !== navigationGeneration || !dashboard.hasToken()) return;
       const testAfter = submit.id === "device-test-saved";
-      await previewChange("target.save", params, editingDevice ? "保存设备 " + name : "添加设备 " + name, async (saved) => {
-        closeDeviceEditor(true); selectDeviceContext(name);
+      const groupId = !editingDevice && !$("device-group-field").hidden && $("device-group").value;
+      const groupLabel = groupId && deviceGroups.groupName(groupId);
+      const groupRevision = deviceGroupRevision;
+      await previewChange("target.save", params, editingDevice ? "保存设备 " + name : "添加设备 " + name, async (saved, refreshed) => {
+        closeDeviceEditor(true);
+        let groupError = "";
+        if (groupId) {
+          try {
+            if (!saved.target_generation) throw new Error("缺少已保存连接的身份记录。");
+            await mutateGroup("move", {group_id: groupId, targets: [{name, generation: saved.target_generation}], expected_revision: groupRevision});
+          } catch (error) {
+            refreshed = await refreshAdmin();
+            const confirmed = refreshed && saved.target_generation && deviceByName(name)?.target_generation === saved.target_generation && deviceGroups.member(name) === groupId;
+            if (!confirmed) groupError = "设备 " + name + " 已保存，分组未确认。" + errorText(error) + " 请回到设备列表核对分组后再整理。";
+          }
+        }
+        if (!refreshed && !groupError) refreshed = await refreshAdmin();
+        if (navigation !== navigationGeneration || generation !== interactionGeneration || !dashboard.hasToken()) return;
+        if (!refreshed) {
+          const outcome = groupError || ("设备 " + name + " 已保存" + (groupId ? "并已加入“" + groupLabel + "”" : "") + "。");
+          message("device-feedback", outcome + (testAfter ? " 请刷新设备列表后测试连接。" : " 请刷新设备列表。"), true);
+          return;
+        }
+        selectDeviceContext(name);
         const card = revealDeviceCard({name, config});
         if (card) { card.classList.add?.("is-highlighted"); card.tabIndex = -1; card.scrollIntoView({block: "center"}); card.focus({preventScroll: true}); const timer = setTimeout(() => card.classList.remove?.("is-highlighted"), 4000); timer?.unref?.(); }
-        message("device-feedback");
-        if (testAfter) await testDevice(saved);
-        else dashboard.notice("已保存设备 " + name + "。", "success");
+        message("device-feedback", groupError, Boolean(groupError));
+        if (testAfter) {
+          await testDevice(saved);
+          if (groupError && navigation === navigationGeneration && generation === interactionGeneration && dashboard.hasToken()) message("device-feedback", groupError, true);
+        }
+        else if (!groupError) dashboard.notice("已保存设备 " + name + "。", "success");
       }, testAfter ? "保存并测试连接" : "保存设备");
       clearDevicePasswords();
       message("device-error");

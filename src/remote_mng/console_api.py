@@ -16,10 +16,12 @@ from aiohttp import web
 
 from .activity import FILTERS as ACTIVITY_FILTERS
 from .dashboard import _name, _number, _public, _public_target_report, _resolve
+from .device_groups import GROUP_FIELDS
 from .errors import RemoteError
 
 
 _ADMIN_FIELDS = {
+    **GROUP_FIELDS,
     "storage.cleanup": {"keep_days", "apply", "expected_plan"},
     "target.get": {"name"},
     "target.save": {"name", "config", "mode", "password", "connection_passwords", "remember_password", "expected_revision", "dry_run"},
@@ -52,10 +54,15 @@ _ADMIN_FIELDS = {
 _SECRET_FIELDS = {"control_token", "ui_token", "token", "password", "connection_passwords", "passphrase", "value", "data_base64"}
 
 
-def _admin_public(value):
+def _admin_public(value, *, group_members=None):
     """Administration returns safe DTOs; credential *references* are editable."""
     if isinstance(value, dict):
-        return {key: _admin_public(item) for key, item in value.items() if key.lower() not in _SECRET_FIELDS}
+        if value is group_members:
+            # These keys are device aliases (which can include "password" or "token").
+            return {alias: group_id for alias, group_id in value.items()
+                    if isinstance(group_id, str) and re.fullmatch(r"[0-9a-f]{32}", group_id)}
+        return {key: _admin_public(item, group_members=group_members)
+                for key, item in value.items() if key.lower() not in _SECRET_FIELDS}
     if isinstance(value, (list, tuple)):
         return [_admin_public(item) for item in value]
     return value
@@ -161,7 +168,9 @@ def install_console_api(app, manager):
         if request.method == "GET":
             if request.query:
                 raise RemoteError("invalid_params", "Console state does not accept query parameters")
-            return response(await _resolve(service.call("state", {})), admin=True)
+            value = await _resolve(service.call("state", {}))
+            members = value.get("device_groups", {}).get("members")
+            return web.json_response({"ok": True, "result": _admin_public(value, group_members=members)})
         action = request.match_info["action"]
         if action not in _ADMIN_FIELDS:
             raise web.HTTPNotFound()
@@ -169,7 +178,12 @@ def install_console_api(app, manager):
         # form. The administration layer separately validates its 2 MiB limit.
         limit = 2 * 1024 * 1024 + 4096 if action == "config.import" else 262144
         params = await _body(request, _ADMIN_FIELDS[action], limit=limit)
-        value = await perform(action, request, params, lambda: service.call(action, params))
+        if action == "device_group.list":
+            value = await _resolve(service.call(action, params))
+        else:
+            value = await perform(action, request, params, lambda: service.call(action, params))
+        if action in GROUP_FIELDS:
+            return web.json_response({"ok": True, "result": _admin_public(value, group_members=value.get("members"))})
         return response(value, admin=True)
 
     async def monitor(request):

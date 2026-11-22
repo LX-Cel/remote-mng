@@ -21,6 +21,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --help
 - **已有工作流或运行编号**：读[共享工作流](references/workflows.md)。按原工作流或运行编号查找，和控制台共用定义、绑定及记录。
 - **续办已命名的任务**：第一条业务查询是 `--json task get TASK_ID --refresh`；不知道 ID 时用 `task search --query 关键词` 检索全部任务。先读 [个人任务与控制台](references/tasks.md)，根据原步骤和结果确定还缺什么，再检查目标或提交新动作。已有部署成功就复用；不能因为进入新的对话或测试阶段从头部署。
 - **查询已有操作、作业或测试**：用原 ID 查询对应记录。若只知道设备、来源或状态，用 `activity list --target 设备 --source 客户端编号 --state active` 找到原操作，可省略未知的筛选项。
+- **整理设备分组**：先用 `--json target group list` 读取现有分组和成员，再按[设备分组](references/targets.md#设备分组)处理。
 - **新工作**：用 `--json target list` 找到目标，再加载对应参考。更新工具走更新参考，无须连接设备。
 
 首次接入或升级先运行 `doctor --json`。只核对登录用 `target check TARGET --json`，部署或传包前用 `target inspect TARGET --json` 检查所需能力。逐项查看完整诊断时用 `target inspect-start` 和 `target inspect-get`，详见[连接与修复](references/recovery.md)。普通 Shell 命令通过实际会话连接取得诊断。缺少 helper 不影响普通终端，不要未经任务需要就安装。参数可从 `schema --json` 和各命令的 `--help` 获取。

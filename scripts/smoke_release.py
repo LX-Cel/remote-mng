@@ -251,6 +251,12 @@ async def smoke(build_result, *, previous_artifact=None, previous_sha256=None):
             assert upgraded["skill"]["package_version"] == build["version"]
             assert (await invoke(binary, "runtime-info"))["version"] == build["version"]
             await start_hosted(build["version"])
+            groups = await invoke(binary, "target", "group", "list")
+            assert not groups["groups"]
+            generation = (await invoke(binary, "target", "environment", "ssh"))["target_generation"]
+            grouped = await invoke(binary, "target", "group", "create", "Loopback device",
+                                   "--target", "ssh", generation, "--revision", groups["revision"])
+            assert grouped["members"] == {"ssh": grouped["group_id"]}
             recovered = await invoke(binary, "task", "get", task["id"])
             assert recovered["id"] == task["id"]
             if job_id:
@@ -270,6 +276,15 @@ async def smoke(build_result, *, previous_artifact=None, previous_sha256=None):
                 assert status["state"] == "succeeded" and counter.read_text() == "X"
                 assert "durable-finished" in (await invoke(binary, "job", "logs", "ssh", job_id))["data"]
                 observed.append("Linux helper job survives CLI exit and manager reinstall; side effect count exactly one")
+            rolled_back_targets = await invoke(binary, "target", "list")
+            assert {target["name"] for target in rolled_back_targets} == {"ssh", "telnet"}
+            await stop()
+            await invoke([str(source)], "distribution", "install", archive, "--sha256", build["sha256"],
+                         "--install-dir", install, "--claude-dir", claude)
+            await start_hosted(build["version"])
+            restored_groups = await invoke(binary, "target", "group", "list")
+            assert {key: grouped[key] for key in restored_groups} == restored_groups
+            observed.append("bundled device group and membership survive rollback and reinstall")
             return {"platform": build["platform"], "version": build["version"], "artifact_sha256": build["sha256"],
                     "previous_version": initial_version if previous_artifact else None,
                     "cross_version_upgrade": bool(previous_artifact),

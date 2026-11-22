@@ -19,6 +19,7 @@ import asyncssh
 
 from .config import ConsoleSettings, Target, atomic_json
 from .credentials import CredentialVault, authentication
+from .device_groups import DeviceGroups, GROUP_FIELDS
 from .errors import RemoteError
 from .core import track_remote
 
@@ -97,6 +98,7 @@ class Administration:
     def __init__(self, manager):
         self.manager = manager
         self.config = manager.config
+        self.device_groups = DeviceGroups(manager)
         self.vault = CredentialVault(self.config.home)
         self.probes = {}
         self._apply_settings(self.config.read().get("settings", {}))
@@ -442,6 +444,8 @@ class Administration:
                     binding = {}
                 targets.append({"name": name, "config": cfg, "authentication": authentication(cfg),
                                 "file_endpoint": file_endpoint(cfg), **binding})
+            device_groups = self.device_groups.snapshot({
+                target["name"]: target["target_generation"] for target in targets if "target_generation" in target})
         credentials = {entry["reference"]: {**entry, "used_by": []} for entry in self.vault.list()}
         for target in targets:
             for reference in target["authentication"]["references"]:
@@ -465,7 +469,7 @@ class Administration:
             except ValueError:
                 effective.update(local_log_max_bytes=None, log_limit_source="invalid_RMG_MAX_LOG_BYTES")
         return {"revision": self.config._revision(value),
-                "targets": targets,
+                "targets": targets, "device_groups": device_groups,
                 "profiles": [{"name": name, "config": cfg} for name, cfg in value.get("profiles", {}).items()],
                 "settings": settings, "settings_effective": effective,
                 "paths": {"home": str(self.config.home), "config": str(self.config.path),
@@ -480,6 +484,8 @@ class Administration:
             raise RemoteError("invalid_argument", "Administration parameters must be an object")
         if action == "state":
             return await self.state()
+        if action in GROUP_FIELDS:
+            return self.device_groups.call(action, params)
         if action == "target.get":
             return self.get_target(params.get("name"))
         if action == "target.save":

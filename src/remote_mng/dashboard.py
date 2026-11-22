@@ -121,6 +121,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
             observing = request.method == "GET" and (request.path in {
                 "/ui/api/overview", "/ui/api/admin", "/ui/api/sessions", "/ui/api/logs", "/ui/api/activities"}
                 or request.path.startswith("/ui/api/sessions/"))
+            observing |= request.method == "POST" and request.path == "/ui/api/admin/device_group.list"
             if counted and not observing and getattr(manager, "maintenance", False):
                 shutdown = getattr(manager, "update_shutdown", None)
                 raise RemoteError("update_in_progress", "The manager is ending current activity for an update",
@@ -160,7 +161,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
     assets = {name: "application/javascript" for name in (
         "app.js", "help.js", "settings-draft.js", "console.js", "terminal-text.js", "testing.js", "workflows.js",
         "workflow-editor.js", "workflow-log.js", "workflow-places.js", "workflow-editor-checklist.js", "files.js", "monitor.js", "environment.js",
-        "inspections.js", "device-list.js", "device-activities.js",
+        "inspections.js", "device-list.js", "device-groups.js", "device-activities.js",
     )}
     assets.update({"index.html": "text/html", "style.css": "text/css", "console-views.css": "text/css", "workflow-checklist.css": "text/css"})
 

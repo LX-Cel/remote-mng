@@ -16,6 +16,26 @@ Windows 原生、WSL 和 Linux 分别使用其自身的用户目录、SSH 配置
 
 **如果 `error.details.reason = process_breakaway_not_permitted`，立即停止本轮启动尝试。** 这是 Windows 宿主的进程限制，不是远端连接故障。不得循环 `server start`，不得换成后台 `server run`，也不得尝试 `cmd /c start`、计划任务、WMI 或关闭沙箱来绕过限制。报告本地管理进程需要从宿主外的独立安装/启动入口预启动；在用户或已授权的独立安装流程完成此前置步骤后，用同一 `RMG_HOME` 的 `server status` 验证，再继续任务。预启动尚未完成时，远端业务未派发；保留现状，不捏造业务失败，也不要把自己的排障命令当作任务完成。
 
+## 设备分组
+
+在一个管理器中，Agent 和设备页共享分组。先读分组 `revision`、`groups` 及 `members`。用设备名筛选部署或终端目标时，核对具体连接别名。组里可能有多个节点，一个分组名称不能确定执行目标。
+
+```sh
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target group list
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target environment TARGET
+```
+
+使用核对过的 `GROUP_ID`、分组 `REVISION` 和目标的 `target_generation`。创建时 `--target TARGET GENERATION` 可省略，创建和移动均可重复传它来选择多条连接。移回“未分组”时用 `--ungrouped` 作为移动目的地。
+
+```sh
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target group create "组名" --revision REVISION
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target group rename GROUP_ID "新组名" --revision REVISION
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target group move --to GROUP_ID --target TARGET GENERATION --revision REVISION
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target group dissolve GROUP_ID --revision REVISION
+```
+
+解散会将该组的连接移回“未分组”。遇到 `group_conflict` 或 `target_binding_changed` 时读取新快照和目标代次，再核对是否仍应操作同一个组和节点。回执丢失时先核对现有分组与成员，避免重做已生效的更改。成功后向用户报告分组名称和有关连接。
+
 ## 首次没有可用目标
 
 先取得会改变执行位置或授权边界的必要信息：目标别名、实际主机与端口、SSH/Telnet 协议、用户名或登录提示、认证引用、本地与远端路径、是否进入 POSIX shell。需要传包时还要确认 SSH 文件传输入口；需要部署时取得已有部署命令、启动方式和验收判据。

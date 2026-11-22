@@ -31,6 +31,22 @@ rmg target inspect lab --directory /opt/test-app --json
 
 使用 mdbctl 或 ipmitool 时，先读目标环境报告，在实际使用的持续 Shell 中调用 `session prepare`。Hi1712/openUBMC 规则会按需加载 `/etc/profile`。控制台和 Agent 共用逐工具结果，后续查询沿用原会话 ID 和准备请求 ID。[环境识别与会话准备](target-environment.md)
 
+### 设备分组
+
+`rmg --json target group list` 返回当前分组 `revision`、`groups` 和以设备别名索引的 `members`。在 `members` 中找不到的设备显示在“未分组”。组名用于查找，执行命令、传包或打开终端时仍需明确选定设备别名。
+
+用户要求整理分组时，沿用读到的分组编号 `GROUP_ID` 和分组修订号 `REVISION`。需要移动设备时，先通过 `rmg --json target environment TARGET` 读取本机记录中的 `target_generation`，将它作为 `GENERATION` 与已核对的设备别名一起传入。可重复传 `--target TARGET GENERATION` 批量移动。
+
+```sh
+rmg --json target group create "测试整机" --target TARGET GENERATION --revision REVISION
+rmg --json target group rename GROUP_ID "新的组名" --revision REVISION
+rmg --json target group move --to GROUP_ID --target TARGET GENERATION --revision REVISION
+rmg --json target group move --ungrouped --target TARGET GENERATION --revision REVISION
+rmg --json target group dissolve GROUP_ID --revision REVISION
+```
+
+以上是独立操作示例。创建空组时省略 `--target`。解散会将成员移到“未分组”。收到 `group_conflict`、`target_binding_changed` 或执行回执丢失时，先回读分组和相关设备代次，核对用户意图是否仍然适用。分组操作只修改本机分类。[设备页操作](console.md#设备分组)
+
 ## 2. 用稳定 ID 建立任务
 
 对部署、测试等完整工作，先创建本地任务，再把执行动作关联到任务步骤：

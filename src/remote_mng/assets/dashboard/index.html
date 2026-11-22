@@ -16,6 +16,7 @@
     <script src="/ui/environment.js" defer></script>
     <script src="/ui/inspections.js" defer></script>
     <script src="/ui/device-list.js" defer></script>
+    <script src="/ui/device-groups.js" defer></script>
     <script src="/ui/device-activities.js" defer></script>
     <script src="/ui/settings-draft.js" defer></script>
     <script src="/ui/console.js" defer>
@@ -146,6 +147,7 @@
                 </div>
                 <div class="actions">
                   <button id="open-device-activities" type="button" class="quiet" aria-controls="device-activities" aria-expanded="false">操作记录</button>
+                  <button id="new-device-group" type="button" class="quiet" disabled>新建分组</button>
                   <button id="add-device">添加设备</button>
                 </div>
               </div>
@@ -153,7 +155,7 @@
                 <label class="search-field" for="device-search">
                   <svg class="directory-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5" stroke-linecap="round"/></svg>
                   <span class="sr-only">搜索设备</span>
-                  <input id="device-search" type="search" autocomplete="off" placeholder="搜索设备名称、地址或用户名">
+                  <input id="device-search" type="search" autocomplete="off" placeholder="搜索分组、设备名称、地址或用户名">
                 </label>
                 <label class="filter-label"><span class="sr-only">连接协议</span><select id="device-protocol-filter"><option value="all">全部协议</option><option value="ssh">SSH</option><option value="telnet">Telnet</option></select></label><span id="device-count" class="toolbar-count" aria-live="polite"></span>
               </div>
@@ -215,6 +217,7 @@
                     </label>
                     <label>端口<input id="device-port" type="number" min="1" max="65535" placeholder="默认 SSH 22 / Telnet 23">
                     </label>
+                    <label id="device-group-field" hidden>分组<select id="device-group"></select></label>
                   </div>
                 </fieldset>
                 <fieldset>
@@ -987,6 +990,20 @@
         </main>
       </div>
     </div>
+    <dialog id="device-group-dialog" aria-labelledby="device-group-title">
+      <form id="device-group-form" class="editor-form">
+        <h2 id="device-group-title">新建分组</h2>
+        <label id="group-name-field">分组名称<input id="group-name" maxlength="80" autocomplete="off"></label>
+        <label id="group-destination-field" hidden>目标分组<select id="group-destination"></select></label>
+        <fieldset id="group-targets-field" hidden>
+          <legend>选择已有连接</legend>
+          <div id="group-targets"></div>
+        </fieldset>
+        <p id="group-description" hidden></p>
+        <p id="group-error" class="error-message" role="alert" hidden></p>
+        <div class="actions"><button id="group-submit" type="submit">创建分组</button><button id="group-cancel" type="button" class="quiet">取消</button></div>
+      </form>
+    </dialog>
     <dialog id="action-dialog" aria-labelledby="action-title" aria-describedby="action-description">
       <h2 id="action-title">确认操作</h2>
       <p id="action-description"></p>

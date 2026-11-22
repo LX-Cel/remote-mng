@@ -47,11 +47,48 @@ def fake_client(monkeypatch):
     ["--home", "custom home", "--json", "target", "list"],
     ["target", "--home", "custom home", "list", "--json"],
     ["target", "list", "--home", "custom home", "--json"],
+    ["target", "group", "list", "--home", "custom home", "--json"],
 ])
 def test_global_options_work_at_each_command_level(argv):
     args = cli.build_parser().parse_args(argv)
     assert args.home == "custom home"
     assert args.json is True
+
+
+@pytest.mark.parametrize("argv,action,params", [
+    (["list"], "list", {}),
+    (["create", "研发板", "--revision", "0"], "create",
+     {"name": "研发板", "targets": [], "expected_revision": 0}),
+    (["create", "研发板", "--target", "board", "gen-1", "--revision", "0"], "create",
+     {"name": "研发板", "targets": [{"name": "board", "generation": "gen-1"}], "expected_revision": 0}),
+    (["rename", "group-1", "测试板", "--revision", "1"], "rename",
+     {"group_id": "group-1", "name": "测试板", "expected_revision": 1}),
+    (["move", "--to", "group-1", "--target", "board", "gen-1", "--target", "bmc", "gen-2", "--revision", "2"],
+     "move", {"group_id": "group-1", "targets": [{"name": "board", "generation": "gen-1"},
+                                                 {"name": "bmc", "generation": "gen-2"}], "expected_revision": 2}),
+    (["move", "--ungrouped", "--target", "bmc", "gen-2", "--revision", "3"], "move",
+     {"group_id": None, "targets": [{"name": "bmc", "generation": "gen-2"}], "expected_revision": 3}),
+    (["dissolve", "group-1", "--revision", "4"], "dissolve", {"group_id": "group-1", "expected_revision": 4}),
+])
+def test_target_group_cli_forwards_reviewed_parameters(argv, action, params, fake_client, capsys):
+    assert cli.main(["--json", "target", "group", *argv]) == 0
+    assert json.loads(capsys.readouterr().out) == {"ok": True}
+    assert fake_client.calls == [("console.call", {"action": "device_group." + action, "params": params})]
+
+
+@pytest.mark.parametrize("argv", [
+    ["create", "lab"],
+    ["dissolve", "group-1", "--revision", "latest"],
+    ["move", "--to", "group-1", "--revision", "1"],
+    ["move", "--to", "group-1", "--target", "board", "--revision", "1"],
+    ["move", "--target", "board", "gen-1", "--revision", "1"],
+    ["move", "--to", "group-1", "--ungrouped", "--target", "board", "gen-1", "--revision", "1"],
+    ["list", "--task", "remote-task"],
+])
+def test_target_group_incomplete_or_incompatible_arguments_never_call_manager(argv, fake_client, capsys):
+    assert cli.main(["--json", "target", "group", *argv]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "invalid_arguments"
+    assert fake_client.calls == []
 
 
 @pytest.mark.parametrize("argv,method,params", [
@@ -432,6 +469,49 @@ async def test_real_cli_daemon_persistence_and_shutdown(tmp_path):
         code, targets = await _run_cli(home, "target", "list")
         assert code == 0
         assert any(item["name"] == "persisted" and item["config"]["host"] == "127.0.0.1" for item in targets)
+    finally:
+        if await client.healthy(client.info()):
+            await client.call("server.stop", {})
+            await _wait_stopped(client)
+
+
+async def test_real_cli_device_groups_share_manager_and_preserve_target_identity(tmp_path):
+    from remote_mng.client import Client
+
+    home = tmp_path / "groups-cli"
+    client = Client(home=home, autostart=False)
+    try:
+        code, _ = await _run_cli(home, "target", "add", "board", "--host", "127.0.0.1")
+        assert code == 0
+        code, targets_before = await _run_cli(home, "target", "list")
+        assert code == 0
+        code, board = await _run_cli(home, "target", "environment", "board")
+        assert code == 0
+        generation = board["target_generation"]
+        code, groups = await _run_cli(home, "target", "group", "list")
+        assert code == 0 and groups["groups"] == [] and groups["members"] == {}
+
+        reviewed = str(groups["revision"])
+        code, created = await _run_cli(home, "target", "group", "create", "测试板", "--revision", reviewed,
+                                       "--target", "board", generation)
+        assert code == 0
+        group_id = created["groups"][0]["id"]
+        snapshot = await client.call("console.call", {"action": "device_group.list", "params": {}})
+        assert snapshot["groups"] == [{"id": group_id, "name": "测试板"}]
+        assert snapshot["members"] == {"board": group_id}
+        assert await _run_cli(home, "target", "list") == (0, targets_before)
+        code, current = await _run_cli(home, "target", "environment", "board")
+        assert code == 0
+        assert current["target_generation"] == generation
+        assert current["target_config_fingerprint"] == board["target_config_fingerprint"]
+
+        code, refused = await _run_cli(home, "target", "group", "dissolve", group_id, "--revision", reviewed)
+        assert code != 0 and refused.get("error")
+        assert await _run_cli(home, "target", "group", "list") == (0, snapshot)
+        code, dissolved = await _run_cli(home, "target", "group", "dissolve", group_id,
+                                         "--revision", str(snapshot["revision"]))
+        assert code == 0 and dissolved["groups"] == [] and dissolved["members"] == {}
+        assert await _run_cli(home, "target", "list") == (0, targets_before)
     finally:
         if await client.healthy(client.info()):
             await client.call("server.stop", {})
