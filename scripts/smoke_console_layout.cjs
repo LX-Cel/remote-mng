@@ -28,7 +28,7 @@ async function main() {
   const browser = await chromium.launch({headless: true, executablePath: process.env.RMG_CHROME_PATH});
   let onFailure;
   try {
-    const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+    const page = await browser.newPage({hasTouch: true, viewport: {width: 1440, height: 900}});
     await page.route("**/*", route => [ui.origin, monitor.origin].includes(new URL(route.request().url()).origin)
       ? route.continue() : route.abort());
     // One fixture row includes a real open terminal and a zero count. Model an
@@ -96,6 +96,56 @@ async function main() {
         bounds.x >= 0 && bounds.x + bounds.width <= 390 && bounds.y >= 0 && bounds.y + bounds.height <= 844,
       "Reachable phone control: " + id);
     }
+    await page.locator("#session-close").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /远端程序|远端进程/);
+    await page.locator("#action-cancel").click();
+    assert.ok(await page.locator("#session-send").isEnabled(), "Cancelling retains the connected session");
+
+    await page.locator("#navigation-toggle").click();
+    await page.getByRole("button", {name: "设置", exact: true}).click();
+    const logLimit = page.getByRole("spinbutton", {name: "单条本机日志上限（MiB）", exact: true});
+    const hint = page.getByRole("button", {name: "日志上限的适用范围", exact: true});
+    const tooltip = page.locator("#" + await hint.getAttribute("aria-describedby"));
+    assert.equal(await tooltip.isVisible(), false);
+    await logLimit.focus();
+    await page.keyboard.press("Shift+Tab");
+    await tooltip.waitFor();
+    assert.ok(await hint.evaluate(n => n === document.activeElement));
+    assert.match(await tooltip.textContent(), /后续本机输出/);
+    await hint.hover();
+    await page.mouse.move(0, 0);
+    // A pointer leaving must not dismiss help while the keyboard focus remains.
+    await page.waitForTimeout(250);
+    assert.ok(await tooltip.isVisible());
+    await page.keyboard.press("Escape");
+    assert.equal(await tooltip.isVisible(), false);
+    assert.ok(await hint.evaluate(n => n === document.activeElement));
+    await logLimit.focus();
+    await hint.hover();
+    await tooltip.waitFor();
+    await tooltip.hover();
+    assert.ok(await tooltip.isVisible());
+    const tipBox = await tooltip.boundingBox();
+    assert.ok(tipBox.x >= 0 && tipBox.y >= 0 && tipBox.x + tipBox.width <= 390 && tipBox.y + tipBox.height <= 844);
+    await logLimit.click();
+    assert.equal(await tooltip.isVisible(), false);
+    await hint.tap();
+    assert.ok(await tooltip.isVisible());
+    await hint.tap();
+    assert.equal(await tooltip.isVisible(), false);
+    assert.ok(await page.getByRole("button", {name: "预览设置变更"}).isVisible());
+
+    // Programmatic navigation can leave a hovered element without firing pointerout.
+    await logLimit.focus();
+    await hint.hover();
+    await tooltip.waitFor();
+    await page.evaluate(() => document.querySelector('[data-view="tasks"]').click());
+    await page.locator('[data-page="tasks"]:visible').waitFor();
+    assert.equal(await tooltip.evaluate(node => node.previousElementSibling.getAttribute("aria-expanded")), "false");
+    assert.equal(await tooltip.isVisible(), false);
+
     await page.goto(monitor.href);
     await page.locator("#monitor-title").filter({hasText: "更新"}).waitFor();
     const brandContrast = [];

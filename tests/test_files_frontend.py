@@ -70,6 +70,22 @@ def test_open_refresh_and_device_selection_do_not_connect_or_transfer():
 """)
 
 
+def test_transfer_history_distinguishes_empty_history_from_an_empty_search():
+    run_node(r"""
+(async()=>{
+ await load();
+ assert.equal(allText($('files-history')), '暂无传输记录');
+ customApi=path=>path.startsWith('files/transfers?') ? {transfers:[],config_revision:'r1'} : undefined;
+ $('files-history-search').value='missing';
+ await $('files-history-search').fire('input');await flush();
+ assert.equal(allText($('files-history')), '没有符合筛选条件的传输记录');
+ $('files-history-search').value='';
+ await $('files-history-search').fire('input');await flush();
+ assert.equal(allText($('files-history')), '暂无传输记录');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_file_channel_names_ssh_account_and_never_inherits_telnet_root_permission():
     run_node(r"""
 (async()=>{

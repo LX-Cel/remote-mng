@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="/ui/style.css">
     <link rel="stylesheet" href="/ui/console-views.css">
     <link rel="stylesheet" href="/ui/workflow-checklist.css">
+    <script src="/ui/help.js" defer></script>
     <script src="/ui/terminal-text.js" defer>
     </script>
     <script src="/ui/app.js" defer>
@@ -37,7 +38,6 @@
           <span class="brand-mark" aria-hidden="true">r</span>
           <div>
             <h1>remote-mng</h1>
-            <p>远程开发控制台</p>
           </div>
         </div>
         <nav class="workspace-nav" aria-label="控制台页面">
@@ -77,11 +77,11 @@
       </aside>
       <div class="workspace">
         <header class="topbar">
-          <div class="workspace-label"><button id="navigation-toggle" class="quiet icon-button" type="button" aria-controls="workspace-navigation" aria-expanded="false" aria-label="打开导航"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button><span class="workspace-breadcrumb">工作区 <span>/</span> <strong id="breadcrumb-current">概览</strong></span></div>
-          <div class="connection">
-            <span id="connection-dot" class="dot">
-            </span>
+          <div class="workspace-label"><button id="navigation-toggle" class="quiet icon-button" type="button" aria-controls="workspace-navigation" aria-expanded="false" aria-label="打开导航"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+            <span id="connection-dot" class="dot" aria-hidden="true"></span>
             <span id="connection-state">连接中…</span>
+          </div>
+          <div class="connection">
             <button id="refresh-workspace" class="quiet" type="button">刷新</button>
             <button id="logout" class="quiet">锁定控制台</button>
           </div>
@@ -100,7 +100,7 @@
             </div>
           </section>
           <div data-page="overview">
-            <section id="overview-onboarding" class="getting-started" aria-labelledby="getting-started-title">
+            <section id="overview-onboarding" hidden class="getting-started" aria-labelledby="getting-started-title">
               <div><h2 id="getting-started-title">暂无设备</h2></div>
               <button type="button" data-add-device>添加设备</button>
             </section>
@@ -123,7 +123,7 @@
               </div>
             </section>
             </div>
-            <section class="panel">
+            <section id="overview-devices-panel" class="panel">
               <div class="panel-heading">
                 <div>
                   <h2>设备</h2>
@@ -206,15 +206,14 @@
                       <input id="device-name" required maxlength="80" placeholder="例如 lab-board">
                     </label>
                     <label>连接方式<select id="device-protocol">
-                        <option value="ssh">SSH（服务器 / Linux 设备）</option>
-                        <option value="telnet">Telnet（嵌入式设备 / 专用终端）</option>
+                        <option value="ssh">SSH</option>
+                        <option value="telnet">Telnet</option>
                       </select>
                     </label>
                     <label class="field-wide">设备地址 <span class="required">*</span>
                       <input id="device-host" required placeholder="例如 192.168.1.100 或 server.example.com" autocomplete="off">
                     </label>
-                    <label>端口<input id="device-port" type="number" min="1" max="65535" placeholder="SSH 默认 22 / Telnet 默认 23">
-                      <small>使用默认端口可留空</small>
+                    <label>端口<input id="device-port" type="number" min="1" max="65535" placeholder="默认 SSH 22 / Telnet 23">
                     </label>
                   </div>
                 </fieldset>
@@ -246,20 +245,19 @@
                     <div id="device-password-field" class="password-field">
                       <label for="device-password">登录密码</label>
                       <div class="password-input">
-                        <input id="device-password" type="password" autocomplete="new-password" placeholder="输入此设备的登录密码">
+                        <input id="device-password" type="password" autocomplete="new-password" aria-describedby="device-password-status">
                         <button id="device-password-toggle" class="quiet" type="button" aria-label="显示密码" aria-pressed="false">显示</button>
                       </div>
-                      <p id="device-password-status" class="field-hint">留空可保留已保存的密码。</p>
+                      <p id="device-password-status" class="field-hint" hidden></p>
                     </div>
-                    <label id="device-keys-field" hidden>私钥文件路径<textarea id="device-keys" rows="2" spellcheck="false" placeholder="例如 C:\Users\you\.ssh\id_ed25519">
+                    <label id="device-keys-field" hidden>本机私钥路径（每行一个）<textarea id="device-keys" rows="2" spellcheck="false" placeholder="例如 C:\Users\you\.ssh\id_ed25519">
                       </textarea>
-                      <small>填写本机路径；多个私钥可每行一个</small>
                     </label>
                     <label id="device-credential-field" hidden>已有凭据引用 / 环境变量名<input id="device-credential" spellcheck="false" placeholder="高级：使用管理器中已有的引用">
                     </label>
                   </div>
-                  <p id="device-auth-advice" class="field-hint">密码不会写入设备配置，也不会包含在配置导出中。</p>
-                  <label id="device-remember-password-field" class="remember-password"><input id="device-remember-password" type="checkbox" checked><span>在本机记住密码<small>加密保存本次填写的设备、跳板和传包密码。不勾选时，新填密码仅本次有效；不会删除原来保存的密码。</small></span></label>
+                  <p id="device-auth-advice" class="field-hint" hidden>Telnet 会明文传输登录信息。</p>
+                  <label id="device-remember-password-field" class="remember-password"><input id="device-remember-password" type="checkbox" checked><span>在本机记住密码<small>勾选后加密保存设备、跳板和传包密码。取消勾选时，新填密码仅本次有效，原有密码保留。</small></span></label>
                   <p id="device-vault-hint" class="field-hint"></p>
                   <details id="telnet-prompt-fields" hidden>
                     <summary>自定义登录提示符</summary>
@@ -273,20 +271,18 @@
                   </details>
                 </fieldset>
                 <fieldset>
-                  <legend>登录后的命令环境</legend>
-                  <label>登录后进入的命令环境<select id="device-shell" aria-describedby="device-shell-advice">
+                  <legend>登录后的命令环境 <span class="info-tip" data-help="如何识别命令环境">自动识别会在后台任务或检查前发送只读 Shell 探测。专用前台会跳过 Shell 探测和 Helper 命令。</span></legend>
+                  <label><span class="sr-only">登录后的命令环境</span><select id="device-shell">
                     <option value="auto">自动识别 Linux Shell（Telnet 推荐）</option>
                     <option value="posix">已确认 Linux Shell</option>
                     <option value="unknown">专用前台 / 不执行 Shell</option>
                   </select></label>
-                  <p id="device-shell-advice" class="field-hint">自动识别会在执行后台任务和检查前，先用只读命令确认当前连接进入了 Linux Shell。专用前台模式不会发送 Shell 探测或 Helper 命令。</p>
-                  <p class="small">每条连接使用自己的登录权限。例如 Telnet 登录为 root、SSH 登录为 Administrator 时，互不继承权限。</p>
                 </fieldset>
                 <details id="device-auth-advanced">
                   <summary>高级连接设置</summary>
                   <details open><summary>终端与超时</summary>
                     <div class="form-grid">
-                      <label>终端编码<input id="device-encoding" value="utf-8" list="device-encodings"><small>通常 UTF-8；老设备显示中文异常时可试 GBK</small></label>
+                      <label>终端编码<input id="device-encoding" value="utf-8" list="device-encodings"></label>
                       <datalist id="device-encodings"><option value="utf-8"><option value="gbk"><option value="gb18030"><option value="latin-1"></datalist>
                       <label>连接超时（秒）<input id="device-timeout" type="number" min="0" step="any" max="300" value="15"></label>
                       <label>传包超时（秒）<input id="device-transfer-timeout" type="number" min="0" step="any" max="86400" value="3600"></label>
@@ -297,18 +293,16 @@
                   </details>
                   <details id="device-ssh-options"><summary>SSH 配置与私钥口令</summary>
                     <div class="form-grid">
-                      <label>服务器指纹文件<input id="device-known-hosts" placeholder="留空使用 ~/.ssh/known_hosts"><small>本机已核验的服务器公钥记录，不会关闭身份检查</small></label>
-                      <label>SSH 配置来源<select id="device-ssh-config-mode"><option value="default">使用默认规则</option><option value="files">指定本机配置文件</option><option value="none">不读取 SSH 配置文件</option></select><small>默认读取 ~/.ssh/config；显式跳板或代理时不读取隐式路由</small></label>
+                      <label>服务器指纹文件<input id="device-known-hosts" placeholder="留空使用 ~/.ssh/known_hosts"></label>
+                      <label>SSH 配置来源<select id="device-ssh-config-mode"><option value="default">默认 ~/.ssh/config</option><option value="files">指定本机配置文件</option><option value="none">不读取 SSH 配置文件</option></select></label>
                       <label id="device-ssh-config-files-field" hidden>SSH 配置文件<textarea id="device-ssh-config-files" rows="2" spellcheck="false" placeholder="每行一个本机文件路径"></textarea></label>
                       <label>私钥口令来源<select id="device-passphrase-mode"><option value="none">不另行提供</option><option value="memory">已有临时凭据引用</option><option value="environment">环境变量</option></select></label>
-                      <label id="device-passphrase-field" hidden>私钥口令引用 / 环境变量名<input id="device-passphrase" spellcheck="false"><small>用于加密的私钥文件；不是设备登录密码</small></label>
+                      <label id="device-passphrase-field" hidden>私钥口令引用 / 环境变量名<input id="device-passphrase" spellcheck="false"></label>
                     </div>
                   </details>
                   <details id="device-route-options"><summary>跳板机或网络代理</summary>
-                    <p class="small">能直接访问设备时无需设置。跳板机是中转 SSH 服务器；代理用于公司网络的 HTTP CONNECT 或 SOCKS5 出口。</p>
                     <label>连接路径<select id="device-route"><option value="direct">直接连接</option><option value="jump">通过 SSH 跳板机</option><option value="http">通过 HTTP CONNECT 代理</option><option value="socks5">通过 SOCKS5 代理</option></select></label>
                     <div id="device-jump-fields" hidden>
-                    <p class="small">跳板机。密码只存于管理器内存；管理器重启后需要重新输入。</p>
                     <div class="form-grid">
                       <label>跳板机地址<input id="device-jump-host" placeholder="例如 192.168.1.10"></label>
                       <label>端口<input id="device-jump-port" type="number" min="1" max="65535" placeholder="22"></label>
@@ -320,7 +314,7 @@
                       <label id="device-jump-password-field" hidden>登录密码<input id="device-jump-password" type="password" autocomplete="new-password"><small id="device-jump-password-status">仅保存在内存中</small></label>
                       <label id="device-jump-keys-field" hidden>本机私钥文件<textarea id="device-jump-keys" rows="2" spellcheck="false" placeholder="每行一个完整路径"></textarea></label>
                       <label id="device-jump-ref-field" hidden>凭据引用 / 环境变量名<input id="device-jump-ref" spellcheck="false"><small>填写引用名称，不能填写密码本身</small></label>
-                      <label>服务器指纹文件<input id="device-jump-known-hosts" placeholder="留空使用 ~/.ssh/known_hosts"><small>填写本机文件路径；仍然严格验证服务器身份</small></label>
+                      <label>服务器指纹文件<input id="device-jump-known-hosts" placeholder="留空使用 ~/.ssh/known_hosts"></label>
                     </div>
                   </div>
                     <div id="device-proxy-fields" hidden><div class="form-grid">
@@ -329,13 +323,14 @@
                       <label>代理认证<select id="device-proxy-auth"><option value="none">无需认证</option><option value="environment">使用环境变量</option><option value="memory">使用已有临时凭据</option><option value="keep">保留现有认证设置</option></select></label>
                       <label id="device-proxy-user-field" hidden>用户名环境变量 / 引用<input id="device-proxy-user" spellcheck="false"></label>
                       <label id="device-proxy-password-field" hidden>密码环境变量 / 引用<input id="device-proxy-password" spellcheck="false"></label>
-                    </div><p class="small">代理需要认证时，使用管理器可读取的环境变量或“设置”中创建的临时凭据；不在配置中保存明文。</p></div>
+                    </div></div>
                   </details>
                   <details id="device-transfer-options"><summary>独立 SSH 传包通道</summary>
-                    <p class="small">SSH 通常无需另配。Telnet 本身不能传包，需要一条可访问同一设备文件的 SSH 通道。</p>
-                    <label>传包连接<select id="device-transfer-mode"><option value="default">使用默认连接（仅适用于 SSH）</option><option value="custom">配置独立 SSH 通道</option></select></label>
+                    <div class="actions">
+                      <label>传包连接<select id="device-transfer-mode"><option value="default">沿用终端连接（仅 SSH）</option><option value="custom">配置独立 SSH 通道</option></select></label>
+                      <span class="info-tip" data-help="何时需要独立传包通道">Telnet 设备需要能访问同一批文件的 SSH 通道。终端和文件通道分别使用各自的登录权限。</span>
+                    </div>
                     <div id="device-transfer-fields" hidden>
-                    <p class="small">传包认证独立于终端登录；可将密码加密保存在本机。</p>
                     <div class="form-grid">
                       <label>传包服务器地址<input id="device-transfer-host" placeholder="例如 192.168.1.10"></label>
                       <label>端口<input id="device-transfer-port" type="number" min="1" max="65535" placeholder="22"></label>
@@ -347,18 +342,18 @@
                       <label id="device-transfer-password-field" hidden>登录密码<input id="device-transfer-password" type="password" autocomplete="new-password"><small id="device-transfer-password-status">仅保存在内存中</small></label>
                       <label id="device-transfer-keys-field" hidden>本机私钥文件<textarea id="device-transfer-keys" rows="2" spellcheck="false" placeholder="每行一个完整路径"></textarea></label>
                       <label id="device-transfer-ref-field" hidden>凭据引用 / 环境变量名<input id="device-transfer-ref" spellcheck="false"><small>填写引用名称，不能填写密码本身</small></label>
-                      <label>服务器指纹文件<input id="device-transfer-known-hosts" placeholder="留空使用 ~/.ssh/known_hosts"><small>填写本机文件路径；仍然严格验证服务器身份</small></label>
+                      <label>服务器指纹文件<input id="device-transfer-known-hosts" placeholder="留空使用 ~/.ssh/known_hosts"></label>
                     </div>
                     <label id="device-transfer-remember-field" class="remember-password" hidden><input id="device-transfer-remember-password" type="checkbox" checked><span>在本机记住传包密码<small>仅用于这条独立 SSH 传包通道，不会向 Telnet 终端发送。</small></span></label>
                   </div>
                   </details>
                   <details id="device-helper-settings"><summary>后台任务 Helper · 兼容与存储</summary>
-                  <p class="small">Helper 通过这台设备的主 SSH / Telnet 连接直接安装，使用该连接的实际账号权限，不使用独立 SSH 传包账号。目录权限不明时，可回设备卡片点击“检查可用目录”；不会下载系统程序或提升权限。</p>
+                  <p class="small">Helper 使用终端账号安装。可在设备详情中检查该账号能写入的目录。</p>
                   <div class="form-grid">
-                    <label>Helper 安装目录<input id="device-helper" value="~/.local/share/remote-mng"><small>默认使用登录账号主目录。精简系统请填写实际可写的专用绝对路径；更改目录不会迁移原有任务。</small></label>
-                    <label>单个日志上限（字节）<input id="device-helper-log" type="number" min="4096" max="1073741824" value="16777216"><small>默认 16 MiB，避免日志占满设备磁盘</small></label>
-                    <label>至少保留空闲空间（字节）<input id="device-helper-free" type="number" min="1" max="1099511627776" value="8388608"><small>默认 8 MiB；空间不足时阻止新任务</small></label>
-                  </div><p class="small">应选择容量足够且符合设备规则的目录。/tmp、/run 等位置可能在重启或清理时丢失；openUBMC 的 /opt/bmc/pram 可能掉电丢失。需要跨重启保留时，请先确认固件支持的持久存储位置及权限。</p></details>
+                    <label>Helper 安装目录<input id="device-helper" value="~/.local/share/remote-mng"><small>使用终端账号可写的专用目录。更改目录不会迁移原有任务。</small></label>
+                    <label>单个日志上限（字节）<input id="device-helper-log" type="number" min="4096" max="1073741824" value="16777216"><small>默认 16 MiB</small></label>
+                    <label>至少保留空闲空间（字节）<input id="device-helper-free" type="number" min="1" max="1099511627776" value="8388608"><small>默认 8 MiB，低于此值将阻止新任务</small></label>
+                  </div><p class="small">/tmp 和 /run 中的记录可能在重启或清理时丢失。openUBMC 的 /opt/bmc/pram 可能掉电丢失。</p></details>
                   <p id="device-preserved-settings" class="small" hidden></p>
                 </details>
                 <p id="device-error" class="inline-message" role="alert" hidden>
@@ -378,7 +373,7 @@
               <div class="panel-heading">
                 <div>
                   <h2 id="manage-target-title">测试连接与设备维护</h2>
-                  <p id="manage-target-address">检查连接、核对主机身份，管理后台任务组件。</p>
+                  <p id="manage-target-address"></p>
                 </div>
               </div>
               <div class="editor-form">
@@ -410,7 +405,7 @@
                     <summary>后台任务维护 · 日志清理</summary>
 
                     <div class="actions">
-                      <button id="helper-locate" class="quiet">查看卡片上的 Helper 状态</button>
+                      <button id="helper-locate" class="quiet">查看 Helper 状态</button>
                     </div>
                     <details class="cleanup-details">
                       <summary>清理已完成作业的日志</summary>
@@ -528,7 +523,7 @@
                     <tbody id="files-entries" role="rowgroup"></tbody>
                   </table>
                 </div>
-                <details class="files-manual"><summary>已知文件路径，直接下载</summary><form id="files-download-form"><label for="files-download-path">远端文件完整路径<input id="files-download-path" placeholder="例如 /var/log/application.log" spellcheck="false" required></label><button id="files-download" type="submit" class="quiet">准备下载</button></form><p class="small">先从设备取回到本机缓存，成功后点击记录中的“保存到电脑”。单文件最多 512 MiB。</p></details>
+                <details class="files-manual"><summary>按路径下载</summary><form id="files-download-form"><label for="files-download-path">远端文件完整路径<input id="files-download-path" placeholder="例如 /var/log/application.log" spellcheck="false" required></label><div class="actions"><button id="files-download" type="submit" class="quiet">下载文件</button><span class="info-tip" data-help="下载大小限制">单文件上限 512 MiB。</span></div></form></details>
               </section>
               <section class="panel" aria-labelledby="files-upload-heading">
                 <div class="panel-heading"><div><h2 id="files-upload-heading">上传到设备</h2></div></div>
@@ -539,7 +534,7 @@
                   <label for="files-destination">远端文件完整路径<input id="files-destination" placeholder="例如 /tmp/package.tar.gz" spellcheck="false" required></label>
 
                   <label class="check-line"><input id="files-overwrite" type="checkbox">允许覆盖同名文件</label>
-                  <details><summary>传输方式</summary><label for="files-protocol">上传和下载协议<select id="files-protocol"><option value="sftp">SFTP · 自动核对 SHA-256（推荐）</option><option value="scp">旧版 SCP · 不提供完整性校验</option></select></label><p class="small">SCP 供不支持 SFTP 的设备使用；此时请直接填写文件路径。Telnet 设备需要先配置独立 SSH 传包通道。</p></details>
+                  <details><summary>传输方式</summary><label for="files-protocol">上传和下载协议<select id="files-protocol"><option value="sftp">SFTP（校验 SHA-256）</option><option value="scp">SCP（不校验文件完整性）</option></select></label></details>
                   <div id="files-staging" hidden><label for="files-stage-progress">正在暂存到本机管理器</label><progress id="files-stage-progress" max="100" value="0"></progress><p id="files-stage-note" class="small">此阶段尚未向设备发送文件。</p></div>
                   <button id="files-upload" type="submit">确认并上传</button>
 
@@ -574,7 +569,7 @@
                       <option value="">普通终端</option>
                     </select>
                   </label>
-                  <label>初始命令（可选）<input id="session-command" spellcheck="false" placeholder="留空打开默认终端">
+                  <label>初始命令（可选）<input id="session-command" spellcheck="false">
                   </label>
                 </div>
                 <div class="actions">
@@ -589,7 +584,7 @@
             <div class="session-layout">
               <section class="panel">
                 <div class="panel-heading">
-                  <h2>可接管终端与历史连接</h2>
+                  <h2>终端连接</h2>
                   <button id="refresh-sessions" class="quiet">刷新</button>
                 </div>
                 <div class="list-toolbar"><label class="sr-only" for="session-search">搜索终端</label><input id="session-search" type="search" placeholder="搜索设备、Agent 或会话编号"><label class="sr-only" for="session-state">终端范围</label><select id="session-state"><option value="open">当前连接</option><option value="disconnected">历史记录</option></select><span id="session-count" class="toolbar-count" role="status"></span></div>
@@ -614,9 +609,9 @@
                   </div>
                   <span id="session-owner" class="badge"></span>
                 </div>
-                <p class="session-empty">打开终端，或从已有终端中选择会话</p>
+                <p class="session-empty">选择一个终端查看输出</p>
                 <details id="session-controls" class="editor-form">
-                  <summary>终端控制与输入选项</summary>
+                  <summary>控制终端</summary>
                   <div class="actions">
                     <button id="session-claim" disabled>由我接管</button>
                     <button id="session-release" class="quiet" disabled>归还给 Agent</button>
@@ -628,7 +623,7 @@
 
                   <pre id="session-output" class="terminal-output" tabindex="0" aria-label="会话实时输出"></pre>
                   <details class="device-more" id="session-tools">
-                    <summary>会话工具准备</summary>
+                    <summary>准备设备工具</summary>
                     <div class="actions">
                       <label class="checkbox"><input id="prepare-mdbctl" type="checkbox" checked>mdbctl</label>
                       <label class="checkbox"><input id="prepare-ipmitool" type="checkbox" checked>ipmitool</label>
@@ -672,13 +667,11 @@
                 <summary>
                   <span>
                     <strong>专用前台模板</strong>
-                    <small>进入命令、提示符和退出命令</small>
                   </span>
                 </summary>
                 <div class="panel-heading">
                   <div>
-                    <h2>管理前台模板</h2>
-                    <p>为专用测试前台配置进入、提示符和退出规则。测试会真实打开会话并发送进入命令。</p>
+                    <p>测试模板会在所选设备打开终端并发送进入命令。</p>
                   </div>
                   <button id="add-profile">新建模板</button>
                 </div>
@@ -718,24 +711,21 @@
             </section>
             <section id="single-command-panel" class="panel">
               <div class="panel-heading">
-                <div>
-                  <h2>单条命令</h2>
-
-                </div>
-                <button id="add-template" class="quiet">新建操作</button>
+                <h2>单条命令</h2>
+                <button id="add-template" class="quiet">新建命令</button>
               </div>
               <div id="template-list" class="target-grid">
               </div>
               <form id="template-form" class="editor-form" hidden>
                 <div class="form-grid">
-                  <label>操作名称<input id="template-name" required>
+                  <label>命令名称<input id="template-name" required>
                   </label>
                   <label>执行方式<select id="template-kind">
                       <option value="job">后台任务：断线后仍可查询（需 Helper）</option>
                       <option value="exec">短命令：在当前连接内执行</option>
                     </select>
                   </label>
-                  <label>说明<input id="template-description">
+                  <label>说明（可选）<input id="template-description">
                   </label>
                   <label>远端工作目录（可选）<input id="template-cwd" spellcheck="false">
                   </label>
@@ -748,7 +738,7 @@
                 <p id="template-error" class="inline-message" role="alert" hidden>
                 </p>
                 <div class="actions">
-                  <button type="submit">保存操作</button>
+                  <button type="submit">保存命令</button>
                   <button id="close-template" type="button" class="quiet">取消编辑</button>
                 </div>
               </form>
@@ -767,7 +757,6 @@
             <div data-test-page="run">
               <section class="panel">
                 <div class="panel-heading"><div><h2>新建测试</h2></div></div>
-                <div id="test-run-progress" class="test-run-progress" aria-label="测试提交步骤"></div>
                 <form id="test-run-form" class="editor-form">
                   <div class="form-grid">
                     <label>测试设备<select id="test-run-target" required></select></label>
@@ -797,8 +786,8 @@
                       <button id="test-resolve" type="button" class="danger" hidden>人工解除占用</button>
                     </div>
                     <form id="test-resolve-form" class="testing-inline-form" hidden>
-                      <p class="advice">先核实远端测试已停止或可安全释放资源。解除占用保留原测试结论，不会将它改成通过，也不会自动恢复队列。</p>
-                      <label>处置依据<textarea id="test-resolve-note" rows="3" maxlength="2000" required placeholder="例如：已在设备端核实测试停止；附上核实方式。"></textarea></label>
+                      <p class="advice">解除占用会释放硬件资源。原测试结论保留，队列需要手动恢复。</p>
+                      <label>远端停止测试或可释放资源的核实依据<textarea id="test-resolve-note" rows="3" maxlength="2000" required></textarea></label>
                       <label class="check-label"><input id="test-resolve-confirm" type="checkbox" required>我已核实，可以解除该测试的资源占用</label>
                       <div class="actions"><button type="submit" class="danger">记录处置并解除</button><button id="test-resolve-dismiss" type="button" class="quiet">返回</button></div>
                     </form>
@@ -809,9 +798,9 @@
                     <p id="test-log-note" class="small"></p>
                     <pre id="test-log-output" class="terminal-output" tabindex="0" aria-label="测试标准化日志"></pre>
                     <div class="actions"><button id="test-report-json" type="button" class="quiet">下载 JSON 报告</button><button id="test-report-junit" type="button" class="quiet">下载 JUnit 报告</button><button id="test-export" type="button" class="quiet">下载证据包</button></div>
-                    <label class="check-label"><input id="test-export-raw" type="checkbox">附带原始终端输出</label><p class="small">默认导出标准化日志、结果和事件。原始流可能含设备敏感数据，仅在需要核对时勾选。</p>
+                    <label class="check-label"><input id="test-export-raw" type="checkbox">附带原始终端输出（可能含设备敏感数据）</label>
                     <button id="test-cleanup" type="button" class="quiet" hidden>预览清理本机归档</button>
-                    <div id="test-cleanup-preview" class="testing-inline-form" hidden><p id="test-cleanup-summary"></p><p class="small">建议先导出需要保留的证据。清理只删除本任务的本机日志文件，保留测试结论、请求去重记录和审计。</p><div class="actions"><button id="test-cleanup-apply" type="button" class="danger">确认清理归档</button><button id="test-cleanup-dismiss" type="button" class="quiet">保留归档</button></div></div>
+                    <div id="test-cleanup-preview" class="testing-inline-form" hidden><p id="test-cleanup-summary"></p><p class="advice">本次测试的本机日志将永久删除。测试结论、请求记录和审计仍会保留。需要日志请先下载证据包。</p><div class="actions"><button id="test-cleanup-apply" type="button" class="danger">确认清理归档</button><button id="test-cleanup-dismiss" type="button" class="quiet">保留归档</button></div></div>
                   </div>
                 </section>
               </div>
@@ -822,12 +811,12 @@
                 <div id="test-definitions" class="target-grid"></div>
               </section>
               <section id="test-definition-editor" class="panel" hidden>
-                <div class="panel-heading"><div><h2 id="test-definition-editor-title">配置测试</h2><p>命令与规则来自设备文档或验证记录；未验证的定义不能自动执行。</p></div><button id="test-close-definition" type="button" class="quiet">关闭编辑</button></div>
+                <div class="panel-heading"><h2 id="test-definition-editor-title">配置测试</h2><button id="test-close-definition" type="button" class="quiet">关闭编辑</button></div>
                 <form id="test-definition-form" class="editor-form">
                   <div class="form-grid">
                     <label>测试名称<input id="test-definition-name" required maxlength="80" pattern="[A-Za-z0-9_.-]+" placeholder="例如 prbs-check"></label>
-                    <label>用途说明<input id="test-definition-description" required maxlength="1000" placeholder="说明这个测试检查什么"></label>
-                    <label>允许设备<select id="test-definition-targets" multiple size="3" required></select><small>可以选择多台设备。</small></label>
+                    <label>测试用途<input id="test-definition-description" required maxlength="1000"></label>
+                    <label>允许的设备（可多选）<select id="test-definition-targets" multiple size="3" required></select></label>
                     <label>验证范围<select id="test-definition-validation"><option value="unverified">尚未验证，暂不可自动运行</option><option value="simulator">模拟器验证，仅本机目标</option><option value="device">已在真实设备验证</option></select></label>
                     <label>执行方式<select id="test-definition-mode"><option value="sync">同步：最终输出后结束</option><option value="async">异步：先启动，再观察或查询</option></select></label>
                     <label>最长观察时间（秒）<input id="test-definition-timeout" type="number" min="1" max="86400" value="1800" required></label>
@@ -836,7 +825,7 @@
                     <label class="field-wide">执行命令<input id="test-definition-command" required maxlength="4096" placeholder="使用 {参数名} 引用参数，{run_id} 关联本次测试"></label>
                   </div>
                   <div class="testing-section-heading"><h3>测试参数</h3><button id="test-add-parameter" type="button" class="quiet">添加参数</button></div>
-                  <p class="small">参数按类型、范围和允许值校验。字符串必须限制允许内容；不要输入账号密码。</p>
+                  <p id="test-parameter-note" class="small" hidden>文本参数需指定允许值或正则。请勿填写账号密码。</p>
                   <div id="test-parameter-editor"></div>
                   <div class="form-grid">
                     <label class="field-wide">已开始的证据（正则）<input id="test-definition-start" required maxlength="2000" placeholder="例如 ^START {run_id}$"></label>
@@ -846,26 +835,24 @@
                   <details><summary>状态查询、取消与其他高级字段</summary>
                     <div class="form-grid">
                       <label class="field-wide">允许的只读查询命令<input id="test-definition-query" maxlength="4096" placeholder="例如 status {run_id}；没有可靠查询时留空"></label>
-                      <label>状态查询间隔（秒）<input id="test-definition-poll-interval" type="number" min="0.05" max="300" step="0.05" value="5" required><small>异步测试配置查询命令后，由后台按此间隔查询。</small></label>
+                      <label>异步状态查询间隔（秒）<input id="test-definition-poll-interval" type="number" min="0.05" max="300" step="0.05" value="5" required></label>
                       <label class="field-wide">取消命令<input id="test-definition-cancel" maxlength="4096" placeholder="设备必须有明确取消协议；没有时留空"></label>
                       <label class="field-wide">确认已取消的证据（正则）<input id="test-definition-cancel-pattern" maxlength="2000"></label>
                       <label>解析规则版本<input id="test-definition-parser-version" value="1" maxlength="80" required></label>
                     </div>
-                    <div class="testing-section-heading"><h3>提取测试指标</h3><button id="test-add-metric" type="button" class="quiet">添加指标</button></div>
-                    <p class="small">用命名捕获组 (?P&lt;value&gt;...) 提取指标；只比较相同定义和参数的测试。</p>
+                    <div class="testing-section-heading"><h3>测试指标</h3><div class="actions"><span class="info-tip" data-help="指标匹配规则">用命名捕获组 (?P&lt;value&gt;...) 提取指标。历史结果只比较相同测试定义和参数。</span><button id="test-add-metric" type="button" class="quiet">添加指标</button></div></div>
                     <div id="test-metric-editor"></div>
-                    <p class="small">编辑会保留已存在但本表单未展示的扩展字段。需要批量迁移时，可在设备与规则页导入配置。</p>
                   </details>
                   <div class="actions"><button type="submit">预览配置变更</button><button id="test-replay-editor" type="button" class="quiet">用日志验证当前规则</button></div>
                 </form>
               </section>
               <section id="test-replay-panel" class="panel">
-                <div class="panel-heading"><div><h2>验证解析规则</h2><p>在本机回放脱敏日志，不连接设备、不发送 TI。匹配结果不会改变真实任务。</p></div></div>
+                <div class="panel-heading"><h2>验证解析规则</h2><span class="info-tip" data-help="日志回放">回放只读取本机样本，设备和真实测试记录不受影响。</span></div>
                 <form id="test-replay-form" class="editor-form">
                   <label>选择已保存的测试<select id="test-replay-name"></select></label>
-                  <label>日志中的运行编号<input id="test-replay-id" value="replay" maxlength="128" required><small>规则含 {run_id} 时，填写样本日志对应的编号。</small></label>
-                  <p id="test-replay-source" class="small">使用已保存的测试定义。</p>
-                  <label>脱敏后的测试输出<textarea id="test-replay-text" rows="8" maxlength="180000" required placeholder="粘贴包含开始、过程和最终结果的输出。请移除敏感信息。"></textarea></label>
+                  <p id="test-replay-source" class="context-note" hidden>当前回放使用编辑中的草稿，配置尚未保存。</p>
+                  <label>样本日志中的运行编号<input id="test-replay-id" value="replay" maxlength="128" required></label>
+                  <label>脱敏后的测试输出<textarea id="test-replay-text" rows="8" maxlength="180000" required placeholder="粘贴从开始到最终结果的日志"></textarea></label>
                   <button type="submit">在本机回放</button>
                   <div id="test-replay-result" class="action-result" role="status"></div>
                 </form>
@@ -873,20 +860,20 @@
             </div>
             <div data-test-page="devices" hidden>
               <section class="panel">
-                <div class="panel-heading"><div><h2>测试设备</h2><p>复用已保存的 SSH/Telnet 连接与交互模板。同一硬件资源使用同一个资源名称。</p></div></div>
+                <div class="panel-heading"><h2>测试设备</h2></div>
                 <div id="test-devices" class="target-grid"></div>
                 <form id="test-device-form" class="editor-form">
                   <div class="form-grid">
                     <label>已保存的设备<select id="test-device-target" required></select></label>
-                    <label>进入测试前台的交互模板<select id="test-device-profile" required></select><small>在终端页的专用前台模板中管理进入、就绪和退出规则。</small></label>
-                    <label class="field-wide">独占硬件资源<input id="test-device-resources" required maxlength="1000" placeholder="例如 board-1, ctp-instance-1"><small>多个别名或设备共享硬件时填相同名称，用逗号分隔。</small></label>
+                    <label>测试前台模板<select id="test-device-profile" required></select></label>
+                    <label class="field-wide">独占硬件资源（逗号分隔）<input id="test-device-resources" required maxlength="1000" placeholder="例如 board-1, ctp-instance-1"><small>共享同一硬件的设备须填写相同资源名。</small></label>
                     <label class="check-label"><input id="test-device-enabled" type="checkbox" checked>启用此设备的受管测试</label>
                   </div>
                   <div class="actions"><button type="submit">预览设备配置</button><button id="test-edit-profiles" type="button" class="quiet">管理前台模板</button></div>
                 </form>
               </section>
               <section class="panel">
-                <div class="panel-heading"><div><h2>队列与证据存储</h2><p>空间不足或证据采集异常会阻止后续测试。限制针对本机测试归档。</p></div></div>
+                <div class="panel-heading"><h2>队列与本机归档</h2><span class="info-tip" data-help="测试归档限制">空间不足或证据采集异常会阻止后续测试。</span></div>
                 <form id="test-settings-form" class="editor-form">
                   <div class="form-grid">
                     <label>最大排队数量<input id="test-setting-queue" type="number" min="1" max="1000" required></label>
@@ -895,7 +882,7 @@
                   </div>
                   <button type="submit">预览存储设置</button>
                 </form>
-                <details class="testing-import"><summary>配置导入与导出</summary><p class="small">仅包含测试定义和设备引用。导入前会预览全部变更，已有连接和凭据不受此文件管理。</p><div class="actions"><button id="test-config-export" type="button" class="quiet">导出测试配置</button><button id="test-config-import" type="button" class="quiet">导入测试配置</button><input id="test-config-file" type="file" accept="application/json,.json" hidden></div></details>
+                <details class="testing-import"><summary>配置导入与导出</summary><div class="actions"><button id="test-config-export" type="button" class="quiet">导出测试配置</button><button id="test-config-import" type="button" class="quiet">预览导入配置</button><span class="info-tip" data-help="测试配置文件">文件包含测试定义和设备引用。连接信息与凭据保留在本机。</span><input id="test-config-file" type="file" accept="application/json,.json" hidden></div></details>
               </section>
             </div>
           </div>
@@ -903,8 +890,7 @@
             <section class="panel">
               <div class="panel-heading">
                 <div>
-                  <h2>配置与备份</h2>
-                  <p>配置自动备份。导出文件不含密码。</p>
+                  <div class="heading-with-help"><h2>配置与备份</h2><span class="info-tip" data-help="配置备份与导出范围">配置自动备份。导出文件不含密码。</span></div>
                 </div>
                 <div class="actions">
                   <button id="export-config" class="quiet">导出配置</button>
@@ -923,13 +909,11 @@
                 </p>
                 <form id="settings-form">
                   <div class="form-grid">
-                    <label>本地单条记录日志上限（MiB）<input id="settings-log-limit" type="number" min="0.004" step="any" max="1024" value="64">
-                    </label>
+                    <div class="setting-field"><div class="heading-with-help"><label for="settings-log-limit">单条本机日志上限（MiB）</label><span class="info-tip" data-help="日志上限的适用范围">仅影响后续本机输出。远端 Helper 的日志上限在设备设置中调整。</span></div><input id="settings-log-limit" type="number" min="0.004" step="any" max="1024" value="64"></div>
                     <label>默认执行 / 交互等待（秒）<input id="settings-timeout" type="number" min="5" max="60" value="30">
                     </label>
                   </div>
-                  <p class="small">日志上限对后续输出生效。远端 Helper 日志容量由各设备配置控制；日志清理需要先预览。</p>
-                  <button type="submit">检查并保存设置</button>
+                  <button type="submit">预览设置变更</button>
                   <p id="settings-error" class="inline-message" role="alert" hidden>
                   </p>
                 </form>
@@ -942,7 +926,7 @@
             <section class="panel update-panel" aria-labelledby="update-title">
               <div class="panel-heading">
                 <div>
-                  <h2 id="update-title">软件更新</h2>
+                  <div class="heading-with-help"><h2 id="update-title">软件更新</h2><span class="info-tip" data-help="软件更新范围">更新保留配置与任务记录。设备上的 Helper 单独更新。</span></div>
 
                 </div>
                 <div class="actions">
@@ -953,11 +937,9 @@
               </div>
               <div class="update-content">
                 <p id="update-summary" role="status">正在读取本地安装状态…</p>
-                <div id="update-components" class="update-components">
-                </div>
+                <details class="installation-details"><summary>安装信息</summary><div id="update-components" class="update-components"></div></details>
                 <div id="update-plan">
                 </div>
-                <p class="small">更新保留配置与任务记录。远端 Helper 按兼容要求另行处理；回退不会回退数据库或远端部署。</p>
                 <details id="update-history">
                   <summary>最近更新记录</summary>
                   <div id="update-history-list">
@@ -968,7 +950,7 @@
             <section class="panel local-storage-panel">
               <div class="panel-heading"><h2>本机存储</h2></div>
               <div class="editor-form"><label>保留最近多少天的操作日志<input id="local-log-days" type="number" min="1" max="3650" value="30"></label>
-                <div class="actions"><button id="local-log-preview" class="quiet" type="button">查看占用与清理预览</button><button id="local-log-apply" class="danger" type="button" hidden>清理已预览的日志</button></div>
+                <div class="actions"><button id="local-log-preview" class="quiet" type="button">预览日志清理</button><button id="local-log-apply" class="danger" type="button" hidden>清理已预览的日志</button></div>
                 <p id="local-log-result" role="status"></p>
               </div>
             </section>
@@ -978,16 +960,10 @@
             </section>
             <section class="panel advanced-credentials">
               <details>
-                <summary>
-                  <span>
-                    <strong>高级凭据管理</strong>
-                    <small>复用引用与自动登录时使用。普通密码直接在设备编辑页输入即可。</small>
-                  </span>
-                </summary>
+                <summary><strong>高级凭据管理</strong></summary>
                 <div class="panel-heading">
                   <div>
-                    <h2>凭据引用</h2>
-                    <p>高级接入可复用具名引用。下方新建引用仅本次有效；设备密码可在设备表单中选择加密保存。</p>
+                    <h2>临时凭据引用</h2>
                   </div>
                 </div>
                 <div class="editor-form">
@@ -1000,7 +976,7 @@
                       <label>凭据值<input id="credential-value" type="password" required autocomplete="new-password">
                       </label>
                     </div>
-                    <button type="submit">保存到管理器内存</button>
+                    <button type="submit">保存临时凭据</button>
                     <p id="credential-result" class="inline-message" role="status" hidden>
                     </p>
                   </form>

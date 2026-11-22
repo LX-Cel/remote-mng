@@ -143,6 +143,26 @@ def test_replay_uses_explicit_sample_id_without_device_calls():
 """)
 
 
+def test_replay_source_notice_tracks_draft_and_saved_rule_selection():
+    run_node(r"""
+(async()=>{
+  await load();
+  await findText($('test-definitions'),'编辑测试').click(); await flush();
+  $('test-definition-command').value='draft command';
+  await $('test-replay-editor').click(); await flush();
+  assert.equal($('test-replay-source').hidden,false);
+  await $('test-replay-form').fire('submit'); await flush();
+  await findText($('test-definitions'),'验证规则').click();
+  assert.equal($('test-replay-source').hidden,true);
+  await $('test-replay-form').fire('submit'); await flush();
+  const replays=calls.filter(call=>call.path==='testing/replay');
+  assert.equal(replays[0].body.definition.command,'draft command');
+  assert.equal(replays[1].body.test,'safe');
+  assert.equal(calls.filter(call=>call.method==='POST').length,2);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_raw_export_is_separate_explicit_action_and_remote_html_is_text():
     run_node(r"""
 (async()=>{records[0].test='<img src=x onerror=alert(1)>';await load();await $('test-runs').children[0].click();await flush();assert.equal($('test-detail-title').textContent,records[0].test);await $('test-export').click();await flush();assert.equal(downloads[0].body.include_raw,false);$('test-export-raw').checked=true;confirmValue=false;await $('test-export').click();await flush();assert.equal(downloads.length,1);confirmValue=true;await $('test-export').click();await flush();assert.equal(downloads[1].body.confirm_raw,true);assert(calls.filter(c=>c.path.includes('/logs')).every(c=>!c.path.includes('raw')));})().catch(e=>{console.error(e);process.exitCode=1});

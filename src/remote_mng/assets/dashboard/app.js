@@ -239,7 +239,7 @@
     facts.append(data);
     const plan = $("update-plan");
     plan.replaceChildren();
-    $("update-summary").textContent = offline ? "离线安装：通过新版离线安装包更新。保留配置和任务，不联网检查。" : updatePlan ? stateName(updatePlan.state) : "尚未检查新版。";
+    $("update-summary").textContent = offline ? "通过新版离线安装包更新。完成后请新开 Claude Code 会话。" : updatePlan ? stateName(updatePlan.state) : "尚未检查新版。";
     if (acceptedUpdate) $("update-summary").textContent = `更新 ID · ${acceptedUpdate.id} · ${stateName(acceptedUpdate.state)}${acceptedUpdate.monitor_url ? "" : " · 可继续查询此记录"}`;
     if (value.pending_recovery) {
       plan.append(el("p", `更新 ${value.pending_recovery.id} 需要恢复。${updateMessage(value.pending_recovery.advice) || "请在下方更新记录中检查影响并恢复此更新。"}`, "advice"));
@@ -248,7 +248,6 @@
     if (!updatePlan) {
       for (const blocker of value.blockers || []) plan.append(el("p", updateMessage(blocker), "advice"));
     }
-    if (offline) plan.append(el("p", "运行本机系统对应的新版安装包。更新结束后，新开 Claude Code 会话。", "small"));
     if (updatePlan) {
       const info = el("div", null, "update-release");
       info.append(el("h3", `${updatePlan.current_version || installation.current_version || "当前版本"} → ${updatePlan.target_version || "待确认"}`));
@@ -289,7 +288,7 @@
       }));
       if (record.can_recover) {
         const recover = button("恢复此更新", async () => {
-          if (!await confirmAction(`确认恢复更新 ${record.id} 之前的 ${record.plan.current_version} 版本？将核对恢复记录，并可能停止和重启本地管理器。保留配置与远端任务 ID，不回退数据库或远端部署，也不重发业务命令。`)) return;
+          if (!await confirmAction(`确认恢复更新 ${record.id} 之前的 ${record.plan.current_version} 版本？将核对恢复记录，并可能停止和重启本地管理器。保留配置与远端任务 ID，不回退数据库或远端部署，也不重发业务命令。`, {title: "恢复此更新", acceptLabel: "恢复版本"})) return;
           runUpdateAction("recover", {update_id: record.id});
         });
         recover.disabled = updateBusy;
@@ -411,9 +410,7 @@
     const container = $("targets");
     container.replaceChildren();
     if ($("overview-onboarding")) $("overview-onboarding").hidden = Boolean(targets.length);
-    if (!targets.length) {
-      container.append(empty("尚未添加设备"));
-    }
+    if ($("overview-devices-panel")) $("overview-devices-panel").hidden = !targets.length;
     for (const target of targets) {
       const check = target.inspection;
       const card = el("article", null, "target-card");
@@ -542,7 +539,7 @@
     if ($("task-filter-count")) $("task-filter-count").textContent = total ? `${offset+1}–${offset+matches.length} / ${total} 条` : "0 条";
     if ($("task-clear-filters")) $("task-clear-filters").hidden = !query && state === "all";
     if ($("task-selection-note")) $("task-selection-note").hidden = !selectedTask || matches.some((task) => task.id === selectedTask);
-    if (!matches.length) container.append(empty(query || state !== "all" ? "没有匹配的任务。试试其他关键词或清除筛选。" : "暂无任务。运行常用操作，或让 Agent 开始工作。"));
+    if (!matches.length) container.append(empty(query || state !== "all" ? "没有匹配的任务" : "暂无任务"));
     for (const task of matches) {
       const row = button("", () => selectTask(task.id), "task-row" + (selectedTask === task.id ? " selected" : ""));
       row.setAttribute("aria-pressed", String(selectedTask === task.id));
@@ -689,7 +686,7 @@
           full.append(el("summary", "查看完整清理计划"), el("pre", JSON.stringify(plan, null, 2)));
           cleanup.append(jobs, full);
           const apply = button("按此预览清理日志", async () => {
-            if (!await confirmAction("这些日志清理后无法恢复。确认按当前预览清理？")) return;
+            if (!await confirmAction("预览中的日志将永久删除，无法恢复。", {title: "清理日志", acceptLabel: "永久清理日志"})) return;
             apply.disabled = true;
             try {
               const result = await api("tasks/" + encodeURIComponent(task.id) + "/cleanup", "POST", {apply: true, expected_plan: plan.plan_id});
@@ -862,7 +859,7 @@
   });
   $("rollback-update").addEventListener("click", async () => {
     const version = updateSnapshot?.installation?.previous_version;
-    if (!version || !await confirmAction(`确认回退到 ${version}？将自动结束当前会话，安装兼容版本并启动管理器。`)) return;
+    if (!version || !await confirmAction(`确认回退到 ${version}？将自动结束当前会话，安装兼容版本并启动管理器。数据库和远端部署保留现状。`, {title: "回退版本", acceptLabel: "回退版本"})) return;
     runUpdateAction("rollback", {version});
   });
   $("refresh-task").addEventListener("click", async () => {
@@ -872,7 +869,7 @@
   });
   $("cancel-task").addEventListener("click", async () => {
     const taskId = selectedTask;
-    if (!taskId || $("cancel-task").disabled || !await confirmAction("取消会请求停止本任务中仍活动的受管远端作业。它不会回滚已部署的文件，也不会终止其他终端中的程序。继续取消？")) return;
+    if (!taskId || $("cancel-task").disabled || !await confirmAction("取消会请求停止本任务中仍活动的受管远端作业。它不会回滚已部署的文件，也不会终止其他终端中的程序。", {title: "取消任务", acceptLabel: "停止任务", cancelLabel: "保留任务"})) return;
     if (selectedTask !== taskId || $("cancel-task").disabled || !token) return;
     $("cancel-task").disabled = true;
     try {
@@ -940,8 +937,6 @@
     currentPage = nextPage;
     if (nextPage === "tasks") loadTaskPage();
     if (token && !document.hidden && nextPage === "settings") refreshUpdates();
-    const names = {files: "文件", overview: "概览", devices: "设备", tasks: "任务", sessions: "终端", testing: "测试", operations: "常用操作", settings: "设置"};
-    if ($("breadcrumb-current")) $("breadcrumb-current").textContent = names[currentPage] || "概览";
     setMenu(false);
     if (wasMenuOpen) $("page-heading")?.focus({preventScroll: true});
   });

@@ -434,7 +434,7 @@ def test_expired_password_is_required_and_reentry_preserves_advanced_telnet_rout
    authentication:{state:'missing',references:[{reference:old,available:false}]}}];
  load();await flush();await document.emit('rmg:edit-target','lab');
  assert.equal($('device-auth').value,'password');assert.equal($('telnet-login-mode').value,'advanced');
- assert($('device-password').placeholder.includes('已失效'));
+ assert.equal($('device-password-status').hidden,false);assert($('device-password-status').textContent.includes('已失效'));
  await submit();assert($('device-error').textContent.includes('已失效'));
  assert.equal(calls.filter(c=>c.path==='admin/target.save').length,0);
  $('device-password').value='REPLACED_SECRET';await submit();

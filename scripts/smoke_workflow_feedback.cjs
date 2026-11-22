@@ -202,7 +202,7 @@ async function main() {
   await fs.writeFile(legacySource,"changed on sender");
   await fs.writeFile(received,"changed on receiver");
   await button("仅覆盖这一次并继续").click();
-  await conflict.getByText("接收端文件已变化。是否用本次文件覆盖现在的文件？",{exact:true}).waitFor();
+  await conflict.getByText("接收端文件已变化，请重新核对。",{exact:true}).waitFor();
   const changed=(await latest(legacy.id)).steps[0].conflict;
   assert.notEqual(changed.id,previous.id);
   assert.notEqual(changed.destination_sha256,previous.destination_sha256);

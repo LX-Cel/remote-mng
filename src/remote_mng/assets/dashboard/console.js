@@ -423,7 +423,8 @@
     }
     pendingChange = {action, params: applyParams, onApplied, isCurrent, opener};
     $("change-title").textContent = title;
-    $("change-description").textContent = action === "target.delete" ? "从设备列表移除此连接。保留本地历史记录，不删除远端业务文件。" : action === "template.run" ? "确认后执行以下命令，进度见任务列表。" : action === "target.save" ? applyLabel === "保存并测试连接" ? "确认后保存配置，并测试此设备的连接。" : "确认后保存配置，暂不连接设备。" : "请核对以下变更。";
+    $("change-description").textContent = action === "target.delete" ? "从设备列表移除此连接。保留本地历史记录，不删除远端业务文件。" : action === "template.run" ? "确认后执行以下命令，进度见任务列表。" : action === "target.save" ? applyLabel === "保存并测试连接" ? "确认后保存配置，并测试此设备的连接。" : "确认后保存配置，暂不连接设备。" : "";
+    $("change-description").hidden = !$("change-description").textContent;
     $("change-preview").textContent = stringify(preview);
     renderChangeSummary(action, params, preview);
     message("change-error");
@@ -1163,8 +1164,8 @@
       deviceContext = name; deviceContextBinding = bound; deviceCheckGeneration += 1;
       $("device-action-result").replaceChildren(); message("device-feedback");
     }
-    if ($("manage-target-title")) $("manage-target-title").textContent = item ? "连接检查 · " + item.name : "连接检查与后台任务支持";
-    if ($("manage-target-address")) $("manage-target-address").textContent = item ? `${(item.config.protocol || "ssh").toUpperCase()} · ${item.config.host}:${item.config.port || (item.config.protocol === "telnet" ? 23 : 22)}` : "添加设备后，可在这里检查连接和启用断线后可查询的后台任务。";
+    if ($("manage-target-title")) $("manage-target-title").textContent = item ? "连接检查 · " + item.name : "设备维护";
+    if ($("manage-target-address")) $("manage-target-address").textContent = item ? `${(item.config.protocol || "ssh").toUpperCase()} · ${item.config.host}:${item.config.port || (item.config.protocol === "telnet" ? 23 : 22)}` : "请先选择设备";
     if ($("helper-locate")) $("helper-locate").disabled = !item;
   }
   function selectDeviceContext(name) { $("manage-target").value = name; updateDeviceContext(); }
@@ -1478,7 +1479,8 @@
     if (simpleLogin && ["key", "agent"].includes($("device-auth").value)) $("device-auth").value = "password";
     const method = $("device-auth").value;
     $("telnet-login-fields").hidden = !telnet;
-    $("telnet-login-advice").textContent = noLogin ? "适用于连接后已经在 root 或其他终端环境的设备。只建立连接，不自动发送用户名、密码或登录命令。" : mode === "password" ? "连接后等待密码提示，再自动填写密码，不发送用户名。" : mode === "advanced" ? "保留设备已有的自定义提示符和多阶段流程。选择其他登录方式将替换这些步骤。" : "连接后依次等待用户名和密码提示，并自动填写。";
+    $("telnet-login-advice").textContent = noLogin ? "连接后不自动发送用户名、密码或登录命令。" : mode === "advanced" ? "改选其他登录方式会替换已有的自定义登录步骤。" : "";
+    $("telnet-login-advice").hidden = !$("telnet-login-advice").textContent;
     $("device-auth-title").textContent = telnet ? "密码来源" : "SSH 登录方式";
     $("device-auth-label").hidden = noLogin; $("device-auth").disabled = noLogin;
     for (const option of $("device-auth").options) {
@@ -1501,15 +1503,14 @@
     if (advancedOption) advancedOption.disabled = !deviceOriginal.login_flow && !deviceOriginal.login_steps?.length;
     if (telnet && (deviceOriginal.login_flow || deviceOriginal.login_steps?.length)) $("device-preserved-settings").textContent = mode === "advanced" ? "已有自定义登录流程会保留；其他高级配置不受影响。" : "本次登录方式将替换已有的 Telnet 登录步骤；独立传包设置保留。";
     const ref = deviceOriginal.password_ref;
-    $("device-password").placeholder = ref ? credentialPreservable(ref) ? "已填写；留空保留当前密码" : "临时密码已失效，请补填一次" : "输入设备的登录密码";
+    $("device-password-status").hidden = !ref;
     $("device-password-status").textContent = passwordState(ref);
-    $("device-vault-hint").textContent = admin?.vault?.requires_passphrase ? "本机没有可自动解锁的系统密钥库。首次设置一次凭据库密码，以后每次启动解锁一次即可。" : "由当前系统用户的密钥保护，管理器重启后可自动读取。";
+    $("device-vault-hint").textContent = admin?.vault?.requires_passphrase ? "本机凭据库需要密码。首次设置后，每次启动管理器需解锁一次。" : "密码受系统密钥保护，管理器重启后可自动读取。";
     $("device-credential-field").hidden = noLogin || !["memory", "environment"].includes(method);
     $("device-credential").disabled = $("device-credential-field").hidden;
     $("device-credential").placeholder = method === "memory" ? "在设置中创建的凭据引用" : "管理器进程可读取的环境变量名";
     updateDeviceOptions();
-    $("device-auth-advice").hidden = noLogin;
-    $("device-auth-advice").textContent = telnet ? "Telnet 以明文传输登录信息；密码来源只用于上方选择的登录流程。" : method === "password" ? "保存后测试连接，确认服务器接受此用户名和密码。" : method === "key" ? "填写本机私钥文件的完整路径。" : method === "agent" ? "使用管理器可访问的 SSH Agent 或本机默认密钥。" : "高级用法：引用管理器可读取的已有凭据。";
+    $("device-auth-advice").hidden = !telnet || noLogin;
   }
   $("device-password-toggle").addEventListener("click", () => { const visible = $("device-password").type === "password"; $("device-password").type = visible ? "text" : "password"; $("device-password-toggle").textContent = visible ? "隐藏" : "显示"; $("device-password-toggle").setAttribute("aria-pressed", String(visible)); $("device-password-toggle").setAttribute("aria-label", visible ? "隐藏密码" : "显示密码"); });
   const closeDeviceEditor = async (force = false) => {
@@ -1688,7 +1689,7 @@
   }));
   $("local-log-apply")?.addEventListener("click", () => runButton($("local-log-apply"), async () => {
     const plan = localLogPlan;
-    if (!plan || !await confirmAction(`清理已预览的 ${plan.eligible_streams} 份本机日志？清理后只能查询操作结果。`) || localLogPlan !== plan) return;
+    if (!plan || !await confirmAction(`清理已预览的 ${plan.eligible_streams} 份本机日志？日志内容无法恢复，操作结果保留。`, {title: "清理本机日志", acceptLabel: "永久清理日志"}) || localLogPlan !== plan) return;
     $("local-log-apply").hidden = true; localLogPlan = null;
     const result = await adminCall("storage.cleanup", {keep_days: plan.keep_days, expected_plan: plan.plan_id, apply: true});
     $("local-log-result").textContent = `已释放 ${helperBytes(result.released_bytes)}。`;
@@ -1780,7 +1781,7 @@
     const plan = await dashboard.api(path, "POST", {job_ids: jobIds, apply: false});
     showResult("device-action-result", "Helper 日志清理预览 · " + name, plan);
     const apply = actionButton("按此预览清理日志", async () => {
-      if (!await confirmAction("日志清理不可恢复。确认按这份预览清理已结束作业的日志？作业 ID 和退出结果会保留。")) return;
+      if (!await confirmAction("日志清理不可恢复。确认按这份预览清理已结束作业的日志？作业 ID 和退出结果会保留。", {title: "清理作业日志", acceptLabel: "永久清理日志"})) return;
       const result = await dashboard.api(path, "POST", {job_ids: jobIds, apply: true, expected_plan: plan.plan_id});
       showResult("device-action-result", "日志清理结果", result);
     }, "danger");
@@ -1790,7 +1791,7 @@
 
   function renderProfiles() {
     const list = $("profile-list"); list.replaceChildren();
-    if (!admin.profiles?.length) list.append(node("p", "暂无前台模板。普通终端无需模板；专用前台可以配置进入和退出规则。", "empty"));
+    if (!admin.profiles?.length) list.append(node("p", "暂无专用前台模板", "empty"));
     for (const item of admin.profiles || []) {
       const card = node("article", null, "target-card");
       card.append(node("h3", item.name), node("p", item.config.enter || "直接观察默认终端", "monospace"), node("p", "提示符 · " + (item.config.prompt || "未设置，无法验证已进入"), "small"));
@@ -1944,7 +1945,7 @@
       const info = node("div"); info.append(node("strong", name), node("p", persistent ? "已加密保存 · " + (item.locked ? "需要解锁" : item.available === false ? "暂不可用" : "可用") : "仅本次有效 · " + (item.available === false ? "不可用" : "可用")));
       if (usage) info.append(node("p", usage, "small"));
       row.append(info, actionButton("删除", async () => {
-        if (!await confirmAction(`删除${persistent ? "已保存的" : "临时"}凭据 ${name}？${item.retained ? "恢复引用此密码的旧配置时，需要重新输入密码。" : "引用它的设备之后需要重新补填。"}`)) return;
+        if (!await confirmAction(`删除${persistent ? "已保存的" : "临时"}凭据 ${name}？${item.retained ? "恢复引用此密码的旧配置时，需要重新输入密码。" : "引用它的设备之后需要重新补填。"}`, {title: "删除凭据", acceptLabel: "删除凭据"})) return;
         await adminCall("credential.delete", {name: item.reference || item.name}); await refreshAdmin();
       }, "danger")); (item.retained ? retainedList : list).append(row);
     }
@@ -2092,7 +2093,10 @@
     $("session-history-prev").disabled = page.offset === 0;
     $("session-history-next").disabled = page.next_offset === null;
     $("session-history-page").textContent = `${Math.floor(page.offset / page.limit) + 1} / ${Math.max(1, Math.ceil(page.matched_history / page.limit))}`;
-    if (!sessions.length && !stale) list.append(node("p", history ? "没有匹配的历史会话。" : "当前没有匹配的连接。", "empty"));
+    if (!sessions.length && !stale) {
+      const empty = $("session-search").value.trim() ? "没有符合搜索条件的终端" : history ? "暂无历史连接" : "暂无当前连接";
+      list.append(node("p", empty, "empty"));
+    }
     for (const item of sessions) {
       const button = actionButton("", () => selectSession(item.id), "task-row" + (activeSession === item.id ? " selected" : ""));
       button.setAttribute("aria-pressed", String(activeSession === item.id));
@@ -2327,7 +2331,10 @@
     if (!activeSession || sessionBusy || sessionRecord?.state !== "open" || !dashboard.hasToken()) return;
     if (action !== "claim" && !ownsSession()) return;
     const expected = sessionContext();
-    if (description && !await confirmAction(description)) return;
+    if (description) {
+      const label = {claim: "接管终端", close: "关闭连接", interrupt: "发送 Ctrl+C", leave: "退出前台", "shell-enable": "启用 Shell"}[action];
+      if (!await confirmAction(description, {title: label, acceptLabel: label})) return;
+    }
     if (expected !== sessionContext() || !dashboard.hasToken()) {
       message("session-feedback", "会话或控制权已变化，请核对当前状态后再操作。", true); return;
     }

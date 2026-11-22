@@ -32,7 +32,7 @@
   }
   function errorText(error) {
     if (error.code === 'target_binding_changed') return '设备身份已改变，请刷新并重新确认文件通道和路径。';
-    const hints = {revision_conflict: '设备配置已经变化。已刷新配置，请重新核对设备和路径后提交。', config_conflict: '设备配置已经变化。请刷新并重新核对设备和路径。', unknown_target: '这台设备已被删除。请重新选择设备。', credential_missing: '登录信息已失效，请到设备页补填密码。', host_key_untrusted: '请先在设备页核对并保存 SSH 主机指纹。', already_exists: '远端已有同名文件。需要替换时，明确勾选“允许覆盖”后再次确认。', file_too_large: '文件超过网页单文件 512 MiB 的上限。', cache_full: '本机文件暂存空间不足。请先清理已完成的暂存，或释放磁盘空间。', transfer_endpoint_required: '请在设备配置中设置独立 SSH 传包通道。', unsupported: '此操作需要 SSH 文件通道；目录浏览需要 SFTP。可检查设备配置，或使用 SCP 直接填写文件路径。'};
+    const hints = {revision_conflict: '设备配置已经变化。已刷新配置，请重新核对设备和路径后提交。', config_conflict: '设备配置已经变化。请刷新并重新核对设备和路径。', unknown_target: '这台设备已被删除。请重新选择设备。', credential_missing: '登录信息已失效，请到设备页补填密码。', host_key_untrusted: '请先在设备页核对并保存 SSH 主机指纹。', already_exists: '远端已有同名文件。若要替换，请勾选“允许覆盖同名文件”后重新确认。', file_too_large: '文件超过网页单文件 512 MiB 的上限。', cache_full: '本机文件暂存空间不足。请先清理已完成的暂存，或释放磁盘空间。', transfer_endpoint_required: '请在设备配置中设置独立 SSH 传包通道。', unsupported: '此操作需要 SSH 文件通道；目录浏览需要 SFTP。可检查设备配置，或使用 SCP 直接填写文件路径。'};
     if (error.code === 'file_cache_full') return hints.cache_full;
     if (error.code === 'file_cache_expired') return '本机暂存已清理或过期，请重新选择上传文件，或重新确认下载。';
     if (error.code === 'permission_denied') return 'SSH 文件账号无权访问这个路径。可点击“浏览 /tmp”检查其他位置；浏览成功也不代表允许写入。未自动重试上传。';
@@ -136,7 +136,7 @@
       const kind = {directory: '文件夹', file: '文件', symlink: '符号链接', other: '特殊文件'}[entry.kind] || '特殊文件';
       if (entry.kind === 'directory') name.append(button(entry.name, () => browse(entry.path)));
       else name.append(text('strong', entry.name));
-      name.append(text('span', kind, 'file-kind'));
+      name.append(text('span', kind, entry.kind === 'file' ? 'sr-only' : 'file-kind'));
       details.append(text('span', entry.kind === 'file' ? bytes(entry.size) : '—'), text('small', stamp(entry.modified)));
       if (entry.kind === 'file') {
         const download = button('下载', () => submitDownload(entry.path), submitting || Boolean(pending));
@@ -199,7 +199,8 @@
   };
   const historyRowSignatures = new WeakMap();
   function renderHistory() {
-    const signature = JSON.stringify([records, [...saving], Boolean(pending), submitting]);
+    const filtered = Boolean($('files-history-search').value.trim() || $('files-history-state').value);
+    const signature = JSON.stringify([records, [...saving], Boolean(pending), submitting, filtered]);
     if (signature === historySignature) return; historySignature = signature;
     const container = $('files-history'), open = new Set(), existing = new Map();
     let focus = null;
@@ -210,7 +211,7 @@
     }
     const next = [];
     container.replaceChildren();
-    if (!records.length) container.append(text('p', '暂无传输记录', 'empty'));
+    if (!records.length) container.append(text('p', filtered ? '没有符合筛选条件的传输记录' : '暂无传输记录', 'empty'));
     for (const record of records) {
       const id = recordId(record), old = existing.get(id), signature = JSON.stringify([record, saving.has(id)]);
       if (old && historyRowSignatures.get(old) === signature) { next.push(old); continue; }
@@ -298,7 +299,7 @@
     try {
       const result = await api('requests/' + encodeURIComponent(original.request_id));
       if (pending !== original || !dashboard.hasToken()) return;
-      if (result.operation_id) { acceptTransfer(original); notice('已找到原传输记录：' + result.operation_id + '。请在下方查看进度与结果。'); await refresh(); }
+      if (result.operation_id) { acceptTransfer(original); notice('已找到原传输记录：' + result.operation_id); await refresh(); }
       else if (result.state === 'failed') { pending = null; if (result.error?.code === 'file_cache_expired' || result.error?.code === 'source_changed') staged = null; rememberPending(); notice('原请求未执行：' + errorText(result.error || {}) + ' 核对后可以重新确认提交。', true); await refresh(); }
       else notice('原请求仍未确认，请稍后继续查询。未重新提交传输。', true);
     } catch (error) { if (pending === original) notice('原请求尚未确认：' + errorText(error) + ' 请继续查询，未重新提交。', true); }
@@ -344,7 +345,7 @@
         expected_target_config_fingerprint: target_config_fingerprint};
       if (direction === 'upload') {
         $('files-staging').hidden = false; $('files-stage-progress').value = 0;
-        $('files-stage-note').textContent = '正在将所选文件暂存到本机管理器；尚未发送到设备。';
+        $('files-stage-note').textContent = '尚未发送到设备。';
         if (!staged) staged = await dashboard.upload('files/uploads', file, (loaded, total) => {
           if (context !== generation) return;
           if (total) $('files-stage-progress').value = Math.min(100, loaded / total * 100);
@@ -355,7 +356,7 @@
       }
       await startTransfer(body);
       if (active && selectedTarget === target && dashboard.hasToken()) {
-        notice(direction === 'upload' ? '上传已提交。下方记录会显示设备传输进度与校验结果。' : '下载已提交。完成后点击“保存到电脑”。');
+        notice(direction === 'upload' ? '上传已提交。' : '下载已提交。完成后点击“保存到电脑”。');
       }
       await refresh();
     } catch (error) { notice(errorText(error) + (pending ? ' 请点击“查询原请求”，不要重复提交。' : ''), true); if (['revision_conflict', 'config_conflict', 'target_binding_changed', 'target_not_found'].includes(error.code)) await refresh(); }

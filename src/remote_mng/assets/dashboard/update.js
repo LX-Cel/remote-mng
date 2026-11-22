@@ -68,9 +68,7 @@
     const successful = ["succeeded", "rolled_back"].includes(state);
     finished = terminal.has(state);
     $("monitor-title").textContent = names[state] || state;
-    $("monitor-state").textContent = names[state] || state;
-    const stateTone = state === "failed" ? "bad" : successful ? "good" : finished ? "warn" : "";
-    $("monitor-state").className = "badge " + stateTone;
+    $("monitor-title").className = state === "failed" ? "bad" : successful ? "good" : finished ? "warn" : "";
     $("monitor-connection").textContent = finished ? "已读取最终记录" : "独立更新进程已连接";
     $("monitor-dot").className = "dot online";
     $("monitor-observed").textContent = "本地读取 · " + new Date().toLocaleTimeString("zh-CN", {hour12: false});
@@ -96,7 +94,6 @@
     }
     if (!timeline.children.length) timeline.append(el("li", record.message || "更新进程已记录当前阶段。", "step"));
     $("monitor-result-panel").hidden = !finished;
-    $("monitor-result-title").textContent = names[state] || "更新结果";
     const defaults = {succeeded: "程序与托管 Skill 已更新，验证结果已记录。", rolled_back: "兼容版本回退已完成。", blocked: "此次更新未能继续。处理下方阻碍后，让 Agent 重新检查更新计划。", interrupted: "更新记录表明流程中断。请让 Agent 查询此更新 ID 并核对当前版本，避免直接重复更新。", failed: "此次更新没有完成。请保留更新 ID，按恢复建议核对安装与管理器状态。"};
     $("monitor-result").textContent = message(record.error) || record.message || defaults[state] || "";
     const advice = message(record.advice) || message(record.recovery?.advice) || (record.recovery?.state ? "恢复状态：" + record.recovery.state : "");

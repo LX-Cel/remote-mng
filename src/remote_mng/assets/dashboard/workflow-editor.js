@@ -100,7 +100,7 @@
     const createdRoles = new Set();
     let expanded = expandedStep || initialIssue?.step_id, busy = false, dirty = false;
     const title = input(doc.name, "例如：收集设备日志");
-    const description = input(doc.description, "用一句话说明这份工作流的用途（可选）");
+    const description = input(doc.description);
     const requires = input(doc.requires.join("\n"), "每行一个项目相对路径，如 scripts/build.sh", true);
     const list = el("ol", null, "wf-editor-list");
     const addKind = select(Object.entries(kinds), "remote");
@@ -334,7 +334,7 @@
     buttons.append(submit, button("取消编辑", cancel));
     const add = el("div",null,"actions wf-add"); addKind.setAttribute("aria-label","添加的步骤类型");
     add.append(addKind,button("＋ 添加一步",appendStep));
-    form.append(field("工作流名称",title),field("用途",description),el("h3","按顺序做什么"),list,add,
+    form.append(field("工作流名称",title),field("用途（可选）",description),el("h3","按顺序做什么"),list,add,
       details("另需哪些项目文件",field("每行一个相对路径；步骤中选用的脚本会自动列入。",requires)),buttons);
     form.addEventListener("submit",async event=>{
       event.preventDefault(); if (busy) return;

@@ -44,7 +44,7 @@
   });
   controls.append(refresh); dialog.append(controls);
   const form = node("form", undefined, "monitor-settings");
-  const settingsDetails = node("details"); settingsDetails.append(node("summary", "监测设置 · 刷新频率与文件范围"));
+  const settingsDetails = node("details"); settingsDetails.append(node("summary", "监测设置"));
   const enabled = node("input"); enabled.type = "checkbox";
   const enabledLabel = node("label", undefined, "check-line"); enabledLabel.append(enabled, node("span", "跟踪指定文件和日志"));
   const interval = node("select"); interval.setAttribute("aria-label", "状态刷新间隔");
@@ -58,7 +58,7 @@
   const save = node("button", "保存监测设置"); save.type = "submit";
   form.append(intervalLabel, enabledLabel, watchLabel, logsLabel, preset, save);
   settingsDetails.append(form); dialog.append(settingsDetails);
-  const sessionTitle = node("h3", "当前登录与来源"); dialog.append(sessionTitle);
+  const sessionTitle = node("h3", "系统登录记录"); dialog.append(sessionTitle);
   const sessionNote = node("p", "", "small"); dialog.append(sessionNote);
   const sessions = node("div", undefined, "monitor-table-wrap"); dialog.append(sessions);
   const sources = node("div", undefined, "monitor-sources"); settingsDetails.append(sources);
@@ -110,7 +110,7 @@
     metric("最后采集", time(last.observed_at));
     if (snapshot.observed_at && snapshot.observed_at !== last.observed_at) metric("系统样本时间", time(snapshot.observed_at));
 
-    sessionNote.textContent = `本工具终端 ${status.local_sessions} 个。下表为设备最近报告的系统登录记录，可能与本工具终端重叠。`;
+    sessionNote.textContent = `本工具终端 ${status.local_sessions} 个，可能也出现在系统登录记录中。`;
     sessions.replaceChildren();
     const table = node("table"); const tr = node("tr"); for (const name of ["账号", "来源", "终端", "登录时间 / 标识"]) tr.append(node("th", name)); const thead = node("thead"); thead.append(tr); table.append(thead);
     const body = node("tbody");

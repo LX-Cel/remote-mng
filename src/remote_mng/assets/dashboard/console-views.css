@@ -108,8 +108,6 @@
   padding-inline-start: 12px;
   border-inline-start: 2px solid var(--edge);
 }
-.test-run-progress { gap: 12px; }
-.test-run-progress .active { border-block-end: 2px solid currentColor; }
 
 @container directory (max-width: 490px) {
   .device-summary {

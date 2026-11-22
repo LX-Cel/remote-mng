@@ -54,14 +54,6 @@
   }
   const reasons = {connection_lost: '设备连接已断开', daemon_restarted: '管理器已重启', observation_timeout: '等待结果超时', completion_timeout: '等待完成超时', timeout: '等待结果超时', developer_control: '终端已由开发者接管', device_paused: '设备队列已暂停', explicit_pause: '手动暂停', resource_busy: '设备正在执行其他测试', cancelled_before_dispatch: '已取消排队'};
   const reasonLabel = (reason) => reasons[reason] || reason || '';
-  function progress(stage = acceptedRunId ? 3 : pendingRun && !requestInDoubt ? 2 : 1) {
-    const root = $('test-run-progress'); if (!root) return;
-    root.replaceChildren(); root.setAttribute('aria-label', '运行测试的步骤');
-    for (const [index, label] of ['选择测试', '确认参数', requestInDoubt ? '核对提交结果' : '查看结果'].entries()) {
-      const step = text('span', `${index + 1}  ${label}`, 'run-step' + (stage === index + 1 ? ' active' : stage > index + 1 ? ' complete' : ''));
-      if (stage === index + 1) step.setAttribute('aria-current', 'step'); root.append(step);
-    }
-  }
   const cancelRequests = new Map();
   const evidenceCache = new Map();
 
@@ -144,7 +136,6 @@
     acceptedRunId = null;
     pendingRun = null; $('test-submit').hidden = true; $('test-submit-retry').hidden = true;
     $('test-run-preview').replaceChildren();
-    progress(1);
   }
   function lockRun(locked) {
     for (const element of [$('test-run-target'), $('test-run-name'), $('test-preflight'), ...runFields.map((field) => field.input)]) element.disabled = locked;
@@ -156,7 +147,7 @@
     const container = $('test-run-parameters'); container.replaceChildren();
     const target = $('test-run-target').value;
     const hasChoices = Object.values(config.definitions).some((item) => item.allowed_targets?.includes(target));
-    $('test-run-description').textContent = definition ? `${definition.description || $('test-run-name').value} · ${validations[definition.validation] || definition.validation} · 最长 ${definition.timeout_seconds || 1800} 秒${definition.enabled ? '' : ' · 已停用'}` : target && !hasChoices ? '此设备暂无可运行的测试，可在测试目录中配置。' : '';
+    $('test-run-description').textContent = definition ? `${validations[definition.validation] || definition.validation} · 最长 ${definition.timeout_seconds || 1800} 秒${definition.enabled ? '' : ' · 已停用'}` : target && !hasChoices ? '此设备暂无可运行的测试，可在测试目录中配置。' : '';
     $('test-run-description').hidden = !$('test-run-description').textContent;
     if (!definition) return;
     for (const [name, schema] of Object.entries(definition.parameters || {})) {
@@ -174,7 +165,7 @@
     if (requestInDoubt || pendingRun) return;
     fill($('test-run-target'), Object.entries(config.devices).map(([name, device]) => ({value: name, label: name + (device.enabled ? '' : '（已停用）')})));
     const target = $('test-run-target').value;
-    fill($('test-run-name'), Object.entries(config.definitions).filter(([, value]) => !target || value.allowed_targets?.includes(target)).map(([name, value]) => ({value: name, label: name + ' · ' + (value.description || '')})));
+    fill($('test-run-name'), Object.entries(config.definitions).filter(([, value]) => !target || value.allowed_targets?.includes(target)).map(([name, value]) => ({value: name, label: [name, value.description].filter(Boolean).join(' · ')})));
     renderRunDefinition();
   }
   function readRunParameters() {
@@ -193,10 +184,10 @@
       const top = text('div', null, 'row-top'); top.append(text('h3', name), badge(definition.validation === 'unverified' ? 'unknown' : '', validations[definition.validation]));
       card.append(top, text('p', definition.description, 'small'), text('p', '适用设备 · ' + (definition.allowed_targets || []).join('、'), 'small'), text('p', `${definition.enabled ? '已启用' : '已停用'} · ${definition.mode === 'async' ? '异步测试' : '同步测试'} · ${definition.timeout_seconds || 1800} 秒`, 'small'));
       const actions = text('div', null, 'actions');
-      actions.append(button('编辑测试', () => editDefinition(name)), button('验证规则', () => { $('test-replay-name').value = name; replayDefinition = null; $('test-replay-source').textContent = '使用已保存的测试定义。'; $('test-replay-panel').scrollIntoView({block: 'start'}); }), button('移除定义', async () => { const next = clone(config); delete next.definitions[name]; await previewConfig(next, `移除测试 ${name}`, revision); }, 'danger'));
+      actions.append(button('编辑测试', () => editDefinition(name)), button('验证规则', () => { $('test-replay-name').value = name; setReplayDefinition(null); $('test-replay-panel').scrollIntoView({block: 'start'}); }), button('移除定义', async () => { const next = clone(config); delete next.definitions[name]; await previewConfig(next, `移除测试 ${name}`, revision); }, 'danger'));
       card.append(actions); root.append(card);
     }
-    if (!Object.keys(config.definitions).length) root.append(text('p', '还没有测试项目。点击“添加测试”配置命令与结果规则。', 'empty'));
+    if (!Object.keys(config.definitions).length) root.append(text('p', '暂无测试项目', 'empty'));
     fill($('test-replay-name'), Object.keys(config.definitions).map((name) => ({value: name, label: name})));
   }
   function renderDevices(updateForms = false) {
@@ -212,7 +203,7 @@
       actions.append(button('编辑配置', () => editDevice(target)), button(paused ? '恢复队列' : '暂停队列', async () => { if (paused && !await confirmAction('恢复 ' + target + ' 的队列？未结束的测试仍会继续占用设备。')) return; await api(paused ? 'resume' : 'pause', 'POST', {target}); await refresh(); }), button('移除配置', async () => { const next = clone(config); delete next.devices[target]; await previewConfig(next, `移除测试设备 ${target}`, revision); }, 'danger'));
       card.append(actions); root.append(card);
     }
-    if (!Object.keys(config.devices).length) root.append(text('p', '选择设备和前台模板后，即可配置测试。', 'empty'));
+    if (!Object.keys(config.devices).length) root.append(text('p', '尚未配置测试设备', 'empty'));
     if (!updateForms) return;
     if (!dirtyForms.has('test-device-form')) {
       deviceBase = {config: clone(config), revision};
@@ -288,7 +279,7 @@
       displayedRun = {path: 'runs/' + encodeURIComponent(record.id), record, busyControls: new Set()};
     } else { displayedRun.record = record; }
     $('test-run-detail').hidden = false;
-    if (record.id === acceptedRunId) { showResult($('test-run-preview'), record, '已提交'); progress(3); }
+    if (record.id === acceptedRunId) showResult($('test-run-preview'), record, '已提交');
     $('test-detail-title').textContent = record.test || record.test_name || record.definition_name || '测试详情';
     $('test-detail-subtitle').textContent = record.target + ' · ' + record.id;
     const verdict = $('test-detail-verdict'); verdict.textContent = verdicts[record.verdict] || record.verdict || '尚未判定'; verdict.className = 'badge ' + (record.verdict === 'pass' ? 'good' : record.verdict === 'fail' ? 'bad' : record.verdict === 'unknown' ? 'warn' : '');
@@ -350,7 +341,7 @@
     root.replaceChildren();
     const data = text('dl', null, 'facts');
     facts(data, Object.entries(report.metrics || {}).map(([name, value]) => [name, typeof value === 'object' && value !== null ? value.value ?? JSON.stringify(value) : value])); root.append(data);
-    if (!Object.keys(report.metrics || {}).length) root.append(text('p', '尚未提取指标，或此测试未配置指标规则。', 'small'));
+    if (!Object.keys(report.metrics || {}).length) root.append(text('p', '暂无指标', 'small'));
     for (const old of report.comparison || []) {
       const row = text('div', null, 'testing-comparison-row'); row.append(badge(old.verdict, verdicts[old.verdict]), text('span', stamp(old.created_at), 'small'), button('查看历史结果', () => selectRun(old.id))); root.append(row);
     }
@@ -453,8 +444,9 @@
     control('enum', '允许值（逗号分隔）', 'text', schema.enum?.join(', ') || '');
     control('pattern', '文本允许内容（正则）', 'text', schema.pattern || '');
     const row = {root, controls, original: clone(schema)};
-    root.append(button('移除参数', () => { parameterRows = parameterRows.filter((item) => item !== row); root.remove(); markDirty('test-definition-form'); }, 'danger'));
+    root.append(button('移除参数', () => { parameterRows = parameterRows.filter((item) => item !== row); root.remove(); $('test-parameter-note').hidden = !parameterRows.length; markDirty('test-definition-form'); }, 'danger'));
     parameterRows.push(row); $('test-parameter-editor').append(root);
+    $('test-parameter-note').hidden = false;
   }
   function metricRow(name = '', rule = {type: 'number'}) {
     const root = text('div', null, 'testing-parameter-row'), controls = {};
@@ -479,7 +471,8 @@
     $('test-definition-poll-interval').value = definitionOriginal.poll_interval_seconds ?? 5;
     fill($('test-definition-targets'), Object.keys(config.devices).map((target) => ({value: target, label: target})), null);
     for (const item of $('test-definition-targets').options) item.selected = (definitionOriginal.allowed_targets || []).includes(item.value);
-    $('test-parameter-editor').replaceChildren(); for (const [key, schema] of Object.entries(definitionOriginal.parameters || {})) parameterRow(key, schema);
+    $('test-parameter-editor').replaceChildren(); $('test-parameter-note').hidden = true;
+    for (const [key, schema] of Object.entries(definitionOriginal.parameters || {})) parameterRow(key, schema);
     $('test-metric-editor').replaceChildren(); for (const [key, rule] of Object.entries(definitionOriginal.metrics || {})) metricRow(key, rule);
     $('test-definition-editor').scrollIntoView({block: 'start'});
     $(name ? 'test-definition-description' : 'test-definition-name').focus();
@@ -516,7 +509,7 @@
   async function submitRun(lookup = false) {
     if (!pendingRun || submitting || requestInDoubt !== lookup) return;
     submitting = true; const current = previewGeneration;
-    requestInDoubt = true; lockRun(true); progress(3); $('test-submit').hidden = true; $('test-submit-retry').hidden = true; $('test-submit-dismiss').hidden = true;
+    requestInDoubt = true; lockRun(true); $('test-submit').hidden = true; $('test-submit-retry').hidden = true; $('test-submit-dismiss').hidden = true;
     message(lookup ? '正在查询原请求…' : '正在提交测试…');
     try {
       const value = lookup
@@ -577,7 +570,7 @@
     pendingRun = allowed ? {...intent, request_id: identifier(), expected_revision: value.revision} : null;
     showResult($('test-run-preview'), value, allowed ? '参数检查通过' : '暂时不能运行');
     const detail = text('dl', null, 'facts'); facts(detail, [['设备', intent.target], ['测试', intent.test], ['参数', JSON.stringify(intent.parameters)]]); $('test-run-preview').prepend(detail);
-    $('test-submit').hidden = !allowed; progress(allowed ? 2 : 1); if (allowed) $('test-submit').focus();
+    $('test-submit').hidden = !allowed; if (allowed) $('test-submit').focus();
   }); });
   $('test-submit').addEventListener('click', () => busy($('test-submit'), submitRun));
   $('test-submit-retry').textContent = '查询本次提交';
@@ -674,14 +667,17 @@
       $('test-change-error').textContent = errorMessage(error); $('test-change-error').hidden = false;
     }
   }));
-  $('test-replay-editor').addEventListener('click', () => busy($('test-replay-editor'), async () => { replayDefinition = readDefinition(); $('test-replay-source').textContent = '使用当前编辑中的定义，不会保存配置。'; $('test-replay-panel').scrollIntoView({block: 'start'}); }));
-  $('test-replay-name').addEventListener('change', () => { replayDefinition = null; $('test-replay-source').textContent = '使用已保存的测试定义。'; });
+  function setReplayDefinition(definition) {
+    replayDefinition = definition;
+    $('test-replay-source').hidden = !definition;
+  }
+  $('test-replay-editor').addEventListener('click', () => busy($('test-replay-editor'), async () => { setReplayDefinition(readDefinition()); $('test-replay-panel').scrollIntoView({block: 'start'}); }));
+  $('test-replay-name').addEventListener('change', () => setReplayDefinition(null));
   $('test-replay-form').addEventListener('submit', (event) => { event.preventDefault(); busy(event.submitter, async () => { const params = {text: $('test-replay-text').value, run_id: $('test-replay-id').value, ...(replayDefinition ? {definition: replayDefinition} : {test: $('test-replay-name').value})}; showResult($('test-replay-result'), await api('replay', 'POST', params), '本机规则回放'); }); });
   $('test-config-export').addEventListener('click', () => download('remote-mng-tests.json', JSON.stringify(config, null, 2)));
   $('test-config-import').addEventListener('click', () => $('test-config-file').click());
   $('test-config-file').addEventListener('change', () => busy($('test-config-import'), async () => { const file = $('test-config-file').files[0]; $('test-config-file').value = ''; if (!file) return; if (file.size > 250000) throw Error('测试配置文件最大 250 KB。'); await previewConfig(JSON.parse(await file.text()), '导入测试配置', revision); }));
-  $('logout').addEventListener('click', () => { tabGeneration += 1; previewGeneration += 1; configGeneration += 1; referencesPending = false; selected = null; generation++; hideDetail(); pendingRun = pendingChange = replayDefinition = null; requestInDoubt = false; lockRun(false); $('test-replay-text').value = ''; $('test-resolve-note').value = ''; $('test-change-dialog').close(); }, {capture: true});
-  progress();
+  $('logout').addEventListener('click', () => { tabGeneration += 1; previewGeneration += 1; configGeneration += 1; referencesPending = false; selected = null; generation++; hideDetail(); pendingRun = pendingChange = null; setReplayDefinition(null); requestInDoubt = false; lockRun(false); $('test-replay-text').value = ''; $('test-resolve-note').value = ''; $('test-change-dialog').close(); }, {capture: true});
   if (document.querySelector('[data-page="testing"]')?.hidden === false && window.location) refresh();
   setInterval(() => { const page = document.querySelector('[data-page="testing"]'); if (!document.hidden && page && !page.hidden && loaded && currentTab !== 'catalog') refresh(); }, 3000);
 })();

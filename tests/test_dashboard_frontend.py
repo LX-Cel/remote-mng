@@ -303,7 +303,6 @@ function response(path) {return path.endsWith('/overview')?{server:{},targets:[]
   assert.equal($('navigation-toggle')['aria-expanded'],'true');assert(shellClasses.has('navigation-open'));
   assert.equal(focused,'active-navigation');
   listeners['rmg:view-changed']({detail:{view:'devices'}});
-  assert.equal($('breadcrumb-current').textContent,'设备');
   assert.equal($('navigation-toggle')['aria-expanded'],'false');
   assert.equal(focused,'page-heading');
   let prevented=false;listeners.keydown({key:'/',target:{tagName:'BODY'},preventDefault(){prevented=true;}});

@@ -256,7 +256,7 @@
       const place = locations.summary(role);
       entry.setAttribute("aria-label",label);
       entry.setAttribute("aria-description",place);
-      return field(label + " · " + place,entry);
+      return field(label,entry);
     }
     function transferFields(step,body) {
       // Preserve the exact destination filename on v1 imports, including deliberate renames.

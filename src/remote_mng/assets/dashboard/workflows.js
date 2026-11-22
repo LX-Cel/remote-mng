@@ -589,9 +589,9 @@
     card.dataset.wfConflict=step.id;
     const number=run.steps.indexOf(step)+1;
     const canOverwrite=!run.revision_changed && !run.steps.some(s=>s.state==="unknown");
-    const question=step.previous_conflicts?.length?"接收端文件已变化。是否用本次文件覆盖现在的文件？":"两个文件内容不同。是否用本次文件覆盖接收端的文件？";
+    const fileState=step.previous_conflicts?.length?"接收端文件已变化，请重新核对。":"接收端文件与本次文件的内容不同。";
     card.append(el("h3","第 "+number+" 步 · "+step.label+" · 目标已有同名文件"),
-      el("p",canOverwrite?question:run.revision_changed?"工作流已修改。请保留现有文件，停止这次旧版本运行。":"有其他步骤的结果待核实。可以保留现有文件并停止后续步骤。"));
+      el("p",canOverwrite?fileState:run.revision_changed?"工作流版本已变化，无法覆盖。":"其他步骤的结果待核实，无法覆盖。"));
     const files=el("dl",null,"wf-file-pair");
     function file(label,role,location,path,bytes){
       const roleName=run.definition?.roles.find(r=>r.key===role)?.label;
@@ -776,7 +776,7 @@
     const conflict=el("p",null,"advice");
     conflict.setAttribute("role","status");
     scripts.append(source,conflict);
-    if(!checks.length)scripts.append(el("p","这份工作流没有列出脚本。可在「编辑步骤」选择项目脚本或填写所需文件。","muted"));
+    if(!checks.length)scripts.append(el("p","没有可打包的脚本。请改选「只分享工作流」。","muted"));
     function sources(paths) {
       const required=new Set();
       const ambiguous=[];
@@ -830,8 +830,8 @@
   }
   function beginImport() {
     const token=open("import");current=null;
-    space.append(heading("导入同事的工作流",back()),el("p","选择 .rmg-flow.json 或包含脚本的 .rmg-flow.zip 文件。","muted"));
-    const picker=el("input");picker.type="file";picker.accept=".json,.zip";picker.id="wf-import-file";space.append(field("工作流文件",picker));
+    space.append(heading("导入工作流",back()));
+    const picker=el("input");picker.type="file";picker.accept=".json,.zip";picker.id="wf-import-file";space.append(field("工作流文件（.rmg-flow.json 或 .rmg-flow.zip）",picker));
     const preview=el("div",null,"wf-import-preview");space.append(preview);let ticket=0;
     picker.addEventListener("change",async()=>{
       const seq=++ticket,file=picker.files[0];preview.replaceChildren();message();if(!file)return;
@@ -840,7 +840,9 @@
       try{
         const encoded=bytesToBase64(new Uint8Array(await file.arrayBuffer()));if(!valid())return;
         const result=await api("import-preview",{content_b64:encoded});if(!valid())return;
-        const doc=result.definition;preview.append(el("h3",doc.name),el("p",doc.description),commandList(doc));
+        const doc=result.definition;preview.append(el("h3",doc.name));
+        if(doc.description)preview.append(el("p",doc.description));
+        preview.append(commandList(doc));
         if(doc.roles.length)preview.append(el("p","首次运行时选择："+doc.roles.map(r=>r.label).join("、")));
         if(result.scripts.length){
           const content=el("div");for(const s of result.scripts)content.append(details(s.path+" · "+s.size+" B",el("pre",s.content)));
