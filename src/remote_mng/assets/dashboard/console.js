@@ -1869,6 +1869,10 @@
     () => readHostKey(deviceByName(targetName()), $("hostkey-endpoint").value)));
   async function readHostKey(item, route) {
     if (!item || !dashboard.hasToken()) return;
+    if (!helperIdentity(item)) {
+      showResult("device-action-result", "设备身份待核实", "请刷新设备列表后重新读取指纹。");
+      return;
+    }
     const {name} = item, binding = loginBinding(item), revision = admin.revision, navigation = navigationGeneration;
     const review = {name, route, pending: true};
     if (hostKeyReview?.pending && hostKeyReview.name === name && hostKeyReview.route === route) return;
@@ -1881,7 +1885,7 @@
     box.scrollIntoView({block: "nearest"});
     let probe;
     try {
-      probe = await adminCall("hostkey.probe", {name, route});
+      probe = await adminCall("hostkey.probe", {name, route, ...expectedBinding(item)});
     } catch (error) {
       if (current()) showResult("device-action-result", "读取指纹失败 · " + name, errorText(error));
       return;
@@ -1890,7 +1894,7 @@
       if (hostKeyReview === review && selected()) showResult("device-action-result", "连接配置已变化", "请核对当前端点并重新读取指纹。");
       return;
     }
-    if (probe.name !== name || probe.route !== route || probe.revision !== revision) {
+    if (probe.name !== name || probe.route !== route || probe.revision !== revision || !helperIdentityMatches(probe, item)) {
       showResult("device-action-result", "连接配置已变化", "请刷新设备列表，核对端点后重新读取指纹。");
       return;
     }
@@ -1909,22 +1913,36 @@
     replaceLabel.append(replace, document.createTextNode("已核实新指纹，替换此端点原已信任的公钥"));
     const retest = item.config.protocol === "ssh" && (route === "target" || route === "jump");
     const valid = () => current() && probe.expires_at > Date.now() / 1000;
+    async function afterTrust(saved, refreshed) {
+      if (!selected()) return;
+      hostKeyReview = null;
+      const latest = deviceByName(name);
+      if (!saved.trusted || saved.name !== name || saved.fingerprint !== probe.fingerprint ||
+          !helperIdentity(saved) || saved.target_generation !== probe.target_generation) {
+        showResult("device-action-result", "保存结果待核实", "回执与已核对的设备不一致。请刷新后核实此端点的主机身份。");
+        return;
+      }
+      const reviewed = refreshed && saved.revision === admin.revision && helperIdentityMatches(saved, latest);
+      if (retest && reviewed) await testDevice(latest);
+      else showResult("device-action-result", "已保存主机身份 · " + name,
+        retest ? "请刷新设备列表并核对当前连接，再测试登录。" : "已更新此端点的主机身份。");
+    }
     const trust = actionButton("预览保存主机身份", async () => {
-      if (!valid()) throw new Error("指纹已过期或连接配置已变化。请重新读取指纹。");
+      if (!valid()) {
+        if (hostKeyReview === review && selected()) showResult("device-action-result", "请重新读取指纹", "指纹已过期或连接配置已变化。");
+        return;
+      }
       if (input.value.trim() !== probe.fingerprint) throw new Error("输入指纹与探测值不一致。请先核对可信来源。");
       if (changed && !replace.checked) throw new Error("请先确认是否替换此端点原已信任的公钥。");
-      await previewChange("hostkey.trust", {probe_id: probe.probe_id, fingerprint: input.value.trim(), expected_revision: revision, confirmed: true, replace: changed && replace.checked},
-        "保存已核实的主机身份", async (saved, refreshed) => {
-          if (!selected()) return;
+      try {
+        await previewChange("hostkey.trust", {probe_id: probe.probe_id, fingerprint: input.value.trim(), expected_revision: revision, confirmed: true, replace: changed && replace.checked},
+          "保存已核实的主机身份", afterTrust, retest ? "保存并重新测试" : "保存主机身份", valid);
+      } catch (error) {
+        if (hostKeyReview === review && selected()) {
           hostKeyReview = null;
-          const latest = deviceByName(name);
-          const reviewed = refreshed && saved.trusted && saved.name === name && saved.fingerprint === probe.fingerprint &&
-            latest?.target_generation && latest.target_generation === item.target_generation && saved.revision === admin.revision &&
-            (!saved.target_config_fingerprint || helperIdentityMatches(saved, latest));
-          if (retest && reviewed) await testDevice(latest);
-          else showResult("device-action-result", "已保存主机身份 · " + name,
-            retest ? "请刷新设备列表并核对当前连接，再测试登录。" : "已更新此端点的主机身份。");
-        }, retest ? "保存并重新测试" : "保存主机身份", valid);
+          showResult("device-action-result", "未保存主机身份 · " + name, errorText(error) + " 请核对当前端点并重新读取指纹。");
+        }
+      }
     });
     box.append(help, label);
     if (changed) box.append(replaceLabel);

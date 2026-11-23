@@ -606,13 +606,16 @@ class Administration:
         return self._target(cfg)
 
     @track_remote("hostkey.probe", argument="name")
-    async def probe_hostkey(self, name, route="target"):
+    async def probe_hostkey(self, name, route="target", expected_target_generation=None,
+                            expected_target_config_fingerprint=None):
         """Fetch an untrusted public key without authenticating to the endpoint."""
         from .connection_routes import proxy_socket
         from .transports import _close_ssh, _error, connect_ssh
         name = _name(name)
-        snapshot = self.config.snapshot(name)
-        cfg = self._endpoint(name, route)
+        with self.config.lock:
+            binding = self.manager.target_check_binding(name, expected_target_generation, expected_target_config_fingerprint)
+            snapshot = self.config.snapshot(name)
+            cfg = self._endpoint(name, route)
         jump = sock = None
         try:
             options = {"config": []}
@@ -638,15 +641,21 @@ class Administration:
                         cfg["host"], cfg["host"], cfg.get("port", 22))[0]})
                 except (ValueError, UnicodeError):
                     raise RemoteError("invalid_known_hosts", "The configured known-hosts file could not be parsed") from None
-            result = {"probe_id": identifier, "name": name, "route": route, "host": cfg["host"],
+            result = {"probe_id": identifier, "name": name, "route": route, "host": cfg["host"], **binding,
                       "port": cfg.get("port", 22), "fingerprint": key.get_fingerprint("sha256"), "key": public,
                       "algorithm": key.get_algorithm(), "expires_at": now + 300, "trusted": False,
                       "previous_fingerprints": previous,
                       "revision": snapshot["revision"], "verification": "compare_with_independent_trusted_source"}
-            self.probes = {pid: value for pid, value in self.probes.items() if value["expires_at"] > now}
-            self.probes[identifier] = {**result, "known_hosts": str(known), "previous_digest": hashlib.sha256(old).hexdigest()}
-            self._audit("hostkey.probe", name=name, revision=snapshot["revision"])
-            return result
+            with self.config.lock:
+                self.manager.target_check_binding(name, binding["target_generation"], binding["target_config_fingerprint"])
+                revision = self.config._revision(self.config.read())
+                if snapshot["revision"] != revision:
+                    raise RemoteError("config_conflict", "Configuration changed during the key probe; fetch a fresh key",
+                                      {"revision": revision})
+                self.probes = {pid: value for pid, value in self.probes.items() if value["expires_at"] > now}
+                self.probes[identifier] = {**result, "known_hosts": str(known), "previous_digest": hashlib.sha256(old).hexdigest()}
+                self._audit("hostkey.probe", name=name, revision=revision)
+                return result
         except RemoteError:
             raise
         except (OSError, ValueError, asyncssh.Error, TimeoutError) as exc:
@@ -666,6 +675,7 @@ class Administration:
         if not isinstance(fingerprint, str) or fingerprint != probe["fingerprint"]:
             raise RemoteError("host_key_fingerprint_mismatch", "The confirmed fingerprint does not match the probed key")
         with self.config.lock:
+            self.manager.target_check_binding(probe["name"], probe["target_generation"], probe["target_config_fingerprint"])
             document = self.config.read()
             revision = self.config._revision(document)
             if revision != expected_revision or revision != probe["revision"]:
@@ -679,7 +689,7 @@ class Administration:
             if any(c in address for c in "\r\n\x00 ,"):
                 raise RemoteError("invalid_target", "Host cannot be written to the managed host-key file")
             # A dedicated file avoids modifying unrelated user SSH configuration.
-            identity = hashlib.sha256(f"{probe['name']}:{probe['route']}".encode()).hexdigest()[:24]
+            identity = hashlib.sha256(json.dumps([probe["name"], probe["route"], host, probe["port"]]).encode()).hexdigest()[:24]
             key_identity = hashlib.sha256(probe["key"].encode()).hexdigest()[:16]
             destination = self.config.home / "known-hosts" / f"{identity}-{key_identity}.known_hosts"
             existing = destination.read_text(encoding="utf-8") if destination.is_file() else ""
@@ -717,7 +727,7 @@ class Administration:
             temp.replace(destination)
             # Host-key additions only tighten verification and never redirect jobs.
             committed = self._transaction("hostkey.trust", lambda _: after, revision, False, name=probe["name"])
-            result.update(revision=committed["revision"], trusted=True)
+            result.update(revision=committed["revision"], trusted=True, **self.manager.target_check_binding(probe["name"]))
             if getattr(self.manager, "monitoring", None):
                 self.manager.monitoring.repair_target(probe["name"], {probe["route"]}, "trust_required")
             self.probes.pop(probe_id, None)

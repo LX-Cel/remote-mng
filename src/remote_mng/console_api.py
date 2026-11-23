@@ -38,7 +38,7 @@ _ADMIN_FIELDS = {
     "vault.setup": {"passphrase"},
     "vault.unlock": {"passphrase"},
     "vault.lock": set(),
-    "hostkey.probe": {"name", "route"},
+    "hostkey.probe": {"name", "route", "expected_target_generation", "expected_target_config_fingerprint"},
     "hostkey.trust": {"probe_id", "fingerprint", "expected_revision", "confirmed", "replace", "dry_run"},
     "settings.patch": {"patch", "expected_revision", "dry_run"},
     "config.export": set(),

@@ -3,6 +3,7 @@
 import copy
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import asyncssh
 import pytest
@@ -407,6 +408,90 @@ async def test_hostkey_changed_requires_explicit_replacement(administration, tmp
         assert external.read_bytes() == entry + b"# edited after the probe\n"
         checked = await admin.manager.target_check("lab")
         assert checked["connected"] and checked["fingerprint"] == new_fp
+
+
+async def test_hostkey_probe_rejects_reused_alias_before_connecting(administration, ssh_target, monkeypatch):
+    admin = administration
+    target, _ = ssh_target
+    admin.config.put("lab", {**target, "connect_timeout": 3.0, "transfer_timeout": 3600.0})
+    old = admin.manager.target_check_binding("lab")
+    before = revision(admin)
+    config = admin.config.target("lab")
+    admin.config.remove("lab")
+    admin.config.put("lab", config)
+    assert revision(admin) == before
+    network = AsyncMock()
+    monkeypatch.setattr(asyncssh, "get_server_host_key", network)
+    with pytest.raises(RemoteError) as stale:
+        await admin.call("hostkey.probe", {"name": "lab", **{"expected_" + k: v for k, v in old.items()}})
+    assert stale.value.code == "target_binding_changed"
+    network.assert_not_awaited()
+    assert not admin.probes
+
+
+async def test_hostkey_probe_discards_reply_if_reviewed_revision_changed(administration, ssh_target, monkeypatch):
+    admin = administration
+    target, _ = ssh_target
+    admin.config.put("lab", {**target, "connect_timeout": 3.0, "transfer_timeout": 3600.0})
+    original = asyncssh.get_server_host_key
+
+    async def changed_while_reading(*args, **kwargs):
+        key = await original(*args, **kwargs)
+        await mutate(admin, "profile.create", name="other", config={})
+        return key
+
+    monkeypatch.setattr(asyncssh, "get_server_host_key", changed_while_reading)
+    with pytest.raises(RemoteError) as stale:
+        await admin.call("hostkey.probe", {"name": "lab"})
+    assert stale.value.code == "config_conflict"
+    assert not admin.probes
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_hostkey_trust_rechecks_original_generation_even_at_identical_revision(administration, ssh_target, dry_run):
+    admin = administration
+    target, _ = ssh_target
+    admin.config.put("lab", {**target, "connect_timeout": 3.0, "transfer_timeout": 3600.0})
+    original = admin.config.target("lab")
+    probe = await admin.call("hostkey.probe", {"name": "lab"})
+    # Editing an endpoint twice can restore every configuration byte but still retire its original generation.
+    admin.config.put("lab", {**original, "host": "replacement.invalid"})
+    admin.config.put("lab", original)
+    assert revision(admin) == probe["revision"]
+    with pytest.raises(RemoteError) as stale:
+        await admin.call("hostkey.trust", {"probe_id": probe["probe_id"], "fingerprint": probe["fingerprint"],
+                         "expected_revision": probe["revision"], "confirmed": True, "dry_run": dry_run})
+    assert stale.value.code == "target_binding_changed"
+    assert not (admin.config.home / "known-hosts").exists()
+
+
+async def test_same_verified_key_on_new_port_keeps_old_managed_trust_file(administration, tmp_path):
+    admin = administration
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    fingerprint = key.get_fingerprint("sha256")
+    async with (asyncssh.create_server(TestSSHServer, "127.0.0.1", 0, server_host_keys=[key]) as first,
+                asyncssh.create_server(TestSSHServer, "127.0.0.1", 0, server_host_keys=[key]) as second):
+        await mutate(admin, "target.create", name="lab", config={"host": "127.0.0.1", "port": first.get_port(),
+                     "known_hosts": str(tmp_path / "missing"), "client_keys": [], "ssh_config": [], "connect_timeout": 3})
+        files = []
+        for server in (first, second):
+            if files:
+                await mutate(admin, "target.patch", name="lab", patch={"port": server.get_port()})
+            binding = admin.manager.target_check_binding("lab")
+            probe = await admin.call("hostkey.probe", {"name": "lab", **{"expected_" + k: v for k, v in binding.items()}})
+            assert probe["previous_fingerprints"] == [] and probe["fingerprint"] == fingerprint
+            assert all(probe[k] == v for k, v in binding.items())
+            params = {"probe_id": probe["probe_id"], "fingerprint": fingerprint, "expected_revision": probe["revision"],
+                      "confirmed": True, "replace": False}
+            preview = await admin.call("hostkey.trust", params)
+            assert preview["replaces_existing_key"] is False
+            saved = await admin.call("hostkey.trust", {**params, "dry_run": False})
+            assert all(saved[k] == v for k, v in admin.manager.target_check_binding("lab").items())
+            assert (await admin.manager.target_check("lab"))["fingerprint"] == fingerprint
+            files.append(Path(saved["known_hosts"]))
+        assert files[0] != files[1]
+        for path, port in zip(files, [first.get_port(), second.get_port()]):
+            assert path.read_bytes() == f"[127.0.0.1]:{port} ".encode() + key.export_public_key()
 
 
 async def test_local_state_does_not_probe_targets(administration, monkeypatch):

@@ -807,9 +807,11 @@ def test_ssh_fingerprint_replacement_compares_keys_and_retests_only_the_saved_te
      return {connected:true};
    }
    if(path==='admin/hostkey.probe'){
-     assert.equal(params.name,'lab');assert.equal(params.route,'jump');
+     assert.deepEqual(structuredClone(params),{name:'lab',route:'jump',
+       expected_target_generation:target.target_generation,expected_target_config_fingerprint:target.target_config_fingerprint});
      return {probe_id:'jump-probe',name:'lab',route:'jump',host:'jump.test',port:22,algorithm:'ssh-ed25519',
-       fingerprint:newKey,previous_fingerprints:[oldKey],revision:'rev-1',expires_at:Date.now()/1000+300};
+       fingerprint:newKey,previous_fingerprints:[oldKey],revision:'rev-1',expires_at:Date.now()/1000+300,
+       target_generation:target.target_generation,target_config_fingerprint:target.target_config_fingerprint};
    }
    if(path==='admin/hostkey.trust'){
      assert.equal(params.probe_id,'jump-probe');assert.equal(params.fingerprint,newKey);
@@ -858,6 +860,35 @@ def test_ssh_fingerprint_replacement_compares_keys_and_retests_only_the_saved_te
  assert(textTree(row()).includes('连接成功'),'The row should report success before a monitor refresh');
  assert(!findText(row(),'button','核对 SSH 指纹'));
  assert(findText(row().children[0],'button','打开终端'),'Open the terminal from the same row before a monitor refresh');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_probe_for_a_same_name_replacement_never_offers_host_key_trust():
+    run_node(r"""
+(async()=>{
+ const target={name:'lab',config:{protocol:'ssh',host:'old.test'},target_generation:'original',target_config_fingerprint:'old-config'};
+ configState.targets=[target];
+ customApi=(path,method,params)=>{
+   if(path==='targets/lab/connection-test')throw Object.assign(Error('Key changed'),{code:'host_key_untrusted',
+     details:{diagnostic:{stage:'host_key',route:'target'}}});
+   if(path==='admin/hostkey.probe'){
+     assert.deepEqual(structuredClone(params),{name:'lab',route:'target',expected_target_generation:'original',
+       expected_target_config_fingerprint:'old-config'});
+     return {probe_id:'replacement-probe',name:'lab',route:'target',host:'replacement.test',port:22,algorithm:'ssh-ed25519',
+       fingerprint:'SHA256:Replacement',previous_fingerprints:[],revision:'rev-2',expires_at:Date.now()/1000+300,
+       target_generation:'replacement',target_config_fingerprint:'replacement-config'};
+   }
+ };
+ load();await flush();await document.emit('rmg:navigate','devices');
+ const row=()=>$('device-list').children[0];
+ await findText(row(),'button','测试连接').click();
+ await findText(row(),'button','核对 SSH 指纹').click();await flush();
+ assert.equal(calls.filter(call=>call.path==='admin/hostkey.probe').length,1);
+ assert(!findText($('device-action-result'),'button','预览保存主机身份'));
+ assert(!textTree($('device-action-result')).includes('SHA256:Replacement'));
+ assert(!calls.some(call=>call.path==='admin/hostkey.trust'));
+ assert((textTree($('device-action-result'))+notices.join('')).includes('连接配置已变化'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
