@@ -31,6 +31,7 @@
   let adminRefresh = null;
   let groupWrites = 0;
   let deviceCheckGeneration = 0;
+  let hostKeyReview = null;
   let deviceContext = null;
   let deviceContextBinding = null;
   const loginResults = new Map();
@@ -185,7 +186,9 @@
   function errorText(error) {
     const advice = {config_conflict: "配置已被更新，请刷新后核对本次修改。", target_exists: "设备名称已存在。请换一个名称，或编辑已有设备。", target_in_use: "设备仍有正在执行或结果待核实的工作，请查看列出的项目。历史记录不会阻止删除。", target_binding_changed: "这条记录属于已删除或已更换的旧设备，已阻止向当前同名设备发送操作。", credential_missing: "此密码当前不可用。点击设备上的“更新密码”补填并记住即可。", credential_locked: "已保存的密码需要解锁，无需逐台重新输入。", vault_locked: "请先解锁已保存的密码。", vault_unconfigured: "请先设置一次凭据库密码，然后继续保存。", vault_unavailable: "本机密码保护暂不可用。可稍后重试，或取消“在本机记住密码”仅本次使用。", vault_corrupt: "凭据库无法读取，已保留原文件。请检查本机存储或恢复备份。", invalid_passphrase: "凭据库密码不正确，请重试。", invalid_target: "请检查设备地址、端口和高级配置。", authentication_failed: "设备未接受登录信息。可直接更新密码后重试。", host_key_untrusted: "服务器身份未确认。请核对并保存主机指纹后重试。", session_disconnected: "连接已断开。可以查看历史输出；继续操作需要新建连接。", control_expired: "输入控制权已过期，请重新接管。", developer_control: "会话已被其他页面接管，请先查看当前控制者。"};
     Object.assign(advice, {credential_setup_required: "请先设置一次凭据库密码，然后继续保存。", credential_store_unavailable: "系统密码保护暂不可用，已有密码会保留。首次启用时可改用凭据库密码。", credential_store_corrupt: advice.vault_corrupt, credential_unlock_failed: "凭据库密码不正确，或密钥文件需要恢复。原文件已保留，请核对密码后重试。", invalid_vault_passphrase: "请设置 8–1024 个字符的凭据库密码。", credential_store_permissions: "凭据目录的访问权限需要修复；已有密码已保留。", credential_conflict: "密码库已被其他操作更新，请刷新后重新保存。", credential_storage_failed: "密码暂未保存成功，已有密码已保留。请检查本机存储后重试。"});
-    return advice[error.code] || error.message || String(error);
+    const hostKeyAdvice = {host_key_probe_expired: "指纹已过期，请重新读取并核对。", host_key_conflict: "已信任的公钥记录已变化，请重新读取并核对。",
+      host_key_fingerprint_mismatch: "输入的指纹与端点提供的指纹不一致。", host_key_changed: "端点的公钥与原记录不同，请重新核对后明确确认替换。"};
+    return advice[error.code] || hostKeyAdvice[error.code] || error.message || String(error);
   }
   async function runButton(button, callback) {
     if (button.disabled) return;
@@ -248,7 +251,8 @@
     const stage = check.diagnostic?.stage;
     const failures = {host_key: "服务器身份尚未验证。请从可信来源核对指纹，再保存服务器身份。", authentication: "设备未接受登录认证。请检查用户名及所选密码、私钥或 SSH Agent。", dns: "设备地址解析失败。请核对主机名、DNS 或改用正确的 IP 地址。", tcp: "网络连接未建立。请检查设备地址、端口、网络路由与服务是否可达。", proxy: "代理连接未完成。请检查代理地址、端口和认证配置。", jump: "跳板连接未完成。请检查跳板配置，并在技术详情核对失败端点。", login: "交互登录未完成。请检查登录提示符与自动输入规则。", login_flow: "交互登录流程未完成。请检查提示符、步骤与跳转规则。"};
     const codeStages = {host_key_untrusted: "host_key", authentication_failed: "authentication", dns_failed: "dns"};
-    const failure = !passed && failures[stage || codeStages[check.code]];
+    const failure = !passed && (stage === "host_key" && check.code !== "host_key_untrusted"
+      ? "SSH 握手未完成。请检查端口、网络和 SSH 服务。" : failures[codeStages[check.code] || stage]);
     return {message: failure || descriptions[name]?.[passed ? 0 : 1] || check.message || "检查已有记录。", advice: descriptions[name] || failure ? undefined : check.advice};
   }
   function showReport(container, result) {
@@ -424,7 +428,7 @@
     return adminRefresh;
   }
 
-  async function previewChange(action, params, title, onApplied, applyLabel) {
+  async function previewChange(action, params, title, onApplied, applyLabel, validatePreview) {
     const generation = ++changeGeneration;
     const view = currentView, navigation = navigationGeneration, interaction = interactionGeneration;
     const opener = $("change-dialog").open ? pendingChange?.opener : document.activeElement;
@@ -434,7 +438,7 @@
       params = {...params, expected_revision: admin.revision};
     }
     const preview = await adminCall(action, {...params, dry_run: true});
-    if (generation !== changeGeneration || !isCurrent()) return;
+    if (generation !== changeGeneration || !isCurrent() || (validatePreview && !validatePreview())) return;
     const revision = preview.revision || params.expected_revision;
     const applyParams = {...params, expected_revision: revision, dry_run: false};
     if (action === "target.delete") {
@@ -442,7 +446,7 @@
       if (preview.closeable_sessions?.length) applyParams.close_sessions = true;
       if (preview.unknown_records?.length) applyParams.acknowledge_unknown = true;
     }
-    pendingChange = {action, params: applyParams, onApplied, isCurrent, opener};
+    pendingChange = {action, params: applyParams, onApplied, isCurrent, validatePreview, opener};
     $("change-title").textContent = title;
     $("change-description").textContent = action === "target.delete" ? "从设备列表移除此连接。保留本地历史记录，不删除远端业务文件。" : action === "template.run" ? "确认后执行以下命令，进度见任务列表。" : action === "target.save" ? applyLabel === "保存并测试连接" ? "确认后保存配置，并测试此设备的连接。" : "确认后保存配置，暂不连接设备。" : "";
     $("change-description").hidden = !$("change-description").textContent;
@@ -554,7 +558,7 @@
   $("change-dialog").addEventListener("cancel", (event) => { event.preventDefault(); closeChange(); });
   $("change-apply").addEventListener("click", async () => {
     if (!pendingChange || $("change-apply").disabled) return;
-    if (!pendingChange.isCurrent()) { closeChange(); return; }
+    if (!pendingChange.isCurrent() || (pendingChange.validatePreview && !pendingChange.validatePreview())) { closeChange(); return; }
     $("change-apply").disabled = true;
     const change = pendingChange, generation = changeGeneration;
     let committed = false;
@@ -568,7 +572,7 @@
       if (completionGeneration !== changeGeneration || !change.isCurrent()) return;
       // An acknowledged save carries the device generation required to finish
       // its grouping even when the subsequent local catalog read fails.
-      if (refreshed === false && change.action !== "target.save") return;
+      if (refreshed === false && change.action !== "target.save" && change.action !== "hostkey.trust") return;
       if (change.onApplied) await change.onApplied(result, refreshed !== false);
       else dashboard.notice(change.action.endsWith(".delete") ? "已删除。" : "已保存。", "success");
     } catch (error) {
@@ -1095,9 +1099,6 @@
       tools.append(actionButton(savedPassword?.storage === "memory" && savedPassword.available ? "记住 / 更新密码" : "更新密码", () => openPasswordEditor(item)));
     }
     card.append(tools);
-    const login = loginResults.get(item.name);
-    if (login && login.binding === loginBinding(item)) card.append(node("p", login.pending ? "正在测试登录…" :
-      `上次登录测试 · ${login.outcome} · ${timestamp(login.time)}`, "small"));
     if (check) card.append(node("p", `上次完整诊断 · ${stateLabel(check.state)} · ${timestamp(check.checked_at || check.observed_at)}`, "small"));
     if (inspection) card.append(inspection);
     if (window.rmgEnvironment) card.append(window.rmgEnvironment.devicePanel(item.name, check));
@@ -1172,7 +1173,7 @@
             if (reviewedDevice(item) && await navigate("testing")) document.dispatchEvent(new CustomEvent("rmg:select-test", {detail: {id}}));
           },
           files: () => document.dispatchEvent(new CustomEvent("rmg:files-target", {detail: item.name})),
-          repair: report => repairConnection(item, report)});
+          repair: report => repairConnection(item, report), recoverLogin: login => recoverLogin(item, login)});
         deviceRows.set(item.name, row); row.expand(expandedDevices.has(item.name));
         (grouped ? deviceGroups.panels.get(deviceGroups.member(item.name)).body : list).append(row.root);
         if (expandedDevices.has(item.name)) loadDeviceDetails(item, observations.get(item.name));
@@ -1187,7 +1188,7 @@
       const index = positions.get(container) || 0;
       positions.set(container, index + 1);
       const login = loginResults.get(item.name);
-      row.update(summary(item), login?.pending && login.binding === loginBinding(item),
+      row.update(summary(item), login?.binding === loginBinding(item) ? login : null,
         overviewAvailable ? observation(item)?.activity : null);
       if (container.children[index] !== row.root) {
         if (container.moveBefore && row.root.parentNode === container) container.moveBefore(row.root, container.children[index] || null);
@@ -1202,6 +1203,7 @@
     const bound = item && loginBinding(item);
     if (deviceContext !== name || deviceContextBinding !== bound) {
       deviceContext = name; deviceContextBinding = bound; deviceCheckGeneration += 1;
+      hostKeyReview = null;
       $("device-action-result").replaceChildren(); message("device-feedback");
     }
     if ($("manage-target-title")) $("manage-target-title").textContent = item ? "连接检查 · " + item.name : "设备维护";
@@ -1214,9 +1216,12 @@
     if (!item) return;
     const file = report.channel === "file";
     if (report.state === "trust_required") {
+      if (!file) return testDevice(item);
       selectDeviceContext(item.name);
+      clearHostKeyReview();
       $("device-maintenance").open = true; $("hostkey-maintenance").open = true;
-      $("hostkey-endpoint").value = file ? "transfer" : "target";
+      $("hostkey-endpoint").value = "transfer";
+      showResult("device-action-result", "核对文件通道 · " + item.name, "请选择实际失败的传包 SSH 或传包跳板，再读取指纹。");
       $("hostkey-endpoint").focus(); return;
     }
     if (file) {
@@ -1279,6 +1284,46 @@
     dashboard.notice("已选择设备 " + current.name + "。点击“打开终端”建立连接。", "success");
   }
   function loginBinding(item) { return JSON.stringify(helperIdentity(item) || item.config); }
+  function loginFailure(item, failure) {
+    const code = failure?.code, diagnostic = failure?.details?.diagnostic;
+    const route = diagnostic?.route || "target";
+    const endpoint = route === "jump" ? item.config.jump : item.config;
+    const address = endpoint?.host ? endpoint.host + ":" + (endpoint.port || (endpoint.protocol === "telnet" ? 23 : 22)) : "";
+    if (code === "host_key_untrusted" && item.config.protocol === "ssh" && ["target", "jump"].includes(route)) {
+      return {outcome: "SSH 主机身份未通过验证", reason: (route === "jump" ? "跳板 " : "目标 ") + address,
+        actionLabel: "核对 SSH 指纹", recovery: "host_key", route};
+    }
+    if (["authentication_failed", "credential_locked", "credential_missing", "login_failed", "login_required"].includes(code)) {
+      return {outcome: "登录认证未通过", reason: (route === "jump" ? "跳板 " : "") + address,
+        actionLabel: "检查登录信息", recovery: "authentication", route};
+    }
+    const network = {dns_failed: "地址解析失败", connection_refused: "端口拒绝连接", timeout: "连接超时",
+      connection_timeout: "连接超时", connection_lost: "连接中断", proxy_unreachable: "代理不可达",
+      connection_failed: "连接失败", network_error: "网络连接失败"};
+    if (network[code] || code === "transport_error") {
+      return {outcome: network[code] || "连接未完成",
+        reason: [address, diagnostic?.stage === "host_key" ? "SSH 握手未完成" : ""].filter(Boolean).join(" · "),
+        actionLabel: "重新测试连接", recovery: "retry"};
+    }
+    return {outcome: code === "target_binding_changed" ? "设备配置已变更" : diagnostic ? "登录未通过" : "结果待确认",
+      reason: failure ? errorText(failure) : "未取得登录测试结果。"};
+  }
+  async function recoverLogin(subject, login) {
+    const item = reviewedDevice(subject);
+    if (!item || loginResults.get(item.name) !== login || login.binding !== loginBinding(item)) return;
+    if (login.recovery === "host_key") {
+      selectDeviceContext(item.name);
+      $("device-maintenance").open = true;
+      $("hostkey-maintenance").open = true;
+      $("hostkey-endpoint").value = login.route;
+      await readHostKey(item, login.route);
+    } else if (login.recovery === "authentication" && login.route === "jump") {
+      if (!await editDevice(item)) return;
+      $("device-auth-advanced").open = true; $("device-route-options").open = true; $("device-jump-auth").focus();
+    } else if (login.recovery === "authentication") {
+      await repairConnection(item, {state: "auth_required", channel: "terminal"});
+    } else if (login.recovery === "retry") await testDevice(item);
+  }
   async function testDevice(subject) {
     const configured = reviewedDevice(subject);
     if (!configured) return;
@@ -1290,8 +1335,9 @@
     if (previous?.pending && previous.binding === binding) return;
     const generation = ++deviceCheckGeneration, navigation = navigationGeneration;
     const attempt = {binding, pending: true};
+    hostKeyReview = null;
     loginResults.set(name, attempt);
-    renderedDevices = ""; renderDevices();
+    renderDevices();
     const resultBox = $("device-action-result");
     message("device-feedback", "正在连接 " + name + "…");
     showResult("device-action-result", "测试连接 · " + name, "正在验证终端登录…");
@@ -1302,11 +1348,12 @@
     } catch (error) { failure = error; }
     const current = deviceByName(name);
     if (!dashboard.hasToken() || !current || loginBinding(current) !== binding || loginResults.get(name) !== attempt) return;
-    const outcome = connected ? "连接成功" : failure?.code === "target_binding_changed" ? "设备配置已变更" : failure?.details?.diagnostic ? "登录未通过" : "结果待确认";
-    Object.assign(attempt, {pending: false, outcome, time: Date.now() / 1000});
-    renderedDevices = ""; renderDevices();
+    const completedAt = Date.now() / 1000;
+    const result = {...(connected ? {outcome: "连接成功"} : loginFailure(current, failure)), binding, connected, completedAt, observed: timestamp(completedAt)};
+    loginResults.set(name, result);
+    renderDevices();
     if (generation !== deviceCheckGeneration || navigation !== navigationGeneration) return;
-    message("device-feedback", name + " " + outcome + "。", !connected);
+    message("device-feedback", name + " " + result.outcome + "。", !connected);
     const ready = config.protocol === "telnet" && !config.login_steps?.length && !config.login_flow ? "Telnet 连接已建立。" : "终端登录成功。";
     showResult("device-action-result", "测试连接 · " + name, connected ? ready : errorText(failure || new Error("未取得登录成功回执。")));
     if (connected) resultBox.append(actionButton("打开终端", () => prepareTerminal(configured), "primary"));
@@ -1316,10 +1363,7 @@
       if (diagnostic || failure?.code) appendChecks(resultBox, [{name: "connection", state: "fail",
         diagnostic, code: failure?.code, message: failure?.message}]);
       resultBox.append(actionButton("修改连接信息", () => editDevice(current)));
-      if (current.config.protocol === "ssh" && (diagnostic?.stage === "host_key" || failure?.code === "host_key_untrusted")) {
-        resultBox.append(actionButton("核对服务器指纹", () => { selectDeviceContext(name);
-          $("hostkey-endpoint").value = diagnostic?.route === "jump" ? "jump" : "target"; $("probe-hostkey").click(); }));
-      }
+      if (result.recovery === "host_key") resultBox.append(actionButton("核对服务器指纹", () => recoverLogin(current, result)));
     }
   }
   $("device-search")?.addEventListener("input", () => { if (admin) renderDevices(); });
@@ -1814,24 +1858,79 @@
 
   $("diagnose-target").addEventListener("click", (event) => runButton(event.currentTarget, () => testDevice(targetName())));
   $("inspect-target").addEventListener("click", (event) => runButton(event.currentTarget, () => startInspection(targetName())));
-  $("probe-hostkey").addEventListener("click", (event) => runButton(event.currentTarget, async () => {
-    const name = targetName();
-    const probe = await adminCall("hostkey.probe", {name, route: $("hostkey-endpoint").value});
+  function clearHostKeyReview() {
+    if (!hostKeyReview) return;
+    hostKeyReview = null;
+    $("device-action-result").replaceChildren();
+  }
+  $("hostkey-endpoint").addEventListener("change", clearHostKeyReview);
+  document.addEventListener("rmg:view-changed", event => { if (event.detail.view !== "devices") clearHostKeyReview(); });
+  $("probe-hostkey").addEventListener("click", event => runButton(event.currentTarget,
+    () => readHostKey(deviceByName(targetName()), $("hostkey-endpoint").value)));
+  async function readHostKey(item, route) {
+    if (!item || !dashboard.hasToken()) return;
+    const {name} = item, binding = loginBinding(item), revision = admin.revision, navigation = navigationGeneration;
+    const review = {name, route, pending: true};
+    if (hostKeyReview?.pending && hostKeyReview.name === name && hostKeyReview.route === route) return;
+    hostKeyReview = review;
+    const selected = () => navigationGeneration === navigation && deviceContext === name && $("hostkey-endpoint").value === route && dashboard.hasToken();
+    const current = () => hostKeyReview === review && selected() && admin.revision === revision &&
+      deviceByName(name) && loginBinding(deviceByName(name)) === binding;
+    const box = $("device-action-result");
+    showResult("device-action-result", "核对主机身份 · " + name, "正在读取 SSH 主机指纹…");
+    box.scrollIntoView({block: "nearest"});
+    let probe;
+    try {
+      probe = await adminCall("hostkey.probe", {name, route});
+    } catch (error) {
+      if (current()) showResult("device-action-result", "读取指纹失败 · " + name, errorText(error));
+      return;
+    } finally { review.pending = false; }
+    if (!current()) {
+      if (hostKeyReview === review && selected()) showResult("device-action-result", "连接配置已变化", "请核对当前端点并重新读取指纹。");
+      return;
+    }
+    if (probe.name !== name || probe.route !== route || probe.revision !== revision) {
+      showResult("device-action-result", "连接配置已变化", "请刷新设备列表，核对端点后重新读取指纹。");
+      return;
+    }
+    const previous = probe.previous_fingerprints || [];
+    const changed = previous.length > 0 && !previous.includes(probe.fingerprint);
     showResult("device-action-result", "核对主机身份 · " + name, probe);
     const identity = node("dl", null, "facts");
-    for (const [label, value] of [["服务器端点", `${probe.host}:${probe.port}`], ["公钥算法", probe.algorithm], ["待核对指纹", probe.fingerprint]]) identity.append(node("dt", label), node("dd", value));
-    $("device-action-result").append(identity);
-    const help = node("p", "请与服务器控制台或管理员提供的指纹核对。仅从网络读取指纹，不能确认服务器身份。", "advice");
+    for (const [label, value] of [["服务器端点", `${probe.host}:${probe.port}`], ["公钥算法", probe.algorithm],
+      ["原已信任指纹", previous.join("\n") || "尚无记录"], ["本次读取指纹", probe.fingerprint]]) identity.append(node("dt", label), node("dd", value));
+    box.append(identity);
+    const help = node("p", (changed ? "本次指纹与已有记录不同。" : "") + "请通过设备控制台或管理员核对当前指纹。", "advice");
     const label = node("label", "输入从可信来源核对的指纹");
-    const input = node("input"); input.autocomplete = "off"; input.spellcheck = false; input.placeholder = "SHA256:…"; label.append(input);
+    const input = node("input"); input.id = "verified-hostkey-fingerprint"; input.autocomplete = "off"; input.spellcheck = false; input.placeholder = "SHA256:…"; label.append(input);
     const replaceLabel = node("label", null, "checkbox"); const replace = node("input"); replace.type = "checkbox";
-    replaceLabel.append(replace, document.createTextNode("确认替换此端点已保存的旧主机公钥（仅在核实密钥变更后勾选）"));
+    replace.id = "replace-hostkey";
+    replaceLabel.append(replace, document.createTextNode("已核实新指纹，替换此端点原已信任的公钥"));
+    const retest = item.config.protocol === "ssh" && (route === "target" || route === "jump");
+    const valid = () => current() && probe.expires_at > Date.now() / 1000;
     const trust = actionButton("预览保存主机身份", async () => {
+      if (!valid()) throw new Error("指纹已过期或连接配置已变化。请重新读取指纹。");
       if (input.value.trim() !== probe.fingerprint) throw new Error("输入指纹与探测值不一致。请先核对可信来源。");
-      await previewChange("hostkey.trust", {probe_id: probe.probe_id, fingerprint: input.value.trim(), expected_revision: admin.revision, confirmed: true, replace: replace.checked}, "保存已核实的主机身份");
+      if (changed && !replace.checked) throw new Error("请先确认是否替换此端点原已信任的公钥。");
+      await previewChange("hostkey.trust", {probe_id: probe.probe_id, fingerprint: input.value.trim(), expected_revision: revision, confirmed: true, replace: changed && replace.checked},
+        "保存已核实的主机身份", async (saved, refreshed) => {
+          if (!selected()) return;
+          hostKeyReview = null;
+          const latest = deviceByName(name);
+          const reviewed = refreshed && saved.trusted && saved.name === name && saved.fingerprint === probe.fingerprint &&
+            latest?.target_generation && latest.target_generation === item.target_generation && saved.revision === admin.revision &&
+            (!saved.target_config_fingerprint || helperIdentityMatches(saved, latest));
+          if (retest && reviewed) await testDevice(latest);
+          else showResult("device-action-result", "已保存主机身份 · " + name,
+            retest ? "请刷新设备列表并核对当前连接，再测试登录。" : "已更新此端点的主机身份。");
+        }, retest ? "保存并重新测试" : "保存主机身份", valid);
     });
-    $("device-action-result").append(help, label, replaceLabel, trust);
-  }));
+    box.append(help, label);
+    if (changed) box.append(replaceLabel);
+    box.append(trust);
+    input.focus();
+  }
   function locateHelperCard() {
     const name = $("manage-target").value;
     if (!name) { showResult("device-action-result", "请先选择设备", "添加或选择一台设备后再操作 Helper。"); return; }

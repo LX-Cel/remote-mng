@@ -72,7 +72,8 @@ const context={document,window:{rmgDashboard:dashboard,scrollTo(options){scrollC
  RmgTerminalText:{createView:element=>({reset:(value='')=>{element.textContent=value;},write:value=>{element.textContent+=value;},breakStream:value=>{element.textContent+=value;}})},
  queueMicrotask,setInterval(){},setTimeout,clearTimeout,AbortController,confirm:()=>confirmValue,Blob,console};
 function textTree(node){return node.textContent+node.children.map(textTree).join('');}
-function findText(node,tag,text){if(node.tagName===tag&&node.textContent===text)return node;for(const c of node.children){const found=findText(c,tag,text);if(found)return found;}}
+function findElement(node,predicate){if(predicate(node))return node;for(const child of node.children){const found=findElement(child,predicate);if(found)return found;}}
+function findText(node,tag,text){return findElement(node,item=>item.tagName===tag&&item.textContent===text);}
 async function flush(){for(let i=0;i<6;i++)await new Promise(setImmediate);}
 async function expandDevice(card=$('device-list').children[0]){
  const toggle=findText(card,'button',card.dataset.deviceName);
@@ -126,7 +127,7 @@ def test_compact_rows_prioritize_attention_preserve_focus_and_separate_debug_act
  const name=findText(line('board'),'button','board');name.focus();
  reports[3].monitor.summary.alerts=[];reports[2].monitor.summary.needs_attention=true;
  Object.assign(reports[2].monitor.summary,{state:'trust_required',state_label:'需要核对身份',primary_action:'repair'});await publish();
- assert.equal(list.children[0],row('file-box'));assert(findText(line('file-box'),'button','处理异常'));
+ assert.equal(list.children[0],row('file-box'));assert(findText(line('file-box'),'button','重新测试连接'));
  assert.equal(details,row('board').children[1]);assert.equal(document.activeElement,name);
  await document.emit('rmg:overview-unavailable',{});
  assert(textTree(line('board')).includes('确认已过期'));assert(!textTree(line('board')).includes('系统登录记录0 条'));
@@ -289,7 +290,7 @@ def test_expanding_a_device_reads_only_the_bound_helper_report():
 """)
 
 
-def test_monitor_repair_uses_the_observed_file_endpoint():
+def test_monitor_repair_preserves_file_endpoint_and_retests_unresolved_terminal_route():
     run_node(r"""
 (async()=>{
  const item={name:'board',target_generation:'g',target_config_fingerprint:'f',config:{protocol:'ssh',
@@ -305,9 +306,13 @@ def test_monitor_repair_uses_the_observed_file_endpoint():
  report.monitor.summary.state='trust_required';await publish();await repair();await flush();
  assert($('hostkey-maintenance').open);assert.equal($('hostkey-endpoint').value,'transfer');
  assert.equal(document.activeElement,$('hostkey-endpoint'));
- report.monitor.summary.channel='terminal';await publish();await repair();await flush();
- assert.equal($('hostkey-endpoint').value,'target');
  assert(!calls.some(c=>c.method==='POST'));
+ report.monitor.summary.channel='terminal';await publish();
+ const row=()=>$('device-list').children[0];
+ assert(!findText(row(),'button','处理异常'));
+ await findText(row(),'button','重新测试连接').click();await flush();
+ assert.deepEqual(calls.filter(c=>c.method==='POST'),[{path:'targets/board/connection-test',method:'POST',
+   params:{expected_target_generation:'g',expected_target_config_fingerprint:'f'}}]);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -733,6 +738,126 @@ def test_browser_reload_only_reads_saved_inspection_and_login_host_key_failure_k
  assert(findText($('device-action-result'),'button','核对服务器指纹'));
  assert(textTree($('device-action-result')).includes('服务器身份尚未验证'));
  assert(!calls.some(c=>c.path.endsWith('/inspections')&&c.method==='POST'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_fresh_host_key_failure_offers_fingerprint_recovery_on_unreachable_device_row():
+    run_node(r"""
+(async()=>{
+ const target={name:'lab',config:{protocol:'ssh',host:'lab.test'},target_generation:'g',target_config_fingerprint:'f'};
+ configState.targets=[target];
+ const cached={...target,monitor:{summary:{state:'unreachable',state_label:'连接不可达',primary_action:'test',
+   last_confirmed_at:Date.now()/1000-90,needs_attention:true}}};
+ const publish=()=>document.emit('rmg:overview',{targets:[cached],sessions:[]});
+ customApi=path=>{
+   if(path==='targets/lab/connection-test')throw Object.assign(Error('Key changed'),{code:'host_key_untrusted',
+     details:{diagnostic:{stage:'host_key',route:'target'}}});
+ };
+ load();await flush();await document.emit('rmg:navigate','devices');await publish();
+ const row=()=>$('device-list').children[0];
+ await findText(row(),'button','测试连接').click();
+ assert(findText(row(),'button','核对 SSH 指纹'),'The current SSH host key error needs an action directly on its device row');
+ await publish();
+ assert(findText(row(),'button','核对 SSH 指纹'),'The older monitor error must not displace the current login result');
+ assert.equal(calls.filter(call=>call.path==='targets/lab/connection-test').length,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_timeout_during_ssh_host_key_exchange_offers_retry_without_fingerprint_repair():
+    run_node(r"""
+(async()=>{
+ const target={name:'lab',config:{protocol:'ssh',host:'lab.test'},target_generation:'g',target_config_fingerprint:'f'};
+ configState.targets=[target];
+ customApi=path=>{
+   if(path==='targets/lab/connection-test')throw Object.assign(Error('SSH connection timed out'),{code:'timeout',
+     details:{diagnostic:{stage:'host_key',route:'target'}}});
+ };
+ load();await flush();await document.emit('rmg:navigate','devices');
+ const row=()=>$('device-list').children[0];
+ await findText(row(),'button','测试连接').click();
+ assert(!findText($('device-action-result'),'button','核对服务器指纹'),'A timeout does not indicate a changed key');
+ assert(!findText(row(),'button','核对 SSH 指纹'));
+ const retry=findText(row(),'button','重新测试连接');assert(retry,'The timed-out connection remains retryable');
+ await retry.click();
+ assert.equal(calls.filter(call=>call.path==='targets/lab/connection-test').length,2);
+ assert(!calls.some(call=>call.path.startsWith('admin/hostkey.')));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+@pytest.mark.parametrize("connection_replaced", [False, True])
+def test_ssh_fingerprint_replacement_compares_keys_and_retests_only_the_saved_terminal(connection_replaced):
+    run_node("const connectionReplaced=" + json.dumps(connection_replaced) + ";\n" + r"""
+(async()=>{
+ const target={name:'lab',config:{protocol:'ssh',host:'lab.test',jump:{host:'jump.test'}},
+   target_generation:'generation-1',target_config_fingerprint:'config-before-trust'};
+ configState.targets=[target];
+ const oldKey='SHA256:OldTrustedHost',newKey='SHA256:NewVerifiedHost';
+ let checks=0,finishTrust;
+ customApi=(path,method,params)=>{
+   if(path==='targets/lab/connection-test'){
+     assert.equal(params.expected_target_generation,target.target_generation);
+     if(++checks===1){
+       assert.equal(params.expected_target_config_fingerprint,'config-before-trust');
+       throw Object.assign(Error('SSH host key changed'),{code:'host_key_untrusted',details:{diagnostic:{stage:'host_key',route:'jump'}}});
+     }
+     assert.equal(params.expected_target_config_fingerprint,'config-after-trust');
+     return {connected:true};
+   }
+   if(path==='admin/hostkey.probe'){
+     assert.equal(params.name,'lab');assert.equal(params.route,'jump');
+     return {probe_id:'jump-probe',name:'lab',route:'jump',host:'jump.test',port:22,algorithm:'ssh-ed25519',
+       fingerprint:newKey,previous_fingerprints:[oldKey],revision:'rev-1',expires_at:Date.now()/1000+300};
+   }
+   if(path==='admin/hostkey.trust'){
+     assert.equal(params.probe_id,'jump-probe');assert.equal(params.fingerprint,newKey);
+     assert.equal(params.expected_revision,'rev-1');assert.equal(params.confirmed,true);assert.equal(params.replace,true);
+     const result={revision:'rev-1',dry_run:true,replaces_existing_key:true,name:'lab',fingerprint:newKey,diff:[]};
+     if(params.dry_run)return result;
+     return new Promise(resolve=>{finishTrust=()=>{
+       const saved={...target,target_config_fingerprint:'config-after-trust'};
+       configState=connectionReplaced ? {...configState,revision:'rev-3',targets:[{...saved,
+         target_generation:'generation-2',target_config_fingerprint:'same-name-replacement'}]} :
+         {...configState,revision:'rev-2',targets:[saved]};
+       resolve({...result,revision:'rev-2',dry_run:false,trusted:true,target_generation:target.target_generation,
+         target_config_fingerprint:'config-after-trust'});
+     };});
+   }
+ };
+ load();await flush();await document.emit('rmg:navigate','devices');
+ const row=()=>$('device-list').children[0];
+ await findText(row(),'button','测试连接').click();
+ await findText($('device-action-result'),'button','核对服务器指纹').click();await flush();
+ const evidence=$('device-action-result'),text=textTree(evidence);
+ for(const expected of ['原已信任指纹',oldKey,'本次读取指纹',newKey,'jump.test'])assert(text.includes(expected),expected);
+ const input=findElement(evidence,node=>node.tagName==='input'&&node.type!=='checkbox');
+ const replace=findElement(evidence,node=>node.tagName==='input'&&node.type==='checkbox');
+ const preview=findText(evidence,'button','预览保存主机身份');
+ assert(input&&replace&&preview);assert.equal(input.value,'');assert(!replace.checked);
+ input.value=oldKey;await input.fire('input');
+ if(!preview.disabled)await preview.click();
+ assert(!calls.some(call=>call.path==='admin/hostkey.trust'),'The old fingerprint must not be accepted');
+ input.value=newKey;await input.fire('input');
+ if(!preview.disabled)await preview.click();
+ assert(!calls.some(call=>call.path==='admin/hostkey.trust'),'Changing a trusted fingerprint requires explicit replacement consent');
+ replace.checked=true;await replace.fire('change');
+ await preview.click();
+ assert.equal($('change-apply').textContent,'保存并重新测试');
+ const applying=$('change-apply').click();await flush();assert(finishTrust);
+ await $('change-apply').click();assert.equal(checks,1);
+ assert.equal(calls.filter(call=>call.path==='admin/hostkey.trust'&&!call.params.dry_run).length,1);
+ finishTrust();await applying;await flush();
+ if(connectionReplaced){
+   assert.equal(checks,1,'A new device under the same alias must never receive the automatic retest');
+   assert(!textTree(row()).includes('连接成功'));
+   return;
+ }
+ assert.equal(checks,2,'Only one fresh terminal check follows the committed trust update');
+ assert(textTree(row()).includes('连接成功'),'The row should report success before a monitor refresh');
+ assert(!findText(row(),'button','核对 SSH 指纹'));
+ assert(findText(row().children[0],'button','打开终端'),'Open the terminal from the same row before a monitor refresh');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 

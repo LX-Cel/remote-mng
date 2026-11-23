@@ -54,6 +54,8 @@
 .device-activity-counts { gap: 0 12px; }
 .device-row-actions { gap: 8px; }
 .device-summary .device-state { font-weight: 500; }
+.device-login-result { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding-block-start: 6px; border-block-start: 1px solid var(--edge); font-size: 13px; overflow-wrap: anywhere; }
+.device-login-result > span:first-child { color: var(--muted); }
 .device-summary .device-state.warn, .device-warnings { color: var(--amber); }
 .device-primary { color: var(--text); background: var(--card); border-color: var(--edge); }
 .device-primary:where(:not(:disabled)):hover { background: var(--blue); color: #fff; }

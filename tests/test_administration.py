@@ -2,6 +2,7 @@
 # ruff: noqa: F811 -- pytest imports the protocol fixtures by name.
 import copy
 import json
+from pathlib import Path
 
 import asyncssh
 import pytest
@@ -12,7 +13,7 @@ from remote_mng.credentials import resolve_reference
 from remote_mng.errors import RemoteError
 from remote_mng.redact import Redactor, target_secrets
 from remote_mng.transports import _secret, open_terminal
-from test_transports import ssh_target, telnet_target  # noqa: F401
+from test_transports import TestSSHServer, ssh_target, telnet_target  # noqa: F401
 
 
 @pytest_asyncio.fixture
@@ -352,21 +353,60 @@ async def test_hostkey_probe_requires_independent_confirmation_and_can_connect(a
     assert result["connected"]
 
 
-async def test_hostkey_changed_requires_explicit_replacement(administration, ssh_target, tmp_path):
+async def test_hostkey_changed_requires_explicit_replacement(administration, tmp_path):
     admin = administration
-    target, _ = ssh_target
-    known = tmp_path / "old-known"
-    other = asyncssh.generate_private_key("ssh-ed25519")
-    known.write_text(f"[127.0.0.1]:{target['port']} {other.export_public_key().decode()}", encoding="utf-8")
-    await mutate(admin, "target.create", name="lab", config={**target, "known_hosts": str(known)})
-    probe = await admin.call("hostkey.probe", {"name": "lab"})
-    assert probe["previous_fingerprints"] == [other.get_fingerprint("sha256")]
-    params = {"probe_id": probe["probe_id"], "fingerprint": probe["fingerprint"],
-              "expected_revision": revision(admin), "confirmed": True, "dry_run": False}
-    with pytest.raises(RemoteError) as changed:
-        await admin.call("hostkey.trust", params)
-    assert changed.value.code == "host_key_changed"
-    assert (await admin.call("hostkey.trust", {**params, "replace": True}))["trusted"]
+    old = asyncssh.generate_private_key("ssh-ed25519")
+    replacement = asyncssh.generate_private_key("ssh-ed25519")
+    old_fp = old.get_fingerprint("sha256")
+    # The server fixture supplies the independent fingerprint used to confirm replacement.
+    new_fp = replacement.get_fingerprint("sha256")
+    async with asyncssh.create_server(TestSSHServer, "127.0.0.1", 0, server_host_keys=[old]) as server:
+        port = server.get_port()
+        external = tmp_path / "known_hosts"
+        entry = f"[127.0.0.1]:{port} ".encode() + old.export_public_key()
+        external.write_bytes(entry)
+        await mutate(admin, "target.create", name="lab", config={
+            "host": "127.0.0.1", "port": port, "username": "tester", "known_hosts": str(external),
+            "ssh_config": [], "client_keys": [], "connect_timeout": 3})
+        assert (await admin.manager.target_check("lab"))["fingerprint"] == old_fp
+
+        server.update(server_host_keys=[replacement])
+        with pytest.raises(RemoteError) as login:
+            await admin.manager.target_check("lab")
+        assert login.value.code == "host_key_untrusted"
+        report = await admin.manager.target_inspect("lab")
+        failed = next(item for item in report["checks"] if item["name"] == "connection")
+        assert (failed["state"], failed["code"], failed["diagnostic"]["stage"]) == (
+            "fail", "host_key_untrusted", "host_key")
+        assert not report["connection"]["connected"]
+        probe = await admin.call("hostkey.probe", {"name": "lab"})
+        assert probe["previous_fingerprints"] == [old_fp] and probe["fingerprint"] == new_fp
+        params = {"probe_id": probe["probe_id"], "fingerprint": new_fp, "expected_revision": probe["revision"],
+                  "confirmed": True, "replace": True, "dry_run": False}
+        for overrides, code in [({"confirmed": False}, "host_key_confirmation_required"),
+                                ({"fingerprint": old_fp}, "host_key_fingerprint_mismatch"),
+                                ({"replace": False}, "host_key_changed")]:
+            with pytest.raises(RemoteError) as refused:
+                await admin.call("hostkey.trust", {**params, **overrides})
+            assert refused.value.code == code
+        external.write_bytes(entry + b"# edited after the probe\n")
+        with pytest.raises(RemoteError) as stale:
+            await admin.call("hostkey.trust", params)
+        assert stale.value.code == "host_key_conflict"
+        assert revision(admin) == probe["revision"] and admin.config.target("lab")["known_hosts"] == str(external)
+        assert not (admin.config.home / "known-hosts").exists()
+
+        fresh = await admin.call("hostkey.probe", {"name": "lab"})
+        params.update(probe_id=fresh["probe_id"], expected_revision=fresh["revision"])
+        preview = await admin.call("hostkey.trust", {**params, "dry_run": True})
+        assert preview["replaces_existing_key"] and not Path(preview["known_hosts"]).exists()
+        accepted = await admin.call("hostkey.trust", params)
+        managed = Path(admin.config.target("lab")["known_hosts"])
+        assert accepted["trusted"] and managed.parent == admin.config.home / "known-hosts"
+        assert managed.read_bytes() == f"[127.0.0.1]:{port} ".encode() + replacement.export_public_key()
+        assert external.read_bytes() == entry + b"# edited after the probe\n"
+        checked = await admin.manager.target_check("lab")
+        assert checked["connected"] and checked["fingerprint"] == new_fp
 
 
 async def test_local_state_does_not_probe_targets(administration, monkeypatch):

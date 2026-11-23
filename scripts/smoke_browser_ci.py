@@ -19,7 +19,7 @@ SCRIPTS = Path(__file__).resolve().parent
 SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_browser_recovery.cjs",
           "smoke_workflows.cjs", "smoke_sessions.cjs", "smoke_terminal_intents.cjs",
           "smoke_file_intents.cjs", "smoke_session_freshness.cjs", "smoke_workflow_feedback.cjs", "smoke_console_layout.cjs",
-          "smoke_device_groups.cjs")
+          "smoke_device_groups.cjs", "smoke_ssh_recovery.cjs")
 
 
 def seed_session_history(home):
@@ -152,6 +152,26 @@ async def run_suite(name, root):
                 sessions.append((await client.call("session.open", {"target": target}))["id"])
             env["RMG_SMOKE_SESSIONS"] = json.dumps(sessions)
             seed_readonly_history(home)
+        if name == "smoke_ssh_recovery.cjs":
+            import asyncssh
+
+            class LoopbackSSH(asyncssh.SSHServer):
+                def begin_auth(self, username):
+                    return False
+
+            old_key, new_key = (asyncssh.generate_private_key("ssh-ed25519") for _ in range(2))
+            ssh = await fixtures.enter_async_context(await asyncssh.create_server(
+                LoopbackSSH, "127.0.0.1", 0, server_host_keys=[old_key]))
+            port = ssh.get_port()
+            known_hosts = root / "previous-known-hosts"
+            previous = f"[127.0.0.1]:{port} {old_key.export_public_key().decode()}"
+            known_hosts.write_text(previous, encoding="utf-8")
+            await client.call("target.put", {"name": "restart-loopback", "config": {
+                "protocol": "ssh", "host": "127.0.0.1", "port": port, "username": "fixture",
+                "known_hosts": str(known_hosts), "ssh_config": [], "client_keys": []}})
+            ssh.update(server_host_keys=[new_key])
+            env.update(RMG_SMOKE_OLD_FINGERPRINT=old_key.get_fingerprint(),
+                       RMG_SMOKE_NEW_FINGERPRINT=new_key.get_fingerprint())
         if name == "smoke_device_groups.cjs":
             listener = await asyncio.start_server(terminal, "127.0.0.1", 0)
             await client.call("target.put", {"name": "sample-bmc", "config": {
@@ -205,6 +225,10 @@ async def run_suite(name, root):
                 await proc.wait()
         if proc.returncode:
             raise RuntimeError(f"{name} exited with status {proc.returncode}")
+        if name == "smoke_ssh_recovery.cjs":
+            assert known_hosts.read_text(encoding="utf-8") == previous
+            targets = await client.call("target.list", {})
+            assert Path(targets[0]["config"]["known_hosts"]).is_relative_to(home / "known-hosts")
         if name == "smoke_device_groups.cjs":
             session = await client.call("session.get", {"id": group_session["id"]})
             assert session["state"] == "open" and session["target"] == "sample-bmc"

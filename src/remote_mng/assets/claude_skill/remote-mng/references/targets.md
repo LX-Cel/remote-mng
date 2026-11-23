@@ -79,7 +79,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target add TARGET --file ./remote-
 
 无登录步骤的 SSH 默认假设 `shell: "posix"`，Telnet 默认 `auto`；配置 `login_steps` / `login_flow` 时默认 `unknown`。实际远端不是 POSIX Shell 时明确设为 `unknown`，使用适合该设备的交互入口。`auto` 只用于新建独立命令通道的只读验证；逐条 `session exec` 仍需显式确认当前 Shell，不能借用另一连接的识别结果。
 
-首次信任失败或主机密钥变化时，先通过用户、服务器控制台或管理员提供的独立渠道核验指纹，再使工具读取经核验的 `known_hosts`。不要自动关闭主机身份检查，也不要仅凭 `ssh-keyscan` 返回的密钥就接受身份。
+遇到 `host_key_untrusted` 时，指纹可能是首次遇到或已有记录不匹配。请让用户在设备页点“核对 SSH 指纹”，通过服务器控制台或管理员提供的独立渠道核实同一端点的 SHA256 指纹，再保存并测试连接。也可使工具读取经独立核验的 `known_hosts`。设备仍不可达时，等 SSH 服务恢复后先运行新的连接检查。不要自动关闭主机身份检查，也不要仅凭 `ssh-keyscan` 返回的密钥就接受身份。
 
 ## Telnet 配置与传包入口
 

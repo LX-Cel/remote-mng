@@ -1,6 +1,6 @@
 "use strict";
 
-window.rmgDeviceRow = function ({item, observation, node, button, openDetails, buildDetails, openActivity, test, terminal, files, repair, ownedTest}) {
+window.rmgDeviceRow = function ({item, observation, node, button, openDetails, buildDetails, openActivity, test, terminal, files, repair, recoverLogin, ownedTest}) {
   const root = node("article", null, "device-row");
   root.dataset.deviceName = item.name;
   const line = node("div", null, "device-summary");
@@ -47,13 +47,17 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
   actions.append(main, secondary);
   line.append(identity, cell("connection", "连接状态", state, warnings, owned), cell("confirmed", "最近确认", time),
     cell("activity", "工具活动", activity), cell("logins", "系统登录记录", logins), actions);
+  const loginResult = node("div", null, "device-login-result");
+  loginResult.setAttribute("role", "status");
+  loginResult.hidden = true;
+  line.append(loginResult);
   const details = node("div", null, "device-details");
   details.id = "device-details-" + encodeURIComponent(item.name);
   details.hidden = true;
   name.setAttribute("aria-controls", details.id);
   name.setAttribute("aria-expanded", "false");
   root.append(line, details);
-  let expanded = false, action = "test", lastReport, detailActions;
+  let expanded = false, action = "test", lastReport, detailActions, lastLogin;
   function syncActions() {
     if (!detailActions) return;
     detailActions.test.hidden = action === "test" || action === "file";
@@ -65,10 +69,21 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
     name.setAttribute("aria-expanded", String(value));
     details.hidden = !value;
   }
-  function update(summary, testing, counts) {
+  function update(summary, login, counts) {
+    const testing = login?.pending;
+    if (lastLogin !== login) {
+      lastLogin = login;
+      loginResult.replaceChildren();
+      loginResult.hidden = !login;
+      if (login) {
+        loginResult.append(node("span", login.pending ? "正在测试登录…" : "上次登录测试 · " + login.outcome + " · " + login.observed));
+        if (login.reason) loginResult.append(node("span", login.reason));
+        if (login.actionLabel) loginResult.append(button(login.actionLabel, () => recoverLogin(login)));
+      }
+    }
     const currentState = summary?.state || "unknown";
     lastReport = summary;
-    state.textContent = summary?.state_label || "状态待确认";
+    state.textContent = (login ? "监测 · " : "") + (summary?.state_label || "状态待确认");
     state.className = "device-state " + (summary?.needs_attention ? "warn" : currentState === "online" || currentState === "file_only" ? "ok" : "neutral");
     const confirmed = summary?.last_confirmed_at;
     if (Number.isFinite(confirmed)) {
@@ -98,7 +113,11 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
     warnings.textContent = notes.join(" · ");
     warnings.hidden = notes.length === 0;
     action = summary?.primary_action || "test";
-    main.textContent = action === "file" ? "传文件" : action === "repair" ? "处理异常" : action === "terminal" ? "打开终端" : testing ? "正在连接…" : "测试连接";
+    const checkTrust = action === "repair" && currentState === "trust_required" && summary?.channel !== "file";
+    if (checkTrust) action = "test";
+    if (login?.connected && login.completedAt >= (summary?.channels?.terminal?.observed_at || 0)) action = "terminal";
+    main.hidden = action === "test" && login?.recovery === "retry";
+    main.textContent = action === "file" ? "传文件" : action === "repair" ? "处理异常" : action === "terminal" ? "打开终端" : testing ? "正在连接…" : checkTrust ? "重新测试连接" : "测试连接";
     if (!main.getAttribute("aria-busy")) main.disabled = Boolean(testing && action === "test");
     secondary.textContent = action === "file" ? "测试连接" : "传文件";
     if (!secondary.getAttribute("aria-busy")) secondary.disabled = Boolean(testing && action === "file");
