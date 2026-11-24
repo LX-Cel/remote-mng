@@ -15,6 +15,7 @@ import pytest
 
 from remote_mng import cli, mcp_server
 from remote_mng.errors import RemoteError
+from test_transports import ssh_target  # noqa: F401
 
 
 class FakeClient:
@@ -117,6 +118,32 @@ def test_environment_cli_forwards_only_requested_action(argv, method, params, fa
     assert cli.main(["--json", *argv]) == (1 if result.get("state") == "partial" else 0)
     assert json.loads(capsys.readouterr().out) == result
     assert fake_client.calls == [(method, params)]
+
+
+@pytest.mark.parametrize("arguments,method,params", [
+    (["observe", "terminal-1"], "session.observe", {"id": "terminal-1", "offset": 0, "after_event": 0,
+      "wait": 0, "limit": 65536}),
+    (["observe", "terminal-1", "--offset", "15", "--after-event", "3", "--wait", "5", "--limit", "4096"],
+     "session.observe", {"id": "terminal-1", "offset": 15, "after_event": 3, "wait": 5, "limit": 4096}),
+    (["step-observe", "terminal-1", "original-input", "--timeout", "5"], "session.step.observe",
+     {"id": "terminal-1", "request_id": "original-input", "timeout": 5}),
+    (["wait", "terminal-1", "READY", "--offset", "4", "--normalize"], "session.wait",
+     {"id": "terminal-1", "pattern": "READY", "offset": 4, "timeout": 30, "regex": False, "normalize": True}),
+    (["step", "terminal-1", "show status", "--request-id", "original-input", "--token", "test-token",
+      "--expect", "READY", "--normalize"], "session.step",
+     {"id": "terminal-1", "data": "show status", "request_id": "original-input", "control_token": "test-token",
+      "pattern": "READY", "timeout": 30, "regex": False, "newline": True, "sensitive": False, "normalize": True}),
+])
+def test_terminal_cli_observes_explicit_cursors_and_saved_requests(arguments, method, params, fake_client, capsys):
+    assert cli.main(["--json", "session", *arguments]) == 0
+    assert json.loads(capsys.readouterr().out) == {"ok": True}
+    assert fake_client.calls == [(method, params)]
+
+
+def test_terminal_observation_does_not_invoke_a_task_step(fake_client, capsys):
+    assert cli.main(["--json", "session", "observe", "terminal-1", "--task", "ops", "--step-id", "look"]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "invalid_arguments"
+    assert fake_client.calls == []
 
 
 def test_exec_preserves_shell_text_and_environment(fake_client, capsys):
@@ -291,6 +318,8 @@ async def test_attach_restores_terminal_and_releases_after_write_failure(fake_cl
     with pytest.raises(RemoteError, match="Human claimed"):
         await cli.attach(fake_client(), "session-one")
     assert entered == ["enter", "exit"]
+    assert ("session.write", {"id": "session-one", "control_token": "lease-one", "data": "hello\r",
+                              "newline": False, "raw": True}) in fake_client.calls
     assert fake_client.calls[-1] == ("session.release", {"id": "session-one", "control_token": "lease-one"})
     assert not any(method == "session.close" for method, _ in fake_client.calls)
     capsys.readouterr()
@@ -298,9 +327,20 @@ async def test_attach_restores_terminal_and_releases_after_write_failure(fake_cl
 
 async def test_nonterminal_attach_cannot_revoke_existing_writer(fake_client, monkeypatch):
     monkeypatch.setattr(sys, "stdin", io.StringIO("test"))
-    with pytest.raises(ValueError, match="interactive terminal"):
+    with pytest.raises(RemoteError, match="interactive terminal.*session observe"):
         await cli.attach(fake_client(), "session-one", force=True)
     assert fake_client.calls == []
+
+
+def test_windows_attach_combines_utf16_code_units_across_keyboard_polls(monkeypatch):
+    pending = ["中", "\ud83d"]
+    monkeypatch.setattr(cli, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(kbhit=lambda: bool(pending), getwch=lambda: pending.pop(0)))
+    terminal = cli._TerminalInput()
+    assert terminal.read_available() == "中"
+    assert terminal.read_available() == ""
+    pending.extend(["\ude42", "\x00", "H", "\r"])
+    assert terminal.read_available() == "🙂\x1b[A\r"
 
 
 async def test_mcp_exposes_typed_explicit_tools_and_ownership_contract(fake_client):
@@ -323,6 +363,23 @@ async def test_mcp_task_and_history_paging_use_readonly_shared_methods(fake_clie
     assert fake_client.calls[-2:] == [
         ("task.get", {"id": "task-1", "offset": 0, "limit": 200, "step_id": "step-201"}),
         ("test.list", {"limit": 100, "cursor": 42, "query": "older-record", "state": "completed"}),
+    ]
+
+
+async def test_mcp_terminal_observation_is_read_only_and_uses_explicit_cursors(fake_client):
+    server = mcp_server.create_server()
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    for name in ("session_observe", "session_step_observe"):
+        assert tools[name].annotations.read_only_hint is True
+        assert "control_token" not in tools[name].input_schema["properties"]
+    await server.call_tool("session_observe", {"id": "terminal-1", "offset": 42, "after_event": 7, "wait": 8})
+    await server.call_tool("session_step_observe", {"id": "terminal-1", "request_id": "original-input"})
+    await server.call_tool("session_wait", {"id": "terminal-1", "offset": 42, "pattern": "READY", "normalize": True})
+    assert fake_client.calls == [
+        ("session.observe", {"id": "terminal-1", "offset": 42, "after_event": 7, "wait": 8, "limit": 65536}),
+        ("session.step.observe", {"id": "terminal-1", "request_id": "original-input", "timeout": 0}),
+        ("session.wait", {"id": "terminal-1", "offset": 42, "pattern": "READY", "timeout": 30,
+                           "regex": False, "normalize": True}),
     ]
 
 
@@ -469,6 +526,65 @@ async def test_real_cli_daemon_persistence_and_shutdown(tmp_path):
         code, targets = await _run_cli(home, "target", "list")
         assert code == 0
         assert any(item["name"] == "persisted" and item["config"]["host"] == "127.0.0.1" for item in targets)
+    finally:
+        if await client.healthy(client.info()):
+            await client.call("server.stop", {})
+            await _wait_stopped(client)
+
+
+async def test_real_cli_observes_browser_terminal_and_handoff_without_sending_input(tmp_path, ssh_target):  # noqa: F811
+    from urllib.parse import parse_qs, urlsplit
+
+    import aiohttp
+
+    from remote_mng.client import Client
+
+    home = tmp_path / "shared-terminal-cli"
+    client = Client(home=home, autostart=False)
+    fixture, _ = ssh_target
+    try:
+        code, _ = await _run_cli(home, "server", "start")
+        assert code == 0
+        await client.call("target.put", {"name": "browser-board", "config": fixture})
+        binding = await client.call("target.environment", {"target": "browser-board"})
+        location = urlsplit((await client.call("server.ui", {}))["url"])
+        origin = f"{location.scheme}://{location.netloc}"
+        headers = {"Origin": origin, "Authorization": "Bearer " + parse_qs(location.fragment)["token"][0],
+                   "X-RMG-Controller": "terminal-cli-fixture"}
+        async with aiohttp.ClientSession(headers=headers) as browser:
+            async def post(path, data):
+                async with browser.post(origin + "/ui/api/" + path, json=data) as response:
+                    assert response.status == 200
+                    return (await response.json())["result"]
+
+            opened = await post("sessions/open", {"target": "browser-board", "request_id": "browser-open",
+                "expected_target_generation": binding["target_generation"],
+                "expected_target_config_fingerprint": binding["target_config_fingerprint"]})
+            session_id = opened["id"]
+            code, found = await _run_cli(home, "session", "page", "--query", "browser-board")
+            assert code == 0 and [item["id"] for item in found["active"]] == [session_id]
+            assert found["active"][0]["created_by"]["kind"] == "console"
+            code, initial = await _run_cli(home, "session", "observe", session_id)
+            assert code == 0 and initial["session"]["controller"].startswith("developer:")
+            assert "control_token" not in initial["session"] and "data_base64" not in initial["output"]
+
+            marker = "human-input-observed-once"
+            await post(f"sessions/{session_id}/write", {"data": marker, "request_id": "browser-input",
+                "pattern": marker, "timeout": 2})
+            code, observed = await _run_cli(home, "session", "observe", session_id,
+                "--offset", str(initial["output"]["next_offset"]), "--after-event", str(initial["next_event"]))
+            assert code == 0 and marker in observed["output"]["data"]
+            assert [event["request_id"] for event in observed["events"] if event["kind"] == "input"] == ["browser-input"]
+            assert observed["session"]["controller"] == initial["session"]["controller"]
+            code, original = await _run_cli(home, "session", "step-observe", session_id, "browser-input")
+            assert code == 0 and original["written"] is True
+
+            await post(f"sessions/{session_id}/release", {})
+            code, handoff = await _run_cli(home, "session", "observe", session_id,
+                "--offset", str(observed["output"]["next_offset"]), "--after-event", str(observed["next_event"]))
+            assert code == 0 and handoff["session"]["control_state"] == "unclaimed"
+            assert [event["kind"] for event in handoff["events"]] == ["release"]
+            assert marker not in handoff["output"]["data"]
     finally:
         if await client.healthy(client.info()):
             await client.call("server.stop", {})

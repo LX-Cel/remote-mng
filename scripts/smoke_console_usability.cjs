@@ -441,7 +441,7 @@ async function main() {
   await previewDevice();directSent=await saveDevice(simulatorTarget);
   check(!directSent.password && directSent.connection_passwords?.transfer===passwords[2] && !directSent.config.username,'Transfer credentials leaked into Telnet login');
   await (await deviceDetails(simulatorTarget)).getByRole('button', {name: '打开终端',exact:true}).click();await page.locator('#session-open-submit').click();
-  await page.locator('#session-output').filter({hasText:'SIMULATED_DIRECT_ROOT'}).waitFor();
+  await page.locator('#session-terminal .xterm-rows').getByText('SIMULATED_DIRECT_ROOT', {exact:false}).waitFor();
   check(simulatorSessions.size===1 && Buffer.concat(simulatorInput).length===0,'Direct Telnet sent unexpected login or command bytes');
   await navigate('devices');await (await deviceDetails(simulatorTarget)).locator('summary').filter({hasText:'设备维护'}).click();
   await card(simulatorTarget).getByRole('button',{name:'删除设备',exact:true}).click();await page.locator('#change-dialog[open]').waitFor();

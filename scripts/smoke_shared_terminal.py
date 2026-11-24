@@ -1,0 +1,114 @@
+"""A real loopback PTY for browser keystrokes and Agent handoff acceptance."""
+import asyncio
+from contextlib import asynccontextmanager
+
+import asyncssh
+
+
+class SharedShell(asyncssh.SSHServerSession):
+    def __init__(self, received):
+        self.received = received
+        self.channel = None
+        self.typed = ""
+
+    def connection_made(self, channel):
+        self.channel = channel
+
+    def pty_requested(self, term_type, term_size, term_modes):
+        return True
+
+    def shell_requested(self):
+        return True
+
+    def session_started(self):
+        self.channel.write("\x1b[32mREADY\x1b[0m\r\nfixture> ")
+
+    def terminal_size_changed(self, width, height, pixwidth, pixheight):
+        self.channel.write(f"\r\nTTY-SIZE {width}x{height}\r\n")
+
+    def data_received(self, data, datatype):
+        self.received.append(data)
+        if "\x1b[A" in data or "\x1bOA" in data:
+            self.channel.write("\r\nHISTORY-KEY\r\n")
+        if "\t" in data:
+            self.channel.write("\r\nTAB-KEY\r\n")
+        if "\x03" in data:
+            self.channel.write("\r\nINTERRUPTED\r\n")
+        for character in data:
+            if character in ("\r", "\n"):
+                command = self.typed
+                self.typed = ""
+                if command == "screen":
+                    self.channel.write("\x1b[?1049h\x1b[H\x1b[2JFULL-SCREEN")
+                elif command == "quit-screen":
+                    self.channel.write("\x1b[?1049l\r\nNORMAL-SCREEN\r\nfixture> ")
+                elif command:
+                    self.channel.write(f"\r\nRESULT {command}\r\nfixture> ")
+            elif character != "\x03" and character >= " ":
+                self.typed += character
+                self.channel.write(character)
+        if "\t" in data or "\x03" in data or "\x1b" in data:
+            self.typed = ""
+
+    def eof_received(self):
+        self.channel.exit(0)
+        return False
+
+
+@asynccontextmanager
+async def shared_terminal(client, root, executable):
+    received = []
+    telnet_input = bytearray()
+    telnet_peers = set()
+
+    class Server(asyncssh.SSHServer):
+        def begin_auth(self, username):
+            return False
+
+        def session_requested(self):
+            return SharedShell(received)
+
+    async def telnet_shell(reader, writer):
+        telnet_peers.add(writer)
+        try:
+            writer.write(b"TELNET-READY\r\n")
+            await writer.drain()
+            while data := await reader.read(4096):
+                telnet_input.extend(data)
+                if b"human-telnet\r" in telnet_input:
+                    writer.write(b"\r\nRESULT human-telnet\r\n")
+                    await writer.drain()
+                    break
+        finally:
+            writer.close()
+            await writer.wait_closed()
+            telnet_peers.discard(writer)
+
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    async with asyncssh.create_server(Server, "127.0.0.1", 0, server_host_keys=[key], line_editor=False) as server:
+        port = server.get_port()
+        known = root / "shared-terminal-known-hosts"
+        known.write_text(f"[127.0.0.1]:{port} {key.export_public_key().decode()}", encoding="ascii")
+        await client.call("target.put", {"name": "shared-pty", "config": {
+            "host": "127.0.0.1", "port": port, "known_hosts": str(known), "ssh_config": [],
+            "client_keys": [], "username": "fixture"}})
+        telnet = await asyncio.start_server(telnet_shell, "127.0.0.1", 0)
+        await client.call("target.put", {"name": "shared-telnet", "config": {
+            "protocol": "telnet", "host": "127.0.0.1", "port": telnet.sockets[0].getsockname()[1], "shell": "unknown"}})
+        def verify():
+            wire = "".join(received)
+            assert wire.count("human-中文") == 1
+            assert wire.count("human-paste") == 1
+            assert wire.count("human-receipt") == 1
+            assert wire.count("agent-before") == 1
+            assert wire.count("agent-after") == 1
+            assert "\t" in wire and ("\x1b[A" in wire or "\x1bOA" in wire) and "\x03" in wire
+            assert telnet_input.count(b"human-telnet\r") == 1
+
+        try:
+            yield {"RMG_SMOKE_CLI": str(executable)}, verify
+        finally:
+            telnet.close()
+            for writer in tuple(telnet_peers):
+                writer.close()
+            await telnet.wait_closed()

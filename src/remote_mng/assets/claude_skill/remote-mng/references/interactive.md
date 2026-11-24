@@ -2,7 +2,7 @@
 
 设备已配置受管 CTP/TI 测试时，先读 [交互测试任务](testing.md)，使用 `test` 目录与任务接口。不要用本页的原始输入绕过测试参数规则、资源占用或未知任务。下面的流程用于普通交互调试和明确授权的人工接管。
 
-先将 `<SKILL_BASE_DIR>`、`TARGET`、路径和返回值占位符替换成实际值。有明确输出判据的操作优先使用 `session step`，把稳定请求 ID、输入和等待交给工具记录；示例见 [个人任务](tasks.md)。需要单独发送控制字符或读取时继续用 `write/read/wait`，不进入需要真实 TTY 的 `session attach`。
+先将 `<SKILL_BASE_DIR>`、`TARGET`、路径和返回值占位符替换成实际值。有明确输出判据的操作优先使用 `session step`，把稳定请求 ID、输入和等待交给工具记录；示例见 [个人任务](tasks.md)。Agent 使用非交互命令 `observe/step/write/wait`，开发者可在真实终端用 `session attach`。
 
 ## 打开会话与交互配置
 
@@ -37,6 +37,18 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session open TARGET --profile-file
 
 开发者也可在本地控制台的“终端 → 专用前台模板”保存配置。先用 `profile list --json` 或 `profile get PROFILE --json` 读取，再使用 `session open TARGET --profile PROFILE --json`。命名模板和网页使用同一份配置，不重新猜测进入、退出命令。
 
+## 跟踪网页或 Agent 已开的终端
+
+使用与网页相同的管理器和状态目录。没有会话 ID 时用 `session page --query TARGET`，在 `active` 中按设备、创建者和会话编号选定已有终端。发现多个可能匹配的会话时先核对，不为观察而新建连接。
+
+```sh
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session page --query TARGET
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session observe SESSION_ID --offset 0 --after-event 0 --limit 65536
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session observe SESSION_ID --offset NEXT_OFFSET --after-event NEXT_EVENT --wait 15
+```
+
+观察返回 `session`、`output` 和 `events`，可以在他人输入时继续使用。用 `output.next_offset` 和 `next_event` 分别推进字节与事件位置。断线或回执丢失时从最后已读位置继续。输入和控制权事件可帮助核对操作者和交接动作。直接键入的原始键序列不进入事件正文，设备回显从终端输出读取。已发送输入、匹配提示符和业务结果各自需要证据。
+
 ## 写入后只观察本次的新输出
 
 下面的 `INPUT_TEXT` 和 `EXPECTED_TEXT` 来自当前任务；`SESSION_ID`、`CONTROL_TOKEN`、`WRITE_CURSOR` 都是实际返回值。
@@ -48,7 +60,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session wait SESSION_ID "EXPECTED_
 
 `WRITE_CURSOR` 必须取自**刚才那次 write 响应中的 `cursor`**。不要用上一次测试的起点，也不要将 `next_offset` 当成写入前游标，否则可能漏掉快速输出。对 `matched` 和返回的 `data` 做判断，不能只看 CLI 是否返回 0。
 
-`wait` 默认按文本匹配；需要正则时加 `--regex`。单次观察范围为 0–60 秒，更长观察分次进行。若模式可能跨分片，下一次观察保留必要的重叠上下文，但最早边界不能早于本次 write 的游标，以免匹配历史结果。
+`wait` 默认按文本匹配；需要正则时加 `--regex`。如输出含颜色、回车覆盖等控制字符，可给 `wait` 或 `step` 加 `--normalize`，按可见终端文本匹配。原始输出与字节游标仍可读取。单次 `wait` 范围为 0–60 秒，更长观察分次进行。若模式可能跨分片，下一次观察保留必要的重叠上下文，最早边界是本次 write 的游标。
 
 文本匹配区分大小写，不能直接套用 profile 中的正则转义。例如观察字面 shell 提示符可用 `session wait SESSION_ID 'LAB$ ' --offset WRITE_CURSOR --timeout 10`，不要在默认文本模式中写成 `LAB\$`。未匹配时先读返回的 `data` 或增量输出，再修正观察条件；不要因此重发刚才的输入。
 
@@ -58,6 +70,13 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session get SESSION_ID
 ```
 
 普通增量读取使用上一页的 `next_offset`。输出按字节寻址，不能用显示字符数自行计算游标。日志截断时，指出证据缺口。`input_sent` 不代表命令完成；命中提示符、静默或 `matched: false` 不等于业务通过或远端失败。
+
+已提交 `step` 后遇到超时、回执丢失或人工接管，先查询原请求。`step-observe` 使用原请求保存的匹配条件，并从原输入的游标观察新增证据，需要的只有原会话 ID 和请求 ID。如果返回 `subsequent_input`，终端已经收到后续输入，不能把匹配归给旧步骤。旧版或敏感回执没有可用匹配条件时，仍可按原游标只读核对输出。
+
+```sh
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session step-get SESSION_ID REQUEST_ID
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session step-observe SESSION_ID REQUEST_ID --timeout 10
+```
 
 ## 输入文件、秘密与控制键
 
@@ -75,15 +94,15 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session write SESSION_ID --key ctr
 同一会话只有一个写入者。`open` 直接返回控制令牌；已释放的会话可重新领取：
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session claim SESSION_ID --client-id CLIENT_ID --client-name "编译验证" --expected-generation GENERATION --expected-fingerprint FINGERPRINT --request-id OPEN_REQUEST_ID
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session claim SESSION_ID --client-id CLIENT_ID --client-name "编译验证"
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session release SESSION_ID --token CONTROL_TOKEN
 ```
 
 控制权已被持有时，先检查是否发生人工接管。只有任务已经明确要求接管时才使用 `claim --force` 撤销旧令牌，不自动夺回他人的会话。取得新令牌后先读状态与输出，再决定是否继续先前步骤。
 
-本地网页接管时，`session get` 返回 `controller=developer:...`。遇到 `developer_control`、`control_expired` 或 `control_state=developer_hold`，只读该会话的状态和输出，等待开发者在页面明确“归还控制权”。`claim --force` 不能绕过人工保留；不能换会话重放刚才的测试命令。页面关闭、锁定或租约过期均不代表用户同意续跑。归还后重新 claim，读取接管期间的新输出，核对当前 Shell/应用状态，再决定下一步。
+本地网页接管时，`session get` 返回 `controller=developer:...`。遇到 `developer_control`、`control_expired` 或 `control_state=developer_hold`，用 `session observe` 查看该会话的状态、接管期间的输入与输出，等待开发者在页面明确“归还控制权”。`claim --force` 不能绕过人工保留；不能换会话重放刚才的测试命令。页面关闭、锁定或租约过期均不代表用户同意续跑。归还后 claim 同一会话，读取新增证据并核对当前 Shell/应用状态，再决定下一步。
 
-开发者在真实终端可执行 `session attach SESSION_ID --force` 接续同一会话；`Ctrl+]` 脱离本地界面并释放写入权，不向远端发送应用退出命令。Agent 自己继续用非交互 CLI。
+开发者可在 Windows Terminal、PowerShell 控制台或 Linux/WSL 的交互终端运行 `rmg session attach SESSION_ID`。网页仍持有或保留控制时，先在网页明确归还。用户明确要求接管其他 CLI/Agent 的控制权时可用 `--force`。需要先在本机编辑整行再发送时加 `--line-mode`。按 `Ctrl+]` 脱离界面并释放写入权，原会话继续保留。管道与 Agent 使用 `session observe` 查询。
 
 ```sh
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session leave SESSION_ID --token CONTROL_TOKEN

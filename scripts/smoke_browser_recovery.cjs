@@ -79,6 +79,7 @@ async function testLostInput(page, [original, other]) {
   await select(original);
   await page.locator("#session-claim").click();
   await page.locator("#action-dialog[open] #action-confirm").click();
+  await page.locator("#session-draft-mode").click();
   await page.locator("#session-input").fill("receipt-once");
   await page.locator("#session-send").click();
   await page.locator("#session-feedback", {hasText: "结果未确认"}).waitFor();

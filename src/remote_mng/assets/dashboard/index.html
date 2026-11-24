@@ -2,9 +2,11 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8">
+    <meta name="rmg-style-nonce" content="__RMG_STYLE_NONCE__">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>remote-mng · 远程开发控制台</title>
     <link rel="stylesheet" href="/ui/style.css">
+    <link rel="stylesheet" href="/ui/xterm.css">
     <link rel="stylesheet" href="/ui/console-views.css">
     <link rel="stylesheet" href="/ui/workflow-checklist.css">
     <script src="/ui/help.js" defer></script>
@@ -19,6 +21,9 @@
     <script src="/ui/device-groups.js" defer></script>
     <script src="/ui/device-activities.js" defer></script>
     <script src="/ui/settings-draft.js" defer></script>
+    <script src="/ui/xterm.js" defer></script>
+    <script src="/ui/xterm-fit.js" defer></script>
+    <script src="/ui/direct-terminal.js" defer></script>
     <script src="/ui/console.js" defer>
     </script>
     <script src="/ui/testing.js" defer>
@@ -556,13 +561,8 @@
             </section>
           </div>
           <div data-page="sessions" hidden>
-            <section class="panel">
-              <div class="panel-heading">
-                <div>
-                  <h2>打开远程终端</h2>
-
-                </div>
-              </div>
+            <details class="panel" id="session-opening" open>
+              <summary>打开远程终端</summary>
               <form id="session-open-form" class="editor-form">
                 <div class="form-grid">
                   <label>连接设备<select id="session-target" required>
@@ -583,7 +583,7 @@
                 <p id="session-open-error" class="inline-message" role="alert" hidden>
                 </p>
               </form>
-            </section>
+            </details>
             <div class="session-layout">
               <section class="panel">
                 <div class="panel-heading">
@@ -624,7 +624,25 @@
                   </div>
                   <p class="small">关闭连接后，远端进程可能继续运行。</p>
 
-                  <pre id="session-output" class="terminal-output" tabindex="0" aria-label="会话实时输出"></pre>
+                  <div class="terminal-mode" role="group" aria-label="终端输入方式">
+                    <button id="session-direct-mode" type="button" class="quiet" aria-pressed="true">直接输入</button>
+                    <button id="session-draft-mode" type="button" class="quiet" aria-pressed="false">命令草稿</button>
+                  </div>
+                  <div id="session-terminal" data-sensitive aria-label="交互终端"></div>
+                  <span id="session-direct-progress" class="small" hidden>正在发送输入…</span>
+                  <div id="session-direct-loss" hidden><span id="session-direct-loss-count" role="status"></span>
+                    <button id="session-direct-ack" class="quiet" type="button">知道了</button>
+                  </div>
+                  <div id="session-terminal-hint" class="small"><span>Shift+Esc 将焦点移出终端</span>
+                    <label class="checkbox"><input type="checkbox" id="session-screen-reader">读屏优化</label>
+                  </div>
+                  <div id="session-input-recovery" hidden>
+                    <p id="session-direct-feedback" role="status"></p>
+                    <button id="session-direct-query" class="quiet" type="button">查询原输入</button>
+                    <button id="session-direct-dismiss" class="quiet" type="button">结束此次查询</button>
+                  </div>
+                  <pre id="session-output" data-sensitive hidden class="terminal-output" tabindex="0" aria-label="会话文本记录"></pre>
+                  <details id="session-activity-panel"><summary>会话活动</summary><ol id="session-live-activity"></ol></details>
                   <details class="device-more" id="session-tools">
                     <summary>准备设备工具</summary>
                     <div class="actions">
@@ -639,7 +657,7 @@
                     <p class="small" id="prepare-status" role="status"></p>
                     <div id="prepare-result"></div>
                   </details>
-                  <form id="session-input-form">
+                  <form id="session-input-form" hidden>
                     <label for="session-input" class="input-label">输入命令 <span class="keyboard-hint"><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Enter</kbd> 发送</span></label>
                     <textarea id="session-input" rows="3" disabled spellcheck="false" placeholder="接管终端后输入命令">
                     </textarea>
@@ -653,7 +671,7 @@
                       <button id="session-input-forget" type="button" class="quiet" hidden>结束此次查询</button>
                     </div>
                   </form>
-                  <div class="actions terminal-size">
+                  <div id="session-manual-size" class="actions terminal-size" hidden>
                     <label>列<input id="session-cols" type="number" min="1" max="1000" value="100">
                     </label>
                     <label>行<input id="session-rows" type="number" min="1" max="1000" value="30">

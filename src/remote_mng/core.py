@@ -21,10 +21,12 @@ from .config import Config
 from .errors import RemoteError, business_input_not_sent, definite_rejection
 from .redact import Redactor, TransferReceiptRedactor, target_secrets
 from .rpc_dispatch import call_handler, remember_operation
+from .session_collaboration import SessionCollaboration, next_control_change
 from .start_requests import get_start_request, start_intent
 from .session_identity import REQUEST_SOURCE, request_actor, session_source
 from .store import Store
 from .target_lifecycle import checked_binding
+from .terminal_text import normalize_terminal_text
 from . import transports
 
 
@@ -64,6 +66,7 @@ class Session:
         self.token = "rmg_" + secrets.token_urlsafe(32)
         self.lock = asyncio.Lock()
         self.changed = asyncio.Event()
+        self.output_end = None
         self.pump = None
         self.profile = profile or {}
         self.leave_task = None
@@ -96,6 +99,7 @@ class Manager:
     def __init__(self, home=None):
         self.config = Config(home)
         self.store = Store(self.config.home)
+        self.collaboration = SessionCollaboration(self)
         self.sessions: dict[str, Session] = {}
         self.tasks = set()
         self.connection_cleanups = set()
@@ -159,6 +163,10 @@ class Manager:
             self.remote_operation_tasks.pop(identifier, None)
 
     async def dispatch(self, method, params=None):
+        # A read-only browser/agent long poll owns no remote work. In
+        # particular it must neither block an update nor prolong shutdown.
+        if method == "session.observe":
+            return await call_handler(method, self.session_observe, params or {})
         if self.maintenance:
             from .update_shutdown import READ_METHODS
             reading_groups = method == "console.call" and isinstance(params, dict) and params.get("action") == "device_group.list"
@@ -243,6 +251,7 @@ class Manager:
             "session.close": self.session_close, "session.resize": self.session_resize,
             "session.leave": self.session_leave,
             "session.step": self.session_step, "session.step.get": self.session_step_get,
+            "session.step.observe": self.session_step_observe,
             "session.shell.enable": self.session_shell_enable,
             "session.exec": self.session_exec, "session.exec.get": self.session_exec_get,
             "session.prepare": self.session_prepare, "session.prepare.get": self.session_prepare_get,
@@ -489,6 +498,7 @@ class Manager:
         redactor = Redactor(target_secrets(cfg))
         fields = {"command": redactor.clean(command) if command else None,
                   "state_label": spec.get("name", "unclassified"), "config_revision": opening_revision,
+                  "protocol": cfg.get("protocol", "ssh"), "cols": cfg.get("cols", 80), "rows": cfg.get("rows", 24),
                   "created_by": redactor.structured(identity), **opening_binding}
         record = self.new_operation("session", target, **fields, **intent) if intent else None
         self.opening += 1
@@ -526,6 +536,7 @@ class Manager:
         id = record["id"]
         self.store.update(id, state="open")
         session = Session(id, terminal, redactor, profile=spec)
+        session.output_end = self.store.size(id)
         session.controller = controller
         session.controller_source = redactor.structured(identity)
         session.developer_hold = developer
@@ -539,7 +550,7 @@ class Manager:
         self._record_control(session)
         initial = getattr(terminal, "initial_output", "")
         if initial:
-            self.store.append(id, session.redactor.feed(initial))
+            session.output_end = self.store.append(id, session.redactor.feed(initial))
         session.pump = self.launch(self.pump_session(session))
         result = {**self.store.get(id), "control_token": session.token, "cursor": self.store.size(id)}
         try:
@@ -564,7 +575,7 @@ class Manager:
                 session.last_activity_at = time.time()
                 clean = session.redactor.feed(data)
                 if clean:
-                    self.store.append(session.id, clean)
+                    session.output_end = self.store.append(session.id, clean)
                     self.testing.feed(session.id, clean)
                 session.changed.set()
         except asyncio.CancelledError:
@@ -586,12 +597,14 @@ class Manager:
                 close_error = exc
             tail = session.redactor.feed("", final=True)
             if tail:
-                self.store.append(session.id, tail)
+                session.output_end = self.store.append(session.id, tail)
                 self.testing.feed(session.id, tail)
             if self.store.get(session.id)["state"] == "open":
                 existing = self.store.get(session.id).get("disconnect")
                 self.store.update(session.id, state="disconnected", finished_at=time.time(), last_activity_at=session.last_activity_at, disconnect=existing or {
                     "code": "remote_closed", "message": "The remote terminal closed", "at": time.time()})
+                self.collaboration.event(session, "disconnect", outcome=(existing or {}).get("code", "remote_closed"),
+                                         actor={"kind": "system", "name": None, "id": None})
             self.shell_commands.invalidate(session, "connection_lost")
             self.testing.disconnected(session.id)
             if close_error is None:
@@ -658,12 +671,14 @@ class Manager:
                 closed = await session.terminal.close()
             except Exception:
                 self.store.update(session.id, state="close_failed")
+                self.collaboration.event(session, action, outcome="close_failed")
                 raise
             if session.pump and session.pump is not current and not session.pump.done():
                 session.pump.cancel()
                 await asyncio.gather(session.pump, return_exceptions=True)
             self.sessions.pop(session.id, None)
             self.store.update(session.id, state="closed", finished_at=time.time(), last_activity_at=session.last_activity_at)
+            self.collaboration.event(session, action, outcome="closed")
             counts = self.release_session_runtime(session)
             return {"id": session.id, "forced": bool((closed or {}).get("forced")), "runtime_released": counts}
         finally:
@@ -705,7 +720,7 @@ class Manager:
     def _session_view(self, record):
         session = self.sessions.get(record["id"])
         if session:
-            if session.expire_control():
+            if session.expire_control() or (session.developer_hold and not session.token and record.get("control_state") == "owned"):
                 self._record_control(session, "expired")
                 record = self.store.get(record["id"])
             record["last_activity_at"] = session.last_activity_at
@@ -727,13 +742,18 @@ class Manager:
         self.session_get(id)
         return self.store.read(id, offset=offset, limit=limit)
 
-    async def session_write(self, id, data, control_token, newline=False, sensitive=False):
+    async def session_observe(self, id, offset=0, after_event=0, wait=0, limit=65536):
+        return await self.collaboration.observe(id, offset, after_event, wait, limit)
+
+    async def session_write(self, id, data, control_token, newline=False, sensitive=False, raw=False):
         session = self.live_session(id)
         self.validate_session_input(data, newline, sensitive)
+        if not isinstance(raw, bool):
+            raise RemoteError("invalid_params", "raw must be a boolean")
         async with session.lock:
             self.live_session(id)
             session.authorize(control_token)
-            before = await self._session_send(session, data, newline, sensitive)
+            before = await self._session_send(session, data, newline, sensitive, mode="direct" if raw else "write")
         return {"id": id, "written": True, "cursor": before, "next_offset": self.store.size(id),
                 "outcome": "input_sent"}
 
@@ -744,7 +764,7 @@ class Manager:
         if not isinstance(newline, bool) or not isinstance(sensitive, bool):
             raise RemoteError("invalid_input", "newline and sensitive must be booleans")
 
-    async def _session_send(self, session, data, newline, sensitive, shell_owned=False):
+    async def _session_send(self, session, data, newline, sensitive, shell_owned=False, *, mode="write", request_id=None):
         """Send under the session lock; invalidate observations before input."""
         self.testing.guard_session(session.id, "write", developer=session.controller.startswith("developer:")
                                    if isinstance(session.controller, str) else False)
@@ -761,10 +781,28 @@ class Manager:
                           input_generation=record.get("input_generation", 0) + 1,
                           last_input_cursor=before, last_input_source=session.controller,
                           last_activity_at=session.last_activity_at)
-        self._control_event(session, "input", input="[REDACTED]" if sensitive else session.redactor.clean(data),
-                            sensitive=sensitive, newline=newline, cursor=before)
+        # The existing draft/sensitive input audit contract remains intact.
+        # Raw keystrokes can contain invisible input and must never enter it.
+        if mode != "direct":
+            self._control_event(session, "input", input="[REDACTED]" if sensitive else session.redactor.clean(data),
+                                sensitive=sensitive, newline=newline, cursor=before)
+        wire_data = data + ("\n" if newline else "")
+        fields = {"mode": "shell" if shell_owned else mode, "cursor": before}
+        if not (session.controller or "").startswith("developer:"):
+            caller = request_actor()
+            if caller["kind"] in {"agent", "cli"}:
+                fields["actor"] = session.redactor.structured(caller)
+        if not sensitive:
+            fields["byte_length"] = len(wire_data.encode("utf-8"))
+        if request_id is not None:
+            fields["request_id"] = request_id
         with self.remote_activity(record["target"], "session.input", "mutation"):
-            await session.terminal.write(data + ("\n" if newline else ""))
+            try:
+                await session.terminal.write(wire_data)
+            except (Exception, asyncio.CancelledError):
+                self.collaboration.event(session, "input", **fields, next_offset=self.store.size(session.id), outcome="unknown")
+                raise
+        self.collaboration.event(session, "input", **fields, next_offset=self.store.size(session.id), outcome="input_sent")
         return before
 
     async def session_shell_enable(self, id, control_token, confirm_posix=False, timeout=10):
@@ -832,9 +870,11 @@ class Manager:
             raise RemoteError("invalid_pattern", str(exc)) from exc
 
     @session_observer
-    async def session_wait(self, id, pattern, offset=0, timeout=30, regex=False):
+    async def session_wait(self, id, pattern, offset=0, timeout=30, regex=False, normalize=False):
         self.session_get(id)
         compiled = self.compile_session_pattern(pattern, timeout, regex)
+        if not isinstance(normalize, bool):
+            raise RemoteError("invalid_params", "normalize must be a boolean")
         deadline = asyncio.get_running_loop().time() + timeout
         cursor, captured = offset, ""
         discarded = False
@@ -853,7 +893,8 @@ class Manager:
             captured = window[-65536:]
             discarded = discarded or len(captured) < len(window)
             try:
-                match = compiled.search(window, timeout=0.05)
+                candidate = normalize_terminal_text(window) if normalize else window
+                match = compiled.search(candidate, timeout=0.05)
             except TimeoutError as exc:
                 raise RemoteError("pattern_timeout", "Pattern is too expensive to evaluate") from exc
             if chunk["eof"]:
@@ -885,8 +926,36 @@ class Manager:
             raise RemoteError("not_a_session_step", "This record is not a step for the given session")
         return record
 
+    async def session_step_observe(self, id, request_id, timeout=0):
+        """Observe the original delivered step without claiming control or repeating input."""
+        record = self.session_step_get(id, request_id)
+        pattern = record.get("pattern")
+        if type(timeout) not in (int, float) or not 0 <= timeout <= 60:
+            raise RemoteError("invalid_timeout", "Step observation timeout must be 0..60 seconds")
+        if (record["state"] != "unknown" or not record.get("written") or record.get("sensitive")
+                or not pattern or not record.get("can_observe_pattern", "[REDACTED]" not in pattern)):
+            return record
+        generation = record.get("input_generation")
+        if generation is None or self.store.get(id).get("input_generation") != generation:
+            return {**record, "reason": "subsequent_input"}
+        observed = await self.session_wait(id, pattern, offset=record["cursor"], timeout=timeout,
+                                           regex=record["regex"], normalize=record.get("normalize", False))
+        # The read does not hold the input lock. A human can type while it
+        # waits; later input invalidates attribution even if the text matches.
+        current = self.session_step_get(id, request_id)
+        if current["state"] != "unknown":
+            return current
+        if self.store.get(id).get("input_generation") != generation:
+            return {**current, "reason": "subsequent_input"}
+        if observed["matched"]:
+            return self.store.update(current["id"], state="succeeded", phase="matched", observation=observed,
+                                     next_offset=observed["next_offset"], outcome=observed["outcome"],
+                                     reason=None, finished_at=time.time(),
+                                     advice="Output matched; check business success criteria")
+        return {**current, "observation": observed, "next_offset": observed["next_offset"]}
+
     async def session_step(self, id, data, control_token, request_id, pattern,
-                           timeout=30, regex=False, newline=True, sensitive=False):
+                           timeout=30, regex=False, newline=True, sensitive=False, normalize=False):
         """Persist send intent, then serialize one input and its observation.
 
         Retries of an existing request only observe; neither a caller's lost
@@ -895,11 +964,14 @@ class Manager:
         """
         self.validate_session_input(data, newline, sensitive)
         self.compile_session_pattern(pattern, timeout, regex)
+        if not isinstance(normalize, bool):
+            raise RemoteError("invalid_params", "normalize must be a boolean")
         session_record = self.session_get(id)
         operation_id = self.step_record_id(id, request_id)
-        fingerprint = hashlib.sha256(json.dumps(
-            [data, pattern, regex, newline, sensitive], ensure_ascii=False, separators=(",", ":")
-        ).encode()).hexdigest()
+        parameters = [data, pattern, regex, newline, sensitive]
+        if normalize:
+            parameters.append(True)
+        fingerprint = hashlib.sha256(json.dumps(parameters, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
         try:
             record = self.store.get(operation_id)
         except RemoteError as exc:
@@ -929,7 +1001,8 @@ class Manager:
                 "target": session_record["target"], "request_id": request_id,
                 "request_fingerprint": fingerprint, "state": "pending", "phase": "queued",
                 "input": "[REDACTED]" if sensitive else session.redactor.clean(data),
-                "pattern": session.redactor.clean(pattern), "regex": regex, "newline": newline,
+                "pattern": session.redactor.clean(pattern), "regex": regex, "newline": newline, "normalize": normalize,
+                "can_observe_pattern": not sensitive and session.redactor.clean(pattern) == pattern,
                 "sensitive": sensitive, "written": False, "outcome": "not_sent",
                 "advice": "Query this request_id before deciding whether to send different input",
             })
@@ -960,7 +1033,7 @@ class Manager:
                                               input_generation=current.get("input_generation", 0) + 1,
                                               outcome="unknown", started_at=time.time())
                     attempted = True
-                    await self._session_send(session, data, newline, sensitive)
+                    await self._session_send(session, data, newline, sensitive, mode="step", request_id=record["request_id"])
                     record = self.store.update(operation_id, written=True, phase="observing")
                 elif record.get("input_generation") != current.get("input_generation", 0):
                     return self.store.update(operation_id, reason="subsequent_input", outcome="unknown")
@@ -969,8 +1042,9 @@ class Manager:
                 # Re-read from the original cursor on another bounded wait.
                 # This retains partial-pattern context across calls, while
                 # session_wait explicitly discards context across log gaps.
+                observation_options = {"normalize": True} if record.get("normalize") else {}
                 observed = await self.session_wait(session.id, pattern, offset=record["cursor"],
-                                                   timeout=timeout, regex=is_regex)
+                                                   timeout=timeout, regex=is_regex, **observation_options)
                 return self.store.update(operation_id,
                     state="succeeded" if observed["matched"] else "unknown",
                     phase="matched" if observed["matched"] else "unconfirmed",
@@ -1003,11 +1077,16 @@ class Manager:
         self.store.put({"id": uuid.uuid4().hex, "kind": "console_audit", "action": "session." + action,
                         "target": self.store.get(session.id).get("target"), "session_id": session.id,
                         "source": session.controller or "unclaimed", "state": "recorded", **details})
+        if action != "input":
+            outcome = {"claim": "owned", "release": "unclaimed", "expired": "developer_hold",
+                       "abandon": "developer_hold"}.get(action, "requested")
+            self.collaboration.event(session, action, outcome=outcome)
 
-    def _record_control(self, session, action=None):
+    def _record_control(self, session, action=None, *, released=False):
         changed = {}
-        if action or "control_changed_at" not in self.store.get(session.id):
-            changed["control_changed_at"] = time.time()
+        previous = self.store.get(session.id).get("control_changed_at")
+        if action or released or previous is None:
+            changed["control_changed_at"] = next_control_change(previous)
         self.store.update(session.id, controller=session.controller,
                           controller_source=session.controller_source if session.controller else None,
                           control_state="owned" if session.token else
@@ -1016,6 +1095,8 @@ class Manager:
                           profile=session.redactor.structured(session.profile), **changed)
         if action:
             self._control_event(session, action)
+        elif previous is None:
+            self.collaboration.event(session, "claim", outcome="owned")
 
     @staticmethod
     def _validate_controller(controller):
@@ -1098,7 +1179,7 @@ class Manager:
             session.controller = None
             session.control_expires_at = None
             session.developer_hold = not resume
-            self._record_control(session)
+            self._record_control(session, released=True)
         return {"id": id, "released": True, "control_state": "unclaimed" if resume else "developer_hold"}
 
     async def session_close(self, id, control_token):
@@ -1127,6 +1208,8 @@ class Manager:
             result = session.terminal.resize(cols, rows)
             if inspect.isawaitable(result):
                 await result
+            self.store.update(id, cols=cols, rows=rows)
+            self.collaboration.event(session, "resize", cols=cols, rows=rows, outcome="resized")
         return {"id": id, "cols": cols, "rows": rows}
 
     async def session_leave(self, id, control_token):
@@ -1165,7 +1248,7 @@ class Manager:
             # invitation to blindly send the same exit command again.
             self.store.update(id, last_leave={"cursor": cursor,
                               "input_generation": record.get("input_generation", 0) + 1})
-            await self._session_send(session, session.profile["exit"], True, False)
+            await self._session_send(session, session.profile["exit"], True, False, mode="leave")
         result = {"id": id, "written": not repeated,
                   "outcome": "unknown" if repeated else "input_sent", "cursor": cursor}
         state_label = "unknown"
@@ -1178,6 +1261,7 @@ class Manager:
                 state_label = "outer_prompt_matched"
                 result["outcome"] = "outer_prompt_matched"
         self.store.update(id, state_label=state_label)
+        self.collaboration.event(session, "leave", cursor=cursor, next_offset=self.store.size(id), outcome=result["outcome"])
         return result
 
     def jobs(self, target):
@@ -1527,6 +1611,9 @@ class Manager:
         if self.update_shutdown and self.update_shutdown.task and not self.update_shutdown.task.done():
             await asyncio.wait({self.update_shutdown.task}, timeout=32)
         self.closing = True
+        for session in self.sessions.values():
+            session.changed.set()
+        await asyncio.sleep(0)
         await self.workflows.close()
         await self.monitoring.close()
         await self.testing.close()

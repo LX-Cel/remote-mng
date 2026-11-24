@@ -61,9 +61,10 @@ seal 表示本次计划的所有步骤已经提交，不能把失败或未知状
 ```sh
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session step SESSION_ID "TI RUN SMOKE" --token CONTROL_TOKEN --request-id smoke-01 --expect "RESULT PASS" --timeout 20 --task deploy-01 --step-id smoke
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session step-get SESSION_ID smoke-01
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session step-observe SESSION_ID smoke-01 --timeout 10
 ```
 
-request-id 标识会话中的输入，step-id 关联个人任务。step 先记录再发送，默认区分大小写的文本匹配。超时后重复同一 request-id、输入和模式只继续观察，改变 timeout 不会重发；step-get 只读。后续发生其他输入或终端断开时，旧步骤可能保持未知。不要把缺少匹配解释成业务失败。
+`request-id` 标识会话中的输入，`step-id` 关联个人任务。`step` 先记录再发送，默认按区分大小写的文本匹配。`step-get` 查原回执，`step-observe` 按原条件继续观察，两者均无需携带令牌和任务标志。后续发生其他输入或终端断开时，旧步骤可能保持未知。缺少匹配时先核对证据，保留原请求编号。
 
 重复 task 中的 session.open 只返回会话 ID，不保存控制令牌。根据 `control_required/advice` 重新取得写入权；`claim --force` 会撤销当前控制者，需核对是在恢复自己这次工作。已确认退出后直接关闭或释放，不再次发送退出输入。
 

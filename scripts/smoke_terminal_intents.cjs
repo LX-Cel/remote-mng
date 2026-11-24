@@ -22,7 +22,12 @@ async function main() {
     async function open() {
       const receipt = page.waitForResponse(r => new URL(r.url()).pathname === "/ui/api/sessions/open");
       await submit.click();
-      return (await receipt).json();
+      const response = await (await receipt).json();
+      if (response.ok) {
+        await page.waitForFunction(() => !document.querySelector("#session-opening").open);
+        await page.locator("#session-opening > summary").click();
+      }
+      return response;
     }
 
     await device.selectOption("board-a");

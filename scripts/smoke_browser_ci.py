@@ -19,7 +19,7 @@ SCRIPTS = Path(__file__).resolve().parent
 SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_browser_recovery.cjs",
           "smoke_workflows.cjs", "smoke_sessions.cjs", "smoke_terminal_intents.cjs",
           "smoke_file_intents.cjs", "smoke_session_freshness.cjs", "smoke_workflow_feedback.cjs", "smoke_console_layout.cjs",
-          "smoke_device_groups.cjs", "smoke_ssh_recovery.cjs")
+          "smoke_device_groups.cjs", "smoke_ssh_recovery.cjs", "smoke_shared_terminal.cjs")
 
 
 def seed_session_history(home):
@@ -152,6 +152,10 @@ async def run_suite(name, root):
                 sessions.append((await client.call("session.open", {"target": target}))["id"])
             env["RMG_SMOKE_SESSIONS"] = json.dumps(sessions)
             seed_readonly_history(home)
+        if name == "smoke_shared_terminal.cjs":
+            from smoke_shared_terminal import shared_terminal
+            shared_env, verify_shared_input = await fixtures.enter_async_context(shared_terminal(client, root, binary))
+            env.update(shared_env)
         if name == "smoke_ssh_recovery.cjs":
             import asyncssh
 
@@ -238,6 +242,8 @@ async def run_suite(name, root):
             assert deliveries == [marker], "Reading sessions, activity and logs must never resend the command"
         if name == "smoke_terminal_intents.cjs":
             verify_commands()
+        if name == "smoke_shared_terminal.cjs":
+            verify_shared_input()
         if name == "smoke_browser_recovery.cjs" and received.count(b"receipt-once") != 1:
             raise AssertionError("The loopback device must receive the original input exactly once")
     finally:

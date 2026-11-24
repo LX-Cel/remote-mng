@@ -49,8 +49,11 @@ const $=id=>document.getElementById(id);
 const calls=[]; const notices=[];
 let configState={revision:'rev-1',targets:[],profiles:[],operation_templates:[],credentials:[],settings:{},paths:{},diagnostics:{checks:[]}};
 let customApi=null, confirmValue=false;
-async function api(path,method='GET',params={},headers={}) {
- calls.push({path,method,params:structuredClone(params)});
+function observes(path,id){return path.startsWith('sessions/'+id+'/observe?');}
+function observation(session,output={}){return {session,output:{data:'',next_offset:0,eof:true,...output},events:[],next_event:0};}
+async function api(path,method='GET',params={},headers={},keepalive=false,signal) {
+ calls.push({path,method,params:structuredClone(params),...(signal?{signal}:{})});
+ if(path.includes('/observe?')&&new URLSearchParams(path.split('?')[1]).get('wait')==='10')return new Promise(()=>{});
  if(customApi){const custom=customApi(path,method,params,headers);if(custom!==undefined)return custom;}
  if(path==='admin')return structuredClone(configState);
  if(path==='admin/target.save'){
@@ -78,6 +81,9 @@ async function flush(){for(let i=0;i<6;i++)await new Promise(setImmediate);}
 async function expandDevice(card=$('device-list').children[0]){
  const toggle=findText(card,'button',card.dataset.deviceName);
  if(toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
+}
+function loadDirectAdapter(){
+  vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'direct-terminal.js'),'utf8'),context);
 }
 function load(){
   vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'device-groups.js'),'utf8'),context);
@@ -375,10 +381,9 @@ def test_lost_prepare_reply_queries_only_original_session_and_shows_agent_receip
  const storage=new Map();context.sessionStorage={getItem:k=>storage.get(k)||null,
    setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
  customApi=(path,method,params)=>{
-   if(path.startsWith('logs?'))return {data:'',next_offset:0};
-   if(path==='sessions/s1'||path==='sessions/s2')return {id:path.slice(-2),state:'open',control_state:owned?'owned':'agent',
+   if(observes(path,'s1')||observes(path,'s2'))return observation({id:path.split('/')[1],state:'open',control_state:owned?'owned':'agent',
      owned_by_requester:owned,controller:owned?'developer':'agent',shell:{state:'ready'},
-     last_prepare_request_id:path==='sessions/s1'?rid:'agent-rid'};
+     last_prepare_request_id:observes(path,'s1')?rid:'agent-rid'});
    if(path==='sessions/s1/prepare'){rid=params.request_id;throw Error('lost reply');}
    if(path==='sessions/s1/preparations/'+rid||path==='sessions/s2/preparations/agent-rid'){
      const first=path.startsWith('sessions/s1/');
@@ -418,9 +423,8 @@ def test_timed_out_frame_only_resumes_explicitly_with_original_request_for_its_o
      ...(canResume?{resume_action:{method:'session.prepare',params:{id:'timed',request_id:rid,tools:['mdbctl']}}}:{})};
  }
  customApi=(path,method,params)=>{
-   if(path.startsWith('logs?'))return {data:''};
-   if(path===session)return {id:'timed',state:'open',control_state:'owned',control_changed_at:epoch,owned_by_requester:owned,
-     controller:owned?'developer':'agent',shell:{state:rid?'busy':'ready'},last_prepare_request_id:rid};
+   if(observes(path,'timed'))return observation({id:'timed',state:'open',control_state:'owned',control_changed_at:epoch,owned_by_requester:owned,
+     controller:owned?'developer':'agent',shell:{state:rid?'busy':'ready'},last_prepare_request_id:rid});
    if(path===session+'/prepare'){rid=params.request_id;throw Error('lost reply');}
    if(path===session+'/preparations/'+rid)return receipt();
    if(path===session+'/prepare-resume')return {...receipt(),state:'succeeded',current:true};
@@ -957,7 +961,55 @@ def test_navigation_restores_url_and_rejects_leaving_an_unsaved_device():
 
 def test_selecting_linked_terminal_drops_late_previous_session_and_polls_new_one():
     run_node(r"""
-(async()=>{load();await flush();let resolve;customApi=path=>{if(path==='sessions/old')return new Promise(r=>resolve=r);if(path==='sessions/new')return {id:'new',target:'linked-device',state:'open'};if(path.startsWith('logs?'))return {data:'NEW_SESSION_OUTPUT',next_offset:18};};const first=document.emit('rmg:select-session',{id:'old'});await flush();await document.emit('rmg:select-session',{id:'new'});resolve({id:'old',target:'old-device',state:'open'});await first;await flush();assert.equal($('session-title').textContent,'linked-device · 终端');assert.equal($('session-output').textContent,'NEW_SESSION_OUTPUT');assert.equal(calls.filter(c=>c.path==='sessions/new').length,1);})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{
+ load();await flush();let resolve;
+ customApi=path=>{
+   if(observes(path,'old'))return new Promise(r=>resolve=r);
+   if(observes(path,'new'))return observation({id:'new',target:'linked-device',state:'open'},{data:'NEW_SESSION_OUTPUT',next_offset:18});
+ };
+ const first=document.emit('rmg:select-session',{id:'old'});await flush();
+ await document.emit('rmg:select-session',{id:'new'});
+ assert.equal(calls.find(c=>observes(c.path,'old')).signal.aborted,true);
+ assert.equal($('session-title').textContent,'linked-device · 终端');
+ resolve(observation({id:'old',target:'old-device',state:'open'},{data:'STALE'}));await first;await flush();
+ assert.equal($('session-output').textContent,'NEW_SESSION_OUTPUT');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_direct_paste_finishes_before_release_or_mode_change_even_when_page_is_hidden():
+    run_node(r"""
+(async()=>{
+ let term,ack,owned=true;
+ context.window.Terminal=class {
+   constructor(options){term=this;this.options=options;this.textarea=new Element('textarea');}
+   open(){} loadAddon(){} focus(){} attachCustomKeyEventHandler(){} onData(handler){this.type=handler;}
+ };
+ context.window.FitAddon={FitAddon:class{}};
+ context.ResizeObserver=class{observe(){}};
+ loadDirectAdapter();
+ customApi=(path,method,p)=>{
+   if(observes(path,'p'))return observation({id:'p',state:'open',control_changed_at:42,owned_by_requester:owned,protocol:'telnet'});
+   if(path==='sessions/p/input')return new Promise(resolve=>{ack=()=>resolve({id:'p',request_id:p.request_id,written:true});});
+   if(path==='sessions/p/release'){assert.equal(p.expected_control_changed_at,42);owned=false;return {id:'p',released:true,control_state:'unclaimed'};}
+ };
+ load();await flush();await document.emit('rmg:select-session',{id:'p'});
+ term.type('a'.repeat(2048)+'后段');
+ for(const id of ['session-release','session-interrupt','session-close','session-resize','session-draft-mode','session-open-submit'])assert($(id).disabled,id);
+ await $('session-release').click();await $('session-draft-mode').click();
+ assert.equal($('session-direct-mode')['aria-pressed'],'true');
+ const releaseCalls=()=>calls.filter(c=>c.path==='sessions/p/release');
+ const inputs=()=>calls.filter(c=>c.path==='sessions/p/input');
+ assert.equal(releaseCalls().length,0);
+ await new Promise(r=>setTimeout(r,25));assert.equal(inputs().length,1);
+ document.hidden=true;await document.emit('visibilitychange');await $('session-release').click();
+ assert.equal(releaseCalls().length,0);
+ ack();await flush();assert.equal(inputs()[1].params.data,'后段');
+ assert($('session-release').disabled);ack();await flush();
+ document.hidden=false;await document.emit('visibilitychange');await flush();
+ assert(!$('session-release').disabled);await $('session-release').click();await flush();
+ assert.equal(releaseCalls().length,1);assert.equal(inputs().length,2);assert(!owned);
+})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
@@ -969,12 +1021,11 @@ def test_session_open_and_input_receipts_never_resend_new_requests():
  customApi=(path,method,body)=>{
    if(path==='sessions/open'){openLookup='sessions/open/requests/'+body.request_id;throw Error('lost response');}
    if(path===openLookup){assert.equal(method,'GET');if(++seenOpen===1)throw Error('not yet recorded');return {id:'s1'};}
-   if(path==='sessions/s1')return {id:'s1',target:'lab',state:'open',control_state:'owned',owned_by_requester:owned};
-   if(path.startsWith('logs?'))return {data:'',next_offset:0};
+   if(observes(path,'s1'))return observation({id:'s1',target:'lab',state:'open',control_state:'owned',owned_by_requester:owned});
    if(path==='sessions/s1/write'){inputLookup='sessions/s1/steps/'+body.request_id;throw Error('lost response');}
    if(path===inputLookup){assert.equal(method,'GET');assert.equal(Object.keys(body).length,0);return {written:++seenInput>1};}
  };
- load();await flush();$('session-target').value='lab';
+ load();await flush();await document.emit('rmg:navigate','sessions');$('session-target').value='lab';
  await $('session-open-form').fire('submit');await flush();
  await $('session-open-retry').click();await flush();assert.equal($('session-open-retry').hidden,false);
  await $('session-open-retry').click();await flush();assert.equal($('session-open-retry').hidden,true);
@@ -995,13 +1046,13 @@ def test_opening_recovers_and_selects_without_waiting_for_auxiliary_reads():
  configState.targets=['a','b'].map(name=>({name,target_generation:name,target_config_fingerprint:'fp',
    config:{protocol:'ssh',host:name+'.test'}}));
  load();await flush();
+ await document.emit('rmg:navigate','sessions');
  let resolveOpen,rejectOpen,started,finishAdmin;
  dashboard.refreshOverview=()=>new Promise(()=>{});
  customApi=(path,method)=>{
    if(path==='sessions/open')return new Promise((r,j)=>{resolveOpen=r;rejectOpen=j;started();});
    if(path==='admin')return new Promise(r=>{finishAdmin=r;});
-   if(path==='sessions/session-b')return {id:'session-b',target:'b',state:'open'};
-   if(path.startsWith('logs?'))return {data:'',next_offset:0};
+   if(observes(path,'session-b'))return observation({id:'session-b',target:'b',state:'open'});
  };
  const refuse=code=>Object.assign(Error('opening refused'),{code,details:{open_outcome:'not_started'}});
  const opening=async()=>{
@@ -1031,8 +1082,7 @@ def test_pending_input_receipt_survives_session_switch_refresh_and_late_response
  const stored=new Map(); context.sessionStorage={getItem:k=>stored.get(k)||null,setItem:(k,v)=>stored.set(k,v),removeItem:k=>stored.delete(k)};
  let rid,lateWrite,owned=true,seen=0;
  customApi=(path,method,params)=>{
-   if(path==='sessions/s1'||path==='sessions/s2')return {id:path.split('/')[1],target:'lab',state:'open',control_state:'owned',owned_by_requester:owned};
-   if(path.startsWith('logs?'))return {data:'',next_offset:0};
+   if(observes(path,'s1')||observes(path,'s2'))return observation({id:path.split('/')[1],target:'lab',state:'open',control_state:'owned',owned_by_requester:owned});
    if(path==='sessions/s1/write'){rid=params.request_id;return new Promise(resolve=>{lateWrite=resolve;});}
    if(path==='sessions/s1/steps/'+rid){assert.equal(method,'GET');return {session_id:'s1',request_id:rid,written:++seen>1};}
    if(path.endsWith('/release'))return {};
@@ -1081,8 +1131,7 @@ def test_open_receipt_after_page_reload_uses_only_a_read_only_locator():
      assert.notEqual(headers['X-RMG-Controller'],controller);
      assert.equal(method,'GET');++read;return read===1?{request_state:'pending',outcome:'unknown'}:{id:'s1',request_id:rid};
    }
-   if(path==='sessions/s1')return {id:'s1',target:'lab',state:'open',control_state:'developer_hold'};
-   if(path.startsWith('logs?'))return {data:'',next_offset:0};
+   if(observes(path,'s1'))return observation({id:'s1',target:'lab',state:'open',control_state:'developer_hold'});
  };
  load();await flush();$('session-target').value='lab';$('session-command').value='PRIVATE_INITIAL_COMMAND';
  await $('session-open-form').fire('submit');await flush();assert(rid);
@@ -1152,8 +1201,7 @@ def test_terminal_confirmation_cannot_follow_a_changed_session_or_controller():
 (async()=>{
  let accept,controller='agent';dashboard.confirm=()=>new Promise(resolve=>{accept=resolve;});
  customApi=(path)=>{
-  if(path==='sessions/first'||path==='sessions/second')return {id:path.split('/')[1],target:'lab',state:'open',controller,control_state:'owned',owned_by_requester:controller==='self'};
-  if(path.startsWith('logs?'))return {data:'',next_offset:0};
+  if(observes(path,'first')||observes(path,'second'))return observation({id:path.split('/')[1],target:'lab',state:'open',controller,control_state:'owned',owned_by_requester:controller==='self'});
   if(path.endsWith('/release')||path.endsWith('/claim')||path.endsWith('/close'))return {};
  };
  load();await flush();await document.emit('rmg:select-session',{id:'first'});
@@ -1264,7 +1312,7 @@ def test_session_list_uses_full_active_query_and_exposes_source_and_disconnect_r
 const records=[{id:'s1',target:'lab',state:'open',state_label:'unclassified',controller:'agent',control_state:'owned',controller_source:{kind:'agent',id:'agent-b',name:'调试'},created_by:{kind:'agent',id:'agent-a',name:'构建验证'}},
  {id:'s2',target:'lab',state:'disconnected',state_label:'unknown',disconnect:{code:'update_shutdown',at:1700000000,update_id:'update-1'}}];
 customApi=path=>{if(path.startsWith('sessions?'))return {active:[records[0]],history:[records[1]],active_total:1,history_total:101,matched_active:1,matched_history:101,offset:0,limit:25,next_offset:25};
- if(path.startsWith('sessions/'))return records.find(record=>path.endsWith(record.id));if(path.startsWith('logs?'))return {data:'',next_offset:0};};
+ if(path.includes('/observe?'))return observation(records.find(record=>observes(path,record.id)));};
 (async()=>{load();await flush();await document.emit('rmg:navigate','sessions');await flush();
  await document.emit('rmg:overview',{sessions:[records[1]],targets:[]});await flush();
  const list=textTree($('session-list'));assert(list.includes('已连接'));assert(list.includes('控制 · 调试'));assert(!list.includes('创建 · 构建验证'));assert(!list.includes('终端环境未识别'));

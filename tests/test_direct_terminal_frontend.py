@@ -1,0 +1,119 @@
+"""Exercise browser direct-input ordering and receipt recovery without a transport."""
+import json
+from pathlib import Path
+import shutil
+
+import pytest
+
+from frontend_scenario import run_scenario
+
+
+NODE = shutil.which("node")
+SCRIPT = Path(__file__).parents[1] / "src/remote_mng/assets/dashboard/direct-terminal.js"
+pytestmark = pytest.mark.skipif(not NODE, reason="Node is required for browser input checks")
+
+HARNESS = r"""
+const assert = require('node:assert/strict');
+const source = require('node:fs').readFileSync(SCRIPT_PATH,'utf8');
+const storage=new Map(), calls=[], screens=[], notices=[];
+const sessionStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+class Field {
+  constructor(){this.handlers={};this.clientWidth=560;}
+  setAttribute(k,v){this[k]=v;}
+  addEventListener(k,fn){this.handlers[k]=fn;}
+  focus(){this.focused=true;}
+  click(){return this.handlers.click();}
+}
+class Terminal {
+  constructor(options){this.options=options;this.textarea=new Field();screens.push(this);}
+  open(){} dispose(){} focus(){} loadAddon(){} attachCustomKeyEventHandler(fn){this.handleKey=fn;}
+  onData(fn){this.input=fn;} resize(cols,rows){this.cols=cols;this.rows=rows;}
+}
+const window={Terminal,FitAddon:{FitAddon:class{proposeDimensions(){return {cols:100,rows:32};}}}};
+const timers=new Map();
+let timerId=0,rid=0,adapter,fields;
+let ctx={id:'a',lease:100,visible:true,owns:true,protocol:'telnet',cols:80,rows:24};
+let response=async(path,params)=>({id:ctx.id,request_id:params.request_id,written:true});
+const field=id=>fields[id]||=(new Field());
+const realm={window,sessionStorage,TextEncoder,ResizeObserver:class{observe(){} disconnect(){}},
+ setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId;},clearTimeout:id=>timers.delete(id)};
+require('node:vm').runInNewContext(source,realm);
+function open() {
+ fields={};
+ adapter=window.rmgDirectTerminal({field,context:()=>ctx,identifier:()=>String(++rid),
+   api:async(path,params)=>{calls.push({path,params});return response(path,params);},
+   feedback:message=>notices.push(message),refresh(){},confirm:async()=>true,stateChanged:()=>adapter.render()});
+ adapter.reset(ctx.id);adapter.render();
+}
+function tick(ms){for(const [id,timer] of [...timers])if(timer.ms===ms){timers.delete(id);timer.fn();}}
+async function flush(){for(let i=0;i<4;i++)await new Promise(setImmediate);}
+"""
+
+
+def run_node(scenario):
+    run_scenario(NODE, HARNESS.replace("SCRIPT_PATH", json.dumps(str(SCRIPT))) + scenario)
+
+
+def test_only_current_writer_sends_ordered_frames_and_interrupting_a_batch_allows_new_input():
+    run_node(r"""
+(async()=>{
+ open();const term=screens.at(-1);
+ term.input('未发送');
+ ctx.lease++;adapter.render();
+ assert.equal(field('session-direct-loss-count').textContent,'9 字节输入未发送，已从暂存队列移除。');
+ const text='a'.repeat(2047)+'😀中文\t\r';
+ let sent;
+ response=async(path,params)=>new Promise(resolve=>{sent=()=>resolve({id:'a',request_id:params.request_id,written:true});});
+ term.input(text);field('session-draft-mode').click();assert.equal(adapter.mode(),'direct');
+ tick(12);await flush();
+ assert.equal(calls.length,1);assert.equal(calls[0].params.data,'a'.repeat(2047));
+ term.input('\x03');tick(12);await flush();assert.equal(calls.length,1);
+ ctx.visible=false;adapter.render();term.input('hidden');sent();await flush();
+ assert.equal(calls[1].params.data,'😀中文\t\r\x03');
+ assert.equal(calls[1].params.expected_control_changed_at,101);
+ assert.notEqual(calls[0].params.request_id,calls[1].params.request_id);
+ sent();await flush();assert(!adapter.pending('a'));ctx.visible=true;adapter.render();
+ field('session-draft-mode').click();assert.equal(adapter.mode(),'draft');
+ field('session-direct-mode').click();
+ ctx.owns=false;adapter.render();term.input('observer');tick(12);
+ assert.equal(term.options.disableStdin,true);assert.equal(calls.length,2);
+})()
+""")
+
+
+def test_dropped_input_receipt_survives_reload_without_replaying_typed_or_buffered_keys():
+    run_node(r"""
+(async()=>{
+ open();const term=screens.at(-1);let lose;
+ response=()=>new Promise((resolve,reject)=>{lose=()=>reject(Error('dropped'));});
+ term.input('private-contents');tick(12);await flush();term.input('more-private');
+ lose();await flush();const original=calls[0].params.request_id;
+ assert(screens.at(-1).options.disableStdin);assert(!field('session-input-recovery').hidden);
+ assert(field('session-direct-loss-count').textContent.startsWith('12 '));
+ assert(!JSON.stringify([...storage]).includes('private'));
+ open();assert(field('session-direct-loss-count').textContent.startsWith('12 '));
+ screens.at(-1).input('no-replay');tick(12);assert.equal(calls.length,1);
+ response=async()=>({id:'other',request_id:original,written:true});
+ await field('session-direct-query').click();assert(adapter.pending('a'));
+ response=async()=>({id:'a',request_id:original,written:true});
+ await field('session-direct-query').click();assert(!adapter.pending('a'));
+ assert.deepEqual(calls.map(x=>x.path),['sessions/a/input','sessions/a/inputs/'+original,'sessions/a/inputs/'+original]);
+ assert(calls.slice(1).every(call=>call.params===undefined));
+})()
+""")
+
+
+def test_resize_updates_remote_ssh_only_for_the_selected_writer_and_local_size_for_observers():
+    run_node(r"""
+(async()=>{
+ ctx.protocol='ssh';ctx.owns=false;open();
+ const term=screens.at(-1);
+ tick(80);assert.equal(term.cols,80);assert.equal(calls.length,0);
+ ctx.cols=120;ctx.rows=30;adapter.render();tick(80);assert.equal(term.cols,120);
+ ctx.owns=true;adapter.render();tick(80);await flush();
+ assert.equal(calls[0].path,'sessions/a/resize');assert.deepEqual({...calls[0].params},{cols:100,rows:32,expected_control_changed_at:100});
+ adapter.scheduleFit();tick(80);assert.equal(calls.length,1);
+ ctx.protocol='telnet';adapter.scheduleFit();tick(80);
+ assert.equal(term.cols,120);assert.equal(term.rows,30);assert.equal(calls.length,1);
+})()
+""")

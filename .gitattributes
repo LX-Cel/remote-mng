@@ -6,3 +6,4 @@
 *.toml text eol=lf
 uv.lock text eol=lf
 *.yml text eol=lf
+src/remote_mng/assets/dashboard/xterm* text eol=lf

@@ -351,12 +351,67 @@ def install_console_api(app, manager):
             raise RemoteError("invalid_params", "Session details do not accept query parameters")
         return response(await _resolve(manager.session_get(_name(request.match_info["id"], task=True))))
 
+    async def observe(request):
+        if set(request.query) - {"offset", "after_event", "wait", "limit"}:
+            raise RemoteError("invalid_params", "Unsupported observation parameter")
+        id = _name(request.match_info["id"], task=True)
+        try:
+            wait = float(request.query.get("wait", "0"))
+        except ValueError:
+            raise RemoteError("invalid_timeout", "Use 0..20 seconds for the observation wait") from None
+        observation = manager.session_observe(id, offset=_number(request.query, "offset", 0, 0, 2**53 - 1),
+            after_event=_number(request.query, "after_event", 0, 0, 2**53 - 1), wait=wait,
+            limit=_number(request.query, "limit", 65536, 1, 262144))
+        if wait > 0:
+            # aiohttp keeps ordinary request handlers alive on disconnect so a
+            # lost mutation response cannot cancel its work. Only this read
+            # should stop when the browser aborts a previous observation.
+            task = asyncio.create_task(observation)
+            try:
+                while not task.done():
+                    transport = request.transport
+                    if transport is None or transport.is_closing():
+                        raise asyncio.CancelledError
+                    await asyncio.wait({task}, timeout=0.25)
+                value = task.result()
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+        else:
+            value = await observation
+        tab = request.headers.get("X-RMG-Controller")
+        owner = owners.get(id)
+        session = manager.sessions.get(id)
+        value["session"]["owned_by_requester"] = bool(owner and owner[0] == tab and session and session.token == owner[1])
+        return response(value)
+
+    async def direct_input(request):
+        id = _name(request.match_info["id"], task=True)
+        if request.query:
+            raise RemoteError("invalid_params", "Direct terminal input does not accept query parameters")
+        if request.method == "GET":
+            return response(manager.collaboration.input_receipt(id, _name(request.match_info["request_id"], task=True)))
+        identity = controller(request)
+        params = await _body(request, {"request_id", "data", "expected_control_changed_at"})
+        request_id = _name(params.get("request_id"), task=True)
+        owner = owners.get(id)
+        if not owner or owner[0] != identity:
+            raise RemoteError("control_required", "This tab must claim the terminal before typing", {"business_input": "not_sent"})
+        try:
+            value = await manager.collaboration.direct_input(id, owner[1], request_id, params.get("data"),
+                                                            params.get("expected_control_changed_at"))
+        except RemoteError as exc:
+            # Dispatch uncertainty is a durable receipt, never a preflight rejection.
+            raise RemoteError(exc.code, exc.message, {"business_input": "not_sent", **exc.details}) from exc
+        return response(value)
+
     async def claim(id, identity, force):
         result = await manager.session_claim(id, force=force, controller="developer:" + identity, lease_seconds=30)
         token = result.get("control_token")
         if not isinstance(token, str) or not token:
             raise RemoteError("control_required", "The manager did not grant a control lease")
-        owners[id] = (identity, token)
+        owners[id] = (identity, token, result.get("control_changed_at"))
         return result
 
     def open_request_key(identity, request_id):
@@ -463,7 +518,7 @@ def install_console_api(app, manager):
                             if exc.code not in {"control_required", "control_expired", "session_disconnected"}:
                                 raise
                         else:
-                            owners[id] = (identity, token)
+                            owners[id] = (identity, token, opened.get("control_changed_at"))
                     return manager.store.put({**record, "state": "succeeded", "session_id": id,
                                               "outcome": "session_opened"})
                 except RemoteError as exc:
@@ -500,7 +555,8 @@ def install_console_api(app, manager):
             "write": {"data", "request_id", "pattern", "timeout", "regex", "newline", "sensitive"},
             "interrupt": {"request_id"}, "leave": set(), "close": set(), "resize": {"cols", "rows"},
         }
-        params = await _body(request, fields[action])
+        allowed = fields[action] if action == "claim" else fields[action] | {"expected_control_changed_at"}
+        params = await _body(request, allowed)
         params["id"] = id
         if action == "claim":
             if not isinstance(params.get("force", False), bool):
@@ -510,7 +566,16 @@ def install_console_api(app, manager):
             return response(value)
         owner = owners.get(id)
         if not owner or owner[0] != identity:
-            raise RemoteError("control_required", "This tab must claim the session before controlling it")
+            raise RemoteError("control_required", "This tab must claim the session before controlling it",
+                              {"business_input": "not_sent"})
+        if "expected_control_changed_at" in params:
+            expected = params.pop("expected_control_changed_at")
+            if type(expected) not in (int, float) or expected != owner[2]:
+                raise RemoteError("control_changed", "Control changed before this action; refresh terminal ownership",
+                                  {"business_input": "not_sent"})
+        # Bind the epoch and token together before yielding. Reacquiring
+        # even in the same tab revokes this captured token; the core checks
+        # it under the session lock before sending input/changing control.
         token = owner[1]
         # The authoritative core lease detects takeover and expiry even
         # when this browser's server-side entry has not yet been removed.
@@ -539,7 +604,8 @@ def install_console_api(app, manager):
                 if not isinstance(params.get("abandon", False), bool):
                     raise RemoteError("invalid_params", "abandon must be a boolean")
                 value = await manager.session_release(id, token, resume=not params.get("abandon", False))
-                owners.pop(id, None)
+                if owners.get(id) == owner:
+                    owners.pop(id, None)
                 return value
             if action == "write":
                 request_id = _name(params.get("request_id"), task=True)
@@ -586,7 +652,7 @@ def install_console_api(app, manager):
                     raise RemoteError("invalid_params", "Terminal dimensions must be integers")
                 return await manager.session_resize(id, token, params["cols"], params["rows"])
             value = await getattr(manager, "session_" + action)(id, token)
-            if action == "close":
+            if action == "close" and owners.get(id) == owner:
                 owners.pop(id, None)
             return value
 
@@ -623,6 +689,9 @@ def install_console_api(app, manager):
     app.router.add_get("/ui/api/sessions", session_page)
     app.router.add_get("/ui/api/activities", activities)
     app.router.add_get("/ui/api/sessions/{id}", session_get)
+    app.router.add_get("/ui/api/sessions/{id}/observe", observe)
+    app.router.add_get("/ui/api/sessions/{id}/inputs/{request_id}", direct_input)
+    app.router.add_post("/ui/api/sessions/{id}/input", direct_input)
     app.router.add_get("/ui/api/sessions/open/requests/{request_id}", open_receipt)
     app.router.add_get("/ui/api/sessions/open/receipts/{locator}", open_receipt)
     app.router.add_get("/ui/api/sessions/{id}/steps/{request_id}", input_receipt)

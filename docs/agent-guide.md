@@ -70,7 +70,7 @@ rmg task get trial-001 --refresh --json
 | --- | --- | --- |
 | 命令/传输 | `id` | `operation get`、`operation logs` |
 | 远端长作业 | `target` + `job_id` | `job status`、`job logs` |
-| 普通终端 | session `id` | `session get`、`session read` |
+| 普通终端 | session `id` | `session observe`、`session get` |
 | 会话内工具准备 | session `id` + `request_id` | `session prepare-get`，读取 `current` 和逐工具结果 |
 | 一次交互输入 | session `id` + `request_id` | `session step-get`，必要时原请求继续观察 |
 | 整体任务 | task `id` | `task get`；需要远端新证据时加 `--refresh` |
@@ -87,13 +87,23 @@ rmg task get trial-001 --refresh --json
 
 CLI 返回 JSON 时同时检查退出码和内容。`0` 可能仅表示异步提交成功；`1` 表示错误、失败或取消；`2` 用于未知结果或参数错误；`124` 是本地等待超时；`130` 是本地中断。结构化错误包含 code、message、details。任何等待退出都不能代替远端状态查询。
 
-## 4. 交互使用 session step
+## 4. 观察与接续交互终端
+
+从控制台复制完整会话编号，或在同一管理器用 `rmg --json session page --query DEVICE` 查找。用上次成功读取的两个游标接续，首次都设为 0。
+
+```sh
+rmg --json session observe SESSION_ID --offset OUTPUT_CURSOR --after-event EVENT_CURSOR --wait 10 --limit 8192
+```
+
+人持有输入权时，Agent 仍可读取新增输出、活动和控制者。每轮成功读取后保存 `output.next_offset` 和 `next_event`。人工显式归还后，用 `rmg --json --client-id CLIENT_ID session claim SESSION_ID` 领取新令牌。继续沿用已读游标，领取回执中的 `cursor` 指向当时的输出末尾，会跳过人工期间的内容。结合活动作者、时间和输出核对操作。
+
+如某次输入已发送但结果待确认，可以继续观察原请求。
 
 ```sh
 rmg task create trial-002 --title "检查交互前台" --target lab --json
 rmg session open lab --profile-file ./console-profile.json --task trial-002 --step-id open --json
 rmg session step SESSION_ID "TI VERSION" --request-id version-001 --expect "VERSION=" --timeout 10 --token CONTROL_TOKEN --task trial-002 --step-id version --json
-rmg session step-get SESSION_ID version-001 --json
+rmg session step-observe SESSION_ID version-001 --timeout 10 --json
 rmg session read SESSION_ID --offset NEXT_OFFSET --json
 ```
 

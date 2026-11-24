@@ -1,5 +1,6 @@
 """The browser can observe state, but cannot become a general RPC client."""
 import base64
+import re
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -352,7 +353,8 @@ async def test_unregistered_operations_and_files_unavailable(dashboard, path):
 
 async def test_static_is_not_secret_bearing_and_has_browser_boundaries(dashboard):
     client, _ = dashboard
-    for path in ("/ui/", "/ui/index.html", "/ui/app.js", "/ui/help.js", "/ui/console.js", "/ui/terminal-text.js", "/ui/style.css", "/ui/console-views.css"):
+    for path in ("/ui/", "/ui/index.html", "/ui/app.js", "/ui/help.js", "/ui/console.js", "/ui/terminal-text.js",
+                 "/ui/style.css", "/ui/console-views.css", "/ui/direct-terminal.js"):
         response = await client.get(path)
         assert response.status == 200
         assert response.headers["X-Content-Type-Options"] == "nosniff"
@@ -366,6 +368,27 @@ async def test_static_is_not_secret_bearing_and_has_browser_boundaries(dashboard
     assert "sessionStorage" in script and "replaceState" in script
     assert "dangerously" not in script
     assert (await client.get("/elsewhere", headers={"Host": "outside.example"})).status == 200
+
+
+async def test_xterm_is_local_and_only_generated_styles_use_a_nonce(dashboard):
+    client, _ = dashboard
+    nonces = []
+    for path in ("/ui/", "/ui/index.html"):
+        response = await client.get(path)
+        text = await response.text()
+        nonce = re.search('<meta name="rmg-style-nonce" content="([A-Za-z0-9_-]+)">', text)[1]
+        headers = response.headers["Content-Security-Policy"]
+        assert f"style-src 'self' 'nonce-{nonce}';" in headers
+        assert "script-src 'self';" in headers and "unsafe-inline" not in headers
+        assert UI_TOKEN not in text and RPC_TOKEN not in text
+        nonces.append(nonce)
+    assert nonces[0] != nonces[1]
+    for path, mime in (("xterm.js", "application/javascript"), ("xterm-fit.js", "application/javascript"),
+                       ("xterm.css", "text/css")):
+        response = await client.get("/ui/" + path)
+        assert response.status == 200 and response.content_type == mime
+        content = await response.text()
+        assert UI_TOKEN not in content and RPC_TOKEN not in content
 
 
 async def test_internal_errors_do_not_return_exception_credentials(dashboard):

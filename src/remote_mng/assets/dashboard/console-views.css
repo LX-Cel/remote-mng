@@ -100,6 +100,19 @@
 #session-view .panel-heading { align-items: flex-start; }
 #session-disconnect:not(:empty) { color: var(--amber); }
 #session-output { margin-block: 16px; border-radius: 8px; }
+.terminal-mode { display: flex; gap: 4px; margin-block: 12px 8px; }
+.terminal-mode [aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: white; }
+#session-opening > summary { cursor: pointer; font-size: 1.05rem; font-weight: 650; }
+#session-opening[open] > summary { margin-bottom: .75rem; }
+#session-terminal { background: #101a29; border: 1px solid #27394e; border-radius: 8px; padding: 8px; height: clamp(220px, 48vh, 600px); min-width: 0; overflow: auto; }
+#session-terminal .xterm { height: 100%; }
+#session-terminal:focus-within { outline: 2px solid var(--blue); outline-offset: 2px; }
+#session-terminal-hint { display: flex; align-items: center; gap: 1rem; margin: 4px 0 12px; }
+#session-activity-panel { margin-block: 12px; }
+#session-live-activity { max-height: 12rem; overflow-y: auto; padding-inline-start: 24px; font-size: 13px; }
+#session-live-activity li { overflow-wrap: anywhere; }
+#session-live-activity pre { white-space: pre-wrap; max-height: 8rem; overflow: auto; }
+#session-input-recovery { margin-block: 8px; }
 #session-view kbd {
   padding: 0 4px;
   border: 1px solid var(--edge);

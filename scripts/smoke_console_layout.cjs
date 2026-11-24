@@ -88,6 +88,8 @@ async function main() {
     const confirmation = page.locator("#action-confirm");
     if (await confirmation.isVisible()) await confirmation.click();
     await page.waitForFunction(() => !document.querySelector("#session-send").disabled);
+    await page.locator("#session-draft-mode").click();
+    await page.locator("#session-opening > summary").click();
     for (const id of ["session-open-submit", "session-input", "session-send"]) {
       const control = page.locator("#" + id);
       await control.scrollIntoViewIfNeeded();

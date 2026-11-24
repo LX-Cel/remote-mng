@@ -10,6 +10,7 @@ import json
 import os
 import platform
 import re
+import secrets
 from importlib.resources import files
 
 from aiohttp import web
@@ -118,6 +119,10 @@ def install_dashboard(app, manager, ui_token, status_provider):
                     raise web.HTTPUnauthorized(text="Open the dashboard using rmg ui")
             counted = request.path.startswith("/ui/api/") and not (
                 request.path == "/ui/api/update" or request.path.startswith("/ui/api/update/"))
+            # A browser can keep an idle, bounded session observation pending.
+            # It is eligible during maintenance and must not postpone shutdown.
+            counted &= not (request.method == "GET" and request.path.startswith("/ui/api/sessions/")
+                            and request.path.endswith("/observe"))
             observing = request.method == "GET" and (request.path in {
                 "/ui/api/overview", "/ui/api/admin", "/ui/api/sessions", "/ui/api/logs", "/ui/api/activities"}
                 or request.path.startswith("/ui/api/sessions/"))
@@ -150,7 +155,8 @@ def install_dashboard(app, manager, ui_token, status_provider):
             response = web.json_response({"ok": False, "error": {
                 "code": "internal_error", "message": "Unable to read dashboard state; check the local manager",
             }}, status=500)
-        response.headers.update(_HEADERS)
+        for header, value in _HEADERS.items():
+            response.headers.setdefault(header, value)
         return response
 
     app.middlewares.append(boundary)
@@ -159,18 +165,25 @@ def install_dashboard(app, manager, ui_token, status_provider):
         return web.json_response({"ok": True, "result": _public(value)})
 
     assets = {name: "application/javascript" for name in (
-        "app.js", "help.js", "settings-draft.js", "console.js", "terminal-text.js", "testing.js", "workflows.js",
+        "app.js", "help.js", "settings-draft.js", "console.js", "terminal-text.js", "xterm.js", "xterm-fit.js", "direct-terminal.js", "testing.js", "workflows.js",
         "workflow-editor.js", "workflow-log.js", "workflow-places.js", "workflow-editor-checklist.js", "files.js", "monitor.js", "environment.js",
         "inspections.js", "device-list.js", "device-groups.js", "device-activities.js",
     )}
-    assets.update({"index.html": "text/html", "style.css": "text/css", "console-views.css": "text/css", "workflow-checklist.css": "text/css"})
+    assets.update({"index.html": "text/html", "style.css": "text/css", "xterm.css": "text/css", "console-views.css": "text/css", "workflow-checklist.css": "text/css"})
 
     async def static(request):
         name = request.match_info.get("asset", "index.html")
         if name not in assets:
             raise web.HTTPNotFound()
         content = files("remote_mng").joinpath("assets", "dashboard", name).read_bytes()
-        return web.Response(body=content, content_type=assets[name], charset="utf-8")
+        headers = {}
+        if name == "index.html":
+            # xterm's isolated render surface generates geometry styles at runtime.
+            nonce = secrets.token_urlsafe(24)
+            content = content.replace(b"__RMG_STYLE_NONCE__", nonce.encode("ascii"))
+            headers["Content-Security-Policy"] = _HEADERS["Content-Security-Policy"].replace(
+                "style-src 'self';", f"style-src 'self' 'nonce-{nonce}';")
+        return web.Response(body=content, content_type=assets[name], charset="utf-8", headers=headers)
 
     async def workflow_authoring(request):
         system = platform.system()

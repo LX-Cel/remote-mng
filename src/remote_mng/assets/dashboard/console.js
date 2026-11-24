@@ -61,7 +61,8 @@
   let sessionRecord = null;
   let sessionOffset = 0;
   let sessionBusy = false;
-  let sessionPollBusy = false;
+  let observation = null, observeTimer, eventOffset = 0;
+  let loadedPrepareRequest = null;
   let sessionPage = null;
   let sessionHistoryOffset = 0;
   const sessionListInterval = 3000, sessionListTimeout = 5000;
@@ -72,7 +73,7 @@
   let prepareViewRevision = 0;
   let prepareReportSignature = "";
   let prepareReport = null;
-  let heartbeatBusy = false;
+  let heartbeat = null;
   let pendingOpen = null;
   let terminalTarget = null;
   let terminalNeedsSelection = false;
@@ -93,6 +94,7 @@
     if (activeSession) $("session-controls").open = true;
   }
   showSessionSelection();
+  $("session-opening").open = !activeSession || Boolean(pendingOpen);
   function saveReceipts() {
     try {
       if (pendingInputs.size || pendingOpen || activeSession) {
@@ -319,8 +321,12 @@
       document.dispatchEvent(before); if (before.defaultPrevented || (await Promise.all(before.detail.confirmations)).some((allowed) => !allowed)) return false;
       if (navigation !== navigationGeneration || currentView !== from) return false;
     }
-    if (currentView === "sessions" && view !== "sessions") abandonSession();
+    if (currentView === "sessions" && view !== "sessions") stopObservation();
     currentView = view;
+    if (changed && activeSession) {
+      renderSession();
+      if (view === "sessions") { pollSession(); directTerminal?.scheduleFit(); }
+    }
     for (const page of document.querySelectorAll("[data-page]")) page.hidden = page.dataset.page !== view;
     for (const tab of document.querySelectorAll("[data-view]")) {
       if (tab.dataset.view === view) tab.setAttribute("aria-current", "page");
@@ -367,7 +373,6 @@
         if (changed) refreshAdmin();
       }
     }
-    if (activeSession && currentView === "sessions") pollSession();
   });
   document.addEventListener("rmg:overview-unavailable", () => {
     overviewAvailable = false;
@@ -380,7 +385,12 @@
     if (!await navigate("files")) return;
     document.dispatchEvent(new CustomEvent("rmg:files-select", {detail: event.detail}));
   });
-  document.addEventListener("rmg:select-session", async (event) => { if (!event.detail?.id || !await navigate("sessions")) return; await refreshAdmin(); await selectSession(event.detail.id); $("session-output").focus(); });
+  document.addEventListener("rmg:select-session", async (event) => {
+    const id = event.detail?.id;
+    if (!id || !await navigate("sessions")) return;
+    await selectSession(id);
+    if (id === activeSession && currentView === "sessions") directTerminal?.focus();
+  });
   document.addEventListener("rmg:manage-profiles", async () => { if (!await navigate("sessions")) return; await refreshAdmin(); const section = $("profile-list").closest?.("details"); if (section) section.open = true; $("profile-list").scrollIntoView({block: "center"}); $("add-profile").focus(); });
   window.addEventListener("popstate", async () => {
     const requested = new URL(window.location.href).searchParams.get("view");
@@ -1269,6 +1279,7 @@
   async function prepareTerminal(subject) {
     const expected = typeof subject === "string" ? deviceByName(subject) : subject;
     if (!await navigate("sessions")) return;
+    $("session-opening").open = true;
     const navigation = navigationGeneration;
     if (!await refreshAdmin() || navigation !== navigationGeneration) return;
     const current = deviceByName(typeof subject === "string" ? subject : expected?.name);
@@ -2202,14 +2213,27 @@
     return () => generation === configGeneration && navigation === navigationGeneration && currentView === "settings" && dashboard.hasToken();
   }
 
-  async function sessionApi(path, body, keepalive = false) {
-    return dashboard.api(path, body === undefined ? "GET" : "POST", body || {}, {"X-RMG-Controller": controllerId}, keepalive);
+  async function sessionApi(path, body, keepalive = false, signal) {
+    return dashboard.api(path, body === undefined ? "GET" : "POST", body || {}, {"X-RMG-Controller": controllerId}, keepalive, signal);
   }
   const openingReceipt = (request) => request.request_id ? sessionApi("sessions/open/requests/" + encodeURIComponent(request.request_id))
     : sessionApi("sessions/open/receipts/" + encodeURIComponent(request.locator));
   function ownsSession(record = sessionRecord) {
-    return Boolean(record && record.state === "open" && (record.controller === controllerName || record.controller === controllerId || record.control_state === "owned" && record.owned_by_requester === true));
+    return Boolean(record && record.state === "open" && (typeof record.owned_by_requester === "boolean"
+      ? record.owned_by_requester : record.controller === controllerName || record.controller === controllerId));
   }
+  const leaseBinding = lease => Number.isFinite(lease) ? {expected_control_changed_at: lease} : {};
+  const directTerminal = window.rmgDirectTerminal?.({field: $, api: sessionApi, identifier, confirm: confirmAction,
+    stateChanged: renderSession,
+    feedback: (value, bad) => message("session-feedback", value, bad), refresh: () => pollSession(true),
+    context: () => {
+      const config = deviceByName(sessionRecord?.target)?.config;
+      return {id: activeSession, owns: ownsSession(), visible: currentView === "sessions" && !document.hidden && dashboard.hasToken(),
+        lease: sessionRecord?.control_changed_at, protocol: sessionRecord?.protocol || config?.protocol,
+        cols: sessionRecord?.cols || config?.cols || 80, rows: sessionRecord?.rows || config?.rows || 24,
+        blocked: sessionBusy || pendingInputs.has(activeSession) || Boolean(pendingPreparation(activeSession))};
+    }});
+  directTerminal?.reset(activeSession, pendingInputs.has(activeSession));
   function refreshSessionList(replace = false) {
     if (!dashboard.hasToken()) return;
     const query = ($("session-search")?.value || "").trim();
@@ -2243,7 +2267,7 @@
       sessionListCheckedAt = Date.now();
       sessionListError = "";
       saveReceipts();
-      if (activeSession && !sessionRecord && currentView === "sessions") pollSession();
+      if (activeSession && !sessionRecord && !observation && currentView === "sessions") pollSession();
     } catch (error) {
       if (request !== sessionListRequest) return;
       sessionListError = errorText(error);
@@ -2333,17 +2357,25 @@
   const preparationPath = (sid, rid) => "sessions/" + encodeURIComponent(sid) + "/preparations/" + encodeURIComponent(rid);
   async function selectSession(id) {
     if (activeSession !== id) {
-      abandonSession(); activeSession = id; sessionRecord = null; sessionOffset = 0;
+      if (directTerminal?.pending(activeSession)) {
+        message("session-feedback", "请先等待当前终端的输入回执；回执待核实时可以查询原输入。", true); return;
+      }
+      abandonSession(); stopObservation();
+      activeSession = id; sessionRecord = null; sessionOffset = 0; eventOffset = 0;
+      sessionBusy = false; heartbeat = null; loadedPrepareRequest = null;
+      directTerminal?.reset(id, pendingInputs.has(id)); $("session-live-activity").replaceChildren();
+      $("session-opening").open = Boolean(pendingOpen);
       prepareViewRevision++; displayPreparation(null);
       $("prepare-status").textContent = "";
       terminalDisplay().reset(); $("session-input").value = ""; $("session-sensitive").checked = false; $("session-retry").hidden = true; message("session-feedback");
       saveReceipts();
     }
-    renderSession(); renderSessionList(); await pollSession();
+    renderSession(); renderSessionList(); await pollSession(true);
   }
   function renderSession() {
     const record = sessionRecord;
     const pendingInput = pendingInputs.get(activeSession);
+    const directPending = directTerminal?.pending(activeSession);
     const open = record?.state === "open";
     const owns = ownsSession(record);
     showSessionSelection();
@@ -2353,20 +2385,21 @@
     $("session-source").textContent = record ? `创建者 ${sourceLabel(record.created_by)} · ${timestamp(record.created_at)} · ${record.id}` : "";
     const disconnected = disconnectLabel(record);
     $("session-disconnect").textContent = disconnected ? `${disconnected} · ${timestamp(record.disconnect?.at || record.finished_at || record.updated_at)}${record.disconnect?.update_id ? " · 更新 " + record.disconnect.update_id : ""}` : "";
-    $("session-claim").disabled = !open || owns || sessionBusy;
+    $("session-claim").disabled = !open || owns || sessionBusy || Boolean(directPending);
     const pending = pendingPreparation(activeSession);
     const shellReady = record?.shell?.state === "ready";
     $("prepare-shell").hidden = shellReady;
-    $("prepare-shell").disabled = !open || !owns || sessionBusy || Boolean(pendingInput);
-    $("prepare-submit").disabled = !owns || !shellReady || sessionBusy || Boolean(pending || pendingInput) ||
+    $("prepare-shell").disabled = !open || !owns || sessionBusy || Boolean(pendingInput || directPending);
+    $("prepare-submit").disabled = !owns || !shellReady || sessionBusy || Boolean(pending || pendingInput || directPending) ||
       !($("prepare-mdbctl").checked || $("prepare-ipmitool").checked);
     $("prepare-query").hidden = !pending;
     $("prepare-resume").hidden = !mayResumePreparation();
-    $("prepare-resume").disabled = sessionBusy || Boolean(pendingInput);
+    $("prepare-resume").disabled = sessionBusy || Boolean(pendingInput || directPending);
     $("prepare-forget").hidden = !pending;
     $("prepare-query").disabled = $("prepare-forget").disabled = sessionBusy;
-    $("session-release").disabled = !open || !owns || sessionBusy;
-    for (const id of ["session-interrupt", "session-leave", "session-close", "session-input", "session-send", "session-resize"]) $(id).disabled = !open || !owns || sessionBusy || (id === "session-send" && Boolean(pendingInput));
+    $("session-release").disabled = !open || !owns || sessionBusy || Boolean(directPending);
+    for (const id of ["session-interrupt", "session-leave", "session-close", "session-send", "session-resize"]) $(id).disabled = !open || !owns || sessionBusy || Boolean(directPending) || (id === "session-send" && Boolean(pendingInput));
+    $("session-input").disabled = !open || !owns || sessionBusy;
     $("session-leave").disabled ||= !record?.profile?.exit;
     $("session-leave").title = record?.profile?.exit ? "按当前前台模板退出" : "当前会话未配置前台退出命令";
     $("session-retry").hidden = !pendingInput;
@@ -2374,6 +2407,8 @@
     $("session-input-forget").hidden = !pendingInput;
     $("session-input-forget").disabled = sessionBusy;
     $("session-input").placeholder = !open ? "连接已关闭，无法发送输入。" : !owns ? "点击“由我接管”后输入命令。" : pendingInput ? "上次发送结果待确认，请先查询原请求。" : "输入命令，Ctrl+Enter 发送。Enter 换行。";
+    directTerminal?.render();
+    renderOpening();
   }
   function sessionFeedback(text, result) {
     message("session-feedback", text);
@@ -2381,51 +2416,114 @@
     if (!details) { details = node("details"); details.id = "session-result-details"; $("session-feedback").after(details); }
     details.replaceChildren(node("summary", "本次操作的技术详情"), node("pre", stringify(result)));
   }
-  async function pollSession() {
-    if (!activeSession || sessionPollBusy || !dashboard.hasToken()) return;
-    sessionPollBusy = true;
-    const id = activeSession, prepareRevision = prepareViewRevision;
+  function stopObservation() {
+    clearTimeout(observeTimer); observation?.abort(); observation = null;
+  }
+  function appendSessionEvents(events) {
+    const list = $("session-live-activity");
+    const labels = {claim: "接管终端", release: "归还控制权", abandon: "离开终端，保留人工控制", expired: "控制权已到期"};
+    for (const event of events) {
+      const who = event.actor?.name || ({agent: "Agent", console: "开发者", cli: "命令行"}[event.actor?.kind]) || "控制者";
+      const label = event.kind === "resize" ? `调整终端尺寸为 ${event.cols} 列 × ${event.rows} 行` :
+        event.kind === "input" ? ({direct: "直接输入", shell: "执行 Shell 命令", step: "发送命令", write: "写入终端"}[event.mode] || "发送输入") : labels[event.kind];
+      if (!label) continue;
+      const bytes = event.kind === "input" && Number.isFinite(event.byte_length) ? " · " + event.byte_length + " 字节" : "";
+      const uncertain = event.outcome === "unknown" ? " · 结果待核实" : "";
+      const row = node("li", [timestamp(event.at), who, label + bytes + uncertain].join(" · "));
+      if (event.kind === "input" && Number.isSafeInteger(event.cursor)) {
+        const id = activeSession;
+        const details = node("details"), excerpt = node("pre");
+        excerpt.dataset.sensitive = "";
+        details.append(node("summary", "查看此处的输出"), excerpt);
+        details.addEventListener("toggle", async () => {
+          if (!details.open || id !== activeSession) return;
+          try {
+            const query = new URLSearchParams({kind: "session", id, offset: String(event.cursor), limit: "2048"});
+            const result = await sessionApi("logs?" + query);
+            if (id !== activeSession || !details.open) return;
+            if (result.gap) excerpt.textContent = "这段输出已轮转。";
+            else if (result.data) globalThis.RmgTerminalText.createView(excerpt).write(result.data);
+            else excerpt.textContent = "此处尚无输出。";
+          } catch (error) { if (id === activeSession) excerpt.textContent = errorText(error); }
+        });
+        row.append(details);
+      }
+      list.append(row);
+      while (list.children.length > 50) list.firstElementChild.remove();
+    }
+  }
+  function scheduleObservation(wait, delay) {
+    clearTimeout(observeTimer);
+    observeTimer = setTimeout(() => pollSession(false, wait), delay);
+    observeTimer?.unref?.();
+  }
+  async function pollSession(replace = false, wait = 0) {
+    if (!activeSession || !dashboard.hasToken() || currentView !== "sessions" || document.hidden) return;
+    if (replace) stopObservation();
+    if (observation) return;
+    clearTimeout(observeTimer);
+    const read = new AbortController(), id = activeSession, prepareRevision = prepareViewRevision;
+    observation = read;
+    const current = () => observation === read && id === activeSession && currentView === "sessions" && dashboard.hasToken();
     try {
-      const record = await sessionApi("sessions/" + encodeURIComponent(id));
-      if (id !== activeSession) return;
+      const query = new URLSearchParams({offset: String(sessionOffset), after_event: String(eventOffset), limit: "65536", wait: String(wait)});
+      const page = await sessionApi("sessions/" + encodeURIComponent(id) + "/observe?" + query, undefined, false, read.signal);
+      if (!current()) return;
+      const record = page.session, log = page.output;
+      if (record.id !== id) throw Error("收到其他终端的观察结果，请刷新连接。");
       sessionRecord = record; renderSession();
-      const query = new URLSearchParams({kind: "session", id, offset: String(sessionOffset), limit: "32768"});
-      const log = await dashboard.api("logs?" + query.toString());
-      if (id !== activeSession) return;
       const output = $("session-output"); const nearEnd = output.scrollHeight - output.scrollTop - output.clientHeight < 80;
       const display = terminalDisplay();
-      if (log.gap || typeof log.offset === "number" && log.offset > sessionOffset) display.breakStream(`[日志已轮转，可用输出从 ${log.offset ?? "较新位置"} 开始。]`);
-      display.write(log.data || "");
+      const gap = log.gap || (typeof log.offset === "number" && log.offset > sessionOffset);
+      if (gap) display.breakStream(`[日志已轮转，可用输出从 ${log.offset ?? "较新位置"} 开始。]`);
+      if (log.data) display.write(log.data);
       sessionOffset = log.next_offset ?? sessionOffset;
+      appendSessionEvents(page.events || []); eventOffset = page.next_event ?? eventOffset;
       if (nearEnd) output.scrollTop = output.scrollHeight;
+      await directTerminal?.write(log.data, gap);
+      if (!current()) return;
       if (prepareRevision === prepareViewRevision && !pendingPreparation(id)) {
         const rid = record.last_prepare_request_id;
-        const receipt = rid ? await sessionApi(preparationPath(id, rid)) : null;
-        if (id === activeSession && prepareRevision === prepareViewRevision) displayPreparation(receipt);
+        if (rid && loadedPrepareRequest !== rid) {
+          const receipt = await sessionApi(preparationPath(id, rid), undefined, false, read.signal);
+          if (!current()) return;
+          if (prepareRevision === prepareViewRevision) {
+            displayPreparation(receipt);
+            if (!["running", "pending"].includes(receipt.state)) loadedPrepareRequest = rid;
+          }
+        }
       }
-    } catch (error) { if (id === activeSession) message("session-feedback", errorText(error), true); }
-    finally { sessionPollBusy = false; if (id !== activeSession && activeSession) queueMicrotask(pollSession); }
+      if (!log.eof || page.events?.length >= 100 || record.state === "open") scheduleObservation(log.eof ? 10 : 0, 0);
+    } catch (error) {
+      if (current() && !read.signal.aborted) { message("session-feedback", errorText(error), true); scheduleObservation(0, 1000); }
+    } finally { if (observation === read) observation = null; }
   }
   async function performSession(action, params = {}) {
-    if (!activeSession || sessionBusy || !dashboard.hasToken()) return;
+    if (!activeSession || sessionBusy || !dashboard.hasToken() || directTerminal?.pending(activeSession)) return;
     if (action !== "claim" && !ownsSession()) return;
     sessionBusy = true; renderSession();
     const id = activeSession;
     try {
-      const result = await sessionApi("sessions/" + encodeURIComponent(id) + "/" + action, params);
+      const binding = ["release", "interrupt", "close", "resize"].includes(action) ? leaseBinding(sessionRecord.control_changed_at) : {};
+      const result = await sessionApi("sessions/" + encodeURIComponent(id) + "/" + action, {...params, ...binding});
       if (id === activeSession) {
-        if (action === "release") sessionRecord = {...sessionRecord, controller: null, control_state: "unclaimed"};
+        if (action === "claim" || action === "release" || action === "close") {
+          stopObservation();
+          if (action === "claim") sessionRecord = {...sessionRecord, ...result, owned_by_requester: true};
+          else sessionRecord = {...sessionRecord, ...result, owned_by_requester: false, controller: null};
+          renderSession();
+        }
         const explanation = {claim: "已接管，可以输入命令。完成后请归还给 Agent。", release: "已归还给 Agent。", interrupt: "已发送 Ctrl+C，请检查输出确认程序状态。", leave: "已发送退出命令，请检查是否回到外层终端。未确认时不要重复退出。", close: "连接已关闭。远端后台进程可能仍在运行。", resize: "终端尺寸已调整。"};
         sessionFeedback(action === "shell-enable" ? (result.shell?.state === "ready" ? "已确认 POSIX Shell，可准备本会话的工具。" : "未确认 POSIX Shell，请核对终端输出。") : explanation[action] || "操作已记录。", result);
       }
       refreshSessionList(true);
-      await dashboard.refreshOverview(); await pollSession();
-    } catch (error) { message("session-feedback", errorText(error), true); await pollSession(); }
-    finally { sessionBusy = false; renderSession(); }
+      if (id === activeSession) { pollSession(true); if (action === "claim") directTerminal?.focus(); }
+    } catch (error) { if (id === activeSession) { message("session-feedback", errorText(error), true); pollSession(true); } }
+    finally { if (id === activeSession) { sessionBusy = false; renderSession(); directTerminal?.scheduleFit(); } }
   }
   function renderOpening() {
     const busy = $("session-open-submit").getAttribute("aria-busy") === "true";
-    $("session-open-submit").disabled = busy || Boolean(pendingOpen);
+    $("session-open-submit").disabled = busy || Boolean(pendingOpen || directTerminal?.pending(activeSession));
     for (const id of ["session-open-retry", "session-open-forget"]) {
       $(id).hidden = !pendingOpen;
       $(id).disabled = busy;
@@ -2433,7 +2531,8 @@
   }
   async function openSession(retry = false) {
     const submit = $("session-open-submit");
-    if (retry !== Boolean(pendingOpen) || !dashboard.hasToken() || submit.getAttribute("aria-busy") === "true") return;
+    if (retry !== Boolean(pendingOpen) || !dashboard.hasToken() || submit.getAttribute("aria-busy") === "true"
+        || (!retry && directTerminal?.pending(activeSession))) return;
     const selected = activeSession, navigation = navigationGeneration;
     const reviewed = retry ? pendingOpen.reviewed : terminalTarget;
     const sameTarget = () => reviewed?.name === terminalTarget?.name && helperIdentityMatches(reviewed, terminalTarget);
@@ -2472,7 +2571,7 @@
         message("session-open-error", "已核对原连接，会话编号：" + result.id); return;
       }
       await selectSession(result.id); message("session-open-error");
-      $("session-output").scrollIntoView({block: "center"}); $("session-input").focus();
+      $("session-terminal").scrollIntoView({block: "nearest"}); directTerminal?.focus();
     } catch (error) {
       if (error.details?.open_outcome === "not_started") {
         pendingOpen = null; saveReceipts();
@@ -2502,7 +2601,7 @@
     pendingOpen = null; saveReceipts(); renderOpening();
     message("session-open-error", "已结束查询，原连接或命令不会因此取消。");
   });
-  $("refresh-sessions").addEventListener("click", async () => { await refreshSessionList(true); await pollSession(); });
+  $("refresh-sessions").addEventListener("click", async () => { await refreshSessionList(true); await pollSession(true); });
   function refreshVisibleSessionList() {
     if (!document.hidden && currentView === "sessions") refreshSessionList();
   }
@@ -2513,7 +2612,7 @@
     return stringify([activeSession, currentView, record?.state, record?.controller, record?.control_state, record?.control_changed_at, record?.input_generation, record?.state_label, record?.profile]);
   }
   async function confirmSessionAction(action, description, params = {}) {
-    if (!activeSession || sessionBusy || sessionRecord?.state !== "open" || !dashboard.hasToken()) return;
+    if (!activeSession || sessionBusy || sessionRecord?.state !== "open" || !dashboard.hasToken() || directTerminal?.pending(activeSession)) return;
     if (action !== "claim" && !ownsSession()) return;
     const expected = sessionContext();
     if (description) {
@@ -2533,7 +2632,7 @@
     "请核对终端输出。确认当前已经进入 POSIX Shell？确认后将向当前会话发送 Shell 检查命令。", {confirm_posix: true}));
   async function prepareSession(mode) {
     const sid = activeSession;
-    if (!sid || sessionBusy || !dashboard.hasToken()) return;
+    if (!sid || sessionBusy || !dashboard.hasToken() || (mode !== "query" && directTerminal?.pending(sid))) return;
     let rid = pendingPreparation(sid);
     const tools = ["mdbctl", "ipmitool"].filter(name => $("prepare-" + name).checked);
     if (mode === "prepare") {
@@ -2561,7 +2660,7 @@
       if (activeSession === sid && revision === prepareViewRevision && dashboard.hasToken()) {
         $("prepare-status").textContent = errorText(error) + " · 请查询原准备请求 " + rid;
       }
-    } finally { sessionBusy = false; renderSession(); }
+    } finally { if (activeSession === sid && revision === prepareViewRevision) { sessionBusy = false; renderSession(); } }
   }
   $("prepare-submit").addEventListener("click", () => prepareSession("prepare"));
   $("prepare-query").addEventListener("click", () => prepareSession("query"));
@@ -2584,7 +2683,7 @@
     let rid = pendingInputs.get(id);
     let params;
     if (!retry) {
-      if (rid) return;
+      if (rid || directTerminal?.pending(id)) return;
       const data = $("session-input").value;
       if (!data && !$("session-newline").checked) return;
       rid = identifier();
@@ -2604,11 +2703,11 @@
       } else {
         sessionFeedback("已找到原请求，发送结果仍待核实。请求编号：" + rid, result);
       }
-      await pollSession();
+      await pollSession(true);
     } catch (error) {
       if (activeSession !== id || pendingInputs.get(id) !== rid || !dashboard.hasToken()) return;
       message("session-feedback", errorText(error) + "\n结果未确认。请查询原请求：" + rid, true);
-    } finally { sessionBusy = false; renderSession(); renderSessionList(); }
+    } finally { if (id === activeSession) { sessionBusy = false; renderSession(); renderSessionList(); } }
   }
   $("session-input-form").addEventListener("submit", (event) => { event.preventDefault(); sendInput(); });
   $("session-input").addEventListener("keydown", (event) => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.isComposing) { event.preventDefault(); sendInput(); } });
@@ -2620,24 +2719,34 @@
     pendingInputs.delete(id); saveReceipts(); renderSession(); renderSessionList(); message("session-feedback", "已结束查询。原请求编号：" + rid);
   });
   function abandonSession() {
+    directTerminal?.discardUnsent();
     if (!activeSession || !ownsSession()) return;
     const id = activeSession;
-    sessionRecord = {...sessionRecord, controller: null, control_state: "developer_hold"}; renderSession();
-    sessionApi("sessions/" + encodeURIComponent(id) + "/release", {abandon: true}, true).catch(() => { /* Lease expiry also preserves human hold. */ });
+    sessionRecord = {...sessionRecord, owned_by_requester: false, controller: null, control_state: "developer_hold"}; renderSession();
+    sessionApi("sessions/" + encodeURIComponent(id) + "/release", {abandon: true, ...leaseBinding(sessionRecord.control_changed_at)}, true).catch(() => { /* Lease expiry also preserves human hold. */ });
   }
   window.addEventListener("pagehide", abandonSession);
+  window.addEventListener("pagehide", stopObservation);
+  document.addEventListener("visibilitychange", () => {
+    directTerminal?.render();
+    if (document.hidden) stopObservation();
+    else if (activeSession && currentView === "sessions") { pollSession(true); directTerminal?.scheduleFit(); }
+  });
   function clearFormSecrets() { $("device-password").value = ""; $("credential-value").value = ""; pendingChange = null; helperStates.clear(); helperPanels.clear(); loginResults.clear(); deviceRows.clear(); expandedDevices.clear(); inspections?.clear(); renderedDevices = ""; }
   window.addEventListener("pagehide", clearFormSecrets);
   window.addEventListener("pagehide", () => { deviceDetails.clear(); pendingDetails.clear(); });
   $("logout").addEventListener("click", clearFormSecrets);
   $("logout").addEventListener("click", abandonSession, {capture: true});
   setInterval(async () => {
-    if (!document.hidden && currentView === "sessions") await pollSession();
-    if (!activeSession || !ownsSession() || heartbeatBusy) return;
-    heartbeatBusy = true;
-    try { await sessionApi("sessions/" + encodeURIComponent(activeSession) + "/heartbeat", {}); }
-    catch (error) { message("session-feedback", "输入控制权已失效。重新接管后才能发送命令。\n" + errorText(error), true); sessionRecord = {...sessionRecord, controller: null}; renderSession(); }
-    finally { heartbeatBusy = false; }
+    if (!activeSession || !ownsSession() || heartbeat?.id === activeSession) return;
+    const beat = {id: activeSession, lease: sessionRecord.control_changed_at};
+    heartbeat = beat;
+    try { await sessionApi("sessions/" + encodeURIComponent(beat.id) + "/heartbeat", leaseBinding(beat.lease)); }
+    catch (error) {
+      if (activeSession !== beat.id || beat.lease !== sessionRecord?.control_changed_at || heartbeat !== beat) return;
+      message("session-feedback", "输入控制权待核实。" + errorText(error), true);
+      sessionRecord = {...sessionRecord, owned_by_requester: false, controller: null}; renderSession(); pollSession(true);
+    } finally { if (heartbeat === beat) heartbeat = null; }
   }, 5000);
   if (dashboard.hasToken()) refreshAdmin();
   if (window.location) { const initial = new URL(window.location.href).searchParams.get("view"); navigate(viewNames.has(initial) ? initial : "overview", {historyMode: "replace"}); }

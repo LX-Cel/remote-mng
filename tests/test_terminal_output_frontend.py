@@ -65,13 +65,14 @@ const context={document,location,URL,URLSearchParams,Date,Map,Set,queueMicrotask
     else if(url==='/ui/api/update')result={installation:{kind:'standalone'},history:[]};
     else if(url==='/ui/api/admin')result={revision:'r1',targets:[],profiles:[],operation_templates:[],credentials:[],settings:{},paths:{},diagnostics:{checks:[]}};
     else if(url.startsWith('/ui/api/sessions?'))result={active:overview.sessions,history:[],matched_active:overview.sessions.length,matched_history:0,offset:0,limit:25,next_offset:null};
-    else if(url.startsWith('/ui/api/sessions/'))result={...session,id:url.split('/').at(-1)};
-    else if(url.startsWith('/ui/api/logs?')) {
+    else if(url.includes('/observe?')||url.startsWith('/ui/api/logs?')) {
       const query=new URL('http://127.0.0.1'+url).searchParams;
+      if(query.get('wait')==='10')return new Promise(()=>{});
       const page=pages.shift();
       assert(page,'unexpected extra log read');
       if(page.offset!==undefined)assert.equal(Number(query.get('offset')),page.requested_offset??page.offset);
       result={data:'',next_offset:Number(query.get('offset')),eof:true,...page};
+      if(url.includes('/observe?'))result={session:{...session,id:url.split('/')[4]},output:result,events:[],next_event:0};
     } else throw Error('Unexpected route '+url);
     return {ok:true,status:200,json:async()=>({ok:true,result})};
   },
@@ -82,6 +83,9 @@ function loadThrough(last) {
   const html=fs.readFileSync(path.join(ASSETS_PATH,'index.html'),'utf8');
   const scripts=[...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/g)].map(match=>path.basename(match[1]));
   for(const name of scripts) {
+    // These checks exercise the plain text transcript. The shared-terminal
+    // Chromium fixture runs the real DOM emulator with the same output bytes.
+    if(['xterm.js','xterm-fit.js','direct-terminal.js'].includes(name))continue;
     vm.runInContext(fs.readFileSync(path.join(ASSETS_PATH,name),'utf8'),realm,{filename:name});
     if(name===last)return;
   }

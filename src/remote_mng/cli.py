@@ -506,6 +506,12 @@ def build_parser() -> argparse.ArgumentParser:
     page.add_argument("--query", default="", help="Search device, session or client identity")
     page.add_argument("--offset", type=int, default=0)
     page.add_argument("--limit", type=int, default=25)
+    observe = _sub(sessions, "observe", "Read terminal output, input and control events without taking control")
+    observe.add_argument("id")
+    observe.add_argument("--offset", type=int, default=0, help="output.next_offset from the previous observation")
+    observe.add_argument("--after-event", type=int, default=0, help="next_event from the previous observation")
+    observe.add_argument("--wait", type=float, default=0, help="Wait up to this many seconds for new evidence (0..20)")
+    observe.add_argument("--limit", type=int, default=65536, help="Maximum output bytes per page (1..262144)")
     step = _sub(sessions, "step", "Send once and observe; repeat the same request id to query without resending")
     step.add_argument("id")
     step.add_argument("data", nargs="?")
@@ -514,12 +520,17 @@ def build_parser() -> argparse.ArgumentParser:
     step.add_argument("--expect", required=True, help="Observed output condition; a match alone does not imply business success")
     step.add_argument("--timeout", type=float, default=30)
     step.add_argument("--regex", action="store_true")
+    step.add_argument("--normalize", action="store_true", help="Match visible terminal text while preserving raw output and byte cursors")
     step.add_argument("--no-newline", action="store_true")
     step.add_argument("--sensitive", action="store_true")
     _token(step)
     step_get = _sub(sessions, "step-get", "Read a previously recorded interactive step without sending input")
     step_get.add_argument("id")
     step_get.add_argument("request_id")
+    step_observe = _sub(sessions, "step-observe", "Observe the original interactive step criteria without sending input")
+    step_observe.add_argument("id")
+    step_observe.add_argument("request_id")
+    step_observe.add_argument("--timeout", type=float, default=0, help="Seconds to wait for evidence after the original input")
     for action in ("get", "read", "write", "wait", "claim", "release", "leave", "close", "attach", "resize"):
         item = _sub(sessions, action, {
             "get": "Get session state and output cursor",
@@ -549,6 +560,7 @@ def build_parser() -> argparse.ArgumentParser:
             item.add_argument("--offset", type=int, required=True, help="Output cursor before the input/action being observed")
             item.add_argument("--timeout", type=float, default=30)
             item.add_argument("--regex", action="store_true")
+            item.add_argument("--normalize", action="store_true", help="Match visible terminal text while preserving raw output and byte cursors")
         if action in {"claim", "attach"}:
             item.add_argument("--force", action="store_true", help="Explicitly revoke the previous writer's token")
         if action == "attach":
@@ -1027,6 +1039,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
         if action in {"create", "move"}:
             params["targets"] = [{"name": name, "generation": generation} for name, generation in args.target]
         return await client.call("console.call", {"action": "device_group." + action, "params": params})
+    if args.group == "session" and args.action in {"observe", "step-observe"} and (args.task or args.step_id or args.label):
+        raise RemoteError("invalid_arguments", "Terminal observation uses the original session and cursors without task flags")
     if args.task or args.step_id:
         if not args.task or not args.step_id:
             raise RemoteError("invalid_arguments", "Tracked actions require both --task and --step-id")
@@ -1134,6 +1148,9 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return await client.call("session.list", {})
         if args.action == "page":
             return await client.call("session.page", {"query": args.query, "offset": args.offset, "limit": args.limit})
+        if args.action == "observe":
+            return await client.call("session.observe", {"id": args.id, "offset": args.offset,
+                "after_event": args.after_event, "wait": args.wait, "limit": args.limit})
         if args.action == "open":
             params = {"target": args.target, "source": cli_source(args.client_id, args.client_name)}
             if args.expected_generation is not None or args.expected_fingerprint is not None:
@@ -1152,13 +1169,18 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return await client.call("session.open", params)
         if args.action == "step-get":
             return await client.call("session.step.get", {"id": args.id, "request_id": args.request_id})
+        if args.action == "step-observe":
+            return await client.call("session.step.observe", {"id": args.id, "request_id": args.request_id, "timeout": args.timeout})
         if args.action == "step":
             if sum(value is not None for value in (args.data, args.data_file)) != 1:
                 raise RemoteError("invalid_arguments", "Provide exactly one of DATA and --data-file")
-            return await client.call("session.step", {"id": args.id, "request_id": args.request_id,
-                          "data": _read_text(args.data_file) if args.data_file is not None else args.data,
-                          "control_token": _control_token(args), "pattern": args.expect, "timeout": args.timeout,
-                          "regex": args.regex, "newline": not args.no_newline, "sensitive": args.sensitive})
+            params = {"id": args.id, "request_id": args.request_id,
+                      "data": _read_text(args.data_file) if args.data_file is not None else args.data,
+                      "control_token": _control_token(args), "pattern": args.expect, "timeout": args.timeout,
+                      "regex": args.regex, "newline": not args.no_newline, "sensitive": args.sensitive}
+            if args.normalize:
+                params["normalize"] = True
+            return await client.call("session.step", params)
         if args.action == "attach":
             if args.json:
                 raise ValueError("session attach requires terminal output; omit --json")
@@ -1177,6 +1199,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
             params.update(data=keys[args.key] if args.key else (_read_text(args.data_file) if args.data_file is not None else args.data), newline=args.newline, sensitive=args.sensitive)
         if args.action == "wait":
             params.update(pattern=args.pattern, offset=args.offset, timeout=args.timeout, regex=args.regex)
+            if args.normalize:
+                params["normalize"] = True
         if args.action == "claim":
             params["force"] = args.force
             params["source"] = cli_source(args.client_id, args.client_name)
@@ -1258,11 +1282,12 @@ class _TerminalInput:
         self.win_modes: list[tuple[Any, int]] = []
         self.kernel32: Any = None
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self.console_decoder = codecs.getincrementaldecoder("utf-16-le")("replace")
         self.line = ""
 
     def __enter__(self) -> "_TerminalInput":
         if not sys.stdin.isatty():
-            raise ValueError("session attach needs an interactive terminal; use session read/write for scripts")
+            raise RemoteError("invalid_arguments", "session attach needs an interactive terminal; use session observe for scripts")
         if os.name == "nt":
             import ctypes
             from ctypes import wintypes
@@ -1308,6 +1333,9 @@ class _TerminalInput:
                 if char in ("\x00", "\xe0"):
                     char = special.get(msvcrt.getwch(), "")
                 output += char
+            # getwch returns UTF-16 code units. Keep a trailing high surrogate
+            # until the next poll so it never reaches the UTF-8 RPC payload alone.
+            output = self.console_decoder.decode(output.encode("utf-16-le", errors="surrogatepass"))
             return self._line_input(output) if self.line_mode else output
         import select
         if not select.select([sys.stdin], [], [], 0)[0]:
@@ -1380,7 +1408,8 @@ async def attach(client: Client, session_id: str, *, force: bool = False,
                 if detached:
                     data = data.partition("\x1d")[0]
                 if data:
-                    await client.call("session.write", {"id": session_id, "control_token": token, "data": data, "newline": False})
+                    await client.call("session.write", {"id": session_id, "control_token": token, "data": data,
+                                                       "newline": False, "raw": True})
                 if detached:
                     break
                 await asyncio.sleep(0.05)
