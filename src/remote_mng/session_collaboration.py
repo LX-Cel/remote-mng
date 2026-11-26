@@ -11,6 +11,22 @@ from .errors import RemoteError
 from .dashboard import _public
 
 
+COMMAND_PREVIEW_LIMIT = 1024
+
+
+def command_preview(text):
+    """Bound already-redacted display text and make terminal/format controls visible."""
+    pieces = []
+    remaining = COMMAND_PREVIEW_LIMIT
+    for char in text:
+        piece = char if char.isprintable() else ascii(char)[1:-1]
+        if len(piece) > remaining:
+            return {"command": "".join(pieces), "command_truncated": True}
+        pieces.append(piece)
+        remaining -= len(piece)
+    return {"command": "".join(pieces)}
+
+
 def public_actor(actor):
     actor = dict(actor or {"kind": "unknown", "name": None, "id": None})
     if actor.get("kind") == "console" and actor.get("id"):
@@ -68,7 +84,57 @@ class SessionCollaboration:
     def events(self, id, after):
         rows = self.db.execute("""SELECT sequence,data FROM terminal_events
             WHERE session_id=? AND sequence>? ORDER BY sequence LIMIT 100""", (id, after))
-        return [{"sequence": sequence, **json.loads(data)} for sequence, data in rows]
+        events = [{"sequence": sequence, **json.loads(data)} for sequence, data in rows]
+        self.add_receipt_commands(id, events)
+        return events
+
+    def add_receipt_commands(self, id, events):
+        # v0.25 step events already identify their original structured receipt.
+        # Older shell events have no request ID; never guess from nearby input.
+        linked = []
+        for event in events:
+            if (event["kind"] != "input" or event["actor"].get("kind") not in {"agent", "cli"}
+                    or type(event.get("cursor")) is not int or event.get("command_hidden") or not event.get("request_id")):
+                continue
+            if event.get("mode") not in {"step", "shell"}:
+                continue
+            try:
+                key_for = self.manager.step_record_id if event["mode"] == "step" else self.manager.shell_commands.record_id
+                key = key_for(id, event["request_id"])
+            except RemoteError:
+                # An invalid historical locator cannot identify an original command.
+                continue
+            linked.append((key, event))
+        if not linked:
+            return
+        # Use the receipt primary-key index for this page only. Select the
+        # original command (not its observation/log) as a JSON string: older
+        # SQLite json_extract() loses text after an embedded NUL. Keep only
+        # bounded, inert previews in this page's lookup.
+        rows = self.db.execute("""SELECT id,kind,json_extract(data,'$.request_id'),json_extract(data,'$.cursor'),
+                   json_type(data,'$.sensitive'),
+                   CASE WHEN json_type(data,'$.sensitive')='false' THEN
+                       CASE WHEN kind='session_step' THEN data -> '$.input' ELSE data -> '$.command' END END
+            FROM records WHERE id IN (SELECT value FROM json_each(?))
+              AND json_extract(data,'$.session_id')=? AND kind IN ('session_step','session_exec')""",
+            (json.dumps([key for key, _ in linked]), id))
+        receipts = {}
+        for key, kind, rid, cursor, sensitive, body in rows:
+            value = json.loads(body) if body is not None else None
+            preview = command_preview(value) if isinstance(value, str) else {}
+            receipts[key] = kind, rid, cursor, sensitive, preview
+        for key, event in linked:
+            if key not in receipts:
+                continue
+            kind, rid, cursor, sensitive, preview = receipts[key]
+            expected_kind = "session_step" if event["mode"] == "step" else "session_exec"
+            if kind != expected_kind or rid != event["request_id"] or cursor != event.get("cursor"):
+                continue
+            if sensitive == "true" or "byte_length" not in event:
+                event.pop("byte_length", None)
+                event["command_hidden"] = True
+            elif sensitive == "false":
+                event.update(preview)
 
     async def observe(self, id, offset=0, after_event=0, wait=0, limit=65536):
         if (type(after_event) is not int or not 0 <= after_event <= 2**53 - 1 or

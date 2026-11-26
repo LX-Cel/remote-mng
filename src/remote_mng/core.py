@@ -21,7 +21,7 @@ from .config import Config
 from .errors import RemoteError, business_input_not_sent, definite_rejection
 from .redact import Redactor, TransferReceiptRedactor, target_secrets
 from .rpc_dispatch import call_handler, remember_operation
-from .session_collaboration import SessionCollaboration, next_control_change
+from .session_collaboration import SessionCollaboration, command_preview, next_control_change
 from .start_requests import get_start_request, start_intent
 from .session_identity import REQUEST_SOURCE, request_actor, session_source
 from .store import Store
@@ -555,7 +555,7 @@ class Manager:
         result = {**self.store.get(id), "control_token": session.token, "cursor": self.store.size(id)}
         try:
             if spec.get("enter"):
-                sent = await self.session_write(id, spec["enter"], session.token, newline=True)
+                sent = await self._write_session_input(id, spec["enter"], session.token, newline=True)
                 if spec.get("prompt"):
                     observed = await self.session_wait(id, spec["prompt"], offset=sent["cursor"],
                                                        timeout=spec.get("timeout", 15), regex=True)
@@ -746,6 +746,11 @@ class Manager:
         return await self.collaboration.observe(id, offset, after_event, wait, limit)
 
     async def session_write(self, id, data, control_token, newline=False, sensitive=False, raw=False):
+        return await self._write_session_input(id, data, control_token, newline, sensitive, raw,
+                                               command_line=newline and not raw and not self.testing.is_internal())
+
+    async def _write_session_input(self, id, data, control_token, newline=False, sensitive=False, raw=False,
+                                   *, command_line=False):
         session = self.live_session(id)
         self.validate_session_input(data, newline, sensitive)
         if not isinstance(raw, bool):
@@ -753,7 +758,8 @@ class Manager:
         async with session.lock:
             self.live_session(id)
             session.authorize(control_token)
-            before = await self._session_send(session, data, newline, sensitive, mode="direct" if raw else "write")
+            before = await self._session_send(session, data, newline, sensitive, mode="direct" if raw else "write",
+                                              command_line=command_line)
         return {"id": id, "written": True, "cursor": before, "next_offset": self.store.size(id),
                 "outcome": "input_sent"}
 
@@ -764,7 +770,8 @@ class Manager:
         if not isinstance(newline, bool) or not isinstance(sensitive, bool):
             raise RemoteError("invalid_input", "newline and sensitive must be booleans")
 
-    async def _session_send(self, session, data, newline, sensitive, shell_owned=False, *, mode="write", request_id=None):
+    async def _session_send(self, session, data, newline, sensitive, shell_owned=False, *, mode="write", request_id=None,
+                            command_line=False):
         """Send under the session lock; invalidate observations before input."""
         self.testing.guard_session(session.id, "write", developer=session.controller.startswith("developer:")
                                    if isinstance(session.controller, str) else False)
@@ -792,8 +799,16 @@ class Manager:
             caller = request_actor()
             if caller["kind"] in {"agent", "cli"}:
                 fields["actor"] = session.redactor.structured(caller)
-        if not sensitive:
+        actor = fields.get("actor", session.controller_source)
+        if sensitive:
+            fields["command_hidden"] = True
+        else:
             fields["byte_length"] = len(wire_data.encode("utf-8"))
+            # Only an explicit, complete session.write line has no structured
+            # receipt to consult later. Never reconstruct it from typed keys.
+            if (command_line and actor.get("kind") in {"agent", "cli"} and data.strip() and not any(
+                    (ord(char) < 32 and char not in "\n\t") or 127 <= ord(char) <= 159 for char in data)):
+                fields.update(command_preview(session.redactor.clean(data)))
         if request_id is not None:
             fields["request_id"] = request_id
         with self.remote_activity(record["target"], "session.input", "mutation"):

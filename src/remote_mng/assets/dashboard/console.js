@@ -2364,6 +2364,7 @@
       activeSession = id; sessionRecord = null; sessionOffset = 0; eventOffset = 0;
       sessionBusy = false; heartbeat = null; loadedPrepareRequest = null;
       directTerminal?.reset(id, pendingInputs.has(id)); $("session-live-activity").replaceChildren();
+      $("session-agent-command").textContent = "暂无命令记录"; $("session-agent-command-meta").textContent = "";
       $("session-opening").open = Boolean(pendingOpen);
       prepareViewRevision++; displayPreparation(null);
       $("prepare-status").textContent = "";
@@ -2419,6 +2420,17 @@
   function stopObservation() {
     clearTimeout(observeTimer); observation?.abort(); observation = null;
   }
+  function agentCommand(event) {
+    if (event.kind !== "input" || !["agent", "cli"].includes(event.actor?.kind) ||
+        !["step", "shell", "write"].includes(event.mode)) return null;
+    const hidden = event.command_hidden === true;
+    if (!hidden && !(typeof event.command === "string" && event.command.trim())) return null;
+    const source = event.actor.kind === "agent" ? "Agent" : "CLI";
+    const author = event.actor.name && event.actor.name !== source ? source + " · " + event.actor.name : source;
+    const delivery = event.outcome === "input_sent" ? "已发送" : "送达待核实";
+    const truncated = !hidden && event.command_truncated === true ? " · 命令已截断" : "";
+    return {text: hidden ? "敏感命令已隐藏" : event.command, meta: [author, timestamp(event.at), delivery].join(" · ") + truncated};
+  }
   function appendSessionEvents(events) {
     const list = $("session-live-activity");
     const labels = {claim: "接管终端", release: "归还控制权", abandon: "离开终端，保留人工控制", expired: "控制权已到期"};
@@ -2429,7 +2441,13 @@
       if (!label) continue;
       const bytes = event.kind === "input" && Number.isFinite(event.byte_length) ? " · " + event.byte_length + " 字节" : "";
       const uncertain = event.outcome === "unknown" ? " · 结果待核实" : "";
-      const row = node("li", [timestamp(event.at), who, label + bytes + uncertain].join(" · "));
+      const command = agentCommand(event);
+      const row = node("li", command?.meta || [timestamp(event.at), who, label + bytes + uncertain].join(" · "));
+      if (command) {
+        $("session-agent-command").textContent = command.text; $("session-agent-command-meta").textContent = command.meta;
+        const body = node("pre", command.text, "session-command-text");
+        body.dataset.sensitive = ""; row.append(body);
+      }
       if (event.kind === "input" && Number.isSafeInteger(event.cursor)) {
         const id = activeSession;
         const details = node("details"), excerpt = node("pre");

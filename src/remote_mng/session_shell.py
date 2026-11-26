@@ -250,7 +250,7 @@ class ShellCommands:
                     self.set_state(session, state="busy", active_operation=operation_id)
                     attempted = True
                     await manager._session_send(session, frame_command(command, record["nonce"]), True,
-                                                sensitive, shell_owned=True)
+                                                sensitive, shell_owned=True, request_id=record["request_id"])
                     record = manager.store.update(operation_id, written=True, phase="observing")
                 else:
                     manager.store.update(operation_id, state="running", phase="observing")

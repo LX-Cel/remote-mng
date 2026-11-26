@@ -10,6 +10,7 @@ class SharedShell(asyncssh.SSHServerSession):
         self.received = received
         self.channel = None
         self.typed = ""
+        self.echo = True
 
     def connection_made(self, channel):
         self.channel = channel
@@ -42,11 +43,17 @@ class SharedShell(asyncssh.SSHServerSession):
                     self.channel.write("\x1b[?1049h\x1b[H\x1b[2JFULL-SCREEN")
                 elif command == "quit-screen":
                     self.channel.write("\x1b[?1049l\r\nNORMAL-SCREEN\r\nfixture> ")
+                elif command == "disable-echo":
+                    self.echo = False
+                    self.channel.write("\r\nECHO DISABLED\r\nfixture> ")
+                elif command and not self.echo:
+                    self.channel.write("\r\nQUIET RESULT\r\nfixture> ")
                 elif command:
                     self.channel.write(f"\r\nRESULT {command}\r\nfixture> ")
             elif character != "\x03" and character >= " ":
                 self.typed += character
-                self.channel.write(character)
+                if self.echo:
+                    self.channel.write(character)
         if "\t" in data or "\x03" in data or "\x1b" in data:
             self.typed = ""
 
@@ -102,6 +109,8 @@ async def shared_terminal(client, root, executable):
             assert wire.count("human-receipt") == 1
             assert wire.count("agent-before") == 1
             assert wire.count("agent-after") == 1
+            assert wire.count("agent-no-echo") == 1
+            assert wire.count("synthetic-sensitive-input") == 1
             assert "\t" in wire and ("\x1b[A" in wire or "\x1bOA" in wire) and "\x03" in wire
             assert telnet_input.count(b"human-telnet\r") == 1
 

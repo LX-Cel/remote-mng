@@ -977,6 +977,58 @@ def test_selecting_linked_terminal_drops_late_previous_session_and_polls_new_one
 """)
 
 
+def test_latest_agent_command_uses_attributed_command_fields_and_keeps_terminal_output_separate():
+    run_node(r"""
+(async()=>{
+ let events=[];
+ const input=(kind,mode,extra)=>({kind:'input',actor:{kind,name:'runner'},mode,at:1700000000,outcome:'input_sent',...extra});
+ customApi=path=>{if(observes(path,'a'))return {...observation({id:'a',state:'open'},
+   {data:'REMOTE OUTPUT'}),events:events.splice(0),next_event:10};};
+ events.push(input('agent','step',{command:'printf "<b>字面量</b>"'}),input('cli','write',{command:'df -h',outcome:'unknown'}));
+ load();await flush();await document.emit('rmg:select-session',{id:'a'});
+ assert.equal($('session-agent-command').textContent,'df -h');
+ const metadata=$('session-agent-command-meta').textContent;
+ for(const label of ['CLI','runner','送达待核实','2023'])assert(metadata.includes(label),metadata);
+ const history=$('session-live-activity'),agentRow=history.children[0];
+ assert(textTree(agentRow).includes('已发送'));assert(textTree(agentRow).includes('Agent'));
+ assert(findText(agentRow,'pre','printf "<b>字面量</b>"'));assert(!findElement(agentRow,el=>el.tagName==='b'));
+ for(const [kind,mode,extra] of [['console','step',{command:'PRIVATE_CONSOLE'}],['agent','direct',{command:'PRIVATE_RAW'}],
+   ['agent','write',{data:'PRIVATE_DATA'}],['agent','shell',{command:{text:'PRIVATE_OBJECT'}}]])events.push(input(kind,mode,extra));
+ await $('refresh-sessions').click();await flush();
+ assert.equal($('session-agent-command').textContent,'df -h');assert(!textTree(history).includes('PRIVATE'));
+ events.push(input('agent','shell',{command:'head -n 1 /tmp/ok',command_truncated:true}));
+ await $('refresh-sessions').click();await flush();
+ assert.equal($('session-agent-command').textContent,'head -n 1 /tmp/ok');assert($('session-agent-command-meta').textContent.includes('截断'));
+ events.push(input('agent','step',{command:'PRIVATE_SECRET',command_hidden:true}));
+ await $('refresh-sessions').click();await flush();
+ assert.equal($('session-agent-command').textContent,'敏感命令已隐藏');assert(!textTree(history).includes('PRIVATE'));
+ assert(!$('session-output').textContent.includes('df -h'));assert(!$('session-output').textContent.includes('敏感命令'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_switch_clears_command_and_history_before_next_read_and_rejects_old_events():
+    run_node(r"""
+(async()=>{
+ let pendingA,pendingB,getA=0;
+ const page=(id,command)=>({...observation({id,state:'open'}),events:[{kind:'input',mode:'step',
+   actor:{kind:'agent'},command,at:1700000000,outcome:'input_sent'}],next_event:1});
+ customApi=path=>{
+   if(observes(path,'a'))return ++getA===1?page('a','only-a'):new Promise(r=>{pendingA=r;});
+   if(observes(path,'b'))return new Promise(r=>{pendingB=r;});
+ };
+ load();await flush();await document.emit('rmg:select-session',{id:'a'});
+ assert.equal($('session-agent-command').textContent,'only-a');
+ const old=$('refresh-sessions').click();await flush();
+ const change=document.emit('rmg:select-session',{id:'b'});await flush();
+ assert.equal($('session-agent-command').textContent,'暂无命令记录');assert.equal($('session-agent-command-meta').textContent,'');
+ assert.equal($('session-live-activity').children.length,0);
+ pendingB(page('b','only-b'));await change;pendingA(page('a','late-a'));await old;
+ assert.equal($('session-agent-command').textContent,'only-b');assert(!textTree($('session-live-activity')).includes('late-a'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_direct_paste_finishes_before_release_or_mode_change_even_when_page_is_hidden():
     run_node(r"""
 (async()=>{

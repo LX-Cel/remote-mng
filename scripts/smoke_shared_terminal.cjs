@@ -142,6 +142,21 @@ async function main() {
       "--expect", "RESULT agent-after", "--timeout", "5", "--token", restored.control_token);
     await screen.getByText("RESULT agent-after", {exact: false}).waitFor();
 
+    await rmg("session", "step", id, "disable-echo", "--request-id", "disable-echo",
+      "--expect", "ECHO DISABLED", "--timeout", "5", "--token", restored.control_token);
+    await screen.getByText("ECHO DISABLED", {exact: false}).waitFor();
+    await rmg("session", "step", id, "agent-no-echo", "--request-id", "silent-command",
+      "--expect", "QUIET RESULT", "--timeout", "5", "--token", restored.control_token);
+    await screen.getByText("QUIET RESULT", {exact: false}).waitFor();
+    assert.ok(!(await screen.textContent()).includes("agent-no-echo"));
+    const latestCommand = page.locator("#session-agent-command");
+    await latestCommand.getByText("agent-no-echo", {exact: true}).waitFor();
+
+    await rmg("session", "step", id, "synthetic-sensitive-input", "--request-id", "silent-sensitive",
+      "--expect", "QUIET RESULT", "--timeout", "5", "--sensitive", "--token", restored.control_token);
+    await latestCommand.getByText("敏感命令已隐藏", {exact: true}).waitFor();
+    assert.ok(!(await page.locator("#session-agent-commands").textContent()).includes("synthetic-sensitive-input"));
+
     const telnet = await rmg("session", "open", "shared-telnet", "--request-id", "shared-telnet-open");
     await page.locator("#refresh-sessions").click();
     await page.locator('[data-session-id="' + telnet.id + '"]').click();
@@ -155,6 +170,7 @@ async function main() {
     await page.keyboard.press("Enter");
     await screen.getByText("RESULT human-telnet", {exact: false}).waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixtureCspErrors), []);
+    console.log("Agent command remains visible without remote echo, and sensitive input stays hidden.");
     console.log(`Shared terminal: SSH and Telnet, Chinese IME, paste, original receipt recovery, alternate buffer, two live observers/controllers, human audit, same-session handoff. Loopback Tab to display: ${tabMs} ms.`);
   } catch (error) {
     await failure();
