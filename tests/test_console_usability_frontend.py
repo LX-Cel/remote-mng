@@ -1011,6 +1011,11 @@ def test_switch_clears_command_and_history_before_next_read_and_rejects_old_even
     run_node(r"""
 (async()=>{
  let pendingA,pendingB,getA=0;
+ const stream=[];
+ context.window.rmgSessionTranscript={create:(host,{formatCommand})=>{
+   assert.equal(host,$('session-transcript'));
+   return {reset(){stream.length=0;},update(log,events){stream.push({output:log.data,commands:events.map(e=>formatCommand(e)?.text)});}};
+ }};
  const page=(id,command)=>({...observation({id,state:'open'}),events:[{kind:'input',mode:'step',
    actor:{kind:'agent'},command,at:1700000000,outcome:'input_sent'}],next_event:1});
  customApi=path=>{
@@ -1021,9 +1026,11 @@ def test_switch_clears_command_and_history_before_next_read_and_rejects_old_even
  assert.equal($('session-agent-command').textContent,'only-a');
  const old=$('refresh-sessions').click();await flush();
  const change=document.emit('rmg:select-session',{id:'b'});await flush();
+ assert.equal(stream.length,0);
  assert.equal($('session-agent-command').textContent,'暂无命令记录');assert.equal($('session-agent-command-meta').textContent,'');
  assert.equal($('session-live-activity').children.length,0);
  pendingB(page('b','only-b'));await change;pendingA(page('a','late-a'));await old;
+ assert.equal(stream.length,1);assert.equal(stream[0].commands[0],'only-b');
  assert.equal($('session-agent-command').textContent,'only-b');assert(!textTree($('session-live-activity')).includes('late-a'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -1036,6 +1043,7 @@ def test_direct_paste_finishes_before_release_or_mode_change_even_when_page_is_h
  context.window.Terminal=class {
    constructor(options){term=this;this.options=options;this.textarea=new Element('textarea');}
    open(){} loadAddon(){} focus(){} attachCustomKeyEventHandler(){} onData(handler){this.type=handler;}
+   resize(cols,rows){this.cols=cols;this.rows=rows;}
  };
  context.window.FitAddon={FitAddon:class{}};
  context.ResizeObserver=class{observe(){}};
@@ -1047,8 +1055,8 @@ def test_direct_paste_finishes_before_release_or_mode_change_even_when_page_is_h
  };
  load();await flush();await document.emit('rmg:select-session',{id:'p'});
  term.type('a'.repeat(2048)+'后段');
- for(const id of ['session-release','session-interrupt','session-close','session-resize','session-draft-mode','session-open-submit'])assert($(id).disabled,id);
- await $('session-release').click();await $('session-draft-mode').click();
+ for(const id of ['session-release','session-interrupt','session-close','session-resize','session-transcript-mode','session-draft-mode','session-open-submit'])assert($(id).disabled,id);
+ await $('session-release').click();await $('session-transcript-mode').click();await $('session-draft-mode').click();
  assert.equal($('session-direct-mode')['aria-pressed'],'true');
  const releaseCalls=()=>calls.filter(c=>c.path==='sessions/p/release');
  const inputs=()=>calls.filter(c=>c.path==='sessions/p/input');

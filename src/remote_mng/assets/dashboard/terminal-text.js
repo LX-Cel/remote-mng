@@ -218,7 +218,11 @@
       newline(); render();
     }
     reset();
-    return Object.freeze({write, reset, breakStream});
+    // A command marker can change the display element halfway through an OSC
+    // or CSI. Continue consuming the same wire stream on an empty set of rows.
+    if (options.continuation) ({state, parameters, stringKind, pendingHigh} = options.continuation);
+    function continuation() { return {state, parameters, stringKind, pendingHigh}; }
+    return Object.freeze({write, reset, breakStream, continuation});
   }
   globalThis.RmgTerminalText = Object.freeze({createView});
 })();

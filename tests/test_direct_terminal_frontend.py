@@ -26,8 +26,9 @@ class Field {
 }
 class Terminal {
   constructor(options){this.options=options;this.textarea=new Field();screens.push(this);}
-  open(){} dispose(){} focus(){} loadAddon(){} attachCustomKeyEventHandler(fn){this.handleKey=fn;}
+  open(){} dispose(){} focus(){this.focused=true;} loadAddon(){} attachCustomKeyEventHandler(fn){this.handleKey=fn;}
   onData(fn){this.input=fn;} resize(cols,rows){this.cols=cols;this.rows=rows;}
+  write(text,done){this.output=(this.output||'')+text;done();}
 }
 const window={Terminal,FitAddon:{FitAddon:class{proposeDimensions(){return {cols:100,rows:32};}}}};
 const timers=new Map();
@@ -115,5 +116,43 @@ def test_resize_updates_remote_ssh_only_for_the_selected_writer_and_local_size_f
  adapter.scheduleFit();tick(80);assert.equal(calls.length,1);
  ctx.protocol='telnet';adapter.scheduleFit();tick(80);
  assert.equal(term.cols,120);assert.equal(term.rows,30);assert.equal(calls.length,1);
+})()
+""")
+
+
+def test_agent_observer_defaults_to_stream_manual_views_survive_refresh_and_claim_focuses_live_terminal():
+    run_node(r"""
+(async()=>{
+ ctx.owns=false;ctx.shared=true;open();
+ assert.equal(adapter.mode(),'transcript');assert(!field('session-transcript').hidden);
+ assert(field('session-agent-commands').hidden);assert(field('session-terminal').hidden);
+ assert.equal(field('session-direct-mode').textContent,'终端画面');
+ field('session-direct-mode').click();adapter.render();
+ assert.equal(adapter.mode(),'direct');assert(!field('session-agent-commands').hidden);
+ ctx.id='b';ctx.shared=false;adapter.reset('b');adapter.render();assert.equal(adapter.mode(),'direct');
+ ctx.shared=true;adapter.render();assert.equal(adapter.mode(),'transcript');
+ ctx.id='a';adapter.reset('a');adapter.render();assert.equal(adapter.mode(),'direct');
+ field('session-transcript-mode').click();ctx.owns=true;adapter.takeControl();adapter.render();
+ assert.equal(adapter.mode(),'direct');assert.equal(field('session-direct-mode').textContent,'直接输入');
+ assert(screens.at(-1).focused);assert(!screens.at(-1).options.disableStdin);
+ ctx.owns=false;adapter.render();assert.equal(adapter.mode(),'transcript');
+ open();assert.equal(adapter.mode(),'transcript');assert.deepEqual(calls,[]);
+})()
+""")
+
+
+def test_read_only_hidden_emulator_follows_remote_dimensions_and_keeps_screen_bytes():
+    run_node(r"""
+(async()=>{
+ ctx.owns=false;ctx.shared=true;ctx.protocol='ssh';ctx.cols=90;open();
+ await adapter.write('before',false);const term=screens.at(-1);
+ assert.equal(term.cols,90);assert(field('session-terminal').hidden);
+ ctx.cols=132;ctx.rows=45;adapter.render();
+ const alternate='\x1b[?1049h\x1b[2JFULL\x1b[?1049l';
+ await adapter.write(alternate,false);
+ field('session-direct-mode').click();
+ assert.equal(screens.at(-1),term);assert.equal(term.output,'before'+alternate);
+ assert.equal(term.cols,132);assert.equal(term.rows,45);assert(term.options.disableStdin);
+ assert.deepEqual(calls,[]);
 })()
 """)

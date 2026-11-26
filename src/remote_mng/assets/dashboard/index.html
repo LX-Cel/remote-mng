@@ -12,6 +12,7 @@
     <script src="/ui/help.js" defer></script>
     <script src="/ui/terminal-text.js" defer>
     </script>
+    <script src="/ui/session-transcript.js" defer></script>
     <script src="/ui/app.js" defer>
     </script>
     <script src="/ui/monitor.js" defer></script>
@@ -624,10 +625,12 @@
                   </div>
                   <p class="small">关闭连接后，远端进程可能继续运行。</p>
 
-                  <div class="terminal-mode" role="group" aria-label="终端输入方式">
-                    <button id="session-direct-mode" type="button" class="quiet" aria-pressed="true">直接输入</button>
-                    <button id="session-draft-mode" type="button" class="quiet" aria-pressed="false">命令草稿</button>
+                  <div class="terminal-mode" role="group" aria-label="终端视图">
+                    <button id="session-transcript-mode" type="button" class="quiet" aria-controls="session-transcript" aria-pressed="false">命令与输出</button>
+                    <button id="session-direct-mode" type="button" class="quiet" aria-controls="session-terminal" aria-pressed="true">终端画面</button>
+                    <button id="session-draft-mode" type="button" class="quiet" aria-controls="session-input-form" aria-pressed="false">命令草稿</button>
                   </div>
+                  <div id="session-transcript" role="region" aria-label="命令与输出" data-sensitive tabindex="0" hidden></div>
                   <section id="session-agent-commands" aria-labelledby="session-agent-command-title">
                     <h3 id="session-agent-command-title">Agent 命令</h3>
                     <span id="session-agent-command-meta" class="small"></span>

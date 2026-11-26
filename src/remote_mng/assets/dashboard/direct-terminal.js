@@ -5,11 +5,19 @@
 window.rmgDirectTerminal = function ({field, api, identifier, context, feedback, confirm, refresh, stateChanged}) {
   let terminal, fit, observer, sessionId, authority, sending, fitTimer, sendTimer, lastSize;
   let buffer = "", mode = "direct", focusPending = false;
+  let temporaryMode = null, transcriptScroll = null;
+  const viewChoices = new Map();
+  const viewsKey = "rmg.terminal.views";
   const receipts = new Map();
   const discarded = new Map();
   const pendingWrites = new Set();
   const receiptsKey = "rmg.terminal.direct-receipts";
   const discardedKey = "rmg.terminal.unsent-bytes";
+  try {
+    for (const [id, view] of JSON.parse(sessionStorage.getItem(viewsKey) || "[]")) {
+      if (typeof id === "string" && ["direct", "draft", "transcript"].includes(view)) viewChoices.set(id, view);
+    }
+  } catch { /* Use per-session view choices in memory. */ }
   try {
     const stored = JSON.parse(sessionStorage.getItem(receiptsKey) || "[]");
     for (const [id, rid] of stored) if (typeof id === "string" && typeof rid === "string") receipts.set(id, rid);
@@ -39,13 +47,26 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   }
   function render() {
     const ctx = context();
+    if (temporaryMode === "direct" && !ctx.owns) temporaryMode = null;
+    mode = temporaryMode || viewChoices.get(sessionId) || (!ctx.owns && ctx.shared ? "transcript" : "direct");
     const owner = control();
     if (authority !== owner) { discardUnsent(); lastSize = null; authority = owner; scheduleFit(); }
+    const stream = field("session-transcript");
+    if (mode !== "transcript" && !stream.hidden) {
+      transcriptScroll = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 40 ? null : stream.scrollTop;
+    }
+    const reveal = mode === "transcript" && stream.hidden;
+    stream.hidden = mode !== "transcript";
+    if (reveal) stream.scrollTop = transcriptScroll ?? stream.scrollHeight;
+    field("session-transcript-mode").setAttribute("aria-pressed", String(mode === "transcript"));
+    field("session-transcript-mode").disabled = mode !== "transcript" && pending(ctx.id);
+    field("session-agent-commands").hidden = mode !== "direct";
     field("session-terminal").hidden = mode !== "direct";
     field("session-terminal-hint").hidden = mode !== "direct";
     field("session-draft-mode").setAttribute("aria-pressed", String(mode === "draft"));
     field("session-draft-mode").disabled = mode !== "draft" && pending(ctx.id);
     field("session-direct-mode").setAttribute("aria-pressed", String(mode === "direct"));
+    field("session-direct-mode").textContent = ctx.owns ? "直接输入" : "终端画面";
     field("session-input-form").hidden = mode !== "draft";
     field("session-output").hidden = mode !== "draft";
     field("session-manual-size").hidden = mode !== "draft" || ctx.protocol !== "ssh";
@@ -65,7 +86,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   function dimensions() {
     const ctx = context();
     const host = field("session-terminal");
-    if (!terminal || !ctx.id || !ctx.visible || host.hidden || !host.clientWidth) return;
+    if (!terminal || !ctx.id) return;
     // Telnet only negotiates its size on connection. Observers cannot resize
     // a shared PTY under another controller's full-screen application.
     if (ctx.protocol !== "ssh" || control() == null) {
@@ -73,7 +94,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       if (cols > 0 && rows > 0 && (cols !== terminal.cols || rows !== terminal.rows)) terminal.resize(cols, rows);
       return;
     }
-    if (pending(ctx.id)) return;
+    if (!ctx.visible || host.hidden || !host.clientWidth || pending(ctx.id)) return;
     const dim = fit.proposeDimensions();
     if (!dim || dim.cols < 2 || dim.rows < 1) return;
     const cols = Math.min(1000, dim.cols), rows = Math.min(1000, dim.rows);
@@ -88,7 +109,9 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   function scheduleFit() { clearTimeout(fitTimer); fitTimer = setTimeout(dimensions, 80); }
   function mount() {
     const host = field("session-terminal");
+    const ctx = context();
     terminal = new window.Terminal({fontFamily: "Consolas, 'DejaVu Sans Mono', monospace", fontSize: 14,
+      cols: ctx.cols, rows: ctx.rows,
       scrollback: 4000, cursorBlink: true, screenReaderMode: Boolean(field("session-screen-reader").checked), disableStdin: true, logLevel: "off",
       linkHandler: {activate() {}, allowNonHttpProtocols: false}, theme: {background: "#101a29", foreground: "#e7edf5"}});
     fit = new window.FitAddon.FitAddon(); terminal.loadAddon(fit);
@@ -161,10 +184,16 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (sessionId === id && receipts.get(id) === rid) { receipts.delete(id); save(); stateChanged(); }
   });
   function changeMode(value) {
-    if (mode === value || pending(sessionId)) return;
-    mode = value; focusPending = mode === "direct"; stateChanged(); scheduleFit();
+    if (!sessionId || pending(sessionId)) return;
+    temporaryMode = null;
+    viewChoices.delete(sessionId); viewChoices.set(sessionId, value);
+    if (viewChoices.size > 100) viewChoices.delete(viewChoices.keys().next().value);
+    try { sessionStorage.setItem(viewsKey, JSON.stringify([...viewChoices])); } catch { /* In-memory choice remains. */ }
+    focusPending = value === "direct"; stateChanged(); scheduleFit();
     if (value === "draft") field("session-input").focus();
+    if (value === "transcript") field("session-transcript").focus();
   }
+  field("session-transcript-mode").addEventListener("click", () => changeMode("transcript"));
   field("session-direct-mode").addEventListener("click", () => changeMode("direct"));
   field("session-draft-mode").addEventListener("click", () => changeMode("draft"));
   field("session-direct-ack").addEventListener("click", () => { discarded.delete(sessionId); save(); stateChanged(); });
@@ -175,14 +204,20 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     discardUnsent(); sending = null; authority = null; lastSize = null; sessionId = id;
     observer?.disconnect(); terminal?.dispose();
     for (const finish of pendingWrites) finish();
-    terminal = null; fit = null; mode = draft ? "draft" : "direct";
+    terminal = null; fit = null; temporaryMode = draft ? "draft" : null; mode = temporaryMode || "direct";
+    transcriptScroll = null; field("session-transcript").hidden = true;
     focusPending = false;
   }
   return {render, reset, scheduleFit, discardUnsent, pending, mode: () => mode,
-    focus() { if (mode === "direct") { focusPending = true; render(); } else field("session-input").focus(); },
+    takeControl() { temporaryMode = "direct"; focusPending = true; render(); scheduleFit(); },
+    focus() {
+      if (mode === "direct") { focusPending = true; render(); }
+      else field(mode === "draft" ? "session-input" : "session-transcript").focus();
+    },
     write(data, gap) {
       // Keep the emulator current while displaying the accessible transcript.
       if (!terminal && context().visible && sessionId) mount();
+      if (terminal && control() == null) dimensions();
       if (gap && terminal) { terminal.reset(); terminal.writeln("\r\n[输出记录有缺口，后续屏幕可能不完整]"); }
       if (data && terminal) return new Promise(resolve => {
         const finish = () => { pendingWrites.delete(finish); resolve(); };

@@ -2223,12 +2223,15 @@
       ? record.owned_by_requester : record.controller === controllerName || record.controller === controllerId));
   }
   const leaseBinding = lease => Number.isFinite(lease) ? {expected_control_changed_at: lease} : {};
+  const sessionTranscript = window.rmgSessionTranscript?.create($("session-transcript"), {formatCommand: agentCommand});
+  let observedAgentCommand = false;
   const directTerminal = window.rmgDirectTerminal?.({field: $, api: sessionApi, identifier, confirm: confirmAction,
     stateChanged: renderSession,
     feedback: (value, bad) => message("session-feedback", value, bad), refresh: () => pollSession(true),
     context: () => {
       const config = deviceByName(sessionRecord?.target)?.config;
       return {id: activeSession, owns: ownsSession(), visible: currentView === "sessions" && !document.hidden && dashboard.hasToken(),
+        shared: observedAgentCommand || [sessionRecord?.created_by, sessionRecord?.controller_source].some(actor => ["agent", "cli"].includes(actor?.kind)),
         lease: sessionRecord?.control_changed_at, protocol: sessionRecord?.protocol || config?.protocol,
         cols: sessionRecord?.cols || config?.cols || 80, rows: sessionRecord?.rows || config?.rows || 24,
         blocked: sessionBusy || pendingInputs.has(activeSession) || Boolean(pendingPreparation(activeSession))};
@@ -2363,6 +2366,7 @@
       abandonSession(); stopObservation();
       activeSession = id; sessionRecord = null; sessionOffset = 0; eventOffset = 0;
       sessionBusy = false; heartbeat = null; loadedPrepareRequest = null;
+      observedAgentCommand = false; sessionTranscript?.reset();
       directTerminal?.reset(id, pendingInputs.has(id)); $("session-live-activity").replaceChildren();
       $("session-agent-command").textContent = "暂无命令记录"; $("session-agent-command-meta").textContent = "";
       $("session-opening").open = Boolean(pendingOpen);
@@ -2444,6 +2448,7 @@
       const command = agentCommand(event);
       const row = node("li", command?.meta || [timestamp(event.at), who, label + bytes + uncertain].join(" · "));
       if (command) {
+        observedAgentCommand = true;
         $("session-agent-command").textContent = command.text; $("session-agent-command-meta").textContent = command.meta;
         const body = node("pre", command.text, "session-command-text");
         body.dataset.sensitive = ""; row.append(body);
@@ -2496,7 +2501,9 @@
       if (gap) display.breakStream(`[日志已轮转，可用输出从 ${log.offset ?? "较新位置"} 开始。]`);
       if (log.data) display.write(log.data);
       sessionOffset = log.next_offset ?? sessionOffset;
-      appendSessionEvents(page.events || []); eventOffset = page.next_event ?? eventOffset;
+      const events = page.events || [];
+      appendSessionEvents(events); eventOffset = page.next_event ?? eventOffset;
+      sessionTranscript?.update(log, events); directTerminal?.render();
       if (nearEnd) output.scrollTop = output.scrollHeight;
       await directTerminal?.write(log.data, gap);
       if (!current()) return;
@@ -2527,7 +2534,10 @@
       if (id === activeSession) {
         if (action === "claim" || action === "release" || action === "close") {
           stopObservation();
-          if (action === "claim") sessionRecord = {...sessionRecord, ...result, owned_by_requester: true};
+          if (action === "claim") {
+            sessionRecord = {...sessionRecord, ...result, owned_by_requester: true};
+            directTerminal?.takeControl();
+          }
           else sessionRecord = {...sessionRecord, ...result, owned_by_requester: false, controller: null};
           renderSession();
         }
@@ -2535,7 +2545,7 @@
         sessionFeedback(action === "shell-enable" ? (result.shell?.state === "ready" ? "已确认 POSIX Shell，可准备本会话的工具。" : "未确认 POSIX Shell，请核对终端输出。") : explanation[action] || "操作已记录。", result);
       }
       refreshSessionList(true);
-      if (id === activeSession) { pollSession(true); if (action === "claim") directTerminal?.focus(); }
+      if (id === activeSession) pollSession(true);
     } catch (error) { if (id === activeSession) { message("session-feedback", errorText(error), true); pollSession(true); } }
     finally { if (id === activeSession) { sessionBusy = false; renderSession(); directTerminal?.scheduleFit(); } }
   }

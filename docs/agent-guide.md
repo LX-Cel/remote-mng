@@ -97,7 +97,7 @@ rmg --json session observe SESSION_ID --offset OUTPUT_CURSOR --after-event EVENT
 
 人持有输入权时，Agent 仍可读取新增输出、活动和控制者。每轮成功读取后保存 `output.next_offset` 和 `next_event`。人工显式归还后，用 `rmg --json --client-id CLIENT_ID session claim SESSION_ID` 领取新令牌。继续沿用已读游标，领取回执中的 `cursor` 指向当时的输出末尾，会跳过人工期间的内容。结合活动作者、时间和输出核对操作。
 
-会话中的结构化命令输入可在观察事件的 `command` 字段核对。显式敏感命令只有 `command_hidden` 标记。终端逐键输入和独立的 `rmg exec` 操作不产生这类命令正文。发送状态与远端执行结果分开判断。
+会话中的结构化命令输入可在观察事件的 `command` 字段核对。控制台的「命令与输出」按事件的发送游标和输出位置展示，仍可切到「终端画面」查看原屏幕。显式敏感命令只有 `command_hidden` 标记。终端逐键输入和独立的 `rmg exec` 操作不产生这类命令正文。发送状态与远端执行结果分开判断。
 
 如某次输入已发送但结果待确认，可以继续观察原请求。
 

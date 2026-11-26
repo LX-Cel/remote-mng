@@ -6,11 +6,13 @@ import asyncssh
 
 
 class SharedShell(asyncssh.SSHServerSession):
-    def __init__(self, received):
+    def __init__(self, received, echo_gate=None):
         self.received = received
         self.channel = None
         self.typed = ""
         self.echo = True
+        self.echo_gate = echo_gate
+        self.deferred_reply = None
 
     def connection_made(self, channel):
         self.channel = channel
@@ -26,6 +28,15 @@ class SharedShell(asyncssh.SSHServerSession):
 
     def terminal_size_changed(self, width, height, pixwidth, pixheight):
         self.channel.write(f"\r\nTTY-SIZE {width}x{height}\r\n")
+
+    async def quiet_reply(self):
+        while not self.echo_gate.exists():
+            await asyncio.sleep(.02)
+        self.channel.write("\r\nQUIET EXEC COMPLETE\r\nfixture> ")
+
+    def connection_lost(self, exc):
+        if self.deferred_reply is not None:
+            self.deferred_reply.cancel()
 
     def data_received(self, data, datatype):
         self.received.append(data)
@@ -46,6 +57,8 @@ class SharedShell(asyncssh.SSHServerSession):
                 elif command == "disable-echo":
                     self.echo = False
                     self.channel.write("\r\nECHO DISABLED\r\nfixture> ")
+                elif command == "agent-no-echo" and self.echo_gate is not None:
+                    self.deferred_reply = asyncio.create_task(self.quiet_reply())
                 elif command and not self.echo:
                     self.channel.write("\r\nQUIET RESULT\r\nfixture> ")
                 elif command:
@@ -67,13 +80,14 @@ async def shared_terminal(client, root, executable):
     received = []
     telnet_input = bytearray()
     telnet_peers = set()
+    echo_gate = root / "allow-quiet-output"
 
     class Server(asyncssh.SSHServer):
         def begin_auth(self, username):
             return False
 
         def session_requested(self):
-            return SharedShell(received)
+            return SharedShell(received, echo_gate)
 
     async def telnet_shell(reader, writer):
         telnet_peers.add(writer)
@@ -115,7 +129,7 @@ async def shared_terminal(client, root, executable):
             assert telnet_input.count(b"human-telnet\r") == 1
 
         try:
-            yield {"RMG_SMOKE_CLI": str(executable)}, verify
+            yield {"RMG_SMOKE_CLI": str(executable), "RMG_SMOKE_ECHO_GATE": str(echo_gate)}, verify
         finally:
             telnet.close()
             for writer in tuple(telnet_peers):

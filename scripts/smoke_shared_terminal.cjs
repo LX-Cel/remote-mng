@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const {execFile} = require("node:child_process");
+const {writeFile} = require("node:fs/promises");
 const {promisify} = require("node:util");
 const {performance} = require("node:perf_hooks");
 const {chromium} = require(process.env.RMG_PLAYWRIGHT_MODULE || "playwright");
@@ -48,10 +49,31 @@ async function main() {
     const viewport = page.locator("#session-terminal");
     const keyboard = viewport.locator("textarea.xterm-helper-textarea");
     const screen = viewport.locator(".xterm-rows");
-    await screen.getByText("READY", {exact: false}).waitFor();
+    const transcript = page.locator("#session-transcript");
+    const commandText = transcript.locator(".session-transcript-command-text");
+    const replies = transcript.locator(".session-transcript-output");
+    const traceMode = page.locator("#session-transcript-mode");
+    const rawMode = page.locator("#session-direct-mode");
+    await replies.getByText("READY", {exact: false}).waitFor();
     await rmg("session", "step", id, "agent-before", "--request-id", "before-handoff",
       "--expect", "RESULT agent-before", "--timeout", "5", "--token", session.control_token);
+    await commandText.getByText("agent-before", {exact: true}).waitFor();
+    await replies.getByText("RESULT agent-before", {exact: false}).waitFor();
+    await rawMode.click();
     await screen.getByText("RESULT agent-before", {exact: false}).waitFor();
+    await traceMode.click();
+    await rmg("session", "step", id, "screen", "--request-id", "watch-alternate-enter",
+      "--expect", "FULL-SCREEN", "--timeout", "5", "--token", session.control_token);
+    await rawMode.click();
+    await screen.getByText("FULL-SCREEN", {exact: false}).waitFor();
+    assert.equal(await screen.getByText("RESULT agent-before", {exact: false}).count(), 0);
+    await traceMode.click();
+    await rmg("session", "step", id, "quit-screen", "--request-id", "watch-alternate-exit",
+      "--expect", "NORMAL-SCREEN", "--timeout", "5", "--token", session.control_token);
+    await replies.getByText("NORMAL-SCREEN", {exact: false}).waitFor();
+    await rawMode.click();
+    await screen.getByText("RESULT agent-before", {exact: false}).waitFor();
+    await traceMode.click();
     const seen = await rmg("session", "observe", id, "--limit", "16384");
     assert.ok(seen.output.data.includes("RESULT agent-before"));
 
@@ -60,7 +82,7 @@ async function main() {
     await watcher.goto(url.href);
     await watcher.locator('[data-view="sessions"]').click();
     await watcher.locator('[data-session-id="' + id + '"]').click();
-    const spectator = watcher.locator("#session-terminal .xterm-rows");
+    const spectator = watcher.locator("#session-transcript .session-transcript-output");
     await spectator.getByText("RESULT agent-before", {exact: false}).waitFor();
     await page.bringToFront();
 
@@ -127,7 +149,7 @@ async function main() {
     assert.equal(await screen.getByText("RESULT human-中文", {exact: false}).count(), 0);
     await page.keyboard.type("quit-screen");
     await page.keyboard.press("Enter");
-    await screen.getByText("NORMAL-SCREEN", {exact: false}).waitFor();
+    await screen.getByText("NORMAL-SCREEN", {exact: false}).last().waitFor();
     await page.locator("#session-release").click();
     await page.locator("#session-owner").getByText("仅观察", {exact: true}).waitFor();
     const restored = await rmg("session", "claim", id);
@@ -140,37 +162,51 @@ async function main() {
     assert.ok(handoff.events.some(event => event.kind === "claim" && event.actor.id === "shared-terminal-agent"));
     await rmg("session", "step", id, "agent-after", "--request-id", "after-handoff",
       "--expect", "RESULT agent-after", "--timeout", "5", "--token", restored.control_token);
+    await rawMode.click();
     await screen.getByText("RESULT agent-after", {exact: false}).waitFor();
 
+    await traceMode.click();
     await rmg("session", "step", id, "disable-echo", "--request-id", "disable-echo",
       "--expect", "ECHO DISABLED", "--timeout", "5", "--token", restored.control_token);
-    await screen.getByText("ECHO DISABLED", {exact: false}).waitFor();
-    await rmg("session", "step", id, "agent-no-echo", "--request-id", "silent-command",
-      "--expect", "QUIET RESULT", "--timeout", "5", "--token", restored.control_token);
-    await screen.getByText("QUIET RESULT", {exact: false}).waitFor();
+    await replies.getByText("ECHO DISABLED", {exact: false}).waitFor();
+    const completion = rmg("session", "step", id, "agent-no-echo", "--request-id", "silent-command",
+      "--expect", "QUIET EXEC COMPLETE", "--timeout", "10", "--token", restored.control_token);
+    completion.catch(() => {});
+    try {
+      await commandText.getByText("agent-no-echo", {exact: true}).waitFor({timeout: 6500});
+      assert.ok(!(await transcript.textContent()).includes("QUIET EXEC COMPLETE"));
+    } finally {
+      await writeFile(process.env.RMG_SMOKE_ECHO_GATE, "", {flag: "wx"});
+    }
+    assert.ok((await completion).observation.matched);
+    await replies.getByText("QUIET EXEC COMPLETE", {exact: false}).waitFor();
+    const ordered = await transcript.textContent();
+    assert.ok(ordered.indexOf("agent-no-echo") < ordered.indexOf("QUIET EXEC COMPLETE"));
+    await rawMode.click();
+    await screen.getByText("QUIET EXEC COMPLETE", {exact: false}).waitFor();
     assert.ok(!(await screen.textContent()).includes("agent-no-echo"));
-    const latestCommand = page.locator("#session-agent-command");
-    await latestCommand.getByText("agent-no-echo", {exact: true}).waitFor();
+    await traceMode.click();
 
     await rmg("session", "step", id, "synthetic-sensitive-input", "--request-id", "silent-sensitive",
       "--expect", "QUIET RESULT", "--timeout", "5", "--sensitive", "--token", restored.control_token);
-    await latestCommand.getByText("敏感命令已隐藏", {exact: true}).waitFor();
-    assert.ok(!(await page.locator("#session-agent-commands").textContent()).includes("synthetic-sensitive-input"));
+    await commandText.getByText("敏感命令已隐藏", {exact: true}).waitFor();
+    assert.ok(!(await transcript.textContent()).includes("synthetic-sensitive-input"));
 
     const telnet = await rmg("session", "open", "shared-telnet", "--request-id", "shared-telnet-open");
     await page.locator("#refresh-sessions").click();
     await page.locator('[data-session-id="' + telnet.id + '"]').click();
-    await screen.getByText("TELNET-READY", {exact: false}).waitFor();
+    await replies.getByText("TELNET-READY", {exact: false}).waitFor();
     if (!(await claim.isVisible())) await page.locator("#session-controls > summary").click();
     await claim.click();
     await page.locator("#action-confirm").click();
     await page.locator("#session-owner").getByText("由此页面控制", {exact: true}).waitFor();
+    assert.ok(await viewport.isVisible());
     await keyboard.focus();
     await page.keyboard.type("human-telnet");
     await page.keyboard.press("Enter");
-    await screen.getByText("RESULT human-telnet", {exact: false}).waitFor();
+    await replies.getByText("RESULT human-telnet", {exact: false}).waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixtureCspErrors), []);
-    console.log("Agent command remains visible without remote echo, and sensitive input stays hidden.");
+    console.log("The watch view shows the Agent command before the first remote output, then its actual output below it. Raw terminal contents and sensitive input stay separate.");
     console.log(`Shared terminal: SSH and Telnet, Chinese IME, paste, original receipt recovery, alternate buffer, two live observers/controllers, human audit, same-session handoff. Loopback Tab to display: ${tabMs} ms.`);
   } catch (error) {
     await failure();
