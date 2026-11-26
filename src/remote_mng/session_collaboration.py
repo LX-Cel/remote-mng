@@ -107,22 +107,20 @@ class SessionCollaboration:
             linked.append((key, event))
         if not linked:
             return
-        # Use the receipt primary-key index for this page only. Select the
-        # original command (not its observation/log) as a JSON string: older
-        # SQLite json_extract() loses text after an embedded NUL. Keep only
-        # bounded, inert previews in this page's lookup.
-        rows = self.db.execute("""SELECT id,kind,json_extract(data,'$.request_id'),json_extract(data,'$.cursor'),
-                   json_type(data,'$.sensitive'),
-                   CASE WHEN json_type(data,'$.sensitive')='false' THEN
-                       CASE WHEN kind='session_step' THEN data -> '$.input' ELSE data -> '$.command' END END
+        # Use the receipt primary-key index for this page only. Decode one
+        # record at a time so embedded NULs survive on older SQLite builds.
+        # The lookup only retains bounded, inert previews.
+        rows = self.db.execute("""SELECT id,kind,data
             FROM records WHERE id IN (SELECT value FROM json_each(?))
               AND json_extract(data,'$.session_id')=? AND kind IN ('session_step','session_exec')""",
             (json.dumps([key for key, _ in linked]), id))
         receipts = {}
-        for key, kind, rid, cursor, sensitive, body in rows:
-            value = json.loads(body) if body is not None else None
+        for key, kind, data in rows:
+            record = json.loads(data)
+            sensitive = record.get("sensitive")
+            value = record.get("input" if kind == "session_step" else "command") if sensitive is False else None
             preview = command_preview(value) if isinstance(value, str) else {}
-            receipts[key] = kind, rid, cursor, sensitive, preview
+            receipts[key] = kind, record.get("request_id"), record.get("cursor"), sensitive, preview
         for key, event in linked:
             if key not in receipts:
                 continue
@@ -130,10 +128,10 @@ class SessionCollaboration:
             expected_kind = "session_step" if event["mode"] == "step" else "session_exec"
             if kind != expected_kind or rid != event["request_id"] or cursor != event.get("cursor"):
                 continue
-            if sensitive == "true" or "byte_length" not in event:
+            if sensitive is True or "byte_length" not in event:
                 event.pop("byte_length", None)
                 event["command_hidden"] = True
-            elif sensitive == "false":
+            elif sensitive is False:
                 event.update(preview)
 
     async def observe(self, id, offset=0, after_event=0, wait=0, limit=65536):
