@@ -43,7 +43,7 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
     if (action === "file") return files();
     return action === "terminal" ? terminal() : test();
   }, "device-primary");
-  const secondary = button("传文件", () => action === "file" ? test() : files());
+  const secondary = button("传文件", () => action === "file" ? test() : files(), "quiet");
   actions.append(main, secondary);
   line.append(identity, cell("connection", "连接状态", state, warnings, owned), cell("confirmed", "最近确认", time),
     cell("activity", "工具活动", activity), cell("logins", "系统登录记录", logins), actions);

@@ -12,7 +12,7 @@
     if (className) item.className = className;
     return item;
   };
-  const headings = {overview: "概览", devices: "设备", files: "文件", tasks: "任务",
+  const headings = {overview: "联调工作区", devices: "设备", files: "文件", tasks: "任务",
     testing: "测试", sessions: "终端", operations: "常用操作", settings: "设置"};
   const actionButton = (label, callback, className = "quiet") => {
     const item = node("button", label, className);
@@ -354,6 +354,10 @@
   for (const entry of document.querySelectorAll("[data-go-view]")) entry.addEventListener("click", () => navigate(entry.dataset.goView));
   for (const entry of document.querySelectorAll("[data-add-device]")) entry.addEventListener("click", async () => { if (!await navigate("devices")) return; await refreshAdmin(); editDevice(); });
   document.addEventListener("rmg:navigate", (event) => navigate(event.detail));
+  document.addEventListener("rmg:open-workflow-run", async (event) => {
+    const id = event.detail?.id;
+    if (id && await navigate("operations")) document.dispatchEvent(new CustomEvent("rmg:select-workflow-run", {detail: {id}}));
+  });
   document.addEventListener("rmg:edit-target", async (event) => {
     if (!await navigate("devices")) return; await refreshAdmin();
     const item = admin?.targets?.find((target) => target.name === event.detail);
@@ -2387,9 +2391,12 @@
     $("session-title").textContent = record ? `${record.target || "终端"} · 终端` : "终端输出";
     $("session-status").textContent = record ? sessionStatus(record) : activeSession ? "正在读取会话…" : "";
     $("session-owner").textContent = owns ? "由此页面控制" : record?.control_state === "developer_hold" ? "人工保留" : record?.controller ? sourceLabel(record.controller_source) + " 控制" : "仅观察";
+    $("session-owner").classList.toggle("has-controller", open && Boolean(owns || record?.controller));
+    $("session-view").classList.toggle("session-owned", open && owns);
     $("session-source").textContent = record ? `创建者 ${sourceLabel(record.created_by)} · ${timestamp(record.created_at)} · ${record.id}` : "";
     const disconnected = disconnectLabel(record);
     $("session-disconnect").textContent = disconnected ? `${disconnected} · ${timestamp(record.disconnect?.at || record.finished_at || record.updated_at)}${record.disconnect?.update_id ? " · 更新 " + record.disconnect.update_id : ""}` : "";
+    $("session-claim").hidden = !open || owns;
     $("session-claim").disabled = !open || owns || sessionBusy || Boolean(directPending);
     const pending = pendingPreparation(activeSession);
     const shellReady = record?.shell?.state === "ready";
@@ -2402,6 +2409,7 @@
     $("prepare-resume").disabled = sessionBusy || Boolean(pendingInput || directPending);
     $("prepare-forget").hidden = !pending;
     $("prepare-query").disabled = $("prepare-forget").disabled = sessionBusy;
+    $("session-release").hidden = !open || !owns;
     $("session-release").disabled = !open || !owns || sessionBusy || Boolean(directPending);
     for (const id of ["session-interrupt", "session-leave", "session-close", "session-send", "session-resize"]) $(id).disabled = !open || !owns || sessionBusy || Boolean(directPending) || (id === "session-send" && Boolean(pendingInput));
     $("session-input").disabled = !open || !owns || sessionBusy;
@@ -2526,6 +2534,7 @@
   async function performSession(action, params = {}) {
     if (!activeSession || sessionBusy || !dashboard.hasToken() || directTerminal?.pending(activeSession)) return;
     if (action !== "claim" && !ownsSession()) return;
+    const releaseHadFocus = action === "release" && document.activeElement === $("session-release");
     sessionBusy = true; renderSession();
     const id = activeSession;
     try {
@@ -2547,7 +2556,15 @@
       refreshSessionList(true);
       if (id === activeSession) pollSession(true);
     } catch (error) { if (id === activeSession) { message("session-feedback", errorText(error), true); pollSession(true); } }
-    finally { if (id === activeSession) { sessionBusy = false; renderSession(); directTerminal?.scheduleFit(); } }
+    finally {
+      if (id === activeSession) {
+        sessionBusy = false; renderSession(); directTerminal?.scheduleFit();
+        if (releaseHadFocus && currentView === "sessions" && document.activeElement === document.body) {
+          const control = ownsSession() ? $("session-release") : $("session-claim");
+          if (!control.disabled) control.focus({preventScroll: true});
+        }
+      }
+    }
   }
   function renderOpening() {
     const busy = $("session-open-submit").getAttribute("aria-busy") === "true";

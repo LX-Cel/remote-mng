@@ -110,10 +110,21 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   function mount() {
     const host = field("session-terminal");
     const ctx = context();
+    const style = window.getComputedStyle?.(host);
+    const theme = {
+      background: style?.getPropertyValue("--terminal-paper").trim() || "#f8f7f1",
+      foreground: style?.getPropertyValue("--terminal-ink").trim() || "#25251e",
+      cursor: "#5f4d00", cursorAccent: "#fffefa",
+      selectionBackground: "#f0dc80", selectionInactiveBackground: "#e9e5d7",
+      black: "#2c2b24", red: "#932f38", green: "#29673f", yellow: "#735a05",
+      blue: "#295187", magenta: "#794975", cyan: "#206b69", white: "#e3dfd2",
+      brightBlack: "#64635a", brightRed: "#ab373f", brightGreen: "#347847", brightYellow: "#876a0a",
+      brightBlue: "#346096", brightMagenta: "#8f5889", brightCyan: "#277776", brightWhite: "#fffefa",
+    };
     terminal = new window.Terminal({fontFamily: "Consolas, 'DejaVu Sans Mono', monospace", fontSize: 14,
       cols: ctx.cols, rows: ctx.rows,
       scrollback: 4000, cursorBlink: true, screenReaderMode: Boolean(field("session-screen-reader").checked), disableStdin: true, logLevel: "off",
-      linkHandler: {activate() {}, allowNonHttpProtocols: false}, theme: {background: "#101a29", foreground: "#e7edf5"}});
+      minimumContrastRatio: 4.5, linkHandler: {activate() {}, allowNonHttpProtocols: false}, theme});
     fit = new window.FitAddon.FitAddon(); terminal.loadAddon(fit);
     terminal.open(host);
     terminal.textarea.setAttribute("aria-label", "交互终端，Shift+Esc 移出焦点");

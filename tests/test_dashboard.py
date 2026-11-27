@@ -354,7 +354,7 @@ async def test_unregistered_operations_and_files_unavailable(dashboard, path):
 async def test_static_is_not_secret_bearing_and_has_browser_boundaries(dashboard):
     client, _ = dashboard
     for path in ("/ui/", "/ui/index.html", "/ui/app.js", "/ui/help.js", "/ui/console.js", "/ui/terminal-text.js",
-                 "/ui/style.css", "/ui/console-views.css", "/ui/direct-terminal.js", "/ui/session-transcript.js"):
+                 "/ui/style.css", "/ui/console-views.css", "/ui/overview-d.css", "/ui/direct-terminal.js", "/ui/session-transcript.js"):
         response = await client.get(path)
         assert response.status == 200
         assert response.headers["X-Content-Type-Options"] == "nosniff"

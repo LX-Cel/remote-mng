@@ -87,6 +87,33 @@ async def manager(tmp_path):
         await instance.close()
 
 
+async def test_overview_workflow_summary_prefers_active_run_and_keeps_only_progress(manager):
+    runner = manager.workflows.runner
+    assert runner.overview_summary() is None
+    record = {
+        "bindings": {"project": "/private/build", "board": "lab"},
+        "steps": [{"label": name, "state": state, "output": "private output"} for name, state in (
+            ("准备", "succeeded"), ("上传", "succeeded"), ("启动", "succeeded"),
+            ("等待验证", "waiting"), ("通知", "queued"),
+        )],
+    }
+    context = json.dumps({"devices": {"board": {}}})
+    raw = json.dumps(record)
+    with runner.db:
+        runner.db.executemany("INSERT INTO workflow_runs VALUES(?,?,?,?,?,?,?,?,?,?,?)", [
+            ("active", "wf", "active-request", 1, "联调", "waiting", "", 1, 2, raw, context),
+            ("finished", "wf", "finished-request", 1, "备份", "succeeded", "", 3, 3, raw, context),
+        ])
+    assert runner.overview_summary() == {
+        "id": "active", "name": "联调", "state": "waiting", "updated_at": 2, "targets": ["lab"],
+        "step_count": 5, "succeeded_steps": 3, "steps": [
+            {"number": 3, "label": "启动", "state": "succeeded"},
+            {"number": 4, "label": "等待验证", "state": "waiting"},
+            {"number": 5, "label": "通知", "state": "queued"},
+        ],
+    }
+
+
 async def test_build_upload_in_empty_or_unrelated_project(manager, tmp_path, ssh_target):  # noqa: F811
     cfg, remote = ssh_target
     manager.config.put("lab", cfg)
