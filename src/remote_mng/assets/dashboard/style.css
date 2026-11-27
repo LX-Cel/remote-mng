@@ -554,6 +554,12 @@ button.help-trigger:is(:hover, :focus-visible, [aria-expanded="true"]) {
   }
 }
 
+@media (max-width: 480px) {
+  :is(.device-directory, [data-page="settings"] > .panel) > .panel-heading:has(> .actions) > div:first-child {
+    flex-basis: 100%;
+  }
+}
+
 [data-page="settings"] {
   display: grid;
   grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
