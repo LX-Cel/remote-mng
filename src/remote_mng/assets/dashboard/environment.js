@@ -15,28 +15,47 @@
     os_version: "系统版本", os_family: "系统家族", architecture: "系统架构", entry: "终端入口"};
 
   function devicePanel(name, inspection) {
-    const details = node("details", undefined, "device-more");
-    const heading = node("summary", "目标环境"), facts = node("div"), status = node("p", "", "small");
+    const panel = node("section", undefined, "device-environment");
+    const summary = node("dl", undefined, "device-workspace-facts");
+    const open = node("button", "查看探测来源", "quiet"); open.type = "button";
+    const details = node("dialog", undefined, "device-environment-dialog");
+    details.setAttribute("aria-label", name + " 的设备环境与适配");
+    const heading = node("h2", "设备环境与适配"), facts = node("div"), status = node("p", "", "small");
+    const close = node("button", "关闭", "quiet"); close.type = "button";
+    const header = node("div", undefined, "dialog-heading");
+    header.append(heading, close);
     status.setAttribute("role", "status");
-    const form = node("div", undefined, "actions");
-    const label = node("label", "适配方案"), select = node("select");
+    const form = node("fieldset", undefined, "device-environment-profiles");
+    form.append(node("legend", "适配方案"));
+    const choices = new Map();
     for (const [value, text] of Object.entries(profiles)) {
-      const option = node("option", text); option.value = value; select.append(option);
+      const option = node("input"); option.type = "radio"; option.name = "profile-" + name; option.value = value;
+      const label = node("label"); label.append(option, node("span", text)); form.append(label);
+      choices.set(value, option);
     }
-    label.append(select);
     const save = node("button", "保存适配方案", "quiet"); save.type = "button";
-    form.append(label, save); details.append(heading, facts, form, status);
+    form.append(save); details.append(header, facts, form, status);
+    panel.append(node("h4", "设备环境"), summary, open, details);
     const path = "targets/" + encodeURIComponent(name) + "/environment";
-    let snapshot = null, busy = false;
+    let snapshot = null, busy = false, selected = "auto";
 
     function controls() {
-      select.disabled = busy || !snapshot;
-      save.disabled = select.disabled || select.value === (snapshot.environment.declared_profile || "auto");
+      for (const choice of choices.values()) choice.disabled = busy || !snapshot;
+      save.disabled = busy || !snapshot || selected === (snapshot.environment.declared_profile || "auto");
     }
     function render(env) {
       const identities = [env?.platform?.value, env?.chip?.value, env?.os?.value].filter(Boolean);
-      heading.textContent = "目标环境" + (identities.length ? " · " + identities.join(" · ") : "");
       facts.replaceChildren();
+      summary.replaceChildren();
+      for (const [label, value] of [["系统", env?.os?.value || env?.platform?.value], ["系统架构", env?.architecture?.value], ["终端入口", env?.entry?.value]]) {
+        if (!value) continue;
+        const line = node("div");
+        line.append(node("dt", label), node("dd", value === "posix" ? "POSIX Shell" : value)); summary.append(line);
+      }
+      if (!summary.children.length) {
+        const line = node("div");
+        line.append(node("dt", "环境"), node("dd", "尚未确认")); summary.append(line);
+      }
       if (env) {
         for (const [key, title] of Object.entries(identityFields)) {
           const field = env[key];
@@ -54,7 +73,8 @@
         }
         facts.append(node("p", "当前适配：" + (profiles[env.profile] || env.profile || "待确认") +
           (env.checked_at ? " · 检查于 " + new Date(env.checked_at * 1000).toLocaleString() : ""), "small"));
-        select.value = env.declared_profile || "auto";
+        selected = env.declared_profile || "auto";
+        for (const [key, choice] of choices) choice.checked = key === selected;
       }
       controls();
     }
@@ -69,11 +89,18 @@
         snapshot = null; status.textContent = error.message || String(error);
       } finally { busy = false; controls(); }
     }
-    details.addEventListener("toggle", read);
-    select.addEventListener("change", controls);
+    open.addEventListener("click", () => {
+      details.showModal();
+      return read();
+    });
+    close.addEventListener("click", () => details.close());
+    for (const [key, choice] of choices) choice.addEventListener("change", () => {
+      if (choice.checked) selected = key;
+      controls();
+    });
     save.addEventListener("click", async () => {
       if (save.disabled || !snapshot || busy) return;
-      const expected = snapshot, profile = select.value;
+      const expected = snapshot, profile = selected;
       busy = true; controls(); status.textContent = "正在保存…";
       try {
         snapshot = await dashboard.api(path, "POST", {
@@ -83,10 +110,10 @@
         render(snapshot.environment); status.textContent = "已保存适配方案。";
         await dashboard.refreshOverview();
       } catch (error) {
-        snapshot = null; status.textContent = (error.message || String(error)) + "。请收起并重新展开，核对设备后再保存。";
+        snapshot = null; status.textContent = (error.message || String(error)) + "。请关闭后重新查看，核对设备再保存。";
       } finally { busy = false; controls(); }
     });
-    return details;
+    return panel;
   }
 
   const states = {pending: "等待处理", running: "准备中", succeeded: "准备完成", partial: "部分可用", failed: "准备失败", unknown: "结果待核实"};

@@ -9,6 +9,8 @@
     <link rel="stylesheet" href="/ui/xterm.css">
     <link rel="stylesheet" href="/ui/console-views.css">
     <link rel="stylesheet" href="/ui/workflow-checklist.css">
+    <link rel="stylesheet" href="/ui/device-workspace.css">
+    <link rel="stylesheet" href="/ui/work-views.css">
     <script src="/ui/help.js" defer></script>
     <script src="/ui/terminal-text.js" defer>
     </script>
@@ -36,13 +38,14 @@
     <script src="/ui/workflow-places.js" defer></script>
     <script src="/ui/workflow-editor-checklist.js" defer></script>
     <script src="/ui/workflows.js" defer></script>
+    <script src="/ui/work-views.js" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">跳到主要内容</a>
     <div class="shell">
       <aside id="workspace-navigation" class="sidebar">
         <div class="brand">
-          <span class="brand-mark" aria-hidden="true">r</span>
+          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 6 6-6 6m9 0h7"/></svg></span>
           <div>
             <h1>remote-mng</h1>
           </div>
@@ -118,17 +121,14 @@
               <button type="button" data-go-view="sessions"><span>已连接终端</span><strong id="count-sessions">—</strong></button>
             </section>
             <div class="overview-grid">
-              <section class="panel"><div class="panel-heading"><div><h2>最近任务</h2></div><button type="button" class="quiet" data-go-view="tasks">全部任务</button></div><div id="recent-tasks" class="recent-task-list"></div></section>
-            <section class="panel">
-              <div class="panel-heading">
-                <div>
-                  <h2 id="attention-heading" tabindex="-1">待处理</h2>
-
-                </div>
-              </div>
-              <div id="attention" class="target-grid">
-              </div>
-            </section>
+              <section class="panel">
+                <div class="panel-heading"><h2 id="attention-heading" tabindex="-1">待处理</h2></div>
+                <div id="attention" class="target-grid"></div>
+              </section>
+              <section class="panel">
+                <div class="panel-heading"><h2>最近任务</h2><button type="button" class="quiet" data-go-view="tasks">全部任务</button></div>
+                <div id="recent-tasks" class="recent-task-list"></div>
+              </section>
             </div>
             <section id="overview-devices-panel" class="panel">
               <div class="panel-heading">
@@ -148,7 +148,7 @@
             <section class="panel device-directory">
               <div class="panel-heading">
                 <div>
-                  <h2>设备状态</h2>
+                  <h2>设备列表</h2>
 
                 </div>
                 <div class="actions">
@@ -157,22 +157,32 @@
                   <button id="add-device">添加设备</button>
                 </div>
               </div>
-              <div class="directory-tools">
-                <label class="search-field" for="device-search">
-                  <svg class="directory-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5" stroke-linecap="round"/></svg>
-                  <span class="sr-only">搜索设备</span>
-                  <input id="device-search" type="search" autocomplete="off" placeholder="搜索分组、设备名称、地址或用户名">
-                </label>
-                <label class="filter-label"><span class="sr-only">连接协议</span><select id="device-protocol-filter"><option value="all">全部协议</option><option value="ssh">SSH</option><option value="telnet">Telnet</option></select></label><span id="device-count" class="toolbar-count" aria-live="polite"></span>
-              </div>
-              <div id="device-list-empty" class="empty-state" hidden>
-                <h3>暂无设备</h3>
-                <button type="button" data-add-device>添加第一台设备</button>
-              </div>
-              <div id="device-list-heading" class="device-list-heading" aria-hidden="true" hidden>
-                <span>设备</span><span>连接状态</span><span>最近确认</span><span>工具活动</span><span>系统登录记录</span><span>操作</span>
-              </div>
-              <div id="device-list" class="device-list">
+              <div id="device-workspace" class="device-workspace" data-device-detail="false">
+                <section class="device-workspace-navigation" aria-label="查找设备">
+                  <div class="directory-tools">
+                    <label class="search-field" for="device-search">
+                      <svg class="directory-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5" stroke-linecap="round"/></svg>
+                      <span class="sr-only">搜索设备</span>
+                      <input id="device-search" type="search" autocomplete="off" placeholder="搜索名称、地址、分组或用户名">
+                    </label>
+                    <div id="device-protocol-options" class="device-protocol-options" role="group" aria-label="连接协议" hidden>
+                      <button id="device-filter-all" type="button" class="quiet" aria-pressed="true">全部</button>
+                      <button id="device-filter-ssh" type="button" class="quiet" aria-pressed="false">SSH</button>
+                      <button id="device-filter-telnet" type="button" class="quiet" aria-pressed="false">Telnet</button>
+                    </div>
+                    <span id="device-count" class="toolbar-count" aria-live="polite"></span>
+                  </div>
+                  <div id="device-list-empty" class="empty-state" hidden>
+                    <h3>暂无设备</h3>
+                    <button type="button" data-add-device>添加第一台设备</button>
+                  </div>
+                  <div id="device-list" class="device-list"></div>
+                </section>
+                <section class="device-workspace-main" aria-label="设备详情">
+                  <button id="device-workspace-back" type="button" class="quiet">‹ 返回设备列表</button>
+                  <p id="device-workspace-empty" class="empty" hidden>选择设备查看连接和后台任务</p>
+                  <div id="device-workspace-detail"></div>
+                </section>
               </div>
             </section>
             <span id="device-activity-position" hidden></span>
@@ -377,77 +387,66 @@
                 </div>
               </form>
             </section>
-            <details id="device-maintenance" class="panel device-maintenance">
-              <summary>连接与维护</summary>
-              <div class="panel-heading">
+            <dialog id="device-maintenance" class="device-maintenance" aria-labelledby="manage-target-title">
+              <div class="dialog-heading">
                 <div>
-                  <h2 id="manage-target-title">测试连接与设备维护</h2>
+                  <h2 id="manage-target-title">设备维护</h2>
                   <p id="manage-target-address"></p>
                 </div>
+                <button id="close-device-maintenance" type="button" class="quiet">关闭</button>
               </div>
-              <div class="editor-form">
-                <div class="connection-test-bar">
-                  <label for="manage-target">选择设备<select id="manage-target">
-                    </select>
-                  </label>
-                  <button id="diagnose-target">测试连接</button>
-                  <button id="inspect-target" class="quiet">完整诊断</button>
-
+              <input id="manage-target" type="hidden">
+              <div class="device-maintenance-content">
+                <div id="device-maintenance-actions" class="actions">
+                  <button id="open-hostkey-maintenance" type="button" class="quiet">核对 SSH 主机身份</button>
+                  <button id="open-helper-maintenance" type="button" class="quiet">清理任务日志</button>
                 </div>
+                <div id="device-maintenance-custom" class="actions"></div>
+                <button id="back-device-maintenance" type="button" class="quiet" hidden>返回维护</button>
                 <div id="device-action-result" class="action-result" role="status">
                 </div>
-                <div class="maintenance-grid">
-                  <details id="hostkey-maintenance" class="maintenance-item">
-                    <summary>核对 SSH 主机身份</summary>
+                <div class="device-maintenance-options">
+                  <section id="hostkey-maintenance" class="maintenance-item" hidden>
                     <p class="small">从设备管理员或服务器控制台核对指纹，确认无误后再信任。更换密钥也需要重新核对。</p>
                     <div class="actions">
-                      <select id="hostkey-endpoint" aria-label="主机身份端点">
-                        <option value="target">目标 SSH</option>
-                        <option value="jump">跳板 SSH</option>
-                        <option value="transfer">传包 SSH</option>
-                        <option value="transfer.jump">传包跳板 SSH</option>
-                      </select>
+                      <input id="hostkey-endpoint" type="hidden" value="target">
+                      <div class="device-protocol-options" role="group" aria-label="主机身份端点">
+                        <button id="hostkey-target" type="button" class="quiet" aria-pressed="true">目标 SSH</button>
+                        <button id="hostkey-jump" type="button" class="quiet" aria-pressed="false">跳板 SSH</button>
+                        <button id="hostkey-transfer" type="button" class="quiet" aria-pressed="false">传包 SSH</button>
+                        <button id="hostkey-transfer-jump" type="button" class="quiet" aria-pressed="false">传包跳板 SSH</button>
+                      </div>
                       <button id="probe-hostkey" class="quiet">读取主机指纹</button>
                     </div>
-                  </details>
-                  <details id="helper-maintenance" class="maintenance-item">
-                    <summary>后台任务维护 · 日志清理</summary>
-
-                    <div class="actions">
-                      <button id="helper-locate" class="quiet">查看 Helper 状态</button>
-                    </div>
-                    <details class="cleanup-details">
-                      <summary>清理已完成作业的日志</summary>
-                      <label class="helper-cleanup-ids">作业 ID（每行一个）<textarea id="helper-job-ids" rows="2" spellcheck="false" placeholder="从任务详情复制 job_id">
-                        </textarea>
-                      </label>
-
-                      <button id="helper-cleanup" class="quiet">预览日志清理</button>
-                    </details>
-                  </details>
+                  </section>
+                  <section id="helper-maintenance" class="maintenance-item" hidden>
+                    <label class="helper-cleanup-ids">已完成作业的 ID（每行一个）<textarea id="helper-job-ids" rows="2" spellcheck="false" placeholder="从任务详情复制 job_id"></textarea></label>
+                    <div class="actions"><button id="helper-cleanup" class="quiet">预览日志清理</button><button id="helper-locate" type="button" class="quiet">查看 Helper 状态</button></div>
+                  </section>
                 </div>
               </div>
-            </details>
+            </dialog>
           </div>
           <div data-page="tasks" hidden>
             <span id="task-activity-position" hidden></span>
-            <div class="work-grid">
-              <section class="panel task-panel">
+            <div class="work-grid work-split">
+              <section class="work-list task-panel" aria-labelledby="task-list-title">
                 <div class="panel-heading">
                   <div>
-                    <h2>任务列表</h2>
+                    <h2 id="task-list-title">任务列表</h2>
                   </div>
-                  <button id="refresh-overview" class="quiet">刷新列表</button>
+                  <button id="refresh-overview" class="quiet">刷新</button>
                 </div>
                 <div class="list-toolbar">
                   <label class="sr-only" for="task-search">搜索任务</label><input id="task-search" type="search" placeholder="搜索名称、设备或任务编号" autocomplete="off">
-                  <div class="filter-row"><label class="sr-only" for="task-state">任务状态</label><select id="task-state"><option value="all">全部状态</option><option value="active">进行中</option><option value="attention">待处理</option><option value="completed">已结束</option></select><button id="task-clear-filters" type="button" class="quiet" hidden>清除筛选</button></div>
+                  <div class="filter-row work-filters"><label class="sr-only" for="task-state">任务状态</label><select id="task-state" data-work-choices="任务状态"><option value="all">全部</option><option value="active">进行中</option><option value="attention">待处理</option><option value="completed">已结束</option></select></div>
+                  <button id="task-clear-filters" type="button" class="quiet work-reset" hidden>清除筛选</button>
                   <span id="task-filter-count" class="toolbar-count" role="status"></span>
                 </div>
                 <div id="tasks" class="task-list">
                 </div>
               </section>
-              <section class="panel detail-panel">
+              <section class="work-detail detail-panel" aria-labelledby="task-title">
                 <div class="panel-heading">
                   <div>
                     <h2 id="task-title" tabindex="-1">任务详情</h2>
@@ -462,6 +461,23 @@
                 <div id="task-detail" class="detail-content">
                   <p class="empty">尚未选择任务</p>
                 </div>
+                <section class="logs-panel work-output" aria-labelledby="task-output-title">
+                  <div class="panel-heading">
+                    <div><h2 id="task-output-title">任务输出</h2><p id="log-description"></p></div>
+                    <div class="actions work-output-actions">
+                      <label class="sr-only" for="log-stream">输出流</label>
+                      <select id="log-stream" data-work-choices="输出流">
+                        <option value="stdout">标准输出</option>
+                        <option value="stderr">错误输出</option>
+                      </select>
+                      <button id="load-log" class="quiet" disabled>读取下一页</button>
+                      <label class="checkbox"><input type="checkbox" id="follow-log">持续读取</label>
+                    </div>
+                  </div>
+                  <p id="log-note" class="log-note"></p>
+                  <pre id="log-output" tabindex="0" aria-label="终端或任务日志">尚未选择输出。</pre>
+                </section>
+                <button type="button" class="quiet work-list-return" data-work-focus="task-search">返回任务列表</button>
               </section>
             </div>
             <section class="panel">
@@ -487,39 +503,31 @@
                 </div>
               </div>
             </section>
-            <section class="panel logs-panel">
-              <div class="panel-heading">
-                <div>
-                  <h2>任务输出</h2>
-                  <p id="log-description"></p>
-                </div>
-                <div class="actions">
-                  <label for="log-stream">输出流</label>
-                  <select id="log-stream">
-                    <option value="stdout">stdout</option>
-                    <option value="stderr">stderr</option>
-                  </select>
-                  <button id="load-log" class="quiet" disabled>读取下一页</button>
-                  <label class="checkbox">
-                    <input type="checkbox" id="follow-log">持续读取</label>
-                </div>
-              </div>
-              <p id="log-note" class="log-note"></p>
-
-              <pre id="log-output" tabindex="0" aria-label="终端或任务日志">尚未选择输出。</pre>
-            </section>
           </div>
           <div data-page="files" hidden>
-            <section class="panel files-context" aria-label="文件传输设备">
-              <label for="files-target"><span>传输设备</span><select id="files-target" aria-describedby="files-target-note"><option value="">请选择设备</option></select></label>
-              <p id="files-target-note" class="small" role="status"></p>
-              <button type="button" id="files-configure-channel" hidden>配置传包通道</button>
-              <button type="button" id="files-add-device" data-add-device hidden>添加设备</button>
-            </section>
+            <section class="panel files-workbench" aria-label="文件传输">
+              <div class="files-context">
+                <label for="files-target">传输设备<select id="files-target" aria-describedby="files-target-note"><option value="">请选择设备</option></select></label>
+                <div class="files-channel">
+                  <span class="small">文件通道</span>
+                  <p id="files-target-note" role="status"></p>
+                  <button type="button" id="files-configure-channel" class="quiet" hidden>配置传包通道</button>
+                </div>
+                <button type="button" id="files-add-device" data-add-device hidden>添加设备</button>
+                <fieldset class="file-protocol-options">
+                  <legend>传输方式</legend>
+                  <input type="hidden" id="files-protocol" value="sftp">
+                  <div class="choice-bar">
+                    <button type="button" data-file-protocol="sftp" aria-pressed="true" aria-describedby="files-protocol-note">SFTP</button>
+                    <button type="button" data-file-protocol="scp" aria-pressed="false" aria-describedby="files-protocol-note">SCP</button>
+                  </div>
+                  <p class="small" id="files-protocol-note">校验 SHA-256</p>
+                </fieldset>
+              </div>
             <div id="files-notice" class="notice" role="status" hidden></div>
             <div id="files-pending" class="files-pending" hidden><strong>上次提交的结果还未确认</strong><p id="files-pending-text"></p><div class="actions"><button id="files-query" type="button" class="quiet">查询原请求</button><button id="files-release-pending" type="button" class="quiet">已核实，解除待确认</button></div><p class="small">查询不会重新上传或下载。确认原请求结果后，才能提交下一次传输。</p></div>
             <div id="files-workspace" class="files-workspace" hidden>
-              <section class="panel" aria-labelledby="files-browser-heading">
+              <section class="files-browser" aria-labelledby="files-browser-heading">
                 <div class="panel-heading"><div><h2 id="files-browser-heading">设备上的文件</h2></div></div>
                 <form id="files-browse-form" class="files-path-form">
                   <label for="files-path">远端目录<input id="files-path" value="/tmp" placeholder="例如 /tmp" spellcheck="false" required></label>
@@ -532,9 +540,12 @@
                     <tbody id="files-entries" role="rowgroup"></tbody>
                   </table>
                 </div>
-                <details class="files-manual"><summary>按路径下载</summary><form id="files-download-form"><label for="files-download-path">远端文件完整路径<input id="files-download-path" placeholder="例如 /var/log/application.log" spellcheck="false" required></label><div class="actions"><button id="files-download" type="submit" class="quiet">下载文件</button><span class="info-tip" data-help="下载大小限制">单文件上限 512 MiB。</span></div></form></details>
+                <form id="files-download-form" class="files-manual">
+                  <label for="files-download-path">按文件路径下载<input id="files-download-path" placeholder="例如 /var/log/application.log" spellcheck="false" required></label>
+                  <div class="actions"><button id="files-download" type="submit" class="quiet">下载文件</button><span class="info-tip" data-help="下载大小限制">单文件上限 512 MiB。</span></div>
+                </form>
               </section>
-              <section class="panel" aria-labelledby="files-upload-heading">
+              <section class="files-transfer" aria-labelledby="files-upload-heading">
                 <div class="panel-heading"><div><h2 id="files-upload-heading">上传到设备</h2></div></div>
                 <form id="files-upload-form" class="files-upload-form">
                   <div id="files-dropzone" class="files-dropzone"><label for="files-input"><strong>选择或拖入文件</strong><span>单文件上限 512 MiB</span></label><input id="files-input" class="sr-only" type="file" aria-describedby="files-selected"></div>
@@ -543,18 +554,25 @@
                   <label for="files-destination">远端文件完整路径<input id="files-destination" placeholder="例如 /tmp/package.tar.gz" spellcheck="false" required></label>
 
                   <label class="check-line"><input id="files-overwrite" type="checkbox">允许覆盖同名文件</label>
-                  <details><summary>传输方式</summary><label for="files-protocol">上传和下载协议<select id="files-protocol"><option value="sftp">SFTP（校验 SHA-256）</option><option value="scp">SCP（不校验文件完整性）</option></select></label></details>
                   <div id="files-staging" hidden><label for="files-stage-progress">正在暂存到本机管理器</label><progress id="files-stage-progress" max="100" value="0"></progress><p id="files-stage-note" class="small">此阶段尚未向设备发送文件。</p></div>
                   <button id="files-upload" type="submit">确认并上传</button>
 
                 </form>
               </section>
             </div>
+            </section>
             <section class="panel" aria-labelledby="files-history-heading">
               <div class="panel-heading"><div><h2 id="files-history-heading">传输记录</h2></div><div class="actions"><button id="files-refresh" type="button" class="quiet">刷新记录</button><button id="files-cleanup" type="button" class="quiet">清理本机暂存</button></div></div>
               <div class="list-toolbar">
                 <label class="sr-only" for="files-history-search">搜索传输记录</label><input id="files-history-search" type="search" placeholder="编号、设备、路径或日期">
-                <label class="sr-only" for="files-history-state">传输状态</label><select id="files-history-state"><option value="">全部状态</option><option value="running">进行中</option><option value="succeeded">已完成</option><option value="failed">失败</option><option value="unknown">待核实</option></select>
+                <input id="files-history-state" type="hidden" value="">
+                <div class="choice-bar" role="group" aria-label="传输状态">
+                  <button type="button" data-file-state="" aria-pressed="true">全部状态</button>
+                  <button type="button" data-file-state="running" aria-pressed="false">进行中</button>
+                  <button type="button" data-file-state="succeeded" aria-pressed="false">已完成</button>
+                  <button type="button" data-file-state="failed" aria-pressed="false">失败</button>
+                  <button type="button" data-file-state="unknown" aria-pressed="false">待核实</button>
+                </div>
                 <button id="files-history-prev" type="button" hidden>上一页</button><button id="files-history-next" type="button" hidden>下一页</button>
                 <span id="files-history-note" class="small" role="status"></span>
               </div>
@@ -562,37 +580,21 @@
             </section>
           </div>
           <div data-page="sessions" hidden>
-            <details class="panel" id="session-opening" open>
-              <summary>打开远程终端</summary>
-              <form id="session-open-form" class="editor-form">
-                <div class="form-grid">
-                  <label>连接设备<select id="session-target" required>
-                    </select>
-                  </label>
-                  <label>打开后进入<select id="session-profile">
-                      <option value="">普通终端</option>
-                    </select>
-                  </label>
-                  <label>初始命令（可选）<input id="session-command" spellcheck="false">
-                  </label>
-                </div>
-                <div class="actions">
-                  <button id="session-open-submit" type="submit">打开终端</button>
-                  <button id="session-open-retry" type="button" class="quiet" hidden>查询上次连接结果</button>
-                  <button id="session-open-forget" type="button" class="quiet" hidden>核对后结束本次请求</button>
-                </div>
-                <p id="session-open-error" class="inline-message" role="alert" hidden>
-                </p>
-              </form>
-            </details>
-            <div class="session-layout">
-              <section class="panel">
+            <div class="session-layout panel">
+              <section class="session-navigator" aria-labelledby="session-list-title">
                 <div class="panel-heading">
-                  <h2>终端连接</h2>
+                  <h2 id="session-list-title">终端连接</h2>
                   <button id="refresh-sessions" class="quiet">刷新</button>
                 </div>
-                <div class="list-toolbar"><label class="sr-only" for="session-search">搜索终端</label><input id="session-search" type="search" placeholder="搜索设备、Agent 或会话编号"><label class="sr-only" for="session-state">终端范围</label><select id="session-state"><option value="open">当前连接</option><option value="disconnected">历史记录</option></select><span id="session-count" class="toolbar-count" role="status"></span></div>
-                <button id="session-activities" type="button" class="quiet">查看设备操作</button>
+                <div class="list-toolbar">
+                  <label class="sr-only" for="session-search">搜索终端</label><input id="session-search" type="search" placeholder="搜索设备、Agent 或会话编号">
+                  <input id="session-state" type="hidden" value="open">
+                  <div class="choice-bar" role="group" aria-label="终端范围">
+                    <button type="button" data-session-scope="open" aria-pressed="true">当前连接</button>
+                    <button type="button" data-session-scope="disconnected" aria-pressed="false">历史记录</button>
+                  </div>
+                  <span id="session-count" class="toolbar-count" role="status"></span>
+                </div>
                 <small id="session-list-checked" class="small"></small>
                 <p id="session-list-error" class="error-message" hidden></p>
                 <div id="session-list">
@@ -602,29 +604,41 @@
                   <span id="session-history-page" class="small"></span>
                   <button id="session-history-next" class="quiet">下一页</button>
                 </div>
+                <button id="session-activities" type="button" class="quiet">查看设备操作</button>
               </section>
-              <section id="session-view" class="panel session-unselected" aria-labelledby="session-title">
-                <div class="panel-heading">
-                  <div>
-                    <h2 id="session-title">终端输出</h2>
+              <div class="session-main">
+                <details id="session-opening" open>
+                  <summary>打开远程终端</summary>
+                  <form id="session-open-form" class="editor-form">
+                    <div class="form-grid">
+                      <label>连接设备<select id="session-target" required></select></label>
+                      <label>打开后进入<select id="session-profile"><option value="">普通终端</option></select></label>
+                      <label>初始命令（可选）<input id="session-command" spellcheck="false"></label>
+                    </div>
+                    <div class="actions">
+                      <button id="session-open-submit" type="submit">打开终端</button>
+                      <button id="session-open-retry" type="button" class="quiet" hidden>查询上次连接结果</button>
+                      <button id="session-open-forget" type="button" class="quiet" hidden>核对后结束本次请求</button>
+                    </div>
+                    <p id="session-open-error" class="inline-message" role="alert" hidden></p>
+                  </form>
+                </details>
+              <section id="session-view" class="session-unselected" aria-labelledby="session-title">
+                <div class="panel-heading session-heading">
+                  <h2 id="session-title" tabindex="-1">终端输出</h2>
+                  <div class="session-control">
+                    <span id="session-owner" class="badge"></span>
+                    <button id="session-claim" type="button" disabled>由我接管</button>
+                    <button id="session-release" type="button" class="quiet" disabled hidden>归还给 Agent</button>
+                  </div>
+                  <div class="session-identity">
                     <p id="session-status"></p>
                     <p id="session-source" class="small"></p>
                     <p id="session-disconnect" class="small"></p>
                   </div>
-                  <span id="session-owner" class="badge"></span>
                 </div>
                 <p class="session-empty">选择一个终端查看输出</p>
-                <details id="session-controls" class="editor-form">
-                  <summary>控制终端</summary>
-                  <div class="actions">
-                    <button id="session-claim" disabled>由我接管</button>
-                    <button id="session-release" class="quiet" disabled>归还给 Agent</button>
-                    <button id="session-interrupt" class="danger" disabled>中断 Ctrl+C</button>
-                    <button id="session-leave" class="quiet" disabled>退出测试前台</button>
-                    <button id="session-close" class="danger" disabled>关闭连接</button>
-                  </div>
-                  <p class="small">关闭连接后，远端进程可能继续运行。</p>
-
+                <div id="session-controls" class="editor-form" hidden>
                   <div class="terminal-mode" role="group" aria-label="终端视图">
                     <button id="session-transcript-mode" type="button" class="quiet" aria-controls="session-transcript" aria-pressed="false">命令与输出</button>
                     <button id="session-direct-mode" type="button" class="quiet" aria-controls="session-terminal" aria-pressed="true">终端画面</button>
@@ -688,8 +702,17 @@
                   </div>
                   <p id="session-feedback" class="inline-message" role="status" hidden>
                   </p>
-                </details>
+                  <div id="session-end-actions" class="session-end-actions" hidden>
+                    <div class="actions">
+                      <button id="session-interrupt" class="danger" type="button" disabled>中断 Ctrl+C</button>
+                      <button id="session-leave" class="quiet" type="button" disabled>退出测试前台</button>
+                      <button id="session-close" class="danger" type="button" disabled>关闭连接</button>
+                    </div>
+                    <p class="small">关闭连接后，远端进程可能继续运行。</p>
+                  </div>
+                </div>
               </section>
+              </div>
             </div>
             <section class="panel profile-section">
               <details>
@@ -734,7 +757,7 @@
             </section>
           </div>
           <div data-page="operations" hidden>
-            <section class="panel" aria-label="工作流">
+            <section class="panel workflow-panel" aria-label="工作流">
               <div id="workflow-notice" class="notice" role="status" hidden></div>
               <div id="workflow-space"><h2>工作流</h2></div>
             </section>
@@ -749,11 +772,11 @@
                 <div class="form-grid">
                   <label>命令名称<input id="template-name" required>
                   </label>
-                  <label>执行方式<select id="template-kind">
-                      <option value="job">后台任务：断线后仍可查询（需 Helper）</option>
-                      <option value="exec">短命令：在当前连接内执行</option>
-                    </select>
-                  </label>
+                  <div><label for="template-kind">执行方式</label><select id="template-kind" data-work-choices="执行方式">
+                      <option value="job" data-work-label="后台任务">后台任务：断线后仍可查询（需 Helper）</option>
+                      <option value="exec" data-work-label="短命令">短命令：在当前连接内执行</option>
+                    </select><p class="field-hint">后台任务需要 Helper，断线后仍可查询。短命令在当前连接内执行。</p>
+                  </div>
                   <label>说明（可选）<input id="template-description">
                   </label>
                   <label>远端工作目录（可选）<input id="template-cwd" spellcheck="false">
@@ -776,35 +799,41 @@
           <div data-page="testing" hidden>
             <div class="testing-navigation">
               <nav class="testing-tabs" aria-label="测试工作区">
-              <button type="button" data-test-tab="run" aria-current="page">运行与结果</button>
-              <button type="button" data-test-tab="catalog" class="quiet">测试目录</button>
-              <button type="button" data-test-tab="devices" class="quiet">设备与规则</button>
-            </nav>
+                <button type="button" data-test-tab="run" aria-current="page">运行与结果</button>
+                <button type="button" data-test-tab="catalog" class="quiet">测试目录</button>
+                <button type="button" data-test-tab="devices" class="quiet">设备与规则</button>
+              </nav>
               <button id="testing-refresh" class="quiet">刷新测试状态</button>
             </div>
             <p id="testing-message" role="status" class="inline-message" hidden></p>
             <div data-test-page="run">
-              <section class="panel">
-                <div class="panel-heading"><div><h2>新建测试</h2></div></div>
-                <form id="test-run-form" class="editor-form">
-                  <div class="form-grid">
-                    <label>测试设备<select id="test-run-target" required></select></label>
-                    <label>测试项目<select id="test-run-name" required></select></label>
+              <div class="testing-workspace work-split">
+                <section class="work-list testing-run-list" aria-labelledby="test-run-list-title">
+                  <div class="panel-heading"><div><h2 id="test-run-list-title">测试记录</h2></div><button id="test-new-run" class="quiet" type="button">新建测试</button></div>
+                  <div class="list-toolbar">
+                    <label class="sr-only" for="test-run-search">搜索测试记录</label><input id="test-run-search" type="search" placeholder="测试、设备、编号或日期">
+                    <div class="filter-row work-filters"><label class="sr-only" for="test-run-state">测试状态</label><select id="test-run-state" data-work-choices="测试状态"><option value="all">全部</option><option value="active">进行中</option><option value="attention">待处理</option><option value="completed">已结束</option></select></div>
+                    <div class="actions work-page-controls"><button type="button" id="test-history-prev" class="quiet" hidden>上一页</button><button type="button" id="test-history-next" class="quiet" hidden>下一页</button><span id="test-run-count" class="toolbar-count" role="status"></span></div>
                   </div>
-                  <p id="test-run-description" class="context-note"></p>
-                  <div id="test-run-parameters" class="form-grid"></div>
-                  <div class="actions"><button id="test-preflight" type="submit">检查并预览</button><button id="test-submit" type="button" hidden>确认提交一次</button><button id="test-submit-retry" type="button" class="quiet" hidden>查询同一提交请求</button><button id="test-submit-dismiss" type="button" class="quiet" hidden>结束此次提交观察</button></div>
-                  <div id="test-run-preview" class="action-result" role="status"></div>
-                </form>
-              </section>
-              <div class="testing-workspace">
-                <section class="panel testing-run-list">
-                  <div class="panel-heading"><div><h2>测试记录</h2></div></div>
-                  <div class="list-toolbar"><label class="sr-only" for="test-run-search">搜索测试记录</label><input id="test-run-search" type="search" placeholder="测试、设备、编号或日期"><label class="sr-only" for="test-run-state">测试状态</label><select id="test-run-state"><option value="all">全部状态</option><option value="active">进行中</option><option value="attention">待处理</option><option value="completed">已结束</option></select><button type="button" id="test-history-prev" hidden>上一页</button><button type="button" id="test-history-next" hidden>下一页</button><span id="test-run-count" class="toolbar-count" role="status"></span></div>
                   <div id="test-runs"></div>
                 </section>
-                <section id="test-run-detail" class="panel testing-detail" hidden>
-                  <div class="panel-heading"><div><h2 id="test-detail-title">测试详情</h2><p id="test-detail-subtitle"></p></div><div class="test-verdict"><span>判定结果</span><strong id="test-detail-verdict" class="badge"></strong></div></div>
+                <div class="work-detail test-run-work" id="test-run-work" data-run-view="draft">
+                  <section id="test-launch" aria-labelledby="test-launch-title">
+                    <div class="panel-heading"><div><h2 id="test-launch-title" tabindex="-1">新建测试</h2></div></div>
+                    <form id="test-run-form" class="editor-form">
+                      <div class="form-grid test-run-choices">
+                        <div><label for="test-run-target">测试设备</label><select id="test-run-target" required data-work-choices="测试设备" data-work-empty="请先添加测试设备" data-work-empty-tab="devices"></select></div>
+                        <div><label for="test-run-name">测试项目</label><select id="test-run-name" required data-work-choices="测试项目" data-work-empty="前往测试目录" data-work-empty-tab="catalog"></select></div>
+                      </div>
+                      <p id="test-run-description" class="context-note"></p>
+                      <div id="test-run-parameters" class="form-grid"></div>
+                      <div class="actions"><button id="test-preflight" type="submit">检查并预览</button><button id="test-submit" type="button" hidden>确认提交一次</button><button id="test-submit-retry" type="button" class="quiet" hidden>查询同一提交请求</button><button id="test-submit-dismiss" type="button" class="quiet" hidden>结束此次提交观察</button></div>
+                      <div id="test-run-preview" class="action-result" role="status"></div>
+                    </form>
+                  </section>
+                  <p id="test-run-loading" class="empty" role="status"></p>
+                <section id="test-run-detail" class="testing-detail" aria-labelledby="test-detail-title" hidden>
+                  <div class="panel-heading"><div><h2 id="test-detail-title" tabindex="-1">测试详情</h2><p id="test-detail-subtitle"></p><p id="test-selection-note" hidden>当前详情不在筛选结果中。</p></div><div class="test-verdict"><span>判定结果</span><strong id="test-detail-verdict" class="badge"></strong></div></div>
                   <div class="detail-content">
                     <dl id="test-detail-facts" class="facts"></dl>
                     <p id="test-detail-advice" class="context-note" hidden></p>
@@ -826,12 +855,16 @@
                     <div class="testing-log-heading"><h3>测试日志</h3><div class="actions"><label class="check-label"><input id="test-follow-log" type="checkbox" checked>跟随新输出</label><button id="test-load-log" type="button" class="quiet">读取新输出</button></div></div>
                     <p id="test-log-note" class="small"></p>
                     <pre id="test-log-output" class="terminal-output" tabindex="0" aria-label="测试标准化日志"></pre>
-                    <div class="actions"><button id="test-report-json" type="button" class="quiet">下载 JSON 报告</button><button id="test-report-junit" type="button" class="quiet">下载 JUnit 报告</button><button id="test-export" type="button" class="quiet">下载证据包</button></div>
-                    <label class="check-label"><input id="test-export-raw" type="checkbox">附带原始终端输出（可能含设备敏感数据）</label>
-                    <button id="test-cleanup" type="button" class="quiet" hidden>预览清理本机归档</button>
-                    <div id="test-cleanup-preview" class="testing-inline-form" hidden><p id="test-cleanup-summary"></p><p class="advice">本次测试的本机日志将永久删除。测试结论、请求记录和审计仍会保留。需要日志请先下载证据包。</p><div class="actions"><button id="test-cleanup-apply" type="button" class="danger">确认清理归档</button><button id="test-cleanup-dismiss" type="button" class="quiet">保留归档</button></div></div>
+                    <section class="work-archive" aria-labelledby="test-archive-title">
+                      <h3 id="test-archive-title">报告与归档</h3>
+                      <label class="check-label"><input id="test-export-raw" type="checkbox">附带原始终端输出（可能含设备敏感数据）</label>
+                      <div class="actions"><button id="test-export" type="button" class="quiet">下载证据包</button><button id="test-report-json" type="button" class="quiet">下载 JSON 报告</button><button id="test-report-junit" type="button" class="quiet">下载 JUnit 报告</button><button id="test-cleanup" type="button" class="quiet" hidden>预览清理本机归档</button></div>
+                      <div id="test-cleanup-preview" class="testing-inline-form" hidden><p id="test-cleanup-summary"></p><p class="advice">本次测试的本机日志将永久删除。测试结论、请求记录和审计仍会保留。需要日志请先下载证据包。</p><div class="actions"><button id="test-cleanup-apply" type="button" class="danger">永久清理归档</button><button id="test-cleanup-dismiss" type="button" class="quiet">保留归档</button></div></div>
+                    </section>
+                    <button type="button" class="quiet work-list-return" data-work-focus="test-run-search">返回测试记录</button>
                   </div>
                 </section>
+                </div>
               </div>
             </div>
             <div data-test-page="catalog" hidden>
@@ -916,24 +949,13 @@
             </div>
           </div>
           <div data-page="settings" hidden>
-            <section class="panel">
+            <div class="settings-workbench panel">
+              <div class="settings-main">
+            <section class="settings-section">
               <div class="panel-heading">
-                <div>
-                  <div class="heading-with-help"><h2>配置与备份</h2><span class="info-tip" data-help="配置备份与导出范围">配置自动备份。导出文件不含密码。</span></div>
-                </div>
-                <div class="actions">
-                  <button id="export-config" class="quiet">导出配置</button>
-                  <button id="import-config" class="quiet">导入配置</button>
-                  <input id="import-file" type="file" accept=".json,application/json" hidden>
-                  <button id="list-backups" class="quiet">查看备份</button>
-                </div>
+                <h2>执行默认值</h2>
               </div>
               <div class="editor-form">
-                <details class="settings-details">
-                  <summary>本机数据位置与诊断</summary>
-                  <div id="local-diagnostics">
-                  </div>
-                </details>
                 <p id="settings-effective-note" class="advice" role="status" hidden>
                 </p>
                 <form id="settings-form">
@@ -946,13 +968,40 @@
                   <p id="settings-error" class="inline-message" role="alert" hidden>
                   </p>
                 </form>
+              </div>
+            </section>
+            <section class="settings-section">
+              <div class="panel-heading">
+                <div class="heading-with-help"><h2>配置与备份</h2><span class="info-tip" data-help="配置备份与导出范围">配置自动备份。导出文件不含密码。</span></div>
+              </div>
+              <div class="editor-form">
+                <div class="actions settings-actions">
+                  <button id="export-config" class="quiet">导出配置</button>
+                  <button id="import-config" class="quiet">导入配置</button>
+                  <input id="import-file" type="file" accept=".json,application/json" hidden>
+                  <button id="list-backups" class="quiet">查看备份</button>
+                </div>
                 <div id="backup-list">
                 </div>
                 <div id="config-result" class="action-result" role="status">
                 </div>
               </div>
             </section>
-            <section class="panel update-panel" aria-labelledby="update-title">
+            <section class="settings-section local-storage-panel">
+              <div class="panel-heading"><h2>本机存储</h2></div>
+              <div class="editor-form">
+                <div class="settings-prune"><label>保留最近多少天的操作日志<input id="local-log-days" type="number" min="1" max="3650" value="30"></label>
+                  <div class="actions"><button id="local-log-preview" class="quiet" type="button">预览日志清理</button><button id="local-log-apply" class="danger" type="button" hidden>清理已预览的日志</button></div></div>
+                <p id="local-log-result" role="status"></p>
+                <details class="settings-details">
+                  <summary>本机数据位置与诊断</summary>
+                  <div id="local-diagnostics"></div>
+                </details>
+              </div>
+            </section>
+              </div>
+              <div class="settings-side">
+            <section class="settings-section update-panel" aria-labelledby="update-title">
               <div class="panel-heading">
                 <div>
                   <div class="heading-with-help"><h2 id="update-title">软件更新</h2><span class="info-tip" data-help="软件更新范围">更新保留配置与任务记录。设备上的 Helper 单独更新。</span></div>
@@ -976,18 +1025,11 @@
                 </details>
               </div>
             </section>
-            <section class="panel local-storage-panel">
-              <div class="panel-heading"><h2>本机存储</h2></div>
-              <div class="editor-form"><label>保留最近多少天的操作日志<input id="local-log-days" type="number" min="1" max="3650" value="30"></label>
-                <div class="actions"><button id="local-log-preview" class="quiet" type="button">预览日志清理</button><button id="local-log-apply" class="danger" type="button" hidden>清理已预览的日志</button></div>
-                <p id="local-log-result" role="status"></p>
-              </div>
-            </section>
-            <section class="panel credential-vault-panel">
+            <section class="settings-section credential-vault-panel">
               <div class="panel-heading"><div><h2>已保存的密码</h2></div></div>
               <div class="editor-form"><p id="vault-status" role="status"></p><p id="vault-description" class="small"></p><div class="actions"><button id="vault-manage" type="button" class="quiet">管理密码保存</button><button id="vault-lock" type="button" class="quiet" hidden>锁定已保存的密码</button><button id="vault-use-passphrase" type="button" class="quiet" hidden>改用凭据库密码</button></div><p id="vault-feedback" class="inline-message" role="status" hidden></p></div>
             </section>
-            <section class="panel advanced-credentials">
+            <section class="settings-section advanced-credentials">
               <details>
                 <summary><strong>高级凭据管理</strong></summary>
                 <div class="panel-heading">
@@ -1012,6 +1054,8 @@
                 </div>
               </details>
             </section>
+              </div>
+            </div>
           </div>
         </main>
       </div>

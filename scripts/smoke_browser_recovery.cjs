@@ -79,6 +79,7 @@ async function testLostInput(page, [original, other]) {
   await select(original);
   await page.locator("#session-claim").click();
   await page.locator("#action-dialog[open] #action-confirm").click();
+  await page.locator("#session-owner", {hasText: "由此页面控制"}).waitFor();
   await page.locator("#session-draft-mode").click();
   await page.locator("#session-input").fill("receipt-once");
   await page.locator("#session-send").click();
@@ -155,7 +156,7 @@ async function testHistoryAndFocus(page) {
   for (const width of [1440, 390]) {
     await page.setViewportSize({width, height: 900});
     await navigate(page, "tasks");
-    await page.locator("#task-state").selectOption("active");
+    await page.locator('[data-work-for="task-state"]').getByRole("button", {name: "进行中"}).click();
     await page.locator("#task-search").fill("历史编译");
     await page.locator("#tasks").getByRole("button", {name: "下一页任务"}).click();
     await page.locator("#task-filter-count", {hasText: "51–100 / 101"}).waitFor();
@@ -184,6 +185,7 @@ async function testHistoryAndFocus(page) {
     await tests.fill("history-run-000");
     await page.locator('[data-run-id="history-run-000"]').click();
     await page.locator("#test-detail-subtitle", {hasText: "history-run-000"}).waitFor();
+    assert.equal(await page.locator("#test-launch").isVisible(), false);
     const evidence = page.locator("#test-evidence details").first();
     if (!await evidence.evaluate(d => d.open)) await evidence.locator("summary").click();
     await evidence.locator("summary").focus();
@@ -194,6 +196,11 @@ async function testHistoryAndFocus(page) {
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       assert.ok(await evidence.evaluate(d => d.open && d.querySelector("summary") === document.activeElement));
     }
+    await page.locator("#test-new-run").click();
+    await page.locator("#test-launch").waitFor();
+    assert.equal(await page.locator("#test-run-detail").isVisible(), false);
+    assert.equal(await tests.inputValue(), "history-run-000");
+    assert.equal(await page.locator('[data-run-id="history-run-000"]').getAttribute("aria-pressed"), "false");
   }
   await page.setViewportSize({width: 1440, height: 900});
 }

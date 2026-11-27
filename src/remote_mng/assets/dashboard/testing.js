@@ -40,6 +40,7 @@
   let runFields = [], pendingRun = null, pendingChange = null, replayDefinition = null, pendingCleanup = null;
   let requestInDoubt = false, previewGeneration = 0, configGeneration = 0, acceptedRunId = null;
   let submitting = false, currentTab = 'run', editingTarget = '', deviceBase = null, settingsBase = null, pendingForm = null, renderedRuns = '';
+  let runView = 'draft';
   const dirtyForms = new Set();
   const formGenerations = new Map();
   let tabGeneration = 0;
@@ -139,6 +140,10 @@
   }
   function lockRun(locked) {
     for (const element of [$('test-run-target'), $('test-run-name'), $('test-preflight'), ...runFields.map((field) => field.input)]) element.disabled = locked;
+    if (locked) $('test-run-work')?.setAttribute('data-request-pending', '');
+    else $('test-run-work')?.removeAttribute('data-request-pending');
+    const entry = $('test-new-run');
+    if (entry) entry.textContent = locked ? '查看提交状态' : '新建测试';
   }
   function renderRunDefinition() {
     if (requestInDoubt) return;
@@ -228,21 +233,24 @@
   function renderRuns() {
     const root = $('test-runs');
     const query = ($('test-run-search')?.value || '').trim().toLowerCase(), filter = $('test-run-state')?.value || 'all';
-    const signature = JSON.stringify([runs, selected, query, filter, nextCursor, historyStack.length, loadedHistory]); if (signature === renderedRuns) return; renderedRuns = signature;
+    const active = runView === 'record' ? selected : null;
+    const signature = JSON.stringify([runs, active, query, filter, nextCursor, historyStack.length, loadedHistory]); if (signature === renderedRuns) return; renderedRuns = signature;
     const focused = root.contains?.(document.activeElement) ? document.activeElement?.dataset?.runId : null;
     root.replaceChildren();
     const visible = loadedHistory === historyQuery() ? runs : runs.filter((run) => (filter === 'all' || filter === 'active' && ['queued', 'running'].includes(run.state) || filter === 'attention' && (run.state === 'needs_attention' || run.verdict === 'unknown') || filter === 'completed' && ['completed', 'cancelled', 'rejected'].includes(run.state)) && [run.id, run.target, run.test, run.test_name, run.definition_name].some((value) => String(value || '').toLowerCase().includes(query)));
     if ($('test-history-next')) $('test-history-next').hidden = nextCursor == null;
     if ($('test-history-prev')) $('test-history-prev').hidden = !historyStack.length;
     if ($('test-run-count')) $('test-run-count').textContent = '第 ' + (historyStack.length + 1) + ' 页 · ' + `${visible.length} / ${runs.length} 条`;
+    const note = $('test-selection-note');
+    if (note) note.hidden = !active || visible.some(run => run.id === active);
     for (const run of visible) {
-      const item = button('', () => selectRun(run.id), 'test-run-row' + (run.id === selected ? ' selected' : ''));
+      const item = button('', () => selectRun(run.id), 'test-run-row' + (run.id === active ? ' selected' : ''));
       item.dataset ||= {}; item.dataset.runId = run.id;
-      item.setAttribute('aria-pressed', String(run.id === selected));
+      item.setAttribute('aria-pressed', String(run.id === active));
       const top = text('div', null, 'row-top'); top.append(text('strong', run.test || run.test_name || run.definition_name || run.id), badge(run.verdict, verdicts[run.verdict]));
       item.append(top, text('span', `${run.target} · ${stateLabel(run.state)}`, 'small'), text('span', stamp(run.created_at), 'small')); root.append(item); if (focused === run.id) item.focus();
     }
-    if (!visible.length) root.append(text('p', runs.length ? '没有匹配的记录。清除搜索或切换状态试试。' : '还没有测试记录。选择上方的设备与测试，检查参数后运行。', 'empty'));
+    if (!visible.length) root.append(text('p', runs.length ? '没有匹配的记录。清除搜索或切换状态试试。' : '还没有测试记录。', 'empty'));
   }
   function resetRunControls() {
     for (const control of displayedRun?.busyControls || []) {
@@ -347,13 +355,26 @@
     }
   }
   function displayLog() { if (!logView) logView = globalThis.RmgTerminalText.createView($('test-log-output')); return logView; }
+  function showRunView(view) {
+    runView = view;
+    $('test-run-work')?.setAttribute('data-run-view', view);
+  }
   async function selectRun(id) {
+    const focused = document.activeElement, loading = $('test-run-loading');
+    showRunView('record');
     if (selected !== id) {
       selected = id; generation++; offset = 0;
       hideDetail(); displayLog().reset(); $('test-log-note').textContent = '';
     }
+    if (loading) loading.textContent = '正在读取测试记录…';
     renderRuns();
     await loadDetail(id, true);
+    const active = document.activeElement;
+    if (displayedRun?.record.id === id && runView === 'record' && currentTab === 'run' &&
+        (active === focused || active === document.body || active?.dataset?.runId === id)) {
+      $('test-detail-title').focus({preventScroll: true});
+      $('test-detail-title').scrollIntoView({block: 'nearest'});
+    }
   }
   async function loadDetail(id, withLogs) {
     const serial = ++detailRequest, path = 'runs/' + encodeURIComponent(id);
@@ -365,7 +386,10 @@
       renderDetail(record); renderReport(report);
     } catch (error) {
       if (!current()) return;
-      hideDetail(); throw error;
+      hideDetail();
+      const loading = $('test-run-loading');
+      if (loading) loading.textContent = '记录暂时无法读取。请刷新或重新选择。';
+      throw error;
     }
     if (withLogs) await loadLogs();
   }
@@ -558,6 +582,12 @@
     historyCursor = historyStack.pop(); nextCursor = null; historyPending = true; return refresh();
   });
   $('testing-refresh').addEventListener('click', () => busy($('testing-refresh'), () => refresh(true)));
+  $('test-new-run')?.addEventListener('click', () => {
+    showRunView('draft');
+    renderRuns();
+    $('test-launch-title').focus({preventScroll: true});
+    $('test-launch-title').scrollIntoView({block: 'nearest'});
+  });
   $('test-run-target').addEventListener('change', renderRunChoices); $('test-run-name').addEventListener('change', renderRunDefinition);
   $('test-run-form').addEventListener('submit', (event) => { event.preventDefault(); busy($('test-preflight'), async () => {
     message();

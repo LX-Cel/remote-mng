@@ -19,7 +19,8 @@ async function main() {
   try {
     await page.goto(url.href);
     await page.locator('[data-view="devices"]').click();
-    const row = page.locator('[data-device-name="restart-loopback"]');
+    const row = page.locator('#device-workspace-detail');
+    await row.getByRole("heading", {name: "restart-loopback", exact: true}).waitFor();
     await row.getByRole("button", {name: "测试连接", exact: true}).click();
     const recover = row.getByRole("button", {name: "核对 SSH 指纹", exact: true});
     await recover.waitFor();

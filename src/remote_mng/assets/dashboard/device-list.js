@@ -1,20 +1,19 @@
 "use strict";
 
-window.rmgDeviceRow = function ({item, observation, node, button, openDetails, buildDetails, openActivity, test, terminal, files, repair, recoverLogin, ownedTest}) {
+window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, buildDetails, openActivity, test, terminal, files, repair, recoverLogin, openLoginDetails, ownedTest}) {
   const root = node("article", null, "device-row");
   root.dataset.deviceName = item.name;
   const line = node("div", null, "device-summary");
-  const name = button(item.name, () => openDetails(!expanded), "device-name");
+  const name = button(item.name, () => openDetails(), "device-name");
   const heading = node("h3");
   heading.append(name);
   const identity = node("div", null, "device-identity");
   identity.append(heading);
-  const env = observation?.inspection?.environment;
-  const platform = [env?.platform?.value, env?.chip?.value, env?.os?.value].filter(Boolean);
   const protocol = (item.config.protocol || "ssh").toUpperCase();
   const endpoint = item.config.host + ":" + (item.config.port || (protocol === "SSH" ? 22 : 23));
-  identity.append(node("span", [protocol, endpoint, ...platform].join(" · "), "device-endpoint"));
+  identity.append(node("span", [protocol, endpoint].join(" · "), "device-endpoint"));
   const state = node("span", null, "device-state");
+  const detailState = node("span", null, "device-state");
   const warnings = node("div", null, "device-warnings");
   const owned = button("查看占用测试", () => {
     const id = lastReport?.collection_deferred?.runs?.[0];
@@ -31,43 +30,52 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
     activity.append(link);
     return link;
   });
-  function cell(field, label, ...content) {
-    const cell = node("div", null, "device-cell");
-    cell.dataset.field = field;
-    cell.append(node("span", label, "device-cell-label"), ...content);
-    return cell;
-  }
+  const activityFacts = node("div", null, "device-workspace-activity");
+  activityFacts.append(node("h4", "工具活动"), activity);
+  const system = node("div", null, "device-system-logins");
+  system.append(node("span", "系统登录记录"), logins);
+  activityFacts.append(system);
   const actions = node("div", null, "device-row-actions");
   const main = button("测试连接", () => {
     if (action === "repair") return repair(lastReport);
     if (action === "file") return files();
     return action === "terminal" ? terminal() : test();
   }, "device-primary");
-  const secondary = button("传文件", () => action === "file" ? test() : files());
+  const secondary = button("传文件", () => action === "file" ? test() : files(), "quiet");
   actions.append(main, secondary);
-  line.append(identity, cell("connection", "连接状态", state, warnings, owned), cell("confirmed", "最近确认", time),
-    cell("activity", "工具活动", activity), cell("logins", "系统登录记录", logins), actions);
+  line.append(identity, state);
   const loginResult = node("div", null, "device-login-result");
   loginResult.setAttribute("role", "status");
   loginResult.hidden = true;
-  line.append(loginResult);
   const details = node("div", null, "device-details");
   details.id = "device-details-" + encodeURIComponent(item.name);
-  details.hidden = true;
-  name.setAttribute("aria-controls", details.id);
-  name.setAttribute("aria-expanded", "false");
-  root.append(line, details);
-  let expanded = false, action = "test", lastReport, detailActions, lastLogin;
+  const header = node("header", null, "device-workspace-heading");
+  const title = node("h3", item.name);
+  title.tabIndex = -1;
+  const address = node("div", null, "device-workspace-identity");
+  address.append(title, node("p", [protocol, endpoint, groupLabel].filter(Boolean).join(" · "), "device-endpoint"));
+  const status = node("div", null, "device-workspace-status");
+  const confirmed = node("p", null, "small"); confirmed.append(node("span", "最近确认 "), time);
+  status.append(detailState, confirmed);
+  header.append(address, status);
+  const connection = node("section", null, "device-workspace-section");
+  connection.append(node("h4", "连接"), warnings, owned, actions, loginResult);
+  name.setAttribute("aria-controls", "device-workspace-detail");
+  root.append(line);
+  let action = "test", lastReport, detailActions, lastLogin;
   function syncActions() {
     if (!detailActions) return;
     detailActions.test.hidden = action === "test" || action === "file";
     detailActions.terminal.hidden = action === "terminal";
   }
-  function expand(value) {
-    if (value && !details.children.length) { detailActions = buildDetails(details); syncActions(); }
-    expanded = value;
-    name.setAttribute("aria-expanded", String(value));
-    details.hidden = !value;
+  function select(value) {
+    if (value) {
+      name.setAttribute("aria-current", "true");
+      if (!details.children.length) {
+        detailActions = buildDetails(details, {header, connection, activityFacts});
+        syncActions();
+      }
+    } else name.removeAttribute("aria-current");
   }
   function update(summary, login, counts) {
     const testing = login?.pending;
@@ -79,12 +87,15 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
         loginResult.append(node("span", login.pending ? "正在测试登录…" : "上次登录测试 · " + login.outcome + " · " + login.observed));
         if (login.reason) loginResult.append(node("span", login.reason));
         if (login.actionLabel) loginResult.append(button(login.actionLabel, () => recoverLogin(login)));
+        if (!login.pending && !login.connected) loginResult.append(button("查看检查详情", () => openLoginDetails(login)));
       }
     }
     const currentState = summary?.state || "unknown";
     lastReport = summary;
-    state.textContent = (login ? "监测 · " : "") + (summary?.state_label || "状态待确认");
+    state.textContent = summary?.state_label || "状态待确认";
     state.className = "device-state " + (summary?.needs_attention ? "warn" : currentState === "online" || currentState === "file_only" ? "ok" : "neutral");
+    detailState.textContent = (login ? "监测 · " : "") + state.textContent;
+    detailState.className = state.className;
     const confirmed = summary?.last_confirmed_at;
     if (Number.isFinite(confirmed)) {
       const date = new Date(confirmed * 1000);
@@ -123,5 +134,5 @@ window.rmgDeviceRow = function ({item, observation, node, button, openDetails, b
     if (!secondary.getAttribute("aria-busy")) secondary.disabled = Boolean(testing && action === "file");
     syncActions();
   }
-  return {root, name, expand, update};
+  return {root, name, details, title, select, update};
 };

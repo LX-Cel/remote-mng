@@ -72,38 +72,103 @@
 .monitor-metrics > div:first-child { grid-column: 1 / -1; }
 .monitor-metrics strong { margin-top: 4px; font-weight: 500; font-variant-numeric: tabular-nums; }
 
-/* A transfer's destination stays readable beside the file controls. */
-.files-context { gap: 12px 24px; padding: 16px 20px; }
+/* Short sets of filter and protocol choices stay visible beside their workspace. */
+.choice-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.choice-bar button {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--secondary);
+  font-size: 12px;
+}
+.choice-bar button:where(:not(:disabled)):hover { background: var(--card); border-color: var(--edge); }
+.choice-bar button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-dim); color: var(--blue); font-weight: 600; }
+
+/* The active file endpoint and protocol apply to browsing, uploading, and downloading. */
+.files-context { gap: 12px 24px; padding: 16px 20px; background: var(--nav-surface); }
+.files-context > label { min-width: 0; flex: 0 1 260px; display: grid; gap: 2px; font-size: 13px; font-weight: 500; }
+.files-workbench .files-context select { min-width: 0; width: 100%; max-width: 100%; }
+.files-channel { min-width: 0; flex: 1 1 240px; }
+.files-channel:has(#files-target-note:empty) { display: none; }
+.files-channel > p { margin: 2px 0 0; overflow-wrap: anywhere; }
+.files-channel > button { margin-top: 8px; }
 #files-target-note { color: var(--text); font-size: 13px; }
 #files-target-note.channel-unavailable { color: var(--amber); }
-.files-path-form .actions { justify-content: flex-start; }
+.file-protocol-options { margin: 0; padding: 0; border: 0; min-width: 0; }
+.file-protocol-options legend { padding: 0; margin-bottom: 2px; color: var(--muted); font-size: 12px; }
+.files-workbench:not(:has(#files-workspace:not([hidden]))) .file-protocol-options { display: none; }
+#files-protocol-note { margin: 4px 0 0; }
+.files-workbench:has([data-file-protocol="scp"][aria-pressed="true"]) #files-protocol-note { color: var(--amber); }
+.files-workbench > :is(.notice, .files-pending) { margin: 12px 20px; }
+.files-workspace { gap: 0; align-items: stretch; border-top: 1px solid var(--edge); }
+.files-workspace > section { min-width: 0; }
+.files-transfer { border-inline-start: 1px solid var(--edge); background: var(--nav-surface); }
+.files-workspace .panel-heading { padding-block: 20px 12px; }
+.files-path-form .actions { justify-content: flex-start; margin-top: 8px; }
+.files-path-form { padding-bottom: 12px; }
+.files-manual { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; padding-block: 16px; }
+.files-manual button { margin: 0; }
+.files-upload-form { display: grid; gap: 12px; }
+.files-upload-form > p { margin: 0; }
+.files-upload-form > label, #files-staging { margin: 0; }
+.files-upload-form > button[type="submit"] { width: auto; justify-self: start; }
+[data-page="files"] .list-toolbar .choice-bar { margin-top: 8px; }
 .files-record-path { color: var(--text); }
-.files-dropzone { background: var(--card); padding: 16px; }
+.files-dropzone { background: var(--panel); padding: 12px; }
 .files-dropzone label { gap: 4px; padding: 8px; }
 .files-table td { vertical-align: middle; }
 .files-table td:nth-child(2) { font-variant-numeric: tabular-nums; }
 .files-table button:focus-visible { outline-offset: 0; }
 
-/* Session identity, output, and the current input owner */
+/* Sessions keep the record list beside the selected connection and its controls. */
+.session-layout.panel { grid-template-columns: minmax(208px, .7fr) minmax(0, 2fr); gap: 0; align-items: stretch; }
+.session-layout > * { min-width: 0; }
+.session-navigator { border-inline-end: 1px solid var(--edge); background: var(--nav-surface); }
+.session-layout .session-navigator > .panel-heading { align-items: center; }
+.session-navigator .list-toolbar { display: grid; gap: 8px; padding: 0 16px 8px; border: 0; }
+.session-navigator .list-toolbar .toolbar-count { margin: 0; font-size: 12px; }
+.session-navigator .list-toolbar input[type="search"] { min-width: 0; }
+#session-list { max-height: min(56vh, 520px); padding: 4px 8px; }
+#session-list .task-row {
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+}
+#session-list .task-row:hover { background: var(--card); }
+#session-list .task-row.selected { background: var(--accent-soft); border-color: var(--accent-dim); }
+#session-history-pager { margin: 8px 16px; }
+#session-activities { margin-block: 8px 16px; }
+.session-main { min-width: 0; }
 .session-empty { display: none; }
 .session-unselected .session-empty {
   display: block;
-  margin: 0 20px 16px;
+  margin: 0;
+  padding: 20px 22px;
   color: var(--muted);
 }
-#session-controls > summary { padding: 8px 0; color: var(--muted); }
-#session-view:not(.session-unselected) #session-controls > summary,
-.session-unselected :is(#session-output, #session-owner),
+.session-unselected .panel-heading,
 #session-view :is(#session-owner, #session-source, #session-disconnect, #session-status):empty {
   display: none;
 }
-#session-view .panel-heading { align-items: flex-start; }
+.session-heading { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); align-items: center; gap: 4px 12px; border-bottom: 1px solid var(--edge); }
+.session-identity { grid-column: 1 / -1; }
+.session-identity p:first-child { margin: 0; }
+#session-title { scroll-margin-top: 84px; }
+.session-control { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.session-end-actions { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--edge); }
+.session-end-actions p { margin-bottom: 0; }
 #session-disconnect:not(:empty) { color: var(--amber); }
 #session-output { margin-block: 16px; border-radius: 8px; }
 .terminal-mode { display: flex; gap: 4px; flex-wrap: wrap; margin-block: 12px 8px; }
-.terminal-mode [aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: white; }
-#session-opening > summary { cursor: pointer; font-size: 1.05rem; font-weight: 650; }
-#session-opening[open] > summary { margin-bottom: .75rem; }
+.terminal-mode [aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-dim); color: var(--blue); }
+#session-opening { border-bottom: 1px solid var(--edge); background: var(--nav-surface); }
+#session-opening > summary { padding: 12px 20px; cursor: pointer; font-size: 14px; font-weight: 600; }
+#session-opening[open] > summary { padding-block-end: 16px; }
+#session-open-form .form-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); gap: 12px; }
+#session-open-form > .actions { margin-top: 12px; }
 #session-agent-commands { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; min-width: 0; margin-bottom: 6px; padding: 8px 12px; border: 1px solid var(--edge); border-radius: 6px; }
 #session-agent-command-title { margin: 0; }
 #session-agent-command-meta { overflow-wrap: anywhere; }
@@ -136,6 +201,20 @@
   margin-inline: 20px;
 }
 #session-list-checked:not(:empty) { display: block; margin-block: 8px; }
+
+/* Settings that affect daily commands have a direct preview action. */
+.settings-workbench { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+.settings-workbench > * { min-width: 0; }
+.settings-side { border-inline-start: 1px solid var(--edge); background: var(--nav-surface); }
+.settings-section + .settings-section { border-top: 1px solid var(--edge); }
+.settings-section .panel-heading { padding-block: 20px 12px; }
+.settings-section .panel-heading > .actions { flex-shrink: 1; }
+#settings-form .form-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; }
+.settings-actions, .settings-prune .actions { gap: 8px; }
+.settings-prune { display: flex; align-items: end; flex-wrap: wrap; gap: 8px 12px; }
+.settings-prune label { min-width: 0; }
+.settings-workbench :is(#backup-list, #config-result, #local-log-result, #local-diagnostics, #vault-feedback):empty { display: none; }
+.settings-workbench .editor-form details { margin: 12px 0 0; padding-inline: 0; border: 0; border-block-start: 1px solid var(--edge); border-radius: 0; background: transparent; }
 
 /* Test conclusions belong to the run whose evidence is displayed below. */
 .test-verdict {
@@ -195,8 +274,20 @@
   #session-view .keyboard-hint { font-size: 12px; }
   .files-context { padding: 16px; }
   #files-target { max-width: 100%; }
-  .session-empty { margin-inline: 16px; }
+  .files-context > label, .files-channel { flex: auto; }
+  .files-workbench > :is(.notice, .files-pending) { margin-inline: 16px; }
   #session-activities, #session-list-checked, #session-list-error { margin-inline: 16px; }
+}
+
+@media (max-width: 1050px) {
+  .files-transfer { border-inline-start: 0; border-top: 1px solid var(--edge); }
+}
+
+@media (max-width: 930px) {
+  .session-layout.panel, .settings-workbench { grid-template-columns: minmax(0, 1fr); }
+  .session-navigator { border-inline-end: 0; border-bottom: 1px solid var(--edge); }
+  #session-list { max-height: 280px; }
+  .settings-side { border-inline-start: 0; border-top: 1px solid var(--edge); }
 }
 
 @media (max-width: 560px) {
@@ -207,14 +298,10 @@
   }
   #session-open-form label:has(#session-target) { grid-column: 1 / -1; }
   #session-open-form > .actions { margin-top: 12px; }
-  .session-layout .list-toolbar {
-    display: grid;
-    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
-    gap: 4px 8px;
-    padding: 0 16px 8px;
-  }
-  .session-layout .list-toolbar :is(input, select) { min-width: 0; margin: 0; }
-  .session-layout .list-toolbar .toolbar-count { grid-column: 1 / -1; margin: 0; }
+  .session-heading { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .session-heading .session-control { justify-content: flex-start; }
+  .choice-bar button { min-height: 36px; }
+  .files-manual { grid-template-columns: minmax(0, 1fr); }
   #session-activities { margin-block: 4px; }
   .files-table, .files-table tbody { display: block; }
   .files-table thead {

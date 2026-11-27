@@ -42,7 +42,8 @@ async function main() {
     assert.equal(await rows.count(), 1);
     assert.match(await rows.first().innerText(), /Debug Agent/);
     await page.locator("#session-search").fill("");
-    await page.locator("#session-state").selectOption("disconnected");
+    await page.getByRole("button", {name: "历史记录", exact: true}).click();
+    assert.equal(await page.locator('[data-session-scope="disconnected"]').getAttribute("aria-pressed"), "true");
     await page.waitForFunction(() => document.querySelector("#session-count").textContent === "151 条历史");
     assert.equal(await rows.count(), 25);
     assert.match(await rows.first().innerText(), /创建 · 历史验证/);
@@ -57,9 +58,10 @@ async function main() {
     assert.equal(takeovers, 0);
 
     await page.locator('[data-view="devices"]').click();
-    const device = page.locator('[data-device-name="sessions-loopback"]');
+    const device = page.locator("#device-workspace-detail");
+    await page.locator('[data-device-name="sessions-loopback"]').getByRole("button", {name: "sessions-loopback", exact: true}).click();
     const terminals = device.locator('[data-activity-kind="session"]');
-    await page.waitForFunction(() => document.querySelector('[data-device-name="sessions-loopback"] [data-activity-kind="session"]')?.textContent === "可接管终端 2");
+    await terminals.getByText("可接管终端 2").waitFor();
     const commands = device.locator('[data-activity-kind="command"]');
     await commands.getByText("执行中命令 1").waitFor();
     await commands.click();

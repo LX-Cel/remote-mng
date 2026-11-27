@@ -5,6 +5,8 @@
   const $ = (id) => document.getElementById(id);
   const dashboard = window.rmgDashboard;
   if (!dashboard || !$('files-target')) return;
+  const protocolButtons = document.querySelectorAll?.('[data-file-protocol]') || [];
+  const historyStateButtons = document.querySelectorAll?.('[data-file-state]') || [];
   const MAX_BYTES = 512 * 1024 * 1024;
   const pendingKey = 'remote-mng.files.pending';
   const api = (path, method = 'GET', body = {}) => dashboard.api('files/' + path, method, body);
@@ -52,6 +54,7 @@
   function controls() {
     const locked = !dashboard.hasToken();
     for (const id of ['files-target', 'files-input', 'files-destination', 'files-overwrite', 'files-protocol', 'files-download-path', 'files-clear']) $(id).disabled = submitting || locked;
+    for (const choice of protocolButtons) choice.disabled = submitting || locked;
     $('files-upload').disabled = submitting || Boolean(pending) || locked || !currentFile || !selectedTarget;
     $('files-download').disabled = submitting || Boolean(pending) || locked || !selectedTarget;
     $('files-browse').disabled = browsing || submitting || locked || !selectedTarget;
@@ -381,12 +384,24 @@
     if (selectedTarget) document.dispatchEvent(new CustomEvent('rmg:edit-target', {detail: selectedTarget}));
   });
   $('files-target').addEventListener('change', () => selectTarget($('files-target').value));
+  function reflectProtocol() {
+    const value = $('files-protocol').value;
+    for (const choice of protocolButtons) choice.setAttribute('aria-pressed', String(choice.dataset.fileProtocol === value));
+    $('files-protocol-note').textContent = value === 'scp' ? '旧版 SCP 不校验文件完整性' : '校验 SHA-256';
+  }
+  for (const choice of protocolButtons) choice.addEventListener('click', () => {
+    const protocol = $('files-protocol');
+    if (protocol.disabled || protocol.value === choice.dataset.fileProtocol) return;
+    protocol.value = choice.dataset.fileProtocol;
+    protocol.dispatchEvent(new Event('change'));
+  });
   $('files-path').addEventListener('input', () => { generation += 1; browseGeneration += 1; browsing = false; clearListing('目录路径已修改，请点击“浏览目录”。'); defaultDestination(); });
   for (const id of ['files-destination', 'files-overwrite', 'files-protocol', 'files-download-path']) {
     for (const event of ['input', 'change']) $(id).addEventListener(event, () => {
       generation += 1;
       if (id === 'files-destination') { autoDestination = false; resetOverwrite(); }
       if (id === 'files-protocol' || id === 'files-overwrite') submittedUploadDraft = null;
+      if (id === 'files-protocol' && protocolButtons.length) reflectProtocol();
     });
   }
   $('files-browse-form').addEventListener('submit', (event) => { event.preventDefault(); browse($('files-path').value.trim()); });
@@ -404,7 +419,15 @@
   $('files-upload-form').addEventListener('submit', (event) => { event.preventDefault(); submit('upload', $('files-destination').value.trim()); });
   $('files-download-form').addEventListener('submit', (event) => { event.preventDefault(); submitDownload($('files-download-path').value.trim()); });
   function refreshHistory() { if (refreshPromise) historyPending = true; return refresh(); }
-  function searchHistory() { historyStack = []; historyCursor = nextCursor = null; return refreshHistory(); }
+  function searchHistory() {
+    for (const choice of historyStateButtons) choice.setAttribute('aria-pressed', String(choice.dataset.fileState === $('files-history-state').value));
+    historyStack = []; historyCursor = nextCursor = null; return refreshHistory();
+  }
+  for (const choice of historyStateButtons) choice.addEventListener('click', () => {
+    if ($('files-history-state').value === choice.dataset.fileState) return;
+    $('files-history-state').value = choice.dataset.fileState;
+    searchHistory();
+  });
   document.addEventListener('rmg:transfer-history', event => {
     if (!active || !event.detail?.id) return;
     revealTransfer = event.detail;

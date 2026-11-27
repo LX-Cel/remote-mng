@@ -168,9 +168,12 @@ def install_dashboard(app, manager, ui_token, status_provider):
         "app.js", "help.js", "settings-draft.js", "console.js", "terminal-text.js", "session-transcript.js",
         "xterm.js", "xterm-fit.js", "direct-terminal.js", "testing.js", "workflows.js",
         "workflow-editor.js", "workflow-log.js", "workflow-places.js", "workflow-editor-checklist.js", "files.js", "monitor.js", "environment.js",
-        "inspections.js", "device-list.js", "device-groups.js", "device-activities.js",
+        "inspections.js", "device-list.js", "device-groups.js", "device-activities.js", "work-views.js",
     )}
-    assets.update({"index.html": "text/html", "style.css": "text/css", "xterm.css": "text/css", "console-views.css": "text/css", "workflow-checklist.css": "text/css"})
+    assets.update({name: "text/css" for name in (
+        "style.css", "xterm.css", "console-views.css", "workflow-checklist.css", "device-workspace.css", "work-views.css",
+    )})
+    assets["index.html"] = "text/html"
 
     async def static(request):
         name = request.match_info.get("asset", "index.html")

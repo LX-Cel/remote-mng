@@ -87,7 +87,6 @@ async function main() {
     await page.bringToFront();
 
     const claim = page.locator("#session-claim");
-    if (!(await claim.isVisible())) await page.locator("#session-controls > summary").click();
     await claim.click();
     await page.locator("#action-confirm").click();
     await page.locator("#session-owner").getByText("由此页面控制", {exact: true}).waitFor();
@@ -196,7 +195,6 @@ async function main() {
     await page.locator("#refresh-sessions").click();
     await page.locator('[data-session-id="' + telnet.id + '"]').click();
     await replies.getByText("TELNET-READY", {exact: false}).waitFor();
-    if (!(await claim.isVisible())) await page.locator("#session-controls > summary").click();
     await claim.click();
     await page.locator("#action-confirm").click();
     await page.locator("#session-owner").getByText("由此页面控制", {exact: true}).waitFor();

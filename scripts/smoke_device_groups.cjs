@@ -43,10 +43,10 @@ async function main() {
     await bmc.waitFor({state: "hidden"});
     await page.locator("#device-search").fill("样机 A");
     await bmc.waitFor();
-    await page.locator("#device-protocol-filter").selectOption("ssh");
+    await page.locator("#device-filter-ssh").click();
     await mainNode.waitFor();
     await bmc.waitFor({state: "hidden"});
-    await page.locator("#device-protocol-filter").selectOption("all");
+    await page.locator("#device-filter-all").click();
     await page.locator("#device-search").clear();
     await mainNode.waitFor({state: "hidden"});
 

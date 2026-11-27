@@ -89,11 +89,15 @@ function card(name) {
 }
 
 async function deviceDetails(name) {
-  const row = card(name);
-  const toggle = row.getByRole("button", {name, exact: true});
-  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
-  await row.locator(".device-details").waitFor({state: "visible"});
-  return row;
+  const pane = page.locator("#device-workspace-detail");
+  const heading = pane.getByRole("heading", {name, exact: true});
+  if (!await heading.isVisible()) {
+    const back = page.locator("#device-workspace-back");
+    if (await back.isVisible()) await back.click();
+    await card(name).getByRole("button", {name, exact: true}).click();
+  }
+  await heading.waitFor({state: "visible"});
+  return pane;
 }
 
 function templateCard(name) {
@@ -366,13 +370,13 @@ async function main() {
   state = await api("admin");
   const firstRef = state.targets.find(item => item.name === ssh).config.password_ref;
   check(firstRef?.startsWith('vault:') && state.targets.find(item => item.name === ssh).authentication.state === "ready", "Saved device credentials are not persistent and ready");
-  await card(ssh).getByRole("button", {name: "测试连接", exact: true}).waitFor();
+  await (await deviceDetails(ssh)).getByRole("button", {name: "测试连接", exact: true}).waitFor();
   await (await deviceDetails(ssh)).getByRole("button", {name: "打开终端", exact: true}).waitFor();
   await card(ssh).getByText("待首次连接", {exact: true}).waitFor();
   completed.push("direct SSH password save");
 
   stage = "selected file workspace";
-  await card(ssh).getByRole("button", {name: "传文件", exact: true}).click();
+  await (await deviceDetails(ssh)).getByRole("button", {name: "传文件", exact: true}).click();
   await page.locator("#files-workspace").waitFor({state: "visible"});
   check((await page.locator("#files-target-note").textContent()).includes("smoke-user"), "File account missing");
   check(!await page.locator("#files-table-wrap").isVisible(), "Empty listing displayed before browsing");
@@ -391,7 +395,7 @@ async function main() {
   completed.push("device search");
 
   stage = "edit with blank password";
-  await (await deviceDetails(ssh)).getByRole("button", {name: "编辑", exact: true}).click();
+  await (await deviceDetails(ssh)).getByRole("button", {name: "编辑连接", exact: true}).click();
   check(await page.locator("#device-password").inputValue() === "", "Editing exposed the saved password");
   check((await page.locator("#device-password-status").textContent()).includes("已加密保存"), "Saved password availability was not explained");
   await previewDevice();
@@ -402,7 +406,7 @@ async function main() {
   completed.push("blank edit preserves password");
 
   stage = "replace password";
-  await (await deviceDetails(ssh)).getByRole("button", {name: "编辑", exact: true}).click();
+  await (await deviceDetails(ssh)).getByRole("button", {name: "编辑连接", exact: true}).click();
   await page.locator("#device-password").fill(passwords[1]);
   await previewDevice();
   sent = await saveDevice(ssh);
@@ -429,7 +433,7 @@ async function main() {
   await page.locator('#device-host').fill('127.0.0.1');await page.locator('#device-port').fill(String(telnetSimulator.address().port));
   await previewDevice();let directSent=await saveDevice(simulatorTarget);
   check(!directSent.password && !directSent.config.username && !directSent.config.password_ref && directSent.config.login_steps.length===0,'Direct Telnet submitted unwanted login fields');
-  await (await deviceDetails(simulatorTarget)).getByRole('button', {name: '编辑',exact:true}).click();
+  await (await deviceDetails(simulatorTarget)).getByRole('button', {name: '编辑连接',exact:true}).click();
   check(await page.locator('#telnet-login-mode').inputValue()==='none','Saved direct Telnet did not reopen in direct mode');
   await page.locator('#device-auth-advanced > summary').click();
   await page.getByText('独立 SSH 传包通道',{exact:true}).click();
@@ -443,8 +447,8 @@ async function main() {
   await (await deviceDetails(simulatorTarget)).getByRole('button', {name: '打开终端',exact:true}).click();await page.locator('#session-open-submit').click();
   await page.locator('#session-terminal .xterm-rows').getByText('SIMULATED_DIRECT_ROOT', {exact:false}).waitFor();
   check(simulatorSessions.size===1 && Buffer.concat(simulatorInput).length===0,'Direct Telnet sent unexpected login or command bytes');
-  await navigate('devices');await (await deviceDetails(simulatorTarget)).locator('summary').filter({hasText:'设备维护'}).click();
-  await card(simulatorTarget).getByRole('button',{name:'删除设备',exact:true}).click();await page.locator('#change-dialog[open]').waitFor();
+  await navigate('devices');await (await deviceDetails(simulatorTarget)).getByRole('button',{name:'设备维护',exact:true}).click();
+  await page.locator('#device-maintenance').getByRole('button',{name:'删除设备',exact:true}).click();await page.locator('#change-dialog[open]').waitFor();
   check((await page.locator('#change-apply').textContent()).includes('关闭 1 个终端'),'Deleting direct Telnet did not review its open connection');
   const cleanupSummary=await page.locator('#change-summary').textContent();
   check(cleanupSummary.includes('1 个本地连接') && cleanupSummary.includes('专属的临时文件') && cleanupSummary.includes('主机指纹') && cleanupSummary.includes('远端业务'),'Deletion did not explain automatic local cleanup and preserved shared resources');
@@ -470,7 +474,7 @@ async function main() {
   const telnetConfig = state.targets.find(item => item.name === telnet).config;
   check(telnetConfig.login_steps.length === 2, "Telnet login did not save the two simple steps");
   check(telnetConfig.login_steps[0].send === "telnet-user" && telnetConfig.login_steps[1].send_ref === telnetConfig.password_ref && !Object.hasOwn(telnetConfig.login_steps[1], "send"), "Telnet password was not represented by its saved reference");
-  await (await deviceDetails(telnet)).getByRole("button", {name: "编辑", exact: true}).click();
+  await (await deviceDetails(telnet)).getByRole("button", {name: "编辑连接", exact: true}).click();
   check(await page.locator("#telnet-login-mode").inputValue() === "user-password", "Telnet simple login did not reopen in the simple form");
   await page.locator("#close-device-editor").click();
   completed.push("Telnet simple login configuration");
@@ -509,8 +513,8 @@ async function main() {
   completed.push('legacy in-memory password migrated with no password re-entry');
 
   stage = "device deletion preview and single confirmation";
-  await (await deviceDetails(legacy)).locator('summary').filter({hasText:'设备维护'}).click();
-  await card(legacy).getByRole('button',{name:'删除设备',exact:true}).click();
+  await (await deviceDetails(legacy)).getByRole('button',{name:'设备维护',exact:true}).click();
+  await page.locator('#device-maintenance').getByRole('button',{name:'删除设备',exact:true}).click();
   await page.locator('#change-dialog[open]').waitFor();
   check((await page.locator('#change-summary').textContent()).includes('历史'), 'Deletion did not explain history retention');
   await applyChange();
@@ -521,7 +525,7 @@ async function main() {
   await navigate("operations");
   await page.locator("#add-template").click();
   await page.locator("#template-name").fill(operation);
-  await page.locator("#template-kind").selectOption("exec");
+  await page.locator('[data-work-for="template-kind"]').getByRole("button", {name: "短命令"}).click();
   await page.locator("#template-description").fill("Browser smoke configuration only");
   await page.locator("#template-command").fill("printf 'not executed by usability smoke\\n'");
   await page.locator("#template-timeout").fill("12");
@@ -551,7 +555,7 @@ async function main() {
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "A console page overflows the mobile viewport");
   }
   await navigate("devices");
-  await (await deviceDetails(ssh)).getByRole("button", {name: "编辑", exact: true}).click();
+  await (await deviceDetails(ssh)).getByRole("button", {name: "编辑连接", exact: true}).click();
   check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "The device editor overflows the mobile viewport");
   await page.locator("#close-device-editor").click();
   completed.push("mobile pages and device editor fit");

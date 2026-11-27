@@ -400,6 +400,7 @@
       container.append(button("查看全部设备", () => document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "devices"}))));
       container.append(button("查看待处理任务", () => {
         $("task-state").value = "attention"; $("task-search").value = ""; taskOffset = 0;
+        globalThis.window?.rmgWorkViews?.sync("task-state");
         document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "tasks"})); loadTaskPage(0);
       }));
     }
@@ -417,7 +418,8 @@
       const identity = el("div", null, "overview-device-info");
       const top = el("div", null, "row-top");
       const current = target.monitor?.summary;
-      const status = current ? el("span", current.state_label, "badge " + (current.needs_attention ? "warn" : "neutral")) : badge("not_checked");
+      const tone = current?.needs_attention ? "warn" : ["online", "file_only"].includes(current?.state) ? "good" : "";
+      const status = el("span", current?.state_label || "尚未检查", "overview-device-status " + tone);
       top.append(el("h3", target.name), status);
       const address = `${(target.protocol || "").toUpperCase()} · ${target.host || "—"}${target.port ? ":" + target.port : ""}`;
       identity.append(top, el("p", address, "device-address"));
@@ -442,7 +444,8 @@
         identity.append(el("p", `Helper 存储：已用 ${bytes(target.storage.used_bytes)} · 可用 ${bytes(target.storage.free_bytes)} · 每流上限 ${bytes(target.storage.max_log_bytes)}`, "small"));
         identity.append(el("p", "存储观测 · " + stamp(target.storage.checked_at), "small"));
       }
-      const editButton = button("编辑连接", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:edit-target", {detail: target.name})); });
+      const showDevice = () => document.dispatchEvent(new CustomEvent("rmg:show-target", {detail: target.name}));
+      const showButton = button("查看设备", showDevice);
       const terminalButton = button("打开终端", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:terminal-target", {detail: target})); });
       const filesButton = button("传文件", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:files-target", {detail: target.name})); });
       const checkButton = button(busyTargets.has(target.name) ? "检查中…" : "测试连接", async () => {
@@ -458,8 +461,13 @@
         finally { busyTargets.delete(target.name); await refreshOverview(); }
       });
       checkButton.disabled = busyTargets.has(target.name);
-      const fullCheck = button("完整诊断", () => document.dispatchEvent(new CustomEvent("rmg:inspect-target", {detail: target})));
-      bottom.append(el("span", check ? "上次完整诊断 · " + stamp(check.checked_at || check.observed_at) : "尚无完整诊断", "small"), checkButton, fullCheck, terminalButton, filesButton, editButton);
+      if (check) bottom.append(el("span", "上次完整诊断 · " + stamp(check.checked_at || check.observed_at), "small"));
+      if (current?.state === "online") bottom.append(terminalButton);
+      else if (current?.state === "file_only") bottom.append(filesButton);
+      else if (current?.primary_action === "repair") {
+        bottom.append(button(current.state === "trust_required" ? "查看指纹问题" : "查看连接问题", showDevice));
+      } else bottom.append(checkButton);
+      if (current?.primary_action !== "repair") bottom.append(showButton);
       card.append(identity, bottom);
       container.append(card);
     }
@@ -801,6 +809,7 @@
     $("log-note").textContent = "";
     $("follow-log").checked = false; $("load-log").disabled = true;
     $("load-log").textContent = "读取下一页"; $("log-stream").value = "stdout"; $("log-stream").disabled = false;
+    globalThis.window?.rmgWorkViews?.sync("log-stream");
   }
   async function chooseLog(reference, label) {
     if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "tasks"}));
@@ -813,6 +822,7 @@
     $("log-description").textContent = `${label} · ${kinds[reference.kind] || reference.kind} ${reference.job_id || reference.id}`;
     $("log-stream").value = "stdout";
     $("log-stream").disabled = reference.kind === "session";
+    globalThis.window?.rmgWorkViews?.sync("log-stream");
     $("follow-log").checked = false;
     $("load-log").disabled = false;
     $("log-note").textContent = reference.kind === "job" ? "读取远端日志。“持续读取”每 3 秒查询一次，不会重新执行任务。" : "读取本机已保存的输出。若历史日志已清理，会标明缺失位置。";
@@ -892,6 +902,7 @@
   const resetTaskFilters = () => {
     if ($("task-search")) $("task-search").value = "";
     if ($("task-state")) $("task-state").value = "all";
+    globalThis.window?.rmgWorkViews?.sync("task-state");
     return loadTaskPage(0);
   };
   $("task-search")?.addEventListener("input", () => loadTaskPage(0));
@@ -906,6 +917,7 @@
   for (const metric of document.querySelectorAll?.("[data-task-filter]") || []) {
     metric.addEventListener("click", () => {
       $("task-search").value = ""; $("task-state").value = metric.dataset.taskFilter;
+      globalThis.window?.rmgWorkViews?.sync("task-state");
       return loadTaskPage(0);
     });
   }

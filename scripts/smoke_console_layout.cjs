@@ -64,19 +64,31 @@ async function main() {
     await row.waitFor();
     const deviceName = row.getByRole("button", {name: "sessions-loopback", exact: true});
     await deviceName.focus();
-    assert.ok(await deviceName.evaluate(n => n.matches(":focus-visible") && getComputedStyle(n).outlineStyle !== "none"));
-    const deviceContrast = await deviceName.evaluate(contrast, "outlineColor");
+    assert.ok(await deviceName.evaluate(n => n.matches(":focus-visible")));
+    assert.ok(await row.evaluate(n => getComputedStyle(n).outlineStyle !== "none"));
+    const deviceContrast = await row.evaluate(contrast, "outlineColor");
     assert.ok(deviceContrast >= 3, "Device focus must be visible on a light surface");
     await page.setViewportSize({width: 390, height: 844});
+    const deviceSearch = page.locator("#device-search");
+    await deviceSearch.fill("sessions-loopback");
+    const rowHeight = (await row.boundingBox()).height;
+    assert.ok(rowHeight < 100, `Mobile device is ${rowHeight}px tall; it should occupy less than 100px`);
+    await deviceName.tap();
+    const deviceDetail = page.locator("#device-workspace-detail");
+    await deviceDetail.waitFor({state: "visible"});
+    assert.equal(await row.isVisible(), false);
     const values = {command: "0", job: "—", session: "1"};
     for (const [kind, value] of Object.entries(values)) {
-      const count = row.locator('[data-activity-kind="' + kind + '"]');
+      const count = deviceDetail.locator('[data-activity-kind="' + kind + '"]');
       assert.ok(await count.isVisible());
       assert.ok((await count.innerText()).includes(value), "Preserve " + kind + " count " + value);
     }
-    assert.ok(await row.getByText("系统登录记录", {exact: true}).isVisible());
-    const rowHeight = (await row.boundingBox()).height;
-    assert.ok(rowHeight < 260, `Mobile device is ${rowHeight}px tall; it should occupy less than 260px`);
+    assert.ok(await deviceDetail.getByText("系统登录记录", {exact: true}).isVisible());
+    await page.locator("#device-workspace-back").tap();
+    assert.equal(await deviceDetail.isVisible(), false);
+    assert.equal(await deviceSearch.inputValue(), "sessions-loopback");
+    assert.equal(await deviceName.getAttribute("aria-current"), "true");
+    assert.ok(await deviceName.evaluate(n => n === document.activeElement));
     await page.locator("#navigation-toggle").click();
     await page.locator('[data-view="sessions"]').click();
     const first = page.locator("#session-list [data-session-id]").first();

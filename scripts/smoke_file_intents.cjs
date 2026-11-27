@@ -12,6 +12,10 @@ async function checkDraft(page) {
   const overwrite = page.locator("#files-overwrite"), target = page.locator("#files-target");
   const file = name => ({name, mimeType: "application/octet-stream", buffer: Buffer.from(name)});
   await target.selectOption("file-a");
+  await page.getByRole("button", {name: "SCP", exact: true}).click();
+  assert.equal(await page.locator("#files-protocol").inputValue(), "scp");
+  assert.match(await page.locator("#files-protocol-note").innerText(), /不校验/);
+  await page.getByRole("button", {name: "SFTP", exact: true}).click();
   await input.setInputFiles(file("first.bin"));
   await overwrite.check();
   await input.setInputFiles(file("second.bin"));
