@@ -19,6 +19,11 @@ async function main() {
     await page.locator('[data-view="sessions"]').click();
     const device = page.locator("#session-target"), command = page.locator("#session-command");
     const submit = page.locator("#session-open-submit"), retry = page.locator("#session-open-retry");
+    const advanced = page.locator("#session-opening-advanced");
+    async function initialCommand(text) {
+      if (!await advanced.evaluate(details => details.open)) await advanced.locator("summary").click();
+      await command.fill(text);
+    }
     async function open() {
       const receipt = page.waitForResponse(r => new URL(r.url()).pathname === "/ui/api/sessions/open");
       await submit.click();
@@ -30,17 +35,20 @@ async function main() {
       return response;
     }
 
+    assert.equal(await device.inputValue(), "");
+    assert.ok(await submit.isDisabled());
     await device.selectOption("board-a");
-    await command.fill("echo INTENT_ONLY_A");
+    await initialCommand("echo INTENT_ONLY_A");
     assert.ok((await open()).ok);
+    assert.equal(await command.inputValue(), "");
     await device.selectOption("board-b");
     assert.equal(await command.inputValue(), "");
     assert.ok((await open()).ok);
-    await command.fill("echo INTENT_ONLY_B");
+    await initialCommand("echo INTENT_ONLY_B");
     assert.ok((await open()).ok);
 
     await device.selectOption("changing-board");
-    await command.fill("echo INTENT_STALE");
+    await initialCommand("echo INTENT_STALE");
     // Replace the target after the browser submitted its reviewed configuration.
     await page.route("**/ui/api/sessions/open", async route => {
       execFileSync(process.env.RMG_SMOKE_CLI, ["--home", process.env.RMG_SMOKE_HOME,

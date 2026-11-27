@@ -18,13 +18,29 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const {webcrypto} = require('node:crypto');
 class Element {
-  constructor(tag, id='') { this.tagName=tag; this.id=id; this.dataset={}; this.children=[]; this.handlers={}; this.hidden=false; this.disabled=false; this.textContent=''; this._value=''; this.type=''; this.classList={toggle(){}}; }
+  constructor(tag, id='') {
+    this.tagName=tag; this.id=id; this.dataset={}; this.children=[]; this.handlers={}; this.hidden=false; this.disabled=false; this.textContent=''; this._value=''; this.type=''; this.className='';
+    const classes=()=>this.className.split(/\s+/).filter(Boolean);
+    this.classList={
+      contains:name=>classes().includes(name),
+      add:name=>{this.className=[...new Set([...classes(),name])].join(' ');},
+      remove:name=>{this.className=classes().filter(item=>item!==name).join(' ');},
+      toggle:(name,force)=>{const add=force??!classes().includes(name);this.classList[add?'add':'remove'](name);return Boolean(add);},
+    };
+  }
+  get firstChild() { return this.children[0]??null; }
   get value() { return this._value; }
   set value(value) { const str=String(value); this._value=this.tagName==='select' && !this.options.some(o=>o.value===str) ? '' : str; }
   get options() { return this.children.filter(c=>c.tagName==='option'); }
-  append(...items) { this.children.push(...items); if(this.tagName==='select' && !this.options.some(o=>o.value===this._value))this._value=this.options[0]?.value||''; }
-  insertBefore(item,before) { this.children=this.children.filter(c=>c!==item); this.children.splice(before ? this.children.indexOf(before) : this.children.length,0,item); }
-  replaceChildren(...items) { this.children=[]; this._value=this.tagName==='select'?'':this._value; this.append(...items); }
+  append(...items) { for(const item of items) this.insertBefore(item,null); if(this.tagName==='select' && !this.options.some(o=>o.value===this._value))this._value=this.options[0]?.value||''; }
+  insertBefore(item,before) {
+    if(item===before)return;
+    item.remove();item.parentNode=this;
+    this.children.splice(before ? this.children.indexOf(before) : this.children.length,0,item);
+  }
+  remove() { if(this.parentNode) { this.parentNode.children=this.parentNode.children.filter(child=>child!==this);this.parentNode=null; } }
+  replaceWith(item) { if(this.parentNode&&this!==item){this.parentNode.insertBefore(item,this);this.remove();} }
+  replaceChildren(...items) { this.children.forEach(child=>{child.parentNode=null;});this.children=[];this._value=this.tagName==='select'?'':this._value;this.append(...items); }
   addEventListener(event, handler) { (this.handlers[event] ||= []).push(handler); }
   setAttribute(name,value) { this[name]=value; }
   getAttribute(name) { return this[name]; }
@@ -74,6 +90,8 @@ const context={document,window:{rmgDashboard:dashboard,scrollTo(options){scrollC
  CustomEvent:class{constructor(type,{detail,cancelable=false}){this.type=type;this.detail=detail;this.cancelable=cancelable;}preventDefault(){if(this.cancelable)this.defaultPrevented=true;}},
  RmgTerminalText:{createView:element=>({reset:(value='')=>{element.textContent=value;},write:value=>{element.textContent+=value;},breakStream:value=>{element.textContent+=value;}})},
  queueMicrotask,setInterval(){},setTimeout,clearTimeout,AbortController,confirm:()=>confirmValue,Blob,console};
+context.window.requestAnimationFrame=fn=>setTimeout(fn,0);
+context.window.cancelAnimationFrame=clearTimeout;
 function textTree(node){return node.textContent+node.children.map(textTree).join('');}
 function findElement(node,predicate){if(predicate(node))return node;for(const child of node.children){const found=findElement(child,predicate);if(found)return found;}}
 function findText(node,tag,text){return findElement(node,item=>item.tagName===tag&&item.textContent===text);}
@@ -170,7 +188,7 @@ def test_delete_preview_will_not_rebind_to_a_same_name_replacement_after_refresh
 """)
 
 
-def test_compact_rows_prioritize_attention_preserve_focus_and_separate_debug_activity():
+def test_compact_rows_keep_stable_order_preserve_focus_and_separate_debug_activity():
     run_node(r"""
 (async()=>{
  const items=['new-board','working','file-box','board'].map(name=>({name,config:{protocol:'ssh',host:name+'.test'},
@@ -186,7 +204,7 @@ def test_compact_rows_prioritize_attention_preserve_focus_and_separate_debug_act
  const list=$('device-list');
  const row=name=>list.children.find(child=>child.dataset.deviceName===name);
  const line=name=>row(name).children[0];
- assert.equal(list.children[0],row('board'));
+ assert.equal(list.children[0],row('new-board'));
  await openDevice(row('board'));const details=devicePane().children[0];
  assert(textTree(details).includes('执行中命令 2已知后台作业 3可接管终端 1系统登录记录0 条'));
  assert(textTree(details).includes('CPU 94%'));
@@ -202,7 +220,7 @@ def test_compact_rows_prioritize_attention_preserve_focus_and_separate_debug_act
  assert.equal(name.getAttribute('aria-current'),'true');
  reports[3].monitor.summary.alerts=[];reports[2].monitor.summary.needs_attention=true;
  Object.assign(reports[2].monitor.summary,{state:'trust_required',state_label:'需要核对身份',primary_action:'repair'});await publish();
- assert.equal(list.children[0],row('file-box'));assert.equal(details,devicePane().children[0]);
+ assert.equal(list.children[0],row('new-board'));assert.equal(details,devicePane().children[0]);
  assert.equal(document.activeElement,name);
  assert(findText(await openDevice(row('file-box')),'button','重新测试连接'));
  await openDevice(row('board'));
@@ -373,6 +391,11 @@ def test_monitor_repair_preserves_file_endpoint_and_retests_unresolved_terminal_
  const item={name:'board',target_generation:'g',target_config_fingerprint:'f',config:{protocol:'ssh',
    host:'terminal.test',password_ref:'memory:terminal',transfer:{host:'files.test',username:'files',password_ref:'memory:files'}}};
  configState.targets=[item];load();await flush();
+ customApi=(path,method,params)=>{
+  if(path!=='admin/hostkey.probe')return;
+  return {name:'board',route:params.route,revision:'rev-1',target_generation:'g',target_config_fingerprint:'f',
+   host:'files.test',port:22,fingerprint:'SHA256:file',algorithm:'ssh-ed25519',probe_id:'probe-file',expires_at:Date.now()/1000+60};
+ };
  const report={...item,monitor:{summary:{state:'auth_required',state_label:'需要登录凭据',primary_action:'repair',enrolled:true,channel:'file',needs_attention:true}}};
  const publish=()=>document.emit('rmg:overview',{targets:[report],sessions:[]});
  const repair=()=>findText(devicePane(),'button','处理异常').click();
@@ -380,15 +403,18 @@ def test_monitor_repair_preserves_file_endpoint_and_retests_unresolved_terminal_
  assert($('device-auth-advanced').open);assert($('device-transfer-options').open);
  assert.equal(document.activeElement,$('device-transfer-auth'));assert.equal($('device-transfer-ref').value,'memory:files');
  assert.equal($('device-credential').value,'memory:terminal');assert(!$('device-password-dialog').open);
- report.monitor.summary.state='trust_required';await publish();await repair();await flush();
+ report.monitor.summary.state='trust_required';await publish();await findText(devicePane(),'button','核对 SSH 指纹').click();await flush();
  assert(!$('hostkey-maintenance').hidden);assert.equal($('hostkey-endpoint').value,'transfer');
- assert.equal(document.activeElement,$('hostkey-transfer'));
- assert(!calls.some(c=>c.method==='POST'));
+ assert($('hostkey-options').hidden);assert($('hostkey-jump').hidden);assert(!$('hostkey-transfer').hidden);
+ assert.equal(document.activeElement.id,'verified-hostkey-fingerprint');
+ assert.deepEqual(calls.filter(c=>c.method==='POST'),[{path:'admin/hostkey.probe',method:'POST',
+   params:{name:'board',route:'transfer',expected_target_generation:'g',expected_target_config_fingerprint:'f'}}]);
+ await $('close-device-maintenance').click();
  report.monitor.summary.channel='terminal';await publish();
  const row=()=>devicePane();
  assert(!findText(row(),'button','处理异常'));
  await findText(row(),'button','重新测试连接').click();await flush();
- assert.deepEqual(calls.filter(c=>c.method==='POST'),[{path:'targets/board/connection-test',method:'POST',
+ assert.deepEqual(calls.filter(c=>c.path.endsWith('/connection-test')),[{path:'targets/board/connection-test',method:'POST',
    params:{expected_target_generation:'g',expected_target_config_fingerprint:'f'}}]);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -427,7 +453,7 @@ def test_environment_reads_locally_and_submits_selection_with_the_reviewed_bindi
    {...bound,environment:method==='GET'?observed:{...observed,declared_profile:'hi1712-openubmc',conflict:true,
      conflicting_fields:['chip']}}:undefined;
  load();await flush();
- const card=context.window.rmgEnvironment.devicePanel('lab',{environment:observed});
+ const {element:card}=context.window.rmgEnvironment.devicePanel('lab',{environment:observed});
  assert.equal(calls.filter(c=>c.path==='targets/lab/environment').length,0);
  await findText(card,'button','查看探测来源').click();
  assert(textTree(card).includes('Ubuntu · /etc/os-release · 上次观测于')); assert(textTree(card).includes('debian'));
@@ -556,9 +582,9 @@ def test_navigation_starts_at_document_top_without_scrolling_the_focused_heading
 """)
 
 
-def test_shell_mode_is_visible_and_telnet_defaults_to_auto_without_migrating_saved_choices():
+def test_shell_mode_is_available_in_advanced_options_and_defaults_without_migrating_saved_choices():
     html = SCRIPT.with_name("index.html").read_text(encoding="utf-8")
-    assert html.index('id="device-shell"') < html.index('id="device-auth-advanced"')
+    assert html.index('id="device-auth-advanced"') < html.index('id="device-shell"')
     assert '<option value="auto">自动识别 Linux Shell' in html
     run_node(r"""
 (async()=>{
@@ -636,6 +662,47 @@ def test_password_preview_cancel_and_save_test_only_connect_after_confirm():
 """)
 
 
+def test_pasted_endpoint_uses_embedded_port_without_erasing_password_on_conflict():
+    run_node(r"""
+(async()=>{
+ load();await flush();await newDevice();
+ $('device-host').value='[2001:db8::10]:2200';$('device-port').value='2222';
+ $('device-password').value='NEW_SECRET';await submit();
+ assert($('device-error').textContent.includes('不同端口'));
+ assert.equal(document.activeElement,$('device-port'));
+ assert.equal($('device-password').value,'NEW_SECRET');
+ assert(!calls.some(x=>x.path==='admin/target.save'));
+ $('device-port').value='';await submit();
+ const preview=calls.find(x=>x.path==='admin/target.save');
+ assert.equal(preview.params.config.host,'2001:db8::10');
+ assert.equal(preview.params.config.port,2200);
+ assert.equal(preview.params.dry_run,true);assert.equal($('device-password').value,'');
+ assert(!textTree($('change-summary')).includes('NEW_SECRET'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_a_late_device_preview_cannot_erase_a_revised_draft():
+    run_node(r"""
+(async()=>{
+ let resolvePreview;
+ customApi=(path,method,params)=>path==='admin/target.save'?
+   new Promise(resolve=>{resolvePreview=()=>resolve({revision:'rev-1',config:params.config});}):undefined;
+ load();await flush();await newDevice();$('device-password').value='ORIGINAL_SECRET';
+ const pending=submit();await flush();assert.equal($('device-save').textContent,'正在检查配置…');
+ assert($('device-test-saved').disabled);
+ $('device-host').value='updated.test';await $('device-host').fire('input');
+ $('device-password').value='REVISED_SECRET';await $('device-password').fire('input');
+ resolvePreview();await pending;
+ assert.notEqual($('change-dialog').open,true);
+ assert.equal($('device-password').value,'REVISED_SECRET');
+ assert.equal($('device-host').value,'updated.test');
+ assert.equal($('device-test-saved').disabled,false);
+ assert.equal(calls.filter(x=>x.path==='admin/target.save'&&!x.params.dry_run).length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_expired_password_is_required_and_reentry_preserves_advanced_telnet_route():
     run_node(r"""
 (async()=>{
@@ -692,6 +759,43 @@ def test_terminal_navigation_waits_for_inflight_admin_refresh_before_selecting_d
 """)
 
 
+def test_device_shortcut_opens_once_reuses_the_bound_session_and_preserves_drafts():
+    run_node(r"""
+(async()=>{
+ const device=name=>({name,config:{protocol:'ssh',host:name+'.test'},target_generation:name+'-g',target_config_fingerprint:name+'-f'});
+ const alpha=device('alpha'), beta=device('beta');
+ configState.targets=[alpha,beta];
+ let record;
+ customApi=(path,method,params)=>{
+  if(path.startsWith('sessions?'))return {active:record?[record]:[],history:[],matched_active:record?1:0,matched_history:0,offset:0};
+  if(path==='sessions/open'){
+   const {target}=params;
+   record={id:'opened-by-shortcut',state:'open',target,target_generation:target+'-g',target_config_fingerprint:target+'-f'};
+   assert.equal(params.expected_target_generation,record.target_generation);
+   assert.equal(params.expected_target_config_fingerprint,record.target_config_fingerprint);
+   assert.equal(params.command,undefined);assert.equal(params.profile,undefined);
+   assert(params.request_id);
+   return record;
+  }
+  if(observes(path,'opened-by-shortcut'))return observation(record);
+ };
+ const opens=()=>calls.filter(call=>call.path==='sessions/open');
+ load();await flush();await document.emit('rmg:navigate','sessions');await flush();
+ assert.equal(opens().length,0,'Entering the terminal page must not connect');
+ await document.emit('rmg:terminal-target',alpha);await flush();
+ assert.equal(opens().length,1);assert.equal(opens()[0].params.target,'alpha');
+ await document.emit('rmg:terminal-target',alpha);await flush();
+ assert.equal(opens().length,1,'A verified existing session must be reused');
+ $('session-command').value='unfinished command';
+ await document.emit('rmg:terminal-target',beta);await flush();
+ assert.equal(opens().length,1);assert.equal($('session-target').value,'alpha');
+ assert.equal($('session-command').value,'unfinished command');
+ await findText($('session-open-error'),'button','放弃草稿并打开 beta').click();
+ assert.equal(opens().length,1);assert.equal($('session-command').value,'unfinished command');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_late_connection_result_never_relabels_a_different_device_and_telnet_has_no_ssh_fingerprint_action():
     run_node(r"""
 (async()=>{
@@ -706,7 +810,7 @@ def test_late_connection_result_never_relabels_a_different_device_and_telnet_has
  secondResolve(Object.assign(new Error('Connection could not be verified'),{code:'connection_failed',details:{diagnostic:{stage:'tcp'}}}));await second;
  const text=textTree($('device-action-result'));
  assert(text.includes('测试连接 · second'));assert(text.includes('网络连接未建立'));
- assert(!findText($('device-action-result'),'button','核对服务器指纹'));
+ assert(!findText($('device-action-result'),'button','核对 SSH 指纹'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -718,7 +822,7 @@ def test_hidden_or_locked_password_fields_are_cleared_and_accessible_toggle_trac
  await $('device-password-toggle').click();assert.equal($('device-password').type,'text');
  assert.equal($('device-password-toggle').getAttribute('aria-label'),'隐藏密码');
  $('device-auth').value='key';await $('device-auth').fire('change');assert.equal($('device-password').value,'');
- $('device-password').value='PRIVATE';await $('logout').click();assert.equal($('device-password').value,'');
+ $('device-password').value='PRIVATE';await document.emit('rmg:console-lock');assert.equal($('device-password').value,'');
  assert.equal($('device-editor-panel').hidden,true);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -748,7 +852,7 @@ def test_login_returns_while_full_inspection_is_running_and_polling_resumes_with
  assert(textTree(card()).includes('终端登录 · 通过 · 44 ms'));
  assert(textTree(card()).includes('Shell 与目标环境 · 检查中 · 1.1 s'));
  await findText(card(),'button','测试连接').click();
- assert.equal($('device-feedback').textContent,'lab 连接成功。');
+ assert(textTree(card()).includes('连接成功'));assert.equal($('device-feedback').textContent,'');
  for(const post of calls.filter(c=>c.method==='POST'&&c.path.startsWith('targets/lab/'))){
   assert.equal(post.params.expected_target_generation,'g');assert.equal(post.params.expected_target_config_fingerprint,'f');
  }
@@ -810,7 +914,7 @@ def test_browser_reload_only_reads_saved_inspection_and_login_host_key_failure_k
  load();await flush();await document.emit('rmg:navigate','devices');await flush();
  await openDevice();assert(textTree(devicePane()).includes('终端登录 · 结果待确认'));
  await findText(devicePane(),'button','测试连接').click();
- assert(findText($('device-action-result'),'button','核对服务器指纹'));
+ assert(findText($('device-action-result'),'button','核对 SSH 指纹'));
  assert(textTree($('device-action-result')).includes('服务器身份尚未验证'));
  assert(!calls.some(c=>c.path.endsWith('/inspections')&&c.method==='POST'));
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -852,7 +956,7 @@ def test_timeout_during_ssh_host_key_exchange_offers_retry_without_fingerprint_r
  load();await flush();await document.emit('rmg:navigate','devices');
  const row=()=>devicePane();
  await findText(row(),'button','测试连接').click();
- assert(!findText($('device-action-result'),'button','核对服务器指纹'),'A timeout does not indicate a changed key');
+ assert(!findText($('device-action-result'),'button','核对 SSH 指纹'),'A timeout does not indicate a changed key');
  assert(!findText(row(),'button','核对 SSH 指纹'));
  const retry=findText(row(),'button','重新测试连接');assert(retry,'The timed-out connection remains retryable');
  await retry.click();
@@ -906,7 +1010,7 @@ def test_ssh_fingerprint_replacement_compares_keys_and_retests_only_the_saved_te
  load();await flush();await document.emit('rmg:navigate','devices');
  const row=()=>devicePane();
  await findText(row(),'button','测试连接').click();
- await findText($('device-action-result'),'button','核对服务器指纹').click();await flush();
+ await findText($('device-action-result'),'button','核对 SSH 指纹').click();await flush();
  const evidence=$('device-action-result'),text=textTree(evidence);
  for(const expected of ['原已信任指纹',oldKey,'本次读取指纹',newKey,'jump.test'])assert(text.includes(expected),expected);
  const input=findElement(evidence,node=>node.tagName==='input'&&node.type!=='checkbox');
@@ -1004,7 +1108,7 @@ def test_late_preview_response_after_lock_cannot_reopen_password_confirmation():
 (async()=>{
  load();await flush();await newDevice();$('device-password').value='PRIVATE';
  let resolve;customApi=path=>path==='admin/target.save'?new Promise(r=>{resolve=r;}):undefined;
- const submission=submit();await flush();await $('logout').click();
+ const submission=submit();await flush();await document.emit('rmg:console-lock');
  resolve({revision:'rev-1',config:{protocol:'ssh',host:'127.0.0.1'},diff:[]});await submission;
  assert.notEqual($('change-dialog').open,true);assert.equal($('device-password').value,'');
  await $('change-apply').click();assert.equal(calls.filter(c=>c.path==='admin/target.save'&&!c.params.dry_run).length,0);
@@ -1024,9 +1128,9 @@ def test_refresh_preserves_unsaved_settings_and_empty_key_is_rejected_before_pre
 """)
 
 
-def test_navigation_restores_url_and_rejects_leaving_an_unsaved_device():
+def test_navigation_restores_url_and_keeps_an_unsaved_device_draft():
     run_node(r"""
-(async()=>{const location={href:'http://localhost/ui/?view=devices'};context.window.location=location;context.window.history={pushState:(s,t,url)=>{location.href=String(url);},replaceState:(s,t,url)=>{location.href=String(url);}};load();await flush();assert.equal($('page-heading').textContent,'设备');await newDevice();await document.emit('rmg:navigate','tasks');assert.equal(new URL(location.href).searchParams.get('view'),'devices');confirmValue=true;await document.emit('rmg:navigate','tasks');assert.equal(new URL(location.href).searchParams.get('view'),'tasks');location.href='http://localhost/ui/?view=devices';for(const callback of windowEvents.popstate)callback();await flush();assert.equal($('page-heading').textContent,'设备');assert.equal($('device-name').value,'lab');})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{const location={href:'http://localhost/ui/?view=devices'};context.window.location=location;context.window.history={pushState:(s,t,url)=>{location.href=String(url);},replaceState:(s,t,url)=>{location.href=String(url);}};let prompts=0;dashboard.confirm=async()=>{prompts++;return false;};load();await flush();assert.equal($('page-heading').textContent,'设备');await newDevice();await document.emit('rmg:navigate','tasks');assert.equal(new URL(location.href).searchParams.get('view'),'tasks');assert.equal(prompts,0);location.href='http://localhost/ui/?view=devices';for(const callback of windowEvents.popstate)callback();await flush();assert.equal($('page-heading').textContent,'设备');assert.equal($('device-name').value,'lab');})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
@@ -1178,6 +1282,8 @@ def test_opening_recovers_and_selects_without_waiting_for_auxiliary_reads():
    config:{protocol:'ssh',host:name+'.test'}}));
  load();await flush();
  await document.emit('rmg:navigate','sessions');
+ assert.equal($('session-target').value,'');assert($('session-open-submit').disabled);
+ $('session-target').value='a';await $('session-target').fire('change');
  let resolveOpen,rejectOpen,started,finishAdmin;
  dashboard.refreshOverview=()=>new Promise(()=>{});
  customApi=(path,method)=>{
@@ -1202,7 +1308,7 @@ def test_opening_recovers_and_selects_without_waiting_for_auxiliary_reads():
  const next=await opening();
  resolveOpen({id:'session-b'});await next.completed;
  assert.equal($('session-title').textContent,'b · 终端');
- finishAdmin(structuredClone(configState));await flush();assert.equal($('session-command').value,'only-b');
+ finishAdmin(structuredClone(configState));await flush();assert.equal($('session-command').value,'');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -1290,13 +1396,13 @@ def test_save_and_check_preview_names_connection_action_before_confirmation():
 """)
 
 
-def test_late_navigation_confirmation_cannot_override_a_newer_navigation():
+def test_rapid_navigation_preserves_device_draft_and_latest_view():
     run_node(r"""
 (async()=>{
- let accept;dashboard.confirm=()=>new Promise(resolve=>{accept=resolve;});
  load();await flush();await document.emit('rmg:navigate','devices');await newDevice();
- const old=document.emit('rmg:navigate','tasks');await flush();
- await document.emit('rmg:navigate','devices');accept(true);await old;
+ const old=document.emit('rmg:navigate','tasks');
+ const current=document.emit('rmg:navigate','devices');
+ await Promise.all([old,current]);
  assert.equal($('page-heading').textContent,'设备');assert.equal($('device-name').value,'lab');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -1387,7 +1493,7 @@ customApi=(path,method,params)=>{
  const focus=document.activeElement;finishRefresh(structuredClone(configState));await applying;await flush();
  assert.equal(document.activeElement,focus);assert(!$('device-feedback').textContent.includes('已删除'));
  if(NEW_CONTEXT==='draft'){assert.equal($('device-editor-panel').hidden,false);assert.equal($('device-host').value,'newer-draft.test');}
- if(NEW_CONTEXT==='check')assert.equal($('device-feedback').textContent,'keep-me 连接成功。');
+ if(NEW_CONTEXT==='check')assert(textTree(devicePane()).includes('连接成功'));
  assert.equal(notices.length,0);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace("NEW_CONTEXT", json.dumps(new_context)))
@@ -1725,7 +1831,7 @@ def test_canceling_vault_setup_keeps_form_secret_and_never_saves_target():
  assert.equal($('device-password').value,'KEEP_IN_DRAFT_ONLY');
  assert(!calls.some(c=>c.path==='admin/target.save'||c.path.startsWith('admin/vault.')));
  assert.equal($('device-save').disabled,false);
- await $('logout').click();assert.equal($('device-password').value,'');assert.equal($('vault-passphrase').value,'');
+ await document.emit('rmg:console-lock');assert.equal($('device-password').value,'');assert.equal($('vault-passphrase').value,'');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 

@@ -19,6 +19,9 @@
 }
 
 .device-workspace .search-field { width: 100%; min-width: 0; }
+.device-list-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.device-list-meta .toolbar-count { margin: 0; }
+.device-list-meta button { flex: none; }
 .device-workspace .device-list { max-height: min(62vh, 540px); overflow: auto; padding: 0 8px; }
 .device-protocol-options { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .device-protocol-options button { min-height: 32px; padding: 4px 8px; border-color: transparent; background: transparent; }
@@ -88,6 +91,9 @@
 .device-workspace-section { padding-block: 16px; }
 .device-workspace h4 { font-size: 16px; margin: 0 0 8px; }
 .device-workspace .helper-actions { margin-block: 12px 8px; }
+.device-workspace .helper-actions > * { min-width: 0; }
+.helper-other-actions > summary { display: flex; align-items: center; min-height: 34px; }
+.helper-other-actions > div { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 6px; }
 .device-workspace .helper-actions .device-utility {
   background: transparent;
   border-color: transparent;
@@ -108,7 +114,7 @@
 
 .device-workspace .device-helper-status h4 { margin: 0; }
 .device-workspace .device-detail-actions { margin-top: 8px; }
-.device-workspace .device-row-actions .device-primary:not(.quiet) { color: #fff; border-color: var(--blue); background: var(--blue); }
+.device-workspace .device-row-actions .device-primary:not(.quiet) { color: var(--on-accent); border-color: var(--accent-solid); background: var(--accent-solid); }
 .device-workspace .device-login-result { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .device-workspace .device-login-result button { margin: 0; }
 .device-workspace-aside { padding: 16px; background: var(--nav-surface, #fafbfd); border-inline-start: 1px solid var(--edge); }
@@ -158,6 +164,9 @@
 
 @media (max-width: 760px) {
   .device-workspace { display: block; min-height: 0; }
+  .device-directory:has(.device-workspace[data-device-detail="true"]) > .panel-heading { display: none; }
+  .device-directory > .panel-heading { flex-wrap: wrap; }
+  .device-directory > .panel-heading h2 { white-space: nowrap; }
   .device-workspace[data-device-detail="false"] .device-workspace-main,
   .device-workspace[data-device-detail="true"] .device-workspace-navigation { display: none; }
   .device-workspace-navigation { border-inline-end: 0; }

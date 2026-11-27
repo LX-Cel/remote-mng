@@ -9,22 +9,27 @@
   const notice = document.getElementById("workflow-notice");
   const api = (action, body = {}) => dashboard.api("workflows/" + action,"POST",body);
   const panels = {library:"工作流", setup:"使用工作流", edit:"编辑工作流", run:"运行记录", import:"导入工作流", export:"导出工作流", history:"运行记录"};
-  const states = {queued:"待执行",running:"运行中",waiting:"需要确认",succeeded:"已完成",partial:"部分完成",failed:"失败",unknown:"结果待核实",skipped:"已跳过",stopped:"已停止"};
+  const states = {queued:"排队中",running:"进行中",waiting:"需要确认",succeeded:"已完成",partial:"部分完成",failed:"失败",unknown:"结果待核实",skipped:"已跳过",stopped:"已停止"};
   const recoveryKey = "remote-mng.workflow.pending.v1";
   const pageSize = 25;
   let pending = {}, screen = "library", active = !page.hidden, generation = 0, visit = 0, current = null, runId = null, draft = null, libraryOffset = 0;
   let polling = false, runSignature = "", displayedRun = null, historySignature = "", historyOffset = 0, runRead = 0, historyRead = 0;
   let setupId = null, refreshLocations = null;
   let stopLog = null;
+  let libraryRead = 0, librarySignature = "", runReturnOffset = 0;
+  const runWrites = new Set();
   try {
     const stored = JSON.parse(sessionStorage.getItem(recoveryKey) || "{}");
     if (stored && typeof stored === "object" && !Array.isArray(stored)) pending = stored;
   } catch { /* Private browsing retains current requests in memory. */ }
 
   function message(value = "", bad = false) {
+    if (notice.textContent === value && notice.hidden === !value && notice.classList.contains("bad") === bad) return;
     notice.textContent = value;
     notice.hidden = !value;
     notice.className = "notice" + (bad ? " bad" : "");
+    notice.setAttribute("role", bad ? "alert" : "status");
+    if (value) window.rmgMotion?.reveal(notice, "status");
   }
   function failure(error) { message(error.message || String(error),true); }
   function remember(key, value) {
@@ -48,10 +53,23 @@
     return saved;
   }
   function open(name) {
+    const changed = screen !== name;
+    const restoreFocus = space.contains(document.activeElement);
     if (stopLog) {stopLog();stopLog=null;}
     setupId = null; refreshLocations = null;
     screen = name; draft = null; runId = null; displayedRun = null; runSignature = ""; historySignature = "";
-    generation++; message(); space.replaceChildren(); legacy.hidden = name !== "library"; return generation;
+    const token = ++generation;
+    message(); space.replaceChildren(); legacy.hidden = name !== "library";
+    if (changed) queueMicrotask(() => {
+      if (!live(token)) return;
+      const title = space.querySelector(".wf-heading h2");
+      window.rmgMotion?.reveal(title, "content");
+      if (restoreFocus && document.activeElement === document.body && title) {
+        title.tabIndex = -1;
+        title.focus({preventScroll: true});
+      }
+    });
+    return token;
   }
   const live = token => token === generation && active && dashboard.hasToken();
   function heading(title, ...actions) {
@@ -155,13 +173,34 @@
     host.append(nav);
   }
   async function library(offset=0) {
-    const token=open("library");current=null;libraryOffset=offset;
-    space.append(heading("我的工作流",button("新建工作流",()=>showEditor(null,ui.blank()),"primary"),button("让 Agent 创建",()=>agentHandoff()),button("导入工作流",beginImport)),waiting());
+    let host = space.querySelector("#wf-library-results");
+    let status = space.querySelector("#wf-library-status");
+    const mounted = screen === "library" && Boolean(host);
+    if (!mounted) {
+      open("library"); current = null; librarySignature = "";
+      host = el("div"); host.id = "wf-library-results";
+      status = el("div", null, "wf-library-status"); status.id = "wf-library-status";
+      status.setAttribute("role", "status");
+      space.append(heading("我的工作流",button("新建工作流",()=>showEditor(null,ui.blank()),"primary"),button("让 Agent 创建",()=>agentHandoff()),button("导入工作流",beginImport)),host,status);
+    }
+    const token = generation, read = ++libraryRead;
+    const wanted = () => live(token) && read === libraryRead;
+    if (!mounted || offset !== libraryOffset) status.textContent = "正在读取工作流…";
+    libraryOffset = offset;
     try {
-      const result=await api("list",{offset,limit:pageSize});if(!live(token))return;
-      space.lastChild.remove();
+      const result=await api("list",{offset,limit:pageSize});if(!wanted())return;
+      if (!result.workflows.length && offset > 0 && offset >= result.total) {
+        return library(Math.max(0, Math.floor((result.total - 1) / pageSize) * pageSize));
+      }
+      status.textContent = "";
+      const signature = JSON.stringify([offset, result.total, result.workflows]);
+      if (signature === librarySignature) return;
+      librarySignature = signature;
+      const focus = host.contains(document.activeElement) ? document.activeElement.dataset.wfUse : null;
       if (!result.workflows.length) {
-        space.append(el("p","还没有保存的工作流。","empty"));
+        host.replaceChildren(el("p","还没有保存的工作流。","empty"));
+      } else {
+        host.replaceChildren();
       }
       const list=el("div",null,"wf-library");
       for(const row of result.workflows) {
@@ -170,10 +209,13 @@
         summary.append(el("small",row.step_count+" 步","muted"));const use=button("打开",()=>setup(row.id));
         use.dataset.wfUse=row.id;card.append(summary,use);list.append(card);
       }
-      space.append(list);
-      paginate(space,offset,result.total,library);
-      space.append(button("查看运行记录",()=>history(null)));
-    } catch(error) {retry(token,()=>library(offset),error);}
+      host.append(list);
+      paginate(host,offset,result.total,library);
+      host.append(button("查看运行记录",()=>history(null)));
+      if (focus) [...list.querySelectorAll("[data-wf-use]")].find(control => control.dataset.wfUse === focus)?.focus({preventScroll: true});
+    } catch(error) {
+      if (wanted()) status.replaceChildren(el("p", "无法读取工作流。 " + error.message), button("重新读取工作流", () => library(offset)));
+    }
   }
   async function agentHandoff(rec = null) {
     const token=open("agent");current=rec;
@@ -475,8 +517,10 @@
     }catch(error){if(live(token)&&read===historyRead)failure(error);}
   }
   function viewRun(rid,rec,loaded=null) {
+    runReturnOffset = screen === "history" ? historyOffset : screen === "log" ? runReturnOffset : 0;
+    const offset = runReturnOffset;
     const token=open("run");current=rec;runId=rid;
-    space.append(heading("运行记录",back("返回记录",()=>history(rec))),el("div",null,"wf-run"));
+    space.append(heading("运行记录",back("返回记录",()=>history(rec,offset))),el("div",null,"wf-run"));
     if(loaded&&loaded.id===rid)paintRun(token,loaded);
     refreshRun(token);
   }
@@ -627,16 +671,26 @@
   }
   function paintRun(token,run) {
     const signature=JSON.stringify(run);if(signature===runSignature)return;
+    const previous = displayedRun?.id === run.id ? displayedRun : null;
     runSignature=signature;displayedRun=run;
     const box=space.querySelector(".wf-run"), opened=new Set([...box.querySelectorAll("details[open]")].map(d=>d.dataset.step));
     const choices=new Map([...box.querySelectorAll("[data-file-attempt]")].map(control=>[control.dataset.fileAttempt,control.value]));
+    const focused = box.contains(document.activeElement) ? document.activeElement : null;
+    const focusedFile = focused?.dataset.fileAttempt;
+    const focusedStep = focused?.tagName === "SUMMARY" ? focused.parentElement?.dataset.step : null;
     const waitingOnFile = run.state==="waiting" && run.steps.some(step=>step.state==="waiting" && step.conflict && !step.conflict_resolution);
     const runStatus=el("p",null,"wf-run-status");
     runStatus.append(el("strong",waitingOnFile?"等待选择是否覆盖":states[run.state]||run.state)," ",el("code",run.id));
     box.replaceChildren(el("h3",run.name),runStatus);
+    if (previous && previous.state !== run.state) window.rmgMotion?.reveal(runStatus.querySelector("strong"), "status");
     async function mutate(action, extra, trigger) {
-      if(!live(token)||runId!==run.id||trigger.disabled)return;trigger.disabled=true;
-      try{await api(action,{run_id:run.id,...extra});if(live(token)&&runId===run.id)await refreshRun(token);}
+      if(!live(token)||runId!==run.id||trigger.disabled||runWrites.has(run.id))return;
+      runWrites.add(run.id);trigger.disabled=true;trigger.setAttribute("aria-busy","true");
+      message("正在提交本次操作…");
+      try{
+        await api(action,{run_id:run.id,...extra});
+        if(live(token)&&runId===run.id){message();await refreshRun(token);}
+      }
       catch(error){
         if(live(token)&&runId===run.id){
           if(["retry","select-file","resolve-conflict"].includes(action)&&(!error.code||error.code==="manager_unreachable")){
@@ -653,7 +707,7 @@
           }
         }
       }
-      finally{trigger.disabled=false;}
+      finally{runWrites.delete(run.id);trigger.disabled=false;trigger.removeAttribute("aria-busy");}
     }
     const list=el("ol",null,"wf-editor-list wf-run-steps");
     const spec=new Map((run.definition?.steps||[]).map(step=>[step.id,step]));
@@ -725,6 +779,8 @@
       if(await dashboard.confirm("停止派发后续步骤？已启动的操作仍需按其运行记录核实。"))await mutate("stop",{},trigger);
     }));
     box.append(button("刷新状态",()=>refreshRun(token)));
+    if (focusedFile) [...box.querySelectorAll("[data-file-attempt]")].find(control => control.dataset.fileAttempt === focusedFile)?.focus({preventScroll: true});
+    if (focusedStep) [...box.querySelectorAll("details[data-step]")].find(detail => detail.dataset.step === focusedStep)?.querySelector("summary")?.focus({preventScroll: true});
   }
 
   function bytesToBase64(bytes) {
@@ -865,8 +921,8 @@
     const visible=(event.detail?.view||event.detail)==="operations";if(visible!==active)visit++;active=visible;
     if(!active)stopLog?.();
     if(!active||!dashboard.hasToken())return;
-    if(screen==="library")library();
-    else if(screen==="history")history(current,historyOffset);
+    if(screen==="library")library(libraryOffset);
+    else if(screen==="history")refreshHistory(generation);
     else if(screen==="run"&&runId)refreshRun(generation);
     else if(screen==="locations"&&refreshLocations)refreshLocations();
     else if(["setup","locations"].includes(screen)&&!current&&setupId)setup(setupId,screen==="locations");
@@ -887,8 +943,9 @@
   }
   window.addEventListener("focus",refreshSaved);
   document.getElementById("refresh-workspace")?.addEventListener("click",refreshSaved);
-  document.addEventListener("rmg:before-navigate",event=>{
-    if(event.detail?.from==="operations"&&draft?.dirty())event.detail.confirmations.push(dashboard.confirm("工作流尚未保存。离开后，本页草稿会保留到关闭网页。"));
+  document.addEventListener("rmg:check-console-lock", event => { event.detail.dirty ||= Boolean(draft?.dirty()); });
+  window.addEventListener("beforeunload", event => {
+    if (!dashboard.isLocking?.() && draft?.dirty()) { event.preventDefault(); event.returnValue = ""; }
   });
   setInterval(async()=>{
     if(polling||!active||document.hidden||!dashboard.hasToken())return;

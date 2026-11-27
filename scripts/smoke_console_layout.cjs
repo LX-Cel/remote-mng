@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const path = require("node:path");
+const fs = require("node:fs/promises");
 const {chromium} = require(process.env.RMG_PLAYWRIGHT_MODULE || "playwright");
 const observeFailure = require("./browser/failure-evidence.cjs");
 
@@ -19,6 +20,135 @@ function contrast(element, foreground) {
   const fg = luminance(paint(background, channels(getComputedStyle(element)[foreground])));
   const bg = luminance(background);
   return (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05);
+}
+
+async function verifyMotionAndThemes(page) {
+  const views = ["overview", "devices", "files", "tasks", "testing", "sessions", "operations", "settings"];
+  const join = view => page.evaluate(name => {
+    document.querySelector('[data-view="' + name + '"]').click();
+  }, view);
+  const requested = page.locator("#page-heading");
+  const evidence = process.env.RMG_MOTION_SCREENSHOTS;
+  if (evidence) await fs.mkdir(evidence, {recursive: true});
+  await page.emulateMedia({colorScheme: "dark", reducedMotion: "no-preference"});
+  for (const width of [1440, 820, 390, 320]) {
+    await page.setViewportSize({width, height: 900});
+    for (const view of views) {
+      await join(view);
+      await page.locator('[data-page="' + view + '"]:visible').waitFor();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), view + " must fit at " + width);
+      assert.ok(await requested.evaluate(contrast, "color") >= 4.5, view + " dark heading contrast");
+      if (evidence && [1440, 390].includes(width)) {
+        await page.screenshot({path: path.join(evidence, view + "-dark-" + width + ".png"), animations: "disabled"});
+      }
+    }
+  }
+  const settings = page.locator('[data-page="settings"]');
+  assert.ok(await settings.locator("#settings-log-limit").evaluate(contrast, "color") >= 4.5);
+  await settings.locator("#settings-log-limit").fill("63");
+  assert.ok(await settings.locator("#settings-save").evaluate(contrast, "color") >= 4.5);
+
+  const navigation = page.locator("#navigation-toggle");
+  await navigation.click();
+  assert.equal(await navigation.getAttribute("aria-expanded"), "true");
+  await navigation.click();
+  assert.equal(await navigation.getAttribute("aria-expanded"), "false");
+  assert.ok(await page.locator("#workspace-navigation").evaluate(element => element.inert));
+  await navigation.click();
+  await page.keyboard.press("Escape");
+  assert.equal(await navigation.getAttribute("aria-expanded"), "false");
+  assert.ok(await navigation.evaluate(element => element === document.activeElement));
+
+  await page.setViewportSize({width: 1440, height: 900});
+  const motionTarget = await page.evaluate(async () => {
+    document.querySelector('[data-view="devices"]').click();
+    await new Promise(requestAnimationFrame);
+    document.querySelector('[data-view="settings"]').click();
+    await new Promise(requestAnimationFrame);
+    const heading = document.getElementById("page-heading");
+    return {
+      title: heading.textContent,
+      focus: document.activeElement === heading,
+      frames: heading.getAnimations().flatMap(animation => animation.effect.getKeyframes()),
+    };
+  });
+  assert.equal(motionTarget.title, "设置");
+  assert.equal(motionTarget.focus, true);
+  assert.ok(motionTarget.frames.length > 0);
+  for (const frame of motionTarget.frames) {
+    assert.ok(Object.keys(frame).every(key => ["opacity", "translate", "offset", "computedOffset", "easing", "composite"].includes(key)));
+  }
+  await page.evaluate(() => { window.rmgDashboard.confirm("本机回环确认测试"); });
+  assert.ok(await page.locator("#action-dialog").evaluate(contrast, "color") >= 4.5);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#action-dialog").evaluate(element => element.open), false);
+
+  await page.emulateMedia({reducedMotion: "reduce"});
+  await join("devices");
+  await page.locator('[data-page="devices"]:visible').waitFor();
+  assert.equal(await requested.evaluate(element => element.getAnimations().length), 0);
+  assert.equal(await page.locator('[data-view="devices"]').evaluate(element => getComputedStyle(element).transitionDuration), "0s");
+  assert.equal(await page.locator("#action-dialog").evaluate(element => getComputedStyle(element).transitionDuration), "0s");
+  await page.emulateMedia({colorScheme: "light", reducedMotion: "no-preference"});
+  await page.setViewportSize({width: 390, height: 844});
+}
+
+async function sampleMotion(page) {
+  await page.evaluate(() => document.querySelector('[data-view="sessions"]').click());
+  const transcript = page.locator("#session-transcript");
+  await page.locator("#session-transcript-mode").click();
+  await transcript.waitFor();
+  await transcript.evaluate(element => {
+    const recorded = document.createElement("div");
+    recorded.dataset.motionFixture = "";
+    for (let line = 0; line < 2500; line++) {
+      const row = document.createElement("div");
+      row.textContent = String(line).padStart(4, "0") + " [回环] 已读取终端输出 · workspace/firmware/checks";
+      recorded.append(row);
+    }
+    element.append(recorded);
+    element.scrollTop = element.scrollHeight;
+  });
+  await transcript.scrollIntoViewIfNeeded();
+  const results = {};
+  for (const reducedMotion of ["reduce", "no-preference"]) {
+    await page.emulateMedia({colorScheme: "dark", reducedMotion});
+    results[reducedMotion] = await page.evaluate(async () => {
+      const next = () => new Promise(requestAnimationFrame);
+      for (let n = 0; n < 6; n++) await next();
+      const spans = [];
+      const start = await next();
+      let last = start, nextInput = start + 100, inputs = 0;
+      const shifts = [];
+      const observer = new PerformanceObserver(list => {
+        shifts.push(...list.getEntries().filter(entry => !entry.hadRecentInput));
+      });
+      observer.observe({type: "layout-shift"});
+      while (last - start < 2400) {
+        const now = await next();
+        if (now >= nextInput && inputs < 16) {
+          document.getElementById("navigation-toggle").click();
+          inputs++;
+          nextInput += 128;
+        }
+        spans.push(now - last);
+        last = now;
+      }
+      observer.disconnect();
+      spans.sort((a, b) => a - b);
+      const rounded = value => Number(value.toFixed(2));
+      return {
+        viewport: [innerWidth, innerHeight], rows: document.querySelector("[data-motion-fixture]")?.childElementCount,
+        toggles: inputs, frames: spans.length,
+        fps: rounded(1000 * spans.length / (last - start)), medianMs: rounded(spans[Math.floor(spans.length / 2)]),
+        p95Ms: rounded(spans[Math.ceil(spans.length * .95) - 1]), over25ms: spans.filter(value => value > 25).length,
+        layoutShift: rounded(shifts.reduce((sum, shift) => sum + shift.value, 0)),
+      };
+    });
+    assert.equal(results[reducedMotion].rows, 2500, "The whole long transcript stays mounted while sampling");
+  }
+  await page.emulateMedia({colorScheme: "light", reducedMotion: "no-preference"});
+  console.log("Motion frame sample", JSON.stringify(results));
 }
 
 async function main() {
@@ -134,7 +264,8 @@ async function main() {
     await page.waitForTimeout(250);
     assert.ok(await tooltip.isVisible());
     await page.keyboard.press("Escape");
-    assert.equal(await tooltip.isVisible(), false);
+    assert.equal(await hint.getAttribute("aria-expanded"), "false");
+    await tooltip.waitFor({state: "hidden"});
     assert.ok(await hint.evaluate(n => n === document.activeElement));
     await logLimit.focus();
     await hint.hover();
@@ -144,12 +275,13 @@ async function main() {
     const tipBox = await tooltip.boundingBox();
     assert.ok(tipBox.x >= 0 && tipBox.y >= 0 && tipBox.x + tipBox.width <= 390 && tipBox.y + tipBox.height <= 844);
     await logLimit.click();
-    assert.equal(await tooltip.isVisible(), false);
+    await tooltip.waitFor({state: "hidden"});
     await hint.tap();
     assert.ok(await tooltip.isVisible());
     await hint.tap();
-    assert.equal(await tooltip.isVisible(), false);
-    assert.ok(await page.getByRole("button", {name: "预览设置变更"}).isVisible());
+    assert.equal(await hint.getAttribute("aria-expanded"), "false");
+    await tooltip.waitFor({state: "hidden"});
+    assert.ok(await page.getByRole("button", {name: "保存设置"}).isVisible());
 
     // Programmatic navigation can leave a hovered element without firing pointerout.
     await logLimit.focus();
@@ -158,8 +290,10 @@ async function main() {
     await page.evaluate(() => document.querySelector('[data-view="tasks"]').click());
     await page.locator('[data-page="tasks"]:visible').waitFor();
     assert.equal(await tooltip.evaluate(node => node.previousElementSibling.getAttribute("aria-expanded")), "false");
-    assert.equal(await tooltip.isVisible(), false);
+    await tooltip.waitFor({state: "hidden"});
 
+    await verifyMotionAndThemes(page);
+    if (process.env.RMG_MOTION_SAMPLE === "1") await sampleMotion(page);
     await page.goto(monitor.href);
     await page.locator("#monitor-title").filter({hasText: "更新"}).waitFor();
     const brandContrast = [];
@@ -168,6 +302,17 @@ async function main() {
       assert.ok(ratio >= 4.5, "Updater brand contrast: " + selector);
       brandContrast.push(Number(ratio.toFixed(2)));
     }
+    await page.emulateMedia({colorScheme: "dark", reducedMotion: "reduce"});
+    assert.ok(await page.locator("#monitor-title").evaluate(contrast, "color") >= 4.5);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    let stalled;
+    await page.route("**/update/api/status", route => { stalled = route; }, {times: 1});
+    await page.locator("#monitor-refresh").click();
+    await page.locator("#monitor-notice").filter({hasText: "读取更新进度超时"}).waitFor();
+    assert.ok(await page.locator("#monitor-refresh").isEnabled());
+    await stalled.abort().catch(() => {});
+    await page.locator("#monitor-refresh").click();
+    await page.locator("#monitor-dot.online").waitFor();
     console.log("Verified console layout", {rowHeight, sessionTop, railContrast: railContrast.toFixed(2),
       deviceContrast: deviceContrast.toFixed(2), brandContrast});
   } catch (error) {

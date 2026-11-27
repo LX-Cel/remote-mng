@@ -39,7 +39,7 @@ const requests = [];
 const navigations = [];
 const replacements = [];
 const location = {hash: '#token=local-access', pathname: '/ui/', search: '', href: 'http://127.0.0.1:1234/ui/#token=local-access', assign(value) { navigations.push(value); }};
-const context = {document, location, URL, URLSearchParams, Date, Map, Set, queueMicrotask,
+const context = {document, location, URL, URLSearchParams, Date, Map, Set, queueMicrotask, AbortController, setTimeout, clearTimeout,
   sessionStorage: {setItem(k, v) { stored.set(k, v); }, getItem(k) { return stored.get(k); }, removeItem(k) { stored.delete(k); }},
   history: {replaceState(_state, _title, path) { replacements.push(path); }},
   setInterval(fn) { intervals.push(fn); }, confirm: () => false,
@@ -80,13 +80,17 @@ function response(path) {return path.endsWith('/overview')?{server:{},targets:[]
 
 def test_lock_cancels_pending_page_confirmation():
     run_node(r"""
-context.window={};context.confirm=null;location.reload=()=>{};
+let pagehide;
+context.window={addEventListener(name, fn) { if (name==='pagehide') pagehide=fn; }};
+context.confirm=null;location.reload=()=>{};
 function response(path) {return path.endsWith('/overview')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:{installation:{},history:[]};}
 (async()=>{
  run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id);
  const pending=context.window.rmgDashboard.confirm('修改当前状态');
  $('logout').handlers.click();$('action-confirm').handlers.click();
  assert.equal(await pending,false);assert.equal($('action-dialog').open,false);
+ assert.equal(context.window.rmgDashboard.hasToken(),true);
+ pagehide();
  assert.equal(context.window.rmgDashboard.hasToken(),false);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
@@ -199,7 +203,7 @@ function response(path) {
   unavailable=true;await $('refresh-workspace').handlers.click();await flush();
   assert.equal($('count-targets').textContent,1);
   assert(textTree($('targets')).includes('lab'));
-  assert($('connection-state').textContent.includes('旧记录'));
+  assert($('connection-state').textContent.includes('保留记录'));
   assert.equal($('notice').className,'notice bad');
   assert.equal($('refresh-workspace').disabled,false);
   unavailable=false;await $('refresh-workspace').handlers.click();await flush();
@@ -223,7 +227,7 @@ function response(path) {
   context.fetch=async()=>{throw new TypeError('Failed to fetch');};
   await $('refresh-workspace').handlers.click();await flush();
   assert.equal($('count-targets').textContent,1);
-  assert($('connection-state').textContent.includes('旧记录'));
+  assert($('connection-state').textContent.includes('保留记录'));
   assert($('notice').textContent.includes('连接不到本机管理器'));
   assert($('notice').textContent.includes('先查看原记录'));
   assert(!$('notice').textContent.includes('Failed to fetch'));

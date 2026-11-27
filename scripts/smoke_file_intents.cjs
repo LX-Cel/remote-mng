@@ -108,7 +108,7 @@ async function checkLostReceipts(page, home) {
   // The receiver's original upload remains discoverable while the next draft is unsent.
   const original = starts[0];
   await page.locator('[data-view="tasks"]').click();
-  await page.locator("#action-dialog[open] #action-confirm").click();
+  assert.equal(await page.locator("#action-dialog").evaluate(dialog => dialog.open), false);
   await page.getByRole("button", {name:"查找全部操作", exact:true}).click();
   await page.locator("#activity-kind").selectOption("transfer");
   await page.locator("#activity-query").fill(original.body.request_id);
@@ -123,6 +123,21 @@ async function checkLostReceipts(page, home) {
   assert.equal(await fs.readFile(path.join(path.dirname(home), "file-device", "tmp", "next.bin"), "utf8"), "next.bin");
   await checkDispatchTransition(page, original);
   assert.equal(starts.length, 2);
+}
+
+async function checkDownload(page, home) {
+  const expected = "loopback file download";
+  const filename = "loopback.txt";
+  await fs.writeFile(path.join(path.dirname(home), "file-device", "tmp", filename), expected);
+  await page.locator("#files-browse").click();
+  await page.getByRole("button", {name:"下载 /tmp/" + filename}).click();
+  assert.equal(await page.locator("#action-dialog").evaluate(dialog => dialog.open), false);
+  const save = page.locator("#files-active-receipt-save");
+  await save.waitFor();
+  assert.match(await page.locator("#files-active-receipt-status").innerText(), /可保存到电脑/);
+  const [download] = await Promise.all([page.waitForEvent("download"), save.click()]);
+  assert.equal(download.suggestedFilename(), filename);
+  assert.equal(await fs.readFile(await download.path(), "utf8"), expected);
 }
 
 async function checkDispatchTransition(page, original) {
@@ -149,7 +164,6 @@ async function checkDispatchTransition(page, original) {
   for (const stillPending of [false, true]) {
     pendingHistory = stillPending;
     await page.locator('[data-view="tasks"]').click();
-    await page.locator("#action-dialog[open] #action-confirm").click();
     await page.getByRole("button", {name:"查找全部操作", exact:true}).click();
     await page.locator("#activity-query").fill(requestId);
     await page.locator(`#activity-list [data-activity-id="${pendingId}"]`)
@@ -182,8 +196,9 @@ async function main() {
     failure = observeFailure(page, "file-intents");
     await page.locator('[data-view="files"]').click();
     await checkDraft(page);
+    await checkDownload(page, admin.paths.home);
     await checkLostReceipts(page, admin.paths.home);
-    console.log("Chromium passed: overwrite follows the draft, lost SFTP receipts recover independently, and searching all activities opens the original upload without resubmission");
+    console.log("Chromium passed: confirmed overwrite, one-click SFTP download and verified browser save, independent recovery of lost upload receipts, and original record lookup without resubmission");
   } catch (error) {
     await failure?.();
     throw error;

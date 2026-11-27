@@ -20,10 +20,12 @@ class Element {
  get value(){return this._value;}
  set value(v){const s=String(v);this._value=this.tagName==='select'&&!this.options.some(n=>n.value===s)?'':s;}
  append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n);}if(this.tagName==='select'&&!this.options.some(n=>n.value===this._value))this._value=this.options[0]?.value||'';}
+ insertBefore(item,before){item.remove();item.parent=this;this.children.splice(before?this.children.indexOf(before):this.children.length,0,item);}
  replaceChildren(...nodes){this.children=[];this.append(...nodes);}
  addEventListener(name,fn){(this.handlers[name]||=[]).push(fn);}
  setAttribute(name,v){this[name]=v;} removeAttribute(name){delete this[name];}
  querySelector(selector){for(const child of this.children){if(child.tagName===selector)return child;const found=child.querySelector(selector);if(found)return found;}return null;}
+ contains(item){return this===item||this.children.some(child=>child.contains(item));}
  remove(){if(this.parent)this.parent.children=this.parent.children.filter(n=>n!==this);}
  async fire(name,extra={}){for(const fn of this.handlers[name]||[])await fn({target:this,currentTarget:this,preventDefault(){},...extra});}
  click(){if(this.tagName==='a'){saves.push({name:this.download,url:this.href});return;}return this.fire('click');}
@@ -47,8 +49,8 @@ async function api(path,method='GET',body={}){
  if(path==='files/cleanup')return {removed:1};
  throw Error('Unexpected '+path);
 }
-const window={handlers:{},addEventListener(name,fn){(this.handlers[name]||=[]).push(fn);},rmgDashboard:{api,hasToken:()=>authenticated,confirm:async(message,options)=>{confirmations.push({message,options});return typeof confirmValue==='function'?confirmValue():confirmValue;},upload:async(path,file,progress)=>{uploads.push({path,file});if(customUpload)return customUpload();progress(file.size,file.size);return {upload_id:'stage-1',name:file.name,size:file.size,sha256:'abc'};},download:async(path)=>{downloads.push(path);return new Blob(['data']);}}};
-const context={document,window,sessionStorage:{getItem:k=>memory.get(k)||null,setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)},crypto:webcrypto,Date,Map,Set,Promise,JSON,Object,Number,String,Array,URL:{createObjectURL:()=> 'blob:download',revokeObjectURL(){}},setTimeout:()=>0,setInterval:fn=>ticks.push(fn),Blob,console};
+const window={handlers:{},addEventListener(name,fn){(this.handlers[name]||=[]).push(fn);},rmgDashboard:{api,hasToken:()=>authenticated,confirm:async(message,options)=>{confirmations.push({message,options});return typeof confirmValue==='function'?confirmValue():confirmValue;},upload:async(path,file,progress,signal)=>{uploads.push({path,file});if(customUpload)return customUpload(signal);progress(file.size,file.size);return {upload_id:'stage-1',name:file.name,size:file.size,sha256:'abc'};},download:async(path)=>{downloads.push(path);return new Blob(['data']);}}};
+const context={document,window,sessionStorage:{getItem:k=>memory.get(k)||null,setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)},crypto:webcrypto,Date,Map,Set,Promise,JSON,Object,Number,String,Array,URL:{createObjectURL:()=> 'blob:download',revokeObjectURL(){}},setTimeout:()=>0,setInterval:fn=>ticks.push(fn),AbortController,Blob,console};
 function allText(el){return el.textContent+el.children.map(allText).join('');}
 function find(el,label){if(el.tagName==='button'&&el.textContent===label)return el;for(const child of el.children){const value=find(child,label);if(value)return value;}}
 async function flush(){for(let n=0;n<12;n++)await new Promise(setImmediate);}
@@ -227,7 +229,7 @@ def test_directory_listing_never_downloads_symlinks_and_shows_truncation():
 
 def test_download_requires_separate_explicit_browser_save():
     run_node(r"""
-(async()=>{await load();await choose();$('files-download-path').value='/tmp/log.txt';await $('files-download-form').fire('submit');await flush();assert.equal(downloads.length,0);records[0].state='succeeded';records[0].can_download=true;records[0].name='log.txt';records[0].result={verification:'sha256'};await $('files-refresh').click();await flush();assert(allText($('files-history')).includes('SHA-256 校验通过'));await find($('files-history'),'保存到电脑').click();await flush();assert.equal(downloads.length,1);assert.equal(saves[0].name,'log.txt');})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{await load();await choose();$('files-download-path').value='/tmp/log.txt';await $('files-download-form').fire('submit');await flush();assert.equal(confirmations.length,0);assert.equal(downloads.length,0);records[0].state='succeeded';records[0].can_download=true;records[0].name='log.txt';records[0].result={verification:'sha256'};await $('files-refresh').click();await flush();assert(allText($('files-history')).includes('SHA-256 校验通过'));assert.equal($('files-active-receipt-status').textContent,'已取回，可保存到电脑');await $('files-active-receipt-save').click();await flush();assert.equal(downloads.length,1);assert.equal(saves[0].name,'log.txt');})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
@@ -268,7 +270,38 @@ def test_same_name_same_revision_replacement_invalidates_browser_confirmation(ph
 
 def test_lock_and_draft_navigation_boundary():
     run_node(r"""
-(async()=>{await load();await choose();await selectFile();const detail={from:'files',to:'tasks',confirmations:[]};await document.emit('rmg:before-navigate',detail);assert.equal(detail.confirmations.length,1);await Promise.all(detail.confirmations);authenticated=false;calls.length=0;for(const tick of ticks)tick();await $('files-browse-form').fire('submit');await submitUpload();await flush();assert.equal(calls.length,0);assert.equal(uploads.length,0);})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{await load();await choose();await selectFile();const detail={from:'files',to:'tasks',confirmations:[]};await document.emit('rmg:before-navigate',detail);assert.equal(detail.confirmations.length,0);await document.emit('rmg:view-changed',{view:'tasks'});await document.emit('rmg:view-changed',{view:'files'});await flush();assert.equal($('files-destination').value,'/tmp/package.tar.gz');authenticated=false;calls.length=0;for(const tick of ticks)tick();await $('files-browse-form').fire('submit');await submitUpload();await flush();assert.equal(calls.length,0);assert.equal(uploads.length,0);})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_confirmed_upload_survives_navigation_and_stage_cancel_does_not_send():
+    run_node(r"""
+(async()=>{
+ admin.targets=admin.targets.slice(0,1);await load();
+ assert.equal($('files-target').value,'lab');assert(calls.every(c=>c.method==='GET'));
+ await selectFile();let release;
+ customUpload=signal=>new Promise((resolve,reject)=>{
+   release=resolve;signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+ });
+ await submitUpload();
+ assert.equal($('files-stage-cancel').disabled,false);
+ await $('files-stage-cancel').click();await flush();
+ assert.equal($('files-destination').value,'/tmp/package.tar.gz');
+ assert($('files-notice').textContent.includes('已取消上传'));
+ assert(!calls.some(c=>c.path==='files/transfers'&&c.method==='POST'));
+ await submitUpload();
+ await document.emit('rmg:view-changed',{view:'tasks'});
+ release({upload_id:'stage-ok'});await flush();
+ assert.equal(calls.filter(c=>c.path==='files/transfers'&&c.method==='POST').length,1);
+ await document.emit('rmg:view-changed',{view:'files'});await flush();
+ assert.equal($('files-active-receipt').hidden,false);
+ assert.equal($('files-active-receipt-path').textContent,'lab · /tmp/package.tar.gz');
+ assert.equal($('files-destination').value,'');
+ admin.targets[0].target_generation='replaced';
+ await $('files-refresh').click();await flush();
+ assert.equal($('files-active-receipt').hidden,true);
+ assert(allText($('files-history')).includes('/tmp/package.tar.gz'));
+})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 

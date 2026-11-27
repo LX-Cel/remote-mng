@@ -30,7 +30,10 @@ class Terminal {
   onData(fn){this.input=fn;} resize(cols,rows){this.cols=cols;this.rows=rows;}
   write(text,done){this.output=(this.output||'')+text;done();}
 }
-const window={Terminal,FitAddon:{FitAddon:class{proposeDimensions(){return {cols:100,rows:32};}}}};
+let fitSize={cols:100,rows:32};
+const window={Terminal,FitAddon:{FitAddon:class{proposeDimensions(){return fitSize;}}},
+ requestAnimationFrame(fn){timers.set(++timerId,{fn,ms:0});return timerId;},
+ cancelAnimationFrame(id){timers.delete(id);}};
 const timers=new Map();
 let timerId=0,rid=0,adapter,fields;
 let ctx={id:'a',lease:100,visible:true,owns:true,protocol:'telnet',cols:80,rows:24};
@@ -109,13 +112,33 @@ def test_resize_updates_remote_ssh_only_for_the_selected_writer_and_local_size_f
 (async()=>{
  ctx.protocol='ssh';ctx.owns=false;open();
  const term=screens.at(-1);
- tick(80);assert.equal(term.cols,80);assert.equal(calls.length,0);
- ctx.cols=120;ctx.rows=30;adapter.render();tick(80);assert.equal(term.cols,120);
- ctx.owns=true;adapter.render();tick(80);await flush();
+ tick(0);assert.equal(term.cols,80);assert.equal(calls.length,0);
+ ctx.cols=120;ctx.rows=30;adapter.render();tick(0);assert.equal(term.cols,120);
+ ctx.owns=true;adapter.render();tick(0);assert.equal(term.cols,100);assert.equal(calls.length,0);
+ tick(80);await flush();
  assert.equal(calls[0].path,'sessions/a/resize');assert.deepEqual({...calls[0].params},{cols:100,rows:32,expected_control_changed_at:100});
- adapter.scheduleFit();tick(80);assert.equal(calls.length,1);
- ctx.protocol='telnet';adapter.scheduleFit();tick(80);
+ adapter.scheduleFit();tick(0);tick(80);assert.equal(calls.length,1);
+ ctx.protocol='telnet';adapter.scheduleFit();tick(0);tick(80);
  assert.equal(term.cols,120);assert.equal(term.rows,30);assert.equal(calls.length,1);
+})()
+""")
+
+
+def test_resize_tracks_pointer_on_next_frame_without_stacking_remote_requests():
+    run_node(r"""
+(async()=>{
+ ctx.protocol='ssh';open();
+ const term=screens.at(-1), replies=[];
+ response=()=>new Promise(resolve=>replies.push(resolve));
+ tick(0);assert.equal(term.cols,100);tick(80);await flush();
+ fitSize={cols:110,rows:30};adapter.scheduleFit();tick(0);
+ assert.equal(term.cols,110);tick(80);
+ fitSize={cols:118,rows:27};adapter.scheduleFit();tick(0);
+ assert.equal(term.cols,118);tick(80);assert.equal(calls.length,1);
+ replies.shift()({});await flush();assert.equal(calls.length,2);
+ assert.equal(calls[1].params.cols,118);assert.equal(calls[1].params.rows,27);
+ replies.shift()({});await flush();
+ adapter.scheduleFit();tick(0);tick(80);assert.equal(calls.length,2);
 })()
 """)
 
@@ -153,6 +176,27 @@ def test_read_only_hidden_emulator_follows_remote_dimensions_and_keeps_screen_by
  field('session-direct-mode').click();
  assert.equal(screens.at(-1),term);assert.equal(term.output,'before'+alternate);
  assert.equal(term.cols,132);assert.equal(term.rows,45);assert(term.options.disableStdin);
+ assert.deepEqual(calls,[]);
+})()
+""")
+
+
+def test_restoring_an_observed_session_focuses_visible_text_or_transcript():
+    run_node(r"""
+(async()=>{
+ open();
+ field('session-draft-mode').click();
+ assert(field('session-input').focused);
+ ctx.owns=false;ctx.shared=true;open();
+ assert.equal(adapter.mode(),'draft');
+ adapter.focus();
+ assert(field('session-input-form').hidden);
+ assert(!field('session-input').focused);
+ assert(field('session-output').focused);
+ field('session-transcript-mode').click();open();adapter.focus();
+ assert.equal(adapter.mode(),'transcript');
+ assert(field('session-transcript').focused);
+ assert(!field('session-output').focused);
  assert.deepEqual(calls,[]);
 })()
 """)

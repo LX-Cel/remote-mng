@@ -91,8 +91,9 @@ async function main() {
   const name = "options-browser";
   await page.locator("#add-device").click();
   check(await page.locator("#device-advanced").count() === 0, "The old JSON configuration box remains");
-  await fill("device-name", name); await fill("device-host", "127.0.0.1"); await fill("device-port", 9);
+  await fill("device-name", name); await fill("device-host", "127.0.0.1:9");
   await select("device-auth", "agent");
+  check(!await page.locator("#device-remember-password-field").isVisible(), "Unused password controls are visible");
   await openDetails("#device-auth-advanced");
   await fill("device-cols", 132); await fill("device-rows", 42); await fill("device-timeout", 25); await fill("device-transfer-timeout", 900);
   await openGroup("SSH 配置与私钥口令");
@@ -108,6 +109,7 @@ async function main() {
   check((await api("admin")).credentials.length === 0, "Cancelling a preview stored credentials");
   await fill("device-jump-password", passwords[0]); await fill("device-transfer-password", passwords[1]);
   const first = await save(name);
+  check(first.host === "127.0.0.1" && first.port === 9, "A pasted endpoint must supply the host and port");
   check(first.cols === 132 && first.rows === 42 && first.connect_timeout === 25 && first.transfer_timeout === 900 && first.ssh_config.length === 0, "Structured terminal/SSH values were not saved");
   check(first.jump.username === "jump-user" && first.transfer.username === "file-user" && first.jump.password_ref && first.transfer.password_ref, "Nested endpoints/password references were not saved");
   secretsAbsent(JSON.stringify(first));

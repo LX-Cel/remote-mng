@@ -91,6 +91,15 @@ async function main() {
     await page.locator("#action-confirm").click();
     await page.locator("#session-owner").getByText("由此页面控制", {exact: true}).waitFor();
     await keyboard.focus();
+    await screen.getByText(/TTY-SIZE \d+x\d+/).last().waitFor();
+    const rowsBefore = await screen.locator(":scope > div").count();
+    await page.setViewportSize({width: 1440, height: 660});
+    await page.waitForFunction(before => document.querySelector(".xterm-rows").children.length < before, rowsBefore);
+    const rowsAfter = await screen.locator(":scope > div").count();
+    await screen.getByText(new RegExp("TTY-SIZE \\d+x" + rowsAfter + "\\b")).last().waitFor();
+    assert.ok(await keyboard.evaluate(field => document.activeElement === field));
+    await page.setViewportSize({width: 1440, height: 940});
+    await page.waitForFunction(before => document.querySelector(".xterm-rows").children.length === before, rowsBefore);
     const tabStart = performance.now();
     await page.keyboard.press("Tab");
     await screen.getByText("TAB-KEY", {exact: false}).waitFor();
@@ -205,7 +214,7 @@ async function main() {
     await replies.getByText("RESULT human-telnet", {exact: false}).waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixtureCspErrors), []);
     console.log("The watch view shows the Agent command before the first remote output, then its actual output below it. Raw terminal contents and sensitive input stay separate.");
-    console.log(`Shared terminal: SSH and Telnet, Chinese IME, paste, original receipt recovery, alternate buffer, two live observers/controllers, human audit, same-session handoff. Loopback Tab to display: ${tabMs} ms.`);
+    console.log(`Shared terminal: SSH resize ${rowsBefore} → ${rowsAfter} rows acknowledged without moving focus, Telnet, Chinese IME, paste, original receipt recovery, alternate buffer, two live observers/controllers and same-session handoff. Loopback Tab to display: ${tabMs} ms.`);
   } catch (error) {
     await failure();
     throw error;

@@ -106,7 +106,8 @@ function templateCard(name) {
 
 async function navigate(view) {
   const tab = page.locator(`[data-view="${view}"]`);
-  if (!await tab.isVisible()) await page.locator("#navigation-toggle").click();
+  const navigation = page.locator("#navigation-toggle");
+  if (await navigation.isVisible() && await navigation.getAttribute("aria-expanded") === "false") await navigation.click();
   await tab.click();
   await page.locator(`[data-page="${view}"]`).waitFor({state: "visible"});
 }
@@ -444,9 +445,14 @@ async function main() {
   check(await page.locator('#device-transfer-remember-password').isVisible(),'Direct terminal hid independent transfer password saving');
   await previewDevice();directSent=await saveDevice(simulatorTarget);
   check(!directSent.password && directSent.connection_passwords?.transfer===passwords[2] && !directSent.config.username,'Transfer credentials leaked into Telnet login');
-  await (await deviceDetails(simulatorTarget)).getByRole('button', {name: '打开终端',exact:true}).click();await page.locator('#session-open-submit').click();
+  await (await deviceDetails(simulatorTarget)).getByRole('button', {name: '打开终端',exact:true}).click();
   await page.locator('#session-terminal .xterm-rows').getByText('SIMULATED_DIRECT_ROOT', {exact:false}).waitFor();
   check(simulatorSessions.size===1 && Buffer.concat(simulatorInput).length===0,'Direct Telnet sent unexpected login or command bytes');
+  await navigate('devices');
+  await (await deviceDetails(simulatorTarget)).getByRole('button', {name: '打开终端',exact:true}).click();
+  await page.locator('#session-terminal .xterm-rows').getByText('SIMULATED_DIRECT_ROOT', {exact:false}).waitFor();
+  await page.locator('#session-open-submit').waitFor({state:'hidden'});
+  check(simulatorSessions.size===1,'The same device created a duplicate terminal');
   await navigate('devices');await (await deviceDetails(simulatorTarget)).getByRole('button',{name:'设备维护',exact:true}).click();
   await page.locator('#device-maintenance').getByRole('button',{name:'删除设备',exact:true}).click();await page.locator('#change-dialog[open]').waitFor();
   check((await page.locator('#change-apply').textContent()).includes('关闭 1 个终端'),'Deleting direct Telnet did not review its open connection');
@@ -455,7 +461,7 @@ async function main() {
   await applyChange();await card(simulatorTarget).waitFor({state:'detached'});
   await page.locator('#device-feedback').filter({hasText:'本地连接和临时资源已清理'}).waitFor();
   check(Buffer.concat(simulatorInput).length===0,'Deletion sent an unexpected command to the direct terminal');
-  completed.push('direct Telnet creates and reopens without login fields, preserves separate SSH transfer credentials, displays a simulated root prompt with zero automatic input, and closes on deletion');
+  completed.push('direct Telnet preserves separate SSH transfer credentials, opens and reuses a terminal with one click and zero automatic input, and closes on deletion');
 
   stage = "Telnet simple login";
   devices.push(telnet);
@@ -528,21 +534,20 @@ async function main() {
   await page.locator('[data-work-for="template-kind"]').getByRole("button", {name: "短命令"}).click();
   await page.locator("#template-description").fill("Browser smoke configuration only");
   await page.locator("#template-command").fill("printf 'not executed by usability smoke\\n'");
+  await page.locator("#template-form details > summary").click();
   await page.locator("#template-timeout").fill("12");
   templates.push(operation);
   await page.locator('#template-form button[type="submit"]').click();
-  await page.locator("#change-dialog[open]").waitFor();
-  await applyChange();
   await templateCard(operation).waitFor({state: "visible"});
-  await templateCard(operation).getByRole("button", {name: "编辑", exact: true}).click();
+  check(await page.locator("#change-dialog").isHidden(), "Saving local command text opened an unnecessary confirmation");
+  await templateCard(operation).getByRole("button", {name: "编辑命令", exact: true}).click();
   await page.locator("#template-description").fill("Updated configuration only");
   await page.locator('#template-form button[type="submit"]').click();
-  await page.locator("#change-dialog[open]").waitFor();
-  await applyChange();
   await templateCard(operation).getByText("Updated configuration only", {exact: true}).waitFor();
   state = await api("admin");
   check(state.operation_templates.find(item => item.name === operation).config.timeout === 12, "Operation editing lost the timeout");
-  await templateCard(operation).getByRole("button", {name: "删除", exact: true}).click();
+  await templateCard(operation).getByText("管理命令", {exact: true}).click();
+  await templateCard(operation).getByRole("button", {name: "删除命令", exact: true}).click();
   await page.locator("#change-dialog[open]").waitFor();
   await applyChange();
   await templateCard(operation).waitFor({state: "detached"});

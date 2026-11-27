@@ -874,7 +874,8 @@ async def _monitor(home, record):
 
     async def static(request):
         name = request.match_info.get("asset", "update.html")
-        kinds = {"update.html": "text/html", "update.js": "application/javascript", "style.css": "text/css"}
+        kinds = {"update.html": "text/html", "update.js": "application/javascript",
+                 "motion.js": "application/javascript", "style.css": "text/css"}
         content = resources.files("remote_mng").joinpath("assets/dashboard", name).read_bytes()
         return web.Response(body=content, content_type=kinds[name], charset="utf-8")
 
@@ -891,7 +892,7 @@ async def _monitor(home, record):
 
     app = web.Application(middlewares=[boundary])
     app.router.add_get("/update/", static)
-    app.router.add_get("/update/{asset:update.js|style.css}", static)
+    app.router.add_get("/update/{asset:update.js|motion.js|style.css}", static)
     app.router.add_get("/update/api/status", status)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()

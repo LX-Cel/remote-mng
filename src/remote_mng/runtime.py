@@ -114,7 +114,7 @@ def runtime_manifest():
     signature = key.sign(b"remote-mng runtime check")
     key.public_key().verify(signature, b"remote-mng runtime check")
     base = resources.files("remote_mng").joinpath("assets")
-    required = ("dashboard/index.html", "dashboard/app.js", "dashboard/help.js", "dashboard/console.js",
+    required = ("dashboard/index.html", "dashboard/app.js", "dashboard/help.js", "dashboard/motion.js", "dashboard/console.js",
                 "dashboard/direct-terminal.js", "dashboard/xterm.js", "dashboard/xterm-fit.js", "dashboard/xterm.css",
                 "dashboard/xterm-LICENSE", "dashboard/terminal-text.js", "dashboard/session-transcript.js",
                 "dashboard/testing.js", "dashboard/files.js", "dashboard/style.css",

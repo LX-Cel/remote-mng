@@ -102,7 +102,8 @@ async function testLostInput(page, [original, other]) {
 
 async function navigate(page, view) {
   const tab = page.locator('[data-view="' + view + '"]');
-  if (!await tab.isVisible()) await page.locator("#navigation-toggle").click();
+  const navigation = page.locator("#navigation-toggle");
+  if (await navigation.isVisible() && await navigation.getAttribute("aria-expanded") === "false") await navigation.click();
   await tab.click();
   await page.locator('[data-page="' + view + '"]').waitFor();
 }
@@ -118,30 +119,37 @@ async function testSettingsConflict(page) {
   await page.locator("#settings-log-limit").fill("12");
   await agentPatch(41);
   const save = page.locator('#settings-form button[type="submit"]');
-  const dryRun = page.waitForRequest(req => new URL(req.url()).pathname.endsWith("/settings.patch") && req.postDataJSON().dry_run);
+  const write = page.waitForRequest(req => new URL(req.url()).pathname.endsWith("/settings.patch") && !req.postDataJSON().dry_run);
   // requestSubmit() without a submitter also covers keyboard/accessibility callers.
   await save.evaluate(button => button.form.requestSubmit());
-  assert.deepEqual((await dryRun).postDataJSON().patch, {local_log_max_bytes: 12 * 1048576});
-  await page.locator("#change-dialog[open] #change-apply").click();
-  await page.locator("#notice", {hasText: "设置已保存"}).waitFor();
+  assert.deepEqual((await write).postDataJSON().patch, {local_log_max_bytes: 12 * 1048576});
+  const receipt = page.locator("#settings-feedback");
+  await receipt.filter({hasText: "设置已保存"}).waitFor();
   const current = () => page.evaluate(async () => (await window.rmgDashboard.api("admin")).settings);
   assert.equal((await current()).default_timeout, 41);
   assert.equal((await current()).local_log_max_bytes, 12 * 1048576);
+  await page.locator("#settings-revert").click();
+  await receipt.filter({hasText: "已撤销"}).waitFor();
+  assert.equal((await current()).default_timeout, 41);
+  assert.equal(await page.locator("#settings-log-limit").inputValue(), "64");
   await page.locator("#settings-timeout").fill("36");
   await agentPatch(47);
   await save.click();
   const conflict = page.locator("#action-dialog[open]");
-  assert.match(await conflict.innerText(), /原值 41，当前 47，草稿 36/);
+  assert.match(await conflict.innerText(), /原值 41 秒，当前 47 秒，草稿 36 秒/);
   await conflict.locator("#action-cancel").click();
   assert.equal((await current()).default_timeout, 47);
   assert.equal(await page.locator("#settings-timeout").inputValue(), "36");
   await save.click();
-  await conflict.locator("#action-confirm").click();
   const applied = page.waitForResponse(res => new URL(res.url()).pathname.endsWith("/settings.patch") && !res.request().postDataJSON().dry_run);
-  await page.locator("#change-dialog[open] #change-apply").click();
+  await conflict.locator("#action-confirm").click();
   await applied;
-  await page.waitForFunction(() => !document.getElementById("change-dialog").open && !document.querySelector("#settings-form button").disabled);
+  await receipt.filter({hasText: "设置已保存"}).waitFor();
   assert.equal((await current()).default_timeout, 36);
+  await agentPatch(48);
+  await page.locator("#settings-revert").click();
+  await page.locator("#settings-error").filter({hasText: "已在别处更新"}).waitFor();
+  assert.equal((await current()).default_timeout, 48);
 }
 
 async function testHistoryAndFocus(page) {
@@ -156,6 +164,8 @@ async function testHistoryAndFocus(page) {
   for (const width of [1440, 390]) {
     await page.setViewportSize({width, height: 900});
     await navigate(page, "tasks");
+    const taskBack = page.locator('[data-work-back="task-workspace"]');
+    if (await taskBack.isVisible()) await taskBack.click();
     await page.locator('[data-work-for="task-state"]').getByRole("button", {name: "进行中"}).click();
     await page.locator("#task-search").fill("历史编译");
     await page.locator("#tasks").getByRole("button", {name: "下一页任务"}).click();
@@ -163,7 +173,13 @@ async function testHistoryAndFocus(page) {
     await page.locator("#task-search").fill("HISTORY-TASK-000");
     await page.locator("#tasks").getByRole("button", {name: /历史编译 000/}).click();
     await page.locator("#task-title", {hasText: "历史编译 000"}).waitFor();
-    await page.locator("#task-filter-count", {hasText: "1–1 / 1"}).waitFor();
+    await page.locator("#task-filter-count", {hasText: "1–1 / 1"}).waitFor({state: "attached"});
+    if (width === 390) {
+      assert.equal(await page.locator("#task-search").isVisible(), false);
+      await taskBack.click();
+      assert.equal(await page.locator("#task-search").inputValue(), "HISTORY-TASK-000");
+      assert.ok(await page.locator('#tasks [aria-pressed="true"]').evaluate(button => button === document.activeElement));
+    }
     await navigate(page, "files");
     const search = page.locator("#files-history-search");
     await search.fill("");
@@ -179,6 +195,8 @@ async function testHistoryAndFocus(page) {
       assert.ok(await details.evaluate(d => d.open && d.querySelector("summary") === document.activeElement));
     }
     await navigate(page, "testing");
+    const testBack = page.locator('[data-work-back="test-workspace"]');
+    if (await testBack.isVisible()) await testBack.click();
     const tests = page.locator("#test-run-search");
     await tests.fill("");
     await page.locator("#test-history-next").waitFor();
@@ -196,6 +214,11 @@ async function testHistoryAndFocus(page) {
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       assert.ok(await evidence.evaluate(d => d.open && d.querySelector("summary") === document.activeElement));
     }
+    if (width === 390) {
+      assert.equal(await tests.isVisible(), false);
+      await testBack.click();
+      assert.ok(await page.locator('[data-run-id="history-run-000"]').evaluate(button => button === document.activeElement));
+    }
     await page.locator("#test-new-run").click();
     await page.locator("#test-launch").waitFor();
     assert.equal(await page.locator("#test-run-detail").isVisible(), false);
@@ -207,6 +230,16 @@ async function testHistoryAndFocus(page) {
 
 async function testDocumentAnchor(page) {
   await navigate(page, "settings");
+  const timeout = page.locator("#settings-timeout");
+  const original = await timeout.inputValue();
+  const draft = original === "29" ? "30" : "29";
+  await timeout.fill(draft);
+  await page.locator("#logout").click();
+  await page.locator("#action-dialog[open]").getByRole("button", {name: "继续编辑"}).click();
+  assert.equal(await timeout.inputValue(), draft);
+  assert.ok(await page.evaluate(() => window.rmgDashboard.hasToken()));
+  await page.locator("#settings-revert").click();
+  assert.equal(await timeout.inputValue(), original);
   await page.locator(".skip-link").focus();
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => location.hash === "#main-content");

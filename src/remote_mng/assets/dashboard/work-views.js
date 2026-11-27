@@ -3,6 +3,21 @@
 (() => {
   const MAX_VISIBLE_CHOICES = 4;
   const fields = new Map();
+  const openers = new WeakMap();
+  const narrow = matchMedia("(max-width: 920px)");
+
+  function showScreen(id, screen, opener = null) {
+    const workspace = document.getElementById(id);
+    if (!workspace) return;
+    if (opener?.dataset?.workFocusKey) openers.set(workspace, opener.dataset.workFocusKey);
+    if (workspace.dataset.workScreen === screen) return;
+    workspace.dataset.workScreen = screen;
+    workspace.dispatchEvent(new CustomEvent("rmg:work-screen", {detail: screen}));
+    if (narrow.matches) {
+      const anchor = workspace.querySelector(screen === "detail" ? "[data-work-back]" : ".work-list > .panel-heading");
+      window.rmgMotion?.reveal(anchor, screen === "detail" ? "forward" : "back");
+    }
+  }
 
   function sync(id) {
     const field = fields.get(id);
@@ -21,10 +36,11 @@
       return;
     }
 
-    const signature = JSON.stringify(choices);
+    const single = control.hasAttribute("data-work-single") && choices.length === 1 && control.value === choices[0].value;
+    const signature = JSON.stringify([choices, single]);
     if (field.signature !== signature) {
       field.signature = signature;
-      const buttons = choices.map(({value, label, disabled}) => {
+      const buttons = single ? [] : choices.map(({value, label, disabled}) => {
         const item = document.createElement("button");
         item.type = "button";
         item.dataset.workValue = value;
@@ -39,7 +55,13 @@
         });
         return item;
       });
-      if (!buttons.length) {
+      if (single) {
+        const value = document.createElement("span");
+        value.className = "work-choice-value";
+        value.textContent = choices[0].label;
+        group.replaceChildren(value);
+        if (focused) { group.tabIndex = -1; group.focus({preventScroll: true}); }
+      } else if (!buttons.length) {
         const item = document.createElement("button");
         item.type = "button";
         item.dataset.workEmptyChoice = "";
@@ -47,8 +69,8 @@
         item.addEventListener("click", () => document.querySelector(`[data-test-tab="${control.dataset.workEmptyTab}"]`)?.click());
         buttons.push(item);
       }
-      group.replaceChildren(...buttons);
-      if (focused) {
+      if (!single) group.replaceChildren(...buttons);
+      if (focused && !single) {
         const matching = buttons.find(item => !item.disabled && item.dataset.workValue === focused.dataset.workValue);
         (matching || buttons.find(item => !item.disabled))?.focus({preventScroll: true});
       }
@@ -78,10 +100,15 @@
   document.addEventListener("click", event => {
     const returnButton = event.target.closest?.("[data-work-focus]");
     if (!returnButton) return;
-    const destination = document.getElementById(returnButton.dataset.workFocus);
+    const id = returnButton.dataset.workBack;
+    const workspace = id && document.getElementById(id);
+    if (workspace) showScreen(id, "list");
+    const key = workspace && openers.get(workspace);
+    const opener = key && [...workspace.querySelectorAll("[data-work-focus-key]")].find(item => item.dataset.workFocusKey === key);
+    const destination = opener || document.getElementById(returnButton.dataset.workFocus);
     destination?.scrollIntoView({block: "nearest"});
     destination?.focus({preventScroll: true});
   });
 
-  window.rmgWorkViews = {sync};
+  window.rmgWorkViews = {sync, showScreen};
 })();

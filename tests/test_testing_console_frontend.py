@@ -51,7 +51,10 @@ async function api(path,method='GET',body={}){
  if(path==='admin')return {targets:[{name:'lab'}],profiles:[{name:'ctp'}]};
  if(path==='testing/config'&&method==='GET')return {revision,config:structuredClone(configuration)};
  if(path==='testing/catalog')return {devices:[{target:'lab',control:{paused:false}}],tests:[]};
- if(path==='testing/runs?limit=100')return {runs:structuredClone(records)};
+ if(path.startsWith('testing/runs?limit=100')){
+  const query=decodeURIComponent(path.match(/(?:\?|&)query=([^&]*)/)?.[1]||'').toLowerCase();
+  return {runs:structuredClone(records.filter(row=>[row.id,row.target,row.test].some(value=>String(value).toLowerCase().includes(query))))};
+ }
  if(path==='testing/preflight')return {ready:true,allowed:true,revision,command_preview:'TI RUN_ID '+body.parameters.duration};
  if(path==='testing/run')return {...records[0],request_id:body.request_id};
  if(path==='testing/config'&&method==='POST'){if(!body.dry_run){configuration=structuredClone(body.config);revision='rev-2';}return {revision,dry_run:body.dry_run,diff:['changed']};}
@@ -83,10 +86,12 @@ def run_node(script):
 def test_unselected_test_is_distinct_from_device_without_applicable_definitions():
     run_node(r"""
 (async()=>{
+  configuration.definitions.second=structuredClone(configuration.definitions.safe);
   await load();$('test-run-target').value='lab';await $('test-run-target').fire('change');
   assert($('test-run-description').hidden);
   assert($('test-run-name').children.some(option=>option.value==='safe'));
   configuration.definitions.safe.allowed_targets=['another-device'];
+  configuration.definitions.second.allowed_targets=['another-device'];
   await $('testing-refresh').click();await flush();
   assert(!$('test-run-description').hidden);
   assert($('test-run-description').textContent.includes('暂无可运行的测试'));
@@ -98,6 +103,47 @@ def test_unselected_test_is_distinct_from_device_without_applicable_definitions(
 def test_open_and_poll_are_read_only_and_preflight_never_runs_a_test():
     run_node(r"""
 (async()=>{await load();for(const tick of ticks)tick();await flush();assert(calls.every(c=>c.method==='GET'));await choose();await preflight();assert.equal(calls.filter(c=>c.path==='testing/run').length,0);assert.equal($('test-submit').hidden,false);assert(allText($('test-run-preview')).includes('TI RUN_ID 2'));await $('test-submit').click();await flush();const run=calls.find(c=>c.path==='testing/run');assert.equal(run.body.expected_revision,'rev-1');assert.equal(run.body.parameters.duration,2);assert.equal($('test-run-detail').hidden,false);})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_unique_test_choices_require_preview_and_changing_device_invalidates_it():
+    run_node(r"""
+(async()=>{
+ await load();
+ assert.equal($('test-run-target').value,'lab');assert.equal($('test-run-name').value,'safe');
+ assert(calls.every(call=>call.method==='GET'));
+ const parameter=$('test-run-parameters').children[0].children[0];parameter.value='17';await parameter.fire('input');
+ configuration.devices.other={...configuration.devices.lab};
+ configuration.definitions.safe.allowed_targets.push('other');
+ await $('testing-refresh').click();await flush();
+ assert.equal($('test-run-parameters').children[0].children[0],parameter);
+ await preflight();assert.equal($('test-submit').hidden,false);
+ $('test-run-target').value='other';await $('test-run-target').fire('change');
+ assert.equal($('test-submit').hidden,true);assert.equal($('test-run-name').value,'safe');
+ await $('test-submit').click();assert(!calls.some(call=>call.path==='testing/run'));
+ await preflight();
+ assert.deepEqual(calls.filter(call=>call.path==='testing/preflight').map(call=>[call.body.target,call.body.parameters.duration]),[['lab',17],['other',2]]);
+ $('test-run-target').value='lab';await $('test-run-target').fire('change');
+ assert.equal($('test-run-parameters').children[0].children[0].value,'17');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_test_submit_receipt_does_not_interrupt_a_new_record_selection():
+    run_node(r"""
+(async()=>{
+ records.push({...records[0],id:'other-run'});
+ await load();await choose();await preflight();
+ let receive;customApi=path=>path==='testing/run'?new Promise(resolve=>receive=resolve):undefined;
+ const submit=$('test-submit').click();await flush();
+ await $('test-runs').children[1].click();await flush();
+ receive({...records[0]});await submit;await flush();
+ assert($('test-detail-subtitle').textContent.endsWith('other-run'));
+ assert.equal($('test-new-run').textContent,'查看提交结果');
+ await $('test-new-run').click();await $('test-view-accepted').click();await flush();
+ assert($('test-detail-subtitle').textContent.endsWith('run-1'));
+ assert.equal(calls.filter(call=>call.path==='testing/run').length,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
@@ -342,7 +388,7 @@ def test_ending_uncertain_query_does_not_unlock_an_inflight_retry():
 
 def test_config_preview_returning_after_lock_cannot_reopen_confirmation():
     run_node(r"""
-(async()=>{await load();let resolve;customApi=(path,method)=>path==='testing/config'&&method==='POST'?new Promise(r=>resolve=r):undefined;await $('test-settings-form').fire('submit');await flush();await $('logout').click();resolve({revision:'rev-1',diff:['changed']});await flush();assert.equal($('test-change-dialog').open,false);await $('test-change-apply').click();assert.equal(calls.filter(c=>c.path==='testing/config'&&c.method==='POST').length,1);})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{await load();let resolve;customApi=(path,method)=>path==='testing/config'&&method==='POST'?new Promise(r=>resolve=r):undefined;await $('test-settings-form').fire('submit');await flush();await document.emit('rmg:console-lock');resolve({revision:'rev-1',diff:['changed']});await flush();assert.equal($('test-change-dialog').open,false);await $('test-change-apply').click();assert.equal(calls.filter(c=>c.path==='testing/config'&&c.method==='POST').length,1);})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
@@ -460,7 +506,7 @@ def test_edit_immediately_after_saving_during_a_slow_poll_uses_committed_revisio
 """)
 
 
-def test_devices_tab_refreshes_references_only_after_confirmed_tab_change():
+def test_devices_tab_preserves_draft_without_interrupting_navigation():
     run_node(r"""
 (async()=>{
  const tab=new Element('button');tab.dataset={testTab:'devices'};
@@ -468,8 +514,8 @@ def test_devices_tab_refreshes_references_only_after_confirmed_tab_change():
  await load();$('test-setting-queue').value='7';await $('test-settings-form').fire('input');
  const adminReads=calls.filter(call=>call.path==='admin').length;
  customApi=path=>path==='admin'?{targets:[{name:'lab'},{name:'new-from-tab'}],profiles:[{name:'ctp'}]}:undefined;
- confirmValue=false;await tab.click();await flush();assert.equal(calls.filter(call=>call.path==='admin').length,adminReads);
- confirmValue=true;await tab.click();await flush();assert.equal(calls.filter(call=>call.path==='admin').length,adminReads+1);
+ context.window.rmgDashboard.confirm=async()=>assert.fail('A retained draft must not interrupt tab navigation');
+ await tab.click();await flush();assert.equal(calls.filter(call=>call.path==='admin').length,adminReads+1);
  assert($('test-device-target').options.some(option=>option.value==='new-from-tab'));assert.equal($('test-setting-queue').value,'7');
  calls.length=0;ticks[0]();await flush();assert(calls.some(c=>c.path==='testing/catalog'));assert(!calls.some(c=>c.path.startsWith('testing/runs')));
  document.hidden=true;calls.length=0;ticks[0]();await flush();assert.equal(calls.length,0);

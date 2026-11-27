@@ -165,7 +165,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         return web.json_response({"ok": True, "result": _public(value)})
 
     assets = {name: "application/javascript" for name in (
-        "app.js", "help.js", "settings-draft.js", "console.js", "terminal-text.js", "session-transcript.js",
+        "app.js", "help.js", "motion.js", "settings-draft.js", "console.js", "terminal-text.js", "session-transcript.js",
         "xterm.js", "xterm-fit.js", "direct-terminal.js", "testing.js", "workflows.js",
         "workflow-editor.js", "workflow-log.js", "workflow-places.js", "workflow-editor-checklist.js", "files.js", "monitor.js", "environment.js",
         "inspections.js", "device-list.js", "device-groups.js", "device-activities.js", "work-views.js",

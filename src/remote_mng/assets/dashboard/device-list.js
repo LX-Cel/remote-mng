@@ -1,6 +1,6 @@
 "use strict";
 
-window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, buildDetails, openActivity, test, terminal, files, repair, recoverLogin, openLoginDetails, ownedTest}) {
+window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, buildDetails, openActivity, test, terminal, terminalLabel, files, repair, recoverLogin, openLoginDetails, ownedTest}) {
   const root = node("article", null, "device-row");
   root.dataset.deviceName = item.name;
   const line = node("div", null, "device-summary");
@@ -10,7 +10,10 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
   const identity = node("div", null, "device-identity");
   identity.append(heading);
   const protocol = (item.config.protocol || "ssh").toUpperCase();
-  const endpoint = item.config.host + ":" + (item.config.port || (protocol === "SSH" ? 22 : 23));
+  const host = item.config.host.includes(":") && !item.config.host.startsWith("[") ? "[" + item.config.host + "]" : item.config.host;
+  const endpoint = host + ":" + (item.config.port || (protocol === "SSH" ? 22 : 23));
+  const fileAvailable = (protocol === "SSH" && !item.config.login_flow && !item.config.login_steps?.length || item.config.transfer)
+    && (!item.config.allowed_actions || item.config.allowed_actions.includes("transfer"));
   identity.append(node("span", [protocol, endpoint].join(" · "), "device-endpoint"));
   const state = node("span", null, "device-state");
   const detailState = node("span", null, "device-state");
@@ -37,6 +40,7 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
   activityFacts.append(system);
   const actions = node("div", null, "device-row-actions");
   const main = button("测试连接", () => {
+    if (action === "recover") return recoverLogin(lastLogin);
     if (action === "repair") return repair(lastReport);
     if (action === "file") return files();
     return action === "terminal" ? terminal() : test();
@@ -55,20 +59,24 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
   const address = node("div", null, "device-workspace-identity");
   address.append(title, node("p", [protocol, endpoint, groupLabel].filter(Boolean).join(" · "), "device-endpoint"));
   const status = node("div", null, "device-workspace-status");
-  const confirmed = node("p", null, "small"); confirmed.append(node("span", "最近确认 "), time);
+  const confirmed = node("p", null, "small"), confirmationSource = node("span", "最近确认 ");
+  confirmed.append(confirmationSource, time);
   status.append(detailState, confirmed);
   header.append(address, status);
   const connection = node("section", null, "device-workspace-section");
   connection.append(node("h4", "连接"), warnings, owned, actions, loginResult);
   name.setAttribute("aria-controls", "device-workspace-detail");
   root.append(line);
-  let action = "test", lastReport, detailActions, lastLogin;
+  let action = "test", lastReport, detailActions, lastLogin, selected = false;
+  const setText = (element, value) => { if (element.textContent !== value) element.textContent = value; };
   function syncActions() {
     if (!detailActions) return;
-    detailActions.test.hidden = action === "test" || action === "file";
-    detailActions.terminal.hidden = action === "terminal";
+    detailActions.test.hidden = ["test", "file", "recover"].includes(action);
+    detailActions.terminal.hidden = ["terminal", "recover", "repair"].includes(action);
+    if (!detailActions.terminal.hidden) setText(detailActions.terminal, terminalLabel());
   }
   function select(value) {
+    selected = value;
     if (value) {
       name.setAttribute("aria-current", "true");
       if (!details.children.length) {
@@ -77,62 +85,73 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
       }
     } else name.removeAttribute("aria-current");
   }
-  function update(summary, login, counts) {
-    const testing = login?.pending;
+  function update(summary, login, counts, observed) {
+    const testing = Boolean(login?.pending);
+    const latest = login && !testing && login.completedAt >= (summary?.channels?.terminal?.observed_at || 0);
     if (lastLogin !== login) {
+      const changed = Boolean(lastLogin || login);
       lastLogin = login;
       loginResult.replaceChildren();
       loginResult.hidden = !login;
       if (login) {
-        loginResult.append(node("span", login.pending ? "正在测试登录…" : "上次登录测试 · " + login.outcome + " · " + login.observed));
+        loginResult.append(node("span", testing ? "正在验证终端登录…" : "上次登录测试 · " + login.outcome + " · " + login.observed));
         if (login.reason) loginResult.append(node("span", login.reason));
-        if (login.actionLabel) loginResult.append(button(login.actionLabel, () => recoverLogin(login)));
         if (!login.pending && !login.connected) loginResult.append(button("查看检查详情", () => openLoginDetails(login)));
+        if (changed && selected && loginResult.isConnected)
+          window.rmgMotion?.reveal(loginResult, "status");
       }
     }
     const currentState = summary?.state || "unknown";
     lastReport = summary;
-    state.textContent = summary?.state_label || "状态待确认";
-    state.className = "device-state " + (summary?.needs_attention ? "warn" : currentState === "online" || currentState === "file_only" ? "ok" : "neutral");
-    detailState.textContent = (login ? "监测 · " : "") + state.textContent;
-    detailState.className = state.className;
-    const confirmed = summary?.last_confirmed_at;
-    if (Number.isFinite(confirmed)) {
-      const date = new Date(confirmed * 1000);
+    const label = latest ? (login.connected ? "终端可连接" : login.outcome) : summary?.state_label || "状态待确认";
+    const appearance = latest ? (login.connected ? "ok" : "warn") :
+      summary?.needs_attention ? "warn" : currentState === "online" || currentState === "file_only" ? "ok" : "neutral";
+    setText(state, label);
+    setText(detailState, label);
+    if (state.className !== "device-state " + appearance) state.className = detailState.className = "device-state " + appearance;
+    const confirmedAt = latest ? login.completedAt : summary?.last_confirmed_at;
+    setText(confirmationSource, latest ? "登录测试 " : "最近确认 ");
+    if (Number.isFinite(confirmedAt)) {
+      const date = new Date(confirmedAt * 1000);
       const seconds = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
-      time.textContent = seconds < 60 ? seconds + " 秒前" : seconds < 3600 ? Math.floor(seconds / 60) + " 分钟前" :
-        seconds < 86400 ? Math.floor(seconds / 3600) + " 小时前" : date.toLocaleDateString();
+      setText(time, seconds < 60 ? seconds + " 秒前" : seconds < 3600 ? Math.floor(seconds / 60) + " 分钟前" :
+        seconds < 86400 ? Math.floor(seconds / 3600) + " 小时前" : date.toLocaleDateString());
       time.dateTime = date.toISOString(); time.title = date.toLocaleString();
-    } else { time.textContent = "尚无记录"; time.removeAttribute("datetime"); time.removeAttribute("title"); }
+    } else { setText(time, "尚无记录"); time.removeAttribute("datetime"); time.removeAttribute("title"); }
     categories.forEach(([kind, label, key], index) => {
       const link = links[index];
       const count = counts?.[key];
       const value = Number.isInteger(count) ? String(count) : "—";
       link.classList.toggle("has-activity", Number.isInteger(count) && count > 0);
-      link.textContent = label + " " + value;
+      setText(link, label + " " + value);
       link.title = kind === "job" ? (counts?.jobs_observed_at
         ? "上次确认作业状态于 " + new Date(counts.jobs_observed_at * 1000).toLocaleString()
         : "尚无远端运行状态的确认记录") : "查看" + item.name + "的" + label;
       link.setAttribute("aria-label", item.name + " · " + label + " " + (value === "—" ? "数量待确认" : value));
     });
-    logins.textContent = Number.isInteger(summary?.system_logins) ? summary.system_logins + " 条" : "—";
+    setText(logins, Number.isInteger(summary?.system_logins) ? summary.system_logins + " 条" : "—");
     logins.title = Number.isInteger(summary?.system_logins) ? "设备当前提供的系统登录记录" : "尚无有效的系统登录记录数据";
     const alerts = (summary?.alerts || []).filter(a => ["cpu", "memory"].includes(a.metric) && Number.isFinite(a.percent));
     const notes = alerts.map(a => (a.metric === "cpu" ? "CPU " : "内存 ") + Math.round(a.percent) + "%");
     if (summary?.collection_deferred?.reason === "test_resource_busy") notes.unshift("测试占用，采集暂缓");
     owned.hidden = !summary?.collection_deferred?.runs?.length;
-    warnings.textContent = notes.join(" · ");
+    setText(warnings, notes.join(" · "));
     warnings.hidden = notes.length === 0;
     action = summary?.primary_action || "test";
-    const checkTrust = action === "repair" && currentState === "trust_required" && summary?.channel !== "file";
+    const verifiedRoute = currentState === "trust_required" && (summary?.channel === "file" || summary?.channels?.terminal?.error?.route);
+    const checkTrust = action === "repair" && currentState === "trust_required" && !verifiedRoute;
     if (checkTrust) action = "test";
-    if (login?.connected && login.completedAt >= (summary?.channels?.terminal?.observed_at || 0)) action = "terminal";
-    main.hidden = action === "test" && login?.recovery === "retry";
-    main.textContent = action === "file" ? "传文件" : action === "repair" ? "处理异常" : action === "terminal" ? "打开终端" : testing ? "正在连接…" : checkTrust ? "重新测试连接" : "测试连接";
+    if (latest && login.connected) action = "terminal";
+    else if (latest && login.actionLabel) action = "recover";
+    if (testing) action = action === "file" ? "file" : "test";
+    setText(main, action === "file" ? "传文件" : action === "repair" ? (verifiedRoute ? "核对 SSH 指纹" : "处理异常") : action === "recover" ? login.actionLabel :
+      action === "terminal" ? terminalLabel() : testing ? "正在连接…" : checkTrust ? "重新测试连接" : "测试连接");
     if (!main.getAttribute("aria-busy")) main.disabled = Boolean(testing && action === "test");
-    secondary.textContent = action === "file" ? "测试连接" : "传文件";
+    secondary.hidden = action !== "file" && !fileAvailable;
+    setText(secondary, action === "file" ? testing ? "正在连接…" : "测试连接" : "传文件");
     if (!secondary.getAttribute("aria-busy")) secondary.disabled = Boolean(testing && action === "file");
     syncActions();
+    if (selected) detailActions?.observe(observed);
   }
-  return {root, name, details, title, select, update};
+  return {root, name, details, title, header, select, update};
 };

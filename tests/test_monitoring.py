@@ -251,6 +251,29 @@ async def test_file_only_samples_its_own_route_and_stale_success_cannot_enroll(m
     assert service.status("routed")["summary"]["state"] == "never_connected"
 
 
+async def test_file_fingerprint_failure_exposes_only_the_affected_ssh_route(monitor, monkeypatch):
+    service, manager, _, _ = monitor
+    manager.config.put("files", {"protocol": "telnet", "host": "127.0.0.2",
+                                 "transfer": {"host": "127.0.0.3", "jump": {"host": "127.0.0.4"}}})
+    binding = manager.target_check_binding("files")
+
+    @asynccontextmanager
+    async def file_login(cfg, *, file_channel):
+        if file_channel:
+            raise RemoteError("host_key_untrusted", "Fixture key changed",
+                              {"diagnostic": {"route": "jump", "trace": "private transport diagnostic"}})
+        yield object()
+
+    monkeypatch.setattr(transports, "ssh_connection", file_login)
+    service.connected("files", binding, "file")
+    summary = (await service.refresh("files"))["summary"]
+    assert summary["channel"] == "file" and summary["state"] == "trust_required"
+    assert summary["channels"]["terminal"]["error"] is None
+    assert summary["channels"]["file"]["error"] == {
+        "code": "host_key_untrusted", "message": "Fixture key changed", "route": "jump",
+    }
+
+
 async def test_new_login_supersedes_an_older_failure_and_backoff(monitor, monkeypatch):
     service, manager, _, _ = monitor
     entered, release = asyncio.Event(), asyncio.Event()

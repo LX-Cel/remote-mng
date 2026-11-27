@@ -43,9 +43,7 @@
       for (const choice of choices.values()) choice.disabled = busy || !snapshot;
       save.disabled = busy || !snapshot || selected === (snapshot.environment.declared_profile || "auto");
     }
-    function render(env) {
-      const identities = [env?.platform?.value, env?.chip?.value, env?.os?.value].filter(Boolean);
-      facts.replaceChildren();
+    function renderSummary(env) {
       summary.replaceChildren();
       for (const [label, value] of [["系统", env?.os?.value || env?.platform?.value], ["系统架构", env?.architecture?.value], ["终端入口", env?.entry?.value]]) {
         if (!value) continue;
@@ -56,6 +54,11 @@
         const line = node("div");
         line.append(node("dt", "环境"), node("dd", "尚未确认")); summary.append(line);
       }
+    }
+    function render(env) {
+      const identities = [env?.platform?.value, env?.chip?.value, env?.os?.value].filter(Boolean);
+      facts.replaceChildren();
+      renderSummary(env);
       if (env) {
         for (const [key, title] of Object.entries(identityFields)) {
           const field = env[key];
@@ -113,7 +116,14 @@
         snapshot = null; status.textContent = (error.message || String(error)) + "。请关闭后重新查看，核对设备再保存。";
       } finally { busy = false; controls(); }
     });
-    return panel;
+    let observed = inspection;
+    return {element: panel, observe(next) {
+      if (observed === next) return;
+      observed = next;
+      // A refreshed observation can update the device summary without
+      // replacing the open dialog or its unsaved adaptation selection.
+      renderSummary(next?.environment || snapshot?.environment);
+    }};
   }
 
   const states = {pending: "等待处理", running: "准备中", succeeded: "准备完成", partial: "部分可用", failed: "准备失败", unknown: "结果待核实"};

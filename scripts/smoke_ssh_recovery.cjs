@@ -28,6 +28,8 @@ async function main() {
     assert.ok(buttonBox.y >= 0 && buttonBox.y + buttonBox.height <= 720);
     assert.equal(checkRequests.length, 1);
     await recover.click();
+    assert.equal(await page.locator("#hostkey-options").isVisible(), false);
+    assert.equal(await page.locator("#hostkey-endpoint").inputValue(), "target");
 
     const panel = page.locator("#device-action-result");
     const current = process.env.RMG_SMOKE_NEW_FINGERPRINT;

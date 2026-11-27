@@ -615,7 +615,11 @@ class DeviceMonitoring:
                     # The transport confirmed this login before its capability probe failed.
                     snapshot.update(state="online", metrics_unavailable=message, retry_metrics_at=time.time() + 300)
                 else:
-                    snapshot.update(state=failure, error={"code": code, "message": message})
+                    evidence = {"code": code, "message": message}
+                    route = (error.details.get("diagnostic") or {}).get("route")
+                    if code == "host_key_untrusted" and route in ("target", "jump"):
+                        evidence["route"] = route
+                    snapshot.update(state=failure, error=evidence)
                 raw = None
             with self.manager.config.lock:
                 latest_binding, latest = self._load(target)

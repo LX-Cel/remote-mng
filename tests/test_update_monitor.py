@@ -70,7 +70,7 @@ async def test_monitor_never_accepts_mutations(monitor, method):
 
 async def test_monitor_assets_have_browser_boundaries_and_no_embedded_token(monitor):
     client, base, token, *_ = monitor
-    for path in ("/update/", "/update/update.js", "/update/style.css"):
+    for path in ("/update/", "/update/update.js", "/update/motion.js", "/update/style.css"):
         async with client.get(base + path) as response:
             assert response.status == 200
             assert response.headers["X-Content-Type-Options"] == "nosniff"
