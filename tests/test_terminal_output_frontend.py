@@ -23,7 +23,13 @@ class Element {
     this.tagName=tag; this.id=id; this.children=[]; this.handlers={};this.dataset={};
     this.textContent=''; this.value=''; this.hidden=false; this.disabled=false;
     this.scrollHeight=100; this.scrollTop=100; this.clientHeight=100;
-    this.classList={toggle(){},add(){},remove(){}};
+    const classes=new Set();
+    this.classList={
+      contains: name=>classes.has(name),
+      toggle(name, force=!classes.has(name)) { if(force)classes.add(name);else classes.delete(name);return force; },
+      add: name=>classes.add(name),
+      remove: name=>classes.delete(name),
+    };
   }
   get options() { return this.children.filter(child=>child.tagName==='option'); }
   append(...items) { this.children.push(...items); }

@@ -1,12 +1,12 @@
 "use strict";
 
 (() => {
-  const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const preference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   const running = new Map();
   let timing;
 
   function reveal(element, kind = "content") {
-    if (!element?.animate) return;
+    if (!element?.animate || !preference) return;
     const previous = running.get(element);
     const progress = previous?.animation.effect.getComputedTiming().progress;
     previous?.animation.cancel();
@@ -19,6 +19,7 @@
         ease: style.getPropertyValue("--motion-ease").trim(),
       };
     }
+    if (!Number.isFinite(timing.feedback) || !Number.isFinite(timing.enter) || !timing.ease) return;
     const status = kind === "status";
     const opacity = progress == null ? (status ? .66 : .77) : 1 - (1 - previous.opacity) * (1 - progress);
     const x = progress == null ? (kind === "forward" ? 8 : kind === "back" ? -8 : 0) : previous.x * (1 - progress);
@@ -40,7 +41,7 @@
     return true;
   }
 
-  preference.addEventListener?.("change", (event) => {
+  preference?.addEventListener?.("change", (event) => {
     if (event.matches) for (const {animation} of running.values()) animation.cancel();
   });
   window.rmgMotion = {reveal, text};

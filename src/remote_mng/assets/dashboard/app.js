@@ -892,6 +892,7 @@
     return overviewRead;
   }
   async function readState(path) {
+    if (typeof AbortController !== "function" || typeof setTimeout !== "function") return api(path);
     const deadline = new AbortController();
     const timer = setTimeout(() => deadline.abort(), 8000);
     try { return await api(path, "GET", {}, {}, false, deadline.signal); }
