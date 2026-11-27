@@ -433,8 +433,8 @@ dialog pre { background: var(--inset); border: 1px solid var(--edge); border-rad
 .device-state.ok::before { background: var(--good-dot); }
 .device-state.warn::before { background: var(--warn-dot); }
 .device-warnings { color: var(--amber); font-size: 12px; }
-.device-row-actions, .device-detail-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.device-row-actions button, .device-detail-actions button { min-height: 32px; padding: 4px 9px; font-size: 12px; }
+.device-row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.device-row-actions button { min-height: 32px; padding: 4px 9px; font-size: 12px; white-space: nowrap; }
 .device-primary { background: var(--accent-soft); color: var(--blue); border-color: var(--accent-dim); }
 .device-primary:hover { color: var(--on-accent); }
 .device-details { padding: 14px 20px; border-top: 1px solid var(--edge); background: var(--raised); }

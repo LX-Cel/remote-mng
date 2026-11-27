@@ -113,7 +113,7 @@
 }
 
 .device-workspace .device-helper-status h4 { margin: 0; }
-.device-workspace .device-detail-actions { margin-top: 8px; }
+.device-workspace .device-row-actions { justify-content: flex-start; }
 .device-workspace .device-row-actions .device-primary:not(.quiet) { color: var(--on-accent); border-color: var(--accent-solid); background: var(--accent-solid); }
 .device-workspace .device-login-result { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .device-workspace .device-login-result button { margin: 0; }

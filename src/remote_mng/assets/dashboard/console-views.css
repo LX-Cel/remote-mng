@@ -271,7 +271,7 @@
 
 @media (max-width: 760px) {
   .device-summary :is(.device-name, .device-activity-link),
-  .device-summary .device-row-actions button, .device-detail-actions button,
+  .device-workspace-section .device-row-actions button,
   .files-table td button, .files-table td:first-child button,
   .testing-tabs button { min-height: 40px; }
   #session-view .keyboard-hint { font-size: 12px; }

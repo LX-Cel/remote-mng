@@ -80,7 +80,7 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     if (value) {
       name.setAttribute("aria-current", "true");
       if (!details.children.length) {
-        detailActions = buildDetails(details, {header, connection, activityFacts});
+        detailActions = buildDetails(details, {header, connection, actions, activityFacts});
         syncActions();
       }
     } else name.removeAttribute("aria-current");

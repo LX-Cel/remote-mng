@@ -1180,20 +1180,18 @@
     (visibleRow ? row.name : $("device-search")).focus({preventScroll: true});
     window.rmgMotion?.reveal(visibleRow ? row.root : $("device-search"), "back");
   });
-  function buildDeviceDetails(card, item, inspection, {header, connection, activityFacts}) {
+  function buildDeviceDetails(card, item, inspection, {header, connection, actions, activityFacts}) {
     const {config} = item;
     const auth = item.authentication || {};
     const passwordRef = config.password_ref;
     const savedPassword = passwordRef && credentialInfo(passwordRef);
     const directTelnet = config.protocol === "telnet" && !config.login_flow && !config.login_steps?.length;
-    const tools = node("div", null, "device-detail-actions");
     const test = actionButton("测试连接", () => testDevice(item)), terminal = actionButton("打开终端", () => prepareTerminal(item));
-    tools.append(test, terminal);
-    if (auth.state === "locked" || savedPassword?.locked) tools.append(actionButton("解锁密码", () => openVaultDialog("unlock")));
+    actions.append(test, terminal);
+    if (auth.state === "locked" || savedPassword?.locked) actions.append(actionButton("解锁密码", () => openVaultDialog("unlock")));
     if (!directTelnet && (passwordRef || auth.state === "missing" && !config.client_keys?.length)) {
-      tools.append(actionButton(savedPassword?.storage === "memory" && savedPassword.available ? "记住 / 更新密码" : "更新密码", () => openPasswordEditor(item)));
+      actions.append(actionButton(savedPassword?.storage === "memory" && savedPassword.available ? "记住 / 更新密码" : "更新密码", () => openPasswordEditor(item)));
     }
-    connection.append(tools);
     const body = node("div", null, "device-workspace-content");
     const main = node("div", null, "device-workspace-sections");
     main.append(connection, helperPanel(item));

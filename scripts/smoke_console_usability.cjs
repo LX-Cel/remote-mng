@@ -376,6 +376,20 @@ async function main() {
   await card(ssh).getByText("待首次连接", {exact: true}).waitFor();
   completed.push("direct SSH password save");
 
+  stage = "device connection action row";
+  const desktop = page.viewportSize();
+  for (const width of [desktop.width, 320]) {
+    await page.setViewportSize({width, height: desktop.height});
+    const detail = await deviceDetails(ssh);
+    const actions = await Promise.all(["测试连接", "打开终端", "传文件"].map(name =>
+      detail.getByRole("button", {name, exact: true}).boundingBox()));
+    check(actions.every(box => box && Math.abs(box.y - actions[0].y) < 1 && box.x >= 0 && box.x + box.width <= width),
+      "Connection actions should share one row and fit the viewport at " + width + "px");
+  }
+  await page.locator("#device-workspace-back").click();
+  await page.setViewportSize(desktop);
+  completed.push("connection actions share one row at desktop and 320px");
+
   stage = "selected file workspace";
   await (await deviceDetails(ssh)).getByRole("button", {name: "传文件", exact: true}).click();
   await page.locator("#files-workspace").waitFor({state: "visible"});
