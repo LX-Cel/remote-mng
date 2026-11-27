@@ -554,22 +554,21 @@
       const disclosure = el("details", null, "overview-device-details");
       disclosure.setAttribute("data-overview-device", target.name);
       disclosure.open = openDetails.has(target.name);
-      disclosure.append(el("summary", "设备详情"));
+      disclosure.append(el("summary", check?.checks ? "查看检查结果" : "设备详情"));
       const detail = el("div", null, "overview-device-detail-content");
       if (check?.checks) {
-        const details = el("details");
-        details.append(el("summary", "查看检查结果", "small"));
         const checks = Array.isArray(check.checks) ? check.checks : Object.entries(check.checks).map(([name, value]) => ({name, ...(typeof value === "object" ? value : {message: value})}));
         if (diagnosticRenderer) {
-          diagnosticRenderer.appendChecks(details, checks);
-          const raw = el("details"); raw.append(el("summary", "原始检查结果", "small"), el("pre", JSON.stringify(checks, null, 2))); details.append(raw);
+          diagnosticRenderer.appendChecks(detail, checks);
+          const raw = el("details");
+          raw.append(el("summary", "原始检查结果", "small"), el("pre", JSON.stringify(checks, null, 2)));
+          detail.append(raw);
         } else for (const item of checks) {
-            const line = el("p", `${item.label || item.name || item.code || "检查"}：${item.message || item.summary || stateName(item.state || item.status)}`, "small");
-            details.append(line);
-            if (item.advice) details.append(el("p", item.advice, "advice"));
-            if (item.diagnostic) details.append(evidence(item.diagnostic));
+          const line = el("p", `${item.label || item.name || item.code || "检查"}：${item.message || item.summary || stateName(item.state || item.status)}`, "small");
+          detail.append(line);
+          if (item.advice) detail.append(el("p", item.advice, "advice"));
+          if (item.diagnostic) detail.append(evidence(item.diagnostic));
         }
-        detail.append(details);
       }
       const bottom = el("div", null, "row-bottom");
       if (Number.isFinite(target.storage?.free_bytes)) {
