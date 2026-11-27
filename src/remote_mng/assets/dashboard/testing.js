@@ -39,7 +39,7 @@
   let logGeneration = null, logView = null, loaded = false;
   let definitionOriginal = {}, editingName = null, definitionBase = null, parameterRows = [], metricRows = [];
   let runFields = [], pendingRun = null, pendingChange = null, replayDefinition = null, pendingCleanup = null;
-  let requestInDoubt = false, previewGeneration = 0, configGeneration = 0, acceptedRunId = null;
+  let requestInDoubt = false, previewGeneration = 0, configGeneration = 0, configPreviewScope = 0, acceptedRunId = null;
   let submitting = false, currentTab = 'run', editingTarget = '', deviceBase = null, settingsBase = null, pendingForm = null, renderedRuns = '';
   let runView = 'draft', runDefinitionKey = '', runInteraction = 0;
   const runDrafts = new Map();
@@ -52,7 +52,9 @@
     const current = formGenerations.get(id), dirty = dirtyForms.has(id);
     if (dirty && !await confirmAction(formNames[id] + '尚未保存，放弃修改？')) return false;
     if (current !== formGenerations.get(id) || dirty !== dirtyForms.has(id) || !dashboard.hasToken()) return false;
-    dirtyForms.delete(id); return true;
+    dirtyForms.delete(id);
+    formGenerations.set(id, (current || 0) + 1);
+    return true;
   }
   const reasons = {connection_lost: '设备连接已断开', daemon_restarted: '管理器已重启', observation_timeout: '等待结果超时', completion_timeout: '等待完成超时', timeout: '等待结果超时', developer_control: '终端已由开发者接管', device_paused: '设备队列已暂停', explicit_pause: '手动暂停', resource_busy: '设备正在执行其他测试', cancelled_before_dispatch: '已取消排队'};
   const reasonLabel = (reason) => reasons[reason] || reason || '';
@@ -122,6 +124,7 @@
   }
   function showTab(name) {
     const changed = currentTab !== name;
+    if (changed) configPreviewScope += 1;
     currentTab = name;
     for (const page of document.querySelectorAll('[data-test-page]')) page.hidden = page.dataset.testPage !== name;
     for (const tab of document.querySelectorAll('[data-test-tab]')) {
@@ -519,9 +522,13 @@
     finally { refreshBusy = false; if ((referencesPending || configPending || historyPending) && dashboard.hasToken()) queueMicrotask(() => refresh()); }
   }
   async function previewConfig(next, title, expectedRevision, formId = null) {
-    const current = ++configGeneration;
-    const value = await api('config', 'POST', {config: next, expected_revision: expectedRevision, dry_run: true});
-    if (current !== configGeneration || !dashboard.hasToken()) return;
+    const current = ++configGeneration, scope = configPreviewScope, form = formGenerations.get(formId);
+    const ownsPreview = () => current === configGeneration && scope === configPreviewScope && form === formGenerations.get(formId) &&
+      dashboard.hasToken() && pageVisible();
+    let value;
+    try { value = await api('config', 'POST', {config: next, expected_revision: expectedRevision, dry_run: true}); }
+    catch (error) { if (ownsPreview()) throw error; return; }
+    if (!ownsPreview()) return;
     pendingForm = formId;
     pendingChange = {config: clone(next), expected_revision: expectedRevision};
     $('test-change-title').textContent = title;
@@ -640,7 +647,10 @@
 
   for (const tab of document.querySelectorAll('[data-test-tab]')) tab.addEventListener('click', () => showTab(tab.dataset.testTab));
   document.addEventListener('rmg:navigate', (event) => { if (event.detail === 'testing') refresh(); });
-  document.addEventListener('rmg:view-changed', (event) => { if ((event.detail?.view || event.detail) === 'testing') refresh(false, true); });
+  document.addEventListener('rmg:view-changed', (event) => {
+    if ((event.detail?.view || event.detail) === 'testing') refresh(false, true);
+    else configPreviewScope += 1;
+  });
   document.addEventListener('rmg:select-test', async (event) => {
     if (!event.detail?.id || !dashboard.hasToken()) return;
     try {

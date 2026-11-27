@@ -235,6 +235,31 @@ function response(path) {
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
 
+def test_manual_refresh_can_recover_after_a_stalled_manager_read():
+    run_node(r"""
+function response(path) {
+  return {server:{},targets:[{name:'lab',host:'127.0.0.1'}],tasks:[],sessions:[],operations:[]};
+}
+(async()=>{
+  run(SCRIPT_PATH);await flush();
+  const $=id=>document.getElementById(id), realFetch=context.fetch;
+  let expire, attempts=0;
+  context.setTimeout=callback=>{expire=callback;return 1;};context.clearTimeout=()=>{};
+  context.fetch=(_path,{signal})=>{attempts++;return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted'))));};
+  const waiting=$('refresh-workspace').handlers.click();
+  await flush();
+  assert.equal(attempts,1);assert.equal($('refresh-workspace').disabled,true);
+  expire();await waiting;
+  assert.equal($('refresh-workspace').disabled,false);
+  assert($('notice').textContent.includes('超时'));
+  assert(textTree($('targets')).includes('lab'));
+  context.fetch=realFetch;
+  await $('refresh-workspace').handlers.click();
+  assert.equal($('connection-state').textContent,'管理器已连接');assert.equal($('notice').hidden,true);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""".replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
+
+
 def test_first_connection_failure_does_not_claim_existing_records():
     run_node(r"""
 let unavailable=true;

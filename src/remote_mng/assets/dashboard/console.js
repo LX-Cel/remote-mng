@@ -144,7 +144,7 @@
   watchDraft("前台模板", "sessions", ["profile-name", "profile-label", "profile-enter", "profile-prompt", "profile-exit", "profile-exit-prompt", "profile-timeout"], "profile-form");
   watchDraft("常用操作", "operations", ["template-name", "template-kind", "template-description", "template-command", "template-cwd", "template-timeout"], "template-form");
   const settingsDraft = globalThis.RmgSettingsDraft.create({
-    field: $, latest: () => dashboard.api("admin"), active: dashboard.hasToken,
+    field: $, latest: () => readAdmin(), active: dashboard.hasToken,
     visible: () => currentView === "settings" && !document.hidden,
     confirm: confirmAction, label: (key) => configFieldLabel("settings." + key), errorText,
     feedback: value => message("settings-feedback", value),
@@ -394,8 +394,7 @@
   document.addEventListener("rmg:select-session", async (event) => {
     const id = event.detail?.id;
     if (!id || !await navigate("sessions")) return;
-    await selectSession(id);
-    if (id === activeSession && currentView === "sessions") directTerminal?.focus();
+    await selectLinkedSession(id);
   });
   document.addEventListener("rmg:manage-profiles", async () => { if (!await navigate("sessions")) return; await refreshAdmin(); const section = $("profile-list").closest?.("details"); if (section) section.open = true; $("profile-list").scrollIntoView({block: "center"}); $("add-profile").focus(); });
   window.addEventListener("popstate", async () => {
@@ -413,6 +412,7 @@
   async function adminCall(action, params = {}) {
     return dashboard.api("admin/" + action, "POST", params);
   }
+  const readAdmin = () => (dashboard.readState || dashboard.api)("admin");
   async function mutateGroup(action, params) {
     const result = await adminCall("device_group." + action, params);
     if (dashboard.hasToken() && admin && result.revision >= (admin.device_groups?.revision ?? 0)) {
@@ -429,7 +429,7 @@
       let fresh, writesBeforeRead;
       do {
         writesBeforeRead = groupWrites;
-        fresh = await dashboard.api("admin");
+        fresh = await readAdmin();
       } while (writesBeforeRead !== groupWrites);
       admin = fresh;
       renderDevices(); renderProfiles(); renderTemplates(); renderCredentials(); renderVault(); renderDiagnostics();
@@ -1502,8 +1502,9 @@
     const expected = typeof subject === "string" ? deviceByName(subject) : subject;
     if (!await navigate("sessions")) return;
     const opening = $("session-opening");
-    const navigation = navigationGeneration;
-    if (!await refreshAdmin() || navigation !== navigationGeneration) return;
+    const navigation = navigationGeneration, previousSession = activeSession, opener = document.activeElement;
+    if (!await refreshAdmin() || navigation !== navigationGeneration || activeSession !== previousSession ||
+        document.activeElement !== opener && document.activeElement !== document.body) return;
     const current = deviceByName(typeof subject === "string" ? subject : expected?.name);
     if (!current || helperIdentity(expected) && !helperIdentityMatches(expected, current)) {
       opening.open = true;
@@ -1541,8 +1542,7 @@
     }
     if (canReuseTerminal(current)) {
       opening.open = false;
-      await selectSession(activeSession);
-      if (navigation === navigationGeneration) directTerminal?.focus();
+      await selectLinkedSession(activeSession);
       return;
     }
     opening.open = true;
@@ -2868,6 +2868,12 @@
       prepareReport.control_changed_at === sessionRecord.control_changed_at;
   }
   const preparationPath = (sid, rid) => "sessions/" + encodeURIComponent(sid) + "/preparations/" + encodeURIComponent(rid);
+  async function selectLinkedSession(id) {
+    const navigation = navigationGeneration, opener = document.activeElement;
+    await selectSession(id);
+    if (navigation !== navigationGeneration || currentView !== "sessions" || activeSession !== id) return;
+    if (document.activeElement === opener || document.activeElement === document.body && !opener?.isConnected) directTerminal?.focus();
+  }
   async function selectSession(id) {
     if (activeSession !== id) {
       if (directTerminal?.pending(activeSession)) {

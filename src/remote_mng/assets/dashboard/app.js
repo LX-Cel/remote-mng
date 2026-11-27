@@ -330,7 +330,7 @@
   }
   async function readUpdates(generation) {
     try {
-      const value = await api("update");
+      const value = await readState("update");
       if (generation !== updateGeneration) return;
       if (acceptedUpdate) {
         const observed = (value.history || []).find((record) => record.id === acceptedUpdate.id);
@@ -891,10 +891,19 @@
     if (!overviewRead) overviewRead = readOverview().finally(() => { overviewRead = null; });
     return overviewRead;
   }
+  async function readState(path) {
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), 8000);
+    try { return await api(path, "GET", {}, {}, false, deadline.signal); }
+    catch (error) {
+      if (!deadline.signal.aborted) throw error;
+      throw Object.assign(new Error("读取管理器状态超时，可重新刷新。"), {code: "state_read_timeout"});
+    } finally { clearTimeout(timer); }
+  }
   async function readOverview() {
     let received = false;
     try {
-      snapshot = await api("overview");
+      snapshot = await readState("overview");
       received = true;
       visibleText($("connection-state"), "管理器已连接");
       $("connection-dot").className = "dot online";
@@ -916,12 +925,15 @@
       renderActivities(snapshot.operations, "operations", "operation");
       renderActivities(snapshot.sessions, "sessions", "session");
       if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview", {detail: snapshot}));
-      if (currentPage === "tasks") await Promise.all([taskRemoteReads.has(selectedTask) ? null : refreshTask(), loadTaskPage()]);
-      if (currentPage === "settings" || acceptedUpdate) await refreshUpdates();
+      if (currentPage === "tasks") {
+        if (!taskRemoteReads.has(selectedTask)) refreshTask();
+        loadTaskPage();
+      }
+      if (currentPage === "settings" || acceptedUpdate) refreshUpdates();
     } catch (error) {
       if (received) { notice("部分状态未能读取，可刷新重试。", "bad"); return; }
       if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview-unavailable", {detail: {}}));
-      visibleText($("connection-state"), snapshot ? "暂时断开，保留记录" : "无法连接管理器");
+      visibleText($("connection-state"), error.code === "state_read_timeout" ? "管理器响应超时" : snapshot ? "暂时断开，保留记录" : "无法连接管理器");
       $("connection-dot").className = "dot offline";
       if (!snapshot) for (const id of ["targets", "attention", "tasks", "recent-tasks"]) $(id)?.replaceChildren(empty("暂时无法读取。检查管理器后点击刷新。"));
       connectionError = error.message;
@@ -1138,7 +1150,7 @@
     if (search && !search.disabled) { event.preventDefault(); search.focus(); }
   });
 
-  if (typeof window !== "undefined") window.rmgDashboard = {api, download, upload, notice, confirm: confirmAction, refreshOverview, chooseLog, hasToken: () => Boolean(token), isLocking: () => locking,
+  if (typeof window !== "undefined") window.rmgDashboard = {api, readState, download, upload, notice, confirm: confirmAction, refreshOverview, chooseLog, hasToken: () => Boolean(token), isLocking: () => locking,
     setDiagnosticRenderer: (renderer) => {
       diagnosticRenderer = renderer;
       rendered.delete("attention"); rendered.delete("targets");

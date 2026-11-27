@@ -4,7 +4,8 @@
 // no terminal text, credentials or controller identity.
 window.rmgDirectTerminal = function ({field, api, identifier, context, feedback, confirm, refresh, stateChanged}) {
   let terminal, fit, observer, sessionId, authority, sending, sendTimer;
-  let fitFrame, resizeTimer, resizing, nextSize, acknowledgedSize;
+  let fitFrame, resizeTimer, nextSize, acknowledgedSize;
+  const resizesInFlight = new Map();
   let querying;
   let buffer = "", mode = "direct", focusPending = false;
   let temporaryMode = null, transcriptScroll = null;
@@ -36,8 +37,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     } catch { /* Readback remains available in this tab. */ }
   }
   const path = id => "sessions/" + encodeURIComponent(id);
-  function control() {
-    const status = context();
+  function control(status = context()) {
     return status.owns && mode === "direct" && Number.isFinite(status.lease) && !status.blocked ? status.lease : null;
   }
   function pending(id) { return receipts.has(id) || (id === sessionId && Boolean(buffer)); }
@@ -91,23 +91,27 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   function resetSizing() {
     if (fitFrame != null) window.cancelAnimationFrame(fitFrame);
     clearTimeout(resizeTimer);
-    fitFrame = resizeTimer = resizing = nextSize = acknowledgedSize = null;
+    fitFrame = resizeTimer = nextSize = acknowledgedSize = null;
   }
+  const ownsSize = (size, ctx = context()) => ctx.id === size.id && control(ctx) === size.lease;
   async function syncSize() {
     resizeTimer = null;
     const size = nextSize, ctx = context();
-    if (!size || resizing || pending(ctx.id) || !ctx.visible || ctx.id !== size.id || control() !== size.lease) return;
-    resizing = size; nextSize = null;
+    if (!size || resizesInFlight.has(size.leaseKey) || pending(ctx.id) || !ctx.visible || !ownsSize(size, ctx)) return;
+    resizesInFlight.set(size.leaseKey, size);
+    nextSize = null;
     try {
       await api(path(size.id) + "/resize", {cols: size.cols, rows: size.rows, expected_control_changed_at: size.lease});
-      if (resizing === size) acknowledgedSize = size.key;
+      if (ownsSize(size)) acknowledgedSize = size.key;
     } catch (error) {
-      if (resizing === size) { acknowledgedSize = null; feedback(error.message, true); }
-    } finally {
-      if (resizing === size) {
-        resizing = null;
-        if (nextSize && resizeTimer == null) syncSize();
+      const current = context();
+      if (ownsSize(size, current)) {
+        acknowledgedSize = null;
+        if (current.visible) feedback(error.message, true);
       }
+    } finally {
+      resizesInFlight.delete(size.leaseKey);
+      if (nextSize?.leaseKey === size.leaseKey && resizeTimer == null) syncSize();
     }
   }
   function dimensions() {
@@ -116,7 +120,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (!terminal || !ctx.id) return;
     // Telnet only negotiates its size on connection. Observers cannot resize
     // a shared PTY under another controller's full-screen application.
-    if (ctx.protocol !== "ssh" || control() == null) {
+    if (ctx.protocol !== "ssh" || control(ctx) == null) {
       const cols = ctx.cols, rows = ctx.rows;
       if (cols > 0 && rows > 0 && (cols !== terminal.cols || rows !== terminal.rows)) terminal.resize(cols, rows);
       return;
@@ -127,9 +131,11 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     const cols = Math.min(1000, dim.cols), rows = Math.min(1000, dim.rows);
     if (terminal.cols !== cols || terminal.rows !== rows) terminal.resize(cols, rows);
     const key = [ctx.id, ctx.lease, cols, rows].join("/");
+    const leaseKey = JSON.stringify([ctx.id, ctx.lease]);
     if (key !== nextSize?.key) {
       clearTimeout(resizeTimer); resizeTimer = null;
-      nextSize = key === (resizing?.key || acknowledgedSize) ? null : {key, id: ctx.id, lease: ctx.lease, cols, rows};
+      const inFlight = resizesInFlight.get(leaseKey);
+      nextSize = key === (inFlight?.key || acknowledgedSize) ? null : {key, leaseKey, id: ctx.id, lease: ctx.lease, cols, rows};
     }
     // Lay out the local emulator on the next frame. Send only the settled
     // dimensions and finish one lease-bound remote resize before sending another.

@@ -765,7 +765,9 @@ def test_device_shortcut_opens_once_reuses_the_bound_session_and_preserves_draft
  const device=name=>({name,config:{protocol:'ssh',host:name+'.test'},target_generation:name+'-g',target_config_fingerprint:name+'-f'});
  const alpha=device('alpha'), beta=device('beta');
  configState.targets=[alpha,beta];
- let record;
+ let record, delayReuse=false, completeReuse;
+ let focusCount=0;
+ context.window.rmgDirectTerminal=()=>({focus(){focusCount++;},pending(){return false;},reset(){},render(){},scheduleFit(){},write(){},discardUnsent(){}});
  customApi=(path,method,params)=>{
   if(path.startsWith('sessions?'))return {active:record?[record]:[],history:[],matched_active:record?1:0,matched_history:0,offset:0};
   if(path==='sessions/open'){
@@ -777,7 +779,10 @@ def test_device_shortcut_opens_once_reuses_the_bound_session_and_preserves_draft
    assert(params.request_id);
    return record;
   }
-  if(observes(path,'opened-by-shortcut'))return observation(record);
+  if(observes(path,'opened-by-shortcut')){
+   if(delayReuse)return new Promise(resolve=>{completeReuse=()=>resolve(observation(record));});
+   return observation(record);
+  }
  };
  const opens=()=>calls.filter(call=>call.path==='sessions/open');
  load();await flush();await document.emit('rmg:navigate','sessions');await flush();
@@ -786,6 +791,13 @@ def test_device_shortcut_opens_once_reuses_the_bound_session_and_preserves_draft
  assert.equal(opens().length,1);assert.equal(opens()[0].params.target,'alpha');
  await document.emit('rmg:terminal-target',alpha);await flush();
  assert.equal(opens().length,1,'A verified existing session must be reused');
+ const previousFocus=focusCount;
+ delayReuse=true;
+ const reusing=document.emit('rmg:terminal-target',alpha);await flush();
+ assert.equal(typeof completeReuse,'function');
+ $('session-search').focus();completeReuse();await reusing;delayReuse=false;
+ assert.equal(document.activeElement,$('session-search'),'A late session receipt must preserve newer focus');
+ assert.equal(focusCount,previousFocus);
  $('session-command').value='unfinished command';
  await document.emit('rmg:terminal-target',beta);await flush();
  assert.equal(opens().length,1);assert.equal($('session-target').value,'alpha');

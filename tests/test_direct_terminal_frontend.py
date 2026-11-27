@@ -143,6 +143,36 @@ def test_resize_tracks_pointer_on_next_frame_without_stacking_remote_requests():
 """)
 
 
+def test_resize_preserves_single_flight_per_lease_when_switching_sessions():
+    run_node(r"""
+(async()=>{
+ ctx.protocol='ssh';open();
+ const replies=[];
+ response=()=>new Promise((resolve,reject)=>replies.push({resolve,reject}));
+ tick(0);tick(80);await flush();
+ assert.equal(calls[0].path,'sessions/a/resize');
+
+ ctx.id='b';ctx.lease=200;fitSize={cols:88,rows:23};
+ adapter.reset('b');adapter.render();tick(0);tick(80);await flush();
+ assert.equal(calls[1].path,'sessions/b/resize');
+
+ ctx.id='a';ctx.lease=100;fitSize={cols:118,rows:27};
+ adapter.reset('a');adapter.render();tick(0);tick(80);await flush();
+ assert.equal(screens.at(-1).cols,118);
+ assert.equal(calls.length,2,'wait for the original resize on this lease');
+ replies[1].reject(Error('stale resize failure'));await flush();
+ assert.deepEqual(notices,[],'a previous session cannot report into the current terminal');
+ replies[0].resolve({});await flush();
+ assert.equal(calls.length,3);
+ assert.equal(calls[2].path,'sessions/a/resize');
+ assert.deepEqual({...calls[2].params},{cols:118,rows:27,expected_control_changed_at:100});
+ replies[2].resolve({});await flush();
+ adapter.scheduleFit();tick(0);tick(80);
+ assert.equal(calls.length,3);
+})()
+""")
+
+
 def test_agent_observer_defaults_to_stream_manual_views_survive_refresh_and_claim_focuses_live_terminal():
     run_node(r"""
 (async()=>{

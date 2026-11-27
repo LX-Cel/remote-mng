@@ -604,7 +604,7 @@
     await refresh();
     if (intent === targetIntent && dashboard.hasToken() && active) selectTarget(admin.targets.some((item) => item.name === event.detail) ? event.detail : '');
   });
-  const hasDraft = () => Boolean(currentFile && !pending);
+  const hasDraft = () => Boolean(currentFile && (!pending || submittedUploadDraft !== pending.request_id));
   document.addEventListener('rmg:check-console-lock', (event) => { event.detail.dirty ||= hasDraft(); });
   window.addEventListener('beforeunload', (event) => {
     if (!dashboard.isLocking?.() && hasDraft()) { event.preventDefault(); event.returnValue = ''; }

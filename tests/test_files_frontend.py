@@ -191,6 +191,27 @@ def test_original_upload_receipt_after_unrelated_config_change_clears_original_d
 """)
 
 
+def test_lock_protects_new_upload_draft_while_original_transfer_is_unknown():
+    run_node(r"""
+(async()=>{
+  await load();await choose();await selectFile('original.tar.gz');
+  customApi=(path,method)=>{if(path==='files/transfers'&&method==='POST')throw Error('lost receipt');};
+  await submitUpload();assert(!$('files-pending').hidden);
+  const draftCheck=async()=>{const review={dirty:false};await document.emit('rmg:check-console-lock',review);return review.dirty;};
+  assert.equal(await draftCheck(),false);
+  await selectFile('next.tar.gz');
+  assert.equal(await draftCheck(),true);
+  let warned=false;
+  for(const handler of window.handlers.beforeunload)handler({preventDefault(){warned=true;}});
+  assert(warned);
+  await $('files-query').click();await flush();
+  assert($('files-pending').hidden);
+  assert($('files-selected').textContent.includes('next.tar.gz'));
+  assert.equal(calls.filter(c=>c.path==='files/transfers'&&c.method==='POST').length,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_device_readdress_and_directory_navigation_reset_overwrite():
     run_node(r"""
 (async()=>{

@@ -392,6 +392,30 @@ def test_config_preview_returning_after_lock_cannot_reopen_confirmation():
 """)
 
 
+def test_delayed_config_preview_does_not_interrupt_navigation_or_changed_draft():
+    run_node(r"""
+(async()=>{
+ const runTab=new Element('button'),devicesTab=new Element('button');
+ runTab.dataset={testTab:'run'};devicesTab.dataset={testTab:'devices'};
+ document.querySelectorAll=selector=>selector==='[data-test-tab]'?[runTab,devicesTab]:[];
+ await load();
+ async function previewWhile(move){
+   let reply;customApi=(path,method,body)=>path==='testing/config'&&method==='POST'&&body.dry_run?new Promise(resolve=>{reply=resolve;}):undefined;
+   await $('test-settings-form').fire('submit');await flush();
+   await move();reply({revision:'rev-1',diff:['changed']});await flush();
+   assert(!$('test-change-dialog').open);
+ }
+ await previewWhile(async()=>{await devicesTab.click();await runTab.click();});
+ await previewWhile(async()=>{document.emit('rmg:view-changed',{view:'files'});document.emit('rmg:view-changed',{view:'testing'});});
+ await previewWhile(async()=>{$('test-setting-queue').value='7';await $('test-settings-form').fire('input');});
+ await $('test-change-apply').click();
+ assert(!calls.some(call=>call.path==='testing/config'&&call.method==='POST'&&!call.body.dry_run));
+ customApi=null;await $('test-settings-form').fire('submit');await flush();
+ assert($('test-change-dialog').open);assert.equal($('test-setting-queue').value,'7');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_old_config_apply_response_cannot_close_a_new_preview():
     run_node(r"""
 (async()=>{
