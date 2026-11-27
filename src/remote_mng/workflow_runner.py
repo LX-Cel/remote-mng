@@ -271,43 +271,6 @@ class WorkflowRunner:
             "offset": offset,
         }
 
-    def overview_summary(self):
-        """Read the active or latest run without opening its output or contacting a device."""
-        select = "SELECT id,name,state,updated_at FROM workflow_runs"
-        row = self.db.execute(select + """
-            WHERE state IN ('running','waiting') ORDER BY updated_at DESC,id LIMIT 1
-        """).fetchone()
-        if row is None:
-            row = self.db.execute(select + " ORDER BY created_at DESC,id LIMIT 1").fetchone()
-        if row is None:
-            return None
-        run_id, name, state, updated_at = row
-        targets = [target for (target,) in self.db.execute("""
-            SELECT DISTINCT b.value FROM workflow_runs r, json_each(r.record,'$.bindings') b
-            JOIN json_each(r.context,'$.devices') d ON d.key=b.key
-            WHERE r.id=? ORDER BY b.value
-        """, (run_id,))]
-        steps = [
-            {"number": number, "label": label, "state": step_state}
-            for number, label, step_state in self.db.execute("""
-                SELECT CAST(s.key AS INTEGER)+1,json_extract(s.value,'$.label'),json_extract(s.value,'$.state')
-                FROM workflow_runs r, json_each(r.record,'$.steps') s WHERE r.id=?
-                ORDER BY CAST(s.key AS INTEGER)
-            """, (run_id,))
-        ]
-        shown = 3
-        present = {"running", "waiting", "failed", "unknown"}
-        if state in {"running", "waiting"}:
-            present.add("queued")
-        current = next((index for index, step in enumerate(steps) if step["state"] in present), len(steps) - 1)
-        start = max(0, min(current - 1, len(steps) - shown))
-        return {
-            "id": run_id, "name": name, "state": state, "updated_at": updated_at,
-            "targets": targets,
-            "step_count": len(steps), "succeeded_steps": sum(step["state"] == "succeeded" for step in steps),
-            "steps": steps[start:start + shown],
-        }
-
     def update_blockers(self):
         ids = [
             row[0]

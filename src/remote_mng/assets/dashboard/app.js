@@ -354,110 +354,6 @@
     return details;
   }
 
-  const workflowStates = {
-    queued: "待执行", running: "运行中", waiting: "需要确认", succeeded: "已完成", partial: "部分完成",
-    failed: "失败", unknown: "结果待核实", skipped: "已跳过", stopped: "已停止",
-  };
-  const navigateTo = (view) => document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: view}));
-
-  function renderOverviewFocus(data) {
-    const workflow = data?.workflow;
-    const activeTask = data?.active_tasks?.[0] || data?.tasks.find((task) => task.state === "running");
-    const recentTask = data?.tasks[0];
-    const useWorkflow = workflow && (["running", "waiting"].includes(workflow.state)
-      || (!activeTask && (!recentTask || workflow.updated_at >= recentTask.updated_at)));
-    const task = !useWorkflow && (activeTask || recentTask);
-    const item = useWorkflow ? workflow : task;
-    const target = task && data.targets.find((device) => device.name === task.target);
-    if (!changed("overview-focus", [data !== null, Boolean(useWorkflow), item, target?.host, data?.targets.length])) return;
-
-    const context = $("overview-focus-context");
-    const title = $("overview-focus-title");
-    const metadata = $("overview-focus-meta");
-    const steps = $("overview-focus-steps");
-    const value = $("overview-progress-value");
-    const label = $("overview-progress-label");
-    const status = $("overview-progress-state");
-    const action = $("overview-focus-action");
-    const restoreFocus = action.contains?.(document.activeElement);
-    const link = (text, callback) => button(text, callback, "overview-focus-link");
-    steps.replaceChildren();
-    action.replaceChildren();
-    value.replaceChildren();
-    steps.hidden = !useWorkflow || !workflow.steps.length;
-    value.hidden = !item || (!useWorkflow && !Number.isInteger(task.step_count));
-    label.hidden = value.hidden;
-    status.textContent = useWorkflow ? workflowStates[workflow.state] || "状态待确认"
-      : task ? stateName(task.state) : data ? "待开始" : "连接中断";
-    context.hidden = !item;
-    context.textContent = useWorkflow ? "工作流" : activeTask ? "当前任务" : "最近任务";
-    title.textContent = item ? (useWorkflow ? workflow.name : task.title) || short(item.id)
-      : data ? "暂无执行记录" : "无法读取工作区";
-    const facts = useWorkflow ? workflow.targets : task ? [task.target, target?.protocol?.toUpperCase(), target && deviceEndpoint(target)] : [];
-    metadata.textContent = facts.filter(Boolean).join(" · ");
-    metadata.hidden = !metadata.textContent;
-
-    if (useWorkflow) {
-      value.append(el("strong", workflow.succeeded_steps), el("span", " / " + workflow.step_count));
-      label.textContent = "已完成步骤";
-      const currentStep = workflow.steps.find((step) => ["running", "waiting"].includes(step.state));
-      for (const step of workflow.steps) {
-        const card = el("li", null, "overview-step");
-        card.setAttribute("data-state", step.state);
-        if (step === currentStep) card.setAttribute("aria-current", "step");
-        const marker = el("span", step.state === "succeeded" ? "✓" : step.number, "overview-step-marker");
-        marker.setAttribute("aria-hidden", "true");
-        card.append(marker, el("span", step.label || "第 " + step.number + " 步", "overview-step-title"),
-          el("span", workflowStates[step.state] || "状态待确认", "overview-step-state"));
-        steps.append(card);
-      }
-      action.append(link("查看运行", () => document.dispatchEvent(new CustomEvent("rmg:open-workflow-run", {detail: {id: workflow.id}}))));
-    } else if (task) {
-      if (!value.hidden) value.append(el("strong", task.step_count));
-      label.textContent = "已记录步骤";
-      action.append(link("查看任务", async () => {
-        navigateTo("tasks");
-        await selectTask(task.id);
-      }));
-    } else if (data?.targets.length) action.append(link("打开常用操作", () => navigateTo("operations")));
-    if (restoreFocus) (action.firstElementChild || title)?.focus({preventScroll: true});
-  }
-
-  function renderOverviewSession(sessions, unavailable = false) {
-    const active = sessions.filter((record) => record.state === "open");
-    const shared = active.find((record) => [record.created_by?.kind, record.controller_source?.kind]
-      .some((kind) => ["agent", "cli"].includes(kind)));
-    const record = shared || active[0] || sessions[0];
-    const actor = record?.controller_source?.kind;
-    const name = {agent: "Agent", cli: "本机终端", console: "控制台"}[actor];
-    const owner = record?.control_state === "developer_hold" ? "人工保留"
-      : record?.controller && name ? name + " 控制" : "仅观察";
-    if (!changed("overview-session", [record?.id, record?.target, record?.state, owner, unavailable])) return;
-    const container = $("overview-session");
-    const restoreFocus = container.contains?.(document.activeElement);
-    container.replaceChildren();
-    if (record) {
-      const display = el("div", null, "overview-session-receipt");
-      display.append(el("strong", record.target || "终端会话"), el("span", short(record.id), "monospace"));
-      container.append(el("p", record.state === "open" ? stateName(record.state) + " · " + owner : stateName(record.state), "overview-context"), display);
-    } else {
-      container.append(el("p", unavailable ? "暂时无法读取会话" : "暂无终端会话", "empty"));
-    }
-    const entry = button(record ? "查看会话" : "打开终端", () => {
-      if (record) document.dispatchEvent(new CustomEvent("rmg:select-session", {detail: {id: record.id}}));
-      else navigateTo("sessions");
-    });
-    container.append(entry);
-    if (restoreFocus) entry.focus({preventScroll: true});
-  }
-
-  function deviceEndpoint(target) {
-    const host = target.host || "—";
-    const address = host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host;
-    const port = target.port || (target.host ? target.protocol === "telnet" ? 23 : 22 : null);
-    return address + (port ? ":" + port : "");
-  }
-
   function renderAttention(items) {
     const total = snapshot?.counts?.attention ?? items.length;
     if (!changed("attention", [items, total])) return;
@@ -510,75 +406,46 @@
   }
 
   function renderTargets(targets) {
-    const groups = snapshot.device_groups;
-    const filter = $("overview-device-group");
-    if (changed("overview-device-groups", groups)) {
-      const selected = filter.value;
-      const options = [el("option", "全部分组"), ...((groups?.groups || []).map(group => {
-        const option = el("option", group.name);
-        option.value = group.id;
-        return option;
-      }))];
-      options[0].value = "";
-      if (groups?.groups?.length && targets.some((target) => !Object.hasOwn(groups.members, target.name))) {
-        const ungrouped = el("option", "未分组");
-        ungrouped.value = "ungrouped";
-        options.push(ungrouped);
-      }
-      filter.replaceChildren(...options);
-      filter.hidden = options.length === 1;
-      filter.value = options.some((option) => option.value === selected) ? selected : "";
-    }
-    if (!changed("targets", [targets, groups?.members, filter.value, [...busyTargets]])) return;
+    if (!changed("targets", [targets, [...busyTargets]])) return;
     const container = $("targets");
-    const openDetails = new Set(Array.from(container.querySelectorAll?.("details[data-overview-device][open]") || [])
-      .map((details) => details.getAttribute("data-overview-device")));
     container.replaceChildren();
     if ($("overview-onboarding")) $("overview-onboarding").hidden = Boolean(targets.length);
     if ($("overview-devices-panel")) $("overview-devices-panel").hidden = !targets.length;
-    const visible = targets.filter((target) => !filter.value || (Object.hasOwn(groups?.members || {}, target.name)
-      ? groups.members[target.name] === filter.value : filter.value === "ungrouped"));
-    visible.sort((left, right) => Number(Boolean(right.monitor?.summary?.needs_attention)) - Number(Boolean(left.monitor?.summary?.needs_attention)));
-    if (targets.length && !visible.length) container.append(empty("此分组还没有设备"));
-    for (const target of visible) {
+    for (const target of targets) {
       const check = target.inspection;
-      const card = el("article", null, "overview-device");
+      const card = el("article", null, "target-card");
       const identity = el("div", null, "overview-device-info");
+      const top = el("div", null, "row-top");
       const current = target.monitor?.summary;
-      const kind = current?.needs_attention ? "warn" : ["online", "file_only"].includes(current?.state) ? "good" : "neutral";
-      const status = el("span", current?.state_label || "尚未检查", "overview-device-status " + kind);
-      const address = [(target.protocol || "").toUpperCase(), deviceEndpoint(target)].filter(Boolean).join(" · ");
-      identity.append(el("h4", target.name), el("p", address, "device-address"));
-      const confirmed = el("span", current?.last_confirmed_at ? stamp(current.last_confirmed_at) : "尚无记录", "overview-device-time");
-      confirmed.setAttribute("aria-label", "最近确认：" + confirmed.textContent);
-      const disclosure = el("details", null, "overview-device-details");
-      disclosure.setAttribute("data-overview-device", target.name);
-      disclosure.open = openDetails.has(target.name);
-      disclosure.append(el("summary", check?.checks ? "查看检查结果" : "设备详情"));
-      const detail = el("div", null, "overview-device-detail-content");
+      const status = current ? el("span", current.state_label, "badge " + (current.needs_attention ? "warn" : "neutral")) : badge("not_checked");
+      top.append(el("h3", target.name), status);
+      const address = `${(target.protocol || "").toUpperCase()} · ${target.host || "—"}${target.port ? ":" + target.port : ""}`;
+      identity.append(top, el("p", address, "device-address"));
+      if (current?.last_confirmed_at) identity.append(el("p", "最近确认 · " + stamp(current.last_confirmed_at), "small"));
       if (check?.checks) {
+        const details = el("details");
+        details.append(el("summary", "查看检查结果", "small"));
         const checks = Array.isArray(check.checks) ? check.checks : Object.entries(check.checks).map(([name, value]) => ({name, ...(typeof value === "object" ? value : {message: value})}));
         if (diagnosticRenderer) {
-          diagnosticRenderer.appendChecks(detail, checks);
-          const raw = el("details");
-          raw.append(el("summary", "原始检查结果", "small"), el("pre", JSON.stringify(checks, null, 2)));
-          detail.append(raw);
+          diagnosticRenderer.appendChecks(details, checks);
+          const raw = el("details"); raw.append(el("summary", "原始检查结果", "small"), el("pre", JSON.stringify(checks, null, 2))); details.append(raw);
         } else for (const item of checks) {
-          const line = el("p", `${item.label || item.name || item.code || "检查"}：${item.message || item.summary || stateName(item.state || item.status)}`, "small");
-          detail.append(line);
-          if (item.advice) detail.append(el("p", item.advice, "advice"));
-          if (item.diagnostic) detail.append(evidence(item.diagnostic));
+            const line = el("p", `${item.label || item.name || item.code || "检查"}：${item.message || item.summary || stateName(item.state || item.status)}`, "small");
+            details.append(line);
+            if (item.advice) details.append(el("p", item.advice, "advice"));
+            if (item.diagnostic) details.append(evidence(item.diagnostic));
         }
+        identity.append(details);
       }
       const bottom = el("div", null, "row-bottom");
       if (Number.isFinite(target.storage?.free_bytes)) {
-        detail.append(el("p", `Helper 存储：已用 ${bytes(target.storage.used_bytes)} · 可用 ${bytes(target.storage.free_bytes)} · 每流上限 ${bytes(target.storage.max_log_bytes)}`, "small"));
-        detail.append(el("p", "存储观测 · " + stamp(target.storage.checked_at), "small"));
+        identity.append(el("p", `Helper 存储：已用 ${bytes(target.storage.used_bytes)} · 可用 ${bytes(target.storage.free_bytes)} · 每流上限 ${bytes(target.storage.max_log_bytes)}`, "small"));
+        identity.append(el("p", "存储观测 · " + stamp(target.storage.checked_at), "small"));
       }
       const editButton = button("编辑连接", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:edit-target", {detail: target.name})); });
       const terminalButton = button("打开终端", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:terminal-target", {detail: target})); });
       const filesButton = button("传文件", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:files-target", {detail: target.name})); });
-      const checkButton = button(busyTargets.has(target.name) ? "检查中…" : current?.state === "trust_required" ? "重新测试连接" : "测试连接", async () => {
+      const checkButton = button(busyTargets.has(target.name) ? "检查中…" : "测试连接", async () => {
         if (typeof CustomEvent !== "undefined") { document.dispatchEvent(new CustomEvent("rmg:test-target", {detail: target})); return; }
         busyTargets.add(target.name);
         renderTargets(snapshot.targets);
@@ -592,13 +459,8 @@
       });
       checkButton.disabled = busyTargets.has(target.name);
       const fullCheck = button("完整诊断", () => document.dispatchEvent(new CustomEvent("rmg:inspect-target", {detail: target})));
-      const primary = current?.state === "online" ? terminalButton : current?.state === "file_only" ? filesButton : checkButton;
-      bottom.append(...[checkButton, terminalButton, filesButton, fullCheck, editButton].filter((action) => action !== primary));
-      detail.append(el("p", check ? "上次完整诊断 · " + stamp(check.checked_at || check.observed_at) : "尚无完整诊断", "small"), bottom);
-      disclosure.append(detail);
-      const line = el("div", null, "overview-device-line");
-      line.append(identity, status, confirmed, primary);
-      card.append(line, disclosure);
+      bottom.append(el("span", check ? "上次完整诊断 · " + stamp(check.checked_at || check.observed_at) : "尚无完整诊断", "small"), checkButton, fullCheck, terminalButton, filesButton, editButton);
+      card.append(identity, bottom);
       container.append(card);
     }
   }
@@ -908,8 +770,6 @@
       $("activity-scope").textContent = `操作 ${Math.min(30, snapshot.operations.length)} / ${snapshot.counts?.operations_total ?? snapshot.operations.length} · 会话 ${Math.min(30, snapshot.sessions.length)} / ${snapshot.counts?.sessions_total ?? snapshot.sessions.length}`;
       if (connectionError && $("notice").textContent === connectionError) notice();
       connectionError = "";
-      renderOverviewFocus(snapshot);
-      renderOverviewSession(snapshot.sessions);
       renderTargets(snapshot.targets);
       renderAttention(snapshot.attention || []);
       renderTasks(snapshot.tasks);
@@ -923,11 +783,7 @@
       if (!received && typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview-unavailable", {detail: {}}));
       $("connection-state").textContent = snapshot ? "连接中断 · 显示旧记录" : "无法连接管理器";
       $("connection-dot").className = "dot offline";
-      if (!snapshot) {
-        renderOverviewFocus(null);
-        renderOverviewSession([], true);
-        for (const id of ["targets", "attention", "tasks", "recent-tasks"]) $(id)?.replaceChildren(empty("暂时无法读取。检查管理器后点击刷新。"));
-      }
+      if (!snapshot) for (const id of ["targets", "attention", "tasks", "recent-tasks"]) $(id)?.replaceChildren(empty("暂时无法读取。检查管理器后点击刷新。"));
       connectionError = error.message;
       notice(error.message, "bad");
     } finally { overviewBusy = false; }
@@ -1047,7 +903,6 @@
     try { await Promise.all([refreshOverview(), globalThis.window?.rmgDashboard?.refreshAdmin?.()]); }
     finally { refresh.disabled = false; refresh.removeAttribute("aria-busy"); }
   });
-  $("overview-device-group")?.addEventListener("change", () => { if (snapshot) renderTargets(snapshot.targets); });
   for (const metric of document.querySelectorAll?.("[data-task-filter]") || []) {
     metric.addEventListener("click", () => {
       $("task-search").value = ""; $("task-state").value = metric.dataset.taskFilter;

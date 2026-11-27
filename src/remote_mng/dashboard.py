@@ -170,10 +170,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         "workflow-editor.js", "workflow-log.js", "workflow-places.js", "workflow-editor-checklist.js", "files.js", "monitor.js", "environment.js",
         "inspections.js", "device-list.js", "device-groups.js", "device-activities.js",
     )}
-    assets.update({name: "text/css" for name in (
-        "style.css", "xterm.css", "console-views.css", "workflow-checklist.css", "overview-d.css",
-    )})
-    assets["index.html"] = "text/html"
+    assets.update({"index.html": "text/html", "style.css": "text/css", "xterm.css": "text/css", "console-views.css": "text/css", "workflow-checklist.css": "text/css"})
 
     async def static(request):
         name = request.match_info.get("asset", "index.html")
@@ -203,10 +200,6 @@ def install_dashboard(app, manager, ui_token, status_provider):
         with manager.config.lock:
             config = manager.config.read()
             visible_targets = manager.monitoring.overview_rows(config)
-            admin = getattr(getattr(manager, "console", None), "administration", None)
-            device_groups = admin.device_groups.snapshot({
-                t["name"]: t["target_generation"] for t in visible_targets if t.get("target_generation")
-            }) if admin is not None else None
         redact = manager.taskbook.summary_redactor(config.get("targets", {}))
         bindings = [(t["name"], t["target_generation"], t["target_config_fingerprint"])
                     for t in visible_targets if t.get("target_generation")]
@@ -221,8 +214,6 @@ def install_dashboard(app, manager, ui_token, status_provider):
         operations = manager.store.operation_records(limit=100)
         sessions = manager.session_summaries(100)
         counts = manager.store.activity_counts()
-        workflows = getattr(manager, "workflows", None)
-        workflow = workflows.runner.overview_summary() if workflows is not None else None
         record_fields = ("id", "target", "kind", "state", "created_at", "updated_at", "state_label", "progress",
                          "error", "shell", "controller", "control_state", "control_expires_at", "profile",
                          "created_by", "controller_source", "disconnect", "reason", "finished_at", "last_activity_at")
@@ -241,11 +232,9 @@ def install_dashboard(app, manager, ui_token, status_provider):
             "attention": attention[:100],
             "server": {key: server[key] for key in ("running", "pid", "version", "started_at") if key in server},
             "targets": visible_targets,
-            "device_groups": device_groups,
             "tasks": tasks,
             "active_tasks": groups["active"],
             "attention_tasks": groups["attention"],
-            "workflow": workflow,
             "operations": [{key: record[key] for key in record_fields if key in record}
                            for record in operations],
             "sessions": [{key: record[key] for key in record_fields if key in record}
@@ -259,9 +248,6 @@ def install_dashboard(app, manager, ui_token, status_provider):
         for original, target in zip(visible_targets, public["targets"]):
             if original["inspection"] and "environment" in original["inspection"]:
                 target["inspection"] = _public_target_report(original["inspection"])
-        if device_groups is not None:
-            # The mapping keys are validated device names, not credential fields.
-            public["device_groups"]["members"] = device_groups["members"]
         return web.json_response({"ok": True, "result": public},
                                  dumps=lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 

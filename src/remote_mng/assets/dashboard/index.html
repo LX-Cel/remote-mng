@@ -9,7 +9,6 @@
     <link rel="stylesheet" href="/ui/xterm.css">
     <link rel="stylesheet" href="/ui/console-views.css">
     <link rel="stylesheet" href="/ui/workflow-checklist.css">
-    <link rel="stylesheet" href="/ui/overview-d.css">
     <script src="/ui/help.js" defer></script>
     <script src="/ui/terminal-text.js" defer>
     </script>
@@ -43,7 +42,7 @@
     <div class="shell">
       <aside id="workspace-navigation" class="sidebar">
         <div class="brand">
-          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" width="21" height="21"><path d="m5 7 5 5-5 5m8 0h6"/></svg></span>
+          <span class="brand-mark" aria-hidden="true">r</span>
           <div>
             <h1>remote-mng</h1>
           </div>
@@ -99,7 +98,7 @@
           </div>
           <section class="intro">
             <div id="page-intro-copy" class="page-intro-copy">
-              <h2 id="page-heading" tabindex="-1">联调工作区</h2>
+              <h2 id="page-heading" tabindex="-1">概览</h2>
             </div>
             <div class="last-update">
               <span id="server-version">
@@ -108,39 +107,10 @@
             </div>
           </section>
           <div data-page="overview">
-            <section class="overview-focus" aria-labelledby="overview-focus-title">
-              <div class="overview-focus-main">
-                <p id="overview-focus-context" class="overview-context">工作区</p>
-                <h3 id="overview-focus-title" tabindex="-1">正在读取任务…</h3>
-                <p id="overview-focus-meta" class="overview-focus-meta" hidden></p>
-                <ol id="overview-focus-steps" class="overview-steps" aria-label="工作流步骤" hidden></ol>
-              </div>
-              <div class="overview-progress">
-                <p id="overview-progress-value" class="overview-progress-value" hidden></p>
-                <p id="overview-progress-label" class="overview-progress-label" hidden></p>
-                <strong id="overview-progress-state" class="overview-progress-state">读取中</strong>
-                <div id="overview-focus-action" class="overview-focus-action"></div>
-              </div>
-            </section>
             <section id="overview-onboarding" hidden class="getting-started" aria-labelledby="getting-started-title">
               <div><h2 id="getting-started-title">暂无设备</h2></div>
               <button type="button" data-add-device>添加设备</button>
             </section>
-            <div class="overview-workbench">
-              <section id="overview-devices-panel" class="overview-ledger" aria-labelledby="overview-devices-title" hidden>
-                <header class="overview-section-heading">
-                  <h3 id="overview-devices-title">设备</h3>
-                  <select id="overview-device-group" aria-label="筛选设备分组" hidden><option value="">全部分组</option></select>
-                  <button type="button" class="quiet" data-go-view="devices">管理设备</button>
-                </header>
-                <div class="overview-device-columns" aria-hidden="true"><span>设备名称</span><span>连接状态</span><span>最近确认</span><span></span></div>
-                <div id="targets" class="target-grid"></div>
-              </section>
-              <section class="overview-console" aria-labelledby="overview-console-title">
-                <header class="overview-section-heading"><h3 id="overview-console-title">命令与输出</h3></header>
-                <div id="overview-session" class="overview-console-card"><p class="empty">正在读取会话…</p></div>
-              </section>
-            </div>
             <section class="metrics" aria-label="状态概览">
               <button type="button" data-go-view="devices"><span>设备</span><strong id="count-targets">—</strong></button>
               <button type="button" data-go-view="tasks" data-task-filter="active"><span>进行中</span><strong id="count-running">—</strong></button>
@@ -160,6 +130,17 @@
               </div>
             </section>
             </div>
+            <section id="overview-devices-panel" class="panel">
+              <div class="panel-heading">
+                <div>
+                  <h2>设备</h2>
+
+                </div>
+                <button class="quiet" data-go-view="devices">管理设备</button>
+              </div>
+              <div id="targets" class="target-grid">
+              </div>
+            </section>
           </div>
           <div data-page="devices" hidden>
             <p id="device-feedback" class="inline-message" role="status" hidden>
@@ -630,15 +611,20 @@
                     <p id="session-source" class="small"></p>
                     <p id="session-disconnect" class="small"></p>
                   </div>
-                  <div class="session-control-owner">
-                    <span id="session-owner" class="badge"></span>
-                    <button id="session-claim" type="button" disabled hidden>由我接管</button>
-                    <button id="session-release" type="button" disabled hidden>归还给 Agent</button>
-                  </div>
+                  <span id="session-owner" class="badge"></span>
                 </div>
                 <p class="session-empty">选择一个终端查看输出</p>
                 <details id="session-controls" class="editor-form">
                   <summary>控制终端</summary>
+                  <div class="actions">
+                    <button id="session-claim" disabled>由我接管</button>
+                    <button id="session-release" class="quiet" disabled>归还给 Agent</button>
+                    <button id="session-interrupt" class="danger" disabled>中断 Ctrl+C</button>
+                    <button id="session-leave" class="quiet" disabled>退出测试前台</button>
+                    <button id="session-close" class="danger" disabled>关闭连接</button>
+                  </div>
+                  <p class="small">关闭连接后，远端进程可能继续运行。</p>
+
                   <div class="terminal-mode" role="group" aria-label="终端视图">
                     <button id="session-transcript-mode" type="button" class="quiet" aria-controls="session-transcript" aria-pressed="false">命令与输出</button>
                     <button id="session-direct-mode" type="button" class="quiet" aria-controls="session-terminal" aria-pressed="true">终端画面</button>
@@ -702,11 +688,6 @@
                   </div>
                   <p id="session-feedback" class="inline-message" role="status" hidden>
                   </p>
-                  <div class="actions session-maintenance">
-                    <button id="session-interrupt" class="danger" disabled>中断 Ctrl+C</button>
-                    <button id="session-leave" class="quiet" disabled>退出测试前台</button>
-                    <button id="session-close" class="danger" disabled>关闭连接</button>
-                  </div>
                 </details>
               </section>
             </div>

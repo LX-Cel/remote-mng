@@ -213,40 +213,6 @@ function response(path) {
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
 
-def test_overview_uses_saved_workflow_and_session_without_reading_command_output():
-    run_node(r"""
-const events=[];
-context.CustomEvent=class {constructor(type,{detail}){this.type=type;this.detail=detail;}};
-document.dispatchEvent=event=>events.push(event);
-const workflow={id:'workflow-current',name:'联调部署与验证',state:'waiting',targets:['lab'],updated_at:2,step_count:3,succeeded_steps:2,
-  steps:[{number:1,label:'上传',state:'succeeded'},{number:2,label:'启动',state:'succeeded'},{number:3,label:'验证',state:'waiting'}]};
-const admin={id:'console',target:'lab',state:'open',created_by:{kind:'console'}};
-const shared={id:'agent',target:'lab',state:'open',controller:'agent',controller_source:{kind:'agent'}};
-function response(path) {
-  if(!path.endsWith('/overview'))throw Error('Unexpected route '+path);
-  return {server:{},targets:[{name:'lab',host:'127.0.0.1'},{name:'edge',host:'127.0.0.1'}],
-    tasks:[{id:'archive',title:'已结束任务',state:'succeeded',updated_at:3}],sessions:[admin,shared],operations:[],
-    device_groups:{groups:[{id:'lab-group',name:'联调'}],members:{lab:'lab-group'}},workflow};
-}
-(async()=>{
-  run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id);
-  assert.equal($('overview-focus-title').textContent,'联调部署与验证');
-  assert.equal(textTree($('overview-progress-value')),'2 / 3');
-  assert.equal($('overview-progress-state').textContent,'需要确认');
-  assert.equal($('overview-focus-steps').children[2]['aria-current'],'step');
-  assert.equal($('overview-device-group').hidden,false);
-  $('overview-device-group').value='lab-group';$('overview-device-group').handlers.change();
-  assert(!textTree($('targets')).includes('edge'));
-  await $('overview-focus-action').children[0].handlers.click();
-  assert.equal(events.find(event=>event.type==='rmg:open-workflow-run').detail.id,'workflow-current');
-  assert(textTree($('overview-session')).includes('Agent 控制'));
-  await $('overview-session').children.at(-1).handlers.click();
-  assert.equal(events.find(event=>event.type==='rmg:select-session').detail.id,'agent');
-  assert.deepEqual(requests.map(request=>request.path),['/ui/api/overview']);
-})().catch(e=>{console.error(e);process.exitCode=1});
-""".replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
-
-
 def test_network_failure_explains_manager_recovery_and_preserves_old_records():
     run_node(r"""
 function response(path) {
