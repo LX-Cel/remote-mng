@@ -53,7 +53,7 @@ class Element {
   async fire(event, extra={}) { for(const handler of this.handlers[event]||[])await handler({currentTarget:this,target:this,preventDefault(){},...extra}); }
   click() { return this.fire('click'); }
 }
-const selectIds=new Set(['session-target','session-profile','device-group','group-destination']);
+const selectIds=new Set(['session-target','session-profile']);
 const elements=new Map();
 const document={handlers:{}, activeElement:null,
  getElementById(id){if(!elements.has(id))elements.set(id,new Element(selectIds.has(id)?'select':'div',id));return elements.get(id);},
@@ -97,9 +97,10 @@ function findElement(node,predicate){if(predicate(node))return node;for(const ch
 function findText(node,tag,text){return findElement(node,item=>item.tagName===tag&&item.textContent===text);}
 async function flush(){for(let i=0;i<6;i++)await new Promise(setImmediate);}
 const devicePane=()=>$('device-workspace-detail');
+const deviceButton=card=>findElement(card,item=>item.tagName==='button'&&item.getAttribute('aria-label')===card.dataset.deviceName);
+const groupChoice=(field,value)=>findElement($(field),item=>item.type==='radio'&&item.value===value);
 async function openDevice(card=$('device-list').children[0]){
- const choice=findText(card,'button',card.dataset.deviceName);
- await choice.click();
+ await deviceButton(card).click();
  return devicePane().children[0];
 }
 async function maintenanceAction(action){
@@ -209,14 +210,15 @@ def test_compact_rows_keep_stable_order_preserve_focus_and_separate_debug_activi
  assert(textTree(details).includes('执行中命令 2已知后台作业 3可接管终端 1系统登录记录0 条'));
  assert(textTree(details).includes('CPU 94%'));
  assert(!textTree(line('working')).includes('CPU'));assert(!textTree(details).includes('内存'));
- assert(textTree(line('file-box')).includes('仅文件入口可连接'));
+ assert(textTree(line('file-box')).includes('仅文件可用'));
+ assert(textTree(await openDevice(row('file-box'))).includes('仅文件入口可连接'));
  assert(findText(await openDevice(row('working')),'button','打开终端'));
  assert(findText(await openDevice(row('new-board')),'button','测试连接'));
  assert.equal(row('board').children.length,1);assert(!textTree(row('board')).includes('Helper'));
  await openDevice(row('board'));
  assert.equal(devicePane().children[0],details);
  assert(textTree(details).includes('Helper'));assert(textTree(details).includes('完整诊断'));
- const name=findText(line('board'),'button','board');name.focus();
+ const name=deviceButton(row('board'));name.focus();
  assert.equal(name.getAttribute('aria-current'),'true');
  reports[3].monitor.summary.alerts=[];reports[2].monitor.summary.needs_attention=true;
  Object.assign(reports[2].monitor.summary,{state:'trust_required',state_label:'需要核对身份',primary_action:'repair'});await publish();
@@ -262,23 +264,29 @@ def test_device_groups_keep_independent_rows_filters_and_reviewed_move_destinati
  load();await flush();await document.emit('rmg:navigate','devices');await flush();
  const list=$('device-list'), group=id=>list.children.find(c=>c.dataset.groupId===id);
  assert.equal(list.children[0].dataset.deviceName,'main');
- await $('new-device-group').click();$('group-name').value='样机 A';
+ await $('manage-device-groups').click();await $('group-create').click();$('group-name').value='样机 A';
  for(const check of $('group-targets').children.slice(0,2))check.children[0].checked=true;
- await $('device-group-form').fire('submit');assert.equal($('device-group-dialog').open,false);
- const toggle=()=>findText(group('g1'),'button','样机 A');
- await toggle().click();assert.equal(group('g1').children[1].hidden,true);
+ await $('device-group-form').fire('submit');
+ assert.equal($('device-group-title').textContent,'管理分组');
+ assert.equal(document.activeElement,groupChoice('group-list','g1'));
+ await $('device-group-close').click();assert.equal($('device-group-dialog').open,false);
+ assert.equal(group('g1').children[1].children.length,2);
+ assert(findText(group('g1'),'h3','样机 A'));
+ assert(!findText(group('g1'),'button','样机 A'));
  $('device-search').value='192.0.2.2';await $('device-search').fire('input');
  assert.equal(group('g1').children[1].hidden,false);assert.equal(group('g1').children[1].children.length,1);
  assert.equal(group('g1').children[1].children[0].dataset.deviceName,'bmc');
  $('device-search').value='样机';await $('device-filter-ssh').click();await $('device-search').fire('input');
  assert.equal(group('g1').children[1].children[0].dataset.deviceName,'main');
  $('device-search').value='';await $('device-filter-all').click();await $('device-search').fire('input');
- assert.equal(group('g1').children[1].hidden,true);await toggle().click();
+ assert.equal(group('g1').children[1].children.length,2);
  const item=group('g1').children[1].children[0];await openDevice(item);
- await maintenanceAction('移至分组');
- $('group-destination').value='';await $('device-group-form').fire('submit');
+ await findText(devicePane(),'button','移动到分组').click();
+ assert.equal($('group-submit').disabled,true);
+ await groupChoice('group-destination','').fire('change');await $('device-group-form').fire('submit');
  assert.equal(group('').children[1].children[0].dataset.deviceName,'main');
- assert.equal(document.activeElement.textContent,'main');assert(!calls.some(c=>c.path.endsWith('/connection-test')));
+ assert.equal(document.activeElement,deviceButton(group('').children[1].children[0]));
+ assert(!calls.some(c=>c.path.endsWith('/connection-test')));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -289,8 +297,9 @@ def test_stale_group_dialog_reads_back_without_replaying_existing_targets():
  const target={name:'lab',config:{protocol:'ssh',host:'example.test'},target_generation:'first',target_config_fingerprint:'fp'};
  configState.targets=[target];configState.device_groups={revision:1,groups:[{id:'group',name:'机架'}],members:{}};
  load();await flush();await document.emit('rmg:navigate','devices');await flush();
- const group=$('device-list').children[0];
- await findText(group,'button','移入已有连接').click();$('group-targets').children[0].children[0].checked=true;
+ await $('manage-device-groups').click();await $('group-collect').click();
+ const choice=$('group-targets').children[0].children[0];
+ choice.checked=true;await choice.fire('change');
  configState.targets[0]={...target,target_generation:'second'};
  customApi=(path,method,params)=>{
    if(path==='admin/device_group.move'){
@@ -300,7 +309,8 @@ def test_stale_group_dialog_reads_back_without_replaying_existing_targets():
  };
  await $('device-group-form').fire('submit');assert.equal($('group-submit').disabled,true);assert($('group-error').textContent.includes('核对'));
  await $('device-group-form').fire('submit');assert.equal(calls.filter(c=>c.path==='admin/device_group.move').length,1);
- await $('group-cancel').click();assert.equal($('device-group-dialog').open,false);
+ await $('group-cancel').click();assert.equal($('device-group-title').textContent,'管理分组');
+ await $('device-group-close').click();assert.equal($('device-group-dialog').open,false);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -321,7 +331,9 @@ def test_saved_group_connection_reports_membership_failure_without_replaying_sav
    }
  };
  load();await flush();await document.emit('rmg:navigate','devices');await flush();
- await findText($('device-list'),'button','添加连接').click();assert.equal($('device-group').value,'g1');
+ await $('manage-device-groups').click();await $('group-add').click();
+ assert.equal($('device-group').value,'g1');
+ assert(groupChoice('device-group-options','g1').checked);
  $('device-name').value='lab';$('device-host').value='192.0.2.5';$('device-username').value='tester';$('device-password').value='PRIVATE';
  await submit(true);await $('change-apply').click();
  assert.equal($('device-editor-panel').hidden,true);assert.equal($('device-list').children[0].dataset.deviceName,'lab');
@@ -353,7 +365,7 @@ def test_acknowledged_save_finishes_grouping_when_admin_read_fails(catalog_recov
    }
  };
  load();await flush();await document.emit('rmg:navigate','devices');await flush();
- await findText($('device-list'),'button','添加连接').click();
+ await $('manage-device-groups').click();await $('group-add').click();
  $('device-name').value='lab';$('device-host').value='192.0.2.4';$('device-username').value='tester';$('device-password').value='PRIVATE';
  await submit(true);await $('change-apply').click();
  assert($('device-editor-panel').hidden);assert(!$('change-dialog').open);

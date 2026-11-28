@@ -174,9 +174,15 @@
   const timestamp = (value) => value ? new Date(typeof value === "number" ? value * 1000 : value).toLocaleString("zh-CN", {hour12: false}) : "未记录";
   const deviceActivities = window.rmgDeviceActivities?.({dashboard, node, button: actionButton, navigate, timestamp,
     targets: () => admin?.targets || []});
-  const deviceGroups = window.rmgDeviceGroups?.({field: $, node, button: actionButton, state: () => admin,
-    refresh: refreshAdmin, edit: groupId => editDevice(null, false, groupId), redraw: renderDevices,
-    revealTarget: item => { revealDeviceCard(item); return deviceRows.get(item.name)?.name; },
+  const deviceGroups = window.rmgDeviceGroups?.({field: $, node, state: () => admin,
+    refresh: refreshAdmin, edit: groupId => editDevice(null, false, groupId),
+    revealTarget: item => {
+      const current = deviceByName(item.name);
+      if (!helperIdentityMatches(item, current)) return null;
+      revealDeviceCard(current);
+      const row = deviceRows.get(item.name);
+      return row?.details.querySelector?.(".device-group-move") || row?.name;
+    },
     active: () => dashboard.hasToken() && currentView === "devices", errorText,
     feedback: value => message("device-feedback", value), mutate: mutateGroup});
 
@@ -1128,15 +1134,19 @@
     }
   }
 
+  function deviceSearchMatches(item, query, groupName) {
+    const {config} = item;
+    return !query || [item.name, config.host, window.rmgDeviceEndpoint?.(config), config.username, config.protocol, groupName]
+      .some(value => String(value || "").toLowerCase().includes(query));
+  }
   function revealDeviceCard(item) {
     const {name, config} = item;
     const query = ($("device-search")?.value || "").trim().toLowerCase();
     const id = deviceGroups?.member(name);
     const groupName = admin?.device_groups?.groups.length && deviceGroups?.groupName(id);
-    if (query && ![name, config.host, config.username, config.protocol, groupName].some(value => String(value || "").toLowerCase().includes(query))) $("device-search").value = "";
+    if (!deviceSearchMatches(item, query, groupName)) $("device-search").value = "";
     if (deviceProtocol !== "all" && deviceProtocol !== (config.protocol || "ssh")) deviceProtocol = "all";
     renderDevices();
-    deviceGroups?.reveal(id);
     return deviceRows.get(name)?.root;
   }
   let deviceProtocol = "all";
@@ -1201,6 +1211,11 @@
     if (environment) aside.append(environment.element);
     aside.append(activityFacts);
     if (window.rmgMonitor) aside.append(actionButton("查看监测记录", () => window.rmgMonitor.open(item)));
+    const move = deviceGroups && actionButton("移动到分组", () => {
+      const current = reviewedDevice(item);
+      if (current?.target_generation) deviceGroups.move(current, move);
+    }, "quiet device-group-move");
+    if (move) aside.append(move);
     body.append(main, aside);
     const footer = node("footer", null, "device-workspace-tools");
     const health = actionButton("完整诊断", () => startInspection(item));
@@ -1210,6 +1225,7 @@
     footer.append(previousCheck);
     card.append(header, body, footer);
     return {test, terminal, observe(observed) {
+      if (move) move.hidden = !item.target_generation || !admin?.device_groups?.groups.length;
       const check = observed?.inspection || observed?.last_check;
       environment?.observe(check);
       updateHelperPanel(item);
@@ -1221,10 +1237,6 @@
   function maintenanceActions(item) {
     const extra = $("device-maintenance-custom");
     extra.replaceChildren();
-    if (admin.device_groups?.groups.length && deviceGroups) extra.append(actionButton("移至分组", () => {
-      const current = reviewedDevice(item);
-      if (current) { closeDeviceMaintenance(); deviceGroups.move(current); }
-    }));
     extra.append(actionButton("复制配置", () => { closeDeviceMaintenance(); return editDevice(item, true); }), actionButton("删除设备", () => {
       if (!reviewedDevice(item)) return;
       const validate = maintenanceContext(item, "menu");
@@ -1260,8 +1272,7 @@
     const grouped = Boolean(deviceGroups && admin.device_groups?.groups.length);
     const groupNames = new Map((admin.device_groups?.groups || []).map(group => [group.id, group.name]));
     const matched = (admin.targets || []).filter(item => (protocol === "all" || (item.config.protocol || "ssh") === protocol) &&
-      [item.name, item.config.host, item.config.username, item.config.protocol, grouped ? groupNames.get(deviceGroups.member(item.name)) || "未分组" : ""]
-        .some(value => String(value || "").toLowerCase().includes(query)));
+      deviceSearchMatches(item, query, grouped ? groupNames.get(deviceGroups.member(item.name)) || "未分组" : ""));
     const urgent = item => Boolean(summary(item)?.needs_attention || summary(item)?.alerts?.length);
     const total = admin.targets.length, attention = admin.targets.filter(urgent).length;
     const count = (matched.length === total ? total : matched.length + " / " + total) + (grouped ? " 个连接" : " 台设备") + (attention ? " · " + attention + (grouped ? " 个需关注" : " 台需关注") : "");
@@ -1833,7 +1844,7 @@
     deviceRevision = admin?.revision;
     deviceGroupRevision = admin?.device_groups?.revision ?? null;
     $("device-group-field").hidden = Boolean(editingDevice) || !admin?.device_groups?.groups.length;
-    deviceGroups?.fillOptions($("device-group"), groupId);
+    deviceGroups?.fillEditor(groupId);
     $("device-name").value = copy ? item.name + "-copy" : item?.name || "";
     $("device-name").disabled = Boolean(editingDevice);
     $("device-protocol").value = config.protocol || "ssh";

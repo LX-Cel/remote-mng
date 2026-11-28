@@ -190,9 +190,10 @@ async function main() {
       assert.ok(h >= 32 && h <= 40, "Desktop navigation rows should stay between 32 and 40px");
     }
     await page.keyboard.press("Enter");
-    const row = page.locator('[data-device-name="sessions-loopback"] .device-summary');
+    const article = page.locator('[data-device-name="sessions-loopback"]');
+    const row = article.locator(".device-summary");
     await row.waitFor();
-    const deviceName = row.getByRole("button", {name: "sessions-loopback", exact: true});
+    const deviceName = article.getByRole("button", {name: "sessions-loopback", exact: true});
     await deviceName.focus();
     assert.ok(await deviceName.evaluate(n => n.matches(":focus-visible")));
     assert.ok(await row.evaluate(n => getComputedStyle(n).outlineStyle !== "none"));

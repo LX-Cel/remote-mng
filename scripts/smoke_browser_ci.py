@@ -183,6 +183,13 @@ async def run_suite(name, root):
                 "port": listener.sockets[0].getsockname()[1]}})
             await client.call("target.put", {"name": "sample-main", "config": {
                 "protocol": "ssh", "host": "127.0.0.2", "username": "fixture"}})
+            long_target = ("edge-collector-" + "x" * 80)[:74] + "-v6-01"
+            long_ipv6 = "0000:0000:0000:0000:0000:0000:0000:0001"
+            await client.call("target.put", {"name": long_target, "config": {
+                "protocol": "ssh", "host": long_ipv6, "port": 65535, "username": "fixture"}})
+            await client.call("target.put", {"name": "边缘采集备用节点" * 10, "config": {
+                "protocol": "ssh", "host": "127.0.0.3", "username": "fixture"}})
+            env.update(RMG_SMOKE_LONG_TARGET=long_target, RMG_SMOKE_IPV6=long_ipv6)
             group_session = await client.call("session.open", {"target": "sample-bmc"})
             view = await client.call("target.environment", {"target": "sample-bmc"})
             group_binding = view["target_generation"], view["target_config_fingerprint"]

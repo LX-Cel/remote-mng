@@ -1,21 +1,33 @@
 "use strict";
 
+window.rmgDeviceEndpoint = function ({host, protocol, port}) {
+  const address = host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host;
+  return address + ":" + (port || (protocol?.toLowerCase() === "telnet" ? 23 : 22));
+};
+
 window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, buildDetails, openActivity, test, terminal, terminalLabel, files, repair, recoverLogin, openLoginDetails, ownedTest}) {
   const root = node("article", null, "device-row");
   root.dataset.deviceName = item.name;
-  const line = node("div", null, "device-summary");
-  const name = button(item.name, () => openDetails(), "device-name");
-  const heading = node("h3");
+  const name = button(null, () => openDetails(), "device-summary device-name");
+  const heading = node("h3", null, "device-row-title");
+  heading.setAttribute("aria-label", item.name);
   heading.append(name);
-  const identity = node("div", null, "device-identity");
-  identity.append(heading);
+  const identity = node("span", item.name, "device-row-name");
   const protocol = (item.config.protocol || "ssh").toUpperCase();
-  const host = item.config.host.includes(":") && !item.config.host.startsWith("[") ? "[" + item.config.host + "]" : item.config.host;
-  const endpoint = host + ":" + (item.config.port || (protocol === "SSH" ? 22 : 23));
+  const endpoint = window.rmgDeviceEndpoint(item.config);
   const fileAvailable = (protocol === "SSH" && !item.config.login_flow && !item.config.login_steps?.length || item.config.transfer)
     && (!item.config.allowed_actions || item.config.allowed_actions.includes("transfer"));
-  identity.append(node("span", [protocol, endpoint].join(" · "), "device-endpoint"));
+  const key = encodeURIComponent(item.name);
+  const listEndpoint = node("span", null, "device-endpoint");
+  listEndpoint.id = "device-row-endpoint-" + key;
+  listEndpoint.append(node("span", protocol + " ·", "device-row-protocol"), node("span", endpoint, "device-row-address"));
   const state = node("span", null, "device-state");
+  state.id = "device-row-state-" + key;
+  const meta = node("span", null, "device-row-meta");
+  meta.append(listEndpoint, state);
+  name.setAttribute("aria-label", item.name);
+  name.setAttribute("aria-describedby", listEndpoint.id + " " + state.id);
+  name.append(identity, meta);
   const detailState = node("span", null, "device-state");
   const warnings = node("div", null, "device-warnings");
   const owned = button("查看占用测试", () => {
@@ -47,12 +59,11 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
   }, "device-primary");
   const secondary = button("传文件", () => action === "file" ? test() : files(), "quiet");
   actions.append(main, secondary);
-  line.append(identity, state);
   const loginResult = node("div", null, "device-login-result");
   loginResult.setAttribute("role", "status");
   loginResult.hidden = true;
   const details = node("div", null, "device-details");
-  details.id = "device-details-" + encodeURIComponent(item.name);
+  details.id = "device-details-" + key;
   const header = node("header", null, "device-workspace-heading");
   const title = node("h3", item.name);
   title.tabIndex = -1;
@@ -66,8 +77,14 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
   const connection = node("section", null, "device-workspace-section");
   connection.append(node("h4", "连接"), warnings, owned, actions, loginResult);
   name.setAttribute("aria-controls", "device-workspace-detail");
-  root.append(line);
+  root.append(heading);
   let action = "test", lastReport, detailActions, lastLogin, selected = false;
+  const directoryConnectionLabels = {
+    online: "终端可用", file_only: "仅文件可用", unreachable: "连接不可达",
+    auth_required: "需要登录凭据", trust_required: "需核对指纹",
+    stale: "确认已过期", unknown: "状态待确认", never_connected: "待首次连接",
+  };
+  const directoryRecoveryLabels = {host_key: "需核对指纹", unlock: "密码待解锁"};
   const setText = (element, value) => { if (element.textContent !== value) element.textContent = value; };
   function syncActions() {
     if (!detailActions) return;
@@ -106,7 +123,11 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     const label = latest ? (login.connected ? "终端可连接" : login.outcome) : summary?.state_label || "状态待确认";
     const appearance = latest ? (login.connected ? "ok" : "warn") :
       summary?.needs_attention ? "warn" : currentState === "online" || currentState === "file_only" ? "ok" : "neutral";
-    setText(state, label);
+    const compactLabel = latest ? directoryRecoveryLabels[login.recovery] :
+      (currentState === "file_only" || label.includes(" · ")) ? directoryConnectionLabels[currentState] : null;
+    setText(state, compactLabel || label);
+    const tooltip = [item.name, protocol + " · " + endpoint, label].join("\n");
+    if (name.title !== tooltip) name.title = tooltip;
     setText(detailState, label);
     if (state.className !== "device-state " + appearance) state.className = detailState.className = "device-state " + appearance;
     const confirmedAt = latest ? login.completedAt : summary?.last_confirmed_at;

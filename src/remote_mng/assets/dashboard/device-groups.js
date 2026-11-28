@@ -1,116 +1,205 @@
 "use strict";
 
-window.rmgDeviceGroups = function ({field, node, button, state, mutate, refresh, edit, redraw, revealTarget, active, errorText, feedback}) {
+window.rmgDeviceGroups = function ({field, node, state, mutate, refresh, edit, revealTarget, active, errorText, feedback}) {
   const panels = new Map();
-  const expanded = new Set([""]);
   const dialog = field("device-group-dialog");
-  const titles = {create: "新建分组", rename: "重命名分组", move: "移至分组", collect: "移入已有连接", dissolve: "解散分组"};
-  const actions = {create: "创建分组", rename: "保存名称", move: "移动连接", collect: "移入分组", dissolve: "解散分组"};
-  let draft = null;
+  const manageButton = field("manage-device-groups");
+  const submit = field("group-submit");
+  const groupNameInput = field("group-name");
+  const ungrouped = {id: "", name: "未分组"};
+  const titles = {create: "新建分组", rename: "重命名分组", move: "移动到分组", collect: "移入已有连接", dissolve: "解散分组"};
+  const actions = {create: "创建分组", rename: "保存名称", move: "确认移动", collect: "移入分组", dissolve: "确认解散分组"};
+  const receipts = {create: "已创建分组", rename: "已重命名分组", move: "已移动连接", collect: "已移入连接", dissolve: "已解散分组"};
+  let draft = null, origin = null, selectedGroup = "";
   const snapshot = () => state()?.device_groups;
   const member = name => {
     const members = snapshot()?.members;
     return members && Object.hasOwn(members, name) ? members[name] : "";
   };
-  const groupName = id => snapshot()?.groups.find(group => group.id === id)?.name || "未分组";
+  const groupName = id => snapshot()?.groups.find(group => group.id === id)?.name || ungrouped.name;
+  const counts = () => {
+    const sizes = new Map();
+    for (const id of Object.values(snapshot()?.members || {})) sizes.set(id, (sizes.get(id) || 0) + 1);
+    sizes.set("", (state()?.targets.length || 0) - Object.keys(snapshot()?.members || {}).length);
+    return sizes;
+  };
 
-  function fillOptions(select, value) {
-    select.replaceChildren();
-    for (const {id, name} of [{id: "", name: "未分组"}, ...(snapshot()?.groups || [])]) {
-      const option = node("option", name);
-      option.value = id;
-      select.append(option);
-    }
-    select.value = value;
+  function radioChoices(container, options, name, selected, onChange) {
+    const sizes = counts();
+    let focused = null;
+    const labels = options.map(group => {
+      const label = node("label", null, "group-choice"), input = node("input");
+      input.type = "radio";
+      input.name = name;
+      input.value = group.id;
+      input.checked = group.id === selected;
+      input.addEventListener("change", () => onChange(group.id));
+      if (input.checked) focused = input;
+      label.append(input, node("span", group.name, "group-choice-label"),
+        node("span", (sizes.get(group.id) || 0) + " 台", "group-choice-count"));
+      return label;
+    });
+    container.replaceChildren(...labels);
+    return focused;
   }
-  function close() {
-    draft = null;
+  function fillEditor(value) {
+    const options = [ungrouped, ...(snapshot()?.groups || [])];
+    const input = field("device-group");
+    input.value = options.some(group => group.id === value) ? value : "";
+    radioChoices(field("device-group-options"), options, "device-group-choice", input.value, id => {
+      input.value = id;
+      input.dispatchEvent(new Event("change"));
+    });
+  }
+  function close(restoreFocus = false) {
+    const opener = origin;
+    draft = origin = null;
     if (dialog.open) dialog.close();
-  }
-  function cancel() {
-    const request = draft;
-    close();
-    if (request && active()) (panels.get(request.id)?.toggle || field("new-device-group")).focus({preventScroll: true});
+    if (restoreFocus && active()) (opener?.isConnected !== false && opener ? opener : manageButton).focus({preventScroll: true});
   }
   function report(text) {
     field("group-error").textContent = text;
     field("group-error").hidden = !text;
   }
-  function open(mode, id = "", target = null) {
+  function display(mode, title, trigger) {
+    const managing = mode === "manage", named = mode === "create" || mode === "rename";
+    field("device-group-title").textContent = title;
+    field("group-manager").hidden = !managing;
+    field("group-name-field").hidden = !named;
+    groupNameInput.required = named;
+    field("group-destination-field").hidden = mode !== "move";
+    field("group-targets-field").hidden = true;
+    field("group-description").hidden = true;
+    field("group-mutation-actions").hidden = managing;
+    report("");
+    if (!dialog.open) {
+      origin = trigger || document.activeElement;
+      dialog.showModal();
+    }
+  }
+  function renderManager() {
+    const data = snapshot();
+    const groups = data?.groups || [];
+    if (!groups.some(group => group.id === selectedGroup)) selectedGroup = groups[0]?.id || "";
+    field("group-list-field").hidden = !groups.length;
+    field("group-list-empty").hidden = Boolean(groups.length);
+    field("group-members-actions").hidden = !groups.length;
+    field("group-rename").disabled = field("group-dissolve").disabled = !groups.length;
+    draft.revision = data?.revision;
+    return radioChoices(field("group-list"), groups, "group-manager", selectedGroup, id => { selectedGroup = id; });
+  }
+  function openManager(trigger, status = "") {
+    if (!snapshot() || !active()) return;
+    draft = {mode: "manage"};
+    const focus = renderManager();
+    field("group-status").textContent = status;
+    display("manage", "管理分组", trigger);
+    (focus || field("group-create")).focus();
+  }
+  function cancel() {
+    if (draft?.fromManager && !draft.busy) openManager();
+    else close(true);
+  }
+  function open(mode, id = "", target = null, trigger = null) {
     const data = snapshot();
     if (!data || !active()) return;
-    const named = mode === "create" || mode === "rename";
-    const pickTargets = mode === "create" || mode === "collect";
+    if (id && !data.groups.some(group => group.id === id)) return openManager();
     const name = groupName(id);
-    draft = {mode, id, target, revision: data.revision, choices: [], busy: false};
-    field("device-group-title").textContent = titles[mode] + (mode === "create" ? "" : " · " + (target?.name || name));
-    field("group-name-field").hidden = !named;
-    field("group-name").required = named;
-    field("group-name").value = mode === "rename" ? name : "";
-    field("group-destination-field").hidden = mode !== "move";
-    if (mode === "move") fillOptions(field("group-destination"), member(target.name));
+    const fromManager = mode !== "move";
+    const request = {mode, id, target, fromManager, revision: data.revision, choices: [], destination: id, busy: false};
+    draft = request;
+    groupNameInput.value = mode === "rename" ? name : "";
     const members = field("group-targets");
-    members.replaceChildren();
-    if (pickTargets) {
+    const choices = [];
+    if (mode === "create" || mode === "collect") {
       for (const item of state().targets) {
         if (mode === "collect" && member(item.name) === id) continue;
-        const label = node("label", null, "check-label"), input = node("input");
+        const label = node("label", null, "group-choice"), input = node("input");
         input.type = "checkbox";
         input.disabled = !item.target_generation;
+        const choice = node("span", null, "group-choice-label");
         const details = [item.config.host, member(item.name) ? groupName(member(item.name)) : ""].filter(Boolean);
-        label.append(input, node("span", item.name), node("small", details.join(" · "), "small"));
-        members.append(label);
-        draft.choices.push({input, target: {name: item.name, generation: item.target_generation}});
+        choice.append(node("span", item.name), node("small", details.join(" · "), "group-choice-meta"));
+        label.append(input, choice);
+        choices.push(label);
+        request.choices.push({input, target: {name: item.name, generation: item.target_generation}});
+        if (mode === "collect") input.addEventListener("change", () => {
+          if (draft === request && !request.busy) submit.disabled = !request.choices.some(option => option.input.checked);
+        });
       }
     }
-    field("group-targets-field").hidden = !pickTargets || !draft.choices.length;
-    const count = Object.values(data.members).filter(groupId => groupId === id).length;
-    const description = mode === "dissolve" ? (count ? count + " 个连接将移至未分组，已有终端和任务继续保留。" : "此空分组将被移除。") :
-      mode === "collect" && !draft.choices.length ? "所有连接都已在此分组。" : "";
+    members.replaceChildren(...choices);
+    const count = counts().get(id) || 0;
+    const description = mode === "dissolve"
+      ? (count ? count + " 台设备将移至「未分组」，已有终端和任务继续保留。" : "此空分组将被移除。")
+      : mode === "collect" && !choices.length ? "没有可以移入的连接。" : "";
+    submit.textContent = actions[mode];
+    submit.disabled = mode === "move" || mode === "collect";
+    submit.className = mode === "dissolve" ? "danger" : "";
+    field("group-cancel").textContent = fromManager ? "返回" : "取消";
+    display(mode, titles[mode] + (mode === "create" ? "" : " · " + (target?.name || name)), trigger);
+    field("group-targets-field").hidden = !choices.length;
     field("group-description").textContent = description;
     field("group-description").hidden = !description;
-    field("group-submit").textContent = actions[mode];
-    field("group-submit").disabled = mode === "collect" && !draft.choices.length;
-    field("group-submit").className = mode === "dissolve" ? "danger" : "";
-    report("");
-    if (!dialog.open) dialog.showModal();
-    (named ? field("group-name") : mode === "move" ? field("group-destination") :
-      mode === "collect" && draft.choices.length ? draft.choices[0].input : field("group-cancel")).focus();
+    let destinationInput;
+    if (mode === "move") destinationInput = radioChoices(field("group-destination"), [...data.groups, ungrouped],
+      "group-destination", id, groupId => {
+        if (draft === request && !request.busy) {
+          request.destination = groupId;
+          submit.disabled = groupId === id || !target.target_generation;
+        }
+      });
+    (mode === "create" || mode === "rename" ? groupNameInput : destinationInput ||
+      (mode === "collect" && request.choices.find(choice => !choice.input.disabled)?.input) || field("group-cancel")).focus();
   }
-  field("new-device-group").addEventListener("click", () => open("create"));
+  manageButton.addEventListener("click", () => openManager(manageButton));
+  field("group-create").addEventListener("click", () => open("create"));
+  field("group-rename").addEventListener("click", () => open("rename", selectedGroup));
+  field("group-collect").addEventListener("click", () => open("collect", selectedGroup));
+  field("group-dissolve").addEventListener("click", () => open("dissolve", selectedGroup));
+  field("group-add").addEventListener("click", () => {
+    const id = selectedGroup;
+    close(true);
+    return edit(id);
+  });
+  field("device-group-close").addEventListener("click", () => close(true));
   field("group-cancel").addEventListener("click", cancel);
   dialog.addEventListener("cancel", event => { event.preventDefault(); cancel(); });
   document.addEventListener("rmg:view-changed", event => { if (event.detail.view !== "devices") close(); });
+  document.addEventListener("rmg:console-lock", () => close());
 
   field("device-group-form").addEventListener("submit", async event => {
     event.preventDefault();
     const request = draft;
-    if (!request || request.busy || !active() || field("group-submit").disabled) return;
+    if (!request || request.mode === "manage" || request.busy || !active() || submit.disabled) return;
     const {mode, id, target} = request;
     const params = {expected_revision: request.revision};
     if (mode !== "create") params.group_id = id;
     if (mode === "create" || mode === "rename") {
-      params.name = field("group-name").value.trim();
-      if (!params.name) { report("请输入分组名称。"); field("group-name").focus(); return; }
+      params.name = groupNameInput.value.trim();
+      if (!params.name) { report("请输入分组名称。"); groupNameInput.focus(); return; }
     }
     if (mode === "create" || mode === "collect") params.targets = request.choices.filter(choice => choice.input.checked).map(choice => choice.target);
     if (mode === "collect" && !params.targets.length) { report("请选择要移入的连接。"); return; }
     if (mode === "move") {
-      params.group_id = field("group-destination").value || null;
+      params.group_id = request.destination || null;
       params.targets = [{name: target.name, generation: target.target_generation}];
     }
     request.busy = true;
-    field("group-submit").disabled = true;
+    submit.disabled = true;
     try {
       const result = await mutate(mode === "collect" ? "move" : mode, params);
       if (draft !== request || !active()) return;
-      close();
-      const destination = mode === "create" ? result.group_id : params.group_id;
-      if (mode !== "dissolve") reveal(destination || "");
-      redraw();
-      const focus = mode === "move" ? revealTarget(target) : null;
-      (focus || panels.get(destination || "")?.toggle || field("new-device-group")).focus({preventScroll: true});
-      feedback({create: "已创建分组", rename: "已重命名分组", move: "已移动连接", collect: "已移入连接", dissolve: "已解散分组"}[mode]);
+      if (mode === "move") {
+        close();
+        const focus = revealTarget(target);
+        (focus || manageButton).focus({preventScroll: true});
+        feedback(focus ? receipts[mode] : "已移动原连接。设备列表已更新，请核对当前设备。");
+      } else {
+        if (mode === "create") selectedGroup = result.group_id;
+        openManager(null, receipts[mode]);
+        feedback(receipts[mode]);
+      }
     } catch (error) {
       if (draft !== request || !active()) return;
       if (!["invalid_group_name", "group_name_exists", "invalid_argument"].includes(error.code)) {
@@ -120,64 +209,36 @@ window.rmgDeviceGroups = function ({field, node, button, state, mutate, refresh,
         return;
       }
       report(errorText(error));
-      field("group-submit").disabled = false;
+      submit.disabled = false;
     } finally { request.busy = false; }
   });
 
-  function reveal(id) {
-    expanded.add(id);
-    panels.get(id)?.setOpen(true);
-  }
-  function buildPanel(group, list, filtered) {
+  function buildPanel(group, list) {
     const section = node("section", null, "device-group");
     section.dataset.groupId = group.id;
     const heading = node("div", null, "device-group-bar");
-    const toggle = node("button", group.name, "group-toggle");
-    toggle.type = "button";
-    toggle.setAttribute("aria-label", group.name);
-    const title = node("h3");
-    title.append(toggle);
-    const counts = node("span", null, "group-count");
+    const title = node("h3", group.name, "group-title");
+    title.title = group.name;
+    title.id = "device-group-" + (group.id || "ungrouped");
+    section.setAttribute("aria-labelledby", title.id);
+    const count = node("span", null, "group-count");
+    const attention = node("span", null, "sr-only");
+    heading.append(title, count, attention);
     const body = node("div", null, "device-group-members");
-    body.id = "group-members-" + (group.id || "ungrouped");
-    counts.id = body.id + "-count";
-    toggle.setAttribute("aria-controls", body.id);
-    toggle.setAttribute("aria-describedby", counts.id);
-    function setOpen(value) {
-      toggle.setAttribute("aria-expanded", String(value));
-      body.hidden = !value;
-    }
-    setOpen(filtered || expanded.has(group.id));
-    toggle.addEventListener("click", () => {
-      const value = body.hidden;
-      if (!filtered) {
-        if (value) expanded.add(group.id); else expanded.delete(group.id);
-      }
-      setOpen(value);
-    });
-    heading.append(title, counts);
-    if (group.id) {
-      const menu = node("details", null, "group-menu");
-      const trigger = node("summary", "管理");
-      trigger.setAttribute("aria-label", "管理分组 " + group.name);
-      const options = node("div", null, "group-actions");
-      const add = (label, callback) => options.append(button(label, () => { menu.open = false; return callback(); }));
-      add("添加连接", () => edit(group.id));
-      add("移入已有连接", () => open("collect", group.id));
-      add("重命名", () => open("rename", group.id));
-      add("解散分组", () => open("dissolve", group.id));
-      menu.append(trigger, options);
-      heading.append(menu);
-    }
     section.append(heading, body);
     list.append(section);
-    const panel = {body, counts, toggle, setOpen};
+    const panel = {body, count, attention};
     panels.set(group.id, panel);
     return panel;
   }
   function layout(list, matched, urgent, query, protocol, rebuild) {
     const data = snapshot(), filtered = Boolean(query || protocol !== "all");
-    field("new-device-group").disabled = !data;
+    manageButton.disabled = !data;
+    if (draft?.mode === "manage" && draft.revision !== data?.revision) {
+      const restore = field("group-list").contains(document.activeElement);
+      const focus = renderManager();
+      if (restore) (focus || field("group-create")).focus();
+    }
     if (rebuild) panels.clear();
     if (!data?.groups.length) return;
     const buckets = new Map();
@@ -186,14 +247,16 @@ window.rmgDeviceGroups = function ({field, node, button, state, mutate, refresh,
       if (!buckets.has(id)) buckets.set(id, []);
       buckets.get(id).push(item);
     }
-    for (const group of [...data.groups, {id: "", name: "未分组"}]) {
+    for (const group of [...data.groups, ungrouped]) {
       const matches = buckets.get(group.id) || [];
       if (!matches.length && (!group.id || (filtered && !(protocol === "all" && query && group.name.toLowerCase().includes(query))))) continue;
-      const panel = rebuild ? buildPanel(group, list, filtered) : panels.get(group.id);
-      const alerts = matches.filter(urgent).length;
-      panel.counts.textContent = matches.length + " 个连接" + (alerts ? " · " + alerts + " 个需关注" : "");
+      const panel = rebuild ? buildPanel(group, list) : panels.get(group.id);
+      const alerts = matches.filter(urgent).length, count = matches.length + " 台";
+      if (panel.count.textContent !== count) panel.count.textContent = count;
+      const attention = alerts ? alerts + " 台需关注" : "";
+      if (panel.attention.textContent !== attention) panel.attention.textContent = attention;
+      panel.count.title = [count, attention].filter(Boolean).join(" · ");
     }
   }
-  return {member, groupName, fillOptions, close, reveal, layout, panels,
-    move: item => open("move", member(item.name), item)};
+  return {member, groupName, fillEditor, layout, panels, move: (item, trigger) => open("move", member(item.name), item, trigger)};
 };
