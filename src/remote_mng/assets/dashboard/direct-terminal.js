@@ -78,7 +78,6 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (uncertain) field("session-direct-feedback").textContent = "上次直接输入的回执待核实。请求编号：" + receipts.get(ctx.id);
     field("session-direct-query").disabled = field("session-direct-dismiss").disabled = querying?.id === ctx.id;
     field("session-direct-query").textContent = querying?.id === ctx.id ? "正在查询…" : "查询原输入";
-    field("session-direct-progress").hidden = uncertain || !pending(ctx.id);
     field("session-direct-loss").hidden = !discarded.has(ctx.id);
     if (discarded.has(ctx.id)) field("session-direct-loss-count").textContent = discarded.get(ctx.id) + " 字节输入未发送，已从暂存队列移除。";
     if (ctx.visible && ctx.id && mode === "direct" && !terminal) mount();
@@ -158,7 +157,10 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     terminal.onData(type);
     terminal.attachCustomKeyEventHandler(event => {
       if (event.key === "Escape" && event.shiftKey) {
-        if (event.type === "keydown") field("session-draft-mode").focus();
+        if (event.type === "keydown") {
+          const draftMode = field("session-draft-mode");
+          (draftMode.disabled ? field("session-direct-mode") : draftMode).focus();
+        }
         return false;
       }
       return !(event.key.toLowerCase() === "c" && (event.ctrlKey || event.metaKey) && terminal.hasSelection());

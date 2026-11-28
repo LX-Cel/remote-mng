@@ -136,16 +136,44 @@ async function main() {
     await paste("human-paste");
     await page.keyboard.press("Enter");
     await screen.getByText("RESULT human-paste", {exact: false}).waitFor();
+    await page.waitForFunction(() => !document.querySelector("#session-transcript-mode").disabled);
 
+    const shortcut = page.locator("#session-terminal-hint").getByText("Shift+Esc 将焦点移出终端", {exact: true});
+    await shortcut.waitFor();
+    const footerGeometry = () => viewport.evaluate(terminal => {
+      const bounds = terminal.getBoundingClientRect();
+      return ["#session-terminal-hint span", "#session-screen-reader", "#session-activity-panel"].map(selector => {
+        const element = document.querySelector(selector).getBoundingClientRect();
+        return [element.left - bounds.left, element.top - bounds.bottom, element.width, element.height];
+      });
+    });
+    const idleFooter = await footerGeometry();
+    let releaseReply;
+    const heldReply = new Promise(resolve => { releaseReply = resolve; });
     let droppedReply = false;
     await page.route("**/sessions/*/input", async route => {
       if (droppedReply) return route.continue();
       const response = await route.fetch();
       assert.equal(response.status(), 200);
+      await heldReply;
       droppedReply = true;
       await route.abort();
     });
-    await paste("human-receipt\r");
+    try {
+      await paste("human-receipt\r");
+      // The delivered bytes are visible while the browser is still waiting for its receipt.
+      await screen.getByText("RESULT human-receipt", {exact: false}).waitFor();
+      assert.equal(await shortcut.isVisible(), true);
+      assert.equal(await traceMode.isDisabled(), true);
+      assert.deepEqual(await footerGeometry(), idleFooter,
+        "Pending terminal input moved the shortcut, screen-reader toggle or activity panel");
+      await page.keyboard.press("Shift+Escape");
+      assert.ok(await viewport.evaluate(terminal => {
+        const focus = document.activeElement;
+        return focus instanceof HTMLElement && focus.id && !terminal.contains(focus);
+      }), "Shift+Esc should move focus out of xterm while input is pending");
+      assert.equal(await traceMode.isDisabled(), true);
+    } finally { releaseReply(); }
     await page.locator("#session-direct-query").click();
     await page.getByText("已核实，原输入已发送。", {exact: true}).waitFor();
     assert.ok(droppedReply);
@@ -214,7 +242,7 @@ async function main() {
     await replies.getByText("RESULT human-telnet", {exact: false}).waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixtureCspErrors), []);
     console.log("The watch view shows the Agent command before the first remote output, then its actual output below it. Raw terminal contents and sensitive input stay separate.");
-    console.log(`Shared terminal: SSH resize ${rowsBefore} → ${rowsAfter} rows acknowledged without moving focus, Telnet, Chinese IME, paste, original receipt recovery, alternate buffer, two live observers/controllers and same-session handoff. Loopback Tab to display: ${tabMs} ms.`);
+    console.log(`Shared terminal: stable shortcut and footer while input is pending, Shift+Esc focus escape, original receipt recovery, SSH resize ${rowsBefore} → ${rowsAfter} rows without moving focus, Telnet, Chinese IME, paste, alternate buffer, two live observers/controllers and same-session handoff. Loopback Tab to display: ${tabMs} ms.`);
   } catch (error) {
     await failure();
     throw error;
