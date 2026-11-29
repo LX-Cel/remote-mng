@@ -9,6 +9,7 @@ import time
 
 import regex
 
+from .credentials import resolve as resolve_credential, valid_reference
 from .errors import RemoteError
 
 
@@ -25,35 +26,6 @@ def enrich(error, stage, **kwargs):
     return error
 
 
-def validate_routes(cfg):
-    jump, proxy = cfg.get("jump"), cfg.get("proxy")
-    if jump and proxy:
-        raise ValueError("Configure the proxy on the jump endpoint when using a jump")
-    if (jump or proxy) and cfg.get("protocol", "ssh") != "ssh":
-        raise ValueError("Explicit jump/proxy routes require SSH; configure a separate SSH transfer endpoint for Telnet")
-    if jump:
-        if not isinstance(jump, dict) or any(jump.get(k) for k in ("jump", "transfer", "login_steps", "login_flow")):
-            raise ValueError("Only one standard SSH jump endpoint is supported")
-        from .config import Target
-        Target.model_validate({**jump, "protocol": "ssh"})
-    if proxy:
-        if not isinstance(proxy, dict) or set(proxy) - {"type", "host", "port", "username_env", "password_env", "username_ref", "password_ref"}:
-            raise ValueError("Invalid proxy fields")
-        if proxy.get("type") not in ("http", "socks5") or not isinstance(proxy.get("host"), str) or not proxy["host"]:
-            raise ValueError("Proxy requires type and host")
-        if not isinstance(proxy.get("port"), int) or not 1 <= proxy["port"] <= 65535:
-            raise ValueError("Proxy port must be in [1,65535]")
-        if bool(proxy.get("username_env") or proxy.get("username_ref")) != bool(proxy.get("password_env") or proxy.get("password_ref")):
-            raise ValueError("Proxy authentication requires both environment references")
-        for key in ("username_env", "password_env"):
-            if key in proxy and (not isinstance(proxy[key], str) or not regex.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", proxy[key])):
-                raise ValueError("Proxy credentials must be environment references")
-        from .credentials import valid_reference
-        for key in ("username", "password"):
-            if proxy.get(key + "_ref") and (not valid_reference(proxy[key + "_ref"]) or proxy.get(key + "_env")):
-                raise ValueError("Proxy temporary credentials require one valid reference")
-
-
 def validate_login(steps, flow):
     if len(steps) > 64:
         raise ValueError("At most 64 login steps are supported")
@@ -62,10 +34,8 @@ def validate_login(steps, flow):
             raise ValueError("Login step timeout must be in (0,300]")
         if "send_env" in step and (not isinstance(step["send_env"], str) or not regex.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", step["send_env"])):
             raise ValueError("Login credentials must use an environment variable name")
-        if "send_ref" in step:
-            from .credentials import valid_reference
-            if not valid_reference(step["send_ref"]):
-                raise ValueError("Invalid temporary login credential reference")
+        if "send_ref" in step and not valid_reference(step["send_ref"]):
+            raise ValueError("Invalid temporary login credential reference")
     if not flow:
         return
     if steps:
@@ -89,10 +59,8 @@ def validate_login(steps, flow):
         ids.add(name)
         if sum(key in node for key in ("send", "send_env", "send_ref")) > 1:
             raise ValueError("Choose one login input source")
-        if "send_ref" in node:
-            from .credentials import valid_reference
-            if not valid_reference(node["send_ref"]):
-                raise ValueError("Invalid temporary login credential reference")
+        if "send_ref" in node and not valid_reference(node["send_ref"]):
+            raise ValueError("Invalid temporary login credential reference")
         if "send_env" in node and (not isinstance(node["send_env"], str) or not regex.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", node["send_env"])):
             raise ValueError("Login credentials must use an environment variable name")
         if not 0 < float(node.get("timeout", 15)) <= 300:
@@ -150,9 +118,8 @@ async def proxy_socket(proxy, host, port, timeout):
                 raise RemoteError("proxy_unreachable", "Proxy TCP connection failed")
             user = password = None
             if proxy.get("username_env") or proxy.get("username_ref"):
-                from .transports import _secret
-                user = _secret(proxy, "username_env")
-                password = _secret(proxy, "password_env")
+                user = resolve_credential(proxy, "username_env")
+                password = resolve_credential(proxy, "password_env")
             if proxy["type"] == "http":
                 if any(c in host for c in "\r\n\0"):
                     raise RemoteError("invalid_target", "Invalid HTTP CONNECT target")

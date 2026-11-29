@@ -12,6 +12,7 @@ import pytest_asyncio
 import telnetlib3
 
 from remote_mng.config import Config, Target
+from remote_mng.credentials import CredentialVault
 from remote_mng.errors import RemoteError
 from remote_mng.redact import target_secrets, Redactor, TransferReceiptRedactor
 from remote_mng.transports import connect_ssh, open_terminal, run_command, transfer
@@ -170,14 +171,23 @@ async def test_proxy_auth_failure_is_credential_free(endpoints, monkeypatch):
 
 
 @pytest.mark.parametrize("kind", ["http", "socks5"])
-async def test_authenticated_proxy_success_keeps_target_identity(endpoints, monkeypatch, kind):
+@pytest.mark.parametrize("credential_source", ["environment", "memory"])
+async def test_authenticated_proxy_success_keeps_target_identity(endpoints, monkeypatch, tmp_path, kind, credential_source):
     (target, _), _ = endpoints
     credentials = ("test-proxy-user", "password-with-special-\\\"chars")
-    monkeypatch.setenv("RMG_PROXY_USER_TEST", credentials[0])
-    monkeypatch.setenv("RMG_PROXY_PASS_TEST", credentials[1])
-    async with proxy(kind, [], credentials=credentials) as route:
-        route.update(username_env="RMG_PROXY_USER_TEST", password_env="RMG_PROXY_PASS_TEST")
-        assert (await run_command({**target, "proxy": route}, "identify"))["stdout"] == "target"
+    with contextlib.ExitStack() as cleanup:
+        if credential_source == "memory":
+            vault = CredentialVault(tmp_path / "manager")
+            cleanup.callback(vault.clear)
+            auth = {field + "_ref": vault.set(field, secret)["reference"]
+                    for field, secret in zip(("username", "password"), credentials, strict=True)}
+        else:
+            monkeypatch.setenv("RMG_PROXY_USER_TEST", credentials[0])
+            monkeypatch.setenv("RMG_PROXY_PASS_TEST", credentials[1])
+            auth = {"username_env": "RMG_PROXY_USER_TEST", "password_env": "RMG_PROXY_PASS_TEST"}
+        async with proxy(kind, [], credentials=credentials) as route:
+            routed = Target.model_validate({**target, "proxy": {**route, **auth}}).model_dump(exclude_none=True)
+            assert (await run_command(routed, "identify"))["stdout"] == "target"
 
 
 @contextlib.asynccontextmanager
@@ -411,6 +421,9 @@ def test_route_validation_and_recursive_redaction(monkeypatch):
     assert Target.model_validate({"host": "menu", "login_flow": cfg["login_flow"]}).shell == "unknown"
     for bad in ({**cfg, "proxy": {"type": "http", "host": "p", "port": 80}},
                 {"host": "x", "jump": {"host": "j", "jump": {"host": "another"}}},
+                {"host": "x", "jump": {"host": "j", "port": 70000}},
+                {"host": "x", "jump": {"host": "j", "proxy": {
+                    "type": "http", "host": "p", "port": 80, "username_env": "TEST_RMG_SECRET"}}},
                 {"host": "x", "helper_max_log_bytes": 0}):
         with pytest.raises(ValueError):
             Target.model_validate(bad)

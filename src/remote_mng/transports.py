@@ -29,8 +29,9 @@ import asyncssh
 import telnetlib3
 import regex
 
+from .connection_routes import diagnostic, enrich, proxy_socket, validate_login
+from .credentials import resolve as resolve_credential
 from .errors import RemoteError
-from .connection_routes import diagnostic, enrich, proxy_socket
 
 
 COMMAND_OUTPUT_LIMIT = 16 * 1024 * 1024
@@ -139,11 +140,6 @@ def _output_limit() -> RemoteError:
         "output_limit", "Command output exceeded 16 MiB; use a durable job and read logs incrementally",
         {"outcome": "unknown", "limit_bytes": COMMAND_OUTPUT_LIMIT},
     )
-
-
-def _secret(target: dict[str, Any], name: str) -> str | None:
-    from .credentials import resolve
-    return resolve(target, name)
 
 
 def _error(exc: Exception, operation: str, *, unknown: bool = False, stage=None, route="target", trace=None) -> RemoteError:
@@ -270,7 +266,7 @@ async def connect_ssh(target: dict[str, Any], *, _route="target") -> asyncssh.SS
             raise enrich(RemoteError("credential_missing", "A referenced SSH private-key file is missing"), "credentials", route=_route, actions=["inspect_client_keys_path"])
     for source, dest in (("password_env", "password"), ("passphrase_env", "passphrase")):
         try:
-            value = _secret(target, source)
+            value = resolve_credential(target, source)
         except RemoteError as exc:
             raise enrich(exc, "credentials", route=_route, actions=["set_referenced_credential", "restart_daemon_after_reviewing_sessions"])
         if value is not None:
@@ -457,7 +453,6 @@ class Terminal:
 
 async def _login(terminal: Terminal, target: dict[str, Any]) -> None:
     """Observe bounded login rules; never replay a node on an observation timeout."""
-    from .connection_routes import validate_login
     flow = target.get("login_flow")
     steps = target.get("login_steps", [])
     try:
@@ -479,7 +474,7 @@ async def _login(terminal: Terminal, target: dict[str, Any]) -> None:
     for node in nodes.values():
         if node.get("send_env") or node.get("send_ref"):
             try:
-                secret = _secret(node, "send_env")
+                secret = resolve_credential(node, "send_env")
             except RemoteError as exc:
                 raise enrich(exc, "credentials", actions=["set_referenced_credential"])
             if secret and secret not in terminal._secrets:
@@ -504,7 +499,8 @@ async def _login(terminal: Terminal, target: dict[str, Any]) -> None:
                         transcript = (transcript + data)[-65536:]
                     trace.append({"stage": "login", "node": current, "state": "matched", "observed_at": time.time()})
                     if "send_env" in node or "send_ref" in node or "send" in node:
-                        value = _secret(node, "send_env") if ("send_env" in node or "send_ref" in node) else str(node["send"])
+                        value = (resolve_credential(node, "send_env")
+                                 if "send_env" in node or "send_ref" in node else str(node["send"]))
                         await terminal.write((value or "") + ("\r\n" if node.get("newline", True) else ""))
                         trace.append({"stage": "login", "node": current, "state": "input_sent", "observed_at": time.time()})
                     if node.get("finish") or edge is None:

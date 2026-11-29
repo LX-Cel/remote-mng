@@ -12,6 +12,8 @@ from typing import Literal
 from filelock import FileLock
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from .connection_routes import validate_login
+from .credentials import valid_reference
 from .errors import RemoteError
 
 
@@ -57,16 +59,14 @@ class Target(BaseModel):
         for reference in (self.password_env, self.passphrase_env):
             if reference is not None and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", reference):
                 raise ValueError("Credentials must use environment variable names")
-        from .credentials import valid_reference
         for field in ("password", "passphrase"):
             reference = getattr(self, field + "_ref")
             if reference is not None and not valid_reference(reference):
                 raise ValueError("Credentials require a valid memory or encrypted-vault reference")
             if reference and getattr(self, field + "_env"):
                 raise ValueError("Choose one credential source for each field")
-        from .connection_routes import validate_routes, validate_login
         try:
-            validate_routes(self.model_dump(exclude_none=True))
+            self._validate_routes()
             validate_login(self.login_steps, self.login_flow)
         except Exception as exc:
             raise ValueError("Invalid connection route or login flow") from exc
@@ -91,6 +91,39 @@ class Target(BaseModel):
             base["protocol"] = "ssh"
             Target.model_validate(base)
         return self
+
+    def _validate_routes(self):
+        jump, proxy = self.jump, self.proxy
+        if jump and proxy:
+            raise ValueError("Configure the proxy on the jump endpoint when using a jump")
+        if (jump or proxy) and self.protocol != "ssh":
+            raise ValueError(
+                "Explicit jump/proxy routes require SSH; configure a separate SSH transfer endpoint for Telnet"
+            )
+        if jump:
+            if any(jump.get(key) for key in ("jump", "transfer", "login_steps", "login_flow")):
+                raise ValueError("Only one standard SSH jump endpoint is supported")
+            Target.model_validate({**jump, "protocol": "ssh"})
+        if proxy:
+            if set(proxy) - {"type", "host", "port", "username_env", "password_env", "username_ref", "password_ref"}:
+                raise ValueError("Invalid proxy fields")
+            host = proxy.get("host")
+            if proxy.get("type") not in ("http", "socks5") or not isinstance(host, str) or not host:
+                raise ValueError("Proxy requires type and host")
+            if not isinstance(proxy.get("port"), int) or not 1 <= proxy["port"] <= 65535:
+                raise ValueError("Proxy port must be in [1,65535]")
+            has_username = bool(proxy.get("username_env") or proxy.get("username_ref"))
+            has_password = bool(proxy.get("password_env") or proxy.get("password_ref"))
+            if has_username != has_password:
+                raise ValueError("Proxy authentication requires both environment references")
+            for key in ("username_env", "password_env"):
+                name = proxy.get(key)
+                if key in proxy and (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)):
+                    raise ValueError("Proxy credentials must be environment references")
+            for key in ("username", "password"):
+                reference = proxy.get(key + "_ref")
+                if reference and (not valid_reference(reference) or proxy.get(key + "_env")):
+                    raise ValueError("Proxy temporary credentials require one valid reference")
 
 
 class ConsoleSettings(BaseModel):

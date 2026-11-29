@@ -1005,8 +1005,9 @@ async def test_real_connection_passwords_cross_http_as_input_only_and_authentica
     assert saved.status == 200, await saved.text()
     result = (await saved.json())["result"]
     assert result["password_updated"]
-    from remote_mng.transports import _secret, _transfer_target
-    assert _secret(_transfer_target(manager.config.target("nested")), "password_env") == secret
+    from remote_mng.credentials import resolve as resolve_credential
+    from remote_mng.transports import _transfer_target
+    assert resolve_credential(_transfer_target(manager.config.target("nested")), "password_env") == secret
     for value in body["connection_passwords"].values():
         assert value not in await preview.text()
         assert value not in await saved.text()

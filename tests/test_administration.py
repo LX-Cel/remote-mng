@@ -10,10 +10,10 @@ import pytest
 import pytest_asyncio
 
 from remote_mng.core import Manager
-from remote_mng.credentials import resolve_reference
+from remote_mng.credentials import resolve as resolve_credential, resolve_reference
 from remote_mng.errors import RemoteError
 from remote_mng.redact import Redactor, target_secrets
-from remote_mng.transports import _secret, open_terminal
+from remote_mng.transports import open_terminal
 from test_transports import TestSSHServer, ssh_target, telnet_target  # noqa: F401
 
 
@@ -83,7 +83,7 @@ async def test_memory_credentials_transport_redaction_export_and_restart(adminis
     credential = await admin.call("credential.set", {"name": "lab-password", "value": value})
     await mutate(admin, "target.create", name="lab", config={"host": "lab.invalid", "password_ref": credential["reference"]})
     target = admin.config.target("lab")
-    assert _secret(target, "password_env") == value
+    assert resolve_credential(target, "password_env") == value
     assert Redactor(target_secrets(target)).clean("echo: " + value) == "echo: [REDACTED]"
     assert (await admin.call("target.get", {"name": "lab"}))["authentication"]["state"] == "ready"
     exported = await admin.call("config.export")
