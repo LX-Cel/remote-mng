@@ -224,7 +224,10 @@
 [data-command-tone="failed"] { color: #aa292d; }
 [data-command-tone="unknown"] { color: #805018; }
 [data-command-tone="running"] { color: var(--blue); }
-#session-terminal .xterm { height: 100%; }
+#session-terminal-grid, #session-terminal .xterm { min-width: 0; height: 100%; }
+#session-terminal[data-grid="fixed"] { width: fit-content; max-width: 100%; height: auto; max-height: clamp(220px, 56vh, 660px); }
+#session-terminal[data-grid="fixed"] #session-terminal-grid { width: max-content; height: auto; }
+#session-terminal[data-grid="fixed"] .xterm { height: auto; }
 #session-terminal .xterm-rows > .rmg-command-target { background-color: #254665; }
 /* The bundled xterm paints and scrolls through its separate scrollable element. */
 #session-terminal .xterm > .xterm-viewport { visibility: hidden; }

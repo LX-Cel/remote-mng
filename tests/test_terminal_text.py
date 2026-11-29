@@ -293,3 +293,51 @@ assert(jumps.element.textContent.includes('!'));
 assert(jumps.element.textContent.split('\n').length <= 10000);
 assert(Date.now() - start < 3000, 'cursor projection must not stall on a log page');
 """)
+
+
+def test_shell_geometry_guard_accepts_split_text_color_titles_and_hyperlinks():
+    run_node(r"""
+const safe = '中文😀\ttext\r\r\n' +
+  '\x1b[38:2::42:100:200mcolored\x1b[m\x9b1;34mblue\x1b[0m' +
+  '\x1b[?2004hprompt\x1b[K\x1b[0K\x1b[?2004l\r\n' +
+  '\x1b]0;window title\x07\x1b]1;icon\x1b\\\x9d2;other title\x9c' +
+  '\x1b]8;id=one;https://example.invalid/file\x1b\\link\x1b]8;;\x07';
+for (let split = 0; split <= safe.length; split++) {
+  const guard = context.RmgTerminalText.createGeometryGuard();
+  assert.equal(guard.accept(safe.slice(0, split)), true, 'prefix at ' + split);
+  assert.equal(guard.accept(safe.slice(split)), true, 'suffix at ' + split);
+}
+const guard = context.RmgTerminalText.createGeometryGuard();
+for (const character of safe) assert.equal(guard.accept(character), true);
+""")
+
+
+def test_shell_geometry_guard_rejects_screen_controls_before_the_page_is_painted():
+    run_node(r"""
+const unsafe = [
+  '\x1b[A', '\x1b[20;5f', '\x1b[2J', '\x1b[1K', '\x1b[2K', '\x1b[1;24r',
+  '\x1b[?6h', '\x1b[?1049h', '\x1b[?47l', '\x9b?1047h', '\x1bc',
+  '\x1b7', '\x1b[20;32H', '\x1b]52;c;clipboard\x07', '\x1b]8;broken\x07',
+  '\x1b]2;malformed\x1b[J', '\x1bP$qm\x1b\\', '\rprogress rewrite',
+  '\b', '\x0b', '\x7f', '\x1b[' + '1'.repeat(257), '\x1b]0;' + 'x'.repeat(4097),
+];
+for (const action of unsafe) {
+  for (let split = 0; split <= action.length; split++) {
+    const guard = context.RmgTerminalText.createGeometryGuard();
+    const prefix = guard.accept('safe\r\n' + action.slice(0, split));
+    const suffix = guard.accept(action.slice(split) + '\r\nmore');
+    assert.equal(prefix && suffix, false, JSON.stringify(action.slice(0, 15)));
+    assert.equal(guard.accept('ordinary data'), false, 'fallback remains sticky');
+    guard.reset();
+    assert.equal(guard.accept('ordinary data\r\n'), true);
+  }
+}
+const guard = context.RmgTerminalText.createGeometryGuard();
+assert.equal(guard.accept('safe\r'), true);
+assert.equal(guard.accept('\n\x1b[?10'), true);
+assert.equal(guard.accept('49hfirst screen row'), false);
+guard.reset();
+assert.equal(guard.accept('\x1b['), true);
+guard.reset();
+assert.equal(guard.accept('2J as printed text'), true);
+""")

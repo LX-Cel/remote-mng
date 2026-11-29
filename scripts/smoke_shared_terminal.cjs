@@ -63,20 +63,22 @@ async function main() {
       const root = host.querySelector(".xterm");
       const scroller = root.querySelector(".xterm-scrollable-element");
       const bounds = scroller.getBoundingClientRect();
-      const bottom = root.getBoundingClientRect().bottom;
-      const gap = bottom - bounds.bottom;
+      const style = getComputedStyle(host);
+      const innerWidth = host.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const innerHeight = host.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
       return {
-        gap,
-        matchingBackground: getComputedStyle(host).backgroundColor === getComputedStyle(scroller).backgroundColor,
-        clearBelowScreen: document.elementFromPoint(bounds.left + 1, bounds.bottom + gap / 2) === root,
+        extraWidth: innerWidth - bounds.width,
+        extraHeight: innerHeight - bounds.height,
+        matchingBackground: style.backgroundColor === getComputedStyle(scroller).backgroundColor,
       };
     });
-    assert.ok(terminalSurface.gap > 0, "The Agent's PTY should remain shorter than this browser viewport");
-    assert.ok(terminalSurface.matchingBackground && terminalSurface.clearBelowScreen,
-      "The terminal background should fill the area below the PTY without an extra scrollable layer");
+    assert.ok(Math.abs(terminalSurface.extraWidth) <= 18 && Math.abs(terminalSurface.extraHeight) <= 2,
+      "A native-grid observer view should fit its PTY rows and columns with only padding and scrollbar space");
+    assert.ok(terminalSurface.matchingBackground, "The terminal should retain its original background");
     assert.equal(await findButton.isVisible(), true);
     assert.equal(await commandHistory.isVisible(), false);
     assert.equal(await keyboard.evaluate(field => document.activeElement === field), false);
+    const nativeGrid = await rmg("session", "get", id);
     const framed = await runFramed("native-framed", "framed-with-echo");
     assert.equal(framed.exit_code, 0);
     await screen.getByText("FRAMED REAL OUTPUT", {exact: true}).waitFor();
@@ -86,6 +88,12 @@ async function main() {
     assert.equal(visibleLines[inline + 1]?.trim(), "FRAMED REAL OUTPUT");
     assert.equal(visibleLines.filter(row => row.includes("native-framed")).length, 1);
     assert.ok(!visibleLines.some(row => /RMG:|command printf/.test(row)));
+    await page.waitForFunction(rows =>
+      document.querySelector("#session-terminal").dataset.grid === "fit" &&
+      document.querySelector(".xterm-rows").children.length > rows, nativeGrid.rows);
+    const observedGrid = await rmg("session", "get", id);
+    assert.equal(observedGrid.cols, nativeGrid.cols, "Viewer fitting must keep the remote columns");
+    assert.equal(observedGrid.rows, nativeGrid.rows, "Viewer fitting must keep the remote rows");
 
     await rmg("session", "step", id, "agent-before", "--request-id", "before-handoff",
       "--expect", "RESULT agent-before", "--timeout", "5", "--token", session.control_token);
@@ -93,6 +101,8 @@ async function main() {
     await rmg("session", "step", id, "screen", "--request-id", "watch-alternate-enter",
       "--expect", "FULL-SCREEN", "--timeout", "5", "--token", session.control_token);
     await screen.getByText("FULL-SCREEN", {exact: false}).waitFor();
+    assert.equal(await viewport.getAttribute("data-grid"), "fixed", "Fall back before painting the alternate screen");
+    assert.equal(await screen.locator(":scope > div").count(), nativeGrid.rows);
     assert.equal(await screen.getByText("RESULT agent-before", {exact: false}).count(), 0);
     await rmg("session", "step", id, "quit-screen", "--request-id", "watch-alternate-exit",
       "--expect", "NORMAL-SCREEN", "--timeout", "5", "--token", session.control_token);

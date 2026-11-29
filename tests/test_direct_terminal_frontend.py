@@ -18,7 +18,7 @@ const source = require('node:fs').readFileSync(SCRIPT_PATH,'utf8');
 const storage=new Map(), calls=[], screens=[], notices=[];
 const sessionStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
 class Field {
-  constructor(){this.handlers={};this.clientWidth=560;}
+  constructor(){this.handlers={};this.dataset={};this.clientWidth=560;this.clientHeight=410;}
   setAttribute(k,v){this[k]=v;}
   addEventListener(k,fn){this.handlers[k]=fn;}
   focus(){this.focused=true;}
@@ -27,23 +27,29 @@ class Field {
 class Terminal {
   constructor(options){
     this.options=options;this.textarea=new Field();screens.push(this);
+    this.cols=options.cols;this.rows=options.rows;this.writes=[];
     this.buffer={active:{type:'normal',baseY:0,viewportY:0,cursorY:23}};
     this.classes=new Set();
     this.element={querySelector:()=>({children:[{classList:{add:x=>this.classes.add(x),remove:x=>this.classes.delete(x)}}]})};
   }
   open(){} dispose(){} focus(){this.focused=true;} loadAddon(){} attachCustomKeyEventHandler(fn){this.handleKey=fn;}
   onData(fn){this.input=fn;} onScroll(fn){this.onScrollHandler=fn;} onRender(fn){this.onRenderHandler=fn;}
-  resize(cols,rows){this.cols=cols;this.rows=rows;}
+  resize(cols,rows){this.cols=cols;this.rows=rows;this.afterResize?.();}
+  reset(){this.output='';this.selection=false;this.buffer.active={type:'normal',baseY:0,viewportY:0,cursorY:0};}
   hasSelection(){return Boolean(this.selection);} clearSelection(){this.selection=false;}
   scrollToLine(row){this.buffer.active.viewportY=row;this.onScrollHandler(row);this.onRenderHandler();}
   scrollToBottom(){this.scrollToLine(this.buffer.active.baseY);}
   registerMarker(offset){
     const row=this.buffer.active;
-    assert(offset===0 || offset===-row.cursorY);
+    assert(Number.isInteger(offset));
     return this.anchor={line:row.baseY+row.cursorY+offset, prefix:this.output,
       onDispose(fn){this.removed=fn;},dispose(){this.isDisposed=true;this.removed?.();}};
   }
-  write(text,done){this.output=(this.output||'')+text;this.beforePaint?.();done();}
+  write(text,done){
+    this.writes.push({text,cols:this.cols,rows:this.rows});
+    this.output=(this.output||'')+text;this.beforePaint?.();done();
+  }
+  writeln(text){this.write(text+'\r\n',()=>{});}
 }
 let fitSize={cols:100,rows:32};
 const window={Terminal,FitAddon:{FitAddon:class{proposeDimensions(){return fitSize;}}},
@@ -54,7 +60,12 @@ let timerId=0,rid=0,adapter,fields;
 let ctx={id:'a',lease:100,visible:true,owns:true,protocol:'telnet',cols:80,rows:24};
 let response=async(path,params)=>({id:ctx.id,request_id:params.request_id,written:true});
 const field=id=>fields[id]||=(new Field());
-const realm={window,sessionStorage,TextEncoder,ResizeObserver:class{observe(){} disconnect(){}},
+const geometryOperation='\x1b[5;7H';
+const RmgTerminalText={createGeometryGuard(){
+  let safe=true;
+  return {accept(data){safe &&= !data.includes(geometryOperation);return safe;},reset(){safe=true;}};
+}};
+const realm={window,sessionStorage,TextEncoder,RmgTerminalText,ResizeObserver:class{observe(){} disconnect(){}},
  setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId;},clearTimeout:id=>timers.delete(id)};
 require('node:vm').runInNewContext(source,realm);
 function open() {
@@ -132,13 +143,29 @@ def test_resize_updates_remote_ssh_only_for_the_selected_writer_and_local_size_f
  ctx.protocol='ssh';ctx.owns=false;open();
  const term=screens.at(-1);
  tick(0);assert.equal(term.cols,80);assert.equal(calls.length,0);
- ctx.cols=120;ctx.rows=30;adapter.render();tick(0);assert.equal(term.cols,120);
+ ctx.cols=120;ctx.rows=30;adapter.render();tick(0);await flush();assert.equal(term.cols,120);
  ctx.owns=true;adapter.render();tick(0);assert.equal(term.cols,100);assert.equal(calls.length,0);
  tick(80);await flush();
  assert.equal(calls[0].path,'sessions/a/resize');assert.deepEqual({...calls[0].params},{cols:100,rows:32,expected_control_changed_at:100});
  adapter.scheduleFit();tick(0);tick(80);assert.equal(calls.length,1);
- ctx.protocol='telnet';adapter.scheduleFit();tick(0);tick(80);
+ ctx.protocol='telnet';adapter.scheduleFit();tick(0);tick(80);await flush();
  assert.equal(term.cols,120);assert.equal(term.rows,30);assert.equal(calls.length,1);
+})()
+""")
+
+
+def test_telnet_writer_uses_negotiated_grid_when_session_metadata_arrives():
+    run_node(r"""
+(async()=>{
+ open();tick(0);await flush();
+ const terminal=screens.at(-1);
+ assert.deepEqual([terminal.cols,terminal.rows],[80,24]);
+ ctx.cols=132;ctx.rows=40;adapter.render();
+ await adapter.write('远端画面\r\n',false);
+ assert.deepEqual([terminal.cols,terminal.rows],[132,40]);
+ assert.deepEqual(terminal.writes.at(-1),{text:'远端画面\r\n',cols:132,rows:40});
+ assert(!terminal.options.disableStdin);
+ assert.deepEqual(calls,[],'Telnet geometry is negotiated by transport at open');
 })()
 """)
 
@@ -272,7 +299,6 @@ def test_selection_keeps_terminal_in_place_and_follow_button_returns_to_latest()
 ''')
 
 
-
 def test_replacement_observation_waits_until_all_chunks_of_projected_page_are_written():
     run_node(r'''
 (async()=>{
@@ -289,3 +315,137 @@ def test_replacement_observation_waits_until_all_chunks_of_projected_page_are_wr
  assert(adapter.locateCommand('compile'));
 })()
 ''')
+
+
+def test_observer_fit_only_applies_to_confirmed_ssh_shell_and_never_changes_remote_pty():
+    run_node(r"""
+(async()=>{
+ ctx.protocol='ssh';ctx.owns=false;open();
+ const terminal=screens.at(-1);
+ tick(0);assert.deepEqual([terminal.cols,terminal.rows],[80,24],'unclassified observer retains PTY geometry');
+ ctx.fitObserver=true;adapter.render();await adapter.write('',false);
+ assert.deepEqual([terminal.cols,terminal.rows],[100,32]);
+ fitSize={cols:136,rows:38};adapter.scheduleFit();tick(0);tick(80);await flush();
+ assert.deepEqual([terminal.cols,terminal.rows],[136,38]);
+ assert(terminal.options.disableStdin);
+
+ ctx.id='profile';ctx.fitObserver=false;ctx.cols=72;ctx.rows=20;
+ adapter.reset(ctx.id);adapter.render();tick(0);await flush();
+ assert.deepEqual([screens.at(-1).cols,screens.at(-1).rows],[72,20],'application profiles retain their PTY grid');
+
+ ctx.id='telnet';ctx.protocol='telnet';ctx.fitObserver=true;
+ adapter.reset(ctx.id);adapter.render();tick(0);tick(80);await flush();
+ assert.deepEqual([screens.at(-1).cols,screens.at(-1).rows],[72,20],'Telnet uses negotiated geometry');
+ assert.deepEqual(calls,[],'all observer geometry is browser-local');
+})()
+""")
+
+
+def test_observer_fit_replays_from_opening_at_native_size_before_geometry_sensitive_output():
+    run_node(r"""
+(async()=>{
+ ctx.owns=false;ctx.protocol='ssh';ctx.fitObserver=true;open();tick(0);
+ const term=screens.at(-1), prefix='启动\r\nuser@host $ ', first='build.sh\r\n构建完成\r\n',
+   second='部署中\r\n', sensitive=geometryOperation+'原始画面\r\n';
+ await adapter.write(prefix+first,false,[{id:'build',index:prefix.length}]);
+ const fittedAnchor=term.anchor;
+ await adapter.write(second,false);
+ assert.deepEqual([term.cols,term.rows],[100,32]);assert(term.output.endsWith(second));
+
+ await adapter.write(sensitive,false);
+ assert.deepEqual([term.cols,term.rows],[80,24]);
+ assert.equal(term.output,prefix+first+second+sensitive);
+ assert(term.writes.filter(write=>write.text.includes(geometryOperation)).every(write=>write.cols===80&&write.rows===24));
+ assert(fittedAnchor.isDisposed);
+ assert(adapter.locateCommand('build'),'the original command remains locatable after replay');
+ assert.equal(term.anchor.prefix,prefix,'the command anchor was rebuilt at the original prompt');
+ fitSize={cols:142,rows:41};adapter.scheduleFit();tick(0);tick(80);await flush();
+ assert.deepEqual([term.cols,term.rows],[80,24],'geometry-sensitive sessions retain their PTY thereafter');
+ assert.deepEqual(calls,[]);
+})()
+""")
+
+
+def test_observer_fit_preserves_following_and_detached_scroll_position_through_replay():
+    run_node(r"""
+(async()=>{
+ ctx.owns=false;ctx.protocol='ssh';ctx.fitObserver=true;open();tick(0);
+ const term=screens.at(-1), active=()=>term.buffer.active;
+ const prefix='prompt $ ', output='script.sh\r\ncommand output\r\n';
+ await adapter.write('先前的输出\r\n',false);
+ active().baseY=18;active().viewportY=18;
+ term.beforePaint=()=>{active().baseY=13;active().viewportY=11;};
+ fitSize={cols:115,rows:30};adapter.scheduleFit();tick(0);await flush();
+ assert.equal(active().viewportY,13,'a follower remains at the live bottom');
+
+ Object.assign(active(),{baseY:0,viewportY:0,cursorY:1});
+ term.beforePaint=undefined;
+ await adapter.write(prefix+output,false,[{id:'reference',index:prefix.length}]);
+ assert.equal(term.anchor.line,1);
+ Object.assign(active(),{baseY:18,viewportY:4});
+ term.afterResize=()=>{active().cursorY=2;};
+ term.beforePaint=()=>{
+   if(term.output.endsWith(output))Object.assign(active(),{baseY:15,viewportY:14});
+ };
+ fitSize={cols:130,rows:28};adapter.scheduleFit();tick(0);await flush();
+ assert.equal(term.anchor.line,2);
+ assert.equal(active().viewportY,5,'a detached viewer remains three rows from the rebuilt command anchor');
+
+ Object.assign(active(),{baseY:17,viewportY:4});
+ term.beforePaint=()=>{
+   if(term.output.endsWith(output)){
+     Object.assign(active(),{baseY:16,viewportY:2});
+     term.anchor.dispose();
+   }
+ };
+ fitSize={cols:146,rows:34};adapter.scheduleFit();tick(0);tick(80);await flush();
+ assert.equal(active().viewportY,3,'after eviction the viewer remains detached near its prior distance from bottom');
+ assert(!adapter.locateCommand('reference'),'an evicted anchor cannot claim exact command location');
+ assert.deepEqual(calls,[]);
+})()
+""")
+
+
+def test_observer_fit_falls_back_on_log_gap_and_never_reuses_evicted_command_anchors():
+    run_node(r"""
+(async()=>{
+ ctx.owns=false;ctx.protocol='ssh';ctx.fitObserver=true;open();tick(0);
+ const term=screens.at(-1);
+ await adapter.write('prompt $ before-gap.sh\r\n',false,[{id:'old',index:9}]);
+ assert(adapter.locateCommand('old'));
+ await adapter.write('日志留存尾部\r\n',true);
+ assert.deepEqual([term.cols,term.rows],[80,24]);
+ assert(!term.output.includes('before-gap.sh'));
+ assert(term.output.includes('输出记录有缺口')&&term.output.includes('日志留存尾部'));
+ assert(!adapter.locateCommand('old'));
+ await adapter.write(geometryOperation+'留存画面',false);
+ assert(term.writes.filter(write=>write.text.includes(geometryOperation)).every(write=>write.cols===80&&write.rows===24));
+ assert.deepEqual(calls,[]);
+})()
+""")
+
+
+
+def test_observer_fit_repaints_cached_commands_on_viewport_change_and_bounds_opening_cache():
+    run_node(r"""
+(async()=>{
+ ctx.owns=false;ctx.protocol='ssh';ctx.fitObserver=true;open();tick(0);
+ const term=screens.at(-1), prefix='user@host $ ', first='compile.sh\r\nfirst command output\r\n';
+ await adapter.write(prefix+first,false,[{id:'compile',index:prefix.length}]);
+ const openingAnchor=term.anchor;
+ fitSize={cols:145,rows:41};adapter.scheduleFit();tick(0);await flush();
+ assert.deepEqual([term.cols,term.rows],[145,41]);
+ assert.equal(term.output,prefix+first,'viewport reflow does not duplicate the opening page');
+ assert(openingAnchor.isDisposed&&adapter.locateCommand('compile'));
+ assert(term.writes.some(write=>write.text===first&&write.cols===145&&write.rows===41));
+
+ const oversized='x'.repeat(513*1024);
+ await adapter.write(oversized,false);
+ assert.deepEqual([term.cols,term.rows],[80,24]);
+ assert.equal(term.output,prefix+first+oversized);
+ assert(term.writes.some(write=>write.text===oversized&&write.cols===80&&write.rows===24));
+ fitSize={cols:159,rows:43};adapter.scheduleFit();tick(0);tick(80);await flush();
+ assert.deepEqual([term.cols,term.rows],[80,24]);
+ assert.deepEqual(calls,[]);
+})()
+""")

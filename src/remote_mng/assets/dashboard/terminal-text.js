@@ -418,5 +418,73 @@
     function lineHasText() { return length(lines[row]) > 0; }
     return Object.freeze({write, reset, breakStream, continuation, lineHasText});
   }
-  globalThis.RmgTerminalText = Object.freeze({createView, createShellDisplay});
+  function createGeometryGuard() {
+    // A read-only viewport can reflow line-oriented output. Keep parser state
+    // across pages so a split screen operation causes fallback before xterm
+    // receives its final byte.
+    let state = "text", sequence = "", fixed = false;
+    function unsafe() { fixed = true; sequence = ""; return false; }
+    function finishOsc() {
+      if (!/^(?:[012];.*|8;[^;]*;.*)$/u.test(sequence)) return unsafe();
+      state = "text"; sequence = "";
+      return true;
+    }
+    function accept(data) {
+      if (fixed) return false;
+      for (const character of data) {
+        const code = character.codePointAt(0);
+        const printable = code >= 0x20 && !(code >= 0x7f && code <= 0x9f);
+        switch (state) {
+          case "text":
+            if (character === "\r") state = "cr";
+            else if (character === "\x1b") state = "escape";
+            else if (character === "\x9b") state = "csi";
+            else if (character === "\x9d") state = "osc";
+            else if (!printable && character !== "\n" && character !== "\t") return unsafe();
+            break;
+          case "cr":
+            if (character === "\n") state = "text";
+            else if (character !== "\r") return unsafe();
+            break;
+          case "escape":
+            if (character === "[") state = "csi";
+            else if (character === "]") state = "osc";
+            else return unsafe();
+            break;
+          case "csi":
+            if (code >= 0x40 && code <= 0x7e) {
+              const color = character === "m" && /^[0-9;:]*$/.test(sequence);
+              const paste = (character === "h" || character === "l") && sequence === "?2004";
+              // Bash readline can clear the blank suffix of an append-only
+              // row. Any operation that moves into existing text is rejected.
+              const clearSuffix = character === "K" && (sequence === "" || sequence === "0");
+              if (!color && !paste && !clearSuffix) return unsafe();
+              state = "text"; sequence = "";
+            } else {
+              if (!/[0-9;:?]/.test(character) || sequence.length >= MAX_PARAMETER_CHARS) return unsafe();
+              sequence += character;
+            }
+            break;
+          case "osc":
+            if (character === "\x1b") state = "oscEscape";
+            else if (character === "\x07" || character === "\x9c") {
+              if (!finishOsc()) return false;
+            } else {
+              if (!printable || sequence.length >= 4096) return unsafe();
+              sequence += character;
+            }
+            break;
+          case "oscEscape":
+            if (character !== "\\") return unsafe();
+            if (!finishOsc()) return false;
+            break;
+        }
+      }
+      return true;
+    }
+    function reset() { state = "text"; sequence = ""; fixed = false; }
+    return Object.freeze({accept, reset});
+  }
+
+  globalThis.RmgTerminalText = Object.freeze({createView, createShellDisplay, createGeometryGuard});
 })();

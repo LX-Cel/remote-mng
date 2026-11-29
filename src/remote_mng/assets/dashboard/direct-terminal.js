@@ -13,7 +13,10 @@ const rmgTerminalTheme = Object.freeze({
 // no terminal text, credentials or controller identity.
 window.rmgDirectTerminal = function ({field, api, identifier, context, feedback, confirm, refresh, stateChanged}) {
   let terminal, fit, observer, sessionId, authority, sending, sendTimer;
-  let fitFrame, resizeTimer, nextSize, acknowledgedSize;
+  let fitFrame, resizeTimer, nextSize, acknowledgedSize, viewerResizeTimer;
+  const replayLimit = 512 * 1024, pageLimit = 2048;
+  const geometryGuard = globalThis.RmgTerminalText?.createGeometryGuard?.();
+  let replayPages = [], replayChars = 0, nativeOnly = false, viewerFitted = false, remoteGrid;
   const resizesInFlight = new Map();
   let querying;
   let buffer = "", mode = "direct", focusPending = false;
@@ -113,22 +116,24 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       if (nextSize?.leaseKey === size.leaseKey && resizeTimer == null) syncSize();
     }
   }
-  function dimensions() {
-    const ctx = context();
+  function fitDimensions() {
     const host = field("session-terminal");
-    if (!terminal || !ctx.id) return;
-    // Telnet only negotiates its size on connection. Observers cannot resize
-    // a shared PTY under another controller's full-screen application.
+    const dim = !host.hidden && host.clientWidth && fit.proposeDimensions();
+    if (!dim || dim.cols < 2 || dim.rows < 1) return null;
+    return {cols: Math.min(1000, dim.cols), rows: Math.min(1000, dim.rows)};
+  }
+  function dimensions() {
+    const ctx = context(), instance = terminal;
+    if (!instance || !ctx.id || !ctx.visible) return;
     if (ctx.protocol !== "ssh" || control(ctx) == null) {
-      const cols = ctx.cols, rows = ctx.rows;
-      if (cols > 0 && rows > 0 && (cols !== terminal.cols || rows !== terminal.rows)) terminal.resize(cols, rows);
+      queueTerminalWork(instance, () => reconcileViewer(instance, context()));
       return;
     }
-    if (!ctx.visible || host.hidden || !host.clientWidth) return;
-    const dim = fit.proposeDimensions();
-    if (!dim || dim.cols < 2 || dim.rows < 1) return;
-    const cols = Math.min(1000, dim.cols), rows = Math.min(1000, dim.rows);
-    if (terminal.cols !== cols || terminal.rows !== rows) terminal.resize(cols, rows);
+    field("session-terminal").dataset.grid = "fit";
+    const dim = fitDimensions();
+    if (!dim) return;
+    const {cols, rows} = dim;
+    if (instance.cols !== cols || instance.rows !== rows) instance.resize(cols, rows);
     const key = [ctx.id, ctx.lease, cols, rows].join("/");
     const leaseKey = JSON.stringify([ctx.id, ctx.lease]);
     if (key !== nextSize?.key) {
@@ -143,6 +148,11 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   function scheduleFit() {
     if (!terminal || fitFrame != null) return;
     fitFrame = window.requestAnimationFrame(() => { fitFrame = null; dimensions(); });
+  }
+  function scheduleViewerResize() {
+    if (control() != null) { scheduleFit(); return; }
+    clearTimeout(viewerResizeTimer);
+    viewerResizeTimer = setTimeout(scheduleFit, 100);
   }
   function renderFollow(nextScroll) {
     const active = terminal?.buffer.active;
@@ -171,7 +181,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       scrollback: 4000, cursorBlink: true, screenReaderMode: Boolean(field("session-screen-reader").checked), disableStdin: true, logLevel: "off",
       linkHandler: {activate() {}, allowNonHttpProtocols: false}, theme: rmgTerminalTheme});
     fit = new window.FitAddon.FitAddon(); terminal.loadAddon(fit);
-    terminal.open(host);
+    terminal.open(field("session-terminal-grid"));
     terminal.textarea.setAttribute("aria-label", "交互终端，Shift+Esc 移出焦点");
     terminal.onData(type);
     terminal.onScroll(renderFollow);
@@ -183,7 +193,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       }
       return !(event.key.toLowerCase() === "c" && (event.ctrlKey || event.metaKey) && terminal.hasSelection());
     });
-    observer = new ResizeObserver(scheduleFit);
+    observer = new ResizeObserver(scheduleViewerResize);
     observer.observe(host); scheduleFit();
   }
   function type(data) {
@@ -328,8 +338,10 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   }
   function reset(id, draft = false) {
     discardUnsent(); resetSizing(); sending = null; authority = null; sessionId = id;
-    observer?.disconnect();
+    observer?.disconnect(); clearTimeout(viewerResizeTimer);
     clearCommandMarkers();
+    geometryGuard?.reset();
+    replayPages = []; replayChars = 0; nativeOnly = viewerFitted = false; remoteGrid = null;
     const instance = terminal;
     terminal = null; fit = null; terminalWrites = Promise.resolve();
     instance?.dispose();
@@ -337,13 +349,12 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     temporaryMode = draft ? "draft" : null; mode = temporaryMode || "direct";
     focusPending = false; renderFollow();
   }
-  async function paintPage(instance, data, gap, anchors) {
-    if (terminal !== instance) return;
-    if (control() == null) dimensions();
-    if (gap) {
-      clearCommandMarkers();
-      instance.reset(); instance.writeln("\r\n[输出记录有缺口，后续屏幕可能不完整]");
-    }
+  function queueTerminalWork(instance, operation) {
+    const written = terminalWrites.then(() => terminal === instance && operation());
+    terminalWrites = written.catch(() => {});
+    return written;
+  }
+  async function paintOutput(instance, data, anchors) {
     let from = 0;
     for (const {id, index} of anchors) {
       if (index < from || index >= data.length) continue;
@@ -355,6 +366,71 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (from < data.length) await writeChunk(instance, data.slice(from));
     else renderFollow();
   }
+  function bookmark(instance) {
+    const active = instance.buffer.active;
+    if (active.type !== "normal" || active.viewportY === active.baseY) return null;
+    let nearest = null;
+    for (const [id, marker] of commandMarkers) {
+      const distance = active.viewportY - marker.line;
+      if (!marker.isDisposed && distance >= 0 && (!nearest || distance < nearest.distance)) nearest = {id, distance};
+    }
+    return {nearest, fromBottom: active.baseY - active.viewportY};
+  }
+  async function rebuildViewer(instance, cols, rows) {
+    const view = bookmark(instance);
+    const pages = replayPages;
+    clearCommandMarkers();
+    instance.reset();
+    instance.resize(cols, rows);
+    for (const page of pages) {
+      if (instance !== terminal) return;
+      await paintOutput(instance, page.data, page.anchors);
+    }
+    if (instance !== terminal) return;
+    if (view) {
+      const marker = commandMarkers.get(view.nearest?.id);
+      const row = marker ? marker.line + view.nearest.distance : instance.buffer.active.baseY - view.fromBottom;
+      instance.scrollToLine(Math.max(0, row));
+    } else instance.scrollToBottom();
+    renderFollow();
+  }
+  function forgetReplay() { replayPages = []; replayChars = 0; }
+  async function reconcileViewer(instance, ctx) {
+    if (terminal !== instance || (ctx.protocol === "ssh" && control(ctx) != null)) return;
+    const layout = !ctx.owns && ctx.protocol === "ssh" && ctx.fitObserver && !nativeOnly && geometryGuard ? "fit" : "fixed";
+    field("session-terminal").dataset.grid = layout;
+    const fitLocal = layout === "fit";
+    const size = fitLocal ? fitDimensions() : {cols: ctx.cols, rows: ctx.rows};
+    if (!size || size.cols < 1 || size.rows < 1) return;
+    const {cols, rows} = size;
+    const changed = cols !== instance.cols || rows !== instance.rows;
+    if (changed && replayPages.length && (fitLocal || viewerFitted)) await rebuildViewer(instance, cols, rows);
+    else if (changed) instance.resize(cols, rows);
+    if (terminal !== instance) return;
+    viewerFitted = fitLocal;
+    if (nativeOnly && !viewerFitted) forgetReplay();
+  }
+  async function paintPage(instance, data, gap, anchors) {
+    const ctx = context();
+    const observedGrid = ctx.cols + "/" + ctx.rows;
+    if (gap) {
+      nativeOnly = true; viewerFitted = false;
+      clearCommandMarkers(); forgetReplay();
+      instance.reset(); instance.writeln("\r\n[输出记录有缺口，后续屏幕可能不完整]");
+    }
+    if (ctx.owns || ctx.protocol !== "ssh" || remoteGrid && remoteGrid !== observedGrid) nativeOnly = true;
+    remoteGrid = observedGrid;
+    if (!nativeOnly && (replayChars + data.length > replayLimit || replayPages.length >= pageLimit ||
+        !geometryGuard?.accept(data))) nativeOnly = true;
+    if (ctx.protocol !== "ssh" || control(ctx) == null) await reconcileViewer(instance, ctx);
+    else if (nativeOnly) forgetReplay();
+    if (terminal !== instance) return;
+    await paintOutput(instance, data, anchors);
+    if (terminal === instance && !nativeOnly && data) {
+      replayPages.push({data, anchors});
+      replayChars += data.length;
+    }
+  }
   return {render, reset, scheduleFit, discardUnsent, pending, focus, locateCommand, mode: () => mode,
     takeControl(shouldFocus = true) { if (shouldFocus) focus(); scheduleFit(); },
     write(data, gap, anchors = []) {
@@ -363,8 +439,6 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       if (!instance) return;
       // A replacement observation may arrive while xterm is writing the
       // prefix of a command. Queue the whole page, including its anchors.
-      const written = terminalWrites.then(() => paintPage(instance, data, gap, anchors));
-      terminalWrites = written.catch(() => {});
-      return written;
+      return queueTerminalWork(instance, () => paintPage(instance, data, gap, anchors));
     }};
 };

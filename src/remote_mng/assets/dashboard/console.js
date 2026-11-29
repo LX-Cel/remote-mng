@@ -2740,6 +2740,8 @@
       return {id: activeSession, owns: ownsSession(), visible: currentView === "sessions" && !document.hidden && dashboard.hasToken(),
         lease: sessionRecord?.control_changed_at, protocol: sessionRecord?.protocol || config?.protocol,
         cols: sessionRecord?.cols || config?.cols || 80, rows: sessionRecord?.rows || config?.rows || 24,
+        fitObserver: sessionRecord?.shell?.protocol === "posix-framed-v1" &&
+          !sessionRecord.command && !Object.keys(sessionRecord.profile || {}).length,
         draftPending: pendingInputs.has(activeSession),
         blocked: sessionBusy || pendingInputs.has(activeSession) || Boolean(pendingPreparation(activeSession))};
     }});
