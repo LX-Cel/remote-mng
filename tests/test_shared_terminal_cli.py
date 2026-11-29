@@ -1,10 +1,11 @@
 import asyncio
+import json
 import re
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
-from remote_mng.cli import build_parser, dispatch
+from remote_mng.cli import build_parser, dispatch, main
 from remote_mng.core import Manager
 from remote_mng.errors import RemoteError
 from remote_mng.session_identity import caller_scope
@@ -163,3 +164,83 @@ async def test_task_tracks_shared_command_without_saving_control_token(workbench
     assert step["resource"]["operation_id"] == result["id"]
     assert "control_token" not in step["result"]
     assert len(connections[0].writes) == 2
+
+
+async def test_wait_return_wakes_on_explicit_release_without_terminal_input(workbench):
+    manager, cli, connections = workbench
+    opened = await cli("shared", "board")
+    id = opened["id"]
+    human = await manager.session_claim(id, controller="developer:shared-console-one", force=True)
+    ready = asyncio.create_task(cli("wait-return", id, "--wait-timeout", "1"))
+    await asyncio.sleep(0)
+    assert not ready.done()
+    assert not connections[0].writes
+    assert (await cli("wait-return", id, "--wait-timeout", "0"))["state"] == "waiting"
+    await manager.session_release(id, human["control_token"])
+    receipt = await ready
+    assert receipt["session_id"] == id
+    assert receipt["state"] == "ready"
+    assert receipt["handoff"]["returned_at"] is not None
+    assert not connections[0].writes
+    result = await cli("run", "board", "pwd", "--request-id", "after-browser-release", "--session", id)
+    assert result["session_id"] == id and result["state"] == "succeeded"
+
+
+@pytest.fixture
+def fake_client(monkeypatch):
+    rpc = AsyncMock()
+
+    class Client:
+        def __init__(self, home, *, autostart):
+            self.caller = None
+
+        call = rpc
+
+    monkeypatch.setattr("remote_mng.cli.Client", Client)
+    return rpc
+
+
+async def test_handoff_polling_is_bounded_and_never_switches_session(fake_client):
+    polling = {"session_id": "mine", "state": "waiting"}
+    ready = {"session_id": "mine", "state": "ready"}
+    fake_client.side_effect = [polling, ready]
+    args = build_parser().parse_args(["session", "wait-return", "mine", "--wait-timeout", "30"])
+    assert await dispatch(args) == ready
+    assert fake_client.await_args_list == [call("session.shared.wait-return", {"id": "mine", "wait": 20})] * 2
+
+
+def test_handoff_wait_timeout_preserves_human_hold(fake_client, capsys):
+    async def wait(method, params):
+        assert method == "session.shared.wait-return" and params["id"] == "mine"
+        await asyncio.sleep(params["wait"])
+        return {"session_id": "mine", "state": "waiting"}
+
+    fake_client.side_effect = wait
+    assert main(["--json", "session", "wait-return", "mine", "--wait-timeout", "0.025"]) == 124
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["state"] == "waiting" and receipt["wait_timed_out"] is True
+
+
+async def test_interrupted_run_returns_original_receipt_with_handoff_without_replay(fake_client):
+    original = {"id": "command-one", "session_id": "mine", "state": "unknown", "reason": "interrupted"}
+    handoff = {"session_id": "mine", "state": "ready", "handoff": {"state": "returned", "returned_at": 7.0}}
+    fake_client.side_effect = [original, handoff]
+    args = build_parser().parse_args(["session", "run", "board", "pwd", "--request-id", "cmd-one",
+                                    "--session", "mine", "--handoff-wait", "30"])
+    assert await dispatch(args) == {**original, "handoff_wait": handoff}
+    assert [item.args[0] for item in fake_client.await_args_list] == ["session.shared.run", "session.shared.wait-return"]
+    assert fake_client.await_args_list[-1] == call("session.shared.wait-return", {"id": "mine", "wait": 20})
+
+
+async def test_not_sent_run_waits_and_retains_error_without_dispatching_again(fake_client):
+    blocked = RemoteError("developer_control", "The developer holds this terminal",
+                          {"session_id": "mine", "business_input": "not_sent"})
+    handoff = {"session_id": "mine", "state": "ready", "handoff": {"state": "returned", "returned_at": 7.0}}
+    fake_client.side_effect = [blocked, handoff]
+    args = build_parser().parse_args(["session", "run", "board", "pwd", "--request-id", "cmd-one",
+                                    "--session", "mine", "--handoff-wait", "30"])
+    with pytest.raises(RemoteError) as exc:
+        await dispatch(args)
+    assert exc.value.code == blocked.code
+    assert exc.value.details == {**blocked.details, "handoff_wait": handoff}
+    assert [item.args[0] for item in fake_client.await_args_list] == ["session.shared.run", "session.shared.wait-return"]

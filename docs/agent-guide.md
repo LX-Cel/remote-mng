@@ -97,7 +97,7 @@ rmg --json session run DEVICE 'pwd; uname -s' --request-id inspect-001
 rmg --json session run-get DEVICE inspect-001
 ```
 
-同一逻辑操作保留原请求号。命令运行中、连接异常或结果待核实时，先用 `run-get` 查原记录。人接管后保持观察，等归还再提交新的输入。明确要求独立非交互执行，或已有工作流指定独立命令步骤时，使用 `exec`。
+同一逻辑操作保留原请求号。命令运行中、连接异常或结果待核实时，先用 `run-get` 查原记录。人接管后用 `session wait-return SESSION_ID` 在当前任务中等候归还。归还后观察原终端新增输出，再推进下一步骤。明确要求独立非交互执行，或已有工作流指定独立命令步骤时，使用 `exec`。
 
 ### 按会话编号观察
 

@@ -20,11 +20,13 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --help
 用 `target list` 确认设备后，普通远程 Shell 命令直接用 `session run`。在同一个管理器里，控制台会显示这条命令和实际回显，开发者可以中断并接管同一条连接。多条命令沿用设备名称和对话来源，每条命令使用新的稳定请求编号。
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session run TARGET 'pwd' --request-id REQUEST_ID
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session run TARGET 'pwd' --request-id REQUEST_ID --handoff-wait 60
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session run-get TARGET REQUEST_ID
 ```
 
-工具会复用同一设备的共享会话。Claude Code 提供对话编号时自动识别。宿主缺少编号时，在当前对话内为每次调用传入同一个 `--client-id`。同一任务显式选择了 `--home` 时，CLI 与控制台沿用这个管理器。人接管或多条会话无法确定时，读取原连接并按回执处理。设备归还后，用同一设备继续。[共享 Shell 与接管](references/shell.md)
+工具会复用同一设备的共享会话。Claude Code 提供对话编号时自动识别。宿主缺少编号时，在当前对话内为每次调用传入同一个 `--client-id`。同一任务显式选择了 `--home` 时，CLI 与控制台沿用这个管理器。用户人工接管时，在当前执行中等待原终端归还。只有控制台的显式归还、原连接状态和回执决定能否继续。[共享 Shell 与接管](references/shell.md)
+
+运行中的任务遇到人工接管时，使用 `session wait-return SESSION_ID --wait-timeout 60` 留在本轮等待，直到同一会话返回 `ready`。超时回执为 `waiting` 时重复只读等待。用户点「归还给 Claude」就完成交接，无需输入验证命令或发聊天消息。交接后读取原会话新增输出，再继续本次任务的下一步。已送达或结果未知的命令按原请求编号核实。
 
 先判断本轮是新工作、续办还是查询，再选入口：
 
@@ -84,5 +86,5 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session run-get TARGET REQUEST_ID
 8. 用户想看状态时可调用 `ui` 打开本地网页。访问 URL 含本地访问密钥，不放入项目文件、公开日志或总结。普通终端仍不支持网络断开后恢复原前台。
 9. 失败时读取 `error.details.diagnostic`：`stage`、`business_input`、`evidence`、`recovery_actions`。认证失败只报告并修复引用，不循环尝试同一凭据；`credential_locked` 引导控制台一次解锁，密码更新走设备卡片，不在对话索取密码或反复重启管理器。`not_sent` 可确定此次业务未派发；`sent/unknown` 先查询原记录。修复配置使用 snapshot + patch 预览和 revision 校验，不根据终端内容猜目标身份或关闭主机校验。
 10. `helper health` 检查存储。日志 `gap/log_incomplete/logs_deleted` 说明证据缺失，不代表业务失败或成功。清理需明确选定已结束作业，先 preview 后按 plan_id apply，保留 ID 去重；不要因空间不足擅自删除其他文件。
-11. 遇到 `developer_control/control_expired/developer_hold`，使用返回的会话 ID 调用 `session observe` 并等待网页归还。共享 Shell 用 `session run-get` 核实原命令，应用前台用 `session step-observe`。核对新增输出后在原连接继续。未知结果保留原编号，禁止改用 `exec` 或新会话重发。[持续交互与控制权](references/interactive.md)
+11. 共享 Shell 遇到人工接管或中断时，用原会话的 `session wait-return` 在本轮等待归还，用 `session run-get` 核实原命令。先核对新增输出和前台，再继续原连接。应用前台按 `session observe` 和 `session step-observe` 核实。未知结果保留原编号，禁止改用 `exec` 或新会话重发。[持续交互与控制权](references/interactive.md)
 12. 测试 `needs_attention/unknown` 不能视为已结束。先查原任务与证据；不绕过资源占用，不自动解除占用，不通过普通 session/exec、其他别名或另一套 daemon 重发 TI。`pass/fail` 必须来自配置规则的本次完成证据；人工备注和 `resolve` 不制造通过结论。Agent 退出不停止后台采集，但 daemon、电脑或连接停止后，只能保留已有证据；免 helper 不保证补回断线期间的输出。

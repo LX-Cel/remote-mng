@@ -75,6 +75,8 @@ class Session:
         self.last_activity_at = time.time()
         self.control_expires_at = None
         self.developer_hold = False
+        self.handoff = {"state": "idle", "returned_at": None, "acknowledged_at": None}
+        self.handoff_waiters = 0
         self.cleanup_stats = {"observers": 0, "console_leases": 0, "console_requests": 0}
         self.runtime_released = False
 
@@ -169,6 +171,8 @@ class Manager:
         # particular it must neither block an update nor prolong shutdown.
         if method == "session.observe":
             return await call_handler(method, self.session_observe, params or {})
+        if method == "session.shared.wait-return":
+            return await call_handler(method, self.shared_terminal.wait_return, params or {})
         if self.maintenance:
             from .update_shutdown import READ_METHODS
             reading_groups = method == "console.call" and isinstance(params, dict) and params.get("action") == "device_group.list"
@@ -564,6 +568,8 @@ class Manager:
             session.output_end = self.store.append(id, session.redactor.feed(initial))
         session.pump = self.launch(self.pump_session(session))
         result = {**self.store.get(id), "control_token": session.token, "cursor": self.store.size(id)}
+        if shared:
+            result["handoff"] = self.shared_terminal.handoff(session)
         try:
             if spec.get("enter"):
                 sent = await self._write_session_input(id, spec["enter"], session.token, newline=True)
@@ -735,6 +741,8 @@ class Manager:
                 self._record_control(session, "expired")
                 record = self.store.get(record["id"])
             record["last_activity_at"] = session.last_activity_at
+            if record.get("shared") and record["state"] == "open":
+                record["handoff"] = self.shared_terminal.handoff(session)
         else:
             record.update(controller=None, controller_source=None, control_state="unavailable", control_expires_at=None)
         return {**record, "controlled": bool(session and session.token),
@@ -1113,12 +1121,14 @@ class Manager:
         previous = self.store.get(session.id).get("control_changed_at")
         if action or released or previous is None:
             changed["control_changed_at"] = next_control_change(previous)
-        self.store.update(session.id, controller=session.controller,
+        record = self.store.update(session.id, controller=session.controller,
                           controller_source=session.controller_source if session.controller else None,
                           control_state="owned" if session.token else
                           "developer_hold" if session.developer_hold else "unclaimed",
                           control_expires_at=session.control_expires_at,
                           profile=session.redactor.structured(session.profile), **changed)
+        if record.get("shared") and (action == "claim" or previous is None):
+            self.shared_terminal.claimed(session)
         if action:
             self._control_event(session, action)
         elif previous is None:
@@ -1255,15 +1265,21 @@ class Manager:
             raise RemoteError("session_disconnected", "No live session")
         async with session.lock:
             session.authorize(control_token)
+            by_developer = (session.controller or "").startswith("developer:")
             self._control_event(session, "release" if resume else "abandon")
             session.token = None
             session.controller = None
             session.control_expires_at = None
             session.developer_hold = not resume
             self._record_control(session, released=True)
-            changed_at = self.store.get(id)["control_changed_at"]
-        return {"id": id, "released": True, "control_state": "unclaimed" if resume else "developer_hold",
-                "control_changed_at": changed_at}
+            record = self.store.get(id)
+            changed_at = record["control_changed_at"]
+            result = {"id": id, "released": True, "control_state": "unclaimed" if resume else "developer_hold",
+                      "control_changed_at": changed_at}
+            if record.get("shared"):
+                self.shared_terminal.released(session, by_developer, resume, changed_at)
+                result["handoff"] = self.shared_terminal.handoff(session)
+        return result
 
     async def session_close(self, id, control_token):
         session = self.sessions.get(id)

@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import time
 from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from .errors import RemoteError
@@ -30,6 +31,95 @@ class SharedTerminal:
         if lock is None:
             lock = self.locks[target] = asyncio.Lock()
         return lock
+
+    @staticmethod
+    def handoff(session):
+        return {**session.handoff, "waiting": bool(session.handoff_waiters)}
+
+    def claimed(self, session):
+        if session.developer_hold:
+            session.handoff = {"state": "held", "returned_at": None, "acknowledged_at": None}
+        elif (session.handoff["state"] == "returned" and session.controller_source.get("kind") == "agent"
+              and self.owners.get(session) == session.controller_source.get("id")):
+            session.handoff["state"] = "resumed"
+
+    def released(self, session, by_developer, resume, changed_at):
+        if not resume:
+            phase = "held"
+        elif by_developer and self.owners.get(session):
+            phase = "returned"
+        else:
+            phase = "idle"
+        session.handoff = {"state": phase, "returned_at": changed_at if phase == "returned" else None,
+                           "acknowledged_at": None}
+
+    def _wait_status(self, record, session, actor):
+        manager = self.manager
+        if self.owners.get(session) != actor:
+            raise RemoteError("shared_session_busy", "Wait in the Agent conversation that owns this terminal",
+                              {"session_id": record["id"], "business_input": "not_sent"})
+        if manager.maintenance or manager.closing:
+            return "unavailable"
+        if record["state"] != "open" or manager.sessions.get(record["id"]) is not session:
+            return "disconnected"
+        if session.developer_hold or (session.controller or "").startswith("developer:"):
+            return "waiting"
+        if session.token and session.controller_source.get("id") != actor:
+            raise RemoteError("shared_session_busy", "Another controller owns the original terminal",
+                              {"session_id": record["id"], "business_input": "not_sent"})
+        self._select(record["target"], record["id"], manager.target_check_binding(record["target"]))
+        return "ready"
+
+    async def wait_return(self, id, wait=20):
+        """Wait for control availability on the caller's exact terminal without sending input."""
+        if type(wait) not in (int, float) or not 0 <= wait <= 20:
+            raise RemoteError("invalid_timeout", "Handoff wait must be 0..20 seconds")
+        actor = self.actor()
+        manager = self.manager
+        record = manager.session_get(id)
+        if record.get("shared") is not True:
+            raise RemoteError("invalid_shared_session", "Choose the existing shared terminal",
+                              {"session_id": id, "business_input": "not_sent"})
+        session = manager.sessions.get(id)
+        if session is None:
+            return self._wait_result(record, "disconnected")
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + wait
+        registered = False
+        try:
+            while True:
+                state = self._wait_status(record, session, actor)
+                remaining = deadline - loop.time()
+                if state != "waiting" or remaining <= 0:
+                    break
+                if not registered:
+                    registered = True
+                    session.handoff_waiters += 1
+                    if session.handoff_waiters == 1:
+                        session.changed.set()
+                if session.control_expires_at is not None:
+                    remaining = min(remaining, max(0, session.control_expires_at - time.time()))
+                session.changed.clear()
+                try:
+                    async with asyncio.timeout(remaining):
+                        await session.changed.wait()
+                except TimeoutError:
+                    pass
+                record = manager.session_get(id)
+        finally:
+            if registered:
+                session.handoff_waiters -= 1
+                if not session.handoff_waiters:
+                    session.changed.set()
+        if state == "ready" and session.handoff["state"] == "returned" and session.handoff["acknowledged_at"] is None:
+            session.handoff["acknowledged_at"] = max(time.time(), session.handoff["returned_at"])
+            session.changed.set()
+        return self._wait_result(record, state, self.handoff(session))
+
+    @staticmethod
+    def _wait_result(record, state, handoff=None):
+        return {"session_id": record["id"], "target": record["target"], "state": state,
+                "control_changed_at": record.get("control_changed_at"), "handoff": handoff}
 
     async def ensure(self, target, session_id=None):
         actor = self.actor()

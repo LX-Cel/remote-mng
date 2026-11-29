@@ -2708,6 +2708,27 @@
   const agentActor = actor => ["agent", "cli"].includes(actor?.kind);
   const sharedSession = record => Boolean(record?.shared === true || [record?.created_by, record?.controller_source].some(agentActor));
   const interruptsOnClaim = record => Boolean(agentActor(record?.controller_source) && record?.controller && record?.shell?.active_operation);
+
+  function sessionControlLabel(record, owns) {
+    if (record?.state !== "open") return "";
+    if (owns) return record.handoff?.waiting ? "你正在操作 · Claude 等待归还" : "你正在操作";
+    if (record.control_state === "developer_hold") return "等待人工归还";
+    if (record.controller) {
+      const source = record.controller_source;
+      if (!agentActor(source)) return "其他页面正在操作";
+      const name = source.name || (source.kind === "agent" ? "Claude" : sourceLabel(source));
+      if (interruptsOnClaim(record)) return name + " 正在执行命令";
+      return name + (record.handoff?.state === "resumed" ? " 已接回" : " 持有终端");
+    }
+    const handoff = record.handoff;
+    if (handoff?.state === "returned") {
+      const now = Date.now() / 1000;
+      const justReturned = Number.isFinite(handoff.returned_at) && now < handoff.returned_at + 8;
+      const justAcknowledged = Number.isFinite(handoff.acknowledged_at) && now < handoff.acknowledged_at + 30;
+      return handoff.waiting || justReturned || justAcknowledged ? "已归还 · 等待 Claude 接回" : "已归还 · 回原 Claude 对话继续";
+    }
+    return "仅观察";
+  }
   const sessionTranscript = window.rmgSessionTranscript?.create($("session-transcript"), {formatCommand: agentCommand});
   let observedAgentCommand = false;
   const directTerminal = window.rmgDirectTerminal?.({field: $, api: sessionApi, identifier, confirm: confirmAction,
@@ -2928,8 +2949,8 @@
     showSessionSelection();
     $("session-title").textContent = record?.target || "共享终端";
     $("session-status").textContent = record ? sessionStatus(record) : activeSession ? "正在读取会话…" : "";
-    $("session-owner").textContent = !open ? "" : owns ? "由此页面控制" : record.control_state === "developer_hold" ? "等待人工归还" :
-      record.controller ? (record.controller_source?.name || (record.controller_source?.kind === "agent" ? "Claude" : sourceLabel(record.controller_source))) + " 控制" : "仅观察";
+    const controlLabel = sessionControlLabel(record, owns);
+    if ($("session-owner").textContent !== controlLabel) $("session-owner").textContent = controlLabel;
     $("session-source").textContent = record ? `创建者 ${sourceLabel(record.created_by)} · ${timestamp(record.created_at)} · ${record.id}` : "";
     const disconnected = disconnectLabel(record);
     $("session-disconnect").textContent = disconnected ? `${disconnected} · ${timestamp(record.disconnect?.at || record.finished_at || record.updated_at)}${record.disconnect?.update_id ? " · 更新 " + record.disconnect.update_id : ""}` : "";
@@ -3097,9 +3118,9 @@
         }
         const claim = result.interrupt?.outcome === "sent" ? "已接管并发送 Ctrl+C。请查看输出确认程序状态。" :
           result.interrupt?.outcome === "unknown" ? "已接管。Ctrl+C 的送达待核实，请先查看输出。" : "已接管，可以直接输入。";
-        const explanation = {claim, release: sharedSession(sessionRecord) || observedAgentCommand ? "控制权已释放，Claude 可以继续使用此终端。" : "已释放控制权。",
+        const explanation = {claim, release: "",
           interrupt: "已发送 Ctrl+C，请检查输出确认程序状态。", leave: "已发送退出命令，请检查是否回到外层终端。未确认时不要重复退出。", close: "连接已关闭。远端后台进程可能仍在运行。", resize: "终端尺寸已调整。"};
-        sessionFeedback(action === "shell-enable" ? (result.shell?.state === "ready" ? "已确认 POSIX Shell，可准备本会话的工具。" : "未确认 POSIX Shell，请核对终端输出。") : explanation[action] || "操作已记录。", result);
+        sessionFeedback(action === "shell-enable" ? (result.shell?.state === "ready" ? "已确认 POSIX Shell，可准备本会话的工具。" : "未确认 POSIX Shell，请核对终端输出。") : explanation[action] ?? "操作已记录。", result);
       }
       refreshSessionList(true);
       if (id === activeSession) pollSession(true);

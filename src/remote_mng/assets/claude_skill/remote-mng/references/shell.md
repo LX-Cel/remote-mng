@@ -5,9 +5,9 @@
 ## 执行并核对结果
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session run TARGET 'cd /tmp && export TEST_MODE=trial' --request-id set-env
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session run TARGET 'printf "%s\n" "$TEST_MODE"; pwd' --request-id read-env
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session run-get TARGET read-env
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session run TARGET 'cd /tmp' --request-id set-directory --handoff-wait 60
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session run TARGET 'pwd' --request-id show-directory --handoff-wait 60
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session run-get TARGET show-directory
 ```
 
 首次使用会打开此设备的普通终端，看到 Shell 提示符后在同一条通道确认 POSIX 能力。以后按设备查找同一个当前连接。收到 `shared_session_ambiguous` 时，用原操作回执或让用户通过控制台选择，然后传 `--session SESSION_ID`。遇到 `shared_session_busy` 时，请用户回到原 Claude 对话继续，或在控制台结束旧连接后让新对话打开终端。命令通过 `run` 执行，无须复制控制令牌。只读查询使用 `run-get`、`session read` 或 `session observe`，无需任务参数和控制令牌。要把 `run` 关联到个人任务，可添加 `--task TASK_ID --step-id STEP_ID`，命令仍保留其自己的 `--request-id`。
@@ -18,7 +18,9 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session run-get TARGET read-env
 
 ## 归还后继续
 
-开发者接管时暂停发送，使用 `session observe SESSION_ID` 查看现有连接。页面归还后再发送下一条 `session run`。人工输入或前台状态变化可能使 Shell 失去确认。遇到 `shell_confirmation_required` 时，观察原终端并确认已回到 POSIX Shell，才用 `--confirm-posix` 重试该条未发送的请求。中断信号本身不能证明远端进程已停止。
+1. 开发者接管时暂停本次任务的下一步。在当前执行中调用 `session wait-return SESSION_ID --wait-timeout 60` 等待原连接，保留同一管理器、对话来源、会话 ID 和观察游标。超时仍返回 `state=waiting`（退出码 124）时继续等，直到工具报告 `ready`、用户取消或连接无法接续。关闭页面或租约到期仍处于人工保留状态。用户只需在网页归还控制权。
+2. `session run --handoff-wait 60` 在命令被打断或调用遇到人工控制时，可随原回执返回 `handoff_wait`。命令回执在顶层返回该字段，派发前被拒绝时在 `error.details` 中返回。该等待只读，原命令的退出状态保持原样。若返回 `waiting`，继续调用 `session wait-return`。准备从原终端切换到本次任务的传输、独立命令或另一设备前，先用原会话调用一次 `session wait-return`，处理两个命令之间发生的接管。
+3. 收到 `ready` 后先用 `session observe SESSION_ID` 读取归还期间的新增输出，按已保存游标继续。人工输入或前台变化可能使 Shell 失去确认。遇到 `shell_confirmation_required` 时，确认已回到 POSIX Shell，才对未发送的请求加 `--confirm-posix`。从实际记录确认本次任务的下一步，然后使用原会话继续。用 `session run-get` 核实已派发且结果未知的命令，保留原请求编号。中断信号本身不能证明远端进程已停止。
 
 普通共享 Shell 执行结束后保留终端，以便用户查看回显与接管。用户要求关闭时再调用 `session close SESSION_ID --token TOKEN`。`session shared TARGET` 可以查找并领取允许接续的共享终端，供需要控制令牌的底层命令使用。令牌仅留在工具操作上下文。连接断开后，在原记录核实已派发命令，通过 `job` 处理接下来明确需要断线后继续跟踪的工作。
 

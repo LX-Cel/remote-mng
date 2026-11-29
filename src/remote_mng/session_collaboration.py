@@ -142,17 +142,22 @@ class SessionCollaboration:
             raise RemoteError("invalid_timeout", "Observation wait must be 0..20 seconds")
         loop = asyncio.get_running_loop()
         deadline = loop.time() + wait
+        previous_handoff = None
         while True:
             state = observed_state(self.manager.session_get(id))
             output = self.manager.store.read(id, offset=offset, limit=limit)
             output.pop("data_base64")
             events = self.events(id, after_event)
             remaining = deadline - loop.time()
+            handoff = state.get("handoff")
+            handoff_changed = previous_handoff is not None and handoff != previous_handoff
             if (events or output["data"] or output["gap"] or remaining <= 0 or state["state"] != "open"
-                    or id not in self.manager.sessions or self.manager.closing or self.manager.maintenance):
+                    or id not in self.manager.sessions or self.manager.closing or self.manager.maintenance
+                    or handoff_changed):
                 return {"session": state, "output": output, "events": events,
                         "next_event": events[-1]["sequence"] if events else after_event}
             session = self.manager.sessions[id]
+            previous_handoff = handoff
             if session.control_expires_at is not None:
                 remaining = min(remaining, max(0, session.control_expires_at - time.time()))
             session.changed.clear()

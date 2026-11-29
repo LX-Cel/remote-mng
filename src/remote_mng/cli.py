@@ -475,9 +475,15 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--confirm-posix", action="store_true", help="Confirm a POSIX prompt after observing this terminal")
     run.add_argument("--timeout", type=float, default=30)
     run.add_argument("--sensitive", action="store_true")
+    run.add_argument("--handoff-wait", type=float, default=0, metavar="SECONDS",
+                     help="After interruption or human control, observe return on this terminal for up to 600 seconds; 0 disables waiting")
     run_get = _sub(sessions, "run-get", "Read an original shared command receipt without opening or writing to a terminal")
     run_get.add_argument("target")
     run_get.add_argument("request_id")
+    wait_return = _sub(sessions, "wait-return", "Wait on the same shared terminal for the developer to return control")
+    wait_return.add_argument("id", help="Original shared terminal ID")
+    wait_return.add_argument("--wait-timeout", type=float, default=60,
+                             help="Local wait in seconds (0..600); 0 reads current state without waiting")
     shell = _sub(sessions, "shell-enable", "Enable framed commands only in a confirmed POSIX shell")
     shell.add_argument("id")
     shell.add_argument("--confirm-posix", action="store_true", required=True)
@@ -718,6 +724,37 @@ async def _wait_result(client: Client, result: dict[str, Any], *, method: str,
         if task_context is not None:
             result = {**result, "_task": task_context}
     return result
+
+
+def _validate_handoff_wait(seconds: float, option: str) -> None:
+    if not math.isfinite(seconds) or not 0 <= seconds <= 600:
+        raise RemoteError("invalid_arguments", f"{option} must be a finite number from 0 to 600 seconds")
+
+
+async def _wait_shared_return(client: Client, session_id: str, seconds: float) -> dict[str, Any]:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    remaining = seconds
+    while True:
+        result = await client.call("session.shared.wait-return", {"id": session_id, "wait": min(20, remaining)})
+        state = _state(result)
+        if state not in {"waiting", "ready", "disconnected", "unavailable"} or result.get("session_id") != session_id:
+            raise RemoteError("invalid_handoff_result", "The manager did not return a valid receipt for the original terminal",
+                              {"session_id": session_id})
+        if state != "waiting" or not seconds:
+            return result
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return {**result, "wait_timed_out": True,
+                    "message": "The developer still holds this terminal. Continue waiting on the same session."}
+
+
+async def _shared_handoff_receipt(client: Client, session_id: str, seconds: float) -> dict[str, Any]:
+    try:
+        return await _wait_shared_return(client, session_id, seconds)
+    except RemoteError as exc:
+        # An observation failure must not mask the original command's receipt.
+        return {"session_id": session_id, "state": "unavailable", "error": exc.as_dict()}
 
 
 async def _wait_test(client: Client, result: dict[str, Any], timeout: float) -> dict[str, Any]:
@@ -963,7 +1000,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
         from .daemon import run
         await run(args.home)
         return None
-    no_start = args.group == "server" and args.action in {"status", "stop"}
+    no_start = ((args.group == "server" and args.action in {"status", "stop"}) or
+                (args.group == "session" and args.action == "wait-return"))
     client = Client(home=args.home, autostart=not no_start)
     client.caller = cli_source(args.client_id, args.client_name)
     if args.group == "workflow":
@@ -1054,8 +1092,9 @@ async def dispatch(args: argparse.Namespace) -> Any:
         if action in {"create", "move"}:
             params["targets"] = [{"name": name, "generation": generation} for name, generation in args.target]
         return await client.call("console.call", {"action": "device_group." + action, "params": params})
-    if args.group == "session" and args.action in {"observe", "step-observe"} and (args.task or args.step_id or args.label):
+    if args.group == "session" and args.action in {"observe", "step-observe", "wait-return"} and (args.task or args.step_id or args.label):
         raise RemoteError("invalid_arguments", "Terminal observation uses the original session and cursors without task flags")
+    observation_client = client
     if args.task or args.step_id:
         if not args.task or not args.step_id:
             raise RemoteError("invalid_arguments", "Tracked actions require both --task and --step-id")
@@ -1141,11 +1180,26 @@ async def dispatch(args: argparse.Namespace) -> Any:
         if args.action == "shared":
             return await client.call("session.shared.ensure", {"target": args.target, "session_id": args.session_id})
         if args.action == "run":
-            return await client.call("session.shared.run", {"target": args.target, "command": _command(args),
-                "request_id": args.request_id, "session_id": args.session_id, "confirm_posix": args.confirm_posix,
-                "timeout": args.timeout, "sensitive": args.sensitive})
+            _validate_handoff_wait(args.handoff_wait, "--handoff-wait")
+            try:
+                result = await client.call("session.shared.run", {"target": args.target, "command": _command(args),
+                    "request_id": args.request_id, "session_id": args.session_id, "confirm_posix": args.confirm_posix,
+                    "timeout": args.timeout, "sensitive": args.sensitive})
+            except RemoteError as exc:
+                session_id = exc.details.get("session_id")
+                if args.handoff_wait and session_id and exc.code == "developer_control":
+                    handoff = await _shared_handoff_receipt(observation_client, session_id, args.handoff_wait)
+                    raise RemoteError(exc.code, exc.message, {**exc.details, "handoff_wait": handoff}) from exc
+                raise
+            if args.handoff_wait and result.get("reason") == "interrupted" and result.get("session_id"):
+                handoff = await _shared_handoff_receipt(observation_client, result["session_id"], args.handoff_wait)
+                result = {**result, "handoff_wait": handoff}
+            return result
         if args.action == "run-get":
             return await client.call("session.shared.get", {"target": args.target, "request_id": args.request_id})
+        if args.action == "wait-return":
+            _validate_handoff_wait(args.wait_timeout, "--wait-timeout")
+            return await _wait_shared_return(client, args.id, args.wait_timeout)
         if args.action == "shell-enable":
             return await client.call("session.shell.enable", {"id": args.id, "control_token": _control_token(args),
                 "confirm_posix": args.confirm_posix, "timeout": args.timeout})
@@ -1519,6 +1573,8 @@ def main(argv: list[str] | None = None) -> int:
                 if result.get("verdict") == "unknown" or state == "needs_attention":
                     return 2
             if args.group == "session" and args.action in {"prepare", "prepare-get"} and state == "partial":
+                return 1
+            if args.group == "session" and args.action == "wait-return" and state in {"disconnected", "unavailable"}:
                 return 1
             if state in {"failed", "cancelled"}:
                 return 1

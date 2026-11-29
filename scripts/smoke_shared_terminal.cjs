@@ -29,7 +29,7 @@ async function rmg(...args) {
 async function main() {
   const url = new URL(process.env.RMG_UI_URL);
   assert.equal(url.hostname, "127.0.0.1");
-  const session = await rmg("session", "open", "shared-pty", "--request-id", "shared-pty-open");
+  const session = await rmg("session", "shared", "shared-pty");
   const id = session.id;
   const browser = await chromium.launch({executablePath: process.env.RMG_CHROME_PATH});
   const context = await browser.newContext({viewport: {width: 1440, height: 940}});
@@ -95,7 +95,7 @@ async function main() {
 
     const claim = page.locator("#session-claim");
     await claim.click();
-    await page.locator("#session-owner").getByText("由此页面控制", {exact: true}).waitFor();
+    await page.locator("#session-owner").getByText("你正在操作", {exact: true}).waitFor();
     await keyboard.focus();
     await screen.getByText(/TTY-SIZE \d+x\d+/).last().waitFor();
     const rowsBefore = await screen.locator(":scope > div").count();
@@ -128,7 +128,7 @@ async function main() {
     await page.keyboard.press("Enter");
     await screen.getByText("RESULT human-中文", {exact: false}).waitFor();
     await spectator.getByText("RESULT human-中文", {exact: false}).waitFor();
-    assert.notEqual(await watcher.locator("#session-owner").textContent(), "由此页面控制");
+    assert.notEqual(await watcher.locator("#session-owner").textContent(), "你正在操作");
     await watcher.close();
     // The clipboard event exercises xterm's browser paste path without reading
     // or replacing the user's desktop clipboard.
@@ -192,10 +192,19 @@ async function main() {
     await page.keyboard.type("quit-screen");
     await page.keyboard.press("Enter");
     await screen.getByText("NORMAL-SCREEN", {exact: false}).last().waitFor();
+    const pendingReturn = rmg("session", "wait-return", id, "--wait-timeout", "12");
+    pendingReturn.catch(() => {});
+    const owner = page.locator("#session-owner");
+    await owner.getByText("你正在操作 · Claude 等待归还", {exact: true}).waitFor();
     await page.locator("#session-release").click();
-    await page.locator("#session-owner").getByText("仅观察", {exact: true}).waitFor();
+    await owner.getByText("已归还 · 等待 Claude 接回", {exact: true}).waitFor();
+    const returned = await pendingReturn;
+    assert.equal(returned.state, "ready");
+    assert.equal(returned.session_id, id);
+    assert.equal(await page.locator("#session-feedback").isVisible(), false);
     const restored = await rmg("session", "claim", id);
     assert.equal(restored.id, id);
+    await owner.getByText("Build Agent 已接回", {exact: true}).waitFor();
     const handoff = await rmg("session", "observe", id, "--offset", String(seen.output.next_offset),
       "--after-event", String(seen.next_event), "--limit", "16384");
     assert.ok(handoff.output.data.includes("RESULT human-中文"));
@@ -248,7 +257,7 @@ async function main() {
     await page.locator('[data-session-id="' + telnet.id + '"]').click();
     await screen.getByText("TELNET-READY", {exact: false}).waitFor();
     await claim.click();
-    await page.locator("#session-owner").getByText("由此页面控制", {exact: true}).waitFor();
+    await page.locator("#session-owner").getByText("你正在操作", {exact: true}).waitFor();
     assert.ok(await viewport.isVisible());
     await keyboard.focus();
     await page.keyboard.type("human-telnet");

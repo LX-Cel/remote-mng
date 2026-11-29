@@ -55,6 +55,22 @@ async def run(home=None):
             return {**overview_status(), "protocol_version": 2, "home": str(home),
                     "sessions": len(manager.sessions), "update": manager.update_readiness()}
 
+        async def wait_for_return(request, params):
+            # Unlike mutation RPCs, this observation can be cancelled safely
+            # when its caller disconnects or the server is stopping.
+            task = asyncio.create_task(manager.dispatch("session.shared.wait-return", params))
+            try:
+                while not task.done():
+                    transport = request.transport
+                    if stop.is_set() or transport is None or transport.is_closing():
+                        raise asyncio.CancelledError
+                    await asyncio.wait({task}, timeout=0.25)
+                return task.result()
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
         async def rpc(request):
             supplied = request.headers.get("Authorization", "")
             if request.headers.get("Origin") or not hmac.compare_digest(supplied, "Bearer " + token):
@@ -101,7 +117,10 @@ async def run(home=None):
                 else:
                     caller = session_source(payload["caller"]) if "caller" in payload else None
                     with caller_scope(caller):
-                        result = await manager.dispatch(method, params)
+                        if method == "session.shared.wait-return":
+                            result = await wait_for_return(request, params)
+                        else:
+                            result = await manager.dispatch(method, params)
                 return web.json_response({"ok": True, "result": result})
             except RemoteError as exc:
                 return web.json_response({"ok": False, "error": exc.as_dict()})

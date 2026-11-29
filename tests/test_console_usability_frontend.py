@@ -1507,6 +1507,56 @@ def test_workbench_takeover_stops_only_the_reviewed_agent_foreground():
 """)
 
 
+
+def test_workbench_return_uses_observed_wait_and_claim_instead_of_a_sticky_banner():
+    run_node(r"""
+(async()=>{
+ const currentTime=Date.now()/1000;
+ let record={id:'s1',target:'lab-build',state:'open',shared:true,controller:'current-tab',
+   controller_source:{kind:'console'},created_by:{kind:'agent'},owned_by_requester:true,
+   control_state:'owned',control_changed_at:108,handoff:{state:'held',waiting:true}};
+ customApi=(path)=>{
+   if(observes(path,'s1'))return observation(structuredClone(record));
+   if(path==='sessions/s1/release'){
+     const result={released:true,control_state:'unclaimed',control_changed_at:109,
+       handoff:{state:'returned',waiting:false,returned_at:currentTime}};
+     record={...record,...result,controller:null,owned_by_requester:false};
+     return result;
+   }
+   if(path.startsWith('sessions?'))return {active:[record],history:[],matched_active:1,matched_history:0,offset:0,limit:25};
+ };
+ const select=()=>document.emit('rmg:select-session',{id:'s1'});
+ const label=()=>$('session-owner').textContent;
+ load();await flush();await select();
+ assert.equal(label(),'你正在操作 · Claude 等待归还');
+ assert.equal($('session-release').textContent,'归还给 Claude');assert($('session-claim').hidden);
+ await $('session-release').click();await flush();
+ assert.equal(label(),'已归还 · 等待 Claude 接回');
+ assert($('session-release').hidden);assert(!$('session-claim').hidden);
+ assert.equal($('session-feedback').hidden,true);
+
+ record.handoff.returned_at=currentTime-60;
+ record.handoff.waiting=true;
+ await select();assert.equal(label(),'已归还 · 等待 Claude 接回');
+ record.handoff.waiting=false;
+ record.handoff.acknowledged_at=currentTime;
+ await select();assert.equal(label(),'已归还 · 等待 Claude 接回');
+ record.handoff.acknowledged_at=currentTime-60;
+ await select();assert.equal(label(),'已归还 · 回原 Claude 对话继续');
+
+ record={...record,controller:'agent',controller_source:{kind:'agent'},control_state:'owned',
+   handoff:{state:'resumed',waiting:false}};
+ await select();assert.equal(label(),'Claude 已接回');
+ record.shell={state:'busy',active_operation:'pack'};
+ await select();assert.equal(label(),'Claude 正在执行命令');assert.equal($('session-claim').textContent,'打断并接管');
+ record.state='disconnected';await select();
+ assert.equal(label(),'');assert($('session-claim').hidden);
+ const mutations=calls.filter(call=>call.method==='POST'&&call.path.startsWith('sessions/s1/'));
+ assert.deepEqual(mutations.map(call=>call.path),['sessions/s1/release']);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_deleted_device_has_local_success_and_returns_focus_to_add_device():
     run_node(r"""
 configState.targets=[{name:'remove-me',config:{protocol:'ssh',host:'example.test'}}];

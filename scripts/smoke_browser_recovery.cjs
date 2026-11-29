@@ -80,7 +80,7 @@ async function testLostInput(page, [original, other]) {
   await page.locator("#session-claim").click();
   const confirmation = page.locator("#action-dialog[open] #action-confirm");
   if (await confirmation.isVisible()) await confirmation.click();
-  await page.locator("#session-owner", {hasText: "由此页面控制"}).waitFor();
+  await page.locator("#session-owner", {hasText: "你正在操作"}).waitFor();
   await page.locator("#session-options > summary").click();
   await page.locator("#session-draft-mode").click();
   await page.locator("#session-input").fill("receipt-once");
