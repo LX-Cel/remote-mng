@@ -16,6 +16,7 @@ from filelock import FileLock, Timeout
 
 from . import distribution as dist, skill_install, updates
 from .errors import RemoteError
+from .install_files import INSTALL_MARKER, bound_shell_launcher
 from .release_assets import standalone_archive_name
 
 
@@ -23,12 +24,9 @@ def _context(home, install_dir, claude_dir):
     if install_dir is None:
         # The installed Skill is an owned locator, including custom directories.
         skill = skill_install.skill_status(claude_dir)
-        command = skill.get("bound_command") or []
-        launcher_command = (command[0] if len(command) == 1 else
-                            command[1] if len(command) == 2 and command[0] == "/bin/sh" else None)
-        if skill.get("integrity") == "verified" and skill.get("binding_kind") == "stable" and launcher_command:
-            launcher = Path(launcher_command)
-            if launcher.name == "rmg" and launcher.parent.name == "bin":
+        if skill.get("integrity") == "verified" and skill.get("binding_kind") == "stable":
+            launcher = bound_shell_launcher(skill.get("bound_command"))
+            if launcher is not None:
                 candidate = launcher.parent.parent
                 if dist.installation_status(candidate).get("installed"):
                     install_dir = candidate
@@ -41,7 +39,7 @@ def _context(home, install_dir, claude_dir):
 def _response(result, root, version, action):
     state = result.get("state", "succeeded")
     command = None
-    if state == "succeeded" and (Path(root) / ".remote-mng-install.json").is_file():
+    if state == "succeeded" and (Path(root) / INSTALL_MARKER).is_file():
         from .command_install import install_command
         command = install_command(root)
     steps = ["Open a new terminal and run: rmg ui (or remote-mng ui).",

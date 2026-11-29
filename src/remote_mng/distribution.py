@@ -18,6 +18,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -27,6 +28,8 @@ from filelock import FileLock, Timeout
 
 from .client import Client, runtime_dir
 from .errors import RemoteError
+from .install_files import INSTALL_MARKER, STABLE_SHELL_LAUNCHER, bound_shell_launcher, read_install_marker
+from .install_files import safe_install_path as _safe_path, write_install_json as _json
 from .runtime import CONTRACTS, platform_tag, runtime_manifest, subprocess_environment
 from . import skill_install
 
@@ -51,16 +54,6 @@ def _root(install_dir=None):
     return root
 
 
-def _safe_path(path):
-    for item in (*reversed(path.parents), path):
-        try:
-            info = item.lstat()
-        except FileNotFoundError:
-            continue
-        if stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400):
-            _fail("unsafe_install_path", "Installation paths cannot contain symbolic links or reparse points", path=str(item))
-
-
 def _version(value):
     if not isinstance(value, str) or not _VERSION.fullmatch(value):
         _fail("invalid_release", "Version must be a fixed semantic version")
@@ -82,23 +75,6 @@ def _digest(path):
         while data := source.read(1024 * 1024):
             result.update(data)
     return result.hexdigest()
-
-
-def _json(path, data, *, max_bytes=None, replace=None):
-    _safe_path(path)
-    temporary = path.with_name(f".{path.name}-{uuid.uuid4().hex}.tmp")
-    try:
-        with temporary.open("x", encoding="utf-8", newline="\n") as out:
-            json.dump(data, out, indent=2, ensure_ascii=False)
-            out.write("\n")
-            out.flush()
-            if max_bytes is not None and out.tell() > max_bytes:
-                raise RemoteError("invalid_update_record", "Update metadata exceeded the local receipt size limit")
-            os.fsync(out.fileno())
-        temporary.chmod(0o600)
-        (replace or os.replace)(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def _pointer(root, version):
@@ -210,12 +186,11 @@ def installation_status(install_dir=None):
     root = _root(install_dir)
     result = {"install_dir": str(root), "installed": False, "current_version": None, "previous_version": None,
               "versions": [], "automatic_updates": False}
-    marker = root / ".remote-mng-install.json"
+    marker = root / INSTALL_MARKER
     if not marker.exists():
         return result
     try:
-        _safe_path(marker)
-        data = json.loads(marker.read_text(encoding="utf-8"))
+        data = read_install_marker(root)
         if data.get("managed_by") != OWNER or data.get("format") != 1:
             raise ValueError("unrecognized installation owner")
         pointer = root / "current-version"
@@ -234,10 +209,10 @@ def installation_status(install_dir=None):
 
 
 def _selected_context(root, home, claude_dir):
-    marker = root / ".remote-mng-install.json"
+    marker = root / INSTALL_MARKER
     if marker.exists():
         installation_status(root)
-        data = json.loads(marker.read_text(encoding="utf-8"))
+        data = read_install_marker(root)
         home = home if home is not None else data.get("home")
         claude_dir = claude_dir if claude_dir is not None else data.get("claude_dir")
     return home, claude_dir
@@ -245,12 +220,12 @@ def _selected_context(root, home, claude_dir):
 
 def _prepare(root):
     _safe_path(root)
-    if root.exists() and any(root.iterdir()) and not (root / ".remote-mng-install.json").exists():
+    if root.exists() and any(root.iterdir()) and not (root / INSTALL_MARKER).exists():
         _fail("install_conflict", "The selected installation directory is not owned by remote-mng", path=str(root))
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     _safe_path(root / "versions")
     (root / "versions").mkdir(exist_ok=True, mode=0o700)
-    marker = root / ".remote-mng-install.json"
+    marker = root / INSTALL_MARKER
     if not marker.exists():
         _json(marker, {"format": 1, "managed_by": OWNER, "contracts": CONTRACTS, "previous_version": None})
     installation_status(root)
@@ -481,8 +456,8 @@ def _launchers(root, home=None):
         "$process = [System.Diagnostics.Process]::Start($start)\n"
         "$process.WaitForExit()\n"
         "exit $process.ExitCode\n"))
-    if home is None and (root / ".remote-mng-install.json").exists():
-        home = json.loads((root / ".remote-mng-install.json").read_text(encoding="utf-8")).get("home")
+    if home is None and (root / INSTALL_MARKER).exists():
+        home = read_install_marker(root).get("home")
     home = str(Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng").absolute())
     payloads = {"rmg": shell.encode(), "rmg.ps1": powershell.encode("utf-8-sig")}
     for filename, arguments in (("start-manager", ["server", "start", "--json"]), ("open-console", ["ui"])):
@@ -493,7 +468,7 @@ def _launchers(root, home=None):
             "base=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n"
             f"{shell_env}exec \"$base/rmg\" --home {shlex.quote(home)} {' '.join(arguments)} \"$@\"\n").encode("utf-8")
         payloads[filename + ".ps1"] = ("$ErrorActionPreference = 'Stop'\n"
-            "$record = [System.IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) '.remote-mng-install.json')) | ConvertFrom-Json\n"
+            f"$record = [System.IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) '{INSTALL_MARKER}')) | ConvertFrom-Json\n"
             f"& (Join-Path $PSScriptRoot 'rmg.ps1') --home ([string]$record.home) {' '.join(arguments)}{ps_args}\n"
             "exit $LASTEXITCODE\n").encode("utf-8-sig")
     payloads["Open remote-mng.cmd"] = (
@@ -527,7 +502,7 @@ def _launchers(root, home=None):
     if os.name == "nt":
         powershell_exe = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         return [str(powershell_exe), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(directory / "rmg.ps1")]
-    return ["/bin/sh", str(directory / "rmg")]
+    return ["/bin/sh", str(root / STABLE_SHELL_LAUNCHER)]
 
 
 def _remove_stage(stage, root):
@@ -558,11 +533,44 @@ async def setup(home=None, claude_dir=None, *, binding=None, start_daemon=False)
     doctor = await local_doctor(home, claude_dir)
     command = None
     if doctor["state"] == "ready":
-        from .command_install import integrate_bound_command
-        command = integrate_bound_command(home, binding)
+        command = _integrate_bound_command(home, binding)
     return {"state": doctor["state"], "skill": installed, "doctor": doctor,
             "remote_connections": False, "automatic_restart": False, "daemon": daemon,
             "command_integration": command}
+
+
+def _integrate_bound_command(home, binding):
+    """Integrate only this frozen runtime's verified owned installation.
+
+    An older worker may already have selected the current candidate while its
+    previous marker still supplies the installation's unchanged state home.
+    A first install has no recorded home until activation finishes.
+    """
+    if not getattr(sys, "frozen", False) or not home:
+        return None
+    launcher = bound_shell_launcher(binding)
+    if launcher is None or not launcher.is_absolute():
+        return None
+    from . import __version__
+
+    root = launcher.parent.parent
+    try:
+        _safe_path(launcher)
+        state = installation_status(root)
+        if not state["installed"] or state["current_version"] != __version__:
+            return None
+        marker = read_install_marker(root)
+        if Path(marker["home"]).resolve() != Path(home).resolve():
+            return None
+        directory = root / "versions" / __version__
+        manifest = _manifest(directory)
+        if Path(sys.executable).resolve() != (directory / manifest["executable"]).resolve():
+            return None
+    except (OSError, ValueError, KeyError, RemoteError):
+        return None
+    from .command_install import install_command
+
+    return install_command(root)
 
 
 async def _activate(root, directory, manifest, home, claude_dir, health, source=None):
@@ -575,7 +583,7 @@ async def _activate(root, directory, manifest, home, claude_dir, health, source=
         # rejects a standalone '-' before our script can see it, breaking
         # --file - stdin JSON. Exec the stable shell entry directly so neither
         # PowerShell's host parser nor another argv serializer touches input.
-        binding = [str(root / "bin/rmg")]
+        binding = [str(root / STABLE_SHELL_LAUNCHER)]
     old_pointer = before["current_version"]
     # Save only an owned, verified Skill. Restore these exact bytes if activation
     # fails after its Skill update, while refusing concurrent user changes.
@@ -592,7 +600,7 @@ async def _activate(root, directory, manifest, home, claude_dir, health, source=
         candidate_skill = skill_install._inspect(skill_root, skills, skill_dir)[1]
         if result.get("state") != "ready":
             _fail("candidate_health_failed", "Installed candidate doctor did not pass")
-        _json(root / ".remote-mng-install.json", {"format": 1, "managed_by": OWNER, "contracts": CONTRACTS,
+        _json(root / INSTALL_MARKER, {"format": 1, "managed_by": OWNER, "contracts": CONTRACTS,
             "previous_version": old_pointer if old_pointer != manifest["version"] else before["previous_version"],
             "updated_at": time.time(), "home": str(home), "claude_dir": str(skill_root), "source": source})
         return {"action": "installed" if old_pointer is None else "unchanged" if old_pointer == manifest["version"] else "upgraded",

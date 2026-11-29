@@ -154,7 +154,7 @@ def test_windows_command_validates_production_lf_pointer(personal, installation,
     assert result.returncode == (3 if valid else 2), result.stderr
 
 
-@pytest.mark.parametrize("change", [None, "unfrozen", "missing_marker", "home", "binding", "executable", "pointer", "owner"])
+@pytest.mark.parametrize("change", [None, "unfrozen", "missing_marker", "fresh_marker", "home", "binding", "executable", "pointer", "owner"])
 def test_upgrade_setup_only_integrates_its_verified_owned_frozen_install(tmp_path, personal, monkeypatch, change):
     from remote_mng import __version__, distribution as dist
     from test_distribution import artifact
@@ -179,6 +179,8 @@ def test_upgrade_setup_only_integrates_its_verified_owned_frozen_install(tmp_pat
         monkeypatch.delattr(sys, "frozen")
     elif change == "missing_marker":
         marker.unlink()
+    elif change == "fresh_marker":
+        dist._json(marker, {"format": 1, "managed_by": dist.OWNER, "previous_version": None})
     elif change == "home":
         home = tmp_path / "another-home"
     elif change == "binding":
@@ -189,7 +191,7 @@ def test_upgrade_setup_only_integrates_its_verified_owned_frozen_install(tmp_pat
         dist._pointer(root, "0.0.1")
     elif change == "owner":
         dist._json(marker, {"format": 1, "managed_by": "someone else", "home": str(home)})
-    result = command.integrate_bound_command(home, binding)
+    result = dist._integrate_bound_command(home, binding)
     assert calls == ([root] if change is None else [])
     assert result == ({"state": "ready"} if change is None else None)
 

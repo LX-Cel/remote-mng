@@ -10,10 +10,10 @@ import json
 import os
 from pathlib import Path
 import shlex
-import sys
 import tempfile
 
 from .errors import RemoteError
+from .install_files import STABLE_SHELL_LAUNCHER, read_install_marker, safe_install_path, write_install_json
 
 _BEGIN = "# >>> remote-mng command >>>"
 _END = "# <<< remote-mng command <<<"
@@ -70,8 +70,7 @@ def _notify_windows_environment():
 
 
 def _profile_block(path, block, recorded):
-    from .distribution import _safe_path
-    _safe_path(path)
+    safe_install_path(path)
     original = path.read_bytes() if path.exists() else b""
     begin, end = _BEGIN.encode(), _END.encode()
     if begin in original or end in original:
@@ -89,7 +88,6 @@ def _profile_block(path, block, recorded):
 
 
 def _posix_path(directory, profile, recorded):
-    from .distribution import _safe_path
     quoted = shlex.quote(str(directory))
     block = (f'{_BEGIN}\ncase ":$PATH:" in\n  *:{quoted}:*) ;;\n'
              f'  *) export PATH={quoted}:"$PATH" ;;\nesac\n{_END}').encode()
@@ -107,7 +105,7 @@ def _posix_path(directory, profile, recorded):
     writes.append((fish, *_profile_block(fish, fish_block, recorded), fish_block))
     changed = []
     for path, old, new, owned in writes:
-        _safe_path(path.parent)
+        safe_install_path(path.parent)
         if new != old:
             path.parent.mkdir(parents=True, exist_ok=True)
             if (path.read_bytes() if path.exists() else b"") != old:
@@ -142,7 +140,6 @@ def install_command(root):
     Direct callers and tests must use a dedicated personal profile as well as a
     dedicated install directory. Windows redirection is explicitly detected.
     """
-    from .distribution import _json, _safe_path
     root = Path(root).absolute()
     directory = root / "commands"
     record_path = root / ".remote-mng-command.json"
@@ -150,14 +147,14 @@ def install_command(root):
               "restart_terminal": True,
               "fallback": str(root / "bin" / ("Open remote-mng.cmd" if os.name == "nt" else "open-console.sh"))}
     try:
-        _safe_path(record_path)
+        safe_install_path(record_path)
         recorded = json.loads(record_path.read_text(encoding="utf-8")) if record_path.exists() else {}
-        marker = json.loads((root / ".remote-mng-install.json").read_text(encoding="utf-8"))
+        marker = read_install_marker(root)
         home = str(Path(marker["home"]).absolute())
         profile = Path.home().absolute()
         if any(char in str(directory) for char in (os.pathsep, "\r", "\n")):
             raise RemoteError("command_integration_path", "The installation path cannot be represented as a PATH entry")
-        _safe_path(directory)
+        safe_install_path(directory)
         directory.mkdir(mode=0o700, exist_ok=True)
         if os.name == "nt":
             # cmd keeps stdin and CLI arguments intact (including `--file -`).
@@ -179,11 +176,11 @@ def install_command(root):
             payloads = {name + ".cmd": payload for name in ("rmg", "remote-mng")}
         else:
             payload = ("#!/bin/sh\nset -eu\n"
-                       f"exec /bin/sh {shlex.quote(str(root / 'bin/rmg'))} --home {shlex.quote(home)} \"$@\"\n").encode()
+                       f"exec /bin/sh {shlex.quote(str(root / STABLE_SHELL_LAUNCHER))} --home {shlex.quote(home)} \"$@\"\n").encode()
             payloads = {name: payload for name in ("rmg", "remote-mng")}
         for name, payload in payloads.items():
             path = directory / name
-            _safe_path(path)
+            safe_install_path(path)
             if path.exists() and path.read_bytes() != payload and recorded.get("commands", {}).get(name) != _digest(path.read_bytes()):
                 raise RemoteError("command_integration_conflict", "A CLI wrapper was customized and was preserved", {"path": str(path)})
         for name, payload in payloads.items():
@@ -193,45 +190,9 @@ def install_command(root):
                 path.chmod(0o755)
         blocks = recorded.get("shell_blocks", {})
         status = _windows_path(directory, profile) if os.name == "nt" else _posix_path(directory, profile, blocks)
-        _json(record_path, {"format": 1, "commands": {name: _digest(data) for name, data in payloads.items()},
-                            "shell_blocks": blocks, "directory": str(directory)})
+        write_install_json(record_path, {"format": 1, "commands": {name: _digest(data) for name, data in payloads.items()},
+                                         "shell_blocks": blocks, "directory": str(directory)})
         return {**result, **status}
     except (OSError, ValueError, KeyError, RemoteError) as exc:
         return {**result, "state": "attention", "path_updated": False,
                 "message": str(exc), "error_code": getattr(exc, "code", "command_integration_failed")}
-
-
-def integrate_bound_command(home, binding):
-    """Also cover old updater workers activating this newer frozen candidate.
-
-    An ordinary `setup`, source install or isolated preflight has no verified
-    stable binding into the executing installation and must not change PATH.
-    During upgrade the old worker has already selected the candidate pointer;
-    the previous marker still supplies the installation's unchanged state home.
-    """
-    if not getattr(sys, "frozen", False) or not home or not isinstance(binding, list):
-        return None
-    selected = binding[0] if len(binding) == 1 else binding[1] if len(binding) == 2 and binding[0] == "/bin/sh" else None
-    if not isinstance(selected, str):
-        return None
-    launcher = Path(selected)
-    if not launcher.is_absolute() or launcher.name != "rmg" or launcher.parent.name != "bin":
-        return None
-    from . import __version__
-    from .distribution import _manifest, _safe_path, installation_status
-    root = launcher.parent.parent
-    try:
-        _safe_path(launcher)
-        state = installation_status(root)
-        if not state["installed"] or state["current_version"] != __version__:
-            return None
-        marker = json.loads((root / ".remote-mng-install.json").read_text(encoding="utf-8"))
-        if Path(marker["home"]).resolve() != Path(home).resolve():
-            return None
-        directory = root / "versions" / __version__
-        manifest = _manifest(directory)
-        if Path(sys.executable).resolve() != (directory / manifest["executable"]).resolve():
-            return None
-    except (OSError, ValueError, KeyError, RemoteError):
-        return None
-    return install_command(root)
