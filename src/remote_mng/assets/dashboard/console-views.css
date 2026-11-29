@@ -58,33 +58,15 @@
 @media (max-width: 760px) {
   #device-group-dialog button { min-height: 44px; }
 }
-.device-list-heading, .device-summary {
-  gap: 12px;
-  padding: 12px 20px;
-}
 .device-endpoint, #files-target-note, .files-record-path, #files-path,
 #files-destination, #files-download-path, #test-detail-subtitle, #session-source {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
 }
-.device-summary .device-activity-link {
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-.device-summary .device-activity-link.has-activity {
-  color: var(--blue);
-  font-weight: 600;
-}
-.device-summary .device-activity-link:is(:hover, :focus-visible) {
-  color: var(--blue);
-  text-decoration: underline;
-}
 .device-activity-counts { gap: 0 12px; }
 .device-row-actions { gap: 8px; }
-.device-summary .device-state { font-weight: 500; }
 .device-login-result { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding-block-start: 6px; border-block-start: 1px solid var(--edge); font-size: 13px; overflow-wrap: anywhere; }
 .device-login-result > span:first-child { color: var(--muted); }
-.device-summary .device-state.warn, .device-warnings { color: var(--amber); }
 .device-primary { color: var(--text); background: var(--card); border-color: var(--edge); }
 .device-primary:where(:not(:disabled)):hover { background: var(--accent-hover); color: var(--on-accent); border-color: var(--accent-hover); }
 .monitor-metrics {
@@ -292,36 +274,10 @@
 }
 
 @container directory (max-width: 490px) {
-  .device-summary {
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-    grid-template-areas: "identity connection" "confirmed logins" "activity activity" "actions actions";
-    gap: 4px 12px;
-    padding: 8px 16px 12px;
-  }
-  .device-summary .device-identity { grid-area: identity; }
-  .device-cell[data-field="connection"] { grid-area: connection; justify-self: end; text-align: end; }
-  .device-cell[data-field="confirmed"] { grid-area: confirmed; }
-  .device-cell[data-field="logins"] { grid-area: logins; justify-self: end; }
-  .device-cell[data-field="activity"] { grid-area: activity; }
-  .device-summary .device-row-actions { grid-area: actions; }
-  .device-cell:is([data-field="confirmed"], [data-field="logins"]) {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 4px;
-  }
-  .device-cell:is([data-field="connection"], [data-field="activity"]) .device-cell-label {
-    position: absolute;
-    inline-size: 1px;
-    block-size: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
   .device-activity-counts { gap: 0 8px; }
 }
 
 @media (max-width: 760px) {
-  .device-summary :is(.device-name, .device-activity-link),
   .device-workspace-section .device-row-actions button,
   .files-table td button, .files-table td:first-child button,
   .testing-tabs button { min-height: 40px; }
