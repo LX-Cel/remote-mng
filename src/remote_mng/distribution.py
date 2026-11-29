@@ -31,6 +31,7 @@ from .errors import RemoteError
 from .install_files import INSTALL_MARKER, STABLE_SHELL_LAUNCHER, bound_shell_launcher, read_install_marker
 from .install_files import safe_install_path as _safe_path, write_install_json as _json
 from .runtime import CONTRACTS, management_home, platform_tag, runtime_manifest, subprocess_environment
+from .store import open_readonly_database
 from . import skill_install
 
 MANIFEST = "rmg-release.json"
@@ -254,7 +255,7 @@ async def _precheck(home, claude_dir):
     database = root / "state.sqlite3"
     if database.exists():
         try:
-            with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
+            with open_readonly_database(database) as connection:
                 columns = [row[1] for row in connection.execute("PRAGMA table_info(records)")]
                 user_version = connection.execute("PRAGMA user_version").fetchone()[0]
                 if columns != ["id", "kind", "data"] or user_version not in (0, 1):

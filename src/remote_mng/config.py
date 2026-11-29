@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from .connection_routes import validate_login
 from .credentials import valid_reference
 from .errors import RemoteError
+from .store import open_readonly_database
 from .runtime import management_home
 
 
@@ -214,9 +215,8 @@ def ensure_config_compatible(home, version):
     database = root / "state.sqlite3"
     if database.is_file() and not has_tests:
         import sqlite3
-        from contextlib import closing
         try:
-            with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+            with open_readonly_database(database.resolve()) as connection:
                 present = connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='testing_runs'").fetchone()
                 has_tests = bool(present and connection.execute("SELECT 1 FROM testing_runs LIMIT 1").fetchone())
         except sqlite3.Error:

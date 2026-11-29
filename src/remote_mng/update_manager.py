@@ -17,6 +17,7 @@ from filelock import FileLock, Timeout
 from .config import atomic_json
 from .errors import RemoteError
 from .runtime import external_environment, wait_process_exit
+from .store import open_readonly_database
 from .update_ownership import process_stamp
 from .process_ownership import capture_descendants as _child_processes, process_identity, signal_process as _signal_manager
 
@@ -149,7 +150,7 @@ def _session_snapshot(home):
     path = home / "state.sqlite3"
     if not path.exists():
         return []
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+    with open_readonly_database(path) as db:
         rows = db.execute("SELECT data FROM records WHERE kind='session' AND json_extract(data,'$.state') IN ('open','opening','closing','pending','running','close_failed')")
         return [{key: value.get(key) for key in ("id", "target", "state")}
                 for (raw,) in rows if (value := json.loads(raw))]

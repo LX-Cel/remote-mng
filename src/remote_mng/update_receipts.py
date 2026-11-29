@@ -13,6 +13,7 @@ import uuid
 
 from . import distribution as dist
 from .errors import RemoteError
+from .store import open_readonly_database, readonly_database_uri
 
 
 RECEIPT_LIMIT = 2 * 1024 * 1024
@@ -179,7 +180,7 @@ def database_snapshot(home, directory):
         return {"database": None, "job_reference_count": 0, "sha256": None}
     backup = directory / "state-before.sqlite3"
     dist._safe_path(backup)
-    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as origin:
+    with open_readonly_database(source) as origin:
         with closing(sqlite3.connect(backup)) as target:
             origin.backup(target)
             count = target.execute("SELECT count(*) FROM records WHERE kind='job_reference'").fetchone()[0]
@@ -196,8 +197,8 @@ def verify_references(home, directory, snapshot, *, legacy=False):
     try:
         if snapshot.get("database") != str(backup) or (not legacy and dist._digest(backup) != snapshot.get("sha256")):
             raise ValueError("unexpected backup")
-        with closing(sqlite3.connect(live.as_uri() + "?mode=ro", uri=True)) as db:
-            db.execute("ATTACH DATABASE ? AS prior", (backup.as_uri() + "?mode=ro",))
+        with open_readonly_database(live) as db:
+            db.execute("ATTACH DATABASE ? AS prior", (readonly_database_uri(backup),))
             count = db.execute("SELECT count(*) FROM prior.records WHERE kind='job_reference'").fetchone()[0]
             changed = db.execute("""
                 SELECT 1 FROM prior.records AS old
@@ -233,7 +234,7 @@ def verify_original_receipt(home, receipt):
     if not count:
         return
     try:
-        with closing(sqlite3.connect((home / "state.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
+        with open_readonly_database(home / "state.sqlite3") as db:
             def verify(ref):
                 row = db.execute("SELECT data FROM records WHERE kind='job_reference' AND id=?", (ref["id"],)).fetchone()
                 current = json.loads(row[0]) if row else {}

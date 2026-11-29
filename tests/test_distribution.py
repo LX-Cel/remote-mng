@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import asyncio
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -320,6 +321,31 @@ async def test_unknown_database_schema_refuses_switch(tmp_path, paths, simulated
         await dist.install_artifact(archive, digest, **paths)
     assert error.value.code == "database_incompatible"
     assert simulated_candidate == []
+
+
+@pytest.mark.asyncio
+async def test_install_precheck_closes_readonly_database(paths, monkeypatch):
+    home = paths["home"]
+    home.mkdir()
+    connect = sqlite3.connect
+    with closing(connect(home / "state.sqlite3")) as db:
+        db.execute("CREATE TABLE records (id TEXT PRIMARY KEY, kind TEXT, data TEXT)")
+    opened = []
+
+    def capture_connection(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", capture_connection)
+    try:
+        assert await dist._precheck(home, paths["claude_dir"]) == home
+        (connection,) = opened
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")
+    finally:
+        for connection in opened:
+            connection.close()
 
 
 @pytest.mark.parametrize("repo,tag,asset,digest", [("x;echo/o", "v1.0.0", "bundle.zip", "a" * 64),

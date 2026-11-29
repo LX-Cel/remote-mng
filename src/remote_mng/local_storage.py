@@ -1,18 +1,17 @@
 """Preview and reclaim completed standalone operation logs, keeping their byte cursors."""
 import asyncio
 from collections import Counter
-from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import sqlite3
 import stat
 import time
 
 from .distribution import _safe_path
 from .errors import RemoteError
+from .store import open_readonly_database
 
 
 _LOG = re.compile(r"([a-f0-9]{32})\.(stdout|stderr)(?:\.(\d+))?\.log\Z")
@@ -34,7 +33,7 @@ def _eligible_ids(db, cutoff):
 
 def _inventory(home, keep_days):
     cutoff = time.time() - keep_days * 86400
-    with closing(sqlite3.connect((home / "state.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
+    with open_readonly_database(home / "state.sqlite3") as db:
         candidates = _eligible_ids(db, cutoff)
     usage = Counter()
     logs = {}

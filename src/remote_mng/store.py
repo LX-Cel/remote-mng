@@ -1,8 +1,10 @@
 """Durable operation records and bounded, byte-addressable output."""
 import base64
 import codecs
+from contextlib import closing
 import json
 import os
+from pathlib import Path
 import sqlite3
 import time
 import uuid
@@ -10,6 +12,15 @@ import uuid
 from .errors import RemoteError, business_input_not_sent
 
 _OPERATION_KINDS = ("exec", "transfer", "job_reference", "session_step", "session_exec")
+
+
+def readonly_database_uri(path: Path) -> str:
+    return path.as_uri() + "?mode=ro"
+
+
+def open_readonly_database(path: Path):
+    """Open an existing database for reading and close it at context exit."""
+    return closing(sqlite3.connect(readonly_database_uri(path), uri=True))
 
 
 class Store:
