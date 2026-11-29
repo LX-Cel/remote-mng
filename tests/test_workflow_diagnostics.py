@@ -6,6 +6,7 @@ import sys
 
 import pytest
 
+from remote_mng.config import atomic_json
 from remote_mng.errors import RemoteError
 from remote_mng.workflow_diagnostics import step_diagnostic
 from test_workflow_places import DEV, LAB, place
@@ -77,6 +78,37 @@ async def test_silent_exit_and_directory_change(manager, tmp_path):  # noqa: F81
     project.mkdir()
     stale = manager.workflows.runner.get(run["id"])
     assert "retryable_step" not in stale and stale["retry_blocked_reason"]
+
+
+@pytest.mark.parametrize("action", ["preflight", "status", "request-get"])
+async def test_workflow_observation_never_registers_a_replaced_device(manager, tmp_path, action):  # noqa: F811
+    manager.config.put("board", {"host": "127.0.0.1"})
+    generation = manager.lifecycle.current("board")
+    doc = definition(
+        step("compile", "local", "exit 9", command_mode="checked"),
+        step("deploy", "remote", "never", role="lab", needs=["compile"]),
+        roles=[WORK, LAB],
+    )
+    run = await bind_and_run(manager, doc, {"project": str(tmp_path), "lab": "board"})
+    assert run["state"] == "failed" and run["retryable_step"]["id"] == "compile"
+
+    # An edit outside the manager hasn't been reviewed or registered yet.
+    config = manager.config.read()
+    config["targets"]["board"]["host"] = "127.0.0.2"
+    atomic_json(manager.config.path, config)
+    before = manager.store.db.total_changes
+    if action == "preflight":
+        with pytest.raises(RemoteError) as mismatch:
+            await manager.dispatch("workflow.preflight", {"id": run["workflow_id"], "revision": run["revision"]})
+        assert mismatch.value.code == "target_binding_changed"
+    else:
+        params = ({"run_id": run["id"]} if action == "status"
+                  else {"id": run["workflow_id"], "request_id": run["request_id"]})
+        observed = await manager.dispatch("workflow." + action, params)
+        assert observed["state"] == "failed" and observed["retry_blocked_reason"]
+        assert "retryable_step" not in observed
+    assert manager.store.db.total_changes == before
+    assert manager.lifecycle.current("board") != generation
 
 
 @pytest.mark.skipif(os.name != "nt", reason="PowerShell command-block unwind semantics")

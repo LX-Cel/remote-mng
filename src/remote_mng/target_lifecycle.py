@@ -170,7 +170,7 @@ class TargetLifecycle:
                     self.db.execute(f"UPDATE {table} SET data=? WHERE id=?", (json.dumps(record, ensure_ascii=False), id))
             self.db.execute("INSERT INTO state_migrations VALUES (?)", (name,))
 
-    def current(self, name, *, allow_deleting=False):
+    def current(self, name, *, allow_deleting=False, reconcile=True):
         if self.failed:
             raise RemoteError("target_registry_unavailable", "设备身份记录需要恢复，请重启管理器后重试。")
         if name in self.deleting and not allow_deleting:
@@ -180,6 +180,8 @@ class TargetLifecycle:
             raise RemoteError("target_not_found", "设备配置已删除；历史记录仍然保留。", {"target": name})
         row = self._row(name)
         if row is None or row[1] != _identity(value):
+            if not reconcile:
+                raise RemoteError("target_binding_changed", "Device configuration changed; refresh the target before connecting")
             # Covers an out-of-band config edit without rebinding old records.
             generation = self._register(name, value)
             self.db.commit()

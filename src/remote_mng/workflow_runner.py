@@ -163,7 +163,7 @@ class WorkflowRunner:
         index = _retryable_index(run, definition)
         if index is not None and run["revision"] == current and self._has_retry_inputs(run):
             try:
-                self._check_retry_bindings(context)
+                self._check_retry_bindings(context, reconcile=False)
             except RemoteError as error:
                 run["retry_blocked_reason"] = error.message
             else:
@@ -206,10 +206,10 @@ class WorkflowRunner:
                 and all((directory / "artifacts" / ("step-" + step["id"])).is_file()
                         for step in run["steps"] if _has_snapshot(step)))
 
-    def _check_retry_bindings(self, context):
+    def _check_retry_bindings(self, context, *, reconcile=True):
         for role, device in context["devices"].items():
             self.manager.target_check_binding(context["bindings"][role], device["target_generation"],
-                                             device["target_config_fingerprint"])
+                                             device["target_config_fingerprint"], reconcile=reconcile)
         for role, identity in context["workspaces"].items():
             if directory_identity(context["bindings"][role]) != identity:
                 raise invalid("原项目目录已被替换，请核对原运行的绑定。")
@@ -318,7 +318,7 @@ class WorkflowRunner:
             for id, state in rows
         ]
 
-    def _context(self, definition, bindings, generations):
+    def _context(self, definition, bindings, generations, *, reconcile=True):
         roles = definition["roles"]
         if set(bindings) != {r["key"] for r in roles} or not all(
             isinstance(v, str) and v for v in bindings.values()
@@ -333,7 +333,7 @@ class WorkflowRunner:
                 context["bindings"][key] = str(root)
                 context["workspaces"][key] = directory_identity(root)
             else:
-                identity = self.manager.target_check_binding(value)
+                identity = self.manager.target_check_binding(value, reconcile=reconcile)
                 if generations is not None and generations.get(key) != identity["target_generation"]:
                     raise RemoteError("target_binding_changed", "此名称对应的设备已经变化，请重新绑定。")
                 context["devices"][key] = identity
@@ -399,7 +399,7 @@ class WorkflowRunner:
 
     def preflight(self, record):
         definition = record["definition"]
-        context = self._context(definition, record["bindings"], record["binding_generations"])
+        context = self._context(definition, record["bindings"], record["binding_generations"], reconcile=False)
         bindings = context["bindings"]
         steps = []
         for spec in definition["steps"]:

@@ -1343,10 +1343,10 @@ class Manager:
             cfg = self.config.target(target, action)
         return transports.ConnectionTarget(cfg, lambda channel: self.monitoring.connected(target, binding, channel))
 
-    def target_check_binding(self, target, expected_generation=None, expected_fingerprint=None):
+    def target_check_binding(self, target, expected_generation=None, expected_fingerprint=None, *, reconcile=True):
         """Bind observations to this device incarnation and the configuration checked."""
         with self.config.lock:
-            generation = self.lifecycle.current(target)
+            generation = self.lifecycle.current(target, reconcile=reconcile)
             config = self.config.read()["targets"][target]
             fingerprint = checked_binding(config, generation)["target_config_fingerprint"]
             if expected_generation is not None or expected_fingerprint is not None:
