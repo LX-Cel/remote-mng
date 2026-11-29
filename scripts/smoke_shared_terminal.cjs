@@ -43,8 +43,9 @@ async function main() {
     });
     await page.route("**/*", route => new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort());
     await page.goto(url.href);
-    await page.locator('[data-view="sessions"]').click();
-    await page.locator('[data-session-id="' + id + '"]').click();
+    await page.getByRole("heading", {name: "共享终端", level: 2, exact: true}).first().waitFor();
+    const selectedRow = page.locator('[data-session-id="' + id + '"]');
+    await page.waitForFunction(id => document.querySelector('[data-session-id="' + id + '"]')?.getAttribute("aria-pressed") === "true", id);
 
     const viewport = page.locator("#session-terminal");
     const keyboard = viewport.locator("textarea.xterm-helper-textarea");
@@ -54,9 +55,17 @@ async function main() {
     const replies = transcript.locator(".session-transcript-output");
     const traceMode = page.locator("#session-transcript-mode");
     const rawMode = page.locator("#session-direct-mode");
-    await replies.getByText("READY", {exact: false}).waitFor();
+    const options = page.locator("#session-options > summary");
+    const latest = page.locator("#session-agent-command");
+    await screen.getByText("READY", {exact: false}).waitFor();
+    assert.equal(await traceMode.isVisible(), false);
+    assert.equal(await keyboard.evaluate(field => document.activeElement === field), false);
     await rmg("session", "step", id, "agent-before", "--request-id", "before-handoff",
       "--expect", "RESULT agent-before", "--timeout", "5", "--token", session.control_token);
+    await latest.getByText("agent-before", {exact: true}).waitFor();
+    await screen.getByText("RESULT agent-before", {exact: false}).waitFor();
+    await options.click();
+    await traceMode.click();
     await commandText.getByText("agent-before", {exact: true}).waitFor();
     await replies.getByText("RESULT agent-before", {exact: false}).waitFor();
     await rawMode.click();
@@ -80,15 +89,12 @@ async function main() {
     const watcher = await context.newPage();
     await watcher.route("**/*", route => new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort());
     await watcher.goto(url.href);
-    await watcher.locator('[data-view="sessions"]').click();
-    await watcher.locator('[data-session-id="' + id + '"]').click();
-    const spectator = watcher.locator("#session-transcript .session-transcript-output");
+    const spectator = watcher.locator("#session-terminal .xterm-rows");
     await spectator.getByText("RESULT agent-before", {exact: false}).waitFor();
     await page.bringToFront();
 
     const claim = page.locator("#session-claim");
     await claim.click();
-    await page.locator("#action-confirm").click();
     await page.locator("#session-owner").getByText("由此页面控制", {exact: true}).waitFor();
     await keyboard.focus();
     await screen.getByText(/TTY-SIZE \d+x\d+/).last().waitFor();
@@ -142,7 +148,7 @@ async function main() {
     await shortcut.waitFor();
     const footerGeometry = () => viewport.evaluate(terminal => {
       const bounds = terminal.getBoundingClientRect();
-      return ["#session-terminal-hint span", "#session-screen-reader", "#session-activity-panel"].map(selector => {
+      return ["#session-terminal-hint span", "#session-screen-reader", "#session-options"].map(selector => {
         const element = document.querySelector(selector).getBoundingClientRect();
         return [element.left - bounds.left, element.top - bounds.bottom, element.width, element.height];
       });
@@ -210,7 +216,9 @@ async function main() {
     completion.catch(() => {});
     try {
       await commandText.getByText("agent-no-echo", {exact: true}).waitFor({timeout: 6500});
+      await latest.getByText("agent-no-echo", {exact: true}).waitFor();
       assert.ok(!(await transcript.textContent()).includes("QUIET EXEC COMPLETE"));
+      assert.ok(!(await screen.textContent()).includes("agent-no-echo"));
     } finally {
       await writeFile(process.env.RMG_SMOKE_ECHO_GATE, "", {flag: "wx"});
     }
@@ -230,16 +238,22 @@ async function main() {
 
     const telnet = await rmg("session", "open", "shared-telnet", "--request-id", "shared-telnet-open");
     await page.locator("#refresh-sessions").click();
+    assert.equal(await selectedRow.getAttribute("aria-pressed"), "true");
+    const chooser = await context.newPage();
+    await chooser.goto(url.href);
+    await chooser.locator('[data-session-id="' + telnet.id + '"]').waitFor();
+    assert.equal(await chooser.locator("#session-list [aria-pressed=true]").count(), 0);
+    assert.equal(await chooser.locator("#session-empty-title").textContent(), "选择一个会话");
+    await chooser.close();
     await page.locator('[data-session-id="' + telnet.id + '"]').click();
-    await replies.getByText("TELNET-READY", {exact: false}).waitFor();
+    await screen.getByText("TELNET-READY", {exact: false}).waitFor();
     await claim.click();
-    await page.locator("#action-confirm").click();
     await page.locator("#session-owner").getByText("由此页面控制", {exact: true}).waitFor();
     assert.ok(await viewport.isVisible());
     await keyboard.focus();
     await page.keyboard.type("human-telnet");
     await page.keyboard.press("Enter");
-    await replies.getByText("RESULT human-telnet", {exact: false}).waitFor();
+    await screen.getByText("RESULT human-telnet", {exact: false}).waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixtureCspErrors), []);
     console.log("The watch view shows the Agent command before the first remote output, then its actual output below it. Raw terminal contents and sensitive input stay separate.");
     console.log(`Shared terminal: stable shortcut and footer while input is pending, Shift+Esc focus escape, original receipt recovery, SSH resize ${rowsBefore} → ${rowsAfter} rows without moving focus, Telnet, Chinese IME, paste, alternate buffer, two live observers/controllers and same-session handoff. Loopback Tab to display: ${tabMs} ms.`);

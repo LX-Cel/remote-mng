@@ -13,7 +13,7 @@
     return item;
   };
   const headings = {overview: "概览", devices: "设备", files: "文件", tasks: "任务",
-    testing: "测试", sessions: "终端", operations: "常用操作", settings: "设置"};
+    testing: "测试", sessions: "共享终端", operations: "常用操作", settings: "设置"};
   const actionButton = (label, callback, className = "quiet") => {
     const item = node("button", label, className);
     item.type = "button";
@@ -98,7 +98,8 @@
     $("session-controls").hidden = !activeSession;
   }
   showSessionSelection();
-  $("session-opening").open = !activeSession || Boolean(pendingOpen);
+  $("session-opening").open = Boolean(pendingOpen);
+  if (pendingInputs.has(activeSession)) $("session-options").open = true;
   function saveReceipts() {
     try {
       if (pendingInputs.size || pendingOpen || activeSession) {
@@ -186,9 +187,9 @@
     active: () => dashboard.hasToken() && currentView === "devices", errorText,
     feedback: value => message("device-feedback", value), mutate: mutateGroup});
 
-  $("session-activities")?.addEventListener("click", async () => {
+  $("session-activities")?.addEventListener("click", () => {
     const item = activeSession ? sessionRecord && {name: sessionRecord.target, target_generation: sessionRecord.target_generation} : terminalTarget;
-    if (await navigate("devices")) deviceActivities?.open(item, "", $("session-activities"));
+    deviceActivities?.open(item, "", $("session-activities"));
   });
 
   function message(id, value = "", error = false) {
@@ -405,7 +406,7 @@
   document.addEventListener("rmg:manage-profiles", async () => { if (!await navigate("sessions")) return; await refreshAdmin(); const section = $("profile-list").closest?.("details"); if (section) section.open = true; $("profile-list").scrollIntoView({block: "center"}); $("add-profile").focus(); });
   window.addEventListener("popstate", async () => {
     const requested = new URL(window.location.href).searchParams.get("view");
-    if (!await navigate(viewNames.has(requested) ? requested : "overview", {historyMode: "replace"})) {
+    if (!await navigate(viewNames.has(requested) ? requested : "sessions", {historyMode: "replace"})) {
       const url = new URL(window.location.href); url.searchParams.set("view", currentView); window.history.pushState({view: currentView}, "", url);
     }
   });
@@ -2704,6 +2705,9 @@
       ? record.owned_by_requester : record.controller === controllerName || record.controller === controllerId));
   }
   const leaseBinding = lease => Number.isFinite(lease) ? {expected_control_changed_at: lease} : {};
+  const agentActor = actor => ["agent", "cli"].includes(actor?.kind);
+  const sharedSession = record => Boolean(record?.shared === true || [record?.created_by, record?.controller_source].some(agentActor));
+  const interruptsOnClaim = record => Boolean(agentActor(record?.controller_source) && record?.controller && record?.shell?.active_operation);
   const sessionTranscript = window.rmgSessionTranscript?.create($("session-transcript"), {formatCommand: agentCommand});
   let observedAgentCommand = false;
   const directTerminal = window.rmgDirectTerminal?.({field: $, api: sessionApi, identifier, confirm: confirmAction,
@@ -2712,7 +2716,7 @@
     context: () => {
       const config = deviceByName(sessionRecord?.target)?.config;
       return {id: activeSession, owns: ownsSession(), visible: currentView === "sessions" && !document.hidden && dashboard.hasToken(),
-        shared: observedAgentCommand || [sessionRecord?.created_by, sessionRecord?.controller_source].some(actor => ["agent", "cli"].includes(actor?.kind)),
+        shared: observedAgentCommand || sharedSession(sessionRecord),
         lease: sessionRecord?.control_changed_at, protocol: sessionRecord?.protocol || config?.protocol,
         cols: sessionRecord?.cols || config?.cols || 80, rows: sessionRecord?.rows || config?.rows || 24,
         draftPending: pendingInputs.has(activeSession),
@@ -2752,7 +2756,15 @@
       sessionListCheckedAt = Date.now();
       sessionListError = "";
       saveReceipts();
-      if (activeSession && !sessionRecord && !observation && currentView === "sessions") pollSession();
+      if (currentView === "sessions") {
+        if (activeSession && !sessionRecord && !observation) pollSession();
+        if (!activeSession && !pendingOpen && !$("session-opening").open &&
+            $("session-state").value === "open" && !$("session-search").value.trim() &&
+            page.active?.length === page.matched_active) {
+          const live = page.active.filter(item => item.state === "open" && sharedSession(item));
+          if (live.length === 1) selectSession(live[0].id);
+        }
+      }
     } catch (error) {
       if (request !== sessionListRequest) return;
       sessionListError = errorText(error);
@@ -2781,6 +2793,9 @@
     }
     const history = filter === "disconnected";
     const sessions = history ? page.history : page.active;
+    $("session-empty-title").textContent = sessions.length ? "选择一个会话" : history ? "没有历史会话" : "等待共享终端";
+    $("session-empty-guide").textContent = sessions.length ? "在左侧选择会话，查看命令和终端画面。" :
+      history ? "切回「当前」查看可接管的终端。" : "Claude 使用共享终端时，会话会出现在左侧。你也可以新建终端。";
     const signature = stringify([sessions, activeSession, filter, stale, page.offset, page.matched_active, page.matched_history, [...pendingInputs.keys()]]);
     if (signature === renderedSessions) return; renderedSessions = signature;
     $("session-count").textContent = stale ? "状态待确认" : history ? `${page.matched_history} 条历史` : `${page.matched_active} 个当前连接`;
@@ -2892,9 +2907,11 @@
       activeSession = id; sessionRecord = null; sessionOffset = 0; eventOffset = 0;
       sessionBusy = false; heartbeat = null; loadedPrepareRequest = null;
       observedAgentCommand = false; sessionTranscript?.reset();
+      deviceActivities?.hideSession();
       directTerminal?.reset(id, pendingInputs.has(id)); $("session-live-activity").replaceChildren();
       $("session-agent-command").textContent = "暂无命令记录"; $("session-agent-command-meta").textContent = "";
       $("session-opening").open = Boolean(pendingOpen);
+      $("session-options").open = pendingInputs.has(id);
       prepareViewRevision++; displayPreparation(null);
       $("prepare-status").textContent = "";
       terminalDisplay().reset(); $("session-input").value = ""; $("session-sensitive").checked = false; $("session-retry").hidden = true; message("session-feedback");
@@ -2909,14 +2926,16 @@
     const open = record?.state === "open";
     const owns = ownsSession(record);
     showSessionSelection();
-    $("session-title").textContent = record ? `${record.target || "终端"} · 终端` : "终端输出";
+    $("session-title").textContent = record?.target || "共享终端";
     $("session-status").textContent = record ? sessionStatus(record) : activeSession ? "正在读取会话…" : "";
-    $("session-owner").textContent = owns ? "由此页面控制" : record?.control_state === "developer_hold" ? "人工保留" : record?.controller ? sourceLabel(record.controller_source) + " 控制" : "仅观察";
+    $("session-owner").textContent = !open ? "" : owns ? "由此页面控制" : record.control_state === "developer_hold" ? "等待人工归还" :
+      record.controller ? (record.controller_source?.name || (record.controller_source?.kind === "agent" ? "Claude" : sourceLabel(record.controller_source))) + " 控制" : "仅观察";
     $("session-source").textContent = record ? `创建者 ${sourceLabel(record.created_by)} · ${timestamp(record.created_at)} · ${record.id}` : "";
     const disconnected = disconnectLabel(record);
     $("session-disconnect").textContent = disconnected ? `${disconnected} · ${timestamp(record.disconnect?.at || record.finished_at || record.updated_at)}${record.disconnect?.update_id ? " · 更新 " + record.disconnect.update_id : ""}` : "";
     $("session-claim").hidden = owns || !open;
     $("session-claim").disabled = !open || owns || sessionBusy || Boolean(directPending);
+    $("session-claim").textContent = interruptsOnClaim(record) ? "打断并接管" : "接管终端";
     const pending = pendingPreparation(activeSession);
     $("session-tools").hidden = !owns && !pending;
     const shellReady = record?.shell?.state === "ready";
@@ -2931,6 +2950,8 @@
     $("prepare-query").disabled = $("prepare-forget").disabled = sessionBusy;
     $("session-release").hidden = !owns;
     $("session-release").disabled = !open || !owns || sessionBusy || Boolean(directPending);
+    $("session-release").textContent = agentActor(record?.created_by) || observedAgentCommand ? "归还给 Claude" :
+      sharedSession(record) ? "交给 Claude" : "释放控制权";
     $("session-end-actions").hidden = !owns;
     for (const id of ["session-interrupt", "session-leave", "session-close", "session-send", "session-resize"]) $(id).disabled = !open || !owns || sessionBusy || Boolean(directPending) || (id === "session-send" && Boolean(pendingInput));
     $("session-input").disabled = !open || !owns || sessionBusy;
@@ -2941,14 +2962,14 @@
     $("session-retry").disabled = sessionBusy;
     $("session-input-forget").hidden = !pendingInput;
     $("session-input-forget").disabled = sessionBusy;
-    $("session-input").placeholder = !open ? "连接已关闭，无法发送输入。" : !owns ? "点击“由我接管”后输入命令。" : pendingInput ? "上次发送结果待确认，请先查询原请求。" : "输入命令，Ctrl+Enter 发送。Enter 换行。";
+    $("session-input").placeholder = !open ? "连接已关闭，无法发送输入。" : !owns ? "接管终端后输入命令。" : pendingInput ? "上次发送结果待确认，请先查询原请求。" : "输入命令，Ctrl+Enter 发送。Enter 换行。";
     directTerminal?.render();
     renderOpening();
   }
   function sessionFeedback(text, result) {
     message("session-feedback", text);
     let details = $("session-result-details");
-    if (!details) { details = node("details"); details.id = "session-result-details"; $("session-feedback").after(details); }
+    if (!details) { details = node("details"); details.id = "session-result-details"; $("session-options").append(details); }
     details.replaceChildren(node("summary", "本次操作的技术详情"), node("pre", stringify(result)));
   }
   function stopObservation() {
@@ -2959,8 +2980,7 @@
         !["step", "shell", "write"].includes(event.mode)) return null;
     const hidden = event.command_hidden === true;
     if (!hidden && !(typeof event.command === "string" && event.command.trim())) return null;
-    const source = event.actor.kind === "agent" ? "Agent" : "CLI";
-    const author = event.actor.name && event.actor.name !== source ? source + " · " + event.actor.name : source;
+    const author = event.actor.name || (event.actor.kind === "agent" ? "Agent" : "CLI");
     const delivery = event.outcome === "input_sent" ? "已发送" : "送达待核实";
     const truncated = !hidden && event.command_truncated === true ? " · 命令已截断" : "";
     return {text: hidden ? "敏感命令已隐藏" : event.command, meta: [author, timestamp(event.at), delivery].join(" · ") + truncated};
@@ -3061,7 +3081,7 @@
     sessionBusy = true; renderSession();
     const id = activeSession;
     try {
-      const binding = ["release", "interrupt", "close", "resize"].includes(action) ? leaseBinding(sessionRecord.control_changed_at) : {};
+      const binding = ["claim", "release", "interrupt", "close", "resize"].includes(action) ? leaseBinding(sessionRecord.control_changed_at) : {};
       const result = await sessionApi("sessions/" + encodeURIComponent(id) + "/" + action, {...params, ...binding});
       if (id === activeSession) {
         if (action === "claim" || action === "release" || action === "close") {
@@ -3075,12 +3095,21 @@
           else sessionRecord = {...sessionRecord, ...result, owned_by_requester: false, controller: null};
           renderSession();
         }
-        const explanation = {claim: "已接管，可以输入命令。完成后请归还给 Agent。", release: "已归还给 Agent。", interrupt: "已发送 Ctrl+C，请检查输出确认程序状态。", leave: "已发送退出命令，请检查是否回到外层终端。未确认时不要重复退出。", close: "连接已关闭。远端后台进程可能仍在运行。", resize: "终端尺寸已调整。"};
+        const claim = result.interrupt?.outcome === "sent" ? "已接管并发送 Ctrl+C。请查看输出确认程序状态。" :
+          result.interrupt?.outcome === "unknown" ? "已接管。Ctrl+C 的送达待核实，请先查看输出。" : "已接管，可以直接输入。";
+        const explanation = {claim, release: sharedSession(sessionRecord) || observedAgentCommand ? "控制权已释放，Claude 可以继续使用此终端。" : "已释放控制权。",
+          interrupt: "已发送 Ctrl+C，请检查输出确认程序状态。", leave: "已发送退出命令，请检查是否回到外层终端。未确认时不要重复退出。", close: "连接已关闭。远端后台进程可能仍在运行。", resize: "终端尺寸已调整。"};
         sessionFeedback(action === "shell-enable" ? (result.shell?.state === "ready" ? "已确认 POSIX Shell，可准备本会话的工具。" : "未确认 POSIX Shell，请核对终端输出。") : explanation[action] || "操作已记录。", result);
       }
       refreshSessionList(true);
       if (id === activeSession) pollSession(true);
-    } catch (error) { if (id === activeSession) { message("session-feedback", errorText(error), true); pollSession(true); } }
+    } catch (error) {
+      if (id === activeSession) {
+        const changed = ["control_changed", "foreground_changed"].includes(error.code);
+        message("session-feedback", changed ? "会话状态已变化。请查看当前控制者和终端输出后再操作。" : errorText(error), true);
+        pollSession(true);
+      }
+    }
     finally {
       if (id === activeSession) {
         sessionBusy = false; renderSession(); directTerminal?.scheduleFit();
@@ -3124,6 +3153,7 @@
         params = {target, ...expectedBinding(reviewed), request_id: identifier()};
         if ($("session-profile").value) params.profile = $("session-profile").value;
         if ($("session-command").value) params.command = $("session-command").value;
+        if (!params.profile && !params.command) params.shared = true;
         // Match the manager's open_request_key before dispatch. Even a lost first
         // response then has a lookup key that cannot grant an input lease.
         const key = new TextEncoder().encode(controllerId + "\0" + params.request_id);
@@ -3194,7 +3224,7 @@
   document.addEventListener("visibilitychange", refreshVisibleSessionList);
   function sessionContext() {
     const record = sessionRecord;
-    return stringify([activeSession, currentView, record?.state, record?.controller, record?.control_state, record?.control_changed_at, record?.input_generation, record?.state_label, record?.profile]);
+    return stringify([activeSession, currentView, record?.state, record?.controller, record?.control_state, record?.control_changed_at, record?.input_generation, record?.shell?.active_operation, record?.state_label, record?.profile]);
   }
   async function confirmSessionAction(action, description, params = {}) {
     if (!activeSession || sessionBusy || sessionRecord?.state !== "open" || !dashboard.hasToken() || directTerminal?.pending(activeSession)) return;
@@ -3210,8 +3240,14 @@
     await performSession(action, params);
   }
   $("session-claim").addEventListener("click", () => {
-    const force = Boolean(sessionRecord?.controller || sessionRecord?.control_state === "developer_hold");
-    return confirmSessionAction("claim", force ? "接管将使当前控制者的输入权限失效。确认接管此会话？" : null, {force});
+    const record = sessionRecord;
+    const force = Boolean(record?.controller || record?.control_state === "developer_hold");
+    const interrupt = interruptsOnClaim(record);
+    const params = {force, request_id: identifier()};
+    if (interrupt) Object.assign(params, {interrupt: true, expected_operation_id: record.shell.active_operation,
+      expected_input_generation: record.input_generation ?? 0});
+    return confirmSessionAction("claim", force && !agentActor(record?.controller_source) ?
+      "接管将使当前控制者的输入权限失效。确认接管此会话？" : null, params);
   });
   $("prepare-shell").addEventListener("click", () => confirmSessionAction("shell-enable",
     "请核对终端输出。确认当前已经进入 POSIX Shell？确认后将向当前会话发送 Shell 检查命令。", {confirm_posix: true}));
@@ -3332,5 +3368,5 @@
     } finally { if (heartbeat === beat) heartbeat = null; }
   }, 5000);
   if (dashboard.hasToken()) refreshAdmin();
-  if (window.location) { const initial = new URL(window.location.href).searchParams.get("view"); navigate(viewNames.has(initial) ? initial : "overview", {historyMode: "replace"}); }
+  if (window.location) { const initial = new URL(window.location.href).searchParams.get("view"); navigate(viewNames.has(initial) ? initial : "sessions", {historyMode: "replace"}); }
 })();

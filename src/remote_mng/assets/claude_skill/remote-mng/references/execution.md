@@ -2,9 +2,9 @@
 
 先将 `<SKILL_BASE_DIR>`、`TARGET`、路径与 ID 替换成任务中的实际值；所有操作继续通过技能内包装脚本。
 
-## 短命令
+## 独立无人值守命令
 
-直接启动 `exec`、`file upload/download` 或 `session open` 前，为本次意图选定唯一的 `--request-id`。首个响应丢失时，先用 `operation request-get REQUEST_ID --json` 查询。相同参数和编号只会返回已有记录。查询打开终端的收据可找回会话 ID，取得输入控制权仍需显式接管。记录不存在只代表查询当时还没有本地记录，继续使用原编号。
+普通远程短命令走[共享 Shell](shell.md)。仅当用户或项目明确要求独立无人值守运行时，选择 `exec`。直接启动 `exec`、`file upload/download` 或 `session open` 前，为本次意图选定唯一的 `--request-id`。首个响应丢失时，先用 `operation request-get REQUEST_ID --json` 查询。相同参数和编号只会返回已有记录。查询打开终端的收据可找回会话 ID，取得输入控制权仍需显式接管。记录不存在只代表查询当时还没有本地记录，继续使用原编号。
 
 ```sh
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json exec TARGET "uname -a" --timeout 30 --wait --wait-timeout 35

@@ -17,6 +17,7 @@ from .update_ownership import process_stamp
 READ_METHODS = frozenset({
     "activity.page", "task.page", "session.list", "session.page", "session.get", "session.read", "session.step.get",
     "session.observe", "session.step.observe", "session.exec.get", "session.prepare.get", "operation.list", "operation.get",
+    "session.shared.get",
     "operation.logs", "operation.request.get", "test.get", "test.list", "test.logs",
     "workflow.list", "workflow.get", "workflow.runs", "workflow.status", "workflow.request-get",
 })

@@ -45,14 +45,14 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json task get deploy-01 --refresh
 
 其他 `unknown`、超时或响应丢失应使用 `task get --refresh`、原 `job status` 和日志查询，**不要循环原 `task invoke` 或 `job start`**。重复步骤返回旧记录不代表重新执行。`job_not_found` 也不能证明从未执行；检查目标与状态目录后仍无足够证据，就说明任务暂时阻塞及需要核实的内容，保留原 ID，不靠重发命令推进。
 
-部署已确认成功后，再执行项目约定的验证：
+部署已确认成功后，再在共享终端执行项目约定的验证。以下示例假设部署已将验证脚本安装到 `/tmp/releases/current/verify.sh`：
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json exec lab --script ./verify.sh --wait --task deploy-01 --step-id verify --label "验证版本与功能"
+bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session run lab 'sh /tmp/releases/current/verify.sh' --request-id deploy-01-verify --task deploy-01 --step-id verify --label "验证版本与功能"
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json task seal deploy-01
 ```
 
-seal 表示本次计划的所有步骤已经提交，不能把失败或未知状态改成成功。任务 `succeeded/outcome=steps_completed` 表示记录步骤完成；`business_verification=not_inferred` 表示工具没有替你判断业务。根据验证脚本退出码、版本和测试输出总结实际结果。
+共享终端验证没有收到结果时，用 `session run-get lab deploy-01-verify` 查询原命令。seal 表示本次计划的所有步骤已经提交，不能把失败或未知状态改成成功。任务 `succeeded/outcome=steps_completed` 表示记录步骤完成；`business_verification=not_inferred` 表示工具没有替你判断业务。根据验证脚本退出码、版本和测试输出总结实际结果。
 
 ## 前台操作
 

@@ -21,10 +21,10 @@ from .session_identity import request_actor
 ALLOWED_METHODS = frozenset({
     "exec.start", "transfer.start", "job.start", "job.install", "job.status",
     "session.open", "session.step", "session.leave", "session.close", "target.check", "target.inspect",
-    "session.shell.enable", "session.exec", "session.interrupt", "job.health",
+    "session.shell.enable", "session.exec", "session.shared.run", "session.interrupt", "job.health",
 })
 _TARGET_METHODS = {method for method in ALLOWED_METHODS if not method.startswith("session.")}
-_TARGET_METHODS.add("session.open")
+_TARGET_METHODS.update({"session.open", "session.shared.run"})
 _TERMINAL = {"succeeded", "failed", "cancelled"}
 _SECRET_KEY = re.compile(r"(?:token|password|passphrase|secret|authorization|api[_-]?key|private[_-]?key)", re.I)
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
@@ -540,6 +540,8 @@ class TaskBook:
             resource = {"kind": "session", "id": id, "target": target} if id else None
             if resource and method == "session.exec":
                 resource["operation_id"] = result.get("id") or self.manager.shell_commands.record_id(id, params.get("request_id"))
+            if resource and method == "session.shared.run" and result.get("kind") == "session_exec":
+                resource["operation_id"] = result["id"]
             if resource and method == "session.step":
                 if result.get("kind") == "session_step" and result.get("id"):
                     resource["operation_id"] = result["id"]
@@ -576,7 +578,11 @@ class TaskBook:
                 raise RemoteError("task_target_mismatch", "The session must belong to this task target")
         try:
             # Authorization can rotate after a session claim without changing intent.
-            excluded = {"control_token", "timeout"} if method in {"session.step", "session.exec"} else {"control_token"}
+            excluded = {"control_token"}
+            if method in {"session.step", "session.exec", "session.shared.run"}:
+                excluded.add("timeout")
+            if method == "session.shared.run":
+                excluded.add("confirm_posix")
             fingerprint = hashlib.sha256(_json([method, {key: value for key, value in params.items()
                                                         if key not in excluded}]).encode()).hexdigest()
         except (TypeError, ValueError) as exc:
@@ -594,7 +600,7 @@ class TaskBook:
                 # invocation of the same step, with its original job ID.
                 retry_previous = old
             else:
-                if method in {"session.step", "session.exec"} and old["state"] == "unknown":
+                if method in {"session.step", "session.exec", "session.shared.run"} and old["state"] == "unknown":
                     old = await self._reobserve_session(task_id, old, params)
                 response = {"task_id": task_id, "step_id": request_id, "duplicate": True,
                             "state": old["state"], "result": old.get("result"), "resource": old.get("resource"),
@@ -680,8 +686,17 @@ class TaskBook:
             record = self.manager.store.get(operation_id)
         except RemoteError:
             return step
-        kind = "session_exec" if step["method"] == "session.exec" else "session_step"
-        if (record.get("kind") != kind or record.get("session_id") != params.get("id")
+        kind = "session_step" if step["method"] == "session.step" else "session_exec"
+        id = params.get("id")
+        if step["method"] == "session.shared.run":
+            try:
+                receipt = self.manager.shared_terminal.get(params["target"], params["request_id"])
+            except RemoteError:
+                return step
+            if receipt["id"] != operation_id:
+                return step
+            id = receipt["session_id"]
+        if (record.get("kind") != kind or record.get("session_id") != id
                 or record.get("request_id") != params.get("request_id")):
             return step
         redactor = self._redactor(resource["target"], params)

@@ -100,14 +100,18 @@ def install_console_api(app, manager):
     # Opaque terminal tokens are never returned to browser scripts or persisted.
     owners = {}
     input_requests = {}
+    claim_requests = {}
     open_requests = {}
 
     def release_sessions(ids):
         released = sum(owners.pop(id, None) is not None for id in ids)
-        keys = [key for key in input_requests if key[0] in ids]
-        for key in keys:
-            input_requests.pop(key, None)
-        return {"console_leases": released, "console_requests": len(keys)}
+        cleared = 0
+        for requests in (input_requests, claim_requests):
+            keys = [key for key in requests if key[0] in ids]
+            for key in keys:
+                requests.pop(key, None)
+            cleared += len(keys)
+        return {"console_leases": released, "console_requests": cleared}
 
     if hasattr(manager, "session_cleanup_handlers"):
         manager.session_cleanup_handlers.append(release_sessions)
@@ -116,6 +120,7 @@ def install_console_api(app, manager):
                 manager.session_cleanup_handlers.remove(release_sessions)
             owners.clear()
             input_requests.clear()
+            claim_requests.clear()
         app.on_cleanup.append(unregister_runtime_cleanup)
 
     def controller(request):
@@ -406,13 +411,49 @@ def install_console_api(app, manager):
             raise RemoteError(exc.code, exc.message, {"business_input": "not_sent", **exc.details}) from exc
         return response(value)
 
-    async def claim(id, identity, force):
-        result = await manager.session_claim(id, force=force, controller="developer:" + identity, lease_seconds=30)
-        token = result.get("control_token")
+    async def claim(id, identity, force, **review):
+        if review:
+            result = await manager.session_takeover(id, force, "developer:" + identity, **review)
+        else:
+            result = await manager.session_claim(id, force=force, controller="developer:" + identity, lease_seconds=30)
+        token = result.pop("control_token", None)
         if not isinstance(token, str) or not token:
-            raise RemoteError("control_required", "The manager did not grant a control lease")
+            raise RemoteError("control_required", "Terminal ownership could not be confirmed",
+                              {"interrupt": result["interrupt"]} if "interrupt" in result else None)
         owners[id] = (identity, token, result.get("control_changed_at"))
         return result
+
+    async def reviewed_claim(id, identity, params):
+        request_id = _name(params.get("request_id"), task=True)
+        interrupt = params.get("interrupt", False)
+        if type(interrupt) is not bool or (interrupt and "expected_operation_id" not in params):
+            raise RemoteError("invalid_params", "An interrupt requires the reviewed foreground command ID or null")
+        reviewed = {"expected_control_changed_at": params.get("expected_control_changed_at"), "interrupt": interrupt,
+                    "expected_operation_id": params.get("expected_operation_id"),
+                    "expected_input_generation": params.get("expected_input_generation")}
+        force = params.get("force", False)
+        key = (id, identity, request_id)
+        arguments = (force, reviewed)
+        previous = claim_requests.get(key)
+        if previous:
+            if previous[0] != arguments:
+                raise RemoteError("request_conflict", "This takeover request ID already identifies another terminal state")
+            task = previous[1]
+        else:
+            # The request and its epoch are bound before awaiting any terminal
+            # work. Even a lost HTTP reply never replays Ctrl+C.
+            manager.live_session(id)
+            task = manager.launch(claim(id, identity, force, **reviewed))
+            claim_requests[key] = (arguments, task)
+        result = await asyncio.shield(task)
+        current = manager.session_get(id)
+        owner = owners.get(id)
+        if (current["state"] != "open" or current.get("control_changed_at") != result.get("control_changed_at")
+                or not owner or owner[0] != identity or owner[2] != result.get("control_changed_at")):
+            raise RemoteError("control_changed", "Takeover was recorded; refresh the current terminal ownership",
+                              {"interrupt": result["interrupt"]} if "interrupt" in result else None)
+        return {**current, "owned_by_requester": True,
+                **({"interrupt": result["interrupt"]} if "interrupt" in result else {})}
 
     def open_request_key(identity, request_id):
         return "console-open-" + hashlib.sha256(f"{identity}\0{request_id}".encode()).hexdigest()[:40]
@@ -467,7 +508,7 @@ def install_console_api(app, manager):
         testing = "name" in request.match_info
         binding_fields = {"expected_target_generation", "expected_target_config_fingerprint"}
         allowed = {"target", "request_id"} | binding_fields
-        params = await _body(request, allowed if testing else allowed | {"profile", "command"})
+        params = await _body(request, allowed if testing else allowed | {"profile", "command", "shared"})
         request_id = _name(params.pop("request_id", None), task=True)
         _name(params.get("target"))
         if testing:
@@ -506,7 +547,15 @@ def install_console_api(app, manager):
                         raise RemoteError("target_binding_changed", "Refresh and select the device before opening",
                                           {"open_outcome": "not_started"})
                     # The initial lease covers a bounded profile entry wait.
-                    opened = await manager.session_open(**params, controller="developer:" + identity, lease_seconds=120)
+                    if params.get("shared") is True:
+                        if "profile" in params or "command" in params:
+                            raise RemoteError("invalid_params", "Shared terminals cannot start from a profile or initial command",
+                                              {"open_outcome": "not_started"})
+                        options = {key: value for key, value in params.items() if key != "shared"}
+                        opened = await manager.shared_terminal.open_developer(**options, controller="developer:" + identity,
+                                                                             lease_seconds=120)
+                    else:
+                        opened = await manager.session_open(**params, controller="developer:" + identity, lease_seconds=120)
                     id = _name(opened["id"], task=True)
                     record["session_id"] = id
                     manager.store.put({**record, "state": "running", "phase": "ownership_check"})
@@ -550,7 +599,8 @@ def install_console_api(app, manager):
         id = _name(request.match_info["id"], task=True)
         action = request.match_info["action"]
         fields = {
-            "claim": {"force"}, "heartbeat": set(), "release": {"abandon"},
+            "claim": {"force", "request_id", "expected_control_changed_at", "interrupt",
+                      "expected_operation_id", "expected_input_generation"}, "heartbeat": set(), "release": {"abandon"},
             "shell-enable": {"confirm_posix"}, "prepare": {"request_id", "tools"}, "prepare-resume": {"request_id"},
             "write": {"data", "request_id", "pattern", "timeout", "regex", "newline", "sensitive"},
             "interrupt": {"request_id"}, "leave": set(), "close": set(), "resize": {"cols", "rows"},
@@ -561,8 +611,10 @@ def install_console_api(app, manager):
         if action == "claim":
             if not isinstance(params.get("force", False), bool):
                 raise RemoteError("invalid_params", "force must be a boolean")
-            value = await perform("session.claim", request, params,
-                                  lambda: claim(id, identity, params.get("force", False)))
+            if set(params) - {"id", "force"}:
+                value = await perform("session.claim", request, params, lambda: reviewed_claim(id, identity, params))
+            else:
+                value = await perform("session.claim", request, params, lambda: claim(id, identity, params.get("force", False)))
             return response(value)
         owner = owners.get(id)
         if not owner or owner[0] != identity:

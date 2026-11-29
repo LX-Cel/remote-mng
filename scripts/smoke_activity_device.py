@@ -22,7 +22,13 @@ async def activity_device(client, root):
                 await asyncio.sleep(0.05)
         elif channel.command is None:
             channel.stdout.write("fixture# ")
-            await channel.stdin.read()
+            while True:
+                try:
+                    await channel.stdin.read()
+                    break
+                except asyncssh.TerminalSizeChanged:
+                    # The live console continues to size the PTY while auxiliary views are open.
+                    continue
         channel.exit(0)
 
     key = asyncssh.generate_private_key("ssh-ed25519")

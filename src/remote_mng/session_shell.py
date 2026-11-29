@@ -86,6 +86,23 @@ class ShellCommands:
                               reason="shell_settings_changed" if changed else None if connected else "connection_lost",
                               active_operation=None, confirmed_at=time.time())
 
+    def complete_operation(self, session, record, observed):
+        shell = self.finish_frame(session, observed, record["baseline_flags"], record["baseline_terminal"])
+        return self.manager.store.update(record["id"], state="succeeded" if observed["exit_code"] == 0 else "failed",
+                                         phase="completed", outcome="shell_command_completed", exit_code=observed["exit_code"],
+                                         observation=observed, output_range=observed["output_range"], finished_at=time.time(),
+                                         reason=None, shell_state=shell["state"],
+                                         advice="Command exit observed; verify business results separately")
+
+    async def foreground_completed(self, session, operation_id):
+        """Reconcile a trailer already in the transcript before interrupting."""
+        record = self.manager.store.get(operation_id)
+        observed = await self.observe(session.id, record, 0)
+        if observed["exit_code"] is None:
+            return False
+        self.complete_operation(session, record, observed)
+        return True
+
     def before_input(self, session):
         active = self.state(session).get("active_operation")
         if active:
@@ -98,6 +115,17 @@ class ShellCommands:
     def validate_timeout(timeout):
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 <= timeout <= 60:
             raise RemoteError("invalid_timeout", "Observation timeout must be 0..60 seconds; repeat to observe longer")
+
+    @staticmethod
+    def validate_command(command):
+        try:
+            size = len(command.encode("utf-8")) if isinstance(command, str) else 0
+        except UnicodeEncodeError:
+            size = 0
+        if not 0 < size <= MAX_COMMAND_BYTES or any(ord(char) < 32 and char not in "\n\t" for char in command):
+            raise RemoteError("invalid_command", "Shell command must be nonempty, without terminal controls, at most 1024 UTF-8 bytes; upload larger scripts")
+        if len(frame_command(command, "0" * 32).encode("utf-8")) > 3500:
+            raise RemoteError("invalid_command", "Quoted command exceeds the safe terminal input size; upload a script")
 
     async def enable(self, id, token, confirm_posix, timeout):
         self.validate_timeout(timeout)
@@ -165,10 +193,7 @@ class ShellCommands:
         self.validate_timeout(timeout)
         if not isinstance(sensitive, bool):
             raise RemoteError("invalid_input", "sensitive must be a boolean")
-        if (not isinstance(command, str) or not command or
-                any(ord(char) < 32 and char not in "\n\t" for char in command) or
-                len(command.encode("utf-8")) > MAX_COMMAND_BYTES):
-            raise RemoteError("invalid_command", "Shell command must be nonempty, without terminal controls, at most 1024 UTF-8 bytes; upload larger scripts")
+        self.validate_command(command)
         manager = self.manager
         current = manager.session_get(id)
         operation_id = self.record_id(id, request_id)
@@ -206,9 +231,6 @@ class ShellCommands:
                 raise RemoteError("shell_not_ready", "Enable an attested POSIX Shell, or observe its pending request first",
                                   {"session_id": id, "shell": shell, "business_input": "not_sent"})
             nonce = secrets.token_hex(16)
-            wire = frame_command(command, nonce)
-            if len(wire.encode("utf-8")) > 3500:
-                raise RemoteError("invalid_command", "Quoted command exceeds the safe terminal input size; upload a script")
             if sensitive:
                 session.redactor.add(command)
                 session.redactor.add(shlex.quote(command))
@@ -237,6 +259,9 @@ class ShellCommands:
                 manager.live_session(session.id)
                 session.authorize(token)
                 if send:
+                    current = manager.session_get(session.id)
+                    if current.get("shared"):
+                        self.environment_binding(current)
                     if prepared_request_id is not None:
                         manager.session_preparation.require_current(session.id, prepared_request_id, prepared_tool)
                     shell = self.state(session)
@@ -258,15 +283,10 @@ class ShellCommands:
             # lock allows an explicit interrupt during a long observation.
             observed = await self.observe(session.id, record, timeout)
             current = manager.store.get(operation_id)
-            if current.get("reason") == "interrupted":
+            if current.get("reason") == "interrupted" or current.get("phase") == "completed":
                 return current
             if observed["exit_code"] is not None:
-                shell = self.finish_frame(session, observed, record["baseline_flags"], record["baseline_terminal"])
-                return manager.store.update(operation_id, state="succeeded" if observed["exit_code"] == 0 else "failed",
-                                            phase="completed", outcome="shell_command_completed", exit_code=observed["exit_code"],
-                                            observation=observed, output_range=observed["output_range"],
-                                            finished_at=time.time(), reason=None, shell_state=shell["state"],
-                                            advice="Command exit observed; verify business results separately")
+                return self.complete_operation(session, record, observed)
             reason = observed["reason"]
             if reason != "observation_timeout":
                 self.invalidate(session, reason)
@@ -274,9 +294,11 @@ class ShellCommands:
                                         observation=observed, exit_code=None, reason=reason,
                                         advice="Observe the same request_id; do not send it again with a new ID")
         except asyncio.CancelledError:
-            manager.store.update(operation_id, state="unknown", phase="unconfirmed", outcome="unknown",
-                                 reason="local_observation_stopped")
-            self.invalidate(session, "local_observation_stopped")
+            current = manager.store.get(operation_id)
+            if current.get("reason") != "interrupted" and current.get("phase") != "completed":
+                manager.store.update(operation_id, state="unknown", phase="unconfirmed", outcome="unknown",
+                                     reason="local_observation_stopped")
+                self.invalidate(session, "local_observation_stopped")
             raise
         except Exception as exc:
             error = exc.as_dict() if isinstance(exc, RemoteError) else {"code": "shell_command_error", "message": str(exc)}
@@ -336,8 +358,10 @@ class ShellCommands:
                         truncated = True
             if not chunk["eof"]:
                 continue
-            if chunk["state"] != "open" or asyncio.get_running_loop().time() >= deadline:
-                return {"exit_code": None, "reason": "connection_lost" if chunk["state"] != "open" else "observation_timeout",
+            interrupted = manager.store.get(record["id"]).get("reason") == "interrupted"
+            if interrupted or chunk["state"] != "open" or asyncio.get_running_loop().time() >= deadline:
+                reason = "interrupted" if interrupted else "connection_lost" if chunk["state"] != "open" else "observation_timeout"
+                return {"exit_code": None, "reason": reason,
                         "next_offset": cursor, "gap": False,
                         "data": (captured + buffer)[-MAX_CAPTURE:].decode("utf-8", errors="replace") if start is not None else "",
                         "truncated": truncated, "output_range": {"start": start, "end": None} if start is not None else None}
@@ -349,13 +373,24 @@ class ShellCommands:
         async with session.lock:
             manager.live_session(id)
             session.authorize(token)
-            active = self.state(session).get("active_operation")
-            if active:
-                manager.store.update(active, state="unknown", phase="unconfirmed", outcome="unknown",
-                                     reason="interrupted", exit_code=None, interrupted_at=time.time())
-            self.invalidate(session, "explicit_interrupt")
-            # Remove the active fence only after recording the uncertain result.
-            self.set_state(session, active_operation=None)
+            return await self.interrupt_locked(session)
+
+    async def interrupt_locked(self, session, *, tolerate_uncertainty=False):
+        manager = self.manager
+        active = self.state(session).get("active_operation")
+        if active:
+            manager.store.update(active, state="unknown", phase="unconfirmed", outcome="unknown",
+                                 reason="interrupted", exit_code=None, interrupted_at=time.time())
+        self.invalidate(session, "explicit_interrupt")
+        # Remove the active fence only after recording the uncertain result.
+        self.set_state(session, active_operation=None)
+        written = False
+        try:
             await manager._session_send(session, "\x03", False, False, shell_owned=True)
-            return {"id": id, "written": True, "operation_id": active, "outcome": "interrupt_sent",
-                    "remote_process_state": "unknown", "shell": self.state(session)}
+            written = True
+        except Exception:
+            if not tolerate_uncertainty:
+                raise
+        return {"id": session.id, "written": written, "operation_id": active,
+                "outcome": "interrupt_sent" if written else "unknown",
+                "remote_process_state": "unknown", "shell": self.state(session)}

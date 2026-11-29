@@ -1169,7 +1169,7 @@ def test_selecting_linked_terminal_drops_late_previous_session_and_polls_new_one
  const first=document.emit('rmg:select-session',{id:'old'});await flush();
  await document.emit('rmg:select-session',{id:'new'});
  assert.equal(calls.find(c=>observes(c.path,'old')).signal.aborted,true);
- assert.equal($('session-title').textContent,'linked-device · 终端');
+ assert.equal($('session-title').textContent,'linked-device');
  resolve(observation({id:'old',target:'old-device',state:'open'},{data:'STALE'}));await first;await flush();
  assert.equal($('session-output').textContent,'NEW_SESSION_OUTPUT');
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -1187,9 +1187,9 @@ def test_latest_agent_command_uses_attributed_command_fields_and_keeps_terminal_
  load();await flush();await document.emit('rmg:select-session',{id:'a'});
  assert.equal($('session-agent-command').textContent,'df -h');
  const metadata=$('session-agent-command-meta').textContent;
- for(const label of ['CLI','runner','送达待核实','2023'])assert(metadata.includes(label),metadata);
+ for(const label of ['runner','送达待核实','2023'])assert(metadata.includes(label),metadata);
  const history=$('session-live-activity'),agentRow=history.children[0];
- assert(textTree(agentRow).includes('已发送'));assert(textTree(agentRow).includes('Agent'));
+ assert(textTree(agentRow).includes('已发送'));assert(textTree(agentRow).includes('runner'));
  assert(findText(agentRow,'pre','printf "<b>字面量</b>"'));assert(!findElement(agentRow,el=>el.tagName==='b'));
  for(const [kind,mode,extra] of [['console','step',{command:'PRIVATE_CONSOLE'}],['agent','direct',{command:'PRIVATE_RAW'}],
    ['agent','write',{data:'PRIVATE_DATA'}],['agent','shell',{command:{text:'PRIVATE_OBJECT'}}]])events.push(input(kind,mode,extra));
@@ -1331,7 +1331,7 @@ def test_opening_recovers_and_selects_without_waiting_for_auxiliary_reads():
  assert.equal($('session-target').value,'b');assert.equal($('session-command').value,'only-b');
  const next=await opening();
  resolveOpen({id:'session-b'});await next.completed;
- assert.equal($('session-title').textContent,'b · 终端');
+ assert.equal($('session-title').textContent,'b');
  finishAdmin(structuredClone(configState));await flush();assert.equal($('session-command').value,'');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -1477,6 +1477,36 @@ def test_terminal_confirmation_cannot_follow_a_changed_session_or_controller():
 """)
 
 
+def test_workbench_takeover_stops_only_the_reviewed_agent_foreground():
+    run_node(r"""
+(async()=>{
+ let claimParams, record={id:'shared',target:'lab',state:'open',shared:true,controller:'claude',
+   controller_source:{kind:'agent'},created_by:{kind:'agent'},control_state:'owned',control_changed_at:107,
+   input_generation:11,shell:{state:'busy',active_operation:'build'}};
+ dashboard.confirm=()=>{throw Error('The labelled workbench action requires a single click');};
+ customApi=(path,method,params)=>{
+   if(observes(path,'shared'))return observation(record);
+   if(path==='sessions/shared/claim'){
+     claimParams=params;
+     record={...record,controller:'current-tab',owned_by_requester:true,control_changed_at:108};
+     return {...record,interrupt:{outcome:'sent',process_state:'unknown'}};
+   }
+ };
+ load();await flush();await document.emit('rmg:select-session',{id:'shared'});
+ assert.equal($('session-claim').textContent,'打断并接管'); assert($('session-release').hidden);
+ await $('session-claim').click();
+ assert(claimParams.request_id);
+ assert.equal(claimParams.force,true); assert.equal(claimParams.interrupt,true);
+ assert.equal(claimParams.expected_control_changed_at,107);
+ assert.equal(claimParams.expected_operation_id,'build');
+ assert.equal(claimParams.expected_input_generation,11);
+ assert($('session-claim').hidden); assert(!$('session-release').hidden);
+ assert.equal($('session-release').textContent,'归还给 Claude');
+ assert.match($('session-feedback').textContent,/Ctrl\+C.*确认程序状态/);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_deleted_device_has_local_success_and_returns_focus_to_add_device():
     run_node(r"""
 configState.targets=[{name:'remove-me',config:{protocol:'ssh',host:'example.test'}}];
@@ -1580,7 +1610,7 @@ customApi=path=>{if(path.startsWith('sessions?'))return {active:[records[0]],his
  assert.equal($('session-count').textContent,'1 个当前连接');
  records[0].controller=null;records[0].control_state='developer_hold';
  await $('refresh-sessions').click();await flush();assert(textTree($('session-list')).includes('创建 · 构建验证'));
- await document.emit('rmg:select-session',{id:'s1'});assert.equal($('session-owner').textContent,'人工保留');
+ await document.emit('rmg:select-session',{id:'s1'});assert.equal($('session-owner').textContent,'等待人工归还');
  $('session-state').value='disconnected';await $('session-state').fire('change');await flush();
  assert(textTree($('session-list')).includes('因版本更新关闭'));assert.equal($('session-count').textContent,'101 条历史');
  await document.emit('rmg:select-session',{id:'s2'});assert($('session-disconnect').textContent.includes('update-1'));

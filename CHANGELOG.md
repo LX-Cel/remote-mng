@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.26.0
+
+- 控制台先打开共享终端。Claude Code 的远程 Shell 命令、实际回显和当前控制者出现在同一页。
+- 可以在原终端打断、接管并直接输入，再把输入权归还给 Claude。共享命令结果待核实时，按原请求查询。
+- 随包 Skill 默认使用 `rmg session run` 执行远程 Shell 命令。见[发布说明](docs/releases/v0.26.0.md)。
+
 ## 0.25.10
 
 - 直接输入时固定终端底部的 Shift+Esc 和读屏提示。等待输入回执时，Shift+Esc 仍可移出终端焦点。

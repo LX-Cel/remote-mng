@@ -52,7 +52,11 @@
           </div>
         </div>
         <nav class="workspace-nav" aria-label="控制台页面">
-          <button data-view="overview" aria-current="page">
+          <button data-view="sessions" aria-current="page">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3m7 0h5"/></svg>
+            <span>共享终端</span>
+          </button>
+          <button data-view="overview">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
             <span>概览</span>
           </button>
@@ -71,10 +75,6 @@
           <button data-view="testing">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 3 0 6-5 9a2 2 0 0 0 2 3h14a2 2 0 0 0 2-3l-5-9V3M6 3h12M6 15h12"/></svg>
             <span>测试</span>
-          </button>
-          <button data-view="sessions">
-            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3m7 0h5"/></svg>
-            <span>终端</span>
           </button>
           <button data-view="operations">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 3 12 9-12 9V3Z"/></svg>
@@ -102,7 +102,7 @@
           </div>
           <section class="intro">
             <div id="page-intro-copy" class="page-intro-copy">
-              <h2 id="page-heading" tabindex="-1">概览</h2>
+              <h2 id="page-heading" tabindex="-1">共享终端</h2>
             </div>
             <div class="last-update">
               <span id="server-version">
@@ -110,7 +110,7 @@
               <span id="last-update">尚未读取状态</span>
             </div>
           </section>
-          <div data-page="overview">
+          <div data-page="overview" hidden>
             <section id="overview-onboarding" hidden class="getting-started" aria-labelledby="getting-started-title">
               <div><h2 id="getting-started-title">暂无设备</h2></div>
               <button type="button" data-add-device>添加设备</button>
@@ -608,19 +608,19 @@
               <div id="files-history" class="files-history"></div>
             </section>
           </div>
-          <div data-page="sessions" hidden>
+          <div data-page="sessions">
             <div class="session-layout panel">
               <section class="session-navigator" aria-labelledby="session-list-title">
                 <div class="panel-heading">
-                  <h2 id="session-list-title">终端连接</h2>
-                  <button id="refresh-sessions" class="quiet">刷新</button>
+                  <h2 id="session-list-title">会话</h2>
+                  <button id="refresh-sessions" type="button" class="quiet icon-button" aria-label="刷新会话" title="刷新会话"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 8a8 8 0 1 0 .1 8M20 3v5h-5"/></svg></button>
                 </div>
                 <div class="list-toolbar">
-                  <label class="sr-only" for="session-search">搜索终端</label><input id="session-search" type="search" placeholder="搜索设备、Agent 或会话编号">
+                  <label class="sr-only" for="session-search">搜索会话</label><input id="session-search" type="search" placeholder="搜索设备、操作者或会话编号">
                   <input id="session-state" type="hidden" value="open">
                   <div class="choice-bar" role="group" aria-label="终端范围">
-                    <button type="button" data-session-scope="open" aria-pressed="true">当前连接</button>
-                    <button type="button" data-session-scope="disconnected" aria-pressed="false">历史记录</button>
+                    <button type="button" data-session-scope="open" aria-pressed="true">当前</button>
+                    <button type="button" data-session-scope="disconnected" aria-pressed="false">历史</button>
                   </div>
                   <span id="session-count" class="toolbar-count" role="status"></span>
                 </div>
@@ -633,11 +633,11 @@
                   <span id="session-history-page" class="small"></span>
                   <button id="session-history-next" class="quiet">下一页</button>
                 </div>
-                <button id="session-activities" type="button" class="quiet">查看设备操作</button>
+                <button id="session-activities" type="button" class="quiet" aria-controls="device-activities" aria-expanded="false">查看设备操作</button>
               </section>
               <div class="session-main">
-                <details id="session-opening" open>
-                  <summary>打开远程终端</summary>
+                <details id="session-opening">
+                  <summary>新建终端</summary>
                   <form id="session-open-form" class="editor-form">
                     <label>连接设备<select id="session-target" required aria-describedby="session-target-note"></select></label>
                     <p id="session-target-note" class="small" hidden>暂无可连接的设备。可在设备页添加设备或检查连接权限。</p>
@@ -659,28 +659,24 @@
                 </details>
               <section id="session-view" class="session-unselected" aria-labelledby="session-title">
                 <div class="panel-heading session-heading">
-                  <h2 id="session-title" tabindex="-1">终端输出</h2>
+                  <div class="session-heading-name">
+                    <h2 id="session-title" tabindex="-1">共享终端</h2>
+                    <p id="session-status" class="small"></p>
+                  </div>
                   <div class="session-control">
                     <span id="session-owner" class="badge"></span>
-                    <button id="session-claim" type="button" disabled>由我接管</button>
-                    <button id="session-release" type="button" class="quiet" disabled hidden>归还给 Agent</button>
+                    <button id="session-claim" type="button" disabled hidden>接管终端</button>
+                    <button id="session-release" type="button" disabled hidden>归还给 Claude</button>
                   </div>
-                  <div class="session-identity">
-                    <p id="session-status"></p>
-                    <p id="session-source" class="small"></p>
-                    <p id="session-disconnect" class="small"></p>
-                  </div>
+                  <p id="session-disconnect" class="small"></p>
                 </div>
-                <p class="session-empty">选择一个终端查看输出</p>
+                <div class="session-empty">
+                  <strong id="session-empty-title">等待共享终端</strong>
+                  <p id="session-empty-guide" class="small">Claude 使用共享终端时，会话会出现在左侧。你也可以新建终端。</p>
+                </div>
                 <div id="session-controls" class="editor-form" hidden>
-                  <div class="terminal-mode" role="group" aria-label="终端视图">
-                    <button id="session-transcript-mode" type="button" class="quiet" aria-controls="session-transcript" aria-pressed="false">命令与输出</button>
-                    <button id="session-direct-mode" type="button" class="quiet" aria-controls="session-terminal" aria-pressed="true">终端画面</button>
-                    <button id="session-draft-mode" type="button" class="quiet" aria-controls="session-input-form" aria-pressed="false">命令草稿</button>
-                  </div>
-                  <div id="session-transcript" role="region" aria-label="命令与输出" data-sensitive tabindex="0" hidden></div>
                   <section id="session-agent-commands" aria-labelledby="session-agent-command-title">
-                    <h3 id="session-agent-command-title">Agent 命令</h3>
+                    <h3 id="session-agent-command-title">最近命令</h3>
                     <span id="session-agent-command-meta" class="small"></span>
                     <pre id="session-agent-command" class="session-command-text" data-sensitive>暂无命令记录</pre>
                   </section>
@@ -696,55 +692,65 @@
                     <button id="session-direct-query" class="quiet" type="button">查询原输入</button>
                     <button id="session-direct-dismiss" class="quiet" type="button">结束此次查询</button>
                   </div>
-                  <pre id="session-output" data-sensitive hidden class="terminal-output" tabindex="0" aria-label="会话文本记录"></pre>
-                  <details id="session-activity-panel"><summary>会话活动与命令历史</summary><ol id="session-live-activity"></ol></details>
-                  <details class="device-more" id="session-tools">
-                    <summary>准备设备工具</summary>
-                    <div class="actions">
-                      <label class="checkbox"><input id="prepare-mdbctl" type="checkbox" checked>mdbctl</label>
-                      <label class="checkbox"><input id="prepare-ipmitool" type="checkbox" checked>ipmitool</label>
-                      <button type="button" class="quiet" id="prepare-shell" disabled>确认 POSIX Shell</button>
-                      <button type="button" id="prepare-submit" disabled>准备所选工具</button>
-                      <button type="button" class="quiet" id="prepare-query" hidden>查询原准备结果</button>
-                      <button type="button" id="prepare-resume" hidden>继续原准备</button>
-                      <button type="button" class="quiet" id="prepare-forget" hidden>结束此次查询</button>
+                  <p id="session-feedback" class="inline-message" role="status" hidden></p>
+                  <details id="session-options">
+                    <summary>会话详情</summary>
+                    <p id="session-source" class="small"></p>
+                    <div class="terminal-mode" role="group" aria-label="终端视图">
+                      <button id="session-direct-mode" type="button" class="quiet" aria-controls="session-terminal" aria-pressed="true">终端画面</button>
+                      <button id="session-transcript-mode" type="button" class="quiet" aria-controls="session-transcript" aria-pressed="false">命令与输出</button>
+                      <button id="session-draft-mode" type="button" class="quiet" aria-controls="session-input-form" aria-pressed="false">命令草稿</button>
                     </div>
-                    <p class="small" id="prepare-status" role="status"></p>
-                    <div id="prepare-result"></div>
+                    <div id="session-transcript" role="region" aria-label="命令与输出" data-sensitive tabindex="0" hidden></div>
+                    <pre id="session-output" data-sensitive hidden class="terminal-output" tabindex="0" aria-label="会话文本记录"></pre>
+                    <details id="session-activity-panel"><summary>会话活动与命令历史</summary><ol id="session-live-activity"></ol></details>
+                    <details class="device-more" id="session-tools">
+                      <summary>准备设备工具</summary>
+                      <div class="actions">
+                        <label class="checkbox"><input id="prepare-mdbctl" type="checkbox" checked>mdbctl</label>
+                        <label class="checkbox"><input id="prepare-ipmitool" type="checkbox" checked>ipmitool</label>
+                        <button type="button" class="quiet" id="prepare-shell" disabled>确认 POSIX Shell</button>
+                        <button type="button" id="prepare-submit" disabled>准备所选工具</button>
+                        <button type="button" class="quiet" id="prepare-query" hidden>查询原准备结果</button>
+                        <button type="button" id="prepare-resume" hidden>继续原准备</button>
+                        <button type="button" class="quiet" id="prepare-forget" hidden>结束此次查询</button>
+                      </div>
+                      <p class="small" id="prepare-status" role="status"></p>
+                      <div id="prepare-result"></div>
+                    </details>
+                    <form id="session-input-form" hidden>
+                      <label for="session-input" class="input-label">输入命令 <span class="keyboard-hint"><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Enter</kbd> 发送</span></label>
+                      <textarea id="session-input" rows="3" disabled spellcheck="false" placeholder="接管终端后输入命令">
+                      </textarea>
+                      <div class="actions">
+                        <label class="checkbox">
+                          <input type="checkbox" id="session-newline" checked>末尾回车</label>
+                        <label class="checkbox">
+                          <input type="checkbox" id="session-sensitive">敏感输入（隐藏输入值与已知回显）</label>
+                        <button id="session-send" type="submit" disabled>发送命令</button>
+                        <button id="session-retry" type="button" class="quiet" hidden>查询上次发送结果</button>
+                        <button id="session-input-forget" type="button" class="quiet" hidden>结束此次查询</button>
+                      </div>
+                    </form>
+                    <div id="session-manual-size" class="actions terminal-size" hidden>
+                      <label>列<input id="session-cols" type="number" min="1" max="1000" value="100">
+                      </label>
+                      <label>行<input id="session-rows" type="number" min="1" max="1000" value="30">
+                      </label>
+                      <button id="session-resize" class="quiet" disabled>调整终端尺寸</button>
+                    </div>
+                    <div id="session-end-actions" class="session-end-actions" hidden>
+                      <div class="actions">
+                        <button id="session-interrupt" class="danger" type="button" disabled>中断 Ctrl+C</button>
+                        <button id="session-leave" class="quiet" type="button" disabled>退出测试前台</button>
+                        <button id="session-close" class="danger" type="button" disabled>关闭连接</button>
+                      </div>
+                      <p class="small">关闭连接后，远端进程可能继续运行。</p>
+                    </div>
                   </details>
-                  <form id="session-input-form" hidden>
-                    <label for="session-input" class="input-label">输入命令 <span class="keyboard-hint"><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Enter</kbd> 发送</span></label>
-                    <textarea id="session-input" rows="3" disabled spellcheck="false" placeholder="接管终端后输入命令">
-                    </textarea>
-                    <div class="actions">
-                      <label class="checkbox">
-                        <input type="checkbox" id="session-newline" checked>末尾回车</label>
-                      <label class="checkbox">
-                        <input type="checkbox" id="session-sensitive">敏感输入（隐藏输入值与已知回显）</label>
-                      <button id="session-send" type="submit" disabled>发送命令</button>
-                      <button id="session-retry" type="button" class="quiet" hidden>查询上次发送结果</button>
-                      <button id="session-input-forget" type="button" class="quiet" hidden>结束此次查询</button>
-                    </div>
-                  </form>
-                  <div id="session-manual-size" class="actions terminal-size" hidden>
-                    <label>列<input id="session-cols" type="number" min="1" max="1000" value="100">
-                    </label>
-                    <label>行<input id="session-rows" type="number" min="1" max="1000" value="30">
-                    </label>
-                    <button id="session-resize" class="quiet" disabled>调整终端尺寸</button>
-                  </div>
-                  <p id="session-feedback" class="inline-message" role="status" hidden>
-                  </p>
-                  <div id="session-end-actions" class="session-end-actions" hidden>
-                    <div class="actions">
-                      <button id="session-interrupt" class="danger" type="button" disabled>中断 Ctrl+C</button>
-                      <button id="session-leave" class="quiet" type="button" disabled>退出测试前台</button>
-                      <button id="session-close" class="danger" type="button" disabled>关闭连接</button>
-                    </div>
-                    <p class="small">关闭连接后，远端进程可能继续运行。</p>
-                  </div>
                 </div>
               </section>
+              <div id="session-activity-position" hidden></div>
               </div>
             </div>
             <section class="panel profile-section">

@@ -42,7 +42,7 @@ async function main() {
     assert.equal(await rows.count(), 1);
     assert.match(await rows.first().innerText(), /Debug Agent/);
     await page.locator("#session-search").fill("");
-    await page.getByRole("button", {name: "历史记录", exact: true}).click();
+    await page.locator('[data-session-scope="disconnected"]').click();
     assert.equal(await page.locator('[data-session-scope="disconnected"]').getAttribute("aria-pressed"), "true");
     await page.waitForFunction(() => document.querySelector("#session-count").textContent === "151 条历史");
     assert.equal(await rows.count(), 25);
@@ -53,8 +53,8 @@ async function main() {
     await page.locator("#session-search").fill("archived-session-000");
     await page.waitForFunction(() => document.querySelector("#session-count").textContent === "1 条历史");
     await rows.first().click();
-    await page.waitForFunction(() => document.querySelector("#session-disconnect").textContent.includes("history-update"));
-    assert.match(await page.locator("#session-source").innerText(), /历史验证/);
+    await page.waitForFunction(() => document.querySelector("#session-disconnect").textContent.includes("history-update") &&
+      document.querySelector("#session-source").textContent.includes("历史验证"));
     assert.equal(takeovers, 0);
 
     await page.locator('[data-view="devices"]').click();
@@ -94,13 +94,15 @@ async function main() {
     await page.waitForFunction(id => document.querySelector("#session-source").textContent.includes(id), sessions[1]);
     assert.equal(takeovers, 0);
 
-    // Leave an observed session for all operations on its exact device.
+    // Open device operations without leaving the selected terminal.
     await page.locator("#session-activities").click();
     await page.locator("#activity-heading").waitFor();
     const binding = JSON.parse(await page.locator("#activity-target").inputValue());
     assert.equal(binding[0], "sessions-loopback");
     assert.ok(binding[1]);
     assert.equal(await page.locator("#activity-kind").inputValue(), "");
+    assert.ok(await page.locator('[data-page="sessions"] #device-activities').isVisible());
+    assert.ok(await page.locator("#session-terminal").isVisible());
     assert.equal(takeovers, 0);
 
     // The task page reuses the same catalog, including time filtering over old pages.

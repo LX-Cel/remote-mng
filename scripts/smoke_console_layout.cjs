@@ -96,6 +96,9 @@ async function verifyMotionAndThemes(page) {
 async function sampleMotion(page) {
   await page.evaluate(() => document.querySelector('[data-view="sessions"]').click());
   const transcript = page.locator("#session-transcript");
+  if (!await page.locator("#session-options").evaluate(details => details.open)) {
+    await page.locator("#session-options > summary").click();
+  }
   await page.locator("#session-transcript-mode").click();
   await transcript.waitFor();
   await transcript.evaluate(element => {
@@ -170,6 +173,7 @@ async function main() {
       device.activity.jobs = null;
       await route.fulfill({response, json: payload});
     });
+    ui.searchParams.set("view", "overview");
     await page.goto(ui.href);
     const admin = await page.evaluate(() => window.rmgDashboard.api("admin"));
     assert.equal(path.resolve(admin.paths.home), path.resolve(process.env.RMG_SMOKE_HOME));
@@ -231,10 +235,16 @@ async function main() {
     const confirmation = page.locator("#action-confirm");
     if (await confirmation.isVisible()) await confirmation.click();
     await page.waitForFunction(() => !document.querySelector("#session-send").disabled);
+    if (!await page.locator("#session-options").evaluate(details => details.open)) {
+      await page.locator("#session-options > summary").click();
+    }
     await page.locator("#session-draft-mode").click();
-    await page.locator("#session-opening > summary").click();
+    if (!await page.locator("#session-opening").evaluate(details => details.open)) {
+      await page.locator("#session-opening > summary").click();
+    }
     for (const id of ["session-open-submit", "session-input", "session-send"]) {
       const control = page.locator("#" + id);
+      assert.ok(await control.isVisible(), "Visible phone control: " + id);
       await control.scrollIntoViewIfNeeded();
       const bounds = await control.boundingBox();
       assert.ok(await control.isEnabled() && bounds && bounds.width > 0 && bounds.height > 0 &&

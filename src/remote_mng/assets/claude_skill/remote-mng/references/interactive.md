@@ -1,6 +1,6 @@
 # 持续交互、输出观察与控制权
 
-设备已配置受管 CTP/TI 测试时，先读 [交互测试任务](testing.md)，使用 `test` 目录与任务接口。不要用本页的原始输入绕过测试参数规则、资源占用或未知任务。下面的流程用于普通交互调试和明确授权的人工接管。
+普通远程 Shell 命令使用 [共享 Shell](shell.md) 的 `session run`。下面的流程用于应用前台、按提示输入和明确授权的人工接管。设备已配置受管 CTP/TI 测试时，先读 [交互测试任务](testing.md)，使用 `test` 目录与任务接口。不要用本页的原始输入绕过测试参数规则、资源占用或未知任务。
 
 先将 `<SKILL_BASE_DIR>`、`TARGET`、路径和返回值占位符替换成实际值。有明确输出判据的操作优先使用 `session step`，把稳定请求 ID、输入和等待交给工具记录；示例见 [个人任务](tasks.md)。Agent 使用非交互命令 `observe/step/write/wait`，开发者可在真实终端用 `session attach`。
 
@@ -73,7 +73,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session get SESSION_ID
 
 已提交 `step` 后遇到超时、回执丢失或人工接管，先查询原请求。`step-observe` 使用原请求保存的匹配条件，并从原输入的游标观察新增证据，需要的只有原会话 ID 和请求 ID。如果返回 `subsequent_input`，终端已经收到后续输入，不能把匹配归给旧步骤。旧版或敏感回执没有可用匹配条件时，仍可按原游标只读核对输出。
 
-在共享终端发送完整命令时，优先使用 `session step` 或 `session exec`。网页的「命令与输出」按会话顺序显示你提交的命令和真实输出。即使远端不回显，命令仍可见。敏感命令应显式使用 `--sensitive`，观察事件只带隐藏标记。网页标记「已发送」后仍需核对远端结果。
+应用前台的完整输入优先用 `session step`。控制台的共享终端会按顺序显示完整命令和真实输出，即使远端不回显也会显示提交的命令。敏感命令应显式使用 `--sensitive`，观察事件只带隐藏标记。网页标记「已发送」后仍需核对远端结果。
 
 ```sh
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session step-get SESSION_ID REQUEST_ID

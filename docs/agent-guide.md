@@ -87,7 +87,19 @@ rmg task get trial-001 --refresh --json
 
 CLI 返回 JSON 时同时检查退出码和内容。`0` 可能仅表示异步提交成功；`1` 表示错误、失败或取消；`2` 用于未知结果或参数错误；`124` 是本地等待超时；`130` 是本地中断。结构化错误包含 code、message、details。任何等待退出都不能代替远端状态查询。
 
-## 4. 观察与接续交互终端
+## 4. 在共享终端执行与交接
+
+Claude Code 的远程 Shell 命令默认走 `session run`。同一管理器和设备只找到一个符合条件的共享终端时会沿用它。没有共享终端时可以创建一个；有多个候选时请先核对并明确选定。工具会尝试验证新连接中已识别的 POSIX 提示。收到 Shell 确认提示时，先核对终端确实回到 POSIX Shell，再加 `--confirm-posix`。应用交互前台继续按已配置的会话规则操作。
+
+```sh
+rmg --json session shared DEVICE
+rmg --json session run DEVICE 'pwd; uname -s' --request-id inspect-001
+rmg --json session run-get DEVICE inspect-001
+```
+
+同一逻辑操作保留原请求号。命令运行中、连接异常或结果待核实时，先用 `run-get` 查原记录。人接管后保持观察，等归还再提交新的输入。明确要求独立非交互执行，或已有工作流指定独立命令步骤时，使用 `exec`。
+
+### 按会话编号观察
 
 从控制台复制完整会话编号，或在同一管理器用 `rmg --json session page --query DEVICE` 查找。用上次成功读取的两个游标接续，首次都设为 0。
 
@@ -97,7 +109,7 @@ rmg --json session observe SESSION_ID --offset OUTPUT_CURSOR --after-event EVENT
 
 人持有输入权时，Agent 仍可读取新增输出、活动和控制者。每轮成功读取后保存 `output.next_offset` 和 `next_event`。人工显式归还后，用 `rmg --json --client-id CLIENT_ID session claim SESSION_ID` 领取新令牌。继续沿用已读游标，领取回执中的 `cursor` 指向当时的输出末尾，会跳过人工期间的内容。结合活动作者、时间和输出核对操作。
 
-会话中的结构化命令输入可在观察事件的 `command` 字段核对。控制台的「命令与输出」按事件的发送游标和输出位置展示，仍可切到「终端画面」查看原屏幕。显式敏感命令只有 `command_hidden` 标记。终端逐键输入和独立的 `rmg exec` 操作不产生这类命令正文。发送状态与远端执行结果分开判断。
+会话中的结构化命令输入可在观察事件的 `command` 字段核对。控制台在同一页显示 Agent 命令、发送状态和原始终端回显。显式敏感命令只有 `command_hidden` 标记。独立 `rmg exec` 的结果在操作记录中查询。发送状态与远端执行结果分开判断。
 
 如某次输入已发送但结果待确认，可以继续观察原请求。
 

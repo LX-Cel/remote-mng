@@ -20,14 +20,17 @@ async function main() {
     const device = page.locator("#session-target"), command = page.locator("#session-command");
     const submit = page.locator("#session-open-submit"), retry = page.locator("#session-open-retry");
     const advanced = page.locator("#session-opening-advanced");
+    await page.locator("#session-opening > summary").click();
     async function initialCommand(text) {
       if (!await advanced.evaluate(details => details.open)) await advanced.locator("summary").click();
       await command.fill(text);
     }
     async function open() {
+      const shared = !(await command.inputValue());
       const receipt = page.waitForResponse(r => new URL(r.url()).pathname === "/ui/api/sessions/open");
       await submit.click();
       const response = await (await receipt).json();
+      if (response.ok) assert.equal(response.result.shared === true, shared);
       if (response.ok) {
         await page.waitForFunction(() => !document.querySelector("#session-opening").open);
         await page.locator("#session-opening > summary").click();

@@ -463,6 +463,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     session = _sub(groups, "session", "Share a persistent SSH/Telnet interactive terminal")
     sessions = session.add_subparsers(dest="action", required=True)
+    shared = _sub(sessions, "shared", "Find or open this Agent's shared terminal for a device")
+    shared.add_argument("target")
+    shared.add_argument("--session", dest="session_id", help="Explicitly select this existing shared terminal")
+    run = _sub(sessions, "run", "Run a command in the device's shared terminal visible in the console")
+    run.add_argument("target")
+    run.add_argument("command", nargs="?")
+    run.add_argument("--script")
+    run.add_argument("--request-id", required=True, help="Stable ID for this command; recover with session run-get")
+    run.add_argument("--session", dest="session_id", help="Explicitly select this existing shared terminal")
+    run.add_argument("--confirm-posix", action="store_true", help="Confirm a POSIX prompt after observing this terminal")
+    run.add_argument("--timeout", type=float, default=30)
+    run.add_argument("--sensitive", action="store_true")
+    run_get = _sub(sessions, "run-get", "Read an original shared command receipt without opening or writing to a terminal")
+    run_get.add_argument("target")
+    run_get.add_argument("request_id")
     shell = _sub(sessions, "shell-enable", "Enable framed commands only in a confirmed POSIX shell")
     shell.add_argument("id")
     shell.add_argument("--confirm-posix", action="store_true", required=True)
@@ -1123,6 +1138,14 @@ async def dispatch(args: argparse.Namespace) -> Any:
             params.update(stream=args.stream, offset=args.offset, limit=args.limit)
         return await client.call("operation." + args.action, params)
     if args.group == "session":
+        if args.action == "shared":
+            return await client.call("session.shared.ensure", {"target": args.target, "session_id": args.session_id})
+        if args.action == "run":
+            return await client.call("session.shared.run", {"target": args.target, "command": _command(args),
+                "request_id": args.request_id, "session_id": args.session_id, "confirm_posix": args.confirm_posix,
+                "timeout": args.timeout, "sensitive": args.sensitive})
+        if args.action == "run-get":
+            return await client.call("session.shared.get", {"target": args.target, "request_id": args.request_id})
         if args.action == "shell-enable":
             return await client.call("session.shell.enable", {"id": args.id, "control_token": _control_token(args),
                 "confirm_posix": args.confirm_posix, "timeout": args.timeout})

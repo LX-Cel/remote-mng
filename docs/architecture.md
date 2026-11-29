@@ -37,13 +37,13 @@ flowchart LR
 
 | 模块 | 职责 |
 | --- | --- |
-| `cli.py` / `mcp_server.py` | Agent CLI 参数与 JSON 输出、可选 MCP 适配；原始终端仅作可选诊断 |
+| `cli.py` / `mcp_server.py` | Agent CLI 参数与 JSON 输出、可选 MCP 适配、共享终端的命令入口 |
 | `client.py` / `daemon.py` | 当前用户的服务发现、启动锁、认证 RPC、生命周期 |
 | `core.py` | 唯一应用调度入口、输入控制权、观察语义、操作记录、脱敏输出 |
 | `config.py` / `store.py` | 目标和交互配置校验、原子配置写入、SQLite 状态与分页日志 |
 | `transports.py` | SSH/Telnet 连接和终端流、独立命令、SFTP/SCP 传输 |
 | `jobs.py` / `assets/job-helper-v1.sh` | 远端持久请求、监督进程、退出状态、日志、身份校验和取消 |
-| `session_shell.py` | 已确认 Shell 的完成帧、逐请求退出码、去重与状态失效 |
+| `session_shell.py` / `shared_terminal.py` | POSIX Shell 确认、命令退出证据、共享会话选择与原请求恢复 |
 | `connection_routes.py` / `transfer_batch.py` | 跳板/代理/菜单阶段诊断、并发 SFTP 清单与文件级恢复 |
 | `taskbook.py` / `dashboard.py` | 持久任务步骤与只向本机开放的观察、清理 API |
 | `runtime.py` / `distribution.py` / `skill_install.py` | 独立运行时契约、版本安装切换、绑定入口与 Skill 完整性 |
@@ -59,7 +59,7 @@ daemon 仅监听 `127.0.0.1` 随机端口，使用受限 runtime 目录中的随
 | `session` | 持续终端，可进入应用前台；确认 Shell 后 exec 保留 cd/export | step 记录输入与输出匹配；Shell exec 使用独立完成帧取得退出码 | daemon 存活时可换客户端；原连接丢失后保留历史但不能恢复原终端 |
 | `job` | helper 托管的非交互式进程，无 PTY，stdin 为 `/dev/null` | 远端监督进程和持久退出文件 | 重新连接后按 job_id 查询状态和日志 |
 
-耗时命令使用 `job`，普通 `exec` 的输出在命令结束时存入操作日志。业务程序自行 fork/daemonize 并脱离受管进程组时，不再享有同一作业的生命周期和取消保证。
+Claude Code 的普通远程 Shell 命令经 `session run` 在共享终端中执行。`exec` 用于明确独立执行的任务，结束时将输出存入操作日志。需要断线后继续查询的后台任务使用 `job`。业务程序自行 fork/daemonize 并脱离受管进程组时，不再享有同一作业的生命周期和取消保证。
 
 ## 持久作业协议
 

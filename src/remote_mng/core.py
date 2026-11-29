@@ -125,6 +125,8 @@ class Manager:
         self.shell_commands = ShellCommands(self)
         from .session_prepare import SessionPreparation
         self.session_preparation = SessionPreparation(self)
+        from .shared_terminal import SharedTerminal
+        self.shared_terminal = SharedTerminal(self)
         from .console_management import ConsoleManagement
         self.console = ConsoleManagement(self)
         from .testing import Testing
@@ -243,6 +245,8 @@ class Manager:
             "operation.request.get": self.operation_request_get,
             "operation.list": self.operation_list, "operation.logs": self.store.read,
             "session.open": self.session_open, "session.list": self.session_list,
+            "session.shared.ensure": self.shared_terminal.ensure, "session.shared.run": self.shared_terminal.run,
+            "session.shared.get": self.shared_terminal.get,
             "activity.page": self.activity_page, "session.page": self.session_page,
             "session.get": self.session_get, "session.read": self.session_read,
             "session.write": self.session_write, "session.wait": self.session_wait,
@@ -466,11 +470,16 @@ class Manager:
 
     @track_remote("session.open", "mutation")
     async def session_open(self, target, command=None, profile=None, controller="agent", lease_seconds=None, request_id=None, source=None,
-                           expected_target_generation=None, expected_target_config_fingerprint=None):
+                           expected_target_generation=None, expected_target_config_fingerprint=None, shared=False):
+        if type(shared) is not bool or (shared and (command is not None or profile is not None)):
+            raise RemoteError("invalid_params", "Shared terminals open a plain shell without an initial command or profile",
+                              {"open_outcome": "not_started"})
         identity = request_actor(source, controller=controller)
         parameters = [command, profile, controller, lease_seconds]
         if expected_target_generation is not None or expected_target_config_fingerprint is not None:
             parameters.extend([expected_target_generation, expected_target_config_fingerprint])
+        if shared:
+            parameters.append({"shared": True})
         intent, previous = start_intent(self, "session", target, request_id, parameters, actor=identity)
         if previous is not None:
             return previous
@@ -500,6 +509,8 @@ class Manager:
                   "state_label": spec.get("name", "unclassified"), "config_revision": opening_revision,
                   "protocol": cfg.get("protocol", "ssh"), "cols": cfg.get("cols", 80), "rows": cfg.get("rows", 24),
                   "created_by": redactor.structured(identity), **opening_binding}
+        if shared:
+            fields["shared"] = True
         record = self.new_operation("session", target, **fields, **intent) if intent else None
         self.opening += 1
         self.opening_targets[target] = self.opening_targets.get(target, 0) + 1
@@ -1127,17 +1138,56 @@ class Manager:
         return float(lease_seconds)
 
     async def session_claim(self, id, force=False, controller="agent", lease_seconds=None, source=None):
+        return await self._claim_session(id, force, controller, lease_seconds, source)
+
+    async def session_takeover(self, id, force, controller, expected_control_changed_at, *,
+                               interrupt=False, expected_operation_id=None, expected_input_generation=None):
+        """Change browser ownership only for the reviewed terminal state."""
+        if (type(expected_control_changed_at) not in (int, float)
+                or not 0 < expected_control_changed_at <= 2**53 - 1):
+            raise RemoteError("invalid_params", "Review the current terminal ownership before taking control")
+        if interrupt and (not force or type(expected_input_generation) is not int
+                          or not 0 <= expected_input_generation <= 2**53 - 1
+                          or (expected_operation_id is not None and
+                              (not isinstance(expected_operation_id, str)
+                               or not regex.fullmatch(r"[0-9a-f]{64}", expected_operation_id)))):
+            raise RemoteError("invalid_params", "Review the current foreground command before interrupting it")
+        return await self._claim_session(id, force, controller, None, None,
+                                         expected_epoch=expected_control_changed_at, interrupt=interrupt,
+                                         expected_operation_id=expected_operation_id,
+                                         expected_input_generation=expected_input_generation)
+
+    async def _claim_session(self, id, force, controller, lease_seconds, source, *, expected_epoch=None,
+                             interrupt=False, expected_operation_id=None, expected_input_generation=None):
         identity = request_actor(source, controller=controller)
         if not isinstance(force, bool):
             raise RemoteError("invalid_params", "force must be a boolean")
         developer = self._validate_controller(controller)
         if not developer:
+            if expected_epoch is not None:
+                raise RemoteError("developer_control_required", "Reviewed terminal takeover is available only in the console")
             self.testing.guard_session(id, "claim")
         lease = self._control_lease(30 if lease_seconds is None else lease_seconds) if developer else None
         if not developer and lease_seconds is not None:
             raise RemoteError("invalid_lease", "A lease is only used for developer control")
         session = self.live_session(id)
-        if developer and force:
+
+        def require_reviewed_state():
+            current = self.store.get(id)
+            if self.maintenance or self.closing:
+                raise RemoteError("update_in_progress", "The manager is ending its sessions for an update",
+                                  {"business_input": "not_sent"})
+            if current.get("control_changed_at") != expected_epoch or (interrupt and session.controller != "agent"):
+                raise RemoteError("control_changed", "Refresh terminal ownership before taking control",
+                                  {"business_input": "not_sent"})
+            if interrupt and (current.get("input_generation", 0) != expected_input_generation or
+                              current.get("shell", {}).get("active_operation") != expected_operation_id):
+                raise RemoteError("foreground_changed", "Terminal input changed; review the foreground before interrupting",
+                                  {"business_input": "not_sent"})
+
+        if expected_epoch is not None:
+            require_reviewed_state()
+        elif developer and force:
             self.testing.handoff(id)
         if not developer and (session.developer_hold or (session.controller or "").startswith("developer:")):
             raise RemoteError("developer_control", "The developer must explicitly hand this session back before CLI input can resume")
@@ -1156,17 +1206,33 @@ class Manager:
                 await asyncio.gather(*observers, return_exceptions=True)
         async with session.lock:
             self.live_session(id)
+            if expected_epoch is not None:
+                require_reviewed_state()
             if not developer and (session.developer_hold or (session.controller or "").startswith("developer:")):
                 raise RemoteError("developer_control", "The developer must explicitly hand this session back")
             if session.token and not force:
                 raise RemoteError("session_busy", "Another controller owns this session; explicit takeover required")
+            if interrupt:
+                self.testing.guard_session(id, "write", developer=True)
+                if expected_operation_id and await self.shell_commands.foreground_completed(session, expected_operation_id):
+                    raise RemoteError("foreground_changed", "The reviewed command has already completed; refresh the terminal",
+                                      {"business_input": "not_sent"})
+            if expected_epoch is not None and developer and force:
+                self.testing.handoff(id)
             session.token = "rmg_" + secrets.token_urlsafe(32)
             session.controller = controller
             session.controller_source = session.redactor.structured(identity)
             session.control_expires_at = time.time() + lease if developer else None
             session.developer_hold = developer
             self._record_control(session, "claim")
-            return {**self.session_get(id), "control_token": session.token}
+            result = {}
+            if interrupt:
+                # The Agent's old lease is revoked before any signal and the
+                # same lock fences browser and Agent writes until it returns.
+                receipt = await self.shell_commands.interrupt_locked(session, tolerate_uncertainty=True)
+                result["interrupt"] = {"outcome": "sent" if receipt["written"] else "unknown",
+                                       "operation_id": receipt["operation_id"], "process_state": "unknown"}
+            return {**self.session_get(id), **result, "control_token": session.token}
 
     async def session_heartbeat(self, id, control_token, lease_seconds=30):
         lease = self._control_lease(lease_seconds)
@@ -1195,7 +1261,9 @@ class Manager:
             session.control_expires_at = None
             session.developer_hold = not resume
             self._record_control(session, released=True)
-        return {"id": id, "released": True, "control_state": "unclaimed" if resume else "developer_hold"}
+            changed_at = self.store.get(id)["control_changed_at"]
+        return {"id": id, "released": True, "control_state": "unclaimed" if resume else "developer_hold",
+                "control_changed_at": changed_at}
 
     async def session_close(self, id, control_token):
         session = self.sessions.get(id)

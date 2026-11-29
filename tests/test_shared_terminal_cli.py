@@ -1,0 +1,165 @@
+import asyncio
+import re
+from unittest.mock import AsyncMock
+
+import pytest
+
+from remote_mng.cli import build_parser, dispatch
+from remote_mng.core import Manager
+from remote_mng.errors import RemoteError
+from remote_mng.session_identity import caller_scope
+
+
+class Terminal:
+    initial_output = "lab@board:~$ "
+
+    def __init__(self):
+        self.output = asyncio.Queue()
+        self.writes = []
+
+    async def read(self, n):
+        return await self.output.get()
+
+    async def write(self, data):
+        self.writes.append(data)
+        nonce = re.search(r"RMG:([0-9a-f]+):", data)
+        if nonce and "'READY'" in data:
+            self.output.put_nowait(f"\x1eRMG:{nonce[1]}:READY:hi:0:1\x1f")
+        elif nonce:
+            self.output.put_nowait(f"\x1eRMG:{nonce[1]}:BEGIN\x1factual echo\r\n"
+                                   f"\x1eRMG:{nonce[1]}:END:0:hi:0:1\x1flab@board:~$ ")
+
+    async def close(self):
+        self.output.put_nowait("")
+
+
+@pytest.fixture
+async def workbench(tmp_path, monkeypatch):
+    manager = Manager(tmp_path)
+    manager.config.put("board", {"host": "example.invalid"})
+    connections = []
+
+    def open_terminal(*args, **kwargs):
+        terminal = Terminal()
+        connections.append(terminal)
+        return terminal
+
+    monkeypatch.setattr("remote_mng.transports.open_terminal", AsyncMock(side_effect=open_terminal))
+
+    class Client:
+        def __init__(self, home, *, autostart):
+            self.caller = None
+
+        async def call(self, method, params):
+            with caller_scope(self.caller):
+                return await manager.dispatch(method, params)
+
+    monkeypatch.setattr("remote_mng.cli.Client", Client)
+    monkeypatch.delenv("RMG_CLIENT_ID", raising=False)
+    monkeypatch.delenv("RMG_CLIENT_NAME", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "thread-one")
+
+    async def cli(*args):
+        return await dispatch(build_parser().parse_args(["--json", "session", *args]))
+
+    try:
+        yield manager, cli, connections
+    finally:
+        await manager.close()
+
+
+async def test_claude_default_session_reuses_connection_and_original_request(workbench):
+    manager, cli, connections = workbench
+    command = ("run", "board", "printf 'actual echo\\n'", "--request-id", "check")
+    first, duplicate = await asyncio.gather(cli(*command), cli(*command))
+    assert first == duplicate
+    assert first["created_by"] == {"kind": "agent", "id": "claude-thread-one", "name": "Claude Code"}
+    id = first["session_id"]
+    second = await cli("run", "board", "pwd", "--request-id", "show-directory")
+    assert second["session_id"] == id
+    assert first["observation"]["data"] == "actual echo\r\n"
+    assert await cli("run-get", "board", "check") == first
+    assert (await cli("shared", "board"))["id"] == id
+    assert len(connections) == 1
+    assert len(connections[0].writes) == 3  # Attestation and two unique commands.
+    observed = await manager.session_observe(id)
+    events = [item for item in observed["events"] if item.get("request_id") == "check"]
+    assert any(event.get("command") == "printf 'actual echo\\n'" for event in events)
+    with pytest.raises(RemoteError) as exc:
+        await cli("run", "board", "different", "--request-id", "check")
+    assert exc.value.code == "request_conflict"
+
+
+async def test_developer_handoff_keeps_session_and_blocks_automatic_input(workbench, monkeypatch):
+    manager, cli, connections = workbench
+    opened = await manager.session_open("board", controller="developer:shared-console-one", shared=True)
+    id, token = opened["id"], opened["control_token"]
+    command = ("run", "board", "pwd", "--request-id", "check")
+    with pytest.raises(RemoteError) as exc:
+        await cli(*command)
+    assert exc.value.code == "developer_control" and exc.value.details["session_id"] == id
+    assert not connections[0].writes
+    await manager.session_write(id, "human input", token, raw=True)
+    await manager.session_release(id, token)
+    with pytest.raises(RemoteError) as exc:
+        await cli(*command)
+    assert exc.value.code == "shell_confirmation_required"
+    assert connections[0].writes == ["human input"]
+    result = await cli(*command, "--confirm-posix")
+    assert result["session_id"] == id and result["exit_code"] == 0
+    assert len(connections) == 1
+    human = await manager.session_claim(id, controller="developer:shared-console-one", force=True)
+    await manager.session_release(id, human["control_token"])
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "other-thread")
+    with pytest.raises(RemoteError) as exc:
+        await cli("run", "board", "pwd", "--request-id", "other")
+    assert exc.value.code == "shared_session_busy"
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "thread-one")
+    assert (await cli("run", "board", "pwd", "--request-id", "again"))["session_id"] == id
+
+
+async def test_ambiguity_and_stale_device_never_open_a_hidden_replacement(workbench):
+    manager, cli, connections = workbench
+    old = await manager.session_open("board", controller="developer:shared-console-one", shared=True)
+    other = await manager.session_open("board", controller="developer:shared-console-two", shared=True)
+    for opened in (old, other):
+        await manager.session_release(opened["id"], opened["control_token"])
+    command = ("run", "board", "pwd", "--request-id", "check")
+    with pytest.raises(RemoteError) as exc:
+        await cli(*command)
+    assert exc.value.code == "shared_session_ambiguous"
+    assert set(exc.value.details["session_ids"]) == {old["id"], other["id"]}
+    result = await cli(*command, "--session", old["id"])
+    assert result["session_id"] == old["id"]
+    manager.config.put("board", {"host": "example.invalid", "cols": 100})
+    with pytest.raises(RemoteError) as exc:
+        await cli("run", "board", "pwd", "--request-id", "new")
+    assert exc.value.code == "session_target_changed"
+    assert await cli("run-get", "board", "check") == result
+    assert len(connections) == 2 and not connections[1].writes
+
+
+async def test_browser_open_reuses_agent_terminal_without_taking_control(workbench):
+    manager, cli, connections = workbench
+    terminal = await cli("shared", "board")
+    binding = manager.target_check_binding("board")
+    observed = await manager.shared_terminal.open_developer("board", "developer:shared-console-one", 30, **{
+        "expected_target_generation": binding["target_generation"],
+        "expected_target_config_fingerprint": binding["target_config_fingerprint"],
+    })
+    assert observed["id"] == terminal["id"] and observed["controller"] == "agent"
+    assert "control_token" not in observed
+    assert len(connections) == 1
+
+
+async def test_task_tracks_shared_command_without_saving_control_token(workbench):
+    manager, cli, connections = workbench
+    manager.taskbook.create("build", "Check remote directory", "board")
+    result = await cli("run", "board", "pwd", "--request-id", "check", "--task", "build", "--step-id", "directory")
+    assert result["state"] == "succeeded" and result["_task"]["step_id"] == "directory"
+    task = await manager.taskbook.get("build")
+    step, = task["steps"]
+    assert step["resource"]["id"] == result["session_id"]
+    assert step["resource"]["operation_id"] == result["id"]
+    assert "control_token" not in step["result"]
+    assert len(connections[0].writes) == 2

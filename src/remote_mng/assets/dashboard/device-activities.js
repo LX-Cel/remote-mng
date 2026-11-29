@@ -15,6 +15,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, naviga
   let pickerSignature = "", origin = opener, offset = 0, page = null, rendered = "", request = null, debounce = null;
   let view = "overview", host = "devices";
   const taskOpener = $("task-activities");
+  const sessionOpener = $("session-activities");
 
   function updateTargets(selected = picker.value) {
     const available = new Map(targets().filter(item => item.target_generation).map(item => [targetValue(item), item.name]));
@@ -166,11 +167,12 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, naviga
 
   function open(item, kind, trigger = opener) {
     origin = trigger;
-    host = view === "tasks" ? "tasks" : "devices";
-    $(host === "tasks" ? "task-activity-position" : "device-activity-position").after(panel);
+    host = view === "tasks" || view === "sessions" ? view : "devices";
+    $({tasks: "task-activity-position", sessions: "session-activity-position", devices: "device-activity-position"}[host]).after(panel);
     panel.hidden = false;
     opener.setAttribute("aria-expanded", String(host === "devices"));
     taskOpener.setAttribute("aria-expanded", String(host === "tasks"));
+    sessionOpener.setAttribute("aria-expanded", String(host === "sessions"));
     updateTargets(item ? targetValue(item) : "");
     $("activity-kind").value = kind || ""; $("activity-state").value = kind ? "active" : "";
     $("activity-source").value = ""; $("activity-query").value = ""; $("activity-period").value = "";
@@ -178,10 +180,14 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, naviga
   }
   opener.addEventListener("click", () => open());
   taskOpener.addEventListener("click", () => open(null, "", taskOpener));
-  $("close-device-activities").addEventListener("click", () => {
+  function close() {
     cancelRead(); panel.hidden = true; opener.setAttribute("aria-expanded", "false");
     taskOpener.setAttribute("aria-expanded", "false");
-    const fallback = host === "tasks" ? taskOpener : opener;
+    sessionOpener.setAttribute("aria-expanded", "false");
+  }
+  $("close-device-activities").addEventListener("click", () => {
+    close();
+    const fallback = {tasks: taskOpener, sessions: sessionOpener, devices: opener}[host];
     (origin.isConnected && origin.closest("[data-page]")?.hidden === false ? origin : fallback).focus();
   });
   for (const key of ["target", "state", "kind", "source", "query", "period"]) {
@@ -198,5 +204,5 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, naviga
   document.addEventListener("rmg:overview", () => {
     if (view === host && !panel.hidden) { updateTargets(); refresh(); }
   });
-  return {open};
+  return {open, hideSession() { if (host === "sessions") close(); }};
 };

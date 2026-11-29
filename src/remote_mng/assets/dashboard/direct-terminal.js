@@ -38,7 +38,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   }
   const path = id => "sessions/" + encodeURIComponent(id);
   function control(status = context()) {
-    return status.owns && mode === "direct" && Number.isFinite(status.lease) && !status.blocked ? status.lease : null;
+    return status.owns && Number.isFinite(status.lease) && !status.blocked ? status.lease : null;
   }
   function pending(id) { return receipts.has(id) || (id === sessionId && Boolean(buffer)); }
   function discardUnsent(rejected = "") {
@@ -49,8 +49,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   }
   function render() {
     const ctx = context();
-    if (temporaryMode === "direct" && !ctx.owns) temporaryMode = null;
-    mode = temporaryMode || viewChoices.get(sessionId) || (!ctx.owns && ctx.shared ? "transcript" : "direct");
+    mode = field("session-options").open ? temporaryMode || viewChoices.get(sessionId) || "direct" : "direct";
     const owner = control();
     if (authority !== owner) { discardUnsent(); resetSizing(); authority = owner; scheduleFit(); }
     const stream = field("session-transcript");
@@ -61,15 +60,14 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     stream.hidden = mode !== "transcript";
     if (reveal) stream.scrollTop = transcriptScroll ?? stream.scrollHeight;
     field("session-transcript-mode").setAttribute("aria-pressed", String(mode === "transcript"));
-    field("session-transcript-mode").disabled = mode !== "transcript" && pending(ctx.id);
-    field("session-agent-commands").hidden = mode !== "direct" || !ctx.shared;
-    field("session-terminal").hidden = mode !== "direct";
-    field("session-terminal-hint").hidden = mode !== "direct";
+    field("session-transcript-mode").disabled = Boolean(pending(ctx.id));
+    field("session-agent-commands").hidden = !ctx.shared;
     field("session-draft-mode").setAttribute("aria-pressed", String(mode === "draft"));
-    field("session-draft-mode").disabled = mode !== "draft" && pending(ctx.id);
+    field("session-draft-mode").disabled = Boolean(pending(ctx.id));
     field("session-draft-mode").textContent = ctx.owns ? "命令草稿" : "文本记录";
     field("session-direct-mode").setAttribute("aria-pressed", String(mode === "direct"));
-    field("session-direct-mode").textContent = ctx.owns ? "直接输入" : "终端画面";
+    field("session-direct-mode").disabled = Boolean(pending(ctx.id));
+    field("session-direct-mode").textContent = "返回终端";
     field("session-input-form").hidden = mode !== "draft" || !(ctx.owns || ctx.draftPending);
     field("session-output").hidden = mode !== "draft";
     field("session-manual-size").hidden = mode !== "draft" || ctx.protocol !== "ssh";
@@ -80,11 +78,11 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     field("session-direct-query").textContent = querying?.id === ctx.id ? "正在查询…" : "查询原输入";
     field("session-direct-loss").hidden = !discarded.has(ctx.id);
     if (discarded.has(ctx.id)) field("session-direct-loss-count").textContent = discarded.get(ctx.id) + " 字节输入未发送，已从暂存队列移除。";
-    if (ctx.visible && ctx.id && mode === "direct" && !terminal) mount();
+    if (ctx.visible && ctx.id && !terminal) mount();
     if (terminal) {
       terminal.options.disableStdin = !ctx.visible || owner == null || uncertain;
       if (owner == null && (terminal.cols !== ctx.cols || terminal.rows !== ctx.rows)) scheduleFit();
-      if (focusPending && mode === "direct" && ctx.visible) { focusPending = false; terminal.focus(); }
+      if (focusPending && ctx.visible) { focusPending = false; terminal.focus(); }
     }
   }
   function resetSizing() {
@@ -157,10 +155,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     terminal.onData(type);
     terminal.attachCustomKeyEventHandler(event => {
       if (event.key === "Escape" && event.shiftKey) {
-        if (event.type === "keydown") {
-          const draftMode = field("session-draft-mode");
-          (draftMode.disabled ? field("session-direct-mode") : draftMode).focus();
-        }
+        if (event.type === "keydown") field("session-title").focus({preventScroll: true});
         return false;
       }
       return !(event.key.toLowerCase() === "c" && (event.ctrlKey || event.metaKey) && terminal.hasSelection());
@@ -227,14 +222,8 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (sessionId === id && receipts.get(id) === rid) { receipts.delete(id); save(); stateChanged(); }
   });
   function focus() {
-    if (mode === "direct") {
-      focusPending = true;
-      render();
-    } else if (mode === "draft") {
-      field(context().owns ? "session-input" : "session-output").focus();
-    } else {
-      field("session-transcript").focus();
-    }
+    focusPending = true;
+    render();
   }
   function changeMode(value) {
     if (!sessionId || pending(sessionId)) return;
@@ -243,11 +232,13 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (viewChoices.size > 100) viewChoices.delete(viewChoices.keys().next().value);
     try { sessionStorage.setItem(viewsKey, JSON.stringify([...viewChoices])); } catch { /* In-memory choice remains. */ }
     focusPending = value === "direct"; stateChanged(); scheduleFit();
-    if (value !== "direct") focus();
+    if (value === "draft") field(context().owns ? "session-input" : "session-output").focus();
+    if (value === "transcript") field("session-transcript").focus();
   }
   field("session-transcript-mode").addEventListener("click", () => changeMode("transcript"));
   field("session-direct-mode").addEventListener("click", () => changeMode("direct"));
   field("session-draft-mode").addEventListener("click", () => changeMode("draft"));
+  field("session-options").addEventListener("toggle", () => { render(); scheduleFit(); });
   field("session-direct-ack").addEventListener("click", () => { discarded.delete(sessionId); save(); stateChanged(); });
   field("session-screen-reader").addEventListener("change", () => {
     if (terminal) terminal.options.screenReaderMode = field("session-screen-reader").checked;
@@ -261,7 +252,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     focusPending = false;
   }
   return {render, reset, scheduleFit, discardUnsent, pending, focus, mode: () => mode,
-    takeControl(focus = true) { temporaryMode = "direct"; focusPending = focus; render(); scheduleFit(); },
+    takeControl(shouldFocus = true) { if (shouldFocus) focus(); scheduleFit(); },
     write(data, gap) {
       // Keep the emulator current while displaying the accessible transcript.
       if (!terminal && context().visible && sessionId) mount();

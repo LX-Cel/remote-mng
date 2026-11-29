@@ -5,12 +5,14 @@ import json
 import time
 
 from aiohttp import ClientSession, web
+from aiohttp.test_utils import TestClient, TestServer
 import pytest
 
 from remote_mng.core import Manager
 from remote_mng.dashboard import install_dashboard
 from remote_mng.errors import RemoteError
 from test_console_api import OTHER_TAB, TAB, TOKEN, headers, post, real_console, reviewed_open  # noqa: F401
+from test_session_shell import enable, frame, params as shell_params, shell  # noqa: F401
 from test_sessions_v02 import connected, wait_for_output  # noqa: F401
 from test_transports import ssh_target  # noqa: F401
 
@@ -208,6 +210,118 @@ async def test_delayed_browser_mutations_cannot_use_same_tabs_new_lease(real_con
     assert manager.session_get(sid)["control_changed_at"] == epoch
     assert (await post(console, path + "heartbeat", {"expected_control_changed_at": epoch})).status == 200
     assert (await post(console, path + "release")).status == 200
+
+
+async def test_browser_open_selects_existing_shared_terminal_without_taking_control(real_console):
+    client, manager, target = real_console
+    manager.config.put("lab", target)
+    agent = await manager.session_open("lab", shared=True)
+    body = {**reviewed_open(manager, "open-existing"), "shared": True}
+    result = (await (await post((client, manager), "sessions/open", body)).json())["result"]
+    assert result["id"] == agent["id"] and result["shared"]
+    assert result["controller"] == "agent" and len(manager.sessions) == 1
+    page = (await (await client.get(f"/ui/api/sessions/{agent['id']}/observe", headers=headers(client))).json())["result"]
+    assert not page["session"]["owned_by_requester"]
+    assert manager.sessions[agent["id"]].token == agent["control_token"]
+
+
+@pytest.fixture
+async def command_console(shell):
+    manager, _, _, _ = shell
+    app = web.Application()
+    install_dashboard(app, manager, TOKEN, lambda: {})
+    async with TestClient(TestServer(app, host="127.0.0.1")) as client:
+        yield client, manager
+
+
+def takeover_review(manager, sid, request_id):
+    session = manager.session_get(sid)
+    return {"force": True, "interrupt": True, "request_id": request_id,
+            "expected_control_changed_at": session["control_changed_at"],
+            "expected_input_generation": session.get("input_generation", 0),
+            "expected_operation_id": session.get("shell", {}).get("active_operation")}
+
+
+async def test_reviewed_interrupt_takes_over_once_and_returns_same_terminal(shell, command_console):
+    manager, terminal, sid, agent_token = shell
+    await enable(shell)
+    command_started, interrupt_started, delivered = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def answer(data):
+        if data == "\x03":
+            interrupt_started.set()
+            await delivered.wait()
+        else:
+            terminal.queue.put_nowait("Agent output\r\n")
+            command_started.set()
+
+    terminal.response = answer
+    agent = asyncio.create_task(manager.session_exec(**shell_params(shell, timeout=30)))
+    await asyncio.wait_for(command_started.wait(), 2)
+    await wait_for_output(manager, sid, "Agent output")
+    path = f"sessions/{sid}/"
+    review = takeover_review(manager, sid, "interrupt-once")
+    take = asyncio.create_task(post(command_console, path + "claim", review))
+    await asyncio.wait_for(interrupt_started.wait(), 2)
+    repeat = asyncio.create_task(post(command_console, path + "claim", review))
+    pending = await asyncio.wait_for(agent, 2)
+    assert pending["outcome"] == "unknown" and pending["reason"] == "interrupted"
+    delivered.set()
+    first, duplicate = [(await response.json())["result"] for response in await asyncio.gather(take, repeat)]
+    assert first == duplicate and first["owned_by_requester"] and first["id"] == sid
+    assert first["interrupt"] == {"outcome": "sent", "process_state": "unknown", "operation_id": pending["id"]}
+    assert "control_token" not in first and terminal.writes.count("\x03") == 1
+    with pytest.raises(RemoteError, match="Claim this session"):
+        await manager.session_write(sid, "old Agent input", agent_token)
+    body = {"request_id": "human-input", "data": "human input\r", "expected_control_changed_at": first["control_changed_at"]}
+    assert (await post(command_console, path + "input", body)).status == 200
+    epoch = {"expected_control_changed_at": first["control_changed_at"]}
+    released = (await (await post(command_console, path + "release", epoch)).json())["result"]
+    assert released["control_changed_at"] > first["control_changed_at"]
+    returned = await manager.session_claim(sid)
+    assert returned["id"] == sid and returned["cursor"] >= first["cursor"]
+    stale = (await (await post(command_console, path + "claim", review)).json())["error"]
+    assert stale["code"] == "control_changed" and terminal.writes.count("\x03") == 1
+    assert terminal.writes[-1] == "human input\r"
+
+
+async def test_reviewed_interrupt_checks_new_input_and_buffered_completion(shell, command_console):
+    manager, terminal, sid, _ = shell
+    await enable(shell)
+    path = f"sessions/{sid}/claim"
+    stale = takeover_review(manager, sid, "stale")
+    pending = await manager.session_exec(**shell_params(shell, timeout=0))
+    assert pending["outcome"] == "unknown"
+    updated = (await (await post(command_console, path, stale)).json())["error"]
+    assert updated["code"] == "foreground_changed" and updated["details"]["business_input"] == "not_sent"
+    reviewed = takeover_review(manager, sid, "already-completed")
+    terminal.queue.put_nowait(frame(terminal.writes[-1], "completed remotely"))
+    await wait_for_output(manager, sid, "completed remotely")
+    result = (await (await post(command_console, path, reviewed)).json())["error"]
+    assert result["code"] == "foreground_changed"
+    assert manager.session_exec_get(sid, pending["request_id"])["exit_code"] == 0
+    assert manager.session_get(sid)["controller"] == "agent" and "\x03" not in terminal.writes
+
+
+async def test_reviewed_interrupt_does_not_retry_uncertain_delivery(shell, command_console):
+    manager, terminal, sid, token = shell
+    path = f"sessions/{sid}/claim"
+    stale = takeover_review(manager, sid, "stale-raw")
+    await manager.session_write(sid, "still running", token, newline=True)
+    changed = (await (await post(command_console, path, stale)).json())["error"]
+    assert changed["code"] == "foreground_changed"
+
+    async def lose_acknowledgement(data):
+        assert data == "\x03"
+        raise OSError("transport closed before confirming delivery")
+
+    terminal.response = lose_acknowledgement
+    reviewed = takeover_review(manager, sid, "lost-acknowledgement")
+    first = (await (await post(command_console, path, reviewed)).json())["result"]
+    assert first["owned_by_requester"]
+    assert first["interrupt"] == {"outcome": "unknown", "process_state": "unknown", "operation_id": None}
+    again = (await (await post(command_console, path, reviewed)).json())["result"]
+    assert again == first and terminal.writes == ["still running\n", "\x03"]
 
 
 async def test_browser_abort_cancels_only_its_bounded_read_on_production_runner(connected, monkeypatch):
