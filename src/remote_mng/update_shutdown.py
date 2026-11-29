@@ -210,10 +210,11 @@ class UpdateShutdown:
                 return
             shell = manager.shell_commands.finish_frame(session, observed, operation["baseline_flags"],
                                                         operation["baseline_terminal"])
-            manager.store.update(active, state="succeeded" if observed["exit_code"] == 0 else "failed",
-                                 phase="completed", outcome="shell_command_completed", exit_code=observed["exit_code"],
-                                 observation=observed, output_range=observed["output_range"], finished_at=time.time(),
-                                 reason="update_shutdown", update_id=self.id)
+            manager.collaboration.update_shell_receipt(
+                session, active, state="succeeded" if observed["exit_code"] == 0 else "failed",
+                phase="completed", outcome="shell_command_completed", exit_code=observed["exit_code"],
+                observation=observed, output_range=observed["output_range"], finished_at=time.time(),
+                reason="update_shutdown", update_id=self.id)
         if shell.get("state") == "ready" or record.get("state_label") == "outer_prompt_matched":
             item["exit_outcome"] = "shell_exit_intent"
             self.save()

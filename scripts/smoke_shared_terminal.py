@@ -54,6 +54,11 @@ class SharedShell(asyncssh.SSHServerSession):
                     self.channel.write("\x1b[?1049h\x1b[H\x1b[2JFULL-SCREEN")
                 elif command == "quit-screen":
                     self.channel.write("\x1b[?1049l\r\nNORMAL-SCREEN\r\nfixture> ")
+                elif command == "scroll-fill":
+                    history = "".join(f"SCROLL-HISTORY-{index:02d}\r\n" for index in range(70))
+                    self.channel.write("\r\n" + history + "SCROLL-HISTORY-END\r\nfixture> ")
+                elif command == "scroll-more":
+                    self.channel.write("\r\n\x1b[32mSCROLL-GREEN\x1b[0m\r\nSCROLL-PLAIN\r\nfixture> ")
                 elif command == "disable-echo":
                     self.echo = False
                     self.channel.write("\r\nECHO DISABLED\r\nfixture> ")

@@ -25,10 +25,21 @@ class Field {
   click(){return this.handlers.click();}
 }
 class Terminal {
-  constructor(options){this.options=options;this.textarea=new Field();screens.push(this);}
+  constructor(options){
+    this.options=options;this.textarea=new Field();screens.push(this);
+    this.buffer={active:{type:'normal',baseY:0,viewportY:0,cursorY:23}};
+  }
   open(){} dispose(){} focus(){this.focused=true;} loadAddon(){} attachCustomKeyEventHandler(fn){this.handleKey=fn;}
-  onData(fn){this.input=fn;} resize(cols,rows){this.cols=cols;this.rows=rows;}
-  write(text,done){this.output=(this.output||'')+text;done();}
+  onData(fn){this.input=fn;} onScroll(fn){this.onScrollHandler=fn;}
+  resize(cols,rows){this.cols=cols;this.rows=rows;}
+  hasSelection(){return Boolean(this.selection);} clearSelection(){this.selection=false;}
+  scrollToLine(row){this.buffer.active.viewportY=row;this.onScrollHandler(row);}
+  scrollToBottom(){this.scrollToLine(this.buffer.active.baseY);}
+  registerMarker(offset){
+    assert.equal(offset, -this.buffer.active.cursorY);
+    return this.anchor={line:this.buffer.active.viewportY,dispose(){this.isDisposed=true;}};
+  }
+  write(text,done){this.output=(this.output||'')+text;this.beforePaint?.();done();}
 }
 let fitSize={cols:100,rows:32};
 const window={Terminal,FitAddon:{FitAddon:class{proposeDimensions(){return fitSize;}}},
@@ -183,7 +194,6 @@ def test_agent_observer_defaults_to_live_terminal_and_claim_keeps_same_screen():
  ctx.owns=false;ctx.shared=true;open();
  assert.equal(adapter.mode(),'direct');assert(field('session-transcript').hidden);
  assert(!field('session-agent-commands').hidden);assert(!field('session-terminal').hidden);
- assert.equal(field('session-direct-mode').textContent,'返回终端');
  assert(screens.at(-1).options.disableStdin);
  ctx.id='b';ctx.shared=false;adapter.reset('b');adapter.render();assert.equal(adapter.mode(),'direct');
  ctx.shared=true;adapter.render();assert.equal(adapter.mode(),'direct');
@@ -196,7 +206,7 @@ def test_agent_observer_defaults_to_live_terminal_and_claim_keeps_same_screen():
  assert(!field('session-terminal').hidden);assert(!field('session-agent-commands').hidden);
  ctx.owns=false;adapter.render();assert.equal(adapter.mode(),'transcript');
  assert(terminal.options.disableStdin);
- open();assert.equal(adapter.mode(),'direct');showOptions();assert.equal(adapter.mode(),'transcript');
+ open();assert.equal(adapter.mode(),'transcript');assert(!field('session-command-records').hidden);
  assert.deepEqual(calls,[]);
 })()
 """)
@@ -239,7 +249,31 @@ def test_restoring_an_observed_session_focuses_live_terminal_and_can_visit_optio
  field('session-transcript-mode').click();
  assert.equal(adapter.mode(),'transcript');
  assert(field('session-transcript').focused);
- showOptions(false);assert.equal(adapter.mode(),'direct');assert(field('session-transcript').hidden);
+ showOptions(false);assert.equal(adapter.mode(),'transcript');assert(!field('session-transcript').hidden);
+ field('session-direct-mode').click();assert.equal(adapter.mode(),'direct');assert(field('session-command-records').hidden);
  assert.deepEqual(calls,[]);
 })()
 """)
+
+
+def test_selection_keeps_terminal_in_place_and_follow_button_returns_to_latest():
+    run_node(r'''
+(async()=>{
+ open();const term=screens.at(-1), active=term.buffer.active;
+ assert.equal(field('session-follow-output').hidden,true);
+ term.selection=true;
+ term.beforePaint=()=>{active.baseY=12;active.viewportY=12;};
+ await adapter.write('new output',false);
+ assert.equal(active.viewportY,0);assert.equal(term.anchor.isDisposed,true);
+ assert.equal(field('session-follow-output').hidden,false);
+ field('session-follow-output').click();
+ assert.equal(active.viewportY,12);assert.equal(term.selection,false);
+ assert.equal(field('session-follow-output').hidden,true);
+ term.scrollToLine(4);
+ term.beforePaint=()=>{active.baseY=13;};
+ await adapter.write('more output',false);
+ assert.equal(active.viewportY,4,'do not override observer scrollback');
+ active.type='alternate';term.onScrollHandler(0);
+ assert.equal(field('session-follow-output').hidden,true);
+})()
+''')

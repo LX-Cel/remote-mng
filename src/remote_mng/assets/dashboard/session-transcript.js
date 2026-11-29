@@ -29,11 +29,12 @@
     return el;
   }
 
-  function create(host, {formatCommand}) {
-    let blocks, commands, painted, lastSequence, end, position, floor, storedBytes, trimmed;
+  function create(host, {formatCommand, updateReceipt}) {
+    const cards = new Map();
+    let blocks, commands, lastSequence, end, position, floor, storedBytes, trimmed;
     let view, continuation, framedSession;
     function reset() {
-      blocks = []; commands = []; painted = new Set();
+      blocks = []; commands = []; cards.clear();
       lastSequence = end = position = floor = storedBytes = 0;
       trimmed = false; view = continuation = null;
       framedSession = false;
@@ -82,17 +83,25 @@
         view = null;
       }
       const card = element("div", "session-transcript-command");
-      card.append(element("div", "session-transcript-command-meta", item.meta),
-        element("code", "session-transcript-command-text", item.text));
-      host.append(card); painted.add(item.sequence);
+      card.tabIndex = -1;
+      const meta = element("div", "session-transcript-command-meta", item.command.meta);
+      card.append(meta, element("code", "session-transcript-command-text", item.command.text));
+      host.append(card); cards.set(item.sequence, {card, meta});
+    }
+    function locate(sequence) {
+      const card = cards.get(sequence)?.card;
+      if (!card) return false;
+      host.scrollTop += card.getBoundingClientRect().top - host.getBoundingClientRect().top - 12;
+      card.focus({preventScroll: true});
+      return true;
     }
     function paint(rebuild) {
       if (rebuild) {
-        host.replaceChildren(); painted.clear(); position = floor; view = null;
+        host.replaceChildren(); cards.clear(); position = floor; view = null;
         continuation = blocks[0]?.continuation || null;
         if (trimmed) host.append(element("div", "session-transcript-gap", "较早的记录已超出本页显示范围。"));
       }
-      const marks = commands.filter(item => item.cursor <= end && !painted.has(item.sequence));
+      const marks = commands.filter(item => item.cursor <= end && !cards.has(item.sequence));
       let m = 0;
       for (const block of blocks) {
         if (block.end <= position) continue;
@@ -115,7 +124,10 @@
       while (m < marks.length) showCommand(marks[m++]);
     }
     function update(log, events = [], finished = false, framed = false) {
-      const follow = host.scrollHeight - host.scrollTop - host.clientHeight < 80;
+      const selection = globalThis.getSelection?.();
+      const selecting = selection && !selection.isCollapsed &&
+        (host.contains(selection.anchorNode) || host.contains(selection.focusNode));
+      const follow = host.scrollHeight - host.scrollTop - host.clientHeight < 2 && !selecting;
       const oldTop = host.scrollTop, previousEnd = end;
       framedSession = framed;
       appendPage(log);
@@ -123,10 +135,20 @@
       for (const event of events) {
         if (!validCursor(event.sequence) || event.sequence <= lastSequence) continue;
         lastSequence = event.sequence;
+        if (event.kind === "command_update" && event.command_receipt?.id && updateReceipt) {
+          const receipt = event.command_receipt;
+          const item = commands.find(candidate => candidate.command.receipt?.id === receipt.id);
+          if (item) {
+            updateReceipt(item.command, receipt);
+            const card = cards.get(item.sequence);
+            if (card) card.meta.textContent = item.command.meta;
+          }
+          continue;
+        }
         if (!validCursor(event.cursor) || event.cursor < floor) continue;
         const command = formatCommand(event);
         if (!command) continue;
-        commands.push({cursor: event.cursor, sequence: event.sequence, text: command.text, meta: command.meta});
+        commands.push({cursor: event.cursor, sequence: event.sequence, command});
         added = true; rebuild ||= event.cursor < position;
       }
       if (added) commands.sort((a, b) => a.cursor - b.cursor || a.sequence - b.sequence);
@@ -153,7 +175,7 @@
       host.scrollTop = follow ? host.scrollHeight : oldTop;
     }
     reset();
-    return Object.freeze({update, reset});
+    return Object.freeze({update, reset, locate});
   }
   globalThis.rmgSessionTranscript = Object.freeze({create});
 })();

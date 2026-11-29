@@ -112,6 +112,9 @@ async def test_unknown_request_only_observes_and_blocks_other_input(shell):
     first = await manager.session_exec(**params(shell, timeout=0))
     assert first["state"] == "unknown" and first["written"]
     assert first["reason"] == "observation_timeout"
+    uncertain = await manager.session_observe(id)
+    update, = (event for event in uncertain["events"] if event["kind"] == "command_update")
+    assert update["command_receipt"] == {"id": first["id"], "state": "unknown", "exit_code": None, "output_range": None}
     with pytest.raises(RemoteError) as error:
         await manager.session_write(id, "second operation", token)
     assert error.value.code == "shell_command_pending"
@@ -124,6 +127,13 @@ async def test_unknown_request_only_observes_and_blocks_other_input(shell):
     terminal.queue.put_nowait(frame(terminal.writes[-1], "once"))
     result = await manager.session_exec(**params(shell))
     assert result["state"] == "succeeded" and result["observation"]["data"] == "once"
+    delta = await manager.session_observe(id, after_event=uncertain["next_event"])
+    updates = [event for event in delta["events"] if event["kind"] == "command_update"]
+    assert len(updates) == 2
+    assert all(event["request_id"] == "one" for event in updates)
+    assert updates[-1]["command_receipt"] == {
+        "id": first["id"], "state": "succeeded", "exit_code": 0, "output_range": result["output_range"],
+    }
     assert len(terminal.writes) == 2
 
 
@@ -166,6 +176,40 @@ async def test_explicit_interrupt_is_immediate_and_result_stays_unknown(shell):
     assert observed["state"] == "unknown" and observed["reason"] == "interrupted"
     assert observed["exit_code"] is None
     assert await manager.session_exec(**params(shell)) == observed
+
+
+async def test_update_shutdown_publishes_late_shell_completion_after_observer_cancels(shell):
+    manager, terminal, id, _ = shell
+    await enable(shell)
+
+    async def answer(data):
+        if data == "\x03":
+            terminal.queue.put_nowait(frame(terminal.writes[-2], "interrupted after output", code=130))
+
+    terminal.response = answer
+    request = asyncio.create_task(manager.session_exec(**params(shell, timeout=30)))
+    try:
+        async with asyncio.timeout(3):
+            while len(terminal.writes) < 2:
+                await asyncio.sleep(0)
+        sent = await manager.session_observe(id)
+        stopped = asyncio.Event()
+        update_id = "a" * 32
+        manager.shutdown_for_update(update_id, stopped.set)
+        await asyncio.wait_for(manager.update_shutdown.task, 5)
+        assert stopped.is_set() and manager.session_get(id)["state"] == "closed"
+        result = manager.session_exec_get(id, "one")
+        assert result["reason"] == "update_shutdown" and result["update_id"] == update_id
+        updates = [event for event in (await manager.session_observe(id, after_event=sent["next_event"]))["events"]
+                   if event["kind"] == "command_update"]
+        assert len(updates) == 2  # original observation cancelled, then exit trailer received during shutdown
+        assert updates[-1]["command_receipt"] == {
+            "id": result["id"], "state": "failed", "exit_code": 130, "output_range": result["output_range"],
+        }
+        assert terminal.writes.count("\x03") == 1
+    finally:
+        request.cancel()
+        await asyncio.gather(request, return_exceptions=True)
 
 
 async def test_log_gap_never_reports_command_success(shell, monkeypatch):

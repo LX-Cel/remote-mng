@@ -74,7 +74,7 @@ async function main() {
     assert.ok(terminalSurface.gap > 0, "The Agent's PTY should remain shorter than this browser viewport");
     assert.ok(terminalSurface.matchingBackground && terminalSurface.clearBelowScreen,
       "The terminal background should fill the area below the PTY without an extra scrollable layer");
-    assert.equal(await traceMode.isVisible(), false);
+    assert.equal(await traceMode.isVisible(), true);
     assert.equal(await keyboard.evaluate(field => document.activeElement === field), false);
     await rmg("session", "step", id, "agent-before", "--request-id", "before-handoff",
       "--expect", "RESULT agent-before", "--timeout", "5", "--token", session.control_token);
@@ -265,6 +265,41 @@ async function main() {
       "--expect", "QUIET RESULT", "--timeout", "5", "--sensitive", "--token", restored.control_token);
     await commandText.getByText("敏感命令已隐藏", {exact: true}).waitFor();
     assert.ok(!(await transcript.textContent()).includes("synthetic-sensitive-input"));
+
+    await rawMode.click();
+    await rmg("session", "step", id, "scroll-fill", "--request-id", "scroll-fill",
+      "--expect", "SCROLL-HISTORY-END", "--timeout", "5", "--token", restored.control_token);
+    await screen.getByText("SCROLL-HISTORY-END", {exact: true}).waitFor();
+    await viewport.scrollIntoViewIfNeeded();
+    await viewport.locator(".xterm-screen").hover();
+    await page.mouse.wheel(0, -360);
+    const followOutput = page.getByRole("button", {name: "回到最新输出"});
+    await followOutput.waitFor();
+    await page.waitForFunction(() => !document.querySelector(".xterm-rows").textContent.includes("SCROLL-HISTORY-END"));
+    const olderRows = await screen.locator(":scope > div").allTextContents();
+    assert.ok(olderRows.some(row => row.includes("SCROLL-HISTORY-")));
+    await rmg("session", "step", id, "scroll-more", "--request-id", "scroll-more",
+      "--expect", "SCROLL-PLAIN", "--timeout", "5", "--token", restored.control_token);
+    await latest.getByText("scroll-more", {exact: true}).waitFor();
+    // The command receipt renders before the async xterm write.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.deepEqual(await screen.locator(":scope > div").allTextContents(), olderRows);
+    await followOutput.click();
+    const colors = async rows => {
+      const green = rows.getByText("SCROLL-GREEN", {exact: true});
+      const plain = rows.getByText("SCROLL-PLAIN", {exact: true});
+      await green.waitFor();
+      return Promise.all([green.evaluate(node => getComputedStyle(node).color),
+        plain.evaluate(node => getComputedStyle(node).color)]);
+    };
+    assert.deepEqual(await colors(screen), ["rgb(128, 204, 149)", "rgb(231, 237, 245)"]);
+    assert.equal(await followOutput.isVisible(), false);
+    const replay = await context.newPage();
+    await replay.goto(url.href);
+    assert.deepEqual(await colors(replay.locator("#session-terminal .xterm-rows")),
+      ["rgb(128, 204, 149)", "rgb(231, 237, 245)"]);
+    await replay.close();
+    await page.bringToFront();
 
     const telnet = await rmg("session", "open", "shared-telnet", "--request-id", "shared-telnet-open");
     await page.locator("#refresh-sessions").click();

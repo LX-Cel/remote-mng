@@ -85,21 +85,60 @@ class SessionCollaboration:
         rows = self.db.execute("""SELECT sequence,data FROM terminal_events
             WHERE session_id=? AND sequence>? ORDER BY sequence LIMIT 100""", (id, after))
         events = [{"sequence": sequence, **json.loads(data)} for sequence, data in rows]
-        self.add_receipt_commands(id, events)
+        self.add_command_evidence(id, events)
         return events
 
-    def add_receipt_commands(self, id, events):
-        # v0.25 step events already identify their original structured receipt.
-        # Older shell events have no request ID; never guess from nearby input.
+    @staticmethod
+    def shell_receipt(record):
+        state = record.get("state")
+        exit_code = record.get("exit_code")
+        completed = (
+            state in {"succeeded", "failed"} and record.get("outcome") == "shell_command_completed"
+            and type(exit_code) is int and 0 <= exit_code <= 255
+        )
+        if not completed:
+            return {"id": record["id"], "state": "running" if state == "running" else "unknown",
+                    "exit_code": None, "output_range": None}
+        output = record.get("output_range") or {}
+        start, end = output.get("start"), output.get("end")
+        valid_range = type(start) is int and type(end) is int and 0 <= start <= end <= 2**53 - 1
+        return {
+            "id": record["id"], "state": "succeeded" if exit_code == 0 else "failed", "exit_code": exit_code,
+            "output_range": {"start": start, "end": end} if valid_range else None,
+        }
+
+    def update_shell_receipt(self, session, operation_id, **fields):
+        """Commit a changed receipt and its observation cursor in one transaction."""
+        before = self.manager.store.get(operation_id)
+        with self.db:
+            record = self.manager.store.write_record({**before, **fields})
+            changed = (
+                record["kind"] == "session_exec" and type(record.get("cursor")) is int
+                and self.shell_receipt(before) != self.shell_receipt(record)
+            )
+            if changed:
+                event = {"kind": "command_update", "mode": "shell", "request_id": record["request_id"],
+                         "cursor": record["cursor"], "actor": public_actor(record.get("created_by")), "at": time.time()}
+                self.db.execute("INSERT INTO terminal_events(session_id,data) VALUES (?,?)",
+                                (session.id, json.dumps(event)))
+        if changed:
+            session.changed.set()
+        return record
+
+    def add_command_evidence(self, id, events):
+        # Older shell input events without request IDs cannot be linked to a receipt.
         linked = []
         for event in events:
-            if (event["kind"] != "input" or event["actor"].get("kind") not in {"agent", "cli"}
-                    or type(event.get("cursor")) is not int or event.get("command_hidden") or not event.get("request_id")):
+            mode = event.get("mode")
+            if mode not in {"step", "shell"} or type(event.get("cursor")) is not int or not event.get("request_id"):
                 continue
-            if event.get("mode") not in {"step", "shell"}:
+            if event["kind"] == "input":
+                if event["actor"].get("kind") not in {"agent", "cli"}:
+                    continue
+            elif event["kind"] != "command_update" or mode != "shell":
                 continue
             try:
-                key_for = self.manager.step_record_id if event["mode"] == "step" else self.manager.shell_commands.record_id
+                key_for = self.manager.step_record_id if mode == "step" else self.manager.shell_commands.record_id
                 key = key_for(id, event["request_id"])
             except RemoteError:
                 # An invalid historical locator cannot identify an original command.
@@ -107,32 +146,36 @@ class SessionCollaboration:
             linked.append((key, event))
         if not linked:
             return
-        # Use the receipt primary-key index for this page only. Decode one
-        # record at a time so embedded NULs survive on older SQLite builds.
-        # The lookup only retains bounded, inert previews.
-        rows = self.db.execute("""SELECT id,kind,data
+        # Resolve only this page's records using the primary-key index. Reading
+        # the latest receipt also recovers the current state for archived input
+        # events created before live command updates were recorded.
+        keys = list(dict.fromkeys(key for key, _ in linked))
+        rows = self.db.execute("""SELECT id,data
             FROM records WHERE id IN (SELECT value FROM json_each(?))
               AND json_extract(data,'$.session_id')=? AND kind IN ('session_step','session_exec')""",
-            (json.dumps([key for key, _ in linked]), id))
-        receipts = {}
-        for key, kind, data in rows:
-            record = json.loads(data)
-            sensitive = record.get("sensitive")
-            value = record.get("input" if kind == "session_step" else "command") if sensitive is False else None
-            preview = command_preview(value) if isinstance(value, str) else {}
-            receipts[key] = kind, record.get("request_id"), record.get("cursor"), sensitive, preview
+            (json.dumps(keys), id))
+        receipts = {key: json.loads(data) for key, data in rows}
         for key, event in linked:
-            if key not in receipts:
+            record = receipts.get(key)
+            mode = event["mode"]
+            expected_kind = "session_step" if mode == "step" else "session_exec"
+            if (not record or record["kind"] != expected_kind or record.get("request_id") != event["request_id"]
+                    or record.get("cursor") != event["cursor"]):
                 continue
-            kind, rid, cursor, sensitive, preview = receipts[key]
-            expected_kind = "session_step" if event["mode"] == "step" else "session_exec"
-            if kind != expected_kind or rid != event["request_id"] or cursor != event.get("cursor"):
+            if mode == "shell":
+                event["command_receipt"] = self.shell_receipt(record)
+            if event["kind"] != "input":
                 continue
-            if sensitive is True or "byte_length" not in event:
+            if record.get("sensitive") is True or "byte_length" not in event:
                 event.pop("byte_length", None)
                 event["command_hidden"] = True
-            elif sensitive is False:
-                event.update(preview)
+            elif record.get("sensitive") is False and not event.get("command_hidden"):
+                value = record.get("input" if mode == "step" else "command")
+                if isinstance(value, str):
+                    event.update(command_preview(value))
+                    if mode == "shell" and len(value) <= COMMAND_PREVIEW_LIMIT and all(
+                            char.isprintable() or char in "\n\t" for char in value):
+                        event["command_text"] = value
 
     async def observe(self, id, offset=0, after_event=0, wait=0, limit=65536):
         if (type(after_event) is not int or not 0 <= after_event <= 2**53 - 1 or

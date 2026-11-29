@@ -88,11 +88,12 @@ class ShellCommands:
 
     def complete_operation(self, session, record, observed):
         shell = self.finish_frame(session, observed, record["baseline_flags"], record["baseline_terminal"])
-        return self.manager.store.update(record["id"], state="succeeded" if observed["exit_code"] == 0 else "failed",
-                                         phase="completed", outcome="shell_command_completed", exit_code=observed["exit_code"],
-                                         observation=observed, output_range=observed["output_range"], finished_at=time.time(),
-                                         reason=None, shell_state=shell["state"],
-                                         advice="Command exit observed; verify business results separately")
+        return self.manager.collaboration.update_shell_receipt(
+            session, record["id"], state="succeeded" if observed["exit_code"] == 0 else "failed",
+            phase="completed", outcome="shell_command_completed", exit_code=observed["exit_code"],
+            observation=observed, output_range=observed["output_range"], finished_at=time.time(),
+            reason=None, shell_state=shell["state"],
+            advice="Command exit observed; verify business results separately")
 
     async def foreground_completed(self, session, operation_id):
         """Reconcile a framed shell command whose trailer is already in the transcript."""
@@ -280,7 +281,7 @@ class ShellCommands:
                                                 sensitive, shell_owned=True, request_id=record["request_id"])
                     record = manager.store.update(operation_id, written=True, phase="observing")
                 else:
-                    manager.store.update(operation_id, state="running", phase="observing")
+                    manager.collaboration.update_shell_receipt(session, operation_id, state="running", phase="observing")
             # The busy flag prevents every ordinary write, while releasing the
             # lock allows an explicit interrupt during a long observation.
             observed = await self.observe(session.id, record, timeout, operation_id=operation_id)
@@ -292,14 +293,16 @@ class ShellCommands:
             reason = observed["reason"]
             if reason != "observation_timeout":
                 self.invalidate(session, reason)
-            return manager.store.update(operation_id, state="unknown", phase="unconfirmed", outcome="unknown",
-                                        observation=observed, exit_code=None, reason=reason,
-                                        advice="Observe the same request_id; do not send it again with a new ID")
+            return manager.collaboration.update_shell_receipt(
+                session, operation_id, state="unknown", phase="unconfirmed", outcome="unknown",
+                observation=observed, exit_code=None, reason=reason,
+                advice="Observe the same request_id; do not send it again with a new ID")
         except asyncio.CancelledError:
             current = manager.store.get(operation_id)
             if current.get("reason") != "interrupted" and current.get("phase") != "completed":
-                manager.store.update(operation_id, state="unknown", phase="unconfirmed", outcome="unknown",
-                                     reason="local_observation_stopped")
+                manager.collaboration.update_shell_receipt(
+                    session, operation_id, state="unknown", phase="unconfirmed", outcome="unknown",
+                    reason="local_observation_stopped")
                 self.invalidate(session, "local_observation_stopped")
             raise
         except Exception as exc:
@@ -307,9 +310,10 @@ class ShellCommands:
             error = json.loads(session.redactor.clean(json.dumps(error)))
             if attempted:
                 self.invalidate(session, "input_or_observation_error")
-            return manager.store.update(operation_id, state="unknown" if attempted else "failed", error=error,
-                                        phase="unconfirmed" if attempted else "not_sent", outcome="unknown" if attempted else "not_sent",
-                                        reason="input_or_observation_error", exit_code=None)
+            return manager.collaboration.update_shell_receipt(
+                session, operation_id, state="unknown" if attempted else "failed", error=error,
+                phase="unconfirmed" if attempted else "not_sent", outcome="unknown" if attempted else "not_sent",
+                reason="input_or_observation_error", exit_code=None)
 
     async def observe(self, id, record, timeout, *, operation_id=None):
         manager = self.manager
@@ -381,8 +385,9 @@ class ShellCommands:
         manager = self.manager
         active = self.state(session).get("active_operation")
         if active:
-            manager.store.update(active, state="unknown", phase="unconfirmed", outcome="unknown",
-                                 reason="interrupted", exit_code=None, interrupted_at=time.time())
+            manager.collaboration.update_shell_receipt(
+                session, active, state="unknown", phase="unconfirmed", outcome="unknown",
+                reason="interrupted", exit_code=None, interrupted_at=time.time())
         self.invalidate(session, "explicit_interrupt")
         # Remove the active fence only after recording the uncertain result.
         self.set_state(session, active_operation=None)

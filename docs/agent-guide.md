@@ -107,6 +107,8 @@ rmg --json session run-get DEVICE inspect-001
 rmg --json session observe SESSION_ID --offset OUTPUT_CURSOR --after-event EVENT_CURSOR --wait 10 --limit 8192
 ```
 
+普通 Shell 命令的输入活动可关联 `command_receipt`。随后出现的 `command_update` 活动使用同一回执编号，提供当前执行状态，有退出证据时还提供退出码和原始日志字节范围。两个观察游标按原格式继续接续。
+
 人持有输入权时，Agent 仍可读取新增输出、活动和控制者。每轮成功读取后保存 `output.next_offset` 和 `next_event`。人工显式归还后，用 `rmg --json --client-id CLIENT_ID session claim SESSION_ID` 领取新令牌。继续沿用已读游标，领取回执中的 `cursor` 指向当时的输出末尾，会跳过人工期间的内容。结合活动作者、时间和输出核对操作。
 
 会话中的结构化命令输入可在观察事件的 `command` 字段核对。控制台在同一页显示 Agent 命令、发送状态和原始终端回显。显式敏感命令只有 `command_hidden` 标记。独立 `rmg exec` 的结果在操作记录中查询。发送状态与远端执行结果分开判断。

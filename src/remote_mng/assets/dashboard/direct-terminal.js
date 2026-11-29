@@ -1,5 +1,14 @@
 "use strict";
 
+const rmgTerminalTheme = Object.freeze({
+  background: "#101a29", foreground: "#e7edf5",
+  cursor: "#e7edf5", cursorAccent: "#101a29", selectionBackground: "#334e74",
+  black: "#202c3d", red: "#f58a90", green: "#80cc95", yellow: "#e9c774",
+  blue: "#8ab4f7", magenta: "#c4a7e7", cyan: "#75c9d0", white: "#dce5f2",
+  brightBlack: "#91a1b8", brightRed: "#ffadb1", brightGreen: "#a9e9b6", brightYellow: "#fbe09b",
+  brightBlue: "#afcdff", brightMagenta: "#e0c9ff", brightCyan: "#a7e7eb", brightWhite: "#f7faff",
+});
+
 // Only acknowledged direct input advances the queue. Stored locators contain
 // no terminal text, credentials or controller identity.
 window.rmgDirectTerminal = function ({field, api, identifier, context, feedback, confirm, refresh, stateChanged}) {
@@ -49,7 +58,8 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   }
   function render() {
     const ctx = context();
-    mode = field("session-options").open ? temporaryMode || viewChoices.get(sessionId) || "direct" : "direct";
+    const chosenMode = temporaryMode || viewChoices.get(sessionId) || "direct";
+    mode = chosenMode === "draft" && !field("session-options").open ? "direct" : chosenMode;
     const owner = control();
     if (authority !== owner) { discardUnsent(); resetSizing(); authority = owner; scheduleFit(); }
     const stream = field("session-transcript");
@@ -58,6 +68,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     }
     const reveal = mode === "transcript" && stream.hidden;
     stream.hidden = mode !== "transcript";
+    field("session-command-records").hidden = stream.hidden;
     if (reveal) stream.scrollTop = transcriptScroll ?? stream.scrollHeight;
     field("session-transcript-mode").setAttribute("aria-pressed", String(mode === "transcript"));
     field("session-transcript-mode").disabled = Boolean(pending(ctx.id));
@@ -67,7 +78,6 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     field("session-draft-mode").textContent = ctx.owns ? "命令草稿" : "文本记录";
     field("session-direct-mode").setAttribute("aria-pressed", String(mode === "direct"));
     field("session-direct-mode").disabled = Boolean(pending(ctx.id));
-    field("session-direct-mode").textContent = "返回终端";
     field("session-input-form").hidden = mode !== "draft" || !(ctx.owns || ctx.draftPending);
     field("session-output").hidden = mode !== "draft";
     field("session-manual-size").hidden = mode !== "draft" || ctx.protocol !== "ssh";
@@ -84,6 +94,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       if (owner == null && (terminal.cols !== ctx.cols || terminal.rows !== ctx.rows)) scheduleFit();
       if (focusPending && ctx.visible) { focusPending = false; terminal.focus(); }
     }
+    renderFollow();
   }
   function resetSizing() {
     if (fitFrame != null) window.cancelAnimationFrame(fitFrame);
@@ -142,17 +153,37 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (!terminal || fitFrame != null) return;
     fitFrame = window.requestAnimationFrame(() => { fitFrame = null; dimensions(); });
   }
+  function renderFollow(nextScroll) {
+    const active = terminal?.buffer.active;
+    const detached = active?.type === "normal" && (nextScroll ?? active.viewportY) < active.baseY;
+    field("session-follow-output").hidden = !detached;
+  }
+  function selectionAnchor(instance) {
+    const active = instance.buffer.active;
+    if (active.type !== "normal" || active.viewportY !== active.baseY || !instance.hasSelection()) return null;
+    // An xterm marker follows the top row even when scrollback trims old rows.
+    return instance.registerMarker(active.viewportY - active.baseY - active.cursorY);
+  }
+  function restoreSelectionView(instance, anchor) {
+    if (!anchor || anchor.isDisposed || instance !== terminal || !instance.hasSelection()) return;
+    const active = instance.buffer.active;
+    // A manual scroll up during the write has already moved the view.
+    if (active.type === "normal" && active.viewportY === active.baseY && anchor.line < active.baseY) {
+      instance.scrollToLine(anchor.line);
+    }
+  }
   function mount() {
     const host = field("session-terminal");
     const ctx = context();
     terminal = new window.Terminal({fontFamily: "Consolas, 'DejaVu Sans Mono', monospace", fontSize: 14,
       cols: ctx.cols, rows: ctx.rows,
       scrollback: 4000, cursorBlink: true, screenReaderMode: Boolean(field("session-screen-reader").checked), disableStdin: true, logLevel: "off",
-      linkHandler: {activate() {}, allowNonHttpProtocols: false}, theme: {background: "#101a29", foreground: "#e7edf5"}});
+      linkHandler: {activate() {}, allowNonHttpProtocols: false}, theme: rmgTerminalTheme});
     fit = new window.FitAddon.FitAddon(); terminal.loadAddon(fit);
     terminal.open(host);
     terminal.textarea.setAttribute("aria-label", "交互终端，Shift+Esc 移出焦点");
     terminal.onData(type);
+    terminal.onScroll(renderFollow);
     terminal.attachCustomKeyEventHandler(event => {
       if (event.key === "Escape" && event.shiftKey) {
         if (event.type === "keydown") field("session-title").focus({preventScroll: true});
@@ -239,17 +270,28 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   field("session-direct-mode").addEventListener("click", () => changeMode("direct"));
   field("session-draft-mode").addEventListener("click", () => changeMode("draft"));
   field("session-options").addEventListener("toggle", () => { render(); scheduleFit(); });
+  field("session-follow-output").addEventListener("click", () => {
+    if (!terminal) return;
+    terminal.clearSelection();
+    terminal.scrollToBottom();
+    renderFollow();
+    field("session-direct-mode").focus({preventScroll: true});
+  });
   field("session-direct-ack").addEventListener("click", () => { discarded.delete(sessionId); save(); stateChanged(); });
   field("session-screen-reader").addEventListener("change", () => {
     if (terminal) terminal.options.screenReaderMode = field("session-screen-reader").checked;
   });
   function reset(id, draft = false) {
     discardUnsent(); resetSizing(); sending = null; authority = null; sessionId = id;
-    observer?.disconnect(); terminal?.dispose();
+    observer?.disconnect();
+    const instance = terminal;
+    terminal = null; fit = null;
+    instance?.dispose();
     for (const finish of pendingWrites) finish();
-    terminal = null; fit = null; temporaryMode = draft ? "draft" : null; mode = temporaryMode || "direct";
+    temporaryMode = draft ? "draft" : null; mode = temporaryMode || "direct";
     transcriptScroll = null; field("session-transcript").hidden = true;
-    focusPending = false;
+    field("session-command-records").hidden = true;
+    focusPending = false; renderFollow();
   }
   return {render, reset, scheduleFit, discardUnsent, pending, focus, mode: () => mode,
     takeControl(shouldFocus = true) { if (shouldFocus) focus(); scheduleFit(); },
@@ -259,8 +301,16 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       if (terminal && control() == null) dimensions();
       if (gap && terminal) { terminal.reset(); terminal.writeln("\r\n[输出记录有缺口，后续屏幕可能不完整]"); }
       if (data && terminal) return new Promise(resolve => {
-        const finish = () => { pendingWrites.delete(finish); resolve(); };
-        pendingWrites.add(finish); terminal.write(data, finish);
+        const instance = terminal;
+        const anchor = selectionAnchor(instance);
+        const finish = () => {
+          pendingWrites.delete(finish);
+          restoreSelectionView(instance, anchor);
+          if (anchor && !anchor.isDisposed) anchor.dispose();
+          renderFollow(); resolve();
+        };
+        pendingWrites.add(finish); instance.write(data, finish);
       });
+      renderFollow();
     }};
 };
