@@ -52,7 +52,13 @@ const context = {document, location, URL, URLSearchParams, Date, Map, Set, queue
   fetch: async (path, options) => { requests.push({path, options}); return {ok: true, status: 200, json: async () => ({ok: true, result: response(path, options)})}; }};
 function textTree(node) { return node.textContent + node.children.map(textTree).join(''); }
 async function flush() { for (let i = 0; i < 6; i++) await new Promise(setImmediate); }
-function run(path) { vm.runInNewContext(fs.readFileSync(path, 'utf8'), context); }
+function run(path) {
+  const paths = require('node:path');
+  if (paths.basename(path) === 'app.js') {
+    vm.runInNewContext(fs.readFileSync(paths.join(paths.dirname(path),'log-page.js'),'utf8'),context);
+  }
+  vm.runInNewContext(fs.readFileSync(path, 'utf8'), context);
+}
 """
 
 

@@ -3,7 +3,7 @@
 CONSOLE_ASSETS = {
     "index.html": "text/html",
     **{name: "application/javascript" for name in (
-        "app.js", "help.js", "motion.js", "settings-draft.js", "console.js", "terminal-text.js",
+        "app.js", "help.js", "motion.js", "settings-draft.js", "console.js", "terminal-text.js", "log-page.js",
         "xterm.js", "xterm-fit.js", "direct-terminal.js", "testing.js", "workflows.js",
         "workflow-editor.js", "workflow-log.js", "workflow-places.js", "workflow-editor-checklist.js",
         "files.js", "monitor.js", "environment.js", "inspections.js", "device-list.js",

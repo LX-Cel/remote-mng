@@ -2,6 +2,7 @@
 
 (() => {
   const {el, button, field, input, choiceGroup} = window.rmgWorkflowEditor;
+  const logs = globalThis.RmgLogPage;
   const pageBytes = 65536;
 
   // Pages point at the original operation, session or job. Searching fixes the end
@@ -37,25 +38,21 @@
       previous.disabled=!range || range.start<=bounds?.start;
       next.disabled=!range || range.end>=bounds?.end;
     }
-    function read(offset,limit,signal) {
-      const params=new URLSearchParams({kind:reference.kind,stream:stream?.value||"stdout",offset:String(offset),limit:String(limit)});
-      if(reference.kind==="job"){
-        params.set("target",reference.target);params.set("job_id",reference.id);
-        params.set("text_page","1");
-        if(reference.generation)params.set("generation",reference.generation);
-      }else params.set("id",reference.id);
-      return window.rmgDashboard.api("logs?"+params,"GET",{}, {},false,signal);
+    async function read(offset,limit,signal) {
+      const path=logs.path(reference,{offset,limit,stream:stream?.value||"stdout",textPage:true});
+      const response=await window.rmgDashboard.api(path,"GET",{}, {},false,signal);
+      return logs.describe(response,offset);
     }
     function unavailable(log) {
-      if(log.logs_deleted)return "原日志已清理。";
-      if(log.log_incomplete)return "日志记录不完整。";
-      if(log.gap || log.log_truncated || log.base_offset>0)return "部分较早的日志未保留。";
+      if(log.deleted)return "原日志已清理。";
+      if(log.incomplete)return "日志记录不完整。";
+      if(log.olderOutputMissing)return "部分较早的日志未保留。";
       return "";
     }
     function current(signal) {return !signal.aborted && live();}
     function display(log, warning) {
-      range={start:log.offset,end:log.next_offset};
-      output.textContent=log.data || "该输出流暂无内容。";
+      range={start:log.offset,end:log.nextOffset};
+      output.textContent=log.text || "该输出流暂无内容。";
       notice.textContent=[warning,"已显示字节 "+range.start+"–"+range.end+"，共 "+bounds.end+" 字节。"].filter(Boolean).join(" ");
       navState();
     }
@@ -69,14 +66,14 @@
         if(!bounds || where==="first" || where==="last"){
           log=await read(0,where==="last"?1:pageBytes,signal);
           if(!current(signal))return;
-          bounds={start:log.base_offset??log.offset,end:log.snapshot_size??log.next_offset};
+          bounds={start:log.baseOffset??log.offset,end:log.snapshotSize??log.nextOffset};
         }
         const offset=where==="first"?bounds.start:where==="last"?Math.max(bounds.start,bounds.end-pageBytes)
           :where==="previous"?Math.max(bounds.start,range.start-pageBytes):range.end;
         if(!log || log.offset!==offset || where==="last")log=await read(offset,pageBytes,signal);
         if(!current(signal))return;
-        bounds.end=log.snapshot_size??Math.max(bounds.end,log.next_offset);
-        bounds.start=log.base_offset??bounds.start;
+        bounds.end=log.snapshotSize??Math.max(bounds.end,log.nextOffset);
+        bounds.start=log.baseOffset??bounds.start;
         display(log,unavailable(log));
       }catch(error){if(current(signal)){notice.textContent="无法读取这份原日志。"+error.message;navState();}}
     }
@@ -95,7 +92,7 @@
             const hit=el("mark",term);
             output.replaceChildren(document.createTextNode(s.text.slice(Math.max(0,index-512),index)),hit,
               document.createTextNode(s.text.slice(s.position,s.position+1024)));
-            range={start:s.page.offset,end:s.page.next_offset};navState();
+            range={start:s.page.offset,end:s.page.nextOffset};navState();
             notice.textContent=[s.warning,"第 "+s.count+" 处匹配，已显示附近内容。"].filter(Boolean).join(" ");
             find.textContent="查找下一处";return;
           }
@@ -107,22 +104,21 @@
           const log=await read(s.offset,size,signal);
           if(!current(signal))return;
           if(s.end===null){
-            s.end=log.snapshot_size??log.next_offset;
-            bounds={start:log.base_offset??log.offset,end:s.end};
+            s.end=log.snapshotSize??log.nextOffset;
+            bounds={start:log.baseOffset??log.offset,end:s.end};
           }
           if(unavailable(log))s.warning=unavailable(log);
           if(log.offset>=s.end){s.offset=s.end;s.text="";continue;}
-          if(log.next_offset>s.end){
+          if(log.nextOffset>s.end){
             // An incomplete character at the original end may have been completed by later output.
             // Do not search beyond the snapshot.
             s.offset=s.end;s.text="";continue;
           }
-          const gap=log.gap || log.offset>s.offset;
-          if(gap)s.carry="";
-          s.text=s.carry+(log.data||"");s.position=0;s.page=log;
+          if(log.skipped)s.carry="";
+          s.text=s.carry+log.text;s.position=0;s.page=log;
           s.carry=term.length>1?s.text.slice(1-term.length):"";
-          if(log.next_offset<=s.offset || log.eof)s.end=Math.min(s.end,log.next_offset);
-          s.offset=log.next_offset;
+          if(log.nextOffset<=s.offset || log.eof)s.end=Math.min(s.end,log.nextOffset);
+          s.offset=log.nextOffset;
           notice.textContent="已搜索 "+s.offset+" / "+s.end+" 字节";
         }
       }catch(error){if(current(signal)){notice.textContent="搜索未完成。"+error.message;scan=null;}}

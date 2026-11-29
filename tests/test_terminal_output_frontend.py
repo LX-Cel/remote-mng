@@ -196,11 +196,42 @@ def test_saved_log_stream_change_resets_pending_sequence_and_cursor():
 (async()=>{
   loadThrough('app.js');await flush();
   pages.push({offset:0,data:'stdout\x1b]0;unfinished title',next_offset:30});
-  await context.rmgDashboard.chooseLog({kind:'job',target:'loopback',job_id:'job-one'},'job');
+  await context.rmgDashboard.selectJob('loopback','job-one','reviewed-generation');
   pages.push({offset:0,data:'stderr 中文\r\n',next_offset:20});
   $('log-stream').value='stderr';await $('log-stream').fire('change');await flush();
   const text=$('log-output').textContent;outputHasNoTerminalCodes(text);
   assert(text.includes('stderr 中文\n'),JSON.stringify(text));
   assert(!text.includes('stdout'),JSON.stringify(text));
+  const query=new URL('http://127.0.0.1'+calls.filter(call=>call.url.startsWith('/ui/api/logs?')).at(-1).url).searchParams;
+  assert.deepEqual(Object.fromEntries(query),{kind:'job',target:'loopback',job_id:'job-one',
+    generation:'reviewed-generation',offset:'0',limit:'32768',stream:'stderr'});
 })().catch(error=>{console.error(error);process.exitCode=1});
+""")
+
+
+def test_shared_log_page_preserves_reference_modes_and_retained_offsets():
+    run_node(r"""
+(async()=>{
+loadThrough('log-page.js');
+const logs=context.RmgLogPage;
+function query(reference,options) {
+  return Object.fromEntries(new URLSearchParams(logs.path(reference,options).split('?')[1]));
+}
+assert.deepEqual(query({kind:'session',id:'session:one'},{offset:14,limit:2048}),
+  {kind:'session',id:'session:one',offset:'14',limit:'2048'});
+assert.deepEqual(query({kind:'operation',id:'operation:two'},{offset:0,limit:65536,stream:'stderr',textPage:true}),
+  {kind:'operation',id:'operation:two',offset:'0',limit:'65536',stream:'stderr'});
+assert.deepEqual(query({kind:'job',id:'job&three',target:'测试',generation:'current'},
+    {offset:0,limit:65536,stream:'stderr',textPage:true}),
+  {kind:'job',target:'测试',job_id:'job&three',generation:'current',text_page:'1',offset:'0',limit:'65536',stream:'stderr'});
+const page=logs.describe({offset:80,next_offset:84,base_offset:80,snapshot_size:120,data:'中文',
+  log_truncated:true,log_incomplete:true,logs_deleted:true},20);
+assert.equal(page.text,'中文');
+assert.deepEqual([page.offset,page.nextOffset,page.baseOffset,page.snapshotSize],[80,84,80,120]);
+assert.equal(page.skipped,true);
+assert.equal(page.gap,false);
+assert.equal(page.olderOutputMissing,true);
+assert.equal(page.incomplete,true);
+assert.equal(page.deleted,true);
+})()
 """)

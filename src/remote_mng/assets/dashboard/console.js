@@ -5,6 +5,7 @@
   const $ = (id) => document.getElementById(id);
   const dashboard = window.rmgDashboard;
   if (!dashboard) return;
+  const logs = globalThis.RmgLogPage;
   const confirmAction = dashboard.confirm;
   const node = (tag, text, className) => {
     const item = document.createElement(tag);
@@ -3150,11 +3151,12 @@
         details.addEventListener("toggle", async () => {
           if (!details.open || id !== activeSession) return;
           try {
-            const query = new URLSearchParams({kind: "session", id, offset: String(event.cursor), limit: "2048"});
-            const result = await sessionApi("logs?" + query);
+            const path = logs.path({kind: "session", id}, {offset: event.cursor, limit: 2048});
+            const result = await sessionApi(path);
             if (id !== activeSession || !details.open) return;
-            if (result.gap) excerpt.textContent = "这段输出已轮转。";
-            else if (result.data) globalThis.RmgTerminalText.createView(excerpt).write(result.data);
+            const log = logs.describe(result, event.cursor);
+            if (log.gap) excerpt.textContent = "这段输出已轮转。";
+            else if (log.text) globalThis.RmgTerminalText.createView(excerpt).write(log.text);
             else excerpt.textContent = "此处尚无输出。";
           } catch (error) { if (id === activeSession) excerpt.textContent = errorText(error); }
         });

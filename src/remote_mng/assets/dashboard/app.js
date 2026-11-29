@@ -2,6 +2,7 @@
 
 (() => {
   const $ = (id) => document.getElementById(id);
+  const logs = globalThis.RmgLogPage;
   const storageKey = "remote-mng.ui-token";
   let token = "";
   try {
@@ -680,7 +681,7 @@
 
   function logReference(resource) {
     if (!resource) return null;
-    if (resource.kind === "job") return {kind: "job", target: resource.target, job_id: resource.job_id || resource.id};
+    if (resource.kind === "job") return {kind: "job", target: resource.target, id: resource.job_id || resource.id};
     if (["operation", "session"].includes(resource.kind)) return {kind: resource.kind, id: resource.id};
     return null;
   }
@@ -967,19 +968,20 @@
       if (snapshot) renderTasks(snapshot.tasks);
     }
     globalThis.window?.rmgWorkViews?.showScreen("task-workspace", "detail");
+    const {kind, id} = reference;
     selectedLog = reference;
     offset = 0;
     logGeneration += 1;
     const generation = logGeneration;
     logDisplay().reset();
     const kinds = {job: "作业", operation: "操作", session: "会话"};
-    $("log-description").textContent = `${label} · ${kinds[reference.kind] || reference.kind} ${reference.job_id || reference.id}`;
+    $("log-description").textContent = `${label} · ${kinds[kind] || kind} ${id}`;
     $("log-stream").value = "stdout";
-    $("log-stream").disabled = reference.kind === "session";
+    $("log-stream").disabled = kind === "session";
     globalThis.window?.rmgWorkViews?.sync("log-stream");
     $("follow-log").checked = false;
     $("load-log").disabled = false;
-    $("log-note").textContent = reference.kind === "job" ? "正在读取远端日志…" : "正在读取已保存的输出…";
+    $("log-note").textContent = kind === "job" ? "正在读取远端日志…" : "正在读取已保存的输出…";
     await loadLog();
     if (generation === logGeneration && navigationState().view === "tasks") $("log-output").scrollIntoView({block: "nearest"});
   }
@@ -990,21 +992,22 @@
     const generation = logGeneration;
     $("load-log").disabled = true;
     try {
-      const query = new URLSearchParams({...selectedLog, offset: String(offset), limit: "32768", stream: $("log-stream").value});
-      const log = await api("logs?" + query.toString());
+      const requestedOffset = offset;
+      const result = await api(logs.path(selectedLog, {offset: requestedOffset, limit: 32768, stream: $("log-stream").value}));
       if (generation !== logGeneration) return;
+      const log = logs.describe(result, requestedOffset);
       let prefix = "";
-      if (log.gap || (typeof log.offset === "number" && log.offset > offset)) {
-        prefix = `\n[日志已轮转：请求位置 ${offset}，可用输出从 ${log.offset ?? log.start_offset ?? "较新位置"} 开始；中间内容未保留。]\n`;
-      } else if (log.log_truncated && offset === 0) {
+      if (log.skipped) {
+        prefix = `\n[日志已轮转：请求位置 ${requestedOffset}，可用输出从 ${log.earliest ?? "较新位置"} 开始；中间内容未保留。]\n`;
+      } else if (log.truncated && requestedOffset === 0) {
         prefix = "\n[此记录的日志曾触及容量限制，历史输出可能不完整。]\n";
       }
-      if (log.logs_deleted) prefix += "\n[日志已按清理计划删除；作业 ID 与退出结果仍可查询。]\n";
-      if (log.log_incomplete) prefix += "\n[远端记录日志时发生存储错误；输出不完整，请勿据此判断业务成功。]\n";
+      if (log.deleted) prefix += "\n[日志已按清理计划删除；作业 ID 与退出结果仍可查询。]\n";
+      if (log.incomplete) prefix += "\n[远端记录日志时发生存储错误；输出不完整，请勿据此判断业务成功。]\n";
       const output = $("log-output");
       if (prefix) logDisplay().breakStream(prefix.trim());
-      logDisplay().write(log.data || "");
-      offset = log.next_offset ?? offset;
+      logDisplay().write(log.text);
+      offset = log.nextOffset ?? requestedOffset;
       $("load-log").textContent = log.eof ? "检查新输出" : "读取下一页";
       $("log-note").textContent = log.eof ? "已显示当前收到的输出" : "还有输出可读取";
       if ($("follow-log").checked) output.scrollTop = output.scrollHeight;
@@ -1157,7 +1160,7 @@
       if (snapshot) { renderAttention(snapshot.attention || []); renderTargets(snapshot.targets); }
     },
     selectTask, selectOperation: (id, label) => chooseLog({kind: "operation", id}, label),
-    selectJob: (target, job_id, generation) => chooseLog({kind: "job", target, job_id, ...(generation ? {generation} : {})}, target + " · 远端作业")};
+    selectJob: (target, id, generation) => chooseLog({kind: "job", target, id, generation}, target + " · 远端作业")};
   if (!token) {
     $("connection-state").textContent = "控制台已锁定";
     notice("重新打开控制台启动器，或让 Agent 提供新的本地链接。");
