@@ -18,12 +18,12 @@ import tempfile
 import time
 
 from .errors import RemoteError
+from .file_transfer import local_transfer_path, publish_local
 from .redact import Redactor, target_secrets
 from .runtime import external_environment
 from .runtime import wait_process_exit
 from .process_ownership import capture_descendants, signal_process
 from .update_ownership import process_stamp
-from .transports import local_transfer_path
 from .workflow_package import open_project_file
 from .workflow_files import WorkflowFiles, local_environment_path
 from .workflow_diagnostics import command_lines, command_logs
@@ -90,9 +90,8 @@ def snapshot_file(source, dest, *, native=False, expected=None, publish=False, o
         if expected is not None and expected != digest.hexdigest():
             raise invalid("文件内容与本次记录的 SHA-256 不一致，请核对来源。")
         if publish:
-            from .transports import _publish_local
             guard = {"expected_destination_sha256": expected_destination_sha256} if expected_destination_sha256 else {}
-            _publish_local(temporary, dest, overwrite, **guard)
+            publish_local(temporary, dest, overwrite, **guard)
         else:
             os.replace(temporary, dest)
     finally:

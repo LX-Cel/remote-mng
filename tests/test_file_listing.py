@@ -10,6 +10,7 @@ import pytest_asyncio
 from remote_mng import cli, transports
 from remote_mng.core import Manager
 from remote_mng.errors import RemoteError
+from remote_mng.file_transfer import transfer_scp, transfer_sftp_file
 
 
 class NoAuth(asyncssh.SSHServer):
@@ -200,7 +201,7 @@ class GrowingFile:
 async def test_unknown_size_or_growth_is_bounded_before_publication(tmp_path, during_verification):
     destination = tmp_path / "out"
     with pytest.raises(RemoteError) as error:
-        await transports._sftp_file(GrowingFile(second_read=during_verification), destination,
+        await transfer_sftp_file(GrowingFile(second_read=during_verification), destination,
                                     "/growing", "download", False, max_bytes=8)
     assert error.value.code == "file_too_large"
     assert not destination.exists()
@@ -218,7 +219,7 @@ async def test_scp_size_change_aborts_and_cleans_partial(monkeypatch, tmp_path):
     monkeypatch.setattr(asyncssh, "scp", scp)
     destination = tmp_path / "out"
     with pytest.raises(RemoteError) as error:
-        await transports._legacy_scp(Connection(), {}, destination, "/remote", "download", False, False, max_bytes=8)
+        await transfer_scp(Connection(), {}, destination, "/remote", "download", False, False, max_bytes=8)
     assert error.value.code == "file_too_large"
     assert not destination.exists() and not list(tmp_path.glob("out*.partial"))
 

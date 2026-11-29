@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from .errors import RemoteError
-from .transports import _publish_local
+from .file_transfer import publish_local
 from .workflow_definition import MAX_DEFINITION
 from .workflow_package import MAX_PACKAGE, parse_definition_json
 
@@ -114,7 +114,7 @@ def _export_file(output, result):
         tmp = Path(stream.name)
     try:
         tmp.write_bytes(raw)
-        _publish_local(tmp, dest, overwrite=False)
+        publish_local(tmp, dest, overwrite=False)
     finally:
         tmp.unlink(missing_ok=True)
     return {**{k: v for k, v in result.items() if k != "content_b64"}, "path": str(dest)}

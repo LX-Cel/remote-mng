@@ -19,6 +19,7 @@ import regex
 from . import activity
 from .config import Config
 from .errors import RemoteError, business_input_not_sent, definite_rejection
+from .file_transfer import local_transfer_path
 from .redact import Redactor, TransferReceiptRedactor, target_secrets
 from .rpc_dispatch import call_handler, remember_operation
 from .session_collaboration import SessionCollaboration, command_preview, next_control_change
@@ -423,7 +424,7 @@ class Manager:
         intent, previous = start_intent(self, "transfer", target, request_id, parameters)
         if previous is not None:
             return previous
-        transports.local_transfer_path(local_path)
+        local_transfer_path(local_path)
         if direction == "upload":
             self.testing.guard_target(target, "transfer.start")
         cfg = self.connection_target(target, "transfer")

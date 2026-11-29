@@ -12,7 +12,8 @@ import telnetlib3
 from remote_mng.errors import RemoteError
 from remote_mng.config import Target
 from remote_mng.transports import COMMAND_OUTPUT_LIMIT, ConnectionTarget
-from remote_mng.transports import _safe_local_name, _transfer_target, connect_ssh, open_terminal, run_command, transfer
+from remote_mng.file_transfer import safe_local_name
+from remote_mng.transports import _transfer_target, connect_ssh, open_terminal, run_command, transfer
 
 
 class TestSSHServer(asyncssh.SSHServer):
@@ -297,7 +298,7 @@ def test_independent_ssh_transfer_with_login_flow_defaults_to_unknown():
 @pytest.mark.parametrize("name", ["../escape", "..\\escape", "C:escape", "CON", "NUL.txt", "LPT1.bin",
                                  "trailing.", "trailing ", "a\x00b", "a\nb", "*"])
 def test_remote_names_cannot_address_paths_or_windows_devices(name):
-    assert not _safe_local_name(name)
+    assert not safe_local_name(name)
 
 
 async def test_cancel_transfer_closes_owned_connection(tmp_path):

@@ -576,7 +576,8 @@ class Administration:
                             expected_target_config_fingerprint=None):
         """Fetch an untrusted public key without authenticating to the endpoint."""
         from .connection_routes import proxy_socket
-        from .transports import _close_ssh, _error, connect_ssh
+        from .transport_errors import transport_error
+        from .transports import _close_ssh, connect_ssh
         name = _name(name)
         with self.config.lock:
             binding = self.manager.target_check_binding(name, expected_target_generation, expected_target_config_fingerprint)
@@ -625,7 +626,7 @@ class Administration:
         except RemoteError:
             raise
         except (OSError, ValueError, asyncssh.Error, TimeoutError) as exc:
-            raise _error(exc, "SSH host-key probe", stage="host_key", route=route) from None
+            raise transport_error(exc, "SSH host-key probe", stage="host_key", route=route) from None
         finally:
             if sock:
                 sock.close()

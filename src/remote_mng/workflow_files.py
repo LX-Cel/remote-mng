@@ -13,6 +13,8 @@ import asyncssh
 
 from . import transports
 from .errors import RemoteError, definite_rejection
+from .file_transfer import hash_sftp_file, local_transfer_path, safe_local_name
+from .transport_errors import transport_error
 from .workflow_diagnostics import original_receipt
 from .workflow_package import open_project_file
 
@@ -40,9 +42,9 @@ def local_environment_path(root, value):
         raise file_error("请直接填写文件或目录的位置，避免使用上级路径。")
     path = native if native.is_absolute() else root / native
     if os.name == "nt" and (str(path).startswith(("\\\\?\\", "\\\\.\\")) or
-                             any(not transports._safe_local_name(part) for part in path.parts[1:])):
+                             any(not safe_local_name(part) for part in path.parts[1:])):
         raise file_error(f"所选 Windows 环境不支持这个文件名：{value}")
-    return transports.local_transfer_path(path)
+    return local_transfer_path(path)
 
 
 def _hash_local(path):
@@ -135,7 +137,7 @@ async def _remote_files(cfg, pattern):
                     before = await sftp.lstat(name)
                     if before.type != asyncssh.FILEXFER_TYPE_REGULAR:
                         raise file_error(f"匹配的文件已经改变：{name}")
-                    digest = await transports._hash_remote(sftp, name)
+                    digest = await hash_sftp_file(sftp, name)
                     after = await sftp.lstat(name)
                     if (before.type, before.size, before.mtime, before.mtime_ns) != (after.type, after.size, after.mtime, after.mtime_ns):
                         raise file_error(f"读取期间文件发生变化：{name}")
@@ -144,7 +146,7 @@ async def _remote_files(cfg, pattern):
             finally:
                 sftp.exit()
     except (OSError, asyncssh.Error, TimeoutError) as exc:
-        raise transports._error(exc, "读取工作流产物", stage="sftp") from None
+        raise transport_error(exc, "读取工作流产物", stage="sftp") from None
     finally:
         await transports._close_ssh(conn)
 
@@ -300,7 +302,7 @@ class WorkflowFiles:
         if self._local(dst):
             # A Linux filename can contain Windows separators, a drive or an alternate stream.
             # Validate the individual filename before it can change the selected destination.
-            if os.name == "nt" and not transports._safe_local_name(filename):
+            if os.name == "nt" and not safe_local_name(filename):
                 raise file_error(f"源文件名无法安全保存在所选 Windows 接收目录：{filename}")
             destination = local_environment_path(executor._workspace(dst), spec["destination_dir"]) / filename
         else:

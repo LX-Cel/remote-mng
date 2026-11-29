@@ -15,6 +15,7 @@ from .skill_install import skill_status
 from .redact import Redactor, target_secrets
 from .credentials import authentication
 from .target_environment import declared_profile, environment_report, get_environment, inspect_terminal_entry, inspection_id
+from .transport_errors import transport_error
 
 
 STAGES = ("credentials", "connection", "environment", "helper", "helper_storage", "sftp")
@@ -175,7 +176,8 @@ async def _connection(manager, target, cfg, need_entry, resources, redactor, che
         checks.append(check("connection", "pass", message))
     except Exception as exc:
         code = exc.code if isinstance(exc, RemoteError) else "connection_failed"
-        failure = exc.as_dict() if isinstance(exc, RemoteError) else transports._error(exc, "Connection", stage="tcp").as_dict()
+        error = exc if isinstance(exc, RemoteError) else transport_error(exc, "Connection", stage="tcp")
+        failure = error.as_dict()
         failure = redactor.structured(failure)
         connection = {"connected": False, "error_code": code, "error": failure}
         checks.append(check("connection", "fail", "Connection could not be verified",
@@ -280,7 +282,7 @@ async def _inspect_sftp(cfg, checks, timing):
                             transports.report_connected(cfg, "file")
                     checks.append(check("sftp", "pass", "SFTP subsystem opened; no file was written"))
             except Exception as exc:
-                error = exc if isinstance(exc, RemoteError) else transports._error(exc, "SFTP channel", stage="sftp")
+                error = exc if isinstance(exc, RemoteError) else transport_error(exc, "SFTP channel", stage="sftp")
                 checks.append(check("sftp", "warning", "SFTP could not be verified",
                                     "Check the independent file-transfer endpoint; a menu shell does not establish an SFTP destination.",
                                     code=error.code, diagnostic=error.details.get("diagnostic")))

@@ -9,18 +9,12 @@ from __future__ import annotations
 import asyncio
 import codecs
 import contextlib
-import hashlib
 import logging
-import os
 import posixpath
 import re
 import shlex
-import socket
-import stat
-import threading
 import time
 import uuid
-import weakref
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable
@@ -32,15 +26,13 @@ import regex
 from .connection_routes import diagnostic, enrich, proxy_socket, validate_login
 from .credentials import resolve as resolve_credential
 from .errors import RemoteError
+from .file_transfer import local_transfer_path, transfer_scp, transfer_sftp_batch, transfer_sftp_file
+from .transport_errors import transport_error
 
 
 COMMAND_OUTPUT_LIMIT = 16 * 1024 * 1024
 _CLOSE_TIMEOUT = 3
 _ABORT_TIMEOUT = 1
-# Coordinate final publication by this manager. A third-party writer on the
-# device is outside the lock, so re-read the selected file immediately before rename.
-_REMOTE_PUBLICATIONS = weakref.WeakValueDictionary()
-_LOCAL_PUBLICATIONS = tuple(threading.Lock() for _ in range(64))
 
 
 class ConnectionTarget(dict):
@@ -140,38 +132,6 @@ def _output_limit() -> RemoteError:
         "output_limit", "Command output exceeded 16 MiB; use a durable job and read logs incrementally",
         {"outcome": "unknown", "limit_bytes": COMMAND_OUTPUT_LIMIT},
     )
-
-
-def _error(exc: Exception, operation: str, *, unknown: bool = False, stage=None, route="target", trace=None) -> RemoteError:
-    stage = stage or ("command" if operation == "Command" else "file_transfer" if operation == "File transfer" else "terminal")
-    if isinstance(exc, asyncssh.HostKeyNotVerifiable):
-        stage = "host_key"
-    elif isinstance(exc, asyncssh.PermissionDenied):
-        stage = "authentication"
-    elif isinstance(exc, socket.gaierror):
-        stage = "dns"
-    actions = ["query_original_resource"] if unknown else {
-        "host_key": ["verify_host_key_out_of_band", "update_verified_known_hosts"],
-        "authentication": ["inspect_credential_reference", "do_not_retry_same_credentials"],
-        "dns": ["inspect_target_address"], "tcp": ["inspect_network_route"],
-        "sftp": ["inspect_transfer_endpoint", "configure_separate_transfer_endpoint"],
-    }.get(stage, ["inspect_configuration"])
-    details = {"diagnostic": diagnostic(stage, route=route, business_input="unknown" if unknown else "not_sent", actions=actions, trace=trace)}
-    details.update(error_type=type(exc).__name__, errno=getattr(exc, "errno", None))
-    if unknown:
-        details["outcome"] = "unknown"
-    if isinstance(exc, (TimeoutError, asyncssh.TimeoutError)):
-        return RemoteError("timeout", f"{operation} timed out", details)
-    if isinstance(exc, asyncssh.HostKeyNotVerifiable):
-        return RemoteError("host_key_untrusted", "SSH host key is unknown or changed; verify known_hosts", details)
-    if isinstance(exc, asyncssh.PermissionDenied):
-        return RemoteError("authentication_failed", "SSH authentication failed", details)
-    if isinstance(exc, socket.gaierror):
-        return RemoteError("dns_failed", "Target name resolution failed", details)
-    if isinstance(exc, ConnectionRefusedError):
-        return RemoteError("connection_refused", "TCP connection was refused", details)
-    # Do not expose raw library messages: they may contain credentials or commands.
-    return RemoteError("transport_error", f"{operation} failed ({type(exc).__name__})", details)
 
 
 async def _await_connection_closed(wait_closed, abort, protocol, *, sock=None):
@@ -308,7 +268,7 @@ async def connect_ssh(target: dict[str, Any], *, _route="target") -> asyncssh.SS
     except RemoteError as exc:
         raise enrich(exc, stage, route=_route, trace=trace)
     except (OSError, asyncssh.Error, TimeoutError, ValueError) as exc:
-        raise _error(exc, "SSH connection", stage=stage, route=_route, trace=trace) from None
+        raise transport_error(exc, "SSH connection", stage=stage, route=_route, trace=trace) from None
     finally:
         if "conn" not in locals():
             if sock is not None:
@@ -402,7 +362,7 @@ class Terminal:
                 if safe or eof:
                     return safe
         except (OSError, asyncssh.Error, UnicodeError) as exc:
-            raise _error(exc, "Terminal read", unknown=True) from None
+            raise transport_error(exc, "Terminal read", unknown=True) from None
 
     async def write(self, data: str) -> None:
         if self._closed:
@@ -411,7 +371,7 @@ class Terminal:
             self.writer.write(data.encode(self.byte_encoding) if self.byte_encoding else data)
             await self.writer.drain()
         except (OSError, asyncssh.Error, UnicodeError) as exc:
-            raise _error(exc, "Terminal write", unknown=True) from None
+            raise transport_error(exc, "Terminal write", unknown=True) from None
 
     async def resize(self, cols: int, rows: int) -> None:
         if not (1 <= cols <= 65535 and 1 <= rows <= 65535):
@@ -570,7 +530,7 @@ async def open_terminal(target: dict[str, Any], command: str | None = None, *, c
         elif conn is not None and not borrowed:
             await _close_ssh(conn)
         if isinstance(exc, (OSError, asyncssh.Error, TimeoutError, UnicodeError)):
-            raise _error(exc, "Terminal connection", stage=phase, unknown=command is not None and phase in ("terminal", "command")) from None
+            raise transport_error(exc, "Terminal connection", stage=phase, unknown=command is not None and phase in ("terminal", "command")) from None
         raise
 
 
@@ -733,7 +693,7 @@ async def run_command(target: dict[str, Any], command: str, timeout: float = 30,
                         return {"stdout": output[start.end():match.start()], "stderr": "",
                                 "exit_code": int(match[1]), "stderr_merged": True}
         except (TimeoutError, OSError, asyncssh.Error) as exc:
-            raise _error(exc, "Command", unknown=True) from None
+            raise transport_error(exc, "Command", unknown=True) from None
         finally:
             await terminal.close()
     conn, borrowed = await _acquire_ssh(target)
@@ -781,7 +741,7 @@ async def run_command(target: dict[str, Any], command: str, timeout: float = 30,
         return {"stdout": stdout, "stderr": stderr, "exit_code": exit_code,
                 "exit_signal": process.exit_signal, "outcome": "completed" if exit_code is not None else "unknown"}
     except (TimeoutError, OSError, asyncssh.Error, UnicodeError) as exc:
-        raise _error(exc, "Command", unknown=True) from None
+        raise transport_error(exc, "Command", unknown=True) from None
     finally:
         if not borrowed:
             await _close_ssh(conn)
@@ -835,7 +795,7 @@ async def list_remote_files(target: dict[str, Any], path: str = "/") -> dict[str
             try:
                 sftp = await conn.start_sftp_client()
             except (OSError, asyncssh.Error) as exc:
-                raise _error(exc, "Directory listing", stage="sftp") from None
+                raise transport_error(exc, "Directory listing", stage="sftp") from None
             try:
                 report_connected(target, "file")
                 attrs = await sftp.lstat(path)
@@ -872,288 +832,9 @@ async def list_remote_files(target: dict[str, Any], path: str = "/") -> dict[str
     except asyncssh.SFTPPermissionDenied:
         raise RemoteError("permission_denied", "Remote account cannot read this directory") from None
     except (OSError, asyncssh.Error, TimeoutError) as exc:
-        raise _error(exc, "Directory listing", stage="sftp") from None
+        raise transport_error(exc, "Directory listing", stage="sftp") from None
     finally:
         await _close_ssh(conn)
-
-
-def _check_download_size(size: int | None, max_bytes: int | None) -> None:
-    if max_bytes is not None and size is not None and size > max_bytes:
-        raise RemoteError("file_too_large", "File exceeds the allowed download size",
-                          {"limit_bytes": max_bytes})
-
-
-def _hash_local(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(131072), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-async def _hash_remote(sftp: Any, path: str, max_bytes: int | None = None) -> str:
-    digest, _ = await _remote_digest_size(sftp, path, max_bytes)
-    return digest
-
-
-async def _remote_digest_size(sftp, path, max_bytes=None):
-    digest = hashlib.sha256()
-    size = 0
-    async with _open_sftp_file(sftp, path, "rb") as stream:
-        while chunk := await stream.read(131072):
-            size += len(chunk)
-            _check_download_size(size, max_bytes)
-            digest.update(chunk)
-    return digest.hexdigest(), size
-
-
-@contextlib.asynccontextmanager
-async def _open_sftp_file(sftp: Any, path: str, mode: str):
-    stream = await sftp.open(path, mode)
-    try:
-        yield stream
-    finally:
-        # SFTPClientFile.__aexit__ waits for the peer's CLOSE reply without a
-        # timeout. A stalled server must not defeat task cancellation. Closing
-        # the owned SSH connection releases remaining remote handles instead.
-        if not asyncio.current_task().cancelling():
-            await asyncio.wait_for(stream.close(), 3)
-
-
-def local_transfer_path(value) -> Path:
-    """Keep the caller's selected path intact and reject link traversal at any level."""
-    path = Path(value) if isinstance(value, (str, Path)) else None
-    if path is None or not path.is_absolute() or "\x00" in str(path):
-        raise RemoteError("invalid_path", "Specify an absolute local transfer path", {"business_input": "not_sent"})
-    for component in (*reversed(path.parents), path):
-        try:
-            info = component.lstat()
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            raise RemoteError("invalid_path", "The selected local transfer path cannot be inspected",
-                              {"business_input": "not_sent"}) from exc
-        if stat.S_ISLNK(info.st_mode) or (os.name == "nt" and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT):
-            raise RemoteError("unsafe_path", "Select a local transfer path without symbolic links or junctions",
-                              {"business_input": "not_sent"})
-    return path
-
-
-def _destination_changed(**observed):
-    return RemoteError("destination_changed", "接收文件在确认后已变化，请重新核对。", observed)
-
-
-def _publish_local(temporary: Path, destination: Path, overwrite: bool, *, expected_destination_sha256=None) -> None:
-    local_transfer_path(destination)
-    if overwrite:
-        with _LOCAL_PUBLICATIONS[hash(destination) % len(_LOCAL_PUBLICATIONS)]:
-            if expected_destination_sha256 is not None:
-                from .workflow_package import open_project_file
-                if not destination.is_file() or destination.is_symlink():
-                    raise _destination_changed()
-                with open_project_file(destination, portable=False) as stream:
-                    size = os.fstat(stream.fileno()).st_size
-                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
-                if digest != expected_destination_sha256:
-                    raise _destination_changed(destination_sha256=digest, destination_bytes=size)
-            if destination.is_symlink() or destination.is_dir():
-                raise RemoteError("unsafe_path", "Refusing to replace a symlink or directory")
-            os.replace(temporary, destination)
-    else:
-        try:
-            os.link(temporary, destination)
-        except FileExistsError:
-            raise RemoteError("already_exists", "Download destination already exists") from None
-        temporary.unlink()
-
-
-def _safe_local_name(name: str) -> bool:
-    """Refuse path traversal and Windows device aliases in server-supplied names."""
-    if (not name or name in (".", "..") or any(char in name for char in '/\\:<>"|?*')
-            or any(ord(char) < 32 for char in name) or name.endswith((".", " "))):
-        return False
-    stem = name.split(".", 1)[0].upper()
-    return stem not in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} and not re.fullmatch(
-        r"(?:COM|LPT)[1-9\u00b9\u00b2\u00b3]", stem)
-
-
-def _progress(callback, transferred, total, phase, remote):
-    if callback is not None:
-        callback({"bytes_transferred": transferred, "total_bytes": total, "phase": phase, "path": remote})
-
-
-async def _sftp_file(sftp: Any, local: Path, remote: str, direction: str, overwrite: bool,
-                     progress=None, *, max_bytes: int | None = None, expected_destination_sha256=None,
-                     expected_source_sha256=None) -> dict[str, Any]:
-    local_transfer_path(local)
-    temporary_remote = remote + ".remote-mng-" + uuid.uuid4().hex + ".partial"
-    temporary_local = local.with_name(local.name + ".remote-mng-" + uuid.uuid4().hex + ".partial")
-    if direction == "upload":
-        if local.is_symlink() or not local.is_file():
-            raise RemoteError("unsafe_path", "Upload source must be a regular file, not a symlink")
-        attrs = await sftp.lstat(remote) if await sftp.lexists(remote) else None
-        if expected_destination_sha256 is not None and (not attrs or attrs.type != asyncssh.FILEXFER_TYPE_REGULAR):
-            raise _destination_changed()
-        if attrs and not overwrite:
-            raise RemoteError("already_exists", "Remote destination already exists")
-        if attrs and (attrs.type != asyncssh.FILEXFER_TYPE_REGULAR):
-            raise RemoteError("unsafe_path", "Remote destination must be a regular file")
-        try:
-            digest = hashlib.sha256()
-            size = 0
-            before = local.stat()
-            total = before.st_size
-            _progress(progress, 0, total, "transferring", remote)
-            async with _open_sftp_file(sftp, temporary_remote, "xb") as dest:
-                with local.open("rb") as source:
-                    while chunk := source.read(131072):
-                        digest.update(chunk)
-                        size += len(chunk)
-                        await dest.write(chunk)
-                        _progress(progress, size, total, "transferring", remote)
-            after = local.stat()
-            if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
-                raise RemoteError("source_changed", "Upload source changed during transfer; temporary data was not published")
-            expected = digest.hexdigest()
-            if expected_source_sha256 is not None and expected != expected_source_sha256:
-                raise RemoteError("source_changed", "本次待传文件与确认时的内容不同，已保留接收文件。")
-            _progress(progress, size, total, "verifying", remote)
-            if await _hash_remote(sftp, temporary_remote) != expected:
-                raise RemoteError("verification_failed", "Uploaded file SHA-256 differs")
-            if overwrite:
-                # Server must support atomic replacement. No remove-then-rename fallback.
-                key = (asyncio.get_running_loop(), posixpath.normpath(remote))
-                async with _REMOTE_PUBLICATIONS.setdefault(key, asyncio.Lock()):
-                    if expected_destination_sha256 is not None:
-                        try:
-                            if (await sftp.lstat(remote)).type != asyncssh.FILEXFER_TYPE_REGULAR:
-                                raise _destination_changed()
-                            digest, old_size = await _remote_digest_size(sftp, remote)
-                        except (asyncssh.SFTPNoSuchFile, asyncssh.SFTPNoSuchPath):
-                            raise _destination_changed() from None
-                        if digest != expected_destination_sha256:
-                            raise _destination_changed(destination_sha256=digest, destination_bytes=old_size)
-                    await sftp.posix_rename(temporary_remote, remote)
-            else:
-                try:
-                    await sftp.rename(temporary_remote, remote)
-                except (asyncssh.SFTPFileAlreadyExists, asyncssh.SFTPFailure):
-                    # SFTP v3 often replies FAILURE for a no-replace rename collision.
-                    # The continued presence of our unique staged file proves it was never published.
-                    if await sftp.lexists(temporary_remote) and await sftp.lexists(remote):
-                        raise RemoteError("already_exists", "Remote destination already exists") from None
-                    raise
-            _progress(progress, size, total, "completed", remote)
-            return {"bytes": size, "sha256": expected}
-        finally:
-            if not asyncio.current_task().cancelling():
-                with contextlib.suppress(Exception):
-                    await asyncio.wait_for(sftp.remove(temporary_remote), 3)
-    attrs = await sftp.lstat(remote)
-    if attrs.type != asyncssh.FILEXFER_TYPE_REGULAR:
-        raise RemoteError("unsafe_path", "Download source must be a regular file, not a symlink")
-    _check_download_size(attrs.size, max_bytes)
-    if (local.exists() or local.is_symlink()) and not overwrite:
-        raise RemoteError("already_exists", "Download destination already exists")
-    if not local.parent.is_dir():
-        raise RemoteError("invalid_path", "Download parent directory does not exist")
-    try:
-        digest = hashlib.sha256()
-        size = 0
-        _progress(progress, 0, attrs.size, "transferring", remote)
-        with temporary_local.open("xb") as dest:
-            async with _open_sftp_file(sftp, remote, "rb") as source:
-                while chunk := await source.read(131072):
-                    _check_download_size(size + len(chunk), max_bytes)
-                    digest.update(chunk)
-                    dest.write(chunk)
-                    size += len(chunk)
-                    _progress(progress, size, attrs.size, "transferring", remote)
-        expected = digest.hexdigest()
-        _progress(progress, size, attrs.size, "verifying", remote)
-        if await asyncio.to_thread(_hash_local, temporary_local) != expected:
-            raise RemoteError("verification_failed", "Downloaded file SHA-256 differs")
-        if await _hash_remote(sftp, remote, max_bytes=max_bytes) != expected:
-            raise RemoteError("verification_failed", "Remote file changed during download")
-        size = temporary_local.stat().st_size
-        await asyncio.to_thread(_publish_local, temporary_local, local, overwrite)
-        _progress(progress, size, attrs.size, "completed", remote)
-        return {"bytes": size, "sha256": expected}
-    finally:
-        with contextlib.suppress(OSError):
-            temporary_local.unlink()
-
-
-async def _legacy_scp(conn: Any, target: dict[str, Any], local: Path, remote: str,
-                      direction: str, overwrite: bool, recursive: bool, progress=None,
-                      *, max_bytes: int | None = None) -> dict[str, Any]:
-    local_transfer_path(local)
-    if recursive:
-        raise RemoteError("unsupported", "Recursive legacy SCP is not supported; use SFTP or upload an archive")
-    if target.get("shell", "posix") != "posix":
-        raise RemoteError("unsupported", "Legacy SCP safety checks require a POSIX remote shell")
-    quoted = shlex.quote(remote)
-    temporary_remote = remote + ".remote-mng-" + uuid.uuid4().hex + ".partial"
-    temporary_local = local.with_name(local.name + ".remote-mng-" + uuid.uuid4().hex + ".partial")
-    qtemp = shlex.quote(temporary_remote)
-    def on_progress(_source, _dest, copied, total):
-        _check_download_size(total, max_bytes)
-        _check_download_size(copied, max_bytes)
-        _progress(progress, copied, total, "transferring", remote)
-    if direction == "upload":
-        if local.is_symlink() or not local.is_file():
-            raise RemoteError("unsafe_path", "Upload source must be a regular file")
-        preflight = await conn.run(f"if [ -L {quoted} ] || [ -d {quoted} ]; then exit 21; "
-                                   f"elif [ -e {quoted} ]; then exit 20; fi", check=False)
-        if preflight.exit_status == 21:
-            raise RemoteError("unsafe_path", "Refusing to overwrite a symlink or directory")
-        if preflight.exit_status == 20 and not overwrite:
-            raise RemoteError("already_exists", "Remote destination already exists")
-        if preflight.exit_status not in (0, 20):
-            raise RemoteError("transport_error", "SCP preflight failed")
-        try:
-            # AsyncSSH sends the remote SCP path verbatim in an SSH command.
-            # Quote explicitly, both for spaces and to prevent shell expansion.
-            await asyncssh.scp(local, (conn, shlex.quote(temporary_remote)), progress_handler=on_progress)
-            # -T prevents a concurrently created destination directory from
-            # changing the meaning to "copy inside this directory". Systems
-            # lacking this option fail safely instead of using a racy fallback.
-            publish = f"mv -fT {qtemp} {quoted}" if overwrite else f"ln -T {qtemp} {quoted}"
-            result = await conn.run(publish, check=False)
-            if result.exit_status != 0:
-                raise RemoteError("publish_failed", "SCP upload publication failed; destination was not confirmed",
-                                  {"outcome": "unknown"})
-            _progress(progress, local.stat().st_size, local.stat().st_size, "completed", remote)
-            return {"bytes": local.stat().st_size, "verification": "not_performed", "protocol": "scp"}
-        finally:
-            if not asyncio.current_task().cancelling():
-                with contextlib.suppress(Exception):
-                    await conn.run(f"rm -f {qtemp}", check=False, timeout=5)
-    if (local.exists() or local.is_symlink()) and not overwrite:
-        raise RemoteError("already_exists", "Download destination already exists")
-    preflight = await conn.run(f"[ ! -L {quoted} ] && [ -f {quoted} ]", check=False)
-    if preflight.exit_status != 0:
-        raise RemoteError("unsafe_path", "SCP download requires a regular remote file")
-    if max_bytes is not None:
-        measured = await conn.run(f"wc -c < {quoted}", check=False)
-        raw_size = measured.stdout.strip()
-        if measured.exit_status != 0 or not re.fullmatch(r"[0-9]{1,20}", raw_size):
-            raise RemoteError("unsupported", "Bounded SCP download requires a readable file size; use SFTP")
-        _check_download_size(int(raw_size), max_bytes)
-    try:
-        # SCP announces the total size before each file. Its public progress
-        # callback runs after the first block, so cap that block as well. A
-        # changed/incorrect size therefore cannot write more than the limit.
-        options = {"block_size": min(65536, max_bytes)} if max_bytes is not None else {}
-        await asyncssh.scp((conn, shlex.quote(remote)), temporary_local, progress_handler=on_progress, **options)
-        size = temporary_local.stat().st_size
-        _check_download_size(size, max_bytes)
-        await asyncio.to_thread(_publish_local, temporary_local, local, overwrite)
-        _progress(progress, size, size, "completed", remote)
-        return {"bytes": size, "verification": "not_performed", "protocol": "scp"}
-    finally:
-        with contextlib.suppress(OSError):
-            temporary_local.unlink()
 
 
 async def transfer(target: dict[str, Any], local_path: str, remote_path: str,
@@ -1205,24 +886,25 @@ async def transfer(target: dict[str, Any], local_path: str, remote_path: str,
     try:
         async with asyncio.timeout(float(target.get("transfer_timeout", 3600))):
             if protocol == "scp":
-                result = await _legacy_scp(conn, resolved, local, remote_path, direction, conflict == "overwrite", recursive,
-                                           progress, max_bytes=max_bytes)
+                result = await transfer_scp(conn, resolved, local, remote_path, direction, conflict == "overwrite",
+                                            recursive, progress, max_bytes=max_bytes)
                 report_connected(target, "file")
             else:
                 try:
                     sftp = await conn.start_sftp_client()
                 except (OSError, asyncssh.Error) as exc:
-                    raise _error(exc, "SFTP channel", stage="sftp") from None
+                    raise transport_error(exc, "SFTP channel", stage="sftp") from None
                 try:
                     report_connected(target, "file")
                     if max_bytes is not None:
-                        result = await _sftp_file(sftp, local, remote_path, direction, conflict == "overwrite",
-                                                  progress, max_bytes=max_bytes)
+                        result = await transfer_sftp_file(sftp, local, remote_path, direction, conflict == "overwrite",
+                                                          progress, max_bytes=max_bytes)
                     else:
-                        from .transfer_batch import transfer_batch
-                        result = await transfer_batch(sftp, local, remote_path, direction, recursive, conflict, resume,
-                                                      concurrency, progress, conn, manifest.extend,
-                                                      expected_destination_sha256, expected_source_sha256)
+                        result = await transfer_sftp_batch(
+                            sftp, local, remote_path, direction, recursive, conflict, resume, concurrency, progress, conn,
+                            manifest_sink=manifest.extend, expected_destination_sha256=expected_destination_sha256,
+                            expected_source_sha256=expected_source_sha256,
+                        )
                     result.update({"protocol": "sftp", "verification": "sha256"})
                 finally:
                     # The owning connection is closed below. Avoid waiting
@@ -1235,7 +917,7 @@ async def transfer(target: dict[str, Any], local_path: str, remote_path: str,
             exc.details.setdefault("manifest", manifest)
         raise
     except (OSError, asyncssh.Error, TimeoutError) as exc:
-        error = _error(exc, "File transfer", unknown=True)
+        error = transport_error(exc, "File transfer", unknown=True)
         if manifest:
             error.details["manifest"] = [{**item, "state": "unknown" if item["state"] == "running" else "not_started" if item["state"] == "pending" else item["state"]} for item in manifest]
         raise error from None
