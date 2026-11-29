@@ -267,6 +267,26 @@ async def test_takeover_does_not_continue_source_or_reuse_cached_receipt(shell):
     assert not manager.session_prepare_get(sid, "tools")["current"]
 
 
+async def test_reviewed_interrupt_during_preparation_keeps_the_original_uncertain_receipt(shell):
+    manager, terminal, sid, _ = shell
+    await enable(shell)
+    hi1712(manager)
+    probes = ProbeResponses(shell)
+    probes.hold_load = True
+    preparing = asyncio.create_task(request(shell, timeout=5))
+    await asyncio.wait_for(probes.hold.wait(), 2)
+    review = manager.session_get(sid)
+    terminal.response = None
+    taken = await manager.session_takeover(
+        sid, True, "developer:abcdefghijklmnop", review["control_changed_at"], interrupt=True,
+        expected_input_generation=review["input_generation"], expected_operation_id=review["shell"]["active_operation"])
+    await preparing
+    receipt = manager.session_prepare_get(sid, "tools")
+    assert taken["interrupt"] == {"operation_id": receipt["id"], "outcome": "sent", "process_state": "unknown"}
+    assert terminal.writes[-1] == "\x03"
+    assert receipt["state"] == receipt["profile_load"] == "unknown" and "resume_action" not in receipt
+
+
 async def test_takeover_while_preparation_is_queued_records_no_input(shell):
     manager, terminal, sid, _ = shell
     await enable(shell)

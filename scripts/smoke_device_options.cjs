@@ -80,12 +80,12 @@ async function main() {
   page = await context.newPage();
   page.setDefaultTimeout(12000);
   page.on("pageerror", () => errors.push("pageerror"));
+  url.searchParams.set("view", "devices");
   await page.goto(url.href);
-  await page.locator("#count-targets").filter({hasText: "0"}).waitFor();
+  await page.locator("#device-list-empty").waitFor();
   const original = await api("admin");
   check(path.resolve(original.paths.home) === path.resolve(home) && original.targets.length === 0 && original.credentials.length === 0, "Refuse nonempty or unowned home");
   writeFailure = observeFailure(page, "devices");
-  await page.locator('[data-view="devices"]').click();
 
   stage = "structured SSH, jump and independent transfer";
   const name = "options-browser";

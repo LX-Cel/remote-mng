@@ -95,8 +95,10 @@ class ShellCommands:
                                          advice="Command exit observed; verify business results separately")
 
     async def foreground_completed(self, session, operation_id):
-        """Reconcile a trailer already in the transcript before interrupting."""
+        """Reconcile a framed shell command whose trailer is already in the transcript."""
         record = self.manager.store.get(operation_id)
+        if record["kind"] != "session_exec":
+            return False
         observed = await self.observe(session.id, record, 0)
         if observed["exit_code"] is None:
             return False
@@ -281,7 +283,7 @@ class ShellCommands:
                     manager.store.update(operation_id, state="running", phase="observing")
             # The busy flag prevents every ordinary write, while releasing the
             # lock allows an explicit interrupt during a long observation.
-            observed = await self.observe(session.id, record, timeout)
+            observed = await self.observe(session.id, record, timeout, operation_id=operation_id)
             current = manager.store.get(operation_id)
             if current.get("reason") == "interrupted" or current.get("phase") == "completed":
                 return current
@@ -309,7 +311,7 @@ class ShellCommands:
                                         phase="unconfirmed" if attempted else "not_sent", outcome="unknown" if attempted else "not_sent",
                                         reason="input_or_observation_error", exit_code=None)
 
-    async def observe(self, id, record, timeout):
+    async def observe(self, id, record, timeout, *, operation_id=None):
         manager = self.manager
         nonce = record["nonce"]
         begin = f"\x1eRMG:{nonce}:BEGIN\x1f".encode()
@@ -358,7 +360,7 @@ class ShellCommands:
                         truncated = True
             if not chunk["eof"]:
                 continue
-            interrupted = manager.store.get(record["id"]).get("reason") == "interrupted"
+            interrupted = operation_id is not None and manager.store.get(operation_id).get("reason") == "interrupted"
             if interrupted or chunk["state"] != "open" or asyncio.get_running_loop().time() >= deadline:
                 reason = "interrupted" if interrupted else "connection_lost" if chunk["state"] != "open" else "observation_timeout"
                 return {"exit_code": None, "reason": reason,

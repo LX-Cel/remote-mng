@@ -302,6 +302,10 @@ async function main() {
 
   stage = "empty state";
   await page.goto(ui.href);
+  await page.locator('[data-view="sessions"][aria-current="page"]').waitFor();
+  await page.getByRole("heading", {name: "共享终端", exact: true}).waitFor();
+  await page.locator("#session-empty-title").filter({hasText: "等待共享终端"}).waitFor();
+  await navigate("overview");
   await page.locator("#count-targets").filter({hasText: "0"}).waitFor();
   let state = await api("admin");
   check(path.resolve(state.paths.home) === path.resolve(expectedHome), "The daemon home does not match RMG_SMOKE_HOME");

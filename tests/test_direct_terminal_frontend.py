@@ -49,6 +49,10 @@ function open() {
    feedback:message=>notices.push(message),refresh(){},confirm:async()=>true,stateChanged:()=>adapter.render()});
  adapter.reset(ctx.id);adapter.render();
 }
+function showOptions(open=true) {
+ const options=field('session-options');
+ options.open=open;options.handlers.toggle();
+}
 function tick(ms){for(const [id,timer] of [...timers])if(timer.ms===ms){timers.delete(id);timer.fn();}}
 async function flush(){for(let i=0;i<4;i++)await new Promise(setImmediate);}
 """
@@ -61,7 +65,7 @@ def run_node(scenario):
 def test_only_current_writer_sends_ordered_frames_and_interrupting_a_batch_allows_new_input():
     run_node(r"""
 (async()=>{
- open();const term=screens.at(-1);
+ open();showOptions();const term=screens.at(-1);
  term.input('未发送');
  ctx.lease++;adapter.render();
  assert.equal(field('session-direct-loss-count').textContent,'9 字节输入未发送，已从暂存队列移除。');
@@ -173,33 +177,38 @@ def test_resize_preserves_single_flight_per_lease_when_switching_sessions():
 """)
 
 
-def test_agent_observer_defaults_to_stream_manual_views_survive_refresh_and_claim_focuses_live_terminal():
+def test_agent_observer_defaults_to_live_terminal_and_claim_keeps_same_screen():
     run_node(r"""
 (async()=>{
  ctx.owns=false;ctx.shared=true;open();
- assert.equal(adapter.mode(),'transcript');assert(!field('session-transcript').hidden);
- assert(field('session-agent-commands').hidden);assert(field('session-terminal').hidden);
- assert.equal(field('session-direct-mode').textContent,'终端画面');
- field('session-direct-mode').click();adapter.render();
- assert.equal(adapter.mode(),'direct');assert(!field('session-agent-commands').hidden);
+ assert.equal(adapter.mode(),'direct');assert(field('session-transcript').hidden);
+ assert(!field('session-agent-commands').hidden);assert(!field('session-terminal').hidden);
+ assert.equal(field('session-direct-mode').textContent,'返回终端');
+ assert(screens.at(-1).options.disableStdin);
  ctx.id='b';ctx.shared=false;adapter.reset('b');adapter.render();assert.equal(adapter.mode(),'direct');
- ctx.shared=true;adapter.render();assert.equal(adapter.mode(),'transcript');
+ ctx.shared=true;adapter.render();assert.equal(adapter.mode(),'direct');
  ctx.id='a';adapter.reset('a');adapter.render();assert.equal(adapter.mode(),'direct');
+ const terminal=screens.at(-1);
+ showOptions();
  field('session-transcript-mode').click();ctx.owns=true;adapter.takeControl();adapter.render();
- assert.equal(adapter.mode(),'direct');assert.equal(field('session-direct-mode').textContent,'直接输入');
- assert(screens.at(-1).focused);assert(!screens.at(-1).options.disableStdin);
+ assert.equal(adapter.mode(),'transcript');
+ assert.equal(screens.at(-1),terminal);assert(terminal.focused);assert(!terminal.options.disableStdin);
+ assert(!field('session-terminal').hidden);assert(!field('session-agent-commands').hidden);
  ctx.owns=false;adapter.render();assert.equal(adapter.mode(),'transcript');
- open();assert.equal(adapter.mode(),'transcript');assert.deepEqual(calls,[]);
+ assert(terminal.options.disableStdin);
+ open();assert.equal(adapter.mode(),'direct');showOptions();assert.equal(adapter.mode(),'transcript');
+ assert.deepEqual(calls,[]);
 })()
 """)
 
 
-def test_read_only_hidden_emulator_follows_remote_dimensions_and_keeps_screen_bytes():
+def test_read_only_emulator_stays_visible_with_transcript_and_follows_remote_dimensions():
     run_node(r"""
 (async()=>{
- ctx.owns=false;ctx.shared=true;ctx.protocol='ssh';ctx.cols=90;open();
+ ctx.owns=false;ctx.shared=true;ctx.protocol='ssh';ctx.cols=90;open();showOptions();
+ field('session-transcript-mode').click();
  await adapter.write('before',false);const term=screens.at(-1);
- assert.equal(term.cols,90);assert(field('session-terminal').hidden);
+ assert.equal(term.cols,90);assert(!field('session-terminal').hidden);assert(!field('session-transcript').hidden);
  ctx.cols=132;ctx.rows=45;adapter.render();
  const alternate='\x1b[?1049h\x1b[2JFULL\x1b[?1049l';
  await adapter.write(alternate,false);
@@ -211,22 +220,26 @@ def test_read_only_hidden_emulator_follows_remote_dimensions_and_keeps_screen_by
 """)
 
 
-def test_restoring_an_observed_session_focuses_visible_text_or_transcript():
+def test_restoring_an_observed_session_focuses_live_terminal_and_can_visit_optional_text():
     run_node(r"""
 (async()=>{
- open();
+ open();showOptions();
  field('session-draft-mode').click();
  assert(field('session-input').focused);
  ctx.owns=false;ctx.shared=true;open();
- assert.equal(adapter.mode(),'draft');
+ assert.equal(adapter.mode(),'direct');
  adapter.focus();
+ assert(screens.at(-1).focused);
+ showOptions();
+ assert.equal(adapter.mode(),'draft');
  assert(field('session-input-form').hidden);
  assert(!field('session-input').focused);
+ field('session-draft-mode').click();
  assert(field('session-output').focused);
- field('session-transcript-mode').click();open();adapter.focus();
+ field('session-transcript-mode').click();
  assert.equal(adapter.mode(),'transcript');
  assert(field('session-transcript').focused);
- assert(!field('session-output').focused);
+ showOptions(false);assert.equal(adapter.mode(),'direct');assert(field('session-transcript').hidden);
  assert.deepEqual(calls,[]);
 })()
 """)
