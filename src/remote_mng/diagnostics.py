@@ -2,19 +2,87 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, contextmanager
 import os
 from pathlib import Path
 import time
+from time import monotonic
 
 from . import __version__, transports
 from .errors import RemoteError
 from .jobs import JobClient
-from .inspection_runs import InspectionTiming, validate_directory
 from .skill_install import skill_status
 from .redact import Redactor, target_secrets
 from .credentials import authentication
 from .target_environment import declared_profile, environment_report, get_environment, inspect_terminal_entry, inspection_id
+
+
+STAGES = ("credentials", "connection", "environment", "helper", "helper_storage", "sftp")
+
+
+def validate_directory(directory):
+    if directory is not None and (not isinstance(directory, str) or not directory.startswith("/")
+                                  or any(c in directory for c in "\0\r\n")):
+        raise RemoteError("invalid_directory", "Inspection directory must be an absolute POSIX path")
+
+
+class InspectionTiming:
+    def __init__(self, changed=None):
+        self.started = monotonic()
+        self.finished = None
+        self.stages = {name: {"name": name, "state": "pending", "elapsed_ms": None} for name in STAGES}
+        self.stage_started = None
+        self.changed = changed
+
+    def snapshot(self):
+        now = self.finished if self.finished is not None else monotonic()
+        stages = [dict(row) for row in self.stages.values()]
+        for row in stages:
+            if row["state"] == "running":
+                row["elapsed_ms"] = round((now - self.stage_started) * 1000)
+        return {"elapsed_ms": round((now - self.started) * 1000), "stages": stages}
+
+    def _publish(self):
+        if self.changed:
+            self.changed(self.snapshot())
+
+    @contextmanager
+    def measure(self, name, checks):
+        """Measure actual probe work; derive the outcome from its diagnostic checks."""
+        row = self.stages[name]
+        first = len(checks)
+        self.stage_started = monotonic()
+        row["state"] = "running"
+        self._publish()
+        try:
+            yield
+        except asyncio.CancelledError:
+            row["state"] = "unknown"
+            raise
+        except Exception:
+            row["state"] = "fail"
+            raise
+        else:
+            states = {check["state"] for check in checks[first:]}
+            row["state"] = next((state for state in ("fail", "warning", "unknown", "pass") if state in states), "not_checked")
+        finally:
+            if row["state"] != "not_checked":
+                row["elapsed_ms"] = round((monotonic() - self.stage_started) * 1000)
+            self.stage_started = None
+            self._publish()
+
+    def skip(self, *names):
+        for name in names:
+            self.stages[name]["state"] = "not_checked"
+        self._publish()
+
+    def finish(self):
+        if self.finished is None:
+            self.finished = monotonic()
+            for row in self.stages.values():
+                if row["state"] == "pending":
+                    row["state"] = "not_checked"
+        return self.snapshot()
 
 
 def check(name, state, message, advice=None, **details):

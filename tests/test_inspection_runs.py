@@ -29,7 +29,7 @@ def rows(snapshot):
 async def test_same_request_observes_timed_stages_and_survives_a_lost_response(manager, monkeypatch):
     entered, release = asyncio.Event(), asyncio.Event()
     now = [32.]
-    monkeypatch.setattr("remote_mng.inspection_runs.monotonic", lambda: now[0])
+    monkeypatch.setattr("remote_mng.diagnostics.monotonic", lambda: now[0])
 
     async def login(target, cfg, resources, *, need_terminal):
         now[0] += .25
@@ -147,7 +147,7 @@ async def test_silent_sftp_peer_finishes_with_a_warning_and_releases_connection(
 async def test_telnet_login_is_visible_while_the_same_bmc_terminal_is_waiting_for_version(manager, monkeypatch):
     queried, respond = asyncio.Event(), asyncio.Event()
     now = [4.]
-    monkeypatch.setattr("remote_mng.inspection_runs.monotonic", lambda: now[0])
+    monkeypatch.setattr("remote_mng.diagnostics.monotonic", lambda: now[0])
     connections = []
     async def shell(reader, writer):
         connections.append(True)
