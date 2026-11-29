@@ -22,12 +22,12 @@ from .console_http import (
     console_number,
     console_result,
     public_console_result,
-    public_console_value,
     public_target_report,
     read_bounded_body,
     resolve_value,
 )
 from .errors import RemoteError
+from .redact import public_record
 from .package_resources import CONSOLE_ASSETS
 from .runtime import command_prefix
 from .testing_console import install_testing_console
@@ -87,7 +87,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
                         tracked_requests.discard(asyncio.current_task())
         except RemoteError as exc:
             status = 404 if exc.code in {"not_found", "task_not_found", "unknown_target"} else 400
-            response = web.json_response({"ok": False, "error": public_console_value(exc.as_dict())}, status=status)
+            response = web.json_response({"ok": False, "error": public_record(exc.as_dict())}, status=status)
         except web.HTTPException as exc:
             response = web.json_response({"ok": False, "error": {
                 "code": "ui_request_rejected", "message": exc.text,
@@ -159,7 +159,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         attention.extend({"task_id": item["id"], "target": item.get("target"), "state": item["state"],
                           "message": item.get("title", item["id"]), "observed_at": item.get("updated_at")}
                          for item in groups["attention"])
-        public = public_console_value({
+        public = public_record({
             "attention": attention[:100],
             "server": {key: server[key] for key in ("running", "pid", "version", "started_at") if key in server},
             "targets": visible_targets,
@@ -209,7 +209,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         checks = manager.store.latest_target_checks([(name, gen, fingerprint)])
         report = checks.get((name, "target_inspection"))
         return web.json_response({"ok": True, "result": {**binding, "inspection": public_target_report(report) if report else None,
-            "storage": public_console_value(checks.get((name, "storage_health")))}})
+            "storage": public_record(checks.get((name, "storage_health")))}})
 
     async def task_group(request):
         group = request.match_info["group"]

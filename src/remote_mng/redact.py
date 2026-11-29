@@ -1,6 +1,24 @@
-"""Redact known secrets even when a terminal splits echoes across packets."""
+"""Protect observed records and redact known secrets even across terminal packets."""
 
 import re
+
+
+_PRIVATE_KEYS = {
+    "token", "ui_token", "control_token", "password", "password_env", "secret", "secrets",
+    "private_key", "client_keys", "passphrase", "passphrase_env", "authorization", "data_base64",
+    "env", "environment", "credential", "credentials",
+}
+_PRIVATE_KEY = re.compile(r"token|password|passphrase|secret|authorization|api[_-]?key|private[_-]?key", re.I)
+
+
+def public_record(value):
+    """Remove private fields from records exposed to observers."""
+    if isinstance(value, dict):
+        return {key: public_record(item) for key, item in value.items()
+                if key.lower() not in _PRIVATE_KEYS and not _PRIVATE_KEY.search(key)}
+    if isinstance(value, (list, tuple)):
+        return [public_record(item) for item in value]
+    return value
 
 
 def target_secrets(target):

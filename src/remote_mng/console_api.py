@@ -20,13 +20,13 @@ from .console_http import (
     console_number,
     console_result,
     public_console_result,
-    public_console_value,
     public_target_report,
     read_console_object,
     resolve_value,
 )
 from .device_groups import GROUP_FIELDS
 from .errors import RemoteError
+from .redact import public_record
 from .session_identity import REQUEST_SOURCE
 
 
@@ -554,7 +554,7 @@ def install_console_api(app, manager):
                 except RemoteError as exc:
                     # Transport errors already redact known credentials; never
                     # persist arbitrary Python exception strings or raw input.
-                    error = public_console_value(exc.as_dict())
+                    error = public_record(exc.as_dict())
                     if record.get("session_id"):
                         error["details"] = {**error.get("details", {}), "session_id": record["session_id"]}
                     state = "failed" if error.get("details", {}).get("open_outcome") == "not_started" else "unknown"

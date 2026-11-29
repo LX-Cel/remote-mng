@@ -8,6 +8,7 @@ import re
 from aiohttp import web
 
 from .errors import RemoteError
+from .redact import public_record
 from .target_environment import IDENTITY_FIELDS
 
 
@@ -21,26 +22,10 @@ CONSOLE_HEADERS = {
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     ),
 }
-_PRIVATE_KEYS = {
-    "token", "ui_token", "control_token", "password", "password_env", "secret", "secrets",
-    "private_key", "client_keys", "passphrase", "passphrase_env", "authorization", "data_base64",
-    "env", "environment", "credential", "credentials",
-}
-_PRIVATE_KEY = re.compile(r"token|password|passphrase|secret|authorization|api[_-]?key|private[_-]?key", re.I)
-
-
-def public_console_value(value):
-    """Never deliver control credentials or an alternate raw log encoding to the browser."""
-    if isinstance(value, dict):
-        return {key: public_console_value(item) for key, item in value.items()
-                if key.lower() not in _PRIVATE_KEYS and not _PRIVATE_KEY.search(key)}
-    if isinstance(value, (list, tuple)):
-        return [public_console_value(item) for item in value]
-    return value
 
 
 def public_target_report(report):
-    public = public_console_value(report)
+    public = public_record(report)
     identity = report.get("environment")
     if isinstance(identity, dict):
         # Only the typed target identity belongs here. Other "environment" objects
@@ -70,7 +55,7 @@ def console_result(public_value):
 
 
 def public_console_result(value):
-    return console_result(public_console_value(value))
+    return console_result(public_record(value))
 
 
 async def resolve_value(value):

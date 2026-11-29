@@ -15,10 +15,10 @@ from .console_http import (
     console_name,
     console_number,
     public_console_result,
-    public_console_value,
     read_console_object,
 )
 from .errors import RemoteError
+from .redact import public_record
 from .session_identity import REQUEST_SOURCE
 
 
@@ -141,10 +141,10 @@ def install_testing_console(app, manager):
         # snapshot. No user-controlled path can become an archive member.
         with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b") as bundle:
             with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                archive.writestr("result.json", json.dumps(public_console_value(report_value), ensure_ascii=False, indent=2))
-                archive.writestr("task.json", json.dumps(public_console_value(record), ensure_ascii=False, indent=2))
+                archive.writestr("result.json", json.dumps(public_record(report_value), ensure_ascii=False, indent=2))
+                archive.writestr("task.json", json.dumps(public_record(record), ensure_ascii=False, indent=2))
                 events = report_value.get("report", {}).get("events", record.get("events", []))
-                archive.writestr("events.jsonl", "".join(json.dumps(public_console_value(event), ensure_ascii=False) + "\n"
+                archive.writestr("events.jsonl", "".join(json.dumps(public_record(event), ensure_ascii=False) + "\n"
                                                         for event in events))
                 for stream in ["normalized"] + (["raw"] if include_raw else []):
                     page = await call("test.logs", {"id": id, "stream": stream, "offset": 0, "limit": 262144})

@@ -24,10 +24,10 @@ from .console_http import (
     console_name,
     console_number,
     console_result,
-    public_console_value,
     read_console_object,
 )
 from .errors import RemoteError
+from .redact import public_record
 from .session_identity import REQUEST_SOURCE
 
 
@@ -139,7 +139,7 @@ class ConsoleFiles:
 
     def clean_public(self, value, local_path=None):
         if isinstance(value, dict):
-            return {k: self.clean_public(v, local_path) for k, v in public_console_value(value).items()
+            return {k: self.clean_public(v, local_path) for k, v in public_record(value).items()
                     if k not in {"local_path", "source_path", "destination_path", "cache_path", "manifest"}}
         if isinstance(value, list):
             return [self.clean_public(v, local_path) for v in value]
@@ -640,7 +640,7 @@ def install_files_console(app, manager):
         value = await manager.dispatch("file.list", params)
         # The result belongs to the original configuration, even if it changed
         # while reading. Subsequent transfers must supply this exact revision.
-        return console_result({**public_console_value(value), "config_revision": revision})
+        return console_result({**public_record(value), "config_revision": revision})
 
     async def upload(request):
         no_query(request)
