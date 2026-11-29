@@ -17,7 +17,6 @@ import sys
 
 from . import distribution as dist, releases, skill_install, source_updates as source
 from .errors import RemoteError
-from .release_assets import source_wheel_name
 from .runtime import external_environment
 
 _MAX_OUTPUT = 2 * 1024 * 1024
@@ -258,18 +257,16 @@ async def prepare_existing_uv(bound_command, release, work, home, claude_dir):
         prefix = _binding(bound_command, claude)
         if not isinstance(release, dict):
             _fail("source_wheel_unavailable", "Select a verified release with an exact universal wheel before preparing the uv installation.")
-        version, wheel = release.get("version"), release.get("wheel") or {}
-        if (not isinstance(wheel, dict) or not isinstance(version, str) or len(version) > 64 or not _VERSION.fullmatch(version)
-                or release.get("tag") != "v" + version
-                or wheel.get("asset") != source_wheel_name(version)
-                or not isinstance(wheel.get("sha256"), str) or not dist._HASH.fullmatch(wheel["sha256"])):
+        pin = source._pin_source_wheel(release, max_version_length=64)
+        if pin is None:
             _fail("source_wheel_unavailable", "This release needs its exact universal wheel and pinned SHA256 before the uv installation can be updated.")
-        releases._identity(release.get("repository"), release.get("tag"), wheel["asset"])
+        repository = release.get("repository")
+        releases._identity(repository, pin.tag, pin.asset)
         work = Path(work).expanduser().absolute()
         dist._safe_path(work)
         if work.is_relative_to(prefix) or work.is_relative_to(Path(os.path.abspath(sys.prefix))):
             _fail("bootstrap_source_unsafe_cache", "Keep source recovery files outside the old and candidate Python environments.")
-        for reserved in ("rollback-wheels", "source-private.json", "source-prepared.json", wheel["asset"]):
+        for reserved in ("rollback-wheels", "source-private.json", "source-prepared.json", pin.asset):
             if (work / reserved).exists():
                 _fail("bootstrap_source_work_conflict", "Use a fresh persistent preparation directory; existing recovery material was retained.")
         work.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -278,17 +275,9 @@ async def prepare_existing_uv(bound_command, release, work, home, claude_dir):
                    "candidate_python": os.path.abspath(sys.executable)}
         result = await _run_helper(bound_command, options)
         installation, rollback_wheels = _validate_snapshot(result, bound_command, prefix, work, claude)
-        archive = work / wheel["asset"]
-        await asyncio.to_thread(releases.download_asset, release["repository"], release["tag"], wheel["asset"], wheel["sha256"], archive)
-        if source._hash(archive) != wheel["sha256"].lower():
-            _fail("release_checksum_mismatch", "The downloaded source wheel does not match its pinned SHA256; the original installation was preserved.")
-        source._verify_wheel(archive, version)
-        prepared = {"format": 1, "kind": "uv_tool", "work": str(work), "installation": installation,
-                    "version": version, "wheel": {"path": str(archive), "sha256": wheel["sha256"].lower()},
-                    "rollback_wheels": rollback_wheels, "cli_command": installation["cli_command"],
-                    "private_sha256": source._hash(work / "source-private.json"),
-                    "source": {key: release[key] for key in ("repository", "tag", "version")}}
-        source._private_json(work / "source-prepared.json", prepared)
+        await source._download_source_wheel(repository, pin, work,
+            mismatch_message="The downloaded source wheel does not match its pinned SHA256; the original installation was preserved.")
+        prepared = source._save_source_preparation(work, installation, repository, pin, rollback_wheels)
         source._prepared(prepared)
         return prepared
     except RemoteError as error:

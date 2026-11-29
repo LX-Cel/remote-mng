@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from typing import NamedTuple
 import zipfile
 
 from . import distribution as dist, skill_install
@@ -308,34 +309,63 @@ def _verify_wheel(path, version):
         _fail("source_wheel_invalid", "The release wheel does not match its pinned package name and version")
 
 
+class _WheelPin(NamedTuple):
+    version: str
+    tag: str
+    asset: str
+    sha256: str
+
+
+def _pin_source_wheel(release, *, max_version_length=None) -> _WheelPin | None:
+    if not isinstance(release, dict):
+        return None
+    version, wheel = release.get("version"), release.get("wheel") or {}
+    if (not isinstance(wheel, dict) or not isinstance(version, str)
+            or (max_version_length is not None and len(version) > max_version_length)
+            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+            or release.get("tag") != "v" + version
+            or wheel.get("asset") != source_wheel_name(version)
+            or not isinstance(wheel.get("sha256"), str) or not dist._HASH.fullmatch(wheel["sha256"])):
+        return None
+    return _WheelPin(version, release["tag"], wheel["asset"], wheel["sha256"])
+
+
+async def _download_source_wheel(repository, pin, work, *,
+                                 mismatch_message="The downloaded source wheel does not match the pinned digest"):
+    from .releases import download_asset
+
+    archive = work / pin.asset
+    await asyncio.to_thread(download_asset, repository, pin.tag, pin.asset, pin.sha256, archive)
+    if _hash(archive) != pin.sha256.lower():
+        _fail("release_checksum_mismatch", mismatch_message)
+    _verify_wheel(archive, pin.version)
+
+
+def _save_source_preparation(work, installation, repository, pin, rollback_wheels):
+    prepared = {"format": 1, "kind": "uv_tool", "work": str(work), "installation": installation,
+                "version": pin.version, "wheel": {"path": str(work / pin.asset), "sha256": pin.sha256.lower()},
+                "rollback_wheels": rollback_wheels, "cli_command": installation["cli_command"],
+                "private_sha256": _hash(work / "source-private.json"),
+                "source": {"repository": repository, "tag": pin.tag, "version": pin.version}}
+    _private_json(work / "source-prepared.json", prepared)
+    return prepared
+
+
 async def prepare_source(release, work, installation, claude_dir=None):
     """Download one pinned wheel, then snapshot all old packages before mutation."""
     work = Path(work).absolute()
     dist._safe_path(work)
     work.mkdir(parents=True, exist_ok=True, mode=0o700)
-    version, wheel = release.get("version"), release.get("wheel") or {}
-    if (not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
-            or wheel.get("asset") != source_wheel_name(version)
-            or not isinstance(wheel.get("sha256"), str) or not dist._HASH.fullmatch(wheel["sha256"])
-            or not isinstance(release.get("repository"), str)
-            or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", release["repository"])
-            or release.get("tag") != "v" + version):
+    pin = _pin_source_wheel(release)
+    repository = release.get("repository") if pin is not None else None
+    if (pin is None or not isinstance(repository, str)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)):
         _fail("source_wheel_unavailable", "This release needs a uniquely named wheel with a verified SHA256 for uv updates")
-    archive = work / wheel["asset"]
-    from .releases import download_asset
-    await asyncio.to_thread(download_asset, release["repository"], release["tag"], wheel["asset"], wheel["sha256"], archive)
-    if _hash(archive) != wheel["sha256"].lower():
-        _fail("release_checksum_mismatch", "The downloaded source wheel does not match the pinned digest")
-    _verify_wheel(archive, version)
+
+    await _download_source_wheel(repository, pin, work)
     claude_dir = claude_dir if claude_dir is not None else installation.get("claude_dir")
     wheels = await asyncio.to_thread(_snapshot, installation, work, claude_dir)
-    prepared = {"format": 1, "kind": "uv_tool", "work": str(work), "installation": installation,
-                "version": version, "wheel": {"path": str(archive), "sha256": wheel["sha256"].lower()},
-                "rollback_wheels": wheels, "cli_command": installation["cli_command"],
-                "private_sha256": _hash(work / "source-private.json"),
-                "source": {key: release[key] for key in ("repository", "tag", "version")}}
-    _private_json(work / "source-prepared.json", prepared)
-    return prepared
+    return _save_source_preparation(work, installation, repository, pin, wheels)
 
 
 def _prepared(prepared):

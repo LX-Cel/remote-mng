@@ -16,7 +16,7 @@ import zipfile
 
 import pytest
 
-from remote_mng import source_updates as source, skill_install
+from remote_mng import releases, source_updates as source, skill_install
 from remote_mng.errors import RemoteError
 
 
@@ -208,6 +208,24 @@ def test_restore_skill_preserves_exact_previous_binding_and_concurrent_user_edit
         source._restore_skill({"skill": original}, tmp_path, claude)
     assert error.value.code == "skill_conflict"
     assert (Path(before["skill_dir"]) / "SKILL.md").read_text() == "Keep the user's concurrent edit."
+
+
+@pytest.mark.parametrize(("downloaded_version", "pinned_digest", "expected"), [
+    ("1.0.1", "0" * 64, "release_checksum_mismatch"),
+    ("2.0.0", None, "source_wheel_invalid"),
+])
+async def test_normal_source_checks_wheel_before_snapshot(tmp_path, monkeypatch, downloaded_version, pinned_digest, expected):
+    work = tmp_path / "work"
+    package = wheel(tmp_path, version=downloaded_version)
+    digest = source._hash(package) if pinned_digest is None else pinned_digest
+    release = {"repository": "owner/repo", "tag": "v1.0.1", "version": "1.0.1",
+               "wheel": {"asset": "remote_mng-1.0.1-py3-none-any.whl", "sha256": digest}}
+    monkeypatch.setattr(releases, "download_asset", lambda repository, tag, asset, sha256, dest: shutil.copyfile(package, dest))
+    monkeypatch.setattr(source, "_snapshot", lambda *args: pytest.fail("Unverified wheel must not trigger a snapshot"))
+    with pytest.raises(RemoteError) as error:
+        await source.prepare_source(release, work, {})
+    assert error.value.code == expected
+    assert not (work / "source-prepared.json").exists()
 
 
 @pytest.mark.skipif(shutil.which("uv") is None, reason="real isolated tool lifecycle requires uv")
