@@ -578,7 +578,10 @@ def test_prepare_displays_actual_before_and_after_evidence_including_missing_sec
 def test_navigation_starts_at_document_top_without_scrolling_the_focused_heading():
     run_node(r"""
 (async()=>{
+ context.window.location={href:'http://localhost/ui/'};
  load();await flush();scrollCalls.length=0;elementScrollCalls.length=0;
+ assert.equal($('page-heading').textContent,'共享终端');
+ assert.equal(document.activeElement,null,'Opening the console must leave initial keyboard focus alone');
  for(const view of ['devices','sessions','overview','sessions','devices']){
    const count=scrollCalls.length;
    await document.emit('rmg:navigate',view);await flush();

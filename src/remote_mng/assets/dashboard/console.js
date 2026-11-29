@@ -325,7 +325,7 @@
     if (!value) throw new Error("请先添加并保存一台设备。");
     return value;
   }
-  async function navigate(view, {historyMode = "push"} = {}) {
+  async function navigate(view, {historyMode = "push", focusHeading = true} = {}) {
     if (!viewNames.has(view)) return false;
     navigationGeneration += 1;
     const changed = view !== currentView;
@@ -342,7 +342,7 @@
     }
     $("page-heading").textContent = headings[view];
     if (changed) {
-      $("page-heading").focus({preventScroll: true});
+      if (focusHeading) $("page-heading").focus({preventScroll: true});
       globalThis.window?.rmgMotion?.reveal($("page-heading"), "content");
       // Align the workspace, not its heading: long pages otherwise scroll the
       // non-sticky desktop topbar partly out of view.
@@ -3489,5 +3489,8 @@
     } finally { if (heartbeat === beat) heartbeat = null; }
   }, 5000);
   if (dashboard.hasToken()) refreshAdmin();
-  if (window.location) { const initial = new URL(window.location.href).searchParams.get("view"); navigate(viewNames.has(initial) ? initial : "sessions", {historyMode: "replace"}); }
+  if (window.location) {
+    const initial = new URL(window.location.href).searchParams.get("view");
+    navigate(viewNames.has(initial) ? initial : "sessions", {historyMode: "replace", focusHeading: false});
+  }
 })();
