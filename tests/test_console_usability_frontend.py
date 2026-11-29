@@ -582,17 +582,25 @@ def test_navigation_starts_at_document_top_without_scrolling_the_focused_heading
  load();await flush();scrollCalls.length=0;elementScrollCalls.length=0;
  assert.equal($('page-heading').textContent,'共享终端');
  assert.equal(document.activeElement,null,'Opening the console must leave initial keyboard focus alone');
+ const navigation=context.window.rmgNavigation;
+ assert.equal(navigation.view,'sessions');
+ assert.equal(navigation.revision,1);
  for(const view of ['devices','sessions','overview','sessions','devices']){
    const count=scrollCalls.length;
+   const before=navigation.revision;
    await document.emit('rmg:navigate',view);await flush();
+   assert.equal(navigation.view,view);
+   assert.equal(navigation.revision,before+1);
    assert.equal(scrollCalls.length,count+1,'A changed view must reset the document scroll');
    assert.deepEqual(scrollCalls.at(-1),{top:0,left:0,behavior:'instant'});
    assert.equal(document.activeElement,$('page-heading'));
    assert.equal($('page-heading').focusOptions.preventScroll,true);
  }
  assert.equal(elementScrollCalls.length,0,'Focusing the page heading must not hide part of the topbar');
- const count=scrollCalls.length;await document.emit('rmg:navigate','devices');await flush();
+ const count=scrollCalls.length, revision=navigation.revision;
+ await document.emit('rmg:navigate','devices');await flush();
  assert.equal(scrollCalls.length,count,'Refreshing the current view must preserve its scroll');
+ assert.equal(navigation.revision,revision,'Reselecting a page must preserve its pending page-level work');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 

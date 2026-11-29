@@ -32,7 +32,13 @@ const nodes = new Map();
 const document = {getElementById(id) { if (!nodes.has(id)) nodes.set(id, new Element('div')); return nodes.get(id); }, createElement(tag) { return new Element(tag); }};
 const docEvents = {};
 document.addEventListener = (name, fn) => { docEvents[name] = fn; };
-function enterPage(view) { docEvents['rmg:view-changed']({detail:{view}}); }
+function enterPage(view, listeners=docEvents) {
+  context.window ??= {};
+  const previous = context.window.rmgNavigation ?? {view:'overview', revision:0};
+  const changed = view !== previous.view;
+  context.window.rmgNavigation = {view, revision:previous.revision + Number(changed)};
+  listeners['rmg:view-changed']({detail:{view, changed}});
+}
 const stored = new Map();
 const intervals = [];
 const requests = [];
@@ -331,7 +337,7 @@ function response(path) {return path.endsWith('/overview')?{server:{},targets:[]
   $('navigation-toggle').handlers.click();
   assert.equal($('navigation-toggle')['aria-expanded'],'true');assert(shellClasses.has('navigation-open'));
   assert.equal(focused,'active-navigation');
-  listeners['rmg:view-changed']({detail:{view:'devices'}});
+  enterPage('devices',listeners);
   assert.equal($('navigation-toggle')['aria-expanded'],'false');
   assert.equal(focused,'page-heading');
   let prevented=false;listeners.keydown({key:'/',target:{tagName:'BODY'},preventDefault(){prevented=true;}});
@@ -570,12 +576,12 @@ def test_navigation_clears_only_page_success_notices_and_preserves_errors():
 context.window={};const listeners={};document.addEventListener=(name,callback)=>{listeners[name]=callback;};
 function response(path){return path.endsWith('/overview')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:{installation:{},history:[]};}
 (async()=>{run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id),notice=context.window.rmgDashboard.notice;
- listeners['rmg:view-changed']({detail:{view:'devices'}});notice('已保存设备 lab。','success');
- listeners['rmg:view-changed']({detail:{view:'devices'}});assert.equal($('notice').hidden,false);
- listeners['rmg:view-changed']({detail:{view:'testing'}});assert.equal($('notice').hidden,true);
- notice('管理器连接失败','bad');listeners['rmg:view-changed']({detail:{view:'sessions'}});
+ enterPage('devices',listeners);notice('已保存设备 lab。','success');
+ enterPage('devices',listeners);assert.equal($('notice').hidden,false);
+ enterPage('testing',listeners);assert.equal($('notice').hidden,true);
+ notice('管理器连接失败','bad');enterPage('sessions',listeners);
  assert.equal($('notice').textContent,'管理器连接失败');assert.equal($('notice').className,'notice bad');
- notice('未分类但需要保留的错误');listeners['rmg:view-changed']({detail:{view:'settings'}});
+ notice('未分类但需要保留的错误');enterPage('settings',listeners);
  assert.equal($('notice').textContent,'未分类但需要保留的错误');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
@@ -642,7 +648,7 @@ context.fetch=async(path,options)=>{
  return {ok:true,status:200,json:async()=>({ok:true,result})};
 };
 (async()=>{run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id),api=context.window.rmgDashboard;
- listeners['rmg:view-changed']({detail:{view:'tasks'}});await api.selectTask('task-A');
+ enterPage('tasks',listeners);await api.selectTask('task-A');
  await findButton($('task-detail'),'查看日志').handlers.click();assert.equal($('log-output').textContent,'OUTPUT_FROM_A');
  assert($('log-description').textContent.includes('task-A'));assert($('log-description').textContent.includes('op-A'));
  $('follow-log').checked=true;await $('refresh-overview').handlers.click();
@@ -658,15 +664,20 @@ context.fetch=async(path,options)=>{
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
 
-def test_late_task_selection_cannot_move_focus_after_leaving_tasks():
+def test_late_task_selection_cannot_move_focus_after_leaving_and_returning_to_tasks():
     run_node(r"""
 context.window={};const listeners={};document.addEventListener=(name,callback)=>{listeners[name]=callback;};
 let finish;
-context.fetch=async(path)=>({ok:true,status:200,json:async()=>({ok:true,result:path.endsWith('/overview')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:path.endsWith('/update')?{installation:{},history:[]}:await new Promise(resolve=>{finish=resolve;})})});
+context.fetch=async(path)=>({ok:true,status:200,json:async()=>({ok:true,result:
+ path.endsWith('/overview')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:
+ path.endsWith('/update')?{installation:{},history:[]}:
+ path.includes('/tasks?')?{items:[],total:0,limit:25}:await new Promise(resolve=>{finish=resolve;})})});
 (async()=>{run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id);
- listeners['rmg:view-changed']({detail:{view:'tasks'}});const selecting=context.window.rmgDashboard.selectTask('old-task');await flush();
- listeners['rmg:view-changed']({detail:{view:'settings'}});$('page-heading').focus();
- finish({id:'old-task',title:'Old task',steps:[],state:'completed'});await selecting;
+ enterPage('tasks',listeners);$('page-heading').focus();
+ const selecting=context.window.rmgDashboard.selectTask('old-task');await flush();
+ enterPage('settings',listeners);enterPage('tasks',listeners);
+ finish({id:'old-task',title:'Old task',steps:[],state:'completed'});
+ assert.equal(await selecting,false);
  assert.equal(document.activeElement,$('page-heading'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))

@@ -33,8 +33,9 @@
   let logGeneration = 0;
   let logOutput = null;
   let connectionError = "";
-  let currentPage = "overview";
-  let pageGeneration = 0;
+  // app.js starts the overview read before console.js binds workspace navigation.
+  const initialNavigation = Object.freeze({view: "overview", revision: 0});
+  const navigationState = () => globalThis.window?.rmgNavigation ?? initialNavigation;
   let noticeKind = "", noticePage = null;
   let lockPending = false, locking = false;
   let diagnosticRenderer = null;
@@ -90,7 +91,7 @@
   const notice = (message = "", kind = "") => {
     const box = $("notice");
     const updated = box.textContent !== message || noticeKind !== kind;
-    noticeKind = kind; noticePage = currentPage;
+    noticeKind = kind; noticePage = navigationState().view;
     if (updated) box.textContent = message;
     box.hidden = !message;
     box.className = "notice" + (kind === "bad" ? " bad" : kind === "success" ? " good" : "");
@@ -337,7 +338,7 @@
         if (observed) {
           const needsMonitor = !acceptedUpdate.monitor_url && observed.monitor_url;
           acceptedUpdate = observed;
-          if (needsMonitor && currentPage === "settings") location.assign(localUpdateUrl(observed.monitor_url, "/update/"));
+          if (needsMonitor && navigationState().view === "settings") location.assign(localUpdateUrl(observed.monitor_url, "/update/"));
         }
       }
       renderUpdates(value);
@@ -364,7 +365,7 @@
       } else {
         acceptedUpdate = value;
         if (value.monitor_url) {
-          if (currentPage === "settings") {
+          if (navigationState().view === "settings") {
             visibleText($("update-summary"), "正在打开更新进度…");
             location.assign(localUpdateUrl(value.monitor_url, "/update/"));
           }
@@ -551,7 +552,7 @@
   }
 
   async function selectTask(id, opener = null) {
-    const page = currentPage, generation = pageGeneration;
+    const {view: page, revision} = navigationState();
     const focus = document.activeElement;
     globalThis.window?.rmgWorkViews?.showScreen("task-workspace", "detail", opener);
     $("task-workspace")?.removeAttribute("data-work-output-only");
@@ -568,7 +569,8 @@
     }
     if (snapshot) renderTasks(snapshot.tasks);
     await refreshTask();
-    if (selectedTask !== id || currentPage !== page || pageGeneration !== generation || !token) return false;
+    const visible = navigationState();
+    if (selectedTask !== id || visible.view !== page || visible.revision !== revision || !token) return false;
     const active = document.activeElement;
     if (active === focus || active === document.body || active?.dataset?.workFocusKey === id) {
       $("task-title")?.focus?.({preventScroll: true});
@@ -621,7 +623,7 @@
 
   function renderTasks(preview = []) {
     const {query, state} = taskFilters();
-    if (!taskSearchPage && (currentPage === "tasks" || taskSearchRequest)) return;
+    if (!taskSearchPage && (navigationState().view === "tasks" || taskSearchRequest)) return;
     const matches = taskSearchPage?.items || preview;
     const offset = taskSearchPage?.offset || 0, total = taskSearchPage?.total ?? matches.length;
     if (!changed("tasks", [matches, selectedTask, query, state, offset, total])) return;
@@ -776,7 +778,7 @@
     $("cancel-task").hidden = !canCancel;
     if (hasJob) {
       const cleanup = el("div");
-      const relevant = () => selectedTask === task.id && currentPage === "tasks" && cleanup.isConnected && token;
+      const relevant = () => selectedTask === task.id && navigationState().view === "tasks" && cleanup.isConnected && token;
       const preview = taskButton("cleanup", "预览日志清理", async () => {
         preview.disabled = true;
         preview.setAttribute("aria-busy", "true");
@@ -926,11 +928,11 @@
       renderActivities(snapshot.operations, "operations", "operation");
       renderActivities(snapshot.sessions, "sessions", "session");
       if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview", {detail: snapshot}));
-      if (currentPage === "tasks") {
+      if (navigationState().view === "tasks") {
         if (!taskRemoteReads.has(selectedTask)) refreshTask();
         loadTaskPage();
       }
-      if (currentPage === "settings" || acceptedUpdate) refreshUpdates();
+      if (navigationState().view === "settings" || acceptedUpdate) refreshUpdates();
     } catch (error) {
       if (received) { notice("部分状态未能读取，可刷新重试。", "bad"); return; }
       if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview-unavailable", {detail: {}}));
@@ -979,7 +981,7 @@
     $("load-log").disabled = false;
     $("log-note").textContent = reference.kind === "job" ? "正在读取远端日志…" : "正在读取已保存的输出…";
     await loadLog();
-    if (generation === logGeneration && currentPage === "tasks") $("log-output").scrollIntoView({block: "nearest"});
+    if (generation === logGeneration && navigationState().view === "tasks") $("log-output").scrollIntoView({block: "nearest"});
   }
 
   async function loadLog() {
@@ -1045,9 +1047,9 @@
     }
   });
   $("cancel-task").addEventListener("click", async () => {
-    const taskId = selectedTask, page = pageGeneration, control = $("cancel-task");
+    const taskId = selectedTask, revision = navigationState().revision, control = $("cancel-task");
     if (!taskId || control.disabled || !await confirmAction("此操作会请求停止本任务中仍在运行的远端作业。已部署的文件和其他终端中的程序会保留。", {title: "取消当前任务", acceptLabel: "请求停止任务", cancelLabel: "保留任务"})) return;
-    if (selectedTask !== taskId || page !== pageGeneration || control.disabled || !token) return;
+    if (selectedTask !== taskId || revision !== navigationState().revision || control.disabled || !token) return;
     control.disabled = true; control.setAttribute("aria-busy", "true");
     taskStatus("task-action-status", "正在提交取消请求…");
     try {
@@ -1132,21 +1134,17 @@
   });
   document.addEventListener?.("rmg:view-changed", (event) => {
     const wasMenuOpen = menuOpen;
-    const nextPage = event.detail?.view || event.detail;
-    if (nextPage !== currentPage) {
-      pageGeneration += 1;
-      if (noticeKind === "success" && noticePage !== nextPage) notice();
-    }
-    currentPage = nextPage;
-    if (nextPage === "tasks") loadTaskPage();
-    if (token && !document.hidden && nextPage === "settings") refreshUpdates();
+    const {view, changed} = event.detail;
+    if (changed && noticeKind === "success" && noticePage !== view) notice();
+    if (view === "tasks") loadTaskPage();
+    if (token && !document.hidden && view === "settings") refreshUpdates();
     setMenu(false);
     if (wasMenuOpen) $("page-heading")?.focus({preventScroll: true});
   });
   document.addEventListener?.("keydown", (event) => {
     if (event.key === "Escape" && menuOpen) { setMenu(false); $("navigation-toggle")?.focus(); }
     if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || ["INPUT", "TEXTAREA", "SELECT"].includes(event.target?.tagName) || event.target?.isContentEditable) return;
-    const id = {devices: "device-search", tasks: "task-search", sessions: "session-search"}[currentPage];
+    const id = {devices: "device-search", tasks: "task-search", sessions: "session-search"}[navigationState().view];
     const search = id && $(id);
     if (search && !search.disabled) { event.preventDefault(); search.focus(); }
   });
@@ -1167,9 +1165,10 @@
     refreshOverview();
     setInterval(async () => {
       if (document.hidden) return;
-      if (["overview", "tasks", "devices", "sessions"].includes(currentPage)) await refreshOverview();
-      else if (currentPage === "settings" || acceptedUpdate) await refreshUpdates();
-      if (currentPage === "tasks" && $("follow-log").checked) await loadLog();
+      const {view} = navigationState();
+      if (["overview", "tasks", "devices", "sessions"].includes(view)) await refreshOverview();
+      else if (view === "settings" || acceptedUpdate) await refreshUpdates();
+      if (navigationState().view === "tasks" && $("follow-log").checked) await loadLog();
     }, 3000);
   }
 })();

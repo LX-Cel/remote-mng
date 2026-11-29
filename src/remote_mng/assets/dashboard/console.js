@@ -41,7 +41,14 @@
   let selectedDevice = null, deviceDetailActivated = false, deviceListScroll = 0, devicePageScroll = 0;
   const deviceDetails = new Map(), pendingDetails = new Map();
   let currentView = "overview";
+  // Renew pending console intents on every navigation, including a reselected view.
   let navigationGeneration = 0;
+  // Page-level work survives reselecting its current view.
+  let viewRevision = 0;
+  window.rmgNavigation = Object.freeze({
+    get view() { return currentView; },
+    get revision() { return viewRevision; },
+  });
   let interactionGeneration = 0;
   let configGeneration = 0;
   let editingDevice = null;
@@ -114,7 +121,7 @@
   const helperStates = new Map();
   const helperPanels = new Map();
   const templateTargets = new Map();
-  const viewNames = new Set(["overview", "devices", "tasks", "sessions", "operations", "testing", "files", "settings"]);
+  const viewNames = new Set(Object.keys(headings));
   const drafts = new Map();
   function watchDraft(name, view, fields, panel) {
     const draft = {view, fields, panel, baseline: null, observed: null}; drafts.set(name, draft);
@@ -331,6 +338,7 @@
     const changed = view !== currentView;
     if (currentView === "sessions" && view !== "sessions") stopObservation();
     currentView = view;
+    if (changed) viewRevision += 1;
     if (changed && activeSession) {
       renderSession();
       if (view === "sessions") { pollSession(); directTerminal?.scheduleFit(); }
@@ -356,7 +364,7 @@
       if (historyMode === "replace") window.history.replaceState({view}, "", url);
       else if (url.href !== window.location.href) window.history.pushState({view}, "", url);
     }
-    document.dispatchEvent(new CustomEvent("rmg:view-changed", {detail: {view}}));
+    document.dispatchEvent(new CustomEvent("rmg:view-changed", {detail: {view, changed}}));
     return true;
   }
   for (const tab of document.querySelectorAll("[data-view]")) tab.addEventListener("click", () => navigate(tab.dataset.view));
