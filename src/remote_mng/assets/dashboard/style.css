@@ -439,7 +439,7 @@ label { display: block; font-size: 13px; font-weight: 500; color: var(--secondar
 label small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; margin-top: 6px; }
 .required { color: var(--red); }
 input, textarea, select { max-width: 100%; min-width: 0; }
-input:not([type="checkbox"]):not([type="file"]), textarea, select { display: block; width: 100%; padding: 8px 10px; min-height: 38px; color: var(--text); background: var(--panel); border: 1px solid var(--control-edge); border-radius: 8px; margin-top: 4px; font: inherit; font-size: 13px; line-height: 1.6; }
+input:not([type="checkbox"]):not([type="file"]):where(:not([type="radio"])), textarea, select { display: block; width: 100%; padding: 8px 10px; min-height: 38px; color: var(--text); background: var(--panel); border: 1px solid var(--control-edge); border-radius: 8px; margin-top: 4px; font: inherit; font-size: 13px; line-height: 1.6; }
 input:hover, textarea:hover, select:hover { border-color: var(--control-hover); }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; font-size: 12px; }
 input:disabled, textarea:disabled, select:disabled { background: var(--inset); color: var(--muted); }

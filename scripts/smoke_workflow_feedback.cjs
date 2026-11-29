@@ -250,6 +250,27 @@ async function main() {
   await panel.locator('[data-wf-log="compile"]').click();
   await sameWorkArea(build.id);
   const streams = panel.getByRole("group", {name:"日志来源", exact:true});
+  stage = "运行步骤只显示一组序号，日志选项在桌面和窄屏都保持横排";
+  const desktopSize = page.viewportSize();
+  for (const size of [desktopSize, {width:320,height:780}]) {
+    await page.setViewportSize(size);
+    const numbers = await panel.locator(".wf-run-steps").evaluate(list => ({
+      marker: getComputedStyle(list).listStyleType,
+      numbers: [...list.querySelectorAll(".wf-step-number")].map(number => number.textContent),
+    }));
+    assert.deepEqual(numbers, {marker:"none", numbers:["1","2"]});
+    const choices = await streams.locator("label").evaluateAll(items => items.map(label => {
+      const radio = label.querySelector("input");
+      const range = new Range();
+      range.selectNodeContents(label.querySelector("span"));
+      return {size:radio.getBoundingClientRect().width, lines:range.getClientRects().length};
+    }));
+    assert.equal(choices.length, 2);
+    assert(choices.every(choice => choice.size >= 12 && choice.size <= 18 && choice.lines === 1),
+      JSON.stringify(choices));
+  }
+  await page.setViewportSize(desktopSize);
+  stage = "原日志分页、搜索和收起";
   await streams.getByRole("radio", {name:"错误输出", exact:true}).check();
   await panel.locator("[data-wf-log-first]").click();
   await panel.locator("[data-wf-log-output]").filter({hasText:"sdk.ready missing"}).waitFor();
