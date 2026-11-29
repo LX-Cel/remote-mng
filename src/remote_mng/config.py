@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from .connection_routes import validate_login
 from .credentials import valid_reference
 from .errors import RemoteError
+from .runtime import management_home
 
 
 class Target(BaseModel):
@@ -133,7 +134,7 @@ class ConsoleSettings(BaseModel):
 
 
 def home_path(home: str | Path | None = None) -> Path:
-    path = Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng").expanduser().resolve()
+    path = management_home(home).expanduser().resolve()
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     return path
 
@@ -158,7 +159,7 @@ def ensure_config_compatible(home, version):
     if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         return
     selected_version = tuple(map(int, version.split(".")))
-    root = Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng").expanduser()
+    root = management_home(home).expanduser()
     if selected_version < (0, 11, 1):
         path = root / "config.json"
         try:

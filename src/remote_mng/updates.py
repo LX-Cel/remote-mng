@@ -28,7 +28,10 @@ from .client import Client, runtime_dir
 from .errors import RemoteError
 from .update_ownership import observe_worker, process_stamp
 from .package_resources import UPDATE_ASSETS, UPDATE_DOCUMENT
-from .runtime import CONTRACTS, command_prefix, external_environment, process_context, subprocess_environment, wait_process_exit
+from .runtime import (
+    CONTRACTS, command_prefix, external_environment, management_home, process_context, subprocess_environment,
+    wait_process_exit,
+)
 from .update_receipts import (
     RECEIPT_LIMIT, RECOVERY_STATES, can_recover, compact_legacy_receipts,
     database_snapshot as _database_snapshot, open_update_record, read_receipt,
@@ -83,7 +86,7 @@ def _context(home=None, install_dir=None, claude_dir=None, *, installing=False):
     if root is None:
         root = dist._root(install_dir)
         home, claude_dir = dist._selected_context(root, home, claude_dir)
-    actual_home = Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng").expanduser().absolute()
+    actual_home = management_home(home).expanduser().absolute()
     actual_claude = skill_install._paths(claude_dir)[0]
     dist._safe_path(actual_home)
     return actual_home, root, actual_claude

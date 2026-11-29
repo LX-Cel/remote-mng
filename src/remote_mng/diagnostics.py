@@ -11,6 +11,7 @@ from time import monotonic
 from . import __version__, transports
 from .errors import RemoteError
 from .jobs import JobClient
+from .runtime import management_home
 from .skill_install import skill_status
 from .redact import Redactor, target_secrets
 from .credentials import authentication
@@ -92,7 +93,7 @@ def check(name, state, message, advice=None, **details):
 
 
 async def local_doctor(home=None, claude_dir=None):
-    root = Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng").expanduser().resolve()
+    root = management_home(home).expanduser().resolve()
     checks = [check("tool", "pass", f"remote-mng {__version__}", version=__version__)]
     try:
         skill = skill_status(claude_dir)

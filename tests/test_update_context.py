@@ -3,14 +3,68 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 from types import SimpleNamespace
 
 import pytest
 
-from remote_mng import __version__, distribution as dist, installer, source_updates, updates
+from remote_mng import __version__, config, distribution as dist, installer, source_updates, updates
+from remote_mng.diagnostics import local_doctor
 from remote_mng.errors import RemoteError
 from remote_mng.runtime import CONTRACTS, platform_tag
+
+
+@pytest.mark.parametrize(("home", "environment", "selected"), [
+    (None, None, "profile/.remote-mng"),
+    ("", "", "profile/.remote-mng"),
+    (None, "environment-state", "environment-state"),
+    (Path("explicit-state"), "environment-state", "explicit-state"),
+])
+async def test_management_home_precedence_and_no_writes_until_open(tmp_path, monkeypatch, home, environment, selected):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "profile"))
+    if environment is None:
+        monkeypatch.delenv("RMG_HOME", raising=False)
+    else:
+        monkeypatch.setenv("RMG_HOME", environment)
+    claude = tmp_path / "claude"
+    expected = tmp_path / selected
+    assert updates._context(home, claude_dir=claude)[0] == expected
+    assert await dist._precheck(home, claude) == expected
+    assert (await local_doctor(home, claude))["home"] == str(expected)
+    config.ensure_config_compatible(home, "0.8.0")
+    assert not list(tmp_path.iterdir())
+
+    assert config.home_path(home) == expected
+    assert expected.is_dir() and not (expected / "config.json").exists()
+    assert not (expected / "runtime").exists()
+
+
+async def test_management_home_normalization_keeps_update_and_diagnostic_rules(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RMG_HOME", "intermediate/../state")
+    (tmp_path / "intermediate").mkdir()
+    lexical = tmp_path / "intermediate/../state"
+    physical = tmp_path / "state"
+    claude = tmp_path / "claude"
+    assert lexical != physical
+    assert updates._context(claude_dir=claude)[0] == lexical
+    assert await dist._precheck(None, claude) == lexical
+    assert (await local_doctor(claude_dir=claude))["home"] == str(physical)
+    assert not physical.exists()
+    assert config.home_path() == physical
+
+
+def test_generated_launchers_keep_literal_tilde_in_selected_state_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "install"
+    root.mkdir()
+    monkeypatch.setenv("RMG_HOME", "~/state")
+    dist._launchers(root)
+    script = (root / "bin/open-console.sh").read_text(encoding="utf-8")
+    assert f"--home {shlex.quote(str(tmp_path / '~/state'))} ui" in script
+    assert not (tmp_path / "~").exists()
 
 
 @pytest.fixture

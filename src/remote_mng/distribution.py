@@ -30,7 +30,7 @@ from .client import Client, runtime_dir
 from .errors import RemoteError
 from .install_files import INSTALL_MARKER, STABLE_SHELL_LAUNCHER, bound_shell_launcher, read_install_marker
 from .install_files import safe_install_path as _safe_path, write_install_json as _json
-from .runtime import CONTRACTS, platform_tag, runtime_manifest, subprocess_environment
+from .runtime import CONTRACTS, management_home, platform_tag, runtime_manifest, subprocess_environment
 from . import skill_install
 
 MANIFEST = "rmg-release.json"
@@ -237,7 +237,7 @@ def _prepare(root):
 
 
 async def _precheck(home, claude_dir):
-    root = Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng").expanduser().absolute()
+    root = management_home(home).expanduser().absolute()
     # Query the daemon without starting one. Hold daemon.lock later as well, so
     # an old CLI cannot start a manager in the check/switch interval.
     if (root / "runtime/server.json").exists():
@@ -458,7 +458,8 @@ def _launchers(root, home=None):
         "exit $process.ExitCode\n"))
     if home is None and (root / INSTALL_MARKER).exists():
         home = read_install_marker(root).get("home")
-    home = str(Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng").absolute())
+    # Keep literal paths in generated launchers, even if a component is named '~'.
+    home = str(management_home(home).absolute())
     payloads = {"rmg": shell.encode(), "rmg.ps1": powershell.encode("utf-8-sig")}
     for filename, arguments in (("start-manager", ["server", "start", "--json"]), ("open-console", ["ui"])):
         is_console = filename == "open-console"

@@ -17,6 +17,11 @@ from .package_resources import RUNTIME_RESOURCES
 CONTRACTS = {"daemon_protocol": 2, "database_schema": 1, "helper_protocol": 1, "skill_protocol": 1}
 
 
+def management_home(home: str | Path | None = None) -> Path:
+    """Select the local state directory without resolving it or creating files."""
+    return Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng")
+
+
 def command_prefix():
     executable = str(Path(os.path.abspath(sys.executable)))
     return [executable] if getattr(sys, "frozen", False) else [executable, "-P", "-m", "remote_mng"]
