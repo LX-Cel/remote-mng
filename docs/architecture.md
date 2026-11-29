@@ -21,6 +21,8 @@ flowchart LR
   H --> DISK
 ```
 
+模块依赖、状态归属和每批治理验收见[架构治理记录](architecture-governance.md)。
+
 ## 实现选择
 
 0.3 延续 Python 3.11+，使用 AsyncSSH、telnetlib3 和官方 MCP SDK，协议代码与应用状态分离；独立发行包包含解释器，源码安装继续可用。具体依赖和许可证见 [依赖说明](dependencies.md)。
