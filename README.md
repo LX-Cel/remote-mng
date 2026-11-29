@@ -234,7 +234,7 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 | Agent 接入 | Python CLI、JSON 结果；Claude Code Skill 描述调用顺序和恢复约定；MCP SDK 提供可选 stdio 工具 | [cli.py](src/remote_mng/cli.py)、[Skill](src/remote_mng/assets/claude_skill/remote-mng/SKILL.md)、[mcp_server.py](src/remote_mng/mcp_server.py) |
 | 本地服务 | Python `asyncio` + `aiohttp`；服务发现、启动锁、认证 HTTP RPC 与异步操作 | [client.py](src/remote_mng/client.py)、[daemon.py](src/remote_mng/daemon.py) |
 | 应用调度 | 连接生命周期、操作记录、会话控制权、任务步骤和 Shell 完成协议 | [core.py](src/remote_mng/core.py)、[taskbook.py](src/remote_mng/taskbook.py)、[session_shell.py](src/remote_mng/session_shell.py) |
-| 连接与传输 | AsyncSSH、telnetlib3；SSH/Telnet 终端、跳板/代理、SFTP/SCP 和文件级恢复 | [transports.py](src/remote_mng/transports.py)、[connection_routes.py](src/remote_mng/connection_routes.py)、[transfer_batch.py](src/remote_mng/transfer_batch.py) |
+| 连接与传输 | AsyncSSH、telnetlib3；SSH/Telnet 终端、跳板/代理、SFTP/SCP 和文件级恢复 | [transports.py](src/remote_mng/transports.py)、[connection_routes.py](src/remote_mng/connection_routes.py)、[file_transfer.py](src/remote_mng/file_transfer.py) |
 | 配置与记录 | Pydantic 配置校验、JSON 配置文件、SQLite 状态和按字节游标读取的有界日志 | [config.py](src/remote_mng/config.py)、[store.py](src/remote_mng/store.py) |
 | 设备与凭据 | 设备身份隔离历史记录；删除前检查实际活动；AES-GCM 加密密码，系统密钥保护或一次主密码解锁 | [target_lifecycle.py](src/remote_mng/target_lifecycle.py)、[administration.py](src/remote_mng/administration.py)、[credentials.py](src/remote_mng/credentials.py)、[credential_storage.py](src/remote_mng/credential_storage.py) |
 | 开发者控制台 | HTML / CSS / JavaScript，由 `aiohttp` 提供页面与接口；直接管理设备、文件、任务和终端 | [dashboard.py](src/remote_mng/dashboard.py)、[console_management.py](src/remote_mng/console_management.py)、[console_files.py](src/remote_mng/console_files.py)、[页面资源](src/remote_mng/assets/dashboard) |

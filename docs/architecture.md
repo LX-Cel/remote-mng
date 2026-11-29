@@ -46,7 +46,7 @@ flowchart LR
 | `transports.py` | SSH/Telnet 连接和终端流、独立命令、SFTP/SCP 传输 |
 | `jobs.py` / `assets/job-helper-v1.sh` | 远端持久请求、监督进程、退出状态、日志、身份校验和取消 |
 | `session_shell.py` / `shared_terminal.py` | POSIX Shell 确认、命令退出证据、共享会话选择与原请求恢复 |
-| `connection_routes.py` / `transfer_batch.py` | 跳板/代理/菜单阶段诊断、并发 SFTP 清单与文件级恢复 |
+| `connection_routes.py` / `file_transfer.py` | 跳板/代理/菜单阶段诊断、并发 SFTP 清单与文件级恢复 |
 | `taskbook.py` / `dashboard.py` | 持久任务步骤与只向本机开放的观察、清理 API |
 | `runtime.py` / `distribution.py` / `skill_install.py` | 独立运行时契约、版本安装切换、绑定入口与 Skill 完整性 |
 | `assets/job-storage-v1.sh` | 安装时并入单个 helper 的 FIFO 排空、分块轮转、清理协议 |
