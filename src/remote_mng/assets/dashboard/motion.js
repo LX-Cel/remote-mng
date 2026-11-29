@@ -48,10 +48,12 @@
 })();
 
 (() => {
+  const css = globalThis.CSS;
+  if (!css?.supports?.("mask-composite", "exclude")) return;
+  if (!css.supports("backdrop-filter", "blur(1px)") && !css.supports("-webkit-backdrop-filter", "blur(1px)")) return;
   const main = document.getElementById("main-content");
   const shell = main?.closest(".shell");
-  const supportsBlur = CSS.supports("backdrop-filter", "blur(1px)") || CSS.supports("-webkit-backdrop-filter", "blur(1px)");
-  if (!shell || !supportsBlur || !CSS.supports("mask-composite", "exclude")) return;
+  if (!shell) return;
 
   const surfaces = ".glass-surface";
   const fineMotion = matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)");
