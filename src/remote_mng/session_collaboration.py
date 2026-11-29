@@ -9,8 +9,8 @@ import re
 import secrets
 import time
 
+from .console_http import public_console_value
 from .errors import RemoteError
-from .dashboard import _public
 from .session_shell import MAX_COMMAND_BYTES, PROTOCOL
 
 
@@ -44,7 +44,7 @@ def public_actor(actor):
 def observed_state(record):
     # A browser's per-tab header is used together with its server-side lease.
     # Display the same pseudonym as the timeline, never distribute that header.
-    state = _public(record)
+    state = public_console_value(record)
     for key in ("controller", "last_input_source"):
         value = state.get(key)
         if isinstance(value, str) and value.startswith("developer:"):

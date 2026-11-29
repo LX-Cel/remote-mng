@@ -15,9 +15,19 @@ import uuid
 from aiohttp import web
 
 from .activity import FILTERS as ACTIVITY_FILTERS
-from .dashboard import _name, _number, _public, _public_target_report, _resolve
+from .console_http import (
+    console_name,
+    console_number,
+    console_result,
+    public_console_result,
+    public_console_value,
+    public_target_report,
+    read_console_object,
+    resolve_value,
+)
 from .device_groups import GROUP_FIELDS
 from .errors import RemoteError
+from .session_identity import REQUEST_SOURCE
 
 
 _ADMIN_FIELDS = {
@@ -68,33 +78,6 @@ def _admin_public(value, *, group_members=None):
     return value
 
 
-async def _body(request, allowed, *, limit=262144):
-    content = bytearray()
-    async for chunk in request.content.iter_chunked(8192):
-        content.extend(chunk)
-        if len(content) > limit:
-            raise web.HTTPRequestEntityTooLarge(max_size=limit, actual_size=len(content))
-
-    def pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError("duplicate key")
-            result[key] = value
-        return result
-
-    def constant(value):
-        raise ValueError("non-finite number")
-
-    try:
-        body = json.loads(content or b"{}", object_pairs_hook=pairs, parse_constant=constant)
-    except (ValueError, UnicodeDecodeError, RecursionError):
-        raise RemoteError("invalid_params", "A valid JSON object with distinct fields is required") from None
-    if not isinstance(body, dict) or set(body) - allowed:
-        raise RemoteError("invalid_params", "Unsupported console parameter")
-    return body
-
-
 def install_console_api(app, manager):
     """Register explicit console capabilities under dashboard authentication."""
     # Opaque terminal tokens are never returned to browser scripts or persisted.
@@ -129,9 +112,6 @@ def install_console_api(app, manager):
             raise RemoteError("controller_required", "A random per-tab controller identifier is required")
         return value
 
-    def response(value, *, admin=False):
-        return web.json_response({"ok": True, "result": (_admin_public if admin else _public)(value)})
-
     def audit(action, request, params, *, state="succeeded", error=None):
         store = getattr(manager, "store", None)
         if not store or not hasattr(store, "put"):
@@ -150,11 +130,10 @@ def install_console_api(app, manager):
         store.put(record)
 
     async def perform(action, request, params, function):
-        from .core import REQUEST_SOURCE
         source_token = REQUEST_SOURCE.set("developer_console")
         try:
             try:
-                value = await _resolve(function())
+                value = await resolve_value(function())
             except RemoteError as exc:
                 audit(action, request, params, state="failed", error=exc.code)
                 raise
@@ -173,26 +152,26 @@ def install_console_api(app, manager):
         if request.method == "GET":
             if request.query:
                 raise RemoteError("invalid_params", "Console state does not accept query parameters")
-            value = await _resolve(service.call("state", {}))
+            value = await resolve_value(service.call("state", {}))
             members = value.get("device_groups", {}).get("members")
-            return web.json_response({"ok": True, "result": _admin_public(value, group_members=members)})
+            return console_result(_admin_public(value, group_members=members))
         action = request.match_info["action"]
         if action not in _ADMIN_FIELDS:
             raise web.HTTPNotFound()
         # A complete exported configuration may be larger than an individual
         # form. The administration layer separately validates its 2 MiB limit.
         limit = 2 * 1024 * 1024 + 4096 if action == "config.import" else 262144
-        params = await _body(request, _ADMIN_FIELDS[action], limit=limit)
+        params = await read_console_object(request, _ADMIN_FIELDS[action], limit=limit)
         if action == "device_group.list":
-            value = await _resolve(service.call(action, params))
+            value = await resolve_value(service.call(action, params))
         else:
             value = await perform(action, request, params, lambda: service.call(action, params))
         if action in GROUP_FIELDS:
-            return web.json_response({"ok": True, "result": _admin_public(value, group_members=value.get("members"))})
-        return response(value, admin=True)
+            return console_result(_admin_public(value, group_members=value.get("members")))
+        return console_result(_admin_public(value))
 
     async def monitor(request):
-        target = _name(request.match_info["name"])
+        target = console_name(request.match_info["name"])
         action = request.match_info.get("action", "status")
         if request.method == "GET":
             if action == "events":
@@ -211,7 +190,7 @@ def install_console_api(app, manager):
                 raise RemoteError("invalid_params", "监测操作不接受查询参数。")
             binding_fields = {"expected_generation", "expected_config_fingerprint"}
             allowed = binding_fields | {"settings", "expected_revision"} if action == "configure" else binding_fields
-            params = await _body(request, allowed)
+            params = await read_console_object(request, allowed)
             if action == "refresh" and params and params.keys() != binding_fields:
                 raise RemoteError("invalid_params", "请提供完整的设备身份。")
             if any(not isinstance(params[k], str) or not params[k] for k in params.keys() & binding_fields):
@@ -220,26 +199,26 @@ def install_console_api(app, manager):
                 raise RemoteError("monitor_conflict", "请刷新设备状态后保存监测设置。")
             if action == "configure" and type(params["expected_revision"]) is not int:
                 raise RemoteError("monitor_conflict", "请刷新设备状态后保存监测设置。")
-        return response(await manager.dispatch("monitor." + action, {"target": target, **params}))
+        return public_console_result(await manager.dispatch("monitor." + action, {"target": target, **params}))
 
     app.router.add_get("/ui/api/targets/{name}/monitor", monitor)
     app.router.add_get("/ui/api/targets/{name}/monitor/{action:events}", monitor)
     app.router.add_post("/ui/api/targets/{name}/monitor/{action:configure|refresh}", monitor)
 
     async def environment(request):
-        target = _name(request.match_info["name"])
+        target = console_name(request.match_info["name"])
         if request.query:
             raise RemoteError("invalid_params", "Target environment does not accept query parameters")
         if request.method == "GET":
             value = await manager.dispatch("target.environment", {"target": target})
         else:
             fields = {"profile", "expected_target_generation", "expected_target_config_fingerprint"}
-            params = await _body(request, fields)
+            params = await read_console_object(request, fields)
             if params.keys() != fields or any(not isinstance(p, str) or not p for p in params.values()):
                 raise RemoteError("invalid_params", "Review the current target binding before selecting a profile")
             value = await perform("target.environment.set", request, {"target": target},
                                   lambda: manager.dispatch("target.environment.set", {"target": target, **params}))
-        return web.json_response({"ok": True, "result": _public_target_report(value)})
+        return console_result(public_target_report(value))
 
     app.router.add_get("/ui/api/targets/{name}/environment", environment)
     app.router.add_post("/ui/api/targets/{name}/environment", environment)
@@ -255,23 +234,23 @@ def install_console_api(app, manager):
     async def connection_test(request):
         if request.query:
             raise RemoteError("invalid_params", "Connection tests do not accept query parameters")
-        target = _name(request.match_info["name"])
-        expected = reviewed_binding(await _body(request, binding_fields))
-        return response(await manager.dispatch("target.check", {"target": target, **expected}))
+        target = console_name(request.match_info["name"])
+        expected = reviewed_binding(await read_console_object(request, binding_fields))
+        return public_console_result(await manager.dispatch("target.check", {"target": target, **expected}))
 
     async def inspection(request):
         if request.query:
             raise RemoteError("invalid_params", "Inspection endpoints do not accept query parameters")
         if request.method == "POST":
-            params = await _body(request, {"request_id"} | binding_fields)
-            value = await manager.dispatch("target.inspect.start", {"target": _name(request.match_info["name"]),
-                                           "request_id": _name(params.get("request_id"), task=True), **reviewed_binding(params)})
+            params = await read_console_object(request, {"request_id"} | binding_fields)
+            value = await manager.dispatch("target.inspect.start", {"target": console_name(request.match_info["name"]),
+                                           "request_id": console_name(params.get("request_id"), task=True), **reviewed_binding(params)})
         else:
             if "request_id" in request.match_info:
                 from .inspection_runs import inspection_run_id
-                id = inspection_run_id(_name(request.match_info["name"]), _name(request.match_info["request_id"], task=True))
+                id = inspection_run_id(console_name(request.match_info["name"]), console_name(request.match_info["request_id"], task=True))
             else:
-                id = _name(request.match_info["id"], task=True)
+                id = console_name(request.match_info["id"], task=True)
             value = await manager.dispatch("target.inspect.get", {"id": id})
         fields = ("id", "target", "request_id", "target_generation", "target_config_fingerprint",
                   "binding_current", "state", "elapsed_ms", "reason")
@@ -281,8 +260,8 @@ def install_console_api(app, manager):
         if isinstance(value.get("error"), dict):
             public["error"] = {k: value["error"][k] for k in ("code", "message") if k in value["error"]}
         if isinstance(value.get("result"), dict):
-            public["result"] = _public_target_report(value["result"])
-        return web.json_response({"ok": True, "result": public})
+            public["result"] = public_target_report(value["result"])
+        return console_result(public)
 
     app.router.add_post("/ui/api/targets/{name}/connection-test", connection_test)
     app.router.add_post("/ui/api/targets/{name}/inspections", inspection)
@@ -290,10 +269,10 @@ def install_console_api(app, manager):
     app.router.add_get("/ui/api/targets/{name}/inspections/requests/{request_id}", inspection)
 
     async def helper(request):
-        target = _name(request.match_info["name"])
+        target = console_name(request.match_info["name"])
         action = request.match_info["action"]
         allowed = {"expected_revision", "expected_target_generation"} if action == "install" else {"job_ids", "apply", "expected_plan"}
-        params = await _body(request, allowed)
+        params = await read_console_object(request, allowed)
         if action == "install" and params:
             with manager.config.lock:
                 if "expected_revision" in params:
@@ -317,22 +296,22 @@ def install_console_api(app, manager):
                     or any(not isinstance(item, str) for item in ids)):
                 raise RemoteError("invalid_params", "Select 1 to 100 managed job IDs")
             for job_id in ids:
-                _name(job_id, task=True)
+                console_name(job_id, task=True)
             if params.get("apply") and not isinstance(params.get("expected_plan"), str):
                 raise RemoteError("cleanup_conflict", "Preview cleanup before applying its exact plan")
         params["target"] = target
         method = "job.install" if action == "install" else "job.cleanup"
         value = await perform("helper." + action, request, params, lambda: manager.dispatch(method, params))
-        return response(value)
+        return public_console_result(value)
 
     async def helper_storage(request):
         installing = request.match_info.get("action") == "install"
         allowed = {"expected_revision", "expected_target_generation"} | (
             {"plan_id", "path", "confirmed"} if installing else {"paths"})
-        params = await _body(request, allowed)
-        params["target"] = _name(request.match_info["name"])
+        params = await read_console_object(request, allowed)
+        params["target"] = console_name(request.match_info["name"])
         method = "job.storage.install" if installing else "job.storage"
-        return response(await perform(method, request, params, lambda: manager.dispatch(method, params)))
+        return public_console_result(await perform(method, request, params, lambda: manager.dispatch(method, params)))
 
     async def activities(request):
         if set(request.query) - {*ACTIVITY_FILTERS, "since", "until", "offset", "limit"}:
@@ -340,33 +319,33 @@ def install_console_api(app, manager):
         filters = {key: request.query[key] for key in ACTIVITY_FILTERS if key in request.query}
         for key in ("since", "until"):
             if key in request.query:
-                filters[key] = _number(request.query, key, 0, 0, 2**53 - 1)
-        return response(manager.activity_page(**filters, offset=_number(request.query, "offset", 0, 0, 2**53 - 1),
-                        limit=_number(request.query, "limit", 25, 1, 100)))
+                filters[key] = console_number(request.query, key, 0, 0, 2**53 - 1)
+        return public_console_result(manager.activity_page(**filters, offset=console_number(request.query, "offset", 0, 0, 2**53 - 1),
+                        limit=console_number(request.query, "limit", 25, 1, 100)))
 
     async def session_page(request):
         if set(request.query) - {"query", "offset", "limit"}:
             raise RemoteError("invalid_params", "Unsupported session list parameter")
-        return response(manager.session_page(query=request.query.get("query", ""),
-            offset=_number(request.query, "offset", 0, 0, 2**53 - 1),
-            limit=_number(request.query, "limit", 25, 1, 100)))
+        return public_console_result(manager.session_page(query=request.query.get("query", ""),
+            offset=console_number(request.query, "offset", 0, 0, 2**53 - 1),
+            limit=console_number(request.query, "limit", 25, 1, 100)))
 
     async def session_get(request):
         if request.query:
             raise RemoteError("invalid_params", "Session details do not accept query parameters")
-        return response(await _resolve(manager.session_get(_name(request.match_info["id"], task=True))))
+        return public_console_result(await resolve_value(manager.session_get(console_name(request.match_info["id"], task=True))))
 
     async def observe(request):
         if set(request.query) - {"offset", "after_event", "wait", "limit"}:
             raise RemoteError("invalid_params", "Unsupported observation parameter")
-        id = _name(request.match_info["id"], task=True)
+        id = console_name(request.match_info["id"], task=True)
         try:
             wait = float(request.query.get("wait", "0"))
         except ValueError:
             raise RemoteError("invalid_timeout", "Use 0..20 seconds for the observation wait") from None
-        observation = manager.session_observe(id, offset=_number(request.query, "offset", 0, 0, 2**53 - 1),
-            after_event=_number(request.query, "after_event", 0, 0, 2**53 - 1), wait=wait,
-            limit=_number(request.query, "limit", 65536, 1, 262144))
+        observation = manager.session_observe(id, offset=console_number(request.query, "offset", 0, 0, 2**53 - 1),
+            after_event=console_number(request.query, "after_event", 0, 0, 2**53 - 1), wait=wait,
+            limit=console_number(request.query, "limit", 65536, 1, 262144))
         if wait > 0:
             # aiohttp keeps ordinary request handlers alive on disconnect so a
             # lost mutation response cannot cancel its work. Only this read
@@ -391,17 +370,17 @@ def install_console_api(app, manager):
         value["session"]["owned_by_requester"] = bool(owner and owner[0] == tab and session and session.token == owner[1])
         output = value["output"]
         output["command_frames"] = manager.collaboration.command_frames(id, output)
-        return response(value)
+        return public_console_result(value)
 
     async def direct_input(request):
-        id = _name(request.match_info["id"], task=True)
+        id = console_name(request.match_info["id"], task=True)
         if request.query:
             raise RemoteError("invalid_params", "Direct terminal input does not accept query parameters")
         if request.method == "GET":
-            return response(manager.collaboration.input_receipt(id, _name(request.match_info["request_id"], task=True)))
+            return public_console_result(manager.collaboration.input_receipt(id, console_name(request.match_info["request_id"], task=True)))
         identity = controller(request)
-        params = await _body(request, {"request_id", "data", "expected_control_changed_at"})
-        request_id = _name(params.get("request_id"), task=True)
+        params = await read_console_object(request, {"request_id", "data", "expected_control_changed_at"})
+        request_id = console_name(params.get("request_id"), task=True)
         owner = owners.get(id)
         if not owner or owner[0] != identity:
             raise RemoteError("control_required", "This tab must claim the terminal before typing", {"business_input": "not_sent"})
@@ -411,7 +390,7 @@ def install_console_api(app, manager):
         except RemoteError as exc:
             # Dispatch uncertainty is a durable receipt, never a preflight rejection.
             raise RemoteError(exc.code, exc.message, {"business_input": "not_sent", **exc.details}) from exc
-        return response(value)
+        return public_console_result(value)
 
     async def claim(id, identity, force, **review):
         if review:
@@ -426,7 +405,7 @@ def install_console_api(app, manager):
         return result
 
     async def reviewed_claim(id, identity, params):
-        request_id = _name(params.get("request_id"), task=True)
+        request_id = console_name(params.get("request_id"), task=True)
         interrupt = params.get("interrupt", False)
         if type(interrupt) is not bool or (interrupt and "expected_operation_id" not in params):
             raise RemoteError("invalid_params", "An interrupt requires the reviewed foreground command ID or null")
@@ -487,38 +466,38 @@ def install_console_api(app, manager):
             record = manager.store.get(locator)
             if record.get("kind") != "console_open_request":
                 raise RemoteError("not_found", "Opening receipt not found")
-            return response(open_result(record, include_session=False))
-        request_id = _name(request.match_info["request_id"], task=True)
-        return response(open_result(manager.store.get(open_request_key(controller(request), request_id))))
+            return public_console_result(open_result(record, include_session=False))
+        request_id = console_name(request.match_info["request_id"], task=True)
+        return public_console_result(open_result(manager.store.get(open_request_key(controller(request), request_id))))
 
     async def input_receipt(request):
         if request.query:
             raise RemoteError("invalid_params", "Input receipt lookup does not accept query parameters")
-        id = _name(request.match_info["id"], task=True)
-        request_id = _name(request.match_info["request_id"], task=True)
-        return response(manager.session_step_get(id, request_id))
+        id = console_name(request.match_info["id"], task=True)
+        request_id = console_name(request.match_info["request_id"], task=True)
+        return public_console_result(manager.session_step_get(id, request_id))
 
     async def prepare_receipt(request):
         if request.query:
             raise RemoteError("invalid_params", "Preparation receipt lookup does not accept query parameters")
-        id = _name(request.match_info["id"], task=True)
-        request_id = _name(request.match_info["request_id"], task=True)
-        return response(await _resolve(manager.session_prepare_get(id, request_id)))
+        id = console_name(request.match_info["id"], task=True)
+        request_id = console_name(request.match_info["request_id"], task=True)
+        return public_console_result(await resolve_value(manager.session_prepare_get(id, request_id)))
 
     async def open_session(request):
         identity = controller(request)
         testing = "name" in request.match_info
         binding_fields = {"expected_target_generation", "expected_target_config_fingerprint"}
         allowed = {"target", "request_id"} | binding_fields
-        params = await _body(request, allowed if testing else allowed | {"profile", "command", "shared"})
-        request_id = _name(params.pop("request_id", None), task=True)
-        _name(params.get("target"))
+        params = await read_console_object(request, allowed if testing else allowed | {"profile", "command", "shared"})
+        request_id = console_name(params.pop("request_id", None), task=True)
+        console_name(params.get("target"))
         if testing:
-            params["profile"] = _name(request.match_info["name"])
+            params["profile"] = console_name(request.match_info["name"])
         if "command" in params and (not isinstance(params["command"], str) or len(params["command"]) > 65536):
             raise RemoteError("invalid_params", "The opening command must be text of at most 65536 characters")
         if "profile" in params:
-            _name(params["profile"])
+            console_name(params["profile"])
 
         identifier = open_request_key(identity, request_id)
         fingerprint = hashlib.sha256(json.dumps(params, sort_keys=True, separators=(",", ":"),
@@ -558,7 +537,7 @@ def install_console_api(app, manager):
                                                                              lease_seconds=120)
                     else:
                         opened = await manager.session_open(**params, controller="developer:" + identity, lease_seconds=120)
-                    id = _name(opened["id"], task=True)
+                    id = console_name(opened["id"], task=True)
                     record["session_id"] = id
                     manager.store.put({**record, "state": "running", "phase": "ownership_check"})
                     token = opened.get("control_token")
@@ -575,7 +554,7 @@ def install_console_api(app, manager):
                 except RemoteError as exc:
                     # Transport errors already redact known credentials; never
                     # persist arbitrary Python exception strings or raw input.
-                    error = _public(exc.as_dict())
+                    error = public_console_value(exc.as_dict())
                     if record.get("session_id"):
                         error["details"] = {**error.get("details", {}), "session_id": record["session_id"]}
                     state = "failed" if error.get("details", {}).get("open_outcome") == "not_started" else "unknown"
@@ -594,11 +573,11 @@ def install_console_api(app, manager):
 
         value = await perform("profile.test" if testing else "session.open", request,
                               {**params, "request_id": request_id}, opening)
-        return response(value)
+        return public_console_result(value)
 
     async def session_action(request):
         identity = controller(request)
-        id = _name(request.match_info["id"], task=True)
+        id = console_name(request.match_info["id"], task=True)
         action = request.match_info["action"]
         fields = {
             "claim": {"force", "request_id", "expected_control_changed_at", "interrupt",
@@ -608,7 +587,7 @@ def install_console_api(app, manager):
             "interrupt": {"request_id"}, "leave": set(), "close": set(), "resize": {"cols", "rows"},
         }
         allowed = fields[action] if action == "claim" else fields[action] | {"expected_control_changed_at"}
-        params = await _body(request, allowed)
+        params = await read_console_object(request, allowed)
         params["id"] = id
         if action == "claim":
             if not isinstance(params.get("force", False), bool):
@@ -617,7 +596,7 @@ def install_console_api(app, manager):
                 value = await perform("session.claim", request, params, lambda: reviewed_claim(id, identity, params))
             else:
                 value = await perform("session.claim", request, params, lambda: claim(id, identity, params.get("force", False)))
-            return response(value)
+            return public_console_result(value)
         owner = owners.get(id)
         if not owner or owner[0] != identity:
             raise RemoteError("control_required", "This tab must claim the session before controlling it",
@@ -637,13 +616,13 @@ def install_console_api(app, manager):
 
         async def execute():
             if action == "heartbeat":
-                return await _resolve(manager.session_get(id))
+                return await resolve_value(manager.session_get(id))
             if action == "shell-enable":
                 if params.get("confirm_posix") is not True:
                     raise RemoteError("shell_confirmation_required", "Confirm the current prompt is a POSIX shell")
                 return await manager.session_shell_enable(id, token, confirm_posix=True)
             if action in {"prepare", "prepare-resume"}:
-                request_id = _name(params.get("request_id"), task=True)
+                request_id = console_name(params.get("request_id"), task=True)
                 if action == "prepare-resume":
                     receipt = manager.session_prepare_get(id, request_id)
                     if receipt.get("resume_action", {}).get("method") != "session.prepare":
@@ -662,7 +641,7 @@ def install_console_api(app, manager):
                     owners.pop(id, None)
                 return value
             if action == "write":
-                request_id = _name(params.get("request_id"), task=True)
+                request_id = console_name(params.get("request_id"), task=True)
                 if not isinstance(params.get("data"), str):
                     raise RemoteError("invalid_params", "Input data must be text")
                 for flag in ("newline", "sensitive", "regex"):
@@ -690,7 +669,7 @@ def install_console_api(app, manager):
                         raise
                     return manager.session_step_get(id, request_id)
             if action == "interrupt":
-                request_id = _name(params.get("request_id"), task=True)
+                request_id = console_name(params.get("request_id"), task=True)
                 key = (id, request_id)
                 previous = input_requests.get(key)
                 if previous:
@@ -711,7 +690,7 @@ def install_console_api(app, manager):
             return value
 
         value = await perform("session." + action, request, params, execute)
-        return response(value)
+        return public_console_result(value)
 
     async def workflow(request):
         from .workflows import WORKFLOW_ACTIONS
@@ -720,7 +699,7 @@ def install_console_api(app, manager):
         if spec is None:
             raise web.HTTPNotFound()
         limit = 2 * 1024 * 1024 if action in {"import", "import-preview", "save"} else 262144
-        params = await _body(request, set(spec.required + spec.optional), limit=limit)
+        params = await read_console_object(request, set(spec.required + spec.optional), limit=limit)
         method = "workflow." + action
         if spec.read_only:
             value = await manager.dispatch(method, params)

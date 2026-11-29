@@ -5,7 +5,6 @@ import asyncio
 import base64
 import codecs
 import hmac
-import inspect
 import json
 import os
 import platform
@@ -15,80 +14,22 @@ from importlib.resources import files
 
 from aiohttp import web
 
+from .console_api import install_console_api
+from .console_files import install_files_console
+from .console_http import (
+    CONSOLE_HEADERS,
+    console_name,
+    console_number,
+    console_result,
+    public_console_result,
+    public_console_value,
+    public_target_report,
+    read_bounded_body,
+    resolve_value,
+)
 from .errors import RemoteError
 from .runtime import command_prefix
-from .target_environment import IDENTITY_FIELDS
-
-
-_HEADERS = {
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
-    "X-Frame-Options": "DENY",
-    "Content-Security-Policy": (
-        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-    ),
-}
-_PRIVATE_KEYS = {
-    "token", "ui_token", "control_token", "password", "password_env", "secret", "secrets",
-    "private_key", "client_keys", "passphrase", "passphrase_env", "authorization", "data_base64",
-    "env", "environment", "credential", "credentials",
-}
-_PRIVATE_KEY = re.compile(r"token|password|passphrase|secret|authorization|api[_-]?key|private[_-]?key", re.I)
-
-
-def _public(value):
-    """Never deliver control credentials or an alternate raw log encoding to the browser."""
-    if isinstance(value, dict):
-        return {key: _public(item) for key, item in value.items()
-                if key.lower() not in _PRIVATE_KEYS and not _PRIVATE_KEY.search(key)}
-    if isinstance(value, (list, tuple)):
-        return [_public(item) for item in value]
-    return value
-
-
-def _public_target_report(report):
-    public = _public(report)
-    identity = report.get("environment")
-    if isinstance(identity, dict):
-        # Only the typed target identity belongs here. Other "environment" objects
-        # (for example an operation's environment variables) stay private.
-        fields = ("profile", "declared_profile", "protocol", "checked_at", "conflict")
-        identity_view = {k: identity[k] for k in fields if k in identity and
-                         isinstance(identity[k], (str, float, int, type(None)))}
-        conflicts = identity.get("conflicting_fields")
-        if isinstance(conflicts, list):
-            identity_view["conflicting_fields"] = [key for key in conflicts if key in IDENTITY_FIELDS]
-        for key in IDENTITY_FIELDS:
-            field = identity.get(key)
-            if isinstance(field, dict):
-                identity_view[key] = {k: field[k] for k in ("value", "source")
-                                      if k in field and isinstance(field[k], (str, type(None)))}
-                if type(field.get("observed_at")) in (float, int):
-                    identity_view[key]["observed_at"] = field["observed_at"]
-                if key == "os_family" and isinstance(field.get("value"), list):
-                    identity_view[key]["value"] = [name for name in field["value"] if isinstance(name, str)]
-        public["environment"] = identity_view
-    return public
-
-
-async def _resolve(value):
-    return await value if inspect.isawaitable(value) else value
-
-
-def _name(value, *, task=False):
-    pattern = r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}" if task else r"[\w.-]{1,128}"
-    if not isinstance(value, str) or not re.fullmatch(pattern, value):
-        raise RemoteError("invalid_name", "A valid task, operation or target identifier is required")
-    return value
-
-
-def _number(query, name, default, lower, upper):
-    value = query.get(name, str(default))
-    if not re.fullmatch(r"[0-9]{1,18}", value) or not lower <= int(value) <= upper:
-        raise RemoteError("invalid_range", f"{name} must be between {lower} and {upper}")
-    return int(value)
+from .testing_console import install_testing_console
 
 
 def install_dashboard(app, manager, ui_token, status_provider):
@@ -145,7 +86,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
                         tracked_requests.discard(asyncio.current_task())
         except RemoteError as exc:
             status = 404 if exc.code in {"not_found", "task_not_found", "unknown_target"} else 400
-            response = web.json_response({"ok": False, "error": _public(exc.as_dict())}, status=status)
+            response = web.json_response({"ok": False, "error": public_console_value(exc.as_dict())}, status=status)
         except web.HTTPException as exc:
             response = web.json_response({"ok": False, "error": {
                 "code": "ui_request_rejected", "message": exc.text,
@@ -155,14 +96,11 @@ def install_dashboard(app, manager, ui_token, status_provider):
             response = web.json_response({"ok": False, "error": {
                 "code": "internal_error", "message": "Unable to read dashboard state; check the local manager",
             }}, status=500)
-        for header, value in _HEADERS.items():
+        for header, value in CONSOLE_HEADERS.items():
             response.headers.setdefault(header, value)
         return response
 
     app.middlewares.append(boundary)
-
-    def result(value):
-        return web.json_response({"ok": True, "result": _public(value)})
 
     assets = {name: "application/javascript" for name in (
         "app.js", "help.js", "motion.js", "settings-draft.js", "console.js", "terminal-text.js",
@@ -185,7 +123,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
             # xterm's isolated render surface generates geometry styles at runtime.
             nonce = secrets.token_urlsafe(24)
             content = content.replace(b"__RMG_STYLE_NONCE__", nonce.encode("ascii"))
-            headers["Content-Security-Policy"] = _HEADERS["Content-Security-Policy"].replace(
+            headers["Content-Security-Policy"] = CONSOLE_HEADERS["Content-Security-Policy"].replace(
                 "style-src 'self';", f"style-src 'self' 'nonce-{nonce}';")
         return web.Response(body=content, content_type=assets[name], charset="utf-8", headers=headers)
 
@@ -196,10 +134,10 @@ def install_dashboard(app, manager, ui_token, status_provider):
         elif system == "Linux" and os.environ.get("WSL_DISTRO_NAME"):
             system = "WSL " + os.environ["WSL_DISTRO_NAME"]
         guide = files("remote_mng").joinpath("assets", "claude_skill", "remote-mng", "references", "workflows.md")
-        return result({"home": str(manager.config.home), "system": system, "argv": command_prefix(), "guide": str(guide)})
+        return public_console_result({"home": str(manager.config.home), "system": system, "argv": command_prefix(), "guide": str(guide)})
 
     async def overview(request):
-        server = await _resolve(status_provider())
+        server = await resolve_value(status_provider())
         with manager.config.lock:
             config = manager.config.read()
             visible_targets = manager.monitoring.overview_rows(config)
@@ -231,7 +169,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         attention.extend({"task_id": item["id"], "target": item.get("target"), "state": item["state"],
                           "message": item.get("title", item["id"]), "observed_at": item.get("updated_at")}
                          for item in groups["attention"])
-        public = _public({
+        public = public_console_value({
             "attention": attention[:100],
             "server": {key: server[key] for key in ("running", "pid", "version", "started_at") if key in server},
             "targets": visible_targets,
@@ -250,69 +188,65 @@ def install_dashboard(app, manager, ui_token, status_provider):
         })
         for original, target in zip(visible_targets, public["targets"]):
             if original["inspection"] and "environment" in original["inspection"]:
-                target["inspection"] = _public_target_report(original["inspection"])
+                target["inspection"] = public_target_report(original["inspection"])
         return web.json_response({"ok": True, "result": public},
                                  dumps=lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
     async def task_page(request):
         if set(request.query) - {"query", "state", "offset", "limit"}:
             raise RemoteError("invalid_params", "Unsupported task search parameter")
-        return result(manager.taskbook.page(query=request.query.get("query", ""), state=request.query.get("state", "all"),
-                                            offset=_number(request.query, "offset", 0, 0, 2**53-1),
-                                            limit=_number(request.query, "limit", 50, 1, 200)))
+        return public_console_result(manager.taskbook.page(query=request.query.get("query", ""), state=request.query.get("state", "all"),
+                                            offset=console_number(request.query, "offset", 0, 0, 2**53-1),
+                                            limit=console_number(request.query, "limit", 50, 1, 200)))
 
     async def task(request):
         if set(request.query) - {"offset", "limit", "step_id"}:
             raise RemoteError("invalid_params", "Unsupported task detail parameter")
         page = {}
         if "step_id" in request.query:
-            page["step_id"] = _name(request.query["step_id"], task=True)
+            page["step_id"] = console_name(request.query["step_id"], task=True)
         for key, lower, upper in (("offset", 0, 2**53-1), ("limit", 1, 200)):
             if key in request.query:
-                page[key] = _number(request.query, key, lower, lower, upper)
-        return result(await _resolve(manager.taskbook.get(_name(request.match_info["id"], task=True), **page)))
+                page[key] = console_number(request.query, key, lower, lower, upper)
+        return public_console_result(await resolve_value(manager.taskbook.get(console_name(request.match_info["id"], task=True), **page)))
 
     async def observations(request):
-        name = _name(request.match_info["name"])
+        name = console_name(request.match_info["name"])
         gen, fingerprint = request.query.get("generation"), request.query.get("fingerprint")
         if not gen or not fingerprint:
             raise RemoteError("invalid_params", "Both reviewed device identifiers are required")
         binding = manager.target_check_binding(name, gen, fingerprint)
         checks = manager.store.latest_target_checks([(name, gen, fingerprint)])
         report = checks.get((name, "target_inspection"))
-        return web.json_response({"ok": True, "result": {**binding, "inspection": _public_target_report(report) if report else None,
-            "storage": _public(checks.get((name, "storage_health")))}})
+        return web.json_response({"ok": True, "result": {**binding, "inspection": public_target_report(report) if report else None,
+            "storage": public_console_value(checks.get((name, "storage_health")))}})
 
     async def task_group(request):
         group = request.match_info["group"]
-        offset = _number(request.query, "offset", 0, 0, 2**53 - 1)
+        offset = console_number(request.query, "offset", 0, 0, 2**53 - 1)
         redact = manager.taskbook.summary_redactor(manager.config.read().get("targets", {}))
         groups = manager.taskbook.dashboard_groups(offset=offset, redactor=redact)
-        return result({"tasks": groups[group], "offset": offset, "total": groups[group + "_count"]})
+        return public_console_result({"tasks": groups[group], "offset": offset, "total": groups[group + "_count"]})
 
     async def task_action(request):
-        id = _name(request.match_info["id"], task=True)
+        id = console_name(request.match_info["id"], task=True)
         if request.match_info["action"] == "refresh":
             value = manager.taskbook.get(id, refresh=True)
         else:
             value = manager.taskbook.cancel(id)
-        return result(await _resolve(value))
+        return public_console_result(await resolve_value(value))
 
     async def check(request):
-        value = await manager.dispatch("target.inspect", {"target": _name(request.match_info["name"])})
-        return web.json_response({"ok": True, "result": _public_target_report(value)})
+        value = await manager.dispatch("target.inspect", {"target": console_name(request.match_info["name"])})
+        return console_result(public_target_report(value))
 
     async def health(request):
         params = await update_body(request, {"expected_revision", "expected_target_generation"})
-        return result(await manager.dispatch("job.health", {"target": _name(request.match_info["name"]), **params}))
+        return public_console_result(await manager.dispatch("job.health", {"target": console_name(request.match_info["name"]), **params}))
 
     async def update_body(request, allowed):
         # Update commands accept a small, explicit intent, never executable code or a download URL.
-        content = bytearray()
-        async for chunk in request.content.iter_chunked(4096):
-            content.extend(chunk)
-            if len(content) > 4096:
-                raise web.HTTPRequestEntityTooLarge(max_size=4096, actual_size=len(content))
+        content = await read_bounded_body(request, limit=4096, chunk_size=4096)
         try:
             body = json.loads(content or b"{}")
         except (ValueError, UnicodeDecodeError):
@@ -327,8 +261,8 @@ def install_dashboard(app, manager, ui_token, status_provider):
             raise RemoteError("invalid_params", "Update status accepts an optional update ID only")
         params = {"home": manager.config.home}
         if "id" in request.query:
-            params["update_id"] = _name(request.query["id"], task=True)
-        return result(await _resolve(updates.update_status(**params)))
+            params["update_id"] = console_name(request.query["id"], task=True)
+        return public_console_result(await resolve_value(updates.update_status(**params)))
 
     async def update_check(request):
         from . import updates
@@ -336,14 +270,14 @@ def install_dashboard(app, manager, ui_token, status_provider):
         for field in body:
             if not isinstance(body[field], str) or not body[field] or len(body[field]) > 200:
                 raise RemoteError("invalid_params", "Repository and tag must be short, nonempty strings")
-        return result(await _resolve(updates.check_update(home=manager.config.home, **body)))
+        return public_console_result(await resolve_value(updates.check_update(home=manager.config.home, **body)))
 
     async def update_start(request):
         from . import updates
         body = await update_body(request, {"plan_id"})
-        plan_id = _name(body.get("plan_id"), task=True)
+        plan_id = console_name(body.get("plan_id"), task=True)
         # The updater resolves the recorded, checked plan and repeats readiness checks before stopping anything.
-        return result(await _resolve(updates.start_update(home=manager.config.home, plan_id=plan_id)))
+        return public_console_result(await resolve_value(updates.start_update(home=manager.config.home, plan_id=plan_id)))
 
     async def update_rollback(request):
         from . import updates
@@ -351,27 +285,27 @@ def install_dashboard(app, manager, ui_token, status_provider):
         version = body.get("version")
         if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
             raise RemoteError("invalid_params", "An explicit previously installed version is required")
-        state = await _resolve(updates.update_status(home=manager.config.home))
+        state = await resolve_value(updates.update_status(home=manager.config.home))
         previous = state.get("installation", {}).get("previous_version")
         if not previous or version != previous:
             raise RemoteError("rollback_unavailable", "Only the recorded previous compatible version can be selected")
-        return result(await _resolve(updates.start_update(home=manager.config.home, rollback=True, version=version)))
+        return public_console_result(await resolve_value(updates.start_update(home=manager.config.home, rollback=True, version=version)))
 
     async def update_recover(request):
         from . import updates
         body = await update_body(request, {"update_id"})
-        update_id = _name(body.get("update_id"), task=True)
-        state = await _resolve(updates.update_status(home=manager.config.home))
+        update_id = console_name(body.get("update_id"), task=True)
+        state = await resolve_value(updates.update_status(home=manager.config.home))
         record = next((item for item in state.get("history", []) if item.get("id") == update_id), None)
         pending_id = (state.get("pending_recovery") or {}).get("id")
         from .update_receipts import can_recover
         if record is None or not can_recover(record, pending_id):
             raise RemoteError("recovery_unavailable", "Select a failed or interrupted update with a recorded recovery requirement")
-        return result(await _resolve(updates.recover_update(home=manager.config.home, update_id=update_id)))
+        return public_console_result(await resolve_value(updates.recover_update(home=manager.config.home, update_id=update_id)))
 
     async def cleanup(request):
-        id = _name(request.match_info["id"], task=True)
-        task_record = await _resolve(manager.taskbook.get(id))
+        id = console_name(request.match_info["id"], task=True)
+        task_record = await resolve_value(manager.taskbook.get(id))
         try:
             body = await request.json()
         except (ValueError, TypeError):
@@ -382,7 +316,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
         target = task_record.get("target")
         steps = list(task_record.get("steps", []))
         while task_record.get("next_offset") is not None:
-            task_record = await _resolve(manager.taskbook.get(id, offset=task_record["next_offset"]))
+            task_record = await resolve_value(manager.taskbook.get(id, offset=task_record["next_offset"]))
             steps.extend(task_record.get("steps", []))
         ids = sorted({step["resource"]["job_id"] for step in steps
                       if step.get("method") == "job.start" and not step.get("error")
@@ -390,7 +324,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
                       and step["resource"].get("target") == target and step["resource"].get("job_id")})
         if not ids:
             raise RemoteError("cleanup_unavailable", "This task has no accepted managed jobs to clean")
-        return result(await manager.dispatch("job.cleanup", {
+        return public_console_result(await manager.dispatch("job.cleanup", {
             "target": target, "job_ids": ids, "apply": body.get("apply", False),
             "expected_plan": body.get("expected_plan"),
         }))
@@ -402,24 +336,24 @@ def install_dashboard(app, manager, ui_token, status_provider):
         stream = query.get("stream", "stdout")
         if stream not in ("stdout", "stderr"):
             raise RemoteError("invalid_stream", "Select stdout or stderr")
-        params = {"offset": _number(query, "offset", 0, 0, 2**53 - 1),
-                  "limit": _number(query, "limit", 32768, 1, 262144)}
+        params = {"offset": console_number(query, "offset", 0, 0, 2**53 - 1),
+                  "limit": console_number(query, "limit", 32768, 1, 262144)}
         kind = query.get("kind")
         if "text_page" in query and (kind != "job" or query["text_page"] != "1"):
             raise RemoteError("invalid_params", "Text pages are available for job logs")
         if kind == "operation":
             method = "operation.logs"
-            params.update(id=_name(query.get("id")), stream=stream)
+            params.update(id=console_name(query.get("id")), stream=stream)
         elif kind == "session":
             if stream != "stdout":
                 raise RemoteError("invalid_stream", "Interactive terminal output uses stdout")
             method = "session.read"
-            params["id"] = _name(query.get("id"))
+            params["id"] = console_name(query.get("id"))
         elif kind == "job":
             if "generation" in query:
-                manager.lifecycle.require(_name(query.get("target")), _name(query["generation"]))
+                manager.lifecycle.require(console_name(query.get("target")), console_name(query["generation"]))
             method = "job.logs"
-            params.update(target=_name(query.get("target")), job_id=_name(query.get("job_id")), stream=stream)
+            params.update(target=console_name(query.get("target")), job_id=console_name(query.get("job_id")), stream=stream)
         else:
             raise RemoteError("invalid_kind", "Select operation, session or job logs")
         encoding = manager.config.target(params["target"], "job").get("encoding", "utf-8") if query.get("text_page") else None
@@ -433,7 +367,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
             tail, _ = decoder.getstate()
             if tail and len(tail) < len(data):
                 record = {**record, "data": text, "next_offset": record["next_offset"] - len(tail)}
-        return result(record)
+        return public_console_result(record)
 
     app.router.add_get("/ui/", static)
     app.router.add_get("/ui/{asset}", static)
@@ -453,9 +387,6 @@ def install_dashboard(app, manager, ui_token, status_provider):
     app.router.add_post("/ui/api/targets/{name}/health", health)
     app.router.add_post("/ui/api/tasks/{id}/cleanup", cleanup)
     app.router.add_get("/ui/api/logs", logs)
-    from .console_api import install_console_api
     install_console_api(app, manager)
-    from .testing_console import install_testing_console
     install_testing_console(app, manager)
-    from .console_files import install_files_console
     install_files_console(app, manager)

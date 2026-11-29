@@ -19,9 +19,16 @@ import uuid
 from aiohttp import web
 from aiohttp.helpers import content_disposition_header
 
-from .console_api import _body
-from .dashboard import _HEADERS, _name, _number, _public
+from .console_http import (
+    CONSOLE_HEADERS,
+    console_name,
+    console_number,
+    console_result,
+    public_console_value,
+    read_console_object,
+)
 from .errors import RemoteError
+from .session_identity import REQUEST_SOURCE
 
 
 MAX_FILE_BYTES = 512 * 1024 * 1024
@@ -110,7 +117,7 @@ class ConsoleFiles:
                         "observed_at": time.time(), **fields})
 
     def request_record(self, request_id):
-        _name(request_id, task=True)
+        console_name(request_id, task=True)
         key = "console-file-request-" + hashlib.sha256(request_id.encode()).hexdigest()
         try:
             return self.store.get(key)
@@ -120,7 +127,7 @@ class ConsoleFiles:
             return None
 
     def operation(self, operation_id):
-        record = self.store.get(_name(operation_id, task=True))
+        record = self.store.get(console_name(operation_id, task=True))
         if record.get("kind") != "transfer":
             raise RemoteError("not_found", "没有找到该文件传输记录")
         return record
@@ -132,7 +139,7 @@ class ConsoleFiles:
 
     def clean_public(self, value, local_path=None):
         if isinstance(value, dict):
-            return {k: self.clean_public(v, local_path) for k, v in _public(value).items()
+            return {k: self.clean_public(v, local_path) for k, v in public_console_value(value).items()
                     if k not in {"local_path", "source_path", "destination_path", "cache_path", "manifest"}}
         if isinstance(value, list):
             return [self.clean_public(v, local_path) for v in value]
@@ -453,8 +460,8 @@ class ConsoleFiles:
                     self.store.update("console-file-cache-" + cache_id, removed=True, state="removed")
 
     def normalize(self, params):
-        request_id = _name(params.get("request_id"), task=True)
-        target = _name(params.get("target"))
+        request_id = console_name(params.get("request_id"), task=True)
+        target = console_name(params.get("target"))
         if params.get("direction") not in {"upload", "download"}:
             raise RemoteError("invalid_params", "选择上传或下载")
         if params.get("protocol", "sftp") not in {"sftp", "scp"}:
@@ -515,7 +522,6 @@ class ConsoleFiles:
         return await asyncio.shield(task)
 
     async def begin(self, request):
-        from .core import REQUEST_SOURCE
         cache_id = request["cache_id"]
         source = REQUEST_SOURCE.set("developer_console")
         try:
@@ -588,7 +594,7 @@ class ConsoleFiles:
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE_BYTES:
                     raise RemoteError("unsafe_path", "下载缓存不是大小受限的普通文件")
-                response = web.StreamResponse(headers={**_HEADERS, "Content-Type": "application/octet-stream",
+                response = web.StreamResponse(headers={**CONSOLE_HEADERS, "Content-Type": "application/octet-stream",
                     "Content-Disposition": content_disposition_header("attachment", filename=owner["name"]),
                     "Content-Length": str(info.st_size)})
                 await response.prepare(request)
@@ -622,35 +628,32 @@ def ensure_console_files(manager):
 def install_files_console(app, manager):
     service = ensure_console_files(manager)
 
-    def response(value):
-        return web.json_response({"ok": True, "result": value})
-
     def no_query(request):
         if request.query:
             raise RemoteError("invalid_params", "文件操作不接受额外查询参数")
 
     async def listing(request):
         no_query(request)
-        params = await _body(request, {"target", "path"})
-        _name(params.get("target"))
+        params = await read_console_object(request, {"target", "path"})
+        console_name(params.get("target"))
         revision = service.revision()
         value = await manager.dispatch("file.list", params)
         # The result belongs to the original configuration, even if it changed
         # while reading. Subsequent transfers must supply this exact revision.
-        return response({**_public(value), "config_revision": revision})
+        return console_result({**public_console_value(value), "config_revision": revision})
 
     async def upload(request):
         no_query(request)
-        return response(await service.upload(request))
+        return console_result(await service.upload(request))
 
     async def start(request):
         no_query(request)
-        return response(await service.start(await _body(request, _FIELDS)))
+        return console_result(await service.start(await read_console_object(request, _FIELDS)))
 
     async def history(request):
         if set(request.query) - {"query", "state", "cursor", "limit"}:
             raise RemoteError("invalid_params", "Unsupported transfer history parameter")
-        return response(service.history(_number(request.query, "limit", 100, 1, 100), request.query.get("cursor"),
+        return console_result(service.history(console_number(request.query, "limit", 100, 1, 100), request.query.get("cursor"),
                                         request.query.get("query", ""), request.query.get("state")))
 
     async def request_status(request):
@@ -658,24 +661,24 @@ def install_files_console(app, manager):
         record = service.request_record(request.match_info["id"])
         if record is None:
             raise RemoteError("not_found", "没有找到该传输请求；不要在结果不明时自动重复提交")
-        return response(service.summary(record))
+        return console_result(service.summary(record))
 
     async def status(request):
         no_query(request)
-        return response(service.summary(service.operation(request.match_info["id"])))
+        return console_result(service.summary(service.operation(request.match_info["id"])))
 
     async def content(request):
         no_query(request)
-        await _body(request, set())
+        await read_console_object(request, set())
         return await service.content(request, request.match_info["id"])
 
     async def cleanup(request):
         no_query(request)
-        await _body(request, set())
+        await read_console_object(request, set())
         async with service.lock:
             value = service.cleanup()
         service.audit("files.cache.cleanup")
-        return response(value)
+        return console_result(value)
 
     app.router.add_post("/ui/api/files/list", listing)
     app.router.add_post("/ui/api/files/uploads", upload)

@@ -880,7 +880,8 @@ async def _monitor(home, record):
         return web.Response(body=content, content_type=kinds[name], charset="utf-8")
 
     async def status(request):
-        from .dashboard import _public
+        from .console_http import public_console_result
+
         value = dict(_record_status(home, record["id"]))
         if value["state"] in TERMINAL and (home / "runtime/server.json").exists():
             client = Client(home, autostart=False)
@@ -888,7 +889,7 @@ async def _monitor(home, record):
                 value["console_url"] = (await client.request(client.info(), "server.ui", timeout=2))["url"]
             except (RemoteError, TypeError):
                 pass
-        return web.json_response({"ok": True, "result": _public(value)})
+        return public_console_result(value)
 
     app = web.Application(middlewares=[boundary])
     app.router.add_get("/update/", static)
