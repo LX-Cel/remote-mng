@@ -18,6 +18,8 @@ import sys
 import tempfile
 import zipfile
 
+from remote_mng.release_assets import offline_installer_name, standalone_archive_name
+
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = ROOT / "packaging/offline_setup.py"
@@ -42,7 +44,7 @@ def prepare(build_result, output, repository, prerelease):
             or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)):
         raise ValueError("Build metadata must identify an exact native release >= 0.6.0 with the offline bootstrap protocol")
     archive = Path(build["artifact"]).expanduser().resolve()
-    if archive.name != f"remote-mng-{version}-{target}.zip" or launcher.digest(archive) != build["sha256"].lower():
+    if archive.name != standalone_archive_name(version, target) or launcher.digest(archive) != build["sha256"].lower():
         raise ValueError("The original release ZIP differs from its pinned build metadata")
     with zipfile.ZipFile(archive) as source:
         if source.getinfo(launcher.MANIFEST).file_size > launcher.MAX_METADATA:
@@ -76,7 +78,8 @@ def build_installer(build_result, output=None, *, repository="LX-Cel/remote-mng"
         raise ValueError("Choose a separate build output directory")
     output.mkdir(parents=True, exist_ok=True)
     package, selected, payload = prepare(build_result, output, repository, prerelease)
-    name = f"remote-mng-{selected['version']}-{selected['platform']}-setup"
+    installer = output / offline_installer_name(selected["version"], selected["platform"])
+    name = installer.stem
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--console",
         "--noupx", "--name", name, "--distpath", str(output / "bin"),
         "--workpath", str(output / "work"), "--specpath", str(output / "spec"),
@@ -84,7 +87,6 @@ def build_installer(build_result, output=None, *, repository="LX-Cel/remote-mng"
         "--add-data", os.pathsep.join((str(payload / "payload.zip"), ".")), str(ENTRY)],
         cwd=ROOT, check=True, stdout=sys.stderr)
     built = output / "bin" / (name + (".exe" if selected["platform"].startswith("windows-") else ""))
-    installer = output / (name + (".exe" if selected["platform"].startswith("windows-") else ".run"))
     shutil.copyfile(built, installer)
     installer.chmod(0o755)
     launcher = _launcher()

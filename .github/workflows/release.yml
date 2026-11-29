@@ -87,8 +87,9 @@ jobs:
           fi
           echo "Upgrade acceptance baseline: $BASELINE_TAG"
           baseline_version=${BASELINE_TAG#v}
-          archive="dist/previous/remote-mng-${baseline_version}-${platform}.zip"
-          gh release download "$BASELINE_TAG" --pattern "remote-mng-${baseline_version}-${platform}.zip" --pattern "remote-mng-${baseline_version}-${platform}.zip.sha256" --dir dist/previous
+          asset=$(python -c 'import sys; from remote_mng.release_assets import standalone_archive_name; print(standalone_archive_name(*sys.argv[1:]))' "$baseline_version" "$platform")
+          archive="dist/previous/$asset"
+          gh release download "$BASELINE_TAG" --pattern "$asset" --pattern "$asset.sha256" --dir dist/previous
           digest=$(python -c 'import sys; from pathlib import Path; print(Path(sys.argv[1]).read_text().split()[0])' "$archive.sha256")
           python -c 'import json,sys; from pathlib import Path; archive,digest,version,platform=sys.argv[1:]; Path("dist/previous/build-result.json").write_text(json.dumps({"artifact":str(Path(archive).resolve()),"sha256":digest,"version":version,"platform":platform}))' "$archive" "$digest" "$baseline_version" "$platform"
       - name: Exercise actual previous release installation and rollback

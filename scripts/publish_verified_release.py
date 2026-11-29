@@ -1,6 +1,7 @@
 """Stage only distribution files in a draft Release and publish after both platform checks."""
 import argparse
 import hashlib
+from importlib.util import module_from_spec, spec_from_file_location
 import json
 import os
 from pathlib import Path
@@ -9,16 +10,29 @@ import shutil
 import subprocess
 
 
+def _release_assets():
+    # Handoff verification and publication run in the pristine checkout with
+    # standard Python. Use the exact source being published without a package install.
+    path = Path(__file__).resolve().parents[1] / "src/remote_mng/release_assets.py"
+    spec = spec_from_file_location("release_asset_names", path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_ASSETS = _release_assets()
+
+
 def gh(*args):
     return subprocess.check_output(["gh", *map(str, args)], text=True, encoding="utf-8").strip()
 
 
 def packages(version, platform):
-    prefix = f"remote-mng-{version}-{platform}-x86_64"
-    suffix = "exe" if platform == "windows" else "run"
-    names = [prefix + ".zip", prefix + "-setup." + suffix, prefix + ".release.json"]
+    target = f"{platform}-x86_64"
+    names = [_ASSETS.standalone_archive_name(version, target), _ASSETS.offline_installer_name(version, target),
+             _ASSETS.standalone_metadata_name(version, target)]
     if platform == "linux":
-        names.append(f"remote_mng-{version}-py3-none-any.whl")
+        names.append(_ASSETS.source_wheel_name(version))
     return names
 
 

@@ -88,6 +88,8 @@ def _json(raw):
 
 
 def metadata(bundle):
+    # Verify the wire filename independently of the product. The builder uses
+    # release_assets and tests its output against this standalone validator.
     source = bundle / METADATA
     if _regular(source).st_size > MAX_METADATA:
         _fail("invalid_package", "The installer metadata exceeds its size limit.")

@@ -25,6 +25,7 @@ import zipfile
 
 from . import distribution as dist, skill_install
 from .errors import RemoteError
+from .release_assets import source_wheel_name
 from .runtime import CONTRACTS, external_environment
 
 
@@ -314,7 +315,7 @@ async def prepare_source(release, work, installation, claude_dir=None):
     work.mkdir(parents=True, exist_ok=True, mode=0o700)
     version, wheel = release.get("version"), release.get("wheel") or {}
     if (not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
-            or wheel.get("asset") != f"remote_mng-{version}-py3-none-any.whl"
+            or wheel.get("asset") != source_wheel_name(version)
             or not isinstance(wheel.get("sha256"), str) or not dist._HASH.fullmatch(wheel["sha256"])
             or not isinstance(release.get("repository"), str)
             or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", release["repository"])

@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .errors import RemoteError
+from .release_assets import source_wheel_name, standalone_archive_name
 from .runtime import external_environment, platform_tag
 
 MAX_METADATA = 2 * 1024 * 1024
@@ -298,7 +299,7 @@ def get_release(repository, tag=None, *, channel="stable", platform=None, gh_run
         assets = data["assets"]
         if not isinstance(assets, list) or len(assets) > 5000 or any(not isinstance(item, dict) for item in assets):
             raise ValueError()
-        name = f"remote-mng-{version}-{selected_platform}.zip"
+        name = standalone_archive_name(version, selected_platform)
         matches = [item for item in assets if item.get("name") == name]
         if len(matches) != 1:
             _fail("release_platform_unavailable", "This release has no unique standalone package for the current platform", platform=selected_platform, tag=actual_tag)
@@ -306,7 +307,7 @@ def get_release(repository, tag=None, *, channel="stable", platform=None, gh_run
         if size is not None and (type(size) is not int or not 0 <= size <= MAX_ARTIFACT):
             raise ValueError()
         digest = _checksum(repository, actual_tag, name, {**matches[0], "_all_assets": assets}, gh_runner)
-        wheel_name = f"remote_mng-{version}-py3-none-any.whl"
+        wheel_name = source_wheel_name(version)
         wheels = [item for item in assets if item.get("name") == wheel_name]
         if len(wheels) > 1:
             raise ValueError()

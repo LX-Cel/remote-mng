@@ -1,5 +1,6 @@
 """A partial, mismatched, or published release must never be overwritten."""
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -11,6 +12,25 @@ def publisher(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     import publish_verified_release
     return publish_verified_release
+
+
+@pytest.mark.parametrize(("platform", "installer_suffix", "wheel"), [
+    ("windows", "exe", []),
+    ("linux", "run", ["remote_mng-1.2.3-py3-none-any.whl"]),
+])
+def test_publisher_keeps_existing_platform_asset_names(publisher, platform, installer_suffix, wheel):
+    prefix = f"remote-mng-1.2.3-{platform}-x86_64"
+    assert publisher.packages("1.2.3", platform) == [
+        prefix + ".zip", prefix + f"-setup.{installer_suffix}", prefix + ".release.json", *wheel,
+    ]
+
+
+@pytest.mark.parametrize("entry", ["publish_verified_release.py", "release_handoff.py"])
+def test_release_handoff_and_publication_need_only_checkout_and_standard_python(entry, tmp_path):
+    script = Path(__file__).resolve().parents[1] / "scripts" / entry
+    result = subprocess.run([sys.executable, "-E", "-S", str(script), "--help"], cwd=tmp_path,
+                            capture_output=True, text=True, timeout=10, check=True)
+    assert "usage:" in result.stdout
 
 
 def test_stage_resumes_only_matching_files(publisher, monkeypatch, tmp_path):

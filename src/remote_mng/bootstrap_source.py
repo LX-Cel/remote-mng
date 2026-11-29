@@ -17,6 +17,7 @@ import sys
 
 from . import distribution as dist, releases, skill_install, source_updates as source
 from .errors import RemoteError
+from .release_assets import source_wheel_name
 from .runtime import external_environment
 
 _MAX_OUTPUT = 2 * 1024 * 1024
@@ -260,7 +261,7 @@ async def prepare_existing_uv(bound_command, release, work, home, claude_dir):
         version, wheel = release.get("version"), release.get("wheel") or {}
         if (not isinstance(wheel, dict) or not isinstance(version, str) or len(version) > 64 or not _VERSION.fullmatch(version)
                 or release.get("tag") != "v" + version
-                or wheel.get("asset") != f"remote_mng-{version}-py3-none-any.whl"
+                or wheel.get("asset") != source_wheel_name(version)
                 or not isinstance(wheel.get("sha256"), str) or not dist._HASH.fullmatch(wheel["sha256"])):
             _fail("source_wheel_unavailable", "This release needs its exact universal wheel and pinned SHA256 before the uv installation can be updated.")
         releases._identity(release.get("repository"), release.get("tag"), wheel["asset"])

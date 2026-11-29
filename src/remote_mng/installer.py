@@ -16,6 +16,7 @@ from filelock import FileLock, Timeout
 
 from . import distribution as dist, skill_install, updates
 from .errors import RemoteError
+from .release_assets import standalone_archive_name
 
 
 def _context(home, install_dir, claude_dir):
@@ -135,7 +136,7 @@ async def install(archive, sha256, *, home=None, install_dir=None, claude_dir=No
         if tag != "v" + version:
             raise RemoteError("invalid_release_source", "The package version differs from the selected release")
         source = {"repository": repository, "tag": tag,
-                  "asset": f"remote-mng-{version}-{manifest['platform']}.zip", "sha256": sha256.lower()}
+                  "asset": standalone_archive_name(version, manifest["platform"]), "sha256": sha256.lower()}
         release = {**source, "version": version, "platform": manifest["platform"], "prerelease": bool(preview)}
         installed = dist.installation_status(root)
         daemon = await updates._daemon(home)

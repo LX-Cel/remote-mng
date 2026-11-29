@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 from remote_mng.distribution import _extract
+from remote_mng.release_assets import standalone_archive_name
 
 
 def gh(*args):
@@ -16,7 +17,7 @@ def gh(*args):
 
 
 def stage(directory, tag, *, unpack=False):
-    name = f"remote-mng-{tag[1:]}-windows-x86_64.zip"
+    name = standalone_archive_name(tag[1:], "windows-x86_64")
     directory.mkdir()
     gh("release", "download", tag, "--pattern", name, "--pattern", name + ".sha256", "--dir", directory)
     archive = directory / name

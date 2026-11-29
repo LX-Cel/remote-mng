@@ -12,6 +12,7 @@ import sys
 import zipfile
 
 from remote_mng.distribution import MANIFEST
+from remote_mng.release_assets import source_wheel_name, standalone_archive_name, standalone_metadata_name
 from remote_mng.runtime import runtime_manifest
 
 
@@ -19,7 +20,7 @@ def build_wheel(root, output, version):
     """Publish a version-checked wheel for isolated uv tool installations."""
     subprocess.run([sys.executable, "-m", "build", "--wheel", "--outdir", str(output), str(root)],
                    cwd=root, check=True)
-    wheel = output / f"remote_mng-{version}-py3-none-any.whl"
+    wheel = output / source_wheel_name(version)
     if not wheel.is_file():
         raise RuntimeError("Wheel build did not produce the expected universal package")
     with zipfile.ZipFile(wheel) as archive:
@@ -60,7 +61,7 @@ def build(output, *, prerelease=False):
                 "files": files, "build_python": sys.version.split()[0],
                 "runtime_requirements": {"glibc": platform.libc_ver()[1]} if sys.platform == "linux" else {"windows": "10-or-later"}}
     (bundled / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    artifact = output / f"remote-mng-{source['version']}-{source['platform']}.zip"
+    artifact = output / standalone_archive_name(source["version"], source["platform"])
     with zipfile.ZipFile(artifact, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for name in (*files, MANIFEST):
             archive.write(bundled / name, name)
@@ -73,7 +74,7 @@ def build(output, *, prerelease=False):
                         "platform": source["platform"], "contracts": source["contracts"],
                         "asset": artifact.name, "sha256": digest, "bytes": artifact.stat().st_size,
                         "runtime_requirements": manifest["runtime_requirements"]}
-    metadata_path = artifact.with_suffix(".release.json")
+    metadata_path = output / standalone_metadata_name(source["version"], source["platform"])
     metadata_path.write_text(json.dumps(release_metadata, indent=2) + "\n", encoding="utf-8")
     result = {"artifact": str(artifact), "sha256": digest, "bytes": artifact.stat().st_size,
               "platform": source["platform"], "version": source["version"], "frozen_probe": verified,
