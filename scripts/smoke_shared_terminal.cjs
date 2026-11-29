@@ -91,6 +91,12 @@ async function main() {
     await page.waitForFunction(rows =>
       document.querySelector("#session-terminal").dataset.grid === "fit" &&
       document.querySelector(".xterm-rows").children.length > rows, nativeGrid.rows);
+    const fittedEdges = await viewport.evaluate(host => ({
+      rowOverflow: getComputedStyle(host.querySelector(".xterm-rows > div")).overflow,
+      horizontalScroll: host.scrollWidth - host.clientWidth,
+    }));
+    assert.deepEqual(fittedEdges, {rowOverflow: "visible", horizontalScroll: 0},
+      "The fitted terminal must keep the final glyph without outer horizontal overflow");
     const observedGrid = await rmg("session", "get", id);
     assert.equal(observedGrid.cols, nativeGrid.cols, "Viewer fitting must keep the remote columns");
     assert.equal(observedGrid.rows, nativeGrid.rows, "Viewer fitting must keep the remote rows");
