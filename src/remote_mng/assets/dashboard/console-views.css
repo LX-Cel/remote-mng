@@ -223,6 +223,8 @@
 .session-transcript-command-meta, .session-transcript-gap { color: #b8cbe3; font: 12px/1.5 var(--sans, sans-serif); }
 .session-transcript-command-text { display: block; color: #edf5ff; }
 #session-terminal .xterm { height: 100%; }
+/* The bundled xterm paints and scrolls through its separate scrollable element. */
+#session-terminal .xterm > .xterm-viewport { visibility: hidden; }
 #session-terminal:focus-within { outline: 2px solid var(--blue); outline-offset: 2px; }
 #session-terminal-hint { display: flex; align-items: center; gap: 1rem; margin: 4px 0 12px; }
 #session-activity-panel { margin-block: 12px; }

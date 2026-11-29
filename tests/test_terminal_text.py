@@ -6,6 +6,8 @@ import subprocess
 
 import pytest
 
+from remote_mng.session_shell import enable_command, frame_command
+
 
 NODE = shutil.which("node")
 SCRIPT = Path(__file__).parents[1] / "src/remote_mng/assets/dashboard/terminal-text.js"
@@ -42,6 +44,67 @@ for (let split = 0; split <= raw.length; split++) {
 const {element, view} = fixture();
 for (const character of raw.split('')) view.write(character);
 assert.equal(element.textContent, expected);
+""")
+
+
+def test_shared_shell_display_filters_real_bash_wrapped_echo_and_markers_at_each_split():
+    nonce = "a6858f61f576e082093ff4146316c5ae"
+    run_node(r"""
+const nonce = NONCE;
+const probe = PROBE;
+const command = COMMAND;
+const frame = body => '\x1eRMG:' + nonce + ':' + body + '\x1f';
+const pasteOn = '\x1b[?2004h', pasteOff = '\x1b[?2004l';
+const prompt = pasteOn + 'lab@qa:~$ ';
+// GNU Readline inserts CR at a wrap, sometimes repainting the last
+// character. Wrapping can fall inside the wrapper's literals or nonces.
+function wrap(text) {
+  let wrapped = text[0] + '\r' + text[0];
+  for(let at = 1; at < text.length; at++) {
+    wrapped += text[at];
+    if(at % 39 === 0 && at + 1 < text.length) wrapped += '\r' + (at % 2 ? text[at] : '');
+  }
+  return wrapped + '\r\n' + pasteOff + '\r';
+}
+const body = '\x1b[32m结果😀\x1b[0m';
+const raw = 'Welcome\r\n' + prompt +
+  wrap(probe) + frame('READY:himBHs:500:5:bf:8a3b:3:1c:7f') + prompt +
+  wrap(command) + frame('BEGIN') + body +
+  frame('END:0:himBHs:500:5:bf:8a3b:3:1c:7f') + prompt;
+const expected = 'Welcome\r\n' + prompt + pasteOff + '\r\n' + prompt + pasteOff + '\r\n' +
+  body + '\r\n' + prompt;
+for (let split = 0; split <= raw.length; split++) {
+  const projector = context.RmgTerminalText.createShellDisplay();
+  const display = projector.write(raw.slice(0, split)) + projector.write(raw.slice(split), true);
+  assert.equal(display, expected, 'ANSI bytes at page split ' + split);
+  const element = {textContent: ''};
+  const view = context.RmgTerminalText.createView(element, {shellDisplay: true});
+  view.write(raw.slice(0, split)); view.write(raw.slice(split), true);
+  assert.equal(element.textContent, 'Welcome\nlab@qa:~$ \nlab@qa:~$ \n结果😀\nlab@qa:~$ ');
+}
+const live = context.RmgTerminalText.createShellDisplay();
+assert.equal(live.write(prompt + frame('BEGIN'), false, true), prompt + '\r\n');
+assert.equal(live.write('abc', false, true), 'abc', 'business stdout streams while the command runs');
+assert.equal(live.write('\x1b[0m\r\n' + frame('END:0:hi:0:1') + prompt, true, true),
+  '\x1b[0m\r\n' + prompt, 'no extra blank row when stdout already ended with newline');
+assert.equal(live.write('c', true, true), 'c', 'idle human input echoes without waiting for further characters');
+""".replace("NONCE", json.dumps(nonce)).replace("PROBE", json.dumps(enable_command(nonce))).replace(
+        "COMMAND", json.dumps(frame_command("/opt/rmg-lab/native-build/verify.sh", nonce))))
+
+
+def test_unrelated_terminal_text_and_unclosed_display_prefix_are_preserved():
+    run_node(r"""
+const projector = context.RmgTerminalText.createShellDisplay();
+const unrelated = 'RMG: ordinary text\r\n\x1eRMG:' + 'a'.repeat(32) + ':END:0:hi:0:1\x1f';
+const binary = '\x1eRMG:' + 'a'.repeat(32) + ':BEGIN\x1f';
+assert.equal(projector.write(unrelated + binary, true), unrelated + binary);
+assert.equal(projector.write(unrelated, true, true), unrelated);
+const echoPrefix = "command printf '\\036%s%s";
+assert.equal(projector.write('prior ' + echoPrefix.slice(0, 15)), 'prior ');
+assert.equal(projector.write(echoPrefix.slice(15), true), echoPrefix);
+projector.write(echoPrefix.slice(0, 15));
+projector.reset();
+assert.equal(projector.write('new text', true), 'new text');
 """)
 
 

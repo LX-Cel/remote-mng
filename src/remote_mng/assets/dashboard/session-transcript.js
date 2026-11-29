@@ -31,11 +31,12 @@
 
   function create(host, {formatCommand}) {
     let blocks, commands, painted, lastSequence, end, position, floor, storedBytes, trimmed;
-    let view, continuation;
+    let view, continuation, framedSession;
     function reset() {
       blocks = []; commands = []; painted = new Set();
       lastSequence = end = position = floor = storedBytes = 0;
       trimmed = false; view = continuation = null;
+      framedSession = false;
       host.replaceChildren();
     }
     function appendPage(log) {
@@ -68,12 +69,18 @@
       if (!view) {
         const pre = element("pre", "session-transcript-output");
         host.append(pre);
-        view = globalThis.RmgTerminalText.createView(pre, {continuation});
+        view = globalThis.RmgTerminalText.createView(pre, {continuation, shellDisplay: true});
       }
-      view.write(text);
+      view.write(text, false, framedSession);
     }
     function showCommand(item) {
-      if (view) { continuation = view.continuation(); view = null; }
+      if (view) {
+        view.write("", true, framedSession);
+        continuation = view.continuation();
+        // The card already separates the output into a new visual line.
+        continuation.shellDisplay.lineHasText = false;
+        view = null;
+      }
       const card = element("div", "session-transcript-command");
       card.append(element("div", "session-transcript-command-meta", item.meta),
         element("code", "session-transcript-command-text", item.text));
@@ -107,9 +114,10 @@
       }
       while (m < marks.length) showCommand(marks[m++]);
     }
-    function update(log, events = []) {
+    function update(log, events = [], finished = false, framed = false) {
       const follow = host.scrollHeight - host.scrollTop - host.clientHeight < 80;
       const oldTop = host.scrollTop, previousEnd = end;
+      framedSession = framed;
       appendPage(log);
       let added = false, rebuild = false;
       for (const event of events) {
@@ -126,7 +134,10 @@
         commands.splice(0, commands.length - Math.floor(COMMAND_LIMIT * 0.8));
         trimmed = rebuild = true;
       }
-      if (previousEnd === end && !added) return;
+      if (previousEnd === end && !added) {
+        if (finished) view?.write("", true, framedSession);
+        return;
+      }
       paint(rebuild);
       // Evict in batches. Checkpoints keep OSC/CSI payloads inert even when
       // the beginning of their control sequence has just been evicted.
@@ -138,6 +149,7 @@
         commands = commands.filter(item => item.cursor >= floor);
         trimmed = true; paint(true);
       }
+      if (finished) view?.write("", true, framedSession);
       host.scrollTop = follow ? host.scrollHeight : oldTop;
     }
     reset();

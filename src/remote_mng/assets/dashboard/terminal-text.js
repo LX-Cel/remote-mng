@@ -8,6 +8,133 @@
   const MAX_PARAMETER_CHARS = 256;
   const MAX_MOVEMENT = 10000;
   const MAX_RETAINED_ROWS = 10000;
+  const FRAME_START = "\x1eRMG:";
+  const ECHO_START = "command printf '\\036%s%s";
+  const STTY = '"$(command stty -g 2>/dev/null)"';
+  const MAX_FRAME = 1024;
+  // A framed input is at most 3500 bytes before line wrapping.
+  const MAX_ECHO = 8192;
+  const FRAME = /^\x1eRMG:([a-f0-9]{32}):(BEGIN|READY:[A-Za-z]*:[^\x1e\x1f\r\n]*|END:[0-9]{1,3}:[A-Za-z]*:[^\x1e\x1f\r\n]*)\x1f$/;
+
+  function wrappedLength(text, start, expected, backwards = false) {
+    // Bash readline can repeat the last character after a bare CR at a wrap.
+    // Keep both matches when that character is also the next expected one.
+    const step = backwards ? -1 : 1;
+    let positions = new Set([start]), partial = false;
+    for (let index = backwards ? expected.length - 1 : 0;
+      index >= 0 && index < expected.length; index += step) {
+      const character = expected[index];
+      const matched = new Set();
+      for (const at of positions) {
+        if (text[at] === character) matched.add(at + step);
+        if (backwards) {
+          if (text[at] === "\r" && text[at - 1] === character) matched.add(at - 2);
+          if (text[at] === character && text[at - 1] === "\r" && text[at - 2] === character) matched.add(at - 3);
+        } else if (at === text.length) {
+          partial = true;
+        } else if (index && text[at] === "\r") {
+          if (text[at + 1] === character) matched.add(at + 2);
+          const repeated = text[at + 1] === expected[index - 1];
+          if (repeated && text[at + 2] === character) matched.add(at + 3);
+          partial ||= at + 1 === text.length || repeated && at + 2 === text.length;
+        }
+      }
+      if (!matched.size) return partial ? null : 0;
+      positions = matched;
+    }
+    return backwards ? start - Math.min(...positions) : Math.max(...positions) - start;
+  }
+
+  function readFrame(text, start) {
+    const prefix = text.slice(start, start + FRAME_START.length);
+    if (prefix !== FRAME_START) return {length: FRAME_START.startsWith(prefix) ? null : 0};
+    const candidate = text.slice(start, start + MAX_FRAME);
+    const end = candidate.slice(1).search(/[\x1e\x1f\r\n]/) + 1;
+    if (end === 0) return {length: candidate.length < MAX_FRAME ? null : 0};
+    const match = FRAME.exec(candidate.slice(0, end + 1));
+    return match ? {length: end + 1, nonce: match[1], kind: match[2].split(":")[0]} : {length: 0};
+  }
+
+  function echoControls(text, frame) {
+    // Verify the generated echo against the nonce in the binary frame. The
+    // same command-looking text in ordinary output is left alone.
+    const end = /(?:\r?\n> )?\r?\n(\x1b\[\?2004l)?\r?$/.exec(text);
+    if (!end) return null;
+    const controls = end[1] || "";
+    const wire = text.slice(0, end.index);
+    const prefix = "'RMG:" + frame.nonce + ":'";
+    if (frame.kind === "READY") {
+      const ready = ECHO_START + ":%s:%s\\037' " + prefix + " 'READY' \"$-\" " + STTY;
+      return wrappedLength(wire, 0, ready) === wire.length ? controls : null;
+    }
+    if (frame.kind !== "BEGIN") return null;
+    const variable = "_rmg_rc_" + frame.nonce;
+    const begin = ECHO_START + "\\037' " + prefix + " 'BEGIN'; eval ";
+    const close = "; " + variable + "=$?; " + ECHO_START + ":%s:%s:%s\\037' " + prefix +
+      " 'END' \"$" + variable + "\" \"$-\" " + STTY + "; unset " + variable;
+    const first = wrappedLength(wire, 0, begin);
+    const last = wrappedLength(wire, wire.length - 1, close, true);
+    return first && last && wire.length > first + last ? controls : null;
+  }
+
+  function createShellDisplay(checkpoint = {}) {
+    let pending = checkpoint.pending || "";
+    let activeNonce = checkpoint.activeNonce || null;
+    // Reuse the plain-text VT parser for one thing: whether a visible line
+    // needs a break before the next prompt. Forward the original ANSI bytes.
+    const cursor = createView({textContent: ""}, {maxChars: 2, continuation: checkpoint.cursor,
+      initialText: checkpoint.lineHasText ? "x" : ""});
+    function write(raw, final = false, framedSession = false) {
+      const text = pending + String(raw ?? "");
+      const starts = /[c\x1e]/g;
+      const display = [];
+      let from = 0;
+      pending = "";
+      function emit(value) {
+        if (!value) return;
+        display.push(value); cursor.write(value);
+      }
+      function lineBreak() { if (cursor.lineHasText()) emit("\r\n"); }
+      for (let candidate; (candidate = starts.exec(text));) {
+        const start = candidate.index;
+        let frameAt = start, echo = null;
+        if (candidate[0] === "c") {
+          const prefix = wrappedLength(text, start, ECHO_START);
+          if (prefix === 0) continue;
+          if (prefix === null) {
+            if (final || activeNonce) continue;
+            emit(text.slice(from, start)); pending = text.slice(start); from = text.length; break;
+          }
+          frameAt = text.indexOf("\x1e", start + prefix);
+          if (frameAt < 0) {
+            if (final || activeNonce || text.length - start >= MAX_ECHO) continue;
+            emit(text.slice(from, start)); pending = text.slice(start); from = text.length; break;
+          }
+          if (frameAt - start >= MAX_ECHO) continue;
+        } else if (!activeNonce && !framedSession) continue;
+        const frame = readFrame(text, frameAt);
+        if (frame.length === null && !final) {
+          emit(text.slice(from, start)); pending = text.slice(start); from = text.length; break;
+        }
+        if (!frame.length) continue;
+        if (frame.kind === "END" && activeNonce !== frame.nonce) continue;
+        if (frameAt !== start) {
+          echo = echoControls(text.slice(start, frameAt), frame);
+          if (echo === null) continue;
+        }
+        emit(text.slice(from, start));
+        if (echo !== null) emit(echo);
+        if (echo !== null || frame.kind === "BEGIN" || frame.kind === "END") lineBreak();
+        activeNonce = frame.kind === "BEGIN" ? frame.nonce : null;
+        from = starts.lastIndex = frameAt + frame.length;
+      }
+      emit(text.slice(from));
+      return display.join("");
+    }
+    function reset() { pending = ""; activeNonce = null; cursor.reset(); }
+    function continuation() { return {pending, activeNonce, cursor: cursor.continuation(), lineHasText: cursor.lineHasText()}; }
+    return Object.freeze({write, reset, continuation});
+  }
 
   function createView(element, options = {}) {
     const requested = Number(options.maxChars ?? DEFAULT_LIMIT);
@@ -16,6 +143,7 @@
     const maxRows = Math.min(MAX_RETAINED_ROWS, maxChars + 1);
     let lines, first, row, column, saved, units;
     let state, parameters, stringKind, pendingHigh;
+    const shellDisplay = options.shellDisplay ? createShellDisplay(options.continuation?.shellDisplay) : null;
 
     function line() { return {cells: [], first: 0, units: 0}; }
     function length(item) { return item.cells.length - item.first; }
@@ -195,8 +323,8 @@
     function render() {
       element.textContent = lines.slice(first).map(item => item.cells.slice(item.first).join("")).join("\n");
     }
-    function write(raw) {
-      let text = pendingHigh + String(raw ?? ""); pendingHigh = "";
+    function write(raw, final = false, framedSession = false) {
+      let text = pendingHigh + (shellDisplay ? shellDisplay.write(raw, final, framedSession) : String(raw ?? "")); pendingHigh = "";
       // A JavaScript log page may split a UTF-16 surrogate pair as well as ANSI.
       if (text.length && /[\uD800-\uDBFF]/.test(text.at(-1))) { pendingHigh = text.at(-1); text = text.slice(0, -1); }
       for (const character of text) consume(character);
@@ -204,10 +332,10 @@
     }
     function reset(initialText = "") {
       lines = [line()]; first = row = column = units = 0; saved = null;
-      parserReset(); write(initialText);
+      parserReset(); shellDisplay?.reset(); write(initialText);
     }
     function breakStream(message) {
-      parserReset(); saved = null;
+      parserReset(); shellDisplay?.reset(); saved = null;
       row = lines.length - 1; column = length(lines[row]);
       if (column) newline();
       // The marker is local text, not part of the remote control stream.
@@ -217,12 +345,16 @@
       }
       newline(); render();
     }
-    reset();
+    // Initialise parser state without resetting a supplied display checkpoint.
+    lines = [line()]; first = row = column = units = 0; saved = null;
+    parserReset();
+    write(options.initialText);
     // A command marker can change the display element halfway through an OSC
     // or CSI. Continue consuming the same wire stream on an empty set of rows.
     if (options.continuation) ({state, parameters, stringKind, pendingHigh} = options.continuation);
-    function continuation() { return {state, parameters, stringKind, pendingHigh}; }
-    return Object.freeze({write, reset, breakStream, continuation});
+    function continuation() { return {state, parameters, stringKind, pendingHigh, shellDisplay: shellDisplay?.continuation()}; }
+    function lineHasText() { return length(lines[row]) > 0; }
+    return Object.freeze({write, reset, breakStream, continuation, lineHasText});
   }
-  globalThis.RmgTerminalText = Object.freeze({createView});
+  globalThis.RmgTerminalText = Object.freeze({createView, createShellDisplay});
 })();

@@ -2730,6 +2730,7 @@
     return "仅观察";
   }
   const sessionTranscript = window.rmgSessionTranscript?.create($("session-transcript"), {formatCommand: agentCommand});
+  const sharedShellDisplay = globalThis.RmgTerminalText?.createShellDisplay?.();
   let observedAgentCommand = false;
   const directTerminal = window.rmgDirectTerminal?.({field: $, api: sessionApi, identifier, confirm: confirmAction,
     stateChanged: renderSession,
@@ -2928,6 +2929,7 @@
       activeSession = id; sessionRecord = null; sessionOffset = 0; eventOffset = 0;
       sessionBusy = false; heartbeat = null; loadedPrepareRequest = null;
       observedAgentCommand = false; sessionTranscript?.reset();
+      sharedShellDisplay?.reset();
       deviceActivities?.hideSession();
       directTerminal?.reset(id, pendingInputs.has(id)); $("session-live-activity").replaceChildren();
       $("session-agent-command").textContent = "暂无命令记录"; $("session-agent-command-meta").textContent = "";
@@ -3069,14 +3071,21 @@
       const output = $("session-output"); const nearEnd = output.scrollHeight - output.scrollTop - output.clientHeight < 80;
       const display = terminalDisplay();
       const gap = log.gap || (typeof log.offset === "number" && log.offset > sessionOffset);
-      if (gap) display.breakStream(`[日志已轮转，可用输出从 ${log.offset ?? "较新位置"} 开始。]`);
-      if (log.data) display.write(log.data);
+      if (gap) {
+        display.breakStream(`[日志已轮转，可用输出从 ${log.offset ?? "较新位置"} 开始。]`);
+        sharedShellDisplay?.reset();
+      }
+      const framePending = ["checking", "busy"].includes(record.shell?.state) || Boolean(record.shell?.active_operation);
+      const flushDisplay = log.eof && (record.state !== "open" || !framePending);
+      const framedSession = record.shell?.protocol === "posix-framed-v1";
+      const displayed = sharedShellDisplay?.write(log.data, flushDisplay, framedSession) ?? log.data;
+      if (displayed) display.write(displayed);
       sessionOffset = log.next_offset ?? sessionOffset;
       const events = page.events || [];
       appendSessionEvents(events); eventOffset = page.next_event ?? eventOffset;
-      sessionTranscript?.update(log, events); directTerminal?.render();
+      sessionTranscript?.update(log, events, flushDisplay, framedSession); directTerminal?.render();
       if (nearEnd) output.scrollTop = output.scrollHeight;
-      await directTerminal?.write(log.data, gap);
+      await directTerminal?.write(displayed, gap);
       if (!current()) return;
       if (prepareRevision === prepareViewRevision && !pendingPreparation(id)) {
         const rid = record.last_prepare_request_id;

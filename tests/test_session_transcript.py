@@ -99,6 +99,20 @@ def test_echo_is_kept_and_hidden_events_never_create_a_command():
     """)
 
 
+def test_framed_history_keeps_raw_byte_cursors_and_output_before_command_card():
+    scenario(r"""
+      const before='编译c', nonce='a'.repeat(32);
+      const frame=body=>'\x1eRMG:'+nonce+':'+body+'\x1f';
+      const first=frame('BEGIN')+'结果c', last=frame('END:0:hi:0:1')+'lab@qa:~$ ';
+      view.update(log(0,before),[cmd(1,len(before),'printf result')],false,true);
+      assert.deepEqual(parts(),[before,['已发送','printf result']]);
+      view.update(log(len(before),first),[],false,true);
+      assert.equal(parts().at(-1),'结果c');
+      view.update(log(len(before+first),last),[],true,true);
+      assert.equal(parts().at(-1),'结果c\nlab@qa:~$ ');
+    """)
+
+
 def test_retention_is_bounded_and_preserves_parser_continuation_after_pruning():
     scenario(r"""
       const first='very old\n\x1b]52;c;';

@@ -58,6 +58,22 @@ async function main() {
     const options = page.locator("#session-options > summary");
     const latest = page.locator("#session-agent-command");
     await screen.getByText("READY", {exact: false}).waitFor();
+    await viewport.scrollIntoViewIfNeeded();
+    const terminalSurface = await viewport.evaluate(host => {
+      const root = host.querySelector(".xterm");
+      const scroller = root.querySelector(".xterm-scrollable-element");
+      const bounds = scroller.getBoundingClientRect();
+      const bottom = root.getBoundingClientRect().bottom;
+      const gap = bottom - bounds.bottom;
+      return {
+        gap,
+        matchingBackground: getComputedStyle(host).backgroundColor === getComputedStyle(scroller).backgroundColor,
+        clearBelowScreen: document.elementFromPoint(bounds.left + 1, bounds.bottom + gap / 2) === root,
+      };
+    });
+    assert.ok(terminalSurface.gap > 0, "The Agent's PTY should remain shorter than this browser viewport");
+    assert.ok(terminalSurface.matchingBackground && terminalSurface.clearBelowScreen,
+      "The terminal background should fill the area below the PTY without an extra scrollable layer");
     assert.equal(await traceMode.isVisible(), false);
     assert.equal(await keyboard.evaluate(field => document.activeElement === field), false);
     await rmg("session", "step", id, "agent-before", "--request-id", "before-handoff",
@@ -114,6 +130,11 @@ async function main() {
     await screen.getByText("HISTORY-KEY", {exact: false}).waitFor();
     await page.keyboard.press("Control+c");
     await screen.getByText("INTERRUPTED", {exact: false}).waitFor();
+    await page.keyboard.type("c");
+    await screen.getByText("c", {exact: true}).waitFor();
+    await page.keyboard.type("-live");
+    await page.keyboard.press("Enter");
+    await screen.getByText("RESULT c-live", {exact: false}).waitFor();
 
     await page.keyboard.type("human-");
     await keyboard.evaluate(async input => {
