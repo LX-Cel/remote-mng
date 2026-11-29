@@ -12,6 +12,7 @@ from . import __version__
 from .errors import RemoteError
 from .update_receipts import write_receipt
 from .update_ownership import process_stamp
+from .workflows import WORKFLOW_ACTIONS, WorkflowAccess
 
 
 READ_METHODS = frozenset({
@@ -19,8 +20,8 @@ READ_METHODS = frozenset({
     "session.observe", "session.step.observe", "session.exec.get", "session.prepare.get", "operation.list", "operation.get",
     "session.shared.get",
     "operation.logs", "operation.request.get", "test.get", "test.list", "test.logs",
-    "workflow.list", "workflow.get", "workflow.runs", "workflow.status", "workflow.request-get",
-})
+}) | frozenset(f"workflow.{action}" for action, spec in WORKFLOW_ACTIONS.items()
+               if spec.access is WorkflowAccess.READ_DURING_UPDATE)
 GRACE_SECONDS = 3
 CLEANUP_SECONDS = 8
 

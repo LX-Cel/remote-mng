@@ -85,6 +85,9 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
             assert directory["workflows"][0]["devices"] == []
             assert directory["workflows"][0]["latest_run"] == {"id": rid, "state": "succeeded"}
             assert "latest_run" not in (await command("list"))["workflows"][0]
+            async with http.get(f"{origin}/ui/api/overview") as resp:
+                snapshot = await resp.json()
+            assert {item["action"] for item in snapshot["result"]["audit"]} == {"workflow.bind", "workflow.run"}
 
             # A second workflow is authored via CLI, started via MCP and resumed
             # in the console. Repeating a lost selection from the CLI must be read-only.
@@ -174,5 +177,41 @@ async def test_changing_project_never_adopts_a_replaced_device(tmp_path):
             assert rejected.value.code == "target_binding_changed"
         updated = await call("workflow.bind", {**args, "expected_target_generations": {"device": current}})
         assert updated["binding_generations"]["device"] == current and updated["revision"] > bound["revision"]
+    finally:
+        await manager.close()
+
+
+async def test_workflow_mcp_annotations_distinguish_reads_from_mutations(tmp_path):
+    server = mcp_server.create_server(tmp_path)
+    tools = {tool.name: tool.annotations for tool in await server.list_tools() if tool.name.startswith("workflow_")}
+    assert {name for name, hints in tools.items() if hints.read_only_hint} == {
+        "workflow_list", "workflow_get", "workflow_export", "workflow_import_preview", "workflow_preflight",
+        "workflow_request_get", "workflow_runs", "workflow_status",
+    }
+    assert {name for name, hints in tools.items() if hints.destructive_hint} == {
+        "workflow_save", "workflow_bind", "workflow_import", "workflow_run", "workflow_approve",
+        "workflow_select_file", "workflow_resolve_conflict", "workflow_retry", "workflow_stop",
+    }
+
+
+async def test_workflow_maintenance_only_allows_library_and_receipt_reads(tmp_path):
+    manager = Manager(tmp_path)
+    try:
+        manager.maintenance = True
+        assert (await manager.dispatch("workflow.list"))["total"] == 0
+        assert (await manager.dispatch("workflow.runs"))["total"] == 0
+        for action, params, code in (
+            ("get", {"id": "missing"}, "workflow_not_found"),
+            ("status", {"run_id": "missing"}, "workflow_run_not_found"),
+            ("request-get", {"id": "missing", "request_id": "original"}, "workflow_run_not_found"),
+        ):
+            with pytest.raises(RemoteError) as rejected:
+                await manager.dispatch(f"workflow.{action}", params)
+            assert rejected.value.code == code
+        for action in ("export", "import-preview", "preflight", "save", "bind", "import", "run", "approve",
+                       "select-file", "resolve-conflict", "retry", "stop"):
+            with pytest.raises(RemoteError) as rejected:
+                await manager.dispatch(f"workflow.{action}")
+            assert rejected.value.code == "update_in_progress"
     finally:
         await manager.close()

@@ -2,29 +2,48 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
+from enum import Enum
 
 from .errors import RemoteError
 
 
-# Required and optional names form the same public contract at all three entry points.
-FIELDS = {
-    "list": ((), ("offset", "limit", "summary", "query")),
-    "get": (("id",), ()),
-    "save": (("definition",), ("id", "revision", "request_id")),
-    "bind": (("id", "bindings", "revision"), ("request_id", "expected_target_generations")),
-    "export": (("id", "revision"), ("scripts", "workspace_role")),
-    "import-preview": (("content_b64",), ()),
-    "import": (("content_b64", "sha256", "request_id"), ()),
-    "run": (("id", "revision", "request_id"), ()),
-    "preflight": (("id", "revision"), ()),
-    "request-get": (("id", "request_id"), ()),
-    "runs": ((), ("id", "limit", "offset")),
-    "status": (("run_id",), ()),
-    "approve": (("run_id", "step_id"), ()),
-    "select-file": (("run_id", "step_id", "path", "expected_request_id"), ()),
-    "resolve-conflict": (("run_id", "step_id", "expected_request_id", "conflict_id", "decision"), ()),
-    "retry": (("run_id", "step_id", "expected_request_id"), ()),
-    "stop": (("run_id",), ()),
+class WorkflowAccess(Enum):
+    MUTATION = "mutation"
+    READ = "read"
+    READ_DURING_UPDATE = "read_during_update"
+
+
+@dataclass(frozen=True)
+class WorkflowAction:
+    required: tuple[str, ...] = ()
+    optional: tuple[str, ...] = ()
+    access: WorkflowAccess = WorkflowAccess.MUTATION
+
+    @property
+    def read_only(self):
+        return self.access is not WorkflowAccess.MUTATION
+
+
+# During update maintenance, only listing and receipt reads remain available.
+WORKFLOW_ACTIONS = {
+    "list": WorkflowAction(optional=("offset", "limit", "summary", "query"), access=WorkflowAccess.READ_DURING_UPDATE),
+    "get": WorkflowAction(("id",), access=WorkflowAccess.READ_DURING_UPDATE),
+    "save": WorkflowAction(("definition",), ("id", "revision", "request_id")),
+    "bind": WorkflowAction(("id", "bindings", "revision"), ("request_id", "expected_target_generations")),
+    "export": WorkflowAction(("id", "revision"), ("scripts", "workspace_role"), WorkflowAccess.READ),
+    "import-preview": WorkflowAction(("content_b64",), access=WorkflowAccess.READ),
+    "import": WorkflowAction(("content_b64", "sha256", "request_id")),
+    "run": WorkflowAction(("id", "revision", "request_id")),
+    "preflight": WorkflowAction(("id", "revision"), access=WorkflowAccess.READ),
+    "request-get": WorkflowAction(("id", "request_id"), access=WorkflowAccess.READ_DURING_UPDATE),
+    "runs": WorkflowAction(optional=("id", "limit", "offset"), access=WorkflowAccess.READ_DURING_UPDATE),
+    "status": WorkflowAction(("run_id",), access=WorkflowAccess.READ_DURING_UPDATE),
+    "approve": WorkflowAction(("run_id", "step_id")),
+    "select-file": WorkflowAction(("run_id", "step_id", "path", "expected_request_id")),
+    "resolve-conflict": WorkflowAction(("run_id", "step_id", "expected_request_id", "conflict_id", "decision")),
+    "retry": WorkflowAction(("run_id", "step_id", "expected_request_id")),
+    "stop": WorkflowAction(("run_id",)),
 }
 
 
@@ -48,10 +67,10 @@ class Workflows:
         await self.runner.close()
 
     async def call(self, action, params):
-        if action not in FIELDS:
+        spec = WORKFLOW_ACTIONS.get(action)
+        if spec is None:
             raise RemoteError("unknown_method", "Unknown workflow action")
-        required, optional = FIELDS[action]
-        if set(required) - params.keys() or params.keys() - set(required + optional):
+        if set(spec.required) - params.keys() or params.keys() - set(spec.required + spec.optional):
             raise RemoteError("invalid_params", "工作流参数不完整或包含未知字段。", {"action": action})
         for field in ("id", "run_id", "step_id", "request_id", "expected_request_id", "conflict_id"):
             if field in params and (not isinstance(params[field], str) or not 1 <= len(params[field]) <= 160):

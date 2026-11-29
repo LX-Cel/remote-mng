@@ -714,15 +714,15 @@ def install_console_api(app, manager):
         return response(value)
 
     async def workflow(request):
-        from .workflows import FIELDS
+        from .workflows import WORKFLOW_ACTIONS
         action = request.match_info["action"]
-        if action not in FIELDS:
+        spec = WORKFLOW_ACTIONS.get(action)
+        if spec is None:
             raise web.HTTPNotFound()
-        required, optional = FIELDS[action]
         limit = 2 * 1024 * 1024 if action in {"import", "import-preview", "save"} else 262144
-        params = await _body(request, set(required + optional), limit=limit)
+        params = await _body(request, set(spec.required + spec.optional), limit=limit)
         method = "workflow." + action
-        if action in {"list", "get", "runs", "status", "request-get", "import-preview", "export", "preflight"}:
+        if spec.read_only:
             value = await manager.dispatch(method, params)
         else:
             value = await perform(method, request, params, lambda: manager.dispatch(method, params))
