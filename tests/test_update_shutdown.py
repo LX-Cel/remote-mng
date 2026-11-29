@@ -67,7 +67,10 @@ async def test_update_ends_agent_and_developer_sessions_once_and_preserves_logs(
 @pytest.mark.parametrize("acknowledged", [True, False])
 async def test_update_cancels_tests_once_and_keeps_missing_ack_unknown(lab, monkeypatch, acknowledged):
     manager, terminals = lab
-    monkeypatch.setattr("remote_mng.update_shutdown.GRACE_SECONDS", 0.3)
+    if not acknowledged:
+        # Only the absent reply needs an accelerated timer. Exercise the
+        # real grace period when the simulator has sent an acknowledgement.
+        monkeypatch.setattr("remote_mng.update_shutdown.GRACE_SECONDS", 0.3)
     active = manager.testing.submit("board", "smoke", {"outcome": "SILENT"}, "active")
     await wait_phase(manager, active["id"], "observing")
     queued = manager.testing.submit("board", "smoke", {}, "queued")
