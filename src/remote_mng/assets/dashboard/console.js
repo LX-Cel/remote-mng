@@ -13,7 +13,7 @@
     return item;
   };
   const headings = {overview: "概览", devices: "设备", files: "文件", tasks: "任务",
-    testing: "测试", sessions: "共享终端", operations: "常用操作", settings: "设置"};
+    testing: "测试", sessions: "共享终端", operations: "工作流", settings: "设置"};
   const actionButton = (label, callback, className = "quiet") => {
     const item = node("button", label, className);
     item.type = "button";
@@ -143,7 +143,7 @@
   const deviceOptionFields = ["device-term-type", "device-cols", "device-rows", "device-transfer-timeout", "device-known-hosts", "device-ssh-config-mode", "device-ssh-config-files", "device-passphrase-mode", "device-route", "device-proxy-host", "device-proxy-port", "device-proxy-auth", "device-proxy-user", "device-proxy-password", "device-transfer-mode", "device-helper-log", "device-helper-free", ...["jump", "transfer"].flatMap((prefix) => endpointFields.map((field) => `device-${prefix}-${field}`))];
   watchDraft("设备配置", "devices", ["device-name", "device-group", "device-protocol", "device-host", "device-port", "device-username", "device-auth", "device-password", "device-remember-password", "device-transfer-remember-password", "device-keys", "device-credential", "device-passphrase", "device-encoding", "device-timeout", "device-shell", "device-helper", "device-transfer-host", "device-transfer-user", "device-transfer-port", "device-transfer-ref", "telnet-login-mode", "telnet-user-prompt", "telnet-password-prompt", ...deviceOptionFields], "device-editor-panel");
   watchDraft("前台模板", "sessions", ["profile-name", "profile-label", "profile-enter", "profile-prompt", "profile-exit", "profile-exit-prompt", "profile-timeout"], "profile-form");
-  watchDraft("常用操作", "operations", ["template-name", "template-kind", "template-description", "template-command", "template-cwd", "template-timeout"], "template-form");
+  watchDraft("快捷命令", "operations", ["template-name", "template-kind", "template-description", "template-command", "template-cwd", "template-timeout"], "template-form");
   const settingsDraft = globalThis.RmgSettingsDraft.create({
     field: $, latest: () => readAdmin(), active: dashboard.hasToken,
     visible: () => currentView === "settings" && !document.hidden,
@@ -537,11 +537,11 @@
       summary.append(node("p", "设备：" + (preview.name || "当前所选设备")), node("p", "将保存你已独立核对的服务器身份。"), node("pre", params.fingerprint));
       if (params.replace) summary.append(node("p", "本次会替换该端点原来保存的服务器身份。", "advice"));
     } else if (action === "template.run") {
-      summary.append(node("p", "设备：" + params.target), node("p", "常用操作：" + params.name));
+      summary.append(node("p", "设备：" + params.target), node("p", "快捷命令：" + params.name));
       const template = admin?.operation_templates?.find((item) => item.name === params.name);
       if (template) summary.append(node("pre", template.config.command));
     } else if (action === "template.delete") {
-      summary.append(node("p", `将从常用操作移除“${params.name}”。已有任务和运行记录会保留。`));
+      summary.append(node("p", `将移除快捷命令“${params.name}”。已有任务和运行记录会保留。`));
     } else {
       const changes = preview.diff || [];
       summary.append(node("p", changes.length ? `共 ${changes.length} 项配置变更` : "配置内容未变化。"));
@@ -564,7 +564,7 @@
     else if (view === "tasks") { $("task-search").value = target; $("task-search").dispatchEvent?.(new CustomEvent("input", {bubbles: true})); $("task-search").focus(); }
   }
   function configFieldLabel(field) {
-    const groups = {targets: "设备", profiles: "前台模板", operation_templates: "常用操作", settings: "本地设置", testing: "测试配置"};
+    const groups = {targets: "设备", profiles: "前台模板", operation_templates: "快捷命令", settings: "本地设置", testing: "测试配置"};
     const fields = {local_log_max_bytes: "本地日志上限", default_timeout: "默认超时", host: "设备地址", port: "端口", protocol: "连接协议", username: "用户名", encoding: "终端编码", connect_timeout: "连接超时", shell: "终端类型", helper_dir: "后台任务组件目录", client_keys: "私钥文件", password_ref: "密码引用", password_env: "密码环境变量", passphrase_ref: "私钥口令引用", transfer: "文件传输", jump: "跳板连接", proxy: "代理连接", login_steps: "登录步骤", login_flow: "登录流程", name: "显示名称", enter: "进入命令", prompt: "就绪提示符", exit: "退出命令", exit_prompt: "退出提示符", timeout: "超时", kind: "任务类型", description: "说明", command: "执行命令", cwd: "工作目录"};
     const parts = String(field || "配置").split(".");
     if (!groups[parts[0]]) return String(field || "配置");
@@ -594,6 +594,11 @@
       if (generation !== changeGeneration || pendingChange !== change || !dashboard.hasToken()) return;
       committed = true;
       closeChange();
+      if (change.action === "template.run") {
+        if (change.isCurrent()) change.onApplied?.(result);
+        await dashboard.refreshOverview();
+        return;
+      }
       const completionGeneration = changeGeneration;
       const refreshed = await refreshAdmin(); await dashboard.refreshOverview();
       if (completionGeneration !== changeGeneration || !change.isCurrent()) return;
@@ -2499,6 +2504,23 @@
     finally { submit.disabled = false; }
   });
 
+  const toggleShortcuts = $("toggle-shortcut-commands");
+  toggleShortcuts.addEventListener("click", () => {
+    const panel = $("single-command-panel");
+    panel.hidden = !panel.hidden;
+    toggleShortcuts.setAttribute("aria-expanded", String(!panel.hidden));
+    if (!panel.hidden) $("add-template").focus();
+  });
+  function showShortcutReceipt(name, target, result) {
+    const taskId = result.task?.id || result.task_id || result.id;
+    message("template-feedback", `已向 ${target} 提交“${name}”`);
+    if (!taskId) return;
+    $("template-feedback").append(actionButton("查看任务", async () => {
+      const navigation = navigationGeneration + 1;
+      if (!await navigate("tasks") || currentView !== "tasks" || navigation !== navigationGeneration) return;
+      await dashboard.selectTask?.(taskId);
+    }));
+  }
   function renderTemplates() {
     const list = $("template-list"), targets = (admin.targets || []).map((item) => item.name);
     const signature = stringify([admin.operation_templates, targets]);
@@ -2508,7 +2530,7 @@
     list.replaceChildren();
     const names = new Set((admin.operation_templates || []).map((item) => item.name));
     for (const name of templateTargets.keys()) if (!names.has(name)) templateTargets.delete(name);
-    if (!admin.operation_templates?.length) list.append(node("p", "保存常用诊断或测试命令后，可以选择设备、核对计划并执行。", "empty"));
+    if (!admin.operation_templates?.length) list.append(node("p", "暂无快捷命令", "empty"));
     for (const item of admin.operation_templates || []) {
       const card = node("article", null, "target-card");
       card.append(node("h3", item.name), node("p", item.config.description || (item.config.kind === "job" ? "持久作业" : "短命令"), "small"), node("pre", item.config.command));
@@ -2525,14 +2547,10 @@
       target.value = selected || "";
       target.hidden = !devices.length || (devices.length === 1 && target.value === devices[0].name);
       const run = actionButton("预览并运行", async () => {
-        if (!(admin.targets || []).some((device) => device.name === target.value)) throw new Error("所选设备不可用，请重新选择执行设备。");
-        await previewChange("template.run", {name: item.name, target: target.value, expected_revision: admin.revision, request_id: identifier()}, "运行常用操作 " + item.name, async (result) => {
-          const navigation = navigationGeneration + 1;
-          if (!await navigate("tasks") || currentView !== "tasks" || navigation !== navigationGeneration) return;
-          const taskId = result.task?.id || result.task_id || result.id;
-          if (taskId && dashboard.selectTask && await dashboard.selectTask(taskId) === false) return;
-          if (currentView === "tasks" && navigation === navigationGeneration && dashboard.hasToken()) dashboard.notice("操作已提交，进度和结果见任务列表。", "success");
-        }, "执行命令");
+        const selectedTarget = target.value;
+        if (!(admin.targets || []).some((device) => device.name === selectedTarget)) throw new Error("所选设备不可用，请重新选择执行设备。");
+        await previewChange("template.run", {name: item.name, target: selectedTarget, expected_revision: admin.revision, request_id: identifier()},
+          "运行快捷命令 " + item.name, (result) => showShortcutReceipt(item.name, selectedTarget, result), "执行命令");
       });
       run.disabled = !targets.includes(target.value);
       target.addEventListener("change", () => { interactionGeneration += 1; templateTargets.set(item.name, target.value); run.disabled = !(admin.targets || []).some((device) => device.name === target.value); });
@@ -2547,14 +2565,14 @@
       }));
       actions.append(edit);
       const manage = node("details", null, "template-manage");
-      manage.append(node("summary", "管理命令"), actionButton("删除命令", () => previewChange("template.delete", {name: item.name, expected_revision: admin.revision}, "删除常用操作 " + item.name, null, "删除此命令"), "danger"));
+      manage.append(node("summary", "管理命令"), actionButton("删除命令", () => previewChange("template.delete", {name: item.name, expected_revision: admin.revision}, "删除快捷命令 " + item.name, null, "删除此命令"), "danger"));
       card.append(actions, manage); list.append(card);
       if (focusedTarget === item.name && currentView === "operations") (target.hidden ? run : target).focus({preventScroll: true});
     }
   }
   async function editTemplate(item = null) {
     interactionGeneration += 1;
-    if (!await discardDraft("常用操作")) return;
+    if (!await discardDraft("快捷命令")) return;
     templateEditEpoch += 1;
     editingTemplate = item?.name || null; templateRevision = admin?.revision;
     const config = item?.config || {};
@@ -2565,7 +2583,7 @@
     $("template-timeout").disabled = isJob; $("template-timeout-field").hidden = isJob;
     for (const key of ["description", "command", "cwd", "timeout"]) $("template-" + key).value = config[key] ?? "";
     $("template-form").hidden = false; message("template-error"); message("template-feedback"); $("template-form").scrollIntoView({block: "nearest"});
-    rememberDraft("常用操作"); $(editingTemplate ? "template-command" : "template-name").focus();
+    rememberDraft("快捷命令"); $(editingTemplate ? "template-command" : "template-name").focus();
   }
   $("add-template").addEventListener("click", () => editTemplate());
   $("template-kind").addEventListener("change", () => {
@@ -2573,13 +2591,13 @@
     $("template-timeout").disabled = isJob; $("template-timeout-field").hidden = isJob;
   });
   $("close-template").addEventListener("click", async () => {
-    if (!await discardDraft("常用操作")) return;
+    if (!await discardDraft("快捷命令")) return;
     templateEditEpoch += 1; $("template-form").hidden = true;
     $("add-template").focus({preventScroll: true});
   });
   $("template-form").addEventListener("submit", async (event) => {
     event.preventDefault(); const submit = event.submitter; if (submit.disabled) return;
-    const epoch = templateEditEpoch, draft = drafts.get("常用操作"), submitted = draftValue(draft);
+    const epoch = templateEditEpoch, draft = drafts.get("快捷命令"), submitted = draftValue(draft);
     submit.disabled = true; submit.setAttribute("aria-busy", "true");
     message("template-error", "正在保存命令…");
     try {
@@ -2595,7 +2613,7 @@
         draft.baseline = submitted;
         message("template-error");
         if (draftValue(draft) === submitted) {
-          rememberDraft("常用操作"); $("template-form").hidden = true;
+          rememberDraft("快捷命令"); $("template-form").hidden = true;
           if (currentView === "operations") $("add-template").focus({preventScroll: true});
         } else if ($("template-name").value.trim() === params.name) {
           editingTemplate = params.name; $("template-name").disabled = true;

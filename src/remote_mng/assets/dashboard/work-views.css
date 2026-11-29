@@ -126,13 +126,6 @@
 .work-archive > .check-label { margin: 12px 0; }
 .work-archive > .testing-inline-form { margin-top: 12px; }
 
-[data-page="operations"]:not(:has(#single-command-panel[hidden])) {
-  display: grid;
-  grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
-  align-items: start;
-  gap: 16px;
-}
-[data-page="operations"]:has(#template-form:not([hidden])) { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); }
 [data-page="operations"] .wf-library { border-top: 1px solid var(--edge); }
 [data-page="operations"] .wf-row { min-height: 64px; padding-block: 12px; gap: 12px; align-items: flex-start; }
 [data-page="operations"] .wf-row > div { min-width: 0; }
@@ -164,7 +157,6 @@
 [data-page="operations"] .wf-editor, [data-page="operations"] .wf-bind-form { max-width: 840px; }
 
 @media (max-width: 920px) {
-  [data-page="operations"]:not(:has(#single-command-panel[hidden])),
   .work-split { grid-template-columns: minmax(0, 1fr); }
   .work-list { border-inline-end: 0; border-bottom: 1px solid var(--edge); }
   .work-list :is(#tasks, #test-runs) { max-height: min(44dvh, 332px); }

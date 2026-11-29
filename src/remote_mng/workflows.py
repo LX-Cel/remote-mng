@@ -8,7 +8,7 @@ from .errors import RemoteError
 
 # Required and optional names form the same public contract at all three entry points.
 FIELDS = {
-    "list": ((), ("offset", "limit")),
+    "list": ((), ("offset", "limit", "summary", "query")),
     "get": (("id",), ()),
     "save": (("definition",), ("id", "revision", "request_id")),
     "bind": (("id", "bindings", "revision"), ("request_id", "expected_target_generations")),

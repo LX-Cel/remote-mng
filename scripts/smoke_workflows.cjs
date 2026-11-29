@@ -47,11 +47,19 @@ async function main() {
       await panel.screenshot({path:path.join(directory,name+".png")});
     }
   };
+  async function createFlow() {
+    await button("新建工作流").click();
+    await button("手动创建").click();
+  }
+  async function refreshDirectory() {
+    await page.locator("#refresh-workspace").click();
+  }
   async function download() {
     const [file] = await Promise.all([page.waitForEvent("download"),button("下载工作流文件").click()]);
     return {name:file.suggestedFilename(), buffer:await fs.readFile(await file.path())};
   }
   async function importPreview(file) {
+    await button("新建工作流").click();
     await button("导入工作流").click();
     await page.locator("#wf-import-file").setInputFiles({...file,mimeType:"application/octet-stream"});
     await button("导入为副本").waitFor();
@@ -59,38 +67,34 @@ async function main() {
 
   stage = "从空库新建顺序工作流";
   await page.locator('[data-view="operations"]').click();
-  await button("让 Agent 创建").waitFor();
+  await button("新建工作流").waitFor();
   await capture("01-library");
-  await button("新建工作流").click();
+  await createFlow();
   await panel.getByLabel("工作流名称").fill("核对交付清单");
   assert.equal(await panel.locator("[data-wf-row]").count(),0);
-  await panel.getByText("更多操作",{exact:true}).click();
   await button("添加人工确认").click();
   await panel.getByLabel("用途").fill("确认交付文件后保存本次记录。");
   for (const [kind,name,explanation] of [["confirm","核对目录","确认已经查看本次交付目录。"],["report","生成检查记录","已核对交付清单"]]) {
-    if (kind === "report") {
-      await panel.getByLabel("添加的步骤类型").selectOption(kind);
-      await button("＋ 添加一步").click();
-    }
+    if (kind === "report") await button("汇总结果").click();
     await panel.getByLabel("这一步做什么").fill(name);
     await panel.getByLabel("说明",{exact:true}).fill(explanation);
   }
   await capture("02-editor");
   await button("保存工作流").click();
-  await button("运行工作流").waitFor();
+  await button("核对并运行").waitFor();
 
   stage = "CLI 与人共享同一运行记录";
   const original = (await cli("list")).workflows[0];
   const agentRun = await cli("run",original.id,"--revision",String(original.revision),"--request-id","browser-shared-agent-run");
-  await button("查看运行记录").click();
+  await button("运行记录").click();
   await button("查看").click();
   await panel.getByText("确认已经查看本次交付目录。",{exact:true}).waitFor();
   await capture("03-shared-run");
   await button("确认并继续").click();
   await panel.locator(".wf-run > p").filter({hasText:"已完成"}).waitFor();
   assert.equal((await cli("status",agentRun.id)).state,"succeeded");
-  await button("← 返回记录").click();
-  await button("← 返回流程").click();
+  await button("运行记录").click();
+  await button("步骤").click();
 
   stage = "丢失运行回执后重载，仅查询原请求";
   let runRequests=0, lostId;
@@ -101,7 +105,8 @@ async function main() {
     lostId=(await response.json()).result.id;
     await route.abort("failed");
   });
-  await button("运行工作流").click();
+  await button("核对并运行").click();
+  await button("确认并运行").click();
   await button("查询本次提交").waitFor();
   await page.reload();
   await panel.locator("[data-wf-use]").first().click();
@@ -116,7 +121,7 @@ async function main() {
   await assert.rejects(cli("status",lostId), error =>
     error.code === 1 && JSON.parse(error.stdout).state === "stopped");
   await page.unroute("**/ui/api/workflows/run");
-  await button("← 返回记录").click();
+  await button("运行记录").click();
 
   stage = "延迟的旧运行结果不能盖住新选择";
   let release, intercepted;
@@ -129,7 +134,7 @@ async function main() {
   });
   await panel.locator("article").filter({hasText:lostId}).getByRole("button").click();
   await ready;
-  await button("← 返回记录").click();
+  await button("运行记录").click();
   await panel.locator("article").filter({hasText:agentRun.id}).getByRole("button").click();
   await panel.locator(".wf-run > p").filter({hasText:agentRun.id}).waitFor();
   const delivered=page.waitForResponse(r=>r.url().endsWith("/workflows/status")&&r.request().postDataJSON().run_id===lostId);
@@ -137,9 +142,9 @@ async function main() {
   await page.evaluate(()=>new Promise(requestAnimationFrame));
   assert((await panel.locator(".wf-run > p").textContent()).includes(agentRun.id));
   await page.unroute("**/ui/api/workflows/status");
-  await button("← 返回记录").click();
-  await button("← 返回流程").click();
-  await button("← 返回工作流").click();
+  await button("运行记录").click();
+  await button("步骤").click();
+  await refreshDirectory();
 
   stage = "导入模板和导出实际文件";
   const paths=["scripts/check.sh","scripts/site.sh"];
@@ -149,7 +154,7 @@ async function main() {
   await fs.writeFile(path.join(sender,paths[0]),script);
   await fs.writeFile(path.join(sender,paths[1]),"# sender site\n");
   await fs.writeFile(path.join(receiver,paths[1]),"# receiver site\n");
-  await button("新建工作流").click();
+  await createFlow();
   await panel.getByLabel("工作流名称").fill("发布准备");
   await button("运行命令").click();
   assert(await panel.getByLabel("命令",{exact:true}).evaluate(el=>el === document.activeElement));
@@ -167,7 +172,7 @@ async function main() {
   await capture("02-checklist");
   await page.setViewportSize({width:1240,height:920});
   await button("保存工作流").click();
-  await button("运行工作流").waitFor();
+  await button("核对并运行").waitFor();
   assert(await panel.getByLabel("项目目录",{exact:true}).isHidden());
   const creator=(await cli("list")).workflows.find(r=>r.name==="发布准备");
   const authored=await cli("get",creator.id);
@@ -180,17 +185,17 @@ async function main() {
   assert.equal(authored.definition.steps[2].command_mode,"checked");
   assert.equal(authored.definition.steps[2].cwd,"/tmp");
   assert.deepEqual(authored.definition.steps.map(s=>s.needs),[[],[authored.definition.steps[0].id],[authored.definition.steps[1].id]]);
-  await button("运行工作流").click();
+  await button("核对并运行").click();
   await panel.getByLabel("项目目录").fill(sender);
   await button("仅保存绑定").click();
   await page.locator("#workflow-notice").filter({hasText:"已保存运行位置"}).waitFor();
   assert.deepEqual((await cli("get",creator.id)).bindings,{workspace:sender});
   await button("导出分享").click();
-  await page.locator("#wf-export-mode").selectOption("bundle");
+  await page.locator('#wf-export-mode input[value="bundle"]').click();
   assert((await download()).name.endsWith(".rmg-flow.zip"));
   assert.equal((await cli("runs","--id",creator.id)).total,0);
-  await button("← 返回流程").click();
-  await button("← 返回工作流").click();
+  await button("步骤").click();
+  await refreshDirectory();
   // Native Node exit status and project-relative files work with both supported local shells.
   await fs.writeFile(path.join(receiver,"scripts","probe.cjs"), [
     "const fs=require('node:fs'), label=process.argv[2];",
@@ -208,22 +213,22 @@ async function main() {
   assert.equal((await api("list")).total,2);
   assert((await panel.innerText()).includes(paths[1]));
   await button("导入为副本").click();
-  await button("运行工作流").waitFor();
+  await button("核对并运行").waitFor();
   assert(await panel.getByLabel("项目目录").isHidden());
   assert(await panel.getByLabel("目标设备").isHidden());
   await button("导出分享").click();
   const definitionOnly=await download();
   assert(definitionOnly.name.endsWith(".rmg-flow.json"));
   assert.deepEqual(JSON.parse(definitionOnly.buffer),template);
-  await page.locator("#wf-export-mode").selectOption("bundle");
+  await page.locator('#wf-export-mode input[value="bundle"]').click();
   await panel.getByLabel(paths[1]).uncheck();
   await panel.getByLabel("读取脚本的项目目录").fill(sender);
   await capture("04-export-selected");
   const bundle=await download();
   assert(bundle.name.endsWith(".rmg-flow.zip"));
   assert.equal(bundle.buffer.subarray(0,2).toString(),"PK");
-  await button("← 返回流程").click();
-  await button("← 返回工作流").click();
+  await button("步骤").click();
+  await refreshDirectory();
 
   stage = "接收方预览脚本、按自己的设备和目录运行";
   await importPreview(bundle);
@@ -236,7 +241,7 @@ async function main() {
   await button("导入为副本").click();
   await panel.getByRole("heading",{name:"现场检查（副本）",exact:true}).waitFor();
   assert.equal((await api("runs")).total,before.total);
-  await button("运行工作流").click();
+  await button("核对并运行").click();
   assert.equal(await panel.getByLabel("项目目录").inputValue(),"");
   await panel.getByLabel("项目目录").fill(receiver);
   stage="导入工作流后添加首台设备，返回同一绑定表单";
@@ -251,7 +256,7 @@ async function main() {
   await page.locator("#device-list").getByRole("heading",{name:"workflow-loopback",exact:true}).waitFor();
   await page.locator('[data-view="operations"]').click();
   assert.equal(await panel.getByLabel("项目目录").inputValue(),receiver);
-  await panel.getByLabel("目标设备").selectOption("workflow-loopback");
+  await panel.getByRole("group",{name:"目标设备"}).locator('input[value="workflow-loopback"]').click();
   await capture("06-bind-and-use");
   await button("仅保存绑定").click();
   await page.locator("#workflow-notice").filter({hasText:"已保存运行位置"}).waitFor();
@@ -259,7 +264,8 @@ async function main() {
   const saved=(await cli("get",imported.id));
   assert.deepEqual(saved.bindings,{project:receiver,device:"workflow-loopback"});
   assert.equal((await cli("runs","--id",imported.id)).total,0);
-  await button("运行工作流").click();
+  await button("核对并运行").click();
+  await button("确认并运行").click();
   await button("确认并继续").waitFor();
   const accepted=(await cli("runs","--id",imported.id)).runs[0];
   const receipt=await cli("status",accepted.id);
@@ -295,10 +301,11 @@ async function main() {
   const resumed=await cli("status",receipt.id);
   assert.equal(retryCalls,1);
   assert.equal(resumed.steps.find(s=>s.id==="probe").attempts.length,1);
+  await panel.locator('[data-wf-select-step="probe"]').click();
   await panel.getByText("之前的执行记录（1）",{exact:true}).waitFor();
   stage = "改目录不会悄悄绑定同名的新设备";
-  await button("← 返回记录").click();
-  await button("← 返回流程").click();
+  await button("运行记录").click();
+  await button("步骤").click();
   await button("更改运行位置").click();
   await panel.getByLabel("项目目录").waitFor();
   await command("target","add","workflow-loopback","--host","127.0.0.2","--protocol","telnet","--port","9");
@@ -310,8 +317,8 @@ async function main() {
   await button("重新读取设备列表").click();
   await page.waitForFunction(()=>document.querySelector('[data-wf-role="device"]')?.value==="");
   assert.equal(await panel.getByLabel("项目目录").inputValue(),sender);
-  await panel.getByLabel("目标设备").selectOption("workflow-loopback");
-  assert((await panel.getByLabel("目标设备").locator("option:checked").innerText()).includes("127.0.0.2"));
+  await panel.getByRole("group",{name:"目标设备"}).locator('input[value="workflow-loopback"]').click();
+  assert((await panel.getByRole("group",{name:"目标设备"}).locator("label:has(input:checked)").innerText()).includes("127.0.0.2"));
   await button("重新绑定当前选择").click();
   await page.locator("#action-confirm").click();
   await page.locator("#workflow-notice").filter({hasText:"已重新绑定"}).waitFor();
@@ -325,13 +332,13 @@ async function main() {
       destination:"/tmp/site.sh",needs:[],when:"success"}]};
   const two=await api("save",{definition:multi,request_id:"two-projects"});
   let edited=await api("bind",{id:two.id,revision:two.revision,bindings:{b:receiver}});
-  await button("← 返回工作流").click();
+  await refreshDirectory();
   await panel.locator('[data-wf-use="'+two.id+'"]').click();
   await button("导出分享").click();
-  await page.locator("#wf-export-mode").selectOption("bundle");
-  assert(await panel.getByLabel("第一个项目",{exact:true}).isHidden());
+  await page.locator('#wf-export-mode input[value="bundle"]').click();
+  assert(await panel.getByRole("textbox",{name:"第一个项目",exact:true}).isHidden());
   assert(await panel.getByLabel("其余脚本来自哪个项目").isHidden());
-  assert.equal(await panel.getByLabel("上传来源项目",{exact:true}).inputValue(),receiver);
+  assert.equal(await panel.getByRole("textbox",{name:"上传来源项目",exact:true}).inputValue(),receiver);
   assert((await panel.innerText()).includes(sharedPath+"（上传来源项目）"));
   const actualBundle=await download();
   const inspected=await api("import-preview",{content_b64:actualBundle.buffer.toString("base64")});
@@ -342,27 +349,28 @@ async function main() {
   multi.steps.push({...multi.steps[0],id:"upload_a",workspace:"a",when:"settled",needs:[]});
   edited=await api("save",{id:two.id,revision:edited.revision,definition:multi,request_id:"two-projects-conflict"});
   edited=await api("bind",{id:two.id,revision:edited.revision,bindings:{a:sender,b:receiver}});
-  await button("← 返回流程").click();
+  await button("步骤").click();
   await button("导出分享").click();
-  await page.locator("#wf-export-mode").selectOption("bundle");
+  await page.locator('#wf-export-mode input[value="bundle"]').click();
   await panel.getByText("多个项目使用同一路径：",{exact:false}).waitFor();
   assert(await button("下载工作流文件").isDisabled());
   assert.equal((await cli("get",two.id)).revision,edited.revision);
-  await page.locator("#wf-export-mode").selectOption("flow");
+  await page.locator('#wf-export-mode input[value="flow"]').click();
   assert.deepEqual(JSON.parse((await download()).buffer),multi);
   stage = "复杂定义在完整编辑器中保留多项目与独立运行条件";
-  await button("← 返回流程").click();
+  await button("步骤").click();
   await button("编辑步骤").click();
   await panel.locator("form.wf-editor").waitFor();
   await panel.getByLabel("工作流名称").fill("现场双项目");
   await button("保存工作流").click();
-  await button("运行工作流").waitFor();
+  await button("核对并运行").waitFor();
   const preserved=await cli("get",two.id);
   assert.deepEqual(preserved.definition,{...multi,name:"现场双项目"});
   assert.deepEqual(preserved.bindings,edited.bindings);
 
   stage = "Agent 制作、命名和修改后由人接手同一份定义";
-  await button("← 返回工作流").click();
+  await refreshDirectory();
+  await button("新建工作流").click();
   await button("让 Agent 创建").click();
   const goal="把项目检查保存成工作流";
   await panel.getByRole("textbox").fill(goal);
@@ -392,14 +400,14 @@ async function main() {
   const revised=await agent("save","--file",authoredFile,"--id",made.id,"--revision",String(made.revision),
     "--request-id","agent-modify-project-check");
   assert.equal(made.id,revised.id);
-  await button("← 返回工作流").click();
+  await refreshDirectory();
   await panel.locator('[data-wf-use="'+made.id+'"]').click();
   await button("编辑步骤").click();
   await panel.locator('[data-wf-step="inspect"]').click();
   assert.equal(await panel.getByLabel("命令",{exact:true}).inputValue(),fromAgent.steps[0].action);
   await panel.getByLabel("命令",{exact:true}).fill("echo reviewed-by-user");
   await button("保存工作流").click();
-  await button("运行工作流").waitFor();
+  await button("核对并运行").waitFor();
   const reviewed=await agent("get",made.id);
   assert.equal(reviewed.revision,revised.revision+1);
   assert.deepEqual(reviewed.definition,{...fromAgent,steps:[{...fromAgent.steps[0],action:"echo reviewed-by-user"}]});
@@ -419,8 +427,9 @@ async function main() {
   await page.locator("#action-confirm").click();
   await panel.getByText(updatedDescription.description,{exact:true}).waitFor();
   stage = "首次绑定后双方共用一次运行";
-  await button("运行工作流").click();
+  await button("核对并运行").click();
   await panel.getByLabel("项目目录").fill(sender);
+  await panel.locator(".wf-bind-form").getByRole("button",{name:"核对本次运行",exact:true}).click();
   await button("确认并运行").click();
   await panel.locator(".wf-run > p").filter({hasText:"已完成"}).waitFor();
   const sharedRuns=await agent("runs","--id",made.id);
@@ -430,22 +439,22 @@ async function main() {
   assert.match(shared.steps[0].output,/reviewed-by-user/);
   assert((await panel.innerText()).includes(shared.id));
   stage = "在清单选择两台不同设备，绑定随定义保存，修改目标时清除旧命令";
-  await button("← 返回记录").click();
-  await button("← 返回流程").click();
-  await button("← 返回工作流").click();
+  await button("运行记录").click();
+  await button("步骤").click();
+  await refreshDirectory();
   for (const [name,host] of [["place-build","127.0.0.1"],["place-test","127.0.0.2"]]) {
     await command("target","add",name,"--host",host,"--protocol","ssh","--port","9");
   }
-  await button("新建工作流").click();
+  await createFlow();
   await panel.getByLabel("工作流名称").fill("双设备交付");
   await button("运行命令").click();
-  const where=panel.getByLabel("在哪里运行",{exact:true});
+  const where=panel.getByRole("group",{name:"在哪里运行",exact:true});
   const action=panel.getByLabel("命令",{exact:true});
-  await where.selectOption("device:place-build");
+  await where.locator('input[value="device:place-build"]').click();
   await panel.getByLabel("工作目录",{exact:true}).fill("/project");
   await action.fill("echo preparing\n./build.sh");
   await button("传文件").click();
-  await panel.getByLabel("传到哪里").selectOption("device:place-test");
+  await panel.getByRole("group",{name:"传到哪里",exact:true}).locator('input[value="device:place-test"]').click();
   await panel.getByLabel("接收目录").fill("/tmp");
   await panel.getByLabel("源文件",{exact:true}).fill("/opt/ctp-*.tar.gz");
   await button("保存工作流").click();
@@ -453,26 +462,36 @@ async function main() {
   await wrongSource.waitFor();
   assert(await wrongSource.evaluate(node=>node===document.activeElement));
   assert(!(await api("list")).workflows.some(w=>w.name==="双设备交付"));
-  await panel.locator("[data-wf-file-source]").selectOption("{{steps.step_1.output}}");
+  await panel.locator('[data-wf-file-source] input[value="{{steps.step_1.output}}"]').click();
   const inlinePattern=panel.locator('[data-wf-inline-produces="step_1"]');
   assert.equal(await inlinePattern.inputValue(),"/opt/ctp-*.tar.gz");
   const overwrite=panel.getByLabel("每次运行都允许覆盖同名文件");
+  await panel.getByText("传输选项",{exact:true}).click();
   await overwrite.check();
   await panel.getByLabel("接收目录").fill("/tmp/incoming");
   assert.equal(await overwrite.isChecked(),false);
   await overwrite.check();
   await button("运行命令").click();
-  assert((await where.locator("option:checked").innerText()).includes("place-test"));
+  assert((await where.locator(".wf-choice:has(:checked)").innerText()).includes("place-test"));
   await action.fill("tar -xf ");
-  await panel.getByLabel("插入文件参数").selectOption("{{steps.step_2.output}}");
+  await panel.getByRole("group",{name:"插入文件参数"}).getByRole("button",{name:/插入第 2 步收到的文件/}).click();
   assert.equal(await action.inputValue(),"tar -xf {{steps.step_2.output}}");
-  assert.equal(await panel.getByLabel("插入文件参数").locator("option").count(),2);
+  assert.equal(await panel.getByRole("group",{name:"插入文件参数"}).getByRole("button").count(),1);
   await button("运行命令").click();
   await panel.getByLabel("工作目录",{exact:true}).fill("/tmp/ctp");
   await action.fill("./load.sh");
   await button("保存工作流").click();
-  await button("运行工作流").waitFor();
+  await button("核对并运行").waitFor();
   const deployed=(await api("list")).workflows.find(w=>w.name==="双设备交付");
+  const search = panel.getByRole("searchbox",{name:"搜索工作流或设备"});
+  await search.fill("place-test");
+  await panel.locator('[data-wf-use="'+deployed.id+'"]').waitFor();
+  await panel.locator("[data-wf-use]").last().waitFor();
+  await page.waitForFunction(id=>{
+    const rows=[...document.querySelectorAll("[data-wf-use]")];
+    return rows.length===1 && rows[0].dataset.wfUse===id && rows[0].getAttribute("aria-pressed")==="true";
+  },deployed.id);
+  await search.clear();
   const savedPlaces=await cli("get",deployed.id);
   const [build,copy,unpack,load]=savedPlaces.definition.steps;
   assert.deepEqual(savedPlaces.bindings,{[build.role]:"place-build",[copy.role]:"place-test"});
@@ -481,7 +500,7 @@ async function main() {
   assert.equal(build.produces,"/opt/ctp-*.tar.gz");
   assert.equal(copy.overwrite,true);
   assert.deepEqual(savedPlaces.definition.roles.map(r=>r.kind),["device","device"]);
-  await button("运行工作流").click();
+  await button("核对并运行").click();
   await panel.locator(".wf-run-preview").getByText("./build.sh",{exact:false}).waitFor();
   const reviewedSteps=await panel.locator(".wf-run-preview").innerText();
   assert(reviewedSteps.includes("echo preparing") && reviewedSteps.includes("/tmp/incoming") && reviewedSteps.includes("允许覆盖同名文件"));
@@ -489,15 +508,15 @@ async function main() {
   await button("取消运行").click();
   await button("编辑步骤").click();
   await panel.locator('form.wf-checklist [data-wf-step="'+load.id+'"]').click();
-  await where.selectOption(build.role);
+  await where.getByRole("radio",{name:/place-build/}).click();
   await page.locator("#action-confirm").click();
   assert.equal(await action.inputValue(),"");
   assert.equal(await panel.getByLabel("工作目录",{exact:true}).inputValue(),"");
   await button("取消").click();
   await page.locator("#action-confirm").click();
-  await button("运行工作流").waitFor();
+  await button("核对并运行").waitFor();
   assert.deepEqual((await cli("get",deployed.id)).definition,savedPlaces.definition);
-  await button("← 返回工作流").click();
+  await refreshDirectory();
 
   stage = "在预览核对传输位置，多文件中选择一个，丢回执时查询原运行";
   await fs.writeFile(path.join(sender,"make-packs.cjs"),[
@@ -514,16 +533,17 @@ async function main() {
   await api("bind",{id:pick.id,revision:pick.revision,bindings:{p:sender,q:receiver}});
   await button("新建工作流").click();
   await button("取消").click();
+  await refreshDirectory();
   await panel.locator('[data-wf-use="'+pick.id+'"]').click();
-  await button("运行工作流").click();
+  await button("核对并运行").click();
   const preview=panel.locator(".wf-run-preview");
   await preview.getByRole("heading",{name:"核对本次运行"}).waitFor();
   for (const dir of [sender,receiver])assert((await preview.innerText()).includes(dir));
   assert.equal((await api("runs",{id:pick.id})).total,0);
   await button("确认并运行").click();
-  const files=panel.getByLabel("本次生成了多个文件");
+  const files=panel.getByRole("group",{name:"本次生成了多个文件"});
   await files.waitFor();
-  const choices=await files.locator("option").evaluateAll(options=>options.map(o=>o.value).filter(Boolean));
+  const choices=await files.getByRole("radio").evaluateAll(options=>options.map(o=>o.value).filter(Boolean));
   assert.deepEqual(choices.map(p=>path.basename(p)).sort(),["one-alpha.tgz","one-beta.tgz"]);
   const chosen=choices.find(v=>path.basename(v)==="one-beta.tgz");
   const pendingRun=(await api("runs",{id:pick.id})).runs[0];
@@ -536,9 +556,10 @@ async function main() {
     assert((await route.fetch()).ok());
     await route.abort("failed");
   });
-  await files.selectOption(chosen);
+  await files.getByRole("radio",{name:chosen,exact:true}).click();
   await button("使用所选文件并继续").click();
   await panel.locator(".wf-run > p").filter({hasText:"已完成"}).waitFor();
+  await panel.locator('[data-wf-select-step="send"]').click();
   await panel.getByText("收到文件："+path.join(receiver,"one-beta.tgz"),{exact:true}).waitFor();
   assert.equal(fileCalls,1);
   assert.equal(await fs.readFile(path.join(sender,"build-count"),"utf8"),"1");
@@ -548,19 +569,19 @@ async function main() {
   stage = "旧版产物未修改时保留，改成绝对路径模式时升级";
   const legacy={...fromAgent,name:"旧版编译",steps:[{...fromAgent.steps[0],artifact:"out/app.tgz"}]};
   const prior=await api("save",{definition:legacy,request_id:"old-workflow-output"});
-  await button("← 返回记录").click();
-  await button("← 返回流程").click();
-  await button("← 返回工作流").click();
+  await button("运行记录").click();
+  await button("步骤").click();
+  await refreshDirectory();
   await panel.locator('[data-wf-use="'+prior.id+'"]').click();
   await button("编辑步骤").click();
   await button("保存工作流").click();
-  await button("运行工作流").waitFor();
+  await button("核对并运行").waitFor();
   assert.deepEqual((await cli("get",prior.id)).definition,legacy);
   await button("编辑步骤").click();
   await panel.locator('[data-wf-step="inspect"]').click();
   await panel.getByLabel("本步生成的文件（可选）").fill("/opt/app-*.tgz");
   await button("保存工作流").click();
-  await button("运行工作流").waitFor();
+  await button("核对并运行").waitFor();
   const converted=(await cli("get",prior.id)).definition;
   assert.equal(converted.version,2);
   assert.equal(converted.steps[0].produces,"/opt/app-*.tgz");

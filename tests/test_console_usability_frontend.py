@@ -1652,7 +1652,7 @@ customApi=(path,method,params)=>{
  $('import-file').files=[{name:'selected.json',size:20,text:async()=>JSON.stringify({settings:{default_timeout:60}})}];
  await $('import-file').fire('change');const summary=textTree($('change-summary'));
  assert(summary.includes('本地设置 / 默认超时 · 更新'));assert(summary.includes('前台模板 / ti / 进入命令'));
- assert(summary.includes('常用操作 / check / 执行命令'));assert(summary.includes('vendor.value'));
+ assert(summary.includes('快捷命令 / check / 执行命令'));assert(summary.includes('vendor.value'));
  assert($('change-preview').textContent.includes('settings.default_timeout'));
  await $('change-apply').click();assert(textTree($('config-result')).includes('配置已导入'));assert(!textTree($('config-result')).includes('配置已导出'));
  await $('list-backups').click();await findText($('backup-list'),'button','预览恢复').click();await $('change-apply').click();
@@ -1773,6 +1773,30 @@ customApi=(path,method,params)=>path==='admin/template.run'?{revision:configStat
  await run.click();assert.equal(calls.filter(call=>call.path==='admin/template.run').length,0);
  target.value='sim-ssh';await target.fire('change');assert.equal(run.disabled,false);await run.click();
  assert.deepEqual(calls.filter(call=>call.path==='admin/template.run').map(call=>call.params.target),['sim-ssh']);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_shortcut_run_shows_inline_receipt_and_opens_task_on_request():
+    run_node(r"""
+configState.targets=[{name:'sim-ssh',config:{protocol:'ssh',host:'fixture.test'}}];
+configState.operation_templates=[{name:'inspect',config:{kind:'exec',command:'echo RECEIPT'}}];
+const selectedTasks=[];
+dashboard.selectTask=async id=>{selectedTasks.push(id);return true;};
+customApi=(path,method,params)=>path==='admin/template.run'?
+ (params.dry_run?{revision:configState.revision,diff:[]}:{task_id:'original-task',state:'submitted'}):undefined;
+(async()=>{load();await flush();await document.emit('rmg:navigate','operations');await flush();
+ const panel=$('single-command-panel'),toggle=$('toggle-shortcut-commands');panel.hidden=true;
+ assert.equal($('page-heading').textContent,'工作流');await toggle.click();assert.equal(panel.hidden,false);
+ assert.equal(toggle.getAttribute('aria-expanded'),'true');assert.equal(document.activeElement,$('add-template'));
+ await findText($('template-list'),'button','预览并运行').click();
+ await $('change-apply').click();
+ const writes=calls.filter(call=>call.path==='admin/template.run'&&!call.params.dry_run);
+ assert.equal(writes.length,1);assert.equal(writes[0].params.target,'sim-ssh');
+ assert.equal($('page-heading').textContent,'工作流');assert.deepEqual(selectedTasks,[]);
+ assert(textTree($('template-feedback')).includes('已向 sim-ssh 提交“inspect”'));
+ await findText($('template-feedback'),'button','查看任务').click();
+ assert.equal($('page-heading').textContent,'任务');assert.deepEqual(selectedTasks,['original-task']);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 

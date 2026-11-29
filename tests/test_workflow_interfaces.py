@@ -31,7 +31,7 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
             while not await client.healthy(client.info()):
                 assert manager.returncode is None
                 await asyncio.sleep(0.05)
-        doc = {"format": "remote-mng.workflow", "version": 1, "name": "Handoff", "description": "",
+        doc = {"format": "remote-mng.workflow", "version": 1, "name": "Händoff", "description": "",
                "roles": [{"key": "value", "label": "项目", "kind": "workspace"}], "requires": [], "steps": [
                    {"id": "review", "kind": "confirm", "label": "核对结果", "role": "", "action": "",
                     "needs": [], "when": "success"},
@@ -80,6 +80,11 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
             assert finished["state"] == "succeeded" and finished["steps"][1]["output"] == "shared-receipt"
             assert len(finished["steps"][2]["attempts"]) == 1
             assert (await console("runs", {"id": flow["id"]}))["total"] == 1
+            directory = await console("list", {"summary": True, "query": "HÄND"})
+            assert directory["total"] == 1
+            assert directory["workflows"][0]["devices"] == []
+            assert directory["workflows"][0]["latest_run"] == {"id": rid, "state": "succeeded"}
+            assert "latest_run" not in (await command("list"))["workflows"][0]
 
             # A second workflow is authored via CLI, started via MCP and resumed
             # in the console. Repeating a lost selection from the CLI must be read-only.

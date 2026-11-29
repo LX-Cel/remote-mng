@@ -22,6 +22,10 @@ async function main() {
   page.on("pageerror", e => errors.push(e.name));
   const panel = page.locator("#workflow-space");
   const button = name => panel.getByRole("button", {name, exact:true});
+  const tab = name => panel.getByRole("tab", {name, exact:true}).or(button(name));
+  const stepButton = id => panel.locator('[data-wf-select-step="' + id + '"]');
+  const directory = panel.locator(".wf-directory");
+  const runStatus = label => panel.locator(".wf-run > p").filter({hasText:label});
   const call = (action, body) => page.evaluate(({action, body}) =>
     window.rmgDashboard.api("workflows/" + action, "POST", body), {action, body});
 
@@ -29,11 +33,20 @@ async function main() {
     await page.goto(url.href);
     await page.locator('[data-view="operations"]').click();
     await panel.locator('[data-wf-use="' + id + '"]').click();
+    await directory.evaluate(node => {window.workflowFixtureDirectory = node;});
+  }
+  async function sameWorkArea(id) {
+    assert(await directory.evaluate(node => node === window.workflowFixtureDirectory),
+      "Workflow actions must keep the mounted directory");
+    assert(await page.locator('[data-page="operations"]').isVisible());
+    assert.equal(await panel.locator('[data-wf-use="' + id + '"]').count(), 1);
   }
   async function launch(id) {
     await openFlow(id);
-    await button("运行工作流").click();
+    await button("核对并运行").click();
+    await sameWorkArea(id);
     await button("确认并运行").click();
+    await sameWorkArea(id);
   }
   async function save(name, roles, steps, bindings, version=2) {
     const definition = {format:"remote-mng.workflow", version, name, roles, steps, requires:[], description:""};
@@ -101,7 +114,7 @@ async function main() {
 
   stage = "重开原记录，覆盖一次，丢回执后查回原运行";
   await openFlow(deploy.id);
-  await button("查看运行记录").click();
+  await tab("运行记录").click();
   const waitingHistory=panel.locator("article").filter({hasText:original.id});
   await waitingHistory.getByText(/等待选择是否覆盖.*receiver.*\/drop\/ctp.tgz/).waitFor();
   await waitingHistory.getByRole("button",{name:"处理同名文件"}).click();
@@ -118,10 +131,12 @@ async function main() {
   const unpack = panel.locator('[data-wf-diagnostic="unpack"]');
   await unpack.waitFor();
   assert.equal(await panel.locator("[data-wf-decision]").count(), 0);
-  await panel.getByText("已按本次选择覆盖接收端文件。",{exact:true}).waitFor();
+  await stepButton("send").click();
+  await panel.getByText(/已按本次选择覆盖接收端文件。/).waitFor();
   assert.equal(decisions,1);
   await page.unroute("**/ui/api/workflows/resolve-conflict");
   assert.equal(await fs.readFile(received,"utf8"),"build-1");
+  await stepButton("unpack").click();
   assert((await unpack.innerText()).includes("archive header is invalid"));
   if (process.env.RMG_WORKFLOW_SCREENSHOTS) {
     await fs.mkdir(process.env.RMG_WORKFLOW_SCREENSHOTS,{recursive:true});
@@ -132,10 +147,11 @@ async function main() {
 
   stage = "从失败处编辑命令，新修订不能套用旧重试";
   await panel.locator('[data-wf-edit-step="unpack"]').click();
+  await sameWorkArea(deploy.id);
   await panel.getByRole("textbox", {name:"命令", exact:true}).fill("unpack-fixed");
   await button("保存工作流").click();
-  await button("运行工作流").waitFor();
-  await button("查看运行记录").click();
+  await button("核对并运行").waitFor();
+  await tab("运行记录").click();
   await button("查看").click();
   await panel.locator("[data-wf-restart]").waitFor();
   assert.equal(await panel.locator("[data-wf-retry]").count(), 0);
@@ -149,7 +165,7 @@ async function main() {
   await button("确认并运行").click();
   await conflict.waitFor();
   await button("仅覆盖这一次并继续").click();
-  await panel.locator(".wf-run > p").filter({hasText:"已完成"}).waitFor();
+  await runStatus("已完成").waitFor();
   assert.equal((await latest(deploy.id)).state, "succeeded");
 
   stage = "目标已写入但 SFTP 回执丢失，只核对原请求";
@@ -178,8 +194,9 @@ async function main() {
   await launch(deploy.id);
   await conflict.waitFor();
   await button("保留现有文件并停止").click();
-  await panel.locator(".wf-run > p").filter({hasText:"已停止"}).waitFor();
+  await runStatus("已停止").waitFor();
   assert.equal(await panel.locator("[data-wf-decision]").count(), 0);
+  assert.equal(await stepButton("send").getAttribute("aria-pressed"), "true");
   await panel.getByText("已保留接收端现有文件，本次运行已停止。",{exact:true}).waitFor();
   assert.equal((await latest(deploy.id)).state,"stopped");
   assert.deepEqual(await fs.readFile(received),retained);
@@ -195,7 +212,8 @@ async function main() {
   ], [step("send","transfer","lab",[],{workspace:"p",source:"from-build.tgz",destination:"/drop/ctp.tgz"})],
     {p:project,lab:"receiver"},1);
   await openFlow(legacy.id);
-  await button("运行工作流").click();
+  await button("核对并运行").click();
+  await button("确认并运行").click();
   await conflict.waitFor();
   const previous=(await latest(legacy.id)).steps[0].conflict;
   assert.equal(previous.destination_path,"/drop/ctp.tgz");
@@ -209,7 +227,7 @@ async function main() {
   assert.equal(changed.source_sha256,previous.source_sha256);
   assert.equal(await fs.readFile(received,"utf8"),"changed on receiver");
   await button("仅覆盖这一次并继续").click();
-  await panel.locator(".wf-run > p").filter({hasText:"已完成"}).waitFor();
+  await runStatus("已完成").waitFor();
   assert.equal(await fs.readFile(received,"utf8"),"original source snapshot");
   assert.equal((await counts()).filter(([,c])=>c==="publish /drop/ctp.tgz").length,4);
 
@@ -230,8 +248,9 @@ async function main() {
   const visible = await diagnostic.innerText();
   for (const value of ["sdk.ready missing", "node compile.cjs", "23", project]) assert(visible.includes(value), visible);
   await panel.locator('[data-wf-log="compile"]').click();
-  const streams = panel.getByLabel("日志来源");
-  await streams.selectOption("stderr");
+  await sameWorkArea(build.id);
+  const streams = panel.getByRole("group", {name:"日志来源", exact:true});
+  await streams.getByRole("radio", {name:"错误输出", exact:true}).check();
   await panel.locator("[data-wf-log-first]").click();
   await panel.locator("[data-wf-log-output]").filter({hasText:"sdk.ready missing"}).waitFor();
   await panel.locator("[data-wf-log-last]").click();
@@ -239,13 +258,16 @@ async function main() {
   const query = panel.locator("[data-wf-log-query]");
   await query.fill("包校验 retained-diagnostic-in-middle"); await query.press("Enter");
   await panel.locator("[data-wf-log-output] mark").filter({hasText:"包校验 retained-diagnostic-in-middle"}).waitFor();
+  await button("关闭原日志").click();
+  await diagnostic.waitFor();
+  await sameWorkArea(build.id);
 
   stage = "第一步工作目录填错，运行前直接回到具体输入框修正";
   const typo = await save("目录检查", [{key:"p", kind:"workspace", label:"开发项目"}], [
     step("here", "local", "p", [], {action:"echo here", cwd:"misspelled-dir"}),
   ], {p:project});
   await openFlow(typo.id);
-  await button("运行工作流").click();
+  await button("核对并运行").click();
   await panel.locator('[data-wf-edit-step="here"]').click();
   const badCwd = panel.locator('[data-wf-field="cwd"][aria-invalid="true"]');
   await badCwd.waitFor();

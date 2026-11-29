@@ -110,16 +110,40 @@ class WorkflowLibrary:
                            (request_id, digest, id, result["revision"]))
             return result
 
-    def list(self, offset=0, limit=100):
+    def list(self, offset=0, limit=100, summary=False, query=""):
         if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 500:
             raise RemoteError("invalid_params", "工作流列表分页范围无效。")
+        if type(summary) is not bool or not isinstance(query, str) or len(query) > 160:
+            raise RemoteError("invalid_params", "工作流搜索条件无效。")
+        devices = """SELECT DISTINCT binding.value
+                     FROM json_each(flow.definition,'$.roles') AS role
+                     JOIN json_each(flow.bindings) AS binding ON binding.key=json_extract(role.value,'$.key')
+                     WHERE json_extract(role.value,'$.kind')='device'"""
+        query = query.strip().casefold()
+        search = (f"WHERE instr(casefold(flow.name),?) OR EXISTS "
+                  f"(SELECT 1 FROM ({devices}) WHERE instr(casefold(value),?))") if query else ""
+        terms = (query, query) if query else ()
         with self._connection() as db:
+            if query:
+                db.create_function("casefold", 1, str.casefold, deterministic=True)
             db.execute("BEGIN")
-            count = db.execute("SELECT count(*) FROM workflow_library").fetchone()[0]
-            rows = db.execute("""SELECT id,name,revision,json_extract(definition,'$.description') AS description,
-                                 json_array_length(definition,'$.steps') AS step_count
-                                 FROM workflow_library ORDER BY updated DESC,id LIMIT ? OFFSET ?""", (limit, offset))
-            return {"workflows": [dict(row) for row in rows], "total": count, "offset": offset}
+            count = db.execute(f"SELECT count(*) FROM workflow_library AS flow {search}", terms).fetchone()[0]
+            fields = """flow.id,flow.name,flow.revision,json_extract(flow.definition,'$.description') AS description,
+                        json_array_length(flow.definition,'$.steps') AS step_count"""
+            if summary:
+                fields += f", (SELECT json_group_array(value) FROM ({devices})) AS devices"
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_runs'").fetchone():
+                    fields += """, (SELECT json_object('id',run.id,'state',run.state)
+                                     FROM workflow_runs AS run WHERE run.workflow_id=flow.id
+                                     ORDER BY run.created_at DESC,run.id LIMIT 1) AS latest_run"""
+            rows = [dict(row) for row in db.execute(
+                f"SELECT {fields} FROM workflow_library AS flow {search} ORDER BY flow.updated DESC,flow.id LIMIT ? OFFSET ?",
+                (*terms, limit, offset))]
+            if summary:
+                for row in rows:
+                    row["devices"] = json.loads(row["devices"])
+                    row["latest_run"] = json.loads(row.get("latest_run") or "null")
+            return {"workflows": rows, "total": count, "offset": offset}
 
     def get(self, id):
         with self._connection() as db:

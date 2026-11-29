@@ -547,6 +547,9 @@ async function main() {
 
   stage = "operation CRUD";
   await navigate("operations");
+  check(await page.locator("#page-heading").textContent() === "工作流", "The workflow page title changed");
+  check(await page.locator("#single-command-panel").isHidden(), "Shortcut commands opened by default");
+  await page.locator("#toggle-shortcut-commands").click();
   await page.locator("#add-template").click();
   await page.locator("#template-name").fill(operation);
   await page.locator('[data-work-for="template-kind"]').getByRole("button", {name: "短命令"}).click();
@@ -569,7 +572,9 @@ async function main() {
   await page.locator("#change-dialog[open]").waitFor();
   await applyChange();
   await templateCard(operation).waitFor({state: "detached"});
-  completed.push("separate operations entry and CRUD");
+  await page.locator("#toggle-shortcut-commands").click();
+  await page.locator("#single-command-panel").waitFor({state: "hidden"});
+  completed.push("workflow entry and optional shortcut command CRUD");
 
   stage = "mobile layouts";
   await page.setViewportSize({width: 390, height: 844});

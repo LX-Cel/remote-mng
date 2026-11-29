@@ -92,7 +92,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json task invoke deploy-01 --step-id up
 
 已知多步骤计划可在首次创建任务时传 `--plan-file ./plan.json`，文件为 `[{"label":"...","method":"exec.start","params":{"command":"..."}}]`。计划供开发者审查，不会被自动执行，也不证明相关步骤已完成；实际行动仍使用稳定的 task/step ID。
 
-开发者在控制台左侧“常用操作”保存的固定命令可由 Agent 复用：
+开发者在控制台「工作流 → 快捷命令」保存的固定命令可由 Agent 复用：
 
 ```sh
 bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json template list

@@ -2,7 +2,7 @@
 
 (() => {
   const ui = window.rmgWorkflowEditor;
-  const {el, select, field, input} = ui;
+  const {choiceGroup, field, input} = ui;
 
   function locationName(doc, key, bindings = {}) {
     const role = doc.roles.find(item => item.key === key);
@@ -48,18 +48,16 @@
     function picker(label, selected, onPick, allowed = ["workspace","device"]) {
       const options = [];
       for (const r of doc.roles.filter(r => allowed.includes(r.kind))) options.push([r.key, display(r)]);
-      if (allowed.includes("workspace")) options.push(["+workspace","＋ 另一个本机项目"]);
       if (allowed.includes("device")) {
         const bound = new Set(doc.roles.filter(r => r.kind === "device" && identities[r.key] &&
           targets.some(t => t.name === values[r.key] && t.target_generation === identities[r.key])).map(r => values[r.key]));
         for (const t of targets.filter(t => t.target_generation && !bound.has(t.name)))
           options.push(["device:" + t.name, [t.name,t.config?.host].filter(Boolean).join(" · ")]);
-        options.push(["+device","＋ 待绑定的设备"]);
       }
-      const choose = select(options,selected);
-      choose.addEventListener("change", async () => {
-        const v = choose.value;
-        const editor=choose.closest("form");
+      if (allowed.includes("workspace")) options.push(["+workspace","＋ 本机项目"]);
+      if (allowed.includes("device")) options.push(["+device","＋ 待绑定设备"]);
+      const choose = choiceGroup(label, options, selected, async v => {
+        const editor = choose.closest("form");
         let key = v;
         if (v.startsWith("+")) key = add(v.slice(1));
         if (v.startsWith("device:")) {
@@ -68,7 +66,6 @@
           key = add("device");
           values[key] = target.name; identities[key] = target.target_generation;
         }
-        choose.value = selected;
         const accepted = await onPick(key);
         // A cancelled change must not leave an unused role or binding in the editor.
         if (accepted === false && key !== v) {
@@ -77,12 +74,20 @@
         }else if(accepted!==false && v.startsWith("+")){
           const newName=[...(editor?.querySelectorAll("[data-wf-place-name]")||[])].find(entry=>entry.dataset.wfPlaceName===key);
           if(newName){
-            newName.closest("details").open=true;
+            const group = newName.closest("details");
+            if (group) group.open = true;
             newName.focus();newName.select();
+            return accepted;
           }
         }
+        if (accepted!==false && !choose.isConnected) {
+          [...(editor?.querySelectorAll("[data-wf-place]") || [])]
+            .find(group => group.dataset.wfPlace === label)?.focus({preventScroll:true});
+        }
+        return accepted;
       });
-      return field(label,choose);
+      choose.dataset.wfPlace = label;
+      return choose;
     }
     function project(key) {
       const entry = input(values[key], system?.includes("Windows") ? "如 D:\\projects\\app，或运行前选择" : "如 /home/me/project，或运行前选择");
@@ -106,8 +111,8 @@
         const value=entry.value.trim();
         if(value){
           r.label=value;changed();
-          for(const option of entry.closest("form").querySelectorAll("select option")){
-            if(option.value===key)option.textContent=display(r);
+          for(const option of entry.closest("form").querySelectorAll('.wf-choice input[type="radio"]')){
+            if(option.value===key)option.nextElementSibling.textContent=display(r);
           }
         }
         entry.value=r.label;

@@ -1,14 +1,14 @@
 "use strict";
 
 (() => {
-  const {el, button, field, input, select} = window.rmgWorkflowEditor;
+  const {el, button, field, input, choiceGroup} = window.rmgWorkflowEditor;
   const pageBytes = 65536;
 
   // Pages point at the original operation, session or job. Searching fixes the end
   // cursor at the first read and keeps only one page plus a possible partial match.
   function logViewer(host, reference, initialStream, live) {
-    const stream = select(reference.kind === "session" ? [["stdout","终端输出"]]
-      : [["stderr","错误输出"],["stdout","标准输出"]], reference.kind === "session" ? "stdout" : initialStream);
+    const stream = reference.kind === "session" ? null :
+      choiceGroup("日志来源",[["stdout","标准输出"],["stderr","错误输出"]],initialStream);
     const query = input("", "输入要查找的文字");
     query.maxLength=512;
     const notice=el("p",null,"muted"), output=el("pre",null,"wf-log-output");
@@ -21,7 +21,8 @@
     find.type="submit";cancel.hidden=true;output.dataset.wfLogOutput="";
     navigation.append(first,previous,next,last);
     form.append(field("在当前输出流中查找",query),find,cancel);
-    host.append(field("日志来源",stream),navigation,form,notice,output);
+    if(stream)host.append(stream);
+    host.append(navigation,form,notice,output);
     let active=null, scan=null, bounds=null, range=null;
 
     function stop() {
@@ -37,7 +38,7 @@
       next.disabled=!range || range.end>=bounds?.end;
     }
     function read(offset,limit,signal) {
-      const params=new URLSearchParams({kind:reference.kind,stream:stream.value,offset:String(offset),limit:String(limit)});
+      const params=new URLSearchParams({kind:reference.kind,stream:stream?.value||"stdout",offset:String(offset),limit:String(limit)});
       if(reference.kind==="job"){
         params.set("target",reference.target);params.set("job_id",reference.id);
         params.set("text_page","1");
@@ -127,7 +128,7 @@
       }catch(error){if(current(signal)){notice.textContent="搜索未完成。"+error.message;scan=null;}}
       finally{if(current(signal)){cancel.hidden=true;find.disabled=false;}}
     }
-    stream.addEventListener("change",()=>{bounds=range=null;find.disabled=false;navState();page("first");});
+    stream?.addEventListener("change",()=>{bounds=range=null;find.disabled=false;navState();page("first");});
     query.addEventListener("input",()=>{stop();scan=null;find.disabled=false;find.textContent="搜索原日志";cancel.hidden=true;});
     form.addEventListener("submit",event=>{event.preventDefault();search();});
     navState();page("first");

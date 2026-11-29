@@ -76,8 +76,8 @@
             <span>测试</span>
           </button>
           <button data-view="operations">
-            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 3 12 9-12 9V3Z"/></svg>
-            <span>常用操作</span>
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/><path d="M6 9v5a4 4 0 0 0 4 4h5"/></svg>
+            <span>工作流</span>
           </button>
           <button data-view="settings">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>
@@ -798,17 +798,16 @@
               </details>
             </section>
           </div>
-          <div data-page="operations" hidden>
-            <section class="panel workflow-panel glass-surface" aria-label="工作流">
-              <div id="workflow-notice" class="notice" role="status" hidden></div>
-              <div id="workflow-space"><h2>工作流</h2></div>
-            </section>
-            <section id="single-command-panel" class="panel glass-surface">
+          <div data-page="operations" class="workflow-workbench" hidden>
+            <div class="workflow-workbench-toolbar">
+              <button id="toggle-shortcut-commands" class="quiet" type="button" aria-expanded="false" aria-controls="single-command-panel">快捷命令</button>
+            </div>
+            <section id="single-command-panel" class="panel glass-surface" aria-labelledby="shortcut-commands-heading" hidden>
               <div class="panel-heading">
-                <h2>单条命令</h2>
-                <button id="add-template" class="quiet">新建命令</button>
+                <h2 id="shortcut-commands-heading">快捷命令</h2>
+                <button id="add-template" class="quiet" type="button">新建命令</button>
               </div>
-              <p id="template-feedback" class="work-inline-state" role="status" hidden></p>
+              <div id="template-feedback" class="work-inline-state workflow-shortcut-feedback" role="status" hidden></div>
               <div id="template-list" class="target-grid">
               </div>
               <form id="template-form" class="editor-form" hidden>
@@ -840,6 +839,10 @@
                   <button id="close-template" type="button" class="quiet">取消编辑</button>
                 </div>
               </form>
+            </section>
+            <section class="panel workflow-panel glass-surface" aria-label="工作流工作区">
+              <div id="workflow-notice" class="notice" role="status" hidden></div>
+              <div id="workflow-space"></div>
             </section>
           </div>
           <div data-page="testing" hidden>

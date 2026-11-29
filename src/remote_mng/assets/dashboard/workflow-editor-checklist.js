@@ -2,14 +2,15 @@
 
 (() => {
   const ui = window.rmgWorkflowEditor;
-  const {el, button, input, select, field, kinds, detailedEditor} = ui;
+  const {el, button, input, select, field, choiceGroup, editorLayout, kinds, detailedEditor} = ui;
   const quickKinds = {local: "运行命令", remote: "运行命令", transfer: "传文件"};
-  const quickTitle = step => quickKinds[step.kind === "session" ? "remote" : step.kind];
+  const quickTitle = step => quickKinds[step.kind] || kinds[step.kind];
+  const noteKinds = new Set(["confirm", "report"]);
 
   function fitsChecklist(doc) {
     if (doc.requires.some(path => !doc.steps.some(step => step.script === path))) return false;
     return doc.steps.every((step, i) => {
-      if (!(step.kind in quickKinds || step.kind === "session") || step.session_from) return false;
+      if (step.session_from) return false;
       if (step.kind === "transfer" && (!(step.workspace && step.destination || step.from_role && step.destination_dir) || !step.source || step.action)) return false;
       if (step.kind === "remote" && step.workspace && !step.script) return false;
       return step.when === "success" && (i ? step.needs.length === 1 && step.needs[0] === doc.steps[i-1].id : !step.needs.length);
@@ -35,18 +36,26 @@
     const custom = new Set(doc.steps.filter(s => s.label !== autoLabel(s) && s.label !== kinds[s.kind] && s.label !== quickTitle(s)).map(s => s.id));
     const alternates = new Map();
     const usedIds = new Set(doc.steps.map(step => step.id));
-    let opened = handlers.initialIssue?.step_id || null, dirty = false, busy = false, naming = null, full = null;
+    const requestedStep = handlers.initialIssue?.step_id || handlers.initialStepId;
+    let opened = doc.steps.find(step => step.id === requestedStep)?.id || doc.steps[0]?.id;
+    let dirty = false, busy = false, full = null;
     const locations = ui.places(doc,handlers.places,()=>{dirty=true;});
     const form = el("form", null, "wf-checklist"), list = el("ol", null, "wf-checklist-steps");
+    const inspector = el("section", null, "wf-editor-inspector");
     const title = input(doc.name, "例如：检查设备空间");
     title.dataset.wfTitle = ""; title.required = true; title.maxLength = 100;
     title.addEventListener("input", () => { dirty = true; });
+    const description = input(doc.description);
+    description.maxLength = 1600;
+    description.addEventListener("input", () => { doc.description = description.value; dirty = true; });
+    const meta = el("div", null, "wf-editor-meta");
+    meta.append(field("工作流名称", title), field("用途（可选）", description));
     const add = el("div", null, "wf-checklist-add");
     const footer = el("div", null, "wf-checklist-footer");
     const submit = el("button", "保存工作流");
     submit.type = "submit"; submit.dataset.wfSave = "";
     footer.append(submit, button("取消", handlers.cancel));
-    form.append(field("工作流名称", title), list, add, footer);
+    form.append(meta, editorLayout(list, add, inspector), footer);
     host.append(form);
 
     function nextStepId() {
@@ -59,42 +68,42 @@
 
     function addStep(kind) {
       const previous = doc.steps.at(-1);
-      const place = previous?.role || locations.first("workspace");
-      if (kind !== "transfer") kind = locations.role(place).kind === "workspace" ? "local" : "remote";
-      const step = {id:nextStepId(),kind,label:quickKinds[kind],when:"success",needs:[],role:place};
+      let place = [...doc.steps].reverse().find(step => step.role)?.role;
+      if (kind === "command") {
+        place ||= locations.first("workspace");
+        kind = locations.role(place).kind === "workspace" ? "local" : "remote";
+      }
+      if (kind === "job" || kind === "session") {
+        if (locations.role(place)?.kind !== "device") place = locations.first("device");
+      }
+      if (kind === "transfer") place ||= locations.first("workspace");
+      const step = {id:nextStepId(),kind,label:quickKinds[kind] || kinds[kind],when:"success",needs:[],
+        role:noteKinds.has(kind) ? "" : place};
       if (kind === "transfer") {
         Object.assign(step,{role:locations.first("device",place),from_role:place,destination_dir:"",
           source:previous && fileOutput(previous) ? ui.outputReference(previous) : ""});
-      } else Object.assign(step,{action:"",command_mode:"checked",timeout:3600});
-      doc.version=2;
-      doc.steps.push(step); opened = step.id; naming = null; dirty = true;
+      } else {
+        step.action = "";
+        if (kind === "local" || kind === "remote") Object.assign(step,{command_mode:"checked",timeout:3600});
+      }
+      if (kind === "transfer" || kind === "local" || kind === "remote") doc.version=2;
+      doc.steps.push(step); opened = step.id; dirty = true;
       render(kind === "transfer" ? "source" : "action");
     }
 
-    for (const [kind, label] of [["command","运行命令"],["transfer","传文件"]]) {
+    for (const [kind, label] of [["command","运行命令"],["transfer","传文件"],["confirm","添加人工确认"],
+      ["job","添加后台作业"],["session","交互终端"],["report","汇总结果"]]) {
       const item = button(label, () => addStep(kind), "quiet");
       item.setAttribute("aria-label", label);
       item.dataset.wfAdd = kind; add.append(item);
     }
-    function openFull(kind) {
+    add.append(button("编辑依赖与条件", () => {
       const current = currentDefinition();
-      let newStep = null;
-      if (kind) {
-        newStep = nextStepId();
-        const role = kind === "job" ? locations.first("device") : "";
-        if (role && !current.roles.some(r => r.key === role)) current.roles.push(doc.roles.find(r => r.key === role));
-        current.steps.push({id:newStep, kind, label:kinds[kind], role, action:"", when:"success",
-          needs:current.steps.length ? [current.steps.at(-1).id] : []});
-        dirty = true;
-      }
-      form.remove(); full = detailedEditor(host, current, {...handlers,save:saved=>handlers.save(saved,locations.binding(saved))}, newStep);
-    }
-    const more = el("details", null, "wf-checklist-more");
-    more.append(el("summary", "更多操作"));
-    const choices = el("div", null, "wf-checklist-options");
-    choices.append(button("添加人工确认", () => openFull("confirm")), button("添加后台作业", () => openFull("job")),
-      button("完整编辑器", () => openFull(null)));
-    more.append(choices); add.append(more);
+      const {bindings,expected_target_generations:generations} = locations.binding(current);
+      form.remove();
+      full = detailedEditor(host, current, {...handlers,places:{...handlers.places,bindings,generations},
+        save:saved=>handlers.save(saved,locations.binding(saved))}, opened);
+    }, "quiet wf-advanced-editor"));
 
     function control(step, key, hint, multiline = false) {
       const item = input(step[key], hint, multiline);
@@ -107,7 +116,7 @@
         if (key === "produces" && item.value || key === "cwd" && step.kind === "local" && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(item.value)) doc.version=2;
         if (["source","destination_dir"].includes(key)) {
           delete step.overwrite;
-          const check=list.querySelector("[data-wf-overwrite]"); if(check)check.checked=false;
+          const check=inspector.querySelector("[data-wf-overwrite]"); if(check)check.checked=false;
         }
         dirty = true;
         if (key === "label") {
@@ -115,6 +124,9 @@
           else custom.delete(step.id);
         }
         if (!custom.has(step.id)) step.label = autoLabel(step);
+        const caption = [...list.querySelectorAll("[data-wf-step]")].find(entry => entry.dataset.wfStep === step.id)
+          ?.querySelector(".wf-editor-step-title");
+        if (caption) caption.textContent = step.label;
       });
       return item;
     }
@@ -130,21 +142,18 @@
     }
 
     function tools(step, i) {
-      const menu = el("details", null, "wf-checklist-tools"), trigger = el("summary", "•••");
-      trigger.setAttribute("aria-label", "第 " + (i+1) + " 步的操作"); trigger.title = "步骤操作";
-      const options = el("div", null, "wf-checklist-options");
-      const rename = button("重命名", () => { opened = naming = step.id; render("label"); });
+      const options = el("div", null, "wf-step-tools actions");
       const up = button("上移", () => move(i,-1)), down = button("下移", () => move(i,1));
       up.disabled = i === 0; down.disabled = i === doc.steps.length - 1;
       const remove = button("删除这一步", () => {
         if(doc.steps.some(other=>references(other,step.id))){handlers.error("后面的步骤正在使用这一步的文件，请先更改文件来源。");return;}
         doc.steps.splice(i,1); dirty = true;
-        if (opened === step.id) opened = null;
+        if (opened === step.id) opened = doc.steps[Math.min(i,doc.steps.length-1)]?.id;
         render(); (list.children[Math.min(i, doc.steps.length-1)]?.querySelector("[data-wf-step]") || add.firstChild).focus();
       });
       remove.classList.add("danger-text");
-      options.append(rename, up, down, remove);
-      menu.append(trigger, options); return menu;
+      options.append(up, down, remove);
+      return options;
     }
 
     function setScript(step, enabled) {
@@ -154,11 +163,11 @@
         previous.mode = step.command_mode;
         delete step.command_mode;
         step.script = previous.script || ""; step.action = "";
-        if (step.kind === "remote") step.workspace = locations.first("workspace");
+        if (step.kind === "remote" || step.kind === "job") step.workspace = locations.first("workspace");
       } else {
         previous.script = step.script;
         delete step.script; delete step.workspace; step.action = previous.action || "";
-        if (previous.mode || !Object.hasOwn(previous,"mode")) step.command_mode = "checked";
+        if (step.kind !== "job" && (previous.mode || !Object.hasOwn(previous,"mode"))) step.command_mode = "checked";
       }
       alternates.set(step.id, previous);
       if (!custom.has(step.id)) step.label = autoLabel(step);
@@ -240,8 +249,12 @@
         if(destination)step.destination_dir="";
         else step.source="";
       }else{
-        step.kind=locations.role(next).kind==="workspace"?"local":"remote";
-        Object.assign(step,{action:"",command_mode:"checked"});
+        if (step.kind === "local" || step.kind === "remote") {
+          step.kind=locations.role(next).kind==="workspace"?"local":"remote";
+          step.command_mode="checked";
+        }
+        step.action="";
+        if (step.kind === "session") step.expect="";
         alternates.delete(step.id);
       }
       step[key]=next;doc.version=2;dirty=true;
@@ -250,7 +263,8 @@
     }
 
     function stepPlace(step,key,label) {
-      return locations.picker(label,step[key],next=>changePlace(step,key,next));
+      const allowed=["job","session"].includes(step.kind)?["device"]:undefined;
+      return locations.picker(label,step[key],next=>changePlace(step,key,next),allowed);
     }
     function pathField(label, role, entry) {
       const place = locations.summary(role);
@@ -279,23 +293,22 @@
       if(sources.length){
         const options=sources.map(s=>[ui.outputReference(s), "使用第 "+(doc.steps.indexOf(s)+1)+" 步"+
           (s.kind==="transfer"?"收到":"生成")+"的文件"]);
-        const choice=select([["","指定已有文件"],...options],upstream?step.source:"");
-        choice.dataset.wfFileSource = step.id;
-        if(upstream)choice.dataset.wfField="source";
-        choice.addEventListener("change",()=>{
-          const selected=sources.find(s=>ui.outputReference(s)===choice.value);
+        const choice=choiceGroup("要传哪个文件",[["","指定已有文件"],...options],upstream?step.source:"",value=>{
+          const selected=sources.find(s=>ui.outputReference(s)===value);
           if (selected && !fileOutput(selected) && /[*?]/.test(step.source)) selected.produces=step.source;
-          step.source=choice.value;delete step.overwrite;doc.version=2;dirty=true;render();
-          (list.querySelector("[data-wf-inline-produces]") || list.querySelector('[data-wf-field="source"]'))?.focus();
+          step.source=value;delete step.overwrite;doc.version=2;dirty=true;render();
+          (inspector.querySelector("[data-wf-inline-produces]") || inspector.querySelector('[data-wf-field="source"]'))?.focus();
         });
-        from.append(field("要传哪个文件",choice));
+        choice.dataset.wfFileSource = step.id;
+        if(upstream)choice.querySelector("input:checked").dataset.wfField="source";
+        from.append(choice);
       }
       if(!upstream){
         from.append(pathField("源文件",step.from_role,control(step,"source",locations.role(step.from_role).kind==="workspace"?"项目内路径或本机绝对路径":"源设备上的绝对路径")));
       }else if(upstream.kind!=="transfer"){
         const entry=control(upstream,upstream.artifact?"artifact":"produces","如 /opt/ctp-*.tar.gz");
         entry.dataset.wfInlineProduces=upstream.id;
-        entry.addEventListener("input",()=>{delete step.overwrite;const box=list.querySelector("[data-wf-overwrite]");if(box)box.checked=false;});
+        entry.addEventListener("input",()=>{delete step.overwrite;const box=inspector.querySelector("[data-wf-overwrite]");if(box)box.checked=false;});
         from.append(pathField("第 "+(doc.steps.indexOf(upstream)+1)+" 步生成的文件",step.from_role,entry));
       }
       body.append(from);
@@ -305,22 +318,22 @@
       for(const key of new Set([step.from_role,step.role]))if(locations.role(key).kind==="workspace")body.append(locations.project(key));
       const overwrite=el("input");overwrite.type="checkbox";overwrite.checked=Boolean(step.overwrite);overwrite.dataset.wfOverwrite="";
       overwrite.addEventListener("change",()=>{if(overwrite.checked)step.overwrite=true;else delete step.overwrite;dirty=true;});
-      const check=el("label",null,"wf-check");check.append(overwrite,el("span","每次运行都允许覆盖同名文件"));body.append(check);
-      const names=el("details",null,"wf-details");names.append(el("summary","命名传输环境"));
+      const check=el("label",null,"wf-check");check.append(overwrite,el("span","每次运行都允许覆盖同名文件"));
+      const names=el("details",null,"wf-details");names.append(el("summary","传输选项"),check);
       names.append(locations.name(step.from_role,"来源环境名称"));
       if(step.role!==step.from_role)names.append(locations.name(step.role,"接收环境名称"));
       body.append(names);
     }
     function editStep(step) {
       const body = el("div", null, "wf-checklist-body");
-      if (naming === step.id) {
-        const name = control(step, "label", autoLabel(step));
-        name.maxLength = 120;
-        if (!custom.has(step.id)) name.value = "";
-        body.append(field("步骤名称", name));
-      }
+      const name = control(step, "label", autoLabel(step));
+      name.maxLength = 120;
+      if (!custom.has(step.id)) name.value = "";
+      body.append(field("这一步做什么", name));
       if (step.kind === "transfer") {
         transferFields(step,body);
+      } else if (noteKinds.has(step.kind)) {
+        body.append(field("说明",control(step,"action",step.kind === "confirm" ? "继续前需要确认什么" : "要在记录中汇总哪些内容",true)));
       } else {
         const row=el("div",null,"wf-checklist-paths");
         row.append(stepPlace(step,"role","在哪里运行"));
@@ -328,7 +341,7 @@
         else if(step.kind!=="session")row.append(pathField("工作目录",step.role,control(step,"cwd","此设备上的绝对路径")));
         body.append(row);
         const scriptMode = Object.hasOwn(step, "script");
-        if(scriptMode && step.kind==="remote"){
+        if(scriptMode && ["job","remote"].includes(step.kind)){
           const source=step.workspace || locations.first("workspace");
           body.append(locations.picker("脚本所在项目",source,async key=>{
             if(step.script && !await handlers.confirm("更换脚本项目？请重新选择该项目中的脚本。"))return false;
@@ -339,7 +352,7 @@
         const entry = control(step, scriptMode ? "script" : "action",
           scriptMode ? "scripts/build.sh" : step.kind === "session" ? "输入一行命令" : step.command_mode === "checked" ? "每行一条命令，失败时停止" : "输入或粘贴 Shell 命令", !scriptMode && step.kind !== "session");
         entry.setAttribute("aria-label", scriptMode ? "项目脚本的相对路径" : "命令");
-        body.append(scriptMode ? field("项目脚本", entry) : entry);
+        body.append(field(scriptMode ? "项目脚本" : "命令", entry));
         if (scriptMode && typeof window.showDirectoryPicker === "function") body.append(projectPicker(entry));
         if (scriptMode && doc.requires.length) {
           const choices = el("datalist"); choices.id = "wf-known-script-" + step.id;
@@ -350,15 +363,16 @@
         if (!scriptMode && step.kind!=="session") {
           const received=previousFiles(step,step.role);
           if(received.length){
-            const ref=select([["","插入前面步骤的文件…"],...refChoices(received)],"");
+            const ref=el("div",null,"actions wf-artifact-actions");
             ref.setAttribute("aria-label","插入文件参数");
-            ref.addEventListener("change",()=>{
-              if(!ref.value)return;
+            ref.setAttribute("role","group");
+            for (const [value,label] of refChoices(received)) ref.append(button("插入"+label,()=>{
               const start=entry.selectionStart,end=entry.selectionEnd;
               const pad=start && !/\s/.test(entry.value[start-1])?" ":"";
               const tail=end<entry.value.length&&!/\s/.test(entry.value[end])?" ":"";
-              entry.setRangeText(pad+ref.value+tail,start,end,"end");entry.dispatchEvent(new Event("input"));ref.value="";entry.focus();
-            });body.append(ref);
+              entry.setRangeText(pad+value+tail,start,end,"end");entry.dispatchEvent(new Event("input"));entry.focus();
+            }));
+            body.append(ref);
           }
         }
         if(step.kind!=="session"){
@@ -367,8 +381,14 @@
           const limit=control(step,"timeout","沿用默认值");limit.type="number";limit.min=1;limit.max=86400;
           limit.addEventListener("input",()=>{if(limit.value)step.timeout=Number(limit.value);else delete step.timeout;});
           optional.append(field("最长等待（秒）",limit),locations.name(step.role));body.append(optional);
-          const key=step.artifact?"artifact":"produces";
-          body.append(pathField("本步生成的文件（可选）",step.role,control(step,key,key==="artifact"?"项目内的文件":"例如 /opt/ctp-*.tar.gz")));
+          if (step.kind !== "job") {
+            const key=step.artifact?"artifact":"produces";
+            body.append(pathField("本步生成的文件（可选）",step.role,control(step,key,key==="artifact"?"项目内的文件":"例如 /opt/ctp-*.tar.gz")));
+          }
+        } else if (step.timeout) {
+          const limit=control(step,"timeout","沿用默认值");limit.type="number";limit.min=1;limit.max=60;
+          limit.addEventListener("input",()=>{if(limit.value)step.timeout=Number(limit.value);else delete step.timeout;});
+          body.append(field("最长等待（秒）",limit));
         }
         const extras = el("div", null, "wf-checklist-extras");
         if (step.kind !== "session") {
@@ -394,7 +414,7 @@
               alternates.set(step.id,previous);delete step.command_mode;
             }
             if(waiting && previous.timeout)step.timeout=previous.timeout;
-            if (waiting) delete step.expect; else step.expect = "";
+          if (waiting) delete step.expect; else step.expect = "";
             if (!custom.has(step.id)) step.label = autoLabel(step);
             dirty = true; render(waiting ? "action" : "expect");
           }, "quiet"));
@@ -406,31 +426,34 @@
 
     function render(focusKey) {
       list.replaceChildren(); list.hidden = !doc.steps.length;
+      inspector.replaceChildren();
       for (const [i, step] of doc.steps.entries()) {
         const row = el("li", null, "wf-checklist-row");
         row.dataset.wfRow = step.id; const open = opened === step.id;
         const toggle = button("", () => {
-          opened = open ? null : step.id; naming = null;
-          render(open ? undefined : step.kind === "transfer" ? "source" : Object.hasOwn(step, "script") ? "script" : "action");
-          if (open) list.children[i].querySelector("[data-wf-step]").focus();
+          opened = step.id;
+          render(step.kind === "transfer" ? "source" : Object.hasOwn(step, "script") ? "script" : "action");
         }, "wf-checklist-toggle");
-        toggle.dataset.wfStep = step.id; toggle.setAttribute("aria-expanded", String(open));
-        toggle.append(el("span", String(i+1), "wf-checklist-number"), el("span", quickTitle(step), "wf-checklist-kind"));
-        const place=locations.summary(step.role);
-        toggle.append(el("span",step.kind==="transfer"?locations.summary(step.from_role||step.workspace)+" → "+place:place,"wf-checklist-place"));
-        if (custom.has(step.id)) toggle.append(el("span", step.label, "wf-checklist-custom"));
-        if (!open && stepContent(step).trim()) toggle.append(el("code",ui.readable(doc,autoLabel(step)), "wf-checklist-summary"));
+        toggle.dataset.wfStep = step.id; toggle.setAttribute("aria-pressed", String(open));
+        const caption = el("span", null, "wf-editor-step-caption");
+        const place = locations.summary(step.role);
+        const environment = step.kind === "transfer" ? locations.summary(step.from_role||step.workspace)+" → "+place : place;
+        caption.append(el("strong", ui.readable(doc,step.label), "wf-editor-step-title"));
+        if (step.role) caption.append(el("small", environment, "wf-checklist-place"));
+        toggle.append(el("span", String(i+1), "wf-checklist-number"), caption, el("span", quickTitle(step), "wf-checklist-kind"));
         const head = el("div", null, "wf-checklist-head");
-        head.append(toggle, tools(step, i)); row.append(head); row.classList.toggle("is-open", open);
-        if (open) row.append(editStep(step)); list.append(row);
+        head.append(toggle); row.append(head); row.classList.toggle("is-open", open);
+        if (open) inspector.append(el("h3", "配置第 " + (i+1) + " 步"), editStep(step), tools(step, i));
+        list.append(row);
       }
-      if (focusKey) list.querySelector('[data-wf-field="' + focusKey + '"]')?.focus();
+      if (!inspector.children.length) inspector.append(el("p", doc.steps.length ? "选择一步查看配置。" : "添加第一步，填写执行内容。", "muted"));
+      if (focusKey) inspector.querySelector('[data-wf-field="' + focusKey + '"]')?.focus();
     }
 
     function showIssue(issue, message) {
       if (!doc.steps.some(step => step.id === issue.step_id)) return;
-      opened=issue.step_id; naming=null; render();
-      const entry=[...list.querySelectorAll("[data-wf-field]")].find(c=>c.dataset.wfField===issue.field);
+      opened=issue.step_id; render();
+      const entry=[...inspector.querySelectorAll("[data-wf-field]")].find(c=>c.dataset.wfField===issue.field);
       if(entry)ui.focusField(entry,message,issue.line_number);
       else{
         if(message)handlers.error(message);
@@ -451,7 +474,7 @@
         usedRoles.add(step.role);
         if(step.from_role)usedRoles.add(step.from_role);
         if (step.workspace) usedRoles.add(step.workspace);
-        if (step.kind === "remote" && step.script && !step.workspace) {
+        if (["job","remote"].includes(step.kind) && step.script && !step.workspace) {
           usedRoles.add(copy.roles.find(role => role.kind === "workspace")?.key);
         }
         for (const value of [step.action, step.source, step.destination]) {
@@ -467,7 +490,7 @@
       if (!doc.steps.length) { handlers.error("先选一个操作添加到清单。"); add.firstChild.focus(); return; }
       for (const [i, s] of doc.steps.entries()) {
         const required = s.kind === "transfer" ? ["source",s.from_role?"destination_dir":"destination"] : Object.hasOwn(s,"script") ? ["script"] :
-          s.kind === "session" ? ["action","expect"] : ["action"];
+          s.kind === "session" ? ["action","expect"] : noteKinds.has(s.kind) ? [] : ["action"];
         const key = required.find(k => !s[k]?.trim());
         if (key) {
           const labels = {source:"源文件",destination_dir:"接收目录",destination:"设备上的目标文件",script:"项目脚本的路径",action:"命令",expect:"等待的输出"};
@@ -479,7 +502,7 @@
           if (upstream && !fileOutput(upstream)) {
             opened=s.id;render();
             const message="请填写第 "+(doc.steps.indexOf(upstream)+1)+" 步生成的文件。";
-            handlers.error(message);ui.focusField(list.querySelector("[data-wf-inline-produces]"),message);return;
+            handlers.error(message);ui.focusField(inspector.querySelector("[data-wf-inline-produces]"),message);return;
           }
           if (!upstream && /[*?]/.test(s.source)) {
             const message="已有文件需要确切路径。要按文件名匹配本次产物，请选择生成它的命令步骤。";
@@ -493,9 +516,14 @@
       finally { busy = false; form.inert = false; }
       if (problem?.details?.step_id) showIssue(problem.details, problem.message);
     });
-    if(handlers.initialIssue)showIssue(handlers.initialIssue,handlers.initialIssue.message);
-    else{render();title.focus();}
-    return {dirty: () => dirty || Boolean(full?.dirty())};
+    if(handlers.initialIssue?.step_id===opened && opened)showIssue(handlers.initialIssue,handlers.initialIssue.message);
+    else{
+      render();
+      if (handlers.initialStepId) (inspector.querySelector("[data-wf-field]") || title).focus();
+      else title.focus();
+    }
+    return {dirty: () => dirty || Boolean(full?.dirty()),showIssue:(issue,message) =>
+      full ? full.showIssue(issue,message) : showIssue(issue,message)};
   }
 
   ui.editor = editor;
