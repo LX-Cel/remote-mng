@@ -11,7 +11,6 @@ class ConsoleManagement:
         self.local_storage = LocalStorage(manager.store)
         self.templates = OperationTemplates(manager)
         manager.config.extra_validators["operation_templates"] = validate_templates
-        manager.config.mutation_guard = self.administration.guard_target_change
         def audit(action, name, before, after, revision):
             import uuid
             manager.store.put({"id": uuid.uuid4().hex, "kind": "console_audit", "action": action,

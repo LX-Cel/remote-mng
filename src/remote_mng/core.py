@@ -115,12 +115,6 @@ class Manager:
         self.console = ConsoleManagement(self)
         from .testing import Testing
         self.testing = Testing(self)
-        previous_guard = self.config.mutation_guard
-        def guard_target_change(name, before, after):
-            self.testing.guard_mutation(name, before, after)
-            if previous_guard:
-                previous_guard(name, before, after)
-        self.config.mutation_guard = guard_target_change
         from .monitoring import DeviceMonitoring
         self.monitoring = DeviceMonitoring(self)
         from .inspection_runs import InspectionRuns

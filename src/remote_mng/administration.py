@@ -82,13 +82,6 @@ class Administration:
         self.manager.store.max_log_bytes = settings["local_log_max_bytes"]
         return settings
 
-    def guard_target_change(self, name, before, after):
-        """Live activity blocks changes; historical resources keep their binding."""
-        testing = getattr(self.manager, "testing", None)
-        if testing:
-            testing.guard_mutation(name, before, after)
-        self.manager.lifecycle.guard_change(name, before, after)
-
     def _audit(self, action, *, name=None, revision=None, fields=None):
         # Deliberately omit payloads: commands and invalid input can be secrets.
         return self.manager.store.put({"id": uuid.uuid4().hex, "kind": "console_audit", "state": "succeeded",
@@ -179,7 +172,9 @@ class Administration:
                     testing.guard_config_change(before, after)
             targets_before, targets_after = before.get("targets", {}), after.get("targets", {})
             for target_name in set(targets_before) | set(targets_after):
-                self.guard_target_change(target_name, targets_before.get(target_name), targets_after.get(target_name))
+                self.manager.lifecycle.guard_mutation(
+                    target_name, targets_before.get(target_name), targets_after.get(target_name),
+                )
             differences = _diff(before, after)
             result = {"revision": revision, "dry_run": dry_run, "diff": differences, "config": after}
             if name is not None:

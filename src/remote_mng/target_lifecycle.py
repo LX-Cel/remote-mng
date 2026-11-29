@@ -116,6 +116,7 @@ class TargetLifecycle:
         self.db.commit()
         self._migrate_legacy()
         manager.store.record_binding = self.bind_record
+        self.config.mutation_guard = self.guard_mutation
         self.config.mutation_committed = self.committed
         self.config.document_transform = self.prepare_document
         self.config.before_target_remove = self.prepare_removal
@@ -306,7 +307,7 @@ class TargetLifecycle:
         if (removed and before.get("profiles") == after.get("profiles")
                 and pruned.get("testing") == after.get("testing")):
             # Only dropping bindings for deleted targets. Their live resources
-            # are checked individually by guard_target_change, including aliases.
+            # are checked individually by guard_mutation, including aliases.
             return
         self.manager.testing.guard_config_change(before, after)
 
@@ -428,7 +429,14 @@ class TargetLifecycle:
                 "remote_files_changed": False, "warnings": unknown, "unknown_records": unknown,
                 "cleanup_preview": {"connections": sessions, "files": file_preview, "retained": _retained_resources()}}
 
-    def guard_change(self, name, before, after):
+    def guard_mutation(self, name, before, after):
+        """Apply test and device ownership rules before editing configuration."""
+        testing = getattr(self.manager, "testing", None)
+        if testing:
+            testing.guard_mutation(name, before, after)
+        self._guard_identity_change(name, before, after)
+
+    def _guard_identity_change(self, name, before, after):
         if name in self.deleting:
             raise RemoteError("target_deleting", "设备正在删除，请稍后重试。", {"target": name})
         if before is None or _identity(before) == _identity(after):
@@ -454,7 +462,7 @@ class TargetLifecycle:
 
     def prepare_removal(self, name, before):
         """Synchronous hook for remove/import/restore after all mutation guards."""
-        self.guard_change(name, before, None)
+        self._guard_identity_change(name, before, None)
         plan = self.describe(name)
         cleanup = {"local_complete": False, "target_generation": self.current(name),
                    "closed_connections": [], "runtime_released": {},

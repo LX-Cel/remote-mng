@@ -233,6 +233,29 @@ async def test_existing_route_fingerprint_preserves_device_generation_on_restart
         await replacement.close()
 
 
+async def test_each_device_edit_checks_the_testing_guard_once(manager, monkeypatch):
+    calls = []
+    original = manager.testing.guard_mutation
+
+    def check(*args):
+        calls.append(args)
+        original(*args)
+
+    monkeypatch.setattr(manager.testing, "guard_mutation", check)
+    expected = revision(manager)
+    before = manager.config.target("lab")
+    after = {**before, "username": "operator"}
+    manager.config.patch("lab", {"username": "operator"}, expected, dry_run=True)
+    assert calls == [("lab", before, after)]
+    calls.clear()
+
+    await manager.console.call("target.save", {
+        "name": "lab", "mode": "replace", "config": after, "expected_revision": expected, "dry_run": True,
+    })
+    assert calls == [("lab", before, after)]
+    assert revision(manager) == expected
+
+
 async def test_registry_failure_stops_new_resource_routing(manager, monkeypatch):
     def fail(*args, **kwargs):
         raise OSError('simulated registry failure')
