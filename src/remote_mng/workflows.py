@@ -60,6 +60,16 @@ class Workflows:
     def update_blockers(self):
         return self.runner.update_blockers()
 
+    def resume_file_selections(self):
+        self.runner.resume_file_selections()
+
+    def prepare_update_shutdown(self, update_id):
+        return self.runner.prepare_update_shutdown(update_id)
+
+    def update_shutdown_status(self, run_id):
+        run = self.runner.get(run_id)
+        return {"state": run["state"], "reason": run.get("reason")}
+
     def target_blockers(self, name, generation):
         return self.runner.target_blockers(name, generation)
 

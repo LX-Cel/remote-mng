@@ -89,7 +89,7 @@ async def test_local_choice_persists_through_restart(tmp_path, monkeypatch, deci
     instance = Manager(home)
     try:
         runner = instance.workflows.runner
-        runner.resume_file_selections()
+        instance.workflows.resume_file_selections()
         done = await wait_run(runner, original["id"])
         if decision == "keep":
             assert done["state"] == "stopped" and done["steps"][1]["state"] == "skipped"

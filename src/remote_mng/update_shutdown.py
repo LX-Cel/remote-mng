@@ -72,8 +72,7 @@ class UpdateShutdown:
         for session in manager.sessions.values():
             session.changed.set()
         self.record["tests"] = manager.testing.prepare_update_shutdown(self.id)
-        if "runner" in manager.workflows.__dict__:
-            self.record["workflows"] = manager.workflows.runner.prepare_update_shutdown(self.id)
+        self.record["workflows"] = manager.workflows.prepare_update_shutdown(self.id)
         self.save()
         self.task = asyncio.create_task(self.run())
 
@@ -109,8 +108,6 @@ class UpdateShutdown:
         pumps = {session.pump for session in manager.sessions.values()}
         tasks = (set(manager.tasks) | manager.request_tasks | set(manager.remote_operation_tasks.values()))
         tasks.difference_update(pumps | manager.connection_cleanups | {self.task})
-        if "runner" in manager.workflows.__dict__:
-            tasks.update(manager.workflows.runner.drivers.values())
         for task in tasks:
             if task is not None and not task.done():
                 task.cancel()
@@ -136,11 +133,9 @@ class UpdateShutdown:
         if exits:
             await asyncio.gather(*exits)
         await manager.testing.close()
-        if "runner" in manager.workflows.__dict__:
-            await manager.workflows.close()
-            for item in self.record["workflows"]:
-                current = manager.workflows.runner.get(item["id"])
-                item.update(state=current["state"], reason=current.get("reason"))
+        await manager.workflows.close()
+        for item in self.record["workflows"]:
+            item.update(manager.workflows.update_shutdown_status(item["id"]))
         for item in self.record["operations"]:
             current = manager.store.get(item["id"])
             if current.get("state") in {"running", "pending", "unknown"}:

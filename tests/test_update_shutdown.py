@@ -114,6 +114,9 @@ async def test_update_stops_local_workflow_and_skips_unstarted_steps(manager, tm
     manager.shutdown_for_update(UPDATE_ID, stopped.set)
     await asyncio.wait_for(manager.update_shutdown.task, 15)
     assert manager.update_shutdown.record["state"] == "completed"
+    assert manager.update_shutdown.record["workflows"] == [
+        {"id": run["id"], "state": "unknown", "reason": "update_shutdown"},
+    ]
     assert not _is_running(pid)
     result = runner.get(run["id"])
     assert result["state"] == "unknown"
