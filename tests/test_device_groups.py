@@ -57,7 +57,7 @@ async def test_create_rename_move_and_dissolve_share_one_snapshot(manager):
     assert second["revision"] == 4
     reassigned = await group(manager, "move", expected_revision=4, group_id=second["group_id"], targets=[lab])
     assert reassigned["members"] == {"lab": second["group_id"]}
-    with manager.remote_activity("lab", "job.status"):
+    with manager.lifecycle.activity("lab", "job.status"):
         end = await group(manager, "dissolve", expected_revision=5, group_id=second["group_id"])
     assert end["members"] == {} and end["groups"] == renamed["groups"]
     assert manager.target_list() == flat and manager.target_check_binding("lab") == original_binding

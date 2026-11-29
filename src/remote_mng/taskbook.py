@@ -15,7 +15,7 @@ from functools import cache
 
 from .errors import RemoteError, business_input_not_sent, definite_rejection
 from .redact import Redactor, target_secrets
-from .session_identity import request_actor
+from .session_identity import REQUEST_SOURCE, request_actor
 
 
 ALLOWED_METHODS = frozenset({
@@ -209,7 +209,6 @@ class TaskBook:
             if json.loads(old[0])["_fingerprint"] != fingerprint:
                 raise RemoteError("task_conflict", "Task id is already bound to different metadata", {"task_id": id})
             return self._view(id)
-        from .core import REQUEST_SOURCE
         safe = self._safe({"title": title, "artifact": artifact, "plan": plan},
                           self._redactor(target, {"artifact": artifact, "plan": plan}))
         metadata = {"source": REQUEST_SOURCE.get(), "created_by": request_actor()}
@@ -619,7 +618,6 @@ class TaskBook:
             params["job_id"] = (retry_previous["resource"]["job_id"] if retry_previous else uuid.uuid4().hex)
         redactor = self._redactor(task["target"], params)
         now = time.time()
-        from .core import REQUEST_SOURCE
         step = {"id": request_id, "label": redactor.clean(label or method), "method": method,
                 "source": REQUEST_SOURCE.get(), "created_by": request_actor(),
                 "state": "dispatching", "created_at": retry_previous["created_at"] if retry_previous else now,

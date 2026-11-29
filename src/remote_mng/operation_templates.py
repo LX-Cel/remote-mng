@@ -9,11 +9,7 @@ import uuid
 
 from .config import atomic_json
 from .errors import RemoteError
-
-
-def _source():
-    from .core import REQUEST_SOURCE
-    return REQUEST_SOURCE.get()
+from .session_identity import REQUEST_SOURCE
 
 
 def validate_templates(values):
@@ -108,7 +104,7 @@ class OperationTemplates:
                 settings["operation_templates"] = values
                 atomic_json(self.config.path, settings)
                 result.update(revision=self.config._revision(settings), backup_path=str(backup))
-                self.manager.store.put({"id": uuid.uuid4().hex, "kind": "console_audit", "source": _source(),
+                self.manager.store.put({"id": uuid.uuid4().hex, "kind": "console_audit", "source": REQUEST_SOURCE.get(),
                                         "state": "recorded", "action": action, "name": name,
                                         "before_revision": revision, "revision": result["revision"],
                                         "fields": [item["field"] for item in diff]})
@@ -162,7 +158,7 @@ class OperationTemplates:
                                          plan=[{"label": spec.get("description") or name, "method": plan["method"], "params": parameters}])
             self.manager.store.put({"id": record_id, "kind": "template_run", "state": "running", "task_id": task_id,
                                     "target": target, "template": name, "reviewed_revision": revision,
-                                    "source": _source(), "request_id": request_id})
+                                    "source": REQUEST_SOURCE.get(), "request_id": request_id})
         try:
             result = await self.manager.taskbook.invoke(task_id, plan["method"], parameters, "execute", label=spec.get("description") or name)
             self.manager.taskbook.seal(task_id)

@@ -2,6 +2,7 @@
 from .administration import Administration
 from .local_storage import LocalStorage
 from .operation_templates import OperationTemplates, validate_templates
+from .session_identity import REQUEST_SOURCE
 
 
 class ConsoleManagement:
@@ -13,7 +14,6 @@ class ConsoleManagement:
         manager.config.mutation_guard = self.administration.guard_target_change
         def audit(action, name, before, after, revision):
             import uuid
-            from .core import REQUEST_SOURCE
             manager.store.put({"id": uuid.uuid4().hex, "kind": "console_audit", "action": action,
                                "name": name, "state": "recorded", "source": REQUEST_SOURCE.get(),
                                "revision": revision, "fields": [key for key in sorted(set(before or {}) | set(after or {}))

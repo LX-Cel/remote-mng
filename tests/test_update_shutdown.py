@@ -126,7 +126,8 @@ async def test_update_stops_local_workflow_and_skips_unstarted_steps(manager, tm
     assert result["steps"][1]["reason"] == "update_shutdown"
 
 
-async def test_update_cancels_inflight_open_and_rejects_new_work(manager, monkeypatch):
+@pytest.mark.parametrize("via_rpc", [True, False])
+async def test_update_cancels_inflight_open_and_rejects_new_work(manager, monkeypatch, via_rpc):
     entered = asyncio.Event()
 
     async def opening(*args, **kwargs):
@@ -135,7 +136,10 @@ async def test_update_cancels_inflight_open_and_rejects_new_work(manager, monkey
 
     monkeypatch.setattr("remote_mng.transports.open_terminal", opening)
     manager.config.put("lab", {"host": "127.0.0.1"})
-    request = asyncio.create_task(manager.dispatch("session.open", {"target": "lab", "request_id": "opening"}))
+    request = asyncio.create_task(
+        manager.dispatch("session.open", {"target": "lab", "request_id": "opening"}) if via_rpc
+        else manager.session_open("lab", request_id="opening"),
+    )
     await entered.wait()
     manager.shutdown_for_update(UPDATE_ID, lambda: None)
     await asyncio.wait_for(manager.update_shutdown.task, 5)

@@ -75,7 +75,7 @@ class InspectionRuns:
     async def _run(self, id, target, directory, binding, declared, timing):
         manager = self.manager
         try:
-            with manager.remote_activity(target, "target.inspect"):
+            with manager.lifecycle.activity(target, "target.inspect"):
                 manager.testing.guard_target(target, "target.inspect")
                 report = await inspect_target(manager, target, directory, timing=timing,
                                               expected_binding=binding, expected_profile=declared)

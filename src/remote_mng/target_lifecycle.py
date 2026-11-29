@@ -5,7 +5,10 @@ checks happen before creating a transport, and deletion never removes remote dat
 """
 from __future__ import annotations
 
+import asyncio
+from contextlib import contextmanager
 import copy
+from functools import wraps
 import hashlib
 import json
 import time
@@ -72,12 +75,29 @@ def checked_binding(config, generation):
     return {"target_generation": generation, "target_config_fingerprint": fingerprint}
 
 
+def track_remote(method, activity="read", argument="target"):
+    """Keep awaited remote work visible to device removal, including direct calls."""
+    def decorate(function):
+        @wraps(function)
+        async def tracked(self, *args, **kwargs):
+            manager = getattr(self, "manager", self)
+            target = args[0] if args else kwargs.get(argument)
+            track = getattr(getattr(manager, "lifecycle", None), "activity", None)
+            if track is None:  # Small service stubs do not own runtime resources.
+                return await function(self, *args, **kwargs)
+            with track(target, method, activity):
+                return await function(self, *args, **kwargs)
+        return tracked
+    return decorate
+
+
 class TargetLifecycle:
     def __init__(self, manager):
         self.manager = manager
         self.config = manager.config
         self.db = manager.store.db
         self.deleting = set()
+        self._activities: dict[str, tuple[dict, asyncio.Task | None]] = {}
         self.acknowledged_unknown = set()
         self.failed = False
         self.db.execute("""CREATE TABLE IF NOT EXISTS target_generations (
@@ -101,6 +121,22 @@ class TargetLifecycle:
         self.config.before_target_remove = self.prepare_removal
         self.config.after_target_remove = self.complete_removal
         atomic_json(self.config.home / "device-lifecycle.json", {"format": 1, "min_version": "0.10.0"})
+
+    @contextmanager
+    def activity(self, target, method, activity="read"):
+        generation = self.current(target)
+        identifier = uuid.uuid4().hex
+        operation = {"id": identifier, "target": target, "target_generation": generation,
+                     "method": method, "activity": activity}
+        self._activities[identifier] = (operation, asyncio.current_task())
+        try:
+            yield
+        finally:
+            self._activities.pop(identifier, None)
+
+    def activity_tasks(self):
+        """Snapshot tasks with in-flight remote calls, including calls outside RPC."""
+        return {task for _, task in self._activities.values() if task is not None}
 
     def _row(self, name):
         return self.db.execute("SELECT generation,identity FROM target_generations WHERE name=? AND present=1",
@@ -295,7 +331,7 @@ class TargetLifecycle:
         def uncertain(kind, identifier, state, view):
             unknown.append({"kind": kind, "id": identifier, "state": state, "view": view, "target": name,
                             "message": "此普通操作的远端结果尚不确定。删除仅移除本地设备配置，保留未知记录，不终止远端进程。"})
-        for operation in self.manager.remote_operations.values():
+        for operation, _ in self._activities.values():
             if operation["target"] == name and operation["target_generation"] == generation:
                 method = operation["method"]
                 view = "files" if method.startswith("file.") else "sessions" if method.startswith("session.") else "tasks"

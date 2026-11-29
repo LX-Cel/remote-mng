@@ -106,7 +106,7 @@ class UpdateShutdown:
     async def close_work(self):
         manager = self.manager
         pumps = {session.pump for session in manager.sessions.values()}
-        tasks = (set(manager.tasks) | manager.request_tasks | set(manager.remote_operation_tasks.values()))
+        tasks = manager.tasks | manager.request_tasks | manager.lifecycle.activity_tasks()
         tasks.difference_update(pumps | manager.connection_cleanups | {self.task})
         for task in tasks:
             if task is not None and not task.done():

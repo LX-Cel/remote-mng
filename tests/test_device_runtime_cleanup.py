@@ -79,7 +79,7 @@ async def test_inflight_remote_rpc_blocks_delete_until_actual_completion(manager
     finally:
         release.set()
         await task
-    assert not manager.remote_operations
+    assert not manager.lifecycle.activity_tasks()
     assert (await remove(manager))["cleanup"]["local_complete"]
 
 

@@ -21,7 +21,8 @@ from .config import ConsoleSettings, Target, atomic_json
 from .credentials import CredentialVault, authentication
 from .device_groups import DeviceGroups, GROUP_FIELDS
 from .errors import RemoteError
-from .core import track_remote
+from .session_identity import REQUEST_SOURCE
+from .target_lifecycle import track_remote
 
 
 _NAME = re.compile(r"[\w.-]{1,80}\Z")
@@ -90,7 +91,6 @@ class Administration:
 
     def _audit(self, action, *, name=None, revision=None, fields=None):
         # Deliberately omit payloads: commands and invalid input can be secrets.
-        from .core import REQUEST_SOURCE
         return self.manager.store.put({"id": uuid.uuid4().hex, "kind": "console_audit", "state": "succeeded",
                                        "source": REQUEST_SOURCE.get(), "action": action, "name": name,
                                        "revision": revision, "fields": fields or []})

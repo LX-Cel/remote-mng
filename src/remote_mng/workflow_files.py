@@ -179,7 +179,7 @@ class WorkflowFiles:
             return await asyncio.to_thread(_local_files, directory, name)
         target = self.executor._target(role)
         manager = self.executor.manager
-        with manager.remote_activity(target, "workflow.files"):
+        with manager.lifecycle.activity(target, "workflow.files"):
             cfg = manager.connection_target(target, "transfer")
             return await _remote_files(cfg, str(directory / name))
 

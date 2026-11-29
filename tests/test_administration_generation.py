@@ -143,7 +143,7 @@ async def test_helper_health_rejects_stale_card_before_remote_access(administrat
     assert rejected.value.code == expected_error
     health.assert_not_awaited()
     assert admin.manager.store.list("storage_health") == []
-    assert admin.manager.remote_operations == {}
+    assert not admin.manager.lifecycle.activity_tasks()
 
 
 @pytest.mark.parametrize("guarded", [True, False])
@@ -162,4 +162,4 @@ async def test_helper_health_accepts_current_card_and_legacy_parameters(administ
     assert result["state"] == "ready" and result["available"]
     assert result["target_generation"] == generation
     assert admin.manager.store.list("storage_health")[0]["target_generation"] == generation
-    assert admin.manager.remote_operations == {}
+    assert not admin.manager.lifecycle.activity_tasks()

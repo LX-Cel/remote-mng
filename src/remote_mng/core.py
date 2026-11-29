@@ -11,7 +11,7 @@ import secrets
 import shlex
 import time
 import uuid
-from contextlib import AsyncExitStack, contextmanager
+from contextlib import AsyncExitStack
 from functools import wraps
 
 import regex
@@ -25,25 +25,9 @@ from .session_collaboration import SessionCollaboration, command_preview, next_c
 from .start_requests import get_start_request, start_intent
 from .session_identity import REQUEST_SOURCE, request_actor, session_source
 from .store import Store
-from .target_lifecycle import checked_binding
+from .target_lifecycle import TargetLifecycle, checked_binding, track_remote
 from .terminal_text import normalize_terminal_text
 from . import transports
-
-
-def track_remote(method, activity="read", argument="target"):
-    """Keep awaited remote work visible to device removal, including direct calls."""
-    def decorate(function):
-        @wraps(function)
-        async def tracked(self, *args, **kwargs):
-            manager = getattr(self, "manager", self)
-            target = args[0] if args else kwargs.get(argument)
-            track = getattr(manager, "remote_activity", None)
-            if track is None:  # Small service stubs do not own runtime resources.
-                return await function(self, *args, **kwargs)
-            with track(target, method, activity):
-                return await function(self, *args, **kwargs)
-        return tracked
-    return decorate
 
 
 def session_observer(function):
@@ -111,15 +95,12 @@ class Manager:
         self.maintenance = False
         self.active_requests = 0
         self.request_tasks = set()
-        self.remote_operations = {}
-        self.remote_operation_tasks = {}
         self.update_shutdown = None
         self.closed = False
         self.session_observers = {}
         self.session_cleanup_handlers = []
         from .taskbook import TaskBook
         self.taskbook = TaskBook(self)
-        from .target_lifecycle import TargetLifecycle
         self.lifecycle = TargetLifecycle(self)
         self.step_tasks = {}
         self.control_observers = {}
@@ -151,20 +132,6 @@ class Manager:
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
         return task
-
-    @contextmanager
-    def remote_activity(self, target, method, activity="read"):
-        generation = self.lifecycle.current(target)
-        identifier = uuid.uuid4().hex
-        self.remote_operations[identifier] = {
-            "id": identifier, "target": target, "target_generation": generation,
-            "method": method, "activity": activity, "started_at": time.time()}
-        self.remote_operation_tasks[identifier] = asyncio.current_task()
-        try:
-            yield
-        finally:
-            self.remote_operations.pop(identifier, None)
-            self.remote_operation_tasks.pop(identifier, None)
 
     async def dispatch(self, method, params=None):
         # A read-only browser/agent long poll owns no remote work. In
@@ -830,7 +797,7 @@ class Manager:
                 fields.update(command_preview(session.redactor.clean(data)))
         if request_id is not None:
             fields["request_id"] = request_id
-        with self.remote_activity(record["target"], "session.input", "mutation"):
+        with self.lifecycle.activity(record["target"], "session.input", "mutation"):
             try:
                 await session.terminal.write(wire_data)
             except (Exception, asyncio.CancelledError):
@@ -1428,7 +1395,7 @@ class Manager:
         with self.config.lock:
             binding = self._helper_storage_binding(target, expected_revision, expected_target_generation)
             client = self.jobs(target)
-        with self.remote_activity(target, "job.storage", "mutation"):
+        with self.lifecycle.activity(target, "job.storage", "mutation"):
             report = await client.storage()
             for index, candidate in enumerate(report.get("candidates", [])):
                 candidate["configured"] = index == 0
@@ -1498,7 +1465,7 @@ class Manager:
                                       {"execution": observed})
             current = next(c for c in plan["candidates"] if c.get("configured"))
             old_path = current.get("resolved_path", current["path"])
-            with self.remote_activity(target, "job.storage.recheck", "mutation"):
+            with self.lifecycle.activity(target, "job.storage.recheck", "mutation"):
                 if old_path:
                     fresh = await client.storage(list(dict.fromkeys([old_path, path])))
                     for item in fresh["candidates"]:
@@ -1535,7 +1502,7 @@ class Manager:
                 client = self.jobs(target)
                 saved = {**self._helper_storage_binding(target), "helper_dir": client.helper_dir,
                          "configuration_saved": changing, "config_saved": changing}
-            with self.remote_activity(target, "job.storage.install", "mutation"):
+            with self.lifecycle.activity(target, "job.storage.install", "mutation"):
                 result = await client.install(expected_execution=plan["execution"], expected_directory=path)
                 installed = bool(result.get("verified"))
                 health = await self.job_health(target, saved["revision"], saved["target_generation"])

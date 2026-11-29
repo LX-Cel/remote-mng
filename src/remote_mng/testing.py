@@ -21,7 +21,7 @@ import regex
 from .config import atomic_json
 from .errors import RemoteError
 from .rpc_dispatch import call_handler
-from .session_identity import caller_scope, request_actor, session_source
+from .session_identity import REQUEST_SOURCE, caller_scope, request_actor, session_source
 from .testing_models import (DEFAULT_SETTINGS, fingerprint, is_loopback, parameter_values,
                              render_command, validate_config, validate_definition)
 from .testing_evidence import Archive, Normalizer, ResultParser, replay
@@ -1153,7 +1153,6 @@ class Testing:
             raise RemoteError("test_evidence_removed", "This archive was explicitly cleaned; the result and request ID are still retained",
                               {"id": id, "cleaned_at": run.get("archive_cleaned_at"), "log_incomplete": True})
         if stream == "raw":
-            from .core import REQUEST_SOURCE
             if REQUEST_SOURCE.get() != "developer_console":
                 raise RemoteError("raw_access_denied", "Use the developer console to inspect restricted raw evidence; agents receive normalized logs")
         result = self._archive(run).read(stream, offset, limit, expected_size=run.get("log_sizes", {}).get(stream))
