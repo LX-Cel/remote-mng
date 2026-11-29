@@ -114,23 +114,23 @@
               <div><h2 id="getting-started-title">暂无设备</h2></div>
               <button type="button" data-add-device>添加设备</button>
             </section>
-            <section class="metrics" aria-label="状态概览">
+            <section class="metrics glass-surface" aria-label="状态概览">
               <button type="button" data-go-view="devices"><span>设备</span><strong id="count-targets">—</strong></button>
               <button type="button" data-go-view="tasks" data-task-filter="active"><span>进行中</span><strong id="count-running">—</strong></button>
               <button type="button" data-overview-attention><span>待处理</span><strong id="count-attention">—</strong></button>
               <button type="button" data-go-view="sessions"><span>已连接终端</span><strong id="count-sessions">—</strong></button>
             </section>
             <div class="overview-grid">
-              <section class="panel">
+              <section class="panel glass-surface">
                 <div class="panel-heading"><h2 id="attention-heading" tabindex="-1">待处理</h2></div>
                 <div id="attention" class="target-grid"></div>
               </section>
-              <section class="panel">
+              <section class="panel glass-surface">
                 <div class="panel-heading"><h2>最近任务</h2><button type="button" class="quiet" data-go-view="tasks">全部任务</button></div>
                 <div id="recent-tasks" class="recent-task-list"></div>
               </section>
             </div>
-            <section id="overview-devices-panel" class="panel">
+            <section id="overview-devices-panel" class="panel glass-surface">
               <div class="panel-heading">
                 <div>
                   <h2>设备</h2>
@@ -145,7 +145,7 @@
           <div data-page="devices" hidden>
             <p id="device-feedback" class="inline-message" role="status" hidden>
             </p>
-            <section class="panel device-directory">
+            <section class="panel device-directory glass-surface">
               <div class="panel-heading">
                 <div>
                   <h2>设备列表</h2>
@@ -189,7 +189,7 @@
               </div>
             </section>
             <span id="device-activity-position" hidden></span>
-            <section id="device-activities" class="panel" aria-labelledby="activity-heading" hidden>
+            <section id="device-activities" class="panel glass-surface" aria-labelledby="activity-heading" hidden>
               <div class="panel-heading">
                 <h2 id="activity-heading" tabindex="-1">操作记录</h2>
                 <button id="close-device-activities" type="button" class="quiet">收起记录</button>
@@ -209,7 +209,7 @@
                 <div id="activity-pager" class="actions" hidden><button id="activity-prev" type="button" class="quiet">上一页</button><span id="activity-page" class="small"></span><button id="activity-next" type="button" class="quiet">下一页</button></div>
               </div>
             </section>
-            <section id="device-editor-panel" class="panel device-editor" hidden>
+            <section id="device-editor-panel" class="panel device-editor glass-surface" hidden>
               <div class="panel-heading">
                 <div>
                   <h2 id="device-editor-title">添加设备</h2>
@@ -438,7 +438,7 @@
           </div>
           <div data-page="tasks" hidden>
             <span id="task-activity-position" hidden></span>
-            <div id="task-workspace" class="work-grid work-split" data-work-screen="list">
+            <div id="task-workspace" class="work-grid work-split glass-surface" data-work-screen="list">
               <section class="work-list task-panel" aria-labelledby="task-list-title">
                 <div class="panel-heading">
                   <div>
@@ -492,7 +492,7 @@
                 </section>
               </section>
             </div>
-            <section class="panel">
+            <section class="panel glass-surface">
               <div class="panel-heading">
                 <div>
                   <h2>最近活动</h2>
@@ -517,7 +517,7 @@
             </section>
           </div>
           <div data-page="files" hidden>
-            <section class="panel files-workbench" aria-label="文件传输">
+            <section class="panel files-workbench glass-surface" aria-label="文件传输">
               <div class="files-context">
                 <label for="files-target">传输设备<select id="files-target" aria-describedby="files-target-note"><option value="">请选择设备</option></select></label>
                 <div class="files-channel">
@@ -589,7 +589,7 @@
               </div>
             </section>
             </section>
-            <section class="panel" aria-labelledby="files-history-heading">
+            <section class="panel glass-surface" aria-labelledby="files-history-heading">
               <div class="panel-heading"><div><h2 id="files-history-heading">传输记录</h2></div><div class="actions"><button id="files-refresh" type="button" class="quiet">刷新记录</button><button id="files-cleanup" type="button" class="quiet">清理本机暂存</button></div></div>
               <div class="list-toolbar">
                 <label class="sr-only" for="files-history-search">搜索传输记录</label><input id="files-history-search" type="search" placeholder="编号、设备、路径或日期">
@@ -608,7 +608,7 @@
             </section>
           </div>
           <div data-page="sessions">
-            <div class="session-layout panel">
+            <div class="session-layout panel glass-surface">
               <section class="session-navigator" aria-labelledby="session-list-title">
                 <div class="panel-heading">
                   <h2 id="session-list-title">会话</h2>
@@ -756,7 +756,7 @@
               <div id="session-activity-position" hidden></div>
               </div>
             </div>
-            <section class="panel profile-section">
+            <section class="panel profile-section glass-surface">
               <details>
                 <summary>
                   <span>
@@ -799,11 +799,11 @@
             </section>
           </div>
           <div data-page="operations" hidden>
-            <section class="panel workflow-panel" aria-label="工作流">
+            <section class="panel workflow-panel glass-surface" aria-label="工作流">
               <div id="workflow-notice" class="notice" role="status" hidden></div>
               <div id="workflow-space"><h2>工作流</h2></div>
             </section>
-            <section id="single-command-panel" class="panel">
+            <section id="single-command-panel" class="panel glass-surface">
               <div class="panel-heading">
                 <h2>单条命令</h2>
                 <button id="add-template" class="quiet">新建命令</button>
@@ -853,7 +853,7 @@
             </div>
             <p id="testing-message" role="status" class="inline-message" hidden></p>
             <div data-test-page="run">
-              <div id="test-workspace" class="testing-workspace work-split" data-work-screen="list">
+              <div id="test-workspace" class="testing-workspace work-split glass-surface" data-work-screen="list">
                 <section class="work-list testing-run-list" aria-labelledby="test-run-list-title">
                   <div class="panel-heading"><div><h2 id="test-run-list-title">测试记录</h2></div><button id="test-new-run" class="quiet" type="button" data-work-focus-key="new-test">新建测试</button></div>
                   <div class="list-toolbar">
@@ -918,11 +918,11 @@
               </div>
             </div>
             <div data-test-page="catalog" hidden>
-              <section class="panel">
+              <section class="panel glass-surface">
                 <div class="panel-heading"><div><h2>测试目录</h2></div><button id="test-add-definition" type="button">添加测试</button></div>
                 <div id="test-definitions" class="target-grid"></div>
               </section>
-              <section id="test-definition-editor" class="panel" hidden>
+              <section id="test-definition-editor" class="panel glass-surface" hidden>
                 <div class="panel-heading"><h2 id="test-definition-editor-title">配置测试</h2><button id="test-close-definition" type="button" class="quiet">关闭编辑</button></div>
                 <form id="test-definition-form" class="editor-form">
                   <div class="form-grid">
@@ -958,7 +958,7 @@
                   <div class="actions"><button type="submit">预览配置变更</button><button id="test-replay-editor" type="button" class="quiet">用日志验证当前规则</button></div>
                 </form>
               </section>
-              <section id="test-replay-panel" class="panel">
+              <section id="test-replay-panel" class="panel glass-surface">
                 <div class="panel-heading"><h2>验证解析规则</h2><span class="info-tip" data-help="日志回放">回放只读取本机样本，设备和真实测试记录不受影响。</span></div>
                 <form id="test-replay-form" class="editor-form">
                   <label>选择已保存的测试<select id="test-replay-name"></select></label>
@@ -971,7 +971,7 @@
               </section>
             </div>
             <div data-test-page="devices" hidden>
-              <section class="panel">
+              <section class="panel glass-surface">
                 <div class="panel-heading"><h2>测试设备</h2></div>
                 <div id="test-devices" class="target-grid"></div>
                 <form id="test-device-form" class="editor-form">
@@ -984,7 +984,7 @@
                   <div class="actions"><button type="submit">预览设备配置</button><button id="test-edit-profiles" type="button" class="quiet">管理前台模板</button></div>
                 </form>
               </section>
-              <section class="panel">
+              <section class="panel glass-surface">
                 <div class="panel-heading"><h2>队列与本机归档</h2><span class="info-tip" data-help="测试归档限制">空间不足或证据采集异常会阻止后续测试。</span></div>
                 <form id="test-settings-form" class="editor-form">
                   <div class="form-grid">
@@ -999,7 +999,7 @@
             </div>
           </div>
           <div data-page="settings" hidden>
-            <div class="settings-workbench panel">
+            <div class="settings-workbench panel glass-surface">
               <div class="settings-main">
             <section class="settings-section">
               <div class="panel-heading">
