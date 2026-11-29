@@ -27,6 +27,7 @@ from . import __version__, distribution as dist, skill_install
 from .client import Client, runtime_dir
 from .errors import RemoteError
 from .update_ownership import observe_worker, process_stamp
+from .package_resources import UPDATE_ASSETS, UPDATE_DOCUMENT
 from .runtime import CONTRACTS, command_prefix, external_environment, process_context, subprocess_environment, wait_process_exit
 from .update_receipts import (
     RECEIPT_LIMIT, RECOVERY_STATES, can_recover, compact_legacy_receipts,
@@ -873,11 +874,9 @@ async def _monitor(home, record):
         return response
 
     async def static(request):
-        name = request.match_info.get("asset", "update.html")
-        kinds = {"update.html": "text/html", "update.js": "application/javascript",
-                 "motion.js": "application/javascript", "style.css": "text/css"}
+        name = request.match_info.get("asset", UPDATE_DOCUMENT)
         content = resources.files("remote_mng").joinpath("assets/dashboard", name).read_bytes()
-        return web.Response(body=content, content_type=kinds[name], charset="utf-8")
+        return web.Response(body=content, content_type=UPDATE_ASSETS[name], charset="utf-8")
 
     async def status(request):
         from .console_http import public_console_result
@@ -893,7 +892,8 @@ async def _monitor(home, record):
 
     app = web.Application(middlewares=[boundary])
     app.router.add_get("/update/", static)
-    app.router.add_get("/update/{asset:update.js|motion.js|style.css}", static)
+    asset_names = "|".join(re.escape(name) for name in UPDATE_ASSETS if name != UPDATE_DOCUMENT)
+    app.router.add_get(f"/update/{{asset:{asset_names}}}", static)
     app.router.add_get("/update/api/status", status)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()

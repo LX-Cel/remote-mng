@@ -51,6 +51,8 @@ def build(output, *, prerelease=False):
     verified = json.loads(raw.stdout.decode("utf-8"))
     if not verified.get("frozen") or verified["contracts"] != source["contracts"] or verified["version"] != source["version"]:
         raise RuntimeError("Frozen runtime identity does not match source")
+    if not all(source["resources"].values()) or verified.get("resources") != source["resources"]:
+        raise RuntimeError("Frozen runtime resources do not match the complete source inventory")
     files = {}
     for item in sorted(bundled.rglob("*")):
         if item.is_file() and item.name != MANIFEST:

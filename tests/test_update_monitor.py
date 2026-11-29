@@ -81,6 +81,9 @@ async def test_monitor_assets_have_browser_boundaries_and_no_embedded_token(moni
             assert "innerHTML" not in content
     async with client.get(base + "/update/private-file", headers=auth(token)) as response:
         assert response.status == 404
+    for path in ("/update/update.html", "/update/index.html", "/update/settings-draft.js", "/update/update-js"):
+        async with client.get(base + path) as response:
+            assert response.status == 404
 
 
 async def test_monitor_reads_disk_during_daemon_replacement_and_gets_fresh_console_only_at_end(monitor, monkeypatch):

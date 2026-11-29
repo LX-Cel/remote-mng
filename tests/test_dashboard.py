@@ -392,6 +392,17 @@ async def test_xterm_is_local_and_only_generated_styles_use_a_nonce(dashboard):
         assert UI_TOKEN not in content and RPC_TOKEN not in content
 
 
+async def test_console_serves_every_page_dependency_without_exposing_other_package_resources(dashboard):
+    client, _ = dashboard
+    document = await (await client.get("/ui/")).text()
+    for path in set(re.findall(r'(?:src|href)="(/ui/[^" ]+\.(?:js|css))"', document)):
+        response = await client.get(path)
+        assert response.status == 200
+        assert response.content_type == ("text/css" if path.endswith(".css") else "application/javascript")
+    for path in ("/ui/xterm-LICENSE", "/ui/update.html", "/ui/update.js"):
+        assert (await client.get(path)).status == 404
+
+
 async def test_internal_errors_do_not_return_exception_credentials(dashboard):
     client, manager = dashboard
 

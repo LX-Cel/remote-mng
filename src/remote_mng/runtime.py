@@ -10,6 +10,7 @@ import sys
 import time
 
 from . import __version__
+from .package_resources import RUNTIME_RESOURCES
 
 # Increment a contract only when its persisted/wire representation changes.
 # An unknown contract is rejected by the installer, never silently migrated.
@@ -114,19 +115,7 @@ def runtime_manifest():
     signature = key.sign(b"remote-mng runtime check")
     key.public_key().verify(signature, b"remote-mng runtime check")
     base = resources.files("remote_mng").joinpath("assets")
-    required = ("dashboard/index.html", "dashboard/app.js", "dashboard/help.js", "dashboard/motion.js", "dashboard/console.js",
-                "dashboard/direct-terminal.js", "dashboard/xterm.js", "dashboard/xterm-fit.js", "dashboard/xterm.css",
-                "dashboard/xterm-LICENSE", "dashboard/terminal-text.js",
-                "dashboard/testing.js", "dashboard/files.js", "dashboard/style.css",
-                "dashboard/update.html", "dashboard/update.js", "dashboard/environment.js", "dashboard/inspections.js", "dashboard/device-list.js", "dashboard/device-groups.js",
-                "dashboard/device-activities.js",
-                "job-helper-v1.sh", "job-storage-v1.sh", "helper-runtime-v1.sh", "monitor-v1.sh", "dashboard/monitor.js", "claude_skill/remote-mng/SKILL.md", "claude_skill/remote-mng/scripts/rmg.sh",
-                "claude_skill/remote-mng/references/testing.md", "claude_skill/remote-mng/references/workflows.md",
-                "dashboard/workflows.js", "dashboard/workflow-editor.js", "dashboard/workflow-log.js",
-                "dashboard/workflow-places.js", "dashboard/workflow-editor-checklist.js",
-                "dashboard/workflow-checklist.css", "dashboard/console-views.css",
-                "dashboard/device-workspace.css", "dashboard/work-views.css", "dashboard/work-views.js")
-    available = {name: bool(base.joinpath(*name.split("/")).read_bytes()) for name in required}
+    available = {name: bool(base.joinpath(*name.split("/")).read_bytes()) for name in RUNTIME_RESOURCES}
     return {"version": __version__, "platform": platform_tag(), "frozen": bool(getattr(sys, "frozen", False)),
             "process_context": process_context(),
             "command": command_prefix(), "contracts": dict(CONTRACTS), "resources": available,

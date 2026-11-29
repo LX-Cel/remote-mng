@@ -28,6 +28,7 @@ from .console_http import (
     resolve_value,
 )
 from .errors import RemoteError
+from .package_resources import CONSOLE_ASSETS
 from .runtime import command_prefix
 from .testing_console import install_testing_console
 
@@ -102,20 +103,9 @@ def install_dashboard(app, manager, ui_token, status_provider):
 
     app.middlewares.append(boundary)
 
-    assets = {name: "application/javascript" for name in (
-        "app.js", "help.js", "motion.js", "settings-draft.js", "console.js", "terminal-text.js",
-        "xterm.js", "xterm-fit.js", "direct-terminal.js", "testing.js", "workflows.js",
-        "workflow-editor.js", "workflow-log.js", "workflow-places.js", "workflow-editor-checklist.js", "files.js", "monitor.js", "environment.js",
-        "inspections.js", "device-list.js", "device-groups.js", "device-activities.js", "work-views.js",
-    )}
-    assets.update({name: "text/css" for name in (
-        "style.css", "xterm.css", "console-views.css", "workflow-checklist.css", "device-workspace.css", "work-views.css",
-    )})
-    assets["index.html"] = "text/html"
-
     async def static(request):
         name = request.match_info.get("asset", "index.html")
-        if name not in assets:
+        if name not in CONSOLE_ASSETS:
             raise web.HTTPNotFound()
         content = files("remote_mng").joinpath("assets", "dashboard", name).read_bytes()
         headers = {}
@@ -125,7 +115,7 @@ def install_dashboard(app, manager, ui_token, status_provider):
             content = content.replace(b"__RMG_STYLE_NONCE__", nonce.encode("ascii"))
             headers["Content-Security-Policy"] = CONSOLE_HEADERS["Content-Security-Policy"].replace(
                 "style-src 'self';", f"style-src 'self' 'nonce-{nonce}';")
-        return web.Response(body=content, content_type=assets[name], charset="utf-8", headers=headers)
+        return web.Response(body=content, content_type=CONSOLE_ASSETS[name], charset="utf-8", headers=headers)
 
     async def workflow_authoring(request):
         system = platform.system()

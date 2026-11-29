@@ -1,0 +1,34 @@
+"""Required release resources and the files each local console may serve."""
+
+CONSOLE_ASSETS = {
+    "index.html": "text/html",
+    **{name: "application/javascript" for name in (
+        "app.js", "help.js", "motion.js", "settings-draft.js", "console.js", "terminal-text.js",
+        "xterm.js", "xterm-fit.js", "direct-terminal.js", "testing.js", "workflows.js",
+        "workflow-editor.js", "workflow-log.js", "workflow-places.js", "workflow-editor-checklist.js",
+        "files.js", "monitor.js", "environment.js", "inspections.js", "device-list.js",
+        "device-groups.js", "device-activities.js", "work-views.js",
+    )},
+    **{name: "text/css" for name in (
+        "style.css", "xterm.css", "console-views.css", "workflow-checklist.css",
+        "device-workspace.css", "work-views.css",
+    )},
+}
+UPDATE_DOCUMENT = "update.html"
+UPDATE_ASSETS = {
+    UPDATE_DOCUMENT: "text/html",
+    "update.js": "application/javascript",
+    "motion.js": CONSOLE_ASSETS["motion.js"],
+    "style.css": CONSOLE_ASSETS["style.css"],
+}
+
+# The license is shipped with xterm and is not a public console route.
+RUNTIME_RESOURCES = (
+    *(f"dashboard/{name}" for name in dict.fromkeys((*CONSOLE_ASSETS, *UPDATE_ASSETS, "xterm-LICENSE"))),
+    "job-helper-v1.sh", "job-storage-v1.sh", "helper-runtime-v1.sh", "monitor-v1.sh",
+    "claude_skill/remote-mng/SKILL.md", "claude_skill/remote-mng/scripts/rmg.sh",
+    *(f"claude_skill/remote-mng/references/{name}.md" for name in (
+        "execution", "interactive", "jobs", "monitoring", "recovery", "shell",
+        "targets", "tasks", "testing", "updates", "workflows",
+    )),
+)

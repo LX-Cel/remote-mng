@@ -84,6 +84,13 @@ def test_runtime_source_and_frozen_invocation_do_not_confuse_executable(monkeypa
     assert "PYTHONPATH" not in runtime.subprocess_environment()
 
 
+def test_runtime_probe_checks_every_shipped_asset():
+    assets = Path(runtime.__file__).with_name("assets")
+    shipped = {path.relative_to(assets).as_posix() for path in assets.rglob("*") if path.is_file()}
+    checked = runtime.runtime_manifest()["resources"]
+    assert checked == dict.fromkeys(shipped, True)
+
+
 @pytest.mark.asyncio
 async def test_setup_failed_daemon_preserves_installed_skill_and_does_not_bypass_host(tmp_path, monkeypatch):
     calls = []
