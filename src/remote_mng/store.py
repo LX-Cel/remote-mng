@@ -29,6 +29,8 @@ class Store:
         ) WHERE kind='job_reference'""")
         self.db.execute("""CREATE INDEX IF NOT EXISTS records_session_state
             ON records(json_extract(data,'$.state')) WHERE kind='session'""")
+        self.db.execute("""CREATE INDEX IF NOT EXISTS records_session_exec_nonce ON records(
+            json_extract(data,'$.session_id'), json_extract(data,'$.nonce')) WHERE kind='session_exec'""")
         self.db.execute("""CREATE INDEX IF NOT EXISTS records_observed_job ON records(
             json_extract(data,'$.target_generation'),json_extract(data,'$.target'),json_extract(data,'$.job_id'),
             json_extract(data,'$.observed_at') DESC,json_extract(data,'$.created_at'),id)

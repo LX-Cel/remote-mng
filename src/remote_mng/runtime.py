@@ -116,7 +116,7 @@ def runtime_manifest():
     base = resources.files("remote_mng").joinpath("assets")
     required = ("dashboard/index.html", "dashboard/app.js", "dashboard/help.js", "dashboard/motion.js", "dashboard/console.js",
                 "dashboard/direct-terminal.js", "dashboard/xterm.js", "dashboard/xterm-fit.js", "dashboard/xterm.css",
-                "dashboard/xterm-LICENSE", "dashboard/terminal-text.js", "dashboard/session-transcript.js",
+                "dashboard/xterm-LICENSE", "dashboard/terminal-text.js",
                 "dashboard/testing.js", "dashboard/files.js", "dashboard/style.css",
                 "dashboard/update.html", "dashboard/update.js", "dashboard/environment.js", "dashboard/inspections.js", "dashboard/device-list.js", "dashboard/device-groups.js",
                 "dashboard/device-activities.js",

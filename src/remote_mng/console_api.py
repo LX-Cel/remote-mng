@@ -389,6 +389,8 @@ def install_console_api(app, manager):
         owner = owners.get(id)
         session = manager.sessions.get(id)
         value["session"]["owned_by_requester"] = bool(owner and owner[0] == tab and session and session.token == owner[1])
+        output = value["output"]
+        output["command_frames"] = manager.collaboration.command_frames(id, output)
         return response(value)
 
     async def direct_input(request):

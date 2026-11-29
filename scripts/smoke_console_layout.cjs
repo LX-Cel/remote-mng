@@ -95,11 +95,11 @@ async function verifyMotionAndThemes(page) {
 
 async function sampleMotion(page) {
   await page.evaluate(() => document.querySelector('[data-view="sessions"]').click());
-  const transcript = page.locator("#session-transcript");
+  const transcript = page.locator("#session-output");
   if (!await page.locator("#session-options").evaluate(details => details.open)) {
     await page.locator("#session-options > summary").click();
   }
-  await page.locator("#session-transcript-mode").click();
+  await page.locator("#session-draft-mode").click();
   await transcript.waitFor();
   await transcript.evaluate(element => {
     const recorded = document.createElement("div");
@@ -148,7 +148,7 @@ async function sampleMotion(page) {
         layoutShift: rounded(shifts.reduce((sum, shift) => sum + shift.value, 0)),
       };
     });
-    assert.equal(results[reducedMotion].rows, 2500, "The whole long transcript stays mounted while sampling");
+    assert.equal(results[reducedMotion].rows, 2500, "The long text view stays mounted while sampling");
   }
   await page.emulateMedia({colorScheme: "light", reducedMotion: "no-preference"});
   console.log("Motion frame sample", JSON.stringify(results));

@@ -50,13 +50,13 @@ async function main() {
     const viewport = page.locator("#session-terminal");
     const keyboard = viewport.locator("textarea.xterm-helper-textarea");
     const screen = viewport.locator(".xterm-rows");
-    const transcript = page.locator("#session-transcript");
-    const commandText = transcript.locator(".session-transcript-command-text");
-    const replies = transcript.locator(".session-transcript-output");
-    const traceMode = page.locator("#session-transcript-mode");
-    const rawMode = page.locator("#session-direct-mode");
-    const options = page.locator("#session-options > summary");
-    const latest = page.locator("#session-agent-command");
+    const findButton = page.locator("#session-find-button");
+    const commandHistory = page.locator("#session-command-history");
+    const draftMode = page.locator("#session-draft-mode");
+    const runFramed = (command, requestId, ...options) => rmg(
+      "session", "run", "shared-pty", command, "--session", id, "--confirm-posix",
+      "--request-id", requestId, "--timeout", "10", ...options,
+    );
     await screen.getByText("READY", {exact: false}).waitFor();
     await viewport.scrollIntoViewIfNeeded();
     const terminalSurface = await viewport.evaluate(host => {
@@ -74,31 +74,30 @@ async function main() {
     assert.ok(terminalSurface.gap > 0, "The Agent's PTY should remain shorter than this browser viewport");
     assert.ok(terminalSurface.matchingBackground && terminalSurface.clearBelowScreen,
       "The terminal background should fill the area below the PTY without an extra scrollable layer");
-    assert.equal(await traceMode.isVisible(), true);
+    assert.equal(await findButton.isVisible(), true);
+    assert.equal(await commandHistory.isVisible(), false);
     assert.equal(await keyboard.evaluate(field => document.activeElement === field), false);
+    const framed = await runFramed("native-framed", "framed-with-echo");
+    assert.equal(framed.exit_code, 0);
+    await screen.getByText("FRAMED REAL OUTPUT", {exact: true}).waitFor();
+    const visibleLines = await screen.locator(":scope > div").allTextContents();
+    const inline = visibleLines.findIndex(row => row.trim() === "fixture> native-framed");
+    assert.ok(inline >= 0);
+    assert.equal(visibleLines[inline + 1]?.trim(), "FRAMED REAL OUTPUT");
+    assert.equal(visibleLines.filter(row => row.includes("native-framed")).length, 1);
+    assert.ok(!visibleLines.some(row => /RMG:|command printf/.test(row)));
+
     await rmg("session", "step", id, "agent-before", "--request-id", "before-handoff",
       "--expect", "RESULT agent-before", "--timeout", "5", "--token", session.control_token);
-    await latest.getByText("agent-before", {exact: true}).waitFor();
     await screen.getByText("RESULT agent-before", {exact: false}).waitFor();
-    await options.click();
-    await traceMode.click();
-    await commandText.getByText("agent-before", {exact: true}).waitFor();
-    await replies.getByText("RESULT agent-before", {exact: false}).waitFor();
-    await rawMode.click();
-    await screen.getByText("RESULT agent-before", {exact: false}).waitFor();
-    await traceMode.click();
     await rmg("session", "step", id, "screen", "--request-id", "watch-alternate-enter",
       "--expect", "FULL-SCREEN", "--timeout", "5", "--token", session.control_token);
-    await rawMode.click();
     await screen.getByText("FULL-SCREEN", {exact: false}).waitFor();
     assert.equal(await screen.getByText("RESULT agent-before", {exact: false}).count(), 0);
-    await traceMode.click();
     await rmg("session", "step", id, "quit-screen", "--request-id", "watch-alternate-exit",
       "--expect", "NORMAL-SCREEN", "--timeout", "5", "--token", session.control_token);
-    await replies.getByText("NORMAL-SCREEN", {exact: false}).waitFor();
-    await rawMode.click();
+    await screen.getByText("NORMAL-SCREEN", {exact: false}).waitFor();
     await screen.getByText("RESULT agent-before", {exact: false}).waitFor();
-    await traceMode.click();
     const seen = await rmg("session", "observe", id, "--limit", "16384");
     assert.ok(seen.output.data.includes("RESULT agent-before"));
 
@@ -163,7 +162,7 @@ async function main() {
     await paste("human-paste");
     await page.keyboard.press("Enter");
     await screen.getByText("RESULT human-paste", {exact: false}).waitFor();
-    await page.waitForFunction(() => !document.querySelector("#session-transcript-mode").disabled);
+    await page.waitForFunction(() => !document.querySelector("#session-draft-mode").disabled);
 
     const shortcut = page.locator("#session-terminal-hint").getByText("Shift+Esc 将焦点移出终端", {exact: true});
     await shortcut.waitFor();
@@ -191,7 +190,7 @@ async function main() {
       // The delivered bytes are visible while the browser is still waiting for its receipt.
       await screen.getByText("RESULT human-receipt", {exact: false}).waitFor();
       assert.equal(await shortcut.isVisible(), true);
-      assert.equal(await traceMode.isDisabled(), true);
+      assert.equal(await draftMode.isDisabled(), true);
       assert.deepEqual(await footerGeometry(), idleFooter,
         "Pending terminal input moved the shortcut, screen-reader toggle or activity panel");
       await page.keyboard.press("Shift+Escape");
@@ -199,7 +198,7 @@ async function main() {
         const focus = document.activeElement;
         return focus instanceof HTMLElement && focus.id && !terminal.contains(focus);
       }), "Shift+Esc should move focus out of xterm while input is pending");
-      assert.equal(await traceMode.isDisabled(), true);
+      assert.equal(await draftMode.isDisabled(), true);
     } finally { releaseReply(); }
     await page.locator("#session-direct-query").click();
     await page.getByText("已核实，原输入已发送。", {exact: true}).waitFor();
@@ -234,39 +233,33 @@ async function main() {
     assert.ok(handoff.events.some(event => event.kind === "claim" && event.actor.id === "shared-terminal-agent"));
     await rmg("session", "step", id, "agent-after", "--request-id", "after-handoff",
       "--expect", "RESULT agent-after", "--timeout", "5", "--token", restored.control_token);
-    await rawMode.click();
     await screen.getByText("RESULT agent-after", {exact: false}).waitFor();
 
-    await traceMode.click();
     await rmg("session", "step", id, "disable-echo", "--request-id", "disable-echo",
       "--expect", "ECHO DISABLED", "--timeout", "5", "--token", restored.control_token);
-    await replies.getByText("ECHO DISABLED", {exact: false}).waitFor();
-    const completion = rmg("session", "step", id, "agent-no-echo", "--request-id", "silent-command",
-      "--expect", "QUIET EXEC COMPLETE", "--timeout", "10", "--token", restored.control_token);
+    await screen.getByText("ECHO DISABLED", {exact: true}).waitFor();
+    const completion = runFramed("agent-no-echo", "silent-command");
     completion.catch(() => {});
     try {
-      await commandText.getByText("agent-no-echo", {exact: true}).waitFor({timeout: 6500});
-      await latest.getByText("agent-no-echo", {exact: true}).waitFor();
-      assert.ok(!(await transcript.textContent()).includes("QUIET EXEC COMPLETE"));
-      assert.ok(!(await screen.textContent()).includes("agent-no-echo"));
+      await screen.getByText("命令 › agent-no-echo", {exact: true}).waitFor({timeout: 6500});
+      assert.ok(!(await screen.textContent()).includes("QUIET EXEC COMPLETE"));
     } finally {
       await writeFile(process.env.RMG_SMOKE_ECHO_GATE, "", {flag: "wx"});
     }
-    assert.ok((await completion).observation.matched);
-    await replies.getByText("QUIET EXEC COMPLETE", {exact: false}).waitFor();
-    const ordered = await transcript.textContent();
+    assert.equal((await completion).exit_code, 0);
+    await screen.getByText("QUIET EXEC COMPLETE", {exact: true}).waitFor();
+    const ordered = await screen.textContent();
+    assert.equal(ordered.split("agent-no-echo").length, 2);
     assert.ok(ordered.indexOf("agent-no-echo") < ordered.indexOf("QUIET EXEC COMPLETE"));
-    await rawMode.click();
-    await screen.getByText("QUIET EXEC COMPLETE", {exact: false}).waitFor();
-    assert.ok(!(await screen.textContent()).includes("agent-no-echo"));
-    await traceMode.click();
 
-    await rmg("session", "step", id, "synthetic-sensitive-input", "--request-id", "silent-sensitive",
-      "--expect", "QUIET RESULT", "--timeout", "5", "--sensitive", "--token", restored.control_token);
-    await commandText.getByText("敏感命令已隐藏", {exact: true}).waitFor();
-    assert.ok(!(await transcript.textContent()).includes("synthetic-sensitive-input"));
+    const sensitive = await runFramed("synthetic-sensitive-input", "silent-sensitive", "--sensitive");
+    assert.equal(sensitive.exit_code, 0);
+    await screen.getByText("命令 › 敏感命令已隐藏", {exact: true}).waitFor();
+    assert.ok(!(await screen.textContent()).includes("synthetic-sensitive-input"));
+    await findButton.click();
+    await commandHistory.locator('[data-command-id="' + sensitive.id + '"]').getByText("敏感命令已隐藏", {exact: true}).waitFor();
+    await page.locator("#session-find-query").press("Escape");
 
-    await rawMode.click();
     await rmg("session", "step", id, "scroll-fill", "--request-id", "scroll-fill",
       "--expect", "SCROLL-HISTORY-END", "--timeout", "5", "--token", restored.control_token);
     await screen.getByText("SCROLL-HISTORY-END", {exact: true}).waitFor();
@@ -278,10 +271,15 @@ async function main() {
     await page.waitForFunction(() => !document.querySelector(".xterm-rows").textContent.includes("SCROLL-HISTORY-END"));
     const olderRows = await screen.locator(":scope > div").allTextContents();
     assert.ok(olderRows.some(row => row.includes("SCROLL-HISTORY-")));
+    const observedMore = page.waitForResponse(async response => {
+      if (!response.url().includes("/sessions/" + id + "/observe?") || !response.ok()) return false;
+      const payload = await response.json().catch(() => null);
+      return Boolean(payload?.result?.output?.data?.includes("SCROLL-PLAIN"));
+    });
     await rmg("session", "step", id, "scroll-more", "--request-id", "scroll-more",
       "--expect", "SCROLL-PLAIN", "--timeout", "5", "--token", restored.control_token);
-    await latest.getByText("scroll-more", {exact: true}).waitFor();
-    // The command receipt renders before the async xterm write.
+    await observedMore;
+    // Give the parser a render turn without altering the viewer's position.
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.deepEqual(await screen.locator(":scope > div").allTextContents(), olderRows);
     await followOutput.click();
@@ -294,10 +292,29 @@ async function main() {
     };
     assert.deepEqual(await colors(screen), ["rgb(128, 204, 149)", "rgb(231, 237, 245)"]);
     assert.equal(await followOutput.isVisible(), false);
+    async function findInlineCommand(browserPage) {
+      const primary = browserPage.locator("#session-terminal");
+      await browserPage.locator("#session-find-button").click();
+      const query = browserPage.locator("#session-find-query");
+      await query.fill("native-framed");
+      const match = browserPage.locator('#session-command-history [data-command-id="' + framed.id + '"]');
+      await match.getByText("退出码 0", {exact: true}).waitFor();
+      await match.click();
+      await browserPage.waitForFunction(() =>
+        document.querySelector("#session-terminal .rmg-command-target")?.textContent.trim() === "fixture> native-framed");
+      const lines = await primary.locator(".xterm-rows").locator(":scope > div").allTextContents();
+      const line = lines.findIndex(row => row.trim() === "fixture> native-framed");
+      assert.ok(line >= 0);
+      assert.equal(lines[line + 1]?.trim(), "FRAMED REAL OUTPUT");
+      assert.equal(lines.filter(row => row.includes("native-framed")).length, 1);
+      assert.equal(await browserPage.locator("#session-command-history").isVisible(), false);
+    }
+    await findInlineCommand(page);
     const replay = await context.newPage();
     await replay.goto(url.href);
     assert.deepEqual(await colors(replay.locator("#session-terminal .xterm-rows")),
       ["rgb(128, 204, 149)", "rgb(231, 237, 245)"]);
+    await findInlineCommand(replay);
     await replay.close();
     await page.bringToFront();
 
@@ -320,7 +337,7 @@ async function main() {
     await page.keyboard.press("Enter");
     await screen.getByText("RESULT human-telnet", {exact: false}).waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixtureCspErrors), []);
-    console.log("The watch view shows the Agent command before the first remote output, then its actual output below it. Raw terminal contents and sensitive input stay separate.");
+    console.log("The shared terminal shows original Agent commands once before real output, including no-echo and replay. The finder jumps to those rows without a second transcript.");
     console.log(`Shared terminal: stable shortcut and footer while input is pending, Shift+Esc focus escape, original receipt recovery, SSH resize ${rowsBefore} → ${rowsAfter} rows without moving focus, Telnet, Chinese IME, paste, alternate buffer, two live observers/controllers and same-session handoff. Loopback Tab to display: ${tabMs} ms.`);
   } catch (error) {
     await failure();

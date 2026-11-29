@@ -2729,12 +2729,8 @@
     }
     return "仅观察";
   }
-  const sessionTranscript = window.rmgSessionTranscript?.create($("session-transcript"), {
-    formatCommand: agentCommand, updateReceipt: applyCommandStatus,
-  });
   const sharedShellDisplay = globalThis.RmgTerminalText?.createShellDisplay?.();
   const sessionCommands = new Map();
-  let latestSessionCommand = null, selectedSessionCommand = null, commandReview;
   let observedAgentCommand = false;
   const directTerminal = window.rmgDirectTerminal?.({field: $, api: sessionApi, identifier, confirm: confirmAction,
     stateChanged: renderSession,
@@ -2742,7 +2738,6 @@
     context: () => {
       const config = deviceByName(sessionRecord?.target)?.config;
       return {id: activeSession, owns: ownsSession(), visible: currentView === "sessions" && !document.hidden && dashboard.hasToken(),
-        shared: observedAgentCommand || sharedSession(sessionRecord),
         lease: sessionRecord?.control_changed_at, protocol: sessionRecord?.protocol || config?.protocol,
         cols: sessionRecord?.cols || config?.cols || 80, rows: sessionRecord?.rows || config?.rows || 24,
         draftPending: pendingInputs.has(activeSession),
@@ -2932,13 +2927,13 @@
       abandonSession(); stopObservation();
       activeSession = id; sessionRecord = null; sessionOffset = 0; eventOffset = 0;
       sessionBusy = false; heartbeat = null; loadedPrepareRequest = null;
-      observedAgentCommand = false; sessionTranscript?.reset();
+      observedAgentCommand = false;
       sharedShellDisplay?.reset();
       deviceActivities?.hideSession();
       directTerminal?.reset(id, pendingInputs.has(id)); $("session-live-activity").replaceChildren();
       sessionCommands.clear(); $("session-command-history").replaceChildren();
-      $("session-command-history-empty").hidden = false;
-      latestSessionCommand = null; renderLatestSessionCommand(true); clearCommandReview();
+      $("session-find-query").value = "";
+      filterSessionCommands(); setCommandFinder(false);
       $("session-opening").open = Boolean(pendingOpen);
       $("session-options").open = pendingInputs.has(id);
       prepareViewRevision++; displayPreparation(null);
@@ -3024,7 +3019,7 @@
     const origin = [author, timestamp(event.at)].join(" · ");
     const receipt = event.command_receipt;
     const command = {text: hidden ? "敏感命令已隐藏" : literal ? event.command_text : event.command,
-      origin, receipt, fallback, hidden, truncated, copyable: literal && !hidden && !truncated};
+      origin, receipt, fallback, truncated};
     applyCommandStatus(command, receipt);
     return command;
   }
@@ -3033,39 +3028,34 @@
     command.status = commandStatus(receipt, command.fallback);
     command.meta = command.origin + " · " + command.status.label + (command.truncated ? " · 命令已截断" : "");
   }
-  function setCommandExpanded(expanded) {
-    const button = $("session-command-expand");
-    button.setAttribute("aria-expanded", String(expanded));
-    button.textContent = expanded ? "收起命令" : "展开命令";
-    $("session-agent-command").classList.toggle("is-expanded", expanded);
+  function setCommandFinder(open) {
+    $("session-command-records").hidden = !open;
+    $("session-find-button").setAttribute("aria-expanded", String(open));
+    $("session-command-navigation").textContent = "";
+    if (open) $("session-find-query").focus();
   }
-  function renderLatestSessionCommand(resetExpansion = false) {
-    const command = latestSessionCommand;
-    const content = $("session-agent-command"), meta = $("session-agent-command-meta");
-    if (resetExpansion) {
-      content.textContent = command?.text || "暂无命令记录";
-      setCommandExpanded(false);
+  function filterSessionCommands() {
+    const query = $("session-find-query").value.trim().toLowerCase();
+    let found = false;
+    for (const choice of sessionCommands.values()) {
+      const matches = choice.command.text.toLowerCase().includes(query);
+      choice.row.hidden = !matches;
+      found ||= matches;
     }
-    meta.textContent = command?.meta || "";
-    meta.dataset.commandTone = command?.status.tone || "";
-    const visible = Boolean(command && !command.hidden);
-    $("session-command-expand").hidden = !visible;
-    $("session-command-copy").hidden = !command?.copyable;
+    const empty = $("session-command-history-empty");
+    empty.hidden = found;
+    empty.textContent = query ? "未找到匹配的命令" : "暂无命令记录";
   }
-  $("session-command-expand").addEventListener("click", () => {
-    if (latestSessionCommand && !latestSessionCommand.hidden) {
-      setCommandExpanded($("session-command-expand").getAttribute("aria-expanded") !== "true");
-    }
+  $("session-find-button").addEventListener("click", () => setCommandFinder($("session-command-records").hidden));
+  $("session-find-query").addEventListener("input", () => {
+    $("session-command-navigation").textContent = "";
+    filterSessionCommands();
   });
-  $("session-command-copy").addEventListener("click", async () => {
-    const command = latestSessionCommand;
-    if (!command?.copyable) return;
-    try {
-      await window.navigator.clipboard.writeText(command.text);
-      if (latestSessionCommand === command) message("session-feedback", "已复制命令");
-    } catch {
-      if (latestSessionCommand === command) message("session-feedback", "复制失败。可展开命令后手动复制。", true);
-    }
+  $("session-command-records").addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    setCommandFinder(false);
+    $("session-find-button").focus({preventScroll: true});
   });
   function renderCommandChoice(choice) {
     choice.status.textContent = choice.command.status.label;
@@ -3075,76 +3065,36 @@
     if (!Number.isSafeInteger(event.sequence) || sessionCommands.has(event.sequence)) return;
     const row = node("li"), button = node("button", null, "quiet");
     button.type = "button";
+    const id = command.receipt?.id;
+    if (id) button.dataset.commandId = id;
     const text = node("code", command.text), status = node("small", null, "small");
     button.append(text, status); row.append(button);
-    const choice = {row, button, command, status, sequence: event.sequence};
+    const choice = {row, command, status};
     renderCommandChoice(choice);
-    button.addEventListener("click", () => selectCommandOutput(choice));
+    button.addEventListener("click", () => {
+      if (!id || !directTerminal?.locateCommand(id)) {
+        $("session-command-navigation").textContent = "此命令的位置当前无法在终端中定位。";
+        return;
+      }
+      setCommandFinder(false);
+      $("session-find-button").focus({preventScroll: true});
+    });
     const list = $("session-command-history");
     list.insertBefore(row, list.firstChild);
-    $("session-command-history-empty").hidden = true;
     sessionCommands.set(event.sequence, choice);
     if (sessionCommands.size > 200) {
       const old = sessionCommands.keys().next().value;
       sessionCommands.get(old).row.remove(); sessionCommands.delete(old);
     }
+    filterSessionCommands();
   }
   function updateSessionCommandReceipt(receipt) {
     if (!receipt?.id) return;
-    const latest = latestSessionCommand;
-    if (latest?.receipt?.id === receipt.id) {
-      applyCommandStatus(latest, receipt); renderLatestSessionCommand();
-    }
     const choice = Array.from(sessionCommands.values()).find(item => item.command.receipt?.id === receipt.id);
     if (!choice) return;
-    applyCommandStatus(choice.command, receipt); renderCommandChoice(choice);
+    applyCommandStatus(choice.command, receipt);
+    renderCommandChoice(choice);
   }
-  function clearCommandReview() {
-    commandReview?.abort(); commandReview = null;
-    selectedSessionCommand?.button.removeAttribute("aria-current");
-    selectedSessionCommand = null;
-    $("session-command-records").classList.remove("is-reviewing");
-    $("session-command-show-all").hidden = true;
-    $("session-command-navigation").textContent = "";
-    const excerpt = $("session-command-excerpt");
-    excerpt.hidden = true; excerpt.textContent = "";
-  }
-  async function selectCommandOutput(choice) {
-    clearCommandReview();
-    selectedSessionCommand = choice;
-    choice.button.setAttribute("aria-current", "true");
-    $("session-command-show-all").hidden = false;
-    const note = $("session-command-navigation"), range = choice.command.receipt?.output_range;
-    if (!Number.isSafeInteger(range?.start) || !Number.isSafeInteger(range.end) || range.end < range.start) {
-      if (!sessionTranscript?.locate?.(choice.sequence)) note.textContent = "这条命令的回显位置当前不可用。";
-      return;
-    }
-    $("session-command-records").classList.add("is-reviewing");
-    const length = range.end - range.start;
-    if (!length) { note.textContent = "这条命令没有回显。"; return; }
-    const review = new AbortController(), id = activeSession;
-    commandReview = review; note.textContent = "正在读取这条命令的回显…";
-    try {
-      const limit = Math.min(length, 65536);
-      const query = new URLSearchParams({kind: "session", id, offset: String(range.start), limit: String(limit)});
-      const result = await sessionApi("logs?" + query, undefined, false, review.signal);
-      if (commandReview !== review) return;
-      if (result.gap || result.offset > range.start || !result.data) {
-        note.textContent = "这条命令的回显已超出日志保留范围。";
-        return;
-      }
-      const excerpt = $("session-command-excerpt");
-      globalThis.RmgTerminalText.createView(excerpt).write(result.data);
-      excerpt.hidden = false;
-      note.textContent = result.next_offset < range.end ? "已显示这条命令的部分回显。" : "这条命令的回显";
-      if (document.activeElement === choice.button) excerpt.focus({preventScroll: true});
-    } catch (error) {
-      if (commandReview === review) note.textContent = errorText(error);
-    }
-  }
-  $("session-command-show-all").addEventListener("click", () => {
-    clearCommandReview(); $("session-transcript").focus({preventScroll: true});
-  });
   function appendSessionEvents(events) {
     const list = $("session-live-activity");
     const labels = {claim: "接管终端", release: "归还控制权", abandon: "离开终端，保留人工控制", expired: "控制权已到期"};
@@ -3160,7 +3110,7 @@
       const row = node("li", command?.meta || [timestamp(event.at), who, label + bytes + uncertain].join(" · "));
       if (command) {
         observedAgentCommand = true;
-        latestSessionCommand = command; renderLatestSessionCommand(true); addCommandChoice(event, command);
+        addCommandChoice(event, command);
         const body = node("pre", command.text, "session-command-text");
         body.dataset.sensitive = ""; row.append(body);
       }
@@ -3216,14 +3166,15 @@
       const framePending = ["checking", "busy"].includes(record.shell?.state) || Boolean(record.shell?.active_operation);
       const flushDisplay = log.eof && (record.state !== "open" || !framePending);
       const framedSession = record.shell?.protocol === "posix-framed-v1";
-      const displayed = sharedShellDisplay?.write(log.data, flushDisplay, framedSession) ?? log.data;
-      if (displayed) display.write(displayed);
+      const projected = sharedShellDisplay?.projectPage?.(log, flushDisplay, framedSession) ??
+        {data: sharedShellDisplay?.write(log.data, flushDisplay, framedSession) ?? log.data, anchors: []};
+      if (projected.data) display.write(projected.data);
       sessionOffset = log.next_offset ?? sessionOffset;
       const events = page.events || [];
       appendSessionEvents(events); eventOffset = page.next_event ?? eventOffset;
-      sessionTranscript?.update(log, events, flushDisplay, framedSession); directTerminal?.render();
+      directTerminal?.render();
       if (nearEnd) output.scrollTop = output.scrollHeight;
-      await directTerminal?.write(displayed, gap);
+      await directTerminal?.write(projected.data, gap, projected.anchors);
       if (!current()) return;
       if (prepareRevision === prepareViewRevision && !pendingPreparation(id)) {
         const rid = record.last_prepare_request_id;

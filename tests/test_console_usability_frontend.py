@@ -1176,102 +1176,90 @@ def test_selecting_linked_terminal_drops_late_previous_session_and_polls_new_one
 """)
 
 
-def test_latest_agent_command_uses_attributed_command_fields_and_keeps_terminal_output_separate():
+def test_command_finder_indexes_attributed_text_and_keeps_sensitive_input_hidden():
     run_node(r"""
 (async()=>{
- let events=[];
- const input=(kind,mode,extra)=>({kind:'input',actor:{kind,name:'runner'},mode,at:1700000000,outcome:'input_sent',...extra});
+ let events=[],sequence=0;
+ const input=(kind,mode,extra)=>({sequence:++sequence,kind:'input',actor:{kind,name:'runner'},mode,at:1700000000,outcome:'input_sent',...extra});
  customApi=path=>{if(observes(path,'a'))return {...observation({id:'a',state:'open'},
-   {data:'REMOTE OUTPUT'}),events:events.splice(0),next_event:10};};
+   {data:'REMOTE OUTPUT'}),events:events.splice(0),next_event:sequence};};
  events.push(input('agent','step',{command:'printf "<b>字面量</b>"'}),input('cli','write',{command:'df -h',outcome:'unknown'}));
  load();await flush();await document.emit('rmg:select-session',{id:'a'});
- assert.equal($('session-agent-command').textContent,'df -h');
- const metadata=$('session-agent-command-meta').textContent;
- for(const label of ['runner','送达待核实','2023'])assert(metadata.includes(label),metadata);
- const history=$('session-live-activity'),agentRow=history.children[0];
- assert(textTree(agentRow).includes('已发送'));assert(textTree(agentRow).includes('runner'));
- assert(findText(agentRow,'pre','printf "<b>字面量</b>"'));assert(!findElement(agentRow,el=>el.tagName==='b'));
+ assert($('session-command-records').hidden);
+ const list=$('session-command-history'),history=$('session-live-activity');
+ assert(textTree(list).includes('df -h'));assert(textTree(list).includes('送达待核实'));
+ assert(findText(history.children[0],'pre','printf "<b>字面量</b>"'));assert(!findElement(history.children[0],el=>el.tagName==='b'));
+ await $('session-find-button').click();assert(!$('session-command-records').hidden);
+ const search=$('session-find-query');assert.equal(document.activeElement,search);
+ search.value='DF -H';await search.handlers.input[0]();assert(!list.children[0].hidden);assert(list.children[1].hidden);
+ search.value='no such command';await search.handlers.input[0]();assert.equal($('session-command-history-empty').textContent,'未找到匹配的命令');
  for(const [kind,mode,extra] of [['console','step',{command:'PRIVATE_CONSOLE'}],['agent','direct',{command:'PRIVATE_RAW'}],
-   ['agent','write',{data:'PRIVATE_DATA'}],['agent','shell',{command:{text:'PRIVATE_OBJECT'}}]])events.push(input(kind,mode,extra));
+   ['agent','write',{data:'PRIVATE_DATA'}],['agent','shell',{command:{text:'PRIVATE_OBJECT'}}],
+   ['agent','shell',{command:'PRIVATE_SECRET',command_hidden:true}]])events.push(input(kind,mode,extra));
  await $('refresh-sessions').click();await flush();
- assert.equal($('session-agent-command').textContent,'df -h');assert(!textTree(history).includes('PRIVATE'));
- events.push(input('agent','shell',{command:'head -n 1 /tmp/ok',command_truncated:true}));
- await $('refresh-sessions').click();await flush();
- assert.equal($('session-agent-command').textContent,'head -n 1 /tmp/ok');assert($('session-agent-command-meta').textContent.includes('截断'));
- events.push(input('agent','step',{command:'PRIVATE_SECRET',command_hidden:true}));
- await $('refresh-sessions').click();await flush();
- assert.equal($('session-agent-command').textContent,'敏感命令已隐藏');assert(!textTree(history).includes('PRIVATE'));
- assert(!$('session-output').textContent.includes('df -h'));assert(!$('session-output').textContent.includes('敏感命令'));
+ assert(textTree(list).includes('敏感命令已隐藏'));assert(!textTree(list).includes('PRIVATE'));assert(!textTree(history).includes('PRIVATE'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
-def test_switch_clears_command_and_history_before_next_read_and_rejects_old_events():
+def test_switch_clears_command_finder_before_next_read_and_rejects_old_events():
     run_node(r"""
 (async()=>{
  let pendingA,pendingB,getA=0;
- const stream=[];
- context.window.rmgSessionTranscript={create:(host,{formatCommand})=>{
-   assert.equal(host,$('session-transcript'));
-   return {reset(){stream.length=0;},update(log,events){stream.push({output:log.data,commands:events.map(e=>formatCommand(e)?.text)});}};
- }};
- const page=(id,command)=>({...observation({id,state:'open'}),events:[{kind:'input',mode:'step',
+ const page=(id,command)=>({...observation({id,state:'open'}),events:[{sequence:1,kind:'input',mode:'step',
    actor:{kind:'agent'},command,at:1700000000,outcome:'input_sent'}],next_event:1});
  customApi=path=>{
    if(observes(path,'a'))return ++getA===1?page('a','only-a'):new Promise(r=>{pendingA=r;});
    if(observes(path,'b'))return new Promise(r=>{pendingB=r;});
  };
  load();await flush();await document.emit('rmg:select-session',{id:'a'});
- assert.equal($('session-agent-command').textContent,'only-a');
+ assert(textTree($('session-command-history')).includes('only-a'));
+ await $('session-find-button').click();
  const old=$('refresh-sessions').click();await flush();
  const change=document.emit('rmg:select-session',{id:'b'});await flush();
- assert.equal(stream.length,0);
- assert.equal($('session-agent-command').textContent,'暂无命令记录');assert.equal($('session-agent-command-meta').textContent,'');
+ assert($('session-command-records').hidden);assert.equal($('session-command-history').children.length,0);
  assert.equal($('session-live-activity').children.length,0);
  pendingB(page('b','only-b'));await change;pendingA(page('a','late-a'));await old;
- assert.equal(stream.length,1);assert.equal(stream[0].commands[0],'only-b');
- assert.equal($('session-agent-command').textContent,'only-b');assert(!textTree($('session-live-activity')).includes('late-a'));
+ assert(textTree($('session-command-history')).includes('only-b'));assert(!textTree($('session-live-activity')).includes('late-a'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
-def test_session_command_receipts_update_in_place_and_select_the_exact_output_range():
+def test_session_command_receipts_update_in_place_and_locate_the_original_terminal_row():
     run_node(r"""
 (async()=>{
- const events=[],writes=[];
- context.window.navigator={clipboard:{writeText:async value=>writes.push(value)}};
+ const events=[],rendered=[];
  let located;
- context.window.rmgSessionTranscript={create:()=>({reset(){},update(){},locate(sequence){located=sequence;return true;}})};
- const input=(sequence,command,extra)=>({sequence,kind:'input',mode:'shell',actor:{kind:'agent',name:'Claude'},
-   at:1700000000,cursor:20,outcome:'input_sent',command,...extra});
+ context.window.rmgDirectTerminal=()=>({
+   reset(){},render(){},pending(){return false;},scheduleFit(){},discardUnsent(){},focus(){},
+   write(data,gap,anchors){if(data)rendered.push({data,anchors});},
+   locateCommand(id){located=id;return true;}
+ });
  const command="printf '中'\nfalse";
- events.push(input(1,'escaped preview',{command_text:command,command_receipt:{id:'op',state:'running',exit_code:null}}));
+ events.push({sequence:1,kind:'input',mode:'shell',actor:{kind:'agent',name:'Claude'},at:1700000000,cursor:20,
+   command:'escaped preview',command_text:command,outcome:'input_sent',command_receipt:{id:'op',state:'running',exit_code:null}});
+ let output=true;
  customApi=path=>{
-   if(observes(path,'a'))return {...observation({id:'a',state:'open'}),events:events.splice(0),next_event:3};
-   if(path==='logs?kind=session&id=a&offset=30&limit=7')return {offset:30,next_offset:37,data:'success'};
+   if(observes(path,'a')){
+     const log=output?{data:'REMOTE OUTPUT',command_frames:[{id:'op'}]}:{data:''};output=false;
+     return {...observation({id:'a',state:'open'},log),events:events.splice(0),next_event:3};
+   }
  };
+ const terminalText=context.RmgTerminalText;
+ context.RmgTerminalText={...terminalText,createShellDisplay:()=>({
+   reset(){},projectPage(log){return log.command_frames?{data:command+'\n'+log.data,anchors:[{id:'op',index:0}]}:{data:log.data,anchors:[]};}
+ })};
  load();await flush();await document.emit('rmg:select-session',{id:'a'});
+ assert.deepEqual(rendered,[{data:command+'\nREMOTE OUTPUT',anchors:[{id:'op',index:0}]}]);
  const choice=$('session-command-history').children[0].children[0];
- assert.equal($('session-agent-command').textContent,command);
- assert($('session-agent-command-meta').textContent.includes('执行中'));
- await $('session-command-expand').click();assert.equal($('session-command-expand')['aria-expanded'],'true');
- await $('session-command-copy').click();assert.deepEqual(writes,[command]);
- await choice.click();assert.equal(located,1);
- events.push({sequence:2,kind:'command_update',command_receipt:{id:'op',state:'failed',exit_code:7,
-   output_range:{start:30,end:37}}});
+ assert.equal(choice.children[0].textContent,command);assert.equal(choice.children[1].textContent,'执行中');
+ events.push({sequence:2,kind:'command_update',command_receipt:{id:'op',state:'failed',exit_code:7}});
  await $('refresh-sessions').click();await flush();
- assert.equal($('session-command-history').children[0].children[0],choice,'a receipt update keeps the command row');
+ assert.equal($('session-command-history').children[0].children[0],choice);
  assert.equal(choice.children[1].textContent,'失败 · 退出码 7');
- assert.equal($('session-command-expand')['aria-expanded'],'true','result updates keep the open command');
- await choice.click();assert.equal($('session-command-excerpt').textContent,'success');
- assert.equal($('session-command-excerpt').hidden,false);
- assert.equal(choice['aria-current'],'true');
- await $('session-command-show-all').click();assert.equal($('session-command-excerpt').hidden,true);
- events.push(input(3,'secret',{command_hidden:true,command_text:'secret'}));
- await $('refresh-sessions').click();await flush();
- assert.equal($('session-command-copy').hidden,true);
- await $('session-command-copy').click();assert.deepEqual(writes,[command]);
- assert(!textTree($('session-command-history')).includes('secret'));
+ await $('session-find-button').click();await choice.click();
+ assert.equal(located,'op');assert($('session-command-records').hidden);
+ assert(!calls.some(call=>call.path.startsWith('logs?')));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -1282,7 +1270,7 @@ def test_direct_paste_finishes_before_release_or_mode_change_even_when_page_is_h
  let term,ack,owned=true;
  context.window.Terminal=class {
    constructor(options){term=this;this.options=options;this.textarea=new Element('textarea');this.buffer={active:{type:'normal',baseY:0,viewportY:0,cursorY:0}};}
-   open(){} loadAddon(){} focus(){} attachCustomKeyEventHandler(){} onData(handler){this.type=handler;} onScroll(){}
+   open(){} loadAddon(){} focus(){} attachCustomKeyEventHandler(){} onData(handler){this.type=handler;} onScroll(){} onRender(){}
    resize(cols,rows){this.cols=cols;this.rows=rows;}
  };
  context.window.FitAddon={FitAddon:class{}};
@@ -1295,8 +1283,8 @@ def test_direct_paste_finishes_before_release_or_mode_change_even_when_page_is_h
  };
  load();await flush();await document.emit('rmg:select-session',{id:'p'});
  term.type('a'.repeat(2048)+'后段');
- for(const id of ['session-release','session-interrupt','session-close','session-resize','session-transcript-mode','session-draft-mode','session-open-submit'])assert($(id).disabled,id);
- await $('session-release').click();await $('session-transcript-mode').click();await $('session-draft-mode').click();
+ for(const id of ['session-release','session-interrupt','session-close','session-resize','session-draft-mode','session-open-submit'])assert($(id).disabled,id);
+ await $('session-release').click();await $('session-draft-mode').click();
  assert.equal($('session-direct-mode')['aria-pressed'],'true');
  const releaseCalls=()=>calls.filter(c=>c.path==='sessions/p/release');
  const inputs=()=>calls.filter(c=>c.path==='sessions/p/input');

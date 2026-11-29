@@ -28,16 +28,20 @@ class Terminal {
   constructor(options){
     this.options=options;this.textarea=new Field();screens.push(this);
     this.buffer={active:{type:'normal',baseY:0,viewportY:0,cursorY:23}};
+    this.classes=new Set();
+    this.element={querySelector:()=>({children:[{classList:{add:x=>this.classes.add(x),remove:x=>this.classes.delete(x)}}]})};
   }
   open(){} dispose(){} focus(){this.focused=true;} loadAddon(){} attachCustomKeyEventHandler(fn){this.handleKey=fn;}
-  onData(fn){this.input=fn;} onScroll(fn){this.onScrollHandler=fn;}
+  onData(fn){this.input=fn;} onScroll(fn){this.onScrollHandler=fn;} onRender(fn){this.onRenderHandler=fn;}
   resize(cols,rows){this.cols=cols;this.rows=rows;}
   hasSelection(){return Boolean(this.selection);} clearSelection(){this.selection=false;}
-  scrollToLine(row){this.buffer.active.viewportY=row;this.onScrollHandler(row);}
+  scrollToLine(row){this.buffer.active.viewportY=row;this.onScrollHandler(row);this.onRenderHandler();}
   scrollToBottom(){this.scrollToLine(this.buffer.active.baseY);}
   registerMarker(offset){
-    assert.equal(offset, -this.buffer.active.cursorY);
-    return this.anchor={line:this.buffer.active.viewportY,dispose(){this.isDisposed=true;}};
+    const row=this.buffer.active;
+    assert(offset===0 || offset===-row.cursorY);
+    return this.anchor={line:row.baseY+row.cursorY+offset, prefix:this.output,
+      onDispose(fn){this.removed=fn;},dispose(){this.isDisposed=true;this.removed?.();}};
   }
   write(text,done){this.output=(this.output||'')+text;this.beforePaint?.();done();}
 }
@@ -188,44 +192,37 @@ def test_resize_preserves_single_flight_per_lease_when_switching_sessions():
 """)
 
 
-def test_agent_observer_defaults_to_live_terminal_and_claim_keeps_same_screen():
+def test_agent_observer_and_controller_use_the_same_live_emulator():
     run_node(r"""
 (async()=>{
- ctx.owns=false;ctx.shared=true;open();
- assert.equal(adapter.mode(),'direct');assert(field('session-transcript').hidden);
- assert(!field('session-agent-commands').hidden);assert(!field('session-terminal').hidden);
- assert(screens.at(-1).options.disableStdin);
- ctx.id='b';ctx.shared=false;adapter.reset('b');adapter.render();assert.equal(adapter.mode(),'direct');
- ctx.shared=true;adapter.render();assert.equal(adapter.mode(),'direct');
- ctx.id='a';adapter.reset('a');adapter.render();assert.equal(adapter.mode(),'direct');
+ ctx.owns=false;open();
  const terminal=screens.at(-1);
- showOptions();
- field('session-transcript-mode').click();ctx.owns=true;adapter.takeControl();adapter.render();
- assert.equal(adapter.mode(),'transcript');
- assert.equal(screens.at(-1),terminal);assert(terminal.focused);assert(!terminal.options.disableStdin);
- assert(!field('session-terminal').hidden);assert(!field('session-agent-commands').hidden);
- ctx.owns=false;adapter.render();assert.equal(adapter.mode(),'transcript');
+ assert.equal(adapter.mode(),'direct');assert(!field('session-terminal').hidden);
  assert(terminal.options.disableStdin);
- open();assert.equal(adapter.mode(),'transcript');assert(!field('session-command-records').hidden);
+ ctx.owns=true;adapter.takeControl();adapter.render();
+ assert.equal(screens.at(-1),terminal);assert(terminal.focused);assert(!terminal.options.disableStdin);
+ ctx.owns=false;adapter.render();assert(terminal.options.disableStdin);
  assert.deepEqual(calls,[]);
 })()
 """)
 
 
-def test_read_only_emulator_stays_visible_with_transcript_and_follows_remote_dimensions():
+def test_command_position_anchors_the_original_terminal_line_and_expires_with_scrollback():
     run_node(r"""
 (async()=>{
- ctx.owns=false;ctx.shared=true;ctx.protocol='ssh';ctx.cols=90;open();showOptions();
- field('session-transcript-mode').click();
- await adapter.write('before',false);const term=screens.at(-1);
- assert.equal(term.cols,90);assert(!field('session-terminal').hidden);assert(!field('session-transcript').hidden);
+ ctx.owns=false;ctx.protocol='ssh';ctx.cols=90;open();
+ const term=screens.at(-1);
+ const before='prompt $ ', command='printf 出力\r\nRESULT\r\n';
+ await adapter.write(before+command,false,[{id:'op',index:before.length}]);
+ assert.equal(term.output,before+command);assert.equal(term.anchor.prefix,before);
+ assert(adapter.locateCommand('op'));assert.equal(term.buffer.active.viewportY,term.anchor.line);
+ assert(term.classes.has('rmg-command-target'));
+ assert(!adapter.locateCommand('other'));
  ctx.cols=132;ctx.rows=45;adapter.render();
- const alternate='\x1b[?1049h\x1b[2JFULL\x1b[?1049l';
- await adapter.write(alternate,false);
- field('session-direct-mode').click();
- assert.equal(screens.at(-1),term);assert.equal(term.output,'before'+alternate);
+ await adapter.write('\x1b[?1049hFULL\x1b[?1049l',false);
  assert.equal(term.cols,132);assert.equal(term.rows,45);assert(term.options.disableStdin);
- assert.deepEqual(calls,[]);
+ term.anchor.dispose();assert(!adapter.locateCommand('op'));
+ adapter.reset('new');assert(!adapter.locateCommand('op'));assert.deepEqual(calls,[]);
 })()
 """)
 
@@ -246,11 +243,7 @@ def test_restoring_an_observed_session_focuses_live_terminal_and_can_visit_optio
  assert(!field('session-input').focused);
  field('session-draft-mode').click();
  assert(field('session-output').focused);
- field('session-transcript-mode').click();
- assert.equal(adapter.mode(),'transcript');
- assert(field('session-transcript').focused);
- showOptions(false);assert.equal(adapter.mode(),'transcript');assert(!field('session-transcript').hidden);
- field('session-direct-mode').click();assert.equal(adapter.mode(),'direct');assert(field('session-command-records').hidden);
+ showOptions(false);assert.equal(adapter.mode(),'direct');assert(field('session-output').hidden);
  assert.deepEqual(calls,[]);
 })()
 """)
@@ -275,5 +268,24 @@ def test_selection_keeps_terminal_in_place_and_follow_button_returns_to_latest()
  assert.equal(active.viewportY,4,'do not override observer scrollback');
  active.type='alternate';term.onScrollHandler(0);
  assert.equal(field('session-follow-output').hidden,true);
+})()
+''')
+
+
+
+def test_replacement_observation_waits_until_all_chunks_of_projected_page_are_written():
+    run_node(r'''
+(async()=>{
+ open();const term=screens.at(-1), prior=term.write.bind(term);
+ const prefix='prompt $ ', firstCommand='compile.sh\r\ncompiled\r\n', next='next page';
+ let finishPrefix;
+ term.write=(data,done)=>prior(data,data===prefix?()=>{finishPrefix=done;}:done);
+ const one=adapter.write(prefix+firstCommand,false,[{id:'compile',index:prefix.length}]);
+ const two=adapter.write(next,false);
+ await flush();assert.equal(term.output,prefix);
+ finishPrefix();await Promise.all([one,two]);
+ assert.equal(term.output,prefix+firstCommand+next);
+ assert.equal(term.anchor.prefix,prefix);
+ assert(adapter.locateCommand('compile'));
 })()
 ''')

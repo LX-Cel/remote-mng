@@ -1,17 +1,24 @@
 """Read-only terminal observations and durable, content-free direct-input receipts."""
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
 import math
+import re
 import secrets
 import time
 
 from .errors import RemoteError
 from .dashboard import _public
+from .session_shell import MAX_COMMAND_BYTES, PROTOCOL
 
 
 COMMAND_PREVIEW_LIMIT = 1024
+_COMMAND_BEGIN = re.compile(rb"\x1eRMG:([0-9a-f]{32}):BEGIN\x1f")
+_COMMAND_BEGIN_SIZE = len(b"\x1eRMG:" + b"0" * 32 + b":BEGIN\x1f")
+# A known credential can expand to a visible [REDACTED] while storing a command.
+_COMMAND_INLINE_LIMIT = MAX_COMMAND_BYTES * len("[REDACTED]")
 
 
 def command_preview(text):
@@ -176,6 +183,67 @@ class SessionCollaboration:
                     if mode == "shell" and len(value) <= COMMAND_PREVIEW_LIMIT and all(
                             char.isprintable() or char in "\n\t" for char in value):
                         event["command_text"] = value
+
+    def command_frames(self, id, output):
+        """Find receipts for complete BEGIN markers ending in this browser page."""
+        offset, end = output["offset"], output["next_offset"]
+        if end <= offset:
+            return []
+        data = output["data"].encode("utf-8")
+        if len(data) != end - offset:
+            # A caller seeking into an old, malformed UTF-8 record can see
+            # replacements in the text. Go back to bytes for exact offsets.
+            raw = self.manager.store.read(id, offset=offset, limit=end - offset)
+            if raw["offset"] != offset or raw["next_offset"] != end:
+                return []
+            data = base64.b64decode(raw["data_base64"])
+        page_start = offset
+        prefix_start = max(output["base_offset"], offset - (_COMMAND_BEGIN_SIZE - 1))
+        if prefix_start < offset and b"\x1f" in data[:_COMMAND_BEGIN_SIZE - 1]:
+            # The page completing a split marker receives its metadata, even
+            # if the corresponding event was already consumed.
+            prefix = self.manager.store.read(id, offset=prefix_start, limit=offset - prefix_start)
+            if prefix["next_offset"] == offset:
+                data = base64.b64decode(prefix["data_base64"]) + data
+                page_start = prefix["offset"]
+        markers = [(page_start + match.start(), match[1].decode("ascii"))
+                   for match in _COMMAND_BEGIN.finditer(data) if page_start + match.end() > offset]
+        if not markers:
+            return []
+        nonces = list(dict.fromkeys(nonce for _, nonce in markers))
+        rows = self.db.execute("""SELECT data FROM records WHERE kind='session_exec'
+            AND json_extract(data,'$.session_id')=?
+            AND json_extract(data,'$.nonce') IN (SELECT value FROM json_each(?))""", (id, json.dumps(nonces)))
+        receipts = {}
+        for raw, in rows:
+            record = json.loads(raw)
+            nonce = record["nonce"]
+            receipts[nonce] = record if nonce not in receipts else None
+        frames = []
+        for position, nonce in markers:
+            record = receipts.get(nonce)
+            if not record or record.get("protocol") != PROTOCOL:
+                continue
+            cursor = record.get("cursor")
+            if type(cursor) is not int or not 0 <= cursor <= position:
+                continue
+            observation = record.get("observation") or {}
+            output_range = record.get("output_range") or observation.get("output_range") or {}
+            start = output_range.get("start")
+            if type(start) is int and start != position + _COMMAND_BEGIN_SIZE:
+                continue
+            frame = {"offset": position, "nonce": nonce, "id": record["id"], "hidden": record.get("sensitive") is not False}
+            if not frame["hidden"]:
+                command = record.get("command")
+                if not isinstance(command, str) or not command:
+                    continue
+                frame["command"] = "".join(char if char.isprintable() or char in "\n\t" else ascii(char)[1:-1]
+                                           for char in command[:_COMMAND_INLINE_LIMIT])
+                if len(command) > _COMMAND_INLINE_LIMIT:
+                    frame["command"] += "…"
+            frames.append(frame)
+            del receipts[nonce]
+        return frames
 
     async def observe(self, id, offset=0, after_event=0, wait=0, limit=65536):
         if (type(after_event) is not int or not 0 <= after_event <= 2**53 - 1 or

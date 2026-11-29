@@ -15,7 +15,6 @@
     <script src="/ui/help.js" defer></script>
     <script src="/ui/terminal-text.js" defer>
     </script>
-    <script src="/ui/session-transcript.js" defer></script>
     <script src="/ui/app.js" defer>
     </script>
     <script src="/ui/monitor.js" defer></script>
@@ -675,38 +674,21 @@
                   <p id="session-empty-guide" class="small">Claude 使用共享终端时，会话会出现在左侧。你也可以新建终端。</p>
                 </div>
                 <div id="session-controls" class="editor-form" hidden>
-                  <section id="session-agent-commands" aria-labelledby="session-agent-command-title">
-                    <h3 id="session-agent-command-title">最近命令</h3>
-                    <span id="session-agent-command-meta" class="small"></span>
-                    <pre id="session-agent-command" class="session-command-text" data-sensitive>暂无命令记录</pre>
-                    <div class="session-command-actions">
-                      <button id="session-command-expand" type="button" class="quiet" aria-expanded="false" aria-controls="session-agent-command" hidden>展开命令</button>
-                      <button id="session-command-copy" type="button" class="quiet" hidden>复制命令</button>
-                    </div>
-                  </section>
-                  <div class="terminal-mode" role="group" aria-label="终端视图">
-                    <button id="session-direct-mode" type="button" class="quiet" aria-controls="session-terminal" aria-pressed="true">终端画面</button>
-                    <button id="session-transcript-mode" type="button" class="quiet" aria-controls="session-command-records" aria-pressed="false">命令记录</button>
+                  <div class="session-command-toolbar">
+                    <button id="session-find-button" type="button" class="quiet" aria-expanded="false" aria-controls="session-command-records">查找命令</button>
                   </div>
+                  <section id="session-command-records" aria-label="查找命令" hidden>
+                    <label for="session-find-query">搜索命令</label>
+                    <input id="session-find-query" type="search" autocomplete="off" data-sensitive>
+                    <p id="session-command-history-empty" class="small">暂无命令记录</p>
+                    <ol id="session-command-history" aria-label="按命令定位终端" data-sensitive></ol>
+                    <p id="session-command-navigation" class="small" role="status"></p>
+                  </section>
                   <div id="session-terminal" data-sensitive aria-label="交互终端"></div>
                   <div id="session-terminal-hint" class="small"><span>Shift+Esc 将焦点移出终端</span>
                     <label class="checkbox"><input type="checkbox" id="session-screen-reader">读屏优化</label>
                     <button id="session-follow-output" type="button" class="quiet" aria-controls="session-terminal" hidden>回到最新输出</button>
                   </div>
-                  <section id="session-command-records" role="region" aria-label="命令记录" hidden>
-                    <div class="session-command-index">
-                      <p id="session-command-history-empty" class="small">暂无命令记录</p>
-                      <ol id="session-command-history" aria-label="按命令定位输出" data-sensitive></ol>
-                    </div>
-                    <div class="session-command-evidence">
-                      <div id="session-transcript" role="region" aria-label="命令与输出" data-sensitive tabindex="0" hidden></div>
-                      <div class="session-command-evidence-tools">
-                        <p id="session-command-navigation" class="small" role="status"></p>
-                        <button id="session-command-show-all" type="button" class="quiet" hidden>查看会话输出</button>
-                      </div>
-                      <pre id="session-command-excerpt" class="terminal-output" tabindex="-1" aria-label="这条命令的输出" data-sensitive hidden></pre>
-                    </div>
-                  </section>
                   <div id="session-direct-loss" hidden><span id="session-direct-loss-count" role="status"></span>
                     <button id="session-direct-ack" class="quiet" type="button">知道了</button>
                   </div>
@@ -720,6 +702,7 @@
                     <summary>会话详情</summary>
                     <p id="session-source" class="small"></p>
                     <div class="terminal-mode" role="group" aria-label="终端视图">
+                      <button id="session-direct-mode" type="button" class="quiet" aria-controls="session-terminal" aria-pressed="true">终端画面</button>
                       <button id="session-draft-mode" type="button" class="quiet" aria-controls="session-input-form" aria-pressed="false">命令草稿</button>
                     </div>
                     <pre id="session-output" data-sensitive hidden class="terminal-output" tabindex="0" aria-label="会话文本记录"></pre>

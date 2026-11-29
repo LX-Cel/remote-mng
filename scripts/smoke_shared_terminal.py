@@ -1,8 +1,11 @@
 """A real loopback PTY for browser keystrokes and Agent handoff acceptance."""
 import asyncio
+import re
 from contextlib import asynccontextmanager
 
 import asyncssh
+
+from remote_mng.session_shell import enable_command, frame_command
 
 
 class SharedShell(asyncssh.SSHServerSession):
@@ -29,10 +32,35 @@ class SharedShell(asyncssh.SSHServerSession):
     def terminal_size_changed(self, width, height, pixwidth, pixheight):
         self.channel.write(f"\r\nTTY-SIZE {width}x{height}\r\n")
 
-    async def quiet_reply(self):
+    def finish_frame(self, prefix, output):
+        self.channel.write(f"{output}\r\n{prefix}END:0:hi:0:1\x1ffixture> ")
+
+    async def quiet_reply(self, prefix):
         while not self.echo_gate.exists():
             await asyncio.sleep(.02)
-        self.channel.write("\r\nQUIET EXEC COMPLETE\r\nfixture> ")
+        self.finish_frame(prefix, "QUIET EXEC COMPLETE")
+
+    def receive_frame(self, line):
+        marker = re.search(r"'RMG:([a-f0-9]{32}):'", line)
+        if not marker:
+            return False
+        nonce = marker[1]
+        prefix = f"\x1eRMG:{nonce}:"
+        echoed_line_end = "\r\n" if self.echo else ""
+        if line == enable_command(nonce):
+            self.channel.write(f"{echoed_line_end}{prefix}READY:hi:0:1\x1ffixture> ")
+            return True
+        for original, output in (("native-framed", "FRAMED REAL OUTPUT"), ("agent-no-echo", None),
+                                 ("synthetic-sensitive-input", "QUIET RESULT")):
+            if line != frame_command(original, nonce):
+                continue
+            self.channel.write(f"{echoed_line_end}{prefix}BEGIN\x1f")
+            if output is None:
+                self.deferred_reply = asyncio.create_task(self.quiet_reply(prefix))
+            else:
+                self.finish_frame(prefix, output)
+            return True
+        return False
 
     def connection_lost(self, exc):
         if self.deferred_reply is not None:
@@ -50,6 +78,8 @@ class SharedShell(asyncssh.SSHServerSession):
             if character in ("\r", "\n"):
                 command = self.typed
                 self.typed = ""
+                if self.receive_frame(command):
+                    continue
                 if command == "screen":
                     self.channel.write("\x1b[?1049h\x1b[H\x1b[2JFULL-SCREEN")
                 elif command == "quit-screen":
@@ -62,8 +92,6 @@ class SharedShell(asyncssh.SSHServerSession):
                 elif command == "disable-echo":
                     self.echo = False
                     self.channel.write("\r\nECHO DISABLED\r\nfixture> ")
-                elif command == "agent-no-echo" and self.echo_gate is not None:
-                    self.deferred_reply = asyncio.create_task(self.quiet_reply())
                 elif command and not self.echo:
                     self.channel.write("\r\nQUIET RESULT\r\nfixture> ")
                 elif command:
@@ -126,6 +154,7 @@ async def shared_terminal(client, root, executable):
             assert wire.count("human-中文") == 1
             assert wire.count("human-paste") == 1
             assert wire.count("human-receipt") == 1
+            assert wire.count("native-framed") == 1
             assert wire.count("agent-before") == 1
             assert wire.count("agent-after") == 1
             assert wire.count("agent-no-echo") == 1

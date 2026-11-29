@@ -17,7 +17,9 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   const resizesInFlight = new Map();
   let querying;
   let buffer = "", mode = "direct", focusPending = false;
-  let temporaryMode = null, transcriptScroll = null;
+  let temporaryMode = null, highlightedMarker, highlightedRow;
+  const commandMarkers = new Map();
+  let terminalWrites = Promise.resolve();
   const viewChoices = new Map();
   const viewsKey = "rmg.terminal.views";
   const receipts = new Map();
@@ -27,7 +29,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   const discardedKey = "rmg.terminal.unsent-bytes";
   try {
     for (const [id, view] of JSON.parse(sessionStorage.getItem(viewsKey) || "[]")) {
-      if (typeof id === "string" && ["direct", "draft", "transcript"].includes(view)) viewChoices.set(id, view);
+      if (typeof id === "string" && ["direct", "draft"].includes(view)) viewChoices.set(id, view);
     }
   } catch { /* Use per-session view choices in memory. */ }
   try {
@@ -62,17 +64,6 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     mode = chosenMode === "draft" && !field("session-options").open ? "direct" : chosenMode;
     const owner = control();
     if (authority !== owner) { discardUnsent(); resetSizing(); authority = owner; scheduleFit(); }
-    const stream = field("session-transcript");
-    if (mode !== "transcript" && !stream.hidden) {
-      transcriptScroll = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 40 ? null : stream.scrollTop;
-    }
-    const reveal = mode === "transcript" && stream.hidden;
-    stream.hidden = mode !== "transcript";
-    field("session-command-records").hidden = stream.hidden;
-    if (reveal) stream.scrollTop = transcriptScroll ?? stream.scrollHeight;
-    field("session-transcript-mode").setAttribute("aria-pressed", String(mode === "transcript"));
-    field("session-transcript-mode").disabled = Boolean(pending(ctx.id));
-    field("session-agent-commands").hidden = !ctx.shared;
     field("session-draft-mode").setAttribute("aria-pressed", String(mode === "draft"));
     field("session-draft-mode").disabled = Boolean(pending(ctx.id));
     field("session-draft-mode").textContent = ctx.owns ? "命令草稿" : "文本记录";
@@ -184,6 +175,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     terminal.textarea.setAttribute("aria-label", "交互终端，Shift+Esc 移出焦点");
     terminal.onData(type);
     terminal.onScroll(renderFollow);
+    terminal.onRender(() => renderCommandLocation());
     terminal.attachCustomKeyEventHandler(event => {
       if (event.key === "Escape" && event.shiftKey) {
         if (event.type === "keydown") field("session-title").focus({preventScroll: true});
@@ -264,53 +256,115 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     try { sessionStorage.setItem(viewsKey, JSON.stringify([...viewChoices])); } catch { /* In-memory choice remains. */ }
     focusPending = value === "direct"; stateChanged(); scheduleFit();
     if (value === "draft") field(context().owns ? "session-input" : "session-output").focus();
-    if (value === "transcript") field("session-transcript").focus();
   }
-  field("session-transcript-mode").addEventListener("click", () => changeMode("transcript"));
   field("session-direct-mode").addEventListener("click", () => changeMode("direct"));
   field("session-draft-mode").addEventListener("click", () => changeMode("draft"));
   field("session-options").addEventListener("toggle", () => { render(); scheduleFit(); });
   field("session-follow-output").addEventListener("click", () => {
     if (!terminal) return;
+    clearCommandLocation();
     terminal.clearSelection();
     terminal.scrollToBottom();
     renderFollow();
-    field("session-direct-mode").focus({preventScroll: true});
+    field("session-find-button").focus({preventScroll: true});
   });
   field("session-direct-ack").addEventListener("click", () => { discarded.delete(sessionId); save(); stateChanged(); });
   field("session-screen-reader").addEventListener("change", () => {
     if (terminal) terminal.options.screenReaderMode = field("session-screen-reader").checked;
   });
+  function renderCommandLocation() {
+    const active = terminal?.buffer.active;
+    const marker = highlightedMarker;
+    const row = marker && !marker.isDisposed && active?.type === "normal"
+      ? terminal.element.querySelector(".xterm-rows")?.children[marker.line - active.viewportY]
+      : null;
+    if (row !== highlightedRow) {
+      highlightedRow?.classList.remove("rmg-command-target");
+      highlightedRow = row;
+    }
+    highlightedRow?.classList.add("rmg-command-target");
+  }
+  function clearCommandLocation() {
+    highlightedMarker = null;
+    renderCommandLocation();
+  }
+  function clearCommandMarkers() {
+    clearCommandLocation();
+    for (const marker of commandMarkers.values()) marker.dispose();
+    commandMarkers.clear();
+  }
+  function rememberCommand(instance, id) {
+    if (commandMarkers.has(id)) return;
+    const marker = instance.registerMarker(0);
+    if (!marker) return;
+    commandMarkers.set(id, marker);
+    marker.onDispose(() => {
+      commandMarkers.delete(id);
+      if (highlightedMarker === marker) clearCommandLocation();
+    });
+  }
+  function locateCommand(id) {
+    const marker = commandMarkers.get(id);
+    if (!marker || marker.isDisposed || terminal?.buffer.active.type !== "normal") return false;
+    clearCommandLocation();
+    highlightedMarker = marker;
+    const before = terminal.buffer.active.viewportY;
+    terminal.scrollToLine(marker.line);
+    renderFollow();
+    if (terminal.buffer.active.viewportY === before) renderCommandLocation();
+    return true;
+  }
+  function writeChunk(instance, data) {
+    const anchor = selectionAnchor(instance);
+    return new Promise(resolve => {
+      const finish = () => {
+        pendingWrites.delete(finish);
+        restoreSelectionView(instance, anchor);
+        if (anchor && !anchor.isDisposed) anchor.dispose();
+        renderFollow(); resolve();
+      };
+      pendingWrites.add(finish); instance.write(data, finish);
+    });
+  }
   function reset(id, draft = false) {
     discardUnsent(); resetSizing(); sending = null; authority = null; sessionId = id;
     observer?.disconnect();
+    clearCommandMarkers();
     const instance = terminal;
-    terminal = null; fit = null;
+    terminal = null; fit = null; terminalWrites = Promise.resolve();
     instance?.dispose();
     for (const finish of pendingWrites) finish();
     temporaryMode = draft ? "draft" : null; mode = temporaryMode || "direct";
-    transcriptScroll = null; field("session-transcript").hidden = true;
-    field("session-command-records").hidden = true;
     focusPending = false; renderFollow();
   }
-  return {render, reset, scheduleFit, discardUnsent, pending, focus, mode: () => mode,
+  async function paintPage(instance, data, gap, anchors) {
+    if (terminal !== instance) return;
+    if (control() == null) dimensions();
+    if (gap) {
+      clearCommandMarkers();
+      instance.reset(); instance.writeln("\r\n[输出记录有缺口，后续屏幕可能不完整]");
+    }
+    let from = 0;
+    for (const {id, index} of anchors) {
+      if (index < from || index >= data.length) continue;
+      if (index > from) await writeChunk(instance, data.slice(from, index));
+      if (terminal !== instance) return;
+      rememberCommand(instance, id);
+      from = index;
+    }
+    if (from < data.length) await writeChunk(instance, data.slice(from));
+    else renderFollow();
+  }
+  return {render, reset, scheduleFit, discardUnsent, pending, focus, locateCommand, mode: () => mode,
     takeControl(shouldFocus = true) { if (shouldFocus) focus(); scheduleFit(); },
-    write(data, gap) {
-      // Keep the emulator current while displaying the accessible transcript.
+    write(data, gap, anchors = []) {
       if (!terminal && context().visible && sessionId) mount();
-      if (terminal && control() == null) dimensions();
-      if (gap && terminal) { terminal.reset(); terminal.writeln("\r\n[输出记录有缺口，后续屏幕可能不完整]"); }
-      if (data && terminal) return new Promise(resolve => {
-        const instance = terminal;
-        const anchor = selectionAnchor(instance);
-        const finish = () => {
-          pendingWrites.delete(finish);
-          restoreSelectionView(instance, anchor);
-          if (anchor && !anchor.isDisposed) anchor.dispose();
-          renderFollow(); resolve();
-        };
-        pendingWrites.add(finish); instance.write(data, finish);
-      });
-      renderFollow();
+      const instance = terminal;
+      if (!instance) return;
+      // A replacement observation may arrive while xterm is writing the
+      // prefix of a command. Queue the whole page, including its anchors.
+      const written = terminalWrites.then(() => paintPage(instance, data, gap, anchors));
+      terminalWrites = written.catch(() => {});
+      return written;
     }};
 };

@@ -12,6 +12,7 @@
   const ECHO_START = "command printf '\\036%s%s";
   const STTY = '"$(command stty -g 2>/dev/null)"';
   const MAX_FRAME = 1024;
+  const MAX_COMMAND_ANCHORS = 4096;
   // A framed input is at most 3500 bytes before line wrapping.
   const MAX_ECHO = 8192;
   const FRAME = /^\x1eRMG:([a-f0-9]{32}):(BEGIN|READY:[A-Za-z]*:[^\x1e\x1f\r\n]*|END:[0-9]{1,3}:[A-Za-z]*:[^\x1e\x1f\r\n]*)\x1f$/;
@@ -77,22 +78,57 @@
     return first && last && wire.length > first + last ? controls : null;
   }
 
+  function utf8Width(code) {
+    return code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+
+  function commandPositions(text, pending, page) {
+    const frames = page?.command_frames;
+    const positions = new Map();
+    if (!Array.isArray(frames) || !frames.length || !Number.isSafeInteger(page.offset)) return positions;
+    let offset = page.offset, index = 0;
+    for (const character of pending) offset -= utf8Width(character.codePointAt(0));
+    const ordered = frames.filter(frame => Number.isSafeInteger(frame?.offset) && frame.offset >= offset &&
+      typeof frame.id === "string" && frame.id).sort((left, right) => left.offset - right.offset);
+    // The display parser indexes strings in UTF-16; the raw log uses UTF-8.
+    // Translate the binding positions once, including a pending split marker.
+    for (const frame of ordered) {
+      while (offset < frame.offset && index < text.length) {
+        const code = text.codePointAt(index);
+        offset += utf8Width(code);
+        index += code >= 0x10000 ? 2 : 1;
+      }
+      if (offset === frame.offset && text.startsWith(FRAME_START, index)) positions.set(index, frame);
+    }
+    return positions;
+  }
+
+  function commandEcho(binding) {
+    if (binding.hidden === true) return "敏感命令已隐藏";
+    if (typeof binding.command !== "string" || !binding.command) return "";
+    // Only line breaks and tabs from the literal command may act as controls.
+    return binding.command.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
+      character => "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0")).replaceAll("\n", "\r\n");
+  }
+
   function createShellDisplay(checkpoint = {}) {
     let pending = checkpoint.pending || "";
     let activeNonce = checkpoint.activeNonce || null;
+    const displayedCommands = new Set();
     // Reuse the plain-text VT parser for one thing: whether a visible line
     // needs a break before the next prompt. Forward the original ANSI bytes.
     const cursor = createView({textContent: ""}, {maxChars: 2, continuation: checkpoint.cursor,
       initialText: checkpoint.lineHasText ? "x" : ""});
-    function write(raw, final = false, framedSession = false) {
+    function project(raw, final, framedSession, page = null) {
       const text = pending + String(raw ?? "");
+      const positions = page ? commandPositions(text, pending, page) : null;
       const starts = /[c\x1e]/g;
-      const display = [];
-      let from = 0;
+      const display = [], anchors = [];
+      let from = 0, displayedChars = 0;
       pending = "";
       function emit(value) {
         if (!value) return;
-        display.push(value); cursor.write(value);
+        display.push(value); displayedChars += value.length; cursor.write(value);
       }
       function lineBreak() { if (cursor.lineHasText()) emit("\r\n"); }
       for (let candidate; (candidate = starts.exec(text));) {
@@ -111,29 +147,55 @@
             emit(text.slice(from, start)); pending = text.slice(start); from = text.length; break;
           }
           if (frameAt - start >= MAX_ECHO) continue;
-        } else if (!activeNonce && !framedSession) continue;
+        } else if (!activeNonce && !framedSession && !page) continue;
         const frame = readFrame(text, frameAt);
         if (frame.length === null && !final) {
           emit(text.slice(from, start)); pending = text.slice(start); from = text.length; break;
         }
         if (!frame.length) continue;
         if (frame.kind === "END" && activeNonce !== frame.nonce) continue;
+        const binding = frame.kind === "BEGIN" ? positions?.get(frameAt) : null;
+        const command = binding?.nonce === frame.nonce ? commandEcho(binding) : "";
         if (frameAt !== start) {
           echo = echoControls(text.slice(start, frameAt), frame);
           if (echo === null) continue;
-        }
+        } else if (!activeNonce && !framedSession && !command) continue;
         emit(text.slice(from, start));
-        if (echo !== null) emit(echo);
-        if (echo !== null || frame.kind === "BEGIN" || frame.kind === "END") lineBreak();
-        activeNonce = frame.kind === "BEGIN" ? frame.nonce : null;
         from = starts.lastIndex = frameAt + frame.length;
+        // A matching byte sequence inside an ANSI control string belongs to
+        // that string. Keep it exactly as sent and never insert local text there.
+        if (cursor.continuation().state !== "text") {
+          emit(text.slice(start, from));
+          continue;
+        }
+        if (echo !== null) emit(echo);
+        if (command && !displayedCommands.has(binding.id)) {
+          displayedCommands.add(binding.id);
+          if (displayedCommands.size > MAX_COMMAND_ANCHORS) displayedCommands.delete(displayedCommands.values().next().value);
+          if (echo === null || !cursor.lineHasText()) {
+            lineBreak();
+            emit("命令 › ");
+          }
+          anchors.push({id: binding.id, index: displayedChars});
+          emit(command);
+          if (!command.endsWith("\r\n")) emit("\r\n");
+        } else if (echo !== null || frame.kind === "BEGIN" || frame.kind === "END") {
+          lineBreak();
+        }
+        activeNonce = frame.kind === "BEGIN" ? frame.nonce : null;
       }
       emit(text.slice(from));
-      return display.join("");
+      return {data: display.join(""), anchors};
     }
-    function reset() { pending = ""; activeNonce = null; cursor.reset(); }
+    function write(raw, final = false, framedSession = false) {
+      return project(raw, final, framedSession).data;
+    }
+    function projectPage(page, final = false, framedSession = false) {
+      return project(page.data, final, framedSession, page);
+    }
+    function reset() { pending = ""; activeNonce = null; displayedCommands.clear(); cursor.reset(); }
     function continuation() { return {pending, activeNonce, cursor: cursor.continuation(), lineHasText: cursor.lineHasText()}; }
-    return Object.freeze({write, reset, continuation});
+    return Object.freeze({write, projectPage, reset, continuation});
   }
 
   function createView(element, options = {}) {

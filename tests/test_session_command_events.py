@@ -3,10 +3,13 @@ import asyncio
 import json
 import re
 
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 import asyncssh
 import pytest
 
 from remote_mng.core import Manager
+from remote_mng.dashboard import install_dashboard
 from remote_mng.session_collaboration import COMMAND_PREVIEW_LIMIT
 
 
@@ -133,6 +136,101 @@ async def test_sensitive_shell_commands_expose_receipt_without_copy_text(quiet_s
     assert "byte_length" not in sent and "sensitive-fixture-command" not in str([sent, complete])
     assert sent["command_receipt"] == complete["command_receipt"]
     assert sent["command_receipt"]["id"] == result["id"]
+
+
+async def test_browser_inline_frames_follow_bytes_before_events_and_survive_split_pages(quiet_ssh, monkeypatch):
+    manager, sid, token, received, finish_command = quiet_ssh
+    await manager.session_shell_enable(sid, token, confirm_posix=True, timeout=3)
+    terminal = manager.sessions[sid].terminal
+    manager.sessions[sid].redactor.add("inline-known-secret")
+    allow_ack = asyncio.Event()
+    write = terminal.write
+
+    async def delayed_ack(data):
+        await write(data)
+        if "fixture_exit_1" in data:
+            await allow_ack.wait()
+
+    monkeypatch.setattr(terminal, "write", delayed_ack)
+    baseline = await manager.session_observe(sid)
+    command = "fixture_exit_1 中文 inline-known-secret\nprintf '\\n' \u202e"
+    task = asyncio.create_task(manager.session_exec(sid, command, token, "inline", timeout=3))
+    auth = "terminal-fixture-" + "x" * 40
+    app = web.Application()
+    install_dashboard(app, manager, auth, lambda: {})
+    path = f"/ui/api/sessions/{sid}/observe"
+    headers = {"Authorization": "Bearer " + auth}
+    try:
+        await manager.session_wait(sid, "success 中文", timeout=3)
+        raw = manager.session_read(sid)["data"].encode()
+        begin = re.search(rb"\x1eRMG:([a-f0-9]{32}):BEGIN\x1f", raw)
+        assert begin is not None
+        origin = baseline["output"]["next_offset"]
+        split = begin.end() - 1
+        args = {"offset": origin, "after_event": baseline["next_event"], "limit": split - origin}
+        async with TestClient(TestServer(app)) as client:
+            first = await client.get(path, params=args, headers=headers)
+            assert first.status == 200
+            page = (await first.json())["result"]
+            assert page["output"]["data"].encode() == raw[origin:split]
+            assert page["output"]["next_offset"] == split
+            assert page["output"]["command_frames"] == [] and page["events"] == []
+            second = await client.get(path, params={**args, "offset": split, "limit": 65536}, headers=headers)
+            page = (await second.json())["result"]
+            assert page["output"]["data"].encode() == raw[split:]
+            assert page["output"]["next_offset"] == len(raw) and page["events"] == []
+            frame, = page["output"]["command_frames"]
+            assert frame == {"offset": begin.start(), "nonce": begin[1].decode(),
+                             "id": manager.shell_commands.record_id(sid, "inline"), "hidden": False,
+                             "command": "fixture_exit_1 中文 [REDACTED]\nprintf '\\n' \\u202e"}
+            assert "inline-known-secret" not in json.dumps(page)
+            assert "command_frames" not in (await manager.session_observe(sid))["output"]
+    finally:
+        allow_ack.set()
+        finish_command.set()
+        outcome = await task
+    assert outcome["exit_code"] == 1 and sum("fixture_exit_1" in line for line in received) == 1
+
+
+async def test_browser_frame_replay_uses_original_receipt_and_retained_binding(tmp_path):
+    from remote_mng.session_shell import PROTOCOL
+
+    sid = "inline-history"
+    manager = Manager(tmp_path)
+    nonce, unlinked = "a" * 32, "b" * 32
+    begin = f"\x1eRMG:{nonce}:BEGIN\x1f"
+    plain = f"\x1eRMG:{unlinked}:BEGIN\x1f"
+    raw = ("前序" + plain + begin + "output\n").encode()
+    start = raw.index(begin.encode())
+    command_id = manager.shell_commands.record_id(sid, "private")
+    try:
+        manager.store.put({"id": sid, "kind": "session", "state": "closed"})
+        manager.store.put({"id": command_id, "kind": "session_exec", "session_id": sid,
+                           "request_id": "private", "protocol": PROTOCOL, "nonce": nonce, "cursor": 0,
+                           "sensitive": True, "command": "example must stay out of metadata",
+                           "output_range": {"start": start + len(begin), "end": len(raw)}})
+        manager.store.put({"id": manager.shell_commands.record_id("other-session", "unlinked"), "kind": "session_exec",
+                           "session_id": "other-session", "request_id": "unlinked", "protocol": PROTOCOL,
+                           "nonce": unlinked, "cursor": 0, "sensitive": False, "command": "wrong session"})
+        manager.store.append(sid, raw)
+        manager.store.append(sid, begin + "a later duplicate\n")
+
+        def frames(offset=0, limit=65536):
+            page = manager.store.read(sid, offset=offset, limit=limit)
+            return manager.collaboration.command_frames(sid, page)
+
+        expected = [{"offset": start, "nonce": nonce, "id": command_id, "hidden": True}]
+        assert frames() == expected
+        # The earlier receipt is never attached to a later replayed marker.
+        assert frames(len(raw)) == []
+        # 43 bytes of lookbehind are sufficient when only the final delimiter
+        # is present in the current page.
+        assert frames(start + len(begin) - 1, 1) == expected
+        manager.store.max_log_bytes = 45
+        manager.store.append(sid, "tail")
+        assert manager.store.read(sid)["gap"] and frames() == []
+    finally:
+        await manager.close()
 
 
 async def test_only_complete_nonraw_agent_lines_get_a_bounded_command(quiet_ssh):

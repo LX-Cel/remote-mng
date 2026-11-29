@@ -92,6 +92,95 @@ assert.equal(live.write('c', true, true), 'c', 'idle human input echoes without 
         "COMMAND", json.dumps(frame_command("/opt/rmg-lab/native-build/verify.sh", nonce))))
 
 
+
+def test_shared_shell_projector_echoes_original_command_and_anchors_every_utf8_page_split():
+    nonce = "a6858f61f576e082093ff4146316c5ae"
+    command = "printf '%s\\n' '中文😀'\nprintf 'done\\n'"
+    run_node(r"""
+const nonce = NONCE;
+const command = COMMAND;
+const wrapper = WRAPPER;
+const marker = name => '\x1eRMG:' + nonce + ':' + name + '\x1f';
+const begin = marker('BEGIN');
+const end = marker('END:0:hi:0:1');
+const prompt = '\x1b[32mlab@build\x1b[0m:~$ ';
+const output = '中文😀\r\ndone\r\n';
+const body = wrapper + '\r\n\x1b[?2004l\r';
+const label = '命令 › ';
+const byteLength = input => Buffer.byteLength(input, 'utf8');
+for (const echo of [body, '']) {
+  const prefix = '登录😀\r\n' + prompt;
+  const beforeBegin = prefix + echo;
+  const raw = beforeBegin + begin + output + end + prompt;
+  const binding = {offset: byteLength(beforeBegin), nonce, id: 'original-operation', command};
+  const markerEnd = binding.offset + byteLength(begin);
+  for (let split = 0; split <= raw.length; split++) {
+    // Web pages receive valid UTF-8, so a split cannot bisect a code point.
+    if (/[\uDC00-\uDFFF]/.test(raw[split] || '')) continue;
+    const projector = context.RmgTerminalText.createShellDisplay();
+    let full = '', offsets = [];
+    const pages = [raw.slice(0, split), raw.slice(split)];
+    let cursor = 0;
+    for (const data of pages) {
+      const next = cursor + byteLength(data);
+      const frames = cursor < markerEnd && next >= markerEnd ? [binding] : [];
+      const page = projector.projectPage({data, offset: cursor, command_frames: frames}, next === byteLength(raw), true);
+      offsets.push(...page.anchors.map(anchor => ({id: anchor.id, index: full.length + anchor.index})));
+      full += page.data;
+      cursor = next;
+    }
+    const renderedCommand = command.replaceAll('\n', '\r\n');
+    const displayedPrefix = prefix + (echo ? '\x1b[?2004l' : '\r\n' + label);
+    assert.equal(full, displayedPrefix + renderedCommand + '\r\n' + output + prompt, 'split ' + split);
+    assert.deepEqual(JSON.parse(JSON.stringify(offsets)), [{id: binding.id, index: displayedPrefix.length}]);
+  }
+}
+""".replace("NONCE", json.dumps(nonce)).replace("COMMAND", json.dumps(command)).replace(
+        "WRAPPER", json.dumps(frame_command(command, nonce))))
+
+
+def test_shared_shell_projector_uses_exact_offset_nonce_and_keeps_ansi_and_secrets_inert():
+    run_node(r"""
+const nonce = 'c'.repeat(32);
+const begin = '\x1eRMG:' + nonce + ':BEGIN\x1f';
+const end = '\x1eRMG:' + nonce + ':END:0:hi:0:1\x1f';
+const prompt = 'lab@qa:~$ ';
+const content = begin + '\x1b[34mreal output\x1b[0m\r\n' + end + prompt;
+const binding = {offset: prompt.length, nonce, id: 'receipt', command: 'echo private'};
+function project(data, command_frames, offset = 0) {
+  return context.RmgTerminalText.createShellDisplay().projectPage({data, offset, command_frames}, true, true);
+}
+const raw = prompt + content;
+for (const frame of [{...binding, offset: binding.offset + 1}, {...binding, nonce: 'd'.repeat(32)}]) {
+  const page = project(raw, [frame]);
+  assert.equal(page.anchors.length, 0);
+  assert.equal(page.data, prompt + '\r\n\x1b[34mreal output\x1b[0m\r\n' + prompt);
+}
+const sensitive = project(raw, [{...binding, hidden: true}]);
+assert.equal(sensitive.data, prompt + '\r\n命令 › 敏感命令已隐藏\r\n\x1b[34mreal output\x1b[0m\r\n' + prompt);
+assert.equal(sensitive.anchors.length, 1);
+const control = project(raw, [{...binding, command: 'printf \x1b]0;fake\x07 \u202e'}]);
+assert(control.data.includes('printf \\u001b]0;fake\\u0007 \\u202e'));
+const oscPrefix = '\x1b]0;';
+const osc = oscPrefix + begin + '\x07normal\r\n';
+const insideOsc = project(osc, [{...binding, offset: oscPrefix.length}]);
+assert.equal(insideOsc.anchors.length, 0);
+assert.equal(insideOsc.data, osc);
+const intact = project('normal\r\n', [binding], binding.offset + begin.length);
+assert.equal(intact.data, 'normal\r\n');
+assert.equal(intact.anchors.length, 0);
+const projector = context.RmgTerminalText.createShellDisplay();
+const first = projector.projectPage({data: raw, offset: 0, command_frames: [binding]}, false, true);
+const repeated = projector.projectPage({data: raw, offset: raw.length,
+  command_frames: [{...binding, offset: raw.length + binding.offset}]}, true, true);
+assert.equal(first.anchors.length, 1);
+assert.equal(repeated.anchors.length, 0);
+assert(!repeated.data.includes(binding.command));
+projector.reset();
+assert.equal(projector.projectPage({data: raw, offset: 0, command_frames: [binding]}, true, true).anchors.length, 1);
+""")
+
+
 def test_unrelated_terminal_text_and_unclosed_display_prefix_are_preserved():
     run_node(r"""
 const projector = context.RmgTerminalText.createShellDisplay();
