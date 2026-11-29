@@ -13,8 +13,10 @@ import uuid
 
 from .config import atomic_json
 from .errors import RemoteError, definite_rejection
+from .transports import _transfer_target
 
 
+_IDENTITY = frozenset({"host", "port", "protocol", "username", "helper_dir", "ssh_config"})
 _ACTIVE = {"running", "pending", "queued", "dispatching", "open", "unknown", "needs_attention", "cancel_requested"}
 
 
@@ -29,9 +31,40 @@ def _retained_resources():
     ]
 
 
+def _connection_identity(value, include_transfer=True):
+    if value is None:
+        return None
+    result = {field: value.get(field) for field in _IDENTITY}
+    result["protocol"] = value.get("protocol", "ssh")
+    result["port"] = value.get("port") or (22 if result["protocol"] == "ssh" else 23)
+    result["helper_dir"] = value.get("helper_dir", "~/.local/share/remote-mng")
+    if value.get("jump"):
+        result["jump"] = _connection_identity(value["jump"], False)
+    if include_transfer:
+        try:
+            effective_transfer = _transfer_target(value)
+            effective_transfer.pop("transfer", None)
+            result["transfer"] = _connection_identity(effective_transfer, False)
+        except RemoteError:
+            result["transfer"] = None
+    if value.get("proxy"):
+        result["proxy"] = {field: value["proxy"].get(field) for field in ("type", "host", "port")}
+    # Login routing can select a different downstream device. Credential values
+    # and references can be repaired without changing that route.
+    def route_only(item):
+        if isinstance(item, dict):
+            return {field: route_only(child) for field, child in item.items() if field not in {"send_env", "send_ref"}}
+        if isinstance(item, list):
+            return [route_only(child) for child in item]
+        return item
+    for field in ("login_steps", "login_flow"):
+        if value.get(field):
+            result[field] = route_only(value[field])
+    return result
+
+
 def _identity(config):
-    from .administration import _identity as identity
-    return hashlib.sha256(json.dumps(identity(config), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(_connection_identity(config), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def checked_binding(config, generation):

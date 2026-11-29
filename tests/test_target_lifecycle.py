@@ -210,6 +210,29 @@ async def test_identity_edit_with_history_rotates_binding_but_password_repair_do
         manager.lifecycle.require_job('lab', 'remote-job')
 
 
+async def test_existing_route_fingerprint_preserves_device_generation_on_restart(manager):
+    manager.config.put('lab', {
+        'protocol': 'telnet', 'host': 'old.invalid', 'username': 'operator',
+        'login_steps': [{'expect': 'Password:', 'send_env': 'RMG_OLD_PASSWORD'}, {'expect': 'ready>'}],
+        'transfer': {'host': 'files.invalid', 'username': 'upload', 'port': 2222},
+    })
+    generation = manager.lifecycle.current('lab')
+    # The v0.26.7 digest is persisted in the registry and must survive upgrades.
+    stored_identity = 'f154865a818a178d00003e6a5e1ca32c63ff5b9a8b8deee5220d82f818af7778'
+    row = manager.store.db.execute(
+        'SELECT identity FROM target_generations WHERE generation=?', (generation,),
+    ).fetchone()
+    assert row == (stored_identity,)
+
+    root = manager.config.home
+    await manager.close()
+    replacement = Manager(root)
+    try:
+        assert replacement.lifecycle.current('lab') == generation
+    finally:
+        await replacement.close()
+
+
 async def test_registry_failure_stops_new_resource_routing(manager, monkeypatch):
     def fail(*args, **kwargs):
         raise OSError('simulated registry failure')

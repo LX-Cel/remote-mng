@@ -25,7 +25,6 @@ from .core import track_remote
 
 
 _NAME = re.compile(r"[\w.-]{1,80}\Z")
-_IDENTITY = frozenset({"host", "port", "protocol", "username", "helper_dir", "ssh_config"})
 _DOCUMENT_FIELDS = {"targets", "profiles", "settings", "operation_templates", "testing"}
 
 
@@ -58,39 +57,6 @@ def _diff(before, after, prefix=""):
             result.extend(_diff(old, new, path))
         else:
             result.append({"field": path, "before": old, "after": new})
-    return result
-
-
-def _identity(value, include_transfer=True):
-    if value is None:
-        return None
-    result = {field: value.get(field) for field in _IDENTITY}
-    result["protocol"] = value.get("protocol", "ssh")
-    result["port"] = value.get("port") or (22 if result["protocol"] == "ssh" else 23)
-    result["helper_dir"] = value.get("helper_dir", "~/.local/share/remote-mng")
-    if value.get("jump"):
-        result["jump"] = _identity(value["jump"], False)
-    if include_transfer:
-        from .transports import _transfer_target
-        try:
-            effective_transfer = _transfer_target(value)
-            effective_transfer.pop("transfer", None)
-            result["transfer"] = _identity(effective_transfer, False)
-        except RemoteError:
-            result["transfer"] = None
-    if value.get("proxy"):
-        result["proxy"] = {field: value["proxy"].get(field) for field in ("type", "host", "port")}
-    # Login routing can select a different downstream device. Credential values
-    # and references can be repaired without changing that route.
-    def route_only(item):
-        if isinstance(item, dict):
-            return {field: route_only(child) for field, child in item.items() if field not in {"send_env", "send_ref"}}
-        if isinstance(item, list):
-            return [route_only(child) for child in item]
-        return item
-    for field in ("login_steps", "login_flow"):
-        if value.get(field):
-            result[field] = route_only(value[field])
     return result
 
 
