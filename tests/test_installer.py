@@ -538,6 +538,22 @@ def test_bootstrap_cli_omits_context_for_owned_installation_discovery(monkeypatc
                                     repository="owner/repo", tag="v0.5.0", preview=False, no_start=False)
 
 
+def test_bootstrap_cli_forwards_custom_and_known_destinations(tmp_path, monkeypatch):
+    mocked = AsyncMock(return_value={"state": "succeeded"})
+    monkeypatch.setattr(installer, "install", mocked)
+    parent = str(tmp_path / "Other Agent Skills")
+    flags = ["--json", "bootstrap", "release.zip", "--sha256", "a" * 64, "--repository", "owner/repo", "--tag", "v0.28.0"]
+    assert cli.main(flags + ["--agent", "codex", "--skill-dir", parent]) == 0
+    assert mocked.await_args.kwargs["agents"] == ["codex"]
+    assert mocked.await_args.kwargs["skill_dirs"] == [parent]
+    selection = tmp_path / "install-selection.json"
+    selection.write_text(json.dumps({"agents": ["hermes"], "skill_dirs": [parent]}), encoding="utf-8")
+    assert cli.main(flags + ["--agent-selection-file", str(selection)]) == 0
+    assert mocked.await_args.kwargs["agents"] == ["hermes"]
+    assert cli.main(flags + ["--agent-selection-file", str(selection), "--agent", "codex"]) == 2
+    assert mocked.await_count == 2
+
+
 @pytest.mark.asyncio
 async def test_offline_fresh_install_and_upgrade_keep_delivery_and_local_journal(tmp_path, environment, monkeypatch):
     from remote_mng import releases

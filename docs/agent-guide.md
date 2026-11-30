@@ -2,7 +2,7 @@
 
 用户希望下次还能复用某个操作时，先在授权的项目里核对命令和脚本，再用 `workflow save` 保存定义，用 `workflow get` 读回。用户要求修改已有工作流时，保留其编号并携带刚读到的修订号。用户要求执行时才启动运行。控制台复制的委托给出了同一管理器的 CLI 参数。接续运行用原编号查询 `workflow status`。[工作流上手与分享](workflows.md)
 
-用户用自然语言表达任务。Claude Code 和 Codex 从已接入的 remote-mng Skill 调用 CLI，其他 Agent 可使用控制台生成的 CLI 指引或 stdio MCP 配置。开发者主要通过本地网页查看和管理执行状态；不要求用户记住日常命令。MCP 可选，下面以 CLI 为准。
+用户用自然语言表达任务。能加载 Skill 的 Agent 使用安装好的 remote-mng Skill 调用 CLI。支持本地 stdio MCP 的宿主也可从控制台获取配置。开发者主要通过本地网页查看和管理执行状态；不要求用户记住日常命令。MCP 可选，下面以 CLI 为准。
 
 同一账户的多个 Agent 应各自沿用稳定的 `--client-id` 或 `RMG_CLIENT_ID`。工具也能采用宿主提供的 `CLAUDE_CODE_SESSION_ID` 或 `CODEX_THREAD_ID`。无宿主编号时，为每个独立对话分配并沿用不同的 `RMG_CLIENT_ID`。MCP 的来源身份在启动时绑定；复用同一个 MCP 进程的多条对话会显示同一来源。每次直接启动命令、传输、终端或作业前，CLI 和 MCP 将请求编号、来源、设备、类型和时间记入本机。相似操作并发时，预先给每次操作指定独立 `--request-id`。回执丢失后，用 `rmg operation requests --client-id CLIENT --target DEVICE --json` 或 MCP `operation_requests` 查原编号，再用 `operation request-get ID` 或 `operation_request_get` 核实派发结果。管理器尚无原记录时保留未知，避免重复执行。远端作业的后续状态仍用原 `job_id` 查询。
 

@@ -929,11 +929,22 @@
                   <dt>管理器目录</dt>
                   <dd id="agent-integrations-home"></dd>
                 </dl>
+                <div class="agent-custom-install">
+                  <button id="agent-custom-open" class="quiet" type="button" aria-expanded="false" aria-controls="agent-custom-form" disabled>自定义 Skill 安装目录</button>
+                  <form id="agent-custom-form" hidden>
+                    <label for="agent-custom-dir">Agent 的 Skill 目录</label>
+                    <input id="agent-custom-dir" type="text" autocomplete="off" spellcheck="false" maxlength="4096" required aria-describedby="agent-custom-hint">
+                    <p id="agent-custom-hint" class="small">填写 Agent 会读取的目录，安装时会创建 remote-mng 子目录。</p>
+                    <div class="actions">
+                      <button id="agent-custom-review" type="submit">预览安装</button>
+                      <button id="agent-custom-cancel" class="quiet" type="button">取消</button>
+                    </div>
+                  </form>
+                </div>
                 <ul id="agent-integrations-list" class="agent-integrations-list" aria-label="本机 Agent" hidden></ul>
                 <p id="agent-integrations-verify" class="small" hidden>新开 Agent 会话，试问「用 remote-mng 列出设备」确认已加载。</p>
                 <details id="agent-integrations-other" hidden>
-                  <summary>其他 Agent</summary>
-                  <p class="small">能运行本机命令的 Agent 可使用接入指引。支持本机 MCP 的客户端可手动添加配置。</p>
+                  <summary>接入指引和 MCP</summary>
                   <div class="actions">
                     <button id="agent-copy-guide" type="button" class="quiet" disabled>复制接入指引</button>
                     <button id="agent-copy-mcp" type="button" class="quiet" disabled>复制本机 MCP 配置</button>

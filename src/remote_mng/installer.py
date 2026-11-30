@@ -14,6 +14,7 @@ import uuid
 
 from filelock import FileLock, Timeout
 
+from . import __version__, agent_integrations
 from . import distribution as dist, skill_install, updates
 from .errors import RemoteError
 from .install_files import INSTALL_MARKER, bound_shell_launcher
@@ -48,8 +49,11 @@ def _response(result, root, version, action, claude):
         from .command_install import install_command
         command = install_command(root)
     skill = result.get("skill") or dist.legacy_skill_status(claude)
+    connections = result.get("agent_connections") or []
     steps = ["Open a new terminal and run: rmg ui (or remote-mng ui)."]
-    if skill.get("integrity") == "verified" and skill.get("package_version") == version:
+    if any(item.get("state") == "configured" for item in connections):
+        steps.append("Open a new Agent conversation to load the installed Skill.")
+    elif skill.get("integrity") == "verified" and skill.get("package_version") == version:
         steps.append("Open a new Claude Code session to load its updated Skill.")
     else:
         steps.append("To connect an agent, run: rmg ui --agents.")
@@ -60,6 +64,41 @@ def _response(result, root, version, action, claude):
                 if state == "succeeded" else result.get("error", {}).get("message", "Resolve the reported installation blocker and run this installer again.")),
             "command_integration": command, "next_steps": steps,
             "advice": steps[0] if command else result.get("advice", steps[-1])}
+
+
+def _agent_selection(names, paths, home, root):
+    if len(names) + len(paths) > 20 or any(name not in agent_integrations.HOSTS for name in names):
+        raise RemoteError("invalid_arguments", "Choose known Agent names and at most 20 Skill destinations")
+    selected = [(name, None) for name in dict.fromkeys(names)]
+    for path in dict.fromkeys(agent_integrations.validate_skill_dir(value, home=home, install_dir=root) for value in paths):
+        selected.append(("custom", path))
+    return selected
+
+
+def _configure_agents(selected, home, root, claude, version, *, source_command=None):
+    outcomes = []
+    for host, path in selected:
+        try:
+            if source_command:
+                arguments = [*source_command, "--json", "--home", str(home), "agent", "connect", host]
+                if path is not None:
+                    arguments.extend(("--skill-dir", str(path)))
+                if claude is not None:
+                    arguments.extend(("--claude-dir", str(claude)))
+                result = dist._process(arguments, cwd=home)
+            elif version != __version__:
+                raise RemoteError("agent_runtime_version_changed",
+                                  "Open Agent settings using the retained version to configure its Skill")
+            else:
+                result = agent_integrations.connect(home, host, install_dir=root, claude_dir=claude, skill_dir=path)
+        except (RemoteError, OSError) as exc:
+            error = exc.as_dict() if isinstance(exc, RemoteError) else {
+                "code": "agent_installation_failed", "message": str(exc)}
+            result = {"id": host, "label": agent_integrations.HOSTS.get(host, "Custom Skill directory"),
+                      "state": "needs_attention", "error": error,
+                      "skill_dir": str(path / "remote-mng") if path is not None else None}
+        outcomes.append(result)
+    return outcomes
 
 
 async def _finish(home, root, claude, record, version, no_start):
@@ -99,13 +138,24 @@ async def _finish(home, root, claude, record, version, no_start):
 
 
 async def install(archive, sha256, *, home=None, install_dir=None, claude_dir=None,
-                  repository, tag, preview=False, no_start=False, offline=False):
+                  repository, tag, preview=False, no_start=False, offline=False, agents=(), skill_dirs=()):
     """Install or update the selected verified package without manual sequencing."""
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository or "") or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag or ""):
         raise RemoteError("invalid_release_source", "Select an exact release from a GitHub owner/repository")
     if not isinstance(sha256, str) or not dist._HASH.fullmatch(sha256):
         raise RemoteError("invalid_checksum", "The installer needs the selected release's complete SHA256")
     home, root, claude = _context(home, install_dir, claude_dir)
+    selected = _agent_selection(agents, skill_dirs, home, root)
+
+    async def respond(result, reported_root, version, action, *, source_command=None):
+        if selected and result.get("state", "succeeded") == "succeeded":
+            connected = await asyncio.to_thread(
+                _configure_agents, selected, home, reported_root, claude, version, source_command=source_command,
+            )
+            entries = {(row.get("id"), row.get("skill_dir")): row for row in (*result.get("agent_connections", []), *connected)}
+            result = {**result, "agent_connections": list(entries.values())}
+        return _response(result, reported_root, version, action, claude)
+
     directory = updates._directory(home, create=True)
     if (home / "runtime/update-switch.json").exists():
         raise RemoteError("update_recovery_required", "A previous update needs recovery before installation can continue.",
@@ -180,22 +230,24 @@ async def install(archive, sha256, *, home=None, install_dir=None, claude_dir=No
             try:
                 doctor = await _finish(home, root, claude, record, version, no_start)
             except RemoteError as exc:
-                return _response({"state": "blocked", "error": exc.as_dict(), "installed": True}, root, version, "installed", claude)
+                return await respond({"state": "blocked", "error": exc.as_dict(), "installed": True}, root, version, "installed")
             updates.save_channel(home, "preview" if preview else "stable")
             updates.save_delivery(home, "offline" if offline else "online")
-            return _response({**result, "doctor": doctor, "channel": "preview" if preview else "stable",
-                              "delivery": "offline" if offline else "online"}, root, version, "installed", claude)
+            return await respond({**result, "doctor": doctor, "channel": "preview" if preview else "stable",
+                                  "delivery": "offline" if offline else "online"}, root, version, "installed")
         blockers = updates._blockers(installation)
         if blockers:
             raise RemoteError("update_blocked", "The selected installation could not be prepared for replacement.", {"blockers": blockers})
         # Source updates retain their uv prefix; root is only the standalone
         # coordination context and must not be reported as the program location.
         reported_root = Path(installation["prefix"]) if source_binding else root
+        source_command = prepared["cli_command"] if source_binding else None
         current_version = installation["current_version"]
         if tuple(map(int, current_version.split("."))) > tuple(map(int, version.split("."))):
             updates.save_delivery(home, "offline" if offline else "online")
-            return _response({"state": "succeeded", "changed": False,
-                              "message": "A newer version is already installed; it was retained."}, reported_root, current_version, "unchanged", claude)
+            return await respond({"state": "succeeded", "changed": False,
+                                  "message": "A newer version is already installed; it was retained."},
+                                 reported_root, current_version, "unchanged", source_command=source_command)
         if current_version == version:
             if source_binding:
                 # The helper already verified the original source files/Skill.
@@ -210,12 +262,12 @@ async def install(archive, sha256, *, home=None, install_dir=None, claude_dir=No
                     from .install_repair import repair
                     result = await repair(home, root, claude, candidate, manifest, source, update_id,
                                           no_start=no_start, offline=offline)
-                    return _response(result, reported_root, version, "repaired", claude)
+                    return await respond(result, reported_root, version, "repaired")
                 await _finish(home, root, claude, {"id": update_id}, version, no_start)
             updates.save_channel(home, "preview" if preview else "stable")
             updates.save_delivery(home, "offline" if offline else "online")
-            return _response({"state": "succeeded", "changed": False,
-                              "delivery": "offline" if offline else "online"}, reported_root, version, "unchanged", claude)
+            return await respond({"state": "succeeded", "changed": False, "delivery": "offline" if offline else "online"},
+                                 reported_root, version, "unchanged", source_command=source_command)
         plan = {"id": uuid.uuid4().hex, "action": "update", "state": "ready", "created_at": time.time(),
                 "current_version": current_version, "target_version": version,
                 "home": str(home), "install_dir": str(root), "claude_dir": str(claude) if claude is not None else None,
@@ -244,7 +296,7 @@ async def install(archive, sha256, *, home=None, install_dir=None, claude_dir=No
                     actual_version = dist.installation_status(root).get("current_version")
                 except RemoteError:
                     actual_version = None
-        return _response(result, reported_root, actual_version, "updated", claude)
+        return await respond(result, reported_root, actual_version, "updated", source_command=source_command)
     finally:
         try:
             # Only a published journal can depend on this call's private staging

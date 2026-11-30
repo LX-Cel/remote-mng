@@ -207,9 +207,9 @@ async def test_admin_mutations_require_same_origin_and_auth(console):
     assert manager.console.calls == []
 
 
-async def test_agent_connections_are_local_and_bound_to_this_console(console, tmp_path, monkeypatch):
+async def test_agent_connections_are_local_and_bound_to_this_console(console, tmp_path_factory, monkeypatch):
     client, manager = console
-    profile = tmp_path / "personal profile"
+    profile = tmp_path_factory.mktemp("personal profile")
     monkeypatch.setenv("HOME", str(profile))
     monkeypatch.setenv("USERPROFILE", str(profile))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(profile / ".claude"))
@@ -237,6 +237,38 @@ async def test_agent_connections_are_local_and_bound_to_this_console(console, tm
     assert response.status == 200, await response.text()
     assert all(agent["state"] == "not_connected" for agent in (await response.json())["result"]["agents"])
     assert manager.calls == []
+
+
+async def test_custom_agent_skill_preview_and_recorded_destination(console, tmp_path_factory, monkeypatch):
+    client, manager = console
+    profile = tmp_path_factory.mktemp("custom profile")
+    for key in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(key, str(profile))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(profile / ".claude"))
+    parent = profile / "Other Agent" / "skills"
+    file = parent / "remote-mng" / "SKILL.md"
+    payload = {"host": "custom", "skill_dir": str(parent)}
+    endpoint = "/ui/api/agent-integrations"
+
+    rejected = await client.post(endpoint + "/preview", headers=headers(client, origin=False), json=payload)
+    assert rejected.status == 403
+    reviewed = await client.post(endpoint + "/preview", headers=headers(client), json=payload)
+    assert reviewed.status == 200, await reviewed.text()
+    assert (await reviewed.json())["result"] == {"skills_dir": str(parent), "skill_file": str(file)}
+    assert not parent.exists()
+
+    installed = await client.post(endpoint + "/connect", headers=headers(client), json=payload)
+    assert installed.status == 200, await installed.text()
+    first = next(agent for agent in (await installed.json())["result"]["agents"] if agent["kind"] == "custom")
+    assert first["id"].startswith("custom-") and first["state"] == "configured"
+    assert first["bound_home"] == str(manager.config.home)
+    assert first["skills_dir"] == str(parent) and file.is_file()
+
+    repaired = await client.post(endpoint + "/connect", headers=headers(client), json={"host": first["id"]})
+    assert repaired.status == 200, await repaired.text()
+    detached = await client.post(endpoint + "/disconnect", headers=headers(client), json={"host": first["id"]})
+    assert detached.status == 200, await detached.text()
+    assert not file.exists() and manager.calls == []
 
 
 @pytest.mark.parametrize("action,body", [

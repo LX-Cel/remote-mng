@@ -232,6 +232,68 @@ def test_unset_context_is_not_overridden_and_stable_has_no_preview(tmp_path, mon
     setup.invoke(Path("candidate"), archive, selected, args(), tmp_path)
 
 
+def test_interactive_install_offers_custom_directory_without_detected_agents(tmp_path, monkeypatch, capsys):
+    package(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    for stream in (setup.sys.stdin, setup.sys.stdout, setup.sys.stderr):
+        monkeypatch.setattr(stream, "isatty", lambda: True)
+    path = "other agent's 中文 skills"
+    answers = iter(("c", path, "y"))
+    monkeypatch.setattr("builtins.input", lambda: next(answers))
+    candidate_calls = []
+
+    def mock_run(command, **kwargs):
+        candidate_calls.append(command)
+        result = {"hosts": []} if "detect" in command else {"state": "succeeded"}
+        kwargs["stdout"].write(json.dumps(result).encode("utf-8"))
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(setup.subprocess, "run", mock_run)
+    assert setup.install(args(json=False, home="manager", install_dir="program"), tmp_path)["state"] == "succeeded"
+    assert len(candidate_calls) == 2
+    assert candidate_calls[0][1:] == ["--json", "--home", str(tmp_path / "manager"), "agent", "detect",
+                                      "--install-dir", str(tmp_path / "program")]
+    assert candidate_calls[1][-2:] == ["--skill-dir", str(tmp_path / path)]
+    displayed = capsys.readouterr().err
+    assert "自定义 Skill 安装目录" in displayed
+    assert str(tmp_path / path / "remote-mng/SKILL.md") in displayed
+
+
+def test_selector_previews_multiple_clients_and_can_decline(tmp_path, monkeypatch, capsys):
+    answers = iter(("1，2", "n", "0"))
+    monkeypatch.setattr("builtins.input", lambda: next(answers))
+    shared = tmp_path / "common skills"
+    options = [
+        {"id": "codex", "label": "Codex", "skills_dir": str(shared), "detected": True,
+         "shared_with": ["OpenCode"]},
+        {"id": "hermes", "label": "Hermes", "skills_dir": str(tmp_path / "Hermes"), "detected": True},
+    ]
+    assert setup.select_agents(options) == {"agents": [], "skill_dirs": []}
+    displayed = capsys.readouterr().err
+    assert str(shared / "remote-mng/SKILL.md") in displayed
+    assert str(tmp_path / "Hermes/remote-mng/SKILL.md") in displayed
+    assert "OpenCode" in displayed
+    assert not shared.exists()
+
+
+def test_noninteractive_custom_paths_can_be_repeatable(tmp_path, monkeypatch):
+    package(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda: pytest.fail("JSON installs must not prompt"))
+    alias = "other agent's 中文 skills"
+
+    def inspect(command, _):
+        assert command[-8:] == [
+            "--agent", "codex", "--agent", "hermes",
+            "--skill-dir", str(tmp_path / alias), "--skill-dir", str(tmp_path / "second"),
+        ]
+
+    run_response(monkeypatch, {"state": "succeeded"}, inspect=inspect)
+    assert setup.main(["--json", "--agent", "codex", "--agent", "hermes",
+                       "--skill-dir", alias, "--skill-dir", "second"], bundle=tmp_path) == 0
+
+
 def test_candidate_environment_does_not_inherit_onefile_runtime(monkeypatch):
     for key, value in {"_PYI_ARCHIVE_FILE": "setup.exe", "_PYI_APPLICATION_HOME_DIR": "wrong", "_MEIPASS2": "legacy",
                        "PYTHONPATH": "bad", "PYTHONHOME": "bad", "LD_LIBRARY_PATH": "wrong",

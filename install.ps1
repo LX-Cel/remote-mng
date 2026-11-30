@@ -19,6 +19,9 @@ param(
     [string]$InstallDir,
     [string]$StateDir,
     [string]$ClaudeDir,
+    [ValidateSet('claude-code', 'codex', 'opencode', 'hermes')][string[]]$Agent,
+    [string[]]$SkillDir,
+    [ValidateSet('none')][string]$Agents,
     [switch]$NoStart,
     [ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')][string]$Repository = 'LX-Cel/remote-mng'
 )
@@ -230,10 +233,15 @@ function Invoke-RmgBootstrapProgram {
 function Install-RemoteMng {
     [CmdletBinding()]
     param([string]$Version, [switch]$Preview, [string]$InstallDir, [string]$StateDir,
-        [string]$ClaudeDir, [switch]$NoStart, [string]$Repository = 'LX-Cel/remote-mng')
+        [string]$ClaudeDir, [ValidateSet('claude-code', 'codex', 'opencode', 'hermes')][string[]]$Agent,
+        [string[]]$SkillDir, [ValidateSet('none')][string]$Agents, [switch]$NoStart,
+        [string]$Repository = 'LX-Cel/remote-mng')
     if ($Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' -or
             ($Version -and $Version -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')) {
         throw 'Use a GitHub OWNER/REPOSITORY and an exact vMAJOR.MINOR.PATCH version.'
+    }
+    if ($Agents -eq 'none' -and ($Agent -or $SkillDir -or $ClaudeDir)) {
+        throw '-Agents none cannot be used with an explicit Agent or Skill directory.'
     }
     # TLS 1.2 is needed by Windows PowerShell 5.1 on older Windows systems.
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -277,6 +285,26 @@ function Install-RemoteMng {
         # existing Skill binding and retain a previous custom installation.
         if ($InstallDir) { $arguments += @('--install-dir', $selectedRoot) }
         if ($ClaudeDir) { $arguments += @('--claude-dir', $ClaudeDir) }
+        foreach ($name in $Agent) { $arguments += @('--agent', $name.ToLowerInvariant()) }
+        foreach ($directory in $SkillDir) { $arguments += @('--skill-dir', $directory) }
+        if (-not ($Agents -or $Agent -or $SkillDir -or $ClaudeDir) -and
+                -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected -and -not [Console]::IsErrorRedirected) {
+            $hasAgentChooser = $false
+            try {
+                & $candidate agent select --help *> $null
+                $hasAgentChooser = $LASTEXITCODE -eq 0
+            } catch { $hasAgentChooser = $false }
+            if ($hasAgentChooser) {
+                $selection = Join-Path $work 'agent-selection.json'
+                $choiceArguments = @()
+                if ($StateDir) { $choiceArguments += @('--home', $StateDir) }
+                $choiceArguments += @('agent', 'select', '--output', $selection)
+                if ($InstallDir) { $choiceArguments += @('--install-dir', $selectedRoot) }
+                & $candidate @choiceArguments
+                if ($LASTEXITCODE -ne 0) { throw 'Agent selection was cancelled.' }
+                $arguments += @('--agent-selection-file', $selection)
+            }
+        }
         if ($NoStart) { $arguments += '--no-start' }
         if ($Preview -or (Get-RmgProperty $release 'prerelease')) { $arguments += '--preview' }
         Write-Host 'Installing remote-mng. Existing activity is checked before switching versions...'
@@ -296,6 +324,16 @@ function Install-RemoteMng {
         Write-Host ('Installed for this user: ' + $actualRoot)
         $commandAdvice = Get-RmgProperty $result 'advice'
         if ($commandAdvice) { Write-Host $commandAdvice }
+        foreach ($connection in (Get-RmgProperty $result 'agent_connections')) {
+            $label = Get-RmgProperty $connection 'label'
+            if ((Get-RmgProperty $connection 'state') -eq 'configured') {
+                Write-Host ('  ' + $label + ' - Skill installed: ' + (Get-RmgProperty $connection 'skill_dir'))
+            } else {
+                $message = Get-RmgProperty (Get-RmgProperty $connection 'error') 'message'
+                if (-not $message) { $message = Get-RmgProperty $connection 'message' }
+                Write-Warning ('  ' + $label + ' - Needs attention: ' + $message)
+            }
+        }
         Write-Host 'To connect an Agent, open Settings > Connect Agent in the console.'
         if ($ClaudeDir) { Write-Host 'If you selected Claude Code, open a new Claude Code session to load its Skill.' }
         return $result

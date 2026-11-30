@@ -1,6 +1,6 @@
 # 安装与手动更新
 
-**[0.27.0 预览版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.27.0) 提供单文件离线安装器。** 下载对应系统的一个文件后，可直接带入内网安装和更新；联网脚本与历史包维护保留在高级说明中。仓库目前为私有，下载需登录有访问权限的 GitHub 账号。
+**[0.28.0 预览版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.28.0) 提供单文件离线安装器。** 下载对应系统的一个文件后，可直接带入内网安装和更新；联网脚本与历史包维护保留在高级说明中。仓库目前为私有，下载需登录有访问权限的 GitHub 账号。
 
 ## 推荐：下载一个离线安装包
 
@@ -8,14 +8,14 @@
 
 | 本机系统 | 离线安装包 | 运行方式 |
 | --- | --- | --- |
-| Windows x86_64 | [remote-mng-0.27.0-windows-x86_64-setup.exe](https://github.com/LX-Cel/remote-mng/releases/download/v0.27.0/remote-mng-0.27.0-windows-x86_64-setup.exe) | 双击 |
-| Linux / WSL x86_64（glibc ≥ 2.39） | [remote-mng-0.27.0-linux-x86_64-setup.run](https://github.com/LX-Cel/remote-mng/releases/download/v0.27.0/remote-mng-0.27.0-linux-x86_64-setup.run) | 在当前环境中赋予执行权限后运行 |
+| Windows x86_64 | [remote-mng-0.28.0-windows-x86_64-setup.exe](https://github.com/LX-Cel/remote-mng/releases/download/v0.28.0/remote-mng-0.28.0-windows-x86_64-setup.exe) | 双击 |
+| Linux / WSL x86_64（glibc ≥ 2.39） | [remote-mng-0.28.0-linux-x86_64-setup.run](https://github.com/LX-Cel/remote-mng/releases/download/v0.28.0/remote-mng-0.28.0-linux-x86_64-setup.run) | 在当前环境中赋予执行权限后运行 |
 
 Linux / WSL：
 
 ```sh
-chmod +x ./remote-mng-0.27.0-linux-x86_64-setup.run
-./remote-mng-0.27.0-linux-x86_64-setup.run
+chmod +x ./remote-mng-0.28.0-linux-x86_64-setup.run
+./remote-mng-0.28.0-linux-x86_64-setup.run
 ```
 
 `.run` 是包含运行时的原生可执行文件，不是需要下载依赖的 Shell 脚本。安装器检查内含文件，安装到个人目录并启动管理器；默认不需要管理员权限，安装器配置当前用户的命令入口。只有最终验证通过才报告成功。
@@ -44,14 +44,14 @@ chmod +x ./remote-mng-0.27.0-linux-x86_64-setup.run
 Windows PowerShell：
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.27.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.28.0/install.ps1 -OutFile install.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 Linux / WSL：
 
 ```sh
-curl -fL https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.27.0/install.sh -o install.sh
+curl -fL https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.28.0/install.sh -o install.sh
 sh ./install.sh
 ```
 
@@ -93,11 +93,13 @@ Windows 只添加当前用户的 PATH；Linux / WSL 使用 Bash、Zsh、Fish 的
 
 ### 接入 Agent
 
-运行 `rmg ui --agents` 打开「设置 → 接入 Agent」。先核对页面显示的环境和状态目录，再连接 Claude Code 或 Codex。两者可以同时接入。这项操作只配置当前用户的 Skill，完成后在原工作项目开一个新对话。旧版安装时已接入的 Claude Code 沿用原配置。
+安装包和交互式在线脚本可以选择 Claude Code、Codex、OpenCode 或 Hermes，也可以在同一步添加自定义 Skill 目录。安装器显示发现的客户端、将写入的目录和共用目录的影响。确认后写入随包的 Skill，并绑定本次安装使用的管理器。跳过 Agent 选择即可只安装工具。
 
-能调用本地命令的其他 Agent 可使用「复制 CLI 指引」。只提供 MCP 工具接口的宿主可使用「复制 MCP 配置」，按宿主要求加入本地 stdio 服务。复制内容绑定页面显示的状态目录，便于在日常环境与实验环境间区分。Windows 与 WSL 的 Agent 各自使用所在环境的接入入口。
+**自定义路径填写 Agent 实际扫描的 Skills 父目录。** 例如选 `/home/me/my-agent/skills`，安装器会预览 `/home/me/my-agent/skills/remote-mng/SKILL.md`，并将相邻脚本和参考资料一起写入。接入后在 Agent 中开启新对话，试着说「用 remote-mng 看看有哪些设备」。Windows 和 WSL 中运行的 Agent 分别使用各自环境的 Skill 和管理器。
 
-修复或断开只操作仍可核验的托管文件。已编辑的 Skill 或属于另一状态目录的接入会显示原因。Claude Code 的个人约定保存在 `~/.claude/remote-mng/USER.md`，自定义 Claude 配置目录时跟随该目录。安装、更新和断开均保留这个文件。
+运行 `rmg ui --agents` 打开「设置 → 接入 Agent」，可以补装、查看目录、修复或取消接入。只支持 MCP 的客户端可以按自身要求导入「复制本机 MCP 配置」提供的本地 stdio 服务。
+
+升级会刷新仍可核验的托管 Skill。遇到个人修改、同名文件或其他管理器的绑定时会显示原因。Claude Code 的个人约定保存在 `~/.claude/remote-mng/USER.md`，自定义 Claude 配置目录时跟随该目录。接入、更新和取消接入均保留这个文件。
 
 <details>
 <summary>高级：自定义离线安装目录或只安装</summary>
@@ -109,6 +111,8 @@ Windows `.exe` 和 Linux `.run` 使用相同参数；通常无需填写。更新
 | `--install-dir PATH` | 程序目录 |
 | `--home PATH` | 状态目录 |
 | `--claude-dir PATH` | 安装时同时接入指定的 Claude 配置目录 |
+| `--agent NAME` | 安装指定客户端的 Skill，可重复指定，例如 `--agent codex --agent opencode` |
+| `--skill-dir PATH` | 安装到指定 Skills 父目录，可重复指定 |
 | `--no-start` | 仅安装，不主动启动管理器 |
 | `--json` | 为 Agent 返回结构化结果 |
 

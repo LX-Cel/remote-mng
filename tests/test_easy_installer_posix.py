@@ -166,6 +166,24 @@ def test_default_context_is_resolved_by_candidate(fixture):
     assert not {"--home", "--install-dir", "--claude-dir"}.intersection(arguments)
 
 
+def test_custom_agent_directories_are_literal_and_partial_results_are_visible(fixture):
+    directory, run, _, _ = fixture
+    custom = directory / "other agent's 中文 $(touch injected)"
+    selected = {"state": "succeeded", "agent_connections": [
+        {"id": "custom", "label": "Other Agent", "state": "configured", "skill_dir": str(custom / "remote-mng")},
+        {"id": "hermes", "label": "Hermes", "state": "needs_attention", "error": {"message": "Keep the existing Skill"}},
+    ]}
+    process = run("--agent", "codex", "--agent", "hermes", "--skill-dir", str(custom), "--skill-dir", "second directory",
+                  RMG_TEST_JSON=json.dumps(selected, ensure_ascii=False))
+    assert process.returncode == 0, process.stderr
+    arguments = (directory / "candidate-arguments").read_text().splitlines()
+    assert arguments[-8:] == ["--agent", "codex", "--agent", "hermes",
+                              "--skill-dir", str(custom), "--skill-dir", "second directory"]
+    assert "Other Agent - Skill installed:" in process.stdout
+    assert "Hermes - Needs attention: Keep the existing Skill" in process.stdout
+    assert not (directory / "injected").exists()
+
+
 def test_preview_phase_falls_back_before_downloading_old_stable(fixture):
     directory, run, _, digest = fixture
     (directory / "release-latest.json").write_text(json.dumps(release("0.3.0", digest=digest)))

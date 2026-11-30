@@ -32,11 +32,14 @@ _OWNER = "remote-mng.skill-install"
 _REQUIRED = {"SKILL.md", "scripts/rmg.sh"}
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
-_AGENT_HOSTS = ("claude-code", "codex")
+_AGENT_HOSTS = ("claude-code", "codex", "opencode", "hermes", "custom")
 _UNSET = object()
 
 
-def _paths(claude_dir=None):
+def _paths(claude_dir=None, *, skills_dir=None):
+    if skills_dir is not None:
+        skills = Path(skills_dir)
+        return skills.parent, skills, skills / SKILL_NAME
     chosen = claude_dir if claude_dir is not None else os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
     if not str(chosen) or "\x00" in str(chosen):
         raise RemoteError("invalid_skill_path", "Claude configuration directory must be a nonempty local path")
@@ -266,11 +269,10 @@ def _validate_binding(binding):
     return binding
 
 
-def _desired_files(binding=None, *, claude_dir=None, owner=None):
+def _desired_files(binding=None, *, extension_root, owner=None):
     payloads = dict(_source_files())
-    root, _, _ = _paths(claude_dir)
     # A JSON string is documentation data, never a shell expression or command.
-    extension_path = json.dumps((root / "remote-mng" / "USER.md").as_posix(), ensure_ascii=False)
+    extension_path = json.dumps((extension_root / "remote-mng" / "USER.md").as_posix(), ensure_ascii=False)
     payloads["SKILL.md"] = payloads["SKILL.md"].replace(b"{{RMG_USER_EXTENSION_JSON}}", extension_path.encode("utf-8"))
     # Do not resolve(): resolving a Linux virtualenv's python symlink discards
     # the virtualenv and can make the installed remote_mng package unavailable.
@@ -379,8 +381,9 @@ def _stage_cleanup(directory, skills, payloads):
     directory.rmdir()
 
 
-def install_skill(claude_dir=None, *, binding=None, agent_host="claude-code", agent_home=None, expected_manifest=_UNSET):
-    root, skills, directory = _paths(claude_dir)
+def install_skill(claude_dir=None, *, skills_dir=None, binding=None, agent_host="claude-code", agent_home=None,
+                  expected_manifest=_UNSET):
+    root, skills, directory = _paths(claude_dir, skills_dir=skills_dir)
     stage = skills / f".remote-mng-stage-{uuid.uuid4().hex}"
     backup = skills / f".remote-mng-backup-{uuid.uuid4().hex}"
     try:
@@ -392,7 +395,7 @@ def install_skill(claude_dir=None, *, binding=None, agent_host="claude-code", ag
                     owner = _agent_owner(agent_host, agent_home)
                 except ValueError as exc:
                     raise RemoteError("invalid_skill_binding", str(exc)) from exc
-            payloads, wanted = _desired_files(binding, claude_dir=root, owner=owner)
+            payloads, wanted = _desired_files(binding, extension_root=root, owner=owner)
             if before["installed"]:
                 _require_owned(before)
                 if previous == wanted:
@@ -437,8 +440,9 @@ def install_skill(claude_dir=None, *, binding=None, agent_host="claude-code", ag
                           {"reason": str(exc), "skill_dir": str(directory), "backup_path": str(backup) if backup.exists() else None}) from exc
 
 
-def uninstall_skill(claude_dir=None, *, agent_host="claude-code", agent_home=None, expected_manifest=_UNSET):
-    root, skills, directory = _paths(claude_dir)
+def uninstall_skill(claude_dir=None, *, skills_dir=None, agent_host="claude-code", agent_home=None,
+                    expected_manifest=_UNSET):
+    root, skills, directory = _paths(claude_dir, skills_dir=skills_dir)
     initial, _ = _inspect(root, skills, directory)
     if not initial["installed"] and initial["integrity"] == "absent":
         return {"action": "not_installed", **initial}

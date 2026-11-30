@@ -487,8 +487,8 @@
     return adminRefresh;
   }
 
-  const agentHosts = {"claude-code": "Claude Code", codex: "Codex"};
-  const agentStates = {not_connected: "未接入", configured: "已配置 · 待客户端验证", needs_attention: "需要处理"};
+  const agentHosts = {"claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", hermes: "Hermes"};
+  const agentStates = {not_connected: "未接入", configured: "Skill 已安装 · 待客户端验证", needs_attention: "需要处理"};
   const agentIssues = {
     local_files_changed: "接入文件有本地修改，请核对文件后刷新状态。",
     another_binding: "此 Agent 已绑定其他管理器，请在原管理器中取消接入后重试。",
@@ -497,11 +497,23 @@
   };
   const agentRows = new Map();
   let agentIntegrations = null, agentBusy = false, agentNeedsRefresh = false, agentReadGeneration = 0;
-  for (const [host, label] of Object.entries(agentHosts)) {
+
+  function agentLabel(agent) {
+    return agent?.label || agentHosts[agent?.id] || "自定义目录";
+  }
+
+  function sharedAgentLabels(agent) {
+    return (agent?.shared_with || []).filter(id => id !== agent.id).map(id =>
+      agentLabel(agentIntegrations.agents.find(item => item.id === id) || {id}));
+  }
+
+  function createAgentRow(host) {
     const row = node("li", null, "agent-integration-row");
     row.dataset.agentHost = host;
     const info = node("div", null, "agent-integration-info");
+    const title = node("h3");
     const status = node("p", null, "small agent-integration-state");
+    const location = node("p", null, "small");
     const detail = node("p", null, "small");
     const actions = node("div", null, "actions");
     const connect = node("button", "接入");
@@ -512,47 +524,69 @@
     disconnect.dataset.agentAction = "disconnect";
     connect.addEventListener("click", () => changeAgentIntegration(host, "connect", connect));
     disconnect.addEventListener("click", () => changeAgentIntegration(host, "disconnect", disconnect));
-    disconnect.setAttribute("aria-label", "取消 " + label + " 接入");
-    info.append(node("h3", label), status, detail);
+    info.append(title, status, location, detail);
     actions.append(connect, disconnect);
     row.append(info, actions);
     $("agent-integrations-list").append(row);
-    agentRows.set(host, {row, status, detail, connect, disconnect, current: null});
+    const controls = {row, title, status, location, detail, connect, disconnect, current: null};
+    agentRows.set(host, controls);
+    return controls;
   }
 
   function renderAgentIntegrations() {
     const available = Boolean(agentIntegrations);
+    const agents = agentIntegrations?.agents || [];
+    const canApply = available && !agentBusy && !agentNeedsRefresh && dashboard.hasToken();
     $("agent-integrations-context").hidden = !available;
-    $("agent-integrations-list").hidden = !available;
+    $("agent-integrations-list").hidden = !agents.length;
     $("agent-integrations-other").hidden = !agentIntegrations?.instructions && !agentIntegrations?.mcp_config;
     $("agent-integrations-refresh").disabled = agentBusy || !dashboard.hasToken();
+    $("agent-custom-open").disabled = $("agent-custom-review").disabled = !canApply;
+    $("agent-custom-dir").disabled = $("agent-custom-cancel").disabled = agentBusy;
     $("agent-integrations-environment").textContent = agentIntegrations?.environment || "未知";
     $("agent-integrations-home").textContent = agentIntegrations?.home || "未知";
     $("agent-copy-guide").disabled = !agentIntegrations?.instructions;
     $("agent-copy-mcp").disabled = !agentIntegrations?.mcp_config;
-    $("agent-integrations-verify").hidden = !agentIntegrations?.agents.some(agent => agent.state === "configured");
+    $("agent-integrations-verify").hidden = !agents.some(agent => agent.state === "configured");
+    const agentIds = new Set(agents.map(agent => agent.id));
     for (const [host, row] of agentRows) {
-      const agent = agentIntegrations?.agents.find(agent => agent.id === host);
+      if (agentIds.has(host)) continue;
+      row.row.remove();
+      agentRows.delete(host);
+    }
+    const shownSharedPaths = new Set();
+    for (const agent of agents) {
+      const host = agent.id;
+      const row = agentRows.get(host) || createAgentRow(host);
       row.current = agent;
-      row.row.hidden = !agent;
-      if (!agent) continue;
+      const label = agentLabel(agent);
+      const shared = sharedAgentLabels(agent);
       const configured = agent.state === "configured";
       const repair = configured || agent.state === "needs_attention";
+      const commonPath = repair && agent.skill_dir && shared.length > 0;
+      // A physical Skill is managed in one row even when several clients load it.
+      const aliases = commonPath && shownSharedPaths.has(agent.skill_dir);
+      if (commonPath && agent.manageable !== false) shownSharedPaths.add(agent.skill_dir);
+      row.title.textContent = label;
       row.status.dataset.state = agent.state;
       row.status.textContent = [agentStates[agent.state] || "状态待确认", agent.version].filter(Boolean).join(" · ");
+      row.location.textContent = agent.skill_dir ? "Skill 目录 " + agent.skill_dir : "";
+      row.location.hidden = !row.location.textContent;
       row.detail.textContent = agent.detail || agentIssues[agent.reason] || "";
       if (agent.reason === "another_binding" && agent.bound_home) row.detail.textContent += " 原目录 " + agent.bound_home;
-      if (agent.reason === "local_files_changed" && agent.skill_dir) row.detail.textContent += " 文件目录 " + agent.skill_dir;
+      if (shared.length) row.detail.textContent += (row.detail.textContent ? " " : "") + "与 " + shared.join("、") + " 共用 Skill。";
+      if (agent.detected === false && !repair && !row.detail.textContent) row.detail.textContent = "未检测到客户端。";
       row.detail.hidden = !row.detail.textContent;
-      if (typeof agent.skill_dir === "string" && repair) row.status.title = agent.skill_dir;
-      else row.status.removeAttribute("title");
       row.connect.textContent = repair ? "修复接入" : "接入";
-      row.connect.setAttribute("aria-label", repair ? "修复 " + agentHosts[host] + " 接入" : "接入 " + agentHosts[host]);
+      row.connect.setAttribute("aria-label", repair ? "修复 " + label + " 接入" : "接入 " + label);
+      row.disconnect.textContent = shared.length ? "取消共用接入" : "取消接入";
+      row.disconnect.setAttribute("aria-label", "取消 " + [label, ...shared].join("、") + " 接入");
       row.connect.classList.toggle("quiet", repair);
-      row.connect.hidden = agent.manageable === false;
-      row.connect.disabled = agentBusy || agentNeedsRefresh || !dashboard.hasToken() || !Object.hasOwn(agentStates, agent.state);
-      row.disconnect.hidden = agent.manageable === false || !(configured || (repair && agent.manageable === true));
-      row.disconnect.disabled = agentBusy || agentNeedsRefresh || !dashboard.hasToken();
+      row.connect.hidden = agent.manageable === false || aliases;
+      row.connect.disabled = !canApply || !Object.hasOwn(agentStates, agent.state);
+      row.disconnect.hidden = row.connect.hidden || agent.can_disconnect === false ||
+        !(configured || (repair && agent.manageable === true));
+      row.disconnect.disabled = !canApply;
     }
   }
   function checkedAgentIntegrations(value) {
@@ -587,41 +621,76 @@
       }
     }
   }
-  async function changeAgentIntegration(host, action, button) {
-    const row = agentRows.get(host), agent = row.current;
-    if (!agent || agentBusy || button.disabled || button.hidden || !dashboard.hasToken()) return;
+  function showAgentCustomForm(open) {
+    $("agent-custom-form").hidden = !open;
+    $("agent-custom-open").setAttribute("aria-expanded", String(open));
+    if (open) $("agent-custom-dir").focus();
+    else $("agent-custom-dir").value = "";
+  }
+
+  async function changeAgentIntegration(host, action, button, newDirectory) {
+    const row = agentRows.get(host), agent = row?.current;
+    if ((!agent && !newDirectory) || agentBusy || button.disabled || button.hidden || !dashboard.hasToken()) return;
     const revision = viewRevision, generation = ++agentReadGeneration;
+    const label = agentLabel(agent);
+    const params = {host};
+    let submitted = false, added = false;
     agentBusy = true;
     const active = () => generation === agentReadGeneration && dashboard.hasToken();
+    const onSettings = () => active() && currentView === "settings" && revision === viewRevision;
+    renderAgentIntegrations();
     try {
-      if (action === "disconnect" && !await confirmAction(
-        "将移除由 remote-mng 管理的接入文件。之后可以重新接入。",
-        {title: "取消 " + agentHosts[host] + " 接入？", acceptLabel: "取消接入", cancelLabel: "保留接入"},
-      )) return;
-      if (!active() || currentView !== "settings" || revision !== viewRevision) return;
-      renderAgentIntegrations();
+      if (newDirectory) {
+        message("agent-integrations-feedback", "正在检查 Skill 目录…");
+        const preview = await dashboard.api("agent-integrations/preview", "POST", {host, skill_dir: newDirectory});
+        if (!onSettings()) return;
+        if (!preview?.skills_dir || !preview?.skill_file) throw new Error("未收到安装路径，请刷新状态后重试。");
+        message("agent-integrations-feedback");
+        if (!await confirmAction("将安装到 " + preview.skill_file + "。", {
+          title: "安装 remote-mng Skill", acceptLabel: "安装 Skill",
+        })) return;
+        params.skill_dir = preview.skills_dir;
+      }
+      if (action === "disconnect") {
+        const affected = [label, ...sharedAgentLabels(agent)];
+        let detail = "将移除由 remote-mng 管理的接入文件。之后可以重新接入。";
+        if (affected.length > 1) detail += " 此 Skill 由 " + affected.join("、") + " 共用，取消接入会同时影响这些客户端。";
+        if (agent.skill_dir) detail += " 文件目录 " + agent.skill_dir + "。";
+        if (!await confirmAction(detail, {
+          title: "取消 " + affected.join("、") + " 接入？",
+          acceptLabel: affected.length > 1 ? "取消共用接入" : "取消接入", cancelLabel: "保留接入",
+        })) return;
+      }
+      if (!onSettings()) return;
       message("agent-integrations-feedback", action === "disconnect" ? "正在取消接入…" : "正在配置接入…");
-      const value = await dashboard.api("agent-integrations/" + action, "POST", {host});
+      submitted = true;
+      const value = await dashboard.api("agent-integrations/" + action, "POST", params);
       if (!active()) return;
       agentIntegrations = checkedAgentIntegrations(value);
-      const updated = agentIntegrations.agents.find(agent => agent.id === host);
-      message("agent-integrations-feedback", action === "disconnect" ? agentHosts[host] + " 已取消接入。" :
-        updated?.state === "configured" ? agentHosts[host] + " 的接入文件已配置。" : "请核对更新后的接入状态。");
+      const updated = agentIntegrations.agents.find(item => newDirectory
+        ? item.kind === "custom" && item.skills_dir === params.skill_dir : item.id === host);
+      added = Boolean(newDirectory && updated?.state === "configured");
+      if (added) showAgentCustomForm(false);
+      message("agent-integrations-feedback", action === "disconnect" ? "已移除所选 Skill。" :
+        updated?.state === "configured" ? label + "的 Skill 已安装。" : "请核对更新后的接入状态。");
     } catch (error) {
       if (active()) {
-        agentNeedsRefresh = true;
-        const conflict = error.code === "agent_binding_conflict";
-        message("agent-integrations-feedback", conflict ? "接入状态已变化，请刷新状态后核对。" :
-          "未能确认接入变更结果，请刷新状态。 " + errorText(error), true);
+        agentNeedsRefresh = submitted;
+        let detail = errorText(error);
+        if (submitted) detail = error.code === "agent_binding_conflict"
+          ? "接入状态已变化，请刷新状态后核对。"
+          : "未能确认接入变更结果，请刷新状态。 " + detail;
+        message("agent-integrations-feedback", detail, true);
       }
     } finally {
       if (generation === agentReadGeneration) {
         agentBusy = false;
         renderAgentIntegrations();
-        if (currentView === "settings" && revision === viewRevision &&
-            (document.activeElement === document.body || document.activeElement === button)) {
-          const next = agentNeedsRefresh ? $("agent-integrations-refresh") : button.hidden ? row.connect : button;
-          next.focus({preventScroll: true});
+        if (onSettings() && (document.activeElement === document.body || document.activeElement === button)) {
+          const next = agentNeedsRefresh ? $("agent-integrations-refresh") :
+            added || (row && !agentRows.has(host)) ? $("agent-custom-open") :
+            button.hidden ? row?.connect : button;
+          next?.focus({preventScroll: true});
         }
       }
     }
@@ -650,6 +719,17 @@
     }
   }
   $("agent-integrations-refresh").addEventListener("click", refreshAgentIntegrations);
+  $("agent-custom-open").addEventListener("click", () => showAgentCustomForm($("agent-custom-form").hidden));
+  $("agent-custom-cancel").addEventListener("click", () => {
+    showAgentCustomForm(false);
+    $("agent-custom-open").focus();
+  });
+  $("agent-custom-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const directory = $("agent-custom-dir").value.trim();
+    if (directory) return changeAgentIntegration("custom", "connect", $("agent-custom-review"), directory);
+    $("agent-custom-dir").focus();
+  });
   $("agent-copy-guide").addEventListener("click", () => copyAgentSetup("instructions", "接入指引"));
   $("agent-copy-mcp").addEventListener("click", () => copyAgentSetup("mcp_config", "本机 MCP 配置"));
   document.addEventListener("rmg:console-lock", () => {
@@ -657,6 +737,7 @@
     agentBusy = false;
     agentNeedsRefresh = false;
     agentIntegrations = null;
+    showAgentCustomForm(false);
     $("agent-copy-text").value = "";
     $("agent-copy-fallback").hidden = true;
     $("agent-integrations-other").open = false;

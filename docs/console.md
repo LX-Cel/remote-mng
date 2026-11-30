@@ -125,7 +125,7 @@ Telnet 可以在“独立传包通道”中填写 SSH 地址、端口和认证�
 
 ## 接入 Agent
 
-在「设置 → 接入 Agent」查看当前管理器的环境和状态目录。可分别连接、修复或断开 Claude Code 和 Codex，也可复制给其他 Agent 的 CLI 指引或本地 stdio MCP 配置。接入后在 Agent 里新开对话加载 Skill。[接入说明](distribution.md#接入-agent)
+在「设置 → 接入 Agent」查看当前管理器的环境和状态目录。可以补装、修复或断开 Agent，也可以通过「自定义 Skill 目录」给其他客户端安装完整 Skill。只支持 MCP 的宿主可复制本地 stdio 配置。接入后在 Agent 里新开对话加载 Skill。[接入说明](distribution.md#接入-agent)
 
 ## 观察、接管与归还
 

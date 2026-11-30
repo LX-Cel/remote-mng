@@ -207,6 +207,12 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("--bind-command-json", help=argparse.SUPPRESS)
     agent = _sub(groups, "agent", "Connect local Agents to the selected manager")
     agent_commands = agent.add_subparsers(dest="action", required=True)
+    detect = _sub(agent_commands, "detect", "Detect Agent clients and their Skill directories without writing files")
+    chooser = _sub(agent_commands, "select", argparse.SUPPRESS)
+    chooser.add_argument("--output", required=True)
+    for item in (detect, chooser):
+        item.add_argument("--install-dir", help="Read paths from this existing installation, if present")
+    _sub(agent_commands, "_refresh", argparse.SUPPRESS)
     for action, description in (
         ("status", "Show the manager and Agent connections configured for it"),
         ("connect", "Install or repair the managed Skill for an Agent"),
@@ -219,7 +225,8 @@ def build_parser() -> argparse.ArgumentParser:
             item.add_argument("--claude-dir", help="Use a specific Claude Code configuration directory")
             item.add_argument("--codex-dir", help="Use a specific Agent Skills root for Codex")
         if action in {"connect", "disconnect"}:
-            item.add_argument("host", choices=("claude-code", "codex"))
+            item.add_argument("host", help="Agent name, custom, or a recorded custom destination ID")
+            item.add_argument("--skill-dir", help="Parent directory searched by a custom Agent")
     bootstrap = groups.add_parser("bootstrap", help=argparse.SUPPRESS)
     _common(bootstrap)
     bootstrap.add_argument("archive")
@@ -231,6 +238,10 @@ def build_parser() -> argparse.ArgumentParser:
     bootstrap.add_argument("--preview", action="store_true")
     bootstrap.add_argument("--no-start", action="store_true")
     bootstrap.add_argument("--offline", action="store_true")
+    bootstrap.add_argument("--agent", action="append", default=[], dest="agents_to_connect")
+    bootstrap.add_argument("--skill-dir", action="append", default=[], dest="skill_dirs")
+    bootstrap.add_argument("--agents", choices=("none",), help=argparse.SUPPRESS)
+    bootstrap.add_argument("--agent-selection-file", help=argparse.SUPPRESS)
     groups._choices_actions = [item for item in groups._choices_actions if item.dest != "bootstrap"]
     update = _sub(groups, "update", "Check, update or recover this installation without opening remote connections")
     update.set_defaults(action="start", install_dir=None, claude_dir=None, repository=None, tag=None,
@@ -689,6 +700,30 @@ def _read_json(path: str) -> dict[str, Any]:
     return value
 
 
+def _installer_agent_options(args):
+    names, directories = args.agents_to_connect, args.skill_dirs
+    if args.agent_selection_file:
+        if names or directories or args.agents:
+            raise RemoteError("invalid_arguments", "Use either an Agent selection file or explicit Agent options")
+        try:
+            with Path(args.agent_selection_file).open("rb") as source:
+                data = source.read(32769)
+            if len(data) > 32768:
+                raise ValueError("Agent selection exceeds its size limit")
+            selection = json.loads(data.decode("utf-8-sig"))
+            if not isinstance(selection, dict) or selection.keys() != {"agents", "skill_dirs"}:
+                raise ValueError("Agent selection fields are invalid")
+            names, directories = selection["agents"], selection["skill_dirs"]
+            if any(not isinstance(values, list) or any(not isinstance(value, str) for value in values)
+                   for values in (names, directories)):
+                raise ValueError("Expected two lists of strings")
+        except (OSError, ValueError, RecursionError) as exc:
+            raise RemoteError("invalid_arguments", "The installer could not read the Agent selection file") from exc
+    if args.agents and (names or directories):
+        raise RemoteError("invalid_arguments", "--agents none cannot be combined with --agent or --skill-dir")
+    return {"agents": names, "skill_dirs": directories} if names or directories else {}
+
+
 def _read_test_transcript(path: str) -> str:
     # Universal newline conversion would change CR-overwrite terminal evidence.
     if path == "-":
@@ -951,11 +986,26 @@ async def dispatch(args: argparse.Namespace) -> Any:
         from . import agent_integrations
         if args.task or args.step_id or args.label:
             raise RemoteError("invalid_arguments", "Agent connections are local setup, separate from remote task tracking")
+        if args.action == "detect":
+            return {"hosts": await asyncio.to_thread(agent_integrations.discover, args.home, install_dir=args.install_dir)}
+        if args.action == "select":
+            from .agent_selection import select_agents
+            if args.json or not sys.stdin.isatty():
+                raise RemoteError("invalid_arguments", "Agent selection requires an interactive terminal")
+            profiles = await asyncio.to_thread(agent_integrations.discover, args.home, install_dir=args.install_dir)
+            with Path(args.output).open("x", encoding="utf-8") as output:
+                selection = select_agents(profiles)
+                json.dump(selection, output, ensure_ascii=False)
+            return None
+        if args.action == "_refresh":
+            return {"agent_connections": await asyncio.to_thread(agent_integrations.refresh, args.home)}
         options = {"install_dir": args.install_dir}
         if args.action != "instructions":
             options.update(claude_dir=args.claude_dir, codex_dir=args.codex_dir)
         handlers = {"status": agent_integrations.status, "connect": agent_integrations.connect,
                     "disconnect": agent_integrations.disconnect, "instructions": agent_integrations.instructions}
+        if args.action in {"connect", "disconnect"} and args.skill_dir is not None:
+            options["skill_dir"] = args.skill_dir
         positional = (args.home, args.host) if args.action in {"connect", "disconnect"} else (args.home,)
         return await asyncio.to_thread(handlers[args.action], *positional, **options)
     if args.group == "bootstrap":
@@ -963,7 +1013,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
         offline_options = {"offline": True} if args.offline else {}
         return await install(args.archive, args.sha256, home=args.home, install_dir=args.install_dir,
                              claude_dir=args.claude_dir, repository=args.repository, tag=args.tag,
-                             preview=args.preview, no_start=args.no_start, **offline_options)
+                             preview=args.preview, no_start=args.no_start, **offline_options, **_installer_agent_options(args))
     if args.group == "update":
         from .updates import check_update, update_status, start_update, run_worker
         if args.action == "_run":

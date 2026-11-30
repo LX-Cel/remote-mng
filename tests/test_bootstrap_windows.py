@@ -149,6 +149,23 @@ def test_success_displays_candidate_command_launch_advice(tmp_path, shell):
     assert advice in printed
 
 
+def test_custom_agent_directories_are_literal_and_partial_results_are_visible(tmp_path, shell):
+    custom = tmp_path / "other agent's 中文 skills"
+    output, printed = run_installer(
+        tmp_path, shell, selected=release("0.28.0"),
+        arguments=f"-Agent @('codex','hermes') -SkillDir @({ps(custom)},{ps('second directory')})",
+        result={"state": "succeeded", "version": "0.28.0", "agent_connections": [
+            {"id": "custom", "label": "Other Agent", "state": "configured", "skill_dir": str(custom / "remote-mng")},
+            {"id": "hermes", "label": "Hermes", "state": "needs_attention", "error": {"message": "Keep the existing Skill"}},
+        ]},
+    )
+    assert output["ok"], output
+    assert output["arguments"][-8:] == ["--agent", "codex", "--agent", "hermes",
+                                       "--skill-dir", str(custom), "--skill-dir", "second directory"]
+    assert "Other Agent - Skill installed:" in printed
+    assert "Hermes - Needs attention: Keep the existing Skill" in printed
+
+
 def test_default_context_is_discovered_by_bootstrap_and_actual_root_is_displayed(tmp_path, shell):
     previous_root = tmp_path / "previous custom installation's 中文"
     output, printed = run_installer(tmp_path, shell, use_default_install=True,

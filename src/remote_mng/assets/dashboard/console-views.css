@@ -363,6 +363,10 @@
 .agent-integrations-content > p { margin-block: 0 12px; }
 .agent-integrations-context { margin-block: 0 12px; }
 .agent-integrations-context dd { overflow-wrap: anywhere; }
+.agent-custom-install { margin-block: 0 12px; }
+#agent-custom-form { margin-block-start: 12px; }
+#agent-custom-form input { display: block; inline-size: 100%; margin-block: 6px; }
+#agent-custom-form p { margin-block: 0 10px; }
 .agent-integrations-list { list-style: none; margin: 0; padding: 0; }
 .agent-integration-row {
   display: flex;
@@ -378,6 +382,7 @@
 .agent-integration-info p { margin: 3px 0 0; }
 .agent-integration-state[data-state="needs_attention"] { color: var(--amber); }
 .agent-integrations-content [disabled] { cursor: not-allowed; }
+#action-description { overflow-wrap: anywhere; }
 #agent-integrations-other .actions { margin: 12px 0 0; }
 #agent-copy-fallback { margin-block: 12px; }
 #agent-copy-text { inline-size: 100%; }

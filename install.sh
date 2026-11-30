@@ -16,6 +16,9 @@ Install or safely update remote-mng. During preview, a compatible preview may be
   --install-dir DIRECTORY Personal program directory
   --home DIRECTORY        Personal remote-mng state directory
   --claude-dir DIRECTORY  Optional Claude Code configuration directory for the Skill
+  --agent NAME            Install the Skill for claude-code, codex, opencode, or hermes (repeatable)
+  --skill-dir DIRECTORY   Install into a directory your Agent scans for Skills (repeatable)
+  --agents none           Skip interactive Agent selection
   --repository OWNER/REPO Release repository (default LX-Cel/remote-mng)
   --no-start              Install without starting the local manager
 USAGE
@@ -29,11 +32,16 @@ start=yes
 install_dir=''
 state_home=''
 claude_dir=''
+agent_names=''
+skill_dirs=''
+agent_choice=yes
+newline='
+'
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --preview) preview=yes; shift ;;
     --no-start) start=no; shift ;;
-    --version|--install-dir|--home|--claude-dir|--repository)
+    --version|--install-dir|--home|--claude-dir|--repository|--agent|--skill-dir|--agents)
       [ "$#" -ge 2 ] && [ -n "$2" ] || fail "$1 requires a value."
       case "$1" in
         --version) version=$2 ;;
@@ -41,12 +49,23 @@ while [ "$#" -gt 0 ]; do
         --home) state_home=$2 ;;
         --claude-dir) claude_dir=$2 ;;
         --repository) repository=$2 ;;
+        --agent)
+          case "$2" in claude-code|codex|opencode|hermes) agent_names="${agent_names}$2$newline";;
+            *) fail 'Select claude-code, codex, opencode, or hermes.' ;;
+          esac ;;
+        --skill-dir)
+          case "$2" in *"$newline"*) fail 'A Skill directory cannot contain a newline.';; esac
+          skill_dirs="${skill_dirs}$2$newline" ;;
+        --agents) [ "$2" = none ] || fail 'Use --agents none to skip Agent selection.'; agent_choice=no ;;
       esac
       shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; fail "Unknown option: $1" ;;
   esac
 done
+if [ "$agent_choice" = no ] && [ -n "$agent_names$skill_dirs$claude_dir" ]; then
+  fail '--agents none cannot be used with an explicit Agent or Skill directory.'
+fi
 printf '%s\n' "$repository" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || fail 'Use a GitHub OWNER/REPO repository.'
 if [ -n "$version" ]; then
   printf '%s\n' "$version" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || fail 'Use a complete release version such as v0.5.0.'
@@ -118,7 +137,7 @@ function string(    c,out,e,h,n,i) {
   }
   die()
 }
-function save(path,kind,text,    p,n,r,a) {
+function save(path,kind,text,    p,n,r,a,row) {
   if(operation=="result") {
     if(path=="") result_root=kind
     if(path=="/state" && kind=="string") result_state=text
@@ -126,6 +145,10 @@ function save(path,kind,text,    p,n,r,a) {
     if(path=="/current_version" && kind=="string") result_current_version=text
     if((path=="/message" || path=="/error/message") && kind=="string") result_message=text
     if(path=="/advice" && kind=="string") result_advice=text
+    if (path ~ /^\/agent_connections\/[0-9]+\/(id|label|state|skill_dir|message|error\/message)$/ && kind=="string") {
+      n=split(path,a,"/"); row=a[3]+0; if (row>=agent_count) agent_count=row+1
+      agent_rows[row,(n==5?"error":a[4])]=text
+    }
     return
   }
   p=path
@@ -198,6 +221,14 @@ END {
     actual_version=(result_version!="")?result_version:result_current_version
     if(actual_version!="" && actual_version !~ /^[0-9]+\.[0-9]+\.[0-9]+$/) die()
     print result_state; print substr(result_message,1,800); print substr(result_advice,1,800); print actual_version
+    for (i=0;i<agent_count;i++) {
+      label=(agent_rows[i,"label"]!="")?agent_rows[i,"label"]:agent_rows[i,"id"]
+      if (label=="") continue
+      if (agent_rows[i,"state"]=="configured") detail="Skill installed: " agent_rows[i,"skill_dir"]
+      else detail="Needs attention: " ((agent_rows[i,"error"]!="")?agent_rows[i,"error"]:agent_rows[i,"message"])
+      gsub(/[[:cntrl:]]/," ",label); gsub(/[[:cntrl:]]/," ",detail)
+      print "  " substr(label,1,120) " - " substr(detail,1,800)
+    }
     exit
   }
   best=0
@@ -333,6 +364,28 @@ if [ -n "$state_home" ]; then set -- "$@" --home "$state_home"; fi
 set -- "$@" bootstrap "$stage/package.zip" --sha256 "$expected" --repository "$repository" --tag "$selected_tag"
 if [ -n "$install_dir" ]; then set -- "$@" --install-dir "$install_dir"; fi
 if [ -n "$claude_dir" ]; then set -- "$@" --claude-dir "$claude_dir"; fi
+while IFS= read -r name; do
+  if [ -n "$name" ]; then set -- "$@" --agent "$name"; fi
+done <<AGENTS
+$agent_names
+AGENTS
+while IFS= read -r directory; do
+  if [ -n "$directory" ]; then set -- "$@" --skill-dir "$directory"; fi
+done <<DIRECTORIES
+$skill_dirs
+DIRECTORIES
+if [ "$agent_choice" = yes ] && [ -z "$agent_names$skill_dirs$claude_dir" ] &&
+    [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && "$stage/payload/rmg" agent select --help >/dev/null 2>&1; then
+  select_agents() {
+    set --
+    if [ -n "$state_home" ]; then set -- "$@" --home "$state_home"; fi
+    set -- "$@" agent select --output "$stage/agent-selection.json"
+    if [ -n "$install_dir" ]; then set -- "$@" --install-dir "$install_dir"; fi
+    "$stage/payload/rmg" "$@"
+  }
+  select_agents || fail 'Agent selection was cancelled.'
+  set -- "$@" --agent-selection-file "$stage/agent-selection.json"
+fi
 if [ "$start" = no ]; then set -- "$@" --no-start; fi
 if [ "$preview" = yes ]; then set -- "$@" --preview; fi
 printf '%s\n' 'Installing remote-mng; this may take a moment...'
@@ -343,7 +396,13 @@ if ! awk -v operation=result -f "$stage/parser.awk" "$stage/bootstrap-result.jso
   printf 'Installation did not return a verified result. Details: %s\n' "$stage/bootstrap-result.json" >&2
   fail 'The installation may need attention. Ask your Agent to inspect the retained logs before retrying.'
 fi
-{ IFS= read -r outcome_state; IFS= read -r outcome_message; IFS= read -r outcome_advice; IFS= read -r outcome_version; } < "$stage/outcome"
+{
+  IFS= read -r outcome_state
+  IFS= read -r outcome_message
+  IFS= read -r outcome_advice
+  IFS= read -r outcome_version
+  outcome_agents=$(cat)
+} < "$stage/outcome"
 if [ "$bootstrap_exit" -ne 0 ] || [ "$outcome_state" != succeeded ]; then
   keep_logs=yes
   [ -z "$outcome_message" ] || printf 'remote-mng: %s\n' "$outcome_message" >&2
@@ -353,6 +412,7 @@ if [ "$bootstrap_exit" -ne 0 ] || [ "$outcome_state" != succeeded ]; then
 fi
 printf '\nremote-mng %s is ready.\n' "${outcome_version:-${selected_tag#v}}"
 [ -z "$outcome_advice" ] || printf '%s\n' "$outcome_advice"
+[ -z "$outcome_agents" ] || printf '%s\n' "$outcome_agents"
 printf '%s\n' 'To connect an Agent, open Settings > Connect Agent in the console.'
 if [ -n "$claude_dir" ]; then
     printf '%s\n' 'If you selected Claude Code, open a new Claude Code session to load its Skill.'

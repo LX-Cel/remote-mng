@@ -721,12 +721,23 @@ def install_console_api(app, manager):
         home = manager.config.home
         if request.method == "POST":
             action = request.match_info["action"]
-            params = await read_console_object(request, {"host"}, limit=4096)
+            params = await read_console_object(request, {"host", "skill_dir"}, limit=8192)
             host = params.get("host")
-            if host not in ("claude-code", "codex"):
-                raise RemoteError("invalid_params", "Choose Claude Code or Codex")
+            if not isinstance(host, str) or (host not in agent_integrations.HOSTS and host != "custom"
+                                            and not re.fullmatch(r"custom-[a-f0-9]{20}", host)):
+                raise RemoteError("invalid_params", "Choose an Agent or a custom Skill directory")
+            options = {}
+            if host == "custom":
+                if action not in {"connect", "preview"} or not isinstance(params.get("skill_dir"), str):
+                    raise RemoteError("invalid_params", "A custom Skill installation requires its parent directory")
+                parent = await asyncio.to_thread(agent_integrations.validate_skill_dir, params["skill_dir"], home=home)
+                if action == "preview":
+                    return console_result({"skills_dir": str(parent), "skill_file": str(parent / "remote-mng" / "SKILL.md")})
+                options["skill_dir"] = parent
+            elif "skill_dir" in params or action == "preview":
+                raise RemoteError("invalid_params", "Choose the custom Skill option to provide a directory")
             handler = agent_integrations.connect if action == "connect" else agent_integrations.disconnect
-            await perform("agent." + action, request, {"name": host}, lambda: asyncio.to_thread(handler, home, host))
+            await perform("agent." + action, request, {"name": host}, lambda: asyncio.to_thread(handler, home, host, **options))
         status, guide = await asyncio.gather(
             asyncio.to_thread(agent_integrations.status, home),
             asyncio.to_thread(agent_integrations.instructions, home),
@@ -741,7 +752,7 @@ def install_console_api(app, manager):
 
     app.router.add_post("/ui/api/workflows/{action}", workflow)
     app.router.add_get("/ui/api/agent-integrations", agent_connections)
-    app.router.add_post("/ui/api/agent-integrations/{action:connect|disconnect}", agent_connections)
+    app.router.add_post("/ui/api/agent-integrations/{action:connect|disconnect|preview}", agent_connections)
     app.router.add_get("/ui/api/admin", administration)
     app.router.add_post("/ui/api/admin/{action}", administration)
     app.router.add_post("/ui/api/targets/{name}/helper/{action:install|cleanup}", helper)

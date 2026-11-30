@@ -143,9 +143,22 @@ async def smoke(build_result, previous_build_result, offline_installer_result=No
             binary = root / "versions" / build["version"] / executable
             await start_manager(binary, home, base, environment(home, None))
             before = await invoke(binary, home, None, "server", "status")
-            for host in ("claude-code", "codex"):
-                result = await invoke(binary, home, None, "agent", "connect", host)
-                assert result["state"] == "configured" and result["bound_home"] == str(home), result
+            custom = base / "Other Agent's 自定义" / "skills"
+            result = await invoke(program, home, None, *source, "--install-dir", root, "--no-start",
+                                  "--agent", "claude-code", "--agent", "codex", "--agent", "opencode",
+                                  "--agent", "hermes", "--skill-dir", custom)
+            assert result["state"] == "succeeded" and result["action"] == "unchanged", result
+            connections = result["agent_connections"]
+            assert len(connections) == 5 and all(row["state"] == "configured" and row["bound_home"] == str(home)
+                                                for row in connections), connections
+            custom_skill = custom / "remote-mng" / "SKILL.md"
+            command = json.loads(custom_skill.read_text(encoding="utf-8").split("```json\n", 1)[1].splitlines()[0])
+            assert command[-2:] == ["--home", str(home)]
+            process = await asyncio.to_thread(subprocess.run, [*command, "--json", "target", "list"],
+                                              cwd=base, env=environment(base / "unrelated home", None),
+                                              capture_output=True, timeout=30)
+            assert process.returncode == 0, process.stderr.decode("utf-8", errors="replace")
+            json.loads(process.stdout.decode("utf-8"))
             guide = await invoke(binary, home, None, "agent", "instructions")
             config = guide["mcp"]
             params = StdioServerParameters(command=config["command"], args=config["args"], cwd=str(base),
@@ -161,10 +174,12 @@ async def smoke(build_result, previous_build_result, offline_installer_result=No
             result = await invoke(binary, home, None, "agent", "disconnect", "claude-code")
             assert result["state"] == "not_connected"
             result = await invoke(binary, home, None, "agent", "status")
-            assert {entry["id"]: entry["state"] for entry in result["hosts"]} == {
-                "claude-code": "not_connected", "codex": "configured"}
+            states = {entry["id"]: entry["state"] for entry in result["hosts"]}
+            assert states["claude-code"] == "not_connected" and states["codex"] == "configured"
+            custom_row = next(entry for entry in result["hosts"] if entry["kind"] == "custom")
+            assert custom_row["skill_dir"] == str(custom_skill.parent) and states[custom_row["id"]] == "configured"
             assert (await invoke(binary, home, None, "server", "status"))["pid"] == before["pid"]
-            checks.append("core-only install, independent Agent Skills and bound stdio MCP retain the running manager")
+            checks.append("core-only installer, selected Agent Skills, custom directory and bound stdio MCP retain the running manager")
 
         try:
             await verify_optional_connections()

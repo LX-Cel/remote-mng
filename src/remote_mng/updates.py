@@ -759,6 +759,24 @@ def _verify_update_jobs(home, record, work, snapshot):
         verify_original_receipt(home, _directory(home) / f"update-{original}.json")
 
 
+def _refresh_agent_skills(home, version, command, *, install_dir=None):
+    from .agent_integrations import has_refreshable_bindings
+
+    # Older retained releases do not implement this entry point. Their verified
+    # stable launcher continues serving existing bindings after rollback.
+    if tuple(map(int, version.split("."))) < (0, 28, 0):
+        return []
+    try:
+        if not has_refreshable_bindings(home, install_dir=install_dir):
+            return []
+        result = dist._process([*command, "--json", "--home", str(home), "agent", "_refresh"], cwd=home)
+        return result["agent_connections"]
+    except (RemoteError, OSError, KeyError) as exc:
+        return [{"id": "agent-skills", "label": "Agent Skills", "state": "needs_attention",
+                 "error": {"code": getattr(exc, "code", "agent_refresh_failed"),
+                           "message": "Open Agent settings to check the existing Skill bindings"}}]
+
+
 async def _execute(home, record):
     plan = record["plan"]
     root = Path(plan["install_dir"])
@@ -832,11 +850,14 @@ async def _execute(home, record):
         clear_gate = True
         from .command_install import install_command
         command = await asyncio.to_thread(install_command, root)
+        bindings = await asyncio.to_thread(_refresh_agent_skills, home, plan["target_version"],
+                                           [str(Path(prepared["directory"]) / prepared["manifest"]["executable"])],
+                                           install_dir=root)
         _progress(home, record, "rolled_back" if plan["action"] == "rollback" else "succeeded",
                   version=plan["target_version"], daemon_restarted=was_running, doctor=doctor,
-                  command_integration=command,
+                  command_integration=command, agent_connections=bindings,
                   retained_job_references=snapshot["job_reference_count"],
-                  advice="Open a new Claude Code session to load the updated Skill. Existing durable job IDs are retained; query them before submitting new work.")
+                  advice="Open a new Agent conversation to load updated Skills. Existing durable job IDs are retained; query them before submitting new work.")
     except BaseException as exc:
         if quiesced or was_running:
             _progress(home, record, "recovering")
@@ -1117,10 +1138,11 @@ async def _execute_source(home, record):
                 "repository": prepared["source"]["repository"], "version": plan["target_version"], "kind": "local_snapshot"},
             "source_record": str(Path(prepared["work"]) / "source-prepared.json"),
             "updater_command": record["updater_command"]})
+        bindings = await asyncio.to_thread(_refresh_agent_skills, home, plan["target_version"], prepared["cli_command"])
         _progress(home, record, "rolled_back" if plan["action"] == "rollback" else "succeeded",
                   version=plan["target_version"], daemon_restarted=was_running, doctor=doctor,
-                  retained_job_references=snapshot["job_reference_count"],
-                  advice="Open a new Claude Code session to load the updated Skill; keep querying the original remote job IDs.")
+                  agent_connections=bindings, retained_job_references=snapshot["job_reference_count"],
+                  advice="Open a new Agent conversation to load updated Skills. Keep querying the original remote job IDs.")
     except BaseException as exc:
         external_change = isinstance(exc, RemoteError) and exc.code == "source_installation_changed"
         if external_change:

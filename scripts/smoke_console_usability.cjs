@@ -113,29 +113,55 @@ async function navigate(view) {
 }
 
 async function assertAgentIntegrations(ui, expectedHome) {
+  const sharedDirectory = "/home/demo/.agents/skills/remote-mng";
+  const customId = "custom-12345678901234567890";
+  const customDirectory = "/home/demo/Other Agent 的 Skills";
+  const enteredDirectory = customDirectory + "/";
+  const customFile = customDirectory + "/remote-mng/SKILL.md";
   const hosts = [
     {id: "claude-code", state: "needs_attention", manageable: false, reason: "another_binding", bound_home: expectedHome + "-other"},
-    {id: "codex", state: "not_connected", manageable: true},
+    {id: "codex", state: "not_connected", manageable: true, detected: false, shared_with: ["opencode"], skill_dir: sharedDirectory},
+    {id: "opencode", state: "not_connected", manageable: true, detected: false, shared_with: ["codex"], skill_dir: sharedDirectory},
+    {id: "hermes", state: "not_connected", manageable: true, detected: false},
   ];
   const guide = "Use remote-mng to list devices.";
   const mcp = JSON.stringify({mcpServers: {"remote-mng": {command: "rmg", args: ["mcp"]}}});
   const changed = [];
-  let dropReply = false;
+  let dropReply = false, reportKnown = false;
   const match = /^.+\/ui\/api\/agent-integrations(?:\/.*)?$/;
   const mock = async route => {
     const request = route.request();
     if (request.method() === "POST") {
       const action = new URL(request.url()).pathname.split("/").at(-1);
       const data = request.postDataJSON();
-      assert.deepEqual(data, {host: "codex"});
+      if (action === "preview") {
+        assert.deepEqual(data, {host: "custom", skill_dir: enteredDirectory});
+        await route.fulfill({json: {ok: true, result: {skills_dir: customDirectory, skill_file: customFile}}});
+        return;
+      }
       check(["connect", "disconnect"].includes(action), "Unexpected Agent mutation");
-      changed.push(action);
-      hosts[1].state = action === "connect" ? "configured" : "not_connected";
-      hosts[1].version = action === "connect" ? "0.26.10" : null;
+      if (data.host === "custom") {
+        assert.deepEqual(data, {host: "custom", skill_dir: customDirectory});
+        assert.equal(action, "connect");
+        changed.push("add custom");
+        hosts.push({id: customId, kind: "custom", label: "自定义目录", state: "configured",
+          manageable: true, skills_dir: customDirectory, skill_dir: customDirectory + "/remote-mng"});
+      } else if (data.host === customId) {
+        assert.deepEqual(data, {host: customId});
+        changed.push(action + " custom");
+        if (action === "disconnect") hosts.splice(hosts.findIndex(item => item.id === customId), 1);
+      } else {
+        assert.deepEqual(data, {host: "codex"});
+        changed.push(action);
+        for (const host of [hosts[1], hosts[2]]) {
+          host.state = action === "connect" ? "configured" : "not_connected";
+          host.version = action === "connect" ? "0.26.10" : null;
+        }
+      }
       if (dropReply) { await route.abort("failed"); return; }
     }
     await route.fulfill({json: {ok: true, result: {
-      home: expectedHome, environment: "WSL", agents: hosts, instructions: guide, mcp_config: mcp,
+      home: expectedHome, environment: "WSL", agents: reportKnown ? hosts : [], instructions: guide, mcp_config: mcp,
     }}});
   };
   await page.route(match, mock);
@@ -148,24 +174,57 @@ async function assertAgentIntegrations(ui, expectedHome) {
     await panel.getByText("WSL", {exact: true}).waitFor();
     check(await panel.locator("#agent-integrations-title").evaluate(el => document.activeElement === el), "Agent deep link did not focus the panel heading");
     check(await panel.locator("#agent-integrations-home").textContent() === expectedHome, "Agent settings did not identify the selected manager");
+    const customOpen = panel.getByRole("button", {name: "自定义 Skill 安装目录", exact: true});
+    check(await customOpen.isEnabled(), "A custom Skill directory cannot be added without detected clients");
+    reportKnown = true;
+    await panel.getByRole("button", {name: "刷新状态", exact: true}).click();
     const claude = panel.locator('[data-agent-host="claude-code"]');
     await claude.getByText(/已绑定其他管理器/).waitFor();
     assert.equal(await claude.getByRole("button").count(), 0);
+    const hermes = panel.locator('[data-agent-host="hermes"]');
+    await hermes.getByText(/未检测到客户端/).waitFor();
+    check(await hermes.getByRole("button", {name: "接入 Hermes", exact: true}).isEnabled(), "A known Agent needs a manual installation option when detection fails");
     assert.deepEqual(changed, []);
+    const customInput = panel.getByRole("textbox", {name: "Agent 的 Skill 目录", exact: true});
+    await customOpen.click();
+    check(await customInput.evaluate(el => document.activeElement === el), "Opening custom installation did not focus its path");
+    await customInput.fill(enteredDirectory);
+    await panel.getByRole("button", {name: "预览安装", exact: true}).click();
+    const customDialog = page.getByRole("dialog", {name: "安装 remote-mng Skill"});
+    await customDialog.getByText("将安装到 " + customFile + "。").waitFor();
+    await customDialog.getByRole("button", {name: "取消", exact: true}).click();
+    assert.deepEqual(changed, []);
+    assert.equal(await customInput.inputValue(), enteredDirectory);
+    await panel.getByRole("button", {name: "预览安装", exact: true}).click();
+    await customDialog.getByRole("button", {name: "安装 Skill", exact: true}).click();
+    const customRow = panel.locator('[data-agent-host="' + customId + '"]');
+    await customRow.getByText("Skill 目录 " + customDirectory + "/remote-mng", {exact: true}).waitFor();
+    await customInput.waitFor({state: "hidden"});
+    await customRow.getByRole("button", {name: "修复 自定义目录 接入", exact: true}).click();
+    await page.waitForFunction(() => !document.querySelector('[data-agent-host^="custom-"] [data-agent-action="connect"]').disabled);
+    await customRow.getByRole("button", {name: "取消 自定义目录 接入", exact: true}).click();
+    await page.getByRole("dialog", {name: "取消 自定义目录 接入？"}).getByRole("button", {name: "取消接入", exact: true}).click();
+    await customRow.waitFor({state: "detached"});
+    assert.deepEqual(changed.splice(0), ["add custom", "connect custom", "disconnect custom"]);
+
     const codex = panel.locator('[data-agent-host="codex"]');
     await codex.getByRole("button", {name: "接入 Codex", exact: true}).click();
-    await codex.getByText(/已配置 · 待客户端验证/).waitFor();
+    await codex.getByText(/Skill 已安装 · 待客户端验证/).waitFor();
     await panel.getByText(/新开 Agent 会话/).waitFor();
+    const opencode = panel.locator('[data-agent-host="opencode"]');
+    await opencode.getByText("与 Codex 共用 Skill。", {exact: true}).waitFor();
+    assert.equal(await opencode.getByRole("button").count(), 0);
     await codex.getByRole("button", {name: "修复 Codex 接入", exact: true}).click();
     await page.waitForFunction(() => !document.querySelector('[data-agent-host="codex"] [data-agent-action="connect"]').disabled);
     assert.deepEqual(changed, ["connect", "connect"]);
-    const detach = codex.getByRole("button", {name: "取消 Codex 接入", exact: true});
+    const detach = codex.getByRole("button", {name: "取消 Codex、OpenCode 接入", exact: true});
     await detach.click();
-    await page.getByRole("dialog", {name: "取消 Codex 接入？"}).getByText(/将移除由 remote-mng 管理的接入文件/).waitFor();
+    const sharedDialog = page.getByRole("dialog", {name: "取消 Codex、OpenCode 接入？"});
+    await sharedDialog.getByText(/此 Skill 由 Codex、OpenCode 共用/).waitFor();
     await page.getByRole("button", {name: "保留接入", exact: true}).click();
     assert.deepEqual(changed, ["connect", "connect"]);
     await detach.click();
-    await page.getByRole("dialog", {name: "取消 Codex 接入？"}).getByRole("button", {name: "取消接入", exact: true}).click();
+    await sharedDialog.getByRole("button", {name: "取消共用接入", exact: true}).click();
     await codex.getByText("未接入", {exact: true}).waitFor();
     assert.deepEqual(changed, ["connect", "connect", "disconnect"]);
 
@@ -174,7 +233,7 @@ async function assertAgentIntegrations(ui, expectedHome) {
     await panel.getByRole("alert").filter({hasText: "未能确认接入变更结果"}).waitFor();
     check(await codex.getByRole("button", {name: "接入 Codex", exact: true}).isDisabled(), "An unconfirmed action can be replayed before read-back");
     await panel.getByRole("button", {name: "刷新状态", exact: true}).click();
-    await codex.getByText(/已配置 · 待客户端验证/).waitFor();
+    await codex.getByText(/Skill 已安装 · 待客户端验证/).waitFor();
     assert.deepEqual(changed, ["connect", "connect", "disconnect", "connect"]);
 
     await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
@@ -182,6 +241,17 @@ async function assertAgentIntegrations(ui, expectedHome) {
     }));
     const viewport = page.viewportSize();
     await page.setViewportSize({width: 320, height: 900});
+    await customOpen.click();
+    await customInput.fill(enteredDirectory);
+    await customInput.press("Enter");
+    await customDialog.getByText("将安装到 " + customFile + "。").waitFor();
+    const modalFits = await customDialog.evaluate(dialog =>
+      dialog.getBoundingClientRect().width <= innerWidth && dialog.scrollWidth <= dialog.clientWidth + 1);
+    check(modalFits, "The custom Skill path preview overflows the mobile dialog");
+    await customDialog.press("Escape");
+    await customInput.waitFor();
+    await panel.locator("#agent-custom-cancel").click();
+    check(await customOpen.evaluate(el => document.activeElement === el), "Closing custom installation did not return focus");
     await panel.locator("#agent-integrations-other summary").click();
     await panel.locator("#agent-copy-guide").click();
     const text = panel.locator("#agent-copy-text");
