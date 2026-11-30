@@ -36,6 +36,12 @@ rmg --json target group dissolve GROUP_ID --revision REVISION
 
 解散会将该组的连接移回“未分组”。遇到 `group_conflict` 或 `target_binding_changed` 时读取新快照和目标代次，再核对是否仍应操作同一个组和节点。回执丢失时先核对现有分组与成员，避免重做已生效的更改。成功后向用户报告分组名称和有关连接。
 
+## 迁移或分享设备
+
+用 `target export TARGET [TARGET ...] --output FILE --json` 导出指定设备。用 `target import FILE --json` 预览，重名时可加 `--rename SOURCE=NEW` 或 `--skip SOURCE`，选项变化后重新预览。用户确认后在同一条命令加 `--apply --plan-id PLAN_ID --request-id REQUEST_ID`。回执丢失时保留原请求号、文件和选项。
+
+导入后根据设备详情补齐本机凭据和路线，按用户意图再执行连接测试。通过导入新增的设备使用新身份，历史任务保留原绑定。
+
 ## 首次没有可用目标
 
 先取得会改变执行位置或授权边界的必要信息：目标别名、实际主机与端口、SSH/Telnet 协议、用户名或登录提示、认证引用、本地与远端路径、是否进入 POSIX shell。需要传包时还要确认 SSH 文件传输入口；需要部署时取得已有部署命令、启动方式和验收判据。

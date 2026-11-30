@@ -750,7 +750,26 @@ def install_console_api(app, manager):
             "mcp_config": guide["mcp_config"],
         })
 
+    async def device_packages(request):
+        action = request.match_info["action"]
+        fields = {
+            "export": {"names"},
+            "preview": {"package", "renames", "skip"},
+            "import": {"package", "renames", "skip", "plan_id", "request_id"},
+        }
+        if request.query:
+            raise RemoteError("invalid_params", "Device package actions do not accept query parameters")
+        params = await read_console_object(request, fields[action], limit=2 * 1024 * 1024 + 131072)
+        async def call():
+            return await manager.dispatch("console.call", {"action": "device_package." + action, "params": params})
+        if action == "import":
+            value = await perform("device_package.import", request, {}, call)
+        else:
+            value = await call()
+        return console_result(value)
+
     app.router.add_post("/ui/api/workflows/{action}", workflow)
+    app.router.add_post("/ui/api/device-packages/{action:export|preview|import}", device_packages)
     app.router.add_get("/ui/api/agent-integrations", agent_connections)
     app.router.add_post("/ui/api/agent-integrations/{action:connect|disconnect|preview}", agent_connections)
     app.router.add_get("/ui/api/admin", administration)

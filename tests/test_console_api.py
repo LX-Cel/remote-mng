@@ -561,6 +561,45 @@ async def real_console(tmp_path, ssh_target, monkeypatch):
         await instance.close()
 
 
+async def test_device_package_routes_require_review_and_protect_credentials(real_console, monkeypatch):
+    from remote_mng import transports
+
+    client, manager, _ = real_console
+    async def unexpected_connection(*args, **kwargs):
+        pytest.fail("Device package actions must not open a remote connection")
+    monkeypatch.setattr(transports, "connect_ssh", unexpected_connection)
+    await manager.dispatch("target.put", {"name": "build", "config": {
+        "host": "127.0.0.1", "port": 22062, "username": "builder", "password_env": "LOCAL_BOARD_PASSWORD"}
+    })
+    prefix = "/ui/api/device-packages/"
+    request = {"names": ["build"]}
+    assert (await client.post(prefix + "export", headers={"Origin": headers(client)["Origin"]}, json=request)).status == 401
+    untrusted = await client.post(prefix + "export", headers=headers(client, origin=False), json=request)
+    assert untrusted.status == 403
+    response = await client.post(prefix + "export", headers=headers(client), json=request)
+    assert response.status == 200, await response.text()
+    package = (await response.json())["result"]["package"]
+    assert "LOCAL_BOARD_PASSWORD" not in json.dumps(package)
+    assert package["devices"][0]["requirements"] == [{"route": "target", "kind": "password"}]
+
+    selection = {"package": package, "renames": {"build": "build-copy"}}
+    response = await client.post(prefix + "preview", headers=headers(client), json=selection)
+    assert response.status == 200, await response.text()
+    reviewed = (await response.json())["result"]
+    assert reviewed["counts"]["new"] == 1 and "build-copy" not in manager.config.read()["targets"]
+    params = {**selection, "plan_id": reviewed["plan_id"], "request_id": "reviewed-copy"}
+    response = await client.post(prefix + "import", headers=headers(client), json=params)
+    assert response.status == 200, await response.text()
+    receipt = (await response.json())["result"]
+    assert receipt["state"] == "succeeded" and receipt["imported"] == ["build-copy"]
+    response = await client.post(prefix + "import", headers=headers(client), json=params)
+    assert (await response.json())["result"] == receipt
+    current = await state(real_console)
+    imported = next(target for target in current["targets"] if target["name"] == "build-copy")
+    assert imported["import_requirements"] == [{"route": "target", "kind": "password"}]
+    assert manager.config.read()["targets"]["build"]["password_env"] == "LOCAL_BOARD_PASSWORD"
+
+
 async def state(real_console):
     client, _, _ = real_console
     response = await client.get("/ui/api/admin", headers=headers(client))

@@ -379,6 +379,16 @@ def build_parser() -> argparse.ArgumentParser:
     target = _sub(groups, "target", "Manage explicit remote targets")
     targets = target.add_subparsers(dest="action", required=True)
     _sub(targets, "list", "List configured targets (credential values are not returned)")
+    export_devices = _sub(targets, "export", "Export selected targets into a portable device package")
+    export_devices.add_argument("names", nargs="+", metavar="TARGET")
+    export_devices.add_argument("--output", help="Write the JSON package to a new file")
+    import_devices = _sub(targets, "import", "Review or apply a portable device package without overwriting targets")
+    import_devices.add_argument("file", help="JSON device package; '-' reads stdin")
+    import_devices.add_argument("--rename", metavar="SOURCE=NEW", action="append", default=[])
+    import_devices.add_argument("--skip", metavar="TARGET", action="append", default=[])
+    import_devices.add_argument("--apply", action="store_true")
+    import_devices.add_argument("--plan-id", help="Exact plan ID returned by preview")
+    import_devices.add_argument("--request-id", help="Reuse this ID and the reviewed package to recover a lost receipt")
     _target_group_commands(targets)
     snapshot = _sub(targets, "snapshot", "Read target configuration with its revision before a repair")
     snapshot.add_argument("target")
@@ -698,6 +708,63 @@ def _read_json(path: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("Configuration must be a JSON object")
     return value
+
+
+def _read_device_package(path):
+    limit = 2 * 1024 * 1024
+    try:
+        if path == "-":
+            stream = getattr(sys.stdin, "buffer", sys.stdin)
+            raw = stream.read(limit + 1)
+            if isinstance(raw, str):
+                raw = raw.encode()
+        else:
+            with Path(path).open("rb") as source:
+                raw = source.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError("Device package exceeds the size limit")
+
+        def unique(pairs):
+            result = dict(pairs)
+            if len(result) != len(pairs):
+                raise ValueError("Duplicate field")
+            return result
+
+        return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise RemoteError("invalid_device_package", "Read a valid JSON device package of at most 2 MiB") from exc
+
+
+async def _device_package(client, args):
+    if args.task or args.step_id or args.label:
+        raise RemoteError("invalid_arguments", "Device packages change local configuration independently of remote tasks")
+    if args.action == "export":
+        result = await client.call("console.call", {"action": "device_package.export", "params": {"names": args.names}})
+        if args.output is None:
+            return result
+        output = Path(args.output).expanduser()
+        try:
+            with output.open("x", encoding="utf-8", newline="\n") as destination:
+                json.dump(result["package"], destination, ensure_ascii=False, separators=(",", ":"))
+        except FileExistsError as exc:
+            raise RemoteError("output_exists", "Choose a new output file; the existing file was preserved") from exc
+        return {"count": result["count"], "path": str(output)}
+
+    renames = {}
+    for item in args.rename:
+        old, separator, new = item.partition("=")
+        if not separator or not old or not new or old in renames:
+            raise RemoteError("invalid_arguments", "Use one --rename SOURCE=NEW option per device")
+        renames[old] = new
+    params = {"package": _read_device_package(args.file), "renames": renames, "skip": args.skip}
+    if args.apply:
+        if not args.plan_id or not args.request_id:
+            raise RemoteError("invalid_arguments", "Apply requires the reviewed --plan-id and a stable --request-id")
+        params.update(plan_id=args.plan_id, request_id=args.request_id)
+    elif args.plan_id or args.request_id:
+        raise RemoteError("invalid_arguments", "--plan-id and --request-id are used with --apply")
+    return await client.call("console.call", {"action": "device_package.import" if args.apply else "device_package.preview",
+                                             "params": params})
 
 
 def _installer_agent_options(args):
@@ -1164,6 +1231,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
                 params.update({key: value for key, value in (("offset", args.offset), ("limit", args.limit),
                               ("step_id", args.from_step)) if value is not None})
         return await client.call("task." + args.action, params)
+    if args.group == "target" and args.action in {"export", "import"}:
+        return await _device_package(client, args)
     if args.group == "target" and args.action == "group":
         if args.task or args.step_id or args.label:
             raise RemoteError("invalid_arguments", "Device groups organize local configuration independently of remote tasks")

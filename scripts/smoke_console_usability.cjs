@@ -100,6 +100,76 @@ async function deviceDetails(name) {
   return pane;
 }
 
+async function assertDevicePackages(ssh, telnet, suffix) {
+  const groupName = "迁移验证-" + suffix;
+  const renamed = "导入副本-" + suffix;
+  const before = await api("admin");
+  const original = before.targets.find(item => item.name === ssh);
+  const group = await api("admin/device_group.create", "POST", {
+    name: groupName, expected_revision: before.device_groups.revision,
+    targets: before.targets.filter(item => [ssh, telnet].includes(item.name))
+      .map(item => ({name: item.name, generation: item.target_generation})),
+  });
+  await page.locator("#refresh-workspace").click();
+  await page.locator("#export-devices").click();
+  const exporting = page.locator("#device-export-dialog");
+  await exporting.getByRole("button", {name: "选择整组 " + groupName, exact: true}).click();
+  check(await exporting.getByRole("checkbox", {name: ssh, exact: true}).isChecked(), "Group export did not select the SSH device");
+  check(await exporting.getByRole("checkbox", {name: telnet, exact: true}).isChecked(), "Group export did not select the Telnet device");
+  await exporting.getByRole("button", {name: "预览导出", exact: true}).click();
+  const downloadButton = exporting.getByRole("button", {name: "下载 JSON", exact: true});
+  const exportError = exporting.locator("#device-export-feedback[role='alert']");
+  await downloadButton.or(exportError).waitFor();
+  if (await exportError.isVisible()) throw new Error("Export preview failed: " + (await exportError.textContent()));
+  check((await page.locator("#device-export-reviewed").textContent()).includes(groupName), "The reviewed devices lost their group");
+  const download = page.waitForEvent("download");
+  await downloadButton.click();
+  const json = await fs.readFile(await (await download).path(), "utf8");
+  check(!containsPassword(json) && !json.includes(original.config.password_ref), "The device package leaked credentials");
+  const bundle = JSON.parse(json);
+  check(bundle.devices.length === 2 && bundle.devices.every(item => item.group === groupName), "The device package did not include exactly the selected group");
+  const incoming = bundle.devices.find(item => item.name === ssh);
+  incoming.config.host = "imported.fixture.invalid";
+  incoming.requirements.push({route: "target", kind: "host_key"});
+  const fixture = {name: "device-package.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(bundle))};
+  const desktop = page.viewportSize();
+  await page.setViewportSize({width: 320, height: 800});
+  await page.locator("#import-devices").click();
+  const importing = page.locator("#device-import-dialog");
+  await page.locator("#device-import-file").setInputFiles(fixture);
+  await importing.getByText("名称冲突", {exact: true}).waitFor();
+  await importing.getByText("重复", {exact: true}).waitFor();
+  check(await importing.getByRole("button", {name: "确认导入", exact: true}).isDisabled(), "An unresolved-only import could be committed");
+  await importing.getByRole("textbox", {name: "改名导入 " + ssh}).fill(renamed);
+  await importing.getByRole("button", {name: "更新预览", exact: true}).click();
+  await importing.getByText(renamed, {exact: true}).waitFor();
+  check(await importing.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth + 1), "Import review overflows at 320px");
+  const beforeApply = await api("admin");
+  check(!beforeApply.targets.some(item => item.name === renamed), "The import preview wrote a device");
+  devices.push(renamed);
+  await importing.getByRole("button", {name: "确认导入", exact: true}).click();
+  await importing.getByText("已导入 1 台", {exact: false}).waitFor();
+  await importing.getByRole("button", {name: "完成", exact: true}).click();
+  const after = await api("admin");
+  const copy = after.targets.find(item => item.name === renamed);
+  check(copy?.config.host === "imported.fixture.invalid" && copy.target_generation !== original.target_generation, "The import did not create an independent device");
+  check(after.targets.find(item => item.name === ssh).config.password_ref === original.config.password_ref, "The import modified the existing device");
+  check(after.device_groups.members[renamed] === group.group_id, "The import did not use the reviewed existing group");
+  const details = await deviceDetails(renamed);
+  await details.getByRole("heading", {name: "需补配置", exact: true}).waitFor();
+  await details.getByRole("button", {name: "核对 SSH 指纹", exact: true}).waitFor();
+  await page.locator("#device-workspace-back").click();
+  await page.setViewportSize(desktop);
+  await page.locator("#import-devices").click();
+  await page.locator("#device-import-file").setInputFiles(fixture);
+  await importing.getByRole("textbox", {name: "改名导入 " + ssh}).fill(renamed);
+  await importing.getByRole("button", {name: "更新预览", exact: true}).click();
+  await importing.getByText("当前没有可新增的设备。", {exact: true}).waitFor();
+  check(await importing.getByRole("button", {name: "确认导入", exact: true}).isDisabled(), "Repeated import would create another device");
+  await page.keyboard.press("Escape");
+  await importing.waitFor({state: "hidden"});
+}
+
 function templateCard(name) {
   return page.locator("#template-list article").filter({has: page.getByRole("heading", {name, exact: true})});
 }
@@ -701,6 +771,10 @@ async function main() {
   await applyChange();
   await card(legacy).waitFor({state:'detached'});
   completed.push('device deletion uses a previewed plan and keeps credential recovery versions');
+
+  stage = "device package export, import, and duplicate review";
+  await assertDevicePackages(ssh, telnet, suffix);
+  completed.push("device package group export, credential filtering, local-only preview, rename, repeat detection and 320px review");
 
   stage = "operation CRUD";
   await navigate("operations");

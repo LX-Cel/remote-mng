@@ -28,6 +28,8 @@ class ConsoleManagement:
         if action == "storage.cleanup":
             from .rpc_dispatch import call_handler
             return await call_handler(action, self.local_storage.cleanup, params or {})
+        if action.startswith("device_package."):
+            return self.administration.device_packages.call(action.removeprefix("device_package."), params or {})
         result = await self.administration.call(action, params or {})
         if action == "state":
             result["operation_templates"] = self.templates.list()

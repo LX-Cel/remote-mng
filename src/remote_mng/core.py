@@ -290,7 +290,7 @@ class Manager:
         self.testing.guard_target(target, "target.check")
         with self.config.lock:
             binding = self.target_check_binding(target, expected_target_generation, expected_target_config_fingerprint)
-            cfg = self.connection_target(target, "check", binding)
+            cfg = self.connection_target(target, "check", binding, channel="terminal")
         async with AsyncExitStack() as resources:
             result, terminal = await self.open_check_connection(target, cfg, resources, need_terminal=inspect_management)
             if inspect_management:
@@ -1329,12 +1329,15 @@ class Manager:
         from .jobs import JobClient
         return JobClient(self.connection_target(target, "job"))
 
-    def connection_target(self, target, action, binding=None):
+    def connection_target(self, target, action, binding=None, *, channel=None):
         """Capture the reviewed identity and the actual transport config together."""
         with self.config.lock:
             if binding is None:
                 binding = self.target_check_binding(target)
             cfg = self.config.target(target, action)
+            if channel is None:
+                channel = {"transfer": "transfer", "check": "both", "job": "both"}.get(action, "terminal")
+            self.console.administration.device_packages.guard_connection(binding["target_generation"], cfg, channel=channel)
         return transports.ConnectionTarget(cfg, lambda channel: self.monitoring.connected(target, binding, channel))
 
     def target_check_binding(self, target, expected_generation=None, expected_fingerprint=None, *, reconcile=True):

@@ -56,6 +56,25 @@ def test_global_options_work_at_each_command_level(argv):
     assert args.json is True
 
 
+async def test_cli_device_packages_share_the_reviewed_local_actions(fake_client, tmp_path):
+    package = {"format": "remote-mng.devices", "version": 1, "devices": []}
+    output = tmp_path / "devices.json"
+    fake_client.responses = [{"package": package, "count": 0}]
+    args = cli.build_parser().parse_args(["target", "export", "build", "--output", str(output)])
+    assert await cli.dispatch(args) == {"count": 0, "path": str(output)}
+    assert json.loads(output.read_text(encoding="utf-8")) == package
+
+    args = cli.build_parser().parse_args(["target", "import", str(output), "--rename", "build=build-copy"])
+    await cli.dispatch(args)
+    preview = {"package": package, "renames": {"build": "build-copy"}, "skip": []}
+    assert fake_client.calls[-1] == ("console.call", {"action": "device_package.preview", "params": preview})
+    args = cli.build_parser().parse_args(["target", "import", str(output), "--rename", "build=build-copy",
+                                         "--apply", "--plan-id", "reviewed", "--request-id", "import-once"])
+    await cli.dispatch(args)
+    assert fake_client.calls[-1] == ("console.call", {"action": "device_package.import",
+        "params": {**preview, "plan_id": "reviewed", "request_id": "import-once"}})
+
+
 @pytest.mark.parametrize("argv,action,params", [
     (["list"], "list", {}),
     (["create", "研发板", "--revision", "0"], "create",

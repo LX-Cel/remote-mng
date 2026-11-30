@@ -24,6 +24,7 @@
     <script src="/ui/device-list.js" defer></script>
     <script src="/ui/device-groups.js" defer></script>
     <script src="/ui/device-activities.js" defer></script>
+    <script src="/ui/device-packages.js" defer></script>
     <script src="/ui/settings-draft.js" defer></script>
     <script src="/ui/xterm.js" defer></script>
     <script src="/ui/xterm-fit.js" defer></script>
@@ -142,6 +143,7 @@
           <div data-page="devices" hidden>
             <p id="device-feedback" class="inline-message" role="status" hidden>
             </p>
+            <p id="device-package-feedback" class="inline-message" role="status" hidden></p>
             <section class="panel device-directory glass-surface">
               <div class="panel-heading">
                 <div>
@@ -151,6 +153,8 @@
                 <div class="actions">
                   <button id="open-device-activities" type="button" class="quiet" aria-controls="device-activities" aria-expanded="false">操作记录</button>
                   <button id="manage-device-groups" type="button" class="quiet" disabled>管理分组</button>
+                  <button id="import-devices" type="button" class="quiet" aria-haspopup="dialog">导入设备</button>
+                  <button id="export-devices" type="button" class="quiet" aria-haspopup="dialog" disabled>导出设备</button>
                   <button id="add-device">添加设备</button>
                 </div>
               </div>
@@ -1183,6 +1187,50 @@
             <p id="files-protocol-note"></p>
           </details>
         </div>
+      </div>
+    </dialog>
+    <dialog id="device-export-dialog" class="device-package-dialog" aria-labelledby="device-export-title">
+      <div class="dialog-heading">
+        <h2 id="device-export-title" tabindex="-1">导出设备</h2>
+        <button id="device-export-close" type="button" class="quiet">关闭</button>
+      </div>
+      <section id="device-export-selection">
+        <div class="device-package-toolbar">
+          <p id="device-export-count" role="status"></p>
+          <button id="device-export-select-all" type="button" class="quiet">全选</button>
+        </div>
+        <div id="device-export-devices" class="device-package-list"></div>
+      </section>
+      <section id="device-export-preview" hidden>
+        <p>文件包含以下连接的地址、账号和分组。密码、私钥及本机凭据保留在原环境。</p>
+        <ul id="device-export-reviewed" class="device-package-list"></ul>
+      </section>
+      <p id="device-export-feedback" class="small" role="status" hidden></p>
+      <div class="actions device-package-actions">
+        <button id="device-export-back" type="button" class="quiet" hidden>修改选择</button>
+        <button id="device-export-review" type="button">预览导出</button>
+        <button id="device-export-download" type="button" hidden>下载 JSON</button>
+      </div>
+    </dialog>
+    <dialog id="device-import-dialog" class="device-package-dialog" aria-labelledby="device-import-title">
+      <div class="dialog-heading">
+        <h2 id="device-import-title" tabindex="-1">导入设备</h2>
+        <button id="device-import-close" type="button" class="quiet">关闭</button>
+      </div>
+      <div id="device-import-file-control" class="device-package-toolbar">
+        <button id="device-import-choose" type="button" class="quiet">选择 JSON 文件</button>
+        <input id="device-import-file" type="file" accept=".json,application/json" aria-label="设备配置包 JSON 文件" hidden>
+        <p id="device-import-filename" class="small"></p>
+      </div>
+      <section id="device-import-preview" hidden>
+        <p id="device-import-summary" class="device-package-summary" aria-live="polite"></p>
+        <ul id="device-import-rows" class="device-package-list"></ul>
+      </section>
+      <p id="device-import-feedback" class="small" role="status" hidden></p>
+      <div class="actions device-package-actions">
+        <button id="device-import-repreview" type="button" class="quiet" hidden>更新预览</button>
+        <button id="device-import-apply" type="button" disabled>确认导入</button>
+        <button id="device-import-done" type="button" hidden>完成</button>
       </div>
     </dialog>
     <dialog id="device-group-dialog" aria-labelledby="device-group-title">

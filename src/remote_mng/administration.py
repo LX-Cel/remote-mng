@@ -20,6 +20,7 @@ import asyncssh
 from .config import ConsoleSettings, Target, atomic_json
 from .credentials import CredentialVault, authentication
 from .device_groups import DeviceGroups, GROUP_FIELDS
+from .device_packages import DevicePackages
 from .errors import RemoteError
 from .session_identity import REQUEST_SOURCE
 from .target_lifecycle import track_remote
@@ -66,6 +67,7 @@ class Administration:
         self.manager = manager
         self.config = manager.config
         self.device_groups = DeviceGroups(manager)
+        self.device_packages = DevicePackages(manager, self.device_groups)
         self.vault = CredentialVault(self.config.home)
         self.probes = {}
         self._apply_settings(self.config.read().get("settings", {}))
@@ -403,8 +405,10 @@ class Administration:
                     binding = self.manager.target_check_binding(name)
                 except RemoteError:
                     binding = {}
+                requirements = self.device_packages.requirements_for(binding.get("target_generation"), cfg)
                 targets.append({"name": name, "config": cfg, "authentication": authentication(cfg),
-                                "file_endpoint": file_endpoint(cfg), **binding})
+                                "file_endpoint": file_endpoint(cfg), **binding,
+                                **({"import_requirements": requirements} if requirements else {})})
             device_groups = self.device_groups.snapshot({
                 target["name"]: target["target_generation"] for target in targets if "target_generation" in target})
         credentials = {entry["reference"]: {**entry, "used_by": []} for entry in self.vault.list()}
@@ -578,6 +582,8 @@ class Administration:
             binding = self.manager.target_check_binding(name, expected_target_generation, expected_target_config_fingerprint)
             snapshot = self.config.snapshot(name)
             cfg = self._endpoint(name, route)
+            channel = "transfer" if route.startswith("transfer") else "terminal"
+            self.device_packages.guard_connection(binding["target_generation"], self.config.target(name), channel=channel)
         jump = sock = None
         try:
             options = {"config": []}

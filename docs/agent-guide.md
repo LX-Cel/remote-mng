@@ -47,6 +47,16 @@ rmg --json target group dissolve GROUP_ID --revision REVISION
 
 以上是独立操作示例。创建空组时省略 `--target`。解散会将成员移到“未分组”。收到 `group_conflict`、`target_binding_changed` 或执行回执丢失时，先回读分组和相关设备代次，核对用户意图是否仍然适用。分组操作只修改本机分类。[设备页操作](console.md#设备分组)
 
+### 导入与导出设备
+
+```sh
+rmg target export build qa --output devices.json --json
+rmg target import devices.json --rename qa=qa-lab --json
+rmg target import devices.json --rename qa=qa-lab --apply --plan-id PLAN_ID --request-id REQUEST_ID --json
+```
+
+前两条分别导出和预览。获得用户确认后，使用预览返回的 `plan_id`，保持文件和改名、跳过选项一致。超时后可用原 `request_id` 和原参数查询同一次提交。MCP 提供 `device_package_export`、`device_package_preview` 和 `device_package_import`。导入只新增设备，并在详情列出需在本机补齐的认证或路线配置。
+
 ## 2. 用稳定 ID 建立任务
 
 对部署、测试等完整工作，先创建本地任务，再把执行动作关联到任务步骤：

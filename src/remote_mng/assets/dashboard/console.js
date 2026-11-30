@@ -194,6 +194,15 @@
     },
     active: () => dashboard.hasToken() && currentView === "devices", errorText,
     feedback: value => message("device-feedback", value), mutate: mutateGroup});
+  const devicePackages = window.rmgDevicePackages?.create({field: $, node, state: () => admin, api: dashboard.api,
+    active: () => dashboard.hasToken() && currentView === "devices", refresh: refreshAdmin, identifier, errorText,
+    feedback: value => message("device-package-feedback", value),
+    download: (value, filename) => {
+      const link = node("a");
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(value)], {type: "application/json"}));
+      link.download = filename; link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    }});
 
   $("session-activities")?.addEventListener("click", () => {
     const item = activeSession ? sessionRecord && {name: sessionRecord.target, target_generation: sessionRecord.target_generation} : terminalTarget;
@@ -1509,6 +1518,13 @@
     }
     const body = node("div", null, "device-workspace-content");
     const main = node("div", null, "device-workspace-sections");
+    const fingerprintRoutes = item.import_requirements?.filter(r => r.kind === "host_key" &&
+      connectionHostKeyRoutes(item.config).includes(r.route)).map(r => r.route) || [];
+    const verifyFingerprint = fingerprintRoutes.length ? event => runButton(event.currentTarget,
+      () => beginHostKeyReview(item, "", fingerprintRoutes.length === 1 ? fingerprintRoutes[0] : "")) : null;
+    const pendingSetup = devicePackages?.setupPanel(item,
+      event => runButton(event.currentTarget, () => editDevice(item)), verifyFingerprint);
+    if (pendingSetup) main.append(pendingSetup);
     main.append(connection, helperPanel(item));
     if (inspection) main.append(inspection);
     const aside = node("aside", null, "device-workspace-aside");
@@ -1525,6 +1541,11 @@
     const footer = node("footer", null, "device-workspace-tools");
     const health = actionButton("完整诊断", () => startInspection(item));
     footer.append(actionButton("编辑连接", () => editDevice(item)), health, actionButton("设备维护", () => openDeviceMaintenance(item)));
+    if (devicePackages) {
+      const exportOne = actionButton("导出此设备", () => devicePackages.openExport(item.name, exportOne));
+      exportOne.setAttribute("aria-haspopup", "dialog");
+      footer.append(exportOne);
+    }
     const previousCheck = node("p", "", "small");
     previousCheck.hidden = true;
     footer.append(previousCheck);
@@ -1556,6 +1577,7 @@
   }
 
   function renderDevices() {
+    devicePackages?.availability();
     const list = $("device-list");
     const query = ($("device-search")?.value || "").trim().toLowerCase();
     const protocols = new Set(admin.targets.map(item => item.config.protocol || "ssh"));

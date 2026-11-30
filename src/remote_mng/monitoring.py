@@ -564,6 +564,8 @@ class DeviceMonitoring:
                 if self.manager.maintenance:
                     raise RemoteError("update_in_progress", "本地管理器正在更新，监测暂缓。")
                 self.manager.testing.guard_target(target, "monitor.refresh")
+                self.manager.console.administration.device_packages.guard_connection(
+                    generation, cfg, channel="transfer" if channel == "file" else "terminal")
                 self.retry_channels.discard((generation, channel))
                 cfg = {**cfg, "connect_timeout": min(5, cfg.get("connect_timeout", 15))}
                 redactor = Redactor(target_secrets(cfg))

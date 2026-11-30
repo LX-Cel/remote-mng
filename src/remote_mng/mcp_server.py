@@ -311,6 +311,30 @@ def create_server(home: str | Path | None = None) -> Any:
         """List remote target configurations with secret values omitted."""
         return {"targets": await rpc("target.list", {})}
 
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True,
+                                            openWorldHint=False))
+    async def device_package_export(names: list[str]) -> dict[str, Any]:
+        """Export selected local device definitions with groups and no credentials."""
+        return await rpc("console.call", {"action": "device_package.export", "params": {"names": names}})
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True,
+                                            openWorldHint=False))
+    async def device_package_preview(package: dict[str, Any], renames: dict[str, str] | None = None,
+                                     skip: list[str] | None = None) -> dict[str, Any]:
+        """Review new devices, duplicates and name conflicts. No remote connections are made."""
+        return await rpc("console.call", {"action": "device_package.preview",
+            "params": {"package": package, "renames": renames or {}, "skip": skip or []}})
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True,
+                                            openWorldHint=False))
+    async def device_package_import(package: dict[str, Any], plan_id: str, request_id: str,
+                                    renames: dict[str, str] | None = None,
+                                    skip: list[str] | None = None) -> dict[str, Any]:
+        """Apply the approved preview. Reuse the same request ID, package and choices if the receipt is lost."""
+        return await rpc("console.call", {"action": "device_package.import",
+            "params": {"package": package, "renames": renames or {}, "skip": skip or [],
+                       "plan_id": plan_id, "request_id": request_id}})
+
     @server.tool(annotations=mutate)
     async def target_put(name: str, config: dict[str, Any]) -> dict[str, Any]:
         """Create or replace a named target. Config includes protocol (ssh/telnet), host,

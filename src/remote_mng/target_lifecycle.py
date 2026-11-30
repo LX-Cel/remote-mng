@@ -259,6 +259,9 @@ class TargetLifecycle:
                 self.db.execute("UPDATE target_generations SET present=0 WHERE name=?", (name,))
             elif before is None or replaced:
                 generation = self._register(name, after, fresh=True)
+                administration = getattr(getattr(self.manager, "console", None), "administration", None)
+                if previous and administration is not None:
+                    administration.device_packages.inherit_requirements(previous[0], generation)
                 # Moving Helper storage separates job histories but retains the
                 # same terminal and file endpoints. Keep their monitoring eligibility.
                 if previous and {**before, "helper_dir": None} == {**after, "helper_dir": None}:

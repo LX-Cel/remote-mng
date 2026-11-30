@@ -7,7 +7,7 @@ CONSOLE_ASSETS = {
         "xterm.js", "xterm-fit.js", "direct-terminal.js", "testing.js", "workflows.js",
         "workflow-editor.js", "workflow-log.js", "workflow-places.js", "workflow-editor-checklist.js",
         "files.js", "monitor.js", "environment.js", "inspections.js", "device-list.js",
-        "device-groups.js", "device-activities.js", "work-views.js",
+        "device-groups.js", "device-packages.js", "device-activities.js", "work-views.js",
     )},
     **{name: "text/css" for name in (
         "style.css", "xterm.css", "console-views.css", "workflow-checklist.css",
