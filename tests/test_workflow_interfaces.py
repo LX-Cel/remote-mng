@@ -48,9 +48,12 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
         token = parse_qs(url.fragment)["token"][0]
         headers = {"Origin": origin, "Authorization": "Bearer " + token}
         async with aiohttp.ClientSession(headers=headers) as http:
-            async def console(action, fields):
+            async def console(action, fields, error=None):
                 async with http.post(f"{origin}/ui/api/workflows/{action}", json=fields) as resp:
                     result = await resp.json()
+                    if error is not None:
+                        assert not result["ok"] and result["error"]["code"] == error
+                        return result["error"]["details"]
                     assert result["ok"], result.get("error")
                     return result["result"]
             assert (await console("get", {"id": flow["id"]}))["definition"] == doc
@@ -61,6 +64,9 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
             rid = run["id"]
             assert (await command("request-get", flow["id"], "--request-id", "one-start"))["id"] == rid
             assert (await command("status", rid, "--wait"))["state"] == "waiting"
+            deletion = {"id": flow["id"], "revision": flow["revision"], "request_id": "delete-handoff"}
+            in_use = await console("delete", deletion, error="workflow_in_use")
+            assert in_use["run_id"] == rid and in_use["state"] == "waiting"
             # Reloading the library or reconnecting an Agent cannot create a duplicate run.
             assert (await command("run", flow["id"], "--revision", str(flow["revision"]), "--request-id", "one-start"))["id"] == rid
             server = mcp_server.create_server(home)
@@ -87,7 +93,15 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
             assert "latest_run" not in (await command("list"))["workflows"][0]
             async with http.get(f"{origin}/ui/api/overview") as resp:
                 snapshot = await resp.json()
-            assert {item["action"] for item in snapshot["result"]["audit"]} == {"workflow.bind", "workflow.run"}
+            assert {item["action"] for item in snapshot["result"]["audit"]} == {
+                "workflow.bind", "workflow.run", "workflow.delete",
+            }
+            removed = {"id": flow["id"], "revision": flow["revision"], "deleted": True}
+            assert await console("delete", deletion) == await console("delete", deletion) == removed
+            assert (await console("list", {"query": "HÄND"}))["total"] == 0
+            history = await console("status", {"run_id": rid})
+            assert history["workflow_deleted"] and history["steps"][1]["output"] == "shared-receipt"
+            assert (await server.call_tool("workflow_status", {"run_id": rid})).structured_content == history
 
             # A second workflow is authored via CLI, started via MCP and resumed
             # in the console. Repeating a lost selection from the CLI must be read-only.

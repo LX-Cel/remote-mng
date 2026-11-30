@@ -81,21 +81,33 @@ class WorkflowLibrary:
             raise RemoteError("workflow_revision_conflict", "工作流或绑定已修改，请重新读取再操作。",
                               {"id": row["id"], "revision": row["revision"]})
 
-    def _mutate(self, request_id, intent, update):
+    @staticmethod
+    def _check_request_id(request_id):
+        if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", request_id):
+            raise RemoteError("invalid_request_id", "请提供 1 至 128 字符的稳定请求编号。")
+
+    @staticmethod
+    def _receipt(db, request_id, digest):
+        receipt = db.execute("SELECT * FROM workflow_library_requests WHERE request_id=?", (request_id,)).fetchone()
+        if receipt and digest != receipt["intent"]:
+            raise RemoteError("request_conflict", "同一请求编号已用于其他工作流操作。")
+        return receipt
+
+    @staticmethod
+    def _intent_digest(intent):
         try:
-            digest = sha256(_json(intent).encode("utf-8"))
+            return sha256(_json(intent).encode("utf-8"))
         except (UnicodeError, ValueError, TypeError):
             raise RemoteError("invalid_params", "工作流操作的参数必须是有效的 UTF-8 JSON。") from None
-        if request_id is not None and (not isinstance(request_id, str)
-                                       or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", request_id)):
-            raise RemoteError("invalid_request_id", "请提供 1 至 128 字符的稳定请求编号。")
+
+    def _mutate(self, request_id, intent, update):
+        digest = self._intent_digest(intent)
+        if request_id is not None:
+            self._check_request_id(request_id)
         with self._connection(write=True) as db:
             if request_id:
-                receipt = db.execute("SELECT * FROM workflow_library_requests WHERE request_id=?",
-                                     (request_id,)).fetchone()
+                receipt = self._receipt(db, request_id, digest)
                 if receipt:
-                    if digest != receipt["intent"]:
-                        raise RemoteError("request_conflict", "同一请求编号已用于其他工作流操作。")
                     return {**self._view(self._read(db, receipt["workflow_id"])), "duplicate": True,
                             "request_revision": receipt["revision"]}
             try:
@@ -148,6 +160,27 @@ class WorkflowLibrary:
     def get(self, id):
         with self._connection() as db:
             return self._view(self._read(db, id))
+
+    def delete(self, id, revision, request_id):
+        self._check_request_id(request_id)
+        digest = self._intent_digest(["delete", id, revision])
+        result = {"id": id, "revision": revision, "deleted": True}
+        with self._connection(write=True) as db:
+            if self._receipt(db, request_id, digest):
+                return result
+            row = self._read(db, id)
+            self._revision(row, revision)
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_runs'").fetchone():
+                active = db.execute("""
+                    SELECT id AS run_id,state FROM workflow_runs
+                    WHERE workflow_id=? AND state IN ('running','waiting')
+                    ORDER BY created_at DESC,id LIMIT 1
+                """, (id,)).fetchone()
+                if active:
+                    raise RemoteError("workflow_in_use", "工作流还有进行中的运行，请先处理该运行。", dict(active))
+            db.execute("DELETE FROM workflow_library WHERE id=?", (id,))
+            db.execute("INSERT INTO workflow_library_requests VALUES (?,?,?,?)", (request_id, digest, id, revision))
+        return result
 
     def attachments(self, id, revision):
         with self._connection() as db:

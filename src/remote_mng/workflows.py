@@ -31,6 +31,7 @@ WORKFLOW_ACTIONS = {
     "get": WorkflowAction(("id",), access=WorkflowAccess.READ_DURING_UPDATE),
     "save": WorkflowAction(("definition",), ("id", "revision", "request_id")),
     "bind": WorkflowAction(("id", "bindings", "revision"), ("request_id", "expected_target_generations")),
+    "delete": WorkflowAction(("id", "revision", "request_id")),
     "export": WorkflowAction(("id", "revision"), ("scripts", "workspace_role"), WorkflowAccess.READ),
     "import-preview": WorkflowAction(("content_b64",), access=WorkflowAccess.READ),
     "import": WorkflowAction(("content_b64", "sha256", "request_id")),
@@ -112,7 +113,7 @@ class Workflows:
             return await self._bind(**params)
         methods = {
             "list": self.library.list, "get": self.library.get, "save": self.library.save,
-            "export": self.library.export, "import-preview": self.library.preview_import,
+            "delete": self.library.delete, "export": self.library.export, "import-preview": self.library.preview_import,
             "import": self.library.import_copy,
         }
         return await asyncio.to_thread(methods[action], **params)
@@ -163,4 +164,5 @@ class Workflows:
         record = await self._reviewed(id, revision)
         attachments = await asyncio.to_thread(self.library.attachments, id, revision)
         return await self.runner.start(id, record["definition"], record["bindings"], attachments,
-                                       request_id, revision, target_generations=record["binding_generations"])
+                                       request_id, revision, target_generations=record["binding_generations"],
+                                       require_library_revision=True)

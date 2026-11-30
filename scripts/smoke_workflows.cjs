@@ -586,6 +586,90 @@ async function main() {
   assert.equal(converted.version,2);
   assert.equal(converted.steps[0].produces,"/opt/app-*.tgz");
   assert(!Object.hasOwn(converted.steps[0],"artifact"));
+
+  stage = "删除工作流、恢复原请求并查看只读历史日志";
+  const disposable=await api("save",{request_id:"browser-delete-example",definition:{
+    ...fromAgent,name:"待删除的工作流",steps:[
+      {id:"gate",kind:"confirm",label:"人工核对",role:"",action:"核对删除验证运行",needs:[],when:"success"},
+      {...fromAgent.steps[0],action:'node -e "console.error(\'archived-workflow-log\');process.exit(7)"',needs:["gate"]},
+    ],
+  }});
+  const bound=await api("bind",{id:disposable.id,revision:disposable.revision,bindings:{source:sender},request_id:"browser-delete-bind"});
+  const blocked=await api("run",{id:bound.id,revision:bound.revision,request_id:"browser-delete-active-run"});
+  const selectedDelete=panel.locator('[data-wf-use="'+bound.id+'"]');
+  const dialog=page.getByRole("dialog"), deleteRequests=[];
+  const deleteUrl="**/ui/api/workflows/delete";
+  await page.route(deleteUrl,async route=>{
+    deleteRequests.push(route.request().postDataJSON());
+    if(deleteRequests.length!==2)return route.continue();
+    assert((await route.fetch()).ok());
+    await route.abort("failed");
+  });
+  await refreshDirectory();
+  await selectedDelete.click();
+  await button("删除工作流").click();
+  await dialog.getByRole("heading",{name:"删除「待删除的工作流」？"}).waitFor();
+  for(const text of ["设备与目录绑定","脚本副本将永久删除","历史运行与日志保留"])
+    assert((await dialog.innerText()).includes(text));
+  assert(await dialog.getByRole("button",{name:"取消",exact:true}).evaluate(control=>control===document.activeElement));
+  await page.keyboard.press("Escape");
+  assert.equal(deleteRequests.length,0);
+  assert(await button("删除工作流").evaluate(control=>control===document.activeElement));
+  await button("删除工作流").click();
+  await dialog.getByRole("button",{name:"永久删除工作流",exact:true}).click();
+  await button("查看阻止删除的运行").click();
+  await panel.locator(".wf-run > p").filter({hasText:blocked.id}).waitFor();
+  await button("确认并继续").click();
+  await panel.locator('[data-wf-retry="inspect"]').waitFor();
+  await button("步骤").click();
+  await button("删除工作流").click();
+  await dialog.getByRole("button",{name:"永久删除工作流",exact:true}).click();
+  await button("重试原删除请求").waitFor();
+  await page.reload();
+  await button("重试原删除请求").waitFor();
+  await panel.locator('[data-wf-use="'+prior.id+'"]').click();
+  await panel.getByRole("heading",{name:"旧版编译",exact:true}).waitFor();
+  assert.equal(deleteRequests.length,2);
+  await button("重试原删除请求").click();
+  await page.locator("#workflow-notice").filter({hasText:"已删除「待删除的工作流」"}).waitFor();
+  assert.equal(deleteRequests.length,3);
+  assert.deepEqual(deleteRequests[1],deleteRequests[2]);
+  assert.equal(await selectedDelete.count(),0);
+  assert.equal(await panel.locator("#wf-current-title").innerText(),"旧版编译");
+  await button("全部运行记录").click();
+  await panel.locator("article").filter({hasText:blocked.id}).getByRole("button",{name:"查看",exact:true}).click();
+  await panel.getByText("工作流已删除 · 只读",{exact:true}).waitFor();
+  assert.equal(await panel.locator("[data-wf-edit-step],[data-wf-retry],[data-wf-restart],[data-wf-tab=steps]").count(),0);
+  await panel.locator('[data-wf-log="inspect"]').click();
+  await panel.locator(".wf-log").getByText("archived-workflow-log",{exact:false}).waitFor();
+  await capture("workflow-deleted-history");
+  await button("运行记录").click();
+  await panel.locator("article").filter({hasText:blocked.id}).getByText("工作流已删除",{exact:true}).waitFor();
+  await page.unroute(deleteUrl);
+
+  stage = "删除筛选后的唯一工作流时焦点回到空状态";
+  const lone=await api("save",{request_id:"browser-delete-sole-result",definition:{...fromAgent,name:"唯一筛选结果"}});
+  let deletionArrived, allowDeletion;
+  const deletionReady=new Promise(resolve=>{deletionArrived=resolve;});
+  const deletionGate=new Promise(resolve=>{allowDeletion=resolve;});
+  await page.route(deleteUrl,async route=>{
+    deletionArrived();
+    await deletionGate;
+    await route.continue();
+  });
+  await panel.getByRole("searchbox",{name:"搜索工作流或设备"}).fill("唯一筛选结果");
+  const loneSelection=panel.locator('[data-wf-use="'+lone.id+'"]');
+  await loneSelection.click();
+  await button("删除工作流").click();
+  await dialog.getByRole("button",{name:"永久删除工作流",exact:true}).click();
+  await deletionReady;
+  await loneSelection.click();
+  await panel.getByRole("heading",{name:"唯一筛选结果",exact:true}).waitFor();
+  allowDeletion();
+  await page.locator("#workflow-notice").filter({hasText:"已删除「唯一筛选结果」"}).waitFor();
+  await page.unroute(deleteUrl);
+  const emptyTitle=panel.getByRole("heading",{name:"选择一个工作流",exact:true});
+  assert(await emptyTitle.evaluate(title=>title===document.activeElement));
   assert.deepEqual(errors,[]);
   console.log("Workflow browser checks passed, including separate build/test device bindings, file selection and lost-receipt recovery with exactly one build and transfer.");
 }

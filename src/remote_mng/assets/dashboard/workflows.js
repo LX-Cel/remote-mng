@@ -13,6 +13,7 @@
   const workarea = el("section", null, "wf-workarea");
   const workhead = el("header", null, "wf-workhead"), tabs = el("div", null, "wf-tabs");
   const space = el("div", null, "wf-stage");
+  const deletionRecovery = el("div", null, "wf-deletion-recovery"), deletionIssue = el("div", null, "wf-deletion-recovery");
   const libraryResults = el("div", null, "wf-directory-list"), libraryStatus = el("p", null, "muted");
   libraryResults.id = "wf-library-results";
   libraryStatus.id = "wf-library-status";
@@ -33,7 +34,7 @@
   const libraryCount = el("small", null, "muted");
   libraryTitle.append(el("h2", "工作流列表"), libraryCount);
   directory.append(directoryToggle, libraryTitle, librarySearch, libraryResults, libraryStatus);
-  workarea.append(workhead, tabs, space);
+  workarea.append(workhead, tabs, deletionRecovery, deletionIssue, space);
   workbench.replaceChildren(directory, workarea);
   const api = (action, body = {}) => dashboard.api("workflows/" + action,"POST",body);
   const states = {pending:"待执行",queued:"排队中",running:"进行中",waiting:"需要确认",succeeded:"已完成",partial:"部分完成",failed:"失败",unknown:"结果待核实",skipped:"已跳过",stopped:"已停止"};
@@ -48,7 +49,7 @@
   let selectedFlowId = null, selectedStepId = null, runStepId = null, runInspector = null;
   let historyFilter = null;
   let libraryReady = false;
-  const runWrites = new Set();
+  const runWrites = new Set(), deletionWrites = new Set();
   try {
     const stored = JSON.parse(sessionStorage.getItem(recoveryKey) || "{}");
     if (stored && typeof stored === "object" && !Array.isArray(stored)) pending = stored;
@@ -91,7 +92,7 @@
     setupId = null; refreshLocations = null;
     screen = name; draft = null; runId = null; displayedRun = null; runSignature = ""; historySignature = "";
     const token = ++generation;
-    message(); space.replaceChildren();
+    message(); space.replaceChildren(); deletionIssue.replaceChildren();
     runInspector = null;
     if (changed) queueMicrotask(() => {
       if (!live(token)) return;
@@ -113,7 +114,8 @@
   function waiting(text = "正在读取…") { return el("p",text,"muted"); }
   function back(label = "返回步骤", handler = () => returnToSteps()) { return button(label,handler); }
   function returnToSteps() {
-    if (current?.id) setup(current.id);
+    if (current?.workflow_deleted) history(current);
+    else if (current?.id) setup(current.id);
     else showLibrary();
   }
   async function allowSelection() {
@@ -149,6 +151,7 @@
       const stats = el("div",null,"wf-flow-route");
       if (places.length) stats.append(el("span",places.join(" → ")));
       stats.append(el("small",rec.definition.steps.length+" 步","muted"));
+      if (rec.workflow_deleted) stats.append(statusMark(null,"工作流已删除 · 只读"));
       copy.append(stats);
     }
     const buttons = el("div",null,"actions wf-workhead-actions");
@@ -159,7 +162,9 @@
     tabs.hidden = !rec?.id;
     tabs.replaceChildren();
     if (rec?.id) {
-      for (const [key,label,go] of [["steps","步骤",()=>setup(rec.id)],["history","运行记录",()=>history(rec)]]) {
+      const options = [["history","运行记录",()=>history(rec)]];
+      if (!rec.workflow_deleted) options.unshift(["steps","步骤",()=>setup(rec.id)]);
+      for (const [key,label,go] of options) {
         const control = button(label,async()=>{if(await allowSelection()) go();});
         control.dataset.wfTab=key;
         control.setAttribute("aria-pressed",String(key===mode));
@@ -172,7 +177,7 @@
   function showLibrary() {
     open("library");
     current = null;
-    selectedFlowId = null;
+    selectFlowId(null);
     present(null);
     space.append(el("p","从列表选择工作流，或新建一个工作流。","empty"));
   }
@@ -476,7 +481,92 @@
         dashboard.api("workflows/authoring"),needsDevice?dashboard.api("admin"):Promise.resolve({})
       ]);
       if(live(token)){current=rec;showLocations(token,rec,context,admin.targets || [],priorRun,issue);}
-    } catch(error){retry(token,()=>setup(workflowId,configure,priorRun,issue),error);}
+    } catch(error){
+      if(live(token) && error.code==="workflow_not_found"){
+        showLibrary();
+        failure(error);
+        void library(libraryOffset);
+      }else retry(token,()=>setup(workflowId,configure,priorRun,issue),error);
+    }
+  }
+
+  function paintDeletionRecovery() {
+    const remove = workhead.querySelector("[data-wf-delete-current]");
+    if (remove) remove.disabled = Boolean(pending["delete:"+remove.dataset.wfDeleteCurrent]);
+    deletionRecovery.replaceChildren();
+    for (const [key,intent] of Object.entries(pending)) {
+      if (!key.startsWith("delete:")) continue;
+      const busy = deletionWrites.has(key);
+      const row = el("div",null,"actions");
+      const status = el("p",busy ? `正在删除「${intent.name}」…` : `「${intent.name}」的删除结果待确认。`);
+      status.setAttribute("role","status");
+      row.append(status);
+      if (!busy) {
+        const retry = button("重试原删除请求",()=>submitDeletion(key,intent),"quiet");
+        retry.dataset.wfDeleteRetry = key;
+        row.append(retry);
+      }
+      deletionRecovery.append(row);
+    }
+  }
+
+  async function submitDeletion(key,intent) {
+    if (!active || !dashboard.hasToken() || deletionWrites.has(key)) return;
+    const origin = generation;
+    const {name,...body} = intent;
+    const fromWorkbench = workarea.contains(document.activeElement);
+    deletionWrites.add(key);
+    remember(key,intent);
+    deletionIssue.replaceChildren();
+    paintDeletionRecovery();
+    message();
+    try {
+      await api("delete",body);
+      remember(key,null);
+      if (selectedFlowId===body.id) selectFlowId(null);
+      const replaceCurrent = screen==="setup" && (current?.id===body.id || setupId===body.id);
+      if (replaceCurrent) showLibrary();
+      const cleared = generation;
+      await library(libraryOffset);
+      if (!live(cleared)) return;
+      if (replaceCurrent) {
+        const next = [...libraryResults.querySelectorAll("[data-wf-use]")].find(row=>row.dataset.wfUse!==body.id);
+        if (next) {
+          await setup(next.dataset.wfUse);
+          if (!active || screen!=="setup" || current?.id!==next.dataset.wfUse) return;
+        }
+      } else if (screen==="run" && runId) await refreshRun(generation);
+      else if (screen==="history") await refreshHistory(generation);
+      if (active) {
+        message(`已删除「${name}」。可在全部运行记录中查看历史与日志。`);
+        if (fromWorkbench && document.activeElement===document.body) workhead.querySelector("h2")?.focus({preventScroll:true});
+      }
+    } catch (error) {
+      const {run_id, state} = error.details || {};
+      if (["workflow_in_use","workflow_not_found","workflow_revision_conflict","request_conflict","invalid_request_id"].includes(error.code))
+        remember(key,null);
+      if (!live(origin) && !(active && screen==="setup" && current?.id===body.id)) return;
+      if (error.code==="workflow_in_use" && run_id) {
+        message(`「${name}」有一条${states[state]||"尚未结束"}的运行。处理完这次运行后即可删除。`,true);
+        deletionIssue.append(button("查看阻止删除的运行",()=>viewRun(run_id,current?.id===body.id?current:null),"quiet"));
+      } else if (error.code==="workflow_revision_conflict") {
+        failure(error);
+        deletionIssue.append(button("查看最新版本",()=>setup(body.id),"quiet"));
+      } else if (pending[key]) {
+        message("未收到删除结果。连接恢复后可重试原删除请求。",true);
+      } else {
+        failure(error);
+        if (error.code==="workflow_not_found") void library(libraryOffset);
+      }
+    } finally {
+      deletionWrites.delete(key);
+      paintDeletionRecovery();
+      if (live(origin) && fromWorkbench && document.activeElement===document.body) {
+        const retry = [...deletionRecovery.querySelectorAll("[data-wf-delete-retry]")].find(control=>control.dataset.wfDeleteRetry===key);
+        const remove = workhead.querySelector("[data-wf-delete-current]");
+        (deletionIssue.querySelector("button") || retry || remove)?.focus({preventScroll:true});
+      }
+    }
   }
 
   function showDetails(rec, runAfterBind = false, priorRun = null) {
@@ -485,7 +575,16 @@
     const doc=rec.definition;
     const launch=button("核对并运行",()=>start(),"primary");
     const edit=button("编辑步骤",()=>showEditor(rec,doc,null,priorRun));
-    present(rec,[edit,launch]);
+    const deleteKey = "delete:"+rec.id;
+    const remove = button("删除工作流", async () => {
+      const accepted = await dashboard.confirm("工作流的步骤、设备与目录绑定、随工作流保存的脚本副本将永久删除。历史运行与日志保留，可继续查看。",
+        {title:`删除「${rec.name}」？`,acceptLabel:"永久删除工作流"});
+      if (accepted && live(token) && !pending[deleteKey])
+        await submitDeletion(deleteKey,{id:rec.id,revision:rec.revision,request_id:id(),name:rec.name});
+    },"quiet wf-delete");
+    remove.dataset.wfDeleteCurrent = rec.id;
+    remove.disabled = Boolean(pending[deleteKey]);
+    present(rec,[edit,remove,launch]);
     const controls=el("div",null,"actions wf-detail-tools");
     const bound=doc.roles.filter(role=>rec.bindings[role.key]);
     if(doc.roles.length)controls.append(button(bound.length?"更改运行位置":"选择运行位置",()=>setup(rec.id,true,priorRun)));
@@ -505,7 +604,7 @@
     space.append(recover,review,setupBody);
     let submitting=false;
     function issue(error){
-      failure(error);review.replaceChildren();setupBody.hidden=false;launch.hidden=false;edit.hidden=false;
+      failure(error);review.replaceChildren();setupBody.hidden=false;launch.hidden=false;edit.hidden=false;remove.hidden=false;
       const problem=error.details||{};
       if(problem.field==="workspace" && problem.role){
         review.append(button("修改项目目录",()=>setup(rec.id,true,priorRun,error)));
@@ -540,11 +639,11 @@
           const plan=await api("preflight",{id:rec.id,revision:rec.revision});
           if(!live(token)||startedVisit!==visit)return;
           const rows=commandList(doc,true,rec.bindings,plan,priorRun);
-          const dismiss=()=>{review.replaceChildren();launch.hidden=false;edit.hidden=false;setupBody.hidden=false;};
+          const dismiss=()=>{review.replaceChildren();launch.hidden=false;edit.hidden=false;remove.hidden=false;setupBody.hidden=false;};
           const confirm=button("确认并运行",()=>{dismiss();start(true);},"primary");
           const title=priorRun?"用当前版本开始新运行":"核对本次运行";
           review.replaceChildren(el("h3",title),rows,confirm,button("取消运行",()=>{dismiss();launch.focus();}));
-          setupBody.hidden=true;launch.hidden=true;edit.hidden=true;confirm.focus({preventScroll:true});
+          setupBody.hidden=true;launch.hidden=true;edit.hidden=true;remove.hidden=true;confirm.focus({preventScroll:true});
         }catch(error){if(live(token))issue(error);}
         finally{submitting=false;recovery();}
         return;
@@ -707,7 +806,8 @@
     historyOffset=offset;
     const token=open("history");
     historyFilter=rec;
-    if(rec){current=rec;selectFlowId(rec.id);}
+    current=rec;
+    selectFlowId(rec && !rec.workflow_deleted ? rec.id : null);
     present(rec,[],"history","全部运行记录");
     const list=el("div",null,"wf-library wf-history-list");
     list.id="wf-history";space.append(list);await refreshHistory(token);
@@ -726,7 +826,9 @@
       for(const run of result.runs){
         const row=el("article",null,"wf-row"),summary=el("div");
         row.dataset.state=run.state;
-        summary.append(el("strong",run.name),el("p",(states[run.state]||run.state)+" · "+new Date(run.created_at*1000).toLocaleString()+" · "+run.id,"muted"));
+        summary.append(el("strong",run.name));
+        if(run.workflow_deleted) summary.append(" ",statusMark(null,"工作流已删除"));
+        summary.append(el("p",(states[run.state]||run.state)+" · "+new Date(run.created_at*1000).toLocaleString()+" · "+run.id,"muted"));
         if(run.issue){
           const issue=run.issue;
           summary.append(el("p",["第 "+issue.step_number+" 步",issue.label,issue.location,issue.reason].filter(Boolean).join(" · "),"wf-history-issue"));
@@ -748,7 +850,7 @@
   function viewRun(rid,rec,loaded=null) {
     const list=space.querySelector("#wf-history");
     const token=open("run");current=rec;runId=rid;runStepId=null;
-    if(rec)selectFlowId(rec.id);
+    if(rec)selectFlowId(rec.workflow_deleted ? null : rec.id);
     present(rec,[],list?"history":"steps","读取运行记录");
     if(list){space.append(list);refreshHistory(token);}
     space.append(el("div",null,"wf-run"));
@@ -837,7 +939,7 @@
         const log=button("查看原日志",()=>openLog(run,step,ref));log.dataset.wfLog=step.id;links.append(log);
       }
     }
-    if(!unknown && run.state!=="unknown"){
+    if(!run.workflow_deleted && !unknown && run.state!=="unknown"){
       if(run.retryable_step?.id===step.id && !run.revision_changed){
         const retry=button("重新执行第 "+n+" 步",async()=>{
           let scope="这一步可能已部分执行，将从本步开头重新执行。";
@@ -912,10 +1014,11 @@
     const previous = displayedRun?.id === run.id ? displayedRun : null;
     runSignature=signature;displayedRun=run;
     const box=space.querySelector(".wf-run");
-    if(!current?.id){
-      current={id:run.workflow_id,name:run.name,definition:run.definition,bindings:run.bindings};
-      selectFlowId(run.workflow_id);
-      present(current,[],space.querySelector("#wf-history")?"history":"steps");
+    if(!current?.id || (run.workflow_deleted && !current.workflow_deleted)){
+      current={id:run.workflow_id,name:run.name,definition:run.definition,bindings:run.bindings,workflow_deleted:run.workflow_deleted};
+      selectFlowId(run.workflow_deleted ? null : run.workflow_id);
+      if(historyFilter?.id===run.workflow_id) historyFilter=current;
+      present(current,[],run.workflow_deleted || space.querySelector("#wf-history") ? "history" : "steps");
     }
     const waitingOnFile = run.state==="waiting" && run.steps.some(step=>step.state==="waiting" && step.conflict && !step.conflict_resolution);
     if(!runInspector){
@@ -936,7 +1039,7 @@
       el("code",run.id)," · ",el("span",complete+" / "+run.steps.length+" 步","muted"));
     if (previous && previous.state !== run.state) window.rmgMotion?.reveal(runStatus.querySelector("strong"), "status");
     async function mutate(action, extra, trigger) {
-      if(!live(token)||runId!==run.id||trigger.disabled||runWrites.has(run.id))return;
+      if(!live(token)||runId!==run.id||displayedRun?.workflow_deleted||trigger.disabled||runWrites.has(run.id))return;
       runWrites.add(run.id);trigger.disabled=true;trigger.setAttribute("aria-busy","true");
       message("正在提交本次操作…");
       try{
@@ -984,7 +1087,7 @@
       toolbar.append(control);
     };
     if(attention && attention!==selected) runAction("attention","定位第 "+(run.steps.indexOf(attention)+1)+" 步",()=>pick(attention));
-    if(["running","waiting","queued"].includes(run.state) && !waitingOnFile) runAction("stop","停止后续步骤",async e=>{
+    if(!run.workflow_deleted && ["running","waiting","queued"].includes(run.state) && !waitingOnFile) runAction("stop","停止后续步骤",async e=>{
       const trigger=e.currentTarget;
       if(await dashboard.confirm("停止派发后续步骤？已启动的操作仍需按其运行记录核实。"))await mutate("stop",{},trigger);
     });
@@ -995,11 +1098,11 @@
       const skipped=run.skipped_steps.map(s=>"第 "+s.step_number+" 步「"+s.label+"」");
       notes.append(el("div","本次未执行："+skipped.join("、"),"wf-skipped"));
     }
-    if(run.retry_blocked_reason){
+    if(!run.workflow_deleted && run.retry_blocked_reason){
       notes.append(el("p",run.retry_blocked_reason,"wf-replay-note"),
         button("核对运行位置",()=>setup(run.workflow_id,true,run)));
     }
-    if(run.revision_changed && run.steps.some(s=>s.state==="failed") && !run.steps.some(s=>s.state==="unknown")){
+    if(!run.workflow_deleted && run.revision_changed && run.steps.some(s=>s.state==="failed") && !run.steps.some(s=>s.state==="unknown")){
       const restart=button("核对当前版本并重新运行",async()=>{
         restart.disabled=true;
         try{
@@ -1019,7 +1122,7 @@
     if(selectionChanged){
       stopLog?.();stopLog=null;log.replaceChildren();runInspector.stepId=step.id;runInspector.openLog=null;
     }
-    const inspectorSignature=JSON.stringify([step,run.state,run.stop_requested,run.revision_changed,run.retryable_step,
+    const inspectorSignature=JSON.stringify([step,run.state,run.stop_requested,run.workflow_deleted,run.revision_changed,run.retryable_step,
       run.steps.some(item=>item.state==="unknown")]);
     if(runInspector.signature===inspectorSignature)return;
     runInspector.signature=inspectorSignature;
@@ -1033,7 +1136,7 @@
       el("h3",definition?ui.readable(run.definition,step.label):step.label));
     if(definition)body.append(el("p",stepLocation(run.definition,definition,run.bindings),"muted"));
     if(step.diagnostic)body.append(diagnosticCard(run,step,definition,{token,mutate,refresh:()=>refreshRun(token)}));
-    if(["running","waiting"].includes(run.state) && !run.stop_requested && step.state==="waiting" && step.conflict && !step.conflict_resolution){
+    if(!run.workflow_deleted && ["running","waiting"].includes(run.state) && !run.stop_requested && step.state==="waiting" && step.conflict && !step.conflict_resolution){
       body.append(conflictCard(step,definition,run,mutate));
     }
     if(step.instruction && !step.conflict)body.append(el("p",step.instruction));
@@ -1068,7 +1171,7 @@
       const key="previous:"+step.id, section=details("之前的执行记录（"+step.attempts.length+"）",el("pre",formatted(step.attempts)));
       section.dataset.step=key;section.open=opened.has(key);body.append(section);
     }
-    if(step.state==="waiting"&&step.candidates?.length){
+    if(!run.workflow_deleted && step.state==="waiting"&&step.candidates?.length){
         const attempt=step.resource.request_id;
         const choice=ui.choiceGroup("本次生成了多个文件",step.candidates.map(path=>[path,path]),
           oldChoice?.dataset.fileAttempt===attempt&&step.candidates.includes(remembered)?remembered:"");
@@ -1080,8 +1183,9 @@
         },"primary");
         accept.disabled=!choice.value;choice.addEventListener("change",()=>{accept.disabled=!choice.value;});
         body.append(choice,accept);if(focusedFile)choice.focus();
-    }else if(step.state==="waiting" && !step.conflict)body.append(button("确认并继续",e=>mutate("approve",{step_id:step.id},e.currentTarget),"primary"));
-    if(step.resource?.session_id)body.append(button("打开此终端",()=>document.dispatchEvent(new CustomEvent("rmg:select-session",{detail:{id:step.resource.session_id}}))));
+    }else if(!run.workflow_deleted && step.state==="waiting" && !step.conflict)body.append(button("确认并继续",e=>mutate("approve",{step_id:step.id},e.currentTarget),"primary"));
+    if(step.resource?.session_id)body.append(button(run.workflow_deleted?"查看原终端":"打开此终端",
+      ()=>document.dispatchEvent(new CustomEvent("rmg:select-session",{detail:{id:step.resource.session_id}}))));
     if(!selectionChanged&&focusedSummary)[...body.querySelectorAll("details[data-step]")].find(details=>
       details.dataset.step===focusedSummary)?.querySelector("summary")?.focus({preventScroll:true});
   }
@@ -1256,7 +1360,14 @@
     try{
       const latest=await api("get",{id:reviewed.id});
       if(live(token)&&current===reviewed&&!pending[reviewed.id]&&latest.revision!==reviewed.revision)showDetails(latest);
-    }catch(error){if(live(token))failure(error);}
+    }catch(error){
+      if(!live(token))return;
+      if(error.code==="workflow_not_found"){
+        showLibrary();
+        void library(libraryOffset);
+      }
+      failure(error);
+    }
   }
   window.addEventListener("focus",refreshSaved);
   document.getElementById("refresh-workspace")?.addEventListener("click",refreshSaved);
@@ -1277,5 +1388,6 @@
     }finally{polling=false;}
   },3000);
   present(null);
+  paintDeletionRecovery();
   if(active&&dashboard.hasToken())library();
 })();

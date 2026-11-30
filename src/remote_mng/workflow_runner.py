@@ -140,9 +140,20 @@ class WorkflowRunner:
         run.update(state="unknown" if unknown else "stopped", reason=reason)
         self._save(run)
 
-    def _save(self, run):
+    def _check_library_revision(self, workflow_id, revision):
+        # Hold the writer lock through the run's transition to running, which also blocks deletion.
+        self.db.execute("BEGIN IMMEDIATE")
+        row = self.db.execute("SELECT revision FROM workflow_library WHERE id=?", (workflow_id,)).fetchone()
+        if row is None:
+            raise RemoteError("workflow_not_found", "找不到这个工作流。")
+        if row[0] != revision:
+            raise RemoteError("workflow_conflict", "工作流或设备绑定已变更，请重新查看后再运行。")
+
+    def _save(self, run, *, require_library_revision=False):
         run["updated_at"] = time.time()
         with self.db:
+            if require_library_revision:
+                self._check_library_revision(run["workflow_id"], run["revision"])
             self.db.execute(
                 "UPDATE workflow_runs SET state=?,updated_at=?,record=? WHERE id=?",
                 (run["state"], run["updated_at"], _json(run), run["id"]),
@@ -178,7 +189,7 @@ class WorkflowRunner:
                 skipped.append({"id": step["id"], "label": step["label"], "step_number": number})
             if step["state"] == "unknown":
                 observe_pending_receipts(self.manager, step["diagnostic"], step.get("resource") or {})
-        return {**run, "definition": definition, "current_revision": current,
+        return {**run, "definition": definition, "current_revision": current, "workflow_deleted": current is None,
                 "revision_changed": current is not None and current != run["revision"], "skipped_steps": skipped}
 
     def _diagnose(self, run, step, spec, number):
@@ -231,7 +242,8 @@ class WorkflowRunner:
         total = self.db.execute("SELECT count(*) FROM workflow_runs" + where, args).fetchone()[0]
         # Only the selected page is expanded. Full command output and raw histories
         # stay in the run record until callers open the individual run.
-        query = ("SELECT " + ",".join(fields) + """, (
+        query = ("SELECT " + ",".join(fields) + """,
+                NOT EXISTS(SELECT 1 FROM workflow_library WHERE id=r.workflow_id), (
                 SELECT json_object('state',json_extract(s.value,'$.state'),'label',json_extract(s.value,'$.label'),
                     'step_number',CAST(s.key AS INTEGER)+1,'location',json_extract(s.value,'$.diagnostic.location'),
                     'reason',COALESCE(json_extract(s.value,'$.diagnostic.reason'),json_extract(s.value,'$.error.message')))
@@ -250,12 +262,12 @@ class WorkflowRunner:
             (*args, limit, offset),
         )
         items = []
-        for row in rows:
-            item = dict(zip(fields, row[:-2], strict=True))
-            if row[-1]:
-                item["conflict"] = json.loads(row[-1])
-            if row[-2]:
-                issue = json.loads(row[-2])
+        for *columns, workflow_deleted, raw_issue, raw_conflict in rows:
+            item = dict(zip(fields, columns, strict=True), workflow_deleted=bool(workflow_deleted))
+            if raw_conflict:
+                item["conflict"] = json.loads(raw_conflict)
+            if raw_issue:
+                issue = json.loads(raw_issue)
                 if issue["location"] is None or issue["reason"] is None:
                     # Pre-diagnostic receipts have only the archived environment and evidence.
                     run, context, _ = self._record(item["id"])
@@ -414,7 +426,8 @@ class WorkflowRunner:
         return {"id": record["id"], "revision": record["revision"], "steps": steps}
 
     async def start(
-        self, workflow_id, definition, bindings, attachments, request_id, revision, target_generations=None
+        self, workflow_id, definition, bindings, attachments, request_id, revision, target_generations=None,
+        *, require_library_revision=False,
     ):
         if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 160:
             raise RemoteError("invalid_request_id", "请在启动前提供稳定的请求编号。")
@@ -471,6 +484,8 @@ class WorkflowRunner:
                     "steps": steps,
                 }
                 with self.db:
+                    if require_library_revision:
+                        self._check_library_revision(workflow_id, revision)
                     self.db.execute(
                         "INSERT INTO workflow_runs VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                         (
@@ -524,6 +539,8 @@ class WorkflowRunner:
             step = next((s for s in run["steps"] if s["id"] == step_id), {})
             if any(prior["resource"]["request_id"] == expected_request_id for prior in step.get("attempts", [])):
                 return run
+            if run["workflow_deleted"]:
+                raise RemoteError("workflow_not_retryable", "原工作流已删除，此步骤无法按这次失败记录继续。")
             if run["revision_changed"]:
                 raise RemoteError("workflow_conflict", "工作流或绑定已修改，请核对新版本和原运行。")
             retryable = run.pop("retryable_step", {})
@@ -532,10 +549,6 @@ class WorkflowRunner:
             driver = self.drivers.get(run_id)
             if driver:
                 await asyncio.shield(driver)
-            # Always use the original revision, device identities and staged files.
-            # Check the current definition even if only its location bindings changed.
-            if self.manager.workflows.library.get(run["workflow_id"])["revision"] != run["revision"]:
-                raise RemoteError("workflow_conflict", "工作流或绑定已修改，请核对新版本和原运行。")
             if self.closing or self.manager.closing or self.manager.maintenance:
                 raise RemoteError("update_in_progress", "管理器正在退出或更新。")
             run, context, _ = self._record(run_id)
@@ -550,7 +563,7 @@ class WorkflowRunner:
                 pending.update(metadata, state="queued")
             step["attempts"] = attempts
             run.update(state="running", continued_by=request_actor())
-            self._save(run)
+            self._save(run, require_library_revision=True)
             self._attach(run, context)
             self._launch(run_id)
             return deepcopy(run)
