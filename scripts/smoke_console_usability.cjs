@@ -16,7 +16,7 @@ let writeFailure;
  * a loopback UI and refuses a nonempty home. Remote action routes are blocked
  * except one owned loopback Telnet simulator; no real device is contacted.
  * Tokens and synthetic passwords remain in memory and are never printed.
- * Pass --headers-only to run just the eight-page responsive header regression.
+ * Pass --headers-only to run just the responsive header regression.
  * Pass --passphrase-vault to exercise explicit password protection and unlock.
  */
 
@@ -113,7 +113,7 @@ async function navigate(view) {
 }
 
 async function assertStableHeaders() {
-  const views = ["overview", "devices", "files", "tasks", "testing", "sessions", "operations", "settings"];
+  const views = ["overview", "devices", "tasks", "testing", "sessions", "operations", "settings"];
   const viewports = [{width: 2300, height: 1319}, {width: 1920, height: 1080},
     ...[1440, 768, 390, 320].map(width => ({width, height: 1000}))];
   for (const viewport of viewports) {
@@ -178,7 +178,7 @@ async function assertStableHeaders() {
     }
   }
   await page.setViewportSize({width: 1440, height: 1000});
-  completed.push("eight page headers stay fully visible at 2300, 1920, 1440, 768, 390 and 320px, including short/long round trips and navigation from a scrolled terminal page");
+  completed.push("all page headers stay fully visible at 2300, 1920, 1440, 768, 390 and 320px, including short/long round trips and navigation from a scrolled terminal page");
 }
 
 async function previewDevice() {
@@ -320,19 +320,12 @@ async function main() {
     check(!failures.length && !blocked.length, "The header check reported a browser or network error");
     return;
   }
-  stage = "empty file workspace";
-  await navigate("files");
-  await page.locator("#files-add-device").waitFor({state: "visible"});
-  check(!await page.locator("#files-workspace").isVisible(), "Transfer forms visible without a device");
-  check(await page.locator("#files-refresh").isVisible(), "History unavailable without a device");
-  await page.locator("#files-add-device").click();
-  await page.locator("#device-name").waitFor({state: "visible"});
-  await page.locator("#close-device-editor").click();
-  completed.push("file workspace guides first device setup and keeps history accessible");
   stage = "empty state";
   await navigate("devices");
   await page.locator("#device-list-empty").waitFor({state: "visible"});
-  completed.push("empty state");
+  check(await page.locator('[data-view="files"]').count() === 0, "File transfer still has a standalone navigation entry");
+  check(!await page.locator("#files-dialog").isVisible(), "Transfer drawer visible without a device");
+  completed.push("devices empty state and contextual transfer entry");
 
   const suffix = Date.now().toString(36) + "-" + crypto.randomBytes(4).toString("hex");
   const ssh = "ux-ssh-" + suffix;
@@ -394,17 +387,22 @@ async function main() {
   await page.setViewportSize(desktop);
   completed.push("connection actions share one row at desktop and 320px");
 
-  stage = "selected file workspace";
-  await (await deviceDetails(ssh)).getByRole("button", {name: "传文件", exact: true}).click();
-  await page.locator("#files-workspace").waitFor({state: "visible"});
-  check((await page.locator("#files-target-note").textContent()).includes("smoke-user"), "File account missing");
-  check(!await page.locator("#files-table-wrap").isVisible(), "Empty listing displayed before browsing");
+  stage = "device transfer drawer";
+  const transfer = (await deviceDetails(ssh)).getByRole("button", {name: "传文件", exact: true});
+  await transfer.click();
+  await page.locator("#files-dialog[open]").waitFor();
+  check(await page.locator('[data-page="devices"]').isVisible(), "The drawer navigated away from Devices");
+  check((await page.locator("#files-device-name").textContent()).includes(ssh), "Selected device missing from the drawer");
+  check(!await page.locator("#files-browser-content").isVisible(), "Device directory displayed before browsing");
   await page.locator("#files-input").setInputFiles({name:"demo.log", mimeType:"text/plain", buffer:Buffer.from("smoke")});
-  check(await page.locator("#files-destination").inputValue() === "/tmp/demo.log", "Destination did not follow the file selection");
+  check(await page.locator("#files-destination").inputValue() === "/tmp", "Unexpected default destination directory");
+  check((await page.locator("#files-upload-destination").textContent()).includes("/tmp/demo.log"), "Destination preview did not follow the file selection");
   if (process.env.RMG_SMOKE_SCREENSHOT) await page.screenshot({path:process.env.RMG_SMOKE_SCREENSHOT, fullPage:true});
   await page.locator("#files-clear").click();
-  await navigate("devices");
-  completed.push("direct device file action, transfer account and destination");
+  await page.locator("#files-close").click();
+  await page.locator("#files-dialog").waitFor({state: "hidden"});
+  await transfer.and(page.locator(":focus")).waitFor();
+  completed.push("direct device file action, path preview and focus restoration");
   stage = "device search";
   await page.locator("#device-search").fill("does-not-exist-" + suffix);
   check(await card(ssh).count() === 0, "Device search did not filter the list");
@@ -578,7 +576,7 @@ async function main() {
 
   stage = "mobile layouts";
   await page.setViewportSize({width: 390, height: 844});
-  for (const view of ["overview", "devices", "files", "tasks", "testing", "sessions", "operations", "settings"]) {
+  for (const view of ["overview", "devices", "tasks", "testing", "sessions", "operations", "settings"]) {
     await navigate(view);
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "A console page overflows the mobile viewport");
   }

@@ -504,7 +504,13 @@
       const showDevice = () => document.dispatchEvent(new CustomEvent("rmg:show-target", {detail: target.name}));
       const showButton = button("查看设备", showDevice);
       const terminalButton = button(terminalLabel, () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:terminal-target", {detail: target})); });
-      const filesButton = button("传文件", () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:files-target", {detail: target.name})); });
+      const filesButton = button("传文件", () => {
+        if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:files-target", {
+          detail: {target: target.name, trigger: filesButton, target_generation: target.target_generation,
+            target_config_fingerprint: target.target_config_fingerprint},
+        }));
+      });
+      filesButton.setAttribute("aria-haspopup", "dialog");
       const checkButton = button(busyTargets.has(target.name) ? "检查中…" : "测试连接", async () => {
         if (typeof CustomEvent !== "undefined") { document.dispatchEvent(new CustomEvent("rmg:test-target", {detail: target})); return; }
         busyTargets.add(target.name);

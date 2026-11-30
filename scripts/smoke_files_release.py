@@ -154,7 +154,11 @@ async def smoke(build_result):
                     require(response.status == 200 and await response.read() == content, "HTTP download bytes differ")
                 checks.append("SFTP_download_and_authenticated_browser_content")
                 async with http.get(origin + "/ui/files.js") as response:
-                    require(response.status == 200 and b"files-target" in await response.read(), "Static files.js missing")
+                    require(response.status == 200 and b"files-dialog" in await response.read(), "File panel script missing")
+                async with http.get(origin + "/ui/") as response:
+                    panel = await response.read()
+                    require(response.status == 200 and b'id="files-dialog"' in panel and b'data-view="files"' not in panel,
+                            "Packaged console did not include the device file panel")
                 # The background reservation watcher observes terminal states
                 # every 0.2 s; allow it to release a completed download first.
                 await asyncio.sleep(.3)

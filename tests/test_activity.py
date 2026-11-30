@@ -67,7 +67,8 @@ async def test_full_filtered_history_identical_in_console_and_rpc_without_privat
                                           "name": "调试", "token": secret}})
     manager.store.put({"id": "legacy", "kind": "session", "source": "cli_or_rpc", "state": "closed"})
     manager.store.put({"id": "upload", "kind": "transfer", "target": "lab", "state": "succeeded",
-                       "direction": "upload", "source": "developer_console", "local_path": secret})
+                       "direction": "upload", "source": "developer_console", "local_path": secret,
+                       "remote_path": "/opt/incoming/Release.tar.gz"})
     manager.store.put({"id": "browser-submit", "kind": "console_file_request", "target": "lab", "state": "accepted",
                        "request_id": "browser-request", "operation_id": "upload"})
     filters = {"target": "lab", "source": "agent-A", "state": "finished", "limit": 1}
@@ -83,6 +84,9 @@ async def test_full_filtered_history_identical_in_console_and_rpc_without_privat
     transfer = manager.activity_page(kind="transfer", query="browser-request")
     assert transfer["total"] == 1 and transfer["items"][0]["id"] == "upload"
     assert transfer["items"][0]["source"]["kind"] == "console"
+    assert transfer["items"][0]["label"] == "Release.tar.gz"
+    assert "remote_path" not in transfer["items"][0]
+    assert manager.activity_page(kind="transfer", query="incoming/release") == transfer
     assert secret not in json.dumps(transfer)
     app = web.Application()
     token = "local-test-" + "x" * 48

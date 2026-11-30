@@ -1,5 +1,6 @@
 """Read-only discovery of operations already known to this manager."""
 import json
+from pathlib import PurePosixPath
 
 from .errors import RemoteError
 
@@ -52,6 +53,9 @@ def _catalog(kind):
 
 
 def _fields(item):
+    path = item.pop("remote_path")
+    if isinstance(path, str) and path:
+        item["label"] = PurePosixPath(path).name or None
     source_kind = item.pop("source_kind")
     item["source"] = {
         "kind": source_kind,
@@ -97,7 +101,7 @@ def activity_page(manager, *, target="", target_generation="", source="", state=
         filters.append(":state IN (state,status_group)")
     if args["query"]:
         search = ("id", "request_id", "job_id", "session_id", "target", "target_generation", "workflow_id",
-                  "workflow_run_id", "label", "source_id", "source_name", "source_kind")
+                  "workflow_run_id", "label", "remote_path", "source_id", "source_name", "source_kind")
         terms = [f"instr(lower({field}),lower(:query))>0" for field in search]
         terms.append("""EXISTS (SELECT 1 FROM json_each(devices) d
             WHERE instr(lower(json_extract(d.value,'$.target')),lower(:query))>0)""")
@@ -122,6 +126,7 @@ def activity_page(manager, *, target="", target_generation="", source="", state=
           json_extract(data,'$.observed_at') AS observed_at, json_extract(data,'$.workflow_id') AS workflow_id,
           json_extract(data,'$.run_id') AS workflow_run_id,
           CASE kind WHEN 'test' THEN json_extract(data,'$.test') WHEN 'workflow' THEN json_extract(data,'$.name') END AS label,
+          CASE kind WHEN 'transfer' THEN json_extract(data,'$.remote_path') END AS remote_path,
           json_extract(data,'$.direction') AS direction, json_extract(data,'$.verdict') AS verdict
         FROM catalog
       ), latest AS (

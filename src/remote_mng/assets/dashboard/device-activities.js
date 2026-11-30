@@ -1,6 +1,6 @@
 "use strict";
 
-window.rmgDeviceActivities = function ({dashboard, node, button, targets, navigate, timestamp}) {
+window.rmgDeviceActivities = function ({dashboard, node, button, targets, selectedTarget, navigate, timestamp}) {
   const $ = id => document.getElementById(id);
   const panel = $("device-activities"), list = $("activity-list"), picker = $("activity-target");
   const opener = $("open-device-activities"), limit = 25;
@@ -16,6 +16,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, naviga
   let view = "overview", host = "devices";
   const taskOpener = $("task-activities");
   const sessionOpener = $("session-activities");
+  const fileCache = $("activity-file-cache");
 
   function updateTargets(selected = picker.value) {
     const available = new Map(targets().filter(item => item.target_generation).map(item => [targetValue(item), item.name]));
@@ -36,7 +37,9 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, naviga
     const row = node("article", null, "activity-row");
     row.dataset.activityId = item.id;
     row.dataset.activityKind = item.kind;
-    const info = node("div"), name = item.label ? names[item.kind] + " · " + item.label : names[item.kind] || item.kind;
+    const kind = item.kind === "transfer" ? ({upload: "上传", download: "下载"}[item.direction] || names.transfer)
+      : names[item.kind] || item.kind;
+    const info = node("div"), name = item.label ? kind + " · " + item.label : kind;
     const device = item.targets?.length ? [...new Set(item.targets.map(entry => entry.target))].join("、") : item.target;
     info.append(node("strong", [device, name].filter(Boolean).join(" · ")));
     const source = item.source || {}, type = sourceKinds[source.kind] || "来源未知";
@@ -64,13 +67,19 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, naviga
     if (item.kind === "job" && item.job_id && item.target_generation) row.append(button("读取作业日志", async () => {
       if (await navigate("tasks")) await dashboard.selectJob(item.target, item.job_id, item.target_generation);
     }));
-    if (item.kind === "transfer") row.append(button("查看传输详情", async () => {
-      if (await navigate("files")) {
-        const detail = {id: item.id};
+    if (item.kind === "transfer") {
+      const trigger = button("查看传输详情", () => {
+        const detail = {id: item.id, target: item.target, trigger, restoreFocus: () => {
+          if (view !== host || panel.hidden) return $("page-heading");
+          const current = [...list.children].find(row => row.dataset.activityKind === "transfer" && row.dataset.activityId === item.id);
+          return current?.querySelector('button[aria-haspopup="dialog"]') || $("activity-heading");
+        }};
         if (item.record_kind === "console_file_request") detail.request_id = item.request_id;
         document.dispatchEvent(new CustomEvent("rmg:transfer-history", {detail}));
-      }
-    }));
+      });
+      trigger.setAttribute("aria-haspopup", "dialog");
+      row.append(trigger);
+    }
     if (item.kind === "test" || item.kind === "workflow") row.append(button("查看运行", async () => {
       const test = item.kind === "test";
       if (await navigate(test ? "testing" : "operations"))
@@ -159,13 +168,16 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, naviga
   function reload(delay = 0) {
     cancelRead();
     page = null; rendered = ""; list.replaceChildren();
+    const transfers = $("activity-kind").value === "transfer";
+    fileCache.hidden = !transfers;
+    $("activity-query").placeholder = transfers ? "文件名、远端路径或编号" : "设备名、操作或请求编号";
     $("activity-error").hidden = true; $("activity-pager").hidden = true;
     $("activity-count").textContent = "正在查找操作…";
     if (delay) debounce = setTimeout(() => { debounce = null; refresh(); }, delay);
     else refresh();
   }
 
-  function open(item, kind, trigger = opener) {
+  function open(item, kind, trigger = opener, state = kind ? "active" : "") {
     origin = trigger;
     host = view === "tasks" || view === "sessions" ? view : "devices";
     $({tasks: "task-activity-position", sessions: "session-activity-position", devices: "device-activity-position"}[host]).after(panel);
@@ -174,12 +186,17 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, naviga
     taskOpener.setAttribute("aria-expanded", String(host === "tasks"));
     sessionOpener.setAttribute("aria-expanded", String(host === "sessions"));
     updateTargets(item ? targetValue(item) : "");
-    $("activity-kind").value = kind || ""; $("activity-state").value = kind ? "active" : "";
+    $("activity-kind").value = kind || ""; $("activity-state").value = state;
     $("activity-source").value = ""; $("activity-query").value = ""; $("activity-period").value = "";
     offset = 0; reload(); $("activity-heading").focus();
   }
-  opener.addEventListener("click", () => open());
+  opener.addEventListener("click", () => {
+    const item = selectedTarget?.();
+    open(item?.target_generation ? item : null);
+  });
   taskOpener.addEventListener("click", () => open(null, "", taskOpener));
+  fileCache.addEventListener("click", () =>
+    document.dispatchEvent(new CustomEvent("rmg:file-cache-maintenance", {detail: {trigger: fileCache}})));
   function close() {
     cancelRead(); panel.hidden = true; opener.setAttribute("aria-expanded", "false");
     taskOpener.setAttribute("aria-expanded", "false");

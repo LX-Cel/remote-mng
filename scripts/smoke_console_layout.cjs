@@ -23,7 +23,7 @@ function contrast(element, foreground) {
 }
 
 async function verifyMotionAndThemes(page) {
-  const views = ["overview", "devices", "files", "tasks", "testing", "sessions", "operations", "settings"];
+  const views = ["overview", "devices", "tasks", "testing", "sessions", "operations", "settings"];
   const join = view => page.evaluate(name => {
     document.querySelector('[data-view="' + name + '"]').click();
   }, view);

@@ -13,7 +13,7 @@
     if (className) item.className = className;
     return item;
   };
-  const headings = {overview: "概览", devices: "设备", files: "文件", tasks: "任务",
+  const headings = {overview: "概览", devices: "设备", tasks: "任务",
     testing: "测试", sessions: "共享终端", operations: "工作流", settings: "设置"};
   const actionButton = (label, callback, className = "quiet") => {
     const item = node("button", label, className);
@@ -182,7 +182,7 @@
   };
   const timestamp = (value) => value ? new Date(typeof value === "number" ? value * 1000 : value).toLocaleString("zh-CN", {hour12: false}) : "未记录";
   const deviceActivities = window.rmgDeviceActivities?.({dashboard, node, button: actionButton, navigate, timestamp,
-    targets: () => admin?.targets || []});
+    targets: () => admin?.targets || [], selectedTarget: () => deviceByName(selectedDevice)});
   const deviceGroups = window.rmgDeviceGroups?.({field: $, node, state: () => admin,
     refresh: refreshAdmin, edit: groupId => editDevice(null, false, groupId),
     revealTarget: item => {
@@ -334,6 +334,8 @@
     return value;
   }
   async function navigate(view, {historyMode = "push", focusHeading = true} = {}) {
+    const legacyFiles = view === "files";
+    if (legacyFiles) view = "tasks";
     if (!viewNames.has(view)) return false;
     navigationGeneration += 1;
     const changed = view !== currentView;
@@ -366,7 +368,12 @@
       else if (url.href !== window.location.href) window.history.pushState({view}, "", url);
     }
     document.dispatchEvent(new CustomEvent("rmg:view-changed", {detail: {view, changed}}));
+    if (legacyFiles) deviceActivities?.open(null, "transfer", $("task-activities"), "");
     return true;
+  }
+  function requestedView() {
+    const view = new URL(window.location.href).searchParams.get("view");
+    return view === "files" || viewNames.has(view) ? view : "sessions";
   }
   for (const tab of document.querySelectorAll("[data-view]")) tab.addEventListener("click", () => navigate(tab.dataset.view));
   for (const entry of document.querySelectorAll("[data-go-view]")) entry.addEventListener("click", () => navigate(entry.dataset.goView));
@@ -403,9 +410,19 @@
   });
   document.addEventListener("rmg:inspect-target", async (event) => { if (!await navigate("devices")) return; await refreshAdmin(); await startInspection(event.detail); });
   document.addEventListener("rmg:terminal-target", (event) => prepareTerminal(event.detail));
-  document.addEventListener("rmg:files-target", async (event) => {
-    if (!await navigate("files")) return;
-    document.dispatchEvent(new CustomEvent("rmg:files-select", {detail: event.detail}));
+  document.addEventListener("rmg:file-channel", async (event) => {
+    const {target, code, route, target_generation, target_config_fingerprint} = event.detail || {};
+    if (!target || !await navigate("devices")) return;
+    const navigation = navigationGeneration;
+    if (!await refreshAdmin() || navigation !== navigationGeneration) return;
+    const item = reviewedDevice({name: target, target_generation, target_config_fingerprint});
+    if (!item) return;
+    if (["vault_locked", "credential_locked"].includes(code)) return openVaultDialog("unlock");
+    if (code === "action_denied") return editDevice(item);
+    const trust = ["host_key_untrusted", "host_key_changed", "host_key_mismatch"].includes(code);
+    await repairConnection(item, {
+      state: trust ? "trust_required" : "auth_required", channel: "file", channels: {file: {error: {route}}},
+    });
   });
   document.addEventListener("rmg:select-session", async (event) => {
     const id = event.detail?.id;
@@ -414,8 +431,7 @@
   });
   document.addEventListener("rmg:manage-profiles", async () => { if (!await navigate("sessions")) return; await refreshAdmin(); const section = $("profile-list").closest?.("details"); if (section) section.open = true; $("profile-list").scrollIntoView({block: "center"}); $("add-profile").focus(); });
   window.addEventListener("popstate", async () => {
-    const requested = new URL(window.location.href).searchParams.get("view");
-    if (!await navigate(viewNames.has(requested) ? requested : "sessions", {historyMode: "replace"})) {
+    if (!await navigate(requestedView(), {historyMode: "replace"})) {
       const url = new URL(window.location.href); url.searchParams.set("view", currentView); window.history.pushState({view: currentView}, "", url);
     }
   });
@@ -532,7 +548,7 @@
         if (blocker.id) row.append(node("p", "记录编号：" + blocker.id, "small monospace"));
         if (blocker.kind === "remote_operation") row.append(node("p", "等待当前操作结束，再点击“重新检查删除条件”。无需清理历史任务。", "small"));
         else if (blocker.kind === "workflow") row.append(actionButton("查看工作流记录", () => openDeleteBlocker(blocker, params.name)));
-        else row.append(actionButton(blocker.view === "testing" ? "查看这项测试" : blocker.view === "sessions" || blocker.kind === "session" ? "查看终端" : blocker.kind === "job_reference" && !blocker.task_id ? "查看作业日志" : "查看相关任务", () => openDeleteBlocker(blocker, params.name)));
+        else row.append(actionButton(blocker.view === "files" ? "查看传输记录" : blocker.view === "testing" ? "查看这项测试" : blocker.view === "sessions" || blocker.kind === "session" ? "查看终端" : blocker.kind === "job_reference" && !blocker.task_id ? "查看作业日志" : "查看相关任务", () => openDeleteBlocker(blocker, params.name)));
         summary.append(row);
       }
       if (preview.blockers?.length) summary.append(actionButton("重新检查删除条件", () => previewChange(action, params, "删除设备 " + params.name, pendingChange?.onApplied)));
@@ -563,13 +579,19 @@
   async function openDeleteBlocker(blocker, target) {
     closeChange();
     const view = blocker.view || (blocker.kind?.startsWith("test") ? "testing" : blocker.kind === "session" ? "sessions" : "tasks");
+    if (view === "files" || ["transfer", "console_file_request"].includes(blocker.kind)) {
+      if (!await navigate("devices")) return;
+      const item = deviceByName(target);
+      if (item) deviceActivities?.open(item, "transfer", $("open-device-activities"), "");
+      return;
+    }
     if (!await navigate(view)) return;
     if (view === "sessions" && blocker.id) document.dispatchEvent(new CustomEvent("rmg:select-session", {detail: {id: blocker.id}}));
     else if (view === "operations" && blocker.kind === "workflow" && blocker.id) document.dispatchEvent(new CustomEvent("rmg:select-workflow-run", {detail:{id:blocker.id}}));
     else if (view === "testing" && blocker.id) document.dispatchEvent(new CustomEvent("rmg:select-test", {detail: {id: blocker.id}}));
     else if (view === "tasks" && (blocker.task_id || blocker.kind === "task")) await dashboard.selectTask?.(blocker.task_id || blocker.id);
     else if (view === "tasks" && blocker.kind === "job_reference" && blocker.job_id) await dashboard.selectJob?.(target, blocker.job_id);
-    else if (view === "tasks" && (blocker.operation_id || blocker.id) && ["exec", "transfer", "session_step", "session_exec", "console_file_request"].includes(blocker.kind)) await dashboard.selectOperation?.(blocker.operation_id || blocker.id, target + " · " + (blocker.title || "相关操作"));
+    else if (view === "tasks" && (blocker.operation_id || blocker.id) && ["exec", "session_step", "session_exec"].includes(blocker.kind)) await dashboard.selectOperation?.(blocker.operation_id || blocker.id, target + " · " + (blocker.title || "相关操作"));
     else if (view === "tasks") { $("task-search").value = target; $("task-search").dispatchEvent?.(new CustomEvent("input", {bubbles: true})); $("task-search").focus(); }
   }
   function configFieldLabel(field) {
@@ -1332,7 +1354,14 @@
           ownedTest: async id => {
             if (reviewedDevice(item) && await navigate("testing")) document.dispatchEvent(new CustomEvent("rmg:select-test", {detail: {id}}));
           },
-          files: () => document.dispatchEvent(new CustomEvent("rmg:files-target", {detail: item.name})),
+          files: trigger => document.dispatchEvent(new CustomEvent("rmg:files-target", {
+            detail: {target: item.name, trigger, target_generation: item.target_generation,
+              target_config_fingerprint: item.target_config_fingerprint, restoreFocus: () => {
+                const row = deviceRows.get(item.name);
+                if (currentView !== "devices" || !helperIdentityMatches(item, deviceByName(item.name))) return $("page-heading");
+                return row?.details.querySelector('button[aria-haspopup="dialog"]:not([hidden])') || row?.name;
+              }},
+          })),
           repair: report => repairConnection(item, report), recoverLogin: login => recoverLogin(item, login),
           openLoginDetails: login => {
             const current = reviewedDevice(item);
@@ -3518,7 +3547,6 @@
   }, 5000);
   if (dashboard.hasToken()) refreshAdmin();
   if (window.location) {
-    const initial = new URL(window.location.href).searchParams.get("view");
-    navigate(viewNames.has(initial) ? initial : "sessions", {historyMode: "replace", focusHeading: false});
+    navigate(requestedView(), {historyMode: "replace", focusHeading: false});
   }
 })();

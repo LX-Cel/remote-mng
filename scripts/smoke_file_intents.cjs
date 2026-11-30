@@ -7,144 +7,275 @@ const path = require("node:path");
 const {chromium} = require(process.env.RMG_PLAYWRIGHT_MODULE || "playwright");
 const observeFailure = require("./browser/failure-evidence.cjs");
 
-async function checkDraft(page) {
+const file = (name, content = name) => ({name, mimeType: "application/octet-stream", buffer: Buffer.from(content)});
+const recordButton = (page, id) => page.locator('#activity-list [data-activity-id="' + id + '"]')
+  .getByRole("button", {name: "查看传输详情", exact: true});
+const receipt = (page, id) => page.locator('#files-active-receipt[data-transfer-id="' + id + '"]');
+
+async function navigate(page, view) {
+  const visible = page.locator('[data-page="' + view + '"]');
+  if (await visible.isVisible()) return;
+  const navigation = page.locator("#navigation-toggle");
+  if (await navigation.isVisible() && await navigation.getAttribute("aria-expanded") === "false") await navigation.click();
+  await page.locator('[data-view="' + view + '"]').click();
+  await visible.waitFor();
+}
+
+async function openTransfer(page, target) {
+  await navigate(page, "devices");
+  const pane = page.locator("#device-workspace-detail");
+  const heading = pane.getByRole("heading", {name: target, exact: true});
+  if (!await heading.isVisible()) {
+    const back = page.locator("#device-workspace-back");
+    if (await back.isVisible()) await back.click();
+    await page.locator('[data-device-name="' + target + '"]').getByRole("button", {name: target, exact: true}).click();
+  }
+  const button = pane.getByRole("button", {name: "传文件", exact: true});
+  await button.click();
+  await page.locator("#files-dialog[open]").waitFor();
+  await page.locator("#files-device-name", {hasText: target}).waitFor();
+  await page.locator("#files-workspace").waitFor();
+  assert.equal(await page.locator('[data-page="devices"]').isVisible(), true);
+  return button;
+}
+
+async function closeTransfer(page) {
+  await page.locator("#files-close").click();
+  await page.locator("#files-dialog").waitFor({state: "hidden"});
+}
+
+async function browseTmp(page) {
+  const folder = page.locator("#files-path");
+  if (!await page.locator("#files-browser-content").isVisible()) {
+    await page.locator("#files-toggle-browser").click();
+    if (await folder.inputValue() === "/tmp") return;
+  }
+  if (await folder.inputValue() !== "/tmp") await folder.fill("/tmp");
+  await page.locator("#files-browse").click();
+}
+
+async function checkDraftAndDeviceIsolation(page, base) {
+  await fs.writeFile(path.join(base, "file-device", "tmp", "a-private.txt"), "A only");
+  await fs.writeFile(path.join(base, "other-file-device", "tmp", "b-private.txt"), "B only");
+  const opener = await openTransfer(page, "file-a");
   const input = page.locator("#files-input"), destination = page.locator("#files-destination");
-  const overwrite = page.locator("#files-overwrite"), target = page.locator("#files-target");
-  const file = name => ({name, mimeType: "application/octet-stream", buffer: Buffer.from(name)});
-  await target.selectOption("file-a");
+  const preview = page.locator("#files-upload-destination");
+  const advanced = page.locator("#files-protocol-group > summary");
+  await advanced.click();
   await page.getByRole("button", {name: "SCP", exact: true}).click();
   assert.equal(await page.locator("#files-protocol").inputValue(), "scp");
-  assert.match(await page.locator("#files-protocol-note").innerText(), /不校验/);
+  assert.match(await page.locator("#files-protocol-note").innerText(), /不.*校验/);
   await page.getByRole("button", {name: "SFTP", exact: true}).click();
+  await advanced.click();
   await input.setInputFiles(file("first.bin"));
-  await overwrite.check();
+  assert.equal(await destination.inputValue(), "/tmp");
+  assert.match(await preview.textContent(), /\/tmp\/first\.bin/);
+  await destination.fill("/incoming");
   await input.setInputFiles(file("second.bin"));
-  assert.equal(await overwrite.isChecked(), false);
-  assert.equal(await destination.inputValue(), "/tmp/second.bin");
-  await overwrite.check();
-  await destination.fill("/tmp/renamed.bin");
-  assert.equal(await overwrite.isChecked(), false);
-  await overwrite.check();
-  await target.selectOption("file-b");
-  assert.equal(await overwrite.isChecked(), false);
+  assert.match(await preview.textContent(), /\/incoming\/second\.bin/);
+  assert.equal(await page.locator("#files-browser-content").isVisible(), false);
 
-  let release;
-  const hold = new Promise(resolve => { release = resolve; });
-  await page.route("**/ui/api/files/list", async route => {
-    const result = await route.fetch();
-    await hold;
-    await route.fulfill({response: result});
-  });
-  const reading = page.waitForRequest(r => r.url().endsWith("/ui/api/files/list"));
-  await page.locator("#files-browse").click();
+  let release, responded;
+  const gate = new Promise(resolve => { release = resolve; });
+  const staleResponse = new Promise(resolve => { responded = resolve; });
+  const holdA = async route => {
+    if (route.request().postDataJSON().target !== "file-a") return route.continue();
+    try {
+      const result = await route.fetch();
+      await gate;
+      await route.fulfill({response: result});
+    } catch (error) {
+      if (!/Route is already handled/.test(error.message)) throw error;
+    } finally { responded(); }
+  };
+  await page.route("**/ui/api/files/list", holdA);
+  const reading = page.waitForRequest(req => req.url().endsWith("/ui/api/files/list") && req.postDataJSON().target === "file-a");
   try {
+    await browseTmp(page);
     await reading;
-    await input.setInputFiles(file("third.bin"));
-  } finally { release(); }
-  await page.locator("#files-table-wrap").waitFor();
-  assert.equal(await destination.inputValue(), "/tmp/third.bin");
-  await overwrite.check();
+    await closeTransfer(page);
+    await opener.and(page.locator(":focus")).waitFor();
+    await openTransfer(page, "file-b");
+    assert.equal(await input.inputValue(), "", "A draft must never appear for B");
+    assert.equal(await destination.inputValue(), "/tmp");
+    assert.equal(await page.locator("#files-browser-content").isVisible(), false);
+    await browseTmp(page);
+    const entries = page.locator("#files-entries");
+    await entries.getByText("b-private.txt", {exact: true}).waitFor();
+    release();
+    await staleResponse;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await entries.getByText("a-private.txt", {exact: true}).count(), 0);
+    assert.ok(await entries.getByText("b-private.txt", {exact: true}).isVisible());
+  } finally {
+    release();
+    await page.unroute("**/ui/api/files/list", holdA);
+  }
+
+  await input.setInputFiles(file("third.bin"));
   await page.locator("#files-dropzone").evaluate(zone => {
     const drop = new Event("drop", {bubbles: true, cancelable: true});
     Object.defineProperty(drop, "dataTransfer", {value: {items: [{webkitGetAsEntry: () => ({isDirectory: true})}]}});
     zone.dispatchEvent(drop);
   });
   assert.equal(await page.locator("#files-upload").isDisabled(), true);
-  assert.equal(await overwrite.isChecked(), false);
   assert.equal(await input.inputValue(), "");
-  await target.selectOption("file-a");
+  await closeTransfer(page);
 }
 
-async function checkLostReceipts(page, home) {
-  const starts = [], queries = [], files = [];
+async function checkCollision(page, base) {
+  const remote = path.join(base, "file-device", "tmp", "collision.bin");
+  await fs.writeFile(remote, "existing");
+  await openTransfer(page, "file-a");
+  const destination = page.locator("#files-destination");
+  assert.equal(await destination.inputValue(), "/incoming", "Switching devices preserves A's own draft");
+  await destination.fill("/tmp");
+  const original = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/ui/api/files/transfers"));
+  await page.locator("#files-input").setInputFiles(file("collision.bin", "replacement"));
+  await page.locator("#files-upload").click();
+  const first = (await original).postDataJSON();
+  assert.deepEqual([first.target, first.remote_path, first.overwrite], ["file-a", "/tmp/collision.bin", false]);
+  const conflict = page.locator("#files-upload-conflict");
+  await conflict.waitFor();
+  assert.equal(await fs.readFile(remote, "utf8"), "existing");
+  await conflict.getByRole("button", {name: "改名上传", exact: true}).click();
+  const name = page.locator("#files-upload-name");
+  assert.ok(await name.evaluate(input => input === document.activeElement));
+  await name.fill("collision-copy.bin");
+  await page.locator("#files-upload").click();
+  await page.locator("#files-active-receipt-status", {hasText: "传输完成"}).waitFor();
+  assert.equal(await fs.readFile(path.join(path.dirname(remote), "collision-copy.bin"), "utf8"), "replacement");
+  assert.equal(await fs.readFile(remote, "utf8"), "existing");
+
+  await page.locator("#files-input").setInputFiles(file("collision.bin", "replacement"));
+  await page.locator("#files-upload").click();
+  await conflict.waitFor();
+  const overwrite = conflict.getByRole("button", {name: "覆盖并上传", exact: true});
+  await overwrite.click();
+  const confirmation = page.locator("#action-dialog[open]");
+  await confirmation.waitFor();
+  await confirmation.locator("#action-cancel").click();
+  assert.equal(await fs.readFile(remote, "utf8"), "existing");
+
+  const replacement = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/ui/api/files/transfers"));
+  await overwrite.click();
+  await confirmation.locator("#action-confirm").click();
+  const second = (await replacement).postDataJSON();
+  assert.deepEqual([second.target, second.remote_path, second.overwrite], ["file-a", "/tmp/collision.bin", true]);
+  assert.notEqual(second.request_id, first.request_id, "The confirmed overwrite is a new intent");
+  await page.locator("#files-active-receipt-status", {hasText: "传输完成"}).waitFor();
+  assert.equal(await fs.readFile(remote, "utf8"), "replacement");
+  await closeTransfer(page);
+}
+
+async function checkDownload(page) {
+  await openTransfer(page, "file-a");
+  await page.locator('[data-files-direction="download"]').click();
+  await page.locator("#files-download-panel").waitFor();
+  await browseTmp(page);
+  await page.getByRole("button", {name: "下载 /tmp/a-private.txt", exact: true}).click();
+  assert.equal(await page.locator("#action-dialog").evaluate(dialog => dialog.open), false);
+  const save = page.locator("#files-active-receipt-save");
+  await save.waitFor();
+  assert.match(await page.locator("#files-active-receipt-status").innerText(), /可保存到电脑/);
+  const [download] = await Promise.all([page.waitForEvent("download"), save.click()]);
+  assert.equal(download.suggestedFilename(), "a-private.txt");
+  assert.equal(await fs.readFile(await download.path(), "utf8"), "A only");
+  await closeTransfer(page);
+}
+
+async function showActivity(page, view, query) {
+  await navigate(page, view);
+  const action = page.locator(view === "tasks" ? "#task-activities" : "#open-device-activities");
+  await action.click();
+  await page.locator("#activity-kind").selectOption("transfer");
+  await page.locator("#activity-query").fill(query);
+}
+
+async function checkLostReceipts(page, base) {
+  const starts = [], queries = [];
+  let signalAccepted, dropOriginal;
+  const originalAccepted = new Promise(resolve => { signalAccepted = resolve; });
+  const holdOriginal = new Promise(resolve => { dropOriginal = resolve; });
   await page.route("**/ui/api/files/transfers", async route => {
     if (route.request().method() !== "POST") return route.continue();
     const body = route.request().postDataJSON();
-    const response = await route.fetch();
-    const accepted = await response.json();
+    const accepted = await (await route.fetch()).json();
     starts.push({body, operation: accepted.result?.operation_id});
+    if (body.remote_path === "/tmp/original.bin") {
+      signalAccepted();
+      await holdOriginal;
+    }
     await route.abort("failed");
   });
   page.on("request", req => {
     const url = new URL(req.url());
     if (url.pathname.startsWith("/ui/api/files/requests/")) queries.push(url.pathname.split("/").pop());
   });
-  const file = name => ({name, mimeType: "application/octet-stream", buffer: Buffer.from(name)});
-  const input = page.locator("#files-input"), overwrite = page.locator("#files-overwrite");
+  const opener = await openTransfer(page, "file-a");
+  await page.locator('[data-files-direction="upload"]').click();
+  const input = page.locator("#files-input");
   for (const name of ["original.bin", "next.bin"]) {
+    const submitted = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/ui/api/files/transfers"));
     await input.setInputFiles(file(name));
-    await overwrite.check();
     await page.locator("#files-upload").click();
-    await page.locator("#action-dialog[open] #action-confirm").click();
+    await submitted;
+    if (name === "original.bin") {
+      // The real manager has started the transfer, but the browser has yet to receive its response.
+      try {
+        await originalAccepted;
+        await closeTransfer(page);
+        await opener.and(page.locator(":focus")).waitFor();
+      } finally { dropOriginal(); }
+      await openTransfer(page, "file-b");
+      assert.equal(await page.locator("#files-pending").isVisible(), false);
+      assert.equal(await receipt(page, starts[0].operation).isVisible(), false);
+      await closeTransfer(page);
+      await openTransfer(page, "file-a");
+    }
     await page.locator("#files-query:not(:disabled)").waitFor();
     const {body, operation} = starts.at(-1);
     assert.ok(operation);
-    assert.deepEqual([body.target, body.remote_path, body.overwrite], ["file-a", "/tmp/" + name, true]);
+    assert.deepEqual([body.target, body.remote_path, body.overwrite], ["file-a", "/tmp/" + name, false]);
     if (name === "next.bin") {
-      // Same filename is not enough to identify a draft: replace the File object.
-      await input.setInputFiles({...file(name), buffer: Buffer.from("a new draft")});
+      // Reconciliation of the original request cannot remove a newer draft.
+      await input.setInputFiles(file(name, "a new draft"));
     }
     await page.locator("#files-query").click();
     await page.locator("#files-pending").waitFor({state: "hidden"});
-    assert.equal(queries.at(-1), body.request_id);
-    await page.waitForFunction(id => document.querySelector(
-      '#files-history [data-transfer-id="' + id + '"] .badge')?.textContent === "传输完成", operation);
-    const bytes = await fs.readFile(path.join(path.dirname(home), "file-device", "tmp", name));
-    assert.equal(bytes.toString(), name);
-    assert.equal(await overwrite.isChecked(), false);
-    if (name === "original.bin") {
-      assert.equal(await input.inputValue(), "");
-      assert.equal(await page.locator("#files-upload").isDisabled(), true);
-    } else {
-      assert.equal(await page.locator("#files-upload").isEnabled(), true);
+    await receipt(page, operation).getByText("传输完成", {exact: true}).waitFor();
+    assert.ok(queries.includes(body.request_id));
+    assert.equal(await fs.readFile(path.join(base, "file-device", "tmp", name), "utf8"), name);
+    if (name === "next.bin") {
+      assert.ok(await page.locator("#files-upload").isEnabled());
       assert.match(await page.locator("#files-selected").textContent(), /next\.bin/);
     }
-    files.push(operation);
   }
   assert.equal(starts.length, 2);
-  assert.equal(new Set(files).size, 2);
-  assert.equal(queries.length, 2);
+  assert.notEqual(starts[0].operation, starts[1].operation);
+  await page.locator("#files-clear").click();
+  await closeTransfer(page);
 
-  // The receiver's original upload remains discoverable while the next draft is unsent.
   const original = starts[0];
-  await page.locator('[data-view="tasks"]').click();
-  assert.equal(await page.locator("#action-dialog").evaluate(dialog => dialog.open), false);
-  await page.getByRole("button", {name:"查找全部操作", exact:true}).click();
-  await page.locator("#activity-kind").selectOption("transfer");
-  await page.locator("#activity-query").fill(original.body.request_id);
-  const activity = page.locator(`#activity-list [data-activity-id="${original.operation}"]`);
-  await activity.getByRole("button", {name:"查看传输详情", exact:true}).click();
-  const detail = page.locator(`#files-history [data-transfer-id="${original.operation}"] details[open] pre`);
-  await detail.waitFor();
-  assert.equal(await page.locator("#files-history-search").inputValue(), original.operation);
-  const record = JSON.parse(await detail.innerText());
-  assert.equal(record.operation_id || record.id, original.operation);
-  assert.equal(record.remote_path, "/tmp/original.bin");
-  assert.equal(await fs.readFile(path.join(path.dirname(home), "file-device", "tmp", "next.bin"), "utf8"), "next.bin");
+  for (const view of ["devices", "tasks"]) {
+    await showActivity(page, view, view === "devices" ? "original.bin" : original.body.request_id);
+    const link = recordButton(page, original.operation);
+    await link.click();
+    await receipt(page, original.operation).waitFor();
+    assert.equal(await page.locator('[data-page="' + view + '"]').isVisible(), true);
+    assert.match(await page.locator("#files-device-name").innerText(), /file-a/);
+    assert.match(await page.locator("#files-active-receipt-path").innerText(), /\/tmp\/original\.bin/);
+    assert.equal(await page.locator("#files-workspace").isVisible(), false, "Record mode should not expose another transfer form");
+    await closeTransfer(page);
+    await link.and(page.locator(":focus")).waitFor();
+  }
   await checkDispatchTransition(page, original);
-  assert.equal(starts.length, 2);
-}
-
-async function checkDownload(page, home) {
-  const expected = "loopback file download";
-  const filename = "loopback.txt";
-  await fs.writeFile(path.join(path.dirname(home), "file-device", "tmp", filename), expected);
-  await page.locator("#files-browse").click();
-  await page.getByRole("button", {name:"下载 /tmp/" + filename}).click();
-  assert.equal(await page.locator("#action-dialog").evaluate(dialog => dialog.open), false);
-  const save = page.locator("#files-active-receipt-save");
-  await save.waitFor();
-  assert.match(await page.locator("#files-active-receipt-status").innerText(), /可保存到电脑/);
-  const [download] = await Promise.all([page.waitForEvent("download"), save.click()]);
-  assert.equal(download.suggestedFilename(), filename);
-  assert.equal(await fs.readFile(await download.path(), "utf8"), expected);
+  assert.equal(starts.length, 2, "Opening and observing records cannot resubmit uploads");
 }
 
 async function checkDispatchTransition(page, original) {
   const requestId = original.body.request_id, operationId = original.operation;
   const pendingId = "console-file-request-" + createHash("sha256").update(requestId).digest("hex");
-  // Deliver snapshots from just before dispatch. The final history, record IDs
-  // and device file come from the real upload, with no second transfer request.
   await page.route("**/ui/api/activities?**", async route => {
     if (new URL(route.request().url()).searchParams.get("query") !== requestId) return route.continue();
     const response = await route.fetch(), body = await response.json();
@@ -152,32 +283,32 @@ async function checkDispatchTransition(page, original) {
     Object.assign(item, {id: pendingId, record_kind: "console_file_request", state: "pending", status_group: "active"});
     await route.fulfill({response, json: body});
   });
-  let pendingHistory = false;
-  await page.route("**/ui/api/files/transfers?**", async route => {
-    if (!pendingHistory || new URL(route.request().url()).searchParams.get("query") !== requestId) return route.continue();
+  let stale = true;
+  await page.route("**/ui/api/files/requests/" + requestId, async route => {
     const response = await route.fetch(), body = await response.json();
-    const item = body.result.transfers.find(record => record.operation_id === operationId);
-    Object.assign(item, {id: pendingId, state: "pending", operation_id: null});
+    if (stale) Object.assign(body.result, {id: pendingId, state: "pending", operation_id: null});
     await route.fulfill({response, json: body});
   });
-  const detail = id => page.locator(`#files-history [data-transfer-id="${id}"] details[open]`);
-  for (const stillPending of [false, true]) {
-    pendingHistory = stillPending;
-    await page.locator('[data-view="tasks"]').click();
-    await page.getByRole("button", {name:"查找全部操作", exact:true}).click();
-    await page.locator("#activity-query").fill(requestId);
-    await page.locator(`#activity-list [data-activity-id="${pendingId}"]`)
-      .getByRole("button", {name:"查看传输详情", exact:true}).click();
-    if (stillPending) {
-      await detail(pendingId).waitFor();
-      pendingHistory = false;
-      await page.locator("#files-refresh").click();
-    }
-    await detail(operationId).waitFor();
-    assert.equal(await page.locator("#files-history-search").inputValue(), requestId);
-    const result = JSON.parse(await detail(operationId).locator("pre").innerText());
-    assert.deepEqual([result.request_id, result.operation_id, result.state], [requestId, operationId, "succeeded"]);
+  await showActivity(page, "tasks", requestId);
+  await recordButton(page, pendingId).click();
+  await receipt(page, pendingId).waitFor();
+  stale = false;
+  await receipt(page, operationId).getByText("传输完成", {exact: true}).waitFor();
+  await closeTransfer(page);
+}
+
+async function checkSmallViewport(page) {
+  await page.setViewportSize({width: 320, height: 680});
+  const opener = await openTransfer(page, "file-b");
+  const dialog = page.locator("#files-dialog");
+  for (const control of [dialog, page.locator("#files-close"), page.locator("#files-destination")]) {
+    const box = await control.boundingBox();
+    assert.ok(box && box.x >= 0 && box.x + box.width <= 321, "The transfer drawer and controls fit a 320 px screen");
   }
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({state: "hidden"});
+  await opener.and(page.locator(":focus")).waitFor();
 }
 
 async function main() {
@@ -186,7 +317,7 @@ async function main() {
   const browser = await chromium.launch({executablePath: process.env.RMG_CHROME_PATH});
   let failure;
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({viewport: {width: 1440, height: 900}});
     page.setDefaultTimeout(15000);
     await page.context().route("**/*", route => new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort());
     await page.goto(url.toString());
@@ -194,11 +325,20 @@ async function main() {
     const admin = await page.evaluate(() => window.rmgDashboard.api("admin"));
     assert.equal(path.resolve(admin.paths.home), path.resolve(process.env.RMG_SMOKE_HOME));
     failure = observeFailure(page, "file-intents");
-    await page.locator('[data-view="files"]').click();
-    await checkDraft(page);
-    await checkDownload(page, admin.paths.home);
-    await checkLostReceipts(page, admin.paths.home);
-    console.log("Chromium passed: confirmed overwrite, one-click SFTP download and verified browser save, independent recovery of lost upload receipts, and original record lookup without resubmission");
+    assert.equal(await page.locator('[data-view="files"]').count(), 0);
+    const base = path.dirname(admin.paths.home);
+    await checkDraftAndDeviceIsolation(page, base);
+    await checkCollision(page, base);
+    await checkDownload(page);
+    await checkLostReceipts(page, base);
+    await checkSmallViewport(page);
+    const legacy = new URL(url);
+    legacy.searchParams.set("view", "files");
+    await page.goto(legacy.href);
+    await page.locator('[data-page="tasks"]').waitFor();
+    await page.locator("#device-activities").waitFor();
+    assert.equal(await page.locator("#activity-kind").inputValue(), "transfer");
+    console.log("Chromium passed: device-scoped drawers, isolated drafts and directories, real SFTP collision and download, lost-receipt recovery, device and task record links, 320px layout");
   } catch (error) {
     await failure?.();
     throw error;

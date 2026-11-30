@@ -157,10 +157,10 @@ async function testSettingsConflict(page) {
 async function testHistoryAndFocus(page) {
   // Simulate an update to the opened receipt between successive real history responses.
   let generation = 0;
-  await page.route("**/ui/api/files/transfers**", async route => {
+  await page.route("**/ui/api/activities?**", async route => {
     const response = await route.fetch(), body = await response.json();
-    const row = body.result.transfers.find(item => item.id === "history-file-000");
-    if (row) row.updated_at = ++generation;
+    const row = body.result.items.find(item => item.id === "history-file-000");
+    if (row) row.label = "传输记录 " + ++generation;
     await route.fulfill({response, json: body});
   });
   for (const width of [1440, 390]) {
@@ -182,20 +182,32 @@ async function testHistoryAndFocus(page) {
       assert.equal(await page.locator("#task-search").inputValue(), "HISTORY-TASK-000");
       assert.ok(await page.locator('#tasks [aria-pressed="true"]').evaluate(button => button === document.activeElement));
     }
-    await navigate(page, "files");
-    const search = page.locator("#files-history-search");
-    await search.fill("");
-    await page.locator("#files-history-next").waitFor();
-    assert.equal(await page.locator('[data-transfer-id="history-file-000"]').count(), 0);
-    await search.fill("history-file-000");
-    const details = page.locator('[data-transfer-id="history-file-000"] details');
+    await navigate(page, "devices");
+    await page.locator("#open-device-activities").click();
+    await page.locator("#activity-target").selectOption("");
+    await page.locator("#activity-kind").selectOption("transfer");
+    await page.locator("#activity-next:enabled").waitFor();
+    const record = page.locator('#activity-list [data-activity-id="history-file-000"]');
+    assert.equal(await record.count(), 0);
+    await page.locator("#activity-query").fill("history-file-000");
+    const details = record.locator("details");
     await details.locator("summary").click();
     for (let i = 0; i < 3; i++) {
-      const previous = await details.locator("pre").textContent();
-      await page.locator("#files-refresh").evaluate(b => b.click());
-      await page.waitForFunction(old => document.querySelector('[data-transfer-id="history-file-000"] pre')?.textContent !== old, previous);
+      const previous = await record.locator("strong").textContent();
+      await page.locator("#activity-refresh").evaluate(button => button.click());
+      await page.waitForFunction(old => {
+        const title = document.querySelector('[data-activity-id="history-file-000"] strong');
+        return title && title.textContent !== old;
+      }, previous);
       assert.ok(await details.evaluate(d => d.open && d.querySelector("summary") === document.activeElement));
     }
+    const openRecord = record.getByRole("button", {name: "查看传输详情"});
+    await openRecord.click();
+    await page.locator('#files-dialog[open] #files-active-receipt[data-transfer-id="history-file-000"]').waitFor();
+    assert.equal(await page.locator('[data-page="devices"]').isVisible(), true);
+    await page.keyboard.press("Escape");
+    await page.locator("#files-dialog").waitFor({state: "hidden"});
+    await openRecord.and(page.locator(":focus")).waitFor();
     await navigate(page, "testing");
     const testBack = page.locator('[data-work-back="test-workspace"]');
     if (await testBack.isVisible()) await testBack.click();

@@ -15,8 +15,7 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
   const identity = node("span", item.name, "device-row-name");
   const protocol = (item.config.protocol || "ssh").toUpperCase();
   const endpoint = window.rmgDeviceEndpoint(item.config);
-  const fileAvailable = (protocol === "SSH" && !item.config.login_flow && !item.config.login_steps?.length || item.config.transfer)
-    && (!item.config.allowed_actions || item.config.allowed_actions.includes("transfer"));
+  const fileAllowed = !item.config.allowed_actions || item.config.allowed_actions.includes("transfer");
   const key = encodeURIComponent(item.name);
   const listEndpoint = node("span", null, "device-endpoint");
   listEndpoint.id = "device-row-endpoint-" + key;
@@ -54,10 +53,10 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
   const main = button("测试连接", () => {
     if (action === "recover") return recoverLogin(lastLogin);
     if (action === "repair") return repair(lastReport);
-    if (action === "file") return files();
+    if (action === "file") return files(main);
     return action === "terminal" ? terminal() : test();
   }, "device-primary");
-  const secondary = button("传文件", () => action === "file" ? test() : files(), "quiet");
+  const secondary = button("传文件", () => action === "file" ? test() : files(secondary), "quiet");
   actions.append(main, secondary);
   const loginResult = node("div", null, "device-login-result");
   loginResult.setAttribute("role", "status");
@@ -168,8 +167,15 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     setText(main, action === "file" ? "传文件" : action === "repair" ? (verifiedRoute ? "核对 SSH 指纹" : "处理异常") : action === "recover" ? login.actionLabel :
       action === "terminal" ? terminalLabel() : testing ? "正在连接…" : checkTrust ? "重新测试连接" : "测试连接");
     if (!main.getAttribute("aria-busy")) main.disabled = Boolean(testing && action === "test");
-    secondary.hidden = action !== "file" && !fileAvailable;
+    secondary.hidden = action !== "file" && !fileAllowed;
     setText(secondary, action === "file" ? testing ? "正在连接…" : "测试连接" : "传文件");
+    if (action === "file") {
+      main.setAttribute("aria-haspopup", "dialog");
+      secondary.removeAttribute("aria-haspopup");
+    } else {
+      main.removeAttribute("aria-haspopup");
+      if (fileAllowed) secondary.setAttribute("aria-haspopup", "dialog");
+    }
     if (!secondary.getAttribute("aria-busy")) secondary.disabled = Boolean(testing && action === "file");
     syncActions();
     if (selected) detailActions?.observe(observed);
