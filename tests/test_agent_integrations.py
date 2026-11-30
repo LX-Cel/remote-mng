@@ -81,7 +81,7 @@ def test_different_managers_and_locally_changed_files_are_protected(agent_paths,
         assert file.read_bytes() == b"local instructions"
 
 
-def test_verified_legacy_claude_profile_is_adopted_with_its_manager(agent_paths, tmp_path):
+def test_verified_legacy_claude_profile_is_adopted_with_its_manager(agent_paths, tmp_path, monkeypatch):
     root = tmp_path / "standalone install"
     root.mkdir()
     home, claude_dir = agent_paths["home"], agent_paths["claude_dir"]
@@ -105,6 +105,10 @@ def test_verified_legacy_claude_profile_is_adopted_with_its_manager(agent_paths,
     claude_cli = legacy_cli if os.name == "nt" else cli
     result = skill_install.install_skill(claude_dir, binding=claude_cli)
     assert result["agent"] == {"host": "claude-code", "home": str(home)}
+    monkeypatch.setenv("RMG_HOME", str(tmp_path / "environment manager"))
+    assert agents.instructions(install_dir=root)["command"] == [*cli, "--home", str(tmp_path / "environment manager")]
+    assert agents.instructions(home, install_dir=root)["command"] == [*cli, "--home", str(home)]
+    monkeypatch.delenv("RMG_HOME")
     assert agents.instructions(install_dir=root)["command"] == [*cli, "--home", str(home)]
     (root / STABLE_SHELL_LAUNCHER).write_bytes(b"local modification")
     with pytest.raises(RemoteError) as changed:
