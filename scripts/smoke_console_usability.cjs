@@ -112,6 +112,91 @@ async function navigate(view) {
   await page.locator(`[data-page="${view}"]`).waitFor({state: "visible"});
 }
 
+async function assertAgentIntegrations(ui, expectedHome) {
+  const hosts = [
+    {id: "claude-code", state: "needs_attention", manageable: false, reason: "another_binding", bound_home: expectedHome + "-other"},
+    {id: "codex", state: "not_connected", manageable: true},
+  ];
+  const guide = "Use remote-mng to list devices.";
+  const mcp = JSON.stringify({mcpServers: {"remote-mng": {command: "rmg", args: ["mcp"]}}});
+  const changed = [];
+  let dropReply = false;
+  const match = /^.+\/ui\/api\/agent-integrations(?:\/.*)?$/;
+  const mock = async route => {
+    const request = route.request();
+    if (request.method() === "POST") {
+      const action = new URL(request.url()).pathname.split("/").at(-1);
+      const data = request.postDataJSON();
+      assert.deepEqual(data, {host: "codex"});
+      check(["connect", "disconnect"].includes(action), "Unexpected Agent mutation");
+      changed.push(action);
+      hosts[1].state = action === "connect" ? "configured" : "not_connected";
+      hosts[1].version = action === "connect" ? "0.26.10" : null;
+      if (dropReply) { await route.abort("failed"); return; }
+    }
+    await route.fulfill({json: {ok: true, result: {
+      home: expectedHome, environment: "WSL", agents: hosts, instructions: guide, mcp_config: mcp,
+    }}});
+  };
+  await page.route(match, mock);
+  try {
+    const link = new URL(ui);
+    link.searchParams.set("view", "settings");
+    link.searchParams.set("section", "agent-integrations");
+    await page.goto(link.href);
+    const panel = page.locator("#agent-integrations");
+    await panel.getByText("WSL", {exact: true}).waitFor();
+    check(await panel.locator("#agent-integrations-title").evaluate(el => document.activeElement === el), "Agent deep link did not focus the panel heading");
+    check(await panel.locator("#agent-integrations-home").textContent() === expectedHome, "Agent settings did not identify the selected manager");
+    const claude = panel.locator('[data-agent-host="claude-code"]');
+    await claude.getByText(/已绑定其他管理器/).waitFor();
+    assert.equal(await claude.getByRole("button").count(), 0);
+    assert.deepEqual(changed, []);
+    const codex = panel.locator('[data-agent-host="codex"]');
+    await codex.getByRole("button", {name: "接入 Codex", exact: true}).click();
+    await codex.getByText(/已配置 · 待客户端验证/).waitFor();
+    await panel.getByText(/新开 Agent 会话/).waitFor();
+    await codex.getByRole("button", {name: "修复 Codex 接入", exact: true}).click();
+    await page.waitForFunction(() => !document.querySelector('[data-agent-host="codex"] [data-agent-action="connect"]').disabled);
+    assert.deepEqual(changed, ["connect", "connect"]);
+    const detach = codex.getByRole("button", {name: "取消 Codex 接入", exact: true});
+    await detach.click();
+    await page.getByRole("dialog", {name: "取消 Codex 接入？"}).getByText(/将移除由 remote-mng 管理的接入文件/).waitFor();
+    await page.getByRole("button", {name: "保留接入", exact: true}).click();
+    assert.deepEqual(changed, ["connect", "connect"]);
+    await detach.click();
+    await page.getByRole("dialog", {name: "取消 Codex 接入？"}).getByRole("button", {name: "取消接入", exact: true}).click();
+    await codex.getByText("未接入", {exact: true}).waitFor();
+    assert.deepEqual(changed, ["connect", "connect", "disconnect"]);
+
+    dropReply = true;
+    await codex.getByRole("button", {name: "接入 Codex", exact: true}).click();
+    await panel.getByRole("alert").filter({hasText: "未能确认接入变更结果"}).waitFor();
+    check(await codex.getByRole("button", {name: "接入 Codex", exact: true}).isDisabled(), "An unconfirmed action can be replayed before read-back");
+    await panel.getByRole("button", {name: "刷新状态", exact: true}).click();
+    await codex.getByText(/已配置 · 待客户端验证/).waitFor();
+    assert.deepEqual(changed, ["connect", "connect", "disconnect", "connect"]);
+
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+      configurable: true, value: {writeText: async () => { throw Error("Clipboard unavailable"); }},
+    }));
+    const viewport = page.viewportSize();
+    await page.setViewportSize({width: 320, height: 900});
+    await panel.locator("#agent-integrations-other summary").click();
+    await panel.locator("#agent-copy-guide").click();
+    const text = panel.locator("#agent-copy-text");
+    await text.waitFor();
+    assert.equal(await text.inputValue(), guide);
+    await panel.locator("#agent-copy-mcp").click();
+    assert.equal(await text.inputValue(), mcp);
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "Agent settings overflow the mobile viewport");
+    await page.setViewportSize(viewport);
+    await navigate("overview");
+  } finally {
+    await page.unroute(match, mock);
+  }
+}
+
 async function assertStableHeaders() {
   const views = ["overview", "devices", "tasks", "testing", "sessions", "operations", "settings"];
   const viewports = [{width: 2300, height: 1319}, {width: 1920, height: 1080},
@@ -291,6 +376,7 @@ async function main() {
       /^\/ui\/api\/targets\//.test(url.pathname) ||
       /^\/ui\/api\/sessions\//.test(url.pathname) ||
       /^\/ui\/api\/profiles\//.test(url.pathname) ||
+      /^\/ui\/api\/agent-integrations\//.test(url.pathname) ||
       /^\/ui\/api\/admin\/(hostkey\.|template\.run)/.test(url.pathname) ||
       /^\/ui\/api\/update\//.test(url.pathname)
     );
@@ -320,6 +406,9 @@ async function main() {
     check(!failures.length && !blocked.length, "The header check reported a browser or network error");
     return;
   }
+  stage = "Agent connection settings";
+  await assertAgentIntegrations(ui, expectedHome);
+  completed.push("Agent settings deep link, reviewed mutations, and copy fallback");
   stage = "empty state";
   await navigate("devices");
   await page.locator("#device-list-empty").waitFor({state: "visible"});

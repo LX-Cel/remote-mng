@@ -4,9 +4,9 @@ remote-mng 随工具一起分发个人 Skill。开发者向 Claude Code 终端�
 
 ## 安装与更新
 
-推荐从 [README 的 Windows 或 Linux/WSL 入口](../README.md#一次安装之后用自然语言)下载完整离线安装器：Windows 双击 EXE，Linux/WSL 运行 RUN，程序与 Skill 一起安装并启动管理器。离线更新带入并运行新版安装包；日常也可告诉 Claude“更新 remote-mng”，由它按安装方式引导。
+从 [README](../README.md#一次安装之后用自然语言)下载离线安装器。Windows 双击 EXE，Linux/WSL 运行 RUN。安装完成后运行 `rmg ui --agents`，在「设置 → 接入 Agent」连接 Claude Code。原来的受管接入随安装保留。离线更新时运行新版安装包。
 
-**[0.6.0 预发布版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.6.0)** 的完整安装器不依赖联网下载，也不要求预装 Python、uv 或 GitHub CLI。可选在线脚本与旧版维护见 [高级安装指南](distribution.md)。
+完整离线安装器不依赖联网下载，也不要求预装 Python、uv 或 GitHub CLI。可选在线脚本与旧版维护见 [高级安装指南](distribution.md)。
 
 Windows 原生、WSL 和 Linux 各自安装，工具路径、认证环境和状态目录不混用。Windows 原生 Claude Code 需要 Git Bash。部分 Windows 宿主限制独立后台进程，安装和更新会据实际结果给出阻碍；不能通过已预启动管理器推断后续更新也一定成功，不能借计划任务或其他宿主绕过限制。
 

@@ -1,18 +1,18 @@
 # 安装更新与恢复
 
-本页只处理 remote-mng 自身的本地更新。用户要求“更新 remote-mng”“检查新版”“更新失败了”时，从这里开始，不需要远端目标。所有命令仍通过 `<SKILL_BASE_DIR>/scripts/rmg.sh` 调用；示例占位符替换为实际值。
+本页只处理 remote-mng 自身的本地更新。用户要求“更新 remote-mng”“检查新版”“更新失败了”时，从这里开始，不需要远端目标。以下 `rmg` 表示 SKILL.md 指定的 CLI 入口。示例占位符替换为实际值。
 
 ## 先区分离线与在线安装
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" update status --json
+rmg update status --json
 ```
 
 `status` 读取 `delivery`、实际安装类型、程序/管理器/Skill 状态和更新历史，不把“没有独立安装目录”解释为“没有安装工具”。
 
 当 `delivery: offline` 时，当前安装使用离线包维护。告诉用户当前实际版本，并说明需要将适合本机系统的新版离线安装包带入当前环境运行；不要联网检查 GitHub，不要主动改成在线或复用历史联网计划。`update check` 或普通 `update` 返回 `blocked` 并包含 `offline_update_required` 阻碍，是离线指引，不代表已查到新版、已是最新版或更新成功。
 
-用户提供了获准的本地安装包路径并要求更新时，核对来源和本机平台后运行该文件，安装器自动收尾当前管理器的活动会话。Windows 使用 `...-setup.exe`，Linux/WSL 使用已有执行权限的 `...-setup.run`；安装包自带程序、运行依赖、Skill 和 helper，不要补下载资源或手工传入 ZIP/SHA。需要结构化结果可加 `--json`。保留原更新 ID 并核对终态，完成后重新检查程序、管理器和 Skill；用户需新开 Claude Code 会话加载新 Skill。重新运行旧包不会获取新版。
+用户提供了获准的本地安装包路径并要求更新时，核对来源和本机平台后运行该文件，安装器自动收尾当前管理器的活动会话。Windows 使用 `...-setup.exe`，Linux/WSL 使用已有执行权限的 `...-setup.run`；安装包自带程序、运行依赖、Skill 和 helper，不要补下载资源或手工传入 ZIP/SHA。需要结构化结果可加 `--json`。保留原更新 ID 并核对终态，完成后重新检查程序、管理器和 Skill；若 Skill 有更新，新开 Agent 会话即可加载。重新运行旧包不会获取新版。
 
 离线包只支持新装和受管独立安装的安全更新，暂不支持旧 uv/Python 环境的离线迁移。遇到相应阻碍时保留原环境和绑定，报告原因，不调用 uv 联网、不卸载重装，也不删除 Skill 或安装清单来伪装成新装。区分已经发布的安装包与仅在本地生成的候选制品；以实际版本和可访问的发行记录为准，未发布的候选版本不能声称已有下载。
 
@@ -21,7 +21,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" update status --json
 只有实际安装为在线方式，或用户明确选择在线安装时，才使用下面流程：
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" update check --json
+rmg update check --json
 ```
 
 `check` 查询发布信息并固定目标版本、平台包与摘要，不安装、不重启管理器。公开仓库通过 HTTPS 访问，无需安装或登录 GitHub CLI；已认证的 `gh` 只作为私有发行源的后备，不要为公开仓库新增认证步骤。认证失败时报告建议，不索要令牌、不把凭据写进命令。
@@ -35,8 +35,8 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" update check --json
 用户要求检查时，报告实际版本、候选版本和检查结果。用户要求升级时，使用返回的 `plan_id` 继续。发起更新已授权工具结束当前管理器的全部活动会话，覆盖其他 Agent 和浏览器终端。安装器准备好候选版本后自动停止调度、有界退出前台、关闭连接、切换并验证。沿用工具返回的更新编号查询，Skill 完整性和协议兼容性按真实检查结果处理。
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" update --plan-id PLAN_ID --json
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" update status --id UPDATE_ID --json
+rmg update --plan-id PLAN_ID --json
+rmg update status --id UPDATE_ID --json
 ```
 
 用户没有指定版本时，也可直接 `update --json`，由工具按保存的通道查找并固定可用版本。指定版本用 `update check --tag vX.Y.Z --json`，不要自行拼下载地址、选择通配资产或忽略摘要。非默认仓库须来自用户明确选择或安装记录，不能从终端输出推断。
@@ -64,9 +64,9 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" update status --id UPDATE_ID --json
 用户要求修复本次更新，或继续完成已授权更新的失败恢复时，使用历史中的原更新 ID：
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" update status --id FAILED_UPDATE_ID --json
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" update recover --id FAILED_UPDATE_ID --wait --wait-timeout 30 --json
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" update status --id RETURNED_UPDATE_ID --json
+rmg update status --id FAILED_UPDATE_ID --json
+rmg update recover --id FAILED_UPDATE_ID --wait --wait-timeout 30 --json
+rmg update status --id RETURNED_UPDATE_ID --json
 ```
 
 保存恢复响应返回的 `id`，持续查询该记录，不假定它与原失败 ID 相同。`recover` 使用已有缓存和旧版程序/旧 wheel 恢复该次更新之前的本地安装及管理器，不查新、不联网下载、不重提部署或测试任务。缺少缓存、缓存已变动或恢复兼容性不明时，报告阻碍；不要补下载、删除更新 gate、手改指针或数据库绕过检查。
@@ -76,14 +76,14 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" update status --id RETURNED_UPDATE_ID --j
 ## 回退与组件边界
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" update rollback --json
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" update rollback --to-version X.Y.Z --json
+rmg update rollback --json
+rmg update rollback --to-version X.Y.Z --json
 ```
 
 回退同样保存更新 ID 并查询结果，只使用仍保留且验证兼容的版本。程序回退不等于数据库恢复；未知数据库或协议变化必须按工具报告处理，不能删除数据库或手改版本指针。
 
 回到不含 `update` 命令的旧版（例如 0.3.0）后，通过保留的独立更新器或安装入口维护；不要假定旧 CLI 仍能执行更新命令，也不要删除恢复所需缓存。
 
-更新会处理本地管理器和托管 Skill。新开 Claude Code 会话以加载新版 Skill。远端 helper 不会随着本地升级自动替换；只有任务需要且目标已有授权时，按 helper 的兼容检查及 [持久作业](jobs.md) 说明更新选定目标。普通交互终端不能重接；持久 job 保留原 ID，更新后按 ID 查询，不能重新执行部署或测试。
+更新会处理本地管理器。可在「设置 → 接入 Agent」查看已连接 Skill 是否需要刷新，再新开 Agent 会话加载新版 Skill。远端 helper 不会随着本地升级自动替换；只有任务需要且目标已有授权时，按 helper 的兼容检查及 [持久作业](jobs.md) 说明更新选定目标。普通交互终端不能重接；持久 job 保留原 ID，更新后按 ID 查询，不能重新执行部署或测试。
 
 个人约定保存到 `skill status` 返回的 `user_extension.path`，更新不会改写它。托管 Skill 已有改动时，报告冲突并保留原文件；不要删除完整性清单或强制覆盖。

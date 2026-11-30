@@ -30,7 +30,7 @@ async def repair(home, root, claude, candidate, manifest, source, update_id, *, 
         health = await dist._health(stage, manifest)
         plan = {"id": update_id, "action": "update", "state": "ready", "created_at": time.time(),
                            "current_version": version, "target_version": version,
-                           "home": str(home), "install_dir": str(root), "claude_dir": str(claude),
+                           "home": str(home), "install_dir": str(root), "claude_dir": str(claude) if claude is not None else None,
                            "installation": updates._installation(root)}
         record = updates.foreground_record(update_id, plan, repair=True, offline=offline, repair_backup=str(backup))
         updates._progress(home, record, "preparing")
@@ -39,11 +39,7 @@ async def repair(home, root, claude, candidate, manifest, source, update_id, *, 
         restart = bool(status.get("running") or status.get("unreachable") or not no_start)
         if restart:
             await updates._preflight_process(home, record, [str(stage / manifest["executable"])], version)
-        skill_root, skills, skill_dir = skill_install._paths(claude)
-        prior_skill, prior_manifest = skill_install._inspect(skill_root, skills, skill_dir)
-        if prior_skill["installed"]:
-            skill_install._require_owned(prior_skill)
-        saved_skill = skill_install._snapshot(skill_dir, prior_manifest) if prior_manifest else None
+        legacy = dist._snapshot_legacy_skill(claude, binding=[str(root / dist.STABLE_SHELL_LAUNCHER)])
         candidate_skill = None
         replaced, quiesced, clear_gate = False, False, False
         snapshot = None
@@ -68,7 +64,8 @@ async def repair(home, root, claude, candidate, manifest, source, update_id, *, 
                     replaced = True
                     prepared = dist._save_prepared(root, final, manifest, health, source)
                     await dist._activate_prepared_locked(root, prepared, home, claude)
-                    candidate_skill = skill_install._inspect(skill_root, skills, skill_dir)[1]
+                    if legacy is not None:
+                        candidate_skill = skill_install._inspect(*legacy[:3])[1]
                     updates._progress(home, record, "verifying")
                     if restart:
                         await updates._start_daemon(home, root, record, version)
@@ -89,15 +86,12 @@ async def repair(home, root, claude, candidate, manifest, source, update_id, *, 
                                     dist._safe_path(failed)
                                     final.rename(failed)
                                 backup.rename(final)
-                            with skill_install._prepare_lock(skills):
-                                current, current_manifest = skill_install._inspect(skill_root, skills, skill_dir)
-                                if current_manifest != prior_manifest:
-                                    if current_manifest != candidate_skill:
-                                        raise RemoteError("skill_conflict", "The managed Skill changed during repair recovery")
-                                    skill_install._require_owned(current)
-                                    skill_install._remove_verified(skill_dir, skills)
-                                    if saved_skill is not None:
-                                        skill_install._write_files(skill_dir, saved_skill, skills)
+                            skill_recovery = None
+                            if candidate_skill is not None:
+                                try:
+                                    dist._restore_legacy_skill(legacy, candidate_skill, version)
+                                except (RemoteError, OSError):
+                                    skill_recovery = "needs_attention"
                             if restart and not (await updates._daemon(home)).get("running"):
                                 await updates._start_daemon(home, root, record, version)
                             await updates._verify_live(home, root, claude, version, restart)
@@ -105,6 +99,8 @@ async def repair(home, root, claude, candidate, manifest, source, update_id, *, 
                             await updates._release_manager(home)
                             record["recovery"] = {"state": "restored", "version": version,
                                                   "original_damage_retained": True, "database_restored": False}
+                            if skill_recovery is not None:
+                                record["recovery"]["skill"] = skill_recovery
                             clear_gate = True
                         except Exception:
                             record["recovery"] = {"state": "needs_attention", "version": version}

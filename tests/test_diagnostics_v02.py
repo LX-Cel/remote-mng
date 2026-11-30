@@ -15,20 +15,22 @@ from remote_mng.errors import RemoteError
 from remote_mng.project import inspect_project
 
 
-async def test_old_but_intact_skill_requires_update(tmp_path, monkeypatch):
+async def test_old_but_intact_skill_warns_independently_from_core(tmp_path, monkeypatch):
     monkeypatch.setattr("remote_mng.diagnostics.skill_status", lambda _: {
         "integrity": "verified", "binding_exists": True, "installed": True, "package_version": "0.0.1",
     })
     result = await local_doctor(tmp_path / "never-created", tmp_path / "claude")
     skill = next(item for item in result["checks"] if item["name"] == "skill")
-    assert skill["state"] != "pass"
-    assert result["state"] == "needs_attention"
+    assert skill["state"] == "warning" and skill["optional"]
+    assert result["state"] == "ready"
     assert not (tmp_path / "never-created").exists()
 
 
-async def test_missing_skill_is_not_reported_as_ready(tmp_path):
+async def test_missing_skill_keeps_core_ready(tmp_path):
     result = await local_doctor(tmp_path / "state", tmp_path / "missing-claude")
-    assert result["state"] == "needs_attention"
+    assert result["state"] == "ready"
+    skill = next(item for item in result["checks"] if item["name"] == "skill")
+    assert skill["state"] == "not_checked" and skill["optional"]
     assert not (tmp_path / "state").exists()
     assert not (tmp_path / "missing-claude").exists()
 

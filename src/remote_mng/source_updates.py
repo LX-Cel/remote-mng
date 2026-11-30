@@ -247,12 +247,12 @@ def _wheel_snapshot(package, site, prefix, destination):
 
 
 def _skill_snapshot(claude):
+    if claude is None:
+        return {"claude_dir": None, "manifest": None, "files": {}, "skipped": True}
     root, skills, directory = skill_install._paths(claude)
     status, manifest = skill_install._inspect(root, skills, directory)
-    if status["installed"]:
-        skill_install._require_owned(status)
-    elif status["integrity"] != "absent":
-        skill_install._require_owned(status)
+    if not dist._legacy_skill_check(status):
+        return {"claude_dir": str(root), "manifest": None, "files": {}, "skipped": True}
     return {"claude_dir": str(root), "manifest": manifest,
             "files": {name: base64.b64encode(data).decode() for name, data in
                       (skill_install._snapshot(directory, manifest) if manifest else {}).items()}}
@@ -413,7 +413,7 @@ def _verify_tool(installation, version, home, claude, *, install_skill):
             or runtime.get("crypto") != "verified" or not runtime.get("resources")
             or not all(runtime["resources"].values())):
         _fail("source_update_verification_failed", "The uv tool version did not match the expected release")
-    if install_skill:
+    if install_skill and claude is not None:
         result = _json_command([*command, "--home", str(home), "setup", "--claude-dir", str(claude), "--json"])
         if result.get("state") != "ready":
             _fail("source_update_verification_failed", "The source tool or Skill did not pass local verification")
@@ -424,8 +424,6 @@ async def activate_source(prepared, home, claude):
     attempted = False
     try:
         installation, work, private = _prepared(prepared)
-        if _skill_snapshot(claude) != private["skill"]:
-            _fail("skill_conflict", "The Skill changed after preparation; preserve those changes before updating")
         receipt_path = Path(installation["prefix"]) / "uv-receipt.toml"
         if _bytes(receipt_path, 1024 * 1024) != base64.b64decode(private["receipt"]):
             _fail("source_installation_changed", "The uv tool was changed by another installer after preparation")
@@ -440,17 +438,22 @@ async def activate_source(prepared, home, claude):
                                 options=receipt.get("options"), constraints=constraints)
         _private_json(work / "source-activation.json", {"state": "installed", "version": prepared["version"],
                                                        "receipt_sha256": _hash(receipt_path)})
+        before_skill = private["skill"]
+        refresh_skill = not before_skill.get("skipped") and _skill_snapshot(claude) == before_skill
         try:
-            runtime = await asyncio.to_thread(_verify_tool, installation, prepared["version"], home, claude, install_skill=True)
+            runtime = await asyncio.to_thread(_verify_tool, installation, prepared["version"], home, claude,
+                                              install_skill=refresh_skill)
         finally:
-            current = _skill_snapshot(claude)
-            executable, *arguments = installation["cli_command"]
-            # Skill manifests store the executable with forward slashes on both platforms.
-            if (current["manifest"] and current["manifest"].get("package_version") == prepared["version"]
-                    and current["manifest"].get("bound_command") == [Path(executable).as_posix(), *arguments]):
-                _private_json(work / "source-skill-after.json", current)
+            if refresh_skill:
+                current = _skill_snapshot(claude)
+                executable, *arguments = installation["cli_command"]
+                # Skill manifests store the executable with forward slashes on both platforms.
+                if (current["manifest"] and current["manifest"].get("package_version") == prepared["version"]
+                        and current["manifest"].get("bound_command") == [Path(executable).as_posix(), *arguments]):
+                    _private_json(work / "source-skill-after.json", current)
         return {"kind": "uv_tool", "version": prepared["version"], "cli_command": prepared["cli_command"],
-                "runtime": runtime, "remote_helpers_changed": False, "data_migrated": False}
+                "runtime": runtime, "skill": dist.legacy_skill_status(claude),
+                "remote_helpers_changed": False, "data_migrated": False}
     except RemoteError as exc:
         exc.details["source_mutation_attempted"] = attempted
         raise
@@ -494,12 +497,14 @@ def _rollback_guard(prepared, installation, work, private):
 
 def _restore_skill(private, work, claude):
     before = private["skill"]
-    current = _skill_snapshot(claude)
     after_path = work / "source-skill-after.json"
-    after = json.loads(_bytes(after_path, 4 * 1024 * 1024)) if after_path.exists() else None
+    if claude is None or before.get("skipped") or not after_path.exists():
+        return
+    current = _skill_snapshot(claude)
+    after = json.loads(_bytes(after_path, 4 * 1024 * 1024))
     if current == before:
         return
-    if after is None or current != after:
+    if current != after or current["claude_dir"] != before["claude_dir"]:
         _fail("skill_conflict", "The old program was restored; concurrent Skill changes require inspection")
     root, skills, directory = skill_install._paths(claude)
     with skill_install._prepare_lock(skills):
@@ -533,9 +538,16 @@ async def rollback_source(prepared, home, claude):
         _private_json(work / "source-activation.json", {"state": "rolled_back", "version": old["version"],
                                                        "rollback_receipt_sha256": _hash(Path(installation["prefix"]) / "uv-receipt.toml")})
         runtime = await asyncio.to_thread(_verify_tool, installation, old["version"], home, claude, install_skill=False)
-        await asyncio.to_thread(_restore_skill, private, work, claude)
+        skill_recovery = None
+        try:
+            await asyncio.to_thread(_restore_skill, private, work, claude)
+        except RemoteError as exc:
+            if exc.code != "skill_conflict":
+                raise
+            skill_recovery = "needs_attention"
         return {"kind": "uv_tool", "version": old["version"], "cli_command": prepared["cli_command"],
-                "runtime": runtime, "source_record_preserved": True, "remote_helpers_changed": False, "data_migrated": False}
+                "runtime": runtime, "source_record_preserved": True, "skill_recovery": skill_recovery,
+                "remote_helpers_changed": False, "data_migrated": False}
     except RemoteError as exc:
         exc.details["source_mutation_attempted"] = attempted
         raise

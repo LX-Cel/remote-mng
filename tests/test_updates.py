@@ -308,11 +308,31 @@ def test_current_process_liveness():
     assert not upd._is_running(-1)
 
 
-def test_legacy_manager_activity_does_not_block_supported_installation():
-    blockers = upd._blockers({"kind": "source_checkout"}, {"running": True, "version": "0.3.0"}, {"installed": False})
+def test_replacement_requires_supported_installation():
+    blockers = upd._blockers({"kind": "source_checkout"})
     assert {x["code"] for x in blockers} == {"source_installation"}
-    assert upd._blockers({"kind": "standalone"}, {"running": True, "update": {
-        "blockers": [{"code": "active_sessions"}, {"code": "interactive_tests"}]}}, {"installed": False}) == []
+    assert upd._blockers({"kind": "standalone"}) == []
+
+
+async def test_core_only_verification_accepts_retained_old_doctor_without_binding(tmp_path, monkeypatch):
+    checked = []
+
+    def doctor(arguments, *, cwd, env):
+        assert cwd == tmp_path and arguments[-3:-1] == ["doctor", "--claude-dir"]
+        candidate_host = Path(arguments[-1])
+        assert candidate_host != cwd and not list(candidate_host.iterdir())
+        checked.append(candidate_host)
+        return {"version": "0.26.10", "state": "needs_attention", "checks": [
+            {"name": "skill", "state": "warning", "advice": "Run rmg skill install"},
+            {"name": "tool", "state": "pass"},
+        ]}
+
+    monkeypatch.setattr(upd.dist, "_process", doctor)
+    result = await upd._verify_cli(tmp_path, None, ["retained-rmg"], "0.26.10")
+    assert result["state"] == "ready"
+    assert result["checks"][0]["integrity"] == "not_selected"
+    assert result["checks"][0]["optional"] is True
+    assert len(checked) == 1 and not checked[0].exists()
 
 
 async def test_latest_release_behind_development_version_never_downgrades(journey, monkeypatch):

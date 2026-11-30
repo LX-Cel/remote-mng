@@ -231,9 +231,9 @@ async function main() {
     const pendingReturn = rmg("session", "wait-return", id, "--wait-timeout", "12");
     pendingReturn.catch(() => {});
     const owner = page.locator("#session-owner");
-    await owner.getByText("你正在操作 · Claude 等待归还", {exact: true}).waitFor();
+    await owner.getByText("你正在操作 · Agent 等待归还", {exact: true}).waitFor();
     await page.locator("#session-release").click();
-    await owner.getByText("已归还 · 等待 Claude 接回", {exact: true}).waitFor();
+    await owner.getByText("已归还 · 等待 Agent 接回", {exact: true}).waitFor();
     const returned = await pendingReturn;
     assert.equal(returned.state, "ready");
     assert.equal(returned.session_id, id);

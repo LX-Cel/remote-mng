@@ -1,18 +1,18 @@
 # 目标、认证与管理进程
 
-所有命令中的 `<SKILL_BASE_DIR>` 按 SKILL.md 替换成实际技能目录；`TARGET` 和其他大写占位符替换成已确认的实际值。文档模板不代表用户已授权这些地址或命令。
+以下 `rmg` 表示 SKILL.md 指定的 CLI 入口。`TARGET` 和其他大写占位符替换成已确认的实际值。文档模板不代表用户已授权这些地址或命令。
 
 ## 选择环境和已有目标
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target list
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json server status
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target check TARGET
+rmg --json target list
+rmg --json server status
+rmg --json target check TARGET
 ```
 
 Windows 原生、WSL 和 Linux 分别使用其自身的用户目录、SSH 配置与管理进程。默认状态目录是该环境用户的 `~/.remote-mng`；可用 `RMG_HOME` 或每次一致的绝对 `--home` 指定其他目录。进入另一个项目不会自动切换目标配置；每次明确选择目标。
 
-`target list` 等常规调用可按需启动管理进程，`server status` 本身不启动它。若宿主限制独立子进程，出现 `daemon_start_failed`，让开发者在独立终端使用其已安装的 `rmg server start` 预启动，再继续通过本技能包装脚本调用。不要为普通远端错误反复重启管理进程，重启会断开共享的交互会话；受管作业仍保留远端记录。
+`target list` 等常规调用可按需启动管理进程，`server status` 本身不启动它。若宿主限制独立子进程，出现 `daemon_start_failed`，让开发者在独立终端用同一 CLI 入口运行 `server start` 预启动，再继续任务。不要为普通远端错误反复重启管理进程，重启会断开共享的交互会话；受管作业仍保留远端记录。
 
 **如果 `error.details.reason = process_breakaway_not_permitted`，立即停止本轮启动尝试。** 这是 Windows 宿主的进程限制，不是远端连接故障。不得循环 `server start`，不得换成后台 `server run`，也不得尝试 `cmd /c start`、计划任务、WMI 或关闭沙箱来绕过限制。报告本地管理进程需要从宿主外的独立安装/启动入口预启动；在用户或已授权的独立安装流程完成此前置步骤后，用同一 `RMG_HOME` 的 `server status` 验证，再继续任务。预启动尚未完成时，远端业务未派发；保留现状，不捏造业务失败，也不要把自己的排障命令当作任务完成。
 
@@ -21,17 +21,17 @@ Windows 原生、WSL 和 Linux 分别使用其自身的用户目录、SSH 配置
 在一个管理器中，Agent 和设备页共享分组。先读分组 `revision`、`groups` 及 `members`。用设备名筛选部署或终端目标时，核对具体连接别名。组里可能有多个节点，一个分组名称不能确定执行目标。
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target group list
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target environment TARGET
+rmg --json target group list
+rmg --json target environment TARGET
 ```
 
 使用核对过的 `GROUP_ID`、分组 `REVISION` 和目标的 `target_generation`。创建时 `--target TARGET GENERATION` 可省略，创建和移动均可重复传它来选择多条连接。移回“未分组”时用 `--ungrouped` 作为移动目的地。
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target group create "组名" --revision REVISION
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target group rename GROUP_ID "新组名" --revision REVISION
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target group move --to GROUP_ID --target TARGET GENERATION --revision REVISION
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target group dissolve GROUP_ID --revision REVISION
+rmg --json target group create "组名" --revision REVISION
+rmg --json target group rename GROUP_ID "新组名" --revision REVISION
+rmg --json target group move --to GROUP_ID --target TARGET GENERATION --revision REVISION
+rmg --json target group dissolve GROUP_ID --revision REVISION
 ```
 
 解散会将该组的连接移回“未分组”。遇到 `group_conflict` 或 `target_binding_changed` 时读取新快照和目标代次，再核对是否仍应操作同一个组和节点。回执丢失时先核对现有分组与成员，避免重做已生效的更改。成功后向用户报告分组名称和有关连接。
@@ -43,7 +43,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target group dissolve GROUP_ID --r
 只询问缺失信息。不要要求把密码或私钥粘贴进对话。认证可引用开发者已配置的环境变量、密钥文件或 SSH agent；先准备脱敏配置，再按任务授权写入目标。
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target add TARGET --file ./remote-target.json
+rmg --json target add TARGET --file ./remote-target.json
 ```
 
 `target add` 会**替换同名目标的完整配置**。更新前检查已有配置，保留仍需使用的认证、传输入口和动作限制；不要用不完整的新 JSON 无意清除它们。
@@ -132,13 +132,13 @@ Telnet 本身不传文件。`transfer` 单独指定 SSH 入口；明确写入它
 用户要求删除设备时，先预览实际影响：
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target remove TARGET --preview
+rmg --json target remove TARGET --preview
 ```
 
 预览返回 `revision`、`plan_id`、历史数量、可关闭普通终端和真正阻碍。历史任务和已断开终端不需要先逐个删除。按同一预览应用：
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target remove TARGET --revision REVISION --plan-id PLAN_ID
+rmg --json target remove TARGET --revision REVISION --plan-id PLAN_ID
 ```
 
 只有用户授权关闭这些普通终端时才追加 `--close-sessions`；普通未知操作需要已说明“仅移除设备配置，保留未知结果，不保证远端进程结束”，且用户授权后才追加 `--acknowledge-unknown`。也可打开控制台，让开发者在同一删除窗口选择。活动任务、未核实的 helper 作业和持有资源的测试应先按返回的 ID 处理，不绕过检查或改写成功状态。预览冲突后重新读取，不能照旧关闭新出现的终端。

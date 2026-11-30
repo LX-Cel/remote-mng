@@ -92,20 +92,23 @@ def check(name, state, message, advice=None, **details):
             **({"advice": advice} if advice else {}), **details}
 
 
-async def local_doctor(home=None, claude_dir=None):
+async def local_doctor(home=None, claude_dir=None, *, core_only=False):
     root = management_home(home).expanduser().resolve()
     checks = [check("tool", "pass", f"remote-mng {__version__}", version=__version__)]
     try:
-        skill = skill_status(claude_dir)
-        valid = (skill.get("integrity") == "verified" and skill.get("binding_exists")
-                 and skill.get("package_version") == __version__)
-        checks.append(check("skill", "pass" if valid else "warning", "Skill installation inspected",
-                            None if valid else "Run rmg skill install in the persistent tool environment.",
-                            integrity=skill.get("integrity"), installed=skill.get("installed"),
+        skill = {"integrity": "not_selected", "installed": False} if core_only else skill_status(claude_dir)
+        integrity = skill.get("integrity")
+        available = (integrity == "verified" and skill.get("binding_exists")
+                     and skill.get("package_version") == __version__)
+        unconfigured = integrity in {"not_selected", "absent"}
+        checks.append(check("skill", "pass" if available else "not_checked" if unconfigured else "warning",
+                            "Legacy Claude Code Skill is optional" if unconfigured else "Skill installation inspected",
+                            None if available or unconfigured else "Check rmg skill status; preserve any local edits.",
+                            optional=True, integrity=integrity, installed=skill.get("installed"),
                             version=skill.get("package_version")))
     except (RemoteError, OSError):
         checks.append(check("skill", "warning", "Skill installation could not be inspected",
-                            "Check rmg skill status; preserve any local edits."))
+                            "Check rmg skill status; preserve any local edits.", optional=True))
     info_path = root / "runtime/server.json"
     if info_path.is_file():
         try:
@@ -125,7 +128,8 @@ async def local_doctor(home=None, claude_dir=None):
                                 "The next remote CLI operation will try to start it; use rmg server start to diagnose startup."))
     else:
         checks.append(check("daemon", "not_checked", "Daemon has not been started; this diagnostic does not start it"))
-    return {"version": __version__, "state": "needs_attention" if any(c["state"] in {"fail", "warning"} for c in checks) else "ready",
+    return {"version": __version__, "state": "needs_attention" if any(
+                c["state"] in {"fail", "warning"} and not c.get("optional") for c in checks) else "ready",
             "checked_at": time.time(), "home": str(root), "checks": checks, "remote_checked": False}
 
 

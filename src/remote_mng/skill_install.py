@@ -1,4 +1,4 @@
-"""Install a package-owned Claude skill without touching user configuration.
+"""Install a package-owned Agent skill without touching user configuration.
 
 All mutations stay under one explicitly selected ``skills/remote-mng`` directory.
 An exact file manifest protects local edits; directory swaps keep upgrades small
@@ -32,6 +32,8 @@ _OWNER = "remote-mng.skill-install"
 _REQUIRED = {"SKILL.md", "scripts/rmg.sh"}
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+_AGENT_HOSTS = ("claude-code", "codex")
+_UNSET = object()
 
 
 def _paths(claude_dir=None):
@@ -41,6 +43,28 @@ def _paths(claude_dir=None):
     root = Path(os.path.abspath(Path(chosen).expanduser()))
     skills = root / "skills"
     return root, skills, skills / SKILL_NAME
+
+
+def _agent_owner(host, home):
+    value = str(home)
+    if host not in _AGENT_HOSTS or any(c in value for c in "\x00\r\n") or not (
+            PurePosixPath(value).is_absolute() or PureWindowsPath(value).is_absolute()):
+        raise ValueError("Agent ownership requires a known host and an absolute manager directory")
+    return {"host": host, "home": value}
+
+
+def _matches_home(left, right):
+    return os.path.normcase(os.path.normpath(left)) == os.path.normcase(os.path.normpath(right))
+
+
+def _check_owner(previous, agent_host, agent_home, expected_manifest):
+    if expected_manifest is not _UNSET and previous != expected_manifest:
+        raise RemoteError("skill_conflict", "The skill changed while preparing the Agent connection")
+    owner = (previous or {}).get("agent")
+    if owner and (owner["host"] != agent_host or
+                  (agent_home is not None and not _matches_home(owner["home"], str(agent_home)))):
+        raise RemoteError("agent_binding_conflict", "This skill is bound to another Agent or manager", owner)
+    return owner
 
 
 def _link(st):
@@ -93,6 +117,11 @@ def _read_manifest(path):
             _validate_binding(data.get("bound_command"))
             if data["bound_command"][0] != python:
                 raise ValueError("Inconsistent executable binding")
+        if "agent" in data:
+            owner = data["agent"]
+            if (not isinstance(owner, dict) or not isinstance(owner.get("home"), str) or
+                    owner != _agent_owner(owner.get("host"), owner["home"])):
+                raise ValueError("Invalid Agent ownership")
         files = data.get("files")
         if not isinstance(files, dict) or not _REQUIRED.issubset(files):
             raise ValueError("Manifest lacks required skill files")
@@ -154,6 +183,8 @@ def _inspect(root, skills, directory):
         result.update(bound_python=manifest["bound_python"], binding_exists=Path(manifest["bound_python"]).is_file(),
                       package_version=manifest["package_version"], bound_command=manifest.get("bound_command"),
                       binding_kind=manifest.get("binding_kind", "python"))
+        if "agent" in manifest:
+            result["agent"] = manifest["agent"]
         actual, directories = _inventory(directory)
         expected = set(manifest["files"]) | {MANIFEST_NAME}
         issues = [f"extra: {name}" for name in sorted(actual - expected)]
@@ -235,7 +266,7 @@ def _validate_binding(binding):
     return binding
 
 
-def _desired_files(binding=None, *, claude_dir=None):
+def _desired_files(binding=None, *, claude_dir=None, owner=None):
     payloads = dict(_source_files())
     root, _, _ = _paths(claude_dir)
     # A JSON string is documentation data, never a shell expression or command.
@@ -249,16 +280,23 @@ def _desired_files(binding=None, *, claude_dir=None):
         raise RemoteError("invalid_skill_binding", str(exc)) from exc
     command[0] = Path(command[0]).as_posix()
     python = command[0]
+    bound = [*command, "--home", owner["home"]] if owner else command
+    usage = (["bash", "<SKILL_BASE_DIR>/scripts/rmg.sh"]
+             if not owner or owner["host"] == "claude-code" else bound)
+    payloads["SKILL.md"] = payloads["SKILL.md"].replace(
+        b"{{RMG_COMMAND_JSON}}", json.dumps(usage, ensure_ascii=False).encode("utf-8"))
     payloads["scripts/rmg.sh"] = ("#!/bin/sh\n"
         "# Installed by remote-mng; bound to the selected persistent runtime.\n"
         "export MSYS2_ARG_CONV_EXCL='*'\n"
         "unset PYTHONPATH\n"
         "export PYTHONSAFEPATH=1\n"
         "export PYTHONIOENCODING=utf-8\n"
-        f"exec {' '.join(shlex.quote(arg) for arg in command)} \"$@\"\n").encode("utf-8")
+        f"exec {' '.join(shlex.quote(arg) for arg in bound)} \"$@\"\n").encode("utf-8")
     manifest = {"format": _FORMAT, "managed_by": _OWNER, "package_version": __version__, "bound_python": python,
                 "bound_command": command, "binding_kind": "stable" if binding is not None else "frozen" if getattr(sys, "frozen", False) else "python",
                 "files": {name: hashlib.sha256(data).hexdigest() for name, data in sorted(payloads.items())}}
+    if owner:
+        manifest["agent"] = owner
     payloads[MANIFEST_NAME] = (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
     return payloads, manifest
 
@@ -341,14 +379,20 @@ def _stage_cleanup(directory, skills, payloads):
     directory.rmdir()
 
 
-def install_skill(claude_dir=None, *, binding=None):
+def install_skill(claude_dir=None, *, binding=None, agent_host="claude-code", agent_home=None, expected_manifest=_UNSET):
     root, skills, directory = _paths(claude_dir)
-    payloads, wanted = _desired_files(binding, claude_dir=root)
     stage = skills / f".remote-mng-stage-{uuid.uuid4().hex}"
     backup = skills / f".remote-mng-backup-{uuid.uuid4().hex}"
     try:
         with _prepare_lock(skills):
             before, previous = _inspect(root, skills, directory)
+            owner = _check_owner(previous, agent_host, agent_home, expected_manifest)
+            if agent_home is not None:
+                try:
+                    owner = _agent_owner(agent_host, agent_home)
+                except ValueError as exc:
+                    raise RemoteError("invalid_skill_binding", str(exc)) from exc
+            payloads, wanted = _desired_files(binding, claude_dir=root, owner=owner)
             if before["installed"]:
                 _require_owned(before)
                 if previous == wanted:
@@ -389,11 +433,11 @@ def install_skill(claude_dir=None, *, binding=None):
     except Timeout as exc:
         raise RemoteError("skill_busy", "Another skill installation is in progress") from exc
     except OSError as exc:
-        raise RemoteError("skill_install_failed", "Could not install the Claude skill; the previous installation was preserved when possible",
+        raise RemoteError("skill_install_failed", "Could not install the Agent skill; the previous installation was preserved when possible",
                           {"reason": str(exc), "skill_dir": str(directory), "backup_path": str(backup) if backup.exists() else None}) from exc
 
 
-def uninstall_skill(claude_dir=None):
+def uninstall_skill(claude_dir=None, *, agent_host="claude-code", agent_home=None, expected_manifest=_UNSET):
     root, skills, directory = _paths(claude_dir)
     initial, _ = _inspect(root, skills, directory)
     if not initial["installed"] and initial["integrity"] == "absent":
@@ -402,6 +446,7 @@ def uninstall_skill(claude_dir=None):
     try:
         with _prepare_lock(skills):
             before, manifest = _inspect(root, skills, directory)
+            _check_owner(manifest, agent_host, agent_home, expected_manifest)
             _require_owned(before)
             contents = _snapshot(directory, manifest)
             _check_container(backup, skills)
@@ -422,4 +467,4 @@ def uninstall_skill(claude_dir=None):
     except Timeout as exc:
         raise RemoteError("skill_busy", "Another skill installation is in progress") from exc
     except OSError as exc:
-        raise RemoteError("skill_uninstall_failed", "Could not uninstall the Claude skill", {"reason": str(exc), "skill_dir": str(directory)}) from exc
+        raise RemoteError("skill_uninstall_failed", "Could not uninstall the Agent skill", {"reason": str(exc), "skill_dir": str(directory)}) from exc

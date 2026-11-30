@@ -112,7 +112,7 @@
     const advice = message(record.advice) || message(record.recovery?.advice) || (record.recovery?.state ? "恢复状态：" + record.recovery.state : "");
     $("monitor-advice").textContent = advice;
     $("monitor-advice").hidden = !advice;
-    $("monitor-claude").hidden = !successful;
+    $("monitor-agent").hidden = !successful;
     const recoverable = record.can_recover === true && /^[0-9a-f]{32}$/.test(record.id || "");
     $("monitor-recovery").hidden = !recoverable;
     if (recoverable) {

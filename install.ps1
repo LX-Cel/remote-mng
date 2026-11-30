@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Install or update remote-mng and its Claude Code Skill for the current user.
+Install or update remote-mng for the current user.
 .DESCRIPTION
 Download this file and run it in an ordinary Windows PowerShell terminal.
 No Python, uv, GitHub CLI, administrator account, or manually selected ZIP is
@@ -279,7 +279,7 @@ function Install-RemoteMng {
         if ($ClaudeDir) { $arguments += @('--claude-dir', $ClaudeDir) }
         if ($NoStart) { $arguments += '--no-start' }
         if ($Preview -or (Get-RmgProperty $release 'prerelease')) { $arguments += '--preview' }
-        Write-Host 'Installing the program and Claude Code Skill. Existing activity is checked before switching versions...'
+        Write-Host 'Installing remote-mng. Existing activity is checked before switching versions...'
         $result = Invoke-RmgBootstrapProgram $candidate $arguments
         $state = Get-RmgProperty $result 'state'
         if ($state -ne 'succeeded') {
@@ -296,7 +296,8 @@ function Install-RemoteMng {
         Write-Host ('Installed for this user: ' + $actualRoot)
         $commandAdvice = Get-RmgProperty $result 'advice'
         if ($commandAdvice) { Write-Host $commandAdvice }
-        Write-Host 'For Agent use, open a new Claude Code session to load the updated Skill.'
+        Write-Host 'To connect an Agent, open Settings > Connect Agent in the console.'
+        if ($ClaudeDir) { Write-Host 'If you selected Claude Code, open a new Claude Code session to load its Skill.' }
         return $result
     } finally {
         # Only remove the randomly named directory created by this invocation.

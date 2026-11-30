@@ -1,6 +1,6 @@
 # 设备观察与排障
 
-以下 `rmg` 均通过技能入口 `bash "<SKILL_BASE_DIR>/scripts/rmg.sh"` 调用。
+以下 `rmg` 表示 SKILL.md 指定的 CLI 入口。
 
 - 读取 `rmg --json monitor status TARGET` 的 `summary`，用 `state`、`last_confirmed_at` 和 `channel` 判断终端或独立文件入口的最近状态。`local_sessions` 为本工具终端数，`system_logins` 为系统登录记录数，未知时为 `null`。`alerts` 给出有新鲜证据的资源异常。
 - 用户需要当前观察时执行 `rmg --json monitor refresh TARGET`。管理器在独立连接上核对入口；Linux 系统指标需要可用的 POSIX Shell。

@@ -1,13 +1,13 @@
 # 独立命令、传包与验收
 
-先将 `<SKILL_BASE_DIR>`、`TARGET`、路径与 ID 替换成任务中的实际值；所有操作继续通过技能内包装脚本。
+以下 `rmg` 表示 SKILL.md 指定的 CLI 入口。`TARGET`、路径与 ID 替换成任务中的实际值。
 
 ## 独立无人值守命令
 
 普通远程短命令走[共享 Shell](shell.md)。仅当用户或项目明确要求独立无人值守运行时，选择 `exec`。直接启动 `exec`、`file upload/download` 或 `session open` 前，为本次意图选定唯一的 `--request-id`。首个响应丢失时，先用 `operation request-get REQUEST_ID --json` 查询。相同参数和编号只会返回已有记录。查询打开终端的收据可找回会话 ID，取得输入控制权仍需显式接管。记录不存在只代表查询当时还没有本地记录，继续使用原编号。
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json exec TARGET "uname -a" --timeout 30 --wait --wait-timeout 35
+rmg --json exec TARGET "uname -a" --timeout 30 --wait --wait-timeout 35
 ```
 
 `exec` 使用新的远端执行通道，不继承其他交互会话的目录或临时环境。需要时提供 `--cwd /REMOTE/DIRECTORY` 与重复的 `--env NAME=VALUE`；这些包装要求目标是 POSIX shell。远端环境参数不得用于传递密码。
@@ -15,7 +15,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json exec TARGET "uname -a" --timeout 3
 复杂命令放入本地 UTF-8 脚本，避免多层 Shell 引用错误：
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json exec TARGET --script ./remote-check.sh --cwd /REMOTE/DIRECTORY --timeout 30 --wait --wait-timeout 35
+rmg --json exec TARGET --script ./remote-check.sh --cwd /REMOTE/DIRECTORY --timeout 30 --wait --wait-timeout 35
 ```
 
 脚本内容来自用户要求或项目已有操作约定，不把示例 `uname -a` 当部署验证。`--script -` 可从标准输入读取，但调用方必须提供完整内容并关闭 stdin；它传递的是待执行脚本，不是远端应用的交互式 stdin。
@@ -33,8 +33,8 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json exec TARGET --script ./remote-chec
 开发者也可以在控制台“文件”页手动上传或下载，并看到本技能发起的传输记录。先用 `operation list` / `operation get` 核对已有操作，避免重复传包。网页只提供单文件、有大小上限的交互；目录和较大文件继续使用下列 CLI。网页暂存成功、远端传输成功、部署成功是不同阶段。
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json file upload TARGET ./package.tar.gz /REMOTE/DIRECTORY/package.tar.gz --wait --wait-timeout 60
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json file download TARGET /REMOTE/DIRECTORY/results.log ./results.log --wait --wait-timeout 60
+rmg --json file upload TARGET ./package.tar.gz /REMOTE/DIRECTORY/package.tar.gz --wait --wait-timeout 60
+rmg --json file download TARGET /REMOTE/DIRECTORY/results.log ./results.log --wait --wait-timeout 60
 ```
 
 远端参数是**绝对的最终文件名或目录名**，不是自动补文件名的目录快捷方式。Windows 本地文件使用原生路径或项目相对路径；不要把远端 `/...` 改写成盘符路径。
@@ -44,7 +44,7 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json file download TARGET /REMOTE/DIREC
 确认目标需要且支持遗留 SCP 后，可明确选择：
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json file upload TARGET ./package.tar.gz /REMOTE/DIRECTORY/package.tar.gz --protocol scp --wait --wait-timeout 60
+rmg --json file upload TARGET ./package.tar.gz /REMOTE/DIRECTORY/package.tar.gz --protocol scp --wait --wait-timeout 60
 ```
 
 - 工具的 `--protocol scp` 是遗留 SCP 协议；不要与现代系统 `scp` 命令默认使用 SFTP 混淆。不会自动降级协议。
@@ -60,9 +60,9 @@ SFTP 目录可指定 `--recursive --concurrency 3`（1..8 个独立 SFTP 通道�
 不加 `--wait` 时会快速返回操作 `id`；即使 CLI 返回 0，JSON 状态仍可能是 `running`。保存该 ID，再查询到最终状态：
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json operation get OPERATION_ID
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json operation logs OPERATION_ID --stream stdout --offset 0 --limit 65536
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json operation logs OPERATION_ID --stream stderr --offset 0 --limit 65536
+rmg --json operation get OPERATION_ID
+rmg --json operation logs OPERATION_ID --stream stdout --offset 0 --limit 65536
+rmg --json operation logs OPERATION_ID --stream stderr --offset 0 --limit 65536
 ```
 
 首次读取用 `--offset 0`，后续分别使用每个流返回的 `next_offset`。`eof` 仅表示当前日志快照读尽；`log_truncated` 表示证据有缺失。避免每次从 0 重新读取全部历史；检查操作状态后继续按需读取新输出。
@@ -73,4 +73,4 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json operation logs OPERATION_ID --stre
 
 ## 本地日志保留
 
-本地空间不足时，通过技能包装脚本运行 `storage cleanup --keep-days 30 --json` 返回容量、预计释放量及 `plan_id`。用户确认后使用相同的保留天数和 `--apply --expected-plan <plan_id>`。计划变更时先重新预览。操作回执、任务引用、未知结果和恢复文件会保留。
+本地空间不足时，通过同一 CLI 入口运行 `storage cleanup --keep-days 30 --json` 返回容量、预计释放量及 `plan_id`。用户确认后使用相同的保留天数和 `--apply --expected-plan <plan_id>`。计划变更时先重新预览。操作回执、任务引用、未知结果和恢复文件会保留。

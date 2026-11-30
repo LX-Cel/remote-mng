@@ -207,6 +207,38 @@ async def test_admin_mutations_require_same_origin_and_auth(console):
     assert manager.console.calls == []
 
 
+async def test_agent_connections_are_local_and_bound_to_this_console(console, tmp_path, monkeypatch):
+    client, manager = console
+    profile = tmp_path / "personal profile"
+    monkeypatch.setenv("HOME", str(profile))
+    monkeypatch.setenv("USERPROFILE", str(profile))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(profile / ".claude"))
+    path = "/ui/api/agent-integrations"
+    assert (await client.get(path)).status == 401
+    assert (await client.post(path + "/connect", headers=headers(client, origin=False),
+                              json={"host": "codex"})).status == 403
+    assert (await client.post(path + "/connect", headers=headers(client),
+                              json={"host": "codex", "home": str(profile)})).status == 400
+    assert not (profile / ".agents").exists()
+
+    response = await client.post(path + "/connect", headers=headers(client), json={"host": "codex"})
+    assert response.status == 200, await response.text()
+    result = (await response.json())["result"]
+    assert result["home"] == str(manager.config.home.resolve())
+    hosts = {agent["id"]: agent for agent in result["agents"]}
+    assert hosts["codex"]["state"] == "configured"
+    assert hosts["codex"]["bound_home"] == result["home"]
+    assert hosts["claude-code"]["state"] == "not_connected"
+    mcp = json.loads(result["mcp_config"])["mcpServers"]["remote-mng"]
+    assert mcp["args"][-3:] == ["--home", result["home"], "mcp"]
+    assert TOKEN not in result["instructions"] and TOKEN not in result["mcp_config"]
+
+    response = await client.post(path + "/disconnect", headers=headers(client), json={"host": "codex"})
+    assert response.status == 200, await response.text()
+    assert all(agent["state"] == "not_connected" for agent in (await response.json())["result"]["agents"])
+    assert manager.calls == []
+
+
 @pytest.mark.parametrize("action,body", [
     ("vault.setup", {"passphrase": "SYNTHETIC_VAULT_SECRET"}),
     ("vault.unlock", {"passphrase": "SYNTHETIC_VAULT_SECRET"}),

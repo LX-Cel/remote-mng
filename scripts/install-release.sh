@@ -42,7 +42,7 @@ chmod u+x "$stage/payload/rmg"
 "$stage/payload/rmg" --json distribution install "$archive" --sha256 "$expected" "$@"
 if [ "$start" = yes ]; then
   "$install_dir/bin/start-manager.sh" || {
-    printf '%s\n' "Tool and Skill installed, but manager startup failed. Run $install_dir/bin/open-console.sh outside the Agent sandbox." >&2
+    printf '%s\n' "remote-mng installed, but manager startup failed. Run $install_dir/bin/open-console.sh outside the Agent sandbox." >&2
     exit 1
   }
 fi

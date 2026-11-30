@@ -279,7 +279,7 @@ def install(args, bundle):
         stage.chmod(0o700)
         binary = extract(archive, selected, stage)
         if not args.json:
-            print("Installing the program and Claude Code Skill; existing tasks and personal settings are retained...", file=sys.stderr)
+            print("Installing remote-mng; existing tasks, settings and Agent connections are retained...", file=sys.stderr)
         return invoke(binary, archive, selected, args, stage)
 
 
@@ -297,7 +297,7 @@ def main(argv=None, *, bundle=None):
     parser = argparse.ArgumentParser(description="Install or update remote-mng entirely from this offline package.")
     parser.add_argument("--install-dir")
     parser.add_argument("--home")
-    parser.add_argument("--claude-dir")
+    parser.add_argument("--claude-dir", help="Select a Claude Code configuration directory for optional Skill setup")
     parser.add_argument("--no-start", action="store_true")
     parser.add_argument("--json", action="store_true", help="Return a machine-readable result without waiting for keyboard input")
     args = parser.parse_args(argv)
@@ -319,7 +319,7 @@ def main(argv=None, *, bundle=None):
             else:
                 print("Open a new terminal and run: rmg ui (or remote-mng ui).")
                 print("Already-open terminals and IDEs may need to be fully restarted to reload PATH.")
-            print("For Agent use, open a new Claude Code session to load the Skill.")
+            print("To connect an Agent, open Settings > Connect Agent in the console.")
     except KeyboardInterrupt:
         result = {"state": "interrupted", "error": {"code": "interrupted", "message":
             "Installation was interrupted. Ask your Agent to inspect remote-mng update status before retrying."}}

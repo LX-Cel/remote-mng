@@ -713,7 +713,35 @@ def install_console_api(app, manager):
                 public[field] = value[field]
         return web.json_response({"ok": True, "result": public})
 
+    async def agent_connections(request):
+        from . import agent_integrations
+
+        if request.query:
+            raise RemoteError("invalid_params", "Agent connections do not accept query parameters")
+        home = manager.config.home
+        if request.method == "POST":
+            action = request.match_info["action"]
+            params = await read_console_object(request, {"host"}, limit=4096)
+            host = params.get("host")
+            if host not in ("claude-code", "codex"):
+                raise RemoteError("invalid_params", "Choose Claude Code or Codex")
+            handler = agent_integrations.connect if action == "connect" else agent_integrations.disconnect
+            await perform("agent." + action, request, {"name": host}, lambda: asyncio.to_thread(handler, home, host))
+        status, guide = await asyncio.gather(
+            asyncio.to_thread(agent_integrations.status, home),
+            asyncio.to_thread(agent_integrations.instructions, home),
+        )
+        return console_result({
+            "home": status["home"],
+            "environment": status["environment"],
+            "agents": status["hosts"],
+            "instructions": guide["prompt"],
+            "mcp_config": guide["mcp_config"],
+        })
+
     app.router.add_post("/ui/api/workflows/{action}", workflow)
+    app.router.add_get("/ui/api/agent-integrations", agent_connections)
+    app.router.add_post("/ui/api/agent-integrations/{action:connect|disconnect}", agent_connections)
     app.router.add_get("/ui/api/admin", administration)
     app.router.add_post("/ui/api/admin/{action}", administration)
     app.router.add_post("/ui/api/targets/{name}/helper/{action:install|cleanup}", helper)

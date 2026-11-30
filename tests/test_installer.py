@@ -102,8 +102,10 @@ def environment(tmp_path, monkeypatch):
         if version in state["verify_fail"]:
             raise RemoteError("update_verification_failed", "Final doctor failed")
         assert dist.installation_status(root)["current_version"] == version
-        skill = skill_install.skill_status(claude)
-        assert skill["integrity"] == "verified" and skill["package_version"] == version
+        skill = dist.legacy_skill_status(claude)
+        assert skill["integrity"] in {"verified", "modified", "not_selected"}
+        if skill["integrity"] == "verified" and not skill.get("agent"):
+            assert skill["package_version"] == version
         if restart:
             assert state["daemon"]["running"] and state["daemon"]["version"] == version
         return {"state": "ready", "version": version}
@@ -145,7 +147,21 @@ async def test_fresh_install_verifies_binds_skill_and_reports_real_success(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_repeat_and_blocked_installs_leave_no_unreferenced_staging(tmp_path, environment):
+async def test_installer_defaults_to_core_and_keeps_null_update_receipt(tmp_path, environment):
+    paths = dict(environment["paths"])
+    claude = paths.pop("claude_dir")
+    for version in ("0.5.0", "0.6.0"):
+        archive, digest = artifact(tmp_path, version)
+        result = await installer.install(archive, digest, **paths, repository="LX-Cel/remote-mng", tag="v" + version)
+        assert result["state"] == "succeeded"
+        assert result["skill"]["integrity"] == "not_selected"
+    assert result["plan"]["claude_dir"] is None
+    assert not claude.exists()
+    assert not any(action == "setup" for action, _ in environment["calls"])
+
+
+@pytest.mark.asyncio
+async def test_repeat_installs_leave_no_unreferenced_staging_with_or_without_skill_conflict(tmp_path, environment):
     await install_version(tmp_path, environment)
     updates_dir = updates._directory(environment["paths"]["home"])
     for _ in range(10):
@@ -153,8 +169,9 @@ async def test_repeat_and_blocked_installs_leave_no_unreferenced_staging(tmp_pat
         assert result["action"] == "unchanged"
     (environment["paths"]["claude_dir"] / "skills/remote-mng/SKILL.md").write_text("Personal instructions")
     for _ in range(10):
-        with pytest.raises(RemoteError, match="local changes"):
-            await install_version(tmp_path, environment, "0.6.0")
+        result = await install_version(tmp_path, environment)
+        assert result["action"] == "unchanged"
+        assert result["skill"]["integrity"] == "modified"
     assert list(updates_dir.glob("work-*")) == []
 
 
@@ -181,16 +198,16 @@ async def test_invalid_selected_artifact_never_activates_or_stops_existing_manag
 
 
 @pytest.mark.asyncio
-async def test_skill_conflicts_preserve_original_installation(tmp_path, environment):
+async def test_optional_skill_conflict_preserves_user_edit_during_upgrade(tmp_path, environment):
     await install_version(tmp_path, environment)
-    baseline = list(environment["calls"])
     paths = environment["paths"]
-    (paths["claude_dir"] / "skills/remote-mng/SKILL.md").write_text("Personal changes: preserve me", encoding="utf-8")
-    with pytest.raises(RemoteError) as caught:
-        await install_version(tmp_path, environment, "0.6.0")
-    assert caught.value.code in {"update_blocked", "skill_conflict"}
-    assert environment["calls"] == baseline
-    assert dist.installation_status(paths["install_dir"])["current_version"] == "0.5.0"
+    skill = paths["claude_dir"] / "skills/remote-mng/SKILL.md"
+    skill.write_text("Personal changes: preserve me", encoding="utf-8")
+    upgraded = await install_version(tmp_path, environment, "0.6.0")
+    assert upgraded["state"] == "succeeded" and upgraded["skill"]["integrity"] == "modified"
+    assert ("setup", "0.6.0") not in environment["calls"]
+    assert skill.read_text(encoding="utf-8") == "Personal changes: preserve me"
+    assert dist.installation_status(paths["install_dir"])["current_version"] == "0.6.0"
 
 
 @pytest.mark.asyncio
@@ -471,7 +488,7 @@ async def test_existing_owner_or_pending_recovery_blocks_without_activation(tmp_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["activity", "skill"])
-async def test_activity_or_skill_change_during_preparation_is_rechecked_before_stop(tmp_path, environment, monkeypatch, change):
+async def test_upgrade_handles_activity_or_optional_skill_change_during_preparation(tmp_path, environment, monkeypatch, change):
     await install_version(tmp_path, environment)
     paths = environment["paths"]
     old_stops = sum(call[0] == "stop" for call in environment["calls"])
@@ -489,16 +506,12 @@ async def test_activity_or_skill_change_during_preparation_is_rechecked_before_s
 
     monkeypatch.setattr(dist, "_health", change_after_initial_check)
     result = await install_version(tmp_path, environment, "0.6.0")
+    assert result["state"] == "succeeded"
+    assert sum(call[0] == "stop" for call in environment["calls"]) == old_stops + 1
+    assert environment["daemon"]["version"] == "0.6.0"
     if change == "skill":
-        assert result["state"] == "blocked"
-        assert sum(call[0] == "stop" for call in environment["calls"]) == old_stops
-        assert environment["daemon"]["running"] and environment["daemon"]["version"] == "0.5.0"
-        assert dist.installation_status(paths["install_dir"])["current_version"] == "0.5.0"
+        assert result["skill"]["integrity"] == "modified"
         assert edited_skill.read_text(encoding="utf-8") == "Concurrent user instructions: retain these bytes"
-    else:
-        assert result["state"] == "succeeded"
-        assert sum(call[0] == "stop" for call in environment["calls"]) == old_stops + 1
-        assert environment["daemon"]["version"] == "0.6.0"
 
 
 @pytest.mark.parametrize("state,exit_code", [("succeeded", 0), ("blocked", 1), ("failed", 1), ("interrupted", 1)])

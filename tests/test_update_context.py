@@ -31,7 +31,7 @@ async def test_management_home_precedence_and_no_writes_until_open(tmp_path, mon
     claude = tmp_path / "claude"
     expected = tmp_path / selected
     assert updates._context(home, claude_dir=claude)[0] == expected
-    assert await dist._precheck(home, claude) == expected
+    assert await dist._precheck(home) == expected
     assert (await local_doctor(home, claude))["home"] == str(expected)
     config.ensure_config_compatible(home, "0.8.0")
     assert not list(tmp_path.iterdir())
@@ -50,7 +50,7 @@ async def test_management_home_normalization_keeps_update_and_diagnostic_rules(t
     claude = tmp_path / "claude"
     assert lexical != physical
     assert updates._context(claude_dir=claude)[0] == lexical
-    assert await dist._precheck(None, claude) == lexical
+    assert await dist._precheck(None) == lexical
     assert (await local_doctor(claude_dir=claude))["home"] == str(physical)
     assert not physical.exists()
     assert config.home_path() == physical
@@ -145,7 +145,7 @@ async def test_source_status_check_and_start_ignore_default_standalone(
     plan = await updates.check_update(**selected)
     assert plan["installation"]["kind"] == kind
     assert plan["home"] == str(context.home)
-    assert plan["claude_dir"] == str(context.claude)
+    assert plan["claude_dir"] == (str(context.claude) if explicit_context else None)
     assert plan["install_dir"] == str(context.prefix)
     with pytest.raises(RemoteError) as caught:
         await updates.start_update(**selected, plan_id=plan["id"])
@@ -191,7 +191,7 @@ def test_first_source_installer_uses_empty_default_root(neighboring_installation
     monkeypatch.setenv("LOCALAPPDATA", str(personal / "Local"))
     root = dist._root()
     assert not root.exists()
-    assert installer._context(None, None, None) == (context.home, root, context.claude)
+    assert installer._context(None, None, None) == (context.home, root, None)
     assert root != context.prefix and not root.exists()
 
 
@@ -219,5 +219,5 @@ def test_corrupt_unrelated_marker_cannot_break_source_context(neighboring_instal
     (context.root / ".remote-mng-install.json").write_text("not JSON", encoding="utf-8")
     identify_python(monkeypatch, context, "source_checkout")
     home, root, claude = updates._context()
-    assert (home, root, claude) == (context.home, context.prefix, context.claude)
+    assert (home, root, claude) == (context.home, context.prefix, None)
     assert updates._installation(root)["kind"] == "source_checkout"

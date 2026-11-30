@@ -56,7 +56,10 @@ async def smoke(build_result, previous_build_result, offline_installer_result=No
 
         def environment(home, claude):
             env = subprocess_environment(independent=True)
-            env["RMG_HOME"], env["CLAUDE_CONFIG_DIR"] = str(home), str(claude)
+            env["RMG_HOME"] = str(home)
+            env.pop("CLAUDE_CONFIG_DIR", None)
+            if claude is not None:
+                env["CLAUDE_CONFIG_DIR"] = str(claude)
             env["HOME"] = env["USERPROFILE"] = str(profile)
             env["LOCALAPPDATA"] = str(profile / "Local")
             env["APPDATA"] = str(profile / "Roaming")
@@ -123,7 +126,48 @@ async def smoke(build_result, previous_build_result, offline_installer_result=No
                 assert any(item["code"] == "offline_update_required" for item in checked["blockers"])
             return status
 
+        async def verify_optional_connections():
+            # The actual frozen launchers must work independent of the caller's
+            # PATH, profile and current directory, including across stdio.
+            from mcp.client.session import ClientSession
+            from mcp.client.stdio import StdioServerParameters, stdio_client
+
+            home, root = (base / "core only" / name for name in ("state", "program"))
+            contexts.append(home)
+            source = [] if offline else ["bootstrap", build["artifact"], "--sha256", build["sha256"],
+                                        "--repository", "LX-Cel/remote-mng", "--tag", "v" + build["version"], "--preview"]
+            program = Path(offline["artifact"]) if offline else candidate
+            result = await invoke(program, home, None, *source, "--install-dir", root, "--no-start")
+            assert result["state"] == "succeeded", result
+            assert not (profile / ".claude").exists() and not (profile / ".agents").exists()
+            binary = root / "versions" / build["version"] / executable
+            await start_manager(binary, home, base, environment(home, None))
+            before = await invoke(binary, home, None, "server", "status")
+            for host in ("claude-code", "codex"):
+                result = await invoke(binary, home, None, "agent", "connect", host)
+                assert result["state"] == "configured" and result["bound_home"] == str(home), result
+            guide = await invoke(binary, home, None, "agent", "instructions")
+            config = guide["mcp"]
+            params = StdioServerParameters(command=config["command"], args=config["args"], cwd=str(base),
+                                           env=environment(base / "unrelated home", None))
+            async with asyncio.timeout(40):
+                async with stdio_client(params) as streams:
+                    async with ClientSession(*streams) as session:
+                        identity = await session.initialize()
+                        assert identity.server_info.name == "remote-mng"
+                        targets = await session.call_tool("target_list", {})
+                        assert not targets.is_error, targets
+            assert not (base / "unrelated home").exists()
+            result = await invoke(binary, home, None, "agent", "disconnect", "claude-code")
+            assert result["state"] == "not_connected"
+            result = await invoke(binary, home, None, "agent", "status")
+            assert {entry["id"]: entry["state"] for entry in result["hosts"]} == {
+                "claude-code": "not_connected", "codex": "configured"}
+            assert (await invoke(binary, home, None, "server", "status"))["pid"] == before["pid"]
+            checks.append("core-only install, independent Agent Skills and bound stdio MCP retain the running manager")
+
         try:
+            await verify_optional_connections()
             home, root, claude = (base / "fresh" / name for name in ("state", "custom program", "Claude config"))
             contexts.append(home)
             installed = await install(home, root, claude, explicit=True)

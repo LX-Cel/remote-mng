@@ -49,7 +49,7 @@ try {
         $selectedRoot = if ($InstallDir) { [System.IO.Path]::GetFullPath($InstallDir) } else { Join-Path $env:LOCALAPPDATA 'remote-mng' }
         & (Join-Path $selectedRoot 'bin/start-manager.ps1')
         if ($LASTEXITCODE -ne 0) {
-            throw "Tool and Skill installed, but manager startup failed. Run outside the Agent sandbox or double-click: $(Join-Path $selectedRoot 'bin/Open remote-mng.cmd')"
+            throw "remote-mng installed, but manager startup failed. Run outside the Agent sandbox or double-click: $(Join-Path $selectedRoot 'bin/Open remote-mng.cmd')"
         }
     }
 } finally {

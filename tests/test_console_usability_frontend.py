@@ -1542,7 +1542,7 @@ def test_workbench_takeover_stops_only_the_reviewed_agent_foreground():
  assert.equal(claimParams.expected_operation_id,'build');
  assert.equal(claimParams.expected_input_generation,11);
  assert($('session-claim').hidden); assert(!$('session-release').hidden);
- assert.equal($('session-release').textContent,'归还给 Claude');
+ assert.equal($('session-release').textContent,'归还给 Agent');
  assert.match($('session-feedback').textContent,/Ctrl\+C.*确认程序状态/);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -1569,27 +1569,28 @@ def test_workbench_return_uses_observed_wait_and_claim_instead_of_a_sticky_banne
  const select=()=>document.emit('rmg:select-session',{id:'s1'});
  const label=()=>$('session-owner').textContent;
  load();await flush();await select();
- assert.equal(label(),'你正在操作 · Claude 等待归还');
- assert.equal($('session-release').textContent,'归还给 Claude');assert($('session-claim').hidden);
+ assert.equal(label(),'你正在操作 · Agent 等待归还');
+ assert.equal($('session-release').textContent,'归还给 Agent');assert($('session-claim').hidden);
  await $('session-release').click();await flush();
- assert.equal(label(),'已归还 · 等待 Claude 接回');
+ assert.equal(label(),'已归还 · 等待 Agent 接回');
  assert($('session-release').hidden);assert(!$('session-claim').hidden);
  assert.equal($('session-feedback').hidden,true);
 
  record.handoff.returned_at=currentTime-60;
  record.handoff.waiting=true;
- await select();assert.equal(label(),'已归还 · 等待 Claude 接回');
+ await select();assert.equal(label(),'已归还 · 等待 Agent 接回');
  record.handoff.waiting=false;
  record.handoff.acknowledged_at=currentTime;
- await select();assert.equal(label(),'已归还 · 等待 Claude 接回');
+ await select();assert.equal(label(),'已归还 · 等待 Agent 接回');
  record.handoff.acknowledged_at=currentTime-60;
- await select();assert.equal(label(),'已归还 · 回原 Claude 对话继续');
+ await select();assert.equal(label(),'已归还 · 回原 Agent 对话继续');
 
  record={...record,controller:'agent',controller_source:{kind:'agent'},control_state:'owned',
    handoff:{state:'resumed',waiting:false}};
- await select();assert.equal(label(),'Claude 已接回');
+ await select();assert.equal(label(),'Agent 已接回');
+ record.controller_source.name='Codex';
  record.shell={state:'busy',active_operation:'pack'};
- await select();assert.equal(label(),'Claude 正在执行命令');assert.equal($('session-claim').textContent,'打断并接管');
+ await select();assert.equal(label(),'Codex 正在执行命令');assert.equal($('session-claim').textContent,'打断并接管');
  record.state='disconnected';await select();
  assert.equal(label(),'');assert($('session-claim').hidden);
  const mutations=calls.filter(call=>call.method==='POST'&&call.path.startsWith('sessions/s1/'));

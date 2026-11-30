@@ -1855,7 +1855,7 @@ wheels = [
 
 [[package]]
 name = "remote-mng"
-version = "0.26.10"
+version = "0.27.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },

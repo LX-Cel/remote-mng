@@ -9,6 +9,10 @@ from .errors import RemoteError
 
 REQUEST_SOURCE = ContextVar("remote_mng_request_source", default="cli_or_rpc")
 _CALLER = ContextVar("remote_mng_caller", default=None)
+_HOST_IDENTITIES = (
+    ("claude", "CLAUDE_CODE_SESSION_ID", "Claude Code"),
+    ("codex", "CODEX_THREAD_ID", "Codex"),
+)
 
 
 @contextmanager
@@ -57,7 +61,7 @@ def conversation_id():
     configured = os.environ.get("RMG_CLIENT_ID")
     if configured:
         return configured
-    for provider, variable in (("claude", "CLAUDE_CODE_SESSION_ID"), ("codex", "CODEX_THREAD_ID")):
+    for provider, variable, _ in _HOST_IDENTITIES:
         value = os.environ.get(variable, "")
         if re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", value):
             return provider + "-" + value
@@ -70,8 +74,9 @@ def cli_source(client_id=None, client_name=None, *, interactive=False):
         return session_source({"kind": "cli", "name": "本机终端"})
     identifier = client_id or conversation_id()
     name = client_name or os.environ.get("RMG_CLIENT_NAME")
-    if not name and identifier and identifier == "claude-" + os.environ.get("CLAUDE_CODE_SESSION_ID", ""):
-        name = "Claude Code"
+    if not name and identifier:
+        name = next((label for provider, variable, label in _HOST_IDENTITIES
+                     if (value := os.environ.get(variable)) and identifier == provider + "-" + value), None)
     if name and not identifier:
         raise RemoteError("invalid_session_source", "Use --client-id or RMG_CLIENT_ID with an Agent name")
     return session_source({"kind": "agent" if identifier else "cli", "id": identifier, "name": name})

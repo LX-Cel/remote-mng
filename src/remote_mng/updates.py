@@ -86,8 +86,15 @@ def _context(home=None, install_dir=None, claude_dir=None, *, installing=False):
     if root is None:
         root = dist._root(install_dir)
         home, claude_dir = dist._selected_context(root, home, claude_dir)
+    elif claude_dir is None:
+        legacy = skill_install.skill_status()
+        bound = legacy.get("bound_command") or []
+        command = command_prefix()
+        if (legacy["integrity"] == "verified" and bound and bound[1:] == command[1:]
+                and Path(bound[0]).resolve() == Path(command[0]).resolve()):
+            claude_dir = legacy["claude_dir"]
     actual_home = management_home(home).expanduser().absolute()
-    actual_claude = skill_install._paths(claude_dir)[0]
+    actual_claude = skill_install._paths(claude_dir)[0] if claude_dir is not None else None
     dist._safe_path(actual_home)
     return actual_home, root, actual_claude
 
@@ -144,15 +151,13 @@ async def _daemon(home):
         return {"running": False, "version": info.get("version"), "unreachable": True}
 
 
-def _blockers(installation, daemon, skill):
+def _blockers(installation):
     blockers = []
     if installation["kind"] not in {"standalone", "uv_tool"}:
         blockers.append({"code": "source_installation", "message": "This Python installation is identified correctly; use its source update workflow or explicitly install the standalone distribution.",
                          "kind": installation["kind"]})
     elif installation["kind"] == "uv_tool" and not installation.get("source_updatable"):
         blockers.extend(installation.get("blockers") or [{"code": "source_installation", "message": "The uv tool environment could not be verified for an update."}])
-    if skill.get("installed") and skill.get("integrity") != "verified":
-        blockers.append({"code": "skill_conflict", "message": "Preserve edited managed Skill files; keep future customizations in the external USER.md."})
     # Starting an update authorizes closing this manager's active work. Its
     # identity is verified during shutdown, after the candidate is prepared.
     return blockers
@@ -220,7 +225,7 @@ async def update_status(home=None, install_dir=None, claude_dir=None, update_id=
     if installation["kind"] == "uv_tool":
         _source_history(home, installation)
     daemon = await _daemon(home)
-    skill = skill_install.skill_status(claude)
+    skill = dist.legacy_skill_status(claude)
     directory = _directory(home)
     history = []
     gate = _read(home / "runtime/update-switch.json", optional=True)
@@ -241,7 +246,7 @@ async def update_status(home=None, install_dir=None, claude_dir=None, update_id=
                   "installed": skill.get("installed"), "user_extension": skill.get("user_extension")},
         "helper": {"state": "not_checked", "protocol": CONTRACTS["helper_protocol"],
                    "advice": "Remote helpers are unchanged. Run target inspect on a selected target before new durable jobs; query existing IDs first."}},
-        "blockers": _blockers(installation, daemon, skill), "activity": daemon.get("update", {}).get("blockers", []),
+        "blockers": _blockers(installation), "activity": daemon.get("update", {}).get("blockers", []),
         "history": history, "latest_plan": plan, "pending_recovery": pending,
         "channel": update_channel(home), "delivery": update_delivery(home),
         "automatic_updates": False, "remote_checked": False, "network_checked": False}
@@ -321,7 +326,7 @@ async def check_update(home=None, install_dir=None, claude_dir=None, repository=
                 "expires_at": time.time() + PLAN_LIFETIME, "current_version": installation["current_version"],
                 "target_version": None, "release": None, "installation": installation,
                 "channel": selected_channel, "delivery": "offline", "offline": True,
-                "home": str(home), "install_dir": str(root), "claude_dir": str(claude),
+                "home": str(home), "install_dir": str(root), "claude_dir": str(claude) if claude is not None else None,
                 "blockers": [*current["blockers"], _offline_update_blocker()], "network_checked": False,
                 "advice": "Run the local installer from a newer complete offline package to update the program and Skill."}
         directory = _directory(home, create=True)
@@ -354,7 +359,7 @@ async def check_update(home=None, install_dir=None, claude_dir=None, repository=
             "expires_at": time.time() + PLAN_LIFETIME, "current_version": current_version,
             "target_version": release["version"], "release": release, "installation": installation,
             "ahead_of_release": ahead, "channel": selected_channel, "delivery": "online",
-            "home": str(home), "install_dir": str(root), "claude_dir": str(claude), "blockers": blockers,
+            "home": str(home), "install_dir": str(root), "claude_dir": str(claude) if claude is not None else None, "blockers": blockers,
             "compatibility": {"required_contracts": CONTRACTS, "checked": "candidate_preparation_required",
                               "data_migration": False, "remote_helpers_changed": False},
             "advice": "Review the pinned version and blockers, then start this plan. Compatibility and activity are checked again before switching."}
@@ -439,7 +444,7 @@ async def start_update(home=None, install_dir=None, claude_dir=None, plan_id=Non
         ensure_config_compatible(home, selected)
         plan = {"id": uuid.uuid4().hex, "action": "rollback", "state": "ready", "created_at": time.time(),
                 "current_version": current["current_version"], "target_version": selected,
-                "home": str(home), "install_dir": str(root), "claude_dir": str(claude), "installation": current}
+                "home": str(home), "install_dir": str(root), "claude_dir": str(claude) if claude is not None else None, "installation": current}
         if current["kind"] == "uv_tool":
             plan["source_prepared"] = _read(Path(current["source_record"]))
             plan["updater_command"] = current["updater_command"]
@@ -448,7 +453,7 @@ async def start_update(home=None, install_dir=None, claude_dir=None, plan_id=Non
         if plan.get("id") != plan_id or plan.get("home") != str(home) or plan.get("install_dir") != str(root):
             raise RemoteError("invalid_update_plan", "This plan belongs to another installation")
         # Use the exact Skill context which was reviewed, never a new default.
-        claude = Path(plan["claude_dir"])
+        claude = Path(plan["claude_dir"]) if plan["claude_dir"] is not None else None
         if plan["expires_at"] < time.time():
             raise RemoteError("update_plan_expired", "Run a new update check before installing")
     else:
@@ -470,7 +475,7 @@ async def start_update(home=None, install_dir=None, claude_dir=None, plan_id=Non
     installation = _installation(root)
     if installation["current_version"] != plan["current_version"]:
         raise RemoteError("update_plan_stale", "The installed version changed after this plan; check again")
-    blockers = _blockers(installation, await _daemon(home), skill_install.skill_status(claude))
+    blockers = _blockers(installation)
     # An explicitly pinned lower release remains forbidden even if activity has changed.
     blockers += [b for b in plan.get("blockers", []) if b["code"] in {"release_older_than_installed", "release_wheel_unavailable", "offline_update_required"}]
     if blockers:
@@ -539,7 +544,7 @@ async def recover_update(home=None, install_dir=None, claude_dir=None, update_id
     saved = original["plan"]
     if saved["home"] != str(home) or saved["install_dir"] != str(root):
         raise RemoteError("invalid_update_plan", "The recovery record belongs to another installation")
-    claude = Path(saved["claude_dir"])
+    claude = Path(saved["claude_dir"]) if saved["claude_dir"] is not None else None
     directory = _directory(home, create=True)
     gate = home / "runtime/update-switch.json"
     pending_id = _read(gate, optional=True).get("id")
@@ -560,7 +565,7 @@ async def recover_update(home=None, install_dir=None, claude_dir=None, update_id
         target_version = saved["current_version"]
         if current["current_version"] not in {saved["current_version"], saved["target_version"]}:
             raise RemoteError("installation_changed", "A different installation has replaced this update; it will not be overwritten")
-    blockers = _blockers(current, await _daemon(home), skill_install.skill_status(claude))
+    blockers = _blockers(current)
     if blockers:
         raise RemoteError("update_blocked", "Resolve local activity or Skill changes before recovery", {"blockers": blockers})
     try:
@@ -574,7 +579,7 @@ async def recover_update(home=None, install_dir=None, claude_dir=None, update_id
             recovery_id = uuid.uuid4().hex
             plan = {"id": uuid.uuid4().hex, "action": "recover", "state": "ready", "created_at": time.time(),
                     "current_version": current["current_version"], "target_version": target_version,
-                    "home": str(home), "install_dir": str(root), "claude_dir": str(claude), "installation": current,
+                    "home": str(home), "install_dir": str(root), "claude_dir": str(claude) if claude is not None else None, "installation": current,
                     "restore_daemon": bool(original.get("daemon_was_running"))}
             if original.get("offline") or saved.get("offline"):
                 plan["offline"] = True
@@ -709,10 +714,8 @@ async def _start_daemon(home, root, record, version):
 
 async def _verify_live(home, root, claude, version, restart):
     manifest = dist._manifest(root / "versions" / version)
-    prefix = [str(root / "versions" / version / manifest["executable"]), "--json", "--home", str(home)]
-    doctor = await asyncio.to_thread(dist._process, [*prefix, "doctor", "--claude-dir", str(claude)], cwd=home)
-    if doctor.get("state") != "ready":
-        raise RemoteError("update_verification_failed", "The selected program's local doctor did not pass")
+    command = [str(root / "versions" / version / manifest["executable"])]
+    doctor = await _verify_cli(home, claude, command, version)
     if restart:
         client = Client(home, autostart=False)
         info = client.info()
@@ -725,6 +728,29 @@ async def _verify_live(home, root, claude, version, restart):
     return doctor
 
 
+async def _verify_cli(home, claude, command, version, *, env=None):
+    prefix = [*command, "--json", "--home", str(home), "doctor", "--claude-dir"]
+    if claude is None:
+        # Retained older CLIs lack a core-only doctor. Its Skill lookup is
+        # read-only, and we must never give it the user's default host path.
+        with tempfile.TemporaryDirectory(prefix="rmg doctor ") as empty_host:
+            doctor = await asyncio.to_thread(dist._process, [*prefix, empty_host], cwd=home, env=env)
+    else:
+        doctor = await asyncio.to_thread(dist._process, [*prefix, str(claude)], cwd=home, env=env)
+    checks = doctor.get("checks", [])
+    issues = [check for check in checks if check.get("state") in {"fail", "warning"}]
+    optional_only = bool(issues) and all(check.get("name") == "skill" for check in issues)
+    if doctor.get("version") != version or (doctor.get("state") != "ready" and not optional_only):
+        raise RemoteError("update_verification_failed", "The selected program's local doctor did not pass")
+    for check in checks:
+        if check.get("name") == "skill":
+            check["optional"] = True
+            if claude is None:
+                check.update(state="not_checked", integrity="not_selected", message="Legacy Claude Code Skill is optional")
+                check.pop("advice", None)
+    return {**doctor, "state": "ready"}
+
+
 def _verify_update_jobs(home, record, work, snapshot):
     if snapshot is not None:
         _verify_references(home, work, snapshot)
@@ -735,7 +761,8 @@ def _verify_update_jobs(home, record, work, snapshot):
 
 async def _execute(home, record):
     plan = record["plan"]
-    root, claude = Path(plan["install_dir"]), Path(plan["claude_dir"])
+    root = Path(plan["install_dir"])
+    claude = Path(plan["claude_dir"]) if plan["claude_dir"] is not None else None
     options = {"install_dir": root, "home": home, "claude_dir": claude}
     prior = _installation(root)
     if prior["current_version"] != plan["current_version"]:
@@ -772,7 +799,7 @@ async def _execute(home, record):
     snapshot = None
     try:
         status = await _daemon(home)
-        blockers = _blockers(_installation(root), status, skill_install.skill_status(claude))
+        blockers = _blockers(_installation(root))
         if blockers:
             raise RemoteError("update_blocked", "Local activity changed while preparing the update", {"blockers": blockers})
         if _installation(root)["current_version"] != plan["current_version"]:
@@ -1037,17 +1064,13 @@ async def _source_daemon(home, record, command, version):
 
 
 async def _source_verify(home, claude, prepared, version):
-    command = [*prepared["cli_command"], "--home", str(home), "doctor", "--claude-dir", str(claude), "--json"]
-    doctor = await asyncio.to_thread(dist._process, command, cwd=home, env=external_environment())
-    if doctor.get("version") != version or doctor.get("state") != "ready":
-        raise RemoteError("update_verification_failed", "The uv tool and Skill did not pass final local verification")
-    return doctor
+    return await _verify_cli(home, claude, prepared["cli_command"], version, env=external_environment())
 
 
 async def _execute_source(home, record):
     from . import source_updates
     prepared, plan = record["source_prepared"], record["plan"]
-    claude = Path(plan["claude_dir"])
+    claude = Path(plan["claude_dir"]) if plan["claude_dir"] is not None else None
     installation = prepared["installation"]
     work = _directory(home) / f"work-{record['id']}"
     work.mkdir(exist_ok=True, mode=0o700)
@@ -1064,7 +1087,7 @@ async def _execute_source(home, record):
     was_running, attempted, clear_gate = False, False, False
     snapshot = None
     try:
-        blockers = _blockers(installation, await _daemon(home), skill_install.skill_status(claude))
+        blockers = _blockers(installation)
         if blockers:
             raise RemoteError("update_blocked", "Resolve local activity before replacing the uv environment", {"blockers": blockers})
         status = await _daemon(home)

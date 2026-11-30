@@ -577,13 +577,13 @@
                   <div class="session-control">
                     <span id="session-owner" class="badge" role="status"></span>
                     <button id="session-claim" type="button" disabled hidden>接管终端</button>
-                    <button id="session-release" type="button" disabled hidden>归还给 Claude</button>
+                    <button id="session-release" type="button" disabled hidden>归还给 Agent</button>
                   </div>
                   <p id="session-disconnect" class="small"></p>
                 </div>
                 <div class="session-empty">
                   <strong id="session-empty-title">等待共享终端</strong>
-                  <p id="session-empty-guide" class="small">Claude 使用共享终端时，会话会出现在左侧。你也可以新建终端。</p>
+                  <p id="session-empty-guide" class="small">Agent 使用共享终端时，会话会出现在左侧。你也可以新建终端。</p>
                 </div>
                 <div id="session-controls" class="editor-form" hidden>
                   <div class="session-command-toolbar">
@@ -916,6 +916,35 @@
           <div data-page="settings" hidden>
             <div class="settings-workbench panel glass-surface">
               <div class="settings-main">
+            <section id="agent-integrations" class="settings-section" aria-labelledby="agent-integrations-title">
+              <div class="panel-heading">
+                <h2 id="agent-integrations-title" tabindex="-1">接入 Agent</h2>
+                <button id="agent-integrations-refresh" class="quiet" type="button" disabled>刷新状态</button>
+              </div>
+              <div class="editor-form agent-integrations-content">
+                <p id="agent-integrations-feedback" role="status">正在读取接入状态…</p>
+                <dl id="agent-integrations-context" class="facts agent-integrations-context" hidden>
+                  <dt>本机环境</dt>
+                  <dd id="agent-integrations-environment"></dd>
+                  <dt>管理器目录</dt>
+                  <dd id="agent-integrations-home"></dd>
+                </dl>
+                <ul id="agent-integrations-list" class="agent-integrations-list" aria-label="本机 Agent" hidden></ul>
+                <p id="agent-integrations-verify" class="small" hidden>新开 Agent 会话，试问「用 remote-mng 列出设备」确认已加载。</p>
+                <details id="agent-integrations-other" hidden>
+                  <summary>其他 Agent</summary>
+                  <p class="small">能运行本机命令的 Agent 可使用接入指引。支持本机 MCP 的客户端可手动添加配置。</p>
+                  <div class="actions">
+                    <button id="agent-copy-guide" type="button" class="quiet" disabled>复制接入指引</button>
+                    <button id="agent-copy-mcp" type="button" class="quiet" disabled>复制本机 MCP 配置</button>
+                  </div>
+                  <label id="agent-copy-fallback" for="agent-copy-text" hidden><span id="agent-copy-label">手动复制</span>
+                    <textarea id="agent-copy-text" rows="6" readonly></textarea>
+                  </label>
+                  <p id="agent-copy-feedback" role="status" hidden></p>
+                </details>
+              </div>
+            </section>
             <section class="settings-section">
               <div class="panel-heading">
                 <h2>执行默认值</h2>

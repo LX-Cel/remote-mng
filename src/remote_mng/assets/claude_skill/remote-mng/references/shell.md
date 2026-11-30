@@ -5,9 +5,9 @@
 ## 执行并核对结果
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session run TARGET 'cd /tmp' --request-id set-directory --handoff-wait 60
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session run TARGET 'pwd' --request-id show-directory --handoff-wait 60
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session run-get TARGET show-directory
+rmg --json session run TARGET 'cd /tmp' --request-id set-directory --handoff-wait 60
+rmg --json session run TARGET 'pwd' --request-id show-directory --handoff-wait 60
+rmg --json session run-get TARGET show-directory
 ```
 
 首次使用会打开此设备的普通终端，看到 Shell 提示符后在同一条通道确认 POSIX 能力。以后按设备查找同一个当前连接。收到 `shared_session_ambiguous` 时，用原操作回执或让用户通过控制台选择，然后传 `--session SESSION_ID`。遇到 `shared_session_busy` 时，请用户回到原 Claude 对话继续，或在控制台结束旧连接后让新对话打开终端。命令通过 `run` 执行，无须复制控制令牌。只读查询使用 `run-get`、`session read` 或 `session observe`，无需任务参数和控制令牌。要把 `run` 关联到个人任务，可添加 `--task TASK_ID --step-id STEP_ID`，命令仍保留其自己的 `--request-id`。
@@ -26,14 +26,14 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session run-get TARGET show-direct
 
 ## Hi1712/openUBMC 的 mdbctl 与 ipmitool
 
-先用上方包装脚本执行 `--json target environment TARGET` 读取本地的身份、入口、规则及来源。需要更新证据时执行 `target inspect TARGET`。已由用户明确指定为 Hi1712/openUBMC 的目标可用 `target environment-set TARGET --profile hi1712-openubmc --expected-generation GENERATION --expected-fingerprint FINGERPRINT`，两个绑定值来自同一目标的最新本地报告。设备名、提示符或单个工具名不足以指定产品。
+先用同一 CLI 入口执行 `--json target environment TARGET` 读取本地的身份、入口、规则及来源。需要更新证据时执行 `target inspect TARGET`。已由用户明确指定为 Hi1712/openUBMC 的目标可用 `target environment-set TARGET --profile hi1712-openubmc --expected-generation GENERATION --expected-fingerprint FINGERPRINT`，两个绑定值来自同一目标的最新本地报告。设备名、提示符或单个工具名不足以指定产品。
 
 用 `session shared TARGET` 取得当前共享会话 ID 和令牌。观察实际会话，确认当前处于 POSIX Shell 后启用 `session shell-enable SESSION_ID --confirm-posix --token TOKEN`。仅准备任务需要的工具。以下示例沿用当前控制令牌，准备与业务操作分别使用稳定 ID。
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session prepare SID --tools mdbctl,ipmitool --request-id prep-1 --token TOKEN
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session prepare-get SID prep-1
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json session exec SID "mdbctl help" --prepared-request-id prep-1 --prepared-tool mdbctl --request-id check-1 --token TOKEN
+rmg --json session prepare SID --tools mdbctl,ipmitool --request-id prep-1 --token TOKEN
+rmg --json session prepare-get SID prep-1
+rmg --json session exec SID "mdbctl help" --prepared-request-id prep-1 --prepared-tool mdbctl --request-id check-1 --token TOKEN
 ```
 
 读取 `current`、每个请求工具的 `startup` 和 `next_action`，只在同一 SID 继续已验证的工具。两个工具结果可以不同。Hi1712 规则会按需在原 Shell 加载 `/etc/profile`。普通 `exec`、新会话或 job 各有独立环境。帮助和版本只证明客户端可以启动。依赖 `mdbctl attach` 的工作需保持同一个 mdbctl 进程，并使用已验证的交互配置和 `session step`。

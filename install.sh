@@ -15,7 +15,7 @@ Install or safely update remote-mng. During preview, a compatible preview may be
   --version vX.Y.Z        Install one exact published release
   --install-dir DIRECTORY Personal program directory
   --home DIRECTORY        Personal remote-mng state directory
-  --claude-dir DIRECTORY  Claude Code configuration directory
+  --claude-dir DIRECTORY  Optional Claude Code configuration directory for the Skill
   --repository OWNER/REPO Release repository (default LX-Cel/remote-mng)
   --no-start              Install without starting the local manager
 USAGE
@@ -335,7 +335,7 @@ if [ -n "$install_dir" ]; then set -- "$@" --install-dir "$install_dir"; fi
 if [ -n "$claude_dir" ]; then set -- "$@" --claude-dir "$claude_dir"; fi
 if [ "$start" = no ]; then set -- "$@" --no-start; fi
 if [ "$preview" = yes ]; then set -- "$@" --preview; fi
-printf '%s\n' 'Installing remote-mng and the Claude Code Skill; this may take a moment...'
+printf '%s\n' 'Installing remote-mng; this may take a moment...'
 bootstrap_exit=0
 "$stage/payload/rmg" "$@" > "$stage/bootstrap-result.json" 2> "$stage/bootstrap-error.log" || bootstrap_exit=$?
 if ! awk -v operation=result -f "$stage/parser.awk" "$stage/bootstrap-result.json" > "$stage/outcome"; then
@@ -353,4 +353,7 @@ if [ "$bootstrap_exit" -ne 0 ] || [ "$outcome_state" != succeeded ]; then
 fi
 printf '\nremote-mng %s is ready.\n' "${outcome_version:-${selected_tag#v}}"
 [ -z "$outcome_advice" ] || printf '%s\n' "$outcome_advice"
-printf '%s\n' 'For Agent use, open a new Claude Code session to load the updated Skill.'
+printf '%s\n' 'To connect an Agent, open Settings > Connect Agent in the console.'
+if [ -n "$claude_dir" ]; then
+    printf '%s\n' 'If you selected Claude Code, open a new Claude Code session to load its Skill.'
+fi

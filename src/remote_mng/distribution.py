@@ -216,7 +216,26 @@ def _selected_context(root, home, claude_dir):
         data = read_install_marker(root)
         home = home if home is not None else data.get("home")
         claude_dir = claude_dir if claude_dir is not None else data.get("claude_dir")
-    return home, claude_dir
+    return home, skill_install._paths(claude_dir)[0] if claude_dir is not None else None
+
+
+def legacy_skill_status(claude_dir):
+    if claude_dir is None:
+        return {"installed": False, "integrity": "not_selected"}
+    return skill_install.skill_status(claude_dir)
+
+
+def _legacy_skill_check(status, *, binding=None, allow_absent=False):
+    integrity = status["integrity"]
+    if integrity == "absent":
+        return allow_absent
+    # An explicit agent connection owns its own lifecycle and can keep using
+    # the stable launcher after upgrades or a rollback to an older runtime.
+    if integrity != "verified" or status.get("agent"):
+        return False
+    existing = bound_shell_launcher(status.get("bound_command"))
+    requested = bound_shell_launcher(binding)
+    return requested is None or (existing is not None and existing.resolve() == requested.resolve())
 
 
 def _prepare(root):
@@ -237,7 +256,7 @@ def _prepare(root):
     return FileLock(str(lock_path), timeout=10)
 
 
-async def _precheck(home, claude_dir):
+async def _precheck(home):
     root = management_home(home).expanduser().absolute()
     # Query the daemon without starting one. Hold daemon.lock later as well, so
     # an old CLI cannot start a manager in the check/switch interval.
@@ -249,9 +268,6 @@ async def _precheck(home, claude_dir):
             _fail("upgrade_daemon_running", "Stop the daemon explicitly after reviewing active sessions, then retry installation",
                   sessions=status.get("sessions"), daemon_version=status.get("version"),
                   durable_jobs="continue_remotely", automatic_restart=False)
-    skill = skill_install.skill_status(claude_dir)
-    if skill["installed"] and skill["integrity"] != "verified":
-        _fail("skill_conflict", "Preserve or move edited Skill files before installation", skill=skill)
     database = root / "state.sqlite3"
     if database.exists():
         try:
@@ -517,11 +533,11 @@ def _remove_stage(stage, root):
     shutil.rmtree(stage)
 
 
-async def setup(home=None, claude_dir=None, *, binding=None, start_daemon=False):
-    """Join the existing source/frozen runtime's Skill install and local doctor."""
+async def setup(home=None, claude_dir=None, *, binding=None, start_daemon=False, core_only=False):
+    """Verify the tool and optionally configure the legacy Claude Code Skill."""
     from .diagnostics import local_doctor
     runtime_manifest()  # Verify packaged resources and crypto before modifying Skill.
-    installed = skill_install.install_skill(claude_dir, binding=binding)
+    installed = legacy_skill_status(None) if core_only else skill_install.install_skill(claude_dir, binding=binding)
     daemon = None
     if start_daemon:
         from . import __version__
@@ -530,9 +546,9 @@ async def setup(home=None, claude_dir=None, *, binding=None, start_daemon=False)
             if daemon.get("version") != __version__:
                 raise RemoteError("daemon_version_mismatch", "The existing daemon uses another version; review its sessions before explicitly stopping it")
         except RemoteError as exc:
-            raise RemoteError("setup_daemon_failed", "The tool and Skill are installed, but the local daemon could not be started or confirmed. Run setup --start-daemon from an ordinary terminal outside the Agent sandbox.",
+            raise RemoteError("setup_daemon_failed", "The local daemon could not be started or confirmed. Run setup --start-daemon from an ordinary terminal outside the Agent sandbox.",
                 {"installed": True, "skill": installed, "daemon_error": exc.as_dict(), "automatic_bypass": False}) from exc
-    doctor = await local_doctor(home, claude_dir)
+    doctor = await local_doctor(home, claude_dir, core_only=core_only)
     command = None
     if doctor["state"] == "ready":
         command = _integrate_bound_command(home, binding)
@@ -589,42 +605,74 @@ async def _activate(root, directory, manifest, home, claude_dir, health, source=
     old_pointer = before["current_version"]
     # Save only an owned, verified Skill. Restore these exact bytes if activation
     # fails after its Skill update, while refusing concurrent user changes.
-    skill_root, skills, skill_dir = skill_install._paths(claude_dir)
-    prior_skill, prior_manifest = skill_install._inspect(skill_root, skills, skill_dir)
-    if prior_skill["installed"]:
-        skill_install._require_owned(prior_skill)
-    saved = skill_install._snapshot(skill_dir, prior_manifest) if prior_manifest else None
+    legacy = _snapshot_legacy_skill(claude_dir, binding=binding, allow_absent=old_pointer is None)
+    skill = legacy_skill_status(claude_dir)
     candidate_skill = None
     try:
         _pointer(root, manifest["version"])
-        result = await asyncio.to_thread(_process, [str(directory / manifest["executable"]), "--json", "--home", str(home),
-            "setup", "--claude-dir", str(skill_root), "--bind-command-json", json.dumps(binding)], cwd=root)
-        candidate_skill = skill_install._inspect(skill_root, skills, skill_dir)[1]
-        if result.get("state") != "ready":
-            _fail("candidate_health_failed", "Installed candidate doctor did not pass")
+        if legacy is not None:
+            skill_root, skills, skill_dir, prior_manifest, _ = legacy
+            try:
+                result = await asyncio.to_thread(_process, [str(directory / manifest["executable"]), "--json", "--home", str(home),
+                    "setup", "--claude-dir", str(skill_root), "--bind-command-json", json.dumps(binding)], cwd=root)
+            except RemoteError:
+                current, current_manifest = skill_install._inspect(skill_root, skills, skill_dir)
+                if current_manifest != prior_manifest or _legacy_skill_check(
+                    current, binding=binding, allow_absent=old_pointer is None
+                ):
+                    raise
+                # A user or another installer changed the optional Skill before
+                # setup obtained its lock. Keep their changes.
+                skill = current
+            else:
+                candidate_skill = skill_install._inspect(skill_root, skills, skill_dir)[1]
+                if result.get("state") != "ready":
+                    _fail("candidate_health_failed", "Installed candidate doctor did not pass")
+                skill = result["skill"]
         _json(root / INSTALL_MARKER, {"format": 1, "managed_by": OWNER, "contracts": CONTRACTS,
             "previous_version": old_pointer if old_pointer != manifest["version"] else before["previous_version"],
-            "updated_at": time.time(), "home": str(home), "claude_dir": str(skill_root), "source": source})
+            "updated_at": time.time(), "home": str(home), "claude_dir": str(claude_dir) if claude_dir is not None else None,
+            "source": source})
         return {"action": "installed" if old_pointer is None else "unchanged" if old_pointer == manifest["version"] else "upgraded",
-                **installation_status(root), "health": health, "skill": result["skill"],
+                **installation_status(root), "health": health, "skill": skill,
                 "data_migrated": False, "daemon_restarted": False, "remote_helpers_changed": False,
-                "advice": "Restart Claude Code to load updated Skill instructions; query existing durable job IDs before new submissions."}
+                "advice": "Query existing durable job IDs before new submissions."}
     except BaseException:
         _pointer(root, old_pointer)
-        current, current_manifest = skill_install._inspect(skill_root, skills, skill_dir)
-        # A failing candidate may have installed its Skill before returning a
-        # doctor failure. Only roll back bytes still owned by that candidate.
-        if current_manifest and current_manifest != prior_manifest:
-            if candidate_skill is not None and current_manifest != candidate_skill:
-                _fail("skill_conflict", "Activation failed and concurrent Skill changes require inspection; release pointer was restored")
-            skill_install._require_owned(current)
-            if current_manifest.get("package_version") != manifest["version"]:
-                _fail("skill_conflict", "Activation failed and unexpected Skill ownership requires inspection; release pointer was restored")
-            with skill_install._prepare_lock(skills):
-                skill_install._remove_verified(skill_dir, skills)
-                if saved is not None:
-                    skill_install._write_files(skill_dir, saved, skills)
+        _restore_legacy_skill(legacy, candidate_skill, manifest["version"])
         raise
+
+
+def _snapshot_legacy_skill(claude_dir, *, binding=None, allow_absent=False):
+    if claude_dir is None:
+        return None
+    root, skills, directory = skill_install._paths(claude_dir)
+    status, manifest = skill_install._inspect(root, skills, directory)
+    if not _legacy_skill_check(status, binding=binding, allow_absent=allow_absent):
+        return None
+    saved = skill_install._snapshot(directory, manifest) if manifest else None
+    return root, skills, directory, manifest, saved
+
+
+def _restore_legacy_skill(snapshot, candidate, version):
+    if snapshot is None:
+        return
+    root, skills, directory, prior, saved = snapshot
+    # A failing candidate may have written its Skill before reporting failure.
+    # Recheck ownership under the writer lock before restoring saved bytes.
+    _, manifest = skill_install._inspect(root, skills, directory)
+    if not manifest or manifest == prior:
+        return
+    with skill_install._prepare_lock(skills):
+        current, manifest = skill_install._inspect(root, skills, directory)
+        if not manifest or manifest == prior:
+            return
+        if (candidate is not None and manifest != candidate) or manifest.get("package_version") != version:
+            _fail("skill_conflict", "The release pointer was restored; the optional Skill requires inspection")
+        skill_install._require_owned(current)
+        skill_install._remove_verified(directory, skills)
+        if saved is not None:
+            skill_install._write_files(directory, saved, skills)
 
 
 def _release_source(source, version, sha256=None):
@@ -795,7 +843,7 @@ async def prepare_rollback(version=None, *, install_dir=None, home=None, claude_
 
 async def _activate_prepared_locked(root, prepared, home, claude_dir):
     directory, manifest, source = _validated_prepared(root, prepared)
-    actual_home = await _precheck(home, claude_dir)
+    actual_home = await _precheck(home)
     actual_home.mkdir(parents=True, exist_ok=True, mode=0o700)
     _safe_path(actual_home / "runtime")
     runtime = runtime_dir(actual_home)
@@ -831,7 +879,7 @@ async def install_artifact(archive, sha256, *, install_dir=None, home=None, clau
     archive = Path(archive).expanduser().absolute()
     root = _root(install_dir)
     home, claude_dir = _selected_context(root, home, claude_dir)
-    actual_home = await _precheck(home, claude_dir)
+    actual_home = await _precheck(home)
     try:
         with _prepare(root):
             prepared = await _prepare_archive_locked(root, archive, sha256, source)
@@ -845,7 +893,7 @@ async def install_artifact(archive, sha256, *, install_dir=None, home=None, clau
 async def rollback_install(*, install_dir=None, home=None, claude_dir=None, version=None):
     root = _root(install_dir)
     home, claude_dir = _selected_context(root, home, claude_dir)
-    actual_home = await _precheck(home, claude_dir)
+    actual_home = await _precheck(home)
     try:
         with _prepare(root):
             prepared = await _prepare_rollback_locked(root, actual_home, version)

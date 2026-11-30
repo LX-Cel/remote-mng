@@ -235,18 +235,57 @@ async def test_upgrade_and_compatible_rollback_preserve_database_and_bind_stable
 
 
 @pytest.mark.asyncio
-async def test_modified_skill_blocks_upgrade_without_replacing_any_bytes(tmp_path, paths, simulated_candidate):
+async def test_modified_optional_skill_is_preserved_during_core_upgrade(tmp_path, paths, simulated_candidate):
     archive, digest = artifact(tmp_path)
     result = await dist.install_artifact(archive, digest, **paths)
     skill = Path(result["skill"]["skill_dir"]) / "SKILL.md"
     skill.write_text("personal changes", encoding="utf-8")
     archive, digest = artifact(tmp_path, "1.1.0")
-    with pytest.raises(RemoteError) as error:
-        await dist.install_artifact(archive, digest, **paths)
-    assert error.value.code == "skill_conflict"
+    upgraded = await dist.install_artifact(archive, digest, **paths)
+    assert upgraded["current_version"] == "1.1.0"
+    assert upgraded["skill"]["integrity"] == "modified"
     assert skill.read_text() == "personal changes"
-    assert dist.installation_status(paths["install_dir"])["current_version"] == "1.0.0"
-    assert simulated_candidate == ["1.0.0"]
+    assert simulated_candidate == ["1.0.0", "1.1.0"]
+
+
+@pytest.mark.asyncio
+async def test_core_only_install_upgrade_and_rollback_never_install_legacy_skill(
+    tmp_path, paths, simulated_candidate, monkeypatch,
+):
+    claude = paths.pop("claude_dir")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    monkeypatch.setattr(dist, "_process", lambda *a, **k: pytest.fail("Core-only activation must not invoke setup"))
+    archive, digest = artifact(tmp_path)
+    assert (await dist.install_artifact(archive, digest, **paths))["skill"]["integrity"] == "not_selected"
+    archive, digest = artifact(tmp_path, "1.1.0")
+    await dist.install_artifact(archive, digest, **paths)
+    rolled_back = await dist.rollback_install(**paths)
+    assert rolled_back["current_version"] == "1.0.0"
+    assert dist.read_install_marker(paths["install_dir"])["claude_dir"] is None
+    assert not claude.exists()
+
+
+@pytest.mark.asyncio
+async def test_core_upgrade_does_not_reconnect_removed_legacy_skill(tmp_path, paths, simulated_candidate):
+    archive, digest = artifact(tmp_path)
+    await dist.install_artifact(archive, digest, **paths)
+    skill_install.uninstall_skill(paths["claude_dir"])
+    archive, digest = artifact(tmp_path, "1.1.0")
+    upgraded = await dist.install_artifact(archive, digest, **paths)
+    assert upgraded["current_version"] == "1.1.0"
+    assert upgraded["skill"]["integrity"] == "absent"
+
+
+@pytest.mark.asyncio
+async def test_core_upgrade_preserves_verified_skill_bound_to_another_runtime(tmp_path, paths, simulated_candidate):
+    archive, digest = artifact(tmp_path)
+    await dist.install_artifact(archive, digest, **paths)
+    other = tmp_path / "unrelated" / dist.STABLE_SHELL_LAUNCHER
+    unrelated = skill_install.install_skill(paths["claude_dir"], binding=[str(other)])
+    archive, digest = artifact(tmp_path, "1.1.0")
+    upgraded = await dist.install_artifact(archive, digest, **paths)
+    assert upgraded["current_version"] == "1.1.0"
+    assert skill_install.skill_status(paths["claude_dir"])["bound_command"] == unrelated["bound_command"]
 
 
 @pytest.mark.asyncio
@@ -339,7 +378,7 @@ async def test_install_precheck_closes_readonly_database(paths, monkeypatch):
 
     monkeypatch.setattr(sqlite3, "connect", capture_connection)
     try:
-        assert await dist._precheck(home, paths["claude_dir"]) == home
+        assert await dist._precheck(home) == home
         (connection,) = opened
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
             connection.execute("SELECT 1")

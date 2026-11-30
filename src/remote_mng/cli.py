@@ -200,10 +200,26 @@ def build_parser() -> argparse.ArgumentParser:
 
     _sub(groups, "schema", "Describe available CLI commands and machine-result conventions without connecting")
     _sub(groups, "runtime-info", "Read installed runtime, resources and protocol compatibility without starting services")
-    setup = _sub(groups, "setup", "Install the Claude Skill and verify this installation")
+    setup = _sub(groups, "setup", "Verify the local installation and optionally set up the Claude Code Skill")
     setup.add_argument("--claude-dir")
+    setup.add_argument("--core-only", action="store_true", help=argparse.SUPPRESS)
     setup.add_argument("--start-daemon", action="store_true", help="Start the local manager during installation outside an Agent sandbox")
     setup.add_argument("--bind-command-json", help=argparse.SUPPRESS)
+    agent = _sub(groups, "agent", "Connect local Agents to the selected manager")
+    agent_commands = agent.add_subparsers(dest="action", required=True)
+    for action, description in (
+        ("status", "Show the manager and Agent connections configured for it"),
+        ("connect", "Install or repair the managed Skill for an Agent"),
+        ("disconnect", "Remove this manager's verified Skill for an Agent"),
+        ("instructions", "Print CLI instructions and a local stdio MCP configuration"),
+    ):
+        item = _sub(agent_commands, action, description)
+        item.add_argument("--install-dir", help="Use the stable launcher of this verified installation")
+        if action != "instructions":
+            item.add_argument("--claude-dir", help="Use a specific Claude Code configuration directory")
+            item.add_argument("--codex-dir", help="Use a specific Agent Skills root for Codex")
+        if action in {"connect", "disconnect"}:
+            item.add_argument("host", choices=("claude-code", "codex"))
     bootstrap = groups.add_parser("bootstrap", help=argparse.SUPPRESS)
     _common(bootstrap)
     bootstrap.add_argument("archive")
@@ -280,6 +296,7 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--claude-dir")
     ui = _sub(groups, "ui", "Open the local developer management console")
     ui.add_argument("--no-open", action="store_true", help="Return the local URL without launching a browser")
+    ui.add_argument("--agents", action="store_true", help="Open Settings at Agent connections")
     templates = _sub(groups, "template", "Use reviewed operation templates shared with the developer console")
     template_commands = templates.add_subparsers(dest="action", required=True)
     _sub(template_commands, "list", "List configured operations and the configuration revision without connecting")
@@ -928,7 +945,19 @@ async def dispatch(args: argparse.Namespace) -> Any:
     if args.group == "setup":
         from .distribution import setup
         binding = json.loads(args.bind_command_json) if args.bind_command_json else None
-        return await setup(args.home, args.claude_dir, binding=binding, start_daemon=args.start_daemon)
+        core_only = args.core_only or not (args.claude_dir or os.environ.get("CLAUDE_CONFIG_DIR"))
+        return await setup(args.home, args.claude_dir, binding=binding, start_daemon=args.start_daemon, core_only=core_only)
+    if args.group == "agent":
+        from . import agent_integrations
+        if args.task or args.step_id or args.label:
+            raise RemoteError("invalid_arguments", "Agent connections are local setup, separate from remote task tracking")
+        options = {"install_dir": args.install_dir}
+        if args.action != "instructions":
+            options.update(claude_dir=args.claude_dir, codex_dir=args.codex_dir)
+        handlers = {"status": agent_integrations.status, "connect": agent_integrations.connect,
+                    "disconnect": agent_integrations.disconnect, "instructions": agent_integrations.instructions}
+        positional = (args.home, args.host) if args.action in {"connect", "disconnect"} else (args.home,)
+        return await asyncio.to_thread(handlers[args.action], *positional, **options)
     if args.group == "bootstrap":
         from .installer import install
         offline_options = {"offline": True} if args.offline else {}
@@ -1037,7 +1066,12 @@ async def dispatch(args: argparse.Namespace) -> Any:
                     settings[field] = [] if empty else option
         return await client.call("monitor.configure", {"target": args.target, "settings": settings})
     if args.group == "ui":
-        return await client.call("server.ui", {})
+        result = await client.call("server.ui", {})
+        if args.agents:
+            from urllib.parse import urlsplit
+            url = urlsplit(result["url"])
+            result["url"] = url._replace(query="view=settings&section=agent-integrations").geturl()
+        return result
     if args.group in {"template", "profile"}:
         if args.task or args.step_id or args.label:
             raise RemoteError("invalid_arguments", "Named templates manage their own task IDs; query the returned task")

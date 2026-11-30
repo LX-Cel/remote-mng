@@ -4,14 +4,14 @@
 
 ## 下载与安装
 
-**当前可下载：v0.26.10 预览版。** 选择对应系统的离线安装包，内含程序、依赖、Claude Code Skill 和远端 helper，安装时无需联网下载依赖。
+**当前可下载：v0.27.0 预览版。** 选择对应系统的离线安装包，内含程序、依赖、Agent 接入资源和远端 helper，安装时无需联网下载依赖。
 
 | 使用环境 | 下载离线安装包 | 安装方式 |
 | --- | --- | --- |
-| Windows x86_64 | **[下载 Windows 安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.26.10/remote-mng-0.26.10-windows-x86_64-setup.exe)** | 双击安装 |
-| Linux / WSL x86_64（glibc 2.39 基线） | **[下载 Linux / WSL 安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.26.10/remote-mng-0.26.10-linux-x86_64-setup.run)** | 添加执行权限后运行，见[安装步骤](#一次安装之后用自然语言) |
+| Windows x86_64 | **[下载 Windows 安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.27.0/remote-mng-0.27.0-windows-x86_64-setup.exe)** | 双击安装 |
+| Linux / WSL x86_64（glibc 2.39 基线） | **[下载 Linux / WSL 安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.27.0/remote-mng-0.27.0-linux-x86_64-setup.run)** | 添加执行权限后运行，见[安装步骤](#一次安装之后用自然语言) |
 
-[查看所有版本和校验文件](https://github.com/LX-Cel/remote-mng/releases) · [查看 v0.26.10 发布说明](https://github.com/LX-Cel/remote-mng/releases/tag/v0.26.10)
+[查看所有版本和校验文件](https://github.com/LX-Cel/remote-mng/releases) · [查看 v0.27.0 发布说明](https://github.com/LX-Cel/remote-mng/releases/tag/v0.27.0)
 
 要找人或 Agent 刚做过的事，打开「任务 → 查找全部操作」，按设备、来源或时间查找。设备页也可查看该设备的操作。Agent 使用 `rmg --json activity list` 查询同一份记录。
 
@@ -25,9 +25,9 @@ Windows 与 Linux 安装包通过安装、升级和回退验收后发布。保�
 
 Hi1712/openUBMC 设备可在当前终端检查和准备 mdbctl、ipmitool，随后在同一会话继续操作。Ubuntu、openEuler 和 BMC 管理入口的环境证据也可从设备卡或 `rmg target environment TARGET --json` 获取。[目标环境与工具准备](docs/target-environment.md)
 
-在本地向 **Claude Code 终端 CLI** 描述需求，由它调用 remote-mng 完成远程连接、传包、部署、交互调试和长任务查询。开发者也可以在本地网页直接配置设备、上传安装包、下载日志、管理交互模板、运行工作流与快捷命令、查看任务和接管会话；网页与 Agent 使用同一份配置和执行记录，日常 CLI 参数仍可交给 Agent。
+在本地向 **Claude Code、Codex 或其他已接入的 Agent** 描述需求，由它调用 remote-mng 完成远程连接、传包、部署、交互调试和长任务查询。开发者也可以在本地网页直接配置设备、上传安装包、下载日志、管理交互模板、运行工作流与快捷命令、查看任务和接管会话；网页与 Agent 使用同一份配置和执行记录，日常 CLI 参数仍可交给 Agent。
 
-工具随包提供 Claude Code Skill，主入口是 `rmg` CLI。Claude 的远程 Shell 命令默认在共享终端中执行。打开 `rmg ui` 就能看到命令和输出。人工接管后可点「归还给 Claude」，让正在等待的任务在原终端继续。Skill 同时约定了任务记录、断线和结果不明时的查询方式。MCP 保留为可选适配层，默认使用不需要配置 MCP。remote-mng 本身不内置模型，也不替代项目的构建脚本和业务验证规则。
+主入口是 `rmg` CLI。Claude Code 和 Codex 可在控制台的「设置 → 接入 Agent」配置 Skill。其他 Agent 可复制 CLI 操作指引或 stdio MCP 配置。打开 `rmg ui` 就能在共享终端看命令和输出。人工接管后可把控制权归还给原 Agent，正在等待的任务会在原终端继续。remote-mng 本身不内置模型，也不替代项目的构建脚本和业务验证规则。
 
 **v0.10.4 基线已适配精简设备的 Helper 环境**：区分受限 CLP 与 Linux Shell，复用已有 BusyBox，兼容精简存储命令，并明确说明无主目录、目录不可写和命令功能缺失。不会自动提权或把已有任务迁移到临时目录。见 [0.10.4 发布说明](docs/releases/v0.10.4.md)。
 
@@ -81,16 +81,16 @@ rmg test simulator --directory ./ctp-simulator-lab
 
 ## 一次安装，之后用自然语言
 
-**下载一个适合本机系统的离线安装包，运行即可。** 程序、依赖、Claude Code Skill 和远端 helper 均包含在安装包中，安装时不访问 GitHub 或软件源，也不要求预装 Python、uv、GitHub CLI、curl 或 unzip。可在能联网的电脑下载，再按公司的文件流转要求带入内网。
+**下载一个适合本机系统的离线安装包，运行即可。** 程序、依赖、Agent 接入资源和远端 helper 均包含在安装包中，安装时不访问 GitHub 或软件源，也不要求预装 Python、uv、GitHub CLI、curl 或 unzip。可在能联网的电脑下载，再按公司的文件流转要求带入内网。
 
 从[页面开头的下载入口](#下载与安装)选择安装包，带入需要安装的电脑。Windows 双击 EXE；Linux / WSL 执行：
 
 ```sh
-chmod +x ./remote-mng-0.26.10-linux-x86_64-setup.run
-./remote-mng-0.26.10-linux-x86_64-setup.run
+chmod +x ./remote-mng-0.27.0-linux-x86_64-setup.run
+./remote-mng-0.27.0-linux-x86_64-setup.run
 ```
 
-安装器默认安装到个人目录、安装 Skill 并启动本地管理器，不需要管理员权限，并配置当前用户的命令入口。安装包通过校验后，更新会自动结束当前管理器的活动会话与前台执行，再安装并验证新版。配置归属、文件完整性或平台校验失败时显示具体错误。**离线更新同样只需带入并运行新版安装包**，已有任务和个人配置会保留。重新运行旧安装包不会获取新版。
+安装器默认安装程序到个人目录并启动本地管理器，不需要管理员权限，并配置当前用户的命令入口。安装包通过校验后，更新会自动结束当前管理器的活动会话与前台执行，再安装并验证新版。配置归属、文件完整性或平台校验失败时显示具体错误。**离线更新同样只需带入并运行新版安装包**，已有任务和个人配置会保留。重新运行旧安装包不会获取新版。
 
 离线安装会记住离线更新方式，Agent 和控制台会提示“通过新版离线安装包更新”，不会为了查新访问 GitHub。安装包仍需来自可信来源；公司禁止的程序或进程行为不会由安装器绕过。Windows 原生 Claude Code 需要已有的 Git Bash；本次 Linux 包的 glibc 要求为 2.39，WSL 在自身环境中安装。旧 uv/Python 环境的离线迁移暂不支持，详见 [安装指南](docs/distribution.md)。
 
@@ -105,7 +105,7 @@ chmod +x ./remote-mng-0.26.10-linux-x86_64-setup.run
 
 可以先打开控制台，在“设备”添加 SSH/Telnet 连接，直接填写用户名和密码，或选择私钥/系统 SSH 密钥。点击“检查配置并测试”，核对摘要后确认“保存并测试连接”；也可选择“检查配置”，确认后只保存。之后在设备卡片测试连接、传文件或打开终端。默认勾选“在本机记住密码”，由系统密钥保护加密保存；选择仅本次使用时，密码才会在管理器重启后失效。Windows 双击安装目录的 `bin/Open remote-mng.cmd`，Linux / WSL 运行 `bin/open-console.sh`；详细流程见 [开发者控制台指南](docs/console.md)。
 
-安装完成后，在业务项目目录开启**新的 Claude Code 会话**，让它加载已安装的 Skill。个人 Skill 默认位于 `~/.claude/skills/remote-mng/`，设置了 `CLAUDE_CONFIG_DIR` 时使用该配置目录。它可供同一环境下的多个业务项目使用。Skill 加载机制见 [Claude Code 官方说明](https://code.claude.com/docs/en/skills)。
+运行 `rmg ui --agents`，在「设置 → 接入 Agent」选择 Claude Code 或 Codex。两者可以接入同一管理器。接入后在业务项目目录开启新对话。其他 Agent 可从同一处复制指引。已有 Claude Code 接入随原安装保留。[安装和接入指南](docs/distribution.md#接入-agent)
 
 先从本地检查开始：
 
@@ -134,7 +134,7 @@ chmod +x ./remote-mng-0.26.10-linux-x86_64-setup.run
 - **文件**：浏览远端目录，选择或拖入安装包上传、下载日志并保存到电脑，查看网页与 Agent 的进度和校验结果；配置变化或结果未知时先核实，不自动重传。
 - **任务**：查看设备、状态、实际命令、产物、步骤证据和输出，查询原作业、取消受管任务；执行成功与业务验证分别展示。切换任务会清除旧日志，输出标明所属任务与操作。
 - **测试**：配置设备与规则，选择参数并预检后提交；查看队列、结果证据和日志，取消或核实原测试，下载 JSON/JUnit 报告。
-- **共享终端**显示 Claude 的命令和实际回显。开发者可在原终端打断并接管、直接输入，再把输入权还给 Claude。
+- **共享终端**显示 Agent 的命令和实际回显。开发者可在原终端打断并接管、直接输入，再把输入权还给原 Agent。
 - **工作流**：在同一页配置步骤、核对运行位置和查看日志。「快捷命令」可保存固定命令并原地查看提交回执。
 - **设置**：查看程序与 Skill 的版本和更新方式，管理加密凭据库、临时凭据、本地日志配额、配置导入导出与备份恢复。配置变更先核对摘要，可展开原始差异，并检查版本冲突。
 
@@ -148,7 +148,7 @@ chmod +x ./remote-mng-0.26.10-linux-x86_64-setup.run
 
 ## 工作原理与实现框架
 
-remote-mng 由**本地客户端、本地后台管理器和按需安装的远端 helper**组成。Claude Code 负责理解你的目标并选择操作；Skill 提供使用约定；真正的连接、任务调度和结果记录由工具执行。开发者通过网页管理同一份状态。
+remote-mng 由**本地客户端、本地后台管理器和按需安装的远端 helper**组成。Agent 负责理解你的目标并选择操作；Skill 提供使用约定；真正的连接、任务调度和结果记录由工具执行。开发者通过网页管理同一份状态。
 
 ### 整体架构
 
@@ -196,7 +196,7 @@ CLI 和 MCP 是调用入口；网页通过同一管理器提供的 HTTP API 操�
 | 方式 | 适合什么 | 谁执行和判断完成 | 断线或管理器重启后的边界 |
 | --- | --- | --- | --- |
 | `exec`：独立命令 | 明确需要非交互执行的任务、已有工作流的独立命令步骤 | 独立命令连接；依据退出码记录结果，不继承交互会话的目录与环境 | 已保存记录保留；结果无法核实时为未知，不提供持久作业保证 |
-| `session`：持续终端 | Claude 默认远程 Shell、应用前台、人工接管 | 管理器持有终端；已明确确认的 POSIX Shell 可用 `session exec` 保留 `cd` / `export` 并读取退出码；应用前台按其输出规则观察 | CLI 结束不关闭会话；原连接丢失后需新建连接，不能自动找回原终端 |
+| `session`：持续终端 | 已接入 Agent 默认远程 Shell、应用前台、人工接管 | 管理器持有终端；已明确确认的 POSIX Shell 可用 `session exec` 保留 `cd` / `export` 并读取退出码；应用前台按其输出规则观察 | CLI 结束不关闭会话；原连接丢失后需新建连接，不能自动找回原终端 |
 | `job`：helper 受管作业 | 非交互式编译、部署脚本、长时间系统任务 | 远端监督进程保存状态、退出码与日志；无 PTY，标准输入接 `/dev/null` | 可用新连接按原 `job_id` 查询；设备重启不自动续跑，业务主动脱离进程组不保证完整跟踪 |
 | `test`：受管交互测试 | 在 CTP/TI 等应用前台提交测试并取回结果 | 本地管理器负责测试会话、排队、资源互斥、发送、采集和确定性结果解析，无需 helper | Agent 结束后仍可继续观察；设备连接或管理器中断后可能丢失输出，恢复依赖设备自己的可查询状态和日志 |
 
@@ -260,7 +260,7 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 
 在线安装则按保存的正式或预览通道查询 GitHub，支持让 Agent 更新，或重跑在线脚本。发起更新即授权结束当前管理器的全部活动会话。安装器先准备并校验程序，再停止调度、有界退出前台、关闭连接并切换版本。每条会话记录更新编号与关闭结果，远端结束未确认的执行保留待核实状态。旧管理器通过兼容退出流程收尾。Skill 本地修改和兼容性问题通过完整性检查处理。详情见 [更新与恢复](docs/updates.md)。
 
-独立安装保留兼容版本供回退；受支持的 uv 在线更新在替换前缓存原程序和依赖，供恢复。更新不重新提交远端作业，也不批量更新设备 helper。失败后恢复旧版不等于升级成功；更新后新开 Claude Code 会话加载新版 Skill。**0.10.0 的设备身份记录和加密凭据库需要兼容程序；存在这些记录时会阻止回退到 0.10.0 之前，防止旧版本误用历史设备身份或丢失凭据能力。** 先审查并恢复兼容配置，不会为回退自动删除你的设置。各版本实际验证范围见对应发布说明；本轮见 [0.26.10 发布说明](docs/releases/v0.26.10.md)。
+独立安装保留兼容版本供回退；受支持的 uv 在线更新在替换前缓存原程序和依赖，供恢复。更新不重新提交远端作业，也不批量更新设备 helper。失败后恢复旧版不等于升级成功；更新后新开 Agent 对话加载新版 Skill。**0.10.0 的设备身份记录和加密凭据库需要兼容程序；存在这些记录时会阻止回退到 0.10.0 之前，防止旧版本误用历史设备身份或丢失凭据能力。** 先审查并恢复兼容配置，不会为回退自动删除你的设置。各版本实际验证范围见对应发布说明；本轮见 [0.27.0 发布说明](docs/releases/v0.27.0.md)。
 
 个人部署规范可以保存在 `~/.claude/remote-mng/USER.md`，自定义 Claude 配置目录时跟随该目录。安装、升级和卸载都不修改这个文件；不要直接修改托管的 `skills/remote-mng` 目录。已存在的用户修改会被保护并报告冲突，不能靠强制覆盖跳过。
 
@@ -286,7 +286,7 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 | 管理远端长任务、日志和空间 | [helper 存储与维护](docs/helper-storage-v03.md) |
 | 查看更新状态、回退和失败恢复 | [更新指南](docs/updates.md) |
 | 在网页配置、管理和接管 | [开发者控制台指南](docs/console.md) |
-| 了解当前版本和验证边界 | [0.26.10 发布说明](docs/releases/v0.26.10.md) · [0.10.0 密码管理](docs/releases/v0.10.0.md) · [0.9.4 标题栏修复](docs/releases/v0.9.4.md) |
+| 了解当前版本和验证边界 | [0.27.0 发布说明](docs/releases/v0.27.0.md) · [0.10.0 密码管理](docs/releases/v0.10.0.md) · [0.9.4 标题栏修复](docs/releases/v0.9.4.md) |
 | 了解原理和历史演示 | [当前工作原理与实现框架](#工作原理与实现框架) · [交互原理演示](docs/explainer-v02.html) · [0.5 历史记录](docs/v05-validation.md) |
 
 版本命名的历史文档记录当时的范围，不代表新版验证已完成。Agent 的完整参数可从 `rmg schema --json` 和各命令的 `--help` 获取；`python -m remote_mng` 与 `rmg` 使用同一入口。
@@ -310,7 +310,7 @@ uv run --frozen --group bundle python scripts/build_release.py
 uv run --frozen python scripts/smoke_release.py --build-result dist/release/build-result.json
 ```
 
-每个发行标签分别验证 Windows 和 Linux 的离线安装、前一版升级、回退及命令入口。托管 Windows 遇到系统阻止独立进程时会单列结果。具体机型和固件的现场验收单独记录。[本版发布说明](docs/releases/v0.26.10.md) · [发布流水线](.github/workflows/release.yml)
+每个发行标签分别验证 Windows 和 Linux 的离线安装、前一版升级、回退及命令入口。托管 Windows 遇到系统阻止独立进程时会单列结果。具体机型和固件的现场验收单独记录。[本版发布说明](docs/releases/v0.27.0.md) · [发布流水线](.github/workflows/release.yml)
 
 历史验收可按版本查询。[v0.10.4 精简环境](docs/validation-embedded-helper-v0104-20261030.md) · [v0.10.2 Helper 安装](docs/validation-helper-20261030.md) · [v0.10.1 设备移除与 Telnet 直连](docs/validation-device-cleanup-20261028.md)
 

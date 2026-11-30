@@ -18,10 +18,10 @@
 配置修复使用 JSON merge patch。先读取快照，写本地补丁文件，预览后按相同 revision 应用；默认不写配置：
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target snapshot TARGET
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target patch TARGET --file ./target-fix.json --revision REVISION
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target patch TARGET --file ./target-fix.json --revision REVISION --apply
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target inspect TARGET
+rmg --json target snapshot TARGET
+rmg --json target patch TARGET --file ./target-fix.json --revision REVISION
+rmg --json target patch TARGET --file ./target-fix.json --revision REVISION --apply
+rmg --json target inspect TARGET
 ```
 
 已有授权范围内、有明确证据的配置修复可继续；不猜新主机或认证身份。应用会备份，revision 冲突必须重新读取，不覆盖并发修改。`null` 删除字段。

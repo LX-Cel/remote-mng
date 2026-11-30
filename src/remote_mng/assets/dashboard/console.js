@@ -364,10 +364,19 @@
     if (view === "devices") inspections?.poll();
     if (window.location && typeof window.history?.pushState === "function" && typeof window.history?.replaceState === "function") {
       const url = new URL(window.location.href); url.searchParams.set("view", view);
+      if (view !== "settings" && url.searchParams.get("section") === "agent-integrations") url.searchParams.delete("section");
       if (historyMode === "replace") window.history.replaceState({view}, "", url);
       else if (url.href !== window.location.href) window.history.pushState({view}, "", url);
     }
     document.dispatchEvent(new CustomEvent("rmg:view-changed", {detail: {view, changed}}));
+    if (view === "settings") {
+      refreshAgentIntegrations();
+      if (window.location && new URL(window.location.href).searchParams.get("section") === "agent-integrations") {
+        const heading = $("agent-integrations-title");
+        heading?.focus({preventScroll: true});
+        heading?.scrollIntoView({block: "center"});
+      }
+    }
     if (legacyFiles) deviceActivities?.open(null, "transfer", $("task-activities"), "");
     return true;
   }
@@ -477,6 +486,184 @@
     })();
     return adminRefresh;
   }
+
+  const agentHosts = {"claude-code": "Claude Code", codex: "Codex"};
+  const agentStates = {not_connected: "未接入", configured: "已配置 · 待客户端验证", needs_attention: "需要处理"};
+  const agentIssues = {
+    local_files_changed: "接入文件有本地修改，请核对文件后刷新状态。",
+    another_binding: "此 Agent 已绑定其他管理器，请在原管理器中取消接入后重试。",
+    launcher_changed: "启动命令已变更，请修复接入。",
+    refresh_available: "有新版接入指引可用。",
+  };
+  const agentRows = new Map();
+  let agentIntegrations = null, agentBusy = false, agentNeedsRefresh = false, agentReadGeneration = 0;
+  for (const [host, label] of Object.entries(agentHosts)) {
+    const row = node("li", null, "agent-integration-row");
+    row.dataset.agentHost = host;
+    const info = node("div", null, "agent-integration-info");
+    const status = node("p", null, "small agent-integration-state");
+    const detail = node("p", null, "small");
+    const actions = node("div", null, "actions");
+    const connect = node("button", "接入");
+    const disconnect = node("button", "取消接入", "quiet");
+    connect.type = disconnect.type = "button";
+    connect.disabled = disconnect.disabled = true;
+    connect.dataset.agentAction = "connect";
+    disconnect.dataset.agentAction = "disconnect";
+    connect.addEventListener("click", () => changeAgentIntegration(host, "connect", connect));
+    disconnect.addEventListener("click", () => changeAgentIntegration(host, "disconnect", disconnect));
+    disconnect.setAttribute("aria-label", "取消 " + label + " 接入");
+    info.append(node("h3", label), status, detail);
+    actions.append(connect, disconnect);
+    row.append(info, actions);
+    $("agent-integrations-list").append(row);
+    agentRows.set(host, {row, status, detail, connect, disconnect, current: null});
+  }
+
+  function renderAgentIntegrations() {
+    const available = Boolean(agentIntegrations);
+    $("agent-integrations-context").hidden = !available;
+    $("agent-integrations-list").hidden = !available;
+    $("agent-integrations-other").hidden = !agentIntegrations?.instructions && !agentIntegrations?.mcp_config;
+    $("agent-integrations-refresh").disabled = agentBusy || !dashboard.hasToken();
+    $("agent-integrations-environment").textContent = agentIntegrations?.environment || "未知";
+    $("agent-integrations-home").textContent = agentIntegrations?.home || "未知";
+    $("agent-copy-guide").disabled = !agentIntegrations?.instructions;
+    $("agent-copy-mcp").disabled = !agentIntegrations?.mcp_config;
+    $("agent-integrations-verify").hidden = !agentIntegrations?.agents.some(agent => agent.state === "configured");
+    for (const [host, row] of agentRows) {
+      const agent = agentIntegrations?.agents.find(agent => agent.id === host);
+      row.current = agent;
+      row.row.hidden = !agent;
+      if (!agent) continue;
+      const configured = agent.state === "configured";
+      const repair = configured || agent.state === "needs_attention";
+      row.status.dataset.state = agent.state;
+      row.status.textContent = [agentStates[agent.state] || "状态待确认", agent.version].filter(Boolean).join(" · ");
+      row.detail.textContent = agent.detail || agentIssues[agent.reason] || "";
+      if (agent.reason === "another_binding" && agent.bound_home) row.detail.textContent += " 原目录 " + agent.bound_home;
+      if (agent.reason === "local_files_changed" && agent.skill_dir) row.detail.textContent += " 文件目录 " + agent.skill_dir;
+      row.detail.hidden = !row.detail.textContent;
+      if (typeof agent.skill_dir === "string" && repair) row.status.title = agent.skill_dir;
+      else row.status.removeAttribute("title");
+      row.connect.textContent = repair ? "修复接入" : "接入";
+      row.connect.setAttribute("aria-label", repair ? "修复 " + agentHosts[host] + " 接入" : "接入 " + agentHosts[host]);
+      row.connect.classList.toggle("quiet", repair);
+      row.connect.hidden = agent.manageable === false;
+      row.connect.disabled = agentBusy || agentNeedsRefresh || !dashboard.hasToken() || !Object.hasOwn(agentStates, agent.state);
+      row.disconnect.hidden = agent.manageable === false || !(configured || (repair && agent.manageable === true));
+      row.disconnect.disabled = agentBusy || agentNeedsRefresh || !dashboard.hasToken();
+    }
+  }
+  function checkedAgentIntegrations(value) {
+    if (!Array.isArray(value?.agents)) throw new Error("未收到有效的 Agent 接入状态，请刷新重试。");
+    return value;
+  }
+  async function refreshAgentIntegrations() {
+    if (!dashboard.hasToken() || agentBusy) return;
+    const refresh = $("agent-integrations-refresh");
+    const restoreFocus = document.activeElement === refresh;
+    const revision = viewRevision;
+    const generation = ++agentReadGeneration;
+    agentBusy = true;
+    if (!agentIntegrations) message("agent-integrations-feedback", "正在读取接入状态…");
+    renderAgentIntegrations();
+    try {
+      const value = await dashboard.api("agent-integrations");
+      if (generation !== agentReadGeneration || !dashboard.hasToken()) return;
+      agentIntegrations = checkedAgentIntegrations(value);
+      agentNeedsRefresh = false;
+      message("agent-integrations-feedback");
+    } catch (error) {
+      if (generation === agentReadGeneration && dashboard.hasToken())
+        message("agent-integrations-feedback", errorText(error), true);
+    } finally {
+      if (generation === agentReadGeneration) {
+        agentBusy = false;
+        renderAgentIntegrations();
+        if (restoreFocus && document.activeElement === document.body && currentView === "settings" && revision === viewRevision) {
+          refresh.focus({preventScroll: true});
+        }
+      }
+    }
+  }
+  async function changeAgentIntegration(host, action, button) {
+    const row = agentRows.get(host), agent = row.current;
+    if (!agent || agentBusy || button.disabled || button.hidden || !dashboard.hasToken()) return;
+    const revision = viewRevision, generation = ++agentReadGeneration;
+    agentBusy = true;
+    const active = () => generation === agentReadGeneration && dashboard.hasToken();
+    try {
+      if (action === "disconnect" && !await confirmAction(
+        "将移除由 remote-mng 管理的接入文件。之后可以重新接入。",
+        {title: "取消 " + agentHosts[host] + " 接入？", acceptLabel: "取消接入", cancelLabel: "保留接入"},
+      )) return;
+      if (!active() || currentView !== "settings" || revision !== viewRevision) return;
+      renderAgentIntegrations();
+      message("agent-integrations-feedback", action === "disconnect" ? "正在取消接入…" : "正在配置接入…");
+      const value = await dashboard.api("agent-integrations/" + action, "POST", {host});
+      if (!active()) return;
+      agentIntegrations = checkedAgentIntegrations(value);
+      const updated = agentIntegrations.agents.find(agent => agent.id === host);
+      message("agent-integrations-feedback", action === "disconnect" ? agentHosts[host] + " 已取消接入。" :
+        updated?.state === "configured" ? agentHosts[host] + " 的接入文件已配置。" : "请核对更新后的接入状态。");
+    } catch (error) {
+      if (active()) {
+        agentNeedsRefresh = true;
+        const conflict = error.code === "agent_binding_conflict";
+        message("agent-integrations-feedback", conflict ? "接入状态已变化，请刷新状态后核对。" :
+          "未能确认接入变更结果，请刷新状态。 " + errorText(error), true);
+      }
+    } finally {
+      if (generation === agentReadGeneration) {
+        agentBusy = false;
+        renderAgentIntegrations();
+        if (currentView === "settings" && revision === viewRevision &&
+            (document.activeElement === document.body || document.activeElement === button)) {
+          const next = agentNeedsRefresh ? $("agent-integrations-refresh") : button.hidden ? row.connect : button;
+          next.focus({preventScroll: true});
+        }
+      }
+    }
+  }
+  async function copyAgentSetup(field, label) {
+    const value = agentIntegrations?.[field];
+    if (!value || !dashboard.hasToken()) return;
+    const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+    const revision = viewRevision, generation = agentReadGeneration;
+    const active = () => currentView === "settings" && revision === viewRevision &&
+      generation === agentReadGeneration && dashboard.hasToken();
+    try {
+      await navigator.clipboard.writeText(text);
+      if (!active()) return;
+      $("agent-copy-fallback").hidden = true;
+      $("agent-copy-text").value = "";
+      message("agent-copy-feedback", "已复制" + label + "。");
+    } catch {
+      if (!active()) return;
+      $("agent-copy-label").textContent = "手动复制" + label;
+      $("agent-copy-text").value = text;
+      $("agent-copy-fallback").hidden = false;
+      $("agent-copy-text").focus();
+      $("agent-copy-text").select();
+      message("agent-copy-feedback", "已选中内容，可手动复制。");
+    }
+  }
+  $("agent-integrations-refresh").addEventListener("click", refreshAgentIntegrations);
+  $("agent-copy-guide").addEventListener("click", () => copyAgentSetup("instructions", "接入指引"));
+  $("agent-copy-mcp").addEventListener("click", () => copyAgentSetup("mcp_config", "本机 MCP 配置"));
+  document.addEventListener("rmg:console-lock", () => {
+    agentReadGeneration += 1;
+    agentBusy = false;
+    agentNeedsRefresh = false;
+    agentIntegrations = null;
+    $("agent-copy-text").value = "";
+    $("agent-copy-fallback").hidden = true;
+    $("agent-integrations-other").open = false;
+    message("agent-integrations-feedback");
+    message("agent-copy-feedback");
+    renderAgentIntegrations();
+  });
 
   async function previewChange(action, params, title, onApplied, applyLabel, validatePreview) {
     const generation = ++changeGeneration;
@@ -2767,12 +2954,12 @@
 
   function sessionControlLabel(record, owns) {
     if (record?.state !== "open") return "";
-    if (owns) return record.handoff?.waiting ? "你正在操作 · Claude 等待归还" : "你正在操作";
+    if (owns) return record.handoff?.waiting ? "你正在操作 · Agent 等待归还" : "你正在操作";
     if (record.control_state === "developer_hold") return "等待人工归还";
     if (record.controller) {
       const source = record.controller_source;
       if (!agentActor(source)) return "其他页面正在操作";
-      const name = source.name || (source.kind === "agent" ? "Claude" : sourceLabel(source));
+      const name = source.name || (source.kind === "agent" ? "Agent" : sourceLabel(source));
       if (interruptsOnClaim(record)) return name + " 正在执行命令";
       return name + (record.handoff?.state === "resumed" ? " 已接回" : " 持有终端");
     }
@@ -2781,7 +2968,7 @@
       const now = Date.now() / 1000;
       const justReturned = Number.isFinite(handoff.returned_at) && now < handoff.returned_at + 8;
       const justAcknowledged = Number.isFinite(handoff.acknowledged_at) && now < handoff.acknowledged_at + 30;
-      return handoff.waiting || justReturned || justAcknowledged ? "已归还 · 等待 Claude 接回" : "已归还 · 回原 Claude 对话继续";
+      return handoff.waiting || justReturned || justAcknowledged ? "已归还 · 等待 Agent 接回" : "已归还 · 回原 Agent 对话继续";
     }
     return "仅观察";
   }
@@ -2874,7 +3061,7 @@
     const sessions = history ? page.history : page.active;
     $("session-empty-title").textContent = sessions.length ? "选择一个会话" : history ? "没有历史会话" : "等待共享终端";
     $("session-empty-guide").textContent = sessions.length ? "在左侧选择会话，查看命令和终端画面。" :
-      history ? "切回「当前」查看可接管的终端。" : "Claude 使用共享终端时，会话会出现在左侧。你也可以新建终端。";
+      history ? "切回「当前」查看可接管的终端。" : "Agent 使用共享终端时，会话会出现在左侧。你也可以新建终端。";
     const signature = stringify([sessions, activeSession, filter, stale, page.offset, page.matched_active, page.matched_history, [...pendingInputs.keys()]]);
     if (signature === renderedSessions) return; renderedSessions = signature;
     $("session-count").textContent = stale ? "状态待确认" : history ? `${page.matched_history} 条历史` : `${page.matched_active} 个当前连接`;
@@ -3032,8 +3219,8 @@
     $("prepare-query").disabled = $("prepare-forget").disabled = sessionBusy;
     $("session-release").hidden = !owns;
     $("session-release").disabled = !open || !owns || sessionBusy || Boolean(directPending);
-    $("session-release").textContent = agentActor(record?.created_by) || observedAgentCommand ? "归还给 Claude" :
-      sharedSession(record) ? "交给 Claude" : "释放控制权";
+    $("session-release").textContent = agentActor(record?.created_by) || observedAgentCommand ? "归还给 Agent" :
+      sharedSession(record) ? "交给 Agent" : "释放控制权";
     $("session-end-actions").hidden = !owns;
     for (const id of ["session-interrupt", "session-leave", "session-close", "session-send", "session-resize"]) $(id).disabled = !open || !owns || sessionBusy || Boolean(directPending) || (id === "session-send" && Boolean(pendingInput));
     $("session-input").disabled = !open || !owns || sessionBusy;

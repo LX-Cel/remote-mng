@@ -1,6 +1,6 @@
 # 持久作业、重连查询与取消
 
-使用场景：非交互的远端构建、部署脚本、测试或其他长任务，需要在 CLI、Claude 会话或本地管理进程退出后继续查询。先将 `<SKILL_BASE_DIR>`、`TARGET`、路径及 `JOB_ID` 换成实际值。
+使用场景：非交互的远端构建、部署脚本、测试或其他长任务，需要在 CLI、Agent 会话或本地管理进程退出后继续查询。以下 `rmg` 表示 SKILL.md 指定的 CLI 入口。`TARGET`、路径及 `JOB_ID` 换成实际值。
 
 已进入 CTP 前台的 TI 使用 [交互测试任务](testing.md)。它由本地管理器持有会话，不安装 helper；其断线恢复范围与这里的远端持久作业不同。不能用 `job start` 包装 TI 前台输入来声称获得相同的持久保证。
 
@@ -17,8 +17,8 @@ openUBMC 等精简系统需按实际能力判断，不能仅凭 SSH/Telnet 已�
 目录检查通过主 SSH/Telnet 连接执行，小量临时写入后清理；不会使用独立的 SSH 传包账号。可追加 `--path /专用目录`。核对 `execution` 的实际 UID、`candidates` 的 `writable`/`persistence` 和 `relocation`，仅在本次任务授权涵盖所选目录及临时性取舍时应用：
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json helper storage TARGET
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json helper install-at TARGET PATH --plan-id PLAN_ID --revision REVISION --generation GENERATION --confirm
+rmg --json helper storage TARGET
+rmg --json helper install-at TARGET PATH --plan-id PLAN_ID --revision REVISION --generation GENERATION --confirm
 ```
 
 PATH、PLAN_ID、REVISION、GENERATION 必须来自刚才检查，不猜值。旧目录已有 Helper/任务数据或本地作业历史时不换目录，继续原位置检查/更新。检查计划仅可提交一次；结果丢失先查 `helper health` 和配置，不能重放安装。`config_saved=true` 但安装报错表示新目录已保存，保留它并核实状态。禁止 chmod 777、自动提权、删除冲突路径或移动旧作业来绕过失败。SSH Administrator 文件上传和 Telnet root Helper 各用自身权限，不能把前者失败误判为后者的安装权限。
@@ -26,14 +26,14 @@ PATH、PLAN_ID、REVISION、GENERATION 必须来自刚才检查，不猜值。�
 **首次向一个目标提交作业前，先检查辅助程序；不要通过 `job start` 探测是否已安装。**
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target inspect TARGET
+rmg --json target inspect TARGET
 ```
 
 检查 `checks` 中 `helper` 和 `job_dependencies` 的 `state` 是否为 `pass`。`warning`、`not_checked` 或连接未确认都不是通过。若缺少辅助程序、本次工作确实需要持久作业，且安装已在当前任务授权范围内，完成安装后再次检查；已安装且检查通过的目标直接复用：
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json helper install TARGET
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target inspect TARGET
+rmg --json helper install TARGET
+rmg --json target inspect TARGET
 ```
 
 安装位置由目标 `helper_dir` 决定，默认 `~/.local/share/remote-mng`，选择私有、可写的持久存储目录。安装会检查目标能力并原子替换辅助脚本，再验证正式路径可读取且协议正确，保留现有作业记录。安装后仍应复查存储与依赖，不能仅凭安装回包认定长任务已经可用。不要为错误结果自动安装系统包或更改服务器服务策略。
@@ -43,8 +43,8 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json target inspect TARGET
 先为**一个逻辑任务**确定唯一 `JOB_ID` 并保存。ID 为 1–64 个 ASCII 字母、数字、`.`、`_` 或 `-`，首字符必须是字母或数字。可以使用用户已有发布/测试标识，或生成新的唯一标识；不要把文档中的 `JOB_ID` 字面量用于不同任务。
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json job start TARGET --script ./remote-task.sh --cwd /REMOTE/DIRECTORY --job-id JOB_ID
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json job status TARGET JOB_ID
+rmg --json job start TARGET --script ./remote-task.sh --cwd /REMOTE/DIRECTORY --job-id JOB_ID
+rmg --json job status TARGET JOB_ID
 ```
 
 `--script` 是本地 UTF-8 脚本，内容通过远端 Shell 执行；可用 `--script -` 提供完整脚本并关闭 stdin，也可把短命令作为一个引用好的位置参数。`--cwd` 与重复的 `--env NAME=VALUE` 显式设置本次环境，不继承交互会话。
@@ -54,9 +54,9 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json job status TARGET JOB_ID
 ## 读取状态与日志
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json job status TARGET JOB_ID
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json job logs TARGET JOB_ID --stream stdout --offset 0 --limit 65536
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json job logs TARGET JOB_ID --stream stderr --offset 0 --limit 65536
+rmg --json job status TARGET JOB_ID
+rmg --json job logs TARGET JOB_ID --stream stdout --offset 0 --limit 65536
+rmg --json job logs TARGET JOB_ID --stream stderr --offset 0 --limit 65536
 ```
 
 首次读取使用 0，后续对每个流分别保存并使用 `next_offset`。偏移单位为字节，`eof` 只说明当前快照读尽，不能视为作业结束。需要精确字节时使用 `data_base64`；用户入口可能遮罩已知凭据，不能把它宣称为未经修改的原始证据。文本按目标 `encoding` 解码，任意字节分页可能切开多字节字符。
@@ -70,8 +70,8 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json job logs TARGET JOB_ID --stream st
 提交响应丢失时检查错误详情中的 `job_id`、`operation_id`，继续 `job status`。忘记标识时，可查询：
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json job list TARGET
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json operation list
+rmg --json job list TARGET
+rmg --json operation list
 ```
 
 只有核对正确目标与记录后才能继续跟踪。若出现 `job_not_found`，先检查目标、运行环境、状态目录与远端记录是否仍在；响应丢失或记录不见不能证明原命令从未执行。查询不会自动恢复或重放未知任务。
@@ -96,8 +96,8 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json operation list
 取消本身属于远端操作，按用户当前任务意图执行：
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json job cancel TARGET JOB_ID
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json job status TARGET JOB_ID
+rmg --json job cancel TARGET JOB_ID
+rmg --json job status TARGET JOB_ID
 ```
 
 工具核对 boot ID、PID 启动时间、进程组与会话身份后发送 TERM；身份不明会拒绝。`cancel_requested` 不代表已终止，忽略或处理 TERM 的任务可能仍在运行；最终结果以之后的状态和退出记录为准。不要为取得“已取消”状态而对猜测的 PID 追加 kill 命令。
@@ -114,9 +114,9 @@ bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json job status TARGET JOB_ID
 ## 存储与清理
 
 ```sh
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json helper health TARGET
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json helper cleanup TARGET JOB_ID
-bash "<SKILL_BASE_DIR>/scripts/rmg.sh" --json helper cleanup TARGET JOB_ID --apply --plan-id PLAN_ID
+rmg --json helper health TARGET
+rmg --json helper cleanup TARGET JOB_ID
+rmg --json helper cleanup TARGET JOB_ID --apply --plan-id PLAN_ID
 ```
 
 先读取 preview 中的 `jobs/eligible/plan_id`。只有用户授权清理这些日志时，才按同一范围与计划 apply；活动或未知作业不可清理，预览变化则重新核对。清理保留作业 ID、请求摘要、状态与退出证据，不能用同一 ID 重跑。删除不可恢复，但旧游标返回 `logs_deleted/gap`，不会把缺失日志伪装成完整输出。
