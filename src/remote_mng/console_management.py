@@ -1,5 +1,6 @@
 """The local console and RPC share configuration, safety rules and task evidence."""
 from .administration import Administration
+from .credential_operations import CredentialOperations
 from .local_storage import LocalStorage
 from .operation_templates import OperationTemplates, validate_templates
 from .session_identity import REQUEST_SOURCE
@@ -8,6 +9,7 @@ from .session_identity import REQUEST_SOURCE
 class ConsoleManagement:
     def __init__(self, manager):
         self.administration = Administration(manager)
+        self.credentials = CredentialOperations(self.administration)
         self.local_storage = LocalStorage(manager.store)
         self.templates = OperationTemplates(manager)
         manager.config.extra_validators["operation_templates"] = validate_templates

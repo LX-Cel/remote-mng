@@ -1,0 +1,123 @@
+"""Local CLI credential operations using the console's vault and save transaction."""
+from .administration import _name
+from .errors import RemoteError
+from .password_requests import PasswordRequests
+from .transports import _transfer_target
+
+
+def _endpoint(config, endpoint):
+    if endpoint == "login":
+        return config
+    if endpoint not in ("jump", "transfer"):
+        raise RemoteError("invalid_endpoint", "Choose login, jump or transfer")
+    selected = config.get(endpoint)
+    if not selected:
+        raise RemoteError("endpoint_not_configured", f"Configure the {endpoint} endpoint first")
+    return selected
+
+
+class CredentialOperations:
+    def __init__(self, administration):
+        self.administration = administration
+        self.manager = administration.manager
+        self.config = administration.config
+        self.vault = administration.vault
+        self.requests = PasswordRequests(self.manager.store.db)
+
+    async def setup_vault(self, passphrase=None):
+        return await self.administration.call("vault.setup", {"passphrase": passphrase})
+
+    async def unlock_vault(self, passphrase=None):
+        return await self.administration.call("vault.unlock", {"passphrase": passphrase})
+
+    def prepare(self, name, endpoint):
+        name = _name(name)
+        with self.config.lock:
+            snapshot = self.config.snapshot(name)
+            binding = self.manager.target_check_binding(name)
+            config = snapshot["config"]
+            selected = _endpoint(config, endpoint)
+            if endpoint == "transfer":
+                selected = _transfer_target(config)
+            protocol = selected.get("protocol", "ssh")
+            return {"name": name, "endpoint": endpoint, "revision": snapshot["revision"], **binding,
+                    "protocol": protocol, "host": selected["host"],
+                    "port": selected.get("port") or (23 if protocol == "telnet" else 22),
+                    "vault": self.vault.status()}
+
+    def _receipt(self, record):
+        if record["state"] != "pending":
+            return self.requests.result(record)
+        try:
+            snapshot = self.config.snapshot(record["name"])
+            generation = self.manager.lifecycle.current(record["name"], reconcile=False)
+            selected = _endpoint(snapshot["config"], record["endpoint"])
+        except RemoteError as error:
+            if error.code not in {"target_not_found", "target_deleting", "target_binding_changed",
+                                  "endpoint_not_configured"}:
+                raise
+            return self.requests.result(record)
+        return self.requests.result(record, revision=snapshot["revision"], generation=generation,
+                                    password_ref=selected.get("password_ref"))
+
+    def status(self, name, request_id):
+        name = _name(name)
+        with self.config.lock:
+            record = self.requests.lookup(request_id, name)
+            return self._receipt(record) if record else {
+                "name": name, "request_id": request_id, "state": "not_found", "remote_checked": False,
+            }
+
+    async def set(self, name, endpoint, expected_revision, expected_generation, expected_fingerprint,
+                  request_id, password):
+        name = _name(name)
+        if not all(isinstance(value, str) and value for value in
+                   (expected_revision, expected_generation, expected_fingerprint)):
+            raise RemoteError("invalid_argument", "Review the device revision and identity before saving a password")
+
+        with self.config.lock:
+            record = self.requests.lookup(request_id, name, endpoint)
+            if record:
+                return self._receipt(record)
+            snapshot = self.config.snapshot(name)
+            if snapshot["revision"] != expected_revision:
+                raise RemoteError("config_conflict", "Configuration changed; review the device again",
+                                  {"revision": snapshot["revision"]})
+            self.manager.target_check_binding(name, expected_generation, expected_fingerprint)
+            _endpoint(snapshot["config"], endpoint)
+
+        reserved = False
+        receipt = None
+
+        def reserve(reference):
+            nonlocal reserved
+            self.manager.target_check_binding(name, expected_generation, expected_fingerprint)
+            self.requests.reserve(request_id, name, endpoint, expected_revision, expected_generation, reference)
+            reserved = True
+
+        def committed(revision):
+            nonlocal receipt
+            receipt = self.requests.succeed(request_id, revision)
+
+        password_field = {"password": password} if endpoint == "login" else {"connection_passwords": {endpoint: password}}
+        options = {"name": name, "mode": "replace", "config": snapshot["config"],
+                   "expected_revision": expected_revision, "dry_run": False, "remember_password": True,
+                   **password_field}
+        try:
+            await self.administration.save_target(
+                options, credential_endpoints={"target" if endpoint == "login" else endpoint},
+                before_credentials=reserve, credentials_committed=committed,
+            )
+        except Exception as error:
+            with self.config.lock:
+                record = self.requests.lookup(request_id, name, endpoint)
+                if not record:
+                    raise
+                receipt = self._receipt(record)
+            if not reserved or receipt["state"] == "succeeded":
+                return receipt
+            if isinstance(error, RemoteError):
+                raise RemoteError(error.code, error.message, {**error.details, "receipt": receipt}) from error
+            raise RemoteError("credential_save_failed", "Unable to finish saving the device password",
+                              {"receipt": receipt}) from error
+        return receipt

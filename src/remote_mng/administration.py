@@ -228,7 +228,8 @@ class Administration:
             if terminal_secrets is not None:
                 terminal_secrets.append(value)
 
-    async def save_target(self, params, *, credential_endpoints=None):
+    async def save_target(self, params, *, credential_endpoints=None, before_credentials=None,
+                          credentials_committed=None):
         """Review a device and atomically publish its credential references."""
         name = _name(params.get("name"))
         mode = params.get("mode")
@@ -287,6 +288,11 @@ class Administration:
                 cfg["password_env"] = None
             else:
                 cfg.pop("password_env", None)
+            transfer = config.get("transfer")
+            if endpoint == "target" and isinstance(transfer, dict) and transfer.get("password_env"):
+                # An explicit transfer environment source must not inherit the
+                # new primary vault reference alongside its own password.
+                transfer.setdefault("password_ref", None)
             # A shared old reference may become different passwords for the
             # terminal and file endpoint. Only rewrite this endpoint's own
             # login inputs; never recurse into another endpoint's configuration.
@@ -330,6 +336,8 @@ class Administration:
                     raise
 
         def persist_passwords():
+            if before_credentials:
+                before_credentials(batch.references[pending[0]["item"]["name"]])
             if prepared:
                 self.vault.finish_setup(prepared)
             self.vault.commit_batch(batch)
@@ -351,6 +359,8 @@ class Administration:
                                        params.get("dry_run", True), name=name,
                                        before_write=persist_passwords if batch else None,
                                        on_commit=activate_passwords if pending else None)
+            if credentials_committed:
+                credentials_committed(result["revision"])
         finally:
             if prepared and prepared[1]["kind"] == "secret_service":
                 await asyncio.to_thread(self.vault.discard_unused_setup, prepared)

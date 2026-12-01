@@ -1,0 +1,125 @@
+"""The password RPC shares the console's encrypted configuration transaction."""
+import hashlib
+import json
+
+import pytest
+
+from remote_mng import administration, credential_storage
+from remote_mng.core import Manager
+from remote_mng.credentials import resolve_reference
+from remote_mng.errors import RemoteError
+
+
+PASSPHRASE = "test-only passphrase for CLI operations"
+
+
+@pytest.fixture
+async def manager(tmp_path, monkeypatch):
+    monkeypatch.setattr(credential_storage, "detect_backend", lambda: {"kind": "passphrase"})
+    instance = Manager(tmp_path / "state")
+    try:
+        await instance.dispatch("vault.setup", {"passphrase": PASSPHRASE})
+        instance.config.put("dev", {"host": "device.invalid", "password_env": "LOGIN_SECRET",
+                                    "jump": {"host": "jump.invalid", "password_env": "JUMP_SECRET"},
+                                    "transfer": {"host": "files.invalid", "password_env": "FILE_SECRET"}})
+        yield instance
+    finally:
+        await instance.close()
+
+
+async def reviewed_write(manager, endpoint="login", request_id="new-password", password="test-only device password"):
+    result = await manager.dispatch("target.password.prepare", {"name": "dev", "endpoint": endpoint})
+    return {"name": "dev", "endpoint": endpoint, "request_id": request_id, "password": password,
+            "expected_revision": result["revision"], "expected_generation": result["target_generation"],
+            "expected_fingerprint": result["target_config_fingerprint"]}
+
+
+async def status(manager, request_id):
+    return await manager.dispatch("target.password.status", {"name": "dev", "request_id": request_id})
+
+
+async def test_each_endpoint_publishes_only_its_password_and_preserves_original_receipt(manager):
+    requests = []
+    for endpoint in ("login", "jump", "transfer"):
+        password = f"synthetic password only for {endpoint}"
+        request = await reviewed_write(manager, endpoint, f"password-{endpoint}", password)
+        requests.append(request)
+        result = await manager.dispatch("target.password.set", request)
+        assert result["state"] == "succeeded" and result["endpoint"] == endpoint
+        assert result["password_updated"] and not result["remote_checked"]
+        assert await status(manager, request["request_id"]) == result
+        config = manager.config.snapshot("dev")["config"]
+        selected = config if endpoint == "login" else config[endpoint]
+        assert resolve_reference(selected["password_ref"]) == password
+        assert not selected.get("password_env")
+        assert all((config if previous["endpoint"] == "login" else config[previous["endpoint"]])["password_ref"]
+                   for previous in requests)
+    original = await status(manager, requests[0]["request_id"])
+    assert await manager.dispatch("target.password.set", {**requests[0], "password": "different"}) == original
+    with pytest.raises(RemoteError) as conflict:
+        await manager.dispatch("target.password.set", {**requests[0], "endpoint": "transfer"})
+    assert conflict.value.code == "request_conflict"
+    for request in requests:
+        raw = request["password"].encode()
+        for location in manager.config.home.rglob("*"):
+            if location.is_file():
+                saved = location.read_bytes()
+                assert raw not in saved, location.name
+                assert hashlib.sha256(raw).hexdigest().encode() not in saved, location.name
+        assert request["password"] not in json.dumps(await status(manager, request["request_id"]))
+
+
+async def test_changed_device_and_missing_endpoint_reject_before_saving(manager):
+    request = await reviewed_write(manager)
+    before = manager.console.administration.vault.path.read_bytes()
+    manager.config.put("dev", {"host": "another.invalid"})
+    with pytest.raises(RemoteError) as conflict:
+        await manager.dispatch("target.password.set", request)
+    assert conflict.value.code == "config_conflict"
+    replacement = await reviewed_write(manager)
+    replacement["expected_generation"] = request["expected_generation"]
+    with pytest.raises(RemoteError) as changed:
+        await manager.dispatch("target.password.set", replacement)
+    assert changed.value.code == "target_binding_changed"
+    with pytest.raises(RemoteError) as endpoint:
+        await manager.dispatch("target.password.prepare", {"name": "dev", "endpoint": "transfer"})
+    assert endpoint.value.code == "endpoint_not_configured"
+    assert (await status(manager, request["request_id"]))["state"] == "not_found"
+    assert manager.console.administration.vault.path.read_bytes() == before
+
+
+async def test_failed_config_write_rolls_back_and_settles_the_receipt(manager, monkeypatch):
+    await manager.dispatch("target.password.set", await reviewed_write(manager))
+    retry = await reviewed_write(manager, request_id="attempt-that-fails", password="replacement test-only value")
+    before_vault = manager.console.administration.vault.path.read_bytes()
+    before_config = manager.config.path.read_bytes()
+    write = administration.atomic_json
+
+    def broken(path, document):
+        if path == manager.config.path:
+            raise OSError("simulated config failure")
+        write(path, document)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(administration, "atomic_json", broken)
+        with pytest.raises(RemoteError) as failure:
+            await manager.dispatch("target.password.set", retry)
+    receipt = await status(manager, retry["request_id"])
+    assert receipt["state"] == "not_applied"
+    assert failure.value.details["receipt"] == receipt
+    assert await manager.dispatch("target.password.set", retry) == receipt
+    assert manager.console.administration.vault.path.read_bytes() == before_vault
+    assert manager.config.path.read_bytes() == before_config
+
+
+async def test_published_configuration_recovers_even_if_post_commit_work_fails(manager, monkeypatch):
+    request = await reviewed_write(manager)
+
+    def failed_post_commit(*args):
+        raise OSError("simulated failure after config publication")
+
+    monkeypatch.setattr(manager.monitoring, "repair_target", failed_post_commit)
+    result = await manager.dispatch("target.password.set", request)
+    assert result["state"] == "succeeded"
+    assert await status(manager, request["request_id"]) == result
+    assert resolve_reference(manager.config.snapshot("dev")["config"]["password_ref"]) == request["password"]

@@ -1,0 +1,114 @@
+"""Recover local credential updates using their published immutable reference.
+
+The journal never receives a password, a digest of a password, or a config
+document. The vault writes its encrypted value before config publishes the
+reference, so finding that exact reference also proves the config write.
+"""
+from __future__ import annotations
+
+import re
+
+from .errors import RemoteError
+
+
+_REQUEST = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
+_REFERENCE = re.compile(r"vault:[0-9a-f]{20}:[0-9a-f]{32}\Z")
+_NAME = re.compile(r"[\w.-]{1,80}\Z")
+_REVISION = re.compile(r"[0-9a-f]{64}\Z")
+_GENERATION = re.compile(r"[0-9a-f]{32}\Z")
+_ENDPOINTS = {"login", "jump", "transfer"}
+_COLUMNS = ("request_id", "name", "endpoint", "reviewed_revision", "target_generation",
+            "planned_ref", "state", "revision")
+
+
+def _valid_text(policy, value):
+    return isinstance(value, str) and policy.fullmatch(value) is not None
+
+
+def _validate_request_id(request_id):
+    if not _valid_text(_REQUEST, request_id):
+        raise RemoteError("invalid_request_id", "Use 1 to 128 ASCII characters for the password update request ID")
+
+
+class PasswordRequests:
+    """Serialize request transitions under the caller's configuration lock."""
+
+    def __init__(self, db):
+        self.db = db
+        self.db.execute("""CREATE TABLE IF NOT EXISTS target_password_requests (
+            request_id TEXT PRIMARY KEY, name TEXT NOT NULL, endpoint TEXT NOT NULL,
+            reviewed_revision TEXT NOT NULL, target_generation TEXT NOT NULL,
+            planned_ref TEXT, state TEXT NOT NULL, revision TEXT)""")
+
+    def _record(self, request_id):
+        _validate_request_id(request_id)
+        row = self.db.execute("""SELECT request_id,name,endpoint,reviewed_revision,target_generation,
+                                        planned_ref,state,revision
+                                 FROM target_password_requests WHERE request_id=?""", (request_id,)).fetchone()
+        return dict(zip(_COLUMNS, row, strict=True)) if row else None
+
+    def lookup(self, request_id, name, endpoint=None):
+        """Check request ownership before preparing a credential value."""
+        record = self._record(request_id)
+        if record and (name != record["name"] or endpoint is not None and endpoint != record["endpoint"]):
+            raise RemoteError("request_conflict", "This request ID already identifies a different device or endpoint")
+        return record
+
+    def reserve(self, request_id, name, endpoint, revision, generation, planned_ref):
+        """Reserve the request immediately before the existing vault/config write."""
+        _validate_request_id(request_id)
+        if (not _valid_text(_NAME, name) or not isinstance(endpoint, str) or endpoint not in _ENDPOINTS
+                or not _valid_text(_REVISION, revision) or not _valid_text(_GENERATION, generation)
+                or not _valid_text(_REFERENCE, planned_ref)):
+            raise RemoteError("invalid_argument", "A reviewed device, endpoint, revision, generation and vault reference are required")
+        inserted = self._write("""INSERT INTO target_password_requests VALUES (?,?,?,?,?,?,'pending',NULL)
+                                ON CONFLICT(request_id) DO NOTHING""",
+                               (request_id, name, endpoint, revision, generation, planned_ref))
+        if not inserted:
+            raise RemoteError("request_conflict", "This request ID already identifies a password update")
+
+    def _write(self, statement, values):
+        # A journal write has to survive independently of the caller's next
+        # vault/config write. Never commit other pending database changes here.
+        if self.db.in_transaction:
+            raise RuntimeError("Password request transitions require their own database transaction")
+        with self.db:
+            return self.db.execute(statement, values).rowcount
+
+    def _settle(self, record, state, revision):
+        self._write("""UPDATE target_password_requests SET state=?,revision=?,planned_ref=NULL
+                       WHERE request_id=? AND state='pending'""", (state, revision, record["request_id"]))
+        return self._record(record["request_id"])
+
+    def succeed(self, request_id, revision):
+        """Finish after the vault and configuration have been committed."""
+        if not _valid_text(_REVISION, revision):
+            raise RemoteError("invalid_argument", "A committed configuration revision is required")
+        record = self._record(request_id)
+        if record is None:
+            raise RemoteError("not_found", "No password update has this request ID")
+        if record["state"] == "pending":
+            record = self._settle(record, "succeeded", revision)
+        return self._receipt(record)
+
+    def result(self, record, *, revision=None, generation=None, password_ref=None):
+        """Use a locked local configuration snapshot to recover an interrupted write."""
+        if record["state"] == "pending":
+            record = self._record(record["request_id"])
+            if record["state"] == "pending":
+                same_device = generation == record["target_generation"]
+                if same_device and _valid_text(_REVISION, revision) and password_ref == record["planned_ref"]:
+                    record = self._settle(record, "succeeded", revision)
+                elif same_device and revision == record["reviewed_revision"]:
+                    record = self._settle(record, "not_applied", revision)
+                else:
+                    record = self._settle(record, "unknown", None)
+        return self._receipt(record)
+
+    @staticmethod
+    def _receipt(record):
+        return {"request_id": record["request_id"], "name": record["name"], "endpoint": record["endpoint"],
+                "state": record["state"], **({"revision": record["revision"]} if record["revision"] is not None else {}),
+                "reviewed_revision": record["reviewed_revision"],
+                "password_updated": record["state"] == "succeeded", "remote_checked": False,
+                "credential_storage": "persistent"}

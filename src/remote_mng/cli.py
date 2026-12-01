@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import codecs
 import contextlib
+import getpass
 import json
 import logging
 import math
@@ -19,6 +20,8 @@ import shutil
 import sys
 import time
 from typing import Any
+import uuid
+import warnings
 
 from .client import Client
 from .errors import RemoteError
@@ -31,15 +34,16 @@ UPDATE_TERMINAL_STATES = {"succeeded", "failed", "rolled_back", "blocked", "inte
 TEST_TERMINAL_STATES = {"completed", "cancelled", "rejected", "needs_attention"}
 
 
-def _common(parser: argparse.ArgumentParser) -> None:
+def _common(parser: argparse.ArgumentParser, *, track_task: bool = True) -> None:
     # SUPPRESS lets global options also appear after the final subcommand without
     # a child parser overwriting a value already parsed by its parent.
     parser.add_argument("--home", default=argparse.SUPPRESS, help="Local state/config directory")
     parser.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                         help="Output machine-readable JSON")
-    parser.add_argument("--task", default=argparse.SUPPRESS, help="Record this action in an existing personal task")
-    parser.add_argument("--step-id", default=argparse.SUPPRESS, help="Stable request id within the task; reuse it after an uncertain response")
-    parser.add_argument("--label", default=argparse.SUPPRESS, help="Short label for the tracked task step")
+    if track_task:
+        parser.add_argument("--task", default=argparse.SUPPRESS, help="Record this action in an existing personal task")
+        parser.add_argument("--step-id", default=argparse.SUPPRESS, help="Stable request id within the task; reuse it after an uncertain response")
+        parser.add_argument("--label", default=argparse.SUPPRESS, help="Short label for the tracked task step")
     parser.add_argument("--client-id", default=argparse.SUPPRESS, help="Stable Agent conversation ID; defaults to RMG_CLIENT_ID")
     parser.add_argument("--client-name", default=argparse.SUPPRESS, help="Agent display name; defaults to RMG_CLIENT_NAME")
 
@@ -50,9 +54,9 @@ class ArgumentErrorParser(argparse.ArgumentParser):
                           {"usage": self.format_usage().strip(), "advice": "Read the command's --help or rmg schema; no action was executed."})
 
 
-def _sub(parent: Any, name: str, help_text: str) -> argparse.ArgumentParser:
-    parser = parent.add_parser(name, help=help_text, description=help_text)
-    _common(parser)
+def _sub(parent: Any, name: str, help_text: str, *, allow_abbrev: bool = True, track_task: bool = True) -> argparse.ArgumentParser:
+    parser = parent.add_parser(name, help=help_text, description=help_text, allow_abbrev=allow_abbrev)
+    _common(parser, track_task=track_task)
     return parser
 
 
@@ -390,6 +394,30 @@ def build_parser() -> argparse.ArgumentParser:
     import_devices.add_argument("--plan-id", help="Exact plan ID returned by preview")
     import_devices.add_argument("--request-id", help="Reuse this ID and the reviewed package to recover a lost receipt")
     _target_group_commands(targets)
+    password = _sub(targets, "password", "Update a device password in the local encrypted vault",
+                    allow_abbrev=False, track_task=False)
+    password_actions = password.add_subparsers(dest="password_action", required=True)
+    password_set = _sub(password_actions, "set", "Save the password entered at a hidden prompt or through --stdin",
+                        allow_abbrev=False, track_task=False)
+    password_set.add_argument("target", metavar="DEVICE")
+    password_set.add_argument("--endpoint", choices=("login", "jump", "transfer"), default="login",
+                              help="Configured connection whose password changes (default: login)")
+    password_set.add_argument("--stdin", action="store_true", help="Read the password as one UTF-8 line from redirected stdin")
+    password_set.add_argument("--revision", help="Require the reviewed configuration revision before reading the password")
+    password_set.add_argument("--request-id", help="Stable ID for querying this password update after a lost response")
+    password_status = _sub(password_actions, "status", "Read a password update outcome without entering a password",
+                           allow_abbrev=False, track_task=False)
+    password_status.add_argument("target", metavar="DEVICE")
+    password_status.add_argument("--request-id", required=True)
+
+    vault = _sub(groups, "vault", "Manage the local encrypted password vault", allow_abbrev=False, track_task=False)
+    vault_actions = vault.add_subparsers(dest="action", required=True)
+    _sub(vault_actions, "status", "Check vault configuration and unlock status", allow_abbrev=False, track_task=False)
+    for action, description in (("setup", "Enable saved passwords on this manager"),
+                                ("unlock", "Unlock saved passwords on this manager")):
+        item = _sub(vault_actions, action, description, allow_abbrev=False, track_task=False)
+        item.add_argument("--stdin", action="store_true", help="Read a vault passphrase as one UTF-8 line from redirected stdin")
+
     snapshot = _sub(targets, "snapshot", "Read target configuration with its revision before a repair")
     snapshot.add_argument("target")
     environment = _sub(targets, "environment", "Read this target's bound environment report without connecting")
@@ -404,7 +432,7 @@ def build_parser() -> argparse.ArgumentParser:
     patch.add_argument("--file", required=True, help="JSON merge patch; '-' reads stdin")
     patch.add_argument("--revision", required=True)
     patch.add_argument("--apply", action="store_true", help="Apply the previewed repair and keep a backup")
-    add = _sub(targets, "add", "Create or replace a target configuration")
+    add = _sub(targets, "add", "Create or replace a target configuration", allow_abbrev=False)
     add.add_argument("name")
     add.add_argument("--file", help="JSON configuration file; '-' reads standard input")
     add.add_argument("--host")
@@ -708,6 +736,113 @@ def _read_json(path: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("Configuration must be a JSON object")
     return value
+
+
+def _read_secret(prompt, *, stdin, minimum, maximum):
+    """Read one secret without sending it to argv or an echoed prompt."""
+    terminal = sys.stdin is not None and sys.stdin.isatty()
+    if stdin:
+        if terminal or sys.stdin is None:
+            raise RemoteError("credential_input_required", "Redirect a UTF-8 secret to --stdin or omit it for a hidden prompt")
+        try:
+            data = sys.stdin.buffer.read(maximum * 4 + 3)
+            value = data.decode("utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise RemoteError("invalid_credential", "Read one UTF-8 line from standard input") from exc
+        if value.endswith("\r\n"):
+            value = value[:-2]
+        elif value.endswith("\n"):
+            value = value[:-1]
+    else:
+        if not terminal:
+            raise RemoteError("credential_input_required", "Use a terminal for hidden input or redirect a UTF-8 secret to --stdin")
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                value = getpass.getpass(prompt, stream=sys.stderr)
+        except (getpass.GetPassWarning, EOFError, OSError) as exc:
+            raise RemoteError("credential_input_required", "Hidden input is unavailable; use a terminal or redirect --stdin") from exc
+    if not minimum <= len(value) <= maximum or any(char in value for char in "\x00\r\n"):
+        raise RemoteError("invalid_credential", f"Enter one line containing {minimum} to {maximum} characters")
+    return value
+
+
+async def _dispatch_vault(client, args):
+    status = await client.call("vault.status", {})
+    if args.action == "status":
+        return status
+    if args.action == "setup" and status["configured"]:
+        raise RemoteError("credential_already_configured", "The credential vault already exists; use rmg vault unlock")
+    if args.action == "unlock":
+        if not status["configured"]:
+            raise RemoteError("credential_setup_required", "Enable saved passwords with rmg vault setup")
+        if status["state"] == "ready":
+            return status
+        if status["state"] == "corrupt":
+            raise RemoteError("credential_store_corrupt", "The credential vault is damaged; the existing file was preserved")
+        if args.stdin and not status["requires_passphrase"]:
+            raise RemoteError("invalid_arguments", "This vault uses system protection; retry unlock without --stdin")
+    params = {}
+    if args.stdin or status["requires_passphrase"]:
+        passphrase = _read_secret("Vault passphrase: ", stdin=args.stdin, minimum=8, maximum=1024)
+        if args.action == "setup" and not args.stdin:
+            confirmation = _read_secret("Repeat vault passphrase: ", stdin=False, minimum=8, maximum=1024)
+            if confirmation != passphrase:
+                raise RemoteError("credential_confirmation_mismatch", "The vault passphrases did not match")
+        params["passphrase"] = passphrase
+    return await client.call("vault." + args.action, params)
+
+
+def _password_receipt_hint(client, args, request_id):
+    command = ["rmg", "--home", str(client.home), "target", "password", "status", args.target, "--request-id", request_id]
+    return {"request_id": request_id, "status_command": command,
+            "advice": "Query this password update before supplying another password"}
+
+
+async def _dispatch_password(client, args):
+    lookup = {"name": args.target, "request_id": args.request_id}
+    if args.password_action == "status":
+        return await client.call("target.password.status", lookup)
+    if args.request_id is not None:
+        previous = await client.call("target.password.status", lookup)
+        if previous["state"] != "not_found":
+            if previous.get("endpoint") not in (None, args.endpoint):
+                raise RemoteError("request_conflict", "This request ID identifies a different password endpoint")
+            if args.revision is not None and previous.get("reviewed_revision") not in (None, args.revision):
+                raise RemoteError("request_conflict", "This request ID identifies a different configuration revision")
+            return previous
+    reviewed = await client.call("target.password.prepare", {"name": args.target, "endpoint": args.endpoint})
+    if args.revision is not None and args.revision != reviewed["revision"]:
+        raise RemoteError("config_conflict", "Configuration changed; review the device before updating its password",
+                          {"revision": reviewed["revision"]})
+    vault = reviewed["vault"]
+    state = vault["state"]
+    if state == "locked":
+        raise RemoteError("credential_locked", "Unlock saved passwords with rmg vault unlock")
+    if state == "unconfigured" and vault["requires_passphrase"]:
+        raise RemoteError("credential_setup_required", "Enable saved passwords with rmg vault setup")
+    if state not in {"ready", "unconfigured"}:
+        raise RemoteError(vault.get("error_code") or "credential_store_unavailable",
+                          "Saved passwords are unavailable; inspect rmg vault status")
+    request_id = args.request_id or uuid.uuid4().hex
+    prompt = f"Password for {args.target!r} ({args.endpoint}, {reviewed['host']!r}:{reviewed['port']}): "
+    password = _read_secret(prompt, stdin=args.stdin, minimum=1, maximum=65536)
+    try:
+        return await client.call("target.password.set", {
+            **lookup, "request_id": request_id, "endpoint": args.endpoint, "password": password,
+            "expected_revision": reviewed["revision"], "expected_generation": reviewed["target_generation"],
+            "expected_fingerprint": reviewed["target_config_fingerprint"],
+        })
+    except RemoteError as exc:
+        receipt = exc.details.get("receipt")
+        if exc.details.get("outcome") == "unknown" or exc.code == "internal_error" or _state(receipt) == "unknown":
+            raise RemoteError(exc.code, exc.message,
+                              {**exc.details, **_password_receipt_hint(client, args, request_id),
+                               "outcome": "unknown"}) from exc
+        raise
+    except asyncio.CancelledError:
+        print(json.dumps(_password_receipt_hint(client, args, request_id), ensure_ascii=False), file=sys.stderr)
+        raise
 
 
 def _read_device_package(path):
@@ -1150,6 +1285,12 @@ async def dispatch(args: argparse.Namespace) -> Any:
                 (args.group == "session" and args.action == "wait-return"))
     client = Client(home=args.home, autostart=not no_start)
     client.caller = cli_source(args.client_id, args.client_name)
+    if args.group == "vault" or (args.group == "target" and args.action == "password"):
+        if args.task or args.step_id or args.label:
+            raise RemoteError("invalid_arguments", "Credential management is local and cannot be recorded as a remote task step")
+        if args.group == "vault":
+            return await _dispatch_vault(client, args)
+        return await _dispatch_password(client, args)
     if args.group == "workflow":
         from .workflow_cli import dispatch as dispatch_workflow
         return await dispatch_workflow(client, args)
@@ -1729,6 +1870,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             if args.group == "session" and args.action == "wait-return" and state in {"disconnected", "unavailable"}:
                 return 1
+            if args.group == "target" and args.action == "password" and args.password_action == "set" and state == "not_applied":
+                return 1
             if state in {"failed", "cancelled"}:
                 return 1
             if args.group in {"update", "bootstrap"} and state in {"blocked", "interrupted"}:
@@ -1750,7 +1893,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"rmg: {error['error']['message']}", file=sys.stderr)
             if isinstance(exc, RemoteError) and exc.details:
                 print(json.dumps(exc.details, ensure_ascii=False, indent=2), file=sys.stderr)
-        return 2 if isinstance(exc, RemoteError) and exc.code == "invalid_arguments" else 1
+        if isinstance(exc, RemoteError) and (exc.code == "invalid_arguments" or
+                (exc.details.get("outcome") == "unknown" and "status_command" in exc.details)):
+            return 2
+        return 1
 
 
 if __name__ == "__main__":

@@ -193,6 +193,7 @@ class Manager:
             return await self.workflows.call(method[9:], params or {})
         if method in {"session.claim", "session.open"} and isinstance(params, dict) and params.get("controller", "agent") != "agent":
             raise RemoteError("developer_control_required", "Developer ownership is only granted by the local console")
+        credentials = self.console.credentials
         methods = {
             "monitor.status": self.monitoring.status, "monitor.configure": self.monitoring.configure,
             "monitor.refresh": self.monitoring.refresh, "monitor.events": self.monitoring.events,
@@ -203,6 +204,9 @@ class Manager:
             "target.environment": self.target_environment,
             "target.environment.set": self.target_environment_set,
             "target.snapshot": self.config.snapshot, "target.patch": self.config.patch,
+            "target.password.prepare": credentials.prepare, "target.password.set": credentials.set,
+            "target.password.status": credentials.status, "vault.status": credentials.vault.status,
+            "vault.setup": credentials.setup_vault, "vault.unlock": credentials.unlock_vault,
             "task.create": self.taskbook.create, "task.list": self.taskbook.list, "task.page": self.taskbook.page,
             "task.get": self.taskbook.get, "task.invoke": self.taskbook.invoke,
             "task.seal": self.taskbook.seal, "task.cancel": self.taskbook.cancel,

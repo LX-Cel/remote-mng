@@ -20,6 +20,7 @@ READ_METHODS = frozenset({
     "session.observe", "session.step.observe", "session.exec.get", "session.prepare.get", "operation.list", "operation.get",
     "session.shared.get",
     "operation.logs", "operation.request.get", "test.get", "test.list", "test.logs",
+    "target.password.status", "vault.status",
 }) | frozenset(f"workflow.{action}" for action, spec in WORKFLOW_ACTIONS.items()
                if spec.access is WorkflowAccess.READ_DURING_UPDATE)
 GRACE_SECONDS = 3

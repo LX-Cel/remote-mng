@@ -129,7 +129,18 @@ Telnet 本身不传文件。`transfer` 单独指定 SSH 入口；明确写入它
 
 控制台默认提供“在本机记住密码”，配置保存 `vault:` 引用；`memory:` 引用只在当前管理器中有效。已有可用引用直接复用，不要索取或打印密码。开发者可从设备卡片“更新密码”，独立修改主登录密码，无需重填地址、跳板和传包设置。
 
-遇到 `credential_locked` 时，打开控制台让开发者解锁一次整个凭据库，再检查原设备；不要求逐设备重输，不重启管理器。系统保护库通常自动解锁；系统保护暂不可用时重试解锁，不能覆盖旧库。遇到已失效的 `memory:` 或实际认证失败，使用控制台补填/更换密码；已有可用临时密码可直接转存，不必重新输入。配置导出只包含引用，不包含凭据值。
+用 `rmg vault status --json` 核对当前管理器的库状态。首次设置使用 `rmg vault setup`，系统保护可用时优先采用系统保护，需要库密码时由开发者在普通本机终端无回显输入并确认。遇到 `credential_locked`，让开发者在控制台或用 `rmg vault unlock` 解锁一次整个库，再检查原设备。系统保护暂不可用时恢复保护后重试解锁，保留原库。
+
+先用 `rmg target snapshot TARGET --json` 核对目标和 `revision`。开发者可以在普通本机终端运行下列命令，提示时无回显输入。CLI 和控制台须使用相同的 `--home` 或 `RMG_HOME`。
+
+```sh
+rmg target password set TARGET --revision REVISION --request-id REQUEST_ID
+rmg target password status TARGET --request-id REQUEST_ID --json
+```
+
+默认更新主登录入口。只有设备实际配置了独立跳板或传包入口时，才用 `--endpoint jump` 或 `--endpoint transfer`。CLI 会加密保存密码。可信本地自动化可将密码从本地提供者直接送入 `target password set --stdin`，也可用 `vault setup --stdin` 或 `vault unlock --stdin` 提供库密码。不要把密码作为命令参数或粘贴进对话、共享终端及日志。响应丢失时用原请求编号查询，确认结果后再决定下一步。保存成功后，主入口用 `target check` 单独核对登录；其他入口可查看 `target inspect` 对应阶段。
+
+遇到已失效的 `memory:` 或实际认证失败，可补填或更换对应入口密码。已有可用临时密码可在控制台直接转存。配置导出只包含引用，不包含凭据值。
 
 采用 `password_env`、`passphrase_env` 或 `send_env` 时，其值仍必须存在于**管理进程启动时**的环境中。另一个终端后来设置变量，不会更新已运行管理进程；可以改用控制台保存密码，或在已有授权下安排重启并说明普通共享终端会断开。不要打印环境变量值或读取私钥内容来诊断。
 

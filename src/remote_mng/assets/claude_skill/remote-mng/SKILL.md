@@ -86,7 +86,7 @@ Claude Code 的包装脚本关闭 MSYS 参数路径转换并使用 UTF-8。通�
 6. 返回简洁的目标、产物、实际验证结果和后续可查询 ID。结果未知、日志截断或仅完成部分步骤时，明确说明证据缺口。曾有参数错误或其他失败但已恢复时，用一句话说明修复与最终状态，不宣称全过程无错误；工具调用失败与业务结果分别判断。
 7. `gap=true` 表示早期日志已被淘汰，最新日志仍可继续读取；不要跨缺口拼接成功证据。任务 `succeeded/steps_completed` 表示记录步骤完成，业务通过仍以项目规定的验证命令和输出为准。
 8. 用户想看状态时可调用 `ui` 打开本地网页。访问 URL 含本地访问密钥，不放入项目文件、公开日志或总结。普通终端仍不支持网络断开后恢复原前台。
-9. 失败时读取 `error.details.diagnostic`：`stage`、`business_input`、`evidence`、`recovery_actions`。认证失败只报告并修复引用，不循环尝试同一凭据；`credential_locked` 引导控制台一次解锁，密码更新走设备卡片，不在对话索取密码或反复重启管理器。`not_sent` 可确定此次业务未派发；`sent/unknown` 先查询原记录。修复配置使用 snapshot + patch 预览和 revision 校验，不根据终端内容猜目标身份或关闭主机校验。
+9. 失败时读取 `error.details.diagnostic`：`stage`、`business_input`、`evidence`、`recovery_actions`。认证失败时核对引用后再检查。遇到 `credential_locked`，让开发者在本机用 `rmg vault unlock` 或控制台解锁一次。需要设置设备密码时，交给开发者在普通本机终端无回显输入，或在设备卡片更新。按[凭据更新](references/targets.md#凭据更新)查询原回执。密码及库密码只走本机输入，避免出现在对话、命令参数和日志中。`not_sent` 可确定此次业务未派发；`sent/unknown` 先查询原记录。修复配置使用 snapshot + patch 预览和 revision 校验，不根据终端内容猜目标身份或关闭主机校验。
 10. `helper health` 检查存储。日志 `gap/log_incomplete/logs_deleted` 说明证据缺失，不代表业务失败或成功。清理需明确选定已结束作业，先 preview 后按 plan_id apply，保留 ID 去重；不要因空间不足擅自删除其他文件。
 11. 共享 Shell 遇到人工接管或中断时，用原会话的 `session wait-return` 在本轮等待归还，用 `session run-get` 核实原命令。先核对新增输出和前台，再继续原连接。应用前台按 `session observe` 和 `session step-observe` 核实。未知结果保留原编号，禁止改用 `exec` 或新会话重发。[持续交互与控制权](references/interactive.md)
 12. 测试 `needs_attention/unknown` 不能视为已结束。先查原任务与证据；不绕过资源占用，不自动解除占用，不通过普通 session/exec、其他别名或另一套 daemon 重发 TI。`pass/fail` 必须来自配置规则的本次完成证据；人工备注和 `resolve` 不制造通过结论。Agent 退出不停止后台采集，但 daemon、电脑或连接停止后，只能保留已有证据；免 helper 不保证补回断线期间的输出。
