@@ -187,6 +187,8 @@ rmg target password set DEVICE --revision REVISION --request-id REQUEST_ID
 
 每次更新生成一个 `REQUEST_ID`。中途断开或响应丢失时，用 `rmg target password status DEVICE --request-id REQUEST_ID --json` 查询原回执。配置修订冲突时重新读取快照，核对设备和入口后再处理。Agent 只传设备名、入口、修订号等参数，密码由开发者在普通本机终端输入。有可信本地凭据来源的自动化可将其输出直接送入 `target password set --stdin`。不要把密码放在参数、聊天、终端共享会话或日志中。
 
+响应丢失后，`not_found` 表示暂时查不到原回执，可以用同一请求编号再次查询。`unknown` 表示无法确认写入结果，先核对当前设备配置和连接状态，再决定是否发起新的更新。
+
 ### 管理凭据库
 
 用 `rmg vault status --json` 查看当前管理器的库状态。首次设置用 `rmg vault setup`。可用时使用系统保护，需要凭据库密码时按终端提示无回显输入并确认。锁定后用 `rmg vault unlock` 解锁当前管理器的整个库，再继续原操作。可信的本地自动化可对 `vault setup` 或 `vault unlock` 使用 `--stdin` 提供库密码。库密码用于解锁本机保存的密码，与设备的登录密码分别管理。

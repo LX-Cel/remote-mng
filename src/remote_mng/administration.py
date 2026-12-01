@@ -229,7 +229,7 @@ class Administration:
                 terminal_secrets.append(value)
 
     async def save_target(self, params, *, credential_endpoints=None, before_credentials=None,
-                          credentials_committed=None):
+                          credentials_committed=None, credentials_aborted=None):
         """Review a device and atomically publish its credential references."""
         name = _name(params.get("name"))
         mode = params.get("mode")
@@ -338,10 +338,21 @@ class Administration:
         def persist_passwords():
             if before_credentials:
                 before_credentials(batch.references[pending[0]["item"]["name"]])
-            if prepared:
-                self.vault.finish_setup(prepared)
-            self.vault.commit_batch(batch)
-            return lambda: self.vault.rollback_batch(batch)
+            try:
+                if prepared:
+                    self.vault.finish_setup(prepared)
+                self.vault.commit_batch(batch)
+            except Exception:
+                if credentials_aborted:
+                    credentials_aborted()
+                raise
+
+            def rollback():
+                self.vault.rollback_batch(batch)
+                if credentials_aborted:
+                    credentials_aborted()
+
+            return rollback
 
         def activate_passwords():
             from .credentials import resolve_reference

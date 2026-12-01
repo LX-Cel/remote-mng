@@ -38,14 +38,14 @@ def test_recover_published_reference_after_reopening_database(tmp_path):
         assert requests.result(record, revision=REVIEWED, generation=GENERATION) == receipt
 
 
-@pytest.mark.parametrize(("revision", "generation", "password_ref", "expected"), [
-    (REVIEWED, GENERATION, None, "not_applied"),
-    (COMMITTED, GENERATION, None, "unknown"),
-    (REVIEWED, "d" * 32, None, "unknown"),
-    (COMMITTED, "d" * 32, REFERENCE, "unknown"),
-    (COMMITTED, None, None, "unknown"),
+@pytest.mark.parametrize(("revision", "generation", "password_ref"), [
+    (REVIEWED, GENERATION, None),
+    (COMMITTED, GENERATION, None),
+    (REVIEWED, "d" * 32, None),
+    (COMMITTED, "d" * 32, REFERENCE),
+    (COMMITTED, None, None),
 ])
-def test_interrupted_write_never_replays(tmp_path, revision, generation, password_ref, expected):
+def test_interrupted_write_never_replays(tmp_path, revision, generation, password_ref):
     path = tmp_path / "state.sqlite3"
     with closing(sqlite3.connect(path)) as first:
         reserve(PasswordRequests(first))
@@ -53,13 +53,26 @@ def test_interrupted_write_never_replays(tmp_path, revision, generation, passwor
         requests = PasswordRequests(second)
         receipt = requests.result(requests.lookup(REQUEST, NAME), revision=revision,
                                   generation=generation, password_ref=password_ref)
-        assert receipt["state"] == expected and receipt["password_updated"] is False
-        assert receipt.get("revision") == (REVIEWED if expected == "not_applied" else None)
+        assert receipt["state"] == "unknown" and receipt["password_updated"] is False
+        assert "revision" not in receipt
         assert requests.result(requests.lookup(REQUEST, NAME), revision=COMMITTED,
                                generation=GENERATION, password_ref=REFERENCE) == receipt
         with pytest.raises(RemoteError) as conflict:
             reserve(requests)
         assert conflict.value.code == "request_conflict"
+
+
+def test_observed_abort_remains_not_applied_after_restart(tmp_path):
+    path = tmp_path / "state.sqlite3"
+    with closing(sqlite3.connect(path)) as first:
+        requests = PasswordRequests(first)
+        reserve(requests)
+        requests.abort(REQUEST)
+    with closing(sqlite3.connect(path)) as second:
+        requests = PasswordRequests(second)
+        receipt = requests.result(requests.lookup(REQUEST, NAME), revision=COMMITTED, generation=GENERATION)
+        assert receipt["state"] == "not_applied" and receipt["revision"] == REVIEWED
+        assert requests.succeed(REQUEST, COMMITTED) == receipt
 
 
 def test_request_scope_and_completed_receipt_across_connections(tmp_path):
@@ -73,6 +86,9 @@ def test_request_scope_and_completed_receipt_across_connections(tmp_path):
             with pytest.raises(RemoteError) as exc:
                 b.lookup(REQUEST, name, endpoint)
             assert exc.value.code == "request_conflict"
+        with pytest.raises(RemoteError) as wrong_revision:
+            b.lookup(REQUEST, NAME, "jump", revision=COMMITTED)
+        assert wrong_revision.value.code == "request_conflict"
         with pytest.raises(RemoteError) as collision:
             reserve(b, "jump")
         assert collision.value.code == "request_conflict"

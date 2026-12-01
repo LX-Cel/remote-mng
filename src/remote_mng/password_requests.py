@@ -47,11 +47,13 @@ class PasswordRequests:
                                  FROM target_password_requests WHERE request_id=?""", (request_id,)).fetchone()
         return dict(zip(_COLUMNS, row, strict=True)) if row else None
 
-    def lookup(self, request_id, name, endpoint=None):
+    def lookup(self, request_id, name, endpoint=None, *, revision=None):
         """Check request ownership before preparing a credential value."""
         record = self._record(request_id)
         if record and (name != record["name"] or endpoint is not None and endpoint != record["endpoint"]):
             raise RemoteError("request_conflict", "This request ID already identifies a different device or endpoint")
+        if record and revision is not None and revision != record["reviewed_revision"]:
+            raise RemoteError("request_conflict", "This request ID already identifies a different configuration revision")
         return record
 
     def reserve(self, request_id, name, endpoint, revision, generation, planned_ref):
@@ -91,6 +93,14 @@ class PasswordRequests:
             record = self._settle(record, "succeeded", revision)
         return self._receipt(record)
 
+    def abort(self, request_id):
+        """Record an observed failure before config publication or after its rollback."""
+        record = self._record(request_id)
+        if record is None:
+            raise RemoteError("not_found", "No password update has this request ID")
+        if record["state"] == "pending":
+            self._settle(record, "not_applied", record["reviewed_revision"])
+
     def result(self, record, *, revision=None, generation=None, password_ref=None):
         """Use a locked local configuration snapshot to recover an interrupted write."""
         if record["state"] == "pending":
@@ -99,9 +109,9 @@ class PasswordRequests:
                 same_device = generation == record["target_generation"]
                 if same_device and _valid_text(_REVISION, revision) and password_ref == record["planned_ref"]:
                     record = self._settle(record, "succeeded", revision)
-                elif same_device and revision == record["reviewed_revision"]:
-                    record = self._settle(record, "not_applied", revision)
                 else:
+                    # A restored backup can have the exact original revision
+                    # after the credential update was previously published.
                     record = self._settle(record, "unknown", None)
         return self._receipt(record)
 

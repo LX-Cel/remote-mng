@@ -76,7 +76,7 @@ class CredentialOperations:
             raise RemoteError("invalid_argument", "Review the device revision and identity before saving a password")
 
         with self.config.lock:
-            record = self.requests.lookup(request_id, name, endpoint)
+            record = self.requests.lookup(request_id, name, endpoint, revision=expected_revision)
             if record:
                 return self._receipt(record)
             snapshot = self.config.snapshot(name)
@@ -99,6 +99,9 @@ class CredentialOperations:
             nonlocal receipt
             receipt = self.requests.succeed(request_id, revision)
 
+        def aborted():
+            self.requests.abort(request_id)
+
         password_field = {"password": password} if endpoint == "login" else {"connection_passwords": {endpoint: password}}
         options = {"name": name, "mode": "replace", "config": snapshot["config"],
                    "expected_revision": expected_revision, "dry_run": False, "remember_password": True,
@@ -106,11 +109,11 @@ class CredentialOperations:
         try:
             await self.administration.save_target(
                 options, credential_endpoints={"target" if endpoint == "login" else endpoint},
-                before_credentials=reserve, credentials_committed=committed,
+                before_credentials=reserve, credentials_committed=committed, credentials_aborted=aborted,
             )
         except Exception as error:
             with self.config.lock:
-                record = self.requests.lookup(request_id, name, endpoint)
+                record = self.requests.lookup(request_id, name, endpoint, revision=expected_revision)
                 if not record:
                     raise
                 receipt = self._receipt(record)
