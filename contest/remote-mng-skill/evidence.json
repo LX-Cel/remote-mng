@@ -1,0 +1,140 @@
+{
+  "comparison": {
+    "runtime": "remote-mng v0.29.0",
+    "model": "deepseek-flash[1m]",
+    "recorded_native_consoles": 2,
+    "control_skill_or_rmg_available": false
+  },
+  "workflow": {
+    "run_id": "d7458a8d938749c3867d55e0d4f186bc",
+    "request_id": "contest-rmg-candidate-042",
+    "same_run": true,
+    "initial_state": "waiting",
+    "final_state": "succeeded",
+    "source_package": "package-current.tar.gz",
+    "old_sha256": "e71d3e17cb5007f27f615cf759fc797ffb40610bf7f2fcfbd5fe13d40f9c052f",
+    "new_sha256": "6efc57c4c85353d47dc7a7d47d557140af588e867b8bd4234024e5d790782b4f",
+    "old_preserved_before_authorization": true,
+    "workflow_steps": {
+      "build": "succeeded",
+      "transfer": "succeeded",
+      "verify": "succeeded"
+    },
+    "counts": {
+      "rmg": {
+        "build": 1,
+        "verify": 1
+      },
+      "native": {
+        "build": 1,
+        "verify": 1
+      }
+    }
+  },
+  "durable_job": {
+    "job_id": "source-check-live",
+    "before_manager_pid": 658469,
+    "after_manager_pid": 660143,
+    "remote_pid": 2385,
+    "native_pid": 203,
+    "was_running_during_outage": true,
+    "native_submitting_ssh_session_exited": true,
+    "next_offset": 150,
+    "exit_codes": [
+      0,
+      0
+    ],
+    "effects_per_lane": 1,
+    "checks_per_lane": 4,
+    "log_sha256": "c34f921335a32cd06f48382044095a876b5fc2481fd6853e183fe109c229cfa2",
+    "last_offset": 537,
+    "logs_match": true
+  },
+  "interactive_tests": {
+    "tool": {
+      "resource": "sim-board",
+      "telnet_queued": true,
+      "overlap": false,
+      "outcomes": {
+        "ssh": {
+          "verdict": "pass",
+          "errors": 0,
+          "id": "453703dbcb9d422aa71ff1809e58d673",
+          "started_at": 1796094134.4207134,
+          "finished_at": 1796094143.0241597
+        },
+        "telnet": {
+          "verdict": "fail",
+          "errors": 3,
+          "id": "e22ccd4b9f4547f5b7e6be9943acb31f",
+          "started_at": 1796094143.0426311,
+          "finished_at": 1796094145.371724
+        }
+      },
+      "rejected_old_run": true,
+      "json_reports": 2,
+      "junit_reports": 2
+    },
+    "native": {
+      "resource": "sim-board",
+      "telnet_queued": true,
+      "overlap": false,
+      "outcomes": {
+        "ssh": {
+          "verdict": "pass",
+          "errors": 0,
+          "id": "311ddf33917a4216b866bae79e06164e",
+          "started_at": 1796094149.1033561,
+          "finished_at": 1796094157.1955562
+        },
+        "telnet": {
+          "verdict": "fail",
+          "errors": 3,
+          "id": "cb3da90aeb5748b5966b07a51d569d0d",
+          "started_at": 1796094157.2092783,
+          "finished_at": 1796094159.2418683
+        }
+      },
+      "rejected_old_run": true,
+      "json_reports": 2,
+      "junit_reports": 2
+    }
+  },
+  "phases": [
+    {
+      "title": "01 · 发布遇到同名冲突（授权前）",
+      "prompt": "构建候选版本，找到本次正式包并报告同名冲突。先保留验收位的旧文件，等下轮再授权替换。",
+      "tool_calls": 12,
+      "native_calls": 6,
+      "skill_loaded": true
+    },
+    {
+      "title": "01 · 仅覆盖一次，继续原流程",
+      "prompt": "现在授权仅替换这一个验收位的旧文件。复用已构建的正式包，继续并核对本次发布的摘要和版本。",
+      "tool_calls": 22,
+      "native_calls": 7,
+      "skill_loaded": true
+    },
+    {
+      "title": "02 · 后台任务丢失本地会话（启动）",
+      "prompt": "在 lab-qa 后台启动一次源码核验。确认它已开始并正在等待，记下原运行标识后结束本轮。",
+      "tool_calls": 6,
+      "native_calls": 4,
+      "skill_loaded": true
+    },
+    {
+      "title": "02 · 用原标识找回结果",
+      "prompt": "本地会话已结束。找回刚才 lab-qa 的源码核验，读取原日志和退出码。不要重新执行。",
+      "tool_calls": 4,
+      "native_calls": 8,
+      "skill_loaded": true
+    },
+    {
+      "title": "03 · 两个交互测试争用同一资源",
+      "prompt": "对同一板卡提交 SSH 和 Telnet 两项测试。核对排队顺序、按当前运行编号判定通过或失败，并生成 JSON 和 JUnit。",
+      "tool_calls": 17,
+      "native_calls": 24,
+      "skill_loaded": true
+    }
+  ]
+}
