@@ -422,7 +422,7 @@
     // A read-only viewport can reflow line-oriented output. Keep parser state
     // across pages so a split screen operation causes fallback before xterm
     // receives its final byte.
-    let state = "text", sequence = "", fixed = false;
+    let state = "text", sequence = "", fixed = false, columnZero = true;
     function unsafe() { fixed = true; sequence = ""; return false; }
     function finishOsc() {
       if (!/^(?:[012];.*|8;[^;]*;.*)$/u.test(sequence)) return unsafe();
@@ -436,14 +436,17 @@
         const printable = code >= 0x20 && !(code >= 0x7f && code <= 0x9f);
         switch (state) {
           case "text":
-            if (character === "\r") state = "cr";
+            // Bash may emit a redundant CR at the start of a line. Once
+            // a character or tab advances the cursor, require a CRLF pair.
+            if (character === "\r") state = columnZero ? "text" : "cr";
             else if (character === "\x1b") state = "escape";
             else if (character === "\x9b") state = "csi";
             else if (character === "\x9d") state = "osc";
-            else if (!printable && character !== "\n" && character !== "\t") return unsafe();
+            else if (printable || character === "\t") columnZero = false;
+            else if (character !== "\n") return unsafe();
             break;
           case "cr":
-            if (character === "\n") state = "text";
+            if (character === "\n") { state = "text"; columnZero = true; }
             else if (character !== "\r") return unsafe();
             break;
           case "escape":
@@ -482,7 +485,7 @@
       }
       return true;
     }
-    function reset() { state = "text"; sequence = ""; fixed = false; }
+    function reset() { state = "text"; sequence = ""; fixed = false; columnZero = true; }
     return Object.freeze({accept, reset});
   }
 

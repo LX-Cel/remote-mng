@@ -295,8 +295,89 @@ async function main() {
   assert.equal(await badCwd.inputValue(), "misspelled-dir");
   assert(await badCwd.evaluate(node=>node===document.activeElement));
   assert.equal((await call("runs",{id:typo.id})).total,0);
+
+  stage = "从已完成的工作流打开原终端，保留原始屏幕并铺满查看区域";
+  await page.setViewportSize({width:1728, height:1040});
+  const sessionRecord = id => page.evaluate(id =>
+    window.rmgDashboard.api("sessions/" + encodeURIComponent(id)), id);
+  async function openStepSession(step, id) {
+    await stepButton(step).click();
+    await button("打开此终端").click();
+    await page.locator('[data-page="sessions"]').waitFor();
+    await page.waitForFunction(id =>
+      document.querySelector('#session-list [aria-pressed="true"]')?.dataset.sessionId === id, id);
+  }
+  let writerRequests = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/sessions\/[^/]+\/(claim|resize)$/.test(new URL(request.url()).pathname)) writerRequests++;
+  });
+  const foreground = await save("工作流终端", [{key:"lab", kind:"device", label:"测试机"}], [
+    step("screen", "session", "lab", [], {action:"show-workflow-screen", expect:"WORKFLOW SCREEN", timeout:5}),
+  ], {lab:"receiver"});
+  await launch(foreground.id);
+  await runStatus("已完成").waitFor();
+  const completed = await latest(foreground.id);
+  assert.equal(completed.state, "succeeded");
+  const originalSession = completed.steps[0].resource.session_id;
+  assert.ok(originalSession);
+  await openStepSession("screen", originalSession);
+  const terminal = page.locator("#session-terminal");
+  const screen = terminal.locator(".xterm-screen");
+  const rows = terminal.locator(".xterm-rows > div");
+  await terminal.getByText("WORKFLOW SCREEN 80x24", {exact:false}).waitFor();
+  assert.equal(await terminal.getAttribute("data-grid"), "fixed");
+  assert.equal(await rows.count(), 24);
+  const size = await terminal.evaluate(host => {
+    const parent = host.parentElement;
+    const style = getComputedStyle(parent);
+    return {width:host.getBoundingClientRect().width,
+      available:parent.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+      height:host.getBoundingClientRect().height, expectedHeight:Math.min(660, Math.max(220, innerHeight * 0.56))};
+  });
+  assert(size.width >= size.available - 2 && size.height >= size.expectedHeight - 2,
+    "The terminal surface must use its panel's available width and height: " + JSON.stringify(size));
+  await rows.last().filter({hasText:"#"}).waitFor();
+  assert.equal((await rows.last().textContent()).indexOf("#"), 79, "Fixed renderer must retain the last native cell");
+  const widthOfNativeGrid = (await screen.boundingBox()).width;
+  await page.setViewportSize({width:390, height:844});
+  assert(await terminal.evaluate(host =>
+    host.scrollWidth > host.clientWidth && document.documentElement.scrollWidth <= innerWidth + 1),
+    "The original wider grid must scroll inside the viewer on a narrow page");
+  assert.equal(await rows.count(), 24);
+  await page.setViewportSize({width:1728, height:1040});
+
+  stage = "工作流普通输出按查看宽度换行，保持远端原始尺寸";
+  const shell = await save("工作流普通终端", [{key:"lab", kind:"device", label:"测试机"}], [
+    step("plain", "session", "lab", [], {action:"show-workflow-shell", expect:"TAIL-ONE-LINE", timeout:5}),
+  ], {lab:"receiver"});
+  await launch(shell.id);
+  await runStatus("已完成").waitFor();
+  const plain = await latest(shell.id);
+  const plainSession = plain.steps[0].resource.session_id;
+  assert.notEqual(plainSession, originalSession);
+  const before = await sessionRecord(plainSession);
+  await openStepSession("plain", plainSession);
+  await rows.filter({hasText:/WORKFLOW SHELL 80x24 x+ TAIL-ONE-LINE/}).waitFor();
+  assert.equal(await terminal.getAttribute("data-grid"), "fit", "Workflow plain output should fit the observer");
+  assert(await rows.count() > before.rows && (await screen.boundingBox()).width > widthOfNativeGrid,
+    "The observer grid should gain rows and columns on a wide display");
+  const after = await sessionRecord(plainSession);
+  assert.deepEqual([after.cols, after.rows], [before.cols, before.rows]);
+
+  stage = "从工作流运行记录重开已断开的原终端";
+  await fs.writeFile(process.env.RMG_WORKFLOW_CLOSE_SCREEN, "close fixture channel");
+  await page.waitForFunction(async id =>
+    (await window.rmgDashboard.api("sessions/" + encodeURIComponent(id))).state === "disconnected", originalSession, {polling:200});
+  await openFlow(foreground.id);
+  await tab("运行记录").click();
+  await panel.locator("article").filter({hasText:completed.id}).getByRole("button", {name:"查看", exact:true}).click();
+  await openStepSession("screen", originalSession);
+  assert.equal(await page.locator('[data-session-scope="disconnected"]').getAttribute("aria-pressed"), "true");
+  await terminal.getByText("WORKFLOW SCREEN 80x24", {exact:false}).waitFor();
+  assert.equal(await rows.count(), 24);
+  assert.equal(writerRequests, 0, "Opening any original workflow terminal must never claim or resize its PTY");
   assert.deepEqual(errors, []);
-  console.log("Workflow failure, logs, original receipts, rerun and device command counts verified.");
+  console.log("Workflow failure, logs, original receipts, rerun, device command counts and linked terminals verified.");
 }
 
 main().catch(async error => {

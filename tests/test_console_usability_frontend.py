@@ -1182,8 +1182,73 @@ def test_selecting_linked_terminal_drops_late_previous_session_and_polls_new_one
  await document.emit('rmg:select-session',{id:'new'});
  assert.equal(calls.find(c=>observes(c.path,'old')).signal.aborted,true);
  assert.equal($('session-title').textContent,'linked-device');
- resolve(observation({id:'old',target:'old-device',state:'open'},{data:'STALE'}));await first;await flush();
+ resolve(observation({id:'old',target:'old-device',state:'disconnected'},{data:'STALE'}));await first;await flush();
  assert.equal($('session-output').textContent,'NEW_SESSION_OUTPUT');
+ assert.equal($('session-state').value,'open');
+ assert.equal($('session-list').children[0].dataset.sessionId,'new');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_linked_terminal_aligns_history_and_keeps_an_older_session_visible():
+    run_node(r"""
+const done={id:'older-workflow',target:'lab-qa',state:'disconnected',protocol:'telnet'};
+const newer={id:'newer-history',target:'other-device',state:'disconnected'};
+const storage=new Map([['rmg.terminal.receipts',JSON.stringify({offset:50})]]);
+context.sessionStorage={getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)};
+customApi=path=>{
+ if(observes(path,done.id))return observation(done,{data:'workflow verified',next_offset:17});
+ if(path.startsWith('sessions?')){
+   const query=new URLSearchParams(path.split('?')[1]);
+   const match=!query.get('query');
+   return {active:[],history:match?[newer]:[],matched_active:0,matched_history:match?101:0,
+     offset:Number(query.get('offset')),limit:25,next_offset:match?25:null};
+ }
+};
+(async()=>{
+ $('session-state').value='open';$('session-search').value='old-filter';
+ load();await flush();await document.emit('rmg:select-session',{id:done.id});await flush();
+ assert.equal($('session-state').value,'disconnected');
+ assert.equal($('session-search').value,'');
+ assert(calls.some(call=>call.path==='sessions?query=&offset=0&limit=25'));
+ assert.deepEqual($('session-list').children.map(row=>row.dataset.sessionId),[done.id,newer.id]);
+ assert.equal($('session-list').children[0].getAttribute('aria-pressed'),'true');
+ assert.equal($('session-count').textContent,'101 条历史');
+ assert.equal($('session-output').textContent,'workflow verified');
+ $('session-search').value='other';await $('session-search').fire('input');await flush();
+ assert(!$('session-list').children.some(row=>row.dataset.sessionId===done.id));
+ assert.equal($('session-title').textContent,'lab-qa');
+ assert(!calls.some(call=>call.method==='POST'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_linked_live_terminal_aligns_current_without_overwriting_new_filters():
+    run_node(r"""
+const active={id:'live-workflow',target:'lab-build',state:'close_failed',protocol:'ssh'};
+let resolve;
+customApi=path=>{
+ if(observes(path,active.id))return new Promise(r=>resolve=r);
+ if(path.startsWith('sessions?')){
+   const query=new URLSearchParams(path.split('?')[1]);
+   const found=!query.get('query');
+   return {active:found?[active]:[],history:[],matched_active:found?1:0,matched_history:0,offset:0,limit:25,next_offset:null};
+ }
+};
+(async()=>{
+ $('session-state').value='disconnected';$('session-search').value='old-filter';
+ load();await flush();
+ const first=document.emit('rmg:select-session',{id:active.id});await flush();
+ resolve(observation(active));await first;await flush();
+ assert.equal($('session-state').value,'open');
+ assert.equal($('session-list').children[0].dataset.sessionId,active.id);
+ assert.equal($('session-search').value,'');
+ const reopen=document.emit('rmg:select-session',{id:active.id});await flush();
+ $('session-search').value='typed while loading';await $('session-search').fire('input');await flush();
+ resolve(observation(active));await reopen;await flush();
+ assert.equal($('session-search').value,'typed while loading');
+ assert.equal($('session-title').textContent,'lab-build');
+ assert(!calls.some(call=>call.method==='POST'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 

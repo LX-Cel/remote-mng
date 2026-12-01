@@ -47,7 +47,7 @@ async def smoke(build_result, previous_build_result, offline_installer_result=No
     checks = []
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="rmg bootstrap 中文 ' ") as temporary:
-        base = Path(temporary)
+        base = Path(temporary).resolve()
         profile = base / "isolated profile"
         profile.mkdir()
         contexts = []

@@ -70,6 +70,7 @@
   let vaultDialogGeneration = 0;
   let activeSession = null;
   let sessionRecord = null;
+  let linkedSession = null;
   let sessionOffset = 0;
   let sessionBusy = false;
   let observation = null, observeTimer, eventOffset = 0;
@@ -444,7 +445,9 @@
   });
   document.addEventListener("rmg:select-session", async (event) => {
     const id = event.detail?.id;
-    if (!id || !await navigate("sessions")) return;
+    if (!id) return;
+    const entering = navigate("sessions"), navigation = navigationGeneration;
+    if (!await entering || navigation !== navigationGeneration) return;
     await selectLinkedSession(id);
   });
   document.addEventListener("rmg:manage-profiles", async () => { if (!await navigate("sessions")) return; await refreshAdmin(); const section = $("profile-list").closest?.("details"); if (section) section.open = true; $("profile-list").scrollIntoView({block: "center"}); $("add-profile").focus(); });
@@ -3086,7 +3089,7 @@
       return {id: activeSession, owns: ownsSession(), visible: currentView === "sessions" && !document.hidden && dashboard.hasToken(),
         lease: sessionRecord?.control_changed_at, protocol: sessionRecord?.protocol || config?.protocol,
         cols: sessionRecord?.cols || config?.cols || 80, rows: sessionRecord?.rows || config?.rows || 24,
-        fitObserver: sessionRecord?.shell?.protocol === "posix-framed-v1" &&
+        fitObserver: sessionRecord?.protocol === "ssh" &&
           !sessionRecord.command && !Object.keys(sessionRecord.profile || {}).length,
         draftPending: pendingInputs.has(activeSession),
         blocked: sessionBusy || pendingInputs.has(activeSession) || Boolean(pendingPreparation(activeSession))};
@@ -3146,32 +3149,55 @@
     }
   }
   const sessionRowSignatures = new WeakMap();
+  function currentSessionLink() {
+    return linkedSession?.id === activeSession && linkedSession.navigation === navigationGeneration ? linkedSession : null;
+  }
+
+  function alignLinkedSession(record) {
+    const link = currentSessionLink();
+    if (!link || link.id !== record.id) return;
+    const scope = ["open", "closing", "pending", "close_failed"].includes(record.state) ? "open" : "disconnected";
+    if (link.scope === scope) return;
+    link.scope = scope;
+    $("session-state").value = scope;
+    $("session-search").value = "";
+    sessionHistoryOffset = 0;
+    reflectSessionScope();
+    saveReceipts();
+    refreshSessionList();
+  }
+
   function renderSessionList() {
     const list = $("session-list");
     const filter = $("session-state")?.value || "open";
     const page = sessionPage;
+    const link = currentSessionLink();
+    const linked = link?.scope === filter && sessionRecord?.id === link.id ? sessionRecord : null;
     const stale = Boolean(sessionListError);
     const checked = sessionListCheckedAt ? "上次确认 " + timestamp(sessionListCheckedAt / 1000) : "";
     if ($("session-list-checked").textContent !== checked) $("session-list-checked").textContent = checked;
     if ($("session-list-error").textContent !== sessionListError) message("session-list-error", sessionListError, stale);
-    if (!page) {
+    if (!page && !linked) {
       renderedSessions = ""; list.replaceChildren();
       $("session-count").textContent = stale ? "状态待确认" : "正在读取…";
       $("session-history-pager").hidden = true;
       return;
     }
     const history = filter === "disconnected";
-    const sessions = history ? page.history : page.active;
+    const listed = (history ? page?.history : page?.active) || [];
+    const sessions = linked && !listed.some(item => item.id === linked.id) ? [linked, ...listed] : listed;
     $("session-empty-title").textContent = sessions.length ? "选择一个会话" : history ? "没有历史会话" : "等待共享终端";
     $("session-empty-guide").textContent = sessions.length ? "在左侧选择会话，查看命令和终端画面。" :
       history ? "切回「当前」查看可接管的终端。" : "Agent 使用共享终端时，会话会出现在左侧。你也可以新建终端。";
-    const signature = stringify([sessions, activeSession, filter, stale, page.offset, page.matched_active, page.matched_history, [...pendingInputs.keys()]]);
+    const signature = stringify([sessions, activeSession, filter, stale, page?.offset, page?.matched_active, page?.matched_history, [...pendingInputs.keys()]]);
     if (signature === renderedSessions) return; renderedSessions = signature;
-    $("session-count").textContent = stale ? "状态待确认" : history ? `${page.matched_history} 条历史` : `${page.matched_active} 个当前连接`;
-    $("session-history-pager").hidden = !history || page.matched_history <= page.limit;
-    $("session-history-prev").disabled = page.offset === 0;
-    $("session-history-next").disabled = page.next_offset === null;
-    $("session-history-page").textContent = `${Math.floor(page.offset / page.limit) + 1} / ${Math.max(1, Math.ceil(page.matched_history / page.limit))}`;
+    $("session-count").textContent = stale ? "状态待确认" : !page ? "正在读取…" : history ? `${page.matched_history} 条历史` : `${page.matched_active} 个当前连接`;
+    $("session-history-pager").hidden = !history || !page || page.matched_history <= page.limit;
+    if (page) {
+      $("session-history-prev").disabled = page.offset === 0;
+      $("session-history-next").disabled = page.next_offset === null;
+      $("session-history-page").textContent = `${Math.floor(page.offset / page.limit) + 1} / ${Math.max(1, Math.ceil(page.matched_history / page.limit))}`;
+    }
     if (!sessions.length) {
       const empty = $("session-search").value.trim() ? "没有符合搜索条件的终端" : history ? "暂无历史连接" : "暂无当前连接";
       list.replaceChildren(...(stale ? [] : [node("p", empty, "empty")]));
@@ -3211,13 +3237,14 @@
       if (next.includes(focused)) focused.focus({preventScroll: true});
     }
   }
-  $("session-search")?.addEventListener("input", () => { sessionHistoryOffset = 0; refreshSessionList(); });
+  $("session-search")?.addEventListener("input", () => { linkedSession = null; sessionHistoryOffset = 0; refreshSessionList(); });
   const sessionScopeButtons = document.querySelectorAll("[data-session-scope]");
   function reflectSessionScope() {
     for (const control of sessionScopeButtons) control.setAttribute("aria-pressed", String(control.dataset.sessionScope === $("session-state").value));
   }
   reflectSessionScope();
   function changeSessionScope() {
+    linkedSession = null;
     reflectSessionScope();
     sessionHistoryOffset = 0;
     refreshSessionList();
@@ -3263,15 +3290,17 @@
   const preparationPath = (sid, rid) => "sessions/" + encodeURIComponent(sid) + "/preparations/" + encodeURIComponent(rid);
   async function selectLinkedSession(id) {
     const navigation = navigationGeneration, opener = document.activeElement;
-    await selectSession(id);
+    await selectSession(id, navigation);
     if (navigation !== navigationGeneration || currentView !== "sessions" || activeSession !== id) return;
     if (document.activeElement === opener || document.activeElement === document.body && !opener?.isConnected) directTerminal?.focus();
   }
-  async function selectSession(id) {
+  async function selectSession(id, linkedNavigation) {
+    if (activeSession !== id && directTerminal?.pending(activeSession)) {
+      message("session-feedback", "请先等待当前终端的输入回执；回执待核实时可以查询原输入。", true); return;
+    }
+    if (linkedNavigation !== undefined) linkedSession = {id, navigation: linkedNavigation, scope: null};
+    else if (activeSession !== id) linkedSession = null;
     if (activeSession !== id) {
-      if (directTerminal?.pending(activeSession)) {
-        message("session-feedback", "请先等待当前终端的输入回执；回执待核实时可以查询原输入。", true); return;
-      }
       abandonSession(); stopObservation();
       activeSession = id; sessionRecord = null; sessionOffset = 0; eventOffset = 0;
       sessionBusy = false; heartbeat = null; loadedPrepareRequest = null;
@@ -3505,6 +3534,7 @@
       const record = page.session, log = page.output;
       if (record.id !== id) throw Error("收到其他终端的观察结果，请刷新连接。");
       sessionRecord = record; renderSession();
+      alignLinkedSession(record);
       const output = $("session-output"); const nearEnd = output.scrollHeight - output.scrollTop - output.clientHeight < 80;
       const display = terminalDisplay();
       const gap = log.gap || (typeof log.offset === "number" && log.offset > sessionOffset);

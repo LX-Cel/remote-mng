@@ -59,22 +59,11 @@ async function main() {
     );
     await screen.getByText("READY", {exact: false}).waitFor();
     await viewport.scrollIntoViewIfNeeded();
-    const terminalSurface = await viewport.evaluate(host => {
-      const root = host.querySelector(".xterm");
-      const scroller = root.querySelector(".xterm-scrollable-element");
-      const bounds = scroller.getBoundingClientRect();
-      const style = getComputedStyle(host);
-      const innerWidth = host.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      const innerHeight = host.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
-      return {
-        extraWidth: innerWidth - bounds.width,
-        extraHeight: innerHeight - bounds.height,
-        matchingBackground: style.backgroundColor === getComputedStyle(scroller).backgroundColor,
-      };
-    });
-    assert.ok(Math.abs(terminalSurface.extraWidth) <= 18 && Math.abs(terminalSurface.extraHeight) <= 2,
-      "A native-grid observer view should fit its PTY rows and columns with only padding and scrollbar space");
-    assert.ok(terminalSurface.matchingBackground, "The terminal should retain its original background");
+    assert.equal(await viewport.getAttribute("data-grid"), "fit",
+      "A regular SSH observer must fit before the first framed command");
+    assert.ok(await viewport.evaluate(host => getComputedStyle(host).backgroundColor ===
+      getComputedStyle(host.querySelector(".xterm-scrollable-element")).backgroundColor),
+    "The terminal should retain its original background");
     assert.equal(await findButton.isVisible(), true);
     assert.equal(await commandHistory.isVisible(), false);
     assert.equal(await keyboard.evaluate(field => document.activeElement === field), false);

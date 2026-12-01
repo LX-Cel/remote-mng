@@ -312,13 +312,34 @@ for (const character of safe) assert.equal(guard.accept(character), true);
 """)
 
 
+def test_shell_geometry_guard_accepts_bash_carriage_return_at_a_known_empty_column():
+    run_node(r"""
+const bash = '\x1b[?2004hfixture-prompt$ printf RESULT\r\n' +
+  '\x1b[?2004l\rRESULT\r\n\x1b[?2004hfixture-prompt$ ';
+for (const safe of ['\r\rstart', '\r\n\x1b[31m\rcolored', bash]) {
+  for (let split = 0; split <= safe.length; split++) {
+    const guard = context.RmgTerminalText.createGeometryGuard();
+    assert.equal(guard.accept(safe.slice(0, split)), true, 'prefix at ' + split);
+    assert.equal(guard.accept(safe.slice(split)), true, 'suffix at ' + split);
+  }
+}
+for (const before of ['progress 10%', '\t', 'text\n', 'text\x1b[?2004l', 'text\x1b[K']) {
+  const guard = context.RmgTerminalText.createGeometryGuard();
+  assert.equal(guard.accept(before + '\r'), true);
+  assert.equal(guard.accept('overwritten'), false, 'must retain the original grid for ' + JSON.stringify(before));
+  guard.reset();
+  assert.equal(guard.accept('\rreset'), true);
+}
+""")
+
+
 def test_shell_geometry_guard_rejects_screen_controls_before_the_page_is_painted():
     run_node(r"""
 const unsafe = [
   '\x1b[A', '\x1b[20;5f', '\x1b[2J', '\x1b[1K', '\x1b[2K', '\x1b[1;24r',
   '\x1b[?6h', '\x1b[?1049h', '\x1b[?47l', '\x9b?1047h', '\x1bc',
   '\x1b7', '\x1b[20;32H', '\x1b]52;c;clipboard\x07', '\x1b]8;broken\x07',
-  '\x1b]2;malformed\x1b[J', '\x1bP$qm\x1b\\', '\rprogress rewrite',
+  '\x1b]2;malformed\x1b[J', '\x1bP$qm\x1b\\', 'progress 10%\rprogress rewrite',
   '\b', '\x0b', '\x7f', '\x1b[' + '1'.repeat(257), '\x1b]0;' + 'x'.repeat(4097),
 ];
 for (const action of unsafe) {

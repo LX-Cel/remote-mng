@@ -1,4 +1,5 @@
 """Two isolated SSH/SFTP endpoints for the workflow recovery browser journey."""
+import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 import json
 
@@ -15,6 +16,7 @@ async def workflow_devices(client, root):
     (lab / "drop/ctp.tgz").write_bytes(b"previous package")
     ledger = root / "workflow-commands.json"
     disconnect = root / "lose-transfer-receipt"
+    close_screen = root / "close-workflow-screen"
     commands = []
 
     def record(host, command):
@@ -44,8 +46,37 @@ async def workflow_devices(client, root):
         else:
             process.exit(127)
 
+    async def terminal(process):
+        process.stdout.write("workflow-fixture> ")
+        command = (await process.stdin.readline()).strip()
+        if command not in ("show-workflow-screen", "show-workflow-shell"):
+            process.exit(127)
+            return
+        cols, rows, _, _ = process.term_size
+        if command == "show-workflow-screen":
+            process.stdout.write(
+                f"\x1b[?1049h\x1b[2J\x1b[HWORKFLOW SCREEN {cols}x{rows}"
+                f"\x1b[{rows};{cols}H#\x1b[H"
+            )
+            while not close_screen.exists() and not process.is_closing():
+                await asyncio.sleep(0.05)
+            if not process.is_closing():
+                process.exit(0)
+            return
+        process.stdout.write(f"\r\nWORKFLOW SHELL {cols}x{rows} " + "x" * 78 + " TAIL-ONE-LINE\r\nworkflow-fixture> ")
+        while True:
+            try:
+                await process.stdin.read()
+                break
+            except asyncssh.TerminalSizeChanged:
+                continue
+        process.exit(0)
+
     async def deploy(process):
         command = process.command
+        if command is None:
+            await terminal(process)
+            return
         if command in {"unpack-ctp", "unpack-fixed", "load-ctp"}:
             record("receiver", command)
         if command == "unpack-ctp":
@@ -68,6 +99,7 @@ async def workflow_devices(client, root):
             await client.call("target.put", {"name": name, "config": {
                 "protocol": "ssh", "host": "127.0.0.1", "port": server.get_port(), "username": "tester",
                 "shell": "posix", "known_hosts": str(hosts), "client_keys": [], "ssh_config": [],
-                "allowed_actions": ["exec", "transfer"], "connect_timeout": 5}})
+                "allowed_actions": ["exec", "transfer"] + (["session"] if name == "receiver" else []),
+                "connect_timeout": 5}})
         yield {"RMG_WORKFLOW_LEDGER": str(ledger), "RMG_WORKFLOW_RECEIVED": str(lab / "drop/ctp.tgz"),
-               "RMG_WORKFLOW_DROP_ACK": str(disconnect)}
+               "RMG_WORKFLOW_DROP_ACK": str(disconnect), "RMG_WORKFLOW_CLOSE_SCREEN": str(close_screen)}

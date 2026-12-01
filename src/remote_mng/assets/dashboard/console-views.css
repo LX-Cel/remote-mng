@@ -300,7 +300,7 @@
 #session-opening[open] > summary { padding-block-end: 16px; }
 #session-open-form .form-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); gap: 12px; }
 #session-open-form > .actions { margin-top: 12px; }
-#session-terminal { background: #101a29; border: 1px solid #27394e; border-radius: 8px; padding: 8px; height: clamp(220px, 56vh, 660px); min-width: 0; overflow: auto; }
+#session-terminal { background: #101a29; border: 1px solid #27394e; border-radius: 8px; padding: 8px; width: 100%; height: clamp(220px, 56vh, 660px); min-width: 0; overflow: auto; }
 .session-command-toolbar { display: flex; justify-content: flex-end; margin-bottom: 8px; }
 #session-command-records { display: grid; gap: 6px; padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--edge); border-radius: 8px; }
 #session-command-records label { font-size: 13px; font-weight: 600; }
@@ -316,7 +316,7 @@
 [data-command-tone="unknown"] { color: #805018; }
 [data-command-tone="running"] { color: var(--blue); }
 #session-terminal-grid, #session-terminal .xterm { min-width: 0; height: 100%; }
-#session-terminal[data-grid="fixed"] { width: fit-content; max-width: 100%; height: auto; max-height: clamp(220px, 56vh, 660px); }
+/* Keep the original grid scrollable inside the full-size terminal viewport. */
 #session-terminal[data-grid="fixed"] #session-terminal-grid { width: max-content; height: auto; }
 #session-terminal[data-grid="fixed"] .xterm { height: auto; }
 /* The fitted grid reserves a scrollbar gutter. Let fractional glyph edges
