@@ -366,6 +366,32 @@ def test_observer_can_refit_after_a_narrow_window_requires_native_redraw():
 """)
 
 
+def test_finished_observer_replay_does_not_resize_the_new_writers_font():
+    run_node(r"""
+(async()=>{
+ ctx.owns=false;ctx.protocol='ssh';ctx.fitObserver=true;open();
+ const term=screens.at(-1), opening='opening output\r\n';
+ await adapter.write(opening,false);
+ field('session-terminal').clientWidth=1024;
+ const write=term.write.bind(term);
+ let releaseReplay;
+ term.write=(data,done)=>write(data,()=>{
+   if(data===opening && !releaseReplay) releaseReplay=done;
+   else done();
+ });
+ const replay=adapter.write(geometryOperation,false);
+ await flush();assert(releaseReplay);
+ ctx.owns=true;adapter.render();tick(0);await flush();
+ assert.equal(field('session-terminal').dataset.grid,'fit');
+ assert.equal(term.options.fontSize,14);
+ releaseReplay();await replay;
+ assert.equal(term.options.fontSize,14,'a late fixed-view repaint cannot scale the active writer');
+ ctx.blocked=true;adapter.render();tick(0);await flush();
+ assert.equal(term.options.fontSize,14,'temporarily blocking SSH input keeps the writer font');
+})()
+""")
+
+
 def test_observer_fit_replays_from_opening_at_native_size_before_geometry_sensitive_output():
     run_node(r"""
 (async()=>{

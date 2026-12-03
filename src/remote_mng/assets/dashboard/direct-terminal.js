@@ -428,9 +428,11 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     const changed = cols !== instance.cols || rows !== instance.rows;
     if (changed && replayPages.length && (fitLocal || viewerFitted)) await rebuildViewer(instance, cols, rows);
     else if (changed) instance.resize(cols, rows);
-    if (terminal !== instance) return;
+    const current = context();
+    const ssh = current.protocol === "ssh";
+    if (terminal !== instance || (ssh && control(current) != null)) return;
     viewerFitted = fitLocal;
-    if (!fitLocal && ctx.visible) fitFixedFont(instance, host);
+    if (!fitLocal && current.visible && (!ssh || !current.owns)) fitFixedFont(instance, host);
     if (nativeOnly && !viewerFitted) forgetReplay();
   }
   async function paintPage(instance, data, gap, anchors) {
