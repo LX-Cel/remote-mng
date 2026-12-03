@@ -322,8 +322,8 @@ async function main() {
   assert.ok(originalSession);
   await openStepSession("screen", originalSession);
   const terminal = page.locator("#session-terminal");
-  const screen = terminal.locator(".xterm-screen");
   const rows = terminal.locator(".xterm-rows > div");
+  const layoutIssues = [];
   await terminal.getByText("WORKFLOW SCREEN 80x24", {exact:false}).waitFor();
   assert.equal(await terminal.getAttribute("data-grid"), "fixed");
   assert.equal(await rows.count(), 24);
@@ -338,15 +338,35 @@ async function main() {
     "The terminal surface must use its panel's available width and height: " + JSON.stringify(size));
   await rows.last().filter({hasText:"#"}).waitFor();
   assert.equal((await rows.last().textContent()).indexOf("#"), 79, "Fixed renderer must retain the last native cell");
-  const widthOfNativeGrid = (await screen.boundingBox()).width;
+  const nativeCanvas = await terminal.evaluate(host => {
+    const style = getComputedStyle(host);
+    const available = host.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const width = host.querySelector(".xterm-screen").getBoundingClientRect().width;
+    return {available, width, remainder: available - width};
+  });
+  if (nativeCanvas.remainder < -1 || nativeCanvas.remainder > 2 * nativeCanvas.width / 80 + 1) {
+    layoutIssues.push("80×24 screen must paint to within two cells of the available right edge: " + JSON.stringify(nativeCanvas));
+  }
+  await rows.last().scrollIntoViewIfNeeded();
+  assert(await terminal.evaluate(host => {
+    const boundary = host.getBoundingClientRect();
+    const lastRow = host.querySelector(".xterm-rows > div:last-child").getBoundingClientRect();
+    return lastRow.top >= boundary.top - 1 && lastRow.bottom <= boundary.bottom + 1;
+  }), "The last enlarged native row must be visible after scrolling within the terminal");
   await page.setViewportSize({width:390, height:844});
   assert(await terminal.evaluate(host =>
     host.scrollWidth > host.clientWidth && document.documentElement.scrollWidth <= innerWidth + 1),
     "The original wider grid must scroll inside the viewer on a narrow page");
   assert.equal(await rows.count(), 24);
   await page.setViewportSize({width:1728, height:1040});
+  await page.waitForFunction(width =>
+    Math.abs(document.querySelector("#session-terminal .xterm-screen").getBoundingClientRect().width - width) <= 1,
+  nativeCanvas.width);
+  await rows.last().filter({hasText:"#"}).waitFor();
+  assert.equal(await rows.count(), 24);
+  assert.equal((await rows.last().textContent()).indexOf("#"), 79);
 
-  stage = "工作流普通输出按查看宽度换行，保持远端原始尺寸";
+  stage = "工作流普通输出重绘一行后按查看宽度换行，保持远端原始尺寸";
   const shell = await save("工作流普通终端", [{key:"lab", kind:"device", label:"测试机"}], [
     step("plain", "session", "lab", [], {action:"show-workflow-shell", expect:"TAIL-ONE-LINE", timeout:5}),
   ], {lab:"receiver"});
@@ -357,10 +377,13 @@ async function main() {
   assert.notEqual(plainSession, originalSession);
   const before = await sessionRecord(plainSession);
   await openStepSession("plain", plainSession);
-  await rows.filter({hasText:/WORKFLOW SHELL 80x24 x+ TAIL-ONE-LINE/}).waitFor();
-  assert.equal(await terminal.getAttribute("data-grid"), "fit", "Workflow plain output should fit the observer");
-  assert(await rows.count() > before.rows && (await screen.boundingBox()).width > widthOfNativeGrid,
-    "The observer grid should gain rows and columns on a wide display");
+  await rows.filter({hasText:"TAIL-ONE-LINE"}).waitFor();
+  assert.equal(await rows.filter({hasText:"workflow history> "}).count(), 0, "Clear-to-end must erase the previous shell prompt");
+  const redraw = {grid:await terminal.getAttribute("data-grid"), rows:await rows.count(),
+    wideLine:await rows.filter({hasText:/WORKFLOW SHELL 80x24 x+ TAIL-ONE-LINE/}).count() === 1};
+  if (redraw.grid !== "fit" || redraw.rows <= before.rows || !redraw.wideLine) {
+    layoutIssues.push("A short line redraw must still let wide plain output fit the observer: " + JSON.stringify(redraw));
+  }
   const after = await sessionRecord(plainSession);
   assert.deepEqual([after.cols, after.rows], [before.cols, before.rows]);
 
@@ -376,7 +399,10 @@ async function main() {
   await terminal.getByText("WORKFLOW SCREEN 80x24", {exact:false}).waitFor();
   assert.equal(await rows.count(), 24);
   assert.equal(writerRequests, 0, "Opening any original workflow terminal must never claim or resize its PTY");
+  stage = "工作流终端内容宽度与重绘";
+  assert.deepEqual(layoutIssues, [], "Workflow terminal rendering");
   assert.deepEqual(errors, []);
+  console.log("Workflow terminal geometry: " + JSON.stringify({nativeCanvas, redraw}));
   console.log("Workflow failure, logs, original receipts, rerun, device command counts and linked terminals verified.");
 }
 

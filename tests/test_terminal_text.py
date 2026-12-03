@@ -333,6 +333,52 @@ for (const before of ['progress 10%', '\t', 'text\n', 'text\x1b[?2004l', 'text\x
 """)
 
 
+def test_shell_geometry_guard_fits_an_unwrapped_prompt_cleared_before_redraw():
+    run_node(r"""
+const prompt = 'lab-build@fixture:~$ ';
+for (const clear of ['\x1b[K', '\x1b[0K', '\x9bK', '\x9b0K']) {
+  const safe = prompt + '\r' + clear + '\x1b[32mreplacement\x1b[0m\r\n' + 'x'.repeat(120) + '\r\n';
+  for (let split = 0; split <= safe.length; split++) {
+    const guard = context.RmgTerminalText.createGeometryGuard();
+    assert.equal(guard.accept(safe.slice(0, split), 80), true, 'prefix at ' + split);
+    assert.equal(guard.accept(safe.slice(split), 80), true, 'suffix at ' + split);
+    assert.equal(guard.minimumColumns(), prompt.length + 1);
+    guard.reset();
+    assert.equal(guard.minimumColumns(), 0);
+  }
+}
+const wide = context.RmgTerminalText.createGeometryGuard();
+assert.equal(wide.accept('界😀a\r\x1b[0Kdone', 10), true);
+assert.equal(wide.minimumColumns(), 6, 'reserve up to two cells for each non-ASCII code point');
+""")
+
+
+def test_shell_geometry_guard_rejects_cursor_rewrites_and_unproven_prompt_clears():
+    run_node(r"""
+const cases = [
+  ['progress 10%\r99%', 80],
+  ['prompt\r\x1b[2Kother', 80],
+  ['prompt\r\x1b[Hother', 80],
+  ['prompt\r\x1b]0;new title\x07other', 80],
+  ['prompt\r\x1b[?1049hother', 80],
+  ['prompt\t\r\x1b[Kother', 80],
+  ['prompt\nnext\r\x1b[Kother', 80],
+  ['12345\r\x1b[Kother', 5],
+  ['123456\r\x1b[Kother', 5],
+  ['prompt\r\x1b[Kother', 0],
+  ['p\r\x1b[K' + 'x'.repeat(90) + '\r\x1b[Kother', 80],
+];
+for (const [stream, columns] of cases) {
+  for (let split = 0; split <= stream.length; split++) {
+    const guard = context.RmgTerminalText.createGeometryGuard();
+    assert.equal(guard.accept(stream.slice(0, split), columns) &&
+      guard.accept(stream.slice(split), columns), false, JSON.stringify(stream));
+    assert.equal(guard.accept('still fixed', columns), false);
+  }
+}
+""")
+
+
 def test_shell_geometry_guard_rejects_screen_controls_before_the_page_is_painted():
     run_node(r"""
 const unsafe = [

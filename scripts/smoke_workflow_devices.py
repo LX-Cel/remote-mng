@@ -63,7 +63,10 @@ async def workflow_devices(client, root):
             if not process.is_closing():
                 process.exit(0)
             return
-        process.stdout.write(f"\r\nWORKFLOW SHELL {cols}x{rows} " + "x" * 78 + " TAIL-ONE-LINE\r\nworkflow-fixture> ")
+        process.stdout.write(
+            "\r\nworkflow history> \r\x1b[K\x1b]0;workflow fixture\x07\r\n"
+            f"WORKFLOW SHELL {cols}x{rows} " + "x" * 78 + " TAIL-ONE-LINE\r\nworkflow-fixture> "
+        )
         while True:
             try:
                 await process.stdin.read()

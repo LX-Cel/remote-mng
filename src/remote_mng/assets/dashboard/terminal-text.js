@@ -422,36 +422,45 @@
     // A read-only viewport can reflow line-oriented output. Keep parser state
     // across pages so a split screen operation causes fallback before xterm
     // receives its final byte.
-    let state = "text", sequence = "", fixed = false, columnZero = true;
+    let state = "text", sequence = "", fixed = false;
+    // A row with an unknown column cannot be cleared safely at another width.
+    let columns = 0, viewerMinimum = 0, clearingLine = false;
     function unsafe() { fixed = true; sequence = ""; return false; }
     function finishOsc() {
       if (!/^(?:[012];.*|8;[^;]*;.*)$/u.test(sequence)) return unsafe();
       state = "text"; sequence = "";
       return true;
     }
-    function accept(data) {
+    function accept(data, nativeCols = 0) {
       if (fixed) return false;
       for (const character of data) {
         const code = character.codePointAt(0);
         const printable = code >= 0x20 && !(code >= 0x7f && code <= 0x9f);
         switch (state) {
           case "text":
-            // Bash may emit a redundant CR at the start of a line. Once
-            // a character or tab advances the cursor, require a CRLF pair.
-            if (character === "\r") state = columnZero ? "text" : "cr";
+            if (character === "\r") state = columns === 0 ? "text" : "cr";
             else if (character === "\x1b") state = "escape";
             else if (character === "\x9b") state = "csi";
             else if (character === "\x9d") state = "osc";
-            else if (printable || character === "\t") columnZero = false;
+            else if (printable) {
+              if (columns !== null) columns += code < 0x80 ? 1 : 2;
+            } else if (character === "\t" || (character === "\n" && columns !== 0)) columns = null;
             else if (character !== "\n") return unsafe();
             break;
           case "cr":
-            if (character === "\n") { state = "text"; columnZero = true; }
-            else if (character !== "\r") return unsafe();
+            if (character === "\n") { state = "text"; columns = 0; }
+            else if (character !== "\r") {
+              // A shell can clear its old prompt before repainting the row.
+              // Leave the last column unused so neither grid can have wrapped.
+              if ((character !== "\x1b" && character !== "\x9b") || columns === null ||
+                  !Number.isSafeInteger(nativeCols) || columns >= nativeCols) return unsafe();
+              clearingLine = true;
+              state = character === "\x1b" ? "escape" : "csi";
+            }
             break;
           case "escape":
             if (character === "[") state = "csi";
-            else if (character === "]") state = "osc";
+            else if (character === "]" && !clearingLine) state = "osc";
             else return unsafe();
             break;
           case "csi":
@@ -461,7 +470,12 @@
               // Bash readline can clear the blank suffix of an append-only
               // row. Any operation that moves into existing text is rejected.
               const clearSuffix = character === "K" && (sequence === "" || sequence === "0");
-              if (!color && !paste && !clearSuffix) return unsafe();
+              if (clearingLine) {
+                if (!clearSuffix) return unsafe();
+                viewerMinimum = Math.max(viewerMinimum, columns + 1);
+                columns = 0;
+                clearingLine = false;
+              } else if (!color && !paste && !clearSuffix) return unsafe();
               state = "text"; sequence = "";
             } else {
               if (!/[0-9;:?]/.test(character) || sequence.length >= MAX_PARAMETER_CHARS) return unsafe();
@@ -485,8 +499,11 @@
       }
       return true;
     }
-    function reset() { state = "text"; sequence = ""; fixed = false; columnZero = true; }
-    return Object.freeze({accept, reset});
+    function reset() {
+      state = "text"; sequence = ""; fixed = clearingLine = false;
+      columns = viewerMinimum = 0;
+    }
+    return Object.freeze({accept, minimumColumns: () => viewerMinimum, reset});
   }
 
   globalThis.RmgTerminalText = Object.freeze({createView, createShellDisplay, createGeometryGuard});

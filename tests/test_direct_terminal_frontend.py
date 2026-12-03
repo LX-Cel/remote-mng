@@ -30,7 +30,9 @@ class Terminal {
     this.cols=options.cols;this.rows=options.rows;this.writes=[];
     this.buffer={active:{type:'normal',baseY:0,viewportY:0,cursorY:23}};
     this.classes=new Set();
-    this.element={querySelector:()=>({children:[{classList:{add:x=>this.classes.add(x),remove:x=>this.classes.delete(x)}}]})};
+    this.element={querySelector:selector=>selector==='.xterm-screen'
+      ? {getBoundingClientRect:()=>({width:this.cols*this.options.fontSize*0.55})}
+      : {children:[{classList:{add:x=>this.classes.add(x),remove:x=>this.classes.delete(x)}}]}};
   }
   open(){} dispose(){} focus(){this.focused=true;} loadAddon(){} attachCustomKeyEventHandler(fn){this.handleKey=fn;}
   onData(fn){this.input=fn;} onScroll(fn){this.onScrollHandler=fn;} onRender(fn){this.onRenderHandler=fn;}
@@ -53,6 +55,7 @@ class Terminal {
 }
 let fitSize={cols:100,rows:32};
 const window={Terminal,FitAddon:{FitAddon:class{proposeDimensions(){return fitSize;}}},
+ getComputedStyle(){return {paddingLeft:'8px',paddingRight:'8px'};},
  requestAnimationFrame(fn){timers.set(++timerId,{fn,ms:0});return timerId;},
  cancelAnimationFrame(id){timers.delete(id);}};
 const timers=new Map();
@@ -61,9 +64,11 @@ let ctx={id:'a',lease:100,visible:true,owns:true,protocol:'telnet',cols:80,rows:
 let response=async(path,params)=>({id:ctx.id,request_id:params.request_id,written:true});
 const field=id=>fields[id]||=(new Field());
 const geometryOperation='\x1b[5;7H';
+let requiredColumns=0;
 const RmgTerminalText={createGeometryGuard(){
   let safe=true;
-  return {accept(data){safe &&= !data.includes(geometryOperation);return safe;},reset(){safe=true;}};
+  return {accept(data){safe &&= !data.includes(geometryOperation);return safe;},
+    minimumColumns(){return requiredColumns;},reset(){safe=true;}};
 }};
 const realm={window,sessionStorage,TextEncoder,RmgTerminalText,ResizeObserver:class{observe(){} disconnect(){}},
  setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId;},clearTimeout:id=>timers.delete(id)};
@@ -337,6 +342,26 @@ def test_observer_fit_only_applies_to_confirmed_ssh_shell_and_never_changes_remo
  adapter.reset(ctx.id);adapter.render();tick(0);tick(80);await flush();
  assert.deepEqual([screens.at(-1).cols,screens.at(-1).rows],[72,20],'Telnet uses negotiated geometry');
  assert.deepEqual(calls,[],'all observer geometry is browser-local');
+})()
+""")
+
+
+def test_observer_can_refit_after_a_narrow_window_requires_native_redraw():
+    run_node(r"""
+(async()=>{
+ ctx.owns=false;ctx.protocol='ssh';ctx.fitObserver=true;open();
+ const term=screens.at(-1), transcript='a prompt to be erased\r\x1b[Knew output\r\n';
+ requiredColumns=22;
+ await adapter.write(transcript,false);
+ assert.deepEqual([term.cols,term.rows],[100,32]);
+ fitSize={cols:20,rows:32};adapter.scheduleFit();tick(0);await flush();
+ assert.equal(field('session-terminal').dataset.grid,'fixed');
+ assert.deepEqual([term.cols,term.rows],[80,24]);
+ fitSize={cols:130,rows:36};adapter.scheduleFit();tick(0);await flush();
+ assert.equal(field('session-terminal').dataset.grid,'fit');
+ assert.deepEqual([term.cols,term.rows],[130,36]);
+ assert.equal(term.output,transcript);
+ assert.deepEqual(calls,[]);
 })()
 """)
 

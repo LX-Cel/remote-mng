@@ -8,6 +8,7 @@ const rmgTerminalTheme = Object.freeze({
   brightBlack: "#91a1b8", brightRed: "#ffadb1", brightGreen: "#a9e9b6", brightYellow: "#fbe09b",
   brightBlue: "#afcdff", brightMagenta: "#e0c9ff", brightCyan: "#a7e7eb", brightWhite: "#f7faff",
 });
+const terminalFontSize = 14;
 
 // Only acknowledged direct input advances the queue. Stored locators contain
 // no terminal text, credentials or controller identity.
@@ -122,6 +123,16 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (!dim || dim.cols < 2 || dim.rows < 1) return null;
     return {cols: Math.min(1000, dim.cols), rows: Math.min(1000, dim.rows)};
   }
+  function fitFixedFont(instance, host) {
+    // A fixed VT screen can grow locally without changing any cell address.
+    const screenWidth = instance.element?.querySelector(".xterm-screen")?.getBoundingClientRect().width;
+    if (!screenWidth || !host.clientWidth) return;
+    const style = window.getComputedStyle(host);
+    const width = host.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const current = instance.options.fontSize;
+    const fitted = Math.floor(4 * current * width / screenWidth) / 4;
+    instance.options.fontSize = Math.max(terminalFontSize, Math.min(40, fitted));
+  }
   function dimensions() {
     const ctx = context(), instance = terminal;
     if (!instance || !ctx.id || !ctx.visible) return;
@@ -130,6 +141,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       return;
     }
     field("session-terminal").dataset.grid = "fit";
+    instance.options.fontSize = terminalFontSize;
     const dim = fitDimensions();
     if (!dim) return;
     const {cols, rows} = dim;
@@ -176,7 +188,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   function mount() {
     const host = field("session-terminal");
     const ctx = context();
-    terminal = new window.Terminal({fontFamily: "Consolas, 'DejaVu Sans Mono', monospace", fontSize: 14,
+    terminal = new window.Terminal({fontFamily: "Consolas, 'DejaVu Sans Mono', monospace", fontSize: terminalFontSize,
       cols: ctx.cols, rows: ctx.rows,
       scrollback: 4000, cursorBlink: true, screenReaderMode: Boolean(field("session-screen-reader").checked), disableStdin: true, logLevel: "off",
       linkHandler: {activate() {}, allowNonHttpProtocols: false}, theme: rmgTerminalTheme});
@@ -397,10 +409,20 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   function forgetReplay() { replayPages = []; replayChars = 0; }
   async function reconcileViewer(instance, ctx) {
     if (terminal !== instance || (ctx.protocol === "ssh" && control(ctx) != null)) return;
-    const layout = !ctx.owns && ctx.protocol === "ssh" && ctx.fitObserver && !nativeOnly && geometryGuard ? "fit" : "fixed";
-    field("session-terminal").dataset.grid = layout;
-    const fitLocal = layout === "fit";
-    const size = fitLocal ? fitDimensions() : {cols: ctx.cols, rows: ctx.rows};
+    const host = field("session-terminal");
+    let fitLocal = !ctx.owns && ctx.protocol === "ssh" && ctx.fitObserver && !nativeOnly && Boolean(geometryGuard);
+    let size;
+    if (fitLocal) {
+      host.dataset.grid = "fit";
+      instance.options.fontSize = terminalFontSize;
+      size = fitDimensions();
+      if (!size) return;
+      fitLocal = size.cols >= geometryGuard.minimumColumns();
+    }
+    if (!fitLocal) {
+      host.dataset.grid = "fixed";
+      size = {cols: ctx.cols, rows: ctx.rows};
+    }
     if (!size || size.cols < 1 || size.rows < 1) return;
     const {cols, rows} = size;
     const changed = cols !== instance.cols || rows !== instance.rows;
@@ -408,6 +430,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     else if (changed) instance.resize(cols, rows);
     if (terminal !== instance) return;
     viewerFitted = fitLocal;
+    if (!fitLocal && ctx.visible) fitFixedFont(instance, host);
     if (nativeOnly && !viewerFitted) forgetReplay();
   }
   async function paintPage(instance, data, gap, anchors) {
@@ -421,7 +444,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (ctx.owns || ctx.protocol !== "ssh" || remoteGrid && remoteGrid !== observedGrid) nativeOnly = true;
     remoteGrid = observedGrid;
     if (!nativeOnly && (replayChars + data.length > replayLimit || replayPages.length >= pageLimit ||
-        !geometryGuard?.accept(data))) nativeOnly = true;
+        !geometryGuard?.accept(data, ctx.cols))) nativeOnly = true;
     if (ctx.protocol !== "ssh" || control(ctx) == null) await reconcileViewer(instance, ctx);
     else if (nativeOnly) forgetReplay();
     if (terminal !== instance) return;

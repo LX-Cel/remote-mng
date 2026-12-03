@@ -317,6 +317,7 @@
 [data-command-tone="running"] { color: var(--blue); }
 #session-terminal-grid, #session-terminal .xterm { min-width: 0; height: 100%; }
 /* Keep the original grid scrollable inside the full-size terminal viewport. */
+#session-terminal[data-grid="fixed"] { scrollbar-gutter: stable; }
 #session-terminal[data-grid="fixed"] #session-terminal-grid { width: max-content; height: auto; }
 #session-terminal[data-grid="fixed"] .xterm { height: auto; }
 /* The fitted grid reserves a scrollbar gutter. Let fractional glyph edges
