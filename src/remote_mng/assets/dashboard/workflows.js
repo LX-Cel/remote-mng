@@ -47,6 +47,7 @@
   let stopLog = null;
   let libraryRead = 0, librarySignature = "", libraryQuery = "", searchTimer;
   let selectedFlowId = null, selectedStepId = null, runStepId = null, runInspector = null;
+  let runStepReveal = null;
   let historyFilter = null;
   let libraryReady = false;
   const runWrites = new Set(), deletionWrites = new Set();
@@ -93,7 +94,7 @@
     screen = name; draft = null; runId = null; displayedRun = null; runSignature = ""; historySignature = "";
     const token = ++generation;
     message(); space.replaceChildren(); deletionIssue.replaceChildren();
-    runInspector = null;
+    runInspector = null; runStepReveal = null;
     if (changed) queueMicrotask(() => {
       if (!live(token)) return;
       const title = space.querySelector(".wf-heading h2");
@@ -257,8 +258,13 @@
     line.append(row);
     return line;
   }
-  function revealInspector(inspector) {
-    if(matchMedia("(max-width: 700px)").matches)inspector.scrollIntoView({block:"start"});
+  function revealInspector(inspector, focus = false) {
+    if (!matchMedia("(max-width: 700px)").matches) return;
+    if (focus) {
+      inspector.tabIndex = -1;
+      inspector.focus({preventScroll: true});
+    }
+    inspector.scrollIntoView({block:focus ? "center" : "start"});
   }
   function configuredSteps(rec,priorRun) {
     const doc=rec.definition;
@@ -850,6 +856,7 @@
   function viewRun(rid,rec,loaded=null,stepId=null) {
     const list=space.querySelector("#wf-history");
     const token=open("run");current=rec;runId=rid;runStepId=stepId;
+    if (stepId) runStepReveal = {stepId, visit, focus: document.activeElement};
     if(rec)selectFlowId(rec.workflow_deleted ? null : rec.id);
     present(rec,[],list?"history":"steps","读取运行记录");
     if(list){space.append(list);refreshHistory(token);}
@@ -1188,6 +1195,11 @@
       ()=>document.dispatchEvent(new CustomEvent("rmg:select-session",{detail:{id:step.resource.session_id}}))));
     if(!selectionChanged&&focusedSummary)[...body.querySelectorAll("details[data-step]")].find(details=>
       details.dataset.step===focusedSummary)?.querySelector("summary")?.focus({preventScroll:true});
+    const reveal=runStepReveal;
+    runStepReveal=null;
+    if (reveal?.stepId===step.id && reveal.visit===visit && reveal.focus===document.activeElement) {
+      revealInspector(inspector,true);
+    }
   }
   function runLogReference(run,step,definition) {
     const resource=step.resource||{};
@@ -1347,8 +1359,8 @@
     else if(["setup","locations"].includes(screen)&&!current&&setupId)setup(setupId,screen==="locations");
   });
   document.addEventListener("rmg:select-workflow-run",async event=>{
-    const id=event.detail?.id, stepId=event.detail?.stepId, origin=generation;
-    if (active && id && await allowSelection() && live(origin)) viewRun(id,null,null,stepId);
+    const id=event.detail?.id, stepId=event.detail?.stepId, origin=generation, openedVisit=visit;
+    if (active && id && await allowSelection() && live(origin) && visit===openedVisit) viewRun(id,null,null,stepId);
   });
   async function refreshSaved() {
     if(!active||!dashboard.hasToken())return;

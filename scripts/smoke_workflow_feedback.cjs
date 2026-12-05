@@ -121,14 +121,25 @@ async function main() {
     if (data.result?.id === original.id) data.result.steps[0].state = "waiting";
     await route.fulfill({response, json:data});
   });
+  const pendingViewport = {width:390, height:844};
+  await page.setViewportSize(pendingViewport);
   try {
     await page.locator("#workspace-pending-toggle").click();
     const pendingCard = page.locator("#attention .pending-row").filter({hasText:"双机恢复"});
     await pendingCard.getByRole("button", {name:"查看工作流运行"}).click();
     await conflict.waitFor();
     assert.equal(await stepButton("send").getAttribute("aria-pressed"), "true");
+    assert(await panel.locator(".wf-run-inspector").evaluate(node => document.activeElement === node),
+      "Opening a pending step on narrow screens should focus its inspector");
+    const topbar = await page.locator(".workspace > .topbar").boundingBox();
+    for (const choice of choices) {
+      const bounds = await choice.boundingBox();
+      assert(bounds.y >= topbar.y + topbar.height && bounds.y + bounds.height <= pendingViewport.height,
+        "Both conflict decisions should be in view");
+    }
   } finally {
     await page.unroute(statusPath);
+    await page.setViewportSize(desktop);
   }
 
   stage = "重开原记录，覆盖一次，丢回执后查回原运行";
@@ -414,7 +425,7 @@ async function main() {
   await tab("运行记录").click();
   await panel.locator("article").filter({hasText:completed.id}).getByRole("button", {name:"查看", exact:true}).click();
   await openStepSession("screen", originalSession);
-  assert.equal(await page.locator('[data-session-scope="disconnected"]').getAttribute("aria-pressed"), "true");
+  await page.locator('[data-session-scope="disconnected"][aria-pressed="true"]').waitFor();
   await terminal.getByText("WORKFLOW SCREEN 80x24", {exact:false}).waitFor();
   assert.equal(await rows.count(), 24);
   assert.equal(writerRequests, 0, "Opening any original workflow terminal must never claim or resize its PTY");

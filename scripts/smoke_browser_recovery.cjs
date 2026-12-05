@@ -111,6 +111,55 @@ async function testLostInput(page, [original, other]) {
   assert.deepEqual({sends, claims, lookups}, {sends: 1, claims: 1, lookups: 2});
 }
 
+async function testDirectInputRecoveryOnNarrowScreen(page, [original, other]) {
+  const rid = "unconfirmed-direct-receipt";
+  await page.evaluate(([id, receipt]) => sessionStorage.setItem(
+    "rmg.terminal.direct-receipts", JSON.stringify([[id, receipt]]),
+  ), [original, rid]);
+  const lookup = "**/ui/api/sessions/" + original + "/inputs/" + rid;
+  let reads = 0, writes = 0;
+  function countWrites(req) {
+    if (req.method() === "POST" && new URL(req.url()).pathname.endsWith("/input")) writes++;
+  }
+  const queryReceipt = route => {
+    reads++;
+    assert.equal(route.request().method(), "GET");
+    return route.fulfill({json: {ok: true, result: {id: original, request_id: rid, written: true}}});
+  };
+  await page.route(lookup, queryReceipt);
+  page.on("request", countWrites);
+  try {
+    await page.setViewportSize({width: 390, height: 844});
+    await page.reload();
+    const row = id => page.locator('#session-list [data-session-id="' + id + '"]');
+    const back = page.locator("#session-list-back");
+    const query = page.getByRole("button", {name: "查询原输入"});
+    const notice = page.getByRole("status", {name: ""}).filter({hasText: "当前会话的输入回执尚未确认。"});
+    const resume = page.getByRole("button", {name: "返回当前会话"});
+    await row(original).click();
+    await query.waitFor();
+    await back.click();
+    await row(other).click();
+    await notice.waitFor();
+    await resume.and(page.locator(":focus")).waitFor();
+    assert.equal(await row(other).getAttribute("aria-pressed"), "false");
+    await page.keyboard.press("Enter");
+    await page.locator("#session-title:focus").waitFor();
+    await query.click();
+    await query.waitFor({state: "hidden"});
+    await back.click();
+    await resume.waitFor({state: "hidden"});
+    await row(other).click();
+    await page.locator("#session-title", {hasText: "receipt-b"}).waitFor();
+    assert.equal(reads, 1);
+    assert.equal(writes, 0);
+  } finally {
+    page.off("request", countWrites);
+    await page.unroute(lookup, queryReceipt);
+    await page.setViewportSize({width: 1440, height: 900});
+  }
+}
+
 async function navigate(page, view) {
   const tab = page.locator('[data-view="' + (view === "testing" ? "tasks" : view) + '"]');
   const navigation = page.locator("#navigation-toggle");
@@ -179,6 +228,24 @@ async function testLegacyOverview(page) {
   assert.equal(new URL(page.url()).searchParams.get("pane"), "activity");
   await page.goBack();
   await page.locator("#workspace-pending-heading").waitFor();
+
+  const paths = "**/ui/api/{admin,overview}";
+  const [admin, overview] = await page.evaluate(() =>
+    Promise.all(["admin", "overview"].map(path => window.rmgDashboard.api(path))));
+  const emptyTargets = route => route.fulfill({json: {ok: true, result: {
+    ...(new URL(route.request().url()).pathname.endsWith("/admin") ? admin : overview),
+    targets: [],
+  }}});
+  await page.route(paths, emptyTargets);
+  try {
+    await page.goto(url.href);
+    await page.locator("#device-list-empty").waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("view"), "devices");
+    assert.equal(new URL(page.url()).searchParams.has("pane"), false);
+    assert.equal(await page.locator("#add-device").isVisible(), true);
+  } finally {
+    await page.unroute(paths, emptyTargets);
+  }
 }
 
 async function testActivityNavigation(page) {
@@ -351,8 +418,9 @@ async function main() {
     await page.reload();
     await testRunSelection(page);
     await testLostInput(page, JSON.parse(process.env.RMG_SMOKE_SESSIONS));
+    await testDirectInputRecoveryOnNarrowScreen(page, JSON.parse(process.env.RMG_SMOKE_SESSIONS));
     await testDocumentAnchor(page);
-    console.log("Chromium passed: settings conflict, archive search, focus across refresh, keyboard anchor, delayed selection and lost input");
+    console.log("Chromium passed: legacy entry, settings conflict, archive search, focus across refresh, keyboard anchor, delayed selection and lost input on desktop and narrow screens");
   } catch (error) {
     await writeFailure?.();
     throw error;

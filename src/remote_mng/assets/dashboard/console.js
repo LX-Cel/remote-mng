@@ -51,6 +51,7 @@
   let viewRevision = 0;
   window.rmgNavigation = Object.freeze({
     get view() { return currentView; },
+    get pane() { return currentPane; },
     get testing() { return currentTesting; },
     get revision() { return viewRevision; },
   });
@@ -351,7 +352,13 @@
     const legacyFiles = view === "files";
     if (legacyFiles) { view = "tasks"; pane = "activity"; }
     if (view === "overview") {
-      const empty = admin?.targets?.length === 0 || overviewAvailable && overview?.targets?.length === 0;
+      if (!admin && !overviewAvailable && dashboard.hasToken()) {
+        const navigation = navigationGeneration, address = window.location?.href;
+        await refreshAdmin();
+        if (navigation !== navigationGeneration || address !== window.location?.href) return false;
+      }
+      const targets = admin?.targets ?? (overviewAvailable ? overview?.targets : null);
+      const empty = targets?.length === 0;
       view = empty ? "devices" : "tasks";
       pane = empty ? "" : "pending";
     }
@@ -3391,8 +3398,13 @@
       }
     } else if (opener && sessionListReturn) sessionListReturn.id = opener.dataset.sessionId;
     if (opener && narrowSessionView()) $("session-title").focus({preventScroll: true});
+    const recovery = $("session-list-recovery");
+    if (recovery) recovery.hidden = true;
     directTerminal?.scheduleFit();
   }
+  $("session-list-resume")?.addEventListener("click", (event) => {
+    if (activeSession) selectSession(activeSession, undefined, {detail: true, opener: event.currentTarget});
+  });
   $("session-list-back")?.addEventListener("click", () => {
     const layout = sessionLayout();
     if (!layout?.dataset || layout.dataset.sessionScreen !== "detail") return;
@@ -3415,7 +3427,14 @@
   }
   async function selectSession(id, linkedNavigation, {detail = false, opener = null} = {}) {
     if (activeSession !== id && directTerminal?.pending(activeSession)) {
-      message("session-feedback", "请先等待当前终端的输入回执；回执待核实时可以查询原输入。", true); return;
+      const recovery = $("session-list-recovery");
+      if (recovery && narrowSessionView() && sessionLayout()?.dataset.sessionScreen === "list") {
+        recovery.hidden = false;
+        $("session-list-resume").focus();
+      } else {
+        message("session-feedback", "请先等待当前终端的输入回执；回执待核实时可以查询原输入。", true);
+      }
+      return;
     }
     if (linkedNavigation !== undefined) linkedSession = {id, navigation: linkedNavigation, scope: null};
     else if (activeSession !== id) linkedSession = null;
@@ -3444,6 +3463,11 @@
     const record = sessionRecord;
     const pendingInput = pendingInputs.get(activeSession);
     const directPending = directTerminal?.pending(activeSession);
+    const recovery = $("session-list-recovery");
+    if (!directPending && recovery && !recovery.hidden) {
+      if (document.activeElement === $("session-list-resume")) $("session-search").focus({preventScroll: true});
+      recovery.hidden = true;
+    }
     const open = record?.state === "open";
     const owns = ownsSession(record);
     showSessionSelection();

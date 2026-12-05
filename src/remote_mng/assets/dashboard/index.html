@@ -493,6 +493,10 @@
                     <button type="button" data-session-scope="disconnected" aria-pressed="false">历史</button>
                   </div>
                   <span id="session-count" class="toolbar-count" role="status"></span>
+                  <div id="session-list-recovery" class="inline-message warn" hidden>
+                    <p id="session-list-recovery-note" role="status">当前会话的输入回执尚未确认。</p>
+                    <button id="session-list-resume" class="quiet" type="button" aria-describedby="session-list-recovery-note">返回当前会话</button>
+                  </div>
                 </div>
                 <small id="session-list-checked" class="small"></small>
                 <p id="session-list-error" class="error-message" hidden></p>

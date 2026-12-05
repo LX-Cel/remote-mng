@@ -120,6 +120,27 @@ async function main() {
     await page.locator("#activity-query").fill("archived-session-000");
     await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "共 1 条操作");
     assert.equal(await activity.getAttribute("data-activity-id"), "archived-session-000");
+    // Manual refresh uses the same overview path as the automatic refresh.
+    const isArchiveRead = request => request.method() === "GET" &&
+      new URL(request.url()).pathname === "/ui/api/tasks";
+    const loaded = page.waitForResponse(response => isArchiveRead(response.request()) && response.ok());
+    await page.locator('[data-workspace-switch="tasks"] [data-pane="archive"]').click();
+    await loaded;
+    for (const pane of ["activity", "pending"]) {
+      await page.locator('[data-workspace-switch="tasks"] [data-pane="' + pane + '"]').click();
+      const archiveReads = await page.evaluate(async () => {
+        const fetch = window.fetch;
+        let count = 0;
+        window.fetch = (resource, options) => {
+          if (new URL(resource, location.href).pathname === "/ui/api/tasks" && options?.method === "GET") count++;
+          return fetch(resource, options);
+        };
+        try { await window.rmgDashboard.refreshOverview(); }
+        finally { window.fetch = fetch; }
+        return count;
+      });
+      assert.equal(archiveReads, 0, "Overview refresh must leave the hidden task archive alone");
+    }
     console.log("Chromium passed: device activity counts, source-scoped lookup, read-only drill-down, complete history search and stable selection");
   } catch (error) {
     await failure?.();

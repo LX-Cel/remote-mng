@@ -35,7 +35,7 @@
   let logOutput = null;
   let connectionError = "";
   // app.js starts the overview read before console.js binds workspace navigation.
-  const initialNavigation = Object.freeze({view: "sessions", revision: 0});
+  const initialNavigation = Object.freeze({view: "sessions", pane: "", revision: 0});
   const navigationState = () => globalThis.window?.rmgNavigation ?? initialNavigation;
   let noticeKind = "", noticePage = null;
   let lockPending = false, locking = false;
@@ -788,11 +788,12 @@
       renderAttention(snapshot.attention || []);
       renderTasks(snapshot.tasks);
       if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview", {detail: snapshot}));
-      if (navigationState().view === "tasks" && !navigationState().pane) {
+      const {view, pane} = navigationState();
+      if (view === "tasks" && !pane) {
         if (!taskRemoteReads.has(selectedTask)) refreshTask();
         loadTaskPage();
       }
-      if (navigationState().view === "settings" || acceptedUpdate) refreshUpdates();
+      if (view === "settings" || acceptedUpdate) refreshUpdates();
     } catch (error) {
       if (received) { notice("部分状态未能读取，可刷新重试。", "bad"); return; }
       if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview-unavailable", {detail: {}}));
