@@ -26,8 +26,8 @@ from remote_mng import updates
 from remote_mng import source_updates
 from remote_mng.client import Client
 from remote_mng.runtime import subprocess_environment, wait_process_exit
-from managed_run import ManagedRun, recover
-from managed_run_processes import fixture_idle
+from managed_run import ManagedRun
+from managed_run_processes import fixture_idle, record_completion, recover_tests
 from smoke_update import digest, terminate_owned_terminal
 
 
@@ -145,7 +145,7 @@ def assert_fixture_plan(plan, base, home, claude, install_dir, python):
 
 async def smoke(build_result, dependency_wheels=None, *, expect_process_block=False, cleanup_preview=False):
     root = Path(__file__).resolve().parents[1]
-    recovered = recover(root, preview=cleanup_preview, kind="source-worker")
+    recovered = recover_tests(root, "source-worker", preview=cleanup_preview)
     for summary in recovered:
         if summary["state"] != "already-clean":
             print(json.dumps(summary, ensure_ascii=True), file=sys.stderr)
@@ -163,6 +163,7 @@ async def smoke(build_result, dependency_wheels=None, *, expect_process_block=Fa
         report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         if not report["cleanup"].get("error") and not report["cleanup"].get("active_updates_retained"):
             try:
+                record_completion(run, report["state"])
                 if fixture_idle(run.scratch):
                     summary = run.finish(outcome=report["state"], preview=cleanup_preview)
                     report["cleanup"].update(storage=summary, fixture_retained=run.scratch.exists())

@@ -11,8 +11,8 @@ import sys
 
 import pytest
 
-from managed_run import ManagedRun, recover
-from managed_run_processes import fixture_idle
+from managed_run import ManagedRun
+from managed_run_processes import fixture_idle, record_completion, recover_tests
 from remote_mng.process_ownership import capture_descendants, process_identity
 from remote_mng.runtime import wait_process_exit
 
@@ -63,6 +63,7 @@ def run_tests(root, arguments, *, preview=False):
             json.dumps({"outcome": outcome, "exit_code": exit_code}, indent=2) + "\n", encoding="utf-8",
         )
         try:
+            record_completion(run, outcome)
             safe_to_clean = owner is not None and asyncio.run(_workers_exited(owner)) and fixture_idle(run.scratch)
         except Exception as exc:
             # Runner accounts can restrict process observation.
@@ -88,7 +89,7 @@ def main(argv=None):
     if options.recover_only and pytest_args:
         parser.error("--recover-only does not take pytest arguments")
     root = Path(__file__).resolve().parents[1]
-    for summary in recover(root, preview=options.cleanup_preview, kind="pytest"):
+    for summary in recover_tests(root, "pytest", preview=options.cleanup_preview):
         if summary["state"] != "already-clean":
             print(json.dumps(summary, ensure_ascii=True))
     if options.recover_only:

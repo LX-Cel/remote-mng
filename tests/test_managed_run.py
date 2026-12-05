@@ -209,3 +209,22 @@ def test_live_fixture_process_and_manager_lock_prevent_cleanup(managed_run, tmp_
             worker.terminate()
             worker.wait(timeout=15)
         assert fixture_idle(run.scratch)
+
+
+def test_next_run_reclaims_completed_driver_after_delayed_exit(managed_run, tmp_path):
+    from managed_run_processes import record_completion, recover_tests
+    with managed_run.ManagedRun.create(tmp_path, "pytest") as run:
+        evidence = run.evidence / "acceptance.json"
+        evidence.write_text('{"outcome":"failed"}', encoding="utf-8")
+        package = run.scratch / "temporary.zip"
+        package.write_bytes(b"fixture archive")
+        record_completion(run, "failed")
+
+    preview = recover_tests(tmp_path, "pytest", preview=True)[0]
+    assert preview["reason"] == "driver-completed-fixture-idle"
+    assert package.is_file()
+    result = recover_tests(tmp_path, "pytest")[0]
+    assert result["state"] == "cleaned"
+    assert result["outcome"] == "failed"
+    assert evidence.is_file()
+    assert not package.exists()
