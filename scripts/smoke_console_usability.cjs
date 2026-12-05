@@ -702,8 +702,11 @@ async function main() {
   await page.locator('#session-terminal .xterm-rows').getByText('SIMULATED_DIRECT_ROOT', {exact:false}).waitFor();
   await page.waitForFunction(() => document.getElementById('session-open-submit').getAttribute('aria-busy') !== 'true');
   check(simulatorSessions.size===1 && Buffer.concat(simulatorInput).length===0,'Direct Telnet sent unexpected login or command bytes');
+  stage = "reuse direct Telnet terminal";
   await navigate('devices');
-  await (await deviceDetails(simulatorTarget)).getByRole('button', {name: '打开终端',exact:true}).click();
+  const connectedDevice = await deviceDetails(simulatorTarget);
+  await connectedDevice.locator('button.device-primary:visible')
+    .and(connectedDevice.getByRole('button', {name: '打开终端',exact:true})).click();
   await page.locator('#session-terminal .xterm-rows').getByText('SIMULATED_DIRECT_ROOT', {exact:false}).waitFor();
   await page.locator('#session-open-submit').waitFor({state:'hidden'});
   check(simulatorSessions.size===1,'The same device created a duplicate terminal');

@@ -34,6 +34,7 @@ remote-mng 面向个人远程开发。用户向 Claude Code 描述目标，Agent
 
 - 永久保留基线 `v0.10.4`（`db68877dc2f398f690900ca0f3989fda1aaf7e7e`）及发行资产。主目录保持 `main`。修改前 fetch，检查工作区、worktree 和 CI，从可安全快进且已验证的最新 `main` 建立短期 `codex/<主题>` 分支，在同级 `remote-mng-worktrees/<主题>` 开发。咨询无需建分支；维护旧版时从相应标签建分支，再将适用修复合回主线。
 - 每个 worktree 独立使用锁定依赖的 `.venv`、`--home` 或 `RMG_HOME`、安装根和 Claude 配置目录；测试数据与构建产物进入 `.test-state/`、`dist/`。更新前核对实际安装、状态和 Skill 归属，保护已有配置、任务与个人指引。[更新与回退](docs/updates.md)
+- 开发测试使用 `scripts/run_tests.py`，保留该次运行的证据目录和清理摘要。按同一套运行记录收尾测试和发布，只回收该次登记且确认可重建的临时产物。迁移待保留的验收证据后再移除已合并 worktree。
 - 用回环模拟器覆盖改动涉及的成功、失败和恢复路径；声明 Claude Code 可用时验证真实 CLI/Skill 调用。Windows 原生、WSL 与 Linux 分别说明验证范围，模拟结果不能代替真实 CTP/openUBMC 验收。未经另行授权，不连真实设备、不替换默认安装或 Skill。不得提交凭据、原始控制台访问链接、测试状态或构建目录。
 
 ## 合并与发布

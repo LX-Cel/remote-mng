@@ -108,11 +108,11 @@ def members(archive, names):
             raise ValueError(f"Expected an uncompressed regular member: {entry.filename}")
 
 
-def verify(platform, expected_digest):
+def verify(platform, expected_digest, *, sealed=None, destination=None):
     if not isinstance(expected_digest, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", expected_digest):
         raise ValueError("EXPECTED_DIGEST must be a SHA-256 from the corresponding build job")
-    destination = Path("dist") / platform
-    sealed = Path("dist/handoff") / platform / "packages.zip"
+    destination = destination if destination is not None else Path("dist") / platform
+    sealed = sealed if sealed is not None else Path("dist/handoff") / platform / "packages.zip"
     regular_size(sealed, MAX_TOTAL + 65536)
     names = packages(source_version(), platform)
     with sealed.open("rb") as source:

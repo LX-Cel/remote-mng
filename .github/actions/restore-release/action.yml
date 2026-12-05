@@ -7,6 +7,9 @@ inputs:
   windows-digest:
     description: SHA-256 from the Windows job
     required: true
+  verify:
+    description: Verify and extract the archives immediately
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -25,11 +28,13 @@ runs:
         enableCrossOsArchive: true
         fail-on-cache-miss: true
     - name: Verify Linux release files
+      if: inputs.verify == 'true'
       shell: bash
       env:
         EXPECTED_DIGEST: ${{ inputs.linux-digest }}
       run: python scripts/release_handoff.py verify --platform linux
     - name: Verify Windows release files
+      if: inputs.verify == 'true'
       shell: bash
       env:
         EXPECTED_DIGEST: ${{ inputs.windows-digest }}

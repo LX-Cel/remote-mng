@@ -16,7 +16,6 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -26,6 +25,7 @@ from remote_mng import updates
 from remote_mng import source_updates
 from remote_mng.client import Client
 from remote_mng.runtime import subprocess_environment, wait_process_exit
+from managed_run import ManagedRun, recover
 from smoke_update import digest, terminate_owned_terminal
 
 
@@ -141,8 +141,34 @@ def assert_fixture_plan(plan, base, home, claude, install_dir, python):
         assert actual == expected.absolute() and actual.resolve().is_relative_to(base.resolve()), f"Smoke {key} escaped its fixture"
 
 
-async def smoke(build_result, dependency_wheels=None, *, expect_process_block=False):
+async def smoke(build_result, dependency_wheels=None, *, expect_process_block=False, cleanup_preview=False):
     root = Path(__file__).resolve().parents[1]
+    recovered = recover(root, preview=cleanup_preview, kind="source-worker")
+    for summary in recovered:
+        if summary["state"] != "already-clean":
+            print(json.dumps(summary, ensure_ascii=True), file=sys.stderr)
+    with ManagedRun.create(root, "source-worker") as run:
+        report_path = run.evidence / "result.json"
+        try:
+            report = await _smoke(run, root, build_result, dependency_wheels, expect_process_block)
+        except BaseException as exc:
+            report_path.write_text(json.dumps({
+                "state": "interrupted" if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)) else "failed",
+                "error_type": type(exc).__name__,
+            }) + "\n", encoding="utf-8")
+            raise
+        report["evidence"] = str(run.evidence)
+        report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        if not report["cleanup"].get("error") and not report["cleanup"].get("active_updates_retained"):
+            try:
+                summary = run.finish(outcome=report["state"], preview=cleanup_preview)
+                report["cleanup"].update(storage=summary, fixture_retained=run.scratch.exists())
+            except (OSError, ValueError) as exc:
+                report["cleanup"]["storage_warning"] = str(exc)
+        return report
+
+
+async def _smoke(run, root, build_result, dependency_wheels, expect_process_block):
     from remote_mng import distribution, skill_install
     original_install = distribution._root()
     original_skill = skill_install._paths(None)[2]
@@ -151,9 +177,7 @@ async def smoke(build_result, dependency_wheels=None, *, expect_process_block=Fa
     def outside_snapshot():
         return {str(path): digest(path) if path.is_file() else None for path in monitored}
     outside_before = outside_snapshot()
-    state = root / ".test-state"
-    state.mkdir(exist_ok=True)
-    base = Path(tempfile.mkdtemp(prefix="source-worker-", dir=state)).resolve()
+    base = run.scratch
     build = json.loads(build_result.read_text(encoding="utf-8"))
     assert digest(Path(build["artifact"])) == build["sha256"]
     assert digest(Path(build["wheel"]["path"])) == build["wheel"]["sha256"]
@@ -228,9 +252,12 @@ async def smoke(build_result, dependency_wheels=None, *, expect_process_block=Fa
             return
         client = Client(home, autostart=False)
         info = client.info()
-        if info and await client.healthy(info):
+        if not info:
+            raise RuntimeError("Could not verify the isolated daemon identity")
+        if await client.healthy(info):
             await client.request(info, "server.stop", timeout=5)
-            assert await wait_process_exit(info["pid"], timeout=15)
+        if not await wait_process_exit(info["pid"], timeout=15):
+            raise RuntimeError("The isolated daemon is still present")
 
     started = time.monotonic()
     try:
@@ -307,8 +334,12 @@ async def smoke(build_result, dependency_wheels=None, *, expect_process_block=Fa
                 for record in records:
                     executable = record.get("updater_command", [None])[0]
                     if executable and record.get("pid"):
-                        terminate_owned_terminal(record["pid"], [Path(executable)])
-                        await wait_process_exit(record["pid"], timeout=5)
+                        worker_image = Path(executable).resolve()
+                        if not worker_image.is_relative_to(base):
+                            raise RuntimeError("The isolated update worker image escaped its fixture")
+                        terminate_owned_terminal(record["pid"], [worker_image])
+                        if not await wait_process_exit(record["pid"], timeout=5):
+                            raise RuntimeError("The isolated update worker is still present")
             result["cleanup"] = {"active_updates_retained": active, "fixture_retained": True}
         except Exception as exc:
             result["cleanup"] = {"error": str(exc), "fixture_retained": True}
@@ -319,7 +350,13 @@ async def smoke(build_result, dependency_wheels=None, *, expect_process_block=Fa
             result.update(state="failed", error={"type": "OutsideFixtureMutation", "message": "Installation identity outside the fixture changed; inspect and restore before further testing"})
         result["elapsed_seconds"] = round(time.monotonic() - started, 2)
         result["monitor_endpoints"] = {key: [{"port": port, "pid": pid} for port, pid in sorted(value)] for key, value in endpoint_history.items()}
-        (base / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        if (daemon_log := home / "runtime/daemon.log").is_file():
+            shutil.copyfile(daemon_log, run.evidence / "daemon.log")
+        if (home / "runtime/updates").is_dir():
+            receipts = run.evidence / "update-receipts"
+            receipts.mkdir(exist_ok=True)
+            for receipt in (home / "runtime/updates").glob("update-*.json"):
+                shutil.copyfile(receipt, receipts / receipt.name)
     return result
 
 
@@ -330,9 +367,11 @@ if __name__ == "__main__":
     parser.add_argument("--expect-process-block", action="store_true",
                         help="Explicit host diagnostic: require an independent-process preflight block preserving the live daemon and original installation; default CI requires full upgrade and rollback")
     parser.add_argument("--allow-process-block", action="store_true", help="Accept full update or the verified containment outcome on restricted runners")
+    parser.add_argument("--cleanup-preview", action="store_true", help="List verified temporary files without deleting them")
     args = parser.parse_args()
     report = asyncio.run(smoke(args.build_result.resolve(), args.dependency_wheels.resolve() if args.dependency_wheels else None,
-                              expect_process_block=args.expect_process_block or args.allow_process_block))
+                              expect_process_block=args.expect_process_block or args.allow_process_block,
+                              cleanup_preview=args.cleanup_preview))
     (args.build_result.resolve().parent / "source-worker-smoke-result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     raise SystemExit(0 if (accepted_report(report, args.expect_process_block) or

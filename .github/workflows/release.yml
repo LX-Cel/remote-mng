@@ -201,15 +201,31 @@ jobs:
         with:
           linux-digest: ${{ needs.bundle.outputs.linux_digest }}
           windows-digest: ${{ needs.bundle.outputs.windows_digest }}
+          verify: 'false'
       - name: Publish both verified packages
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
+          LINUX_DIGEST: ${{ needs.bundle.outputs.linux_digest }}
+          WINDOWS_DIGEST: ${{ needs.bundle.outputs.windows_digest }}
         run: |
-          python scripts/publish_verified_release.py prepare
-          python scripts/publish_verified_release.py stage --platform linux --directory dist/linux
-          python scripts/publish_verified_release.py stage --platform windows --directory dist/windows
-          python scripts/publish_verified_release.py publish
+          python scripts/publish_verified_release.py publish-handoff \
+            --linux-digest "$LINUX_DIGEST" --windows-digest "$WINDOWS_DIGEST"
+      - name: Retain publication verification records
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: publication-verification
+          retention-days: 7
+          include-hidden-files: true
+          if-no-files-found: ignore
+          path: |
+            .test-state/managed-runs/*/evidence/release-inputs.json
+            .test-state/managed-runs/*/evidence/publication.json
+            .test-state/managed-runs/*/evidence/*.release.json
+            .test-state/managed-runs/*/evidence/*.sha256
 
   cleanup:
     needs: [verify_handoff, publish]
