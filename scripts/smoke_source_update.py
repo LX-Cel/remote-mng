@@ -27,6 +27,7 @@ from remote_mng import source_updates
 from remote_mng.client import Client
 from remote_mng.runtime import subprocess_environment, wait_process_exit
 from managed_run import ManagedRun, recover
+from managed_run_processes import fixture_idle
 from smoke_update import digest, terminate_owned_terminal
 
 
@@ -162,9 +163,12 @@ async def smoke(build_result, dependency_wheels=None, *, expect_process_block=Fa
         report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         if not report["cleanup"].get("error") and not report["cleanup"].get("active_updates_retained"):
             try:
-                summary = run.finish(outcome=report["state"], preview=cleanup_preview)
-                report["cleanup"].update(storage=summary, fixture_retained=run.scratch.exists())
-            except (OSError, ValueError) as exc:
+                if fixture_idle(run.scratch):
+                    summary = run.finish(outcome=report["state"], preview=cleanup_preview)
+                    report["cleanup"].update(storage=summary, fixture_retained=run.scratch.exists())
+                else:
+                    report["cleanup"]["storage_warning"] = "Isolated processes or runtime locks remain active"
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 report["cleanup"]["storage_warning"] = str(exc)
         return report
 

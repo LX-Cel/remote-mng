@@ -12,6 +12,7 @@ import sys
 import pytest
 
 from managed_run import ManagedRun, recover
+from managed_run_processes import fixture_idle
 from remote_mng.process_ownership import capture_descendants, process_identity
 from remote_mng.runtime import wait_process_exit
 
@@ -62,7 +63,7 @@ def run_tests(root, arguments, *, preview=False):
             json.dumps({"outcome": outcome, "exit_code": exit_code}, indent=2) + "\n", encoding="utf-8",
         )
         try:
-            safe_to_clean = owner is not None and asyncio.run(_workers_exited(owner))
+            safe_to_clean = owner is not None and asyncio.run(_workers_exited(owner)) and fixture_idle(run.scratch)
         except Exception as exc:
             # Runner accounts can restrict process observation.
             print(f"Could not verify test process exit: {exc}", file=sys.stderr)

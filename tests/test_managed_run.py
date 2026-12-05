@@ -185,3 +185,27 @@ def test_wrong_run_identity_cannot_redirect_scratch(managed_run, tmp_path):
         assert original.exists()
         receipt = json.loads((run.directory / "run.json").read_text(encoding="utf-8"))
         assert receipt["state"] == "ready"
+
+
+def test_live_fixture_process_and_manager_lock_prevent_cleanup(managed_run, tmp_path):
+    from filelock import FileLock
+    from managed_run_processes import fixture_idle
+
+    with managed_run.ManagedRun.create(tmp_path, "pytest") as run:
+        runtime = run.scratch / "example/runtime"
+        runtime.mkdir(parents=True)
+        with FileLock(str(runtime / "daemon.lock"), timeout=0):
+            assert not fixture_idle(run.scratch)
+        assert fixture_idle(run.scratch)
+
+        worker = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(40)", str(runtime)],
+            **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+               else {"start_new_session": True}),
+        )
+        try:
+            assert not fixture_idle(run.scratch)
+        finally:
+            worker.terminate()
+            worker.wait(timeout=15)
+        assert fixture_idle(run.scratch)
