@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import closing
 from importlib import metadata
 import json
 import os
@@ -263,7 +264,7 @@ async def _smoke(run, root, build_result, dependency_wheels, expect_process_bloc
     try:
         await invoke("setup", "--claude-dir", claude, "--start-daemon")
         task = await invoke("task", "create", "source-update-history", "--title", "Source update worker smoke", "--target", "fixture")
-        with sqlite3.connect(home / "state.sqlite3") as database:
+        with closing(sqlite3.connect(home / "state.sqlite3")) as database, database:
             database.execute("INSERT INTO records VALUES (?,?,?)", ("source-job-ref", "job_reference", json.dumps({"id": "source-job-ref", "job_id": "old-remote-job", "target": "fixture"})))
         personal = claude / "remote-mng/USER.md"
         personal.parent.mkdir(exist_ok=True)
@@ -292,7 +293,7 @@ async def _smoke(run, root, build_result, dependency_wheels, expect_process_bloc
             assert file_snapshot(claude / "skills/remote-mng") == old_skill_files, "Managed Skill bytes changed"
             assert (await invoke("task", "get", task["id"])) == original_task
             assert personal.read_text() == "Preserve this personal smoke instruction.\n"
-            with sqlite3.connect(home / "state.sqlite3") as database:
+            with closing(sqlite3.connect(home / "state.sqlite3")) as database:
                 saved = json.loads(database.execute("SELECT data FROM records WHERE id='source-job-ref'").fetchone()[0])
             assert saved == {"id": "source-job-ref", "job_id": "old-remote-job", "target": "fixture"}
             result["checks"].append("Real source worker handed off to frozen worker; the explicit independent-process preflight block occurred before quiescing, uv mutation or a maintenance gate")
@@ -317,7 +318,7 @@ async def _smoke(run, root, build_result, dependency_wheels, expect_process_bloc
         assert (await invoke("task", "get", task["id"]))["id"] == task["id"]
         assert (claude / "skills/remote-mng/.remote-mng-install.json").read_bytes() == old_skill
         assert personal.read_text() == "Preserve this personal smoke instruction.\n"
-        with sqlite3.connect(home / "state.sqlite3") as database:
+        with closing(sqlite3.connect(home / "state.sqlite3")) as database:
             saved = json.loads(database.execute("SELECT data FROM records WHERE id='source-job-ref'").fetchone()[0])
         assert saved["job_id"] == "old-remote-job"
         result["checks"].append("Real offline snapshot rollback restored predecessor and exact Skill; task and remote job IDs and USER.md retained")
