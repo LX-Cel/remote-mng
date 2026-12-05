@@ -366,6 +366,7 @@
     }) : null;
     navigationGeneration += 1;
     const changed = activePage !== currentView || pane !== currentPane || testContext?.tab !== currentTesting?.tab;
+    if (changed) document.dispatchEvent(new CustomEvent("rmg:before-view-change", {detail: {view: currentView, pane: currentPane}}));
     if (currentView === "sessions" && activePage !== "sessions") stopObservation();
     currentView = activePage; currentPane = pane; currentTesting = testContext;
     if (changed) viewRevision += 1;

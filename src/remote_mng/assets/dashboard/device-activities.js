@@ -20,7 +20,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
   const fileCache = $("activity-file-cache");
   const archive = $("task-archive"), pending = $("workspace-pending");
   const switches = [...document.querySelectorAll("[data-workspace-switch]")];
-  const results = panel.querySelector(".activity-results");
+  const stage = $("workspace-stage");
   const filterKeys = ["target", "state", "kind", "source", "query", "period"];
   let restoredScroll = null;
 
@@ -136,7 +136,9 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     $("activity-prev").disabled = offset === 0;
     $("activity-next").disabled = result.next_offset == null;
     if (restoredScroll !== null) {
-      results.scrollTop = restoredScroll;
+      const {workspace, page} = restoredScroll;
+      if (stage && getComputedStyle(stage).overflowY === "auto") stage.scrollTop = workspace || page;
+      else window.scrollTo({top: page || workspace, left: 0, behavior: "instant"});
       restoredScroll = null;
     }
   }
@@ -233,15 +235,16 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
   $("activity-refresh").addEventListener("click", () => { cancelRead(); refresh(); });
   $("activity-prev").addEventListener("click", () => { offset = Math.max(0, offset - limit); reload(); });
   $("activity-next").addEventListener("click", () => { if (page?.next_offset != null) { offset = page.next_offset; reload(); } });
+  document.addEventListener("rmg:before-view-change", ({detail}) => {
+    if (detail.view !== "tasks" || detail.pane !== "activity" || panel.hidden) return;
+    recordFilters = {values: Object.fromEntries(filterKeys.map(key => [key, $("activity-" + key).value])),
+      offset, scroll: {workspace: stage?.scrollTop || 0, page: window.scrollY}};
+  });
   document.addEventListener("rmg:view-changed", event => {
     const detail = event.detail;
     const wasRecords = view === "tasks" && pane === "activity";
     const isRecords = detail.view === "tasks" && detail.pane === "activity";
-    if (wasRecords && !isRecords && !panel.hidden) {
-      recordFilters = {values: Object.fromEntries(filterKeys.map(key => [key, $("activity-" + key).value])),
-        offset, scroll: results.scrollTop};
-      close();
-    }
+    if (wasRecords && !isRecords && !panel.hidden) close();
     view = detail.view;
     pane = detail.pane || "";
     for (const bar of switches) {

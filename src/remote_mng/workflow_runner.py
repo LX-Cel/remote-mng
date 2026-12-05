@@ -301,7 +301,7 @@ class WorkflowRunner:
                         AND json_extract(s.value,'$.selected_file') IS NULL)
                 ) ORDER BY CAST(s.key AS INTEGER) LIMIT 1
             ) AS decision FROM workflow_runs r
-            WHERE r.state='waiting' AND NOT coalesce(json_extract(r.record,'$.stop_requested'),0)
+            WHERE r.state IN ('running','waiting') AND NOT coalesce(json_extract(r.record,'$.stop_requested'),0)
         ) SELECT id,name,updated_at,decision,count(*) OVER ()
         FROM waiting WHERE decision IS NOT NULL ORDER BY updated_at DESC,id LIMIT 100""").fetchall()
         items = [{"workflow_run_id": id, "workflow_name": name, "observed_at": updated_at,

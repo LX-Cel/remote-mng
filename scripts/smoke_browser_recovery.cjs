@@ -181,6 +181,41 @@ async function testLegacyOverview(page) {
   await page.locator("#workspace-pending-heading").waitFor();
 }
 
+async function testActivityNavigation(page) {
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({width, height: 900});
+    await navigate(page, "tasks");
+    await page.locator("#page-heading").focus();
+    await page.keyboard.press("/");
+    await page.locator("#task-search:focus").waitFor();
+    await page.locator("#task-activities").click();
+    await page.locator("#page-heading").focus();
+    await page.keyboard.press("/");
+    const search = page.locator("#activity-query:focus");
+    await search.waitFor();
+    await search.fill("history-run");
+    await page.locator("#activity-kind").selectOption("test");
+    const row = page.locator("#activity-list [data-activity-kind=test]").nth(9);
+    const open = row.getByRole("button", {name: "查看运行"});
+    await open.scrollIntoViewIfNeeded();
+    const id = await row.getAttribute("data-activity-id");
+    const original = await page.evaluate(desktop => desktop
+      ? document.getElementById("workspace-stage").scrollTop : window.scrollY, width === 1440);
+    assert.ok(original > 100, "The test record link should require scrolling");
+    await open.click();
+    await page.locator("#test-detail-subtitle", {hasText: id}).waitFor();
+    await page.goBack();
+    await row.waitFor();
+    assert.equal(await page.locator("#activity-query").inputValue(), "history-run");
+    assert.equal(await page.locator("#activity-kind").inputValue(), "test");
+    await page.waitForFunction(({desktop, original}) => {
+      const current = desktop ? document.getElementById("workspace-stage").scrollTop : window.scrollY;
+      return Math.abs(current - original) <= 2;
+    }, {desktop: width === 1440, original});
+  }
+  await page.setViewportSize({width: 1440, height: 900});
+}
+
 async function testHistoryAndFocus(page) {
   // Simulate an update to the opened receipt between successive real history responses.
   let generation = 0;
@@ -310,6 +345,7 @@ async function main() {
     writeFailure = observeFailure(page, "recovery");
     await testLegacyOverview(page);
     await testSettingsConflict(page);
+    await testActivityNavigation(page);
     await testHistoryAndFocus(page);
     await navigate(page, "sessions");
     await page.reload();

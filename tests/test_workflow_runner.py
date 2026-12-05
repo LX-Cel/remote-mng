@@ -181,6 +181,35 @@ async def test_waiting_survives_restart_and_keeps_script_snapshot(tmp_path):
         await manager.close()
 
 
+async def test_pending_confirmation_is_visible_while_an_independent_step_runs(manager, tmp_path, monkeypatch):
+    runner = manager.workflows.runner
+    started = asyncio.Event()
+    release = asyncio.Event()
+    execute = runner._one
+
+    async def hold_step(executor, spec, item):
+        started.set()
+        await release.wait()
+        await execute(executor, spec, item)
+
+    monkeypatch.setattr(runner, "_one", hold_step)
+    doc = definition(step("review", "confirm", "核对"), step("build", "local", "echo ready"), roles=[WORK])
+    run = await runner.start("parallel", doc, {"project": str(tmp_path)}, {}, "parallel-once", 1)
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        current = runner.get(run["id"])
+        assert current["state"] == "running" and [item["state"] for item in current["steps"]] == ["waiting", "running"]
+        pending, count = runner.pending_decisions()
+        assert count == 1 and pending[0]["workflow_run_id"] == run["id"]
+        assert pending[0]["decision"] == {"label": "review", "kind": "confirm"}
+        approved = await runner.approve(run["id"], "review")
+        assert approved["state"] == "running"
+        assert runner.pending_decisions() == ([], 0)
+    finally:
+        release.set()
+    assert (await wait_run(runner, run["id"]))["state"] == "succeeded"
+
+
 async def test_interpolation_passes_hostile_output_as_one_argument(manager, tmp_path):
     root = tmp_path / "project"
     root.mkdir()

@@ -996,9 +996,14 @@
   document.addEventListener?.("keydown", (event) => {
     if (event.key === "Escape" && menuOpen) { setMenu(false); $("navigation-toggle")?.focus(); }
     if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || ["INPUT", "TEXTAREA", "SELECT"].includes(event.target?.tagName) || event.target?.isContentEditable) return;
-    const id = {devices: "device-search", tasks: "task-search", sessions: "session-search"}[navigationState().view];
+    const {view} = navigationState();
+    const id = view === "tasks" && $("activity-query")?.getClientRects?.().length ? "activity-query"
+      : {devices: "device-search", tasks: "task-search", sessions: "session-search"}[view];
     const search = id && $(id);
-    if (search && !search.disabled && !search.closest?.("[hidden]")) { event.preventDefault(); search.focus(); }
+    if (search && !search.disabled && !search.closest?.("[hidden]") && search.getClientRects?.().length !== 0) {
+      event.preventDefault();
+      search.focus();
+    }
   });
 
   if (typeof window !== "undefined") window.rmgDashboard = {api, readState, download, upload, notice, confirm: confirmAction, refreshOverview, chooseLog, hasToken: () => Boolean(token), isLocking: () => locking,
