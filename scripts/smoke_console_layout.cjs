@@ -148,11 +148,42 @@ async function verifyMotionAndThemes(page) {
   await page.setViewportSize({width: 390, height: 844});
 }
 
+async function verifySessionDialogs(page) {
+  const geometry = () => page.evaluate(() => {
+    const terminal = document.getElementById("session-terminal").getBoundingClientRect();
+    const area = document.querySelector(".session-layout").getBoundingClientRect();
+    const stage = document.getElementById("workspace-stage");
+    return {terminal: [terminal.x, terminal.y, terminal.width, terminal.height], workspaceHeight: area.height,
+      stageScroll: stage.scrollTop, stageContent: stage.scrollHeight, pageScroll: window.scrollY};
+  });
+
+  for (const [triggerId, dialogId] of [["session-open-picker", "session-opening"],
+    ["session-options-open", "session-options"]]) {
+    const trigger = page.locator("#" + triggerId);
+    const dialog = page.locator("#" + dialogId);
+    await trigger.scrollIntoViewIfNeeded();
+    const before = await geometry();
+    await trigger.click();
+    await dialog.waitFor();
+    assert.ok(await dialog.evaluate(element => element.matches(":modal") && element.contains(document.activeElement)));
+    if (dialogId === "session-options") {
+      await dialog.locator("#session-live-activity").waitFor();
+      await dialog.locator("#session-draft-mode").click();
+      await dialog.locator("#session-output").waitFor();
+    }
+    assert.deepEqual(await geometry(), before, dialogId + " must not move or resize the terminal");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state: "hidden"});
+    assert.ok(await trigger.evaluate(element => element === document.activeElement));
+    assert.deepEqual(await geometry(), before, dialogId + " must preserve layout on close");
+  }
+}
+
 async function sampleMotion(page) {
   await page.evaluate(() => document.querySelector('[data-view="sessions"]').click());
   const transcript = page.locator("#session-output");
   if (!await page.locator("#session-options").evaluate(details => details.open)) {
-    await page.locator("#session-options > summary").click();
+    await page.locator("#session-options-open").click();
   }
   await page.locator("#session-draft-mode").click();
   await transcript.waitFor();
@@ -185,7 +216,7 @@ async function sampleMotion(page) {
       while (last - start < 2400) {
         const now = await next();
         if (now >= nextInput && inputs < 16) {
-          document.getElementById("navigation-toggle").click();
+          document.getElementById("session-output").scrollTop -= 48;
           inputs++;
           nextInput += 128;
         }
@@ -197,7 +228,7 @@ async function sampleMotion(page) {
       const rounded = value => Number(value.toFixed(2));
       return {
         viewport: [innerWidth, innerHeight], rows: document.querySelector("[data-motion-fixture]")?.childElementCount,
-        toggles: inputs, frames: spans.length,
+        scrolls: inputs, frames: spans.length,
         fps: rounded(1000 * spans.length / (last - start)), medianMs: rounded(spans[Math.floor(spans.length / 2)]),
         p95Ms: rounded(spans[Math.ceil(spans.length * .95) - 1]), over25ms: spans.filter(value => value > 25).length,
         layoutShift: rounded(shifts.reduce((sum, shift) => sum + shift.value, 0)),
@@ -206,6 +237,7 @@ async function sampleMotion(page) {
     assert.equal(results[reducedMotion].rows, 2500, "The long text view stays mounted while sampling");
   }
   await page.emulateMedia({colorScheme: "light", reducedMotion: "no-preference"});
+  await page.keyboard.press("Escape");
   console.log("Motion frame sample", JSON.stringify(results));
 }
 
@@ -237,6 +269,10 @@ async function main() {
     assert.ok(await page.locator("#page-heading").evaluate(n => n !== document.activeElement));
     await verifyWorkspaceLayout(page);
     await openView(page, "sessions");
+    await page.setViewportSize({width: 1440, height: 900});
+    await page.locator("#session-list [data-session-id]").first().click();
+    await page.locator("#session-terminal .xterm-rows").waitFor();
+    await verifySessionDialogs(page);
     const sessions = page.locator('[data-view="sessions"]');
     const devices = page.locator('[data-view="devices"]');
     await sessions.focus();
@@ -281,12 +317,25 @@ async function main() {
     assert.ok(await deviceName.evaluate(n => n === document.activeElement));
     await page.locator("#navigation-toggle").click();
     await page.locator('[data-view="sessions"]').click();
+    const sessionBack = page.locator("#session-list-back");
+    if (await sessionBack.isVisible()) await sessionBack.click();
     const first = page.locator("#session-list [data-session-id]").first();
     await first.waitFor();
+    const openTerminal = page.locator("#session-open-picker");
+    await openTerminal.click();
+    const picker = page.locator("#session-opening");
+    await picker.waitFor();
+    const openSubmit = picker.locator("#session-open-submit");
+    await openSubmit.scrollIntoViewIfNeeded();
+    const pickerBox = await picker.boundingBox();
+    assert.ok(await openSubmit.isEnabled() && pickerBox && pickerBox.x >= 0 &&
+      pickerBox.x + pickerBox.width <= 390 && pickerBox.y >= 0 && pickerBox.y + pickerBox.height <= 844);
+    await page.keyboard.press("Escape");
+    await picker.waitFor({state: "hidden"});
+    assert.ok(await openTerminal.evaluate(element => element === document.activeElement));
     const sessionTop = (await first.boundingBox()).y;
     assert.ok(sessionTop < 760, `First session starts at ${sessionTop}px and should be visible before 760px`);
     await first.click();
-    const sessionBack = page.locator("#session-list-back");
     await sessionBack.waitFor();
     assert.ok(!await first.isVisible());
     await sessionBack.click();
@@ -297,13 +346,10 @@ async function main() {
     if (await confirmation.isVisible()) await confirmation.click();
     await page.waitForFunction(() => !document.querySelector("#session-send").disabled);
     if (!await page.locator("#session-options").evaluate(details => details.open)) {
-      await page.locator("#session-options > summary").click();
+      await page.locator("#session-options-open").click();
     }
     await page.locator("#session-draft-mode").click();
-    if (!await page.locator("#session-opening").evaluate(details => details.open)) {
-      await page.locator("#session-opening > summary").click();
-    }
-    for (const id of ["session-open-submit", "session-input", "session-send"]) {
+    for (const id of ["session-input", "session-send"]) {
       const control = page.locator("#" + id);
       assert.ok(await control.isVisible(), "Visible phone control: " + id);
       await control.scrollIntoViewIfNeeded();
@@ -313,11 +359,13 @@ async function main() {
       "Reachable phone control: " + id);
     }
     await page.locator("#session-close").click();
-    const dialog = page.getByRole("dialog");
+    const dialog = page.locator("#action-dialog:modal");
     await dialog.waitFor();
     assert.match(await dialog.innerText(), /远端程序|远端进程/);
     await page.locator("#action-cancel").click();
     assert.ok(await page.locator("#session-send").isEnabled(), "Cancelling retains the connected session");
+    await page.keyboard.press("Escape");
+    await page.locator("#session-options").waitFor({state: "hidden"});
 
     await page.locator("#navigation-toggle").click();
     await page.getByRole("button", {name: "设置", exact: true}).click();

@@ -20,9 +20,29 @@ async function main() {
     const device = page.locator("#session-target"), command = page.locator("#session-command");
     const submit = page.locator("#session-open-submit"), retry = page.locator("#session-open-retry");
     const advanced = page.locator("#session-opening-advanced");
-    await page.locator("#session-opening > summary").click();
+    const picker = page.locator("#session-open-picker"), search = page.locator("#session-target-search");
+    const choices = page.locator("#session-device-choices");
+    const dialog = page.getByRole("dialog", {name: "新建终端"});
+    const choose = name => choices.locator('[data-session-device="' + name + '"]').getByRole("radio").check();
+    await picker.click();
+    await dialog.waitFor();
+    assert.equal(await dialog.locator("select, details").count(), 0);
+    await page.locator("#session-target-search:focus").waitFor();
+    await search.fill("no terminal matches");
+    await page.getByText("没有匹配的设备。").waitFor();
+    await search.press("Enter");
+    assert.equal(await choices.getByRole("radio").count(), 0);
+    assert.ok(await submit.isDisabled());
+    await search.fill("board-a");
+    assert.equal(await choices.getByRole("radio").count(), 1);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state:"hidden"});
+    await page.locator("#session-open-picker:focus").waitFor();
+    await picker.click();
+    assert.equal(await search.inputValue(), "");
     async function initialCommand(text) {
-      if (!await advanced.evaluate(details => details.open)) await advanced.locator("summary").click();
+      if (!await advanced.isVisible()) await page.locator("#session-open-settings").click();
+      assert.ok(await advanced.getByRole("radio", {name:"普通终端", exact:true}).isChecked());
       await command.fill(text);
     }
     async function open() {
@@ -33,24 +53,24 @@ async function main() {
       if (response.ok) assert.equal(response.result.shared === true, shared);
       if (response.ok) {
         await page.waitForFunction(() => !document.querySelector("#session-opening").open);
-        await page.locator("#session-opening > summary").click();
+        await picker.click();
       }
       return response;
     }
 
     assert.equal(await device.inputValue(), "");
     assert.ok(await submit.isDisabled());
-    await device.selectOption("board-a");
+    await choose("board-a");
     await initialCommand("echo INTENT_ONLY_A");
     assert.ok((await open()).ok);
     assert.equal(await command.inputValue(), "");
-    await device.selectOption("board-b");
+    await choose("board-b");
     assert.equal(await command.inputValue(), "");
     assert.ok((await open()).ok);
     await initialCommand("echo INTENT_ONLY_B");
     assert.ok((await open()).ok);
 
-    await device.selectOption("changing-board");
+    await choose("changing-board");
     await initialCommand("echo INTENT_STALE");
     // Replace the target after the browser submitted its reviewed configuration.
     await page.route("**/ui/api/sessions/open", async route => {
@@ -61,7 +81,7 @@ async function main() {
     const rejected = await open();
     assert.equal(rejected.error?.code, "target_binding_changed");
 
-    await device.selectOption("denied");
+    await choose("denied");
     assert.equal((await open()).error?.details?.open_outcome, "not_started");
     await page.waitForFunction(() => !document.querySelector("#session-open-submit").disabled);
     assert.equal(await retry.isVisible(), false);

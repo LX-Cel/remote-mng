@@ -173,7 +173,7 @@ async function main() {
     await shortcut.waitFor();
     const footerGeometry = () => viewport.evaluate(terminal => {
       const bounds = terminal.getBoundingClientRect();
-      return ["#session-terminal-hint span", "#session-screen-reader", "#session-options"].map(selector => {
+      return ["#session-terminal-hint span", "#session-screen-reader", "#session-options-open"].map(selector => {
         const element = document.querySelector(selector).getBoundingClientRect();
         return [element.left - bounds.left, element.top - bounds.bottom, element.width, element.height];
       });
@@ -197,7 +197,7 @@ async function main() {
       assert.equal(await shortcut.isVisible(), true);
       assert.equal(await draftMode.isDisabled(), true);
       assert.deepEqual(await footerGeometry(), idleFooter,
-        "Pending terminal input moved the shortcut, screen-reader toggle or activity panel");
+        "Pending terminal input moved the shortcut, screen-reader toggle or session information button");
       await page.keyboard.press("Shift+Escape");
       assert.ok(await viewport.evaluate(terminal => {
         const focus = document.activeElement;

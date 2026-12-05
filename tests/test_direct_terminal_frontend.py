@@ -82,7 +82,7 @@ function open() {
 }
 function showOptions(open=true) {
  const options=field('session-options');
- options.open=open;options.handlers.toggle();
+ options.open=open;if(open)adapter.render();else options.handlers.close();
 }
 function tick(ms){for(const [id,timer] of [...timers])if(timer.ms===ms){timers.delete(id);timer.fn();}}
 async function flush(){for(let i=0;i<4;i++)await new Promise(setImmediate);}
@@ -275,7 +275,9 @@ def test_restoring_an_observed_session_focuses_live_terminal_and_can_visit_optio
  assert(!field('session-input').focused);
  field('session-draft-mode').click();
  assert(field('session-output').focused);
+ assert(field('session-activity-panel').hidden);
  showOptions(false);assert.equal(adapter.mode(),'direct');assert(field('session-output').hidden);
+ assert(!field('session-activity-panel').hidden);
  assert.deepEqual(calls,[]);
 })()
 """)

@@ -65,7 +65,8 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   function render() {
     const ctx = context();
     const chosenMode = temporaryMode || viewChoices.get(sessionId) || "direct";
-    mode = chosenMode === "draft" && !field("session-options").open ? "direct" : chosenMode;
+    const infoOpen = field("session-options").open;
+    mode = infoOpen ? chosenMode : "direct";
     const owner = control();
     if (authority !== owner) { discardUnsent(); resetSizing(); authority = owner; scheduleFit(); }
     field("session-draft-mode").setAttribute("aria-pressed", String(mode === "draft"));
@@ -75,6 +76,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     field("session-direct-mode").disabled = Boolean(pending(ctx.id));
     field("session-input-form").hidden = mode !== "draft" || !(ctx.owns || ctx.draftPending);
     field("session-output").hidden = mode !== "draft";
+    field("session-activity-panel").hidden = mode !== "direct";
     field("session-manual-size").hidden = mode !== "draft" || ctx.protocol !== "ssh";
     const uncertain = receipts.has(ctx.id) && sending?.id !== ctx.id;
     field("session-input-recovery").hidden = !uncertain;
@@ -87,7 +89,10 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (terminal) {
       terminal.options.disableStdin = !ctx.visible || owner == null || uncertain;
       if (owner == null && (terminal.cols !== ctx.cols || terminal.rows !== ctx.rows)) scheduleFit();
-      if (focusPending && ctx.visible) { focusPending = false; terminal.focus(); }
+      if (focusPending && ctx.visible) {
+        focusPending = false;
+        if (!infoOpen) terminal.focus();
+      }
     }
     renderFollow();
   }
@@ -276,12 +281,12 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     viewChoices.delete(sessionId); viewChoices.set(sessionId, value);
     if (viewChoices.size > 100) viewChoices.delete(viewChoices.keys().next().value);
     try { sessionStorage.setItem(viewsKey, JSON.stringify([...viewChoices])); } catch { /* In-memory choice remains. */ }
-    focusPending = value === "direct"; stateChanged(); scheduleFit();
+    stateChanged();
     if (value === "draft") field(context().owns ? "session-input" : "session-output").focus();
   }
   field("session-direct-mode").addEventListener("click", () => changeMode("direct"));
   field("session-draft-mode").addEventListener("click", () => changeMode("draft"));
-  field("session-options").addEventListener("toggle", () => { render(); scheduleFit(); });
+  field("session-options").addEventListener("close", render);
   field("session-follow-output").addEventListener("click", () => {
     if (!terminal) return;
     clearCommandLocation();
@@ -457,6 +462,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     }
   }
   return {render, reset, scheduleFit, discardUnsent, pending, focus, locateCommand, mode: () => mode,
+    showDraft() { temporaryMode = "draft"; render(); },
     takeControl(shouldFocus = true) { if (shouldFocus) focus(); scheduleFit(); },
     write(data, gap, anchors = []) {
       if (!terminal && context().visible && sessionId) mount();

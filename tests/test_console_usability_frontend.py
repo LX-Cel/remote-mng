@@ -53,10 +53,10 @@ class Element {
   async fire(event, extra={}) { for(const handler of this.handlers[event]||[])await handler({currentTarget:this,target:this,preventDefault(){},...extra}); }
   click() { return this.fire('click'); }
 }
-const selectIds=new Set(['session-target','session-profile']);
+const inputIds=new Set(['session-target','session-profile']);
 const elements=new Map();
 const document={handlers:{}, activeElement:null,
- getElementById(id){if(!elements.has(id))elements.set(id,new Element(selectIds.has(id)?'select':'div',id));return elements.get(id);},
+ getElementById(id){if(!elements.has(id))elements.set(id,new Element(inputIds.has(id)?'input':'div',id));return elements.get(id);},
  createElement(tag){return new Element(tag);}, createTextNode(text){const n=new Element('text');n.textContent=text;return n;},
  querySelectorAll(){return [];}, addEventListener(event,handler){(this.handlers[event] ||= []).push(handler);},
  dispatchEvent(event){for(const handler of this.handlers[event.type]||[])handler(event);return !event.defaultPrevented;},
