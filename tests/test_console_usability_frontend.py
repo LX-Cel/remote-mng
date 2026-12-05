@@ -586,7 +586,7 @@ def test_navigation_starts_at_document_top_without_scrolling_the_focused_heading
  const navigation=context.window.rmgNavigation;
  assert.equal(navigation.view,'sessions');
  assert.equal(navigation.revision,1);
- for(const view of ['devices','sessions','overview','sessions','devices']){
+ for(const view of ['devices','sessions','operations','sessions','devices']){
    const count=scrollCalls.length;
    const before=navigation.revision;
    await document.emit('rmg:navigate',view);await flush();
@@ -631,13 +631,13 @@ def test_shell_mode_is_available_in_advanced_options_and_defaults_without_migrat
 """)
 
 
-def test_overview_reuses_device_diagnostics_and_keeps_original_evidence_collapsed():
+def test_pending_queue_reuses_device_diagnostics_and_keeps_original_evidence_collapsed():
     run_node(r"""
 const known={name:'connection',state:'fail',message:'Connection could not be verified',advice:'Check the recorded failure stage and recovery actions before retrying.',diagnostic:{stage:'authentication',business_input:'not_sent'}};
 const unknown={name:'new_device_probe',state:'fail',message:'Firmware X-17 refused probe',advice:'Review vendor trace',diagnostic:{stage:'vendor_probe',vendor_code:'X-17'}};
 const targets=[{name:'known',host:'known.test',inspection:{state:'needs_attention',checks:[known]}},{name:'unknown',host:'unknown.test',inspection:{state:'needs_attention',checks:[unknown]}}];
 const attention=targets.map(target=>{const check=target.inspection.checks[0];return {target:target.name,state:'needs_attention',message:check.message,advice:check.advice,evidence:check.diagnostic};});
-attention.push({target:'known',task_id:'task-one',state:'failed',message:known.message});
+attention.push({target:'known',task_id:'task-one',state:'needs_attention',message:known.message});
 context.location={hash:'#token=fixture',pathname:'/ui/',search:''};
 context.history={replaceState(){}};context.sessionStorage={setItem(){},getItem(){return 'fixture';}};
 context.fetch=async path=>({ok:true,json:async()=>({ok:true,result:path.endsWith('/overview')?{server:{version:'test'},targets,attention,tasks:[],sessions:[],operations:[]}:path.endsWith('/admin')?configState:{installation:{},history:[]}})});
@@ -653,13 +653,8 @@ function visibleText(node){return node.tagName==='details'&&!node.open?'':node.t
  assert(visibleText($('attention').children[1]).includes(unknown.message));
  assert(textTree($('attention').children[1]).includes('X-17'));
  assert(visibleText($('attention').children[2]).includes(known.message));
- const checkDetails=findText($('targets').children[0],'details','');
- assert(checkDetails && findText(checkDetails,'summary','查看检查结果'));
- checkDetails.open=true;
- assert(visibleText(checkDetails).includes('设备未接受登录认证'));
- assert(!visibleText(checkDetails).includes(known.message));
- assert(textTree(checkDetails).includes(known.message));
- assert(!visibleText(checkDetails).includes('已成功连接'));
+ assert(findText($('attention').children[0],'button','查看设备'));
+ assert(findText($('attention').children[0],'button','复制排查请求'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace("APP_PATH", json.dumps(str(SCRIPT.with_name("app.js")))))
 
@@ -1871,7 +1866,7 @@ customApi=(path,method,params)=>path==='admin/template.run'?
  assert.equal($('page-heading').textContent,'工作流');assert.deepEqual(selectedTasks,[]);
  assert(textTree($('template-feedback')).includes('已向 sim-ssh 提交“inspect”'));
  await findText($('template-feedback'),'button','查看任务').click();
- assert.equal($('page-heading').textContent,'任务');assert.deepEqual(selectedTasks,['original-task']);
+ assert.equal($('page-heading').textContent,'执行记录');assert.deepEqual(selectedTasks,['original-task']);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -2162,7 +2157,7 @@ def test_device_delete_blocker_links_to_exact_test_without_deleting_or_canceling
  load();await flush();await openDevice();await maintenanceAction('删除设备');
  assert.equal($('change-apply').disabled,true);assert(textTree($('change-summary')).includes('板卡测试结果待核实'));
  await findText($('change-summary'),'button','查看这项测试').click();await flush();
- assert.deepEqual(selected,['test-123']);assert.equal($('change-dialog').open,false);assert.equal($('page-heading').textContent,'测试');
+ assert.deepEqual(selected,['test-123']);assert.equal($('change-dialog').open,false);assert.equal($('page-heading').textContent,'执行记录');
  assert(!calls.some(c=>c.path.endsWith('/cancel')||c.path==='admin/target.delete'&&!c.params.dry_run));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)

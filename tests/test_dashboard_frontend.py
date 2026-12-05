@@ -152,8 +152,6 @@ function response(path) {
   run(SCRIPT_PATH);await flush();
   const $=id=>document.getElementById(id);
   assert.equal($('tasks').children.length,3);
-  assert.equal($('recent-tasks').children.length,3);
-  assert.equal($('count-running').textContent,1);
   await $('tasks').children[0].handlers.click();await flush();
   assert.equal($('task-title').textContent,'部署服务');
   const before=requests.length;
@@ -176,25 +174,37 @@ function response(path) {
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
 
-def test_global_running_count_opens_old_task_outside_recent_activity():
+def test_global_pending_uses_original_task_and_workflow_records_outside_recent_activity():
     run_node(r"""
-const metric=new Element('button');metric.dataset={taskFilter:'active'};
-document.querySelectorAll=selector=>selector==='[data-task-filter]'?[metric]:[];
-const older={id:'old-active',title:'较早进行中的任务',target:'lab',state:'running'};
+const events=[];
+context.CustomEvent=class {constructor(type,{detail}={}){this.type=type;this.detail=detail;}};
+document.dispatchEvent=event=>events.push(event);
+const older={id:'old-pending',title:'较早待核实的任务',target:'lab',state:'needs_attention'};
 function response(path) {
   if(path.endsWith('/overview'))return {server:{},targets:[],tasks:[{id:'recent',title:'最新归档',state:'succeeded'}],
-    active_tasks:[older],counts:{active_tasks:1,attention:0},sessions:[],operations:[]};
-  if(path.includes('/tasks?'))return {items:[older],total:1,offset:0,limit:50,next_offset:null};
-  if(path.endsWith('/tasks/old-active'))return {...older,steps:[]};
+    attention:[{task_id:older.id,target:older.target,state:older.state,message:older.title},
+      {workflow_run_id:'run-42',workflow_name:'应用部署',state:'needs_attention',decision:{kind:'conflict',label:'上传应用包'}}],
+    counts:{attention:2},sessions:[],operations:[]};
+  if(path.endsWith('/tasks/old-pending'))return {...older,steps:[]};
   return {};
 }
 (async()=>{
   run(SCRIPT_PATH);await flush();
   const $=id=>document.getElementById(id);
-  assert.equal($('count-running').textContent,1);assert(!textTree($('recent-tasks')).includes('较早进行中的任务'));
-  await metric.handlers.click();assert(textTree($('tasks')).includes('较早进行中的任务'));
-  await $('tasks').children[0].handlers.click();await flush();
-  assert.equal($('task-title').textContent,'较早进行中的任务');assert(requests.every(r=>r.options.method==='GET'));
+  for(const old of ['count-running','targets','recent-tasks','operations','sessions','activity-scope'])assert(!nodes.has(old),old);
+  assert.equal($('workspace-pending-count').textContent,'2');
+  assert.equal($('workspace-pending-toggle').hidden,false);
+  $('workspace-pending-toggle').handlers.click();
+  assert(events.some(e=>e.type==='rmg:open-pending'));
+  const [task,workflow]=$('attention').children;
+  await task.children.find(item=>item.textContent==='查看任务').handlers.click();
+  assert.equal($('task-title').textContent,older.title);
+  assert(events.some(e=>e.type==='rmg:navigate'&&e.detail==='tasks'));
+  assert(textTree(workflow).includes('等待选择如何处理同名文件'));
+  workflow.children.find(item=>item.textContent==='查看工作流运行').handlers.click();
+  assert(events.some(e=>e.type==='rmg:select-workflow-run'&&e.detail.id==='run-42'));
+  assert(events.some(e=>e.type==='rmg:overview'&&e.detail.tasks[0].id==='recent'));
+  assert(requests.every(r=>r.options.method==='GET'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
@@ -205,7 +215,7 @@ let unavailable=false;
 function response(path) {
   if(path.endsWith('/overview')){
     if(unavailable)throw Error('连接暂时不可用');
-    return {server:{},targets:[{name:'lab',host:'127.0.0.1'}],tasks:[],sessions:[],operations:[]};
+    return {server:{},targets:[{name:'lab',host:'127.0.0.1'}],tasks:[],sessions:[],operations:[],attention:[{target:'lab',state:'needs_attention',message:'验证待确认'}]};
   }
   if(path.endsWith('/update'))return {installation:{},history:[]};
   throw Error('Unexpected route '+path);
@@ -213,8 +223,8 @@ function response(path) {
 (async()=>{
   run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id);
   unavailable=true;await $('refresh-workspace').handlers.click();await flush();
-  assert.equal($('count-targets').textContent,1);
-  assert(textTree($('targets')).includes('lab'));
+  assert.equal($('workspace-pending-count').textContent,'1');
+  assert(textTree($('attention')).includes('lab'));
   assert($('connection-state').textContent.includes('保留记录'));
   assert.equal($('notice').className,'notice bad');
   assert.equal($('refresh-workspace').disabled,false);
@@ -232,13 +242,13 @@ function response(path) {
 def test_network_failure_explains_manager_recovery_and_preserves_old_records():
     run_node(r"""
 function response(path) {
-  return path.endsWith('/overview') ? {server:{},targets:[{name:'lab',host:'127.0.0.1'}],tasks:[],sessions:[],operations:[]} : {installation:{},history:[]};
+  return path.endsWith('/overview') ? {server:{},targets:[{name:'lab',host:'127.0.0.1'}],tasks:[],sessions:[],operations:[],attention:[{target:'lab',state:'needs_attention'}]} : {installation:{},history:[]};
 }
 (async()=>{
   run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id);
   context.fetch=async()=>{throw new TypeError('Failed to fetch');};
   await $('refresh-workspace').handlers.click();await flush();
-  assert.equal($('count-targets').textContent,1);
+  assert.equal($('workspace-pending-count').textContent,'1');
   assert($('connection-state').textContent.includes('保留记录'));
   assert($('notice').textContent.includes('连接不到本机管理器'));
   assert($('notice').textContent.includes('先查看原记录'));
@@ -250,7 +260,7 @@ function response(path) {
 def test_manual_refresh_can_recover_after_a_stalled_manager_read():
     run_node(r"""
 function response(path) {
-  return {server:{},targets:[{name:'lab',host:'127.0.0.1'}],tasks:[],sessions:[],operations:[]};
+  return {server:{},targets:[{name:'lab',host:'127.0.0.1'}],tasks:[],sessions:[],operations:[],attention:[{target:'lab',state:'needs_attention'}]};
 }
 (async()=>{
   run(SCRIPT_PATH);await flush();
@@ -264,7 +274,7 @@ function response(path) {
   expire();await waiting;
   assert.equal($('refresh-workspace').disabled,false);
   assert($('notice').textContent.includes('超时'));
-  assert(textTree($('targets')).includes('lab'));
+  assert(textTree($('attention')).includes('lab'));
   context.fetch=realFetch;
   await $('refresh-workspace').handlers.click();
   assert.equal($('connection-state').textContent,'管理器已连接');assert.equal($('notice').hidden,true);
@@ -282,10 +292,12 @@ function response(path) {
 (async()=>{
   run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id);
   assert.equal($('connection-state').textContent,'无法连接管理器');
-  assert(textTree($('recent-tasks')).includes('暂时无法读取'));
+  assert(textTree($('attention')).includes('暂时无法读取'));
   unavailable=false;await $('refresh-workspace').handlers.click();await flush();
   assert.equal($('connection-state').textContent,'管理器已连接');
-  assert(textTree($('recent-tasks')).includes('暂无执行记录'));
+  assert(textTree($('attention')).includes('暂无待处理事项'));
+  assert.equal($('workspace-pending-count').hidden,true);
+  assert.equal($('workspace-pending-toggle').hidden,true);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
@@ -593,15 +605,16 @@ function response(path){return path.endsWith('/overview')?{server:{},targets:[],
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
 
-def test_hidden_page_skips_global_polls_and_unrelated_views_skip_history():
+def test_hidden_page_skips_polls_but_global_pending_refreshes_on_visible_views():
     run_node(r"""
 function response(path){return path.endsWith('/overview')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:{installation:{},history:[]};}
 (async()=>{
  run(SCRIPT_PATH);await flush();const count=requests.length;document.hidden=true;
  await intervals[0]();await flush();assert.equal(requests.length,count);
- document.hidden=false;enterPage('files');await intervals[0]();await flush();assert.equal(requests.length,count);
+ document.hidden=false;enterPage('operations');await intervals[0]();await flush();
+ assert.deepEqual(requests.slice(count).map(r=>r.path),['/ui/api/overview']);
  enterPage('settings');await flush();requests.length=0;await intervals[0]();await flush();
- assert.deepEqual(requests.map(r=>r.path),['/ui/api/update']);
+ assert.deepEqual(requests.map(r=>r.path),['/ui/api/overview','/ui/api/update']);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
@@ -617,18 +630,21 @@ function response(path){return path.endsWith('/overview')?{server:{},targets:[],
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
 
-def test_known_activity_labels_are_readable_and_raw_identifiers_remain_folded():
+def test_activity_snapshot_is_still_published_and_task_identifiers_remain_folded():
     run_node(r"""
 function visibleText(node){return node.tagName==='details'&&!node.open?'':node.textContent+node.children.map(visibleText).join('');}
+let snapshot;
+context.CustomEvent=class{constructor(type,{detail}={}){this.type=type;this.detail=detail;}};
+document.dispatchEvent=event=>{if(event.type==='rmg:overview')snapshot=event.detail;};
 const task={id:'t1',title:'Test',state:'completed',source:'developer_console',steps:[{id:'step1',label:'Input',state:'completed',source:'developer_console'}]};
 function response(path){
  if(path.endsWith('/overview'))return {server:{},targets:[],tasks:[task],sessions:[],operations:[{id:'op1',target:'lab',kind:'session_step',state:'completed',shell:{state:'unconfirmed'}}]};
  if(path.endsWith('/update'))return {installation:{},history:[]};return task;
 }
 (async()=>{run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id);
- assert(visibleText($('operations')).includes('交互输入'));assert(visibleText($('operations')).includes('尚未确认的 Shell'));
- assert(!visibleText($('operations')).includes('session_step'));assert(!visibleText($('operations')).includes('unconfirmed'));
- assert(textTree($('operations')).includes('session_step'));assert(textTree($('operations')).includes('unconfirmed'));
+ assert.equal(snapshot.operations[0].kind,'session_step');
+ assert.equal(snapshot.operations[0].shell.state,'unconfirmed');
+ assert(!nodes.has('operations'));
  await $('tasks').children[0].handlers.click();assert(visibleText($('task-detail')).includes('提交来源 · 控制台'));
  assert(!visibleText($('task-detail')).includes('developer_console'));assert(textTree($('task-detail')).includes('developer_console'));
 })().catch(e=>{console.error(e);process.exitCode=1});

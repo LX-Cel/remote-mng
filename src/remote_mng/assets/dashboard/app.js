@@ -35,14 +35,12 @@
   let logOutput = null;
   let connectionError = "";
   // app.js starts the overview read before console.js binds workspace navigation.
-  const initialNavigation = Object.freeze({view: "overview", revision: 0});
+  const initialNavigation = Object.freeze({view: "sessions", revision: 0});
   const navigationState = () => globalThis.window?.rmgNavigation ?? initialNavigation;
   let noticeKind = "", noticePage = null;
   let lockPending = false, locking = false;
   let diagnosticRenderer = null;
   const rendered = new Map();
-  const busyTargets = new Set();
-  const targetCards = new Map();
   const stateNames = {
     running: "进行中", pending: "排队中", open: "已连接", succeeded: "已完成",
     failed: "失败", cancelled: "已取消", unknown: "结果未知", needs_attention: "待处理",
@@ -198,10 +196,6 @@
     return response.blob();
   }
 
-  const bytes = (value) => typeof value !== "number" ? "尚未测量"
-    : value < 1024 ? value + " B" : value < 1048576 ? (value / 1024).toFixed(1) + " KiB"
-      : value < 1073741824 ? (value / 1048576).toFixed(1) + " MiB" : (value / 1073741824).toFixed(1) + " GiB";
-
   function localUpdateUrl(value, path) {
     const url = new URL(value, location.href);
     if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.pathname !== path
@@ -219,7 +213,7 @@
     const blockers = {
       active_sessions: `仍有${quantity("个")}终端会话连接中或正在打开。完成操作后，在“终端”关闭连接，再更新。`,
       active_operations: `仍有${quantity("项")}本地操作正在执行。等待完成后再更新。`,
-      interactive_tests: `仍有${quantity("个")}测试未结束或结果待确认。先在“测试”查看并处理原记录，再更新。`,
+      interactive_tests: `仍有${quantity("个")}测试未结束或结果待确认。请先在“执行记录 → 测试”处理原记录，再更新。`,
     };
     if (blockers[code]) return blockers[code];
     const explanations = {
@@ -383,36 +377,50 @@
   const stageNames = {dns: "解析地址", tcp: "连接端口", proxy: "连接代理", jump: "连接跳板",
     host_key: "核验主机身份", authentication: "认证", login: "登录流程", login_flow: "登录流程",
     shell: "确认 Shell", sftp: "建立文件通道", transfer: "传输文件"};
-  function evidence(value) {
-    const details = el("details");
-    details.append(el("summary", "故障证据与恢复建议", "small"), el("pre", JSON.stringify(value, null, 2)));
-    return details;
-  }
-
+  const decisionNames = {confirm: "等待确认", conflict: "等待选择如何处理同名文件", select_file: "等待选择文件"};
   function renderAttention(items) {
     const total = snapshot?.counts?.attention ?? items.length;
+    const indicator = $("workspace-pending-count");
+    if (indicator) {
+      visibleText(indicator, total ? String(total) : "");
+      indicator.hidden = !total;
+    }
+    const toggle = $("workspace-pending-toggle");
+    if (toggle) {
+      const hadFocus = document.activeElement === toggle;
+      toggle.hidden = !total;
+      toggle.setAttribute("aria-label", total ? `待处理 ${total} 项` : "待处理");
+      if (!total && hadFocus) $("page-heading")?.focus({preventScroll: true});
+    }
     const container = $("attention");
+    if (!container) return;
     const selection = globalThis.window?.getSelection?.();
     if (container.contains?.(document.activeElement) || (selection && !selection.isCollapsed && container.contains?.(selection.anchorNode))) return;
     if (!changed("attention", [items, total])) return;
     container.replaceChildren();
     if (!items.length) container.append(empty("暂无待处理事项"));
     for (const item of items) {
-      const target = !item.task_id && snapshot?.targets.find((target) => target.name === item.target);
+      const deviceIssue = !item.task_id && !item.workflow_run_id;
+      const target = deviceIssue && snapshot?.targets.find((target) => target.name === item.target);
       const checks = (target?.inspection || target?.last_check)?.checks;
       const check = Array.isArray(checks) && checks.find((check) => ["fail", "warning", "warn"].includes(check.state) && check.message === item.message && JSON.stringify(check.diagnostic || null) === JSON.stringify(item.evidence || null));
-      const explanation = item.device_summary ? {message: item.device_summary.state_label, advice: ""} :
-        !item.task_id && diagnosticRenderer ? diagnosticRenderer.explainCheck(check || {state: "fail", message: item.message, advice: item.advice, diagnostic: item.evidence}) : item;
-      const card = el("article", null, "target-card");
+      const explanation = item.decision ? {message: [item.decision.label, decisionNames[item.decision.kind]].filter(Boolean).join(" · ")} :
+        item.device_summary ? {message: item.device_summary.state_label, advice: ""} :
+        deviceIssue && diagnosticRenderer ? diagnosticRenderer.explainCheck(check || {state: "fail", message: item.message, advice: item.advice, diagnostic: item.evidence}) : item;
+      const card = el("article", null, "target-card pending-row");
       const top = el("div", null, "row-top");
-      top.append(el("h3", item.target || "本地任务"), badge(item.state));
-      card.append(top, el("p", explanation.message), el("p", stamp(item.observed_at), "small"));
+      const title = item.workflow_name || (item.task_id ? item.message || short(item.task_id) : item.target) || "本地任务";
+      top.append(el("h3", title), badge(item.state));
+      card.append(top);
+      if (explanation.message && explanation.message !== title) card.append(el("p", explanation.message));
+      const context = [!deviceIssue && item.target, item.observed_at && stamp(item.observed_at)].filter(Boolean);
+      if (context.length) card.append(el("p", context.join(" · "), "small"));
       if (item.evidence?.stage) {
         const sent = {not_sent: "业务命令尚未发送", sent: "业务输入已经发送，请先查询原记录", unknown: "是否执行仍待确认"};
         card.append(el("p", `失败位置：${stageNames[item.evidence.stage] || item.evidence.stage} · ${sent[item.evidence.business_input] || "检查原记录"}`, "advice"));
       }
       if (explanation.advice) card.append(el("p", explanation.advice, "advice"));
-      if (!item.device_summary && (item.evidence || explanation.message !== item.message || explanation.advice !== item.advice)) {
+      if (deviceIssue && !item.device_summary && (item.evidence || explanation.message !== item.message || explanation.advice !== item.advice)) {
         const details = el("details");
         details.append(el("summary", "技术详情", "small"), el("pre", JSON.stringify(check || item, null, 2)));
         card.append(details);
@@ -422,10 +430,16 @@
         await selectTask(item.task_id);
         $("task-detail").scrollIntoView({block: "nearest"});
       }));
+      else if (item.workflow_run_id) card.append(button("查看工作流运行", () => {
+        if (typeof CustomEvent === "undefined") return;
+        document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "operations"}));
+        document.dispatchEvent(new CustomEvent("rmg:select-workflow-run", {detail: {id: item.workflow_run_id}}));
+      }));
       else if (item.target) card.append(button("查看设备", () => {
         if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:show-target", {detail: item.target}));
       }));
-      const prompt = `请使用 remote-mng 检查${item.task_id ? "任务 " + item.task_id : "设备 " + item.target}的最新状态。先读取故障阶段与证据，结果未知时查询原任务，不重发业务命令。说明修复依据并继续已授权的工作。`;
+      const subject = item.task_id ? "任务 " + item.task_id : item.workflow_run_id ? "工作流运行 " + item.workflow_run_id : "设备 " + item.target;
+      const prompt = `请使用 remote-mng 检查${subject}。先读取故障阶段和证据，结果未知时查询原记录，不重发业务命令。说明可核实的下一步。`;
       const handoff = el("details");
       handoff.append(el("summary", "交给 Agent 排查"), button("复制排查请求", async () => {
         try { await navigator.clipboard.writeText(prompt); notice("已复制排查请求。", "success"); }
@@ -437,115 +451,12 @@
     if (total > items.length) {
       container.append(el("p", `显示 ${items.length} / ${total} 项`, "small"));
       container.append(button("查看全部设备", () => document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "devices"}))));
-      container.append(button("查看待处理任务", () => {
+      container.append(button("查看任务异常与失败", () => {
         $("task-state").value = "attention"; $("task-search").value = ""; taskOffset = 0;
         globalThis.window?.rmgWorkViews?.sync("task-state");
         document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "tasks"})); loadTaskPage(0);
       }));
-    }
-  }
-
-  function renderTargets(targets) {
-    if (!changed("targets", [targets, [...busyTargets]])) return;
-    const container = $("targets");
-    for (const placeholder of container.querySelectorAll?.(":scope > .empty") || []) placeholder.remove();
-    const configured = new Set(targets.map(target => target.name));
-    for (const [name, entry] of targetCards) if (!configured.has(name)) {
-      entry.card.remove();
-      targetCards.delete(name);
-    }
-    if ($("overview-onboarding")) $("overview-onboarding").hidden = Boolean(targets.length);
-    if ($("overview-devices-panel")) $("overview-devices-panel").hidden = !targets.length;
-    for (const target of targets) {
-      const check = target.inspection;
-      const current = target.monitor?.summary;
-      const row = targetCards.get(target.name);
-      const signature = JSON.stringify([target.target_generation, target.target_config_fingerprint, target.protocol, target.host, target.port,
-        current?.state, current?.state_label, current?.needs_attention, current?.primary_action, check, target.storage, busyTargets.has(target.name)]);
-      const confirmed = current?.last_confirmed_at ? "最近确认 · " + stamp(current.last_confirmed_at) : "";
-      const terminalLabel = current?.state === "online" ? window.rmgDashboard?.terminalShortcutLabel?.(target) || "打开终端" : "";
-      if (row?.signature === signature) {
-        if (row.confirmed.textContent !== confirmed) row.confirmed.textContent = confirmed;
-        row.confirmed.hidden = !confirmed;
-        if (terminalLabel && row.terminalButton.textContent !== terminalLabel) row.terminalButton.textContent = terminalLabel;
-        continue;
-      }
-      const card = el("article", null, "target-card");
-      const identity = el("div", null, "overview-device-info");
-      const top = el("div", null, "row-top");
-      const tone = current?.needs_attention ? "warn" : ["online", "file_only"].includes(current?.state) ? "good" : "";
-      const status = el("span", current?.state_label || "尚未检查", "overview-device-status " + tone);
-      top.append(el("h3", target.name), status);
-      const address = `${(target.protocol || "").toUpperCase()} · ${target.host || "—"}${target.port ? ":" + target.port : ""}`;
-      identity.append(top, el("p", address, "device-address"));
-      const confirmation = el("p", confirmed, "small");
-      confirmation.hidden = !confirmed;
-      identity.append(confirmation);
-      if (check?.checks) {
-        const details = el("details");
-        details.append(el("summary", "查看检查结果", "small"));
-        const checks = Array.isArray(check.checks) ? check.checks : Object.entries(check.checks).map(([name, value]) => ({name, ...(typeof value === "object" ? value : {message: value})}));
-        if (diagnosticRenderer) {
-          diagnosticRenderer.appendChecks(details, checks);
-          const raw = el("details"); raw.append(el("summary", "原始检查结果", "small"), el("pre", JSON.stringify(checks, null, 2))); details.append(raw);
-        } else for (const item of checks) {
-            const line = el("p", `${item.label || item.name || item.code || "检查"}：${item.message || item.summary || stateName(item.state || item.status)}`, "small");
-            details.append(line);
-            if (item.advice) details.append(el("p", item.advice, "advice"));
-            if (item.diagnostic) details.append(evidence(item.diagnostic));
-        }
-        identity.append(details);
-      }
-      const bottom = el("div", null, "row-bottom");
-      if (Number.isFinite(target.storage?.free_bytes)) {
-        identity.append(el("p", `Helper 存储：已用 ${bytes(target.storage.used_bytes)} · 可用 ${bytes(target.storage.free_bytes)} · 每流上限 ${bytes(target.storage.max_log_bytes)}`, "small"));
-        identity.append(el("p", "存储观测 · " + stamp(target.storage.checked_at), "small"));
-      }
-      const showDevice = () => document.dispatchEvent(new CustomEvent("rmg:show-target", {detail: target.name}));
-      const showButton = button("查看设备", showDevice);
-      const terminalButton = button(terminalLabel, () => { if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:terminal-target", {detail: target})); });
-      const filesButton = button("传文件", () => {
-        if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:files-target", {
-          detail: {target: target.name, trigger: filesButton, target_generation: target.target_generation,
-            target_config_fingerprint: target.target_config_fingerprint},
-        }));
-      });
-      filesButton.setAttribute("aria-haspopup", "dialog");
-      const checkButton = button(busyTargets.has(target.name) ? "检查中…" : "测试连接", async () => {
-        if (typeof CustomEvent !== "undefined") { document.dispatchEvent(new CustomEvent("rmg:test-target", {detail: target})); return; }
-        busyTargets.add(target.name);
-        renderTargets(snapshot.targets);
-        try {
-          const binding = target.target_generation && target.target_config_fingerprint ? {
-            expected_target_generation: target.target_generation, expected_target_config_fingerprint: target.target_config_fingerprint} : {};
-          const login = await api("targets/" + encodeURIComponent(target.name) + "/connection-test", "POST", binding);
-          notice(target.name + (login.connected ? " 连接成功。" : " 登录结果待确认。"));
-        } catch (error) { notice(error.message); }
-        finally { busyTargets.delete(target.name); await refreshOverview(); }
-      });
-      checkButton.disabled = busyTargets.has(target.name);
-      if (check) bottom.append(el("span", "上次完整诊断 · " + stamp(check.checked_at || check.observed_at), "small"));
-      if (current?.state === "online") bottom.append(terminalButton);
-      else if (current?.state === "file_only") bottom.append(filesButton);
-      else if (current?.primary_action === "repair") {
-        bottom.append(button(current.state === "trust_required" ? "查看指纹问题" : "查看连接问题", showDevice));
-      } else bottom.append(checkButton);
-      if (current?.primary_action !== "repair") bottom.append(showButton);
-      card.append(identity, bottom);
-      targetCards.set(target.name, {card, signature, confirmed: confirmation, terminalButton});
-      if (row) {
-        const wasFocused = row.card.contains?.(document.activeElement);
-        const label = wasFocused ? document.activeElement.textContent : null;
-        const opened = new Set(Array.from(row.card.querySelectorAll?.("details[open]") || [], details => details.firstElementChild?.textContent));
-        for (const details of card.querySelectorAll?.("details") || []) if (opened.has(details.firstElementChild?.textContent)) details.open = true;
-        if (typeof row.card.replaceWith === "function") row.card.replaceWith(card);
-        else { row.card.remove?.(); container.append(card); }
-        if (wasFocused) {
-          const match = Array.from(card.querySelectorAll?.("button, summary") || []).find(item => item.textContent === label);
-          (match || bottom.querySelector?.("button"))?.focus?.({preventScroll: true});
-        }
-        globalThis.window?.rmgMotion?.reveal(status, "status");
-      } else container.append(card);
+      container.append(button("查看工作流", () => document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "operations"}))));
     }
   }
 
@@ -657,26 +568,6 @@
     container.scrollTop = scroll;
     if (offset) container.append(button("上一页任务", () => loadTaskPage(Math.max(0, offset - taskSearchPage.limit))));
     if (taskSearchPage?.next_offset != null) container.append(button("下一页任务", () => loadTaskPage(taskSearchPage.next_offset)));
-  }
-
-  function renderRecentTasks(tasks) {
-    const container = $("recent-tasks");
-    if (!container || !changed("recent-tasks", tasks)) return;
-    container.replaceChildren();
-    if (!tasks.length) {
-      container.append(empty("暂无执行记录"));
-      return;
-    }
-    for (const task of tasks.slice(0, 5)) {
-      const row = button("", async () => {
-        if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "tasks"}));
-        await selectTask(task.id);
-      }, "task-row");
-      const top = el("div", null, "row-top");
-      top.append(el("strong", task.title || short(task.id)), badge(task.state));
-      row.append(top, el("p", `${task.target || "未指定设备"} · ${stamp(task.updated_at || task.created_at)}`, "small"));
-      container.append(row);
-    }
   }
 
   function addFact(container, title, value) {
@@ -843,35 +734,6 @@
     if (focusedAction) Array.from(container.querySelectorAll?.("button[data-task-focus-key]") || []).find((item) => item.dataset.taskFocusKey === focusedAction)?.focus({preventScroll: true});
   }
 
-  function renderActivities(records, containerId, kind) {
-    if (!changed(containerId, records)) return;
-    const container = $(containerId);
-    container.replaceChildren();
-    const visible = records.filter((item) => !["task", "target_inspection", "storage_health"].includes(item.kind)).slice(0, 30);
-    if (!visible.length) container.append(empty(kind === "session" ? "暂无终端会话。" : "暂无操作记录。"));
-    for (const record of visible) {
-      const row = el("div", null, "activity-row");
-      const info = el("div");
-      const names = {exec: "执行命令", upload: "上传", download: "下载", transfer: "文件传输", operation: "操作", session: "终端", session_step: "交互输入", job_reference: "后台任务"};
-      info.append(el("strong", `${record.target || "本地"} · ${names[record.kind || kind] || record.kind || kind}`), el("p", `${short(record.id)} · ${stamp(record.updated_at || record.created_at)}`));
-      if (record.progress) {
-        const p = record.progress;
-        info.append(el("p", `传输进度 · ${p.completed_files ?? 0} / ${p.total_files ?? "—"} 个文件 · ${bytes(p.bytes_transferred)} / ${bytes(p.total_bytes)}`, "small"));
-        if (p.path) info.append(el("p", "当前文件 · " + p.path, "small"));
-      }
-      if (record.shell) info.append(el("p", record.shell.state === "unconfirmed" ? "尚未确认的 Shell" : "Shell · " + stateName(record.shell.state), "small"));
-      if (record.kind === "session_step" || record.shell?.state === "unconfirmed") {
-        const raw = el("details"); raw.append(el("summary", "记录详情", "small"), el("pre", JSON.stringify({kind: record.kind, shell: record.shell}, null, 2))); info.append(raw);
-      }
-      if (record.error?.details?.diagnostic) info.append(evidence(record.error.details.diagnostic));
-      const status = el("div", null, "activity-status");
-      status.append(badge(record.state, record.kind === "job_reference" && record.state === "succeeded" ? "提交已记录" : undefined));
-      if (record.kind !== "job_reference") status.append(button("日志", () => chooseLog({kind, id: record.id}, `${record.target || ""} / ${short(record.id)}`)));
-      row.append(info, status);
-      container.append(row);
-    }
-  }
-
   async function refreshTask(remote = false) {
     if (!selectedTask) return;
     const requested = selectedTask, sequence = ++taskRequest;
@@ -919,23 +781,12 @@
       $("connection-dot").className = "dot online";
       $("server-version").textContent = "v" + (snapshot.server.version || "—");
       $("last-update").textContent = "刷新于 " + new Date().toLocaleTimeString("zh-CN", {hour12: false});
-      visibleText($("count-targets"), snapshot.targets.length);
-      visibleText($("count-running"), snapshot.counts?.active_tasks ?? snapshot.tasks.filter((task) => task.state === "running").length);
-      const attentionCount = snapshot.counts?.attention ?? (snapshot.attention || []).length;
-      visibleText($("count-attention"), attentionCount);
-      $("count-attention").className = attentionCount > 0 ? "needs-attention" : "";
-      visibleText($("count-sessions"), snapshot.counts?.active_sessions ?? snapshot.sessions.filter((session) => session.state === "open").length);
-      $("activity-scope").textContent = `操作 ${Math.min(30, snapshot.operations.length)} / ${snapshot.counts?.operations_total ?? snapshot.operations.length} · 会话 ${Math.min(30, snapshot.sessions.length)} / ${snapshot.counts?.sessions_total ?? snapshot.sessions.length}`;
       if (connectionError && $("notice").textContent === connectionError) notice();
       connectionError = "";
-      renderTargets(snapshot.targets);
       renderAttention(snapshot.attention || []);
       renderTasks(snapshot.tasks);
-      renderRecentTasks(snapshot.tasks);
-      renderActivities(snapshot.operations, "operations", "operation");
-      renderActivities(snapshot.sessions, "sessions", "session");
       if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview", {detail: snapshot}));
-      if (navigationState().view === "tasks") {
+      if (navigationState().view === "tasks" && !navigationState().pane) {
         if (!taskRemoteReads.has(selectedTask)) refreshTask();
         loadTaskPage();
       }
@@ -945,7 +796,7 @@
       if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview-unavailable", {detail: {}}));
       visibleText($("connection-state"), error.code === "state_read_timeout" ? "管理器响应超时" : snapshot ? "暂时断开，保留记录" : "无法连接管理器");
       $("connection-dot").className = "dot offline";
-      if (!snapshot) for (const id of ["targets", "attention", "tasks", "recent-tasks"]) $(id)?.replaceChildren(empty("暂时无法读取。检查管理器后点击刷新。"));
+      if (!snapshot) for (const id of ["attention", "tasks"]) $(id)?.replaceChildren(empty("暂时无法读取。检查管理器后点击刷新。"));
       connectionError = error.message;
       notice(error.message, "bad");
     }
@@ -1105,22 +956,14 @@
   $("refresh-workspace")?.addEventListener("click", async () => {
     const refresh = $("refresh-workspace");
     refresh.disabled = true; refresh.setAttribute("aria-busy", "true");
-    try { await Promise.all([refreshOverview(), globalThis.window?.rmgDashboard?.refreshAdmin?.()]); }
+    try { await Promise.all([refreshOverview(), globalThis.window?.rmgDashboard?.refreshAdmin?.(),
+      globalThis.window?.rmgTesting?.refresh?.()]); }
     finally { refresh.disabled = false; refresh.removeAttribute("aria-busy"); }
   });
-  for (const metric of document.querySelectorAll?.("[data-task-filter]") || []) {
-    metric.addEventListener("click", () => {
-      $("task-search").value = ""; $("task-state").value = metric.dataset.taskFilter;
-      globalThis.window?.rmgWorkViews?.sync("task-state");
-      return loadTaskPage(0);
-    });
-  }
-  for (const metric of document.querySelectorAll?.("[data-overview-attention]") || []) {
-    metric.addEventListener("click", () => {
-      $("attention-heading")?.scrollIntoView({block: "center"});
-      $("attention-heading")?.focus({preventScroll: true});
-    });
-  }
+  $("workspace-pending-toggle")?.addEventListener("click", () => {
+    if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:open-pending"));
+    if (token) refreshOverview();
+  });
   let menuOpen = false;
   const narrowNav = globalThis.window?.matchMedia?.("(max-width: 760px)");
   const setMenu = (open) => {
@@ -1143,27 +986,26 @@
   });
   document.addEventListener?.("rmg:view-changed", (event) => {
     const wasMenuOpen = menuOpen;
-    const {view, changed} = event.detail;
+    const {view, pane, changed} = event.detail;
     if (changed && noticeKind === "success" && noticePage !== view) notice();
-    if (view === "tasks") loadTaskPage();
+    if (view === "tasks" && !pane) loadTaskPage();
     if (token && !document.hidden && view === "settings") refreshUpdates();
     setMenu(false);
-    if (wasMenuOpen) $("page-heading")?.focus({preventScroll: true});
+    if (wasMenuOpen) $(pane === "pending" ? "workspace-pending-heading" : "page-heading")?.focus({preventScroll: true});
   });
   document.addEventListener?.("keydown", (event) => {
     if (event.key === "Escape" && menuOpen) { setMenu(false); $("navigation-toggle")?.focus(); }
     if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || ["INPUT", "TEXTAREA", "SELECT"].includes(event.target?.tagName) || event.target?.isContentEditable) return;
     const id = {devices: "device-search", tasks: "task-search", sessions: "session-search"}[navigationState().view];
     const search = id && $(id);
-    if (search && !search.disabled) { event.preventDefault(); search.focus(); }
+    if (search && !search.disabled && !search.closest?.("[hidden]")) { event.preventDefault(); search.focus(); }
   });
 
   if (typeof window !== "undefined") window.rmgDashboard = {api, readState, download, upload, notice, confirm: confirmAction, refreshOverview, chooseLog, hasToken: () => Boolean(token), isLocking: () => locking,
     setDiagnosticRenderer: (renderer) => {
       diagnosticRenderer = renderer;
-      rendered.delete("attention"); rendered.delete("targets");
-      for (const entry of targetCards.values()) entry.signature = null;
-      if (snapshot) { renderAttention(snapshot.attention || []); renderTargets(snapshot.targets); }
+      rendered.delete("attention");
+      if (snapshot) renderAttention(snapshot.attention || []);
     },
     selectTask, selectOperation: (id, label) => chooseLog({kind: "operation", id}, label),
     selectJob: (target, id, generation) => chooseLog({kind: "job", target, id, generation}, target + " · 远端作业")};
@@ -1174,10 +1016,11 @@
     refreshOverview();
     setInterval(async () => {
       if (document.hidden) return;
+      await refreshOverview();
       const {view} = navigationState();
-      if (["overview", "tasks", "devices", "sessions"].includes(view)) await refreshOverview();
-      else if (view === "settings" || acceptedUpdate) await refreshUpdates();
-      if (navigationState().view === "tasks" && $("follow-log").checked) await loadLog();
+      if (connectionError && (view === "settings" || acceptedUpdate)) await refreshUpdates();
+      const follow = $("follow-log");
+      if (view === "tasks" && follow?.checked && !follow.closest?.("[hidden]")) await loadLog();
     }, 3000);
   }
 })();

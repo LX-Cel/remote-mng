@@ -610,9 +610,9 @@ dialog pre { background: var(--inset); border: 1px solid var(--edge); border-rad
 .helper-storage { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin: 14px 0; }
 .helper-storage dt { font-size: 11px; color: var(--muted); }.helper-storage dd { margin: 4px 0 0; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .helper-technical { margin-top: 10px; font-size: 12px; }.helper-technical pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
-.device-directory:has(~ .device-editor:not([hidden])) #device-list-empty { display: none; }
-.device-directory:has(~ .device-editor:not([hidden])):has(#device-list:empty) .directory-tools { display: none; }
-.device-directory:has(~ .device-editor:not([hidden])) #device-list:empty { padding-bottom: 0; }
+.device-directory:has(#device-editor-panel:not([hidden])) #device-list-empty { display: none; }
+.device-directory:has(#device-editor-panel:not([hidden])):has(#device-list:empty) .directory-tools { display: none; }
+.device-directory:has(#device-editor-panel:not([hidden])) #device-list:empty { padding-bottom: 0; }
 .device-directory { container: directory / inline-size; }
 .device-endpoint { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .device-activity-counts { display: flex; flex-wrap: wrap; gap: 1px 10px; }
@@ -870,4 +870,99 @@ dialog[open]::backdrop { opacity: 1; pointer-events: auto; transition-duration: 
   .workspace .glass-surface { background-color: var(--panel); border-color: var(--edge); box-shadow: none; }
   .shell > .sidebar, .workspace .glass-surface { -webkit-backdrop-filter: none; backdrop-filter: none; }
   .workspace .glass-surface::after { display: none; }
+}
+
+#workspace-stage { min-inline-size: 0; }
+#workspace-stage > #notice { margin: 0 0 12px; }
+.workspace-switch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block-end: 10px;
+}
+.workspace-switch button[aria-current] {
+  color: var(--blue);
+  background: var(--accent-soft);
+  border-color: var(--accent-dim);
+}
+#workspace-pending-toggle { min-inline-size: max-content; }
+
+@media (min-width: 761px) {
+  .workspace-nav { flex: 1; }
+  .workspace-nav [data-view="settings"] { margin-block-start: auto; }
+}
+
+/* The work area scrolls below shared controls. Short windows and zoomed
+   layouts retain document scrolling so their controls stay reachable. */
+@media (min-width: 931px) and (min-height: 650px) {
+  html:has(#workspace-stage) { scrollbar-gutter: auto; }
+  .shell {
+    grid-template-columns: clamp(182px, 16.7vw, 220px) minmax(0, 1fr);
+    block-size: 100vh;
+    block-size: 100dvh;
+    min-block-size: 0;
+  }
+  .workspace {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    min-block-size: 0;
+  }
+  #main-content {
+    display: flex;
+    flex-direction: column;
+    inline-size: 100%;
+    min-block-size: 0;
+    padding-block-end: 16px;
+  }
+  #main-content > .intro { flex: none; }
+  #workspace-stage {
+    --workbench-columns: clamp(200px, 29%, 288px) minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-block-size: 0;
+    overflow: auto;
+    scrollbar-gutter: stable;
+  }
+  #workspace-stage > :is(#notice, .workspace-switch) { flex: none; }
+  #workspace-stage > [data-page]:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 auto;
+  }
+  #workspace-stage :is(
+    .session-layout, .device-directory, .workflow-panel, .settings-workbench,
+    #task-workspace, #test-workspace, #workspace-pending, [data-page="tasks"] > #device-activities
+  ) {
+    flex: 1 0 auto;
+    margin-block-end: 0;
+  }
+  #workspace-stage :is(#task-archive, [data-test-page="run"], .workflow-panel) {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 auto;
+  }
+  #workspace-stage [data-test-page]:not([hidden]) { flex: 1 0 auto; }
+  #workspace-stage .workflow-workbench #workflow-space {
+    flex: 1 0 auto;
+    min-block-size: 0;
+  }
+  #workspace-stage .workflow-workbench #workflow-space:has(> .wf-workarea) {
+    grid-template-columns: var(--workbench-columns);
+  }
+}
+
+@media (max-width: 480px) {
+  .workspace > .topbar { padding-inline: 10px; }
+  .topbar .workspace-label { flex-shrink: 1; gap: 5px; min-inline-size: 0; }
+  .topbar #connection-state {
+    display: -webkit-box;
+    min-inline-size: 0;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .topbar .connection { flex: 0 0 auto; gap: 4px; }
 }

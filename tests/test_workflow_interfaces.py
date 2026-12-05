@@ -56,6 +56,17 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
                         return result["error"]["details"]
                     assert result["ok"], result.get("error")
                     return result["result"]
+
+            async def pending_workflow_decisions():
+                async with http.get(f"{origin}/ui/api/overview") as resp:
+                    snapshot = await resp.json()
+                assert snapshot["ok"]
+                result = snapshot["result"]
+                decisions = {item["workflow_run_id"]: item["decision"]["kind"]
+                             for item in result["attention"] if "workflow_run_id" in item}
+                assert result["counts"]["attention"] == len(decisions)
+                return decisions
+
             assert (await console("get", {"id": flow["id"]}))["definition"] == doc
             flow = await console("bind", {"id": flow["id"], "revision": flow["revision"],
                                           "bindings": {"value": str(tmp_path)}})
@@ -64,6 +75,7 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
             rid = run["id"]
             assert (await command("request-get", flow["id"], "--request-id", "one-start"))["id"] == rid
             assert (await command("status", rid, "--wait"))["state"] == "waiting"
+            assert await pending_workflow_decisions() == {rid: "confirm"}
             deletion = {"id": flow["id"], "revision": flow["revision"], "request_id": "delete-handoff"}
             in_use = await console("delete", deletion, error="workflow_in_use")
             assert in_use["run_id"] == rid and in_use["state"] == "waiting"
@@ -75,6 +87,7 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
             failed = await command("status", rid, "--wait")
             retry = (await console("status", {"run_id": rid}))["retryable_step"]
             assert retry["id"] == "ready" and failed["retryable_step"] == retry
+            assert await pending_workflow_decisions() == {}
             (tmp_path / "ready").touch()
             assert (await command("retry", rid, "ready", "--expected-request-id", retry["request_id"]))["id"] == rid
             recovered = await server.call_tool("workflow_retry", {"run_id": rid, "step_id": "ready",
@@ -120,6 +133,7 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
             started = await server.call_tool("workflow_run", {**ref, "request_id": "build-once"})
             run_id = started.structured_content["id"]
             waiting = await command("status", run_id, "--wait")
+            assert await pending_workflow_decisions() == {run_id: "select_file"}
             attempt = waiting["steps"][0]["resource"]["request_id"]
             path = str(tmp_path / "two.pkg")
             await console("select-file", {"run_id": run_id, "step_id": "build", "path": path,
@@ -147,11 +161,14 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
             rid = started["id"]
             waiting = (await command("status", rid, "--wait"))["steps"][0]
             conflict = waiting["conflict"]
+            assert await pending_workflow_decisions() == {rid: "conflict"}
+            assert (receiver / "two.pkg").read_bytes() == b"previous"
             assert (await console("status", {"run_id": rid}))["steps"][0]["conflict"] == conflict
             intent = {"run_id": rid, "step_id": "ship", "expected_request_id": waiting["resource"]["request_id"],
                       "conflict_id": conflict["id"], "decision": "overwrite"}
             assert (await server.call_tool("workflow_resolve_conflict", intent)).structured_content["id"] == rid
             assert (await command("status", rid, "--wait"))["state"] == "succeeded"
+            assert await pending_workflow_decisions() == {}
             assert (await command("resolve-conflict", rid, "ship", "--expected-request-id", intent["expected_request_id"],
                                   "--conflict-id", conflict["id"], "--decision", "overwrite"))["id"] == rid
             assert (receiver / "two.pkg").read_bytes() == (tmp_path / "two.pkg").read_bytes()

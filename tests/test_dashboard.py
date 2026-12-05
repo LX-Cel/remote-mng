@@ -29,7 +29,8 @@ class FakeTaskBook:
 
     def dashboard_groups(self, offset=0, **kw):
         rows = self.summaries(100)
-        return {"active": rows, "active_count": len(rows), "attention": [], "attention_count": 0}
+        return {"active": rows, "active_count": len(rows), "attention": [], "attention_count": 0,
+                "pending": [], "pending_count": 0}
 
     async def get(self, id, refresh=False):
         self.calls.append(("get", id, refresh))
@@ -55,6 +56,7 @@ class FakeManager:
 
         self.monitoring = SimpleNamespace(overview_rows=self.overview_rows)
         self.device_activity_counts = Mock(return_value={})
+        self.workflows = SimpleNamespace(pending_decisions=lambda: ([], 0))
 
     def overview_rows(self, document=None):
         return [{"name": t["name"], **{k: v for k, v in t["config"].items() if k in {"host", "protocol", "port"}},

@@ -283,6 +283,32 @@ class WorkflowRunner:
             "offset": offset,
         }
 
+    def pending_decisions(self):
+        """Read one unresolved human decision per live workflow from the local journal."""
+        rows = self.db.execute("""WITH waiting AS (
+            SELECT r.id,r.name,r.updated_at,(
+                SELECT json_object('label',json_extract(s.value,'$.label'),'kind',CASE
+                    WHEN json_extract(s.value,'$.kind')='confirm' THEN 'confirm'
+                    WHEN json_type(s.value,'$.conflict')='object'
+                        AND json_extract(s.value,'$.conflict_resolution') IS NULL THEN 'conflict'
+                    ELSE 'select_file' END)
+                FROM json_each(r.record,'$.steps') s
+                WHERE json_extract(s.value,'$.state')='waiting' AND (
+                    json_extract(s.value,'$.kind')='confirm'
+                    OR (json_type(s.value,'$.conflict')='object'
+                        AND json_extract(s.value,'$.conflict_resolution') IS NULL)
+                    OR (json_array_length(s.value,'$.candidates')>0
+                        AND json_extract(s.value,'$.selected_file') IS NULL)
+                ) ORDER BY CAST(s.key AS INTEGER) LIMIT 1
+            ) AS decision FROM workflow_runs r
+            WHERE r.state='waiting' AND NOT coalesce(json_extract(r.record,'$.stop_requested'),0)
+        ) SELECT id,name,updated_at,decision,count(*) OVER ()
+        FROM waiting WHERE decision IS NOT NULL ORDER BY updated_at DESC,id LIMIT 100""").fetchall()
+        items = [{"workflow_run_id": id, "workflow_name": name, "observed_at": updated_at,
+                  "state": "needs_attention", "decision": json.loads(decision)}
+                 for id, name, updated_at, decision, _ in rows]
+        return items, rows[0][-1] if rows else 0
+
     def update_blockers(self):
         ids = [
             row[0]

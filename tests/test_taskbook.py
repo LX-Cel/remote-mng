@@ -656,6 +656,10 @@ async def test_missing_helper_retry_cannot_change_intent_or_adopt_other_job(setu
     with pytest.raises(RemoteError):
         await book.invoke("deploy-1", "job.start", params, "deploy")
     assert (await book.invoke("deploy-1", "job.start", params, "deploy"))["state"] == "failed"
+    assert book.dashboard_groups()["attention_count"] == 1
+    assert book.dashboard_groups(include_pending=True)["pending_count"] == 0
+    assert book.page("deploy-1", "attention")["items"][0]["state"] == "failed"
+    assert book.page("deploy-1", "completed")["items"][0]["state"] == "failed"
     assert len(manager.calls) == 2
     await book.cancel("deploy-1")
     assert len(manager.calls) == 2
@@ -674,4 +678,6 @@ def test_task_page_filters_all_history_before_paging_without_remote_poll(setup):
     assert book.page("old-0", "completed")["total"] == 0
     book.seal("old-0")
     assert book.page("编译 0", "attention")["items"][0]["state"] == "needs_attention"
+    pending = book.dashboard_groups(include_pending=True)
+    assert pending["pending_count"] == 1 and pending["pending"][0]["id"] == "old-0"
     assert manager.calls == []

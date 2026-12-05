@@ -247,6 +247,7 @@
 /* Sessions keep the record list beside the selected connection and its controls. */
 .session-layout.panel { grid-template-columns: minmax(216px, .62fr) minmax(0, 2fr); gap: 0; align-items: stretch; }
 .session-layout > * { min-width: 0; }
+.session-list-return { display: none; }
 .session-navigator { border-inline-end: 1px solid var(--edge); background: var(--nav-surface); }
 .session-layout .session-navigator > .panel-heading { align-items: center; }
 .session-navigator .list-toolbar { display: grid; gap: 8px; padding: 0 16px 8px; border: 0; }
@@ -429,6 +430,30 @@
   .session-navigator { border-inline-end: 0; border-bottom: 1px solid var(--edge); }
   #session-list { max-height: 280px; }
   .settings-side { border-inline-start: 0; border-top: 1px solid var(--edge); }
+}
+
+@media (min-width: 931px) and (min-height: 650px) {
+  #workspace-stage .session-layout.panel { grid-template-columns: var(--workbench-columns); }
+  .session-layout :is(.session-main, #session-view, #session-controls) {
+    display: flex;
+    flex-direction: column;
+  }
+  .session-layout :is(#session-view, #session-controls, .session-empty) { flex: 1 0 auto; }
+  .session-layout #session-terminal {
+    flex: 1 0 clamp(220px, 50dvh, 660px);
+    block-size: auto;
+    min-block-size: 220px;
+  }
+}
+
+@media (max-width: 930px) {
+  .session-layout[data-session-screen="list"] #session-view { display: none; }
+  .session-layout[data-session-screen="detail"] > .session-navigator { display: none; }
+  .session-layout[data-session-screen="detail"] .session-list-return {
+    display: inline-flex;
+    margin: 10px 16px;
+  }
+  #session-list { max-block-size: none; }
 }
 
 @media (max-width: 560px) {

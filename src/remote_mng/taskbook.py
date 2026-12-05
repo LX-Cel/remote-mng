@@ -242,17 +242,23 @@ class TaskBook:
     def summary_redactor(self, configs):
         return cache(lambda target: Redactor(target_secrets(configs.get(target, {}))))
 
-    def dashboard_groups(self, offset=0, *, redactor=None):
+    def dashboard_groups(self, offset=0, *, redactor=None, include_pending=False):
         """Global counts and bounded actionable rows from the same local step journal."""
         redact = redactor or cache(self._redactor)
         self._observe_pending(redact)
-        rows = self.db.execute(_TASK_STATES + """, ranked AS (
-            SELECT *,row_number() OVER (PARTITION BY state='running' ORDER BY seq DESC) rn,
-                count(*) OVER (PARTITION BY state='running') total FROM states WHERE state IN ('running','failed','needs_attention')
-        ) SELECT data,state,total,step_count FROM ranked WHERE rn>? AND rn<=? ORDER BY seq DESC""", (offset, offset + 100))
+        rows = self.db.execute(_TASK_STATES + """, groups AS (
+            SELECT *,CASE WHEN state='running' THEN 'active' ELSE 'attention' END category
+            FROM states WHERE state IN ('running','failed','needs_attention')
+            UNION ALL SELECT *,'pending' FROM states WHERE ? AND state='needs_attention'
+        ), ranked AS (
+            SELECT *,row_number() OVER (PARTITION BY category ORDER BY seq DESC) rn,
+                count(*) OVER (PARTITION BY category) total FROM groups
+        ) SELECT data,state,total,step_count,category FROM ranked WHERE rn>? AND rn<=? ORDER BY seq DESC""",
+                               (include_pending, offset, offset + 100))
         result = {"active": [], "attention": [], "active_count": 0, "attention_count": 0}
-        for raw, state, count, steps in rows:
-            group = "active" if state == "running" else "attention"
+        if include_pending:
+            result.update(pending=[], pending_count=0)
+        for raw, state, count, steps, group in rows:
             result[group + "_count"] = count
             result[group].append(self._summary_row(raw, state, steps, redact))
         return result

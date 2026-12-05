@@ -6,6 +6,14 @@
 }
 
 .device-workspace-navigation, .device-workspace-main { min-width: 0; }
+.device-workspace-main:has(> #device-editor-panel:not([hidden])) > :not(#device-editor-panel) { display: none; }
+.device-workspace-main > #device-editor-panel {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
 .device-workspace-navigation {
   background: var(--nav-surface, #fafbfd);
   border-inline-end: 1px solid var(--edge);
@@ -235,19 +243,32 @@
   .device-workspace-aside { border-inline-start: 0; border-top: 1px solid var(--edge); }
 }
 
+@media (min-width: 931px) and (min-height: 650px) {
+  #workspace-stage .device-directory { display: flex; flex-direction: column; }
+  #workspace-stage .device-workspace {
+    flex: 1 0 auto;
+    grid-template-columns: var(--workbench-columns);
+    min-block-size: 0;
+  }
+}
+
 @media (max-width: 760px) {
   .device-workspace { display: block; min-height: 0; }
-  .device-directory:has(.device-workspace[data-device-detail="true"]) > .panel-heading { display: none; }
+  .device-directory:has(.device-workspace[data-device-detail="true"], #device-editor-panel:not([hidden])) > .panel-heading {
+    display: none;
+  }
   .device-directory > .panel-heading { flex-wrap: wrap; }
   .device-directory > .panel-heading h2 { white-space: nowrap; }
   .device-workspace[data-device-detail="false"] .device-workspace-main,
   .device-workspace[data-device-detail="true"] .device-workspace-navigation { display: none; }
+  .device-workspace:has(#device-editor-panel:not([hidden])) > .device-workspace-main { display: block; }
+  .device-workspace:has(#device-editor-panel:not([hidden])) > .device-workspace-navigation { display: none; }
   .device-workspace-navigation { border-inline-end: 0; }
   #device-workspace-back { display: inline-flex; margin: 8px 12px 0; }
   .device-workspace-heading { padding: 12px 16px; }
   .device-workspace-identity h3 { font-size: 20px; }
   .device-workspace-sections, .device-workspace-aside { padding-inline: 16px; }
-  .device-workspace .device-list { max-height: 70dvh; }
+  .device-workspace .device-list { max-height: none; }
   .device-workspace .device-protocol-options button { min-height: 44px; }
   .device-package-dialog button { min-height: 44px; }
 }

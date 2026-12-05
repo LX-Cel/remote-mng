@@ -42,16 +42,17 @@
   let requestInDoubt = false, previewGeneration = 0, configGeneration = 0, configPreviewScope = 0, acceptedRunId = null;
   let submitting = false, currentTab = 'run', editingTarget = '', deviceBase = null, settingsBase = null, pendingForm = null, renderedRuns = '';
   let runView = 'draft', runDefinitionKey = '', runInteraction = 0;
+  let pendingTestTarget = null;
   const runDrafts = new Map();
   const dirtyForms = new Set();
   const formGenerations = new Map();
   const formNames = {'test-definition-form': '测试规则', 'test-device-form': '设备测试配置', 'test-settings-form': '队列设置'};
   function markDirty(id) { dirtyForms.add(id); formGenerations.set(id, (formGenerations.get(id) || 0) + 1); }
   for (const id of Object.keys(formNames)) for (const event of ['input', 'change']) $(id).addEventListener(event, (event) => { if (event.target.id !== 'test-device-target') markDirty(id); });
-  async function discardForm(id) {
+  async function discardForm(id, relevant = () => true) {
     const current = formGenerations.get(id), dirty = dirtyForms.has(id);
     if (dirty && !await confirmAction(formNames[id] + '尚未保存，放弃修改？')) return false;
-    if (current !== formGenerations.get(id) || dirty !== dirtyForms.has(id) || !dashboard.hasToken()) return false;
+    if (!relevant() || current !== formGenerations.get(id) || dirty !== dirtyForms.has(id) || !dashboard.hasToken()) return false;
     dirtyForms.delete(id);
     formGenerations.set(id, (current || 0) + 1);
     return true;
@@ -122,7 +123,7 @@
     }
     const details = text('details'); details.append(text('summary', '查看完整检查结果'), text('pre', JSON.stringify(result, null, 2))); container.append(details);
   }
-  function showTab(name) {
+  function showTab(name, refreshPage = true) {
     const changed = currentTab !== name;
     if (changed) configPreviewScope += 1;
     currentTab = name;
@@ -132,9 +133,8 @@
       else { tab.removeAttribute('aria-current'); tab.classList.add('quiet'); }
     }
     if (changed) window.rmgMotion?.reveal(document.querySelector(`[data-test-page="${name}"] .panel-heading`), 'content');
-    if (name === 'devices') refresh(false, true);
-    if (changed && name === 'run') { historyPending = true; refresh(); }
-    return true;
+    if (refreshPage && name === 'devices') refresh(false, true);
+    if (refreshPage && changed && name === 'run') { historyPending = true; refresh(); }
   }
   function invalidatePreview() {
     if (requestInDoubt) return;
@@ -256,8 +256,11 @@
       settingsBase = {config: clone(config), revision};
     }
   }
-  async function editDevice(target) {
-    if (!await discardForm('test-device-form')) { $('test-device-target').value = editingTarget; return; }
+  async function editDevice(target, relevant = () => true) {
+    if (!await discardForm('test-device-form', relevant)) {
+      if (relevant()) $('test-device-target').value = editingTarget;
+      return;
+    }
     editingTarget = target; deviceBase = {config: clone(config), revision};
     $('test-device-target').value = target;
     const device = config.devices[target];
@@ -512,6 +515,7 @@
         renderRuns();
       }
       renderDevices(loadConfig);
+      applyPendingTestTarget();
       if (currentTab === 'run' && runView === 'record' && selected) await loadDetail(selected, $('test-follow-log').checked);
     } catch (error) {
       if (currentTab === 'run' && path === historyQuery()) {
@@ -645,14 +649,66 @@
     } finally { submitting = false; }
   }
 
-  for (const tab of document.querySelectorAll('[data-test-tab]')) tab.addEventListener('click', () => showTab(tab.dataset.testTab));
+  function openDraft(opener) {
+    runInteraction++;
+    if (acceptedRunId && $('test-view-accepted').hidden) invalidatePreview();
+    showRunView('draft', opener);
+    renderRuns();
+    $('test-launch-title').focus({preventScroll: true});
+    $('test-launch-title').scrollIntoView({block: 'nearest'});
+  }
+
+  function applyPendingTestTarget() {
+    const context = pendingTestTarget;
+    if (!context || !loaded || !pageVisible() || context.tab !== currentTab) return;
+    pendingTestTarget = null;
+    if (context.tab === 'devices') {
+      if (admin.targets.some(item => item.name === context.target)) {
+        const relevant = () => pageVisible() && currentTab === 'devices' && window.rmgNavigation?.testing === context;
+        void editDevice(context.target, relevant);
+      }
+      return;
+    }
+    if (!config.devices[context.target]?.enabled) return;
+    if (requestInDoubt || submitting) {
+      message('请先查询正在提交或结果待核实的测试。', false, 'test-draft-message');
+      return;
+    }
+    const target = $('test-run-target');
+    if (target.value !== context.target) {
+      target.value = context.target;
+      renderRunChoices(true);
+    }
+    openDraft(null);
+  }
+
+  function openTestContext(context) {
+    const tab = context?.tab || currentTab;
+    pendingTestTarget = !context?.id && context?.target ? context : null;
+    showTab(tab, false);
+    if (tab === 'run' && context?.id && dashboard.hasToken()) {
+      void selectRun(context.id).catch(error => { if (pageVisible()) message(errorMessage(error), true); });
+    }
+    refresh(false, true);
+  }
+
+  for (const tab of document.querySelectorAll('[data-test-tab]')) tab.addEventListener('click', () => {
+    if (window.rmgNavigation) document.dispatchEvent(new CustomEvent('rmg:open-testing', {detail: {tab: tab.dataset.testTab}}));
+    else showTab(tab.dataset.testTab);
+  });
   document.addEventListener('rmg:navigate', (event) => { if (event.detail === 'testing') refresh(); });
   document.addEventListener('rmg:view-changed', (event) => {
-    if ((event.detail?.view || event.detail) === 'testing') refresh(false, true);
-    else configPreviewScope += 1;
+    if ((event.detail?.view || event.detail) === 'testing') openTestContext(event.detail?.testing);
+    else { pendingTestTarget = null; configPreviewScope += 1; }
   });
   document.addEventListener('rmg:select-test', async (event) => {
     if (!event.detail?.id || !dashboard.hasToken()) return;
+    if (window.rmgNavigation) {
+      if (window.rmgNavigation.testing?.id !== event.detail.id) {
+        document.dispatchEvent(new CustomEvent('rmg:open-testing', {detail: {tab: 'run', id: event.detail.id}}));
+      }
+      return;
+    }
     try {
       showTab('run');
       await selectRun(event.detail.id);
@@ -678,18 +734,11 @@
     if (!historyStack.length) return;
     historyCursor = historyStack.pop(); nextCursor = null; historyPending = true; return refresh();
   });
-  $('testing-refresh').addEventListener('click', () => busy($('testing-refresh'), () => refresh(true)));
+  $('testing-refresh')?.addEventListener('click', () => busy($('testing-refresh'), () => refresh(true)));
   $('test-list-retry')?.addEventListener('click', () => busy($('test-list-retry'), () => refresh(!loaded)));
   $('test-detail-retry')?.addEventListener('click', () => { if (selected) return selectRun(selected); });
   $('test-workspace')?.addEventListener('rmg:work-screen', event => { if (event.detail === 'list') runInteraction++; });
-  $('test-new-run')?.addEventListener('click', (event) => {
-    runInteraction++;
-    if (acceptedRunId && $('test-view-accepted').hidden) invalidatePreview();
-    showRunView('draft', event.currentTarget);
-    renderRuns();
-    $('test-launch-title').focus({preventScroll: true});
-    $('test-launch-title').scrollIntoView({block: 'nearest'});
-  });
+  $('test-new-run')?.addEventListener('click', (event) => openDraft(event.currentTarget));
   $('test-run-target').addEventListener('change', () => renderRunChoices(true)); $('test-run-name').addEventListener('change', renderRunDefinition);
   $('test-run-form').addEventListener('submit', (event) => { event.preventDefault(); busy($('test-preflight'), async () => {
     if (requestInDoubt || submitting || pendingRun) return;
@@ -832,6 +881,7 @@
   $('test-config-import').addEventListener('click', () => $('test-config-file').click());
   $('test-config-file').addEventListener('change', () => busy($('test-config-import'), async () => { const file = $('test-config-file').files[0]; $('test-config-file').value = ''; if (!file) return; if (file.size > 250000) throw Error('测试配置文件最大 250 KB。'); await previewConfig(JSON.parse(await file.text()), '导入测试配置', revision); }));
   document.addEventListener('rmg:console-lock', () => { previewGeneration += 1; configGeneration += 1; referencesPending = false; selected = acceptedRunId = null; generation++; hideDetail(); pendingRun = pendingChange = null; runDrafts.clear(); setReplayDefinition(null); requestInDoubt = false; lockRun(false); $('test-replay-text').value = ''; $('test-resolve-note').value = ''; $('test-change-dialog').close(); });
-  if (document.querySelector('[data-page="testing"]')?.hidden === false && window.location) refresh();
+  window.rmgTesting = Object.freeze({refresh: () => pageVisible() ? refresh(true, true) : undefined});
+  if (pageVisible() && window.location) openTestContext(window.rmgNavigation?.testing);
   setInterval(() => { const page = document.querySelector('[data-page="testing"]'); if (!document.hidden && page && !page.hidden && loaded && currentTab !== 'catalog') refresh(); }, 3000);
 })();

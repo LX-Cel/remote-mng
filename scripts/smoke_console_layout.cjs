@@ -22,11 +22,64 @@ function contrast(element, foreground) {
   return (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05);
 }
 
+async function openView(page, view) {
+  await page.locator(`[data-view="${view}"]`).evaluate(button => button.click());
+  await page.locator(`[data-page="${view}"]:visible`).waitFor();
+}
+
+async function openTestContext(page, parent, tab) {
+  await openView(page, parent);
+  await page.locator(`[data-workspace-switch="${parent}"] [data-open-testing="${tab}"]`).click();
+  await page.locator(`[data-test-page="${tab}"]:visible`).waitFor();
+}
+
+async function verifyWorkspaceLayout(page) {
+  const stage = page.locator("#workspace-stage");
+  const frame = async () => {
+    const bounds = {};
+    for (const selector of [".topbar", ".intro", "#workspace-stage"]) {
+      const rect = await page.locator(selector).boundingBox();
+      bounds[selector] = Object.values(rect).map(Math.round);
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1));
+    return bounds;
+  };
+  for (const [width, height] of [[1440, 900], [1024, 768]]) {
+    await page.setViewportSize({width, height});
+    await openView(page, "sessions");
+    const initial = await frame();
+    assert.equal(await stage.evaluate(element => getComputedStyle(element).overflowY), "auto");
+    for (const view of ["devices", "operations", "tasks", "settings"]) {
+      await openView(page, view);
+      assert.deepEqual(await frame(), initial, view + " workbench frame at " + width);
+    }
+    await page.locator('[data-page="settings"] details').evaluateAll(groups => {
+      for (const group of groups) group.open = true;
+    });
+    await stage.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    assert.ok(await stage.evaluate(element => element.scrollTop > 0), "Settings uses the workbench scrollport");
+    assert.deepEqual(await frame(), initial, "Scrolling settings preserves the topbar and title");
+    await openTestContext(page, "operations", "catalog");
+    assert.deepEqual(await frame(), initial, "Test definitions share the workbench frame");
+    await page.locator("#test-add-definition").click();
+    const catalog = await page.locator("#test-definitions").boundingBox();
+    const editor = await page.locator("#test-definition-editor").boundingBox();
+    assert.ok(catalog && editor && editor.x >= catalog.x + catalog.width, "Test definitions and editor are side by side");
+    await page.locator("#test-close-definition").click();
+    await openTestContext(page, "tasks", "run");
+    assert.deepEqual(await frame(), initial, "Test records share the workbench frame");
+    assert.equal(await stage.evaluate(element => element.scrollTop), 0);
+  }
+  await page.setViewportSize({width: 1024, height: 530});
+  await openView(page, "settings");
+  assert.equal(await stage.evaluate(element => getComputedStyle(element).overflowY), "visible");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollHeight > innerHeight));
+  await page.setViewportSize({width: 1440, height: 900});
+}
+
 async function verifyMotionAndThemes(page) {
-  const views = ["overview", "devices", "tasks", "testing", "sessions", "operations", "settings"];
-  const join = view => page.evaluate(name => {
-    document.querySelector('[data-view="' + name + '"]').click();
-  }, view);
+  const views = ["devices", "tasks", "sessions", "operations", "settings"];
+  const join = view => openView(page, view);
   const requested = page.locator("#page-heading");
   const evidence = process.env.RMG_MOTION_SCREENSHOTS;
   if (evidence) await fs.mkdir(evidence, {recursive: true});
@@ -35,13 +88,15 @@ async function verifyMotionAndThemes(page) {
     await page.setViewportSize({width, height: 900});
     for (const view of views) {
       await join(view);
-      await page.locator('[data-page="' + view + '"]:visible').waitFor();
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), view + " must fit at " + width);
       assert.ok(await requested.evaluate(contrast, "color") >= 4.5, view + " dark heading contrast");
       if (evidence && [1440, 390].includes(width)) {
         await page.screenshot({path: path.join(evidence, view + "-dark-" + width + ".png"), animations: "disabled"});
       }
     }
+    await openTestContext(page, "tasks", "run");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Test records fit at " + width);
+    await join("settings");
   }
   const settings = page.locator('[data-page="settings"]');
   assert.ok(await settings.locator("#settings-log-limit").evaluate(contrast, "color") >= 4.5);
@@ -173,18 +228,18 @@ async function main() {
       device.activity.jobs = null;
       await route.fulfill({response, json: payload});
     });
-    ui.searchParams.set("view", "overview");
+    ui.searchParams.set("view", "sessions");
     await page.goto(ui.href);
     const admin = await page.evaluate(() => window.rmgDashboard.api("admin"));
     assert.equal(path.resolve(admin.paths.home), path.resolve(process.env.RMG_SMOKE_HOME));
     onFailure = observeFailure(page, "console-layout");
-    await page.getByRole("button", {name: "设备 1", exact: true}).waitFor();
-    for (const box of await page.locator(".metrics > button").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().height))) {
-      assert.ok(box > 0 && box <= 74, "The desktop overview count strip should stay below 75px");
-    }
-    const overview = page.locator('[data-view="overview"]');
+    await page.locator("#session-list [data-session-id]").first().waitFor();
+    assert.ok(await page.locator("#page-heading").evaluate(n => n !== document.activeElement));
+    await verifyWorkspaceLayout(page);
+    await openView(page, "sessions");
+    const sessions = page.locator('[data-view="sessions"]');
     const devices = page.locator('[data-view="devices"]');
-    await overview.focus();
+    await sessions.focus();
     await page.keyboard.press("Tab");
     assert.ok(await devices.evaluate(n => n === document.activeElement && n.matches(":focus-visible")));
     assert.ok(await devices.evaluate(n => getComputedStyle(n).outlineStyle !== "none" && parseFloat(getComputedStyle(n).outlineWidth) > 0));
@@ -230,6 +285,12 @@ async function main() {
     await first.waitFor();
     const sessionTop = (await first.boundingBox()).y;
     assert.ok(sessionTop < 760, `First session starts at ${sessionTop}px and should be visible before 760px`);
+    await first.click();
+    const sessionBack = page.locator("#session-list-back");
+    await sessionBack.waitFor();
+    assert.ok(!await first.isVisible());
+    await sessionBack.click();
+    assert.ok(await first.evaluate(element => element === document.activeElement));
     await first.click();
     await page.locator("#session-claim").click();
     const confirmation = page.locator("#action-confirm");

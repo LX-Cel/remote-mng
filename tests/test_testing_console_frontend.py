@@ -569,3 +569,31 @@ def test_select_test_event_loads_exact_run_without_starting_or_canceling_work():
  assert(!calls.some(c=>c.method==='POST'));assert.equal($('test-run-detail').hidden,false);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
+
+
+def test_contextual_routes_open_test_drafts_and_exact_records_read_only():
+    run_node(r"""
+(async()=>{
+ configuration.devices.other={profile:'ctp',resources:['board-2'],enabled:true};
+ configuration.definitions.otherOnly={...configuration.definitions.safe,allowed_targets:['other']};
+ customApi=path=>path==='admin'?{targets:[{name:'lab'},{name:'other'}],profiles:[{name:'ctp'}]}:undefined;
+ await load();await choose();calls.length=0;
+ const enter=async testing=>{
+  context.window.rmgNavigation={view:'testing',testing};
+  document.emit('rmg:view-changed',{view:'testing',pane:'tests',testing});await flush();
+ };
+ await enter({tab:'run',target:'other'});
+ assert.equal($('test-run-target').value,'other');
+ assert.equal($('test-run-name').value,'otherOnly');
+ assert.equal($('test-run-work')['data-run-view'],'draft');
+ await enter({tab:'devices',target:'lab'});
+ assert.equal($('test-device-target').value,'lab');
+ assert.equal($('test-device-resources').value,'board-1');
+ records.push({id:'run-historic',target:'lab',test:'safe',state:'completed',verdict:'pass',evidence:[]});
+ await enter({tab:'run',id:'run-historic'});
+ assert.equal($('test-run-work')['data-run-view'],'record');
+ assert(calls.some(call=>call.path==='testing/runs/run-historic'));
+ assert($('test-detail-subtitle').textContent.endsWith('run-historic'));
+ assert(calls.every(call=>call.method==='GET'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")

@@ -61,6 +61,9 @@ class Workflows:
     def update_blockers(self):
         return self.runner.update_blockers()
 
+    def pending_decisions(self):
+        return self.runner.pending_decisions()
+
     def resume_file_selections(self):
         self.runner.resume_file_selections()
 

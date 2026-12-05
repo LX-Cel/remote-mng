@@ -29,7 +29,16 @@ async function testRunSelection(page) {
     return route.fulfill({json: {ok: true, result}});
   });
 
-  await page.locator('[data-view="testing"]').click();
+  const legacy = new URL(page.url());
+  legacy.searchParams.set("view", "testing");
+  legacy.searchParams.set("test", "run-a");
+  legacy.searchParams.delete("pane");
+  await page.goto(legacy.href);
+  await page.locator("#test-detail-subtitle", {hasText: "run-a"}).waitFor();
+  const resolved = new URL(page.url()).searchParams;
+  assert.equal(resolved.get("view"), "tasks");
+  assert.equal(resolved.get("pane"), "tests");
+  assert.deepEqual(writes, []);
   await page.locator('[data-run-id="run-a"]').click();
   await page.locator("#test-resolve").click();
   await page.locator("#test-resolve-note").fill("Reviewed A");
@@ -103,10 +112,12 @@ async function testLostInput(page, [original, other]) {
 }
 
 async function navigate(page, view) {
-  const tab = page.locator('[data-view="' + view + '"]');
+  const tab = page.locator('[data-view="' + (view === "testing" ? "tasks" : view) + '"]');
   const navigation = page.locator("#navigation-toggle");
   if (await navigation.isVisible() && await navigation.getAttribute("aria-expanded") === "false") await navigation.click();
   await tab.click();
+  if (view === "tasks") await page.locator('[data-workspace-switch="tasks"] [data-pane="archive"]').click();
+  if (view === "testing") await page.locator('[data-workspace-switch="tasks"] [data-open-testing="run"]').click();
   await page.locator('[data-page="' + view + '"]').waitFor();
 }
 
@@ -152,6 +163,22 @@ async function testSettingsConflict(page) {
   await page.locator("#settings-revert").click();
   await page.locator("#settings-error").filter({hasText: "已在别处更新"}).waitFor();
   assert.equal((await current()).default_timeout, 48);
+}
+
+async function testLegacyOverview(page) {
+  const url = new URL(page.url());
+  url.searchParams.set("view", "overview");
+  url.searchParams.delete("pane");
+  await page.goto(url.href);
+  await page.locator("#workspace-pending-heading").waitFor();
+  const resolved = new URL(page.url()).searchParams;
+  assert.equal(resolved.get("view"), "tasks");
+  assert.equal(resolved.get("pane"), "pending");
+  await page.locator("[data-view='tasks']").click();
+  await page.locator("#activity-list").waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("pane"), "activity");
+  await page.goBack();
+  await page.locator("#workspace-pending-heading").waitFor();
 }
 
 async function testHistoryAndFocus(page) {
@@ -223,7 +250,7 @@ async function testHistoryAndFocus(page) {
     await evidence.locator("summary").focus();
     for (let i = 0; i < 3; i++) {
       const report = page.waitForResponse(res => new URL(res.url()).pathname.endsWith("/history-run-000/report"));
-      await page.locator("#testing-refresh").evaluate(b => b.click());
+      await page.locator("#refresh-workspace").evaluate(b => b.click());
       await report;
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       assert.ok(await evidence.evaluate(d => d.open && d.querySelector("summary") === document.activeElement));
@@ -281,9 +308,10 @@ async function main() {
     const admin = await page.evaluate(() => window.rmgDashboard.api("admin"));
     assert.equal(path.resolve(admin.paths.home), path.resolve(process.env.RMG_SMOKE_HOME));
     writeFailure = observeFailure(page, "recovery");
+    await testLegacyOverview(page);
     await testSettingsConflict(page);
     await testHistoryAndFocus(page);
-    await navigate(page, "overview");
+    await navigate(page, "sessions");
     await page.reload();
     await testRunSelection(page);
     await testLostInput(page, JSON.parse(process.env.RMG_SMOKE_SESSIONS));

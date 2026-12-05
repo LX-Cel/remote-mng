@@ -175,10 +175,11 @@ function templateCard(name) {
 }
 
 async function navigate(view) {
-  const tab = page.locator(`[data-view="${view}"]`);
+  const tab = page.locator(`[data-view="${view === "testing" ? "tasks" : view}"]`);
   const navigation = page.locator("#navigation-toggle");
   if (await navigation.isVisible() && await navigation.getAttribute("aria-expanded") === "false") await navigation.click();
   await tab.click();
+  if (view === "testing") await page.locator('[data-workspace-switch="tasks"] [data-open-testing="run"]').click();
   await page.locator(`[data-page="${view}"]`).waitFor({state: "visible"});
 }
 
@@ -331,14 +332,14 @@ async function assertAgentIntegrations(ui, expectedHome) {
     assert.equal(await text.inputValue(), mcp);
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "Agent settings overflow the mobile viewport");
     await page.setViewportSize(viewport);
-    await navigate("overview");
+    await navigate("sessions");
   } finally {
     await page.unroute(match, mock);
   }
 }
 
 async function assertStableHeaders() {
-  const views = ["overview", "devices", "tasks", "testing", "sessions", "operations", "settings"];
+  const views = ["sessions", "devices", "operations", "tasks", "testing", "settings"];
   const viewports = [{width: 2300, height: 1319}, {width: 1920, height: 1080},
     ...[1440, 768, 390, 320].map(width => ({width, height: 1000}))];
   for (const viewport of viewports) {
@@ -354,7 +355,8 @@ async function assertStableHeaders() {
         const rect = selector => document.querySelector(selector).getBoundingClientRect();
         const topbar = rect(".topbar"), intro = rect(".intro"), copy = rect(".page-intro-copy");
         const heading = document.querySelector("#page-heading"), title = heading.getBoundingClientRect();
-        return {scrollY, topbarTop: topbar.top, topbarHeight: topbar.height, topbarBottom: topbar.bottom,
+        return {scrollY, stageScroll: document.getElementById("workspace-stage").scrollTop,
+          topbarTop: topbar.top, topbarHeight: topbar.height, topbarBottom: topbar.bottom,
           topbarVisibleHeight: Math.max(0, Math.min(innerHeight, topbar.bottom) - Math.max(0, topbar.top)), introHeight: intro.height,
           introBottom: intro.bottom, copyWidth: copy.width,
           textFits: title.top >= intro.top && title.bottom <= intro.bottom && title.right <= intro.right,
@@ -362,7 +364,7 @@ async function assertStableHeaders() {
             heading.scrollHeight <= heading.clientHeight + 1};
       });
       const context = `${width}x${height} ${journey} on ${view}`;
-      check(Math.abs(sizes.scrollY) <= 1 && Math.abs(sizes.topbarTop) <= 1 &&
+      check(Math.abs(sizes.scrollY) <= 1 && Math.abs(sizes.stageScroll) <= 1 && Math.abs(sizes.topbarTop) <= 1 &&
         Math.abs(sizes.topbarVisibleHeight - sizes.topbarHeight) <= 1,
         `Topbar is not fully visible after ${context}: ${JSON.stringify(sizes)}`);
       check(sizes.textFits && sizes.noClipping, `Header text is clipped after ${context}`);
@@ -377,24 +379,31 @@ async function assertStableHeaders() {
       await inspectHeader(view, "sidebar navigation");
     }
     for (let round = 0; round < 2; round++) {
-      for (const view of ["overview", "sessions", "devices", "sessions"]) {
+      for (const view of ["operations", "sessions", "devices", "sessions"]) {
         await navigate(view);
         await inspectHeader(view, `short/long round trip ${round + 1}`);
       }
       // This scroll simulates reading the long terminal page BEFORE the next
       // sidebar action. Never correct the page after that action.
       // Shorter pages may fit a large display. Exercise actual scrolling at a shorter height.
-      const fits = await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 10);
-      if (fits) await page.setViewportSize({width, height: 500});
-      const scrolled = await page.evaluate(async () => {
+      const scrollWorkspace = () => page.evaluate(async () => {
+        const stage = document.getElementById("workspace-stage");
+        stage.scrollTop = stage.scrollHeight;
         window.scrollTo({top: document.documentElement.scrollHeight, behavior: "instant"});
         await new Promise(resolve => requestAnimationFrame(resolve));
-        return scrollY;
+        return Math.max(scrollY, stage.scrollTop);
       });
-      check(scrolled > 10, `Terminal page is not long enough to exercise navigation at ${width}x${height}`);
+      let scrolled = await scrollWorkspace();
+      const needsShortWindow = scrolled <= 10;
+      if (needsShortWindow) {
+        await page.setViewportSize({width, height: 500});
+        await navigate("settings");
+        scrolled = await scrollWorkspace();
+      }
+      check(scrolled > 10, `No workspace scroll to exercise at ${width}x${height}`);
       await navigate("tasks");
-      if (fits) {
-        check(await page.evaluate(() => scrollY <= 1), "Navigation left the header scrolled offscreen");
+      if (needsShortWindow) {
+        check(await page.evaluate(() => scrollY <= 1 && document.getElementById("workspace-stage").scrollTop <= 1), "Navigation left the workbench scrolled");
         await page.setViewportSize(viewport);
       }
       await inspectHeader("tasks", `sidebar navigation after scrolling ${scrolled}px`);
@@ -530,9 +539,8 @@ async function main() {
   await page.goto(ui.href);
   await page.locator('[data-view="sessions"][aria-current="page"]').waitFor();
   await page.getByRole("heading", {name: "共享终端", exact: true}).waitFor();
-  await page.locator("#session-empty-title").filter({hasText: "等待共享终端"}).waitFor();
-  await navigate("overview");
-  await page.locator("#count-targets").filter({hasText: "0"}).waitFor();
+  await page.locator("#session-onboarding").getByRole("button", {name: "添加设备"}).waitFor();
+  check(await page.locator('[data-view="overview"], [data-view="testing"]').count() === 0, "Redundant primary navigation buttons remain");
   let state = await api("admin");
   check(path.resolve(state.paths.home) === path.resolve(expectedHome), "The daemon home does not match RMG_SMOKE_HOME");
   check(state.targets.length === 0 && state.operation_templates.length === 0 && state.credentials.length === 0, "The smoke home must have no devices, operations, or credentials");
@@ -810,7 +818,7 @@ async function main() {
 
   stage = "mobile layouts";
   await page.setViewportSize({width: 390, height: 844});
-  for (const view of ["overview", "devices", "tasks", "testing", "sessions", "operations", "settings"]) {
+  for (const view of ["sessions", "devices", "operations", "tasks", "testing", "settings"]) {
     await navigate(view);
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "A console page overflows the mobile viewport");
   }

@@ -154,13 +154,14 @@ def install_dashboard(app, manager, ui_token, status_provider):
             if view.get("needs_attention"):
                 attention.append({"target": target["name"], "state": "needs_attention", "device_summary": view,
                                   "observed_at": view.get("last_confirmed_at")})
-        groups = manager.taskbook.dashboard_groups(redactor=redact)
+        groups = manager.taskbook.dashboard_groups(redactor=redact, include_pending=True)
         device_attention = len(attention)
         attention.extend({"task_id": item["id"], "target": item.get("target"), "state": item["state"],
                           "message": item.get("title", item["id"]), "observed_at": item.get("updated_at")}
-                         for item in groups["attention"])
+                         for item in groups["pending"])
+        decisions, decision_count = manager.workflows.pending_decisions()
         public = public_record({
-            "attention": attention[:100],
+            "attention": (decisions + attention)[:100],
             "server": {key: server[key] for key in ("running", "pid", "version", "started_at") if key in server},
             "targets": visible_targets,
             "tasks": tasks,
@@ -172,7 +173,8 @@ def install_dashboard(app, manager, ui_token, status_provider):
                          for record in sessions],
             "audit": manager.store.list("console_audit", limit=100),
             "counts": {"tasks_returned": len(tasks), "active_tasks": groups["active_count"],
-                       "attention_tasks": groups["attention_count"], "attention": device_attention + groups["attention_count"], **counts},
+                       "attention_tasks": groups["attention_count"],
+                       "attention": device_attention + groups["pending_count"] + decision_count, **counts},
             "limits": {"tasks": 100, "operations": 100, "sessions": 100},
             "truncated": {"operations": counts["operations_total"] > 100, "sessions": counts["sessions_total"] > 100},
         })

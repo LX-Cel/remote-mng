@@ -13,10 +13,16 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
   const sourceKinds = {agent: "Agent", console: "控制台", cli: "本机终端", unknown: "来源未知"};
   const targetValue = item => JSON.stringify([item.name, item.target_generation]);
   let pickerSignature = "", origin = opener, offset = 0, page = null, rendered = "", request = null, debounce = null;
-  let view = "overview", host = "devices";
+  let view = "sessions", pane = "", host = "devices", recordFilters = null;
   const taskOpener = $("task-activities");
   const sessionOpener = $("session-activities");
+  const closeButton = $("close-device-activities");
   const fileCache = $("activity-file-cache");
+  const archive = $("task-archive"), pending = $("workspace-pending");
+  const switches = [...document.querySelectorAll("[data-workspace-switch]")];
+  const results = panel.querySelector(".activity-results");
+  const filterKeys = ["target", "state", "kind", "source", "query", "period"];
+  let restoredScroll = null;
 
   function updateTargets(selected = picker.value) {
     const available = new Map(targets().filter(item => item.target_generation).map(item => [targetValue(item), item.name]));
@@ -82,8 +88,11 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     }
     if (item.kind === "test" || item.kind === "workflow") row.append(button("查看运行", async () => {
       const test = item.kind === "test";
-      if (await navigate(test ? "testing" : "operations"))
-        document.dispatchEvent(new CustomEvent(test ? "rmg:select-test" : "rmg:select-workflow-run", {detail: {id: item.id}}));
+      if (test) {
+        document.dispatchEvent(new CustomEvent("rmg:open-testing", {detail: {tab: "run", id: item.id}}));
+      } else if (await navigate("operations")) {
+        document.dispatchEvent(new CustomEvent("rmg:select-workflow-run", {detail: {id: item.id}}));
+      }
     }));
     return row;
   }
@@ -95,7 +104,11 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     const signature = JSON.stringify(rows);
     if (signature !== rendered) {
       const keyOf = (kind, id) => JSON.stringify([kind, id]);
+      const active = document.activeElement;
+      const focusedRow = list.contains(active) && active.closest("[data-activity-id]");
+      const focusedKey = focusedRow && keyOf(focusedRow.dataset.activityKind, focusedRow.dataset.activityId);
       const old = new Map([...list.children].map(row => [keyOf(row.dataset.activityKind, row.dataset.activityId), row]));
+      let focusAfter;
       // Keep expanded identifiers and keyboard focus as other Agents update their records.
       for (const [index, item] of rows.entries()) {
         const recordKey = keyOf(item.kind, item.id);
@@ -106,22 +119,26 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
           next.dataset.content = key;
           if (row) {
             next.querySelector("details").open = row.querySelector("details").open;
-            const focus = row.contains(document.activeElement) ? document.activeElement.tagName : "";
             row.replaceWith(next);
-            if (focus) next.querySelector(focus)?.focus({preventScroll: true});
           }
           row = next;
         }
         if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
+        if (recordKey === focusedKey) focusAfter = row.contains(active) ? active : row.querySelector(active.tagName);
         old.delete(recordKey);
       }
       for (const row of old.values()) row.remove();
+      if (focusAfter && document.activeElement !== focusAfter) focusAfter.focus({preventScroll: true});
       rendered = signature;
     }
     $("activity-pager").hidden = result.total <= limit;
     $("activity-page").textContent = Math.floor(offset / limit) + 1 + " / " + Math.max(1, Math.ceil(result.total / limit));
     $("activity-prev").disabled = offset === 0;
     $("activity-next").disabled = result.next_offset == null;
+    if (restoredScroll !== null) {
+      results.scrollTop = restoredScroll;
+      restoredScroll = null;
+    }
   }
 
   function cancelRead() {
@@ -177,37 +194,39 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     else refresh();
   }
 
-  function open(item, kind, trigger = opener, state = kind ? "active" : "") {
+  function open(item, kind, trigger = opener, state = kind ? "active" : "", {restore = null, focus = true} = {}) {
     origin = trigger;
     host = view === "tasks" || view === "sessions" ? view : "devices";
     $({tasks: "task-activity-position", sessions: "session-activity-position", devices: "device-activity-position"}[host]).after(panel);
     panel.hidden = false;
+    closeButton.hidden = host === "tasks" && pane === "activity";
     opener.setAttribute("aria-expanded", String(host === "devices"));
-    taskOpener.setAttribute("aria-expanded", String(host === "tasks"));
     sessionOpener.setAttribute("aria-expanded", String(host === "sessions"));
-    updateTargets(item ? targetValue(item) : "");
+    updateTargets(restore?.values.target || (item ? targetValue(item) : ""));
     $("activity-kind").value = kind || ""; $("activity-state").value = state;
     $("activity-source").value = ""; $("activity-query").value = ""; $("activity-period").value = "";
-    offset = 0; reload(); $("activity-heading").focus();
+    if (restore) for (const key of filterKeys) $("activity-" + key).value = restore.values[key];
+    offset = restore?.offset || 0;
+    restoredScroll = restore?.scroll ?? null;
+    reload();
+    if (focus) $("activity-heading").focus();
   }
   opener.addEventListener("click", () => {
     const item = selectedTarget?.();
     open(item?.target_generation ? item : null);
   });
-  taskOpener.addEventListener("click", () => open(null, "", taskOpener));
   fileCache.addEventListener("click", () =>
     document.dispatchEvent(new CustomEvent("rmg:file-cache-maintenance", {detail: {trigger: fileCache}})));
   function close() {
     cancelRead(); panel.hidden = true; opener.setAttribute("aria-expanded", "false");
-    taskOpener.setAttribute("aria-expanded", "false");
     sessionOpener.setAttribute("aria-expanded", "false");
   }
-  $("close-device-activities").addEventListener("click", () => {
+  closeButton.addEventListener("click", () => {
     close();
     const fallback = {tasks: taskOpener, sessions: sessionOpener, devices: opener}[host];
     (origin.isConnected && origin.closest("[data-page]")?.hidden === false ? origin : fallback).focus();
   });
-  for (const key of ["target", "state", "kind", "source", "query", "period"]) {
+  for (const key of filterKeys) {
     const text = ["source", "query"].includes(key);
     $("activity-" + key).addEventListener(text ? "input" : "change", () => { offset = 0; reload(text ? 180 : 0); });
   }
@@ -215,8 +234,31 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
   $("activity-prev").addEventListener("click", () => { offset = Math.max(0, offset - limit); reload(); });
   $("activity-next").addEventListener("click", () => { if (page?.next_offset != null) { offset = page.next_offset; reload(); } });
   document.addEventListener("rmg:view-changed", event => {
-    view = event.detail.view;
-    if (view === host) refresh(); else cancelRead();
+    const detail = event.detail;
+    const wasRecords = view === "tasks" && pane === "activity";
+    const isRecords = detail.view === "tasks" && detail.pane === "activity";
+    if (wasRecords && !isRecords && !panel.hidden) {
+      recordFilters = {values: Object.fromEntries(filterKeys.map(key => [key, $("activity-" + key).value])),
+        offset, scroll: results.scrollTop};
+      close();
+    }
+    view = detail.view;
+    pane = detail.pane || "";
+    for (const bar of switches) {
+      bar.hidden = bar.dataset.workspaceSwitch !== (detail.parentView || view);
+      if (bar.hidden) continue;
+      for (const button of bar.querySelectorAll("button")) {
+        const selected = button.dataset.openTesting ? view === "testing"
+          : view !== "testing" && (button.dataset.pane === "archive" ? !pane : (button.dataset.pane || "") === pane);
+        if (selected) button.setAttribute("aria-current", "page");
+        else button.removeAttribute("aria-current");
+      }
+    }
+    if (archive) archive.hidden = view !== "tasks" || Boolean(pane);
+    if (pending) pending.hidden = view !== "tasks" || pane !== "pending";
+    if (isRecords && (!wasRecords || panel.hidden)) open(null, "", taskOpener, "", {restore: recordFilters, focus: false});
+    else if (view === host) refresh();
+    else cancelRead();
   });
   document.addEventListener("rmg:overview", () => {
     if (view === host && !panel.hidden) { updateTargets(); refresh(); }

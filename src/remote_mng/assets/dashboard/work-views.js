@@ -66,7 +66,11 @@
         item.type = "button";
         item.dataset.workEmptyChoice = "";
         item.textContent = control.dataset.workEmpty;
-        item.addEventListener("click", () => document.querySelector(`[data-test-tab="${control.dataset.workEmptyTab}"]`)?.click());
+        item.addEventListener("click", () => {
+          const tab = control.dataset.workEmptyTab;
+          const target = tab === "devices" ? document.getElementById("test-run-target")?.value : undefined;
+          document.dispatchEvent(new CustomEvent("rmg:open-testing", {detail: {tab, target}}));
+        });
         buttons.push(item);
       }
       if (!single) group.replaceChildren(...buttons);

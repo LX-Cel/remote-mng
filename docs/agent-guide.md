@@ -203,4 +203,4 @@ rmg target password set DEVICE --revision REVISION --request-id REQUEST_ID
 
 汇报具体目标、产物摘要、脚本退出状态、业务验证证据和待确认项。个人试用路线见 [试用指南](personal-trial.md)，本版验证见 [0.2 验证记录](v02-validation.md)。
 
-在控制台任务页和 `rmg --json task search --query 关键词 --state active` 中，按标题、设备别名或任务编号搜索会遍历全部任务后分页。根据返回的 `next_offset` 继续，找到后用 `task get` 读取原记录。
+在控制台「执行记录 → 任务归档」和 `rmg --json task search --query 关键词 --state active` 中，按标题、设备别名或任务编号搜索会遍历全部任务后分页。根据返回的 `next_offset` 继续，找到后用 `task get` 读取原记录。
