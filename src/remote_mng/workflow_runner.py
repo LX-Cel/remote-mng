@@ -287,7 +287,7 @@ class WorkflowRunner:
         """Read one unresolved human decision per live workflow from the local journal."""
         rows = self.db.execute("""WITH waiting AS (
             SELECT r.id,r.name,r.updated_at,(
-                SELECT json_object('label',json_extract(s.value,'$.label'),'kind',CASE
+                SELECT json_object('step_id',json_extract(s.value,'$.id'),'label',json_extract(s.value,'$.label'),'kind',CASE
                     WHEN json_extract(s.value,'$.kind')='confirm' THEN 'confirm'
                     WHEN json_type(s.value,'$.conflict')='object'
                         AND json_extract(s.value,'$.conflict_resolution') IS NULL THEN 'conflict'

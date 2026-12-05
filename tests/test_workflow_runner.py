@@ -201,7 +201,7 @@ async def test_pending_confirmation_is_visible_while_an_independent_step_runs(ma
         assert current["state"] == "running" and [item["state"] for item in current["steps"]] == ["waiting", "running"]
         pending, count = runner.pending_decisions()
         assert count == 1 and pending[0]["workflow_run_id"] == run["id"]
-        assert pending[0]["decision"] == {"label": "review", "kind": "confirm"}
+        assert pending[0]["decision"] == {"step_id": "review", "label": "review", "kind": "confirm"}
         approved = await runner.approve(run["id"], "review")
         assert approved["state"] == "running"
         assert runner.pending_decisions() == ([], 0)

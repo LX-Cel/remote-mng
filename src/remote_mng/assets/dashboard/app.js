@@ -433,7 +433,9 @@
       else if (item.workflow_run_id) card.append(button("查看工作流运行", () => {
         if (typeof CustomEvent === "undefined") return;
         document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "operations"}));
-        document.dispatchEvent(new CustomEvent("rmg:select-workflow-run", {detail: {id: item.workflow_run_id}}));
+        document.dispatchEvent(new CustomEvent("rmg:select-workflow-run", {
+          detail: {id: item.workflow_run_id, stepId: item.decision?.step_id},
+        }));
       }));
       else if (item.target) card.append(button("查看设备", () => {
         if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:show-target", {detail: item.target}));

@@ -183,7 +183,7 @@ const older={id:'old-pending',title:'较早待核实的任务',target:'lab',stat
 function response(path) {
   if(path.endsWith('/overview'))return {server:{},targets:[],tasks:[{id:'recent',title:'最新归档',state:'succeeded'}],
     attention:[{task_id:older.id,target:older.target,state:older.state,message:older.title},
-      {workflow_run_id:'run-42',workflow_name:'应用部署',state:'needs_attention',decision:{kind:'conflict',label:'上传应用包'}}],
+      {workflow_run_id:'run-42',workflow_name:'应用部署',state:'needs_attention',decision:{kind:'conflict',label:'上传应用包',step_id:'upload'}}],
     counts:{attention:2},sessions:[],operations:[]};
   if(path.endsWith('/tasks/old-pending'))return {...older,steps:[]};
   return {};
@@ -202,7 +202,7 @@ function response(path) {
   assert(events.some(e=>e.type==='rmg:navigate'&&e.detail==='tasks'));
   assert(textTree(workflow).includes('等待选择如何处理同名文件'));
   workflow.children.find(item=>item.textContent==='查看工作流运行').handlers.click();
-  assert(events.some(e=>e.type==='rmg:select-workflow-run'&&e.detail.id==='run-42'));
+  assert(events.some(e=>e.type==='rmg:select-workflow-run'&&e.detail.id==='run-42'&&e.detail.stepId==='upload'));
   assert(events.some(e=>e.type==='rmg:overview'&&e.detail.tasks[0].id==='recent'));
   assert(requests.every(r=>r.options.method==='GET'));
 })().catch(e=>{console.error(e);process.exitCode=1});

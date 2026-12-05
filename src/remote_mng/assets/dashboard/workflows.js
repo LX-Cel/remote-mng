@@ -847,9 +847,9 @@
       if(focus)[...list.querySelectorAll("[data-wf-history-run]")].find(row=>row.dataset.wfHistoryRun===focus)?.focus({preventScroll:true});
     }catch(error){if(live(token)&&read===historyRead)failure(error);}
   }
-  function viewRun(rid,rec,loaded=null) {
+  function viewRun(rid,rec,loaded=null,stepId=null) {
     const list=space.querySelector("#wf-history");
-    const token=open("run");current=rec;runId=rid;runStepId=null;
+    const token=open("run");current=rec;runId=rid;runStepId=stepId;
     if(rec)selectFlowId(rec.workflow_deleted ? null : rec.id);
     present(rec,[],list?"history":"steps","读取运行记录");
     if(list){space.append(list);refreshHistory(token);}
@@ -1065,7 +1065,7 @@
       finally{runWrites.delete(run.id);trigger.disabled=false;trigger.removeAttribute("aria-busy");}
     }
     const spec=new Map((run.definition?.steps||[]).map(step=>[step.id,step]));
-    const attention=run.steps.find(step=>step.state==="waiting" || step.diagnostic);
+    const attention=run.steps.find(step=>step.state==="waiting")||run.steps.find(step=>step.diagnostic);
     const selected=run.steps.find(step=>step.id===runStepId)||attention||
       run.steps.find(step=>step.id===runInspector.stepId)||run.steps[0];
     const rowFocused=list.contains(document.activeElement)?document.activeElement.dataset.wfSelectStep:null;
@@ -1347,8 +1347,8 @@
     else if(["setup","locations"].includes(screen)&&!current&&setupId)setup(setupId,screen==="locations");
   });
   document.addEventListener("rmg:select-workflow-run",async event=>{
-    const id=event.detail?.id, origin=generation;
-    if (active && id && await allowSelection() && live(origin)) viewRun(id,null);
+    const id=event.detail?.id, stepId=event.detail?.stepId, origin=generation;
+    if (active && id && await allowSelection() && live(origin)) viewRun(id,null,null,stepId);
   });
   async function refreshSaved() {
     if(!active||!dashboard.hasToken())return;

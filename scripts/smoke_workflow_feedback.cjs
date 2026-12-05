@@ -112,6 +112,25 @@ async function main() {
   assert.equal(pending.state,"waiting");
   assert.deepEqual(await counts(), [["compiler", "build-ctp"]]);
 
+  stage = "从待处理事项定位原运行里的同名文件步骤";
+  const statusPath = "**/ui/api/workflows/status";
+  await page.route(statusPath, async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    // The earlier step could become a candidate between reading the list and opening the run.
+    if (data.result?.id === original.id) data.result.steps[0].state = "waiting";
+    await route.fulfill({response, json:data});
+  });
+  try {
+    await page.locator("#workspace-pending-toggle").click();
+    const pendingCard = page.locator("#attention .pending-row").filter({hasText:"双机恢复"});
+    await pendingCard.getByRole("button", {name:"查看工作流运行"}).click();
+    await conflict.waitFor();
+    assert.equal(await stepButton("send").getAttribute("aria-pressed"), "true");
+  } finally {
+    await page.unroute(statusPath);
+  }
+
   stage = "重开原记录，覆盖一次，丢回执后查回原运行";
   await openFlow(deploy.id);
   await tab("运行记录").click();
