@@ -32,8 +32,24 @@ class Element {
     };
   }
   get options() { return this.children.filter(child=>child.tagName==='option'); }
-  append(...items) { this.children.push(...items); }
-  replaceChildren(...items) { this.children=items; this.textContent=''; }
+  append(...items) {
+    for (const child of items) {
+      child.remove();
+      this.children.push(child);
+      child.parentNode=this;
+    }
+  }
+  replaceChildren(...items) {
+    for (const child of this.children) child.parentNode=null;
+    this.children=[];
+    this.textContent='';
+    this.append(...items);
+  }
+  remove() {
+    if (!this.parentNode) return;
+    this.parentNode.children=this.parentNode.children.filter(child=>child!==this);
+    this.parentNode=null;
+  }
   addEventListener(event,handler) { (this.handlers[event] ||= []).push(handler); }
   setAttribute(key,value) { this[key]=value; }
   getAttribute(key) { return this[key]; }
