@@ -788,20 +788,20 @@ async function main() {
   await assertDevicePackages(ssh, telnet, suffix);
   completed.push("device package group export, credential filtering, local-only preview, rename, repeat detection and 320px review");
 
-  stage = "operation CRUD";
+  stage = "legacy shortcut command compatibility";
   await navigate("operations");
   check(await page.locator("#page-heading").textContent() === "工作流", "The workflow page title changed");
   check(await page.locator("#single-command-panel").isHidden(), "Shortcut commands opened by default");
-  await page.locator("#toggle-shortcut-commands").click();
-  await page.locator("#add-template").click();
-  await page.locator("#template-name").fill(operation);
-  await page.locator('[data-work-for="template-kind"]').getByRole("button", {name: "短命令"}).click();
-  await page.locator("#template-description").fill("Browser smoke configuration only");
-  await page.locator("#template-command").fill("printf 'not executed by usability smoke\\n'");
-  await page.locator("#template-form details > summary").click();
-  await page.locator("#template-timeout").fill("12");
+  check(await page.locator("#toggle-shortcut-commands").isHidden(), "Empty shortcut list is still offered");
+  state = await api("admin");
+  const legacyTemplate = {kind:"exec", description:"Browser smoke configuration only",
+    command:"printf 'not executed by usability smoke\\n'", timeout:12};
   templates.push(operation);
-  await page.locator('#template-form button[type="submit"]').click();
+  await api("admin/template.create", "POST", {name:operation, config:legacyTemplate,
+    expected_revision:state.revision, dry_run:false});
+  await page.locator("#refresh-workspace").click();
+  await page.getByRole("button", {name:"旧快捷命令", exact:true}).click();
+  check(await page.locator("#add-template").count() === 0, "A second command creation path is still offered");
   await templateCard(operation).waitFor({state: "visible"});
   check(await page.locator("#change-dialog").isHidden(), "Saving local command text opened an unnecessary confirmation");
   await templateCard(operation).getByRole("button", {name: "编辑命令", exact: true}).click();
@@ -817,7 +817,8 @@ async function main() {
   await templateCard(operation).waitFor({state: "detached"});
   await page.locator("#toggle-shortcut-commands").click();
   await page.locator("#single-command-panel").waitFor({state: "hidden"});
-  completed.push("workflow entry and optional shortcut command CRUD");
+  check(await page.locator("#toggle-shortcut-commands").isHidden(), "The last deleted shortcut still leaves the shortcut entry visible");
+  completed.push("workflow entry and existing shortcut editing, deletion and timeout compatibility");
 
   stage = "mobile layouts";
   await page.setViewportSize({width: 390, height: 844});

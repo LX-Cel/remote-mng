@@ -640,7 +640,7 @@ const attention=targets.map(target=>{const check=target.inspection.checks[0];ret
 attention.push({target:'known',task_id:'task-one',state:'needs_attention',message:known.message});
 context.location={hash:'#token=fixture',pathname:'/ui/',search:''};
 context.history={replaceState(){}};context.sessionStorage={setItem(){},getItem(){return 'fixture';}};
-context.fetch=async path=>({ok:true,json:async()=>({ok:true,result:path.endsWith('/overview')?{server:{version:'test'},targets,attention,tasks:[],sessions:[],operations:[]}:path.endsWith('/admin')?configState:{installation:{},history:[]}})});
+context.fetch=async path=>({ok:true,json:async()=>({ok:true,result:path.endsWith('/overview?scope=workspace')?{server:{version:'test'},targets,attention,tasks:[],sessions:[],operations:[]}:path.endsWith('/admin')?configState:{installation:{},history:[]}})});
 function visibleText(node){return node.tagName==='details'&&!node.open?'':node.textContent+node.children.map(visibleText).join('');}
 (async()=>{
  vm.runInNewContext(fs.readFileSync(APP_PATH,'utf8'),context);await flush();
@@ -1858,7 +1858,7 @@ customApi=(path,method,params)=>path==='admin/template.run'?
 (async()=>{load();await flush();await document.emit('rmg:navigate','operations');await flush();
  const panel=$('single-command-panel'),toggle=$('toggle-shortcut-commands');panel.hidden=true;
  assert.equal($('page-heading').textContent,'工作流');await toggle.click();assert.equal(panel.hidden,false);
- assert.equal(toggle.getAttribute('aria-expanded'),'true');assert.equal(document.activeElement,$('add-template'));
+ assert.equal(toggle.getAttribute('aria-expanded'),'true');assert.equal(document.activeElement,$('shortcut-commands-heading'));
  await findText($('template-list'),'button','预览并运行').click();
  await $('change-apply').click();
  const writes=calls.filter(call=>call.path==='admin/template.run'&&!call.params.dry_run);
@@ -1867,6 +1867,34 @@ customApi=(path,method,params)=>path==='admin/template.run'?
  assert(textTree($('template-feedback')).includes('已向 sim-ssh 提交“inspect”'));
  await findText($('template-feedback'),'button','查看任务').click();
  assert.equal($('page-heading').textContent,'执行记录');assert.deepEqual(selectedTasks,['original-task']);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_legacy_shortcuts_appear_when_restored_and_edit_preserves_run_settings():
+    run_node(r"""
+(async()=>{
+ const panel=$('single-command-panel'),toggle=$('toggle-shortcut-commands');
+ panel.hidden=true;
+ configState.targets=[{name:'sim-ssh',config:{protocol:'ssh',host:'fixture.test'}}];
+ load();await flush();await document.emit('rmg:navigate','operations');await flush();
+ assert.equal(toggle.hidden,true);
+ configState.operation_templates=[{name:'inspect',config:{kind:'exec',command:'pwd',cwd:'/lab',timeout:19}}];
+ customApi=(path)=>path==='admin/template.patch'?{revision:'rev-2'}:undefined;
+ await dashboard.refreshAdmin();
+ assert.equal(toggle.hidden,false);await toggle.click();
+ await findText($('template-list'),'button','编辑命令').click();
+ assert.equal($('template-name').disabled,true);
+ assert.equal($('template-cwd').value,'/lab');assert.equal($('template-timeout').value,'19');
+ $('template-command').value='pwd; hostname';await $('template-command').fire('input');
+ await $('template-form').fire('submit',{submitter:document.createElement('button')});
+ assert.deepEqual(calls.filter(call=>call.path.startsWith('admin/template.')).map(call=>[call.path,call.params]),[
+   ['admin/template.patch',{name:'inspect',expected_revision:'rev-1',dry_run:false,
+     patch:{kind:'exec',command:'pwd; hostname',description:'',cwd:'/lab',timeout:19}}]
+ ]);
+ assert.equal($('template-form').hidden,true);assert.equal(document.activeElement,$('shortcut-commands-heading'));
+ configState.operation_templates=[];await dashboard.refreshAdmin();await toggle.click();
+ assert.equal(panel.hidden,true);assert.equal(toggle.hidden,true);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -2382,3 +2410,64 @@ def test_inflight_device_operation_is_not_presented_as_a_historical_task():
  assert(findText($('change-summary'),'button','重新检查删除条件'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
+
+
+def test_workflow_records_open_in_unified_history_and_restore_page_on_return():
+    activity_path = json.dumps(str(SCRIPT.with_name("device-activities.js")))
+    run_node(r"""
+(async()=>{
+  Element.prototype.after=function(){};
+  Element.prototype.add=function(option){this.append(option);};
+  context.Option=function(label,value){const option=new Element('option');option.textContent=label;option.value=value;return option;};
+  context.getComputedStyle=()=>({overflowY:'auto'});
+  context.window.scrollY=0;
+  $('device-activities').hidden=true;
+  let current={view:'sessions',pane:''};
+  async function navigate(view,{pane=''}={}){
+    await document.emit('rmg:before-view-change',current);
+    current={view,pane};
+    await document.emit('rmg:view-changed',current);
+    return true;
+  }
+  const searchRequests=[];
+  dashboard.api=async path=>{
+    const query=new URLSearchParams(path.split('?')[1]);searchRequests.push(query);
+    const items=query.get('kind')!=='workflow'?[]:query.get('offset')==='25'
+      ?[{id:'old-local-run',kind:'workflow',label:'本地编译',state:'failed',workflow_deleted:true,
+          workflow_issue:{step_number:2,state:'failed'},targets:[]}]
+      :[{id:'remote-run',kind:'workflow',label:'部署',state:'waiting',
+          workflow_conflict:{step_number:1,step_id:'upload'}}];
+    return {items,total:50,next_offset:query.get('offset')==='25'?null:25};
+  };
+  vm.runInNewContext(fs.readFileSync(ACTIVITY_SCRIPT_PATH,'utf8'),context);
+  context.window.rmgDeviceActivities({dashboard,node:(tag,text,cls)=>Object.assign(new Element(tag),{textContent:text||'',className:cls||''}),
+    button:(label,handler)=>{const control=new Element('button');control.textContent=label;control.addEventListener('click',handler);return control;},
+    targets:()=>[{name:'lab',target_generation:'lab-identity'}],selectedTarget:()=>null,navigate,timestamp:()=>'时间'});
+  await navigate('tasks',{pane:'activity'});await flush();
+  $('activity-kind').value='workflow';
+  $('activity-target').value=JSON.stringify(['lab','lab-identity']);
+  $('activity-query').value='旧筛选';
+  await navigate('operations');
+  await document.emit('rmg:open-activity-records',{kind:'workflow'});await flush();
+  assert.deepEqual(current,{view:'tasks',pane:'activity'});
+  assert.equal(searchRequests.at(-1).get('kind'),'workflow');
+  assert.equal(searchRequests.at(-1).get('offset'),'0');
+  assert.equal(searchRequests.at(-1).has('target'),false);
+  assert.equal(searchRequests.at(-1).has('query'),false);
+  const selected=[];
+  document.addEventListener('rmg:select-workflow-run',e=>selected.push(JSON.parse(JSON.stringify(e.detail))));
+  await findText($('activity-list'),'button','处理同名文件').click();
+  assert.deepEqual(selected[0],{id:'remote-run',fromRecords:true,stepId:'upload'});
+  await navigate('tasks',{pane:'activity'});await flush();
+  $('activity-query').value='本地编译';
+  await $('activity-next').click();await flush();
+  assert(textTree($('activity-list')).includes('工作流已删除'));
+  assert(textTree($('activity-list')).includes('第 2 步'));
+  await findText($('activity-list'),'button','查看运行').click();
+  assert.equal(selected[1].id,'old-local-run');
+  await navigate('tasks',{pane:'activity'});await flush();
+  assert.equal(searchRequests.at(-1).get('offset'),'25');
+  assert.equal(searchRequests.at(-1).get('query'),'本地编译');
+  assert.equal(searchRequests.at(-1).get('kind'),'workflow');
+})().catch(error=>{console.error(error);process.exitCode=1});
+""".replace("ACTIVITY_SCRIPT_PATH", activity_path))

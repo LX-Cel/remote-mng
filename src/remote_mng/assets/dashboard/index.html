@@ -610,12 +610,11 @@
           </div>
           <div data-page="operations" class="workflow-workbench" hidden>
             <div class="workflow-workbench-toolbar">
-              <button id="toggle-shortcut-commands" class="quiet" type="button" aria-expanded="false" aria-controls="single-command-panel">快捷命令</button>
+              <button id="toggle-shortcut-commands" class="quiet" type="button" aria-expanded="false" aria-controls="single-command-panel" hidden>旧快捷命令</button>
             </div>
             <section id="single-command-panel" class="panel glass-surface" aria-labelledby="shortcut-commands-heading" hidden>
               <div class="panel-heading">
-                <h2 id="shortcut-commands-heading">快捷命令</h2>
-                <button id="add-template" class="quiet" type="button">新建命令</button>
+                <h2 id="shortcut-commands-heading" tabindex="-1">旧快捷命令</h2>
               </div>
               <div id="template-feedback" class="work-inline-state workflow-shortcut-feedback" role="status" hidden></div>
               <div id="template-list" class="target-grid">

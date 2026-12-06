@@ -83,7 +83,7 @@ const context={document,location,URL,URLSearchParams,Date,Map,Set,queueMicrotask
   fetch:async (url,options)=>{
     calls.push({url,options});
     let result;
-    if(url==='/ui/api/overview')result=overview;
+    if(url==='/ui/api/overview?scope=workspace')result=overview;
     else if(url==='/ui/api/update')result={installation:{kind:'standalone'},history:[]};
     else if(url==='/ui/api/admin')result={revision:'r1',targets:[],profiles:[],operation_templates:[],credentials:[],settings:{},paths:{},diagnostics:{checks:[]}};
     else if(url.startsWith('/ui/api/sessions?'))result={active:overview.sessions,history:[],matched_active:overview.sessions.length,matched_history:0,offset:0,limit:25,next_offset:null};

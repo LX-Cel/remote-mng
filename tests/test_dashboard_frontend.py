@@ -70,7 +70,7 @@ def run_node(script):
 def test_page_confirmation_waits_for_choice_esc_cancels_and_blocks_duplicate_actions():
     run_node(r"""
 context.window={};context.confirm=null;
-function response(path) {return path.endsWith('/overview')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:{installation:{},history:[]};}
+function response(path) {return path.endsWith('/overview?scope=workspace')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:{installation:{},history:[]};}
 (async()=>{
   run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id);
   let changes=0,returned=false;const origin={isConnected:true,focus(){returned=true;}};document.activeElement=origin;
@@ -95,7 +95,7 @@ def test_lock_cancels_pending_page_confirmation():
 let pagehide;
 context.window={addEventListener(name, fn) { if (name==='pagehide') pagehide=fn; }};
 context.confirm=null;location.reload=()=>{};
-function response(path) {return path.endsWith('/overview')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:{installation:{},history:[]};}
+function response(path) {return path.endsWith('/overview?scope=workspace')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:{installation:{},history:[]};}
 (async()=>{
  run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id);
  const pending=context.window.rmgDashboard.confirm('修改当前状态');
@@ -111,15 +111,17 @@ function response(path) {return path.endsWith('/overview')?{server:{},targets:[]
 def test_task_confirmation_cannot_cancel_a_different_selected_task():
     run_node(r"""
 context.confirm=null;
+context.window={};const listeners={};document.addEventListener=(name,callback)=>{listeners[name]=callback;};
 const tasks=[{id:'first',title:'First',state:'running'},{id:'second',title:'Second',state:'running'}];
 function response(path) {
- if(path.endsWith('/overview'))return {server:{},targets:[],tasks,sessions:[],operations:[]};
+ if(path.endsWith('/overview?scope=workspace'))return {server:{},targets:[],attention:[]};
  if(path.endsWith('/update'))return {installation:{},history:[]};
+ if(path.includes('/tasks?'))return {items:tasks,total:2,offset:0,limit:50};
  if(path.includes('/tasks/'))return {...tasks.find(task=>path.endsWith(task.id)),steps:[]};
  throw Error('Unexpected '+path);
 }
 (async()=>{
- run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id);
+ run(SCRIPT_PATH);enterPage('tasks',listeners);await flush();const $=id=>document.getElementById(id);
  await $('tasks').children[0].handlers.click();await flush();
  const pending=$('cancel-task').handlers.click();await flush();
  await $('tasks').children[1].handlers.click();await flush();$('action-confirm').handlers.click();await pending;
@@ -132,13 +134,14 @@ function response(path) {
 
 def test_task_filters_keep_selected_detail_and_never_submit_remote_operations():
     run_node(r"""
+context.window={};const listeners={};document.addEventListener=(name,callback)=>{listeners[name]=callback;};
 const tasks = [
   {id:'live-01',title:'部署服务',target:'lab-ssh',state:'running'},
   {id:'unknown-02',title:'检查日志',target:'lab-telnet',state:'unknown'},
   {id:'done-03',title:'版本检查',target:'lab-ssh',state:'succeeded'}
 ];
 function response(path) {
-  if(path.endsWith('/overview'))return {server:{},targets:[],tasks,sessions:[],operations:[]};
+  if(path.endsWith('/overview?scope=workspace'))return {server:{},targets:[],attention:[]};
   if(path.endsWith('/update'))return {installation:{},history:[]};
   if(path.includes('/tasks/'))return {...tasks.find(t=>path.endsWith(t.id)),steps:[]};
   if(path.includes('/tasks?')){
@@ -149,7 +152,7 @@ function response(path) {
   throw Error('Unexpected route '+path);
 }
 (async()=>{
-  run(SCRIPT_PATH);await flush();
+  run(SCRIPT_PATH);enterPage('tasks',listeners);await flush();
   const $=id=>document.getElementById(id);
   assert.equal($('tasks').children.length,3);
   await $('tasks').children[0].handlers.click();await flush();
@@ -181,10 +184,10 @@ context.CustomEvent=class {constructor(type,{detail}={}){this.type=type;this.det
 document.dispatchEvent=event=>events.push(event);
 const older={id:'old-pending',title:'较早待核实的任务',target:'lab',state:'needs_attention'};
 function response(path) {
-  if(path.endsWith('/overview'))return {server:{},targets:[],tasks:[{id:'recent',title:'最新归档',state:'succeeded'}],
+  if(path.endsWith('/overview?scope=workspace'))return {server:{},targets:[],
     attention:[{task_id:older.id,target:older.target,state:older.state,message:older.title},
       {workflow_run_id:'run-42',workflow_name:'应用部署',state:'needs_attention',decision:{kind:'conflict',label:'上传应用包',step_id:'upload'}}],
-    counts:{attention:2},sessions:[],operations:[]};
+    counts:{attention:2}};
   if(path.endsWith('/tasks/old-pending'))return {...older,steps:[]};
   return {};
 }
@@ -203,7 +206,7 @@ function response(path) {
   assert(textTree(workflow).includes('等待选择如何处理同名文件'));
   workflow.children.find(item=>item.textContent==='查看工作流运行').handlers.click();
   assert(events.some(e=>e.type==='rmg:select-workflow-run'&&e.detail.id==='run-42'&&e.detail.stepId==='upload'));
-  assert(events.some(e=>e.type==='rmg:overview'&&e.detail.tasks[0].id==='recent'));
+  assert(events.some(e=>e.type==='rmg:overview'&&e.detail.counts.attention===2));
   assert(requests.every(r=>r.options.method==='GET'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
@@ -213,7 +216,7 @@ def test_overview_refresh_keeps_previous_data_during_failure_and_clears_only_con
     run_node(r"""
 let unavailable=false;
 function response(path) {
-  if(path.endsWith('/overview')){
+  if(path.endsWith('/overview?scope=workspace')){
     if(unavailable)throw Error('连接暂时不可用');
     return {server:{},targets:[{name:'lab',host:'127.0.0.1'}],tasks:[],sessions:[],operations:[],attention:[{target:'lab',state:'needs_attention',message:'验证待确认'}]};
   }
@@ -242,7 +245,7 @@ function response(path) {
 def test_network_failure_explains_manager_recovery_and_preserves_old_records():
     run_node(r"""
 function response(path) {
-  return path.endsWith('/overview') ? {server:{},targets:[{name:'lab',host:'127.0.0.1'}],tasks:[],sessions:[],operations:[],attention:[{target:'lab',state:'needs_attention'}]} : {installation:{},history:[]};
+  return path.endsWith('/overview?scope=workspace') ? {server:{},targets:[{name:'lab',host:'127.0.0.1'}],tasks:[],sessions:[],operations:[],attention:[{target:'lab',state:'needs_attention'}]} : {installation:{},history:[]};
 }
 (async()=>{
   run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id);
@@ -286,7 +289,7 @@ def test_first_connection_failure_does_not_claim_existing_records():
     run_node(r"""
 let unavailable=true;
 function response(path) {
-  if(path.endsWith('/overview')) {if(unavailable)throw Error('管理器未响应');return {server:{},targets:[],tasks:[],sessions:[],operations:[]};}
+  if(path.endsWith('/overview?scope=workspace')) {if(unavailable)throw Error('管理器未响应');return {server:{},targets:[],tasks:[],sessions:[],operations:[]};}
   return {installation:{},history:[]};
 }
 (async()=>{
@@ -315,7 +318,7 @@ Element.prototype.focus=function(){focused=this;};
 const tasks=[{id:'one',title:'第一条任务',state:'running'},{id:'two',title:'第二条任务',state:'running'}];
 function response(path){
   if(path.includes('/tasks?'))return {items:tasks,total:tasks.length,offset:0,limit:50,next_offset:null};
-  if(path.endsWith('/overview'))return {server:{},targets:[],tasks,sessions:[],operations:[]};
+  if(path.endsWith('/overview?scope=workspace'))return {server:{},targets:[],tasks,sessions:[],operations:[]};
   if(path.endsWith('/update'))return {installation:{},history:[]};
   if(path.endsWith('/two')&&failSecond)throw Error('任务记录暂时不可用');
   return {...tasks.find(task=>path.endsWith(task.id)),updated_at:revision,steps:[{id:'step-a',state:'running',parameters:{command:'echo ready'},result:{revision}}]};
@@ -349,7 +352,7 @@ document.addEventListener=(type,handler)=>{listeners[type]=handler;};
 document.querySelector=selector=>selector==='.shell'?{classList:{toggle(name,value){value?shellClasses.add(name):shellClasses.delete(name);}}}:selector.startsWith('.workspace-nav')?{focus(){focused='active-navigation';}}:null;
 document.querySelectorAll=()=>[];
 for(const id of ['navigation-toggle','device-search','task-search','page-heading'])document.getElementById(id).focus=()=>{focused=id;};
-function response(path) {return path.endsWith('/overview')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:{installation:{},history:[]};}
+function response(path) {return path.endsWith('/overview?scope=workspace')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:{installation:{},history:[]};}
 (async()=>{
   run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id);
   $('navigation-toggle').handlers.click();
@@ -373,7 +376,7 @@ def test_update_card_checks_only_on_click_and_starts_pinned_plan():
 const state = {installation: {kind: 'uv_tool', current_version: '0.3.0', previous_version: '0.2.0', origin: {url: 'credential-bearing-value'}}, components: {cli: {version: '0.3.0'}, daemon: {version: '0.3.0'}, skill: {version: '0.3.0'}}, history: []};
 const plan = {id: 'plan-checked', state: 'ready', current_version: '0.3.0', target_version: '0.4.0', release: {notes: '<script>malicious()</script>'}};
 function response(path, options) {
-  if (path.endsWith('/overview')) return {server: {version: '0.3.0'}, targets: [], tasks: [], sessions: [], operations: []};
+  if (path.endsWith('/overview?scope=workspace')) return {server: {version: '0.3.0'}, targets: [], tasks: [], sessions: [], operations: []};
   if (path === '/ui/api/update') return state;
   if (path === '/ui/api/update/check') return plan;
   if (path === '/ui/api/update/start' || path === '/ui/api/update/rollback') return {id: 'update-1', state: 'queued', monitor_url: 'http://127.0.0.1:4567/update/#token=monitor-access'};
@@ -438,7 +441,7 @@ def test_offline_install_shows_local_package_guidance_and_never_submits_network_
 const state = {delivery: 'offline', channel: 'preview', installation: {kind: 'standalone', current_version: '0.6.0', previous_version: '0.5.0'},
   latest_plan: {id: 'old-online-plan', state: 'ready', current_version: '0.5.0', target_version: '0.6.0'}, history: []};
 function response(path) {
-  if (path.endsWith('/overview')) return {server: {}, targets: [], tasks: [], sessions: [], operations: []};
+  if (path.endsWith('/overview?scope=workspace')) return {server: {}, targets: [], tasks: [], sessions: [], operations: []};
   if (path === '/ui/api/update') return state;
   if (path === '/ui/api/update/rollback') return {id: 'offline-rollback', state: 'rolled_back'};
   throw Error('Unexpected request ' + path);
@@ -469,7 +472,7 @@ def test_offline_check_result_changes_the_guidance_without_showing_a_version_tra
     run_node(r"""
 const state = {installation: {kind: 'standalone', current_version: '0.6.0'}, history: []};
 function response(path) {
-  if (path.endsWith('/overview')) return {server: {}, targets: [], tasks: [], sessions: [], operations: []};
+  if (path.endsWith('/overview?scope=workspace')) return {server: {}, targets: [], tasks: [], sessions: [], operations: []};
   if (path === '/ui/api/update') return state;
   if (path === '/ui/api/update/check') return {state: 'blocked', delivery: 'offline', blockers: [{code: 'offline_update_required'}]};
   throw Error('Unexpected request ' + path);
@@ -493,7 +496,7 @@ def test_delayed_monitor_is_accepted_and_followed_using_the_existing_update_id()
 const plan = {id: 'checked-plan', state: 'ready', current_version: '0.3.0', target_version: '0.4.0'};
 const state = {installation: {kind: 'standalone', current_version: '0.3.0'}, latest_plan: plan, history: []};
 function response(path) {
-  if (path.endsWith('/overview')) return {server: {}, targets: [], tasks: [], sessions: [], operations: []};
+  if (path.endsWith('/overview?scope=workspace')) return {server: {}, targets: [], tasks: [], sessions: [], operations: []};
   if (path === '/ui/api/update') return state;
   if (path.endsWith('/start')) return {id: 'accepted-update', state: 'queued', plan};
   throw Error('Unexpected request ' + path);
@@ -540,7 +543,7 @@ def test_dashboard_recovery_requires_confirmation_and_only_submits_recorded_id()
 const id = 'a'.repeat(32);
 const state = {installation: {kind: 'standalone'}, pending_recovery: {id, state: 'interrupted'}, history: [{id, state: 'interrupted', can_recover: true, plan: {current_version: '0.3.0', target_version: '0.4.0'}, last_state: 'activating'}]};
 function response(path) {
-  if (path.endsWith('/overview')) return {server: {}, targets: [], tasks: [], sessions: [], operations: []};
+  if (path.endsWith('/overview?scope=workspace')) return {server: {}, targets: [], tasks: [], sessions: [], operations: []};
   if (path === '/ui/api/update') return state;
   if (path === '/ui/api/update/recover') return {id, state: 'recovering'};
   throw Error('Unexpected request ' + path);
@@ -592,7 +595,7 @@ function response() { return record; }
 def test_navigation_clears_only_page_success_notices_and_preserves_errors():
     run_node(r"""
 context.window={};const listeners={};document.addEventListener=(name,callback)=>{listeners[name]=callback;};
-function response(path){return path.endsWith('/overview')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:{installation:{},history:[]};}
+function response(path){return path.endsWith('/overview?scope=workspace')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:{installation:{},history:[]};}
 (async()=>{run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id),notice=context.window.rmgDashboard.notice;
  enterPage('devices',listeners);notice('已保存设备 lab。','success');
  enterPage('devices',listeners);assert.equal($('notice').hidden,false);
@@ -607,14 +610,14 @@ function response(path){return path.endsWith('/overview')?{server:{},targets:[],
 
 def test_hidden_page_skips_polls_but_global_pending_refreshes_on_visible_views():
     run_node(r"""
-function response(path){return path.endsWith('/overview')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:{installation:{},history:[]};}
+function response(path){return path.endsWith('/overview?scope=workspace')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:{installation:{},history:[]};}
 (async()=>{
  run(SCRIPT_PATH);await flush();const count=requests.length;document.hidden=true;
  await intervals[0]();await flush();assert.equal(requests.length,count);
  document.hidden=false;enterPage('operations');await intervals[0]();await flush();
- assert.deepEqual(requests.slice(count).map(r=>r.path),['/ui/api/overview']);
+ assert.deepEqual(requests.slice(count).map(r=>r.path),['/ui/api/overview?scope=workspace']);
  enterPage('settings');await flush();requests.length=0;await intervals[0]();await flush();
- assert.deepEqual(requests.map(r=>r.path),['/ui/api/overview','/ui/api/update']);
+ assert.deepEqual(requests.map(r=>r.path),['/ui/api/overview?scope=workspace','/ui/api/update']);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
@@ -622,7 +625,7 @@ function response(path){return path.endsWith('/overview')?{server:{},targets:[],
 def test_update_blockers_explain_known_activity_without_hiding_unknown_causes():
     run_node(r"""
 const state={installation:{},history:[],blockers:[{code:'active_sessions',count:2,ids:['s1','s2']},{code:'active_operations',count:1},{code:'interactive_tests',count:3},{code:'future_blocker',message:'Unmapped vendor evidence X-17'}]};
-function response(path){return path.endsWith('/overview')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:state;}
+function response(path){return path.endsWith('/overview?scope=workspace')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:state;}
 (async()=>{run(SCRIPT_PATH);enterPage('settings');await flush();const text=textTree(document.getElementById('update-plan'));
  assert(text.includes('2 个终端会话'));assert(text.includes('等待完成后再更新'));assert(text.includes('3 个测试'));
  assert(!text.includes('active_sessions'));assert(!text.includes('active_operations'));assert(text.includes('Unmapped vendor evidence X-17'));
@@ -630,21 +633,24 @@ function response(path){return path.endsWith('/overview')?{server:{},targets:[],
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
 
-def test_activity_snapshot_is_still_published_and_task_identifiers_remain_folded():
+def test_workspace_snapshot_skips_activity_and_task_identifiers_remain_folded():
     run_node(r"""
 function visibleText(node){return node.tagName==='details'&&!node.open?'':node.textContent+node.children.map(visibleText).join('');}
+context.window={};const listeners={};document.addEventListener=(name,callback)=>{listeners[name]=callback;};
 let snapshot;
 context.CustomEvent=class{constructor(type,{detail}={}){this.type=type;this.detail=detail;}};
 document.dispatchEvent=event=>{if(event.type==='rmg:overview')snapshot=event.detail;};
 const task={id:'t1',title:'Test',state:'completed',source:'developer_console',steps:[{id:'step1',label:'Input',state:'completed',source:'developer_console'}]};
 function response(path){
- if(path.endsWith('/overview'))return {server:{},targets:[],tasks:[task],sessions:[],operations:[{id:'op1',target:'lab',kind:'session_step',state:'completed',shell:{state:'unconfirmed'}}]};
+ if(path.endsWith('/overview?scope=workspace'))return {server:{},targets:[{name:'lab'}],attention:[],counts:{attention:0}};
+ if(path.includes('/tasks?'))return {items:[task],total:1,offset:0,limit:50};
  if(path.endsWith('/update'))return {installation:{},history:[]};return task;
 }
 (async()=>{run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id);
- assert.equal(snapshot.operations[0].kind,'session_step');
- assert.equal(snapshot.operations[0].shell.state,'unconfirmed');
- assert(!nodes.has('operations'));
+ assert.equal(snapshot.targets[0].name,'lab');
+ assert(!nodes.has('operations') && !('operations' in snapshot));
+ assert(!requests.some(call=>call.path.includes('/tasks?')));
+ enterPage('tasks',listeners);await flush();
  await $('tasks').children[0].handlers.click();assert(visibleText($('task-detail')).includes('提交来源 · 控制台'));
  assert(!visibleText($('task-detail')).includes('developer_console'));assert(textTree($('task-detail')).includes('developer_console'));
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -660,7 +666,7 @@ const tasks=[{id:'task-A',title:'A',state:'completed'},{id:'task-B',title:'B',st
 let holdA=false,finishA;
 context.fetch=async(path,options)=>{
  requests.push({path,options});let result;
- if(path.endsWith('/overview'))result={server:{},targets:[],tasks,sessions:[],operations:[]};
+ if(path.endsWith('/overview?scope=workspace'))result={server:{},targets:[],tasks,sessions:[],operations:[]};
  else if(path.endsWith('/update'))result={installation:{},history:[]};
  else if(path.startsWith('/ui/api/logs?')){
   const query=new URL('http://localhost'+path).searchParams;
@@ -691,7 +697,7 @@ def test_late_task_selection_cannot_move_focus_after_leaving_and_returning_to_ta
 context.window={};const listeners={};document.addEventListener=(name,callback)=>{listeners[name]=callback;};
 let finish;
 context.fetch=async(path)=>({ok:true,status:200,json:async()=>({ok:true,result:
- path.endsWith('/overview')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:
+ path.endsWith('/overview?scope=workspace')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:
  path.endsWith('/update')?{installation:{},history:[]}:
  path.includes('/tasks?')?{items:[],total:0,limit:25}:await new Promise(resolve=>{finish=resolve;})})});
 (async()=>{run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id);

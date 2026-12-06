@@ -431,6 +431,33 @@ async function main() {
   assert.equal(writerRequests, 0, "Opening any original workflow terminal must never claim or resize its PTY");
   stage = "工作流终端内容宽度与重绘";
   assert.deepEqual(layoutIssues, [], "Workflow terminal rendering");
+
+  stage = "新建并运行一条设备命令";
+  await page.locator('[data-view="operations"]').click();
+  await button("新建工作流").click();
+  await button("单步命令").click();
+  await button("设备命令").click();
+  await panel.getByLabel("工作流名称").fill("单步启动验证");
+  assert.equal(await panel.locator("[data-wf-row]").count(), 1);
+  await panel.getByLabel("命令",{exact:true}).fill("load-ctp");
+  if (process.env.RMG_WORKFLOW_SCREENSHOTS) {
+    await panel.screenshot({path:path.join(process.env.RMG_WORKFLOW_SCREENSHOTS,"single-command.png")});
+  }
+  const beforeSingle = await counts();
+  await button("保存工作流").click();
+  await button("核对并运行").click();
+  const single = (await call("list")).workflows.find(item => item.name === "单步启动验证");
+  const {definition} = await call("get", {id:single.id});
+  assert.deepEqual(definition.steps.map(s => [s.kind,s.action]), [["remote","load-ctp"]]);
+  await panel.getByRole("group",{name:"目标设备"}).locator('input[value="receiver"]').click();
+  await button("核对本次运行").click();
+  await button("确认并运行").waitFor();
+  assert.deepEqual(await counts(), beforeSingle, "Creating, binding and previewing a command must not dispatch it");
+  await button("确认并运行").click();
+  await runStatus("已完成").waitFor();
+  const singleRun = await latest(single.id);
+  assert.equal(singleRun.state,"succeeded");
+  assert.deepEqual(await counts(), [...beforeSingle, ["receiver","load-ctp"]]);
   assert.deepEqual(errors, []);
   console.log("Workflow terminal geometry: " + JSON.stringify({nativeCanvas, redraw}));
   console.log("Workflow failure, logs, original receipts, rerun, device command counts and linked terminals verified.");

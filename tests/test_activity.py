@@ -120,6 +120,44 @@ async def test_workflow_and_test_rows_use_the_original_run_and_bound_device_role
     assert manager.activity_page(query="打包上传")["total"] == 1
 
 
+async def test_unified_workflow_history_includes_local_deleted_runs_and_keeps_details_private(manager):
+    local = {"id": "local", "workflow_id": "deleted", "request_id": "local-request", "state": "failed",
+             "name": "本地编译", "created_at": 2, "updated_at": 3, "bindings": {"work": "/private/build"},
+             "target_bindings": {},
+             "steps": [{"state": "failed", "label": "本地编译",
+                        "diagnostic": {"location": "/private/build", "reason": "private failure detail"}}]}
+    remote = {"id": "remote", "workflow_id": "active", "request_id": "remote-request", "state": "waiting",
+              "name": "部署", "created_at": 1, "updated_at": 2, "bindings": {"dev": "lab"},
+              "target_bindings": {"dev": {"target_generation": "lab-identity"}},
+              "steps": [{"id": "upload", "state": "waiting", "label": "传包",
+                         "conflict": {"destination_location": "lab", "destination_path": "/private/deploy"}}]}
+    with manager.store.db as db:
+        for run in (local, remote):
+            db.execute("INSERT INTO workflow_runs VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                       (run["id"], run["workflow_id"], run["request_id"], 1, run["name"], run["state"], "",
+                        run["created_at"], run["updated_at"], json.dumps(run), "{}"))
+
+    first = manager.activity_page(kind="workflow", limit=1)
+    assert first["total"] == 2 and first["next_offset"] == 1
+    item = first["items"][0]
+    assert item["id"] == local["id"] and item["workflow_deleted"] is True
+    assert item["targets"] == []
+    assert item["workflow_issue"] == {"step_number": 1, "state": "failed"}
+    assert "private" not in json.dumps(first)
+    assert manager.activity_page(kind="workflow", query="本地编译")["total"] == 1
+
+    second = manager.activity_page(kind="workflow", limit=1, offset=first["next_offset"])
+    assert second["items"][0]["id"] == remote["id"]
+    assert second["items"][0]["workflow_conflict"] == {"step_id": "upload", "step_number": 1}
+    assert "private" not in json.dumps(second)
+    assert [row["id"] for row in manager.activity_page(kind="workflow", target="lab")["items"]] == [remote["id"]]
+
+    # The per-workflow list continues to provide its existing diagnostic and
+    # conflict details to the callers that explicitly opened that workflow.
+    assert manager.workflows.runner.list("deleted")["runs"][0]["issue"]["location"] == "/private/build"
+    assert manager.workflows.runner.list("active")["runs"][0]["conflict"]["destination_path"] == "/private/deploy"
+
+
 async def test_history_job_logs_check_device_identity_on_every_read(manager, monkeypatch):
     from unittest.mock import AsyncMock
 

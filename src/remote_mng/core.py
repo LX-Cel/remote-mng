@@ -671,15 +671,18 @@ class Manager:
         return [{**self._session_view(record), "cursor": self.store.size(record["id"])}
                 for record in self.store.list("session")]
 
+    def expire_session_leases(self):
+        for session in self.sessions.values():
+            if session.expire_control():
+                self._record_control(session, "expired")
+
     def session_page(self, query="", offset=0, limit=25):
         if not isinstance(query, str) or len(query) > 200:
             raise RemoteError("invalid_params", "Session search must contain at most 200 characters")
         if (isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 2**53 - 1
                 or isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100):
             raise RemoteError("invalid_params", "Use a non-negative session offset and a limit between 1 and 100")
-        for session in self.sessions.values():
-            if session.expire_control():
-                self._record_control(session, "expired")
+        self.expire_session_leases()
         page = self.store.session_page(self.sessions, query=query.strip(), offset=offset, limit=limit)
         for key in ("active", "history"):
             page[key] = [self._session_view(record) for record in page[key]]

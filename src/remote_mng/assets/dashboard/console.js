@@ -3049,11 +3049,21 @@
   });
 
   const toggleShortcuts = $("toggle-shortcut-commands");
-  toggleShortcuts.addEventListener("click", () => {
-    const panel = $("single-command-panel");
-    panel.hidden = !panel.hidden;
-    toggleShortcuts.setAttribute("aria-expanded", String(!panel.hidden));
-    if (!panel.hidden) $("add-template").focus();
+  const shortcutPanel = $("single-command-panel");
+  toggleShortcuts.addEventListener("click", async () => {
+    if (shortcutPanel.hidden) {
+      shortcutPanel.hidden = false;
+      toggleShortcuts.setAttribute("aria-expanded", "true");
+      $("shortcut-commands-heading").focus({preventScroll: true});
+      return;
+    }
+    if (!await discardDraft("快捷命令")) return;
+    templateEditEpoch += 1;
+    $("template-form").hidden = true;
+    shortcutPanel.hidden = true;
+    toggleShortcuts.setAttribute("aria-expanded", "false");
+    toggleShortcuts.hidden = !admin?.operation_templates?.length;
+    (toggleShortcuts.hidden ? $("page-heading") : toggleShortcuts).focus({preventScroll: true});
   });
   function showShortcutReceipt(name, target, result) {
     const taskId = result.task?.id || result.task_id || result.id;
@@ -3067,6 +3077,7 @@
   }
   function renderTemplates() {
     const list = $("template-list"), targets = (admin.targets || []).map((item) => item.name);
+    toggleShortcuts.hidden = !admin.operation_templates?.length && shortcutPanel.hidden;
     const signature = stringify([admin.operation_templates, targets]);
     if (signature === renderedTemplates) return;
     renderedTemplates = signature;
@@ -3074,7 +3085,7 @@
     list.replaceChildren();
     const names = new Set((admin.operation_templates || []).map((item) => item.name));
     for (const name of templateTargets.keys()) if (!names.has(name)) templateTargets.delete(name);
-    if (!admin.operation_templates?.length) list.append(node("p", "暂无快捷命令", "empty"));
+    if (!admin.operation_templates?.length) list.append(node("p", "没有旧快捷命令", "empty"));
     for (const item of admin.operation_templates || []) {
       const card = node("article", null, "target-card");
       card.append(node("h3", item.name), node("p", item.config.description || (item.config.kind === "job" ? "持久作业" : "短命令"), "small"), node("pre", item.config.command));
@@ -3114,22 +3125,21 @@
       if (focusedTarget === item.name && currentView === "operations") (target.hidden ? run : target).focus({preventScroll: true});
     }
   }
-  async function editTemplate(item = null) {
+  async function editTemplate(item) {
     interactionGeneration += 1;
     if (!await discardDraft("快捷命令")) return;
     templateEditEpoch += 1;
-    editingTemplate = item?.name || null; templateRevision = admin?.revision;
-    const config = item?.config || {};
-    $("template-name").value = item?.name || ""; $("template-name").disabled = Boolean(item);
-    $("template-kind").value = config.kind || "job";
+    editingTemplate = item.name; templateRevision = admin?.revision;
+    const config = item.config;
+    $("template-name").value = item.name; $("template-name").disabled = true;
+    $("template-kind").value = config.kind;
     globalThis.window?.rmgWorkViews?.sync("template-kind");
     const isJob = $("template-kind").value === "job";
     $("template-timeout").disabled = isJob; $("template-timeout-field").hidden = isJob;
     for (const key of ["description", "command", "cwd", "timeout"]) $("template-" + key).value = config[key] ?? "";
     $("template-form").hidden = false; message("template-error"); message("template-feedback"); $("template-form").scrollIntoView({block: "nearest"});
-    rememberDraft("快捷命令"); $(editingTemplate ? "template-command" : "template-name").focus();
+    rememberDraft("快捷命令"); $("template-command").focus();
   }
-  $("add-template").addEventListener("click", () => editTemplate());
   $("template-kind").addEventListener("change", () => {
     const isJob = $("template-kind").value === "job";
     $("template-timeout").disabled = isJob; $("template-timeout-field").hidden = isJob;
@@ -3137,10 +3147,12 @@
   $("close-template").addEventListener("click", async () => {
     if (!await discardDraft("快捷命令")) return;
     templateEditEpoch += 1; $("template-form").hidden = true;
-    $("add-template").focus({preventScroll: true});
+    $("shortcut-commands-heading").focus({preventScroll: true});
   });
   $("template-form").addEventListener("submit", async (event) => {
     event.preventDefault(); const submit = event.submitter; if (submit.disabled) return;
+    const name = editingTemplate;
+    if (!name) return;
     const epoch = templateEditEpoch, draft = drafts.get("快捷命令"), submitted = draftValue(draft);
     submit.disabled = true; submit.setAttribute("aria-busy", "true");
     message("template-error", "正在保存命令…");
@@ -3148,9 +3160,9 @@
       const config = {kind: $("template-kind").value, command: $("template-command").value, description: $("template-description").value};
       if ($("template-cwd").value) config.cwd = $("template-cwd").value;
       if (config.kind === "exec" && $("template-timeout").value !== "") config.timeout = Number($("template-timeout").value);
-      const params = {name: $("template-name").value.trim(), expected_revision: templateRevision, dry_run: false};
-      if (editingTemplate) params.patch = {...config, cwd: config.cwd ?? null, timeout: config.timeout ?? null}; else params.config = config;
-      const saved = await adminCall(editingTemplate ? "template.patch" : "template.create", params);
+      const params = {name, expected_revision: templateRevision, dry_run: false,
+        patch: {...config, cwd: config.cwd ?? null, timeout: config.timeout ?? null}};
+      const saved = await adminCall("template.patch", params);
       if (!dashboard.hasToken()) return;
       if (epoch === templateEditEpoch) {
         templateRevision = saved.revision;
@@ -3158,9 +3170,7 @@
         message("template-error");
         if (draftValue(draft) === submitted) {
           rememberDraft("快捷命令"); $("template-form").hidden = true;
-          if (currentView === "operations") $("add-template").focus({preventScroll: true});
-        } else if ($("template-name").value.trim() === params.name) {
-          editingTemplate = params.name; $("template-name").disabled = true;
+          if (currentView === "operations") $("shortcut-commands-heading").focus({preventScroll: true});
         }
       }
       message("template-feedback", `已保存“${params.name}”`);

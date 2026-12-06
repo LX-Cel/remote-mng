@@ -48,7 +48,7 @@
   let libraryRead = 0, librarySignature = "", libraryQuery = "", searchTimer;
   let selectedFlowId = null, selectedStepId = null, runStepId = null, runInspector = null;
   let runStepReveal = null;
-  let historyFilter = null;
+  let historyFilter = null, runFromRecords = false;
   let libraryReady = false;
   const runWrites = new Set(), deletionWrites = new Set();
   try {
@@ -91,7 +91,7 @@
     const restoreFocus = space.contains(document.activeElement);
     if (stopLog) {stopLog();stopLog=null;}
     setupId = null; refreshLocations = null;
-    screen = name; draft = null; runId = null; displayedRun = null; runSignature = ""; historySignature = "";
+    screen = name; draft = null; runId = null; runFromRecords = false; displayedRun = null; runSignature = ""; historySignature = "";
     const token = ++generation;
     message(); space.replaceChildren(); deletionIssue.replaceChildren();
     runInspector = null; runStepReveal = null;
@@ -158,6 +158,9 @@
     const buttons = el("div",null,"actions wf-workhead-actions");
     if(shortcutToggle)buttons.append(shortcutToggle);
     buttons.append(button("新建工作流",newFlow,rec ? "quiet" : "primary"),...actions);
+    if (runFromRecords) buttons.prepend(button("返回执行记录",()=>document.dispatchEvent(new CustomEvent(
+      "rmg:navigate",{detail:{view:"tasks",pane:"activity"}}
+    )),"quiet"));
     const focusedTab=tabs.contains(document.activeElement)?document.activeElement.dataset.wfTab:null;
     workhead.replaceChildren(copy,buttons);
     tabs.hidden = !rec?.id;
@@ -190,18 +193,39 @@
     if(!await allowSelection() || !active || !dashboard.hasToken())return;
     open("new");
     present(current,[],"steps","新建工作流");
-    const options=el("div",null,"wf-create-options");
-    for (const [label,description,go] of [
+    creationOptions("新建工作流", [
+      ["单步命令","保存一条可重复执行的设备命令",chooseSingleCommand],
       ["手动创建","从空白步骤开始",()=>showEditor(null,ui.blank())],
       ["让 Agent 创建","复制工作流目标到 Agent 对话",()=>agentHandoff()],
       ["导入工作流","从 JSON 或 ZIP 创建副本",beginImport],
-    ]) {
-      const choice=button(label,go);
-      choice.append(el("small",description,"muted"));
+    ], "取消", returnToSteps);
+  }
+  function creationOptions(title, choices, backLabel, goBack) {
+    const options=el("div",null,"wf-create-options");
+    for (const [index,[label,description,go]] of choices.entries()) {
+      const choice=button(label,go), detail=el("small",description,"muted");
+      detail.id="wf-create-option-detail-"+index;
+      choice.append(detail);
       choice.setAttribute("aria-label",label);
+      choice.setAttribute("aria-describedby",detail.id);
       options.append(choice);
     }
-    space.append(heading("新建工作流",button("取消",returnToSteps)),options);
+    space.append(heading(title,button(backLabel,goBack)),options);
+    options.firstElementChild.focus();
+  }
+  function chooseSingleCommand() {
+    open("new");
+    creationOptions("单步命令", [
+      ["设备命令","执行后返回退出码和输出",()=>startSingleCommand("remote")],
+      ["后台作业","由 Helper 托管，断线后可查询",()=>startSingleCommand("job")],
+    ], "返回创建方式", chooseCreation);
+  }
+  function startSingleCommand(kind) {
+    const definition=ui.blank();
+    definition.roles.push({key:"device",kind:"device",label:"目标设备"});
+    definition.steps.push({id:"step_1",kind,role:"device",label:kind==="job"?"后台作业":"运行命令",
+      needs:[],when:"success",action:""});
+    return showEditor(null,definition);
   }
   function retry(token, fn, error) {
     if (live(token)) {failure(error);space.append(button("重新读取",fn));}
@@ -395,7 +419,11 @@
       }
       host.append(list);
       paginate(host,offset,result.total,library);
-      host.append(button("全部运行记录",async()=>{if(await allowSelection())history(null);},"quiet wf-all-runs"));
+      host.append(button("全部运行记录",async()=>{
+        const token=generation;
+        if(await allowSelection()&&live(token))
+          document.dispatchEvent(new CustomEvent("rmg:open-activity-records",{detail:{kind:"workflow"}}));
+      },"quiet wf-all-runs"));
       markSelection();
       if (focus) [...list.querySelectorAll("[data-wf-use]")].find(control => control.dataset.wfUse === focus)?.focus({preventScroll: true});
       if (!libraryReady) {
@@ -544,7 +572,7 @@
       } else if (screen==="run" && runId) await refreshRun(generation);
       else if (screen==="history") await refreshHistory(generation);
       if (active) {
-        message(`已删除「${name}」。可在全部运行记录中查看历史与日志。`);
+        message(`已删除「${name}」。可在执行记录中查看历史与日志。`);
         if (fromWorkbench && document.activeElement===document.body) workhead.querySelector("h2")?.focus({preventScroll:true});
       }
     } catch (error) {
@@ -813,15 +841,15 @@
     const token=open("history");
     historyFilter=rec;
     current=rec;
-    selectFlowId(rec && !rec.workflow_deleted ? rec.id : null);
-    present(rec,[],"history","全部运行记录");
+    selectFlowId(rec.workflow_deleted ? null : rec.id);
+    present(rec,[],"history");
     const list=el("div",null,"wf-library wf-history-list");
     list.id="wf-history";space.append(list);await refreshHistory(token);
   }
   async function refreshHistory(token) {
     const read=++historyRead;
     try{
-      const result=await api("runs",{...(historyFilter?{id:historyFilter.id}:{}),offset:historyOffset,limit:pageSize});
+      const result=await api("runs",{id:historyFilter.id,offset:historyOffset,limit:pageSize});
       const list=space.querySelector("#wf-history");
       if(!live(token)||!list||read!==historyRead)return;
       const signature=JSON.stringify([result.total,result.runs,runId]);
@@ -853,9 +881,9 @@
       if(focus)[...list.querySelectorAll("[data-wf-history-run]")].find(row=>row.dataset.wfHistoryRun===focus)?.focus({preventScroll:true});
     }catch(error){if(live(token)&&read===historyRead)failure(error);}
   }
-  function viewRun(rid,rec,loaded=null,stepId=null) {
-    const list=space.querySelector("#wf-history");
-    const token=open("run");current=rec;runId=rid;runStepId=stepId;
+  function viewRun(rid,rec,loaded=null,stepId=null,fromRecords=false) {
+    const list=rec ? space.querySelector("#wf-history") : null;
+    const token=open("run");current=rec;runId=rid;runStepId=stepId;runFromRecords=fromRecords;
     if (stepId) runStepReveal = {stepId, visit, focus: document.activeElement};
     if(rec)selectFlowId(rec.workflow_deleted ? null : rec.id);
     present(rec,[],list?"history":"steps","读取运行记录");
@@ -1360,7 +1388,8 @@
   });
   document.addEventListener("rmg:select-workflow-run",async event=>{
     const id=event.detail?.id, stepId=event.detail?.stepId, origin=generation, openedVisit=visit;
-    if (active && id && await allowSelection() && live(origin) && visit===openedVisit) viewRun(id,null,null,stepId);
+    if (active && id && await allowSelection() && live(origin) && visit===openedVisit)
+      viewRun(id,null,null,stepId,event.detail.fromRecords === true);
   });
   async function refreshSaved() {
     if(!active||!dashboard.hasToken())return;

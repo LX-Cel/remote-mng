@@ -13,7 +13,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
   const sourceKinds = {agent: "Agent", console: "控制台", cli: "本机终端", unknown: "来源未知"};
   const targetValue = item => JSON.stringify([item.name, item.target_generation]);
   let pickerSignature = "", origin = opener, offset = 0, page = null, rendered = "", request = null, debounce = null;
-  let view = "sessions", pane = "", host = "devices", recordFilters = null;
+  let view = "sessions", pane = "", host = "devices", recordFilters = null, recordsDestination = null;
   const taskOpener = $("task-activities");
   const sessionOpener = $("session-activities");
   const closeButton = $("close-device-activities");
@@ -56,6 +56,14 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     const state = item.kind === "job" && item.status_group === "attention" && !item.observed_at && ["running", "pending"].includes(item.state)
       ? "远端状态待确认" : states[item.state] || item.state || groups[item.status_group];
     info.append(node("p", [state, sourceName, time].join(" · ")));
+    if (item.kind === "workflow") {
+      if (item.workflow_deleted) info.append(node("p", "工作流已删除", "small"));
+      const step = item.workflow_conflict || item.workflow_issue;
+      if (step) {
+        const status = item.workflow_conflict ? "等待选择是否覆盖" : states[step.state];
+        info.append(node("p", ["第 " + step.step_number + " 步", status].filter(Boolean).join(" · "), "small"));
+      }
+    }
     const detail = node("details");
     detail.append(node("summary", "记录编号"));
     for (const [label, value] of [["操作", item.id], ["请求", item.request_id], ["来源", source.id],
@@ -86,12 +94,14 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
       trigger.setAttribute("aria-haspopup", "dialog");
       row.append(trigger);
     }
-    if (item.kind === "test" || item.kind === "workflow") row.append(button("查看运行", async () => {
-      const test = item.kind === "test";
-      if (test) {
+    if (item.kind === "test" || item.kind === "workflow") row.append(button(item.workflow_conflict ? "处理同名文件" : "查看运行", async () => {
+      if (item.kind === "test") {
         document.dispatchEvent(new CustomEvent("rmg:open-testing", {detail: {tab: "run", id: item.id}}));
-      } else if (await navigate("operations")) {
-        document.dispatchEvent(new CustomEvent("rmg:select-workflow-run", {detail: {id: item.id}}));
+      } else {
+        const fromRecords = view === "tasks" && pane === "activity";
+        if (await navigate("operations")) document.dispatchEvent(new CustomEvent("rmg:select-workflow-run", {
+          detail: {id: item.id, fromRecords, stepId: item.workflow_conflict?.step_id},
+        }));
       }
     }));
     return row;
@@ -187,9 +197,10 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
   function reload(delay = 0) {
     cancelRead();
     page = null; rendered = ""; list.replaceChildren();
-    const transfers = $("activity-kind").value === "transfer";
-    fileCache.hidden = !transfers;
-    $("activity-query").placeholder = transfers ? "文件名、远端路径或编号" : "设备名、操作或请求编号";
+    const kind = $("activity-kind").value;
+    fileCache.hidden = kind !== "transfer";
+    $("activity-query").placeholder = kind === "transfer" ? "文件名、远端路径或编号"
+      : kind === "workflow" ? "工作流名称、设备名或编号" : "设备名、操作或请求编号";
     $("activity-error").hidden = true; $("activity-pager").hidden = true;
     $("activity-count").textContent = "正在查找操作…";
     if (delay) debounce = setTimeout(() => { debounce = null; refresh(); }, delay);
@@ -240,6 +251,13 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     recordFilters = {values: Object.fromEntries(filterKeys.map(key => [key, $("activity-" + key).value])),
       offset, scroll: {workspace: stage?.scrollTop || 0, page: window.scrollY}};
   });
+  document.addEventListener("rmg:open-activity-records", async ({detail}) => {
+    if (!Object.hasOwn(names, detail?.kind)) return;
+    const destination = {kind: detail.kind};
+    recordsDestination = destination;
+    try { await navigate("tasks", {pane: "activity"}); }
+    finally { if (recordsDestination === destination) recordsDestination = null; }
+  });
   document.addEventListener("rmg:view-changed", event => {
     const detail = event.detail;
     const wasRecords = view === "tasks" && pane === "activity";
@@ -259,8 +277,12 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     }
     if (archive) archive.hidden = view !== "tasks" || Boolean(pane);
     if (pending) pending.hidden = view !== "tasks" || pane !== "pending";
-    if (isRecords && (!wasRecords || panel.hidden)) open(null, "", taskOpener, "", {restore: recordFilters, focus: false});
-    else if (view === host) refresh();
+    if (isRecords && (recordsDestination || !wasRecords || panel.hidden)) {
+      const kind = recordsDestination?.kind;
+      const restore = kind ? null : recordFilters;
+      recordsDestination = null;
+      open(null, kind || "", taskOpener, "", {restore, focus: false});
+    } else if (view === host) refresh();
     else cancelRead();
   });
   document.addEventListener("rmg:overview", () => {

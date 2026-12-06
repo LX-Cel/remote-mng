@@ -81,7 +81,7 @@
 }
 
 .workflow-workbench-toolbar { display: none; }
-.workflow-workbench-toolbar:has(> button) { display: flex; justify-content: flex-end; margin-bottom: 11px; }
+.workflow-workbench-toolbar:has(> button:not([hidden])) { display: flex; justify-content: flex-end; margin-bottom: 11px; }
 #toggle-shortcut-commands { flex: none; }
 #toggle-shortcut-commands[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent-dim); color: var(--blue); }
 #single-command-panel .workflow-shortcut-feedback:not([hidden]) {
@@ -257,7 +257,7 @@ button.wf-step-row {
 .wf-run-inspector pre.wf-run-output { margin-block: 0 9px; border-radius: 0 0 7px 7px; }
 .wf-bind-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
 .wf-bind-layout > * { min-width: 0; }
-.wf-create-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.wf-create-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr)); gap: 8px; }
 .wf-create-options button { display: grid; justify-content: start; gap: 3px; padding: 10px 12px; text-align: start; white-space: normal; }
 .wf-create-options small { font-weight: 400; }
 @media (max-width: 1020px) {

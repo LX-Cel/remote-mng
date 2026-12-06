@@ -35,8 +35,8 @@ async function main() {
       if (hold) capture(route);
       else return route.continue();
     });
-    await page.route("**/ui/api/overview", () => {});
-    const stalledOverview = page.waitForRequest("**/ui/api/overview");
+    await page.route(/\/ui\/api\/overview\?scope=workspace$/, () => {});
+    const stalledOverview = page.waitForRequest(/\/ui\/api\/overview\?scope=workspace$/);
     await page.locator("#refresh-sessions").click();
     const original = await firstRoute;
     const zero = await original.fetch();

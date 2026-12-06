@@ -253,7 +253,7 @@ async function main() {
       ? route.continue() : route.abort());
     // One fixture row includes a real open terminal and a zero count. Model an
     // unobserved remote-job count independently; zero must not replace unknown.
-    await page.route("**/ui/api/overview", async route => {
+    await page.route(/\/ui\/api\/overview\?scope=workspace$/, async route => {
       const response = await route.fetch();
       const payload = await response.json();
       const device = payload.result.targets.find(item => item.name === "sessions-loopback");

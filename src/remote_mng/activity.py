@@ -161,6 +161,11 @@ def activity_page(manager, *, target="", target_generation="", source="", state=
                           and (not target_generation or d["target_generation"] == target_generation))
             item.update(device)
         items.append(item)
+    workflows = [item for item in items if item["kind"] == "workflow"]
+    if workflows:
+        summaries = manager.workflows.runner.activity_summaries([item["id"] for item in workflows])
+        for item in workflows:
+            item.update(summaries.get(item["id"], {}))
     total = rows[0][0]
     return {"items": items, "total": total, "offset": offset, "limit": limit,
             "next_offset": offset + limit if offset + limit < total else None}

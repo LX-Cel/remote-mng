@@ -487,7 +487,7 @@
       $("refresh-task").hidden = true;
       $("cancel-task").hidden = true;
     }
-    if (snapshot) renderTasks(snapshot.tasks);
+    renderTasks();
     await refreshTask();
     const visible = navigationState();
     if (selectedTask !== id || visible.view !== page || visible.revision !== revision || !token) return false;
@@ -541,11 +541,10 @@
     return request.promise;
   }
 
-  function renderTasks(preview = []) {
+  function renderTasks() {
+    if (!taskSearchPage) return;
     const {query, state} = taskFilters();
-    if (!taskSearchPage && (navigationState().view === "tasks" || taskSearchRequest)) return;
-    const matches = taskSearchPage?.items || preview;
-    const offset = taskSearchPage?.offset || 0, total = taskSearchPage?.total ?? matches.length;
+    const {items: matches, offset, total} = taskSearchPage;
     if (!changed("tasks", [matches, selectedTask, query, state, offset, total])) return;
     const container = $("tasks");
     const focus = container.contains?.(document.activeElement) ? document.activeElement?.dataset?.workFocusKey : null;
@@ -777,7 +776,7 @@
   async function readOverview() {
     let received = false;
     try {
-      snapshot = await readState("overview");
+      snapshot = await readState("overview?scope=workspace");
       received = true;
       visibleText($("connection-state"), "管理器已连接");
       $("connection-dot").className = "dot online";
@@ -786,7 +785,6 @@
       if (connectionError && $("notice").textContent === connectionError) notice();
       connectionError = "";
       renderAttention(snapshot.attention || []);
-      renderTasks(snapshot.tasks);
       if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview", {detail: snapshot}));
       const {view, pane} = navigationState();
       if (view === "tasks" && !pane) {
@@ -825,7 +823,7 @@
     if (!taskId) {
       selectedTask = displayedTaskId = null; taskRequest += 1;
       $("task-workspace")?.setAttribute("data-work-output-only", "");
-      if (snapshot) renderTasks(snapshot.tasks);
+      renderTasks();
     }
     globalThis.window?.rmgWorkViews?.showScreen("task-workspace", "detail");
     const {kind, id} = reference;

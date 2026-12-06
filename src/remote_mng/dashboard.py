@@ -127,6 +127,10 @@ def install_dashboard(app, manager, ui_token, status_provider):
         return public_console_result({"home": str(manager.config.home), "system": system, "argv": command_prefix(), "guide": str(guide)})
 
     async def overview(request):
+        scope = request.query.getall("scope", [])
+        if scope not in ([], ["workspace"]):
+            raise RemoteError("invalid_params", "Unsupported overview scope")
+        workspace = bool(scope)
         server = await resolve_value(status_provider())
         with manager.config.lock:
             config = manager.config.read()
@@ -141,43 +145,53 @@ def install_dashboard(app, manager, ui_token, status_provider):
             target["inspection"] = checks.get((target["name"], "target_inspection"))
             target["storage"] = checks.get((target["name"], "storage_health"))
             target["details_available"] = bool(target["inspection"] or target["storage"])
-        tasks = manager.taskbook.summaries(100, redactor=redact)
-        operations = manager.store.operation_records(limit=100)
-        sessions = manager.session_summaries(100)
-        counts = manager.store.activity_counts()
-        record_fields = ("id", "target", "kind", "state", "created_at", "updated_at", "state_label", "progress",
-                         "error", "shell", "controller", "control_state", "control_expires_at", "profile",
-                         "created_by", "controller_source", "disconnect", "reason", "finished_at", "last_activity_at")
         attention = []
         for target in visible_targets:
             view = (target.get("monitor") or {}).get("summary", {})
             if view.get("needs_attention"):
                 attention.append({"target": target["name"], "state": "needs_attention", "device_summary": view,
                                   "observed_at": view.get("last_confirmed_at")})
-        groups = manager.taskbook.dashboard_groups(redactor=redact, include_pending=True)
+        if workspace:
+            manager.expire_session_leases()
+            pending, pending_count = manager.taskbook.dashboard_pending(redactor=redact)
+        else:
+            tasks = manager.taskbook.summaries(100, redactor=redact)
+            operations = manager.store.operation_records(limit=100)
+            sessions = manager.session_summaries(100)
+            counts = manager.store.activity_counts()
+            groups = manager.taskbook.dashboard_groups(redactor=redact, include_pending=True)
+            pending, pending_count = groups["pending"], groups["pending_count"]
         device_attention = len(attention)
         attention.extend({"task_id": item["id"], "target": item.get("target"), "state": item["state"],
                           "message": item.get("title", item["id"]), "observed_at": item.get("updated_at")}
-                         for item in groups["pending"])
+                         for item in pending)
         decisions, decision_count = manager.workflows.pending_decisions()
-        public = public_record({
+        value = {
             "attention": (decisions + attention)[:100],
             "server": {key: server[key] for key in ("running", "pid", "version", "started_at") if key in server},
             "targets": visible_targets,
-            "tasks": tasks,
-            "active_tasks": groups["active"],
-            "attention_tasks": groups["attention"],
-            "operations": [{key: record[key] for key in record_fields if key in record}
-                           for record in operations],
-            "sessions": [{key: record[key] for key in record_fields if key in record}
-                         for record in sessions],
-            "audit": manager.store.list("console_audit", limit=100),
-            "counts": {"tasks_returned": len(tasks), "active_tasks": groups["active_count"],
-                       "attention_tasks": groups["attention_count"],
-                       "attention": device_attention + groups["pending_count"] + decision_count, **counts},
-            "limits": {"tasks": 100, "operations": 100, "sessions": 100},
-            "truncated": {"operations": counts["operations_total"] > 100, "sessions": counts["sessions_total"] > 100},
-        })
+            "counts": {"attention": device_attention + pending_count + decision_count},
+        }
+        if not workspace:
+            record_fields = ("id", "target", "kind", "state", "created_at", "updated_at", "state_label", "progress",
+                             "error", "shell", "controller", "control_state", "control_expires_at", "profile",
+                             "created_by", "controller_source", "disconnect", "reason", "finished_at", "last_activity_at")
+            value["counts"].update({"tasks_returned": len(tasks), "active_tasks": groups["active_count"],
+                                    "attention_tasks": groups["attention_count"], **counts})
+            value.update({
+                "tasks": tasks,
+                "active_tasks": groups["active"],
+                "attention_tasks": groups["attention"],
+                "operations": [{key: record[key] for key in record_fields if key in record}
+                               for record in operations],
+                "sessions": [{key: record[key] for key in record_fields if key in record}
+                             for record in sessions],
+                "audit": manager.store.list("console_audit", limit=100),
+                "limits": {"tasks": 100, "operations": 100, "sessions": 100},
+                "truncated": {"operations": counts["operations_total"] > 100,
+                              "sessions": counts["sessions_total"] > 100},
+            })
+        public = public_record(value)
         for original, target in zip(visible_targets, public["targets"]):
             if original["inspection"] and "environment" in original["inspection"]:
                 target["inspection"] = public_target_report(original["inspection"])

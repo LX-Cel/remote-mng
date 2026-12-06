@@ -21,6 +21,24 @@ from .workflow_files import local_environment_path
 from .workflow_package import bound_workspace, read_project_script, script_workspace
 
 
+_RUN_HISTORY_DETAILS = """
+NOT EXISTS(SELECT 1 FROM workflow_library WHERE id=r.workflow_id), (
+SELECT json_object('state',json_extract(s.value,'$.state'),'label',json_extract(s.value,'$.label'),
+    'step_number',CAST(s.key AS INTEGER)+1,'location',json_extract(s.value,'$.diagnostic.location'),
+    'reason',COALESCE(json_extract(s.value,'$.diagnostic.reason'),json_extract(s.value,'$.error.message')))
+FROM json_each(r.record,'$.steps') s WHERE json_extract(s.value,'$.state') IN ('failed','unknown')
+ORDER BY CASE json_extract(s.value,'$.state') WHEN 'unknown' THEN 0 ELSE 1 END,CAST(s.key AS INTEGER)
+LIMIT 1),
+CASE WHEN r.state IN ('running','waiting') AND NOT coalesce(json_extract(r.record,'$.stop_requested'),0)
+THEN (SELECT json_object('step_id',json_extract(s.value,'$.id'),'step_number',CAST(s.key AS INTEGER)+1,
+      'label',json_extract(s.value,'$.label'),'destination_location',json_extract(s.value,'$.conflict.destination_location'),
+      'destination_path',json_extract(s.value,'$.conflict.destination_path'))
+      FROM json_each(r.record,'$.steps') s WHERE json_extract(s.value,'$.state')='waiting'
+      AND json_type(s.value,'$.conflict')='object' AND json_type(s.value,'$.conflict_resolution') IS NULL
+      ORDER BY CAST(s.key AS INTEGER) LIMIT 1) END
+"""
+
+
 def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
 
@@ -242,22 +260,8 @@ class WorkflowRunner:
         total = self.db.execute("SELECT count(*) FROM workflow_runs" + where, args).fetchone()[0]
         # Only the selected page is expanded. Full command output and raw histories
         # stay in the run record until callers open the individual run.
-        query = ("SELECT " + ",".join(fields) + """,
-                NOT EXISTS(SELECT 1 FROM workflow_library WHERE id=r.workflow_id), (
-                SELECT json_object('state',json_extract(s.value,'$.state'),'label',json_extract(s.value,'$.label'),
-                    'step_number',CAST(s.key AS INTEGER)+1,'location',json_extract(s.value,'$.diagnostic.location'),
-                    'reason',COALESCE(json_extract(s.value,'$.diagnostic.reason'),json_extract(s.value,'$.error.message')))
-                FROM json_each(r.record,'$.steps') s WHERE json_extract(s.value,'$.state') IN ('failed','unknown')
-                ORDER BY CASE json_extract(s.value,'$.state') WHEN 'unknown' THEN 0 ELSE 1 END,CAST(s.key AS INTEGER)
-                LIMIT 1),
-                CASE WHEN r.state IN ('running','waiting') AND NOT coalesce(json_extract(r.record,'$.stop_requested'),0)
-                THEN (SELECT json_object('step_id',json_extract(s.value,'$.id'),'step_number',CAST(s.key AS INTEGER)+1,
-                      'label',json_extract(s.value,'$.label'),'destination_location',json_extract(s.value,'$.conflict.destination_location'),
-                      'destination_path',json_extract(s.value,'$.conflict.destination_path'))
-                      FROM json_each(r.record,'$.steps') s WHERE json_extract(s.value,'$.state')='waiting'
-                      AND json_type(s.value,'$.conflict')='object' AND json_type(s.value,'$.conflict_resolution') IS NULL
-                      ORDER BY CAST(s.key AS INTEGER) LIMIT 1) END
-                FROM workflow_runs r""" + where + " ORDER BY created_at DESC,id LIMIT ? OFFSET ?")
+        query = ("SELECT " + ",".join(fields) + "," + _RUN_HISTORY_DETAILS
+                 + " FROM workflow_runs r" + where + " ORDER BY created_at DESC,id LIMIT ? OFFSET ?")
         rows = self.db.execute(query,
             (*args, limit, offset),
         )
@@ -282,6 +286,23 @@ class WorkflowRunner:
             "limit": limit,
             "offset": offset,
         }
+
+    def activity_summaries(self, run_ids):
+        rows = self.db.execute(
+            f"SELECT r.id,{_RUN_HISTORY_DETAILS} FROM workflow_runs r WHERE r.id IN (SELECT value FROM json_each(?))",
+            (_json(run_ids),),
+        )
+        summaries = {}
+        for run_id, deleted, raw_issue, raw_conflict in rows:
+            item = {"workflow_deleted": bool(deleted)}
+            if raw_issue:
+                issue = json.loads(raw_issue)
+                item["workflow_issue"] = {"step_number": issue["step_number"], "state": issue["state"]}
+            if raw_conflict:
+                conflict = json.loads(raw_conflict)
+                item["workflow_conflict"] = {"step_number": conflict["step_number"], "step_id": conflict["step_id"]}
+            summaries[run_id] = item
+        return summaries
 
     def pending_decisions(self):
         """Read one unresolved human decision per live workflow from the local journal."""

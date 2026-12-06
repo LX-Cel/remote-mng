@@ -127,6 +127,68 @@ async def test_overview_with_history_queries_only_this_page(tmp_path):
         await manager.close()
 
 
+async def test_workspace_overview_skips_legacy_queries_and_keeps_pending(tmp_path, monkeypatch):
+    manager = Manager(tmp_path)
+    token = "local-overview-fixture-token-" + "x" * 32
+    headers = {"Authorization": "Bearer " + token}
+    app = web.Application()
+    install_dashboard(app, manager, token, lambda: {"running": True, "version": "fixture"})
+    prepare_page(manager)
+    decisions = [{"workflow_run_id": "flow-1", "state": "needs_attention", "decision": {"step_id": "confirm"}}]
+    monkeypatch.setattr(manager.workflows, "pending_decisions", lambda: (decisions, 2))
+
+    def unexpected_query(*args, **kwargs):
+        raise AssertionError("Workspace polling should not fetch legacy history")
+
+    try:
+        async with TestClient(TestServer(app, host="127.0.0.1")) as client:
+            full = await client.get("/ui/api/overview", headers=headers)
+            assert full.status == 200, await full.text()
+            original = (await full.json())["result"]
+
+            for obj, attr in (
+                (manager.taskbook, "summaries"), (manager.taskbook, "dashboard_groups"),
+                (manager.store, "operation_records"), (manager, "session_summaries"),
+                (manager.store, "activity_counts"), (manager.store, "size"),
+            ):
+                monkeypatch.setattr(obj, attr, unexpected_query)
+            store_list = manager.store.list
+
+            def list_without_audit(kind, *args, **kwargs):
+                assert kind != "console_audit"
+                return store_list(kind, *args, **kwargs)
+
+            monkeypatch.setattr(manager.store, "list", list_without_audit)
+            manager.maintenance = True
+            path = "/ui/api/overview?scope=workspace"
+            assert (await client.get(path)).status == 401
+            assert (await client.get(path, headers={**headers, "Origin": "https://example.com"})).status == 403
+            assert (await client.get("/ui/api/overview?scope=unknown", headers=headers)).status == 400
+
+            session_id = "live-fixture"
+            manager.store.put({"id": session_id, "kind": "session", "state": "open", "controller": "developer:tab"})
+            session = Session(session_id, None, Redactor([]), {})
+            session.controller = "developer:tab"
+            session.control_expires_at = 1
+            manager.sessions[session_id] = session
+
+            response = await client.get(path, headers=headers)
+            assert response.status == 200, await response.text()
+            result = (await response.json())["result"]
+            assert result == {key: original[key] for key in ("server", "targets", "attention")} | {
+                "counts": {"attention": original["counts"]["attention"]},
+            }
+            assert result["targets"][0]["name"] == "lab"
+            assert result["attention"] == decisions + [original["attention"][1]]
+            assert result["attention"][1]["task_id"] == "task-104"
+            assert result["counts"] == {"attention": 3}
+            assert len(await response.read()) < len(await full.read()) / 2
+            assert manager.store.get(session_id)["control_state"] == "developer_hold"
+    finally:
+        manager.sessions.clear()
+        await manager.close()
+
+
 async def test_latest_checks_seek_by_current_binding_and_kind(tmp_path):
     manager = Manager(tmp_path)
     try:

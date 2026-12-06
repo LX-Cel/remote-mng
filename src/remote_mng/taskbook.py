@@ -263,6 +263,18 @@ class TaskBook:
             result[group].append(self._summary_row(raw, state, steps, redact))
         return result
 
+    def dashboard_pending(self, *, redactor):
+        """Read only the task rows needed by the workspace attention list."""
+        self._observe_pending(redactor)
+        rows = self.db.execute(_TASK_STATES + """
+            SELECT data,state,step_count,count(*) OVER () total FROM states
+            WHERE state='needs_attention' ORDER BY seq DESC LIMIT 100""")
+        pending = []
+        total = 0
+        for raw, state, steps, total in rows:
+            pending.append(self._summary_row(raw, state, steps, redactor))
+        return pending, total
+
     def page(self, query="", state="all", offset=0, limit=50):
         """Search the local journal before selecting a page, without polling devices."""
         groups = {"all": ("running", "needs_attention", "failed", "cancelled", "succeeded"),

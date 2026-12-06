@@ -637,12 +637,25 @@ async function main() {
   assert.equal(await selectedDelete.count(),0);
   assert.equal(await panel.locator("#wf-current-title").innerText(),"旧版编译");
   await button("全部运行记录").click();
-  await panel.locator("article").filter({hasText:blocked.id}).getByRole("button",{name:"查看",exact:true}).click();
+  await page.locator('[data-view="tasks"][aria-current="page"]').waitFor();
+  assert.equal(await page.locator("#activity-kind").inputValue(),"workflow");
+  await page.locator("#activity-query").fill(blocked.id);
+  const historicRow=page.locator('[data-activity-kind="workflow"][data-activity-id="'+blocked.id+'"]');
+  await historicRow.getByText("工作流已删除",{exact:true}).waitFor();
+  if (process.env.RMG_WORKFLOW_SCREENSHOTS) {
+    await page.locator("#device-activities").screenshot({path:path.join(process.env.RMG_WORKFLOW_SCREENSHOTS,"workflow-execution-records.png")});
+  }
+  await historicRow.getByRole("button",{name:"查看运行",exact:true}).click();
   await panel.getByText("工作流已删除 · 只读",{exact:true}).waitFor();
   assert.equal(await panel.locator("[data-wf-edit-step],[data-wf-retry],[data-wf-restart],[data-wf-tab=steps]").count(),0);
   await panel.locator('[data-wf-log="inspect"]').click();
   await panel.locator(".wf-log").getByText("archived-workflow-log",{exact:false}).waitFor();
   await capture("workflow-deleted-history");
+  await button("返回执行记录").click();
+  await historicRow.getByRole("button",{name:"查看运行",exact:true}).waitFor();
+  assert.equal(await page.locator("#activity-kind").inputValue(),"workflow");
+  assert.equal(await page.locator("#activity-query").inputValue(),blocked.id);
+  await historicRow.getByRole("button",{name:"查看运行",exact:true}).click();
   await button("运行记录").click();
   await panel.locator("article").filter({hasText:blocked.id}).getByText("工作流已删除",{exact:true}).waitFor();
   await page.unroute(deleteUrl);

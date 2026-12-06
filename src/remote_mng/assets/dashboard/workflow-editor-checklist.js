@@ -487,6 +487,10 @@
 
     form.addEventListener("submit", async event => {
       event.preventDefault(); if (busy) return;
+      if (!title.value.trim()) {
+        const message = "请填写工作流名称。";
+        handlers.error(message); ui.focusField(title,message); return;
+      }
       if (!doc.steps.length) { handlers.error("先选一个操作添加到清单。"); add.firstChild.focus(); return; }
       for (const [i, s] of doc.steps.entries()) {
         const required = s.kind === "transfer" ? ["source",s.from_role?"destination_dir":"destination"] : Object.hasOwn(s,"script") ? ["script"] :
