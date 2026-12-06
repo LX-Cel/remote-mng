@@ -24,12 +24,14 @@
     const height = document.documentElement.clientHeight;
     if (!anchor.width || anchor.bottom <= 0 || anchor.top >= height) return close();
     const box = bubble.getBoundingClientRect();
-    const top = anchor.bottom + box.height + 6 <= height ? anchor.bottom + 3 : anchor.top - box.height - 3;
+    const above = anchor.top - box.height - 3;
+    const fitsBelow = anchor.bottom + box.height + 6 <= height;
+    const top = (button.closest(".detail-view-dialog") && above >= 6) || !fitsBelow ? above : anchor.bottom + 3;
     bubble.style.left = Math.max(6, Math.min(anchor.left, width - box.width - 6)) + "px";
     bubble.style.top = Math.max(4, top) + "px";
   }
 
-  for (const marker of document.querySelectorAll(".info-tip[data-help]")) {
+  for (const marker of document.querySelectorAll?.(".info-tip[data-help]") || []) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "help-trigger";
@@ -92,5 +94,131 @@
   }, true);
   document.addEventListener("rmg:view-changed", close);
   document.addEventListener("scroll", position, true);
-  window.addEventListener("resize", position);
+  window.addEventListener?.("resize", position);
+})();
+
+(() => {
+  "use strict";
+  const views = new WeakMap(), opened = new Set();
+  let sequence = 0;
+  const observer = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => {
+    for (const root of opened) if (!root.isConnected || root.closest("[hidden]")) setOpen(root, false);
+  });
+
+  function element(tag, className, label) {
+    const result = document.createElement(tag);
+    result.className = className;
+    if (label) result.textContent = label;
+    return result;
+  }
+
+  function notify(root, name) {
+    if (typeof CustomEvent !== "undefined") root.dispatchEvent?.(new CustomEvent(name));
+  }
+
+  function disconnected(root, state) {
+    if (!opened.delete(root)) return;
+    if (!opened.size) observer?.disconnect();
+    notify(root, "rmg:detail-close");
+    if (state.origin?.isConnected && !state.origin.disabled &&
+      (document.activeElement === document.body || state.panel.contains?.(document.activeElement))) {
+      state.origin.focus({preventScroll: true});
+    }
+  }
+
+  function setup(root) {
+    if (views.has(root)) return views.get(root);
+    const label = root.dataset.detailView || "详情";
+    const children = Array.from(root.children);
+    const trigger = element("button", "quiet detail-view-trigger", label);
+    const panel = element("dialog", "detail-view-dialog");
+    const header = element("header", "dialog-heading detail-view-heading");
+    const title = element("h2", "", root.dataset.detailHeading || label);
+    const back = element("button", "quiet detail-view-back", "返回");
+    const content = element("div", "detail-view-content");
+    const id = "detail-view-" + ++sequence;
+    panel.id = id;
+    title.id = id + "-title";
+    title.tabIndex = -1;
+    panel.setAttribute("aria-labelledby", title.id);
+    trigger.type = back.type = "button";
+    if (root.dataset.detailTriggerId) trigger.id = root.dataset.detailTriggerId;
+    trigger.setAttribute("aria-haspopup", "dialog");
+    trigger.setAttribute("aria-controls", id);
+    header.append(title, back);
+    content.append(...children);
+    panel.append(header, content);
+    root.replaceChildren(trigger, panel);
+    const state = {trigger, panel, title, content};
+    views.set(root, state);
+    if (!Object.hasOwn(root.dataset, "detailManual")) {
+      trigger.addEventListener("click", () => setOpen(root, true, {trigger}));
+    }
+    back.addEventListener("click", () => setOpen(root, false));
+    panel.addEventListener("cancel", event => { event.preventDefault(); setOpen(root, false); });
+    panel.addEventListener("close", () => { if (!panel.open) disconnected(root, state); });
+    return state;
+  }
+
+  function setOpen(root, value, {trigger} = {}) {
+    if (!root || (!value && !views.has(root))) return false;
+    const state = setup(root);
+    if (!value) {
+      closeWithin(state.panel);
+      if (state.panel.open) state.panel.close();
+      disconnected(root, state);
+      return false;
+    }
+    if (state.panel.open) return true;
+    if (!state.backdrop && window.rmgDashboard?.onBackdropClick) {
+      window.rmgDashboard.onBackdropClick(state.panel, () => setOpen(root, false));
+      state.backdrop = true;
+    }
+    state.origin = trigger || document.activeElement || state.trigger;
+    state.panel.showModal();
+    state.title.focus({preventScroll: true});
+    state.content.scrollTop = 0;
+    if (!opened.size && document.body) {
+      observer?.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"]});
+    }
+    opened.add(root);
+    notify(root, "rmg:detail-open");
+    return true;
+  }
+
+  function closeWithin(container) {
+    for (const root of [...opened].reverse()) {
+      if (!container || container.contains?.(root)) setOpen(root, false);
+    }
+  }
+
+  window.rmgDetailViews = {
+    create(label, ...children) {
+      const root = element("div", "detail-view");
+      root.dataset.detailView = label;
+      root.append(...children);
+      setup(root);
+      return root;
+    },
+    setOpen,
+    isOpen: root => Boolean(views.get(root)?.panel.open),
+    trigger: root => setup(root).trigger,
+    content: root => setup(root).content,
+    closeWithin,
+  };
+  for (const root of document.querySelectorAll?.("[data-detail-view]") || []) setup(root);
+  let showingInvalid = false;
+  document.addEventListener("invalid", event => {
+    if (showingInvalid) return;
+    showingInvalid = true;
+    queueMicrotask(() => { showingInvalid = false; });
+    const ancestors = [];
+    for (let parent = event.target?.parentElement; parent; parent = parent.parentElement) {
+      if (views.has(parent) && !views.get(parent).panel.open) ancestors.unshift(parent);
+    }
+    for (const root of ancestors) setOpen(root, true, {trigger: views.get(root).trigger});
+  }, true);
+  document.addEventListener("close", event => closeWithin(event.target), true);
+  document.addEventListener("rmg:before-view-change", () => closeWithin());
+  document.addEventListener("rmg:console-lock", () => closeWithin());
 })();

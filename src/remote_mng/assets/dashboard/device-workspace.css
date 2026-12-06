@@ -154,12 +154,13 @@
 .device-workspace-activity, .device-inspection { padding-block: 12px; border-top: 1px solid var(--edge); }
 .device-inspection > h4 { margin-bottom: 4px; }
 .device-inspection > p { margin-block: 4px; }
-.device-inspection > details { margin-top: 8px; }
+.device-inspection .detail-view-trigger { margin-top: 8px; }
 .device-workspace h4, .device-details-dialog h4 { font-size: 16px; margin: 0 0 8px; }
 .device-workspace .helper-actions { margin-block: 12px 8px; }
 .device-workspace .helper-actions > * { min-width: 0; }
-.helper-other-actions > summary { display: flex; align-items: center; min-height: 34px; }
-.helper-other-actions > div { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 6px; }
+.helper-other-actions > .detail-view-trigger { min-height: 34px; }
+#device-auth-advanced > .detail-view-dialog { block-size: min(480px, calc(100dvh - 32px)); }
+.device-advanced-tabs { flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
 .device-workspace .helper-actions .device-utility {
   background: transparent;
   border-color: transparent;

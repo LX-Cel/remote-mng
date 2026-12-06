@@ -120,13 +120,13 @@ async function checkDraftAndDeviceIsolation(page, base) {
   await chooseUpload(page);
   const input = page.locator("#files-input"), destination = page.locator("#files-destination");
   const preview = page.locator("#files-upload-destination");
-  const advanced = page.locator("#files-protocol-group > summary");
+  const advanced = page.locator("#files-protocol-group > .detail-view-trigger");
   await advanced.click();
   await page.getByRole("button", {name: "SCP", exact: true}).click();
   assert.equal(await page.locator("#files-protocol").inputValue(), "scp");
   assert.match(await page.locator("#files-protocol-note").innerText(), /不.*校验/);
   await page.getByRole("button", {name: "SFTP", exact: true}).click();
-  await advanced.click();
+  await page.locator("#files-protocol-group .detail-view-back").click();
   await input.setInputFiles(file("first.bin"));
   assert.equal(await destination.inputValue(), "/tmp");
   assert.match(await preview.textContent(), /\/tmp\/first\.bin/);
@@ -134,6 +134,17 @@ async function checkDraftAndDeviceIsolation(page, base) {
   await input.setInputFiles(file("second.bin"));
   assert.match(await preview.textContent(), /\/incoming\/second\.bin/);
   assert.equal(await page.locator("#files-browser-content").isVisible(), false);
+  await page.locator("#files-toggle-browser").click();
+  await page.locator("#files-table-wrap").waitFor();
+  assert.equal(await page.locator("#files-upload-panel").isVisible(), false, "The directory picker replaces the upload form");
+  await page.locator("#files-source-path-edit").click();
+  assert.ok(await page.locator("#files-path").isVisible());
+  assert.equal(await page.locator("#files-table-wrap").isVisible(), false, "Editing the path replaces the directory list");
+  await page.locator("#files-source-path-edit").click();
+  await page.locator("#files-toggle-browser").click();
+  await page.locator("#files-upload-panel").waitFor();
+  assert.equal(await destination.inputValue(), "/incoming");
+  assert.match(await preview.textContent(), /\/incoming\/second\.bin/);
   await chooseFiles(page);
 
   let release, responded;
@@ -407,6 +418,7 @@ async function checkLiveRelay(page, base) {
     await page.keyboard.press("Escape");
     await recorded.waitFor({state: "hidden"});
     await recordButton(page, id).and(page.locator(":focus")).waitFor();
+    await page.locator("#close-device-activities").click();
   }
   await showActivity(page, "tasks", requestId);
   await recordButton(page, id).waitFor();
@@ -523,6 +535,7 @@ async function checkLostReceipts(page, base) {
     assert.equal(await page.locator("#files-workspace").isVisible(), false, "Record mode should not expose another transfer form");
     await closeTransfer(page);
     await link.and(page.locator(":focus")).waitFor();
+    if (view === "devices") await page.locator("#close-device-activities").click();
   }
   await checkDispatchTransition(page, original);
   assert.equal(starts.length, 2, "Opening and observing records cannot resubmit uploads");

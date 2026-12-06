@@ -5,6 +5,7 @@
   const workbench = document.getElementById("workflow-space");
   if (!dashboard || !ui || !workbench) return;
   const {el, button, field, input, details} = ui;
+  const detailViews = window.rmgDetailViews;
   const page = workbench.closest("[data-page]");
   const notice = document.getElementById("workflow-notice");
   const shortcutToggle = document.getElementById("toggle-shortcut-commands");
@@ -18,13 +19,17 @@
   libraryResults.id = "wf-library-results";
   libraryStatus.id = "wf-library-status";
   libraryStatus.setAttribute("role", "status");
+  const directoryDialog = el("dialog", null, "detail-view-dialog");
+  const directoryContent = el("div",null,"detail-view-content");
+  directoryDialog.id = "wf-directory-dialog";
+  directoryDialog.setAttribute("aria-labelledby", "wf-directory-dialog-title");
   const directoryToggle = button("工作流列表", () => {
-    const expanded = directory.classList.toggle("is-expanded");
-    directoryToggle.setAttribute("aria-expanded", String(expanded));
-    if (expanded) librarySearch.focus();
+    directoryContent.append(libraryPane);
+    directoryDialog.showModal();
+    librarySearch.focus();
   }, "quiet wf-directory-toggle");
-  directoryToggle.setAttribute("aria-expanded", "false");
-  directoryToggle.setAttribute("aria-controls", libraryResults.id);
+  directoryToggle.setAttribute("aria-haspopup", "dialog");
+  directoryToggle.setAttribute("aria-controls", directoryDialog.id);
   const librarySearch = input("", "搜索工作流或设备");
   librarySearch.type = "search";
   librarySearch.maxLength = 160;
@@ -33,7 +38,18 @@
   const libraryTitle = el("div", null, "wf-directory-head");
   const libraryCount = el("small", null, "muted");
   libraryTitle.append(el("h2", "工作流列表"), libraryCount);
-  directory.append(directoryToggle, libraryTitle, librarySearch, libraryResults, libraryStatus);
+  const libraryPane = el("div",null,"wf-directory-pane"), directoryHeader = el("div",null,"dialog-heading detail-view-heading");
+  const directoryHeading = el("h2","工作流列表");
+  directoryHeading.id = "wf-directory-dialog-title";
+  directoryHeader.append(directoryHeading,button("返回",collapseDirectory));
+  directoryDialog.append(directoryHeader,directoryContent);
+  libraryPane.append(libraryTitle,librarySearch,libraryResults,libraryStatus);
+  directory.append(directoryToggle,directoryDialog,libraryPane);
+  directoryDialog.addEventListener("close", () => { if (!directoryDialog.open) directory.append(libraryPane); });
+  dashboard.onBackdropClick?.(directoryDialog,collapseDirectory);
+  window.matchMedia?.("(max-width: 700px)")?.addEventListener?.("change", event => {
+    if (!event.matches) collapseDirectory();
+  });
   workarea.append(workhead, tabs, deletionRecovery, deletionIssue, space);
   workbench.replaceChildren(directory, workarea);
   const api = (action, body = {}) => dashboard.api("workflows/" + action,"POST",body);
@@ -89,7 +105,8 @@
   function open(name) {
     const changed = screen !== name;
     const restoreFocus = space.contains(document.activeElement);
-    if (stopLog) {stopLog();stopLog=null;}
+    closeLog();
+    detailViews.closeWithin(workbench);
     setupId = null; refreshLocations = null;
     screen = name; draft = null; runId = null; runFromRecords = false; displayedRun = null; runSignature = ""; historySignature = "";
     const token = ++generation;
@@ -137,9 +154,7 @@
     markSelection();
   }
   function collapseDirectory() {
-    if (!directoryToggle.getClientRects().length) return;
-    directory.classList.remove("is-expanded");
-    directoryToggle.setAttribute("aria-expanded", "false");
+    if (directoryDialog.open) directoryDialog.close();
   }
   function present(rec, actions = [], mode = "steps", fallbackTitle = "选择一个工作流") {
     const name = rec?.name || fallbackTitle;
@@ -622,20 +637,16 @@
     const remove = button("删除工作流", async () => {
       const accepted = await dashboard.confirm("工作流的步骤、设备与目录绑定、随工作流保存的脚本副本将永久删除。历史运行与日志保留，可继续查看。",
         {title:`删除「${rec.name}」？`,acceptLabel:"永久删除工作流"});
-      if (accepted && live(token) && !pending[deleteKey])
+      if (accepted && live(token) && !pending[deleteKey]) {
+        detailViews.setOpen(more,false);
         await submitDeletion(deleteKey,{id:rec.id,revision:rec.revision,request_id:id(),name:rec.name});
+      }
     },"danger wf-delete");
     remove.dataset.wfDeleteCurrent = rec.id;
     remove.disabled = Boolean(pending[deleteKey]);
     const controls=el("div",null,"actions wf-detail-tools");
     controls.id="wf-detail-tools";
-    controls.hidden=true;
-    const more=button("更多操作",()=>{
-      controls.hidden=!controls.hidden;
-      more.setAttribute("aria-expanded",String(!controls.hidden));
-    });
-    more.setAttribute("aria-controls",controls.id);
-    more.setAttribute("aria-expanded","false");
+    const more=details("更多操作",controls);
     present(rec,[more,edit,launch]);
     const bound=doc.roles.filter(role=>rec.bindings[role.key]);
     if(doc.roles.length)controls.append(button(bound.length?"更改运行位置":"选择运行位置",()=>setup(rec.id,true,priorRun)));
@@ -643,7 +654,7 @@
     const setupBody=el("div");
     if(doc.description)setupBody.append(el("p",doc.description,"muted wf-description"));
     const recent=el("div",null,"wf-recent");
-    setupBody.append(controls,recent,configuredSteps(rec,priorRun));
+    setupBody.append(recent,configuredSteps(rec,priorRun));
     api("runs",{id:rec.id,limit:1}).then(({runs})=>{
       if(!live(token)||!runs.length)return;
       const run=runs[0];
@@ -814,8 +825,14 @@
     const retryDevices=button("重试读取设备",()=>{retryDevices.hidden=true;refreshLocations();});
     retryDevices.hidden=true;form.append(retryDevices);
     if(doc.roles.some(role=>role.kind==="device"&&rec.bindings[role.key])){
-      form.append(details("设备地址或身份已变更？",button("重新绑定当前选择",()=>apply("review")),
-        button("重新读取设备列表",()=>refreshLocations())));
+      const recovery=details("设备地址或身份已变更？",button("重新绑定当前选择",()=>{
+        detailViews.setOpen(recovery,false);
+        return apply("review");
+      }),button("重新读取设备列表",()=>{
+        detailViews.setOpen(recovery,false);
+        return refreshLocations();
+      }));
+      form.append(recovery);
     }
     const actions=el("div",null,"actions");actions.append(launch,save,button("取消选择",()=>setup(rec.id,false,priorRun)));
     async function apply(mode){
@@ -916,46 +933,49 @@
       if(live(token)&&read===runRead&&runId===wanted&&run.id===wanted){paintRun(token,run);return run;}
     }catch(error){if(live(token)&&read===runRead)failure(error);}
   }
-  function syncLogControls() {
-    const key=runInspector.openLog?.key;
-    for(const control of runInspector.body.querySelectorAll("[data-wf-log]")){
-      const expanded=control.dataset.wfLogKey===key;
-      control.textContent=expanded?"收起原日志":"查看原日志";
-      control.setAttribute("aria-expanded",String(expanded));
-    }
-  }
-  function closeLog(returnFocus=false) {
-    const key=runInspector?.openLog?.key;
+  function closeLog() {
     stopLog?.();
     stopLog=null;
     if(!runInspector)return;
-    runInspector.log.replaceChildren();
+    const previous=runInspector.openLog;
     runInspector.openLog=null;
-    syncLogControls();
-    if(returnFocus){
-      [...runInspector.body.querySelectorAll("[data-wf-log]")].find(control=>control.dataset.wfLogKey===key)
-        ?.focus({preventScroll:true});
-    }
+    if(previous?.open)previous.close();
+    runInspector.log.replaceChildren();
   }
   function logToggle(run,step,reference) {
     const key=JSON.stringify([reference.kind,reference.id,reference.purpose]);
-    const control=button("查看原日志",()=>{
-      if(runInspector?.openLog?.key===key)closeLog();
-      else openLog(run,step,reference,key);
-    });
+    const control=button("查看原日志",()=>openLog(run,step,reference,key));
     control.dataset.wfLog=step.id;
     control.dataset.wfLogKey=key;
     control.setAttribute("aria-controls","wf-original-log");
+    control.setAttribute("aria-haspopup","dialog");
     return control;
   }
   function openLog(run,step,reference,key) {
     if(runId!==run.id || !runInspector?.log) return;
-    stopLog?.();
-    runInspector.openLog={run,step,reference,key};
-    syncLogControls();
-    const token=generation, host=el("div",null,"wf-log");
-    const close=button("关闭原日志",()=>closeLog(true));
-    runInspector.log.replaceChildren(heading("原日志",close),host);
+    closeLog();
+    const token=generation, host=el("div",null,"detail-view-content wf-log");
+    const dialog=el("dialog",null,"detail-view-dialog wf-log-dialog"), header=el("div",null,"dialog-heading");
+    const title=el("h2","原日志");
+    dialog.id="wf-original-log";
+    title.id="wf-original-log-title";
+    title.tabIndex=-1;
+    dialog.setAttribute("aria-labelledby",title.id);
+    const close=()=>dialog.close();
+    header.classList.add("detail-view-heading");
+    header.append(title,button("返回",close));
+    dialog.append(header,host);
+    runInspector.openLog=dialog;
+    runInspector.log.append(dialog);
+    dialog.addEventListener("close",()=>{
+      if(runInspector?.openLog!==dialog)return;
+      closeLog();
+      [...runInspector.body.querySelectorAll("[data-wf-log]")].find(control=>control.dataset.wfLogKey===key)
+        ?.focus({preventScroll:true});
+    });
+    dashboard.onBackdropClick?.(dialog,close);
+    dialog.showModal();
+    title.focus({preventScroll:true});
     const stream=step.diagnostic?.stream_sizes?.stderr>0 || step.evidence?.stderr || reference.kind==="job" ? "stderr" : "stdout";
     stopLog=ui.logViewer(host,reference,stream,()=>live(token)&&host.isConnected);
   }
@@ -1109,7 +1129,6 @@
       const inspector=el("section",null,"wf-step-details wf-run-inspector");
       inspector.setAttribute("aria-label","选中步骤的运行记录");
       const body=el("div"),log=el("div"), notes=el("div",null,"wf-run-notes");
-      log.id="wf-original-log";
       inspector.append(body,log);
       layout.append(list,inspector);
       box.dataset.wfRunId=run.id;
@@ -1205,18 +1224,29 @@
     const step=selected, definition=spec.get(step.id), number=run.steps.indexOf(step)+1;
     const selectionChanged=runInspector.stepId!==step.id;
     if(selectionChanged){
-      closeLog();runInspector.stepId=step.id;
+      closeLog();detailViews.closeWithin(body);runInspector.stepId=step.id;
     }
     const inspectorSignature=JSON.stringify([step,run.state,run.stop_requested,run.workflow_deleted,run.revision_changed,run.retryable_step,
       run.steps.some(item=>item.state==="unknown")]);
     if(runInspector.signature===inspectorSignature)return;
+    const openDetail=body.querySelector("dialog[open]");
+    if(!selectionChanged&&openDetail){
+      if(runInspector.deferredDetail!==openDetail){
+        runInspector.deferredDetail=openDetail;
+        openDetail.addEventListener("close",()=>{
+          if(!live(token)||runInspector?.deferredDetail!==openDetail)return;
+          runInspector.deferredDetail=null;
+          runSignature="";paintRun(token,displayedRun);
+        },{once:true});
+      }
+      return;
+    }
     runInspector.signature=inspectorSignature;
-    const opened=new Set([...body.querySelectorAll("details[open]")].map(d=>d.dataset.step));
     const oldChoice=body.querySelector("[data-file-attempt]");
     const remembered=oldChoice?.value;
     const focusedFile=oldChoice?.contains(document.activeElement);
-    const focusedSummary=body.contains(document.activeElement)&&document.activeElement.tagName==="SUMMARY"?
-      document.activeElement.parentElement.dataset.step:null;
+    const focusedDetail=body.contains(document.activeElement)?
+      document.activeElement.closest("[data-detail-view]")?.dataset.step:null;
     const focusedLog=body.contains(document.activeElement)?document.activeElement.dataset.wfLogKey:null;
     body.replaceChildren(el("p","第 "+number+" 步 · "+(stepKind(step.kind)||""),"muted"),
       el("h3",definition?ui.readable(run.definition,step.label):step.label));
@@ -1250,10 +1280,10 @@
       if(saved.childNodes.length)body.append(saved);
     }
     const evidence=[step.output,step.evidence,step.error,step.reason,step.resource].filter(v=>v!=null&&v!=="").map(formatted).join("\n");
-    if(evidence){const section=details(step.diagnostic?"技术详情":"查看输出与依据",el("pre",evidence));section.dataset.step=step.id;section.open=opened.has(step.id);body.append(section);}
+    if(evidence){const section=details(step.diagnostic?"技术详情":"查看输出与依据",el("pre",evidence));section.dataset.step=step.id;body.append(section);}
     if(step.attempts?.length){
       const key="previous:"+step.id, section=details("之前的执行记录（"+step.attempts.length+"）",el("pre",formatted(step.attempts)));
-      section.dataset.step=key;section.open=opened.has(key);body.append(section);
+      section.dataset.step=key;body.append(section);
     }
     if(!run.workflow_deleted && step.state==="waiting"&&step.candidates?.length){
         const attempt=step.resource.request_id;
@@ -1270,11 +1300,10 @@
     }else if(!run.workflow_deleted && step.state==="waiting" && !step.conflict)body.append(button("确认并继续",e=>mutate("approve",{step_id:step.id},e.currentTarget),"primary"));
     if(step.resource?.session_id)body.append(button(run.workflow_deleted?"查看原终端":"打开此终端",
       ()=>document.dispatchEvent(new CustomEvent("rmg:select-session",{detail:{id:step.resource.session_id}}))));
-    syncLogControls();
     if(!selectionChanged&&focusedLog)[...body.querySelectorAll("[data-wf-log]")].find(control=>
       control.dataset.wfLogKey===focusedLog)?.focus({preventScroll:true});
-    if(!selectionChanged&&focusedSummary)[...body.querySelectorAll("details[data-step]")].find(details=>
-      details.dataset.step===focusedSummary)?.querySelector("summary")?.focus({preventScroll:true});
+    if(!selectionChanged&&focusedDetail)for(const detail of body.querySelectorAll("[data-detail-view][data-step]"))
+      if(detail.dataset.step===focusedDetail)detailViews.trigger(detail)?.focus({preventScroll:true});
     const reveal=runStepReveal;
     runStepReveal=null;
     if (reveal?.stepId===step.id && reveal.visit===visit && reveal.focus===document.activeElement) {
@@ -1426,16 +1455,12 @@
   }
   document.addEventListener("rmg:view-changed",event=>{
     const visible=(event.detail?.view||event.detail)==="operations";if(visible!==active)visit++;active=visible;
-    if(!active){stopLog?.();stopLog=null;}
+    if(!active){closeLog();collapseDirectory();detailViews.closeWithin(workbench);}
     if(!active||!dashboard.hasToken())return;
     void library(libraryOffset);
     if(screen==="history"||space.querySelector("#wf-history"))refreshHistory(generation);
     if(screen==="run"&&runId)refreshRun(generation);
-    if(runInspector?.openLog&&!stopLog){
-      const {run,step,reference,key}=runInspector.openLog;
-      openLog(run,step,reference,key);
-    }
-    else if(screen==="locations"&&refreshLocations)refreshLocations();
+    if(screen==="locations"&&refreshLocations)refreshLocations();
     else if(["setup","locations"].includes(screen)&&!current&&setupId)setup(setupId,screen==="locations");
   });
   document.addEventListener("rmg:select-workflow-run",async event=>{
@@ -1465,6 +1490,7 @@
   window.addEventListener("focus",refreshSaved);
   document.getElementById("refresh-workspace")?.addEventListener("click",refreshSaved);
   document.addEventListener("rmg:check-console-lock", event => { event.detail.dirty ||= Boolean(draft?.dirty()); });
+  document.addEventListener("rmg:console-lock",()=>{closeLog();collapseDirectory();detailViews.closeWithin(workbench);});
   window.addEventListener("beforeunload", event => {
     if (!dashboard.isLocking?.() && draft?.dirty()) { event.preventDefault(); event.returnValue = ""; }
   });

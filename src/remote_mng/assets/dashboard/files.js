@@ -252,18 +252,19 @@
     const pendingVisible = request && (!draft.receipt?.record.operation_id ||
       draft.receipt.request?.request_id !== request.request_id || relayUnconfirmed(draft.receipt.record));
     const inactive = writing || blocked(draft);
+    const pickingDirectory = draft.browseOpen && draft.protocol === 'sftp' && ['upload','download'].includes(draft.direction);
     channel(draft);
     $('files-workspace').hidden = !available || completedRelay(draft.receipt?.record);
-    $('files-protocol-group').hidden = !available || relayMode(draft) ||
+    $('files-protocol-group').hidden = !available || relayMode(draft) || pickingDirectory ||
       (draft.direction === 'browse' && draft.protocol === 'sftp' && draft.problem?.code !== 'unsupported');
-    $('files-upload-panel').hidden = draft.direction !== 'upload';
-    $('files-download-panel').hidden = draft.direction !== 'download';
+    $('files-upload-panel').hidden = draft.direction !== 'upload' || pickingDirectory;
+    $('files-download-panel').hidden = draft.direction !== 'download' || pickingDirectory;
     for (const choice of directionButtons) choice.setAttribute('aria-pressed', String(choice.dataset.filesDirection === draft.direction));
     for (const choice of protocolButtons) choice.setAttribute('aria-pressed', String(choice.dataset.fileProtocol === draft.protocol));
     for (const item of [...directionButtons,...protocolButtons]) item.disabled = writing;
     for (const choice of directionButtons) {
       const direction = choice.dataset.filesDirection;
-      choice.hidden = !available || relayMode(draft) ||
+      choice.hidden = !available || relayMode(draft) || pickingDirectory ||
         direction === draft.direction || direction === 'download' && draft.direction === 'upload';
     }
     setText('files-protocol-note', draft.protocol === 'scp' ? '旧版 SCP 不校验文件完整性，需直接填写路径。' : 'SFTP 支持浏览目录和校验文件。');
@@ -280,14 +281,16 @@
     for (const id of ['files-input','files-clear','files-destination','files-upload-name','files-download-path']) $(id).disabled = writing;
     $('files-upload').disabled = inactive || !draft.file || !folderValid || !nameValid || Boolean(draft.collision);
     $('files-download').disabled = inactive || !draft.downloadPath.trim();
-    $('files-browser').hidden = draft.protocol === 'scp' && draft.direction === 'download';
+    $('files-browser').hidden = !['browse','relay'].includes(draft.direction) && !pickingDirectory;
     $('files-browser-content').hidden = !draft.browseOpen || draft.protocol !== 'sftp';
-    $('files-toggle-browser').setAttribute('aria-expanded',String(draft.browseOpen));
-    setText('files-toggle-browser',draft.browseOpen ? '收起目录' : '浏览目录');
-    $('files-toggle-browser').hidden = ['browse','relay'].includes(draft.direction) || draft.protocol !== 'sftp';
+    setText('files-toggle-browser',pickingDirectory ? (draft.direction === 'upload' ? '返回上传' : '返回下载')
+      : draft.direction === 'upload' ? '选择目录' : '浏览目录');
+    $('files-toggle-browser').hidden = !available || ['browse','relay'].includes(draft.direction) || draft.protocol !== 'sftp';
     $('files-browse-form').hidden = !draft.pathEditing && Boolean(draft.listing || draft.browsing);
     $('files-source-path-edit').hidden = !draft.listing;
-    setText('files-source-path-edit', draft.pathEditing ? '取消输入' : '输入目录');
+    setText('files-source-path-edit', draft.pathEditing ? '返回目录' : '输入目录');
+    $('files-source-crumbs').hidden = $('files-list-note').hidden = Boolean(draft.pathEditing);
+    $('files-table-wrap').hidden = !draft.listing || Boolean(draft.pathEditing);
     $('files-browse').disabled = writing || draft.browsing;
     $('files-tmp').disabled = $('files-browse').disabled;
     $('files-tmp').hidden = draft.browsePath.trim() === '/tmp';
@@ -314,10 +317,11 @@
       restoreFocus = focus || null;
     }
     view = scope;
-    notice(); $('files-input').value = ''; $('files-protocol-group').open = false;
+    notice(); $('files-input').value = ''; window.rmgDetailViews.setOpen($('files-protocol-group'), false);
     for (const id of ['files-workspace','files-pending','files-active-receipt','files-configure-channel'])
       $(id).hidden = true;
     for (const button of directionButtons) button.hidden = true;
+    $('files-toggle-browser').hidden = true;
     dialog.classList.remove('files-wide');
     setText('files-target-note','');
     setText('files-heading', scope.mode === 'transfer' ? '传文件' : scope.mode === 'record' ? '传输详情' : '清理本机文件暂存');
@@ -484,7 +488,8 @@
     $('files-target-browser').hidden = !peer;
     $('files-target-form').hidden = Boolean(listing && !draft.relay.pathEditing);
     $('files-target-path-edit').hidden = !listing;
-    setText('files-target-path-edit', draft.relay.pathEditing ? '取消输入' : '输入目录');
+    setText('files-target-path-edit', draft.relay.pathEditing ? '返回目录' : '输入目录');
+    $('files-target-crumbs').hidden = $('files-target-folders').hidden = Boolean(draft.relay.pathEditing);
     setInput('files-target-path',draft.relay.path);
     setInput('files-target-search',draft.relay.query);
     $('files-target-browse').disabled = inactive || draft.relay.loading;
@@ -556,7 +561,7 @@
   function renderListing(draft) {
     if (!visible(draft)) return;
     const list = draft.listing, entries = $('files-entries'), listNote = $('files-list-note');
-    $('files-table-wrap').hidden = !list; entries.replaceChildren();
+    $('files-table-wrap').hidden = !list || Boolean(draft.pathEditing); entries.replaceChildren();
     renderCrumbs($('files-source-crumbs'),list?.path,path => void browse(draft,path));
     const status = list?.truncated ? '仅显示前 500 项。可输入其他目录路径。' : '';
     listNote.textContent = status;
@@ -633,7 +638,6 @@
     } catch (error) {
       if (!current()) return;
       draft.problem = error; notice(errorText(error),true);
-      if (error.code === 'unsupported') $('files-protocol-group').open = true;
       renderListing(draft);
     } finally {
       if (draft.browseRead === read) draft.browsing = false;
@@ -770,7 +774,6 @@
         else draft.problem = error;
         if (visible(draft)) {
           notice(errorText(error) + (pending.has(request.request_id) ? ' 请查询原请求。' : ''),true);
-          if (error.code === 'unsupported') $('files-protocol-group').open = true;
         }
         if (targetErrors.includes(error.code) && view === scope) await loadTarget(scope);
       }
@@ -867,6 +870,7 @@
 
   function closeDrawer() {
     const origin = opener, fallback = restoreFocus;
+    window.rmgDetailViews.closeWithin(dialog);
     dialog.close();
     const focus = origin?.isConnected && !origin.disabled ? origin : fallback?.();
     if (focus?.isConnected && !focus.disabled) focus.focus({preventScroll:true});
@@ -903,12 +907,16 @@
     const draft = activeDraft();
     if (!draft || draft.busy || draft.protocol === choice.dataset.fileProtocol) return;
     changed(draft); draft.protocol = choice.dataset.fileProtocol; draft.browseRead++; draft.browsing = false;
+    if (draft.protocol === 'scp' && draft.direction === 'browse') {
+      draft.direction = 'download'; draft.browseOpen = false;
+    }
     render(draft);
     if (draft.browseOpen && !draft.listing) void browse(draft,draft.browsePath.trim());
   });
   $('files-toggle-browser').addEventListener('click',() => {
     const draft = activeDraft(); if (!draft) return;
-    draft.browseOpen = !draft.browseOpen; render(draft);
+    draft.browseOpen = !draft.browseOpen; render(draft); renderListing(draft);
+    if (draft.browseOpen) $('files-browser-heading').focus({preventScroll:true});
     if (draft.browseOpen && !draft.listing && !draft.browsing) void browse(draft,draft.browsePath.trim());
   });
   $('files-source-path-edit').addEventListener('click',() => {

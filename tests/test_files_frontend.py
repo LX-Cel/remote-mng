@@ -225,7 +225,11 @@ function find(el, label) {
 }
 function writes() { return calls.filter(call => call.path === 'files/transfers' && call.method === 'POST'); }
 function listCalls() { return calls.filter(call => call.path === 'files/list'); }
-function load() { vm.runInNewContext(fs.readFileSync(SCRIPT_PATH, 'utf8'), context); }
+function load() {
+  const paths=require('node:path');
+  vm.runInNewContext(fs.readFileSync(paths.join(paths.dirname(SCRIPT_PATH), 'help.js'), 'utf8'), context);
+  vm.runInNewContext(fs.readFileSync(SCRIPT_PATH, 'utf8'), context);
+}
 async function flush() { for (let n = 0; n < 8; n++) await new Promise(setImmediate); }
 async function choose(target = 'lab') {
   opener.focus();
@@ -414,10 +418,7 @@ def test_old_scp_mode_keeps_manual_download_reachable_from_the_file_view():
   await openDrawer();
   document.querySelector('[data-file-protocol="scp"]').click();
   await flush();
-  assert(!$('files-browser').hidden);
-  assert($('files-download-panel').hidden);
-  assert(!document.querySelector('[data-files-direction="download"]').hidden);
-  await chooseDirection('download');
+  assert($('files-browser').hidden);
   assert(!$('files-download-panel').hidden);
   change('files-download-path', '/tmp/log.txt');
   $('files-download-form').fire('submit');

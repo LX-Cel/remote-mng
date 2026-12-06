@@ -26,8 +26,7 @@ window.rmgInspectionPanels = function ({dashboard, node, button, identifier, ide
     const box = node("section", null, "device-inspection");
     const title = node("h4", "完整诊断 · " + item.name), status = node("p", "", "small");
     status.setAttribute("role", "status");
-    const progress = node("details"), stagesToggle = node("summary", "查看检查过程"), list = node("ul");
-    progress.append(stagesToggle, list);
+    const list = node("ul"), progress = window.rmgDetailViews.create("查看检查过程", list);
     const result = node("div");
     box.append(title, status, progress, result);
     run = {name: item.name, binding: bound, expected: expectedBinding(item), box, status, progress, list, result,
@@ -47,6 +46,7 @@ window.rmgInspectionPanels = function ({dashboard, node, button, identifier, ide
     if (box.hidden) return;
     result.replaceChildren();
     progress.hidden = !snapshot?.stages?.length;
+    if (progress.hidden) window.rmgDetailViews.setOpen(progress, false);
     if (run.stale) {
       status.textContent = "设备配置已变更。请核对设备后重新诊断。";
       return;
@@ -114,7 +114,7 @@ window.rmgInspectionPanels = function ({dashboard, node, button, identifier, ide
       if (run.busy) return;
       if (run.rid && !finished(run) && !run.stale) return update(run);
       run.rid = identifier(); run.snapshot = null; run.error = ""; run.missing = false; run.stale = false;
-      run.progress.open = false;
+      window.rmgDetailViews.setOpen(run.progress, false);
       remember(run); render(run);
       await update(run, true);
     },

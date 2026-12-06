@@ -29,17 +29,20 @@ async function deviceDetails(name) {
 }
 
 
-async function openDetails(id) {
-  const details = page.locator(id);
-  if (!await details.getAttribute("open")) {
-    if (!await details.evaluate(element => element.open)) await details.locator(":scope > summary").click();
-  }
+const advanced = () => page.locator("#device-auth-advanced > .detail-view-dialog");
+async function openAdvanced() {
+  if (!await advanced().evaluate(dialog => dialog.open))
+    await page.locator("#device-auth-advanced > .detail-view-trigger").click();
+  await advanced().and(page.locator("dialog[open]")).waitFor();
 }
-async function openGroup(name) {
-  const summary = page.locator("#device-auth-advanced summary").filter({hasText: name});
-  if (!await summary.evaluate(element => element.parentElement.open)) await summary.click();
+async function openGroup(id) {
+  await openAdvanced();
+  await page.locator("#" + id + "-tab").click();
 }
 async function preview() {
+  if (await advanced().evaluate(dialog => dialog.open)) {
+    await advanced().getByRole("button", {name: "返回", exact: true}).click();
+  }
   await page.locator('#device-form button[type="submit"]:not(#device-test-saved)').click();
   await page.locator("#change-dialog[open], #vault-dialog[open]").waitFor();
   if (await page.locator("#vault-dialog").isVisible()) {
@@ -94,20 +97,33 @@ async function main() {
   await fill("device-name", name); await fill("device-host", "127.0.0.1:9");
   await select("device-auth", "agent");
   check(!await page.locator("#device-remember-password-field").isVisible(), "Unused password controls are visible");
-  await openDetails("#device-auth-advanced");
+  await openAdvanced();
+  check(await page.locator("#device-editor-panel details, #device-editor-panel summary").count() === 0,
+    "Device settings should use buttons and a dialog");
+  await advanced().getByRole("button", {name: "返回", exact: true}).click();
+  check(await page.locator("#device-auth-advanced > .detail-view-trigger").evaluate(element => document.activeElement === element),
+    "Returning from the detail button did not restore focus to it");
+  await openAdvanced();
+  await fill("device-cols", 1001);
+  await advanced().getByRole("button", {name: "返回", exact: true}).click();
+  await page.locator("#device-save").click();
+  await advanced().and(page.locator("dialog[open]")).waitFor();
+  check(await page.locator("#device-cols").evaluate(element => document.activeElement === element),
+    "An invalid advanced field was not focused in its settings group");
   await fill("device-cols", 132); await fill("device-rows", 42); await fill("device-timeout", 25); await fill("device-transfer-timeout", 900);
-  await openGroup("SSH 配置与私钥口令");
+  await openGroup("device-ssh-options");
   await fill("device-known-hosts", "/fixture/known_hosts"); await select("device-ssh-config-mode", "none");
-  await openDetails("#device-route-options"); await select("device-route", "jump");
+  await openGroup("device-route-options"); await select("device-route", "jump");
   await fill("device-jump-host", "127.0.0.1"); await fill("device-jump-port", 9); await fill("device-jump-user", "jump-user");
   await select("device-jump-auth", "password"); await fill("device-jump-password", passwords[0]);
-  await openGroup("独立 SSH 传包通道"); await select("device-transfer-mode", "custom");
+  await openGroup("device-transfer-options"); await select("device-transfer-mode", "custom");
   await fill("device-transfer-host", "127.0.0.1"); await fill("device-transfer-port", 9); await fill("device-transfer-user", "file-user");
   await select("device-transfer-auth", "password"); await fill("device-transfer-password", passwords[1]);
   await preview();
   await page.locator("#change-dismiss").click();
   check((await api("admin")).credentials.length === 0, "Cancelling a preview stored credentials");
-  await fill("device-jump-password", passwords[0]); await fill("device-transfer-password", passwords[1]);
+  await openGroup("device-route-options"); await fill("device-jump-password", passwords[0]);
+  await openGroup("device-transfer-options"); await fill("device-transfer-password", passwords[1]);
   const first = await save(name);
   check(first.host === "127.0.0.1" && first.port === 9, "A pasted endpoint must supply the host and port");
   check(first.cols === 132 && first.rows === 42 && first.connect_timeout === 25 && first.transfer_timeout === 900 && first.ssh_config.length === 0, "Structured terminal/SSH values were not saved");
@@ -117,7 +133,7 @@ async function main() {
 
   stage = "round trip and temporary credential preservation";
   await (await deviceDetails(name)).getByRole("button", {name: "编辑连接", exact: true}).click();
-  await openDetails("#device-auth-advanced");
+  await openAdvanced();
   const repeated = await save(name);
   assert.deepEqual(repeated, first, "Opening and saving the form changed existing settings");
   check((await api("admin")).credentials.length === 2, "Editing created extra passwords");
@@ -125,7 +141,7 @@ async function main() {
 
   stage = "switch route to proxy";
   await (await deviceDetails(name)).getByRole("button", {name: "编辑连接", exact: true}).click();
-  await openDetails("#device-auth-advanced"); await openDetails("#device-route-options");
+  await openGroup("device-route-options");
   await select("device-route", "socks5"); await fill("device-proxy-host", "127.0.0.1"); await fill("device-proxy-port", 1080);
   const proxied = await save(name);
   check(!proxied.jump && proxied.proxy.type === "socks5" && proxied.proxy.port === 1080 && proxied.transfer.password_ref === first.transfer.password_ref, "Proxy switch retained a stale jump or lost transfer authentication");
@@ -134,19 +150,19 @@ async function main() {
   stage = "Telnet independent transfer and responsive form";
   await page.locator("#add-device").click(); await fill("device-name", "telnet-options");
   await select("device-protocol", "telnet"); await fill("device-host", "127.0.0.1"); await fill("device-port", 9);
-  await select("telnet-login-mode", "none"); await openDetails("#device-auth-advanced");
-  check(await page.locator("#device-route-options").isHidden(), "SSH route controls remained visible for Telnet");
-  await openGroup("独立 SSH 传包通道"); await select("device-transfer-mode", "custom");
+  await select("telnet-login-mode", "none"); await openAdvanced();
+  check(await page.locator("#device-route-options-tab").isHidden(), "SSH route controls remained visible for Telnet");
+  await openGroup("device-transfer-options"); await select("device-transfer-mode", "custom");
   await fill("device-transfer-host", "127.0.0.1"); await fill("device-transfer-port", 9); await fill("device-transfer-user", "telnet-files"); await select("device-transfer-auth", "agent");
   const telnet = await save("telnet-options");
   check(telnet.protocol === "telnet" && telnet.transfer.username === "telnet-files", "Telnet file endpoint was not saved");
   await (await deviceDetails("telnet-options")).getByRole("button", {name: "编辑连接", exact: true}).click();
-  await openDetails("#device-auth-advanced"); await openGroup("独立 SSH 传包通道");
+  await openGroup("device-transfer-options");
   for (const width of [390, 768, 1440]) {
     await page.setViewportSize({width, height: 1000});
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "Advanced form overflows a viewport");
   }
-  await page.locator("#device-auth-advanced").scrollIntoViewIfNeeded();
+  await advanced().scrollIntoViewIfNeeded();
   if (process.env.RMG_SMOKE_SCREENSHOT) await page.screenshot({path: process.env.RMG_SMOKE_SCREENSHOT});
   completed.push("Telnet file endpoint and responsive advanced form");
 

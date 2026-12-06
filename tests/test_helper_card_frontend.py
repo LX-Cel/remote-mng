@@ -727,8 +727,8 @@ def test_helper_compatibility_settings_opens_directory_without_remote_mutation()
  await initializeHelperCards();
  await findHelperAction(devicePane(),'settings').click();
  assert.equal($('device-helper').value,'/data/rmg');
- assert.equal($('device-helper-settings').open,true);
- assert.equal($('device-auth-advanced').open,true);
+ assert.equal($('device-helper-settings').hidden,false);
+ assert(context.window.rmgDetailViews.isOpen($('device-auth-advanced')));
  assert.equal(document.activeElement,$('device-helper'));
  assert.equal(calls.filter(c=>c.path.startsWith('targets/')||c.path==='admin/target.save').length,0);
 })().catch(e=>{console.error(e);process.exitCode=1});

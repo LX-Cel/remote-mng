@@ -154,6 +154,7 @@
 .wf-evidence { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 12px 0; }
 .wf-evidence dt { color: var(--muted); }
 .wf-evidence dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wf-log-dialog { width: min(900px, calc(100vw - 32px)); }
 .wf-log { display: grid; max-width: 100%; gap: 12px; }
 .wf-log .wf-choice span { white-space: nowrap; }
 .wf-log .wf-field { max-width: 32rem; }

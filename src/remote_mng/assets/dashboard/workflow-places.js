@@ -74,8 +74,8 @@
         }else if(accepted!==false && v.startsWith("+")){
           const newName=[...(editor?.querySelectorAll("[data-wf-place-name]")||[])].find(entry=>entry.dataset.wfPlaceName===key);
           if(newName){
-            const group = newName.closest("details");
-            if (group) group.open = true;
+            const group = newName.closest("[data-detail-view]");
+            if (group) window.rmgDetailViews.setOpen(group,true);
             newName.focus();newName.select();
             return accepted;
           }

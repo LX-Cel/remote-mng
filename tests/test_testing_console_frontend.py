@@ -11,13 +11,14 @@ from frontend_scenario import run_scenario
 NODE = shutil.which("node")
 SCRIPT = Path(__file__).parents[1] / "src/remote_mng/assets/dashboard/testing.js"
 TERMINAL = SCRIPT.with_name("terminal-text.js")
+DETAIL_VIEWS = SCRIPT.with_name("help.js")
 pytestmark = pytest.mark.skipif(not NODE, reason="Node is required for real testing UI script checks")
 
 HARNESS = r"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs'); const vm = require('node:vm'); const {webcrypto} = require('node:crypto');
 class Element {
- constructor(tag,id=''){this.tagName=tag;this.id=id;this.children=[];this.handlers={};this.hidden=false;this.disabled=false;this.checked=false;this.textContent='';this._value='';this.classList={toggle(){},add(){},remove(){}};}
+ constructor(tag,id=''){this.tagName=tag;this.id=id;this.children=[];this.handlers={};this.dataset={};this.hidden=false;this.disabled=false;this.checked=false;this.textContent='';this._value='';this.classList={toggle(){},add(){},remove(){}};}
  get options(){return this.children.filter(n=>n.tagName==='option');}
  get selectedOptions(){return this.options.filter(n=>n.selected);}
  get value(){return this._value;}
@@ -67,17 +68,22 @@ async function api(path,method='GET',body={}){
  if(path==='testing/resume'||path==='testing/pause')return {};
  throw Error('Unexpected '+path);
 }
-const context={document,window:{rmgDashboard:{api,confirm:async()=>confirmValue,hasToken:()=>true,notice:v=>notices.push(v),download:async(path,body)=>{downloads.push({path,body});return new Blob(['zip']);}}},crypto:webcrypto,Date,Map,Set,URL:{createObjectURL:()=> 'blob:test',revokeObjectURL(){}},Blob,JSON,Object,Number,String,queueMicrotask,CustomEvent:class{constructor(type,{detail}){this.type=type;this.detail=detail;}},confirm:()=>confirmValue,setInterval:fn=>ticks.push(fn),setTimeout,console};
+const context={document,window:{rmgDashboard:{api,confirm:async()=>confirmValue,hasToken:()=>true,notice:v=>notices.push(v),download:async(path,body)=>{downloads.push({path,body});return new Blob(['zip']);}}},crypto:webcrypto,Date,Map,Set,URL:{createObjectURL:()=> 'blob:test',revokeObjectURL(){}},Blob,JSON,Object,Number,String,queueMicrotask,CustomEvent:class{constructor(type,{detail}){this.type=type;this.detail=detail;}},confirm:()=>confirmValue,setInterval:fn=>ticks.push(fn),setTimeout,clearTimeout,console};
 function allText(n){return n.textContent+n.children.map(allText).join('');}
 async function flush(){for(let i=0;i<10;i++)await new Promise(setImmediate);}
-async function load(){vm.runInNewContext(fs.readFileSync(TERMINAL_PATH,'utf8'),context);vm.runInNewContext(fs.readFileSync(SCRIPT_PATH,'utf8'),context);document.emit('rmg:navigate','testing');await flush();}
+async function load(){vm.runInNewContext(fs.readFileSync(TERMINAL_PATH,'utf8'),context);vm.runInNewContext(fs.readFileSync(DETAIL_VIEWS_PATH,'utf8'),context);vm.runInNewContext(fs.readFileSync(SCRIPT_PATH,'utf8'),context);document.emit('rmg:navigate','testing');await flush();}
 async function choose(){ $('test-run-target').value='lab';await $('test-run-target').fire('change');$('test-run-name').value='safe';await $('test-run-name').fire('change'); }
 async function preflight(){await $('test-run-form').fire('submit',{submitter:$('test-preflight')});await flush();}
 """
 
 
 def run_node(script):
-    source = HARNESS.replace("SCRIPT_PATH", json.dumps(str(SCRIPT))).replace("TERMINAL_PATH", json.dumps(str(TERMINAL))) + script
+    source = (
+        HARNESS.replace("SCRIPT_PATH", json.dumps(str(SCRIPT)))
+        .replace("TERMINAL_PATH", json.dumps(str(TERMINAL)))
+        .replace("DETAIL_VIEWS_PATH", json.dumps(str(DETAIL_VIEWS)))
+        + script
+    )
     run_scenario(NODE, source, timeout=25)
 
 
@@ -205,7 +211,7 @@ def test_device_configuration_edit_preserves_saved_test_definitions():
 
 def test_cleanup_requires_preview_plan_and_keeps_recorded_verdict():
     run_node(r"""
-(async()=>{records[0]={...records[0],state:'completed',verdict:'fail',resource_held:false};customApi=(path,method,body)=>{if(path.endsWith('/cleanup')){if(!body.dry_run)records[0].archive_cleaned=true;return {plan:'exact-plan',files:[{size:12}],bytes:12};}};await load();await $('test-runs').children[0].click();await flush();assert.equal($('test-cleanup').hidden,false);await $('test-cleanup').click();await flush();assert.equal(records[0].archive_cleaned,undefined);assert.equal($('test-cleanup-preview').hidden,false);await $('test-cleanup-apply').click();await flush();const cleanup=calls.filter(c=>c.path.endsWith('/cleanup'));assert.deepEqual(cleanup.map(c=>c.body.dry_run),[true,false]);assert.equal(cleanup[1].body.expected_plan,'exact-plan');assert.equal($('test-detail-verdict').textContent,'失败');assert($('test-log-output').textContent.includes('归档已按明确操作清理'));assert.equal($('test-export').disabled,true);})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{records[0]={...records[0],state:'completed',verdict:'fail',resource_held:false};customApi=(path,method,body)=>{if(path.endsWith('/cleanup')){if(!body.dry_run)records[0].archive_cleaned=true;return {plan:'exact-plan',files:[{size:12}],bytes:12};}};await load();await $('test-runs').children[0].click();await flush();assert.equal($('test-cleanup').hidden,false);await $('test-cleanup').click();await flush();assert.equal(records[0].archive_cleaned,undefined);assert.equal($('test-cleanup-preview').open,true);await $('test-cleanup-apply').click();await flush();const cleanup=calls.filter(c=>c.path.endsWith('/cleanup'));assert.deepEqual(cleanup.map(c=>c.body.dry_run),[true,false]);assert.equal(cleanup[1].body.expected_plan,'exact-plan');assert.equal($('test-detail-verdict').textContent,'失败');assert($('test-log-output').textContent.includes('归档已按明确操作清理'));assert.equal($('test-export').disabled,true);})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
@@ -330,7 +336,7 @@ def test_returning_to_a_run_requires_a_fresh_confirmation_and_cleanup_plan():
  let complete;customApi=path=>path.endsWith('/cleanup')?new Promise(resolve=>{complete=resolve;}):undefined;
  const stalePreview=$('test-cleanup').click();await flush();await select(1);await select(0);
  complete({plan:'old-plan',files:[]});await stalePreview;
- assert($('test-cleanup-preview').hidden);await $('test-cleanup-apply').click();
+ assert(!$('test-cleanup-preview').open);await $('test-cleanup-apply').click();
  assert(!calls.some(c=>c.path.endsWith('/cleanup')&&c.body.dry_run===false));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)

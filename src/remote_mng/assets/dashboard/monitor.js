@@ -44,7 +44,9 @@
   });
   controls.append(refresh); dialog.append(controls);
   const form = node("form", undefined, "monitor-settings");
-  const settingsDetails = node("details"); settingsDetails.append(node("summary", "监测设置"));
+  const settingsFeedback = node("p", "", "inline-message");
+  settingsFeedback.setAttribute("role", "status");
+  settingsFeedback.hidden = true;
   const enabled = node("input"); enabled.type = "checkbox";
   const enabledLabel = node("label", undefined, "check-line"); enabledLabel.append(enabled, node("span", "跟踪指定文件和日志"));
   const interval = node("select"); interval.setAttribute("aria-label", "状态刷新间隔");
@@ -57,11 +59,12 @@
   const preset = button("填入 openUBMC 常用日志", () => { logs.value = "/var/log/operation.log\n/var/log/security.log\n/var/log/app.log\n/var/log/framework.log"; });
   const save = node("button", "保存监测设置"); save.type = "submit";
   form.append(intervalLabel, enabledLabel, watchLabel, logsLabel, preset, save);
-  settingsDetails.append(form); dialog.append(settingsDetails);
+  const sources = node("div", undefined, "monitor-sources");
+  const settingsView = window.rmgDetailViews.create("监测设置", settingsFeedback, form, sources);
+  dialog.append(settingsView);
   const sessionTitle = node("h3", "系统登录记录"); dialog.append(sessionTitle);
   const sessionNote = node("p", "", "small"); dialog.append(sessionNote);
   const sessions = node("div", undefined, "monitor-table-wrap"); dialog.append(sessions);
-  const sources = node("div", undefined, "monitor-sources"); settingsDetails.append(sources);
   dialog.append(node("h3", "环境变化与日志时间线"));
   const timeline = node("div", undefined, "monitor-timeline"); dialog.append(timeline);
   const older = button("加载更早记录", () => loadEvents(true)); older.hidden = true; dialog.append(older);
@@ -73,12 +76,18 @@
   document.body.append(dialog);
   let renderedEvents = [];
 
+  function showFeedback(message) {
+    for (const output of [feedback, settingsFeedback]) {
+      output.hidden = !message;
+      output.textContent = message;
+    }
+  }
   async function run(target, action) {
     if (!target || busy.has(target)) return;
     busy.add(target); refresh.disabled = true; save.disabled = true;
-    feedback.hidden = false; feedback.textContent = "正在处理，请稍候…";
-    try { const message = await action(); if (selected === target) feedback.textContent = message || "设置已保存。"; }
-    catch (error) { feedback.textContent = error.message || "操作未完成，请重试。"; api.notice(feedback.textContent, "bad"); }
+    showFeedback("正在处理，请稍候…");
+    try { const message = await action(); if (selected === target) showFeedback(message || "设置已保存。"); }
+    catch (error) { if (selected === target) { const message = error.message || "操作未完成，请重试。"; showFeedback(message); api.notice(message, "bad"); } }
     finally { busy.delete(target); if (selected === target) { refresh.disabled = false; save.disabled = false; } }
   }
   function label(status) {
@@ -141,7 +150,8 @@
     clearTimeline();
     for (const section of [summary, sessions, sources]) section.replaceChildren();
     sessionNote.textContent = ""; refresh.disabled = true; save.disabled = true;
-    settingsDetails.open = false; title.textContent = selected + " · 设备状态"; feedback.hidden = true;
+    window.rmgDetailViews.setOpen(settingsView, false);
+    title.textContent = selected + " · 设备状态"; showFeedback("");
     dialog.showModal(); await load(true);
   }
   async function load(settings = false) {
@@ -154,7 +164,7 @@
       refresh.disabled = busy.has(target); save.disabled = busy.has(target);
       if (settings) { revision = status.revision; generation = status.target_generation; fingerprint = status.target_config_fingerprint; enabled.checked = status.settings.enabled; interval.value = String(status.settings.interval); if (!interval.value) { const option = node("option", `每 ${status.settings.interval} 秒`); option.value = String(status.settings.interval); interval.append(option); interval.value = option.value; } watch.value = status.settings.watch_paths.join("\n"); logs.value = status.settings.log_paths.join("\n"); }
       if (settings || !viewingOlder) await loadEvents();
-    } catch (error) { feedback.hidden = false; feedback.textContent = error.message; }
+    } catch (error) { if (serial === requestSerial && target === selected) showFeedback(error.message); }
   }
   async function loadEvents(more = false) {
     if (timelineRequest === requestSerial || !selected || !dialog.open) return;
@@ -176,7 +186,7 @@
         timeline.append(item);
       }
       if (!renderedEvents.length) timeline.append(node("p", "暂无变化记录。", "empty"));
-    } catch (error) { feedback.hidden = false; feedback.textContent = error.message; }
+    } catch (error) { if (serial === requestSerial && target === selected) showFeedback(error.message); }
     finally { if (timelineRequest === serial) { timelineRequest = null; older.disabled = false; } }
   }
   form.addEventListener("submit", (event) => {
@@ -184,7 +194,8 @@
     run(target, async () => {
       const paths = (input) => input.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
       await api.api(endpoint(target, "/configure"), "POST", {settings: {enabled: enabled.checked, interval: Number(interval.value), watch_paths: paths(watch), log_paths: paths(logs)}, expected_revision: revision, expected_generation: generation, ...expected()});
-      await api.refreshOverview(); await load(true); settingsDetails.open = false;
+      await api.refreshOverview(); await load(true);
+      if (selected === target) window.rmgDetailViews.setOpen(settingsView, false);
     });
   });
   document.addEventListener("rmg:overview", (event) => {
@@ -204,6 +215,9 @@
     sessionNote.textContent = "以下为上次取得的系统登录记录。";
     refresh.disabled = true; save.disabled = true;
   });
-  dialog.addEventListener("close", () => { selected = null; requestSerial++; clearTimeline(); });
+  dialog.addEventListener("close", () => {
+    window.rmgDetailViews.setOpen(settingsView, false);
+    selected = null; requestSerial++; clearTimeline();
+  });
   window.rmgMonitor = {open};
 })();

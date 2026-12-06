@@ -104,16 +104,18 @@
   }
 
   function details(label, ...children) {
-    const section = el("details", null, "wf-details");
-    section.append(el("summary", label), ...children);
+    const section = window.rmgDetailViews.create(label, ...children);
+    section.classList.add("wf-details");
     return section;
   }
 
   function focusField(control, message, line) {
     if (!control) return;
+    const views = [];
     for (let parent = control.parentElement; parent; parent = parent.parentElement) {
-      if (parent.tagName === "DETAILS") parent.open = true;
+      if (parent.hasAttribute("data-detail-view")) views.unshift(parent);
     }
+    for (const view of views) window.rmgDetailViews.setOpen(view,true);
     if (message) {
       const hint = el("span", message, "wf-field-error");
       hint.id = "wf-current-field-error";

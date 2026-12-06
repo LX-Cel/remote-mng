@@ -54,8 +54,9 @@ async function main() {
   async function workflowAction(name) {
     const more=button("更多操作");
     await more.waitFor();
-    if(await more.getAttribute("aria-expanded")==="false")await more.click();
-    await button(name).click();
+    const menu=panel.getByRole("dialog",{name:"更多操作",exact:true});
+    if(!await menu.isVisible())await more.click();
+    await menu.getByRole("button",{name,exact:true}).click();
   }
   async function refreshDirectory() {
     await page.locator("#refresh-workspace").click();
@@ -75,6 +76,17 @@ async function main() {
   await page.locator('[data-view="operations"]').click();
   await panel.getByRole("heading",{name:"还没有工作流",exact:true}).waitFor();
   await capture("01-library");
+  const desktop=page.viewportSize();
+  await page.setViewportSize({width:390,height:844});
+  const directoryButton=button("工作流列表"), workArea=panel.locator(".wf-workarea");
+  const beforeDialog=await workArea.boundingBox();
+  await directoryButton.click();
+  const directoryDialog=panel.getByRole("dialog",{name:"工作流列表",exact:true});
+  assert(await directoryDialog.getByRole("searchbox",{name:"搜索工作流或设备"}).isVisible());
+  assert.deepEqual(await workArea.boundingBox(),beforeDialog);
+  await directoryDialog.getByRole("button",{name:"返回",exact:true}).click();
+  assert(await directoryButton.evaluate(control=>control===document.activeElement));
+  await page.setViewportSize(desktop);
   await createFlow();
   await panel.getByLabel("工作流名称").fill("核对交付清单");
   assert.equal(await panel.locator("[data-wf-row]").count(),0);
@@ -121,10 +133,11 @@ async function main() {
   const recoveredRun=panel.locator('[data-wf-run-id="'+lostId+'"]');
   await recoveredRun.waitFor();
   assert(!(await recoveredRun.innerText()).includes(lostId));
-  const number=recoveredRun.getByText("查看运行编号",{exact:true});
+  const number=recoveredRun.getByRole("button",{name:"查看运行编号",exact:true});
   await number.click();
   await recoveredRun.getByText(lostId,{exact:true}).waitFor();
-  await number.click();
+  await panel.getByRole("dialog",{name:"查看运行编号",exact:true}).getByRole("button",{name:"返回",exact:true}).click();
+  assert(await number.evaluate(control=>control===document.activeElement));
   assert.equal(runRequests,1);
   assert.equal((await api("runs",{id:original.id})).total,2);
   await button("停止后续步骤").click();
@@ -244,11 +257,17 @@ async function main() {
 
   stage = "接收方预览脚本、按自己的设备和目录运行";
   await importPreview(bundle);
-  await panel.getByText("查看随包的 1 个脚本",{exact:true}).click();
-  await panel.locator("summary").filter({hasText:paths[0]}).click();
+  const scriptList=panel.getByRole("dialog",{name:"查看随包的 1 个脚本",exact:true});
+  await button("查看随包的 1 个脚本").click();
+  await scriptList.getByRole("button").filter({hasText:paths[0]}).click();
   assert((await panel.innerText()).includes("echo shared-check"));
-  await panel.locator("summary").filter({hasText:"个步骤与命令"}).click();
+  const scriptPreview=panel.getByRole("dialog",{name:/ B$/});
+  await scriptPreview.getByRole("button",{name:"返回",exact:true}).click();
+  await scriptPreview.waitFor({state:"hidden"});
+  await scriptList.locator(":scope > .detail-view-heading > .detail-view-back").click();
+  await panel.getByRole("button",{name:/个步骤与命令/}).click();
   await capture("05-import-review");
+  await panel.getByRole("dialog",{name:/个步骤与命令/}).getByRole("button",{name:"返回",exact:true}).click();
   const before=await api("runs");
   await button("导入为副本").click();
   await panel.getByRole("heading",{name:"现场检查（副本）",exact:true}).waitFor();
@@ -314,7 +333,7 @@ async function main() {
   assert.equal(retryCalls,1);
   assert.equal(resumed.steps.find(s=>s.id==="probe").attempts.length,1);
   await panel.locator('[data-wf-select-step="probe"]').click();
-  await panel.getByText("之前的执行记录（1）",{exact:true}).waitFor();
+  await button("之前的执行记录（1）").waitFor();
   stage = "改目录不会悄悄绑定同名的新设备";
   await button("运行记录").click();
   await button("步骤").click();
@@ -325,12 +344,13 @@ async function main() {
   await button("仅保存绑定").click();
   await page.locator("#workflow-notice").filter({hasText:"设备身份已变化"}).waitFor();
   assert.deepEqual((await cli("get",imported.id)).bindings,saved.bindings);
-  await panel.getByText("设备地址或身份已变更？",{exact:true}).click();
+  await button("设备地址或身份已变更？").click();
   await button("重新读取设备列表").click();
   await page.waitForFunction(()=>document.querySelector('[data-wf-role="device"]')?.value==="");
   assert.equal(await panel.getByLabel("项目目录").inputValue(),sender);
   await panel.getByRole("group",{name:"目标设备"}).locator('input[value="workflow-loopback"]').click();
   assert((await panel.getByRole("group",{name:"目标设备"}).locator("label:has(input:checked)").innerText()).includes("127.0.0.2"));
+  await button("设备地址或身份已变更？").click();
   await button("重新绑定当前选择").click();
   await page.locator("#action-confirm").click();
   await page.locator("#workflow-notice").filter({hasText:"已重新绑定"}).waitFor();
@@ -478,11 +498,15 @@ async function main() {
   const inlinePattern=panel.locator('[data-wf-inline-produces="step_1"]');
   assert.equal(await inlinePattern.inputValue(),"/opt/ctp-*.tar.gz");
   const overwrite=panel.getByLabel("每次运行都允许覆盖同名文件");
-  await panel.getByText("传输选项",{exact:true}).click();
+  const transferOptions=panel.getByRole("dialog",{name:"传输选项",exact:true});
+  await button("传输选项").click();
   await overwrite.check();
+  await transferOptions.getByRole("button",{name:"返回",exact:true}).click();
   await panel.getByLabel("接收目录").fill("/tmp/incoming");
+  await button("传输选项").click();
   assert.equal(await overwrite.isChecked(),false);
   await overwrite.check();
+  await transferOptions.getByRole("button",{name:"返回",exact:true}).click();
   await button("运行命令").click();
   assert((await where.locator(".wf-choice:has(:checked)").innerText()).includes("place-test"));
   await action.fill("tar -xf ");
@@ -609,7 +633,7 @@ async function main() {
   const bound=await api("bind",{id:disposable.id,revision:disposable.revision,bindings:{source:sender},request_id:"browser-delete-bind"});
   const blocked=await api("run",{id:bound.id,revision:bound.revision,request_id:"browser-delete-active-run"});
   const selectedDelete=panel.locator('[data-wf-use="'+bound.id+'"]');
-  const dialog=page.getByRole("dialog"), deleteRequests=[];
+  const dialog=page.locator("#action-dialog"), deleteRequests=[];
   const deleteUrl="**/ui/api/workflows/delete";
   await page.route(deleteUrl,async route=>{
     deleteRequests.push(route.request().postDataJSON());
@@ -620,12 +644,13 @@ async function main() {
   await refreshDirectory();
   await selectedDelete.click();
   const moreActions=button("更多操作");
+  const moreDialog=panel.getByRole("dialog",{name:"更多操作",exact:true});
   await moreActions.waitFor();
   assert.equal(await button("删除工作流").isVisible(),false);
   await moreActions.click();
   assert.equal(await button("删除工作流").isVisible(),true);
-  await moreActions.click();
-  assert.equal(await button("删除工作流").isVisible(),false);
+  await moreDialog.getByRole("button",{name:"返回",exact:true}).click();
+  await moreDialog.waitFor({state:"hidden"});
   await workflowAction("删除工作流");
   await dialog.getByRole("heading",{name:"删除「待删除的工作流」？"}).waitFor();
   for(const text of ["设备与目录绑定","脚本副本将永久删除","历史运行与日志保留"])
@@ -670,6 +695,7 @@ async function main() {
   await panel.locator('[data-wf-log="inspect"]').click();
   await panel.locator(".wf-log").getByText("archived-workflow-log",{exact:false}).waitFor();
   await capture("workflow-deleted-history");
+  await panel.getByRole("dialog",{name:"原日志",exact:true}).getByRole("button",{name:"返回",exact:true}).click();
   await button("返回执行记录").click();
   await historicRow.getByRole("button",{name:"查看运行",exact:true}).waitFor();
   assert.equal(await page.locator("#activity-kind").inputValue(),"workflow");
@@ -709,6 +735,6 @@ async function main() {
 main().catch(async error=>{
   if(writeFailure)await writeFailure();
   // A Playwright navigation error may include the local console's access fragment.
-  console.error(stage+": "+String(error.message).replace(/token=[^&\s"']+/g,"token=<redacted>"));
+  console.error(stage+": "+String(error.stack||error.message).replace(/token=[^&\s"']+/g,"token=<redacted>"));
   process.exitCode=1;
 }).finally(async()=>{if(browser)await browser.close();});

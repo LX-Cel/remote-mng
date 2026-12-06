@@ -53,11 +53,20 @@ async function verifyWorkspaceLayout(page) {
       await openView(page, view);
       assert.deepEqual(await frame(), initial, view + " workbench frame at " + width);
     }
-    await page.locator('[data-page="settings"] details').evaluateAll(groups => {
-      for (const group of groups) group.open = true;
-    });
+    const defaults = page.locator("#settings-defaults");
+    await defaults.locator(".detail-view-trigger").click();
+    await defaults.locator("dialog[open]").waitFor();
+    assert.deepEqual(await frame(), initial, "A settings detail leaves the background frame in place");
+    await defaults.locator(".detail-view-back").click();
+    await defaults.locator("dialog[open]").waitFor({state: "detached"});
+    await defaults.locator(".detail-view-trigger").click();
+    await defaults.evaluate(element => { element.hidden = true; });
+    await defaults.locator("dialog[open]").waitFor({state: "detached"});
+    await defaults.evaluate(element => { element.hidden = false; });
+    assert.equal(await page.locator("details, summary").count(), 0);
     await stage.evaluate(element => { element.scrollTop = element.scrollHeight; });
-    assert.ok(await stage.evaluate(element => element.scrollTop > 0), "Settings uses the workbench scrollport");
+    assert.ok(await stage.evaluate(element => element.scrollHeight <= element.clientHeight + 1 || element.scrollTop > 0),
+      "When settings needs scrolling, it uses the workbench scrollport");
     assert.deepEqual(await frame(), initial, "Scrolling settings preserves the topbar and title");
     await openView(page, "operations");
     assert.equal(await page.getByRole("button", {name: "测试定义", exact: true}).count(), 0);
@@ -69,7 +78,6 @@ async function verifyWorkspaceLayout(page) {
   await page.setViewportSize({width: 1024, height: 530});
   await openView(page, "settings");
   assert.equal(await stage.evaluate(element => getComputedStyle(element).overflowY), "visible");
-  assert.ok(await page.evaluate(() => document.documentElement.scrollHeight > innerHeight));
   await page.setViewportSize({width: 1440, height: 900});
 }
 
@@ -137,10 +145,11 @@ async function verifyMotionAndThemes(page) {
   }
   const settings = page.locator('[data-page="settings"]');
   const defaults = settings.locator("#settings-defaults");
-  if (!await defaults.evaluate(details => details.open)) await defaults.locator("summary").click();
+  if (!await defaults.locator("dialog[open]").count()) await defaults.locator(".detail-view-trigger").click();
   assert.ok(await settings.locator("#settings-log-limit").evaluate(contrast, "color") >= 4.5);
   await settings.locator("#settings-log-limit").fill("63");
   assert.ok(await settings.locator("#settings-save").evaluate(contrast, "color") >= 4.5);
+  await defaults.locator(".detail-view-back").click();
 
   const navigation = page.locator("#navigation-toggle");
   await navigation.click();
@@ -459,7 +468,7 @@ async function main() {
     await page.locator("#navigation-toggle").click();
     await page.getByRole("button", {name: "设置", exact: true}).click();
     const defaults = page.locator("#settings-defaults");
-    if (!await defaults.evaluate(details => details.open)) await defaults.locator("summary").click();
+    if (!await defaults.locator("dialog[open]").count()) await defaults.locator(".detail-view-trigger").click();
     const logLimit = page.getByRole("spinbutton", {name: "单条本机日志上限（MiB）", exact: true});
     const hint = page.getByRole("button", {name: "日志上限的适用范围", exact: true});
     const tooltip = page.locator("#" + await hint.getAttribute("aria-describedby"));

@@ -294,8 +294,7 @@
 }
 .files-table button:focus-visible { outline-offset: 0; }
 .files-protocol { padding-top: 12px; border-top: 1px solid var(--edge); }
-.files-protocol summary { color: var(--muted); font-size: 13px; cursor: pointer; }
-.files-protocol .choice-bar { margin-top: 8px; }
+.files-protocol .choice-bar { margin-block-end: 8px; }
 .files-protocol:has([data-file-protocol="scp"][aria-pressed="true"]) p { color: var(--amber); }
 .files-receipt, .files-pending, .files-conflict {
   display: grid;
@@ -378,23 +377,33 @@
 .files-receipt[data-relay-complete="true"] > .files-receipt-actions { justify-content: flex-end; }
 .files-receipt-actions #files-receipt-technical-open { margin-inline-end: auto; }
 .files-receipt-actions:not(:has(button:not([hidden]))) { display: none; }
-.files-receipt-facts {
+.console-detail-facts {
   margin: 0 0 14px;
   border: 1px solid var(--edge);
   border-radius: 9px;
   background: var(--card);
 }
-.files-receipt-facts > div {
+.console-detail-facts > div {
   display: grid;
   grid-template-columns: 80px minmax(0, 1fr);
   gap: 6px 10px;
   padding: 10px 12px;
 }
-.files-receipt-facts > div:not([hidden]) ~ div:not([hidden]) { border-top: 1px solid var(--edge); }
-.files-receipt-facts dt { color: var(--muted); }
-.files-receipt-facts dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
+.console-detail-facts > div:not([hidden]) ~ div:not([hidden]) { border-top: 1px solid var(--edge); }
+.console-detail-facts dt { color: var(--muted); }
+.console-detail-facts dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
+.activity-context-dialog {
+  inline-size: min(880px, calc(100% - 32px));
+  max-inline-size: none;
+  max-block-size: calc(100dvh - 32px);
+  padding: 0;
+}
+.activity-context-dialog > #device-activities { margin: 0; border: 0; border-radius: 0; }
+.activity-filters { padding: 0; }
+.activity-filters input { max-width: none; }
+#activity-list [data-activity-identity] { margin-top: 5px; }
 @media (max-width: 400px) {
-  .files-receipt-facts > div { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+  .console-detail-facts > div { grid-template-columns: minmax(0, 1fr); gap: 3px; }
 }
 #files-relay-progress { appearance: none; border: 0; border-radius: 99px; overflow: hidden; background: var(--inset); }
 #files-relay-progress::-webkit-progress-bar { border-radius: 99px; background: var(--inset); }
@@ -596,17 +605,15 @@
 .settings-section + .settings-section { border-top: 1px solid var(--edge); }
 .settings-section .panel-heading { padding-block: 20px 12px; }
 .settings-section .panel-heading > .actions { flex-shrink: 1; }
-.settings-disclosure > summary { min-block-size: 44px; padding: 12px 20px; color: var(--ink); }
-.settings-disclosure[open] > summary { padding-block-end: 8px; }
-.settings-disclosure #settings-draft-state { margin-inline-start: 8px; color: var(--muted); }
+.settings-defaults-section { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 12px 20px; }
+#settings-draft-state { color: var(--muted); }
 #settings-form .form-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; }
 .settings-actions, .settings-prune .actions { gap: 8px; }
 .settings-prune { display: flex; align-items: end; flex-wrap: wrap; gap: 8px 12px; }
 .settings-prune label { min-width: 0; }
 .settings-workbench :is(#backup-list, #config-result, #local-log-result, #local-diagnostics, #vault-feedback):empty { display: none; }
-.settings-workbench .editor-form details { margin: 12px 0 0; padding-inline: 0; border: 0; border-block-start: 1px solid var(--edge); border-radius: 0; background: transparent; }
-.local-storage-panel .editor-form > details:first-child { border-block-start: 0; margin-block-start: 0; }
-.local-storage-panel .settings-details > summary { min-block-size: 44px; align-content: center; }
+.local-storage-panel .editor-form > [data-detail-view] + [data-detail-view] { margin-block-start: 10px; }
+.profile-section > [data-detail-view], .advanced-credentials > [data-detail-view] { padding: 12px 20px; }
 .agent-integrations-content > p { margin-block: 0 12px; }
 .agent-integrations-context { margin-block: 0 12px; }
 .agent-integrations-context dd { overflow-wrap: anywhere; }
