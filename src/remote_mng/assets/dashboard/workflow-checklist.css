@@ -1,7 +1,13 @@
 .wf-run-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
-.wf-run-status code { color: var(--muted); overflow-wrap: anywhere; }
-.wf-workhead-actions .wf-delete { background: transparent; border-color: transparent; color: var(--muted); }
-.wf-workhead-actions .wf-delete:where(:not(:disabled)):hover { background: var(--bad-wash); border-color: var(--bad-line); color: var(--red); }
+.wf-stage .wf-detail-tools {
+  padding: 10px;
+  margin: 0 0 14px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--inset);
+}
+.wf-detail-tools .wf-delete { margin-inline-start: auto; }
+.wf-run > .wf-details { margin-block-start: 12px; }
 .wf-deletion-recovery:empty { display: none; }
 .wf-deletion-recovery:not(:empty) { margin: 10px 20px 0; }
 .wf-deletion-recovery .actions { padding: 6px 10px; border-radius: 8px; background: var(--inset); }

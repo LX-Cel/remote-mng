@@ -18,6 +18,10 @@ globalThis.RmgSettingsDraft = {
     const isDirty = () => Boolean(baseline && !equal(baseline, inputs()));
     function controls() {
       const dirty = isDirty();
+      const status = field("settings-draft-state");
+      const note = saving ? "正在保存…" : dirty ? "有未保存的修改" : "";
+      if (status.textContent !== note) status.textContent = note;
+      status.hidden = !note;
       log.disabled = timeout.disabled = !baseline;
       submit.disabled = saving || !dirty;
       revert.hidden = !dirty && !undo;

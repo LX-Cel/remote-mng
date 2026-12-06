@@ -550,7 +550,8 @@ def test_latest_target_wins_if_device_read_is_delayed():
   for (const resolve of pendingReads.reverse()) resolve(admin);
   await flush();
   assert.equal($('files-device-name').textContent, 'other');
-  assert(calls.every(call => call.method === 'GET'));
+  assert.deepEqual(listCalls().map(call => call.body.target), ['other']);
+  assert.equal(writes().length, 0);
 """)
 
 
@@ -618,6 +619,7 @@ def test_recovered_failed_request_explains_cache_expiry_without_claiming_success
 def test_listing_from_new_config_requires_explicit_rebrowse():
     run_node(r"""
   await openDrawer();
+  assert.equal(listCalls().length, 1, 'Opening the drawer browses the initial directory once');
   customApi = path => {
     if (path === 'files/list') {
       admin.revision = 'r2';
@@ -628,7 +630,7 @@ def test_listing_from_new_config_requires_explicit_rebrowse():
   await browse();
   assert.equal($('files-entries').children.length, 0);
   assert($('files-notice').textContent.includes('重新打开目录'));
-  assert.equal(listCalls().length, 1);
+  assert.equal(listCalls().length, 2, 'A stale result does not automatically reissue the browse');
 """)
 
 

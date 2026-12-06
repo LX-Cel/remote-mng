@@ -123,6 +123,25 @@
   $("action-dialog")?.addEventListener("cancel", (event) => { event.preventDefault(); finishConfirmation(false); });
   $("action-dialog")?.addEventListener("close", () => { if (!$("action-dialog").open) finishConfirmation(false); });
 
+  function onBackdropClick(dialog, dismiss) {
+    const outside = event => {
+      if (event.target !== dialog) return false;
+      const {left, right, top, bottom} = dialog.getBoundingClientRect();
+      return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+    };
+    let pressed = false;
+    dialog.addEventListener("pointerdown", event => {
+      if (event.isPrimary) pressed = event.button === 0 && outside(event);
+    });
+    dialog.addEventListener("pointercancel", event => { if (event.isPrimary) pressed = false; });
+    dialog.addEventListener("click", event => {
+      const complete = pressed && outside(event);
+      pressed = false;
+      if (complete && dialog.open) dismiss();
+    });
+    dialog.addEventListener("close", () => { if (!dialog.open) pressed = false; });
+  }
+
   async function request(path, options) {
     try { return await fetch(path, options); }
     catch (cause) {
@@ -1007,7 +1026,7 @@
     }
   });
 
-  if (typeof window !== "undefined") window.rmgDashboard = {api, readState, download, upload, notice, confirm: confirmAction, refreshOverview, chooseLog, hasToken: () => Boolean(token), isLocking: () => locking,
+  if (typeof window !== "undefined") window.rmgDashboard = {api, readState, download, upload, notice, confirm: confirmAction, onBackdropClick, refreshOverview, chooseLog, hasToken: () => Boolean(token), isLocking: () => locking,
     setDiagnosticRenderer: (renderer) => {
       diagnosticRenderer = renderer;
       rendered.delete("attention");

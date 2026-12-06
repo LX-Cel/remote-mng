@@ -186,6 +186,17 @@ async function navigate(page, view) {
 
 async function testSettingsConflict(page) {
   await navigate(page, "settings");
+  const defaults = page.locator("#settings-defaults");
+  const toggleDefaults = defaults.locator("summary");
+  assert.ok(!await page.locator("#settings-log-limit").isVisible());
+  const cleanup = page.locator("#local-log-cleanup");
+  assert.ok(!await page.locator("#local-log-days").isVisible());
+  await cleanup.locator("summary").click();
+  await page.locator("#local-log-preview").click();
+  await page.locator("#local-log-result", {hasText: "没有符合条件的日志"}).waitFor();
+  await cleanup.locator("summary").click();
+  assert.ok(!await page.locator("#local-log-days").isVisible());
+  await toggleDefaults.click();
   const agentPatch = timeout => page.evaluate(async value => {
     const admin = await window.rmgDashboard.api("admin");
     await window.rmgDashboard.api("admin/settings.patch", "POST", {
@@ -193,6 +204,10 @@ async function testSettingsConflict(page) {
     });
   }, timeout);
   await page.locator("#settings-log-limit").fill("12");
+  await toggleDefaults.click();
+  await page.locator("#settings-draft-state", {hasText: "有未保存的修改"}).waitFor();
+  await toggleDefaults.click();
+  assert.equal(await page.locator("#settings-log-limit").inputValue(), "12");
   await agentPatch(41);
   const save = page.locator('#settings-form button[type="submit"]');
   const write = page.waitForRequest(req => new URL(req.url()).pathname.endsWith("/settings.patch") && !req.postDataJSON().dry_run);
@@ -275,7 +290,7 @@ async function testActivityNavigation(page) {
     const search = page.locator("#activity-query:focus");
     await search.waitFor();
     await search.fill("history-run");
-    await page.locator("#activity-kind").selectOption("test");
+    await page.locator('#activity-kinds [data-activity-filter-kind="test"]').click();
     const row = page.locator("#activity-list [data-activity-kind=test]").nth(9);
     const open = row.getByRole("button", {name: "查看运行"});
     await open.scrollIntoViewIfNeeded();
@@ -327,8 +342,9 @@ async function testHistoryAndFocus(page) {
     }
     await navigate(page, "devices");
     await page.locator("#open-device-activities").click();
+    await page.locator("#activity-more-filters").click();
     await page.locator("#activity-target").selectOption("");
-    await page.locator("#activity-kind").selectOption("transfer");
+    await page.locator('#activity-kinds [data-activity-filter-kind="transfer"]').click();
     await page.locator("#activity-next:enabled").waitFor();
     const record = page.locator('#activity-list [data-activity-id="history-file-000"]');
     assert.equal(await record.count(), 0);
@@ -387,6 +403,8 @@ async function testHistoryAndFocus(page) {
 
 async function testDocumentAnchor(page) {
   await navigate(page, "settings");
+  const defaults = page.locator("#settings-defaults");
+  if (!await defaults.evaluate(details => details.open)) await defaults.locator("summary").click();
   const timeout = page.locator("#settings-timeout");
   const original = await timeout.inputValue();
   const draft = original === "29" ? "30" : "29";

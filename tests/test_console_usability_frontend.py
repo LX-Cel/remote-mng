@@ -1463,6 +1463,12 @@ def test_pending_input_receipt_survives_session_switch_refresh_and_late_response
  $('session-input').value='unsent-draft';
  await $('session-retry').click();await flush();assert.equal($('session-retry').hidden,false);
  assert.equal($('session-input').value,'unsent-draft');
+ await document.emit('rmg:select-session',{id:'s2'});await flush();
+ assert.equal($('session-input').value,'draft-on-s2');
+ await document.emit('rmg:select-session',{id:'s1'});await flush();
+ assert.equal($('session-input').value,'unsent-draft');
+ assert(![...stored.values()].some(v=>v.includes('draft-on-s2')));
+ mutations=calls.filter(c=>c.method==='POST').length;
  // Rebuild the document with the same tab storage and a new page controller.
  elements.clear();document.handlers={};owned=false;load();await flush();
  await document.emit('rmg:select-session',{id:'s1'});await flush();
@@ -1472,6 +1478,8 @@ def test_pending_input_receipt_survives_session_switch_refresh_and_late_response
  assert.equal(calls.filter(c=>c.method==='POST').length,mutations);
  assert.equal(calls.filter(c=>c.path==='sessions/s1/write').length,1);
  assert(![...stored.values()].some(v=>v.includes(rid)));
+ await document.emit('rmg:select-session',{id:'s2'});await flush();
+ assert.equal($('session-input').value,'');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 

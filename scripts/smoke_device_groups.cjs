@@ -73,6 +73,7 @@ async function main() {
     const nameField = dialog.locator("#group-name");
     const submit = dialog.locator("#group-submit");
     const openManagement = async () => {
+      await page.locator("#open-device-management").click();
       await manage.click();
       await management.waitFor();
     };
@@ -98,6 +99,7 @@ async function main() {
     await page.keyboard.press("Escape");
     await dialog.waitFor({state: "hidden"});
     assert.ok(await manage.evaluate(element => document.activeElement === element));
+    await page.locator("#close-device-management").click();
     await group("样机 A").locator('[data-device-name="sample-main"]').waitFor();
     assert.match(await group("样机 A").locator(".group-count").innerText(), /2 台/);
     await bmc.waitFor();
@@ -175,6 +177,7 @@ async function main() {
     await submit.tap();
     await management.waitFor();
     await dialog.getByRole("button", {name: "关闭", exact: true}).tap();
+    await page.locator("#close-device-management").tap();
     await group("联调样机").waitFor({state: "detached"});
     await group("未分组").locator('[data-device-name="sample-bmc"]').waitFor();
     await group("未分组").locator('[data-device-name="sample-main"]').waitFor();

@@ -145,7 +145,7 @@ async function main() {
   stage = "重开原记录，覆盖一次，丢回执后查回原运行";
   await openFlow(deploy.id);
   await tab("运行记录").click();
-  const waitingHistory=panel.locator("article").filter({hasText:original.id});
+  const waitingHistory=panel.locator('[data-wf-history-record="'+original.id+'"]');
   await waitingHistory.getByText(/等待选择是否覆盖.*receiver.*\/drop\/ctp.tgz/).waitFor();
   await waitingHistory.getByRole("button",{name:"处理同名文件"}).click();
   await conflict.waitFor();
@@ -309,7 +309,15 @@ async function main() {
   const query = panel.locator("[data-wf-log-query]");
   await query.fill("包校验 retained-diagnostic-in-middle"); await query.press("Enter");
   await panel.locator("[data-wf-log-output] mark").filter({hasText:"包校验 retained-diagnostic-in-middle"}).waitFor();
+  const toggleLog=panel.locator('[data-wf-log="compile"]');
+  assert.equal(await toggleLog.getAttribute("aria-expanded"),"true");
+  await toggleLog.click();
+  await streams.waitFor({state:"hidden"});
+  assert.equal(await toggleLog.getAttribute("aria-expanded"),"false");
+  await toggleLog.click();
+  await streams.waitFor();
   await button("关闭原日志").click();
+  assert(await toggleLog.evaluate(control=>control===document.activeElement));
   await diagnostic.waitFor();
   await sameWorkArea(build.id);
 
@@ -423,7 +431,7 @@ async function main() {
     (await window.rmgDashboard.api("sessions/" + encodeURIComponent(id))).state === "disconnected", originalSession, {polling:200});
   await openFlow(foreground.id);
   await tab("运行记录").click();
-  await panel.locator("article").filter({hasText:completed.id}).getByRole("button", {name:"查看", exact:true}).click();
+  await panel.locator('[data-wf-history-record="'+completed.id+'"]').getByRole("button", {name:"查看", exact:true}).click();
   await openStepSession("screen", originalSession);
   await page.locator('[data-session-scope="disconnected"][aria-pressed="true"]').waitFor();
   await terminal.getByText("WORKFLOW SCREEN 80x24", {exact:false}).waitFor();

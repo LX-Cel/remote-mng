@@ -45,7 +45,8 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     return link;
   });
   const activityFacts = node("div", null, "device-workspace-activity");
-  activityFacts.append(node("h4", "工具活动"), activity);
+  activityFacts.append(node("h4", "正在进行"), activity);
+  activityFacts.hidden = true;
   const system = node("div", null, "device-system-logins");
   system.append(node("span", "系统登录记录"), logins);
   activityFacts.append(system);
@@ -74,7 +75,8 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
   status.append(detailState, confirmed);
   header.append(address, status);
   const connection = node("section", null, "device-workspace-section");
-  connection.append(node("h4", "连接"), warnings, owned, actions, loginResult);
+  connection.setAttribute("aria-label", "设备连接");
+  connection.append(warnings, owned, actions, loginResult);
   name.setAttribute("aria-controls", "device-workspace-detail");
   root.append(heading);
   let action = "test", lastReport, detailActions, lastLogin, selected = false;
@@ -138,11 +140,14 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
         seconds < 86400 ? Math.floor(seconds / 3600) + " 小时前" : date.toLocaleDateString());
       time.dateTime = date.toISOString(); time.title = date.toLocaleString();
     } else { setText(time, "尚无记录"); time.removeAttribute("datetime"); time.removeAttribute("title"); }
+    confirmed.hidden = !Number.isFinite(confirmedAt) || appearance === "ok";
     categories.forEach(([kind, label, key], index) => {
       const link = links[index];
       const count = counts?.[key];
       const value = Number.isInteger(count) ? String(count) : "—";
-      link.classList.toggle("has-activity", Number.isInteger(count) && count > 0);
+      const hasActivity = Number.isInteger(count) && count > 0;
+      link.hidden = !hasActivity;
+      link.classList.toggle("has-activity", hasActivity);
       setText(link, label + " " + value);
       link.title = kind === "job" ? (counts?.jobs_observed_at
         ? "上次确认作业状态于 " + new Date(counts.jobs_observed_at * 1000).toLocaleString()
@@ -151,6 +156,8 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     });
     setText(logins, Number.isInteger(summary?.system_logins) ? summary.system_logins + " 条" : "—");
     logins.title = Number.isInteger(summary?.system_logins) ? "设备当前提供的系统登录记录" : "尚无有效的系统登录记录数据";
+    system.hidden = !Number.isInteger(summary?.system_logins) || summary.system_logins <= 0;
+    activityFacts.hidden = system.hidden && links.every(link => link.hidden);
     const alerts = (summary?.alerts || []).filter(a => ["cpu", "memory"].includes(a.metric) && Number.isFinite(a.percent));
     const notes = alerts.map(a => (a.metric === "cpu" ? "CPU " : "内存 ") + Math.round(a.percent) + "%");
     if (summary?.collection_deferred?.reason === "test_resource_busy") notes.unshift("测试占用，采集暂缓");
@@ -180,5 +187,5 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     syncActions();
     if (selected) detailActions?.observe(observed);
   }
-  return {root, name, details, title, header, select, update};
+  return {root, name, details, title, header, select, update, openTools: () => detailActions?.openTools()};
 };

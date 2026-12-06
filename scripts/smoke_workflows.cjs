@@ -51,6 +51,12 @@ async function main() {
     await button("新建工作流").click();
     await button("手动创建").click();
   }
+  async function workflowAction(name) {
+    const more=button("更多操作");
+    await more.waitFor();
+    if(await more.getAttribute("aria-expanded")==="false")await more.click();
+    await button(name).click();
+  }
   async function refreshDirectory() {
     await page.locator("#refresh-workspace").click();
   }
@@ -67,7 +73,7 @@ async function main() {
 
   stage = "从空库新建顺序工作流";
   await page.locator('[data-view="operations"]').click();
-  await button("新建工作流").waitFor();
+  await panel.getByRole("heading",{name:"还没有工作流",exact:true}).waitFor();
   await capture("01-library");
   await createFlow();
   await panel.getByLabel("工作流名称").fill("核对交付清单");
@@ -112,7 +118,13 @@ async function main() {
   await panel.locator("[data-wf-use]").first().click();
   await button("查询本次提交").click();
   await button("确认并继续").waitFor();
-  assert((await panel.innerText()).includes(lostId));
+  const recoveredRun=panel.locator('[data-wf-run-id="'+lostId+'"]');
+  await recoveredRun.waitFor();
+  assert(!(await recoveredRun.innerText()).includes(lostId));
+  const number=recoveredRun.getByText("查看运行编号",{exact:true});
+  await number.click();
+  await recoveredRun.getByText(lostId,{exact:true}).waitFor();
+  await number.click();
   assert.equal(runRequests,1);
   assert.equal((await api("runs",{id:original.id})).total,2);
   await button("停止后续步骤").click();
@@ -132,15 +144,15 @@ async function main() {
     const response=await route.fetch();intercepted();await gate;
     await route.fulfill({response});
   });
-  await panel.locator("article").filter({hasText:lostId}).getByRole("button").click();
+  await panel.locator('[data-wf-history-record="'+lostId+'"]').getByRole("button").click();
   await ready;
   await button("运行记录").click();
-  await panel.locator("article").filter({hasText:agentRun.id}).getByRole("button").click();
-  await panel.locator(".wf-run > p").filter({hasText:agentRun.id}).waitFor();
+  await panel.locator('[data-wf-history-record="'+agentRun.id+'"]').getByRole("button").click();
+  await panel.locator('[data-wf-run-id="'+agentRun.id+'"]').waitFor();
   const delivered=page.waitForResponse(r=>r.url().endsWith("/workflows/status")&&r.request().postDataJSON().run_id===lostId);
   release();await delivered;
   await page.evaluate(()=>new Promise(requestAnimationFrame));
-  assert((await panel.locator(".wf-run > p").textContent()).includes(agentRun.id));
+  assert(await panel.locator('[data-wf-run-id="'+agentRun.id+'"]').isVisible());
   await page.unroute("**/ui/api/workflows/status");
   await button("运行记录").click();
   await button("步骤").click();
@@ -190,7 +202,7 @@ async function main() {
   await button("仅保存绑定").click();
   await page.locator("#workflow-notice").filter({hasText:"已保存运行位置"}).waitFor();
   assert.deepEqual((await cli("get",creator.id)).bindings,{workspace:sender});
-  await button("导出分享").click();
+  await workflowAction("导出分享");
   await page.locator('#wf-export-mode input[value="bundle"]').click();
   assert((await download()).name.endsWith(".rmg-flow.zip"));
   assert.equal((await cli("runs","--id",creator.id)).total,0);
@@ -216,7 +228,7 @@ async function main() {
   await button("核对并运行").waitFor();
   assert(await panel.getByLabel("项目目录").isHidden());
   assert(await panel.getByLabel("目标设备").isHidden());
-  await button("导出分享").click();
+  await workflowAction("导出分享");
   const definitionOnly=await download();
   assert(definitionOnly.name.endsWith(".rmg-flow.json"));
   assert.deepEqual(JSON.parse(definitionOnly.buffer),template);
@@ -306,7 +318,7 @@ async function main() {
   stage = "改目录不会悄悄绑定同名的新设备";
   await button("运行记录").click();
   await button("步骤").click();
-  await button("更改运行位置").click();
+  await workflowAction("更改运行位置");
   await panel.getByLabel("项目目录").waitFor();
   await command("target","add","workflow-loopback","--host","127.0.0.2","--protocol","telnet","--port","9");
   await panel.getByLabel("项目目录").fill(sender);
@@ -334,7 +346,7 @@ async function main() {
   let edited=await api("bind",{id:two.id,revision:two.revision,bindings:{b:receiver}});
   await refreshDirectory();
   await panel.locator('[data-wf-use="'+two.id+'"]').click();
-  await button("导出分享").click();
+  await workflowAction("导出分享");
   await page.locator('#wf-export-mode input[value="bundle"]').click();
   assert(await panel.getByRole("textbox",{name:"第一个项目",exact:true}).isHidden());
   assert(await panel.getByLabel("其余脚本来自哪个项目").isHidden());
@@ -350,7 +362,7 @@ async function main() {
   edited=await api("save",{id:two.id,revision:edited.revision,definition:multi,request_id:"two-projects-conflict"});
   edited=await api("bind",{id:two.id,revision:edited.revision,bindings:{a:sender,b:receiver}});
   await button("步骤").click();
-  await button("导出分享").click();
+  await workflowAction("导出分享");
   await page.locator('#wf-export-mode input[value="bundle"]').click();
   await panel.getByText("多个项目使用同一路径：",{exact:false}).waitFor();
   assert(await button("下载工作流文件").isDisabled());
@@ -437,7 +449,7 @@ async function main() {
   const shared=await agent("status",sharedRuns.runs[0].id);
   assert.equal(shared.state,"succeeded");
   assert.match(shared.steps[0].output,/reviewed-by-user/);
-  assert((await panel.innerText()).includes(shared.id));
+  assert(await panel.locator('[data-wf-run-id="'+shared.id+'"]').isVisible());
   stage = "在清单选择两台不同设备，绑定随定义保存，修改目标时清除旧命令";
   await button("运行记录").click();
   await button("步骤").click();
@@ -607,7 +619,14 @@ async function main() {
   });
   await refreshDirectory();
   await selectedDelete.click();
-  await button("删除工作流").click();
+  const moreActions=button("更多操作");
+  await moreActions.waitFor();
+  assert.equal(await button("删除工作流").isVisible(),false);
+  await moreActions.click();
+  assert.equal(await button("删除工作流").isVisible(),true);
+  await moreActions.click();
+  assert.equal(await button("删除工作流").isVisible(),false);
+  await workflowAction("删除工作流");
   await dialog.getByRole("heading",{name:"删除「待删除的工作流」？"}).waitFor();
   for(const text of ["设备与目录绑定","脚本副本将永久删除","历史运行与日志保留"])
     assert((await dialog.innerText()).includes(text));
@@ -615,14 +634,14 @@ async function main() {
   await page.keyboard.press("Escape");
   assert.equal(deleteRequests.length,0);
   assert(await button("删除工作流").evaluate(control=>control===document.activeElement));
-  await button("删除工作流").click();
+  await workflowAction("删除工作流");
   await dialog.getByRole("button",{name:"永久删除工作流",exact:true}).click();
   await button("查看阻止删除的运行").click();
-  await panel.locator(".wf-run > p").filter({hasText:blocked.id}).waitFor();
+  await panel.locator('[data-wf-run-id="'+blocked.id+'"]').waitFor();
   await button("确认并继续").click();
   await panel.locator('[data-wf-retry="inspect"]').waitFor();
   await button("步骤").click();
-  await button("删除工作流").click();
+  await workflowAction("删除工作流");
   await dialog.getByRole("button",{name:"永久删除工作流",exact:true}).click();
   await button("重试原删除请求").waitFor();
   await page.reload();
@@ -657,7 +676,7 @@ async function main() {
   assert.equal(await page.locator("#activity-query").inputValue(),blocked.id);
   await historicRow.getByRole("button",{name:"查看运行",exact:true}).click();
   await button("运行记录").click();
-  await panel.locator("article").filter({hasText:blocked.id}).getByText("工作流已删除",{exact:true}).waitFor();
+  await panel.locator('[data-wf-history-record="'+blocked.id+'"]').getByText("工作流已删除",{exact:true}).waitFor();
   await page.unroute(deleteUrl);
 
   stage = "删除筛选后的唯一工作流时焦点回到空状态";
@@ -673,7 +692,7 @@ async function main() {
   await panel.getByRole("searchbox",{name:"搜索工作流或设备"}).fill("唯一筛选结果");
   const loneSelection=panel.locator('[data-wf-use="'+lone.id+'"]');
   await loneSelection.click();
-  await button("删除工作流").click();
+  await workflowAction("删除工作流");
   await dialog.getByRole("button",{name:"永久删除工作流",exact:true}).click();
   await deletionReady;
   await loneSelection.click();

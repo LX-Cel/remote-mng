@@ -107,6 +107,7 @@ async function browseTmp(page, refresh = false) {
   }
   if (!refresh && await folder.inputValue() === "/tmp" && await page.locator("#files-table-wrap").isVisible()) return;
   const edit = page.locator("#files-source-path-edit");
+  await folder.or(edit).filter({visible: true}).first().waitFor();
   if (!await folder.isVisible() && await edit.isVisible()) await edit.click();
   if (await folder.inputValue() !== "/tmp") await folder.fill("/tmp");
   await page.locator("#files-browse").click();
@@ -250,7 +251,13 @@ async function checkDownload(page) {
   await openTransfer(page, "file-a");
   await chooseFiles(page);
   await browseTmp(page);
-  await page.locator("[data-file-select-source]").filter({hasText: "a-private.txt"}).click();
+  const file = page.locator("[data-file-select-source]").filter({hasText: "a-private.txt"});
+  await file.click();
+  assert.equal(await file.getAttribute("aria-pressed"), "true");
+  await file.click();
+  assert.equal(await file.getAttribute("aria-pressed"), "false");
+  assert.equal(await page.locator("#files-source-actions").isVisible(), false);
+  await file.click();
   await page.locator("#files-download-selected").click();
   assert.equal(await page.locator("#action-dialog").evaluate(dialog => dialog.open), false);
   const save = page.locator("#files-active-receipt-save");
@@ -265,8 +272,8 @@ async function checkDownload(page) {
 async function showActivity(page, view, query) {
   await navigate(page, view);
   const action = page.locator(view === "tasks" ? "#task-activities" : "#open-device-activities");
-  await action.click();
-  await page.locator("#activity-kind").selectOption("transfer");
+  if (view === "devices" || !await page.locator("#device-activities").isVisible()) await action.click();
+  await page.locator('#activity-kinds [data-activity-filter-kind="transfer"]').click();
   await page.locator("#activity-query").fill(query);
 }
 
@@ -274,7 +281,8 @@ async function prepareRelay(page, filename) {
   await openTransfer(page, "file-a");
   await chooseFiles(page);
   await browseTmp(page, true);
-  await page.locator("[data-file-select-source]").filter({hasText: filename}).click();
+  const file = page.locator("[data-file-select-source]").filter({hasText: filename});
+  if (await file.getAttribute("aria-pressed") !== "true") await file.click();
   await page.locator("#files-send-selected").click();
   const changeTarget = page.locator("#files-change-target");
   if (await changeTarget.isVisible()) await changeTarget.click();

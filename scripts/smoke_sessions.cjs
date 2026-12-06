@@ -72,19 +72,22 @@ async function main() {
     await page.locator("#log-description", {hasText: process.env.RMG_SMOKE_COMMAND_ID}).waitFor();
     await fs.writeFile(process.env.RMG_SMOKE_RELEASE_COMMAND, "finish");
     await page.locator('[data-view="devices"]').click();
-    await commands.getByText("执行中命令 0").waitFor();
-    await commands.click();
+    await commands.waitFor({state: "hidden"});
+    await page.locator("#open-device-activities").click();
+    await page.locator('#activity-kinds [data-activity-filter-kind="command"]').click();
+    await page.locator("#activity-more-filters").click();
     await page.locator("#activity-state").selectOption("finished");
     await command.waitFor();
     await command.getByRole("button", {name: "查看输出"}).click();
     await page.locator("#log-output", {hasText: "received activity marker"}).waitFor();
     assert.equal(takeovers, 0);
     await page.locator('[data-view="devices"]').click();
-    assert.match(await device.locator('[data-activity-kind="job"]').innerText(), /已知后台作业 0/);
+    assert.equal(await device.locator('[data-activity-kind="job"]').isVisible(), false);
     await terminals.click();
     await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "共 2 条操作");
     const activity = page.locator("#activity-list article");
     assert.deepEqual((await activity.evaluateAll(rows => rows.map(row => row.dataset.activityId))).sort(), [...sessions].sort());
+    await page.locator("#activity-more-filters").click();
     await page.locator("#activity-source").fill("agent-debug");
     await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "共 1 条操作");
     assert.equal(await activity.getAttribute("data-activity-id"), sessions[1]);
@@ -108,6 +111,7 @@ async function main() {
     // The task page reuses the same catalog, including time filtering over old pages.
     await page.locator('[data-view="tasks"]').click();
     await page.locator("#task-activities").click();
+    await page.locator("#activity-more-filters").click();
     await page.locator('#activity-period').selectOption("86400");
     await page.locator("#activity-source").fill("earlier-agent");
     await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "没有匹配的操作记录");

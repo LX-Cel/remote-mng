@@ -178,12 +178,11 @@
     }
     markSelection();
   }
-  function showLibrary() {
+  function showLibrary(empty = false) {
     open("library");
     current = null;
     selectFlowId(null);
-    present(null);
-    space.append(el("p","从列表选择工作流，或新建一个工作流。","empty"));
+    present(null,[],"steps",empty?"还没有工作流":"选择一个工作流");
   }
   function newFlow() {
     if (screen === "new") return;
@@ -298,16 +297,21 @@
     function paint() {
       if(!doc.steps.some(step=>step.id===selectedStepId))selectedStepId=doc.steps[0]?.id;
       const selected=doc.steps.find(step=>step.id===selectedStepId);
-      const index=doc.steps.indexOf(selected);
       const focused=list.contains(document.activeElement)?document.activeElement.dataset.wfSelectStep:null;
       list.replaceChildren(...doc.steps.map((step,i)=>stepRow(i+1,step.id,ui.readable(doc,step.label),stepLocation(doc,step,rec.bindings),
         stepKind(step.kind),step===selected,()=>{selectedStepId=step.id;paint();revealInspector(inspector);})));
       if(focused)[...list.querySelectorAll("[data-wf-select-step]")].find(row=>row.dataset.wfSelectStep===focused)?.focus({preventScroll:true});
       inspector.replaceChildren();
       if(!selected)return;
-      inspector.append(el("p","第 "+(index+1)+" 步 · "+stepKind(selected.kind),"muted"),
-        el("h3",ui.readable(doc,selected.label)),commandList(doc,true,rec.bindings,null,priorRun,selected.id),
-        button("编辑这一步",()=>showEditor(rec,doc,null,priorRun)));
+      const title=ui.readable(doc,selected.label);
+      inspector.append(el("h3",title),el("p",[stepKind(selected.kind),stepLocation(doc,selected,rec.bindings)].filter(Boolean).join(" · "),"muted"));
+      if(["confirm","report"].includes(selected.kind)){
+        const description=ui.readable(doc,selected.action);
+        if(description&&description!==title)inspector.append(el("p",description));
+      }else{
+        const label=selected.kind==="transfer"?"查看传输路径":"查看命令和路径";
+        inspector.append(details(label,commandList(doc,true,rec.bindings,null,priorRun,selected.id)));
+      }
     }
     layout.append(list,inspector);
     paint();
@@ -388,15 +392,19 @@
         return library(Math.max(0, Math.floor((result.total - 1) / pageSize) * pageSize));
       }
       status.textContent = "";
-      const signature = JSON.stringify([offset, result.total, result.workflows]);
+      const signature = JSON.stringify([libraryQuery, offset, result.total, result.workflows]);
       libraryCount.textContent=result.total+" 个";
       if (signature === librarySignature) return;
       librarySignature = signature;
       const focus = host.contains(document.activeElement) ? document.activeElement.dataset.wfUse : null;
-      if (!result.workflows.length) {
-        host.replaceChildren(el("p","还没有保存的工作流。","empty"));
-      } else {
-        host.replaceChildren();
+      host.replaceChildren();
+      if (!result.workflows.length && libraryQuery) {
+        host.append(el("p","没有匹配的工作流。","empty"),button("清除搜索",()=>{
+          clearTimeout(searchTimer);
+          libraryQuery=librarySearch.value="";
+          librarySearch.focus();
+          void library(0);
+        }));
       }
       const list=el("div",null,"wf-directory-items");
       for(const row of result.workflows) {
@@ -413,7 +421,7 @@
         use.replaceChildren(el("strong",row.name));
         if(row.devices?.length)use.append(el("small",row.devices.join(" → "),"wf-flow-route muted"));
         const last=row.latest_run?.state;
-        use.append(statusMark(last,row.step_count+" 步 · "+(states[last]||"未运行")));
+        if(last)use.append(statusMark(last,states[last]||last));
         use.dataset.wfUse=row.id;
         list.append(use);
       }
@@ -430,7 +438,7 @@
         libraryReady=true;
         if(screen==="library" && !libraryQuery) {
           const first=selectedFlowId || result.workflows[0]?.id;
-          if(first)await setup(first);else showLibrary();
+          if(result.total && first)await setup(first);else showLibrary(true);
         }
       }
     } catch(error) {
@@ -525,7 +533,7 @@
   }
 
   function paintDeletionRecovery() {
-    const remove = workhead.querySelector("[data-wf-delete-current]");
+    const remove = space.querySelector("[data-wf-delete-current]");
     if (remove) remove.disabled = Boolean(pending["delete:"+remove.dataset.wfDeleteCurrent]);
     deletionRecovery.replaceChildren();
     for (const [key,intent] of Object.entries(pending)) {
@@ -597,8 +605,9 @@
       paintDeletionRecovery();
       if (live(origin) && fromWorkbench && document.activeElement===document.body) {
         const retry = [...deletionRecovery.querySelectorAll("[data-wf-delete-retry]")].find(control=>control.dataset.wfDeleteRetry===key);
-        const remove = workhead.querySelector("[data-wf-delete-current]");
-        (deletionIssue.querySelector("button") || retry || remove)?.focus({preventScroll:true});
+        const remove = space.querySelector("[data-wf-delete-current]");
+        const deleteControl=remove?.getClientRects().length ? remove : workhead.querySelector("[aria-controls=wf-detail-tools]");
+        (deletionIssue.querySelector("button") || retry || deleteControl)?.focus({preventScroll:true});
       }
     }
   }
@@ -615,18 +624,26 @@
         {title:`删除「${rec.name}」？`,acceptLabel:"永久删除工作流"});
       if (accepted && live(token) && !pending[deleteKey])
         await submitDeletion(deleteKey,{id:rec.id,revision:rec.revision,request_id:id(),name:rec.name});
-    },"quiet wf-delete");
+    },"danger wf-delete");
     remove.dataset.wfDeleteCurrent = rec.id;
     remove.disabled = Boolean(pending[deleteKey]);
-    present(rec,[edit,remove,launch]);
     const controls=el("div",null,"actions wf-detail-tools");
+    controls.id="wf-detail-tools";
+    controls.hidden=true;
+    const more=button("更多操作",()=>{
+      controls.hidden=!controls.hidden;
+      more.setAttribute("aria-expanded",String(!controls.hidden));
+    });
+    more.setAttribute("aria-controls",controls.id);
+    more.setAttribute("aria-expanded","false");
+    present(rec,[more,edit,launch]);
     const bound=doc.roles.filter(role=>rec.bindings[role.key]);
     if(doc.roles.length)controls.append(button(bound.length?"更改运行位置":"选择运行位置",()=>setup(rec.id,true,priorRun)));
-    controls.append(button("导出分享",()=>exportFlow(rec)),button("让 Agent 修改",()=>agentHandoff(rec)));
+    controls.append(button("导出分享",()=>exportFlow(rec)),button("让 Agent 修改",()=>agentHandoff(rec)),remove);
     const setupBody=el("div");
     if(doc.description)setupBody.append(el("p",doc.description,"muted wf-description"));
     const recent=el("div",null,"wf-recent");
-    setupBody.append(recent,configuredSteps(rec,priorRun),controls);
+    setupBody.append(controls,recent,configuredSteps(rec,priorRun));
     api("runs",{id:rec.id,limit:1}).then(({runs})=>{
       if(!live(token)||!runs.length)return;
       const run=runs[0];
@@ -638,7 +655,7 @@
     space.append(recover,review,setupBody);
     let submitting=false;
     function issue(error){
-      failure(error);review.replaceChildren();setupBody.hidden=false;launch.hidden=false;edit.hidden=false;remove.hidden=false;
+      failure(error);review.replaceChildren();setupBody.hidden=false;launch.hidden=false;edit.hidden=false;more.hidden=false;
       const problem=error.details||{};
       if(problem.field==="workspace" && problem.role){
         review.append(button("修改项目目录",()=>setup(rec.id,true,priorRun,error)));
@@ -668,18 +685,18 @@
       if(doc.roles.some(role=>!rec.bindings[role.key])){await setup(rec.id,true,priorRun);return;}
       if(!reviewed){
         const startedVisit=visit;
-        submitting=true;launch.disabled=true;message();
+        submitting=true;launch.disabled=true;launch.textContent="正在核对…";message();
         try{
           const plan=await api("preflight",{id:rec.id,revision:rec.revision});
           if(!live(token)||startedVisit!==visit)return;
           const rows=commandList(doc,true,rec.bindings,plan,priorRun);
-          const dismiss=()=>{review.replaceChildren();launch.hidden=false;edit.hidden=false;remove.hidden=false;setupBody.hidden=false;};
+          const dismiss=()=>{review.replaceChildren();launch.hidden=false;edit.hidden=false;more.hidden=false;setupBody.hidden=false;};
           const confirm=button("确认并运行",()=>{dismiss();start(true);},"primary");
           const title=priorRun?"用当前版本开始新运行":"核对本次运行";
           review.replaceChildren(el("h3",title),rows,confirm,button("取消运行",()=>{dismiss();launch.focus();}));
-          setupBody.hidden=true;launch.hidden=true;edit.hidden=true;remove.hidden=true;confirm.focus({preventScroll:true});
+          setupBody.hidden=true;launch.hidden=true;edit.hidden=true;more.hidden=true;confirm.focus({preventScroll:true});
         }catch(error){if(live(token))issue(error);}
-        finally{submitting=false;recovery();}
+        finally{submitting=false;launch.textContent="核对并运行";recovery();}
         return;
       }
       const rid=id(),startedVisit=visit;
@@ -860,9 +877,10 @@
       for(const run of result.runs){
         const row=el("article",null,"wf-row"),summary=el("div");
         row.dataset.state=run.state;
-        summary.append(el("strong",run.name));
-        if(run.workflow_deleted) summary.append(" ",statusMark(null,"工作流已删除"));
-        summary.append(el("p",(states[run.state]||run.state)+" · "+new Date(run.created_at*1000).toLocaleString()+" · "+run.id,"muted"));
+        row.dataset.wfHistoryRecord=run.id;
+        summary.append(el("strong",states[run.state]||run.state)," ",el("span",new Date(run.created_at*1000).toLocaleString(),"muted"));
+        if(run.name!==historyFilter.name)summary.append(el("p",run.name));
+        if(run.workflow_deleted)summary.append(" ",statusMark(null,"工作流已删除"));
         if(run.issue){
           const issue=run.issue;
           summary.append(el("p",["第 "+issue.step_number+" 步",issue.label,issue.location,issue.reason].filter(Boolean).join(" · "),"wf-history-issue"));
@@ -898,20 +916,48 @@
       if(live(token)&&read===runRead&&runId===wanted&&run.id===wanted){paintRun(token,run);return run;}
     }catch(error){if(live(token)&&read===runRead)failure(error);}
   }
-  function openLog(run,step,reference,focus=true) {
+  function syncLogControls() {
+    const key=runInspector.openLog?.key;
+    for(const control of runInspector.body.querySelectorAll("[data-wf-log]")){
+      const expanded=control.dataset.wfLogKey===key;
+      control.textContent=expanded?"收起原日志":"查看原日志";
+      control.setAttribute("aria-expanded",String(expanded));
+    }
+  }
+  function closeLog(returnFocus=false) {
+    const key=runInspector?.openLog?.key;
+    stopLog?.();
+    stopLog=null;
+    if(!runInspector)return;
+    runInspector.log.replaceChildren();
+    runInspector.openLog=null;
+    syncLogControls();
+    if(returnFocus){
+      [...runInspector.body.querySelectorAll("[data-wf-log]")].find(control=>control.dataset.wfLogKey===key)
+        ?.focus({preventScroll:true});
+    }
+  }
+  function logToggle(run,step,reference) {
+    const key=JSON.stringify([reference.kind,reference.id,reference.purpose]);
+    const control=button("查看原日志",()=>{
+      if(runInspector?.openLog?.key===key)closeLog();
+      else openLog(run,step,reference,key);
+    });
+    control.dataset.wfLog=step.id;
+    control.dataset.wfLogKey=key;
+    control.setAttribute("aria-controls","wf-original-log");
+    return control;
+  }
+  function openLog(run,step,reference,key) {
     if(runId!==run.id || !runInspector?.log) return;
     stopLog?.();
-    runInspector.openLog={run,step,reference};
+    runInspector.openLog={run,step,reference,key};
+    syncLogControls();
     const token=generation, host=el("div",null,"wf-log");
-    const close=button("关闭原日志",()=>{
-      stopLog?.();stopLog=null;runInspector?.log.replaceChildren();
-      if(runInspector)runInspector.openLog=null;
-      runInspector?.body.querySelector("[data-wf-log]")?.focus({preventScroll:true});
-    });
+    const close=button("关闭原日志",()=>closeLog(true));
     runInspector.log.replaceChildren(heading("原日志",close),host);
     const stream=step.diagnostic?.stream_sizes?.stderr>0 || step.evidence?.stderr || reference.kind==="job" ? "stderr" : "stdout";
     stopLog=ui.logViewer(host,reference,stream,()=>live(token)&&host.isConnected);
-    if(focus)close.focus({preventScroll:true});
   }
   function diagnosticCard(run,step,spec,actions) {
     const d=step.diagnostic,n=d.step_number,card=el("section",null,"wf-diagnostic");
@@ -971,7 +1017,7 @@
           finally{read.disabled=false;}
         });links.append(read);
       }else{
-        const log=button("查看原日志",()=>openLog(run,step,ref));log.dataset.wfLog=step.id;links.append(log);
+        links.append(logToggle(run,step,ref));
       }
     }
     if(!run.workflow_deleted && !unknown && run.state!=="unknown"){
@@ -1063,15 +1109,17 @@
       const inspector=el("section",null,"wf-step-details wf-run-inspector");
       inspector.setAttribute("aria-label","选中步骤的运行记录");
       const body=el("div"),log=el("div"), notes=el("div",null,"wf-run-notes");
+      log.id="wf-original-log";
       inspector.append(body,log);
       layout.append(list,inspector);
-      box.append(runStatus,toolbar,layout,notes);
+      box.dataset.wfRunId=run.id;
+      box.append(runStatus,toolbar,layout,notes,details("查看运行编号",el("code",run.id)));
       runInspector={runStatus,toolbar,list,inspector,body,log,notes};
     }
-    const {runStatus,toolbar,list,inspector,body,log,notes}=runInspector;
+    const {runStatus,toolbar,list,inspector,body,notes}=runInspector;
     const complete=run.steps.filter(step=>step.state==="succeeded").length;
-    runStatus.replaceChildren(el("strong",waitingOnFile?"等待选择是否覆盖":states[run.state]||run.state)," ",
-      el("code",run.id)," · ",el("span",complete+" / "+run.steps.length+" 步","muted"));
+    runStatus.replaceChildren(el("strong",waitingOnFile?"等待选择是否覆盖":states[run.state]||run.state),
+      el("span",complete+" / "+run.steps.length+" 步","muted"));
     if (previous && previous.state !== run.state) window.rmgMotion?.reveal(runStatus.querySelector("strong"), "status");
     async function mutate(action, extra, trigger) {
       if(!live(token)||runId!==run.id||displayedRun?.workflow_deleted||trigger.disabled||runWrites.has(run.id))return;
@@ -1101,7 +1149,9 @@
     }
     const spec=new Map((run.definition?.steps||[]).map(step=>[step.id,step]));
     const attention=run.steps.find(step=>step.state==="waiting")||run.steps.find(step=>step.diagnostic);
-    const selected=run.steps.find(step=>step.id===runStepId)||attention||
+    const reading=runInspector.openLog||inspector.contains(document.activeElement);
+    const selected=run.steps.find(step=>step.id===runStepId)||(reading&&run.steps.find(step=>step.id===runInspector.stepId))||
+      attention||run.steps.find(step=>step.state==="running")||
       run.steps.find(step=>step.id===runInspector.stepId)||run.steps[0];
     const rowFocused=list.contains(document.activeElement)?document.activeElement.dataset.wfSelectStep:null;
     const pick=step=>{
@@ -1155,7 +1205,7 @@
     const step=selected, definition=spec.get(step.id), number=run.steps.indexOf(step)+1;
     const selectionChanged=runInspector.stepId!==step.id;
     if(selectionChanged){
-      stopLog?.();stopLog=null;log.replaceChildren();runInspector.stepId=step.id;runInspector.openLog=null;
+      closeLog();runInspector.stepId=step.id;
     }
     const inspectorSignature=JSON.stringify([step,run.state,run.stop_requested,run.workflow_deleted,run.revision_changed,run.retryable_step,
       run.steps.some(item=>item.state==="unknown")]);
@@ -1167,6 +1217,7 @@
     const focusedFile=oldChoice?.contains(document.activeElement);
     const focusedSummary=body.contains(document.activeElement)&&document.activeElement.tagName==="SUMMARY"?
       document.activeElement.parentElement.dataset.step:null;
+    const focusedLog=body.contains(document.activeElement)?document.activeElement.dataset.wfLogKey:null;
     body.replaceChildren(el("p","第 "+number+" 步 · "+(stepKind(step.kind)||""),"muted"),
       el("h3",definition?ui.readable(run.definition,step.label):step.label));
     if(definition)body.append(el("p",stepLocation(run.definition,definition,run.bindings),"muted"));
@@ -1184,18 +1235,16 @@
       const reference=runLogReference(run,step,definition);
       const output=step.evidence?.command_output||step.output||step.evidence?.stderr;
       if(output)body.append(el("pre",formatted(output),"wf-run-output"));
-      if(step.evidence?.exit_code!=null)body.append(el("small","退出码 "+step.evidence.exit_code,"muted"));
-      if(reference){
-        const read=button("查看原日志",()=>openLog(run,step,reference));
-        read.dataset.wfLog=step.id;body.append(read);
-      }
+      if(step.evidence?.exit_code!=null && step.evidence.exit_code!==0)
+        body.append(el("small","退出码 "+step.evidence.exit_code,"muted"));
+      if(reference)body.append(logToggle(run,step,reference));
     }
     if(step.evidence?.produced_file)body.append(el("p","生成文件："+step.evidence.produced_file));
     if(step.evidence?.delivered_file)body.append(el("p","收到文件："+step.evidence.delivered_file));
     if(step.kind==="transfer" && step.state==="succeeded"){
       const saved=el("dl",null,"wf-evidence");
       for(const [label,value] of [["源文件",step.resource?.source_path],["目标文件",step.resource?.destination_path],
-        ["字节数",step.evidence?.bytes],["SHA-256",step.evidence?.sha256]]) {
+        ["文件大小（字节）",step.evidence?.bytes]]) {
         if(value!=null)saved.append(el("dt",label),el("dd",String(value)));
       }
       if(saved.childNodes.length)body.append(saved);
@@ -1221,6 +1270,9 @@
     }else if(!run.workflow_deleted && step.state==="waiting" && !step.conflict)body.append(button("确认并继续",e=>mutate("approve",{step_id:step.id},e.currentTarget),"primary"));
     if(step.resource?.session_id)body.append(button(run.workflow_deleted?"查看原终端":"打开此终端",
       ()=>document.dispatchEvent(new CustomEvent("rmg:select-session",{detail:{id:step.resource.session_id}}))));
+    syncLogControls();
+    if(!selectionChanged&&focusedLog)[...body.querySelectorAll("[data-wf-log]")].find(control=>
+      control.dataset.wfLogKey===focusedLog)?.focus({preventScroll:true});
     if(!selectionChanged&&focusedSummary)[...body.querySelectorAll("details[data-step]")].find(details=>
       details.dataset.step===focusedSummary)?.querySelector("summary")?.focus({preventScroll:true});
     const reveal=runStepReveal;
@@ -1380,8 +1432,8 @@
     if(screen==="history"||space.querySelector("#wf-history"))refreshHistory(generation);
     if(screen==="run"&&runId)refreshRun(generation);
     if(runInspector?.openLog&&!stopLog){
-      const {run,step,reference}=runInspector.openLog;
-      openLog(run,step,reference,false);
+      const {run,step,reference,key}=runInspector.openLog;
+      openLog(run,step,reference,key);
     }
     else if(screen==="locations"&&refreshLocations)refreshLocations();
     else if(["setup","locations"].includes(screen)&&!current&&setupId)setup(setupId,screen==="locations");

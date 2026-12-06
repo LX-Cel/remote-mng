@@ -79,7 +79,7 @@
 
   function newDraft(target) {
     return {target, file:null, staged:null, folder:'/tmp', downloadPath:'', browsePath:'/tmp', direction:'browse',
-      protocol:'sftp', renaming:false, rename:'', browseOpen:false, edit:0, browseRead:0, progress:0,
+      protocol:'sftp', renaming:false, rename:'', browseOpen:true, edit:0, browseRead:0, progress:0,
       relay:{peer:null, path:'/', read:0, query:'', listing:null}};
   }
   const activeDraft = () => dialog.open && view?.mode === 'transfer' ? view.draft : null;
@@ -121,9 +121,10 @@
 
   function channel(draft) {
     const endpoint = draft.info?.file_endpoint;
-    const problem = endpoint && !endpoint.available ?
-      {code:endpoint.reason === 'unsupported' ? 'transfer_endpoint_required' : endpoint.reason,
-        message:'此设备的文件通道不可用。'} : draft.problem;
+    const problem = endpoint?.available && !canTransfer(draft.info) ? {code:'action_denied'}
+      : endpoint && !endpoint.available ?
+        {code:endpoint.reason === 'unsupported' ? 'transfer_endpoint_required' : endpoint.reason,
+          message:'此设备的文件通道不可用。'} : draft.problem;
     const repairTarget = problem?.details?.target || draft.target;
     const repair = (draft.targets || []).some(item => item.name === repairTarget) || repairTarget === draft.target
       ? repairs[problem?.code] : '';
@@ -169,13 +170,15 @@
     } else if (['unknown','interrupted'].includes(record.state)) detail = '请核对原传输记录和设备上的文件。';
     else if (record.cache_expired) detail = '下载暂存已过期，需从设备重新取回。';
     else if (record.state === 'succeeded') {
-      if (['sha256','verified','sha256_verified'].includes(result.verification) || result.sha256) detail = 'SHA-256 校验通过';
-      else if (result.verification === 'not_performed') detail = 'SCP 未进行完整性校验';
+      if (['sha256','verified','sha256_verified'].includes(result.verification) || result.sha256) detail = '文件校验通过';
+      else if (result.verification === 'not_performed') detail = '文件完整性未校验';
     }
-    if (readonly) detail = [detail, result.protocol && '传输方式：' + result.protocol.toUpperCase(),
+    const technical = [result.protocol && '传输方式：' + result.protocol.toUpperCase(),
       result.sha256 && 'SHA-256：' + result.sha256, record.operation_id && '传输编号：' + record.operation_id,
       record.request_id && '请求编号：' + record.request_id].filter(Boolean).join('\n');
     setText('files-active-receipt-detail', detail);
+    $('files-receipt-technical').hidden = !readonly || !technical;
+    setText('files-receipt-technical-text', readonly ? technical : '');
     const conflict = $('files-relay-conflict');
     conflict.hidden = !waiting;
     setText('files-relay-conflict', waiting ?
@@ -211,7 +214,7 @@
   }
   function render(draft) {
     if (!visible(draft)) return;
-    const available = !view.loading && Boolean(draft.info?.file_endpoint?.available);
+    const available = !view.loading && canTransfer(draft.info);
     const writing = !available || draft.busy || !dashboard.hasToken();
     const request = pendingFor(draft);
     const pendingVisible = request && (!draft.receipt?.record.operation_id ||
@@ -219,7 +222,8 @@
     const inactive = writing || blocked(draft);
     channel(draft);
     $('files-workspace').hidden = !available;
-    $('files-protocol-group').hidden = !available || relayMode(draft);
+    $('files-protocol-group').hidden = !available || relayMode(draft) ||
+      (draft.direction === 'browse' && draft.protocol === 'sftp' && draft.problem?.code !== 'unsupported');
     $('files-upload-panel').hidden = draft.direction !== 'upload';
     $('files-download-panel').hidden = draft.direction !== 'download';
     for (const choice of directionButtons) choice.setAttribute('aria-pressed', String(choice.dataset.filesDirection === draft.direction));
@@ -228,7 +232,7 @@
     for (const choice of directionButtons) {
       const direction = choice.dataset.filesDirection;
       choice.hidden = !available || relayMode(draft) ||
-        (direction === 'browse' ? draft.direction === 'browse' : direction === draft.direction);
+        direction === draft.direction || direction === 'download' && draft.direction === 'upload';
     }
     setText('files-protocol-note', draft.protocol === 'scp' ? '旧版 SCP 不校验文件完整性，需直接填写路径。' : 'SFTP 支持浏览目录和校验文件。');
     setInput('files-protocol',draft.protocol); setInput('files-destination',draft.folder); setInput('files-upload-name',draft.rename);
@@ -248,9 +252,10 @@
     $('files-browser-content').hidden = !draft.browseOpen || draft.protocol !== 'sftp';
     $('files-toggle-browser').setAttribute('aria-expanded',String(draft.browseOpen));
     setText('files-toggle-browser',draft.browseOpen ? '收起目录' : '浏览目录');
-    $('files-toggle-browser').hidden = relayMode(draft) || draft.protocol !== 'sftp';
-    $('files-browse-form').hidden = Boolean(draft.listing && !draft.pathEditing);
-    $('files-source-path-edit').hidden = !draft.listing || Boolean(draft.pathEditing);
+    $('files-toggle-browser').hidden = ['browse','relay'].includes(draft.direction) || draft.protocol !== 'sftp';
+    $('files-browse-form').hidden = !draft.pathEditing && Boolean(draft.listing || draft.browsing);
+    $('files-source-path-edit').hidden = !draft.listing;
+    setText('files-source-path-edit', draft.pathEditing ? '取消输入' : '输入目录');
     $('files-browse').disabled = writing || draft.browsing;
     $('files-tmp').disabled = $('files-browse').disabled;
     $('files-tmp').hidden = draft.browsePath.trim() === '/tmp';
@@ -277,7 +282,7 @@
       restoreFocus = focus || null;
     }
     view = scope;
-    notice(); $('files-input').value = ''; $('files-protocol-group').open = false;
+    notice(); $('files-input').value = ''; $('files-protocol-group').open = false; $('files-receipt-technical').open = false;
     for (const id of ['files-workspace','files-pending','files-active-receipt','files-configure-channel'])
       $(id).hidden = true;
     for (const button of directionButtons) button.hidden = true;
@@ -334,7 +339,14 @@
     const scope = {mode:'transfer',target,draft:drafts.get(target),expectedGeneration:detail?.target_generation,
       expectedFingerprint:detail?.target_config_fingerprint};
     show(scope,detail?.trigger,detail?.restoreFocus);
-    void loadTarget(scope); void refreshReceipt(scope.draft);
+    void loadTarget(scope).then(() => {
+      const draft = scope.draft;
+      if (view === scope && draft.direction === 'browse' && draft.browseOpen && !draft.browsing && !draft.pathEditing &&
+          (!scope.expectedFingerprint || scope.expectedFingerprint === draft.info?.target_config_fingerprint)) {
+        void browse(draft,draft.browsePath.trim());
+      }
+    });
+    void refreshReceipt(scope.draft);
   }
   function openRecord(detail) {
     if ((!detail?.id && !detail?.request_id) || !dashboard.hasToken()) return;
@@ -434,7 +446,8 @@
     $('files-change-target').hidden = !peer;
     $('files-target-browser').hidden = !peer;
     $('files-target-form').hidden = Boolean(listing && !draft.relay.pathEditing);
-    $('files-target-path-edit').hidden = !listing || Boolean(draft.relay.pathEditing);
+    $('files-target-path-edit').hidden = !listing;
+    setText('files-target-path-edit', draft.relay.pathEditing ? '取消输入' : '输入目录');
     setInput('files-target-path',draft.relay.path);
     setInput('files-target-search',draft.relay.query);
     $('files-target-browse').disabled = inactive || draft.relay.loading;
@@ -530,8 +543,10 @@
         const selected = draft.selectedSource?.path === entry.path;
         const select = button(entry.name,() => {
           if (blocked(draft) || !visible(draft)) return;
-          draft.selectedSource = entry; render(draft); renderListing(draft);
-          notice(entry.size > MAX_BYTES ? errorText({code:'file_too_large'}) : '', entry.size > MAX_BYTES);
+          draft.selectedSource = draft.selectedSource?.path === entry.path ? null : entry;
+          render(draft); renderListing(draft);
+          const tooLarge = draft.selectedSource?.size > MAX_BYTES;
+          notice(tooLarge ? errorText({code:'file_too_large'}) : '', tooLarge);
           for (const item of entries.querySelectorAll('[data-file-select-source]'))
             if (item.dataset.fileSelectSource === entry.path) item.focus({preventScroll:true});
         });
@@ -556,7 +571,7 @@
     }
   }
   async function browse(draft,path) {
-    if (!visible(draft) || view.loading || draft.busy || draft.protocol !== 'sftp') return;
+    if (!visible(draft) || view.loading || draft.busy || draft.protocol !== 'sftp' || !canTransfer(draft.info)) return;
     const scope = view, reviewed = draft.info, read = ++draft.browseRead;
     const current = () => view === scope && visible(draft) && draft.browseRead === read;
     draft.browsing = true; render(draft); setText('files-list-note','正在读取目录…');
@@ -569,8 +584,8 @@
         if (view === scope && dialog.open && dashboard.hasToken()) notice('设备配置已变化，请重新打开目录。',true);
         return;
       }
-      if (draft.selectedSource && !result.entries.some(entry => entry.kind === 'file' && entry.path === draft.selectedSource.path))
-        draft.selectedSource = null;
+      if (draft.selectedSource) draft.selectedSource = result.entries.find(
+        entry => entry.kind === 'file' && entry.path === draft.selectedSource.path) || null;
       const restoreFocus = $('files-browser-content').contains(document.activeElement);
       draft.listing = result; draft.browsePath = result.path; draft.pathEditing = false; draft.problem = null;
       renderListing(draft); notice();
@@ -819,43 +834,40 @@
     const focus = origin?.isConnected && !origin.disabled ? origin : fallback?.();
     if (focus?.isConnected && !focus.disabled) focus.focus({preventScroll:true});
   }
-  function isBackdrop(event) {
-    if (event.target !== dialog) return false;
-    const {left,right,top,bottom} = dialog.getBoundingClientRect();
-    return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
-  }
-  let pressedBackdrop = false;
-  dialog.addEventListener('pointerdown',event => {
-    if (event.isPrimary) pressedBackdrop = event.button === 0 && isBackdrop(event);
-  });
-  dialog.addEventListener('pointercancel',event => { if (event.isPrimary) pressedBackdrop = false; });
-  dialog.addEventListener('click',event => {
-    const dismiss = pressedBackdrop && isBackdrop(event);
-    pressedBackdrop = false;
+  dashboard.onBackdropClick?.(dialog, () => {
     // Closing aborts a local upload that is still staging. Keep its explicit cancel control available.
-    if (dismiss && !view?.draft?.staging) closeDrawer();
+    if (!view?.draft?.staging) closeDrawer();
   });
   $('files-close').addEventListener('click',closeDrawer);
   dialog.addEventListener('cancel',event => { event.preventDefault(); closeDrawer(); });
   dialog.addEventListener('close',() => {
     if (dialog.open) return;
-    pressedBackdrop = false;
     const previous = view?.draft; view = null;
     previous?.staging?.abort();
+    if (previous?.browsing) {
+      previous.browseRead++;
+      previous.browsing = false;
+    }
     opener = restoreFocus = null;
   });
   for (const choice of directionButtons) choice.addEventListener('click',() => {
     const draft = activeDraft(); if (!draft || draft.busy) return;
-    draft.direction = choice.dataset.filesDirection; render(draft); renderListing(draft);
+    draft.direction = choice.dataset.filesDirection;
+    draft.browseOpen = draft.direction === 'browse';
+    render(draft); renderListing(draft);
     if (draft.direction === 'upload') $('files-input').focus({preventScroll:true});
     if (draft.direction === 'download') $('files-download-path').focus({preventScroll:true});
-    if (draft.direction === 'browse') $('files-browser-heading').focus({preventScroll:true});
+    if (draft.direction === 'browse') {
+      $('files-browser-heading').focus({preventScroll:true});
+      if (!draft.browsing && !draft.pathEditing) void browse(draft,draft.browsePath.trim());
+    }
   });
   for (const choice of protocolButtons) choice.addEventListener('click',() => {
     const draft = activeDraft();
     if (!draft || draft.busy || draft.protocol === choice.dataset.fileProtocol) return;
     changed(draft); draft.protocol = choice.dataset.fileProtocol; draft.browseRead++; draft.browsing = false;
     render(draft);
+    if (draft.browseOpen && !draft.listing) void browse(draft,draft.browsePath.trim());
   });
   $('files-toggle-browser').addEventListener('click',() => {
     const draft = activeDraft(); if (!draft) return;
@@ -864,7 +876,12 @@
   });
   $('files-source-path-edit').addEventListener('click',() => {
     const draft = activeDraft(); if (!draft) return;
-    draft.pathEditing = true; render(draft); $('files-path').focus({preventScroll:true});
+    draft.pathEditing = !draft.pathEditing;
+    draft.browseRead++;
+    draft.browsing = false;
+    if (!draft.pathEditing && draft.listing) draft.browsePath = draft.listing.path;
+    render(draft);
+    if (draft.pathEditing) $('files-path').focus({preventScroll:true});
   });
   $('files-path').addEventListener('input',event => {
     const draft = activeDraft(); if (!draft) return;
@@ -926,7 +943,12 @@
   });
   $('files-target-path-edit').addEventListener('click',() => {
     const draft = activeDraft(); if (!draft || blocked(draft)) return;
-    draft.relay.pathEditing = true; render(draft); $('files-target-path').focus({preventScroll:true});
+    draft.relay.pathEditing = !draft.relay.pathEditing;
+    draft.relay.read++;
+    draft.relay.loading = false;
+    if (!draft.relay.pathEditing && draft.relay.listing) draft.relay.path = draft.relay.listing.path;
+    render(draft); renderTargetListing(draft);
+    if (draft.relay.pathEditing) $('files-target-path').focus({preventScroll:true});
   });
   $('files-target-path').addEventListener('input',event => {
     const draft = activeDraft(); if (!draft || blocked(draft)) return;
