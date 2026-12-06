@@ -819,10 +819,27 @@
     const focus = origin?.isConnected && !origin.disabled ? origin : fallback?.();
     if (focus?.isConnected && !focus.disabled) focus.focus({preventScroll:true});
   }
+  function isBackdrop(event) {
+    if (event.target !== dialog) return false;
+    const {left,right,top,bottom} = dialog.getBoundingClientRect();
+    return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+  }
+  let pressedBackdrop = false;
+  dialog.addEventListener('pointerdown',event => {
+    if (event.isPrimary) pressedBackdrop = event.button === 0 && isBackdrop(event);
+  });
+  dialog.addEventListener('pointercancel',event => { if (event.isPrimary) pressedBackdrop = false; });
+  dialog.addEventListener('click',event => {
+    const dismiss = pressedBackdrop && isBackdrop(event);
+    pressedBackdrop = false;
+    // Closing aborts a local upload that is still staging. Keep its explicit cancel control available.
+    if (dismiss && !view?.draft?.staging) closeDrawer();
+  });
   $('files-close').addEventListener('click',closeDrawer);
   dialog.addEventListener('cancel',event => { event.preventDefault(); closeDrawer(); });
   dialog.addEventListener('close',() => {
     if (dialog.open) return;
+    pressedBackdrop = false;
     const previous = view?.draft; view = null;
     previous?.staging?.abort();
     opener = restoreFocus = null;
