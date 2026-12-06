@@ -51,6 +51,34 @@ async function closeTransfer(page) {
   await page.locator("#files-dialog").waitFor({state: "hidden"});
 }
 
+async function backdropPosition(page) {
+  const box = await page.locator("#files-dialog").boundingBox();
+  assert.ok(box && box.x > 0, "The desktop drawer has a visible backdrop");
+  return {x: box.x / 2, y: box.y + 8};
+}
+
+async function checkBackdropDismissal(page) {
+  const opener = await openTransfer(page, "file-a");
+  const dialog = page.locator("#files-dialog");
+  const box = await dialog.boundingBox(), outside = await backdropPosition(page);
+  await page.mouse.click(box.x + 8, box.y + 8);
+  assert.ok(await dialog.isVisible(), "Clicking drawer padding keeps it open");
+  await page.mouse.move(box.x + 8, box.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(outside.x, outside.y);
+  await page.mouse.up();
+  assert.ok(await dialog.isVisible(), "Dragging from the drawer onto the backdrop keeps it open");
+  await page.evaluate(() => {
+    document.addEventListener("click", event => {
+      document.body.dataset.drawerBackdropClick = String(event.target.id === "files-dialog");
+    }, {capture: true, once: true});
+  });
+  await page.mouse.click(outside.x, outside.y);
+  await dialog.waitFor({state: "hidden"});
+  assert.equal(await page.locator("body").getAttribute("data-drawer-backdrop-click"), "true");
+  await opener.and(page.locator(":focus")).waitFor();
+}
+
 async function chooseUpload(page) {
   const panel = page.locator("#files-upload-panel");
   const action = page.locator('[data-files-direction="upload"]');
@@ -168,7 +196,21 @@ async function checkCollision(page, base) {
   await destination.fill("/tmp");
   const original = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/ui/api/files/transfers"));
   await page.locator("#files-input").setInputFiles(file("collision.bin", "replacement"));
-  await page.locator("#files-upload").click();
+  let releaseUpload;
+  const uploadGate = new Promise(resolve => { releaseUpload = resolve; });
+  await page.route("**/ui/api/files/uploads", async route => {
+    await uploadGate;
+    await route.continue();
+  }, {times: 1});
+  try {
+    await page.locator("#files-upload").click();
+    await page.locator("#files-staging").waitFor();
+    const outside = await backdropPosition(page);
+    await page.mouse.click(outside.x, outside.y);
+    assert.ok(await page.locator("#files-staging").isVisible(), "Clicking the backdrop does not cancel a staging upload");
+  } finally {
+    releaseUpload();
+  }
   const first = (await original).postDataJSON();
   assert.deepEqual([first.target, first.remote_path, first.overwrite], ["file-a", "/tmp/collision.bin", false]);
   const conflict = page.locator("#files-upload-conflict");
@@ -499,6 +541,7 @@ async function main() {
     failure = observeFailure(page, "file-intents");
     assert.equal(await page.locator('[data-view="files"]').count(), 0);
     const base = path.dirname(admin.paths.home);
+    await checkBackdropDismissal(page);
     await checkDraftAndDeviceIsolation(page, base);
     await checkCollision(page, base);
     await checkDownload(page);
@@ -512,7 +555,7 @@ async function main() {
     await page.locator('[data-page="tasks"]').waitFor();
     await page.locator("#device-activities").waitFor();
     assert.equal(await page.locator("#activity-kind").inputValue(), "transfer");
-    console.log("Chromium passed: upload and download, two-loopback relay phases, conflict, lost-receipt recovery, one record on both devices, 320px layout");
+    console.log("Chromium passed: backdrop dismissal, upload and download, two-loopback relay phases, conflict, lost-receipt recovery, one record on both devices, 320px layout");
   } catch (error) {
     await failure?.();
     throw error;
