@@ -82,7 +82,7 @@ rmg --json test cancel RUN_ID --request-id CANCEL_REQUEST_ID
 - 管理器重启不自动重放未确认发送，不把重新打开的终端当作旧前台。排队恢复、凭据补填和资源解除分别核实。
 - 活动测试期间不静默更新工具、切换配置或删证据。需要更新时先检查测试队列和资源占用。
 
-配置和解析规则通常由开发者控制台管理。用户明确要求修改时，可使用 `test config get` 获取 revision，`test config put --file FILE --revision REVISION` 预览，核对后在已有授权范围内加 `--apply`。规则可以先用 `test replay TEST --file TRANSCRIPT --run-id RECORDED_RUN_ID` 本地回放；填写转录中实际的关联 ID，未提供时默认 `replay`。回放不连接设备、不提交测试，也不能替代现场验证。
+用户明确要求修改测试配置和解析规则时，使用 `test config get` 获取 revision，`test config put --file FILE --revision REVISION` 预览，核对后在已有授权范围内加 `--apply`。规则可以先用 `test replay TEST --file TRANSCRIPT --run-id RECORDED_RUN_ID` 本地回放；填写转录中实际的关联 ID，未提供时默认 `replay`。回放不连接设备、不提交测试，也不能替代现场验证。
 
 报告可用 `test report RUN_ID --format junit --output NEW_FILE` 导出 CI 文件。它不会覆盖既有文件；报告里的未知/不完整仍是未知/不完整。真实设备适配尚未验证时应明确说明，不能把模拟器成功写成硬件验收成功。
 

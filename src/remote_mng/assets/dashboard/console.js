@@ -14,7 +14,7 @@
     return item;
   };
   const headings = {devices: "设备", tasks: "执行记录", sessions: "共享终端", operations: "工作流", settings: "设置"};
-  const testParents = new Map([["run", "tasks"], ["catalog", "operations"], ["devices", "devices"]]);
+  const testParents = new Map([["run", "tasks"], ["devices", "devices"]]);
   const testTabs = new Map([...testParents].map(([tab, view]) => [view, tab]));
   const actionButton = (label, callback, className = "quiet") => {
     const item = node("button", label, className);
@@ -371,7 +371,7 @@
     if (!testTab && (view !== "tasks" || !["activity", "pending"].includes(pane))) pane = "";
     const activePage = testTab ? "testing" : view;
     const testContext = testTab ? Object.freeze({tab: testTab,
-      target: testTab !== "catalog" && typeof testing?.target === "string" ? testing.target : "",
+      target: typeof testing?.target === "string" ? testing.target : "",
       id: testTab === "run" && typeof testing?.id === "string" ? testing.id : "",
     }) : null;
     navigationGeneration += 1;
@@ -568,14 +568,34 @@
     dashboard.api("testing/catalog").then((catalog) => {
       if (testCatalogRead !== request || admin?.revision !== revision || !dashboard.hasToken()) return;
       if (!Array.isArray(catalog?.devices) || !Array.isArray(catalog?.tests) || catalog.revision && catalog.revision !== revision) return;
-      const eligible = new Set((catalog?.devices || []).filter(device => device.enabled).map(device => device.target));
-      const runnable = new Set((catalog?.tests || []).filter(test => test.enabled && test.risk !== "high" &&
-        ["device", "simulator"].includes(test.validation)).flatMap(test => test.allowed_targets || []));
-      testCatalog = {revision, eligible: new Set([...eligible].filter(name => runnable.has(name)))};
+      const targets = new Map(admin.targets.map(({name, config}) => [name, config]));
+      const readyProfiles = new Set((admin.profiles || []).filter(({config}) => config?.prompt).map(({name}) => name));
+      const runnable = new Set(), simulator = new Set();
+      for (const test of catalog.tests) {
+        if (!test.enabled || test.risk === "high" || !["device", "simulator"].includes(test.validation)) continue;
+        const choices = test.validation === "simulator" ? simulator : runnable;
+        for (const name of test.allowed_targets || []) choices.add(name);
+      }
+      const eligible = catalog.devices.filter(device => {
+        const config = targets.get(device.target);
+        return device.enabled && readyProfiles.has(device.profile) && config &&
+          (config.allowed_actions?.includes("session") ?? true) &&
+          (runnable.has(device.target) || (simulator.has(device.target) && isDirectLoopback(config)));
+      });
+      testCatalog = {revision, eligible: new Set(eligible.map(device => device.target))};
       if (currentView === "devices") renderDevices();
     }).catch(() => {}).finally(() => {
       if (testCatalogRead === request) testCatalogRead = null;
     });
+  }
+
+  function isDirectLoopback({host, jump, proxy}) {
+    if (typeof host !== "string" || jump || proxy) return false;
+    if (/^127(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(host)) return host.split(".").every(part => Number(part) <= 255);
+    if (!host.includes(":")) return false;
+    // Normalize full and compressed IPv6 literals without resolving hostnames.
+    try { return new URL("http://[" + host.split("%")[0] + "]/").hostname === "[::1]"; }
+    catch { return false; }
   }
 
   function deviceCanRunTest(item) {
@@ -1618,21 +1638,11 @@
     if (environment) aside.append(environment.element);
     aside.append(activityFacts);
     const testActions = node("div", null, "actions");
-    const rules = actionButton("配置设备测试", () => {
-      if (reviewedDevice(item)) return openTesting({tab: "devices", target: item.name});
-    });
     const launchTest = actionButton("运行交互测试", () => {
       if (reviewedDevice(item) && deviceCanRunTest(item)) return openTesting({tab: "run", target: item.name});
     });
-    launchTest.hidden = !deviceCanRunTest(item);
-    testActions.append(launchTest, rules);
-    if (deviceActivities) {
-      const records = actionButton("查看测试记录", () => {
-        const current = reviewedDevice(item);
-        if (current?.target_generation) deviceActivities.open(current, "test", records, "");
-      });
-      testActions.append(records);
-    }
+    testActions.hidden = !deviceCanRunTest(item);
+    testActions.append(launchTest);
     aside.append(testActions);
     if (window.rmgMonitor) aside.append(actionButton("查看监测记录", () => window.rmgMonitor.open(item)));
     const move = deviceGroups && actionButton("移动到分组", () => {
@@ -1654,7 +1664,7 @@
     footer.append(previousCheck);
     card.append(header, body, footer);
     return {test, terminal, observe(observed) {
-      launchTest.hidden = !deviceCanRunTest(item);
+      testActions.hidden = !deviceCanRunTest(item);
       if (move) move.hidden = !item.target_generation || !admin?.device_groups?.groups.length;
       const check = observed?.inspection || observed?.last_check;
       environment?.observe(check);

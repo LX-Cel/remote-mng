@@ -130,9 +130,26 @@ async def run_suite(name, root):
             env.update(await fixtures.enter_async_context(workflow_devices(client, root)))
         if name == "smoke_console_layout.cjs":
             from remote_mng import updates
+            from remote_mng.testing_simulator import CTPSimulator
             from smoke_activity_device import activity_device
             await fixtures.enter_async_context(activity_device(client, root))
             await client.call("session.open", {"target": "sessions-loopback"})
+            simulator = CTPSimulator(root / "test-simulator")
+            fixtures.push_async_callback(simulator.close)
+            await simulator.start()
+            simulated = simulator.document()
+            await client.call("target.put", {"name": "sim-ssh", "config": simulated["targets"]["sim-ssh"]})
+            definition = simulated["testing"]["definitions"]["sim-prbs"]
+            definition["allowed_targets"] = ["sim-ssh"]
+            definition["parameters"]["duration"]["default"] = 0.2
+            simulated["testing"]["devices"].pop("sim-telnet")
+            admin = await client.call("console.call", {"action": "state"})
+            await client.call("console.call", {"action": "profile.create", "params": {
+                "name": "sim-ctp", "config": simulated["profiles"]["sim-ctp"],
+                "expected_revision": admin["revision"], "dry_run": False}})
+            testing = await client.call("test.config.get")
+            await client.call("test.config.put", {"config": simulated["testing"],
+                              "expected_revision": testing["revision"], "dry_run": False})
             # Exercise the separate updater and its real stylesheet without starting an update.
             directory = updates._directory(home, create=True)
             record = {"id": "a" * 32, "pid": os.getpid(), "worker_started": updates.process_stamp(os.getpid()),
@@ -236,6 +253,8 @@ async def run_suite(name, root):
                 await proc.wait()
         if proc.returncode:
             raise RuntimeError(f"{name} exited with status {proc.returncode}")
+        if name == "smoke_console_layout.cjs":
+            assert len(simulator.starts) == 1, "Viewing the historic test must not submit it again"
         if name == "smoke_ssh_recovery.cjs":
             assert known_hosts.read_text(encoding="utf-8") == previous
             targets = await client.call("target.list", {})

@@ -59,13 +59,9 @@ async function verifyWorkspaceLayout(page) {
     await stage.evaluate(element => { element.scrollTop = element.scrollHeight; });
     assert.ok(await stage.evaluate(element => element.scrollTop > 0), "Settings uses the workbench scrollport");
     assert.deepEqual(await frame(), initial, "Scrolling settings preserves the topbar and title");
-    await openTestContext(page, "operations", "catalog");
-    assert.deepEqual(await frame(), initial, "Test definitions share the workbench frame");
-    await page.locator("#test-add-definition").click();
-    const catalog = await page.locator("#test-definitions").boundingBox();
-    const editor = await page.locator("#test-definition-editor").boundingBox();
-    assert.ok(catalog && editor && editor.x >= catalog.x + catalog.width, "Test definitions and editor are side by side");
-    await page.locator("#test-close-definition").click();
+    await openView(page, "operations");
+    assert.equal(await page.getByRole("button", {name: "测试定义", exact: true}).count(), 0);
+    assert.equal(await page.locator('[data-test-page="catalog"]').count(), 0);
     await openTestContext(page, "tasks", "run");
     assert.deepEqual(await frame(), initial, "Test records share the workbench frame");
     assert.equal(await stage.evaluate(element => element.scrollTop), 0);
@@ -75,6 +71,47 @@ async function verifyWorkspaceLayout(page) {
   assert.equal(await stage.evaluate(element => getComputedStyle(element).overflowY), "visible");
   assert.ok(await page.evaluate(() => document.documentElement.scrollHeight > innerHeight));
   await page.setViewportSize({width: 1440, height: 900});
+}
+
+async function verifyTestEntryPoints(page) {
+  await page.setViewportSize({width: 1440, height: 900});
+  const formerDefinitions = new URL(page.url());
+  formerDefinitions.search = "?view=operations&pane=tests";
+  await page.goto(formerDefinitions.href);
+  await page.locator('[data-page="operations"]:visible').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("pane"), null);
+
+  await openView(page, "devices");
+  const detail = page.locator("#device-workspace-detail");
+  const launch = detail.getByRole("button", {name: "运行交互测试", exact: true});
+  const checkRemovedActions = async () => {
+    for (const name of ["配置设备测试", "查看测试记录"]) {
+      assert.equal(await detail.getByRole("button", {name, exact: true, includeHidden: true}).count(), 0);
+    }
+  };
+  await page.locator('[data-device-name="sessions-loopback"] button.device-summary').click();
+  await detail.waitFor();
+  await checkRemovedActions();
+  assert.equal(await launch.count(), 0);
+
+  await page.locator('[data-device-name="sim-ssh"] button.device-summary').click();
+  await launch.waitFor();
+  await checkRemovedActions();
+  await launch.click();
+  await page.locator('#test-run-target option[value="sim-ssh"]:checked').waitFor({state: "attached"});
+  await page.locator('#test-run-name option[value="sim-prbs"]:checked').waitFor({state: "attached"});
+  await page.locator("#test-preflight").click();
+  await page.locator("#test-submit").click();
+  const verdict = page.locator("#test-detail-verdict");
+  await verdict.filter({hasText: "通过"}).waitFor();
+  const record = page.locator('[data-run-id]').first();
+  const run = await record.getAttribute("data-run-id");
+  assert.match(run, /^[a-f0-9]{32}$/);
+
+  await openTestContext(page, "tasks", "run");
+  await page.locator(`[data-run-id="${run}"]`).click();
+  await verdict.filter({hasText: "通过"}).waitFor();
+  await page.locator("#test-log-output").filter({hasText: `RESULT ${run} PASS`}).waitFor();
 }
 
 async function verifyMotionAndThemes(page) {
@@ -325,6 +362,7 @@ async function main() {
     await openTerminal.click();
     const picker = page.locator("#session-opening");
     await picker.waitFor();
+    await picker.locator('[data-session-device="sessions-loopback"]').getByRole("radio").check();
     const openSubmit = picker.locator("#session-open-submit");
     await openSubmit.scrollIntoViewIfNeeded();
     const pickerBox = await picker.boundingBox();
@@ -414,6 +452,7 @@ async function main() {
 
     await verifyMotionAndThemes(page);
     if (process.env.RMG_MOTION_SAMPLE === "1") await sampleMotion(page);
+    await verifyTestEntryPoints(page);
     await page.goto(monitor.href);
     await page.locator("#monitor-title").filter({hasText: "更新"}).waitFor();
     const brandContrast = [];

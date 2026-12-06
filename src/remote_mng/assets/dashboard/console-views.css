@@ -481,8 +481,7 @@
 }
 
 @media (max-width: 760px) {
-  .device-workspace-section .device-row-actions button,
-  .testing-tabs button { min-height: 40px; }
+  .device-workspace-section .device-row-actions button { min-height: 40px; }
   #session-view .keyboard-hint { font-size: 12px; }
   #session-activities, #session-list-checked, #session-list-error { margin-inline: 16px; }
 }

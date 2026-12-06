@@ -33,7 +33,7 @@ class Element {
  async fire(name,extra={}){for(const fn of this.handlers[name]||[])await fn({currentTarget:this,target:this,preventDefault(){},...extra});}
  click(){return this.fire('click');}
 }
-const selectIds=new Set(['test-run-target','test-run-name','test-definition-targets','test-definition-validation','test-definition-mode','test-definition-risk','test-replay-name','test-device-target','test-device-profile']);
+const selectIds=new Set(['test-run-target','test-run-name','test-device-target','test-device-profile']);
 const elements=new Map();
 const document={handlers:{},body:new Element('body'),activeElement:null,
  getElementById(id){if(!elements.has(id))elements.set(id,new Element(selectIds.has(id)?'select':'div',id));return elements.get(id);},
@@ -58,7 +58,6 @@ async function api(path,method='GET',body={}){
  if(path==='testing/preflight')return {ready:true,allowed:true,revision,command_preview:'TI RUN_ID '+body.parameters.duration};
  if(path==='testing/run')return {...records[0],request_id:body.request_id};
  if(path==='testing/config'&&method==='POST'){if(!body.dry_run){configuration=structuredClone(body.config);revision='rev-2';}return {revision,dry_run:body.dry_run,diff:['changed']};}
- if(path==='testing/replay')return {verdict:'pass',evidence:[{text:'END replay PASS'}]};
  if(path.match(/^testing\/runs\/[^/]+\/report/))return {report:{events:[{event:'accepted'}],metrics:{},comparison:[]}};
  if(path.match(/^testing\/runs\/[^/]+\/logs/))return {data:'',next_offset:0,eof:true,size:0};
  if(path.match(/^testing\/runs\/[^/]+$/))return structuredClone(records.find(r=>path.endsWith(r.id))||records[0]);
@@ -70,7 +69,6 @@ async function api(path,method='GET',body={}){
 }
 const context={document,window:{rmgDashboard:{api,confirm:async()=>confirmValue,hasToken:()=>true,notice:v=>notices.push(v),download:async(path,body)=>{downloads.push({path,body});return new Blob(['zip']);}}},crypto:webcrypto,Date,Map,Set,URL:{createObjectURL:()=> 'blob:test',revokeObjectURL(){}},Blob,JSON,Object,Number,String,queueMicrotask,CustomEvent:class{constructor(type,{detail}){this.type=type;this.detail=detail;}},confirm:()=>confirmValue,setInterval:fn=>ticks.push(fn),setTimeout,console};
 function allText(n){return n.textContent+n.children.map(allText).join('');}
-function findText(n,label){if(n.tagName==='button'&&n.textContent===label)return n;for(const c of n.children){const v=findText(c,label);if(v)return v;}}
 async function flush(){for(let i=0;i<10;i++)await new Promise(setImmediate);}
 async function load(){vm.runInNewContext(fs.readFileSync(TERMINAL_PATH,'utf8'),context);vm.runInNewContext(fs.readFileSync(SCRIPT_PATH,'utf8'),context);document.emit('rmg:navigate','testing');await flush();}
 async function choose(){ $('test-run-target').value='lab';await $('test-run-target').fire('change');$('test-run-name').value='safe';await $('test-run-name').fire('change'); }
@@ -183,41 +181,25 @@ def test_unknown_stays_unknown_and_manual_release_requires_confirmation():
 """)
 
 
-def test_replay_uses_explicit_sample_id_without_device_calls():
-    run_node(r"""
-(async()=>{await load();$('test-replay-name').value='safe';$('test-replay-id').value='sample-23';$('test-replay-text').value='START sample-23\nEND sample-23 PASS';await $('test-replay-form').fire('submit');await flush();const call=calls.find(c=>c.path==='testing/replay');assert.equal(call.body.run_id,'sample-23');assert.equal(call.body.test,'safe');assert.equal(calls.filter(c=>c.method==='POST').length,1);assert(allText($('test-replay-result')).includes('通过'));})().catch(e=>{console.error(e);process.exitCode=1});
-""")
-
-
-def test_replay_source_notice_tracks_draft_and_saved_rule_selection():
-    run_node(r"""
-(async()=>{
-  await load();
-  await findText($('test-definitions'),'编辑测试').click(); await flush();
-  $('test-definition-command').value='draft command';
-  await $('test-replay-editor').click(); await flush();
-  assert.equal($('test-replay-source').hidden,false);
-  await $('test-replay-form').fire('submit'); await flush();
-  await findText($('test-definitions'),'验证规则').click();
-  assert.equal($('test-replay-source').hidden,true);
-  await $('test-replay-form').fire('submit'); await flush();
-  const replays=calls.filter(call=>call.path==='testing/replay');
-  assert.equal(replays[0].body.definition.command,'draft command');
-  assert.equal(replays[1].body.test,'safe');
-  assert.equal(calls.filter(call=>call.method==='POST').length,2);
-})().catch(e=>{console.error(e);process.exitCode=1});
-""")
-
-
 def test_raw_export_is_separate_explicit_action_and_remote_html_is_text():
     run_node(r"""
 (async()=>{records[0].test='<img src=x onerror=alert(1)>';await load();await $('test-runs').children[0].click();await flush();assert.equal($('test-detail-title').textContent,records[0].test);await $('test-export').click();await flush();assert.equal(downloads[0].body.include_raw,false);$('test-export-raw').checked=true;confirmValue=false;await $('test-export').click();await flush();assert.equal(downloads.length,1);confirmValue=true;await $('test-export').click();await flush();assert.equal(downloads[1].body.confirm_raw,true);assert(calls.filter(c=>c.path.includes('/logs')).every(c=>!c.path.includes('raw')));})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
-def test_catalog_edit_preserves_metrics_and_parameter_contract():
+def test_device_configuration_edit_preserves_saved_test_definitions():
     run_node(r"""
-(async()=>{configuration.definitions.safe.metrics={errors:{type:'integer',pattern:'errors=(?<value>\\d+)'}};await load();const edit=findText($('test-definitions'),'编辑测试');await edit.click();await flush();$('test-definition-description').value='Updated description';await $('test-definition-form').fire('submit');await flush();const preview=calls.find(c=>c.path==='testing/config'&&c.method==='POST');assert.equal(preview.body.config.definitions.safe.metrics.errors.type,'integer');assert.equal(preview.body.config.definitions.safe.parameters.duration.maximum,30);assert.equal(preview.body.config.definitions.safe.description,'Updated description');assert.equal(preview.body.dry_run,true);})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{
+ configuration.definitions.safe.metrics={errors:{type:'integer',pattern:'errors=(?<value>\\d+)'}};
+ const definitions=structuredClone(configuration.definitions);
+ await load();$('test-device-target').value='lab';await $('test-device-target').fire('change');
+ $('test-device-resources').value='board-updated';await $('test-device-form').fire('input');
+ await $('test-device-form').fire('submit');await flush();
+ const preview=calls.find(c=>c.path==='testing/config'&&c.method==='POST');
+ assert.deepEqual(preview.body.config.definitions,definitions);
+ assert.deepEqual(preview.body.config.devices.lab.resources,['board-updated']);
+ assert.equal(preview.body.dry_run,true);
+})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
@@ -257,9 +239,9 @@ def test_config_refresh_keeps_dirty_settings_and_draft_revision():
 """)
 
 
-def test_dirty_definition_close_requires_decision_and_history_filters_are_read_only():
+def test_history_filters_are_read_only():
     run_node(r"""
-(async()=>{records.push({...records[0],id:'attention-run',target:'second-device',state:'needs_attention',verdict:'unknown'});await load();$('test-run-search').value='second-device';await $('test-run-search').fire('input');assert.equal($('test-runs').children.length,1);assert(allText($('test-runs')).includes('second-device'));assert.equal(calls.filter(c=>c.method==='POST').length,0);await findText($('test-definitions'),'编辑测试').click();await $('test-definition-form').fire('input');confirmValue=false;await $('test-close-definition').click();assert.equal($('test-definition-editor').hidden,false);confirmValue=true;await $('test-close-definition').click();assert.equal($('test-definition-editor').hidden,true);})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{records.push({...records[0],id:'attention-run',target:'second-device',state:'needs_attention',verdict:'unknown'});await load();$('test-run-search').value='second-device';await $('test-run-search').fire('input');assert.equal($('test-runs').children.length,1);assert(allText($('test-runs')).includes('second-device'));assert.equal(calls.filter(c=>c.method==='POST').length,0);})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
@@ -277,16 +259,18 @@ def test_raw_export_confirmation_cannot_follow_a_changed_run_selection():
 """)
 
 
-def test_delayed_discard_keeps_new_test_definition_changes():
+def test_delayed_discard_keeps_new_test_device_changes():
     run_node(r"""
 (async()=>{
  let accept;context.window.rmgDashboard.confirm=()=>new Promise(resolve=>{accept=resolve;});
- await load();await findText($('test-definitions'),'编辑测试').click();await $('test-definition-form').fire('input');
- const closing=$('test-close-definition').click();await flush();
- $('test-definition-description').value='Newer change';await $('test-definition-form').fire('input');accept(true);await closing;
- assert.equal($('test-definition-editor').hidden,false);assert.equal($('test-definition-description').value,'Newer change');
- const retry=$('test-close-definition').click();await flush();accept(false);await retry;
- assert.equal($('test-definition-editor').hidden,false);
+ customApi=path=>path==='admin'?{targets:[{name:'lab'},{name:'other'}],profiles:[{name:'ctp'}]}:undefined;
+ await load();$('test-device-target').value='lab';await $('test-device-target').fire('change');
+ $('test-device-resources').value='old-draft';await $('test-device-form').fire('input');
+ $('test-device-target').value='other';const switching=$('test-device-target').fire('change');await flush();
+ $('test-device-resources').value='newer-draft';await $('test-device-form').fire('input');accept(true);await switching;
+ assert.equal($('test-device-target').value,'lab');assert.equal($('test-device-resources').value,'newer-draft');
+ $('test-device-target').value='other';const retry=$('test-device-target').fire('change');await flush();accept(false);await retry;
+ assert.equal($('test-device-target').value,'lab');assert.equal($('test-device-resources').value,'newer-draft');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -395,17 +379,16 @@ def test_config_preview_returning_after_lock_cannot_reopen_confirmation():
 def test_delayed_config_preview_does_not_interrupt_navigation_or_changed_draft():
     run_node(r"""
 (async()=>{
- const runTab=new Element('button'),devicesTab=new Element('button');
- runTab.dataset={testTab:'run'};devicesTab.dataset={testTab:'devices'};
- document.querySelectorAll=selector=>selector==='[data-test-tab]'?[runTab,devicesTab]:[];
  await load();
+ const switchTo=async tab=>{document.emit('rmg:view-changed',{view:'testing',testing:{tab}});await flush();};
  async function previewWhile(move){
+   await switchTo('devices');
    let reply;customApi=(path,method,body)=>path==='testing/config'&&method==='POST'&&body.dry_run?new Promise(resolve=>{reply=resolve;}):undefined;
    await $('test-settings-form').fire('submit');await flush();
    await move();reply({revision:'rev-1',diff:['changed']});await flush();
    assert(!$('test-change-dialog').open);
  }
- await previewWhile(async()=>{await devicesTab.click();await runTab.click();});
+ await previewWhile(()=>switchTo('run'));
  await previewWhile(async()=>{document.emit('rmg:view-changed',{view:'files'});document.emit('rmg:view-changed',{view:'testing'});});
  await previewWhile(async()=>{$('test-setting-queue').value='7';await $('test-settings-form').fire('input');});
  await $('test-change-apply').click();
@@ -451,26 +434,21 @@ def test_reenter_testing_refreshes_connections_without_rebuilding_run_parameters
 """)
 
 
-def test_reference_refresh_preserves_device_and_definition_drafts_and_original_revision():
+def test_reference_refresh_preserves_device_draft_and_original_revision():
     run_node(r"""
 (async()=>{
  await load();$('test-device-target').value='lab';await $('test-device-target').fire('change');
  $('test-device-resources').value='my-unsaved-board';await $('test-device-form').fire('input');
- await findText($('test-definitions'),'编辑测试').click();$('test-definition-description').value='Unsaved definition';await $('test-definition-form').fire('input');
- const parameterRow=$('test-parameter-editor').children[0];
  revision='external-revision';configuration.settings.max_queue=999;
  customApi=path=>path==='admin'?{targets:[{name:'lab'},{name:'new-ssh'}],profiles:[{name:'ctp'},{name:'new-profile'}]}:undefined;
  document.emit('rmg:view-changed',{view:'testing'});await flush();
  assert($('test-device-target').options.some(option=>option.value==='new-ssh'));
  assert.equal($('test-device-target').value,'lab');assert.equal($('test-device-profile').value,'ctp');assert.equal($('test-device-resources').value,'my-unsaved-board');
- assert.equal($('test-definition-description').value,'Unsaved definition');assert.equal($('test-parameter-editor').children[0],parameterRow);
- assert.deepEqual($('test-definition-targets').selectedOptions.map(option=>option.value),['lab']);
- await $('test-device-form').fire('submit');await flush();await $('test-definition-form').fire('submit');await flush();
- const previews=calls.filter(call=>call.path==='testing/config'&&call.method==='POST');assert.equal(previews.length,2);
- assert(previews.every(call=>call.body.dry_run&&call.body.expected_revision==='rev-1'));
- assert.deepEqual(previews[0].body.config.devices.lab.resources,['my-unsaved-board']);
- assert.equal(previews[1].body.config.definitions.safe.description,'Unsaved definition');
- assert.equal(previews[0].body.config.settings.max_queue,100);
+ await $('test-device-form').fire('submit');await flush();
+ const preview=calls.find(call=>call.path==='testing/config'&&call.method==='POST');
+ assert(preview.body.dry_run&&preview.body.expected_revision==='rev-1');
+ assert.deepEqual(preview.body.config.devices.lab.resources,['my-unsaved-board']);
+ assert.equal(preview.body.config.settings.max_queue,100);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -530,16 +508,15 @@ def test_edit_immediately_after_saving_during_a_slow_poll_uses_committed_revisio
 """)
 
 
-def test_devices_tab_preserves_draft_without_interrupting_navigation():
+def test_device_settings_preserve_draft_without_interrupting_navigation():
     run_node(r"""
 (async()=>{
- const tab=new Element('button');tab.dataset={testTab:'devices'};
- document.querySelectorAll=selector=>selector==='[data-test-tab]'?[tab]:[];
  await load();$('test-setting-queue').value='7';await $('test-settings-form').fire('input');
  const adminReads=calls.filter(call=>call.path==='admin').length;
  customApi=path=>path==='admin'?{targets:[{name:'lab'},{name:'new-from-tab'}],profiles:[{name:'ctp'}]}:undefined;
  context.window.rmgDashboard.confirm=async()=>assert.fail('A retained draft must not interrupt tab navigation');
- await tab.click();await flush();assert.equal(calls.filter(call=>call.path==='admin').length,adminReads+1);
+ document.emit('rmg:view-changed',{view:'testing',testing:{tab:'devices'}});
+ await flush();assert.equal(calls.filter(call=>call.path==='admin').length,adminReads+1);
  assert($('test-device-target').options.some(option=>option.value==='new-from-tab'));assert.equal($('test-setting-queue').value,'7');
  calls.length=0;ticks[0]();await flush();assert(calls.some(c=>c.path==='testing/catalog'));assert(!calls.some(c=>c.path.startsWith('testing/runs')));
  document.hidden=true;calls.length=0;ticks[0]();await flush();assert.equal(calls.length,0);
@@ -553,6 +530,13 @@ def test_explicit_pause_reason_is_readable_without_relabeling_unknown_reasons():
  let reason='explicit_pause';customApi=path=>path==='testing/catalog'?{devices:[{target:'lab',control:{paused:true,reason}}]}:undefined;
  await load();assert(allText($('test-devices')).includes('手动暂停'));assert(!allText($('test-devices')).includes('explicit_pause'));
  reason='vendor-specific-reason';ticks[0]();await flush();assert(allText($('test-devices')).includes('vendor-specific-reason'));
+ records[0].control={paused:true};
+ let opened;document.addEventListener('rmg:open-testing',event=>{opened=event.detail.tab;});
+ await $('test-runs').children[0].click();await flush();
+ assert.equal($('test-queue-settings').hidden,false);
+ await $('test-queue-settings').click();assert.equal(opened,'devices');
+ records[0].control.paused=false;ticks[0]();await flush();
+ assert.equal($('test-queue-settings').hidden,true);
  assert(calls.every(call=>call.method==='GET'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)

@@ -37,8 +37,7 @@
     return path;
   };
   let logGeneration = null, logView = null, loaded = false;
-  let definitionOriginal = {}, editingName = null, definitionBase = null, parameterRows = [], metricRows = [];
-  let runFields = [], pendingRun = null, pendingChange = null, replayDefinition = null, pendingCleanup = null;
+  let runFields = [], pendingRun = null, pendingChange = null, pendingCleanup = null;
   let requestInDoubt = false, previewGeneration = 0, configGeneration = 0, configPreviewScope = 0, acceptedRunId = null;
   let submitting = false, currentTab = 'run', editingTarget = '', deviceBase = null, settingsBase = null, pendingForm = null, renderedRuns = '';
   let runView = 'draft', runDefinitionKey = '', runInteraction = 0;
@@ -46,7 +45,7 @@
   const runDrafts = new Map();
   const dirtyForms = new Set();
   const formGenerations = new Map();
-  const formNames = {'test-definition-form': '测试规则', 'test-device-form': '设备测试配置', 'test-settings-form': '队列设置'};
+  const formNames = {'test-device-form': '设备测试配置', 'test-settings-form': '队列设置'};
   function markDirty(id) { dirtyForms.add(id); formGenerations.set(id, (formGenerations.get(id) || 0) + 1); }
   for (const id of Object.keys(formNames)) for (const event of ['input', 'change']) $(id).addEventListener(event, (event) => { if (event.target.id !== 'test-device-target') markDirty(id); });
   async function discardForm(id, relevant = () => true) {
@@ -128,10 +127,6 @@
     if (changed) configPreviewScope += 1;
     currentTab = name;
     for (const page of document.querySelectorAll('[data-test-page]')) page.hidden = page.dataset.testPage !== name;
-    for (const tab of document.querySelectorAll('[data-test-tab]')) {
-      if (tab.dataset.testTab === name) { tab.setAttribute('aria-current', 'page'); tab.classList.remove('quiet'); }
-      else { tab.removeAttribute('aria-current'); tab.classList.add('quiet'); }
-    }
     if (changed) window.rmgMotion?.reveal(document.querySelector(`[data-test-page="${name}"] .panel-heading`), 'content');
     if (refreshPage && name === 'devices') refresh(false, true);
     if (refreshPage && changed && name === 'run') { historyPending = true; refresh(); }
@@ -217,19 +212,6 @@
       values[name] = schema.enum ? JSON.parse(input.value) : schema.type === 'boolean' ? input.checked : ['integer', 'number'].includes(schema.type) ? Number(input.value) : input.value;
     }
     return values;
-  }
-  function renderCatalog() {
-    const root = $('test-definitions'); root.replaceChildren();
-    for (const [name, definition] of Object.entries(config.definitions)) {
-      const card = text('article', null, 'target-card testing-definition');
-      const top = text('div', null, 'row-top'); top.append(text('h3', name), badge(definition.validation === 'unverified' ? 'unknown' : '', validations[definition.validation]));
-      card.append(top, text('p', definition.description, 'small'), text('p', '适用设备 · ' + (definition.allowed_targets || []).join('、'), 'small'), text('p', `${definition.enabled ? '已启用' : '已停用'} · ${definition.mode === 'async' ? '异步测试' : '同步测试'} · ${definition.timeout_seconds || 1800} 秒`, 'small'));
-      const actions = text('div', null, 'actions');
-      actions.append(button('编辑测试', () => editDefinition(name)), button('验证规则', () => { $('test-replay-name').value = name; setReplayDefinition(null); $('test-replay-panel').scrollIntoView({block: 'start'}); }), button('移除定义', async () => { const next = clone(config); delete next.definitions[name]; await previewConfig(next, `移除测试 ${name}`, revision); }, 'danger'));
-      card.append(actions); root.append(card);
-    }
-    if (!Object.keys(config.definitions).length) root.append(text('p', '暂无测试项目', 'empty'));
-    fill($('test-replay-name'), Object.keys(config.definitions).map((name) => ({value: name, label: name})));
   }
   function renderDevices(updateForms = false) {
     const root = $('test-devices'); root.replaceChildren();
@@ -352,6 +334,7 @@
     $('test-cancel').hidden = !['queued', 'running', 'needs_attention'].includes(record.state);
     $('test-cancel').textContent = record.state === 'queued' ? '取消排队' : '请求设备取消';
     $('test-resolve').hidden = record.state !== 'needs_attention';
+    $('test-queue-settings').hidden = !record.control?.paused || !config.devices[record.target];
     $('test-terminal').hidden = !record.session_id;
     $('test-cleanup').hidden = Boolean(record.archive_cleaned || record.resource_held || !['completed', 'cancelled', 'rejected'].includes(record.state));
     $('test-export').hidden = Boolean(record.archive_cleaned);
@@ -496,7 +479,7 @@
         const values = await Promise.all([api('config'), dashboard.api('admin')]);
         if (epoch !== configEpoch || !dashboard.hasToken()) return;
         revision = values[0].revision; config = {...config, ...values[0].config}; config.devices ||= {}; config.definitions ||= {}; config.settings ||= {};
-        admin = values[1]; loaded = true; renderRunChoices(); renderCatalog();
+        admin = values[1]; loaded = true; renderRunChoices();
         if (pendingRun && !requestInDoubt && pendingRun.expected_revision !== revision) {
           invalidatePreview();
           message('测试配置已更新，请重新检查本次参数。', false, 'test-draft-message');
@@ -539,79 +522,6 @@
     $('test-change-summary').replaceChildren(text('p', `测试设备 ${Object.keys(next.devices || {}).length} 台 · 测试定义 ${Object.keys(next.definitions || {}).length} 项`));
     $('test-change-detail').textContent = JSON.stringify(value, null, 2);
     $('test-change-error').hidden = true; $('test-change-dialog').showModal();
-  }
-  function parameterRow(name = '', schema = {type: 'integer'}) {
-    const root = text('div', null, 'testing-parameter-row'), controls = {};
-    function control(key, label, type = 'text', value = '') {
-      const wrapper = text('label', label), input = document.createElement(type === 'select' ? 'select' : 'input');
-      if (type !== 'select') input.type = type;
-      if (type === 'number') input.step = 'any';
-      controls[key] = input; wrapper.append(input); root.append(wrapper); input.value = value; return input;
-    }
-    control('name', '参数名', 'text', name).required = true;
-    const type = control('type', '类型', 'select'); for (const value of ['integer', 'number', 'string', 'boolean']) option(type, value, {integer: '整数', number: '数字', string: '文本', boolean: '开关'}[value]); type.value = schema.type;
-    control('default', '默认值', 'text', schema.default ?? '');
-    control('minimum', '最小值', 'number', schema.minimum ?? ''); control('maximum', '最大值', 'number', schema.maximum ?? '');
-    control('enum', '允许值（逗号分隔）', 'text', schema.enum?.join(', ') || '');
-    control('pattern', '文本允许内容（正则）', 'text', schema.pattern || '');
-    const row = {root, controls, original: clone(schema)};
-    root.append(button('移除参数', () => { parameterRows = parameterRows.filter((item) => item !== row); root.remove(); $('test-parameter-note').hidden = !parameterRows.length; markDirty('test-definition-form'); }, 'danger'));
-    parameterRows.push(row); $('test-parameter-editor').append(root);
-    $('test-parameter-note').hidden = false;
-  }
-  function metricRow(name = '', rule = {type: 'number'}) {
-    const root = text('div', null, 'testing-parameter-row'), controls = {};
-    for (const [key, title] of [['name', '指标名称'], ['type', '类型'], ['pattern', '匹配规则（包含 value 捕获组）']]) {
-      const label = text('label', title), input = document.createElement(key === 'type' ? 'select' : 'input');
-      if (key === 'type') for (const item of ['integer', 'number', 'string']) option(input, item, {integer: '整数', number: '数字', string: '文本'}[item]);
-      else { input.type = 'text'; input.required = true; }
-      input.value = key === 'name' ? name : rule[key] || ''; label.append(input); root.append(label); controls[key] = input;
-    }
-    const row = {root, controls}; root.append(button('移除指标', () => { metricRows = metricRows.filter((item) => item !== row); root.remove(); markDirty('test-definition-form'); }, 'danger'));
-    metricRows.push(row); $('test-metric-editor').append(root);
-  }
-  const defFields = {description: 'description', command: 'command', mode: 'mode', start_pattern: 'start', success_pattern: 'pass', failure_pattern: 'fail', query_command: 'query', cancel_command: 'cancel', cancel_pattern: 'cancel-pattern', validation: 'validation', risk: 'risk'};
-  async function editDefinition(name = null) {
-    if (!await discardForm('test-definition-form')) return;
-    editingName = name; definitionOriginal = clone(config.definitions[name] || {}); definitionBase = {config: clone(config), revision}; parameterRows = []; metricRows = [];
-    $('test-definition-editor').hidden = false; $('test-definition-editor-title').textContent = name ? '编辑测试 · ' + name : '添加测试';
-    $('test-definition-name').value = name || ''; $('test-definition-name').disabled = Boolean(name);
-    for (const [key, id] of Object.entries(defFields)) $('test-definition-' + id).value = definitionOriginal[key] ?? ({mode: 'sync', validation: 'unverified', risk: 'low'}[key] || '');
-    $('test-definition-enabled').checked = Boolean(definitionOriginal.enabled); $('test-definition-timeout').value = definitionOriginal.timeout_seconds ?? 1800;
-    $('test-definition-parser-version').value = definitionOriginal.parser_version || '1';
-    $('test-definition-poll-interval').value = definitionOriginal.poll_interval_seconds ?? 5;
-    fill($('test-definition-targets'), Object.keys(config.devices).map((target) => ({value: target, label: target})), null);
-    for (const item of $('test-definition-targets').options) item.selected = (definitionOriginal.allowed_targets || []).includes(item.value);
-    $('test-parameter-editor').replaceChildren(); $('test-parameter-note').hidden = true;
-    for (const [key, schema] of Object.entries(definitionOriginal.parameters || {})) parameterRow(key, schema);
-    $('test-metric-editor').replaceChildren(); for (const [key, rule] of Object.entries(definitionOriginal.metrics || {})) metricRow(key, rule);
-    $('test-definition-editor').scrollIntoView({block: 'start'});
-    $(name ? 'test-definition-description' : 'test-definition-name').focus();
-  }
-  function typed(value, type) {
-    if (type === 'boolean') { if (!['true', 'false'].includes(value)) throw Error('开关值请填写 true 或 false。'); return value === 'true'; }
-    if (['integer', 'number'].includes(type)) { const number = Number(value); if (!Number.isFinite(number) || (type === 'integer' && !Number.isInteger(number))) throw Error('请输入有效的数字参数。'); return number; }
-    return value;
-  }
-  function readDefinition() {
-    const value = clone(definitionOriginal);
-    for (const [key, id] of Object.entries(defFields)) { const content = $('test-definition-' + id).value.trim(); if (content) value[key] = content; else delete value[key]; }
-    value.enabled = $('test-definition-enabled').checked; value.timeout_seconds = Number($('test-definition-timeout').value);
-    value.poll_interval_seconds = Number($('test-definition-poll-interval').value);
-    value.allowed_targets = [...$('test-definition-targets').selectedOptions].map((item) => item.value); value.parameters = {};
-    for (const {controls, original} of parameterRows) {
-      const name = controls.name.value.trim(), type = controls.type.value;
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || ['run_id', 'remote_id'].includes(name) || Object.hasOwn(value.parameters, name)) throw Error('参数名必须唯一，使用字母、数字或下划线；run_id 和 remote_id 是保留名称。');
-      const schema = {...original, type};
-      for (const key of ['minimum', 'maximum', 'enum', 'default', 'pattern']) delete schema[key];
-      if (controls.default.value !== '') schema.default = typed(controls.default.value, type);
-      for (const key of ['minimum', 'maximum']) if (controls[key].value !== '') schema[key] = Number(controls[key].value);
-      if (controls.enum.value.trim()) schema.enum = controls.enum.value.split(',').map((item) => typed(item.trim(), type));
-      if (controls.pattern.value.trim()) schema.pattern = controls.pattern.value.trim(); value.parameters[name] = schema;
-    }
-    value.metrics = {}; value.parser_version = $('test-definition-parser-version').value.trim();
-    for (const {controls} of metricRows) { const name = controls.name.value.trim(); if (!name || Object.hasOwn(value.metrics, name)) throw Error('指标名称不能为空或重复。'); value.metrics[name] = {type: controls.type.value, pattern: controls.pattern.value.trim()}; }
-    return value;
   }
   function download(name, content, type = 'application/json') {
     const url = URL.createObjectURL(content instanceof Blob ? content : new Blob([content], {type})), link = text('a');
@@ -692,10 +602,6 @@
     refresh(false, true);
   }
 
-  for (const tab of document.querySelectorAll('[data-test-tab]')) tab.addEventListener('click', () => {
-    if (window.rmgNavigation) document.dispatchEvent(new CustomEvent('rmg:open-testing', {detail: {tab: tab.dataset.testTab}}));
-    else showTab(tab.dataset.testTab);
-  });
   document.addEventListener('rmg:navigate', (event) => { if (event.detail === 'testing') refresh(); });
   document.addEventListener('rmg:view-changed', (event) => {
     if ((event.detail?.view || event.detail) === 'testing') openTestContext(event.detail?.testing);
@@ -790,6 +696,10 @@
   $('test-terminal').addEventListener('click', () => {
     if (isDisplayed(displayedRun) && displayedRun.record.session_id) document.dispatchEvent(new CustomEvent('rmg:select-session', {detail: {id: displayedRun.record.session_id}}));
   });
+  $('test-queue-settings').addEventListener('click', () => {
+    if (!isDisplayed(displayedRun)) return;
+    document.dispatchEvent(new CustomEvent('rmg:open-testing', {detail: {tab: 'devices'}}));
+  });
   $('test-resolve').addEventListener('click', () => {
     if (!isDisplayed(displayedRun) || displayedRun.record.state !== 'needs_attention') return;
     resolvingRun = displayedRun;
@@ -804,7 +714,7 @@
       await api(view.path + '/resolve', 'POST', {note: $('test-resolve-note').value.trim(), confirm: true, expected_state: view.record.state});
       if (!isDisplayed(view)) return;
       resolvingRun = null; $('test-resolve-form').hidden = true;
-      message('已解除占用。队列已暂停时，请到“设备与规则”恢复。', false, 'test-run-message');
+      message('已解除占用。队列暂停时，请通过「管理测试队列」恢复。', false, 'test-run-message');
       await refresh();
     });
   });
@@ -843,10 +753,6 @@
     message('本机归档已清理，测试结论和审计记录已保留。', false, 'test-run-message');
     await refresh();
   }));
-  $('test-add-definition').addEventListener('click', () => editDefinition()); $('test-close-definition').addEventListener('click', async () => { if (await discardForm('test-definition-form')) $('test-definition-editor').hidden = true; });
-  $('test-add-parameter').addEventListener('click', () => { parameterRow(); markDirty('test-definition-form'); });
-  $('test-add-metric').addEventListener('click', () => { metricRow(); markDirty('test-definition-form'); });
-  $('test-definition-form').addEventListener('submit', (event) => { event.preventDefault(); busy(event.submitter, async () => { const next = clone(definitionBase.config), name = editingName || $('test-definition-name').value.trim(); next.definitions[name] = readDefinition(); await previewConfig(next, '保存测试 · ' + name, definitionBase.revision, 'test-definition-form'); }); });
   $('test-device-target').addEventListener('change', () => editDevice($('test-device-target').value));
   $('test-device-form').addEventListener('submit', (event) => { event.preventDefault(); busy(event.submitter, async () => { const base = deviceBase || {config, revision}, next = clone(base.config), target = $('test-device-target').value; next.devices[target] = {...next.devices[target], profile: $('test-device-profile').value, resources: $('test-device-resources').value.split(',').map((value) => value.trim()).filter(Boolean), enabled: $('test-device-enabled').checked}; await previewConfig(next, '保存设备测试配置 · ' + target, base.revision, 'test-device-form'); }); });
   $('test-edit-profiles').addEventListener('click', () => document.dispatchEvent(new CustomEvent('rmg:manage-profiles', {detail: null})));
@@ -859,7 +765,7 @@
     try {
       const saved = await api('config', 'POST', {...change, dry_run: false});
       if (current !== configGeneration || pendingChange !== change || !dashboard.hasToken()) return;
-      pendingChange = null; dirtyForms.delete(form); if (form === 'test-definition-form') $('test-definition-editor').hidden = true;
+      pendingChange = null; dirtyForms.delete(form);
       configEpoch++;
       revision = saved.revision;
       config = clone(saved.config || change.config);
@@ -870,18 +776,11 @@
       $('test-change-error').textContent = errorMessage(error); $('test-change-error').hidden = false;
     }
   }));
-  function setReplayDefinition(definition) {
-    replayDefinition = definition;
-    $('test-replay-source').hidden = !definition;
-  }
-  $('test-replay-editor').addEventListener('click', () => busy($('test-replay-editor'), async () => { setReplayDefinition(readDefinition()); $('test-replay-panel').scrollIntoView({block: 'start'}); }));
-  $('test-replay-name').addEventListener('change', () => setReplayDefinition(null));
-  $('test-replay-form').addEventListener('submit', (event) => { event.preventDefault(); busy(event.submitter, async () => { const params = {text: $('test-replay-text').value, run_id: $('test-replay-id').value, ...(replayDefinition ? {definition: replayDefinition} : {test: $('test-replay-name').value})}; showResult($('test-replay-result'), await api('replay', 'POST', params), '本机规则回放'); }); });
   $('test-config-export').addEventListener('click', () => download('remote-mng-tests.json', JSON.stringify(config, null, 2)));
   $('test-config-import').addEventListener('click', () => $('test-config-file').click());
   $('test-config-file').addEventListener('change', () => busy($('test-config-import'), async () => { const file = $('test-config-file').files[0]; $('test-config-file').value = ''; if (!file) return; if (file.size > 250000) throw Error('测试配置文件最大 250 KB。'); await previewConfig(JSON.parse(await file.text()), '导入测试配置', revision); }));
-  document.addEventListener('rmg:console-lock', () => { previewGeneration += 1; configGeneration += 1; referencesPending = false; selected = acceptedRunId = null; generation++; hideDetail(); pendingRun = pendingChange = null; runDrafts.clear(); setReplayDefinition(null); requestInDoubt = false; lockRun(false); $('test-replay-text').value = ''; $('test-resolve-note').value = ''; $('test-change-dialog').close(); });
+  document.addEventListener('rmg:console-lock', () => { previewGeneration += 1; configGeneration += 1; referencesPending = false; selected = acceptedRunId = null; generation++; hideDetail(); pendingRun = pendingChange = null; runDrafts.clear(); requestInDoubt = false; lockRun(false); $('test-resolve-note').value = ''; $('test-change-dialog').close(); });
   window.rmgTesting = Object.freeze({refresh: () => pageVisible() ? refresh(true, true) : undefined});
   if (pageVisible() && window.location) openTestContext(window.rmgNavigation?.testing);
-  setInterval(() => { const page = document.querySelector('[data-page="testing"]'); if (!document.hidden && page && !page.hidden && loaded && currentTab !== 'catalog') refresh(); }, 3000);
+  setInterval(() => { const page = document.querySelector('[data-page="testing"]'); if (!document.hidden && page && !page.hidden && loaded) refresh(); }, 3000);
 })();

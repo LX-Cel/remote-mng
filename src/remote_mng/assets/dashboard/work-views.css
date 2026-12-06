@@ -95,14 +95,6 @@
 #template-kind + .work-choices > button { border-color: var(--edge); }
 
 .testing-navigation { padding-bottom: 4px; }
-.testing-navigation .testing-tabs { gap: 4px; border-bottom: 0; }
-.testing-navigation .testing-tabs button {
-  min-height: 36px;
-  padding: 4px 12px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-}
-.testing-navigation .testing-tabs button[aria-current="page"] { background: var(--panel); border-color: var(--accent-dim, #cfe0f5); }
 .test-run-work[data-run-view="record"] > #test-launch,
 .test-run-work[data-run-view="draft"] > :is(#test-run-detail, #test-run-loading),
 .test-run-work:has(#test-run-detail:not([hidden])) > #test-run-loading { display: none; }
@@ -166,25 +158,6 @@
 
 @media (min-width: 931px) and (min-height: 650px) {
   #workspace-stage .work-split { grid-template-columns: var(--workbench-columns); }
-  [data-test-page="catalog"] {
-    display: grid;
-    grid-template-columns: var(--workbench-columns);
-    grid-template-rows: auto 1fr;
-    gap: 12px;
-  }
-  [data-test-page="catalog"] > .panel { margin: 0; }
-  [data-test-page="catalog"] > .panel:has(> #test-definitions) {
-    grid-row: 1 / span 2;
-  }
-  [data-test-page="catalog"] > :is(#test-definition-editor, #test-replay-panel) {
-    grid-column: 2;
-    align-self: start;
-  }
-  #test-definitions {
-    grid-template-columns: minmax(0, 1fr);
-    padding-inline: 12px;
-  }
-  #test-definitions .testing-definition .row-top { flex-wrap: wrap; overflow-wrap: anywhere; }
 }
 
 @media (max-width: 920px) {

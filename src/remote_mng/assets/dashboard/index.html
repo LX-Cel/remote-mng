@@ -108,10 +108,6 @@
             <button type="button" class="quiet" data-open-testing="run">交互测试</button>
             <button type="button" class="quiet" data-go-view="tasks" data-pane="pending">待处理</button>
           </nav>
-          <nav class="workspace-switch choice-bar" aria-label="工作流分区" data-workspace-switch="operations" hidden>
-            <button type="button" class="quiet" data-go-view="operations">工作流</button>
-            <button type="button" class="quiet" data-open-testing="catalog">测试定义</button>
-          </nav>
           <div data-page="devices" hidden>
             <p id="device-feedback" class="inline-message" role="status" hidden>
             </p>
@@ -679,7 +675,7 @@
                     <form id="test-run-form" class="editor-form">
                       <div class="form-grid test-run-choices">
                         <div><label for="test-run-target">测试设备</label><select id="test-run-target" required data-work-single data-work-choices="测试设备" data-work-empty="前往设备与规则" data-work-empty-tab="devices"></select></div>
-                        <div id="test-run-project" hidden><label for="test-run-name">测试项目</label><select id="test-run-name" required data-work-single data-work-choices="测试项目" data-work-empty="前往测试目录" data-work-empty-tab="catalog"></select></div>
+                        <div id="test-run-project" hidden><label for="test-run-name">测试项目</label><select id="test-run-name" required data-work-single data-work-choices="测试项目"></select></div>
                       </div>
                       <p id="test-run-description" class="context-note"></p>
                       <div id="test-run-parameters" class="form-grid"></div>
@@ -699,6 +695,7 @@
                       <button id="test-cancel" type="button" class="danger">请求取消</button>
                       <button id="test-terminal" type="button" class="quiet">查看终端</button>
                       <button id="test-resolve" type="button" class="danger" hidden>人工解除占用</button>
+                      <button id="test-queue-settings" type="button" class="quiet" hidden>管理测试队列</button>
                     </div>
                     <p id="test-run-message" class="work-inline-state" role="status" hidden></p>
                     <form id="test-resolve-form" class="testing-inline-form" hidden>
@@ -723,59 +720,6 @@
                 </section>
                 </div>
               </div>
-            </div>
-            <div data-test-page="catalog" hidden>
-              <section class="panel glass-surface">
-                <div class="panel-heading"><div><h2>测试目录</h2></div><button id="test-add-definition" type="button">添加测试</button></div>
-                <div id="test-definitions" class="target-grid"></div>
-              </section>
-              <section id="test-definition-editor" class="panel glass-surface" hidden>
-                <div class="panel-heading"><h2 id="test-definition-editor-title">配置测试</h2><button id="test-close-definition" type="button" class="quiet">关闭编辑</button></div>
-                <form id="test-definition-form" class="editor-form">
-                  <div class="form-grid">
-                    <label>测试名称<input id="test-definition-name" required maxlength="80" pattern="[A-Za-z0-9_.-]+" placeholder="例如 prbs-check"></label>
-                    <label>测试用途<input id="test-definition-description" required maxlength="1000"></label>
-                    <label>允许的设备（可多选）<select id="test-definition-targets" multiple size="3" required></select></label>
-                    <label>验证范围<select id="test-definition-validation"><option value="unverified">尚未验证，暂不可自动运行</option><option value="simulator">模拟器验证，仅本机目标</option><option value="device">已在真实设备验证</option></select></label>
-                    <label>执行方式<select id="test-definition-mode"><option value="sync">同步：最终输出后结束</option><option value="async">异步：先启动，再观察或查询</option></select></label>
-                    <label>最长观察时间（秒）<input id="test-definition-timeout" type="number" min="1" max="86400" value="1800" required></label>
-                    <label>风险等级<select id="test-definition-risk"><option value="low">低风险</option><option value="medium">中等风险</option><option value="high">高风险（自动执行拒绝）</option></select></label>
-                    <label class="check-label"><input id="test-definition-enabled" type="checkbox">启用测试</label>
-                    <label class="field-wide">执行命令<input id="test-definition-command" required maxlength="4096" placeholder="使用 {参数名} 引用参数，{run_id} 关联本次测试"></label>
-                  </div>
-                  <div class="testing-section-heading"><h3>测试参数</h3><button id="test-add-parameter" type="button" class="quiet">添加参数</button></div>
-                  <p id="test-parameter-note" class="small" hidden>文本参数需指定允许值或正则。请勿填写账号密码。</p>
-                  <div id="test-parameter-editor"></div>
-                  <div class="form-grid">
-                    <label class="field-wide">已开始的证据（正则）<input id="test-definition-start" required maxlength="2000" placeholder="例如 ^START {run_id}$"></label>
-                    <label class="field-wide">最终通过的证据（正则）<input id="test-definition-pass" required maxlength="2000" placeholder="必须明确对应本次测试，不能只写 PASS"></label>
-                    <label class="field-wide">最终失败的证据（正则）<input id="test-definition-fail" required maxlength="2000" placeholder="必须是最终失败结论，不能匹配任意错误行"></label>
-                  </div>
-                  <details><summary>状态查询、取消与其他高级字段</summary>
-                    <div class="form-grid">
-                      <label class="field-wide">允许的只读查询命令<input id="test-definition-query" maxlength="4096" placeholder="例如 status {run_id}；没有可靠查询时留空"></label>
-                      <label>异步状态查询间隔（秒）<input id="test-definition-poll-interval" type="number" min="0.05" max="300" step="0.05" value="5" required></label>
-                      <label class="field-wide">取消命令<input id="test-definition-cancel" maxlength="4096" placeholder="设备必须有明确取消协议；没有时留空"></label>
-                      <label class="field-wide">确认已取消的证据（正则）<input id="test-definition-cancel-pattern" maxlength="2000"></label>
-                      <label>解析规则版本<input id="test-definition-parser-version" value="1" maxlength="80" required></label>
-                    </div>
-                    <div class="testing-section-heading"><h3>测试指标</h3><div class="actions"><span class="info-tip" data-help="指标匹配规则">用命名捕获组 (?P&lt;value&gt;...) 提取指标。历史结果只比较相同测试定义和参数。</span><button id="test-add-metric" type="button" class="quiet">添加指标</button></div></div>
-                    <div id="test-metric-editor"></div>
-                  </details>
-                  <div class="actions"><button type="submit">预览配置变更</button><button id="test-replay-editor" type="button" class="quiet">用日志验证当前规则</button></div>
-                </form>
-              </section>
-              <section id="test-replay-panel" class="panel glass-surface">
-                <div class="panel-heading"><h2>验证解析规则</h2><span class="info-tip" data-help="日志回放">回放只读取本机样本，设备和真实测试记录不受影响。</span></div>
-                <form id="test-replay-form" class="editor-form">
-                  <label>选择已保存的测试<select id="test-replay-name"></select></label>
-                  <p id="test-replay-source" class="context-note" hidden>当前回放使用编辑中的草稿，配置尚未保存。</p>
-                  <label>样本日志中的运行编号<input id="test-replay-id" value="replay" maxlength="128" required></label>
-                  <label>脱敏后的测试输出<textarea id="test-replay-text" rows="8" maxlength="180000" required placeholder="粘贴从开始到最终结果的日志"></textarea></label>
-                  <button type="submit">在本机回放</button>
-                  <div id="test-replay-result" class="action-result" role="status"></div>
-                </form>
-              </section>
             </div>
             <div data-test-page="devices" hidden>
               <section class="panel glass-surface">
