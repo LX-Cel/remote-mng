@@ -594,7 +594,7 @@
     if (/^127(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(host)) return host.split(".").every(part => Number(part) <= 255);
     if (!host.includes(":")) return false;
     // Normalize full and compressed IPv6 literals without resolving hostnames.
-    try { return new URL("http://[" + host.split("%")[0] + "]/").hostname === "[::1]"; }
+    try { return new URL("//[" + host.split("%")[0] + "]/", window.location.href).hostname === "[::1]"; }
     catch { return false; }
   }
 
