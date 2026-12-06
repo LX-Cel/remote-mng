@@ -33,7 +33,7 @@ rmg --json session run-get TARGET REQUEST_ID
 先判断本轮是新工作、续办还是查询，再选入口：
 
 - **“帮我做成工作流”“保存下来以后用”或修改已有工作流**。先读[编写和保存工作流](references/workflows.md)，从用户授权访问的项目核对命令和脚本。保存后回读并报告名称、步骤和编号。保存本身不需要连接设备或启动运行。
-- **已有工作流或运行编号**：读[共享工作流](references/workflows.md)。按原工作流或运行编号查找，和控制台共用定义及记录。用户说「这次换设备或目录」时，通过运行参数指定本次位置。
+- **已有工作流、运行编号或工作流分组**：读[共享工作流](references/workflows.md)。按原工作流或运行编号查找，和控制台共用定义及记录。用 `workflow group` 管理本机归类。用户说「这次换设备或目录」时，通过运行参数指定本次位置。
 - **续办已命名的任务**：第一条业务查询是 `--json task get TASK_ID --refresh`；不知道 ID 时用 `task search --query 关键词` 检索全部任务。先读 [个人任务与控制台](references/tasks.md)，根据原步骤和结果确定还缺什么，再检查目标或提交新动作。已有部署成功就复用；不能因为进入新的对话或测试阶段从头部署。
 - **查询已有操作、作业或测试**：用原 ID 查询对应记录。若只知道设备、来源或状态，用 `activity list --target 设备 --source 客户端编号 --state active` 找到原操作，可省略未知的筛选项。
 - **整理设备分组**：先用 `--json target group list` 读取现有分组和成员，再按[设备分组](references/targets.md#设备分组)处理。

@@ -47,6 +47,7 @@
 
 ## 使用已保存的工作流
 
+- 用户要求归类时，用 `workflow list --query 名称` 找工作流编号，用 `workflow group list` 找分组编号及分组修订号。用 `workflow group create NAME --workflow FLOW_ID --revision N --request-id REQUEST` 新建并移入，或用 `workflow group move FLOW_ID --to GROUP_ID --revision N --request-id REQUEST` 移到已有分组。移出时使用 `--ungrouped`。可用 `workflow group rename` 或 `workflow group dissolve` 修改分组，解散会把组内工作流移回未分组。每次变更使用新的请求编号，丢回执时用相同参数及原编号重试。
 - 用户要查看或接手既有运行时，先 `workflow status RUN_ID`。只有流程名时用 `workflow runs --id FLOW_ID` 找到原运行。
 - 导入同事的文件时，先 `workflow import FILE` 读取步骤、脚本全文和缺失依赖。核对与需求一致后用 `workflow import FILE --apply --sha256 DIGEST --request-id REQUEST`。新副本的设备和目录均从接收方本机选取。
 - 用户明确要求保存默认位置时，用 `workflow bind FLOW_ID --revision N --binding project=/absolute/path --binding device=ALIAS` 绑定已声明的角色，并核对新修订号。设备别名对应的身份有变动时，先用 `target environment ALIAS` 核对目标，再用 `--expected-generation device=GENERATION` 绑定。需要本地脚本或构建工具时核对项目依赖。

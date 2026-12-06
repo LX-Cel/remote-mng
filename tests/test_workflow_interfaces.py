@@ -198,6 +198,28 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
             assert finished["definition"]["steps"][0]["destination_dir"] == "drop"
             assert (drop / "two.pkg").read_bytes() == (receiver / "two.pkg").read_bytes()
             assert (await command("get", bound["id"])) == bound
+
+            groups = await command("group", "list")
+            assert groups == await console("groups", {})
+            args = ("--workflow", bound["id"], "--revision", str(groups["revision"]), "--request-id", "group-once")
+            created = await command("group", "create", "构建交付", *args)
+            group_id = created["group_id"]
+            assert created["groups"] == [{"id": group_id, "name": "构建交付", "count": 1}]
+            assert (await command("group", "create", "构建交付", *args))["group_id"] == group_id
+            matched = await command("list", "--query", "交付")
+            assert matched["total"] == 1 and matched["workflows"][0]["id"] == bound["id"]
+            grouped = await console("get", {"id": bound["id"]})
+            assert grouped["group_id"] == group_id and grouped["revision"] == bound["revision"]
+            renamed = (await server.call_tool("workflow_group_rename", {
+                "group_id": group_id, "name": "发布", "expected_revision": created["revision"],
+                "request_id": "rename-group",
+            })).structured_content
+            assert (await console("get", {"id": bound["id"]}))["group_name"] == "发布"
+            dissolved = await console("group-dissolve", {"group_id": group_id, "expected_revision": renamed["revision"],
+                                                          "request_id": "dissolve-group"})
+            assert dissolved["groups"] == []
+            assert (await command("get", bound["id"])) == bound
+            assert (await command("status", temporary["id"]))["id"] == temporary["id"]
     finally:
         try:
             if manager.returncode is None and await client.healthy(client.info()):
@@ -243,11 +265,12 @@ async def test_workflow_mcp_annotations_distinguish_reads_from_mutations(tmp_pat
     tools = {tool.name: tool.annotations for tool in await server.list_tools() if tool.name.startswith("workflow_")}
     assert {name for name, hints in tools.items() if hints.read_only_hint} == {
         "workflow_list", "workflow_get", "workflow_export", "workflow_import_preview", "workflow_preflight",
-        "workflow_request_get", "workflow_runs", "workflow_status", "workflow_run_config",
+        "workflow_request_get", "workflow_runs", "workflow_status", "workflow_run_config", "workflow_groups",
     }
     assert {name for name, hints in tools.items() if hints.destructive_hint} == {
         "workflow_save", "workflow_bind", "workflow_import", "workflow_run", "workflow_approve",
         "workflow_select_file", "workflow_resolve_conflict", "workflow_retry", "workflow_stop",
+        "workflow_group_create", "workflow_group_rename", "workflow_group_move", "workflow_group_dissolve",
     }
 
 
@@ -266,7 +289,8 @@ async def test_workflow_maintenance_only_allows_library_and_receipt_reads(tmp_pa
                 await manager.dispatch(f"workflow.{action}", params)
             assert rejected.value.code == code
         for action in ("export", "import-preview", "preflight", "run-config", "save", "bind", "import", "run", "approve",
-                       "select-file", "resolve-conflict", "retry", "stop"):
+                       "select-file", "resolve-conflict", "retry", "stop", "group-create", "group-move",
+                       "group-rename", "group-dissolve"):
             with pytest.raises(RemoteError) as rejected:
                 await manager.dispatch(f"workflow.{action}")
             assert rejected.value.code == "update_in_progress"

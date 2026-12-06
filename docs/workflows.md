@@ -11,6 +11,12 @@
 
 保存后可以继续编辑或分享。点「核对并运行」，首次按提示选择设备和项目目录。确认运行后，同一张步骤清单会更新状态。点某一步查看输出，或在该步打开原日志。「运行记录」可以找回当前工作流的运行编号。跨流程查找时，点「全部运行记录」进入筛选为「工作流」的执行记录。
 
+### 给工作流分组
+
+在工作流列表点「管理分组」，可新建、重命名或解散分组。选中工作流后点「移动到分组」，在列表中选择目标组。也可以新建分组并直接移入。
+
+列表按分组显示，搜索框可以查组名。每个工作流可以放进一个分组。解散分组时，组内工作流回到「未分组」，定义和运行记录保留。分组是本机分类，接收导出文件的人可以自行归类。
+
 ### 临时更换设备和目录
 
 在「本次运行配置」选择设备或目录。换设备后，如果这版工作流在同一设备上成功用过一个确定的目录，就自动带入。若没有合适的记录，页面会提示填写尚待确认的路径。执行记录保留该次使用的位置和实际文件路径。下一次打开运行配置仍使用已保存的默认位置。需要复用某条记录时，点「用这次配置运行」，核对后再启动。
@@ -80,6 +86,14 @@ rmg --json workflow status RUN_ID
 rmg --json workflow run FLOW_ID --revision 2 --request-id release-check-1
 rmg --json workflow request-get FLOW_ID --request-id release-check-1
 rmg --json workflow status RUN_ID --wait
+```
+
+也可以用 CLI 归类。下面的 `GROUP_REVISION` 来自 `workflow group list` 的 `revision`。每次变更后，用返回的新修订号进行下一次分组操作。
+
+```sh
+rmg --json workflow group list
+rmg --json workflow group create "构建与部署" --workflow FLOW_ID --revision GROUP_REVISION --request-id organize-build-1
+rmg --json workflow group move FLOW_ID --to GROUP_ID --revision GROUP_REVISION --request-id organize-build-2
 ```
 
 例如，接收角色为 `test`、传包步骤为 `ship` 的工作流，临时改发 `lab-release` 可以这样核对。

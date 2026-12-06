@@ -14,12 +14,41 @@ from .workflow_definition import MAX_DEFINITION
 from .workflow_package import MAX_PACKAGE, parse_definition_json
 
 
+def _group_commands(actions, sub):
+    groups = sub(actions, "group", "Organize saved workflows into local groups")
+    commands = groups.add_subparsers(dest="group_action", required=True)
+    sub(commands, "list", "List groups and their current revision")
+    for action, description in (
+        ("create", "Create a group and optionally move one workflow into it"),
+        ("rename", "Rename a group"),
+        ("move", "Move a workflow to a group or Ungrouped"),
+        ("dissolve", "Remove a group and return its workflows to Ungrouped"),
+    ):
+        command = sub(commands, action, description)
+        if action in {"rename", "dissolve"}:
+            command.add_argument("group_id", help="ID from workflow group list")
+        if action in {"create", "rename"}:
+            command.add_argument("name", help="Group name")
+        if action == "create":
+            command.add_argument("--workflow", dest="workflow_id", help="ID of the workflow to move into the new group")
+        if action == "move":
+            command.add_argument("workflow_id", help="ID from workflow list")
+            destination = command.add_mutually_exclusive_group(required=True)
+            destination.add_argument("--to", dest="group_id", metavar="GROUP_ID", help="ID from workflow group list")
+            destination.add_argument("--ungrouped", dest="group_id", action="store_const", const=None,
+                                     help="Remove group membership")
+        command.add_argument("--revision", type=int, required=True, help="Reviewed revision from workflow group list")
+        command.add_argument("--request-id", required=True, help="Stable ID for repeating this same change")
+
+
 def commands(groups, sub):
     root = sub(groups, "workflow", "Create, share and run the same workflows as the developer console")
     actions = root.add_subparsers(dest="action", required=True)
     listing = sub(actions, "list", "List saved workflows")
     listing.add_argument("--limit", type=int, default=100)
     listing.add_argument("--offset", type=int, default=0)
+    listing.add_argument("--query", help="Search workflow names, groups and devices")
+    _group_commands(actions, sub)
     get = sub(actions, "get", "Read a definition, its local bindings and current revision")
     get.add_argument("id")
     save = sub(actions, "save", "Save a new or edited workflow from a definition JSON file")
@@ -150,9 +179,21 @@ async def dispatch(client, args):
     if args.task or args.step_id or args.label:
         raise RemoteError("invalid_arguments", "工作流使用自己的运行和步骤编号。")
     action = args.action
-    params = {k: getattr(args, k) for k in ("id", "revision", "request_id", "run_id", "limit", "offset")
+    params = {k: getattr(args, k) for k in ("id", "revision", "request_id", "run_id", "limit", "offset", "query")
               if getattr(args, k, None) is not None}
-    if action == "save":
+    if action == "group":
+        operation = args.group_action
+        if operation == "list":
+            return await client.call("workflow.groups", {})
+        params = {"expected_revision": args.revision, "request_id": args.request_id}
+        if operation in {"create", "rename"}:
+            params["name"] = args.name
+        if operation in {"rename", "move", "dissolve"}:
+            params["group_id"] = args.group_id
+        if operation in {"create", "move"} and args.workflow_id is not None:
+            params["workflow_id"] = args.workflow_id
+        return await client.call("workflow.group-" + operation, params)
+    elif action == "save":
         if bool(args.id) != bool(args.revision):
             raise RemoteError("invalid_arguments", "修改工作流时同时提供 --id 和 --revision。")
         params["definition"] = parse_definition_json(_file(args.file, MAX_DEFINITION))

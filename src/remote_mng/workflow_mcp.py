@@ -11,14 +11,48 @@ def register(server, rpc, read_only, mutate):
         return server.tool(annotations=read_only if WORKFLOW_ACTIONS[action].read_only else mutate)
 
     @tool("list")
-    async def workflow_list(limit: int = 100, offset: int = 0) -> dict[str, Any]:
-        """List saved workflow IDs, names and revisions in this manager."""
-        return await rpc("workflow.list", {"limit": limit, "offset": offset})
+    async def workflow_list(limit: int = 100, offset: int = 0, query: str = "") -> dict[str, Any]:
+        """Find workflows by name, group or device and read their IDs and revisions."""
+        return await rpc("workflow.list", {"limit": limit, "offset": offset, "query": query})
 
     @tool("get")
     async def workflow_get(id: str) -> dict[str, Any]:
         """Review steps, local bindings, required scripts and the current revision."""
         return await rpc("workflow.get", {"id": id})
+
+    @tool("groups")
+    async def workflow_groups() -> dict[str, Any]:
+        """List local workflow group IDs, names, member counts and the group revision."""
+        return await rpc("workflow.groups", {})
+
+    @tool("group-create")
+    async def workflow_group_create(name: str, expected_revision: int, request_id: str,
+                                    workflow_id: str | None = None) -> dict[str, Any]:
+        """Create a local group, optionally moving a saved workflow into it in the same operation."""
+        params: dict[str, Any] = {"name": name, "expected_revision": expected_revision, "request_id": request_id}
+        if workflow_id is not None:
+            params["workflow_id"] = workflow_id
+        return await rpc("workflow.group-create", params)
+
+    @tool("group-rename")
+    async def workflow_group_rename(group_id: str, name: str, expected_revision: int,
+                                    request_id: str) -> dict[str, Any]:
+        """Rename a workflow group using the group revision returned by workflow_groups."""
+        return await rpc("workflow.group-rename", {"group_id": group_id, "name": name,
+                                                  "expected_revision": expected_revision, "request_id": request_id})
+
+    @tool("group-move")
+    async def workflow_group_move(workflow_id: str, group_id: str | None, expected_revision: int,
+                                  request_id: str) -> dict[str, Any]:
+        """Move a workflow into a group, or set group_id to null to return it to Ungrouped."""
+        return await rpc("workflow.group-move", {"workflow_id": workflow_id, "group_id": group_id,
+                                                "expected_revision": expected_revision, "request_id": request_id})
+
+    @tool("group-dissolve")
+    async def workflow_group_dissolve(group_id: str, expected_revision: int, request_id: str) -> dict[str, Any]:
+        """Dissolve a group and return its workflows to Ungrouped, keeping their definitions and history."""
+        return await rpc("workflow.group-dissolve", {"group_id": group_id, "expected_revision": expected_revision,
+                                                    "request_id": request_id})
 
     @tool("save")
     async def workflow_save(definition: dict[str, Any], request_id: str, id: str | None = None,

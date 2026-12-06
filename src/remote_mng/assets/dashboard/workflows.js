@@ -25,26 +25,28 @@
   }, "quiet wf-directory-toggle");
   directoryToggle.setAttribute("aria-expanded", "false");
   directoryToggle.setAttribute("aria-controls", libraryResults.id);
-  const librarySearch = input("", "搜索工作流或设备");
+  const librarySearch = input("", "搜索工作流、设备或分组");
   librarySearch.type = "search";
   librarySearch.maxLength = 160;
   librarySearch.classList.add("wf-directory-search");
-  librarySearch.setAttribute("aria-label", "搜索工作流或设备");
+  librarySearch.setAttribute("aria-label", "搜索工作流、设备或分组");
   const libraryTitle = el("div", null, "wf-directory-head");
   const libraryCount = el("small", null, "muted");
-  libraryTitle.append(el("h2", "工作流列表"), libraryCount);
+  const manageGroups = button("管理分组", () => openWorkflowGroups(manageGroups));
+  libraryTitle.append(el("h2", "工作流列表"), libraryCount, manageGroups);
   directory.append(directoryToggle, libraryTitle, librarySearch, libraryResults, libraryStatus);
   workarea.append(workhead, tabs, deletionRecovery, deletionIssue, space);
   workbench.replaceChildren(directory, workarea);
   const api = (action, body = {}) => dashboard.api("workflows/" + action,"POST",body);
   const states = {pending:"待执行",queued:"排队中",running:"进行中",waiting:"需要确认",succeeded:"已完成",partial:"部分完成",failed:"失败",unknown:"结果待核实",skipped:"已跳过",stopped:"已停止"};
   const recoveryKey = "remote-mng.workflow.pending.v1";
+  const groupRequestKey = "groups:change";
   const selectionKey = "remote-mng.workflow.selected.v1";
   const pageSize = 25;
   let pending = {}, screen = "library", active = !page.hidden, generation = 0, visit = 0, current = null, runId = null, draft = null, libraryOffset = 0;
   let polling = false, runSignature = "", displayedRun = null, historySignature = "", historyOffset = 0, runRead = 0, historyRead = 0;
   let setupId = null, refreshLocations = null;
-  let refreshRunConfig = null, runConfigDialog = null;
+  let refreshRunConfig = null, runConfigDialog = null, groupWriting = false;
   let stopLog = null;
   let libraryRead = 0, librarySignature = "", libraryQuery = "", searchTimer;
   let selectedFlowId = null, selectedStepId = null, runStepId = null, runInspector = null;
@@ -401,12 +403,9 @@
       if (signature === librarySignature) return;
       librarySignature = signature;
       const focus = host.contains(document.activeElement) ? document.activeElement.dataset.wfUse : null;
-      if (!result.workflows.length) {
-        host.replaceChildren(el("p","还没有保存的工作流。","empty"));
-      } else {
-        host.replaceChildren();
-      }
-      const list=el("div",null,"wf-directory-items");
+      host.replaceChildren();
+      if (!result.workflows.length) host.append(el("p",libraryQuery?"没有匹配的工作流。":"还没有保存的工作流。","empty"));
+      const list=el("div",null,"wf-directory-groups"), sections=new Map();
       for(const row of result.workflows) {
         const use=button(row.name,async()=>{
           const origin=generation;
@@ -423,7 +422,16 @@
         const last=row.latest_run?.state;
         use.append(statusMark(last,row.step_count+" 步 · "+(states[last]||"未运行")));
         use.dataset.wfUse=row.id;
-        list.append(use);
+        const groupId=row.group_id??null;
+        if(!sections.has(groupId)){
+          const name=row.group_name||"未分组";
+          const section=el("section",null,"wf-directory-group"), items=el("div",null,"wf-directory-items");
+          section.setAttribute("aria-label",name);
+          section.append(el("h3",name),items);
+          sections.set(groupId,items);
+          list.append(section);
+        }
+        sections.get(groupId).append(use);
       }
       host.append(list);
       paginate(host,offset,result.total,library);
@@ -635,7 +643,164 @@
       if(runConfigDialog===dialog)runConfigDialog=null;
       if(trigger.isConnected)trigger.focus({preventScroll:true});
     },{once:true});
-    return {dialog,body};
+    return {dialog,body,name};
+  }
+
+  function openWorkflowGroups(trigger, workflow = null) {
+    if(!active||!dashboard.hasToken())return;
+    if(groupWriting){message("正在保存分组，请稍后再打开。");return;}
+    const title=workflow?"移动到分组":"管理分组";
+    const picker=runPicker(title,trigger);
+    if(!picker)return;
+    const {dialog,body,name}=picker;
+    dialog.classList.add("wf-group-dialog");
+    const content=el("div"), status=el("p",null,"muted"), retry=el("div",null,"actions");
+    status.setAttribute("role","status");
+    if(workflow) body.append(el("p",workflow.name,"wf-group-workflow"));
+    body.append(content,status,retry);
+    dialog.showModal();
+    let data, focusedWorkflow=null;
+    const gone=()=>!dialog.open||!active||!dashboard.hasToken();
+    function show(titleText, ...nodes){
+      name.textContent=titleText;
+      content.replaceChildren(...nodes);
+      status.textContent="";
+      retry.replaceChildren();
+    }
+    function report(error, reload=false){
+      status.textContent=error.message||String(error);
+      retry.replaceChildren();
+      if(reload)retry.append(button("重新读取分组",load));
+    }
+    async function load(){
+      if(pending[groupRequestKey]){recoverGroup();return;}
+      show(title,waiting("正在读取分组…"));
+      try{
+        data=await api("groups");
+        if(gone())return;
+        focusedWorkflow=workflow&&await api("get",{id:workflow.id});
+        if(!gone())render();
+      }catch(error){
+        if(!gone()){content.replaceChildren();report(error,true);}
+      }
+    }
+    function recoverGroup(){
+      const original=pending[groupRequestKey];
+      const retryWrite=button("重试原分组操作",()=>submit(original),"primary");
+      show(title,el("p","未收到上次分组操作的结果。重试会使用原请求编号。"),retryWrite);
+      retryWrite.focus();
+    }
+    async function submit(command){
+      if(groupWriting||gone())return;
+      const previousFocus=document.activeElement;
+      groupWriting=true;
+      remember(groupRequestKey,command);
+      content.inert=true;
+      retry.replaceChildren();
+      status.textContent="正在保存分组…";
+      try{
+        data=await api(command.action,command.body);
+        remember(groupRequestKey,null);
+        if(active&&dashboard.hasToken())void library(libraryOffset);
+        if(gone())return;
+        if(workflow&&command.body.workflow_id===workflow.id)dialog.close();
+        else if(workflow)void load();
+        else {
+          render();
+          status.textContent=command.action==="group-dissolve"?"已解散分组。":"分组已保存。";
+        }
+      }catch(error){
+        const decided=["group_conflict","group_not_found","group_name_exists","invalid_group_name","invalid_params",
+          "workflow_not_found","request_conflict","invalid_request_id","update_in_progress"].includes(error.code);
+        if(decided)remember(groupRequestKey,null);
+        if(!gone()){
+          if(decided)report(error,["group_conflict","group_not_found","workflow_not_found"].includes(error.code));
+          else {recoverGroup();status.textContent=error.message||"暂时无法读取结果。";}
+        }
+      }finally{
+        groupWriting=false;content.inert=false;
+        if(!gone()&&!content.contains(document.activeElement))
+          (content.contains(previousFocus)?previousFocus:content.querySelector("input:not([disabled]), button:not([disabled])"))
+            ?.focus({preventScroll:true});
+      }
+    }
+    function change(action, values){
+      return submit({action,body:{...values,expected_revision:data.revision,request_id:id()}});
+    }
+    function editGroup(group=null){
+      const move=Boolean(workflow)&&!group;
+      const label=group?"重命名分组":move?"新建并移入":"新建分组";
+      const form=el("form",null,"wf-bind-form"), value=input(group?.name||"","例如：发布与交付");
+      value.required=true;value.maxLength=80;
+      const buttons=el("div",null,"actions");
+      const save=el("button",move?"新建并移入":"保存分组","primary");save.type="submit";
+      buttons.append(save,button("返回",render));
+      form.append(field("分组名称",value),buttons);show(label,form);value.focus();
+      form.addEventListener("submit",event=>{
+        event.preventDefault();
+        const entered=value.value.trim();
+        if(!entered){status.textContent="请输入分组名称。";value.focus();return;}
+        void change(group?"group-rename":"group-create",{name:entered,
+          ...(group?{group_id:group.id}:move?{workflow_id:workflow.id}:{})});
+      });
+    }
+    function dissolve(group){
+      const explanation=group.count?`${group.count} 个工作流将移至「未分组」。工作流和运行记录保留。`:"此空分组将被移除。";
+      const buttons=el("div",null,"actions"), cancel=button("返回",render);
+      buttons.append(button("解散分组",()=>change("group-dissolve",{group_id:group.id}),"danger"),cancel);
+      show("解散分组",el("p",group.name,"wf-group-workflow"),el("p",explanation),buttons);cancel.focus();
+    }
+    function render(){
+      if(pending[groupRequestKey]){recoverGroup();return;}
+      if(focusedWorkflow){renderMove();return;}
+      const add=button("新建分组",()=>editGroup(),"primary"), groups=el("div",null,"wf-group-list");
+      for(const group of data.groups){
+        const row=el("div",null,"wf-group-row"), label=el("div");
+        label.append(el("strong",group.name),el("small",group.count+" 个工作流","muted"));
+        const actions=el("div",null,"actions");
+        const rename=button("重命名",()=>editGroup(group)), remove=button("解散",()=>dissolve(group));
+        rename.setAttribute("aria-label","重命名 "+group.name);
+        remove.setAttribute("aria-label","解散 "+group.name);
+        actions.append(rename,remove);row.append(label,actions);groups.append(row);
+      }
+      if(!data.groups.length)groups.append(el("p","还没有分组。","muted"));
+      show(title,add,groups);add.focus();
+    }
+    function renderMove(){
+      if(!data.groups.length){
+        const add=button("新建并移入",()=>editGroup(),"primary");
+        show(title,el("p","还没有分组。","muted"),add);add.focus();
+        return;
+      }
+      const source=focusedWorkflow.group_id??null;
+      let selected=source;
+      const filter=input("","搜索分组"), choices=el("div",null,"wf-run-options"), actions=el("div",null,"actions wf-group-actions");
+      filter.type="search";filter.setAttribute("aria-label","搜索分组");
+      const move=button("移动到所选分组",()=>change("group-move",{workflow_id:workflow.id,group_id:selected}),"primary");
+      move.disabled=true;
+      const options=[...data.groups,{id:null,name:"未分组"}].map(group=>{
+        const choice=button(group.name,()=>{
+          selected=group.id;move.disabled=selected===source;
+          for(const entry of options)entry.choice.setAttribute("aria-pressed",String(entry.id===selected));
+        },"quiet wf-run-option");
+        choice.setAttribute("aria-label",group.name);
+        choice.setAttribute("aria-pressed",String(group.id===source));
+        choices.append(choice);
+        return {...group,choice};
+      });
+      const empty=el("p","没有匹配的分组。","muted");empty.hidden=true;
+      filter.addEventListener("input",()=>{
+        const query=filter.value.trim().toLocaleLowerCase();
+        for(const item of options)item.choice.hidden=!item.name.toLocaleLowerCase().includes(query);
+        empty.hidden=options.some(item=>!item.choice.hidden);
+        move.disabled=selected===source||options.find(item=>item.id===selected)?.choice.hidden;
+      });
+      const add=button("新建并移入",()=>editGroup());
+      actions.append(move,add);
+      show(title,filter,choices,empty,actions);
+      filter.focus();
+    }
+    void load();
   }
 
   function editRunBinding(role, currentValue, trigger, select) {
@@ -766,7 +931,8 @@
     },"quiet wf-delete");
     remove.dataset.wfDeleteCurrent = rec.id;
     remove.disabled = Boolean(pending[deleteKey]);
-    present(rec,doc.roles.length?[edit,remove]:[edit,remove,launch]);
+    const group=button("移动到分组",()=>openWorkflowGroups(group,rec));
+    present(rec,doc.roles.length?[edit,group,remove]:[edit,group,remove,launch]);
     const controls=el("div",null,"actions wf-detail-tools");
     if(doc.roles.length)controls.append(button("更改默认位置",()=>setup(rec.id,true,priorRun)));
     controls.append(button("导出分享",()=>exportFlow(rec)),button("让 Agent 修改",()=>agentHandoff(rec)));

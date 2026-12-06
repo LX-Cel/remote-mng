@@ -32,6 +32,11 @@ class WorkflowAction:
 WORKFLOW_ACTIONS = {
     "list": WorkflowAction(optional=("offset", "limit", "summary", "query"), access=WorkflowAccess.READ_DURING_UPDATE),
     "get": WorkflowAction(("id",), access=WorkflowAccess.READ_DURING_UPDATE),
+    "groups": WorkflowAction(access=WorkflowAccess.READ_DURING_UPDATE),
+    "group-create": WorkflowAction(("name", "expected_revision", "request_id"), ("workflow_id",)),
+    "group-rename": WorkflowAction(("group_id", "name", "expected_revision", "request_id")),
+    "group-move": WorkflowAction(("workflow_id", "group_id", "expected_revision", "request_id")),
+    "group-dissolve": WorkflowAction(("group_id", "expected_revision", "request_id")),
     "save": WorkflowAction(("definition",), ("id", "revision", "request_id")),
     "bind": WorkflowAction(("id", "bindings", "revision"), ("request_id", "expected_target_generations")),
     "delete": WorkflowAction(("id", "revision", "request_id")),
@@ -90,7 +95,7 @@ class Workflows:
             raise RemoteError("unknown_method", "Unknown workflow action")
         if set(spec.required) - params.keys() or params.keys() - set(spec.required + spec.optional):
             raise RemoteError("invalid_params", "工作流参数不完整或包含未知字段。", {"action": action})
-        for field in ("id", "run_id", "step_id", "request_id", "expected_request_id", "conflict_id"):
+        for field in ("id", "workflow_id", "run_id", "step_id", "request_id", "expected_request_id", "conflict_id"):
             if field in params and (not isinstance(params[field], str) or not 1 <= len(params[field]) <= 160):
                 raise RemoteError("invalid_params", "工作流标识无效。", {"field": field})
         if "revision" in params and (type(params["revision"]) is not int or params["revision"] < 1):
@@ -125,6 +130,9 @@ class Workflows:
             return await self._bind(**params)
         methods = {
             "list": self.library.list, "get": self.library.get, "save": self.library.save,
+            "groups": self.library.groups, "group-create": self.library.group_create,
+            "group-rename": self.library.group_rename, "group-move": self.library.group_move,
+            "group-dissolve": self.library.group_dissolve,
             "delete": self.library.delete, "export": self.library.export, "import-preview": self.library.preview_import,
             "import": self.library.import_copy,
         }

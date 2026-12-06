@@ -96,6 +96,65 @@ async function main() {
   await button("运行记录").click();
   await button("步骤").click();
 
+  stage = "创建、重命名和移动工作流分组";
+  const groupDialog=page.locator("dialog.wf-group-dialog");
+  const groupButton=name=>groupDialog.getByRole("button",{name,exact:true});
+  const flowRow=panel.locator('[data-wf-use="'+original.id+'"]');
+  await button("管理分组").click();
+  await groupButton("新建分组").click();
+  await groupDialog.getByLabel("分组名称").fill("发布整理");
+  await groupButton("保存分组").click();
+  await groupButton("重命名 发布整理").click();
+  await groupDialog.getByLabel("分组名称").fill("交付分类");
+  await groupButton("保存分组").click();
+  await groupButton("重命名 交付分类").waitFor();
+  await page.keyboard.press("Escape");
+  await groupDialog.waitFor({state:"hidden"});
+  assert.equal(await button("管理分组").evaluate(el=>el===document.activeElement),true);
+
+  const moves=[];
+  await page.route("**/ui/api/workflows/group-move",async route=>{
+    moves.push(route.request().postDataJSON());
+    if(moves.length!==1)return route.continue();
+    assert((await route.fetch()).ok());
+    await route.abort("failed");
+  });
+  await button("移动到分组").click();
+  await groupDialog.getByRole("searchbox",{name:"搜索分组"}).fill("交付");
+  await groupButton("交付分类").click();
+  await groupButton("移动到所选分组").click();
+  await groupButton("重试原分组操作").click();
+  await groupDialog.waitFor({state:"hidden"});
+  await page.unroute("**/ui/api/workflows/group-move");
+  assert.equal(moves.length,2);
+  assert.deepEqual(moves[0],moves[1]);
+  const namedGroup=panel.getByRole("region",{name:"交付分类",exact:true});
+  await namedGroup.locator('[data-wf-use="'+original.id+'"]').waitFor();
+  assert.equal(await flowRow.getAttribute("aria-pressed"),"true");
+  const groupSearch=panel.getByRole("searchbox",{name:"搜索工作流、设备或分组"});
+  const groupSearchReply=page.waitForResponse(response=>response.url().endsWith("/workflows/list")&&
+    response.request().postDataJSON().query==="交付分类");
+  await groupSearch.fill("交付分类");
+  await groupSearchReply;
+  await flowRow.waitFor();
+  await capture("03-grouped");
+  await groupSearch.fill("");
+
+  stage = "窄屏解散分组后保留工作流和运行记录";
+  await page.setViewportSize({width:390,height:844});
+  await panel.getByRole("button",{name:"工作流列表",exact:true}).click();
+  await button("管理分组").click();
+  await groupButton("解散 交付分类").click();
+  await groupDialog.getByText("1 个工作流将移至「未分组」。工作流和运行记录保留。").waitFor();
+  await groupButton("解散分组").click();
+  await groupDialog.getByText("还没有分组。").waitFor();
+  await page.keyboard.press("Escape");
+  await groupDialog.waitFor({state:"hidden"});
+  await panel.getByRole("region",{name:"未分组",exact:true}).locator('[data-wf-use="'+original.id+'"]').waitFor();
+  assert.equal((await cli("get",original.id)).revision,original.revision);
+  assert.equal((await cli("status",agentRun.id)).state,"succeeded");
+  await page.setViewportSize({width:1240,height:920});
+
   stage = "丢失运行回执后重载，仅查询原请求";
   let runRequests=0, lostId;
   await page.route("**/ui/api/workflows/run",async route=>{
@@ -498,7 +557,7 @@ async function main() {
   await button("保存工作流").click();
   await button("核对并运行").waitFor();
   const deployed=(await api("list")).workflows.find(w=>w.name==="双设备交付");
-  const search = panel.getByRole("searchbox",{name:"搜索工作流或设备"});
+  const search = panel.getByRole("searchbox",{name:"搜索工作流、设备或分组"});
   await search.fill("place-test");
   await panel.locator('[data-wf-use="'+deployed.id+'"]').waitFor();
   await panel.locator("[data-wf-use]").last().waitFor();
@@ -718,7 +777,7 @@ async function main() {
     await deletionGate;
     await route.continue();
   });
-  await panel.getByRole("searchbox",{name:"搜索工作流或设备"}).fill("唯一筛选结果");
+  await panel.getByRole("searchbox",{name:"搜索工作流、设备或分组"}).fill("唯一筛选结果");
   const loneSelection=panel.locator('[data-wf-use="'+lone.id+'"]');
   await loneSelection.click();
   await button("删除工作流").click();

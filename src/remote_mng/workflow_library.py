@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sqlite3
 import time
+import unicodedata
 import uuid
 
 from .errors import RemoteError
@@ -16,6 +17,12 @@ from .workflow_package import (
     MAX_SCRIPTS, bound_workspace, decode_package, package_bytes, read_project_script, script_info, script_workspace,
     sha256,
 )
+
+
+_GROUPS_JOIN = """
+    LEFT JOIN workflow_group_members AS member ON member.workflow_id=flow.id
+    LEFT JOIN workflow_groups AS grp ON grp.id=member.group_id
+"""
 
 
 def _json(value):
@@ -33,6 +40,16 @@ def _filename(name, zipped):
     return stem + (".rmg-flow.zip" if zipped else ".rmg-flow.json")
 
 
+def _group_name(value):
+    if isinstance(value, str):
+        name = unicodedata.normalize("NFC", value.strip())
+        if name == "未分组":
+            raise RemoteError("invalid_group_name", "“未分组”用于显示尚未归类的工作流，请使用其他组名。")
+        if 1 <= len(name) <= 80 and name.isprintable():
+            return name
+    raise RemoteError("invalid_group_name", "组名需要 1 到 80 个可显示字符。")
+
+
 class WorkflowLibrary:
     def __init__(self, home):
         home = Path(home)
@@ -48,12 +65,31 @@ class WorkflowLibrary:
                     request_id TEXT PRIMARY KEY, intent TEXT NOT NULL, workflow_id TEXT NOT NULL,
                     revision INTEGER NOT NULL);
                 CREATE INDEX IF NOT EXISTS workflow_library_updated ON workflow_library(updated DESC, id);
+                CREATE TABLE IF NOT EXISTS workflow_groups (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE);
+                CREATE TABLE IF NOT EXISTS workflow_group_members (
+                    workflow_id TEXT PRIMARY KEY REFERENCES workflow_library(id),
+                    group_id TEXT NOT NULL REFERENCES workflow_groups(id));
+                CREATE INDEX IF NOT EXISTS workflow_group_members_by_group ON workflow_group_members(group_id);
+                CREATE TABLE IF NOT EXISTS workflow_group_revision (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL);
+                INSERT OR IGNORE INTO workflow_group_revision VALUES (1, 0);
+                CREATE TABLE IF NOT EXISTS workflow_group_requests (
+                    request_id TEXT PRIMARY KEY, intent TEXT NOT NULL, group_id TEXT);
+                CREATE TRIGGER IF NOT EXISTS workflow_group_remove_member
+                    AFTER DELETE ON workflow_library
+                    WHEN EXISTS (SELECT 1 FROM workflow_group_members WHERE workflow_id=OLD.id)
+                    BEGIN
+                        DELETE FROM workflow_group_members WHERE workflow_id=OLD.id;
+                        UPDATE workflow_group_revision SET revision=revision+1 WHERE singleton=1;
+                    END;
             """)
 
     @contextmanager
     def _connection(self, *, write=False):
         with closing(sqlite3.connect(self.path, timeout=10)) as db:
             db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
             with db:
                 if write:
                     db.execute("BEGIN IMMEDIATE")
@@ -63,7 +99,9 @@ class WorkflowLibrary:
     def _read(db, id):
         if not isinstance(id, str):
             raise RemoteError("invalid_workflow", "工作流编号无效。")
-        row = db.execute("SELECT * FROM workflow_library WHERE id=?", (id,)).fetchone()
+        row = db.execute(
+            f"SELECT flow.*,grp.id AS group_id,grp.name AS group_name FROM workflow_library AS flow {_GROUPS_JOIN} "
+            "WHERE flow.id=?", (id,)).fetchone()
         if row is None:
             raise RemoteError("workflow_not_found", "找不到这个工作流。")
         return row
@@ -71,6 +109,7 @@ class WorkflowLibrary:
     @staticmethod
     def _view(row):
         return {"id": row["id"], "name": row["name"], "revision": row["revision"],
+                "group_id": row["group_id"], "group_name": row["group_name"],
                 "definition": json.loads(row["definition"]), "bindings": json.loads(row["bindings"]),
                 "binding_generations": json.loads(row["generations"]),
                 "attachments": _attachments(json.loads(row["scripts"]))}
@@ -132,16 +171,19 @@ class WorkflowLibrary:
                      JOIN json_each(flow.bindings) AS binding ON binding.key=json_extract(role.value,'$.key')
                      WHERE json_extract(role.value,'$.kind')='device'"""
         query = query.strip().casefold()
-        search = (f"WHERE instr(casefold(flow.name),?) OR EXISTS "
+        search = (f"WHERE instr(casefold(flow.name),?) OR instr(casefold(coalesce(grp.name,'')),?) OR EXISTS "
                   f"(SELECT 1 FROM ({devices}) WHERE instr(casefold(value),?))") if query else ""
-        terms = (query, query) if query else ()
+        terms = (query, query, query) if query else ()
+        group_order = "grp.id IS NULL,grp.name_key,grp.id," if summary else ""
         with self._connection() as db:
             if query:
                 db.create_function("casefold", 1, str.casefold, deterministic=True)
             db.execute("BEGIN")
-            count = db.execute(f"SELECT count(*) FROM workflow_library AS flow {search}", terms).fetchone()[0]
+            count = db.execute(
+                f"SELECT count(*) FROM workflow_library AS flow {_GROUPS_JOIN} {search}", terms).fetchone()[0]
             fields = """flow.id,flow.name,flow.revision,json_extract(flow.definition,'$.description') AS description,
-                        json_array_length(flow.definition,'$.steps') AS step_count"""
+                        json_array_length(flow.definition,'$.steps') AS step_count,
+                        grp.id AS group_id,grp.name AS group_name"""
             if summary:
                 fields += f", (SELECT json_group_array(value) FROM ({devices})) AS devices"
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_runs'").fetchone():
@@ -149,7 +191,8 @@ class WorkflowLibrary:
                                      FROM workflow_runs AS run WHERE run.workflow_id=flow.id
                                      ORDER BY run.created_at DESC,run.id LIMIT 1) AS latest_run"""
             rows = [dict(row) for row in db.execute(
-                f"SELECT {fields} FROM workflow_library AS flow {search} ORDER BY flow.updated DESC,flow.id LIMIT ? OFFSET ?",
+                f"SELECT {fields} FROM workflow_library AS flow {_GROUPS_JOIN} {search} "
+                f"ORDER BY {group_order}flow.updated DESC,flow.id LIMIT ? OFFSET ?",
                 (*terms, limit, offset))]
             if summary:
                 for row in rows:
@@ -160,6 +203,112 @@ class WorkflowLibrary:
     def get(self, id):
         with self._connection() as db:
             return self._view(self._read(db, id))
+
+    @staticmethod
+    def _group_revision(db):
+        return db.execute("SELECT revision FROM workflow_group_revision WHERE singleton=1").fetchone()[0]
+
+    @classmethod
+    def _groups_snapshot(cls, db):
+        groups = [dict(row) for row in db.execute("""
+            SELECT grp.id,grp.name,count(member.workflow_id) AS count
+            FROM workflow_groups AS grp LEFT JOIN workflow_group_members AS member ON member.group_id=grp.id
+            GROUP BY grp.id ORDER BY grp.name_key,grp.id
+        """)]
+        return {"revision": cls._group_revision(db), "groups": groups}
+
+    def groups(self):
+        with self._connection() as db:
+            db.execute("BEGIN")
+            return self._groups_snapshot(db)
+
+    def _mutate_groups(self, expected_revision, request_id, intent, update):
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise RemoteError("invalid_params", "请提供分组列表中的版本号。")
+        self._check_request_id(request_id)
+        digest = self._intent_digest([*intent, expected_revision])
+        with self._connection(write=True) as db:
+            receipt = db.execute("SELECT intent,group_id FROM workflow_group_requests WHERE request_id=?",
+                                 (request_id,)).fetchone()
+            if receipt is not None:
+                if receipt["intent"] != digest:
+                    raise RemoteError("request_conflict", "同一请求编号已用于其他分组操作。")
+                return {**self._groups_snapshot(db), "group_id": receipt["group_id"]}
+            revision = self._group_revision(db)
+            if revision != expected_revision:
+                raise RemoteError("group_conflict", "工作流分组已更新，请刷新后重试。", {"revision": revision})
+            changes_before = db.total_changes
+            try:
+                group_id = update(db)
+            except sqlite3.IntegrityError as exc:
+                if "workflow_groups.name_key" in str(exc):
+                    raise RemoteError("group_name_exists", "已有同名工作流分组，请使用其他组名。") from None
+                raise
+            if db.total_changes != changes_before:
+                db.execute("UPDATE workflow_group_revision SET revision=revision+1 WHERE singleton=1")
+            db.execute("INSERT INTO workflow_group_requests VALUES (?,?,?)", (request_id, digest, group_id))
+            return {**self._groups_snapshot(db), "group_id": group_id}
+
+    @staticmethod
+    def _require_group(db, group_id):
+        if not isinstance(group_id, str) or re.fullmatch(r"[0-9a-f]{32}", group_id) is None:
+            raise RemoteError("invalid_params", "请选择有效的工作流分组。")
+        if db.execute("SELECT 1 FROM workflow_groups WHERE id=?", (group_id,)).fetchone() is None:
+            raise RemoteError("group_not_found", "这个工作流分组已解散，请刷新分组列表。")
+
+    @staticmethod
+    def _move_to_group(db, workflow_id, group_id):
+        if group_id is None:
+            db.execute("DELETE FROM workflow_group_members WHERE workflow_id=?", (workflow_id,))
+        else:
+            db.execute("""
+                INSERT INTO workflow_group_members(workflow_id,group_id) VALUES (?,?)
+                ON CONFLICT(workflow_id) DO UPDATE SET group_id=excluded.group_id WHERE group_id!=excluded.group_id
+            """, (workflow_id, group_id))
+
+    def group_create(self, name, expected_revision, request_id, workflow_id=None):
+        name = _group_name(name)
+
+        def update(db):
+            if workflow_id is not None:
+                self._read(db, workflow_id)
+            group_id = uuid.uuid4().hex
+            db.execute("INSERT INTO workflow_groups VALUES (?,?,?)", (group_id, name, name.casefold()))
+            if workflow_id is not None:
+                self._move_to_group(db, workflow_id, group_id)
+            return group_id
+
+        return self._mutate_groups(expected_revision, request_id, ["create", name, workflow_id], update)
+
+    def group_rename(self, group_id, name, expected_revision, request_id):
+        name = _group_name(name)
+
+        def update(db):
+            self._require_group(db, group_id)
+            db.execute("UPDATE workflow_groups SET name=?,name_key=? WHERE id=? AND name!=?",
+                       (name, name.casefold(), group_id, name))
+            return group_id
+
+        return self._mutate_groups(expected_revision, request_id, ["rename", group_id, name], update)
+
+    def group_move(self, workflow_id, group_id, expected_revision, request_id):
+        def update(db):
+            self._read(db, workflow_id)
+            if group_id is not None:
+                self._require_group(db, group_id)
+            self._move_to_group(db, workflow_id, group_id)
+            return group_id
+
+        return self._mutate_groups(expected_revision, request_id, ["move", workflow_id, group_id], update)
+
+    def group_dissolve(self, group_id, expected_revision, request_id):
+        def update(db):
+            self._require_group(db, group_id)
+            db.execute("DELETE FROM workflow_group_members WHERE group_id=?", (group_id,))
+            db.execute("DELETE FROM workflow_groups WHERE id=?", (group_id,))
+            return group_id
+
+        return self._mutate_groups(expected_revision, request_id, ["dissolve", group_id], update)
 
     def delete(self, id, revision, request_id):
         self._check_request_id(request_id)
