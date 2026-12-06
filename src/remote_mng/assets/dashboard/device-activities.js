@@ -43,10 +43,11 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     const row = node("article", null, "activity-row");
     row.dataset.activityId = item.id;
     row.dataset.activityKind = item.kind;
-    const kind = item.kind === "transfer" ? ({upload: "上传", download: "下载"}[item.direction] || names.transfer)
+    const kind = item.kind === "transfer" ? ({upload: "上传", download: "下载", relay: "设备互传"}[item.direction] || names.transfer)
       : names[item.kind] || item.kind;
     const info = node("div"), name = item.label ? kind + " · " + item.label : kind;
-    const device = item.targets?.length ? [...new Set(item.targets.map(entry => entry.target))].join("、") : item.target;
+    const device = item.targets?.length
+      ? [...new Set(item.targets.map(entry => entry.target))].join(item.direction === "relay" ? " → " : "、") : item.target;
     info.append(node("strong", [device, name].filter(Boolean).join(" · ")));
     const source = item.source || {}, type = sourceKinds[source.kind] || "来源未知";
     const identity = source.name && source.name !== type ? source.name : source.id;

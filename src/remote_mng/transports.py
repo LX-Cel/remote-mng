@@ -864,9 +864,11 @@ async def transfer(target: dict[str, Any], local_path: str, remote_path: str,
         or direction != "upload" or protocol != "sftp" or recursive or resume or concurrency != 1 or conflict != "overwrite"
     ):
         raise RemoteError("invalid_argument", "确认覆盖需要单文件 SFTP 上传和有效的目标 SHA-256。")
-    if expected_source_sha256 is not None and (expected_destination_sha256 is None
-            or not isinstance(expected_source_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_source_sha256)):
-        raise RemoteError("invalid_argument", "确认覆盖需要有效的源文件和目标文件 SHA-256。")
+    if expected_source_sha256 is not None and (
+        not isinstance(expected_source_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_source_sha256)
+        or direction != "upload" or protocol != "sftp" or recursive or resume or concurrency != 1
+    ):
+        raise RemoteError("invalid_argument", "源文件校验需要单文件 SFTP 上传和有效的 SHA-256。")
     if max_bytes is not None:
         if type(max_bytes) is not int or max_bytes <= 0:
             raise RemoteError("invalid_argument", "max_bytes must be a positive integer")

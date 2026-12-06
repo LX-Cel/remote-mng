@@ -393,6 +393,8 @@ async def transfer_sftp_batch(sftp, local, remote, direction, recursive, conflic
         emit(index, {"path": remote_path, "phase": "verifying_existing"})
         before = path.stat()
         local_hash = await asyncio.to_thread(_hash_local, path)
+        if expected_source_sha256 is not None and local_hash != expected_source_sha256:
+            raise RemoteError("source_changed", "本次待传文件与确认时的内容不同，已保留接收文件。")
         remote_hash, remote_size = await _remote_digest_size(client, remote_path)
         after = path.stat()
         if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):

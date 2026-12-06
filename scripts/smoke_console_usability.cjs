@@ -631,6 +631,8 @@ async function main() {
   check(await page.locator('[data-page="devices"]').isVisible(), "The drawer navigated away from Devices");
   check((await page.locator("#files-device-name").textContent()).includes(ssh), "Selected device missing from the drawer");
   check(!await page.locator("#files-browser-content").isVisible(), "Device directory displayed before browsing");
+  await page.locator('[data-files-direction="upload"]').click();
+  await page.locator("#files-upload-panel").waitFor();
   await page.locator("#files-input").setInputFiles({name:"demo.log", mimeType:"text/plain", buffer:Buffer.from("smoke")});
   check(await page.locator("#files-destination").inputValue() === "/tmp", "Unexpected default destination directory");
   check((await page.locator("#files-upload-destination").textContent()).includes("/tmp/demo.log"), "Destination preview did not follow the file selection");

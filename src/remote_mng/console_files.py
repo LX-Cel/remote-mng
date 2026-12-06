@@ -26,6 +26,7 @@ from .console_http import (
     console_result,
     read_console_object,
 )
+from .console_relay import ConsoleRelay
 from .errors import RemoteError
 from .redact import public_record
 from .session_identity import REQUEST_SOURCE
@@ -38,8 +39,10 @@ _ACTIVE = {"running", "pending", "queued"}
 _CACHE_KIND = "console_file_cache"
 _REQUEST_KIND = "console_file_request"
 _OPAQUE = re.compile(r"[a-f0-9]{32}")
+_RELAY_FIELDS = {"source_target", "source_remote_path", "expected_source_generation",
+                 "expected_source_config_fingerprint"}
 _FIELDS = {"request_id", "target", "direction", "remote_path", "upload_id", "overwrite",
-           "protocol", "expected_revision", "expected_target_generation", "expected_target_config_fingerprint"}
+           "protocol", "expected_revision", "expected_target_generation", "expected_target_config_fingerprint"} | _RELAY_FIELDS
 
 
 def _remote_path(value):
@@ -71,6 +74,7 @@ class ConsoleFiles:
         self.requests = {}
         self.reserved = {}
         self.serving = {}
+        self.relay = ConsoleRelay(self)
 
     @property
     def root(self):
@@ -116,9 +120,13 @@ class ConsoleFiles:
                         "source": "developer_console", "state": fields.pop("state", "succeeded"),
                         "observed_at": time.time(), **fields})
 
-    def request_record(self, request_id):
+    @staticmethod
+    def request_key(request_id):
         console_name(request_id, task=True)
-        key = "console-file-request-" + hashlib.sha256(request_id.encode()).hexdigest()
+        return "console-file-request-" + hashlib.sha256(request_id.encode()).hexdigest()
+
+    def request_record(self, request_id):
+        key = self.request_key(request_id)
         try:
             return self.store.get(key)
         except RemoteError as exc:
@@ -159,6 +167,8 @@ class ConsoleFiles:
             owner = self.owner(operation_id)
         fields = ("id", "state", "direction", "target", "remote_path", "source", "created_at", "updated_at",
                   "progress", "result", "error", "config_revision", "reason")
+        if record.get("direction") == "relay":
+            fields += ("source_target", "source_remote_path", "retryable")
         result = {field: record[field] for field in fields if field in record}
         result["operation_id"] = operation_id
         result["request_id"] = (owner or record).get("request_id")
@@ -171,7 +181,20 @@ class ConsoleFiles:
                                       and self.cache_available(owner["cache_id"], cache))
         if owner and owner.get("direction") == "download" and record.get("state") == "succeeded":
             result["cache_expired"] = not result["can_download"]
-        return self.clean_public(result, record.get("local_path"))
+        if owner and record.get("direction") == "relay" and (record.get("state") == "waiting" or result.get("retryable")):
+            if not self.cache_available(owner["cache_id"], cache):
+                result.pop("retryable", None)
+                if record["state"] == "waiting":
+                    result.update(state="failed", error={"code": "file_cache_expired", "message": "源文件暂存已清理，请重新选择文件"})
+        local_path = record.get("local_path")
+        result = self.clean_public(result, local_path)
+        if record.get("direction") == "relay" and result.get("state") == "waiting":
+            conflict = record["conflict"]
+            result["conflict"] = {
+                "id": conflict["id"], "destination_sha256": conflict["destination_sha256"],
+                "destination_path": self.clean_public(conflict["destination_path"], local_path),
+            }
+        return result
 
     def history(self, limit=100, cursor=None, query="", state=None):
         where = ["(r.kind='transfer' OR (r.kind='console_file_request' AND json_extract(r.data,'$.operation_id') IS NULL))"]
@@ -190,10 +213,13 @@ class ConsoleFiles:
             if len(query) > 256:
                 raise RemoteError("invalid_params", "Search text must be at most 256 characters")
             where.append("""(instr(lower(r.id),lower(?)) OR instr(lower(json_extract(r.data,'$.target')),lower(?))
-                OR instr(lower(json_extract(r.data,'$.remote_path')),lower(?)) OR instr(lower(json_extract(r.data,'$.request_id')),lower(?))
+                OR instr(lower(json_extract(r.data,'$.remote_path')),lower(?))
+                OR instr(lower(json_extract(r.data,'$.source_target')),lower(?))
+                OR instr(lower(json_extract(r.data,'$.source_remote_path')),lower(?))
+                OR instr(lower(json_extract(r.data,'$.request_id')),lower(?))
                 OR instr(lower(json_extract(o.data,'$.request_id')),lower(?))
                 OR instr(strftime('%Y-%m-%d',json_extract(r.data,'$.created_at'),'unixepoch','localtime'),?))""")
-            params.extend([query] * 6)
+            params.extend([query] * 8)
         if state:
             where.append("json_extract(r.data,'$.state')=?")
             params.append(state)
@@ -227,7 +253,10 @@ class ConsoleFiles:
                 return True
             if request.get("operation_id"):
                 try:
-                    if self.operation(request["operation_id"]).get("state") in _ACTIVE:
+                    operation = self.operation(request["operation_id"])
+                    if operation.get("state") in _ACTIVE or (
+                            operation.get("direction") == "relay" and operation.get("state") == "waiting"
+                            and time.time() - cache.get("created_at", time.time()) < RETENTION_SECONDS):
                         return True
                 except RemoteError:
                     return True
@@ -262,6 +291,13 @@ class ConsoleFiles:
             # but conflicting names/generations are not silently repaired here.
             target_names = {item[0] for item in identities if item[0]}
             bound = explicit[0] if explicit and len(set(explicit)) == 1 and len(target_names) == 1 and not missing_operation else None
+            if request.get("direction") == "relay":
+                origin = (request.get("source_target"), request.get("source_target_generation"))
+                recorded = ((operation.get("source_target"), operation.get("source_target_generation"))
+                            if operation_id and not missing_operation else None)
+                if origin[0] == name or recorded and recorded[0] == name:
+                    affected.add(cache_id)
+                    bound = selected if bound and origin == recorded == selected else None
             if selected in identities or (name in target_names and not explicit):
                 affected.add(cache_id)
             owners.setdefault(cache_id, []).append({"request_id": request["id"], "binding": bound,
@@ -386,22 +422,28 @@ class ConsoleFiles:
             if self.active_cache(cache) or (expired_only and time.time() - cache.get("created_at", time.time()) < RETENTION_SECONDS):
                 kept += 1
                 continue
-            path = self.path(cache["cache_id"])
-            # Flat, generated names only. Never follow links or recursively
-            # delete directories, including anything a different tool added.
-            candidates = [path, *self.root.glob(path.name + ".remote-mng-*.partial")]
-            for candidate in candidates:
-                try:
-                    info = candidate.lstat()
-                    if not _plain(info) or not stat.S_ISREG(info.st_mode):
-                        continue
-                    total += info.st_size
-                    candidate.unlink()
-                except FileNotFoundError:
-                    pass
-            self.store.update(cache["id"], removed=True, state="removed")
+            total += self.remove_cache(cache["cache_id"])
             removed += 1
         return {"removed_files": removed, "freed_bytes": total, "kept_active_or_recent": kept}
+
+    def remove_cache(self, cache_id):
+        cache = self.cached(cache_id)
+        path = self.path(cache_id)
+        total = 0
+        # Flat, generated names only. Never follow links or remove directories.
+        prefix = path.name + ".remote-mng-"
+        partials = [candidate for candidate in self.root.glob(prefix + "*.partial")
+                    if _OPAQUE.fullmatch(candidate.name.removeprefix(prefix).removesuffix(".partial"))]
+        for candidate in (path, *partials):
+            try:
+                info = candidate.lstat()
+                if _plain(info) and stat.S_ISREG(info.st_mode):
+                    candidate.unlink()
+                    total += info.st_size
+            except FileNotFoundError:
+                pass
+        self.store.update(cache["id"], removed=True, state="removed")
+        return total
 
     def reserve(self, cache_id):
         self.cleanup(expired_only=True)
@@ -462,8 +504,8 @@ class ConsoleFiles:
     def normalize(self, params):
         request_id = console_name(params.get("request_id"), task=True)
         target = console_name(params.get("target"))
-        if params.get("direction") not in {"upload", "download"}:
-            raise RemoteError("invalid_params", "选择上传或下载")
+        if params.get("direction") not in {"upload", "download", "relay"}:
+            raise RemoteError("invalid_params", "请选择文件传输方向")
         if params.get("protocol", "sftp") not in {"sftp", "scp"}:
             raise RemoteError("invalid_params", "选择 SFTP 或 SCP")
         if type(params.get("overwrite", False)) is not bool:
@@ -479,6 +521,23 @@ class ConsoleFiles:
             if not all(isinstance(params.get(key), str) and 0 < len(params[key]) <= 128 for key in binding_fields):
                 raise RemoteError("invalid_params", "请同时提供确认时的设备代次和配置指纹")
             normalized.update({key: params[key] for key in binding_fields})
+        if params["direction"] == "relay":
+            source_binding = ("expected_source_generation", "expected_source_config_fingerprint")
+            if not all(isinstance(params.get(key), str) and 0 < len(params[key]) <= 128
+                       for key in (*binding_fields, *source_binding)):
+                raise RemoteError("invalid_params", "请先核对两台设备的身份和文件通道")
+            if normalized["protocol"] != "sftp" or normalized["overwrite"] or "upload_id" in params:
+                raise RemoteError("invalid_params", "设备互传使用 SFTP，覆盖请在出现冲突后确认")
+            origin = console_name(params.get("source_target"))
+            if origin == target:
+                raise RemoteError("invalid_params", "请选择另一台设备作为接收方")
+            source_path = _remote_path(params.get("source_remote_path"))
+            if _filename(PurePosixPath(source_path).name) != _filename(PurePosixPath(normalized["remote_path"]).name):
+                raise RemoteError("invalid_params", "接收文件名必须和源文件名一致")
+            return {**normalized, "source_target": origin, "source_remote_path": source_path,
+                    **{key: params[key] for key in source_binding}}
+        if _RELAY_FIELDS.intersection(params):
+            raise RemoteError("invalid_params", "仅设备互传需要源设备身份")
         if params["direction"] == "upload":
             upload_id = params.get("upload_id")
             if not isinstance(upload_id, str) or not _OPAQUE.fullmatch(upload_id):
@@ -491,6 +550,8 @@ class ConsoleFiles:
     async def start(self, params):
         params = self.normalize(params)
         fingerprint = hashlib.sha256(json.dumps(params, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        if params["direction"] == "relay":
+            return await self.relay.start(params, fingerprint, MAX_FILE_BYTES)
         async with self.lock:
             previous = self.request_record(params["request_id"])
             if previous:
@@ -501,7 +562,7 @@ class ConsoleFiles:
                     return self.summary(previous)
             else:
                 cache_id = params.get("upload_id", uuid.uuid4().hex)
-                record = {"id": "console-file-request-" + hashlib.sha256(params["request_id"].encode()).hexdigest(),
+                record = {"id": self.request_key(params["request_id"]),
                           "kind": _REQUEST_KIND, "state": "pending", "source": "developer_console",
                           **params, "fingerprint": fingerprint, "cache_id": cache_id,
                           "name": PurePosixPath(params["remote_path"]).name}
@@ -672,6 +733,21 @@ def install_files_console(app, manager):
         await read_console_object(request, set())
         return await service.content(request, request.match_info["id"])
 
+    async def resolve_relay(request):
+        no_query(request)
+        body = await read_console_object(request, {"conflict_id", "action"})
+        return console_result(await service.relay.resolve(request.match_info["id"], body))
+
+    async def retry_relay(request):
+        no_query(request)
+        body = await read_console_object(request, {"attempt"})
+        return console_result(await service.relay.retry(request.match_info["id"], body.get("attempt")))
+
+    async def cancel_relay(request):
+        no_query(request)
+        await read_console_object(request, set())
+        return console_result(await service.relay.cancel(request.match_info["id"]))
+
     async def cleanup(request):
         no_query(request)
         await read_console_object(request, set())
@@ -687,4 +763,7 @@ def install_files_console(app, manager):
     app.router.add_get("/ui/api/files/requests/{id}", request_status)
     app.router.add_get("/ui/api/files/transfers/{id}", status)
     app.router.add_post("/ui/api/files/transfers/{id}/content", content)
+    app.router.add_post("/ui/api/files/transfers/{id}/resolve", resolve_relay)
+    app.router.add_post("/ui/api/files/transfers/{id}/retry", retry_relay)
+    app.router.add_post("/ui/api/files/transfers/{id}/cancel", cancel_relay)
     app.router.add_post("/ui/api/files/cleanup", cleanup)

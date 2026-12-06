@@ -1011,15 +1011,13 @@
           <h2 id="files-heading" tabindex="-1">传文件</h2>
           <p id="files-device-name"></p>
         </div>
-        <button id="files-close" type="button" class="quiet">关闭</button>
+        <div class="files-header-actions">
+          <button type="button" data-files-direction="browse" class="quiet" hidden>返回文件</button>
+          <button type="button" data-files-direction="upload" aria-controls="files-upload-panel" hidden>上传文件</button>
+          <button id="files-close" type="button" class="quiet">关闭</button>
+        </div>
       </header>
       <div class="files-drawer-body">
-        <div id="files-mode-actions" hidden>
-          <div id="files-direction" class="choice-bar files-direction" role="group" aria-label="传输方向">
-            <button type="button" data-files-direction="upload" aria-controls="files-upload-panel" aria-pressed="true">上传到设备</button>
-            <button type="button" data-files-direction="download" aria-controls="files-download-panel" aria-pressed="false">从设备下载</button>
-          </div>
-        </div>
         <div class="files-channel">
           <p id="files-target-note" role="status"></p>
           <button id="files-configure-channel" type="button" class="quiet" hidden>配置文件通道</button>
@@ -1038,10 +1036,17 @@
             <strong id="files-active-receipt-status" role="status"></strong>
             <p id="files-active-receipt-path"></p>
             <p id="files-active-receipt-detail"></p>
+            <progress id="files-relay-progress" max="100" aria-label="设备间传输进度" hidden></progress>
+            <p id="files-relay-conflict" hidden></p>
           </div>
           <div class="actions">
             <button id="files-active-receipt-save" type="button" hidden>保存到电脑</button>
             <button id="files-active-receipt-details" type="button" class="quiet">查看原记录</button>
+            <button id="files-relay-cancel" type="button" class="quiet" hidden>取消传输</button>
+            <button id="files-relay-keep" type="button" class="quiet" hidden>保留两份</button>
+            <button id="files-relay-overwrite" type="button" class="danger" hidden>覆盖并发送</button>
+            <button id="files-relay-retry" type="button" hidden>重试发送</button>
+            <button id="files-relay-result-back" type="button" class="quiet" hidden>返回文件</button>
           </div>
         </section>
         <div id="files-workspace" class="files-workspace" hidden>
@@ -1084,11 +1089,18 @@
               </div>
             </form>
           </section>
+          <div id="files-panes" class="files-panes">
           <section id="files-browser" class="files-browser" aria-labelledby="files-browser-heading">
-            <h3 id="files-browser-heading">
-              <button id="files-toggle-browser" type="button" class="quiet" aria-expanded="false" aria-controls="files-browser-content">浏览设备目录</button>
-            </h3>
+            <div class="files-pane-heading">
+              <h3 id="files-browser-heading" tabindex="-1">设备文件</h3>
+              <button id="files-toggle-browser" type="button" class="quiet" aria-expanded="false" aria-controls="files-browser-content">浏览目录</button>
+              <button type="button" data-files-direction="download" class="quiet" aria-controls="files-download-panel">按路径下载</button>
+            </div>
             <div id="files-browser-content" hidden>
+              <div class="files-location">
+                <nav id="files-source-crumbs" class="files-crumbs" aria-label="来源目录"></nav>
+                <button id="files-source-path-edit" type="button" class="quiet" hidden>输入目录</button>
+              </div>
               <form id="files-browse-form" class="files-form">
                 <label class="files-field" for="files-path">远端目录
                   <input id="files-path" value="/tmp" placeholder="例如 /tmp" spellcheck="false" required>
@@ -1102,12 +1114,54 @@
               <p id="files-list-note" role="status"></p>
               <div id="files-table-wrap" class="files-table-wrap" hidden>
                 <table class="files-table" role="table" aria-labelledby="files-browser-heading">
-                  <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">名称</th><th role="columnheader" scope="col">大小 / 修改时间</th><th role="columnheader" scope="col"><span class="sr-only">操作</span></th></tr></thead>
+                  <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">名称</th><th role="columnheader" scope="col">大小</th><th role="columnheader" scope="col"><span class="sr-only">操作</span></th></tr></thead>
                   <tbody id="files-entries" role="rowgroup"></tbody>
                 </table>
               </div>
             </div>
           </section>
+          <section id="files-relay-pane" class="files-relay-pane" aria-labelledby="files-relay-heading" hidden>
+            <div class="files-pane-heading">
+              <button id="files-relay-narrow-back" type="button" class="quiet">返回文件</button>
+              <h3 id="files-relay-heading" tabindex="-1">接收设备</h3>
+              <button id="files-change-target" type="button" class="quiet" hidden>更换设备</button>
+            </div>
+            <p id="files-relay-source" class="files-relay-source"></p>
+            <div id="files-target-options">
+              <label class="sr-only" for="files-target-search">搜索设备</label>
+              <input id="files-target-search" type="search" autocomplete="off" placeholder="搜索设备">
+              <div id="files-target-results"></div>
+            </div>
+            <div id="files-target-browser" hidden>
+              <div class="files-location">
+                <nav id="files-target-crumbs" class="files-crumbs" aria-label="接收目录"></nav>
+                <button id="files-target-path-edit" class="quiet" type="button" hidden>输入目录</button>
+              </div>
+              <form id="files-target-form" class="files-form">
+                <label class="files-field" for="files-target-path">接收目录
+                  <input id="files-target-path" spellcheck="false" placeholder="例如 /tmp" required>
+                </label>
+                <button id="files-target-browse" class="quiet" type="submit">打开目录</button>
+              </form>
+              <p id="files-target-status" role="status"></p>
+              <ul id="files-target-folders" class="files-directory-list" aria-label="可选目录"></ul>
+            </div>
+          </section>
+          </div>
+          <div id="files-source-actions" class="files-action-bar" hidden>
+            <p id="files-source-selected"></p>
+            <div class="actions">
+              <button id="files-download-selected" type="button" class="quiet">下载到本机</button>
+              <button id="files-send-selected" type="button">发送到设备</button>
+            </div>
+          </div>
+          <div id="files-relay-actions" class="files-action-bar" hidden>
+            <div><strong>接收位置</strong><p id="files-relay-destination"></p></div>
+            <div class="actions">
+              <button id="files-relay-back" type="button" class="quiet">返回文件</button>
+              <button id="files-relay-send" type="button" disabled>发送文件</button>
+            </div>
+          </div>
           <details id="files-protocol-group" class="files-protocol" hidden>
             <summary>旧设备兼容</summary>
             <input type="hidden" id="files-protocol" value="sftp">

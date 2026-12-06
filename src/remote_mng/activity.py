@@ -46,14 +46,21 @@ def _catalog(kind):
         else:
             kinds = ",".join("'" + name + "'" for name in records)
             condition = ""
+            devices = "NULL"
             if category == "transfer":
                 condition = "AND (kind!='console_file_request' OR json_extract(data,'$.operation_id') IS NULL)"
-            branches.append(f"SELECT id,'{category}',kind,data,NULL FROM records WHERE kind IN ({kinds}) {condition}")
+                devices = """CASE WHEN json_extract(data,'$.direction')='relay' THEN json_array(
+                    json_object('target',json_extract(data,'$.source_target'),
+                                'target_generation',json_extract(data,'$.source_target_generation')),
+                    json_object('target',json_extract(data,'$.target'),
+                                'target_generation',json_extract(data,'$.target_generation'))) END"""
+            branches.append(f"SELECT id,'{category}',kind,data,{devices} FROM records WHERE kind IN ({kinds}) {condition}")
     return " UNION ALL ".join(branches)
 
 
 def _fields(item):
     path = item.pop("remote_path")
+    item.pop("source_remote_path")
     if isinstance(path, str) and path:
         item["label"] = PurePosixPath(path).name or None
     source_kind = item.pop("source_kind")
@@ -90,9 +97,9 @@ def activity_page(manager, *, target="", target_generation="", source="", state=
         filters.append("updated_at < :until")
         args["until"] = until
     if target or target_generation:
-        filters.append("""((kind!='workflow' AND (:target='' OR target=:target)
+        filters.append("""((devices IS NULL AND (:target='' OR target=:target)
             AND (:generation='' OR target_generation=:generation)) OR
-            (kind='workflow' AND EXISTS (SELECT 1 FROM json_each(devices) d WHERE
+            (devices IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(devices) d WHERE
             (:target='' OR json_extract(d.value,'$.target')=:target)
             AND (:generation='' OR json_extract(d.value,'$.target_generation')=:generation))))""")
     if source:
@@ -101,7 +108,7 @@ def activity_page(manager, *, target="", target_generation="", source="", state=
         filters.append(":state IN (state,status_group)")
     if args["query"]:
         search = ("id", "request_id", "job_id", "session_id", "target", "target_generation", "workflow_id",
-                  "workflow_run_id", "label", "remote_path", "source_id", "source_name", "source_kind")
+                  "workflow_run_id", "label", "remote_path", "source_remote_path", "source_id", "source_name", "source_kind")
         terms = [f"instr(lower({field}),lower(:query))>0" for field in search]
         terms.append("""EXISTS (SELECT 1 FROM json_each(devices) d
             WHERE instr(lower(json_extract(d.value,'$.target')),lower(:query))>0)""")
@@ -127,6 +134,7 @@ def activity_page(manager, *, target="", target_generation="", source="", state=
           json_extract(data,'$.run_id') AS workflow_run_id,
           CASE kind WHEN 'test' THEN json_extract(data,'$.test') WHEN 'workflow' THEN json_extract(data,'$.name') END AS label,
           CASE kind WHEN 'transfer' THEN json_extract(data,'$.remote_path') END AS remote_path,
+          CASE kind WHEN 'transfer' THEN json_extract(data,'$.source_remote_path') END AS source_remote_path,
           json_extract(data,'$.direction') AS direction, json_extract(data,'$.verdict') AS verdict
         FROM catalog
       ), latest AS (

@@ -14,6 +14,7 @@ from remote_mng import console_files, transports
 from remote_mng.console_files import ConsoleFiles, install_files_console
 from remote_mng.core import Manager
 from remote_mng.dashboard import install_dashboard
+from remote_mng.errors import RemoteError
 from test_transports import ssh_target  # noqa: F401
 
 
@@ -63,6 +64,16 @@ async def stage(env, data=b"package bytes", name="package.tar.gz"):
 def intent(manager, **changes):
     return {"request_id": "file-request-1", "target": "lab", "direction": "download", "remote_path": "/tmp/log.txt",
             "expected_revision": manager.config._revision(manager.config.read()), **changes}
+
+
+def relay_intent(manager, **changes):
+    manager.config.put("archive", {"host": "archive.example", "username": "developer"})
+    source = manager.target_check_binding("lab")
+    target = manager.target_check_binding("archive")
+    return intent(manager, direction="relay", target="archive", source_target="lab", source_remote_path="/out/package.tar.gz",
+                  remote_path="/in/package.tar.gz", expected_source_generation=source["target_generation"],
+                  expected_source_config_fingerprint=source["target_config_fingerprint"],
+                  **{"expected_" + key: value for key, value in target.items()}, **changes)
 
 
 async def finished(env, operation_id):
@@ -119,6 +130,187 @@ async def test_duplicates_are_observed_after_configuration_changes(files_ui):
     assert response.status == 400 and (await response.json())["error"]["code"] == "request_conflict"
     response = await client.get("/ui/api/files/requests/file-request-1", headers=headers(client))
     assert response.status == 200 and len(calls) == 1
+
+
+async def test_relay_has_one_parent_receipt_and_live_progress(files_ui, monkeypatch):
+    client, manager, calls = files_ui
+    accepted_source = asyncio.Event()
+    accepted_target = asyncio.Event()
+    release_source = asyncio.Event()
+    release_target = asyncio.Event()
+    payload = b"private fixture bytes"
+    digest = hashlib.sha256(payload).hexdigest()
+
+    async def transfer(config, local, path, *, direction, progress, **params):
+        calls.append((config["host"], path, direction))
+        progress({"phase": "transferring", "bytes_transferred": 3, "total_bytes": len(payload)})
+        if direction == "download":
+            assert params["max_bytes"] == console_files.MAX_FILE_BYTES
+            accepted_source.set()
+            await release_source.wait()
+            Path(local).write_bytes(payload)
+        else:
+            assert Path(local).read_bytes() == payload and params["conflict"] == "skip-identical"
+            progress({"phase": "verifying", "bytes_transferred": len(payload), "total_bytes": len(payload)})
+            accepted_target.set()
+            await release_target.wait()
+        return {"bytes": len(payload), "sha256": digest, "verification": "sha256"}
+
+    monkeypatch.setattr(transports, "transfer", transfer)
+    body = relay_intent(manager)
+    response = await post(files_ui, "transfers", body)
+    assert response.status == 200
+    record = (await response.json())["result"]
+    read = "/ui/api/files/transfers/" + record["operation_id"]
+    await asyncio.wait_for(accepted_source.wait(), 3)
+    current = (await (await client.get(read, headers=headers(client))).json())["result"]
+    assert current["progress"] == {"phase": "reading", "bytes_transferred": 3, "total_bytes": len(payload)}
+    assert current["source_target"] == "lab" and current["target"] == "archive"
+    assert str(manager.config.home) not in json.dumps(current)
+    assert manager.console_files.preview_target("lab", body["expected_source_generation"])["blockers"]
+    release_source.set()
+    await asyncio.wait_for(accepted_target.wait(), 3)
+    current = (await (await client.get(read, headers=headers(client))).json())["result"]
+    assert current["progress"]["phase"] == "verifying" and current["state"] == "running"
+    duplicate = (await (await post(files_ui, "transfers", body)).json())["result"]
+    assert record["operation_id"] == duplicate["operation_id"]
+    release_target.set()
+    final = await finished(files_ui, record["operation_id"])
+    assert final["state"] == "succeeded" and final["result"]["sha256"] == digest
+    history = (await (await client.get("/ui/api/files/transfers?query=lab", headers=headers(client))).json())["result"]
+    assert [item["operation_id"] for item in history["transfers"]] == [record["operation_id"]]
+    assert history["transfers"][0]["can_download"] is False
+    request_url = "/ui/api/files/requests/" + body["request_id"]
+    recovered = (await (await client.get(request_url, headers=headers(client))).json())["result"]
+    assert recovered["state"] == "succeeded"
+    assert calls == [("lab.example", "/out/package.tar.gz", "download"), ("archive.example", "/in/package.tar.gz", "upload")]
+    assert not list(manager.console_files.root.glob("*.bin"))
+
+
+@pytest.mark.parametrize("action", ["keep", "overwrite"])
+async def test_relay_uses_pinned_cache_and_explicit_conflict_resolution(files_ui, monkeypatch, action):
+    _, manager, calls = files_ui
+    digest = hashlib.sha256(b"Original").hexdigest()
+    other = hashlib.sha256(b"Other").hexdigest()
+
+    async def transfer(config, local, path, *, direction, **params):
+        calls.append((path, direction, params))
+        if direction == "download":
+            Path(local).write_bytes(b"Original")
+        elif len(calls) == 2:
+            raise RemoteError("content_conflict", "Name already exists", {"manifest": [
+                {"error": {"details": {"destination_sha256": other}}}
+            ]})
+        elif action == "keep" and len(calls) == 3:
+            assert path == "/in/package (2).tar.gz"
+            raise RemoteError("already_exists", "Other destination chosen concurrently")
+        else:
+            assert Path(local).read_bytes() == b"Original"
+        return {"bytes": 8, "sha256": digest, "verification": "sha256"}
+
+    monkeypatch.setattr(transports, "transfer", transfer)
+    receipt = (await (await post(files_ui, "transfers", relay_intent(manager))).json())["result"]
+    operation_id = receipt["operation_id"]
+    waiting = await finished(files_ui, operation_id)
+    assert waiting["state"] == "waiting"
+    response = await post(files_ui, "cleanup")
+    assert (await response.json())["result"]["removed_files"] == 0
+    assert waiting["conflict"]["destination_sha256"] == other
+    resolver = "transfers/" + operation_id + "/resolve"
+    invalid = await post(files_ui, resolver, {"conflict_id": "0" * 32, "action": action})
+    assert invalid.status == 400
+    decision = {"conflict_id": waiting["conflict"]["id"], "action": action}
+    resolution = await post(files_ui, resolver, decision)
+    assert resolution.status == 200
+    finished_record = await finished(files_ui, operation_id)
+    assert finished_record["state"] == "succeeded"
+    assert sum(direction == "download" for _, direction, _ in calls) == 1
+    if action == "overwrite":
+        assert calls[-1][2]["expected_destination_sha256"] == other
+        assert calls[-1][2]["expected_source_sha256"] == digest
+    else:
+        assert finished_record["remote_path"] == "/in/package (3).tar.gz"
+    call_count = len(calls)
+    duplicate = await post(files_ui, resolver, decision)
+    assert (await duplicate.json())["result"]["state"] == "succeeded" and len(calls) == call_count
+    assert not list(manager.console_files.root.glob("*.bin"))
+
+
+async def test_relay_retries_only_a_definitely_unwritten_destination(files_ui, monkeypatch):
+    _, manager, calls = files_ui
+    digest = hashlib.sha256(b"Original").hexdigest()
+
+    async def transfer(config, local, path, *, direction, **params):
+        calls.append(direction)
+        if direction == "download":
+            Path(local).write_bytes(b"Original")
+        elif len(calls) == 2:
+            raise RemoteError("connection_refused", "Connection refused",
+                              {"diagnostic": {"business_input": "not_sent"}})
+        else:
+            assert Path(local).read_bytes() == b"Original"
+        return {"bytes": 8, "sha256": digest, "verification": "sha256"}
+
+    monkeypatch.setattr(transports, "transfer", transfer)
+    record = (await (await post(files_ui, "transfers", relay_intent(manager))).json())["result"]
+    operation_id = record["operation_id"]
+    failed = await finished(files_ui, operation_id)
+    assert failed["state"] == "failed" and failed["retryable"] == {"attempt": 2}
+    assert failed["error"]["details"]["target"] == "archive"
+    path = "transfers/" + operation_id + "/retry"
+    for _ in range(2):
+        assert (await post(files_ui, path, failed["retryable"])).status == 200
+    assert (await finished(files_ui, operation_id))["state"] == "succeeded"
+    assert calls == ["download", "upload", "upload"]
+
+
+async def test_relay_cancellation_while_reading_never_contacts_target(files_ui, monkeypatch):
+    _, manager, calls = files_ui
+    begun = asyncio.Event()
+
+    async def transfer(config, local, path, *, direction, **params):
+        calls.append(direction)
+        begun.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(transports, "transfer", transfer)
+    record = (await (await post(files_ui, "transfers", relay_intent(manager))).json())["result"]
+    await asyncio.wait_for(begun.wait(), 3)
+    response = await post(files_ui, "transfers/" + record["operation_id"] + "/cancel")
+    assert response.status == 200
+    assert (await finished(files_ui, record["operation_id"]))["state"] == "cancelled"
+    assert calls == ["download"]
+
+
+async def test_relay_rejects_mismatched_source_binding_before_any_transfer(files_ui):
+    _, manager, calls = files_ui
+    body = relay_intent(manager)
+    body["expected_source_generation"] = body["expected_target_generation"]
+    response = await post(files_ui, "transfers", body)
+    assert response.status == 400
+    error = (await response.json())["error"]
+    assert error["code"] == "target_binding_changed" and error["details"]["target"] == "lab"
+    assert calls == [] and not manager.store.list("transfer")
+
+
+@pytest.mark.parametrize("exists", [False, True])
+async def test_pinned_relay_cache_change_is_rejected_before_sftp_publication(tmp_path, ssh_target, exists):
+    target, remote_root = ssh_target
+    cached = tmp_path / "cache.bin"
+    cached.write_bytes(b"changed content")
+    destination = remote_root / "package.tar.gz"
+    if exists:
+        destination.write_bytes(b"changed content")
+    expected_digest = hashlib.sha256(b"verified source content").hexdigest()
+    with pytest.raises(RemoteError) as exc:
+        await transports.transfer(target, str(cached), "/package.tar.gz", protocol="sftp",
+                                  conflict="skip-identical", expected_source_sha256=expected_digest)
+    assert exc.value.code == "source_changed"
+    assert not list(remote_root.glob("*.partial"))
+    if exists:
+        assert destination.read_bytes() == b"changed content"
+    else:
+        assert not destination.exists()
 
 
 async def test_stale_revision_does_not_transmit(files_ui):

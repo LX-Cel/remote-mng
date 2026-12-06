@@ -100,6 +100,31 @@ async def test_full_filtered_history_identical_in_console_and_rpc_without_privat
         assert err.value.code == "invalid_params"
 
 
+async def test_one_relay_receipt_matches_both_devices_and_the_original_source_path(manager):
+    manager.store.put({
+        "id": "relay-1", "kind": "transfer", "direction": "relay", "state": "succeeded",
+        "source_target": "builder", "source_target_generation": "source-generation",
+        "source_remote_path": "/var/relay-input/old-name.tgz",
+        "target": "receiver", "target_generation": "destination-generation",
+        "remote_path": "/incoming/new-name.tgz", "request_id": "relay-request",
+        "created_at": 1, "updated_at": 2,
+    })
+    page = manager.activity_page(kind="transfer")
+    assert page["total"] == 1
+    item = page["items"][0]
+    assert item["id"] == "relay-1" and item["direction"] == "relay"
+    assert item["targets"] == [{"target": "builder", "target_generation": "source-generation"},
+                               {"target": "receiver", "target_generation": "destination-generation"}]
+    assert item["label"] == "new-name.tgz" and "source_remote_path" not in item
+    assert manager.activity_page(kind="transfer", query="relay-input") == page
+    assert manager.activity_page(kind="transfer", query="receiver") == page
+    for device in item["targets"]:
+        result = manager.activity_page(kind="transfer", **device)
+        assert result["total"] == 1 and result["items"][0]["id"] == item["id"]
+        assert result["items"][0]["target"] == device["target"]
+    assert manager.activity_page(kind="transfer", target="receiver", target_generation="source-generation")["total"] == 0
+
+
 async def test_workflow_and_test_rows_use_the_original_run_and_bound_device_roles(manager):
     run = {"id": "workflow-run", "workflow_id": "shared", "request_id": "launch",
            "name": "打包上传", "state": "waiting", "created_at": 1, "updated_at": 2,

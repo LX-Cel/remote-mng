@@ -41,6 +41,8 @@ HARNESS = r"""
 const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
 const {webcrypto} = require('node:crypto');
 
+const dataKey = name => name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+
 class Element {
   constructor(tag, attrs = {}) {
     this.tagName = tag;
@@ -49,7 +51,7 @@ class Element {
     this.dataset = {};
     for (const [key, value] of Object.entries(attrs)) {
       if (key.startsWith('data-')) {
-        this.dataset[key.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = value;
+        this.dataset[dataKey(key)] = value;
       }
     }
     this.children = [];
@@ -85,7 +87,7 @@ class Element {
   matches(selector) {
     if (selector.startsWith('#')) return this.id === selector.slice(1);
     const match = /^\[(data-[\w-]+)(?:=["']?([\w-]+)["']?)?\]$/.exec(selector);
-    if (match) return match[1] in this.attributes && (!match[2] || this.attributes[match[1]] === match[2]);
+    if (match) return dataKey(match[1]) in this.dataset && (!match[2] || this.dataset[dataKey(match[1])] === match[2]);
     return this.tagName === selector;
   }
   querySelectorAll(selector) {
@@ -108,6 +110,7 @@ class Element {
   }
   focus() { document.activeElement = this; }
   scrollIntoView() {}
+  select() {}
   showModal() { assert(!this.open); this.open = true; }
   close() { if (this.open) { this.open = false; this.fire('close'); } }
 }
@@ -247,6 +250,7 @@ async function browse(path) {
   else { $('files-browse-form').fire('submit'); await flush(); }
 }
 async function selectFile(name = 'package.tar.gz', size = 10) {
+  if ($('files-upload-panel').hidden) await chooseDirection('upload');
   $('files-input').files = [{name, size}];
   $('files-input').fire('change');
   await flush();
@@ -364,14 +368,63 @@ def test_directory_listing_does_not_offer_download_for_symbolic_links():
   listing.truncated = true;
   listing.entries[1].name = '<script>alert(1)</script>';
   await openDrawer();
-  await chooseDirection('download');
   await browse();
   const rows = $('files-entries').children;
-  assert(find(rows[0], 'output'));
-  assert(find(rows[1], /下载/));
-  assert(!find(rows[2], /下载/));
+  assert(find(rows[0], 'output/'));
+  assert(rows[1].querySelector('[data-file-select-source]'));
+  assert(!rows[2].querySelector('[data-file-select-source]'));
   assert(allText(rows[1]).includes('<script>'));
   assert($('files-list-note').textContent.includes('500'));
+""")
+
+
+def test_device_relay_pins_both_file_endpoints_without_uploading_browser_bytes():
+    run_node(r"""
+  await openDrawer();
+  await browse();
+  document.querySelector('[data-file-select-source]').click();
+  $('files-send-selected').click();
+  await flush();
+  assert($('files-relay-send').disabled);
+  assert(!document.querySelector('[data-file-relay-target="lab"]'));
+  document.querySelector('[data-file-relay-target="other"]').click();
+  await flush();
+  document.querySelector('[data-file-relay-directory]').click();
+  await flush();
+  $('files-relay-send').click();
+  await flush();
+  assert.equal(writes().length, 1);
+  const body = writes()[0].body;
+  assert.equal(body.direction, 'relay');
+  assert.equal(body.source_target, 'lab');
+  assert.equal(body.source_remote_path, '/tmp/log.txt');
+  assert.equal(body.expected_source_generation, 'lab-generation');
+  assert.equal(body.expected_source_config_fingerprint, 'lab-config');
+  assert.equal(body.target, 'other');
+  assert.equal(body.remote_path, '/tmp/output/log.txt');
+  assert.equal(body.expected_target_generation, 'other-generation');
+  assert.equal(body.expected_target_config_fingerprint, 'other-config');
+  assert.equal(body.expected_revision, 'r1');
+  assert.equal(uploads.length, 0);
+""")
+
+
+def test_old_scp_mode_keeps_manual_download_reachable_from_the_file_view():
+    run_node(r"""
+  await openDrawer();
+  document.querySelector('[data-file-protocol="scp"]').click();
+  await flush();
+  assert(!$('files-browser').hidden);
+  assert($('files-download-panel').hidden);
+  assert(!document.querySelector('[data-files-direction="download"]').hidden);
+  await chooseDirection('download');
+  assert(!$('files-download-panel').hidden);
+  change('files-download-path', '/tmp/log.txt');
+  $('files-download-form').fire('submit');
+  await flush();
+  assert.equal(writes().length, 1);
+  assert.equal(writes()[0].body.protocol, 'scp');
+  assert.equal(writes()[0].body.remote_path, '/tmp/log.txt');
 """)
 
 
