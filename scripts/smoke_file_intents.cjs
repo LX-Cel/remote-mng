@@ -362,10 +362,20 @@ async function checkLiveRelay(page, base) {
     const narrow = await panel.boundingBox();
     assert.ok(narrow.x >= 0 && narrow.x + narrow.width <= 320 && narrow.y + narrow.height <= 620);
     assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
-    await result.locator("summary").click();
-    assert.match(await result.innerText(), /file-a:\/tmp\//);
-    assert.match(await result.innerText(), /file-b:\/incoming\//);
-    await result.locator("summary").click();
+    assert.equal(await result.locator("details, summary, select").count(), 0);
+    const detailsButton = result.getByRole("button", {name: "查看传输详情", exact: true});
+    await detailsButton.click();
+    const heading = panel.getByRole("heading", {name: "传输详情", exact: true});
+    const details = result.locator("#files-receipt-technical");
+    await heading.and(page.locator(":focus")).waitFor();
+    assert.equal(await result.getByText(name, {exact: true}).isVisible(), false);
+    assert.match(await details.innerText(), /file-a:\/tmp\//);
+    assert.match(await details.innerText(), /file-b:\/incoming\//);
+    assert.equal(await details.locator("#files-receipt-checksum").innerText(), digest);
+    assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+    await details.getByRole("button", {name: "返回结果", exact: true}).click();
+    await detailsButton.and(page.locator(":focus")).waitFor();
+    await details.waitFor({state: "hidden"});
     await result.getByRole("button", {name: "继续传文件", exact: true}).click();
     const nextFile = page.locator("[data-file-select-source]").filter({hasText: name});
     assert.equal(await nextFile.getAttribute("aria-pressed"), "false");
@@ -392,7 +402,11 @@ async function checkLiveRelay(page, base) {
     assert.ok((await page.locator("#files-dialog").boundingBox()).height < 400);
     assert.equal(await recorded.getByRole("button", {name: "继续传文件"}).count(), 0);
     assert.equal(await page.locator("#files-workspace").isVisible(), false);
-    await closeTransfer(page);
+    await recorded.getByRole("button", {name: "查看传输详情", exact: true}).click();
+    await recorded.locator("#files-receipt-destination").waitFor();
+    await page.keyboard.press("Escape");
+    await recorded.waitFor({state: "hidden"});
+    await recordButton(page, id).and(page.locator(":focus")).waitFor();
   }
   await showActivity(page, "tasks", requestId);
   await recordButton(page, id).waitFor();

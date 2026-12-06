@@ -13,6 +13,7 @@
   const working = record => ['queued','pending','running'].includes(record?.state);
   const api = (path, method = 'GET', body = {}) => dashboard.api('files/' + path, method, body);
   const recordId = record => record?.operation_id || record?.id;
+  const receiptKey = record => record?.request_id || recordId(record);
   const requestPath = id => 'requests/' + encodeURIComponent(id);
   const operationPath = id => 'transfers/' + encodeURIComponent(id);
   const newId = () => 'ui-file-' + (typeof crypto.randomUUID === 'function' ? crypto.randomUUID() :
@@ -141,11 +142,9 @@
     const record = receipt?.record;
     const box = $('files-active-receipt'), complete = completedRelay(record);
     box.hidden = !record;
-    setText('files-heading', complete ? '传输结果' : readonly ? '传输详情' : '传文件');
     $('files-device-name').hidden = complete;
-    if (!record) return;
+    if (!record) { setText('files-heading',readonly ? '传输详情' : '传文件'); return; }
     const id = recordId(record);
-    if (box.dataset.transferId !== id) $('files-receipt-technical').open = false;
     box.dataset.transferId = id || '';
     box.dataset.phase = record.progress?.phase || '';
     box.dataset.direction = record.direction || '';
@@ -186,14 +185,30 @@
       if (['sha256','verified','sha256_verified'].includes(result.verification) || result.sha256) detail = '文件校验通过';
       else if (result.verification === 'not_performed') detail = '文件完整性未校验';
     }
-    const technical = [complete && record.source_remote_path && '来源：' + sourceLocation(record),
-      complete && record.remote_path && '接收位置：' + targetLocation(record),
-      result.protocol && '传输方式：' + result.protocol.toUpperCase(),
-      result.sha256 && 'SHA-256：' + result.sha256, record.operation_id && '传输编号：' + record.operation_id,
-      record.request_id && '请求编号：' + record.request_id].filter(Boolean).join('\n');
     setText('files-active-receipt-detail', detail);
-    $('files-receipt-technical').hidden = !(readonly || complete) || !technical;
-    setText('files-receipt-technical-text', readonly || complete ? technical : '');
+    const technical = {
+      source: record.source_remote_path && sourceLocation(record),
+      destination: record.remote_path && targetLocation(record),
+      protocol: result.protocol?.toUpperCase(),
+      checksum: result.sha256,
+      'operation-id': record.operation_id,
+      'request-id': record.request_id,
+    };
+    const key = receiptKey(record);
+    const hasDetails = Boolean(key) && (readonly || complete) && Object.values(technical).some(Boolean);
+    const detailsPage = hasDetails && view?.receiptDetails === key;
+    setText('files-heading', detailsPage ? '传输详情' : complete ? '传输结果' : readonly ? '传输详情' : '传文件');
+    $('files-receipt-summary').hidden = $('files-receipt-actions').hidden = detailsPage;
+    $('files-receipt-technical').hidden = !detailsPage;
+    $('files-receipt-technical-open').hidden = !hasDetails;
+    if (detailsPage) {
+      setText('files-receipt-destination-label',relay ? '接收文件' : '设备文件');
+      for (const [field,value] of Object.entries(technical)) {
+        const row = 'files-receipt-' + field;
+        $(row).parentElement.hidden = !value;
+        setText(row,value || '');
+      }
+    }
     const conflict = $('files-relay-conflict');
     conflict.hidden = !waiting;
     setText('files-relay-conflict', waiting ?
@@ -299,7 +314,7 @@
       restoreFocus = focus || null;
     }
     view = scope;
-    notice(); $('files-input').value = ''; $('files-protocol-group').open = false; $('files-receipt-technical').open = false;
+    notice(); $('files-input').value = ''; $('files-protocol-group').open = false;
     for (const id of ['files-workspace','files-pending','files-active-receipt','files-configure-channel'])
       $(id).hidden = true;
     for (const button of directionButtons) button.hidden = true;
@@ -1022,6 +1037,18 @@
     const record = activeDraft()?.receipt?.record;
     if (record) openRecord({id:record.operation_id,request_id:record.operation_id ? undefined : record.request_id,target:record.target});
   });
+  function changeReceiptPage(showDetails) {
+    if (!dialog.open) return;
+    const readonly = view?.mode === 'record';
+    const receipt = readonly ? view : activeDraft()?.receipt;
+    if (!receipt?.record) return;
+    view.receiptDetails = showDetails ? receiptKey(receipt.record) : null;
+    renderReceipt(receipt,readonly);
+    if (showDetails) dialog.querySelector('.files-drawer-body').scrollTop = 0;
+    $(showDetails ? 'files-heading' : 'files-receipt-technical-open').focus();
+  }
+  $('files-receipt-technical-open').addEventListener('click',() => changeReceiptPage(true));
+  $('files-receipt-technical-back').addEventListener('click',() => changeReceiptPage(false));
   $('files-configure-channel').addEventListener('click',() => {
     const draft = activeDraft(); if (!draft) return;
     if (cacheFull(draft.problem)) { void cleanup(view); return; }

@@ -1057,7 +1057,7 @@
           </div>
         </section>
         <section id="files-active-receipt" class="files-receipt" aria-label="传输结果" hidden>
-          <div class="files-receipt-copy">
+          <div id="files-receipt-summary" class="files-receipt-copy">
             <div class="files-receipt-status-row">
               <span id="files-relay-check" class="files-receipt-check" aria-hidden="true" hidden></span>
               <strong id="files-active-receipt-status" role="status"></strong>
@@ -1072,21 +1072,29 @@
               </dl>
             </div>
             <p id="files-active-receipt-detail"></p>
-            <details id="files-receipt-technical" hidden>
-              <summary>传输详情</summary>
-              <p id="files-receipt-technical-text"></p>
-            </details>
             <progress id="files-relay-progress" max="100" aria-label="设备间传输进度" hidden></progress>
             <p id="files-relay-conflict" hidden></p>
           </div>
-          <div class="actions files-receipt-actions">
+          <div id="files-receipt-actions" class="actions files-receipt-actions">
             <button id="files-active-receipt-save" type="button" hidden>保存到电脑</button>
             <button id="files-active-receipt-details" type="button" class="quiet">查看原记录</button>
+            <button id="files-receipt-technical-open" type="button" class="quiet" aria-controls="files-receipt-technical" hidden>查看传输详情</button>
             <button id="files-relay-cancel" type="button" class="quiet" hidden>取消传输</button>
             <button id="files-relay-keep" type="button" class="quiet" hidden>保留两份</button>
             <button id="files-relay-overwrite" type="button" class="danger" hidden>覆盖并发送</button>
             <button id="files-relay-retry" type="button" hidden>重试发送</button>
             <button id="files-relay-result-back" type="button" class="quiet" hidden>返回文件</button>
+          </div>
+          <div id="files-receipt-technical" hidden>
+            <dl class="files-receipt-facts">
+              <div><dt>来源文件</dt><dd id="files-receipt-source"></dd></div>
+              <div><dt id="files-receipt-destination-label">接收文件</dt><dd id="files-receipt-destination"></dd></div>
+              <div><dt>传输方式</dt><dd id="files-receipt-protocol"></dd></div>
+              <div><dt>SHA-256</dt><dd id="files-receipt-checksum"></dd></div>
+              <div><dt>传输编号</dt><dd id="files-receipt-operation-id"></dd></div>
+              <div><dt>请求编号</dt><dd id="files-receipt-request-id"></dd></div>
+            </dl>
+            <button id="files-receipt-technical-back" type="button" class="quiet">返回结果</button>
           </div>
         </section>
         <div id="files-workspace" class="files-workspace" hidden>
