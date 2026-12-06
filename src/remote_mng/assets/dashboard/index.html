@@ -1058,17 +1058,28 @@
         </section>
         <section id="files-active-receipt" class="files-receipt" aria-label="传输结果" hidden>
           <div class="files-receipt-copy">
-            <strong id="files-active-receipt-status" role="status"></strong>
+            <div class="files-receipt-status-row">
+              <span id="files-relay-check" class="files-receipt-check" aria-hidden="true" hidden></span>
+              <strong id="files-active-receipt-status" role="status"></strong>
+            </div>
             <p id="files-active-receipt-path"></p>
+            <div id="files-relay-summary" class="files-relay-summary" hidden>
+              <p id="files-relay-filename"></p>
+              <p id="files-relay-origin"></p>
+              <dl>
+                <dt>接收目录</dt>
+                <dd id="files-relay-directory"></dd>
+              </dl>
+            </div>
             <p id="files-active-receipt-detail"></p>
             <details id="files-receipt-technical" hidden>
-              <summary>核验信息</summary>
+              <summary>传输详情</summary>
               <p id="files-receipt-technical-text"></p>
             </details>
             <progress id="files-relay-progress" max="100" aria-label="设备间传输进度" hidden></progress>
             <p id="files-relay-conflict" hidden></p>
           </div>
-          <div class="actions">
+          <div class="actions files-receipt-actions">
             <button id="files-active-receipt-save" type="button" hidden>保存到电脑</button>
             <button id="files-active-receipt-details" type="button" class="quiet">查看原记录</button>
             <button id="files-relay-cancel" type="button" class="quiet" hidden>取消传输</button>

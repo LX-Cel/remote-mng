@@ -71,6 +71,7 @@
   const targetLocation = request => request.target + ':' + (request.remote_path || '');
   const relayPhases = {reading:'正在读取来源文件', sending:'正在发送到接收设备', verifying:'正在校验文件'};
   const relayMode = draft => draft.direction === 'relay';
+  const completedRelay = record => record?.direction === 'relay' && record.state === 'succeeded';
   const relayUnconfirmed = record => record?.direction === 'relay' && ['unknown','interrupted'].includes(record.state);
   const inFlight = record => working(record) || record?.state === 'waiting';
   const entryPath = (dir, name) => dir.replace(/\/+$/, '') + '/' + name;
@@ -138,20 +139,32 @@
   }
   function renderReceipt(receipt, readonly = false) {
     const record = receipt?.record;
-    $('files-active-receipt').hidden = !record;
+    const box = $('files-active-receipt'), complete = completedRelay(record);
+    box.hidden = !record;
+    setText('files-heading', complete ? '传输结果' : readonly ? '传输详情' : '传文件');
+    $('files-device-name').hidden = complete;
     if (!record) return;
     const id = recordId(record);
-    const box = $('files-active-receipt');
+    if (box.dataset.transferId !== id) $('files-receipt-technical').open = false;
     box.dataset.transferId = id || '';
     box.dataset.phase = record.progress?.phase || '';
     box.dataset.direction = record.direction || '';
+    box.dataset.relayComplete = String(complete);
     const relay = record.direction === 'relay', waiting = relay && record.state === 'waiting' && record.conflict?.id;
     const ready = record.direction === 'download' && record.state === 'succeeded' && record.can_download;
-    setText('files-active-receipt-status', ready ? '已取回，可保存到电脑' :
-      relay && record.state === 'succeeded' ? '已发送到 ' + record.target : labels[record.state] || '已提交');
-    setText('files-active-receipt-path', relay ? '来源  ' + sourceLocation(record) + '\n接收位置  ' + targetLocation(record) :
-      [directions[record.direction],record.remote_path].filter(Boolean).join(' · '));
     const progress = record.progress, result = record.result || {};
+    const success = result.skipped_files > 0 ? record.target + ' 已有相同文件' : '已发送到 ' + record.target;
+    setText('files-active-receipt-status', ready ? '已取回，可保存到电脑' : complete ? success : labels[record.state] || '已提交');
+    setText('files-active-receipt-path', complete ? '' : relay ? '来源  ' + sourceLocation(record) + '\n接收位置  ' + targetLocation(record) :
+      [directions[record.direction],record.remote_path].filter(Boolean).join(' · '));
+    $('files-relay-check').hidden = $('files-relay-summary').hidden = !complete;
+    if (complete) {
+      const location = record.remote_path || '', split = location.lastIndexOf('/');
+      setText('files-relay-filename', location.slice(split + 1));
+      setText('files-relay-origin', [record.source_target && '来自 ' + record.source_target,
+        Number.isFinite(result.bytes) && bytes(result.bytes)].filter(Boolean).join(' · '));
+      setText('files-relay-directory', location.slice(0, split) || '/');
+    }
     const meter = $('files-relay-progress');
     meter.hidden = !relay || !working(record);
     if (!meter.hidden && progress?.total_bytes > 0 && typeof progress.bytes_transferred === 'number')
@@ -173,12 +186,14 @@
       if (['sha256','verified','sha256_verified'].includes(result.verification) || result.sha256) detail = '文件校验通过';
       else if (result.verification === 'not_performed') detail = '文件完整性未校验';
     }
-    const technical = [result.protocol && '传输方式：' + result.protocol.toUpperCase(),
+    const technical = [complete && record.source_remote_path && '来源：' + sourceLocation(record),
+      complete && record.remote_path && '接收位置：' + targetLocation(record),
+      result.protocol && '传输方式：' + result.protocol.toUpperCase(),
       result.sha256 && 'SHA-256：' + result.sha256, record.operation_id && '传输编号：' + record.operation_id,
       record.request_id && '请求编号：' + record.request_id].filter(Boolean).join('\n');
     setText('files-active-receipt-detail', detail);
-    $('files-receipt-technical').hidden = !readonly || !technical;
-    setText('files-receipt-technical-text', readonly ? technical : '');
+    $('files-receipt-technical').hidden = !(readonly || complete) || !technical;
+    setText('files-receipt-technical-text', readonly || complete ? technical : '');
     const conflict = $('files-relay-conflict');
     conflict.hidden = !waiting;
     setText('files-relay-conflict', waiting ?
@@ -188,11 +203,13 @@
     $('files-relay-retry').hidden = !relay || record.state !== 'failed' || !Number.isInteger(record.retryable?.attempt);
     $('files-relay-result-back').hidden = !relay || readonly || inFlight(record) ||
       (relayUnconfirmed(record) && pending.has(record.request_id));
+    setText('files-relay-result-back', complete ? '继续传文件' : '返回文件');
+    $('files-relay-result-back').classList.toggle('quiet', !complete);
     for (const key of ['keep','overwrite','cancel','retry'])
       $('files-relay-' + key).disabled = Boolean(receipt?.requesting);
     $('files-active-receipt-save').hidden = !ready;
     $('files-active-receipt-save').disabled = saving.has(id);
-    $('files-active-receipt-details').hidden = readonly || !record.operation_id && !record.request_id;
+    $('files-active-receipt-details').hidden = readonly || complete || !record.operation_id && !record.request_id;
   }
   function renderConflict(draft) {
     const box = $('files-upload-conflict'), collision = draft.collision;
@@ -221,7 +238,7 @@
       draft.receipt.request?.request_id !== request.request_id || relayUnconfirmed(draft.receipt.record));
     const inactive = writing || blocked(draft);
     channel(draft);
-    $('files-workspace').hidden = !available;
+    $('files-workspace').hidden = !available || completedRelay(draft.receipt?.record);
     $('files-protocol-group').hidden = !available || relayMode(draft) ||
       (draft.direction === 'browse' && draft.protocol === 'sftp' && draft.problem?.code !== 'unsupported');
     $('files-upload-panel').hidden = draft.direction !== 'upload';
@@ -290,6 +307,7 @@
     setText('files-target-note','');
     setText('files-heading', scope.mode === 'transfer' ? '传文件' : scope.mode === 'record' ? '传输详情' : '清理本机文件暂存');
     setText('files-device-name', scope.target || '');
+    $('files-device-name').hidden = false;
     if (!dialog.open) dialog.showModal();
     $('files-heading').focus({preventScroll:true});
   }
@@ -336,7 +354,11 @@
     const target = typeof detail === 'string' ? detail : detail?.target;
     if (!target || !dashboard.hasToken()) return;
     if (!drafts.has(target)) drafts.set(target,newDraft(target));
-    const scope = {mode:'transfer',target,draft:drafts.get(target),expectedGeneration:detail?.target_generation,
+    const draft = drafts.get(target);
+    if (completedRelay(draft.receipt?.record)) {
+      draft.receipt = null; draft.selectedSource = null; draft.direction = 'browse';
+    }
+    const scope = {mode:'transfer',target,draft,expectedGeneration:detail?.target_generation,
       expectedFingerprint:detail?.target_config_fingerprint};
     show(scope,detail?.trigger,detail?.restoreFocus);
     void loadTarget(scope).then(() => {
@@ -968,11 +990,13 @@
   for (const id of ['files-relay-back','files-relay-narrow-back','files-relay-result-back'])
     $(id).addEventListener('click',() => {
       const draft = activeDraft(); if (!draft || blocked(draft)) return;
+      const previous = draft.selectedSource?.path;
+      if (id === 'files-relay-result-back' && completedRelay(draft.receipt?.record)) draft.selectedSource = null;
       draft.receipt = null; draft.direction = 'browse'; notice();
       render(draft); renderListing(draft);
       const selected = [...$('files-entries').querySelectorAll('[data-file-select-source]')].find(
-        item => item.dataset.fileSelectSource === draft.selectedSource?.path);
-      (selected || $('files-toggle-browser')).focus({preventScroll:true});
+        item => item.dataset.fileSelectSource === previous);
+      (selected || $('files-browser-heading')).focus({preventScroll:true});
     });
   for (const key of ['keep','overwrite','cancel','retry'])
     $('files-relay-' + key).addEventListener('click',() => { void relayOperation(key); });

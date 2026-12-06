@@ -351,7 +351,26 @@ async function checkLiveRelay(page, base) {
     }
     const result = receipt(page, id);
     await result.getByText("已发送到 file-b", {exact: true}).waitFor();
-    assert.match(await result.innerText(), /file-a[\s\S]*file-b/);
+    await result.getByText(name, {exact: true}).waitFor();
+    await result.getByText("/incoming", {exact: true}).waitFor();
+    assert.match(await result.innerText(), /来自 file-a/);
+    assert.ok(!(await result.innerText()).includes("/tmp/" + name), "The success summary should hide the full source path");
+    const panel = page.locator("#files-dialog");
+    assert.ok((await panel.boundingBox()).height < 400, "The completed relay must fit its content");
+    const desktop = page.viewportSize();
+    await page.setViewportSize({width: 320, height: 620});
+    const narrow = await panel.boundingBox();
+    assert.ok(narrow.x >= 0 && narrow.x + narrow.width <= 320 && narrow.y + narrow.height <= 620);
+    assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+    await result.locator("summary").click();
+    assert.match(await result.innerText(), /file-a:\/tmp\//);
+    assert.match(await result.innerText(), /file-b:\/incoming\//);
+    await result.locator("summary").click();
+    await result.getByRole("button", {name: "继续传文件", exact: true}).click();
+    const nextFile = page.locator("[data-file-select-source]").filter({hasText: name});
+    assert.equal(await nextFile.getAttribute("aria-pressed"), "false");
+    assert.ok(await nextFile.evaluate(button => document.activeElement === button));
+    await page.setViewportSize(desktop);
     assert.equal(createHash("sha256").update(await fs.readFile(path.join(base, "other-file-device", "incoming", name))).digest("hex"), digest);
     assert.equal(initialPosts.length, 1, "Recovering an accepted request must not submit another relay");
   } finally {
@@ -368,7 +387,10 @@ async function checkLiveRelay(page, base) {
     await row.waitFor();
     assert.match(await row.innerText(), /file-a[\s\S]*file-b/);
     await recordButton(page, id).click();
-    await receipt(page, id).waitFor();
+    const recorded = receipt(page, id);
+    await recorded.getByText("已发送到 file-b", {exact: true}).waitFor();
+    assert.ok((await page.locator("#files-dialog").boundingBox()).height < 400);
+    assert.equal(await recorded.getByRole("button", {name: "继续传文件"}).count(), 0);
     assert.equal(await page.locator("#files-workspace").isVisible(), false);
     await closeTransfer(page);
   }
@@ -397,9 +419,16 @@ async function checkRelayConflict(page, base) {
   const record = await page.evaluate(id => window.rmgDashboard.api("files/transfers/" + id), transfer.operation_id);
   const renamed = path.posix.basename(record.remote_path);
   assert.notEqual(renamed, name);
+  await receipt(page, transfer.operation_id).getByText(renamed, {exact: true}).waitFor();
   assert.equal(path.posix.dirname(record.remote_path), "/incoming");
   assert.equal(await fs.readFile(path.join(destination, name), "utf8"), original);
   assert.equal(await fs.readFile(path.join(destination, renamed), "utf8"), from);
+  await closeTransfer(page);
+  const unchanged = "relay-already-present.bin";
+  await fs.writeFile(path.join(base, "file-device", "tmp", unchanged), from);
+  await fs.writeFile(path.join(destination, unchanged), from);
+  await (await prepareRelay(page, unchanged)).click();
+  await page.getByText("file-b 已有相同文件", {exact: true}).waitFor();
   await closeTransfer(page);
 }
 
