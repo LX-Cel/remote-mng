@@ -60,15 +60,39 @@ def register(server, rpc, read_only, mutate):
         """Import the reviewed bytes as an independent unbound copy; the request ID prevents duplicate imports."""
         return await rpc("workflow.import", {"content_b64": content_b64, "sha256": sha256, "request_id": request_id})
 
+    @tool("run-config")
+    async def workflow_run_config(id: str, revision: int, run_settings: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Find the effective roles, editable path fields and missing values for a proposed run.
+
+        run_settings may include bindings {role: alias_or_directory} and paths {step_id: {field: path}}.
+        These values apply only to this run. Use the returned field names to supply missing paths.
+        """
+        params: dict[str, Any] = {"id": id, "revision": revision}
+        if run_settings is not None:
+            params["run_settings"] = run_settings
+        return await rpc("workflow.run-config", params)
+
     @tool("preflight")
-    async def workflow_preflight(id: str, revision: int) -> dict[str, Any]:
-        """Validate the bound roles and configured channels. Show the location and file route for each step."""
-        return await rpc("workflow.preflight", {"id": id, "revision": revision})
+    async def workflow_preflight(id: str, revision: int, run_settings: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Check the exact run settings and file route. Save the review_token for a run with overrides."""
+        params: dict[str, Any] = {"id": id, "revision": revision}
+        if run_settings is not None:
+            params["run_settings"] = run_settings
+        return await rpc("workflow.preflight", params)
 
     @tool("run")
-    async def workflow_run(id: str, revision: int, request_id: str) -> dict[str, Any]:
-        """Run the bound workflow once. Save the request ID before submitting and query it after a lost reply."""
-        return await rpc("workflow.run", {"id": id, "revision": revision, "request_id": request_id})
+    async def workflow_run(id: str, revision: int, request_id: str,
+                           run_settings: dict[str, Any] | None = None, review_token: str | None = None) -> dict[str, Any]:
+        """Start one run. For temporary settings, send the same settings and token from preflight.
+
+        Save the request ID before submitting and query it after a lost reply.
+        """
+        params: dict[str, Any] = {"id": id, "revision": revision, "request_id": request_id}
+        if run_settings is not None:
+            params["run_settings"] = run_settings
+        if review_token is not None:
+            params["review_token"] = review_token
+        return await rpc("workflow.run", params)
 
     @tool("request-get")
     async def workflow_request_get(id: str, request_id: str) -> dict[str, Any]:

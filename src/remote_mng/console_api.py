@@ -706,11 +706,18 @@ def install_console_api(app, manager):
         else:
             value = await perform(method, request, params, lambda: manager.dispatch(method, params))
         public = _admin_public(value)
-        # These maps have user-chosen role names or file paths as keys, and
-        # contain only validated bindings, generations or script digests.
-        for field in ("bindings", "binding_generations", "script_sha256"):
+        # These maps have user-chosen role and step keys. Their values are
+        # validated bindings, paths, generations or script digests.
+        for field in ("bindings", "binding_generations", "script_sha256", "run_settings"):
             if field in value:
                 public[field] = value[field]
+        if action == "run-config":
+            # A path descriptor's value is a path, not a credential value.
+            public.update(fields=value["fields"], missing_paths=value["missing_paths"])
+        if action == "runs":
+            for original, item in zip(value["runs"], public["runs"], strict=True):
+                if "bindings" in original:
+                    item["bindings"] = original["bindings"]
         return web.json_response({"ok": True, "result": public})
 
     async def agent_connections(request):

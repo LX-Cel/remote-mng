@@ -172,6 +172,32 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
             assert (await command("resolve-conflict", rid, "ship", "--expected-request-id", intent["expected_request_id"],
                                   "--conflict-id", conflict["id"], "--decision", "overwrite"))["id"] == rid
             assert (receiver / "two.pkg").read_bytes() == (tmp_path / "two.pkg").read_bytes()
+
+            temporary_receiver = tmp_path / "temporary receiver"
+            drop = temporary_receiver / "drop"
+            drop.mkdir(parents=True)
+            options = {"bindings": {"dest": str(temporary_receiver)}, "paths": {"ship": {"destination_dir": "drop"}}}
+            ref = {"id": bound["id"], "revision": bound["revision"]}
+            flags = ("--revision", str(bound["revision"]), "--binding", f"dest={temporary_receiver}",
+                     "--path", "ship.destination_dir=drop")
+            params = {**ref, "run_settings": options}
+            config = await command("run-config", bound["id"], *flags)
+            assert config == await console("run-config", params)
+            assert config["bindings"]["dest"] == str(temporary_receiver)
+            assert not config["missing_paths"]
+            preview = await command("preflight", bound["id"], *flags)
+            assert preview == (await server.call_tool("workflow_preflight", params)).structured_content
+            temporary = await console("run", {**params, "request_id": "ship-temporary",
+                                              "review_token": preview["review_token"]})
+            recovered = await command("run", bound["id"], *flags, "--request-id", "ship-temporary",
+                                      "--review-token", preview["review_token"])
+            assert recovered["id"] == temporary["id"]
+            finished = await command("status", temporary["id"], "--wait")
+            assert finished["state"] == "succeeded"
+            assert finished["bindings"]["dest"] == str(temporary_receiver)
+            assert finished["definition"]["steps"][0]["destination_dir"] == "drop"
+            assert (drop / "two.pkg").read_bytes() == (receiver / "two.pkg").read_bytes()
+            assert (await command("get", bound["id"])) == bound
     finally:
         try:
             if manager.returncode is None and await client.healthy(client.info()):
@@ -217,7 +243,7 @@ async def test_workflow_mcp_annotations_distinguish_reads_from_mutations(tmp_pat
     tools = {tool.name: tool.annotations for tool in await server.list_tools() if tool.name.startswith("workflow_")}
     assert {name for name, hints in tools.items() if hints.read_only_hint} == {
         "workflow_list", "workflow_get", "workflow_export", "workflow_import_preview", "workflow_preflight",
-        "workflow_request_get", "workflow_runs", "workflow_status",
+        "workflow_request_get", "workflow_runs", "workflow_status", "workflow_run_config",
     }
     assert {name for name, hints in tools.items() if hints.destructive_hint} == {
         "workflow_save", "workflow_bind", "workflow_import", "workflow_run", "workflow_approve",
@@ -239,7 +265,7 @@ async def test_workflow_maintenance_only_allows_library_and_receipt_reads(tmp_pa
             with pytest.raises(RemoteError) as rejected:
                 await manager.dispatch(f"workflow.{action}", params)
             assert rejected.value.code == code
-        for action in ("export", "import-preview", "preflight", "save", "bind", "import", "run", "approve",
+        for action in ("export", "import-preview", "preflight", "run-config", "save", "bind", "import", "run", "approve",
                        "select-file", "resolve-conflict", "retry", "stop"):
             with pytest.raises(RemoteError) as rejected:
                 await manager.dispatch(f"workflow.{action}")

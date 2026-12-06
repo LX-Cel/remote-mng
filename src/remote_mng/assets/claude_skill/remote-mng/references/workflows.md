@@ -26,7 +26,7 @@
 ```
 
 4. 使用 `--json workflow save --file FILE --request-id REQUEST` 保存，修改时附上 `--id FLOW_ID --revision N`。保存会校验定义。每次新编辑使用新的请求编号，同一次保存丢回执时用相同定义和原请求编号重新查询保存结果。若提示修订冲突，先重新读取、核对并合并用户修改。
-5. 用 `--json workflow get FLOW_ID` 回读，向用户报告名称、步骤摘要、工作流编号及还需提供的位置。用户可以从控制台「工作流」按名称选中并继续修改。用户只要求制作或保存时，到此完成；收到执行指令后才绑定本次所需的位置并启动。
+5. 用 `--json workflow get FLOW_ID` 回读，向用户报告名称、步骤摘要、工作流编号及还需提供的位置。用户可以从控制台「工作流」按名称选中并继续修改。收到执行指令后再核对本次位置和启动。
 
 ## 在多个环境之间传递文件
 
@@ -49,7 +49,9 @@
 
 - 用户要查看或接手既有运行时，先 `workflow status RUN_ID`。只有流程名时用 `workflow runs --id FLOW_ID` 找到原运行。
 - 导入同事的文件时，先 `workflow import FILE` 读取步骤、脚本全文和缺失依赖。核对与需求一致后用 `workflow import FILE --apply --sha256 DIGEST --request-id REQUEST`。新副本的设备和目录均从接收方本机选取。
-- 用 `workflow bind FLOW_ID --revision N --binding project=/absolute/path --binding device=ALIAS` 绑定实际声明的角色，并核对返回的新修订号。设备别名对应的身份有变动时，先用 `target environment ALIAS` 核对目标，再用 `--expected-generation device=GENERATION` 明确绑定该设备。需要本地脚本或构建工具时核对绑定项目能提供这些依赖。
+- 用户明确要求保存默认位置时，用 `workflow bind FLOW_ID --revision N --binding project=/absolute/path --binding device=ALIAS` 绑定已声明的角色，并核对新修订号。设备别名对应的身份有变动时，先用 `target environment ALIAS` 核对目标，再用 `--expected-generation device=GENERATION` 绑定。需要本地脚本或构建工具时核对项目依赖。
+- 用户说「这次部署到另一台设备」「这次换个接收目录」时，用 `workflow run-config FLOW_ID --revision N --binding ROLE=ALIAS` 读取本次配置。用 `--path STEP.FIELD=PATH` 提供指定路径。用定义的角色和步骤编号，按结果的 `missing_roles` 和 `missing_paths` 集中取得尚缺的信息。收到已经明确的设备和路径就直接填入。命令或脚本使用传输步骤的输出时，收到的文件路径会随这次传输结果更新。
+- 临时运行时，`workflow preflight` 和 `workflow run` 带相同的 `--binding`、`--path`，启动时加 `--review-token`（从预检结果读取）及本次唯一 `--request-id`。这些参数只作用于该次运行。用户只说运行已有工作流时，先使用默认配置。
 - 先用 `workflow preflight FLOW_ID --revision N` 核对实际执行位置、传输两端及路径。在执行授权范围内，用 `workflow run FLOW_ID --revision N --request-id REQUEST` 开始一次运行。保存请求编号，丢回执后使用 `workflow request-get FLOW_ID --request-id REQUEST`，后续用 `workflow status RUN_ID --wait` 查询。不得因超时另起一次部署。
 - 生成多个文件时，读取等待步骤的 `candidates`。按用户指定的文件选择；无法判定时让用户选择。使用 `workflow select-file RUN_ID STEP_ID --path PATH --expected-request-id STEP_REQUEST_ID`，编号取自原步骤的 `resource.request_id`。选择丢回执时读取原运行。传输收据或执行结果未知时按原资源编号核对。
 - 等待人工确认时，报告步骤名和输出。取得对应确认后才使用 `workflow approve RUN_ID STEP_ID`。已派发操作的结果未知时，根据步骤中的原操作、会话、作业编号查证，避免重放。

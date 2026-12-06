@@ -45,13 +45,24 @@ def commands(groups, sub):
     load.add_argument("--apply", action="store_true")
     load.add_argument("--sha256", help="SHA-256 of the file you previewed")
     load.add_argument("--request-id", help="Stable import request, required with --apply")
-    run = sub(actions, "run", "Start the exact reviewed revision using its saved local bindings")
+    run = sub(actions, "run", "Start the reviewed workflow using default or one-run settings")
     run.add_argument("id")
     run.add_argument("--revision", required=True, type=int)
     run.add_argument("--request-id", required=True)
-    preview = sub(actions, "preflight", "Check a bound revision and show execution locations before starting")
+    run.add_argument("--review-token", help="Review token from preflight, required with one-run settings")
+    preview = sub(actions, "preflight", "Check execution locations and paths before starting")
     preview.add_argument("id")
     preview.add_argument("--revision", required=True, type=int)
+    config = sub(actions, "run-config", "Show the devices and path fields for a proposed run")
+    config.add_argument("id")
+    config.add_argument("--revision", required=True, type=int)
+    for command in (run, preview, config):
+        command.add_argument("--binding", action="append", default=[], metavar="ROLE=VALUE",
+                             help="Use a different device or workspace for this run only")
+        command.add_argument("--expected-generation", action="append", default=[], metavar="ROLE=GENERATION",
+                             help="Pin the reviewed device identity for this run")
+        command.add_argument("--path", action="append", default=[], metavar="STEP.FIELD=PATH",
+                             help="Use a different step path for this run only")
     find = sub(actions, "request-get", "Find the original run after a lost submit response")
     find.add_argument("id")
     find.add_argument("--request-id", required=True)
@@ -95,6 +106,21 @@ def _role_values(items):
     return result
 
 
+def _run_settings(args):
+    bindings = _role_values(args.binding)
+    paths = {}
+    for item in args.path:
+        key, separator, value = item.partition("=")
+        step, dot, field = key.rpartition(".")
+        if not separator or not dot or not step or not field or not value or field in paths.get(step, {}):
+            raise RemoteError("invalid_arguments", "请使用「步骤.字段=路径」，每个路径字段只填一次。")
+        paths.setdefault(step, {})[field] = value
+    generations = _role_values(args.expected_generation)
+    return {key: value for key, value in (
+        ("bindings", bindings), ("paths", paths), ("expected_target_generations", generations),
+    ) if value}
+
+
 def _file(path, limit):
     with Path(path).expanduser().open("rb") as stream:
         raw = stream.read(limit + 1)
@@ -134,6 +160,12 @@ async def dispatch(client, args):
         params["bindings"] = _role_values(args.binding)
         if args.expected_generation:
             params["expected_target_generations"] = _role_values(args.expected_generation)
+    elif action in {"run-config", "preflight", "run"}:
+        settings = _run_settings(args)
+        if settings:
+            params["run_settings"] = settings
+        if action == "run" and args.review_token is not None:
+            params["review_token"] = args.review_token
     elif action == "export":
         result = await client.call("workflow.export", {**params, "scripts": args.script,
                                                        "workspace_role": args.workspace_role})

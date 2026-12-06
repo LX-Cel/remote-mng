@@ -19,6 +19,7 @@ from .workflow_diagnostics import observe_pending_receipts, step_diagnostic
 from .workflow_execution import StepExecutor, directory_identity, invalid, project_path
 from .workflow_files import local_environment_path
 from .workflow_package import bound_workspace, read_project_script, script_workspace
+from .workflow_run_config import path_fields, settings_snapshot
 
 
 _RUN_HISTORY_DETAILS = """
@@ -41,6 +42,11 @@ THEN (SELECT json_object('step_id',json_extract(s.value,'$.id'),'step_number',CA
 
 def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
+
+
+def _review_token(workflow_id, revision, context):
+    inputs = [workflow_id, revision, context["definition"], context["bindings"], context["devices"], context["workspaces"]]
+    return hashlib.sha256(_json(inputs).encode("utf-8")).hexdigest()
 
 
 def _missing():
@@ -243,12 +249,16 @@ class WorkflowRunner:
             if directory_identity(context["bindings"][role]) != identity:
                 raise invalid("原项目目录已被替换，请核对原运行的绑定。")
 
-    def request_get(self, workflow_id, request_id):
+    def request_get(self, workflow_id, request_id, *, revision=None, settings_intent=None):
         row = self.db.execute(
-            "SELECT id FROM workflow_runs WHERE workflow_id=? AND request_id=?", (workflow_id, request_id)
+            """SELECT id,revision,json_extract(context,'$.settings_intent')
+               FROM workflow_runs WHERE workflow_id=? AND request_id=?""",
+            (workflow_id, request_id),
         ).fetchone()
         if not row:
             raise _missing()
+        if revision is not None and (row[1] != revision or row[2] != settings_intent):
+            raise RemoteError("request_conflict", "这个请求编号已用于其他运行配置或工作流版本。")
         return self.get(row[0])
 
     def list(self, workflow_id=None, limit=100, offset=0):
@@ -260,14 +270,15 @@ class WorkflowRunner:
         total = self.db.execute("SELECT count(*) FROM workflow_runs" + where, args).fetchone()[0]
         # Only the selected page is expanded. Full command output and raw histories
         # stay in the run record until callers open the individual run.
-        query = ("SELECT " + ",".join(fields) + "," + _RUN_HISTORY_DETAILS
+        query = ("SELECT " + ",".join(fields) + ",json_extract(r.record,'$.bindings')," + _RUN_HISTORY_DETAILS
                  + " FROM workflow_runs r" + where + " ORDER BY created_at DESC,id LIMIT ? OFFSET ?")
         rows = self.db.execute(query,
             (*args, limit, offset),
         )
         items = []
-        for *columns, workflow_deleted, raw_issue, raw_conflict in rows:
-            item = dict(zip(fields, columns, strict=True), workflow_deleted=bool(workflow_deleted))
+        for *columns, raw_bindings, workflow_deleted, raw_issue, raw_conflict in rows:
+            item = dict(zip(fields, columns, strict=True), workflow_deleted=bool(workflow_deleted),
+                        bindings=json.loads(raw_bindings) if raw_bindings else {})
             if raw_conflict:
                 item["conflict"] = json.loads(raw_conflict)
             if raw_issue:
@@ -286,6 +297,32 @@ class WorkflowRunner:
             "limit": limit,
             "offset": offset,
         }
+
+    def remembered_paths(self, workflow_id, revision, devices):
+        if not devices:
+            return {}
+        rows = self.db.execute(
+            """SELECT json_extract(context,'$.definition.steps'), json_extract(context,'$.devices'),
+                      (SELECT json_group_array(json_extract(value,'$.id'))
+                       FROM json_each(record,'$.steps') WHERE json_extract(value,'$.state')='succeeded')
+               FROM workflow_runs WHERE workflow_id=? AND revision=? AND state='succeeded'""",
+            (workflow_id, revision),
+        )
+        values = {}
+        for raw_steps, raw_devices, raw_completed in rows:
+            previous = json.loads(raw_devices)
+            roles = {role for role, identity in devices.items() if previous.get(role) == identity}
+            if not roles:
+                continue
+            completed = set(json.loads(raw_completed))
+            for field in path_fields({"steps": json.loads(raw_steps)}):
+                if field["role"] not in roles or field["step_id"] not in completed:
+                    continue
+                key = field["step_id"], field["field"]
+                value = field["value"]
+                if values.setdefault(key, value) != value:
+                    values[key] = None  # Ask for a path when past runs used different values.
+        return values
 
     def activity_summaries(self, run_ids):
         rows = self.db.execute(
@@ -470,11 +507,15 @@ class WorkflowRunner:
                 row["source_location"] = bindings.get(spec.get("from_role") or spec.get("workspace"))
                 row["overwrite"] = spec.get("overwrite", False)
             steps.append(row)
-        return {"id": record["id"], "revision": record["revision"], "steps": steps}
+        return {
+            "id": record["id"], "revision": record["revision"], "steps": steps,
+            "run_settings": settings_snapshot(definition, bindings, context["devices"]),
+            "review_token": _review_token(record["id"], record["revision"], context),
+        }
 
     async def start(
         self, workflow_id, definition, bindings, attachments, request_id, revision, target_generations=None,
-        *, require_library_revision=False,
+        *, require_library_revision=False, review_token=None, settings_intent=None,
     ):
         if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 160:
             raise RemoteError("invalid_request_id", "请在启动前提供稳定的请求编号。")
@@ -483,19 +524,26 @@ class WorkflowRunner:
         attachment_hashes = {
             p: hashlib.sha256(text.encode("utf-8")).hexdigest() for p, text in attachments.items()
         }
-        intent = hashlib.sha256(
-            _json([definition, bindings, attachment_hashes, revision, target_generations]).encode()
-        ).hexdigest()
+        intent_inputs = [definition, bindings, attachment_hashes, revision, target_generations]
+        if settings_intent is not None:
+            intent_inputs.append(settings_intent)
+        intent = hashlib.sha256(_json(intent_inputs).encode()).hexdigest()
         async with self.start_lock:
             row = self.db.execute(
-                "SELECT intent,record FROM workflow_runs WHERE workflow_id=? AND request_id=?",
+                """SELECT intent,record,revision,json_extract(context,'$.settings_intent')
+                   FROM workflow_runs WHERE workflow_id=? AND request_id=?""",
                 (workflow_id, request_id),
             ).fetchone()
             if row:
-                if row[0] != intent:
+                same_settings_request = settings_intent is not None and row[2:] == (revision, settings_intent)
+                if not same_settings_request and row[0] != intent:
                     raise RemoteError("request_conflict", "这个请求编号已用于其他工作流参数或版本。")
                 return json.loads(row[1])
             context = self._context(definition, bindings, target_generations)
+            if review_token is not None and review_token != _review_token(workflow_id, revision, context):
+                raise RemoteError("workflow_review_changed", "运行配置已变更，请重新核对本次运行。")
+            if settings_intent is not None:
+                context["settings_intent"] = settings_intent
             run_id = uuid.uuid4().hex
             directory = self.root / run_id
             directory.mkdir(parents=True, mode=0o700)
@@ -527,6 +575,7 @@ class WorkflowRunner:
                     "updated_at": now,
                     "bindings": dict(bindings),
                     "target_bindings": context["devices"],
+                    "run_settings": settings_snapshot(definition, context["bindings"], context["devices"]),
                     "script_sha256": context["scripts"],
                     "steps": steps,
                 }

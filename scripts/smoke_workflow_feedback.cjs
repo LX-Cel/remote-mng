@@ -313,17 +313,24 @@ async function main() {
   await diagnostic.waitFor();
   await sameWorkArea(build.id);
 
-  stage = "第一步工作目录填错，运行前直接回到具体输入框修正";
+  stage = "第一步工作目录填错，在本次运行里直接修正";
   const typo = await save("目录检查", [{key:"p", kind:"workspace", label:"开发项目"}], [
     step("here", "local", "p", [], {action:"echo here", cwd:"misspelled-dir"}),
   ], {p:project});
   await openFlow(typo.id);
   await button("核对并运行").click();
-  await panel.locator('[data-wf-edit-step="here"]').click();
-  const badCwd = panel.locator('[data-wf-field="cwd"][aria-invalid="true"]');
+  await button("调整本次配置").click();
+  const pathDialog = page.getByRole("dialog");
+  const badCwd = pathDialog.getByRole("textbox", {name:"工作目录", exact:true});
   await badCwd.waitFor();
   assert.equal(await badCwd.inputValue(), "misspelled-dir");
   assert(await badCwd.evaluate(node=>node===document.activeElement));
+  assert.equal((await call("runs",{id:typo.id})).total,0);
+  await badCwd.fill(".");
+  await pathDialog.getByRole("button", {name:"使用此路径"}).click();
+  await button("核对并运行").click();
+  await button("确认并运行").waitFor();
+  assert.equal((await call("get",{id:typo.id})).definition.steps[0].cwd,"misspelled-dir");
   assert.equal((await call("runs",{id:typo.id})).total,0);
 
   stage = "从已完成的工作流打开原终端，保留原始屏幕并铺满查看区域";
@@ -445,18 +452,20 @@ async function main() {
   }
   const beforeSingle = await counts();
   await button("保存工作流").click();
-  await button("核对并运行").click();
+  await button("选择目标设备").waitFor();
   const single = (await call("list")).workflows.find(item => item.name === "单步启动验证");
   const {definition} = await call("get", {id:single.id});
   assert.deepEqual(definition.steps.map(s => [s.kind,s.action]), [["remote","load-ctp"]]);
-  await panel.getByRole("group",{name:"目标设备"}).locator('input[value="receiver"]').click();
-  await button("核对本次运行").click();
+  await button("选择目标设备").click();
+  await page.getByRole("dialog").getByRole("button",{name:/receiver/}).click();
+  await button("核对并运行").click();
   await button("确认并运行").waitFor();
   assert.deepEqual(await counts(), beforeSingle, "Creating, binding and previewing a command must not dispatch it");
   await button("确认并运行").click();
   await runStatus("已完成").waitFor();
   const singleRun = await latest(single.id);
   assert.equal(singleRun.state,"succeeded");
+  assert.deepEqual((await call("get", {id:single.id})).bindings, {});
   assert.deepEqual(await counts(), [...beforeSingle, ["receiver","load-ctp"]]);
   assert.deepEqual(errors, []);
   console.log("Workflow terminal geometry: " + JSON.stringify({nativeCanvas, redraw}));

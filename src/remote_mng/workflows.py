@@ -4,8 +4,11 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from enum import Enum
+import hashlib
+import json
 
 from .errors import RemoteError
+from .workflow_run_config import edited_definition, normalize_settings
 
 
 class WorkflowAccess(Enum):
@@ -35,8 +38,9 @@ WORKFLOW_ACTIONS = {
     "export": WorkflowAction(("id", "revision"), ("scripts", "workspace_role"), WorkflowAccess.READ),
     "import-preview": WorkflowAction(("content_b64",), access=WorkflowAccess.READ),
     "import": WorkflowAction(("content_b64", "sha256", "request_id")),
-    "run": WorkflowAction(("id", "revision", "request_id")),
-    "preflight": WorkflowAction(("id", "revision"), access=WorkflowAccess.READ),
+    "run": WorkflowAction(("id", "revision", "request_id"), ("run_settings", "review_token")),
+    "preflight": WorkflowAction(("id", "revision"), ("run_settings",), WorkflowAccess.READ),
+    "run-config": WorkflowAction(("id", "revision"), ("run_settings",), WorkflowAccess.READ),
     "request-get": WorkflowAction(("id", "request_id"), access=WorkflowAccess.READ_DURING_UPDATE),
     "runs": WorkflowAction(optional=("id", "limit", "offset"), access=WorkflowAccess.READ_DURING_UPDATE),
     "status": WorkflowAction(("run_id",), access=WorkflowAccess.READ_DURING_UPDATE),
@@ -109,8 +113,13 @@ class Workflows:
             return await self.runner.stop(params["run_id"])
         if action == "run":
             return await self._run(**params)
-        if action == "preflight":
+        if action in {"preflight", "run-config"}:
             record = await self._reviewed(params["id"], params["revision"])
+            settings = normalize_settings(params.get("run_settings"))
+            record, config = self._run_config(record, settings)
+            if action == "run-config":
+                return config
+            self._check_run_config(config)
             return self.runner.preflight(record)
         if action == "bind":
             return await self._bind(**params)
@@ -154,18 +163,58 @@ class Workflows:
             raise RemoteError("workflow_conflict", "工作流或设备绑定已变更，请重新查看后再运行。")
         return record
 
-    async def _run(self, id, revision, request_id):
+    def _run_config(self, record, settings):
+        old_bindings = record["bindings"]
+        chosen = settings.get("bindings", {})
+        generations = dict(record["binding_generations"])
+        expected = settings.get("expected_target_generations", {})
+        device_roles = {role["key"] for role in record["definition"]["roles"] if role["kind"] == "device"}
+        if expected.keys() - device_roles:
+            raise RemoteError("invalid_params", "设备身份必须与选定的设备角色对应。")
+        changed = {}
+        for role in sorted(device_roles):
+            alias = chosen.get(role, old_bindings.get(role))
+            if alias is not None and alias != old_bindings.get(role):
+                identity = self.manager.target_check_binding(alias, reconcile=False)
+                changed[role] = identity
+                generations[role] = identity["target_generation"]
+            if role in expected and expected[role] != generations.get(role):
+                raise RemoteError("target_binding_changed", "选定设备的身份已变化，请重新核对本次运行。",
+                                  {"role": role, "target": alias})
+        remembered = self.runner.remembered_paths(record["id"], record["revision"], changed)
+        definition, config = edited_definition(record, settings, remembered)
+        return {**record, "definition": definition, "bindings": config["bindings"],
+                "binding_generations": generations}, config
+
+    @staticmethod
+    def _check_run_config(config):
+        if config["missing_roles"]:
+            raise RemoteError("workflow_binding_required", "请选择本次运行的设备和项目目录。",
+                              {"missing_roles": config["missing_roles"]})
+        if config["missing_paths"]:
+            raise RemoteError("workflow_run_paths_required", "请选择本次运行需要使用的路径。",
+                              {"missing_paths": config["missing_paths"]})
+
+    async def _run(self, id, revision, request_id, run_settings=None, review_token=None):
+        settings = normalize_settings(run_settings)
+        intent = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest() if settings else None
         try:
-            prior = self.runner.request_get(id, request_id)
+            return self.runner.request_get(id, request_id, revision=revision, settings_intent=intent)
         except RemoteError as exc:
             if exc.code != "workflow_run_not_found":
                 raise
-        else:
-            if prior["revision"] != revision:
-                raise RemoteError("request_conflict", "这个请求编号已用于另一版工作流。")
-            return prior
+        if settings and not review_token:
+            raise RemoteError("workflow_review_required", "请先核对本次运行的设备和路径。")
+        if review_token is not None and (
+            not isinstance(review_token, str) or len(review_token) != 64
+            or any(c not in "0123456789abcdef" for c in review_token)
+        ):
+            raise RemoteError("invalid_params", "请提供预检返回的核对标识。")
         record = await self._reviewed(id, revision)
         attachments = await asyncio.to_thread(self.library.attachments, id, revision)
+        record, config = self._run_config(record, settings)
+        self._check_run_config(config)
         return await self.runner.start(id, record["definition"], record["bindings"], attachments,
                                        request_id, revision, target_generations=record["binding_generations"],
-                                       require_library_revision=True)
+                                       require_library_revision=True, review_token=review_token,
+                                       settings_intent=intent)

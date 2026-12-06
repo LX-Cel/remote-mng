@@ -11,6 +11,12 @@
 
 保存后可以继续编辑或分享。点「核对并运行」，首次按提示选择设备和项目目录。确认运行后，同一张步骤清单会更新状态。点某一步查看输出，或在该步打开原日志。「运行记录」可以找回当前工作流的运行编号。跨流程查找时，点「全部运行记录」进入筛选为「工作流」的执行记录。
 
+### 临时更换设备和目录
+
+在「本次运行配置」选择设备或目录。换设备后，如果这版工作流在同一设备上成功用过一个确定的目录，就自动带入。若没有合适的记录，页面会提示填写尚待确认的路径。执行记录保留该次使用的位置和实际文件路径。下一次打开运行配置仍使用已保存的默认位置。需要复用某条记录时，点「用这次配置运行」，核对后再启动。
+
+跨环境工作流可以临时修改步骤的工作目录、产物路径、直接指定的源文件和接收目录。部署命令引用传输步骤的输出时，会收到这次传输实际生成的文件路径。脚本中写死的目录需在项目脚本中改为参数。
+
 项目目录在**运行管理器的机器**上。使用 WSL 的管理器时填写 Linux 路径，使用 Windows 管理器时填写 Windows 路径。只用设备的流程只需选设备，只用项目的流程只需选目录。运行记录里可以查看卡在哪一步、步骤输出以及原操作的编号。
 
 运行目录、生成文件和收件目录都属于各自选中的环境。设备上可以填 `/opt`，即使在 Windows 浏览器中编辑也一样。本机项目可填项目相对路径，或管理器系统能访问的绝对路径。每一步可以有自己的运行目录。同一步中的多行普通命令共享 Shell，某行失败就停止。需要跨行条件语句或自定管道退出规则时可选项目脚本。旧定义沿用原有执行方式。
@@ -75,6 +81,16 @@ rmg --json workflow run FLOW_ID --revision 2 --request-id release-check-1
 rmg --json workflow request-get FLOW_ID --request-id release-check-1
 rmg --json workflow status RUN_ID --wait
 ```
+
+例如，接收角色为 `test`、传包步骤为 `ship` 的工作流，临时改发 `lab-release` 可以这样核对。
+
+```sh
+rmg --json workflow run-config FLOW_ID --revision 2 --binding test=lab-release
+rmg --json workflow preflight FLOW_ID --revision 2 --binding test=lab-release --path ship.destination_dir=/srv/releases/incoming
+rmg --json workflow run FLOW_ID --revision 2 --binding test=lab-release --path ship.destination_dir=/srv/releases/incoming --review-token REVIEW_TOKEN --request-id release-once-1
+```
+
+`REVIEW_TOKEN` 取自上一条预检。启动用同一组临时参数，目录和设备与已核对的计划一致后才派发。使用 `workflow bind` 另行修改默认位置时会生成新修订。
 
 遇到编译或解压错误时，在控制台点击失败步骤的「查看原日志」，或用同一条 `diagnostic.logs` 引用在 CLI 查看。例如，以下命令读取该操作的第一段错误输出，下一页使用返回的 `next_offset`。
 
