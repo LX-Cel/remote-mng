@@ -24,6 +24,7 @@ from .console_http import (
     public_console_result,
     public_target_report,
     read_bounded_body,
+    read_console_object,
     resolve_value,
 )
 from .errors import RemoteError
@@ -33,13 +34,13 @@ from .runtime import command_prefix
 from .testing_console import install_testing_console
 
 
-def install_dashboard(app, manager, ui_token, status_provider):
+def install_dashboard(app, manager, ui_token, status_provider, *, web_console=None):
     """Install a bounded UI API. The token must differ from the daemon's RPC token.
 
     status_provider may be synchronous or asynchronous. It returns server status;
     only display fields are forwarded. No overview call probes a remote target.
     """
-    if not isinstance(ui_token, str) or len(ui_token) < 32:
+    if web_console is None and (not isinstance(ui_token, str) or len(ui_token) < 32):
         raise ValueError("A dedicated random dashboard token of at least 32 characters is required")
 
     @web.middleware
@@ -47,18 +48,30 @@ def install_dashboard(app, manager, ui_token, status_provider):
         if request.path != "/ui" and not request.path.startswith("/ui/"):
             return await handler(request)
         try:
-            address = request.transport.get_extra_info("sockname") if request.transport else None
-            host = f"127.0.0.1:{address[1]}" if address else None
-            origin = f"http://{host}"
-            supplied_origin = request.headers.get("Origin")
-            if (not host or request.headers.get("Host") != host
-                    or (supplied_origin is not None and supplied_origin != origin)
-                    or (request.method not in ("GET", "HEAD") and supplied_origin != origin)):
-                raise web.HTTPForbidden(text="Local same-origin access is required")
-            if request.path.startswith("/ui/api/"):
-                supplied = request.headers.get("Authorization", "")
-                if not hmac.compare_digest(supplied.encode("utf-8"), ("Bearer " + ui_token).encode("utf-8")):
+            if web_console is None:
+                address = request.transport.get_extra_info("sockname") if request.transport else None
+                host = f"127.0.0.1:{address[1]}" if address else None
+                origin = f"http://{host}"
+                supplied_origin = request.headers.get("Origin")
+                if (not host or request.headers.get("Host") != host
+                        or (supplied_origin is not None and supplied_origin != origin)
+                        or (request.method not in ("GET", "HEAD") and supplied_origin != origin)):
+                    raise web.HTTPForbidden(text="Local same-origin access is required")
+            else:
+                web_console.require_origin(request)
+            launch = web_console is not None and request.path == "/ui/api/launch" and request.method == "POST"
+            if request.path.startswith("/ui/api/") and not launch:
+                if web_console is None:
+                    supplied = request.headers.get("Authorization", "")
+                    authenticated = hmac.compare_digest(supplied.encode("utf-8"), ("Bearer " + ui_token).encode("utf-8"))
+                else:
+                    authenticated = web_console.authorized(request)
+                if not authenticated:
                     raise web.HTTPUnauthorized(text="Open the dashboard using rmg ui")
+            if web_console is not None and (
+                request.path == "/ui/api/update" or request.path.startswith("/ui/api/update/")
+            ):
+                raise web.HTTPForbidden(text="请在 Web IDE 的终端里运行 rmg update 更新管理器。")
             counted = request.path.startswith("/ui/api/") and not (
                 request.path == "/ui/api/update" or request.path.startswith("/ui/api/update/"))
             # A browser can keep an idle, bounded session observation pending.
@@ -110,6 +123,10 @@ def install_dashboard(app, manager, ui_token, status_provider):
         content = files("remote_mng").joinpath("assets", "dashboard", name).read_bytes()
         headers = {}
         if name == "index.html":
+            if web_console is not None:
+                content = content.replace(
+                    b"<head>", b'<head>\n    <meta name="rmg-console-scope" content="web_ide_console">', 1,
+                )
             # xterm's isolated render surface generates geometry styles at runtime.
             nonce = secrets.token_urlsafe(24)
             content = content.replace(b"__RMG_STYLE_NONCE__", nonce.encode("ascii"))
@@ -375,6 +392,13 @@ def install_dashboard(app, manager, ui_token, status_provider):
                 record = {**record, "data": text, "next_offset": record["next_offset"] - len(tail)}
         return public_console_result(record)
 
+    if web_console is not None:
+        async def launch_console(request):
+            body = await read_console_object(request, {"launch"}, limit=512)
+            web_console.require_origin(request)
+            return console_result({"token": web_console.redeem(body.get("launch"))})
+
+        app.router.add_post("/ui/api/launch", launch_console)
     app.router.add_get("/ui/", static)
     app.router.add_get("/ui/{asset}", static)
     app.router.add_get("/ui/api/workflows/authoring", workflow_authoring)

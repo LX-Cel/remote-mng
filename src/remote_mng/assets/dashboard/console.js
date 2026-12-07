@@ -4185,6 +4185,8 @@
   }, 5000);
   if (dashboard.hasToken()) refreshAdmin();
   if (window.location) {
-    navigateLocation({historyMode: "replace", focusHeading: false});
+    const openCurrentView = () => navigateLocation({historyMode: "replace", focusHeading: false});
+    openCurrentView();
+    document.addEventListener("rmg:console-unlocked", openCurrentView);
   }
 })();

@@ -37,6 +37,7 @@ async def run(home=None):
         raise RemoteError("daemon_already_running", "A manager already owns this home directory") from exc
     manager = None
     runner = None
+    web_console = None
     token = secrets.token_urlsafe(48)
     ui_token = secrets.token_urlsafe(48)
     stop = asyncio.Event()
@@ -87,6 +88,15 @@ async def run(home=None):
                 elif method == "server.ui":
                     result = {"url": f"http://127.0.0.1:{port}/ui/#token={ui_token}",
                               "scope": "personal_local_console", "advice": "The URL contains a local access key; do not share it."}
+                elif method in {"server.ui.web.prepare", "server.ui.web.open"}:
+                    if manager.maintenance:
+                        raise RemoteError("update_in_progress", "管理器正在更新，请稍后重新打开控制台。")
+                    if method == "server.ui.web.prepare" and (params is None or params == {}):
+                        result = await web_console.prepare()
+                    elif method == "server.ui.web.open" and isinstance(params, dict) and set(params) == {"port", "origin"}:
+                        result = web_console.open(params["port"], params["origin"])
+                    else:
+                        raise RemoteError("invalid_params", "Web IDE 控制台参数无效。")
                 elif method == "server.stop":
                     if manager.update_shutdown:
                         return web.json_response({"ok": True, "result": manager.update_shutdown.snapshot()})
@@ -134,7 +144,9 @@ async def run(home=None):
         app = web.Application(client_max_size=2 * 1024 * 1024)
         app.router.add_post("/rpc", rpc)
         from .dashboard import install_dashboard
+        from .web_console import WebConsole
         install_dashboard(app, manager, ui_token, overview_status)
+        web_console = WebConsole(manager, overview_status)
         runner = web.AppRunner(app, access_log=None, shutdown_timeout=5)
         await runner.setup()
         site = web.TCPSite(runner, "127.0.0.1", 0)
@@ -153,6 +165,8 @@ async def run(home=None):
     finally:
         if runner:
             await runner.cleanup()
+        if web_console:
+            await web_console.close()
         if manager:
             await manager.close()
         try:

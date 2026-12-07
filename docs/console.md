@@ -20,6 +20,14 @@
 
 「执行记录 → 交互测试」与 CLI、Skill、MCP 共用测试目录、队列和结果证据。下述测试能力以随包模拟器验证，真实 CTP 规则需现场核实。
 
+### 在 Web IDE 打开
+
+在提供独立私有 HTTPS 转发的 code-server 交互终端运行 `rmg ui`。按提示打开「端口 / Ports」面板，找到或添加当前控制台端口，将该行设为私有并复制转发地址。粘贴地址后，点击工具生成的链接，在新标签页打开控制台。
+
+在浏览器版 GitHub Codespaces 中运行 `rmg ui --web-ide`。自定义 Web IDE 可以在工作区设置 `RMG_WEB_IDE_PROXY_URI`，例如 `https://console-{{port}}.ide.example.com/`。该模板应指向受登录保护的私有端口转发。code-server 也可使用 `VSCODE_PROXY_URI`。使用同域 `/proxy/端口/` 的部署需要先配置独立的私有 HTTPS 转发域名。[code-server 转发设置](https://coder.com/docs/code-server/guide#using-your-own-proxy) · [Codespaces 端口转发](https://docs.github.com/en/codespaces/developing-in-a-codespace/forwarding-ports-in-your-codespace?tool=webui)
+
+打开链接两分钟内有效，使用一次后失效。成功打开后，可以在同一标签页刷新。Web IDE 版控制台与普通入口共享同一个管理器和状态目录。需要更新时，在工作区终端运行 `rmg update`。
+
 ## 交互测试
 
 通过 CLI 配置测试设备、交互模板、共享资源和测试定义。保存前需要核对配置差异，未验证的定义不可自动运行。模拟器规则只允许本机目标。[配置与验证状态](interactive-tests.md#配置与验证状态)

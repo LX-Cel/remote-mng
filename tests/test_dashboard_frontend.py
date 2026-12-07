@@ -371,6 +371,105 @@ function response(path) {return path.endsWith('/overview?scope=workspace')?{serv
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
 
+WEB_IDE_HARNESS = r"""
+const tokenKey = 'remote-mng.web-ide-token';
+const openingKey = 'short-lived-opening-key';
+const consoleToken = 'web-ide-browser-bearer';
+const launchPath = '/ui/api/launch';
+const overviewPath = '/ui/api/overview?scope=workspace';
+document.querySelector = selector => selector === 'meta[name="rmg-console-scope"]' ? {content:'web_ide_console'}
+  : selector === '.installation-details' ? document.getElementById('installation-details') : null;
+const events = [];
+document.dispatchEvent = event => { events.push(event.type); docEvents[event.type]?.(event); };
+context.CustomEvent = class { constructor(type, options) { this.type = type; this.detail = options?.detail; } };
+context.window = {};
+Object.assign(location, {
+  protocol: 'https:', hash: '#launch=' + openingKey, search: '?view=sessions',
+  href: 'https://private-forward.example/ui/?view=sessions#launch=' + openingKey,
+});
+function overviewResult() {
+  return {ok:true, status:200, json:async () => ({ok:true,result:{server:{version:'test'},targets:[],tasks:[],sessions:[],operations:[]}})};
+}
+"""
+
+
+def test_web_ide_launch_scrubs_fragment_before_exchange_and_reloads_with_tab_bearer():
+    run_node((WEB_IDE_HARNESS + r"""
+let exchange;
+stored.set(tokenKey, 'previous-session');
+context.fetch = async (path, options) => {
+  requests.push({path, options});
+  if (path === launchPath) {
+    assert.deepEqual(replacements, ['/ui/?view=sessions']);
+    assert.deepEqual(JSON.parse(options.body), {launch:openingKey});
+    assert.equal(options.method, 'POST');
+    assert.equal(options.credentials, 'same-origin');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.Authorization, undefined);
+    assert.equal(stored.has(tokenKey), false);
+    return new Promise(resolve => { exchange = resolve; });
+  }
+  assert.equal(path, overviewPath);
+  assert.equal(options.credentials, 'same-origin');
+  assert.equal(options.headers.Authorization, 'Bearer ' + consoleToken);
+  return overviewResult();
+};
+(async () => {
+  run(SCRIPT_PATH);
+  enterPage('settings');
+  await context.window.rmgDashboard.refreshOverview();
+  assert.deepEqual(requests.map(item => item.path), [launchPath]);
+  assert.equal(context.window.rmgDashboard.hasToken(), false);
+  assert.match(document.getElementById('connection-state').textContent, /正在验证/);
+  exchange({ok:true, status:200, json:async () => ({ok:true,result:{token:consoleToken}})});
+  await flush();
+  assert.deepEqual(requests.map(item => item.path), [launchPath, overviewPath]);
+  assert.equal(context.window.rmgDashboard.hasToken(), true);
+  assert.deepEqual(events, ['rmg:console-unlocked', 'rmg:overview']);
+  assert.equal(stored.get(tokenKey), consoleToken);
+  assert.equal(stored.has('remote-mng.ui-token'), false);
+  assert.equal(document.getElementById('check-update').hidden, true);
+  assert.equal(document.getElementById('installation-details').hidden, true);
+  assert.match(document.getElementById('update-summary').textContent, /rmg update/);
+  await document.getElementById('check-update').handlers.click();
+  assert.equal(requests.length, 2);
+
+  location.hash = '';
+  run(SCRIPT_PATH);
+  await flush();
+  assert.deepEqual(requests.map(item => item.path), [launchPath, overviewPath, overviewPath]);
+  assert.equal(context.window.rmgDashboard.hasToken(), true);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""").replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
+
+
+@pytest.mark.parametrize("outcome", ["expired", "proxy_redirect", "insecure"])
+def test_web_ide_launch_failure_displays_actionable_guidance_without_using_old_bearer(outcome):
+    run_node((WEB_IDE_HARNESS + r"""
+const outcome = OUTCOME;
+stored.set(tokenKey, 'previous-session');
+if (outcome === 'insecure') location.protocol = 'http:';
+context.fetch = async (path, options) => {
+  requests.push({path, options});
+  if (outcome === 'expired') return {ok:false, status:401};
+  throw new Error('Forward rejected ' + openingKey);
+};
+(async () => {
+  run(SCRIPT_PATH);
+  await flush();
+  assert.deepEqual(replacements, ['/ui/?view=sessions']);
+  assert.deepEqual(requests.map(item => item.path), outcome === 'insecure' ? [] : [launchPath]);
+  assert.equal(context.window.rmgDashboard.hasToken(), false);
+  assert.equal(stored.has(tokenKey), false);
+  assert.equal(document.getElementById('connection-state').textContent, '控制台已锁定');
+  const advice = document.getElementById('notice').textContent;
+  assert.match(advice, /rmg ui --web-ide/);
+  assert.match(advice, outcome === 'expired' ? /已失效/ : /端口.*私有转发/);
+  assert(!advice.includes(openingKey));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""").replace("OUTCOME", json.dumps(outcome)).replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
+
+
 def test_update_card_checks_only_on_click_and_starts_pinned_plan():
     run_node(r"""
 const state = {installation: {kind: 'uv_tool', current_version: '0.3.0', previous_version: '0.2.0', origin: {url: 'credential-bearing-value'}}, components: {cli: {version: '0.3.0'}, daemon: {version: '0.3.0'}, skill: {version: '0.3.0'}}, history: []};
@@ -384,7 +483,7 @@ function response(path, options) {
 }
 (async () => {
   run(SCRIPT_PATH);enterPage('settings'); await flush();
-  assert(requests.every(item => item.options.method === 'GET'));
+  assert(requests.every(item => item.options.method === 'GET' && item.options.credentials === 'omit'));
   assert(requests.some(item => item.path === '/ui/api/update'));
   assert.equal(document.getElementById('install-update').hidden, true);
   assert(!textTree(document.getElementById('update-components')).includes('credential-bearing-value'));

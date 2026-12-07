@@ -3,20 +3,28 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const logs = globalThis.RmgLogPage;
-  const storageKey = "remote-mng.ui-token";
+  const webIDE = document.querySelector?.('meta[name="rmg-console-scope"]')?.content === "web_ide_console";
+  const storageKey = webIDE ? "remote-mng.web-ide-token" : "remote-mng.ui-token";
+  const webRecovery = "请在 Web IDE 终端重新运行刚才的打开命令（rmg ui 或 rmg ui --web-ide），打开新链接。";
+  const lockedAdvice = webIDE ? webRecovery : "重新打开控制台启动器，或让 Agent 提供新的本地链接。";
+  const browserConnection = webIDE ? {credentials: "same-origin", redirect: "error"} : {credentials: "omit"};
+  const fragment = location.hash.slice(1);
+  const localLink = fragment.startsWith("token=") || /^[A-Za-z0-9_-]{64}$/.test(fragment);
+  const launch = webIDE ? new URLSearchParams(fragment).get("launch") : null;
   let token = "";
+  // Remove credentials before opening a connection. A new Web IDE launch must
+  // never quietly fall back to a previous console session.
+  if (launch !== null || localLink) history.replaceState(null, "", location.pathname + location.search);
   try {
-    const fragment = location.hash.slice(1);
-    if (fragment.startsWith("token=") || /^[A-Za-z0-9_-]{64}$/.test(fragment)) {
+    if (launch !== null) {
+      sessionStorage.removeItem(storageKey);
+    } else if (!webIDE && localLink) {
       token = fragment.startsWith("token=") ? new URLSearchParams(fragment).get("token") : decodeURIComponent(fragment);
       sessionStorage.setItem(storageKey, token || "");
-      history.replaceState(null, "", location.pathname + location.search);
     } else {
       token = sessionStorage.getItem(storageKey) || "";
     }
-  } catch {
-    history.replaceState(null, "", location.pathname);
-  }
+  } catch { /* The console can stay open in memory if session storage is disabled. */ }
 
   let snapshot = null;
   let selectedTask = null;
@@ -126,7 +134,9 @@
   async function request(path, options) {
     try { return await fetch(path, options); }
     catch (cause) {
-      const error = new Error("连接不到本机管理器。请重新打开控制台启动器，连接恢复后刷新页面；已提交的操作请先查看原记录。");
+      const error = new Error(webIDE
+        ? "暂时无法访问管理器。请在 Web IDE 的「端口」面板检查私有转发；已提交的操作请先查看原记录。"
+        : "连接不到本机管理器。请重新打开控制台启动器，连接恢复后刷新页面；已提交的操作请先查看原记录。");
       error.code = "manager_unreachable";
       error.cause = cause;
       throw error;
@@ -134,15 +144,16 @@
   }
 
   async function api(path, method = "GET", body = {}, extraHeaders = {}, keepalive = false, signal) {
-    if (!token) throw new Error("控制台已锁定。重新打开控制台启动器，或让 Agent 提供新的本地链接。");
+    if (!token) throw new Error("控制台已锁定。" + lockedAdvice);
     const response = await request("/ui/api/" + path, {
-      method, cache: "no-store", credentials: "omit", keepalive, signal,
+      method, cache: "no-store", ...browserConnection, keepalive, signal,
       headers: {Authorization: "Bearer " + token, ...extraHeaders, ...(method === "POST" ? {"Content-Type": "application/json"} : {})},
       ...(method === "POST" ? {body: JSON.stringify(body)} : {}),
     });
+    if (response.status === 401) throw new Error("访问链接已失效。" +
+      (webIDE ? webRecovery : "重新打开控制台启动器，或让 Agent 提供新链接。"));
     const payload = await response.json();
     if (!response.ok || !payload.ok) {
-      if (response.status === 401) throw new Error("访问链接已失效。重新打开控制台启动器，或让 Agent 提供新链接。");
       const error = new Error(payload.error?.message || "暂时无法读取状态，请稍后重试。");
       error.code = payload.error?.code;
       error.details = payload.error?.details;
@@ -152,7 +163,7 @@
   }
 
   async function upload(path, file, progress, signal) {
-    if (!token) throw new Error("控制台已锁定，请重新打开本机控制台链接。");
+    if (!token) throw new Error(webIDE ? webRecovery : "控制台已锁定，请重新打开本机控制台链接。");
     // A File is streamed as multipart data. The token stays inside this closure.
     const currentToken = token;
     return new Promise((resolve, reject) => {
@@ -168,11 +179,18 @@
       xhr.addEventListener("load", () => {
         const payload = xhr.response;
         if (xhr.status >= 200 && xhr.status < 300 && payload?.ok) return resolve(payload.result);
-        const error = new Error(xhr.status === 401 ? "访问链接已失效，请重新打开控制台。" : payload?.error?.message || "文件暂存失败，请检查本机空间后重试。");
+        const error = new Error(xhr.status === 401 ? (webIDE ? webRecovery : "访问链接已失效，请重新打开控制台。")
+          : payload?.error?.message || (webIDE ? "文件暂存失败，请检查管理器所在机器的可用空间后重试。"
+            : "文件暂存失败，请检查本机空间后重试。"));
         error.code = payload?.error?.code;
         reject(error);
       });
-      xhr.addEventListener("error", () => { const error = new Error("文件尚未提交到设备：连接不到本机管理器，请恢复连接后重试。"); error.code = "manager_unreachable"; reject(error); });
+      xhr.addEventListener("error", () => {
+        const error = new Error(webIDE ? "文件尚未提交到设备，请检查 Web IDE 的私有端口转发后重试。"
+          : "文件尚未提交到设备：连接不到本机管理器，请恢复连接后重试。");
+        error.code = "manager_unreachable";
+        reject(error);
+      });
       xhr.addEventListener("abort", () => reject(new Error("文件暂存已中止，尚未提交到设备。")));
       xhr.addEventListener("loadend", () => signal?.removeEventListener("abort", abort));
       signal?.addEventListener("abort", abort, {once: true});
@@ -181,9 +199,9 @@
   }
 
   async function download(path, body = {}) {
-    if (!token) throw new Error("控制台尚未解锁，请使用本机控制台链接重新打开。");
+    if (!token) throw new Error(webIDE ? webRecovery : "控制台尚未解锁，请使用本机控制台链接重新打开。");
     const response = await request("/ui/api/" + path, {
-      method: "POST", cache: "no-store", credentials: "omit",
+      method: "POST", cache: "no-store", ...browserConnection,
       headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
       body: JSON.stringify(body),
     });
@@ -320,7 +338,7 @@
   }
 
   function refreshUpdates() {
-    if (updateBusy || !token) return;
+    if (webIDE || updateBusy || !token) return;
     if (!updateRead) updateRead = readUpdates(updateGeneration).finally(() => { updateRead = null; });
     return updateRead;
   }
@@ -342,7 +360,7 @@
   }
 
   async function runUpdateAction(action, body) {
-    if (updateBusy) return;
+    if (webIDE || updateBusy) return;
     if (["check", "start"].includes(action) && (updateSnapshot?.delivery === "offline" || updateSnapshot?.latest_plan?.delivery === "offline")) {
       notice("通过新版离线安装包更新。本机不联网检查新版。");
       return;
@@ -1015,10 +1033,7 @@
     },
     selectTask, selectOperation: (id, label) => chooseLog({kind: "operation", id}, label),
     selectJob: (target, id, generation) => chooseLog({kind: "job", target, id, generation}, target + " · 远端作业")};
-  if (!token) {
-    $("connection-state").textContent = "控制台已锁定";
-    notice("重新打开控制台启动器，或让 Agent 提供新的本地链接。");
-  } else {
+  function startConsole() {
     refreshOverview();
     setInterval(async () => {
       if (document.hidden) return;
@@ -1029,4 +1044,45 @@
       if (view === "tasks" && follow?.checked && !follow.closest?.("[hidden]")) await loadLog();
     }, 3000);
   }
+
+  async function exchangeLaunch() {
+    const invalid = "打开链接已失效。" + webRecovery;
+    const unavailable = "暂时无法验证链接。请在 Web IDE 的「端口」面板核对私有转发。" + webRecovery;
+    if (!launch) throw new Error(invalid);
+    if (location.protocol !== "https:") throw new Error(unavailable);
+    const response = await fetch("/ui/api/launch", {
+      method: "POST", cache: "no-store", ...browserConnection,
+      signal: globalThis.AbortSignal?.timeout?.(10000),
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify({launch}),
+    }).catch(() => null);
+    if (response?.status === 401) throw new Error(invalid);
+    if (response?.ok) {
+      const payload = await response.json().catch(() => null);
+      const bearer = payload?.result?.token;
+      if (payload?.ok && typeof bearer === "string" && /^[A-Za-z0-9_-]+$/.test(bearer)) return bearer;
+    }
+    throw new Error(unavailable);
+  }
+
+  function showLocked(advice = lockedAdvice) {
+    visibleText($("connection-state"), "控制台已锁定");
+    notice(advice, launch === null ? "" : "bad");
+  }
+
+  if (webIDE) {
+    visibleText($("update-summary"), "请在 Web IDE 终端运行 rmg update 管理软件更新。");
+    for (const id of ["check-update", "update-history"]) $(id).hidden = true;
+    document.querySelector(".installation-details").hidden = true;
+  }
+  if (launch !== null) {
+    visibleText($("connection-state"), "正在验证控制台链接…");
+    exchangeLaunch().then((bearer) => {
+      if (locking) return;
+      token = bearer;
+      try { sessionStorage.setItem(storageKey, token); } catch { /* Keep the console open in memory. */ }
+      if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:console-unlocked"));
+      startConsole();
+    }, (error) => { if (!locking) showLocked(error.message); });
+  } else if (token) startConsole();
+  else showLocked();
 })();

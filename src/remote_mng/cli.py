@@ -312,6 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
     ui = _sub(groups, "ui", "Open the local developer management console")
     ui.add_argument("--no-open", action="store_true", help="Return the local URL without launching a browser")
     ui.add_argument("--agents", action="store_true", help="Open Settings at Agent connections")
+    ui.add_argument("--web-ide", action="store_true", help="Guide private HTTPS forwarding in a browser IDE")
     templates = _sub(groups, "template", "Use reviewed operation templates shared with the developer console")
     template_commands = templates.add_subparsers(dest="action", required=True)
     _sub(template_commands, "list", "List configured operations and the configuration revision without connecting")
@@ -1324,7 +1325,13 @@ async def dispatch(args: argparse.Namespace) -> Any:
                     settings[field] = [] if empty else option
         return await client.call("monitor.configure", {"target": args.target, "settings": settings})
     if args.group == "ui":
-        result = await client.call("server.ui", {})
+        from .web_ide import maybe_open_web_ide
+        result = await maybe_open_web_ide(
+            client, requested=args.web_ide,
+            interactive=not (args.json or args.no_open) and _console_is_interactive(),
+        )
+        if result is None:
+            result = await client.call("server.ui", {})
         if args.agents:
             from urllib.parse import urlsplit
             url = urlsplit(result["url"])
@@ -1790,6 +1797,10 @@ async def attach(client: Client, session_id: str, *, force: bool = False,
                 await client.call("session.release", {"id": session_id, "control_token": token})
 
 
+def _console_is_interactive():
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
 def _show_console(result, *, no_open, as_json):
     """Keep the local URL available even when no browser can accept it."""
     if not sys.stdout.isatty() and callable(getattr(sys.stdout, "reconfigure", None)):
@@ -1798,6 +1809,13 @@ def _show_console(result, *, no_open, as_json):
         sys.stdout.reconfigure(encoding="utf-8")
     result["manager_status"] = "ready"
     result["browser_status"] = "not_requested"
+    if result.get("scope") == "web_ide_console":
+        if as_json:
+            _print_result(result, as_json=True)
+        else:
+            print("在浏览器打开下方链接。链接只能使用一次，请尽快打开。", flush=True)
+            print(result["url"], flush=True)
+        return
     if not as_json:
         print("本机管理器已就绪。请仅在自己的浏览器中使用此地址。", flush=True)
         print(result["url"], flush=True)
@@ -1815,7 +1833,7 @@ def _show_console(result, *, no_open, as_json):
                 print("已请求系统打开浏览器。")
             else:
                 print("浏览器未能自动打开。请将上方完整地址复制到本机浏览器。", flush=True)
-                if os.environ.get("RMG_UI_LAUNCHER") == "1" and sys.stdin.isatty() and sys.stdout.isatty():
+                if os.environ.get("RMG_UI_LAUNCHER") == "1" and _console_is_interactive():
                     with contextlib.suppress(EOFError):
                         input("复制完成后按回车关闭此窗口。")
     if as_json:
@@ -1852,7 +1870,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         result = asyncio.run(dispatch(args))
         if args.group == "ui":
-            _show_console(result, no_open=args.no_open, as_json=args.json)
+            from .web_ide import configured_proxy_uri
+            _show_console(result, no_open=args.no_open or bool(configured_proxy_uri()), as_json=args.json)
             return 0
         _print_result(result, args.json)
         if isinstance(result, dict):
