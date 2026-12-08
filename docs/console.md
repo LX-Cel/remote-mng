@@ -24,7 +24,12 @@
 
 在提供独立私有 HTTPS 转发的 code-server 交互终端运行 `rmg ui`。按提示打开「端口 / Ports」面板，找到或添加当前控制台端口，将该行设为私有并复制转发地址。粘贴地址后，点击工具生成的链接，在新标签页打开控制台。
 
-在浏览器版 GitHub Codespaces 中运行 `rmg ui --web-ide`。自定义 Web IDE 可以在工作区设置 `RMG_WEB_IDE_PROXY_URI`，例如 `https://console-{{port}}.ide.example.com/`。该模板应指向受登录保护的私有端口转发。code-server 也可使用 `VSCODE_PROXY_URI`。使用同域 `/proxy/端口/` 的部署需要先配置独立的私有 HTTPS 转发域名。[code-server 转发设置](https://coder.com/docs/code-server/guide#using-your-own-proxy) · [Codespaces 端口转发](https://docs.github.com/en/codespaces/developing-in-a-codespace/forwarding-ports-in-your-codespace?tool=webui)
+如果 IDE 只提供同域 `/proxy/端口/` 转发，或转发配置暂不可用，终端向导会给出两条路径。
+
+1. **在本机浏览器打开。** 使用已有 SSH 连接或桌面 VS Code 转发向导显示的端口。本机和工作区使用同一个端口号。保持转发运行，把工具输出的完整回环链接粘贴到本机浏览器。
+2. **在 Web IDE 内打开。** 使用向导显示的控制台端口配置独立私有 HTTPS 转发。启用 IDE 登录保护后，可直接粘贴该端口的转发地址。平台只提供同域路径时，可把向导生成的配置说明交给管理员，或返回选择本机转发。
+
+在浏览器版 GitHub Codespaces 或无法自动识别的浏览器 IDE 中，可以运行 `rmg ui --web-ide`。工作区管理员也可以用 `RMG_WEB_IDE_PROXY_URI` 提供已配置的独立 HTTPS 地址模板，例如 `https://console-{{port}}.ide.example.com/`。code-server 可使用 `VSCODE_PROXY_URI`。[code-server 转发设置](https://coder.com/docs/code-server/guide#using-your-own-proxy) · [Codespaces 端口转发](https://docs.github.com/en/codespaces/developing-in-a-codespace/forwarding-ports-in-your-codespace?tool=webui)
 
 打开链接两分钟内有效，使用一次后失效。成功打开后，可以在同一标签页刷新。Web IDE 版控制台与普通入口共享同一个管理器和状态目录。需要更新时，在工作区终端运行 `rmg update`。
 

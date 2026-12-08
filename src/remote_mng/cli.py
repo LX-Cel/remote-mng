@@ -1809,6 +1809,10 @@ def _show_console(result, *, no_open, as_json):
         sys.stdout.reconfigure(encoding="utf-8")
     result["manager_status"] = "ready"
     result["browser_status"] = "not_requested"
+    if "local_forward" in result:
+        from .web_ide import show_local_forward
+        show_local_forward(result)
+        return
     if result.get("scope") == "web_ide_console":
         if as_json:
             _print_result(result, as_json=True)
