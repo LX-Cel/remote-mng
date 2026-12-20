@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="/ui/workflow-checklist.css">
     <link rel="stylesheet" href="/ui/device-workspace.css">
     <link rel="stylesheet" href="/ui/work-views.css">
+    <link rel="stylesheet" href="/ui/workbench.css">
     <script src="/ui/motion.js" defer></script>
     <script src="/ui/help.js" defer></script>
     <script src="/ui/terminal-text.js" defer>
@@ -23,6 +24,7 @@
     <script src="/ui/inspections.js" defer></script>
     <script src="/ui/device-list.js" defer></script>
     <script src="/ui/device-groups.js" defer></script>
+    <script src="/ui/workbench.js" defer></script>
     <script src="/ui/device-activities.js" defer></script>
     <script src="/ui/device-packages.js" defer></script>
     <script src="/ui/settings-draft.js" defer></script>
@@ -163,6 +165,16 @@
                       </div>
                       <button id="close-device-editor" class="quiet">取消编辑</button>
                     </div>
+                    <form id="device-ssh-quick" class="editor-form" hidden>
+                      <label for="device-ssh-connection">SSH 别名或连接命令</label>
+                      <div class="actions">
+                        <input id="device-ssh-connection" required list="device-ssh-aliases" autocomplete="off" spellcheck="false" maxlength="4096" placeholder="lab 或 ssh -p 2222 dev@lab">
+                        <datalist id="device-ssh-aliases"></datalist>
+                        <button id="device-ssh-preview" type="submit">预览连接</button>
+                        <button id="device-ssh-fill" type="button" class="quiet">填入表单</button>
+                      </div>
+                      <p id="device-ssh-error" role="alert" class="error" hidden></p>
+                    </form>
                     <form id="device-form" class="editor-form">
                       <fieldset>
                         <legend>
@@ -336,7 +348,8 @@
                         <div class="actions">
                           <button id="reset-device" type="button" class="quiet">取消</button>
                           <button id="device-save" type="submit">检查配置</button>
-                          <button id="device-test-saved" type="button">检查配置并测试</button>
+                          <button id="device-test-saved" type="button" class="quiet">检查配置并测试</button>
+                          <button id="device-open-saved" type="button">检查配置并打开终端</button>
                         </div>
                       </div>
                     </form>
@@ -363,10 +376,13 @@
                   <p id="activity-count" role="status" class="small"></p>
                   <div class="actions">
                     <button id="activity-file-cache" type="button" class="quiet" hidden>清理本机暂存</button>
+                    <button id="draft-choose" type="button" class="quiet" aria-pressed="false">选记录建工作流</button>
+                    <button id="draft-preview" type="button" hidden disabled>预览工作流</button>
                     <button id="activity-refresh" type="button" class="quiet">刷新记录</button>
                   </div>
                 </div>
                 <p id="activity-error" role="status" class="inline-message bad" hidden></p>
+                <p id="draft-hint" role="status" class="small" hidden></p>
                 <div id="activity-list"></div>
                 <div id="activity-pager" class="actions" hidden><button id="activity-prev" type="button" class="quiet">上一页</button><span id="activity-page" class="small"></span><button id="activity-next" type="button" class="quiet">下一页</button></div>
               </div>
@@ -522,6 +538,7 @@
                   </div>
                   <div class="session-control">
                     <span id="session-owner" class="badge" role="status"></span>
+                    <button id="session-claim-after" type="button" disabled hidden>本条结束后接管</button>
                     <button id="session-claim" type="button" disabled hidden>接管终端</button>
                     <button id="session-release" type="button" disabled hidden>归还给 Agent</button>
                   </div>
@@ -783,7 +800,8 @@
                   <summary>接入指引和 MCP</summary>
                   <div class="actions">
                     <button id="agent-copy-guide" type="button" class="quiet" disabled>复制接入指引</button>
-                    <button id="agent-copy-mcp" type="button" class="quiet" disabled>复制本机 MCP 配置</button>
+                    <button id="agent-copy-compact" type="button" disabled>复制日常 MCP 配置</button>
+                    <button id="agent-copy-mcp" type="button" class="quiet" disabled>复制完整 MCP 配置</button>
                   </div>
                   <label id="agent-copy-fallback" for="agent-copy-text" hidden><span id="agent-copy-label">手动复制</span>
                     <textarea id="agent-copy-text" rows="6" readonly></textarea>
@@ -950,6 +968,14 @@
       </div>
       <div id="session-options-body">
         <p id="session-source" class="small"></p>
+        <section id="session-handoff" aria-label="Agent 交接" hidden>
+          <p class="small" id="session-handoff-summary"></p>
+          <div class="actions">
+            <button type="button" id="session-copy-handoff" class="quiet">复制对话接续指令</button>
+          </div>
+          <textarea id="session-handoff-text" aria-label="对话接续指令" rows="3" readonly hidden></textarea>
+          <div id="session-handoff-requests" class="actions" hidden></div>
+        </section>
         <div class="terminal-mode" role="group" aria-label="会话信息视图">
           <button id="session-direct-mode" type="button" class="quiet" aria-controls="session-activity-panel" aria-pressed="true">会话活动</button>
           <button id="session-draft-mode" type="button" class="quiet" aria-controls="session-output session-input-form" aria-pressed="false">文本记录</button>

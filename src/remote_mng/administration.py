@@ -23,6 +23,7 @@ from .device_groups import DeviceGroups, GROUP_FIELDS
 from .device_packages import DevicePackages
 from .errors import RemoteError
 from .session_identity import REQUEST_SOURCE
+from .ssh_onboarding import endpoint_port, preview_ssh
 from .target_lifecycle import track_remote
 
 
@@ -93,7 +94,7 @@ class Administration:
     def _target(self, value):
         try:
             result = Target.model_validate(value).model_dump(exclude_none=True)
-            result["port"] = result.get("port") or (22 if result["protocol"] == "ssh" else 23)
+            result["port"] = endpoint_port(result)
             return result
         except (ValueError, TypeError, re.error) as exc:
             raise RemoteError("invalid_target", "Invalid target; use supported fields and credential references") from exc
@@ -474,6 +475,8 @@ class Administration:
             return self.device_groups.call(action, params)
         if action == "target.get":
             return self.get_target(params.get("name"))
+        if action == "target.ssh-preview":
+            return await asyncio.to_thread(preview_ssh, params.get("connection"))
         if action == "target.save":
             return await self.save_target(params)
         if action == "target.password.save":

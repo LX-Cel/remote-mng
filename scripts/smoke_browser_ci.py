@@ -19,7 +19,8 @@ SCRIPTS = Path(__file__).resolve().parent
 SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_browser_recovery.cjs",
           "smoke_workflows.cjs", "smoke_sessions.cjs", "smoke_terminal_intents.cjs",
           "smoke_file_intents.cjs", "smoke_session_freshness.cjs", "smoke_workflow_feedback.cjs", "smoke_console_layout.cjs",
-          "smoke_device_groups.cjs", "smoke_ssh_recovery.cjs", "smoke_shared_terminal.cjs")
+          "smoke_device_groups.cjs", "smoke_ssh_recovery.cjs", "smoke_shared_terminal.cjs", "smoke_ssh_onboarding.cjs",
+          "smoke_workflow_verification.cjs", "smoke_workbench.cjs", "smoke_demo.cjs")
 
 
 def seed_session_history(home):
@@ -125,15 +126,23 @@ async def run_suite(name, root):
             env["RMG_UI_URL"] = await asyncio.to_thread(launcher_fallback, root, home, env, binary, env["RMG_UI_URL"])
         if name == "smoke_workflows.cjs":
             env["RMG_SMOKE_CLI"] = str(binary)
-        if name == "smoke_workflow_feedback.cjs":
+        if name in {"smoke_workflow_feedback.cjs", "smoke_workbench.cjs"}:
             from smoke_workflow_devices import workflow_devices
             env.update(await fixtures.enter_async_context(workflow_devices(client, root)))
+        if name == "smoke_workbench.cjs":
+            from remote_mng.session_identity import cli_source
+            agent = Client(home, autostart=False)
+            agent.caller = cli_source("smoke-workbench")
+            for target, command in (("compiler", "build-ctp"), ("receiver", "load-ctp")):
+                op = await agent.call("exec.start", {"target": target, "command": command})
+                receipt = await agent.call("operation.wait", {"id": op["id"], "wait": 5})
+                assert receipt["state"] == "succeeded"
         if name == "smoke_console_layout.cjs":
-            from remote_mng import updates
-            from remote_mng.testing_simulator import CTPSimulator
             from smoke_activity_device import activity_device
             await fixtures.enter_async_context(activity_device(client, root))
             await client.call("session.open", {"target": "sessions-loopback"})
+        if name in {"smoke_console_layout.cjs", "smoke_workflow_verification.cjs", "smoke_demo.cjs"}:
+            from remote_mng.testing_simulator import CTPSimulator
             simulator = CTPSimulator(root / "test-simulator")
             fixtures.push_async_callback(simulator.close)
             await simulator.start()
@@ -150,6 +159,22 @@ async def run_suite(name, root):
             testing = await client.call("test.config.get")
             await client.call("test.config.put", {"config": simulated["testing"],
                               "expected_revision": testing["revision"], "dry_run": False})
+        if name == "smoke_demo.cjs":
+            from urllib.parse import urlsplit
+            from remote_mng.demo import example
+            from remote_mng.demo_devices import devices
+            targets = await fixtures.enter_async_context(devices(root / "devices"))
+            for target, cfg in targets.items():
+                await client.call("target.put", {"name": target, "config": cfg})
+            result = await example(client)
+            url = urlsplit(env["RMG_UI_URL"])
+            env["RMG_UI_URL"] = url._replace(query="view=operations&run=" + result["run_id"]).geturl()
+        if name == "smoke_workflow_verification.cjs":
+            project = root / "build"
+            project.mkdir()
+            env["RMG_SMOKE_PROJECT"] = str(project)
+        if name == "smoke_console_layout.cjs":
+            from remote_mng import updates
             # Exercise the separate updater and its real stylesheet without starting an update.
             directory = updates._directory(home, create=True)
             record = {"id": "a" * 32, "pid": os.getpid(), "worker_started": updates.process_stamp(os.getpid()),
@@ -173,6 +198,28 @@ async def run_suite(name, root):
             from smoke_shared_terminal import shared_terminal
             shared_env, verify_shared_input = await fixtures.enter_async_context(shared_terminal(client, root, binary))
             env.update(shared_env)
+        if name == "smoke_ssh_onboarding.cjs":
+            import asyncssh
+
+            class OnboardingServer(asyncssh.SSHServer):
+                def begin_auth(self, username):
+                    return False
+
+            async def prompt(process):
+                process.stdout.write("alias-ready> ")
+                await process.stdin.read()
+
+            key = asyncssh.generate_private_key("ssh-ed25519")
+            server = await fixtures.enter_async_context(await asyncssh.create_server(
+                OnboardingServer, "127.0.0.1", 0, server_host_keys=[key], process_factory=prompt))
+            port = server.get_port()
+            ssh_config = root / ".ssh"
+            ssh_config.mkdir(exist_ok=True)
+            (ssh_config / "config").write_text(
+                f"Host lab-1380 lab-390\n  HostName 127.0.0.1\n  Port {port}\n  User tester\n", encoding="utf-8")
+            (ssh_config / "known_hosts").write_text(
+                f"[127.0.0.1]:{port} {key.export_public_key().decode()}", encoding="utf-8")
+            env["RMG_SSH_ONBOARD_PORT"] = str(port)
         if name == "smoke_ssh_recovery.cjs":
             import asyncssh
 
@@ -255,6 +302,10 @@ async def run_suite(name, root):
             raise RuntimeError(f"{name} exited with status {proc.returncode}")
         if name == "smoke_console_layout.cjs":
             assert len(simulator.starts) == 1, "Viewing the historic test must not submit it again"
+        if name == "smoke_workflow_verification.cjs":
+            assert len(simulator.starts) == len(set(simulator.starts)) == 3, "Only matching builds may reach testing"
+        if name == "smoke_demo.cjs":
+            assert len(simulator.starts) == len(set(simulator.starts)) == 2
         if name == "smoke_ssh_recovery.cjs":
             assert known_hosts.read_text(encoding="utf-8") == previous
             targets = await client.call("target.list", {})

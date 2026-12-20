@@ -197,6 +197,7 @@ async function assertAgentIntegrations(ui, expectedHome) {
   ];
   const guide = "Use remote-mng to list devices.";
   const mcp = JSON.stringify({mcpServers: {"remote-mng": {command: "rmg", args: ["mcp"]}}});
+  const compactMcp = JSON.stringify({mcpServers: {"remote-mng": {command: "rmg", args: ["mcp","--compact"]}}});
   const changed = [];
   let dropReply = false, reportKnown = false;
   const match = /^.+\/ui\/api\/agent-integrations(?:\/.*)?$/;
@@ -233,6 +234,7 @@ async function assertAgentIntegrations(ui, expectedHome) {
     }
     await route.fulfill({json: {ok: true, result: {
       home: expectedHome, environment: "WSL", agents: reportKnown ? hosts : [], instructions: guide, mcp_config: mcp,
+      compact_mcp_config: compactMcp,
     }}});
   };
   await page.route(match, mock);
@@ -330,6 +332,8 @@ async function assertAgentIntegrations(ui, expectedHome) {
     assert.equal(await text.inputValue(), guide);
     await panel.locator("#agent-copy-mcp").click();
     assert.equal(await text.inputValue(), mcp);
+    await panel.locator("#agent-copy-compact").click();
+    assert.equal(await text.inputValue(), compactMcp);
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "Agent settings overflow the mobile viewport");
     await page.setViewportSize(viewport);
     await navigate("sessions");

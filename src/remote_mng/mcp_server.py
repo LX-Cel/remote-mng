@@ -65,26 +65,38 @@ the device itself has queryable persistent results. CLI remains the primary Agen
 """
 
 
-def create_server(home: str | Path | None = None) -> Any:
+def create_server(home: str | Path | None = None, *, compact=False, client_id=None, client_name=None) -> Any:
     """Build an MCP server without starting it or connecting to any remote target."""
     # The official Python SDK renamed FastMCP to MCPServer in its stable 2.x API.
     from mcp.server.mcpserver import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
     from mcp.types import ToolAnnotations
 
-    server = MCPServer("remote-mng", instructions=INSTRUCTIONS, version=__version__, log_level="WARNING")
+    from . import agent_mcp
+    from .session_identity import conversation_id, session_source
+    stable_id = client_id or conversation_id()
+    source_id = stable_id or "mcp-" + uuid.uuid4().hex
+    instructions = agent_mcp.INSTRUCTIONS if compact else INSTRUCTIONS
+    if not stable_id:
+        instructions += (
+            f"\nThis connection has a temporary identity. Retain {source_id} BEFORE sending input. "
+            f"If disconnected, recover via rmg --client-id {source_id} --json status TARGET REQUEST_ID "
+            "(append --transfer for files) or reconnect with this RMG_CLIENT_ID for this conversation only. "
+            "A new connection may see an empty history. Never replay to recover."
+        )
+    server = MCPServer("remote-mng", instructions=instructions,
+                       version=__version__, log_level="WARNING")
     # A Windows host may kill every descendant when its stdio transport closes.
     # An independently started daemon gives CLI/MCP a verifiable shared lifetime.
     client = Client(home=home, autostart=os.name != "nt")
-    from .session_identity import conversation_id, session_source
-    source_id = conversation_id() or "mcp-" + uuid.uuid4().hex
-    client.caller = session_source({"kind": "agent", "id": source_id, "name": os.environ.get("RMG_CLIENT_NAME") or "MCP Agent"})
+    client.caller = session_source({"kind": "agent", "id": source_id,
+                                    "name": client_name or os.environ.get("RMG_CLIENT_NAME") or "MCP Agent"})
     read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
     mutate = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)
 
-    async def rpc(method: str, params: dict[str, Any]) -> Any:
+    async def guarded(call):
         try:
-            return await client.call(method, params)
+            return await call
         except RemoteError as exc:
             if os.name == "nt" and exc.code == "daemon_not_running":
                 exc = RemoteError("daemon_not_running",
@@ -94,6 +106,13 @@ def create_server(home: str | Path | None = None) -> Any:
             # Preserve stable job IDs and recovery evidence on ambiguous submits.
             # The SDK otherwise masks unclassified exceptions as tool crashes.
             raise ToolError(json.dumps(exc.as_dict(), ensure_ascii=False)) from exc
+
+    async def rpc(method: str, params: dict[str, Any]) -> Any:
+        return await guarded(client.call(method, params))
+
+    if compact:
+        agent_mcp.register(server, client, rpc, guarded, read_only, mutate)
+        return server
 
     @server.tool(annotations=mutate)
     async def local_storage_cleanup(keep_days: int = 30, apply: bool = False, expected_plan: str | None = None) -> dict[str, Any]:
@@ -826,10 +845,10 @@ def create_server(home: str | Path | None = None) -> Any:
         return await rpc("job.cancel", {"target": target, "job_id": job_id})
 
     from .workflow_mcp import register as register_workflows
-    register_workflows(server, rpc, read_only, mutate)
+    register_workflows(server, rpc, read_only, mutate, client, guarded)
     return server
 
 
-def run_mcp(home: str | Path | None = None) -> None:
+def run_mcp(home: str | Path | None = None, *, compact=False, client_id=None, client_name=None) -> None:
     """Run only stdio transport. SDK logs use stderr; stdout contains MCP messages."""
-    create_server(home).run(transport="stdio")
+    create_server(home, compact=compact, client_id=client_id, client_name=client_name).run(transport="stdio")

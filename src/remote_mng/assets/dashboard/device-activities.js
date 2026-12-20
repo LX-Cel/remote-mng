@@ -23,6 +23,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
   const stage = $("workspace-stage");
   const filterKeys = ["target", "state", "kind", "source", "query", "period"];
   let restoredScroll = null;
+  const drafts = window.rmgWorkbench?.drafts({dashboard, navigate, list});
 
   function updateTargets(selected = picker.value) {
     const available = new Map(targets().filter(item => item.target_generation).map(item => [targetValue(item), item.name]));
@@ -43,6 +44,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     const row = node("article", null, "activity-row");
     row.dataset.activityId = item.id;
     row.dataset.activityKind = item.kind;
+    drafts?.attach(row, item);
     const kind = item.kind === "transfer" ? ({upload: "上传", download: "下载", relay: "设备互传"}[item.direction] || names.transfer)
       : names[item.kind] || item.kind;
     const info = node("div"), name = item.label ? kind + " · " + item.label : kind;
@@ -139,6 +141,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
         old.delete(recordKey);
       }
       for (const row of old.values()) row.remove();
+      drafts?.update();
       if (focusAfter && document.activeElement !== focusAfter) focusAfter.focus({preventScroll: true});
       rendered = signature;
     }

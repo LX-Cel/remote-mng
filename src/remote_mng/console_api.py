@@ -34,6 +34,7 @@ _ADMIN_FIELDS = {
     **GROUP_FIELDS,
     "storage.cleanup": {"keep_days", "apply", "expected_plan"},
     "target.get": {"name"},
+    "target.ssh-preview": {"connection"},
     "target.save": {"name", "config", "mode", "password", "connection_passwords", "remember_password", "expected_revision", "dry_run"},
     "target.password.save": {"name", "password", "remember_password", "expected_revision", "dry_run"},
     "target.create": {"name", "config", "expected_revision", "dry_run"},
@@ -313,6 +314,12 @@ def install_console_api(app, manager):
         method = "job.storage.install" if installing else "job.storage"
         return public_console_result(await perform(method, request, params, lambda: manager.dispatch(method, params)))
 
+    async def workbench(request):
+        action = request.match_info["action"]
+        fields = {"ids"} if action == "draft" else {"run_id", "baseline"}
+        params = await read_console_object(request, fields, limit=16384)
+        return public_console_result(await manager.dispatch("workbench." + action, params))
+
     async def activities(request):
         if set(request.query) - {*ACTIVITY_FILTERS, "since", "until", "offset", "limit"}:
             raise RemoteError("invalid_params", "Unsupported activity search parameter")
@@ -368,6 +375,9 @@ def install_console_api(app, manager):
         owner = owners.get(id)
         session = manager.sessions.get(id)
         value["session"]["owned_by_requester"] = bool(owner and owner[0] == tab and session and session.token == owner[1])
+        pending = getattr(session, "deferred_claim", None)
+        if pending and pending["controller"] == "developer:" + (tab or ""):
+            value["session"]["queued_request"] = pending["request_id"]
         output = value["output"]
         output["command_frames"] = manager.collaboration.command_frames(id, output)
         return public_console_result(value)
@@ -413,8 +423,25 @@ def install_console_api(app, manager):
                     "expected_operation_id": params.get("expected_operation_id"),
                     "expected_input_generation": params.get("expected_input_generation")}
         force = params.get("force", False)
+        after = params.get("after_command", False)
+        cancel = params.get("cancel_queued")
+        if (type(after) is not bool or (after and (interrupt or not force))
+                or ("cancel_queued" in params and (not after or not isinstance(cancel, str)))):
+            raise RemoteError("invalid_params", "Choose to wait for the reviewed command or interrupt it")
         key = (id, identity, request_id)
-        arguments = (force, reviewed)
+        arguments = (force, reviewed, after, cancel)
+
+        async def apply():
+            if not after:
+                return await claim(id, identity, force, **reviewed)
+
+            def grant(token, epoch):
+                owners[id] = (identity, token, epoch)
+
+            return manager.shared_terminal.queue_claim(
+                id, "developer:" + identity, reviewed["expected_control_changed_at"], reviewed["expected_operation_id"],
+                reviewed["expected_input_generation"], request_id, grant, cancel)
+
         previous = claim_requests.get(key)
         if previous:
             if previous[0] != arguments:
@@ -424,11 +451,18 @@ def install_console_api(app, manager):
             # The request and its epoch are bound before awaiting any terminal
             # work. Even a lost HTTP reply never replays Ctrl+C.
             manager.live_session(id)
-            task = manager.launch(claim(id, identity, force, **reviewed))
+            task = manager.launch(apply())
             claim_requests[key] = (arguments, task)
         result = await asyncio.shield(task)
         current = manager.session_get(id)
         owner = owners.get(id)
+        if after:
+            pending = getattr(manager.sessions.get(id), "deferred_claim", None)
+            still_queued = pending and (pending["controller"], pending["request_id"]) == ("developer:" + identity, request_id)
+            if (current["state"] == "open" and current.get("control_changed_at") == reviewed["expected_control_changed_at"]
+                    and (still_queued if result["queued"] else not pending)):
+                return result
+            raise RemoteError("control_changed", "Refresh the terminal to check who now has control")
         if (current["state"] != "open" or current.get("control_changed_at") != result.get("control_changed_at")
                 or not owner or owner[0] != identity or owner[2] != result.get("control_changed_at")):
             raise RemoteError("control_changed", "Takeover was recorded; refresh the current terminal ownership",
@@ -581,7 +615,8 @@ def install_console_api(app, manager):
         action = request.match_info["action"]
         fields = {
             "claim": {"force", "request_id", "expected_control_changed_at", "interrupt",
-                      "expected_operation_id", "expected_input_generation"}, "heartbeat": set(), "release": {"abandon"},
+                      "expected_operation_id", "expected_input_generation", "after_command", "cancel_queued"},
+            "heartbeat": set(), "release": {"abandon", "next_agent"},
             "shell-enable": {"confirm_posix"}, "prepare": {"request_id", "tools"}, "prepare-resume": {"request_id"},
             "write": {"data", "request_id", "pattern", "timeout", "regex", "newline", "sensitive"},
             "interrupt": {"request_id"}, "leave": set(), "close": set(), "resize": {"cols", "rows"},
@@ -601,6 +636,8 @@ def install_console_api(app, manager):
         if not owner or owner[0] != identity:
             raise RemoteError("control_required", "This tab must claim the session before controlling it",
                               {"business_input": "not_sent"})
+        if "next_agent" in params and "expected_control_changed_at" not in params:
+            raise RemoteError("control_changed", "Refresh the terminal before choosing a conversation")
         if "expected_control_changed_at" in params:
             expected = params.pop("expected_control_changed_at")
             if type(expected) not in (int, float) or expected != owner[2]:
@@ -636,7 +673,12 @@ def install_console_api(app, manager):
             if action == "release":
                 if not isinstance(params.get("abandon", False), bool):
                     raise RemoteError("invalid_params", "abandon must be a boolean")
-                value = await manager.session_release(id, token, resume=not params.get("abandon", False))
+                destination = {}
+                if "next_agent" in params:
+                    if not isinstance(params["next_agent"], str) or not re.fullmatch("[0-9a-f]{8}", params["next_agent"]):
+                        raise RemoteError("invalid_params", "Choose a pending conversation request")
+                    destination["next_agent"] = params["next_agent"]
+                value = await manager.session_release(id, token, resume=not params.get("abandon", False), **destination)
                 if owners.get(id) == owner:
                     owners.pop(id, None)
                 return value
@@ -755,6 +797,7 @@ def install_console_api(app, manager):
             "agents": status["hosts"],
             "instructions": guide["prompt"],
             "mcp_config": guide["mcp_config"],
+            "compact_mcp_config": guide["compact_mcp_config"],
         })
 
     async def device_packages(request):
@@ -786,6 +829,7 @@ def install_console_api(app, manager):
     app.router.add_post("/ui/api/targets/{name}/helper/storage/{action:install}", helper_storage)
     app.router.add_get("/ui/api/sessions", session_page)
     app.router.add_get("/ui/api/activities", activities)
+    app.router.add_post("/ui/api/workbench/{action:draft|report}", workbench)
     app.router.add_get("/ui/api/sessions/{id}", session_get)
     app.router.add_get("/ui/api/sessions/{id}/observe", observe)
     app.router.add_get("/ui/api/sessions/{id}/inputs/{request_id}", direct_input)

@@ -8,8 +8,8 @@ from pathlib import Path
 import tempfile
 import time
 
+from . import agent_actions
 from .errors import RemoteError
-from .file_transfer import publish_local
 from .workflow_definition import MAX_DEFINITION
 from .workflow_package import MAX_PACKAGE, parse_definition_json
 
@@ -44,6 +44,11 @@ def _group_commands(actions, sub):
 def commands(groups, sub):
     root = sub(groups, "workflow", "Create, share and run the same workflows as the developer console")
     actions = root.add_subparsers(dest="action", required=True)
+    draft = sub(actions, "draft", "Preview a reusable workflow from successful activity IDs, without saving or running")
+    draft.add_argument("ids", nargs="+")
+    report = sub(actions, "report", "Compare recorded devices, build IDs, artifacts, test results and failure evidence")
+    report.add_argument("run_id")
+    report.add_argument("--baseline", help="Another run of this workflow; defaults to the last successful run")
     listing = sub(actions, "list", "List saved workflows")
     listing.add_argument("--limit", type=int, default=100)
     listing.add_argument("--offset", type=int, default=0)
@@ -78,8 +83,12 @@ def commands(groups, sub):
     run.add_argument("id")
     run.add_argument("--revision", required=True, type=int)
     run.add_argument("--request-id", required=True)
-    run.add_argument("--review-token", help="Review token from preflight, required with one-run settings")
-    preview = sub(actions, "preflight", "Check execution locations and paths before starting")
+    run.add_argument("--review-token", help="Preflight token required with one-run settings or managed tests")
+    for command in (run, report):
+        command.add_argument("--wait", action="store_true",
+                             help="Return the evidence report at completion or when a decision is needed")
+        command.add_argument("--wait-timeout", type=int, default=60)
+    preview = sub(actions, "preflight", "Review locations, paths, version checks and managed tests before starting")
     preview.add_argument("id")
     preview.add_argument("--revision", required=True, type=int)
     config = sub(actions, "run-config", "Show the devices and path fields for a proposed run")
@@ -103,9 +112,10 @@ def commands(groups, sub):
     status.add_argument("run_id")
     status.add_argument("--wait", action="store_true")
     status.add_argument("--wait-timeout", type=int, default=60)
-    approve = sub(actions, "approve", "Confirm one waiting manual step on an existing run")
+    approve = sub(actions, "approve", "Confirm a waiting manual step or apply the original managed test verdict")
     approve.add_argument("run_id")
     approve.add_argument("workflow_step", metavar="STEP_ID")
+    approve.add_argument("--test-run-id", help="Apply the original verified test verdict and continue the unstarted suffix")
     choose = sub(actions, "select-file", "Choose one file produced by the original build without rebuilding")
     choose.add_argument("run_id")
     choose.add_argument("workflow_step", metavar="STEP_ID")
@@ -169,6 +179,7 @@ def _export_file(output, result):
         tmp = Path(stream.name)
     try:
         tmp.write_bytes(raw)
+        from .file_transfer import publish_local
         publish_local(tmp, dest, overwrite=False)
     finally:
         tmp.unlink(missing_ok=True)
@@ -179,6 +190,13 @@ async def dispatch(client, args):
     if args.task or args.step_id or args.label:
         raise RemoteError("invalid_arguments", "工作流使用自己的运行和步骤编号。")
     action = args.action
+    if action in {"run", "report", "status"} and args.wait and not 1 <= args.wait_timeout <= 86400:
+        raise RemoteError("invalid_arguments", "等待时长应为 1 到 86400 秒。")
+    if action == "draft":
+        return await client.call("workbench.draft", {"ids": args.ids})
+    if action == "report":
+        return await agent_actions.workflow_report(client.call, args.run_id, args.baseline,
+                                                   args.wait_timeout if args.wait else 0)
     params = {k: getattr(args, k) for k in ("id", "revision", "request_id", "run_id", "limit", "offset", "query")
               if getattr(args, k, None) is not None}
     if action == "group":
@@ -223,12 +241,14 @@ async def dispatch(client, args):
         params["step_id"] = args.workflow_step
         if action != "approve":
             params["expected_request_id"] = args.expected_request_id
+        elif args.test_run_id is not None:
+            params["test_run_id"] = args.test_run_id
         if action == "select-file":
             params["path"] = args.path
         elif action == "resolve-conflict":
             params.update(conflict_id=args.conflict_id, decision=args.decision)
-    if action == "status" and args.wait and not 1 <= args.wait_timeout <= 86400:
-        raise RemoteError("invalid_arguments", "等待时长应为 1 到 86400 秒。")
+    if action == "run":
+        return await agent_actions.workflow_run(client.call, params, args.wait_timeout if args.wait else 0)
     result = await client.call("workflow." + action, params)
     if action == "status" and args.wait:
         deadline = time.monotonic() + args.wait_timeout

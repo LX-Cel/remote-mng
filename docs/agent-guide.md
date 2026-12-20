@@ -1,5 +1,7 @@
 # Agent 操作指南
 
+已指定设备时，普通 Shell 直接用 `rmg --json run DEVICE COMMAND`。按原编号查结果用 `status DEVICE ID`。传单文件用 `transfer DEVICE LOCAL_PATH REMOTE_PATH`。多节点验证先读 `workflow preflight`，执行时加 `--wait`，结束后直接得到报告。[日常入口与回环演示](agent-workbench.md)
+
 用户希望下次还能复用某个操作时，先在授权的项目里核对命令和脚本，再用 `workflow save` 保存定义，用 `workflow get` 读回。用户要求修改已有工作流时，保留其编号并携带刚读到的修订号。用户要求执行时才启动运行。控制台复制的委托给出了同一管理器的 CLI 参数。接续运行用原编号查询 `workflow status`。[工作流上手与分享](workflows.md)
 
 用户用自然语言表达任务。能加载 Skill 的 Agent 使用安装好的 remote-mng Skill 调用 CLI。支持本地 stdio MCP 的宿主也可从控制台获取配置。开发者主要通过本地网页查看和管理执行状态；不要求用户记住日常命令。MCP 可选，下面以 CLI 为准。
@@ -99,19 +101,19 @@ CLI 返回 JSON 时同时检查退出码和内容。`0` 可能仅表示异步提
 
 ## 4. 在共享终端执行与交接
 
-Claude Code 的远程 Shell 命令默认走 `session run`。同一管理器和设备只找到一个符合条件的共享终端时会沿用它。没有共享终端时可以创建一个；有多个候选时请先核对并明确选定。工具会尝试验证新连接中已识别的 POSIX 提示。收到 Shell 确认提示时，先核对终端确实回到 POSIX Shell，再加 `--confirm-posix`。应用交互前台继续按已配置的会话规则操作。
+Claude Code 的普通命令使用 `run`。关联任务时使用 `session run`。同一管理器和设备只找到一个符合条件的共享终端时会沿用它。没有共享终端时可以创建一个；有多个候选时请先核对并明确选定。工具会尝试验证新连接中已识别的 POSIX 提示。收到 Shell 确认提示时，先核对终端确实回到 POSIX Shell，再加 `--confirm-posix`。应用交互前台继续按已配置的会话规则操作。
 
 ```sh
-rmg --json session shared DEVICE
-rmg --json session run DEVICE 'pwd; uname -s' --request-id inspect-001
-rmg --json session run-get DEVICE inspect-001
+rmg --json run DEVICE pwd
+rmg --json run DEVICE 'uname -s' --request-id inspect-001
+rmg --json status DEVICE inspect-001 --wait 20
 ```
 
-同一逻辑操作保留原请求号。命令运行中、连接异常或结果待核实时，先用 `run-get` 查原记录。人接管后用 `session wait-return SESSION_ID` 在当前任务中等候归还。归还后观察原终端新增输出，再推进下一步骤。明确要求独立非交互执行，或已有工作流指定独立命令步骤时，使用 `exec`。
+同一逻辑操作保留原请求号。命令运行中、连接异常或结果待核实时，先用 `status DEVICE REQUEST_ID` 查原记录。人接管后用 `session wait-return SESSION_ID` 在当前任务中等候归还。归还后观察原终端新增输出，再推进下一步骤。明确要求独立非交互执行，或已有工作流指定独立命令步骤时，使用 `exec`。
 
 ### 同一设备上的多个 Claude 对话
 
-默认的 `session run` 按设备查找共享终端。终端已有另一个对话持有时，工具返回 `shared_session_busy`，本次命令未发往设备。多个窗口使用同一个来源 ID 时会被识别为同一对话。
+`run` 和 `session run` 按设备查找共享终端。终端已有另一个对话持有时，工具返回 `shared_session_busy`，本次命令未发往设备。多个窗口使用同一个来源 ID 时会被识别为同一对话。
 
 需要并行使用独立 Shell 时，每个对话可用 `session open` 建立连接，再沿用自己的会话 ID 及控制令牌操作。需要结构化命令回执时，在各自会话中确认 Shell 后用 `session exec`。用不同的来源 ID 和显示名区分两个对话。「共享终端」的会话列表显示创建者或控制者，选中对应会话即可单独接管。独立终端各自记录命令和回显，同一设备的文件与服务仍可能被多个会话同时修改。
 

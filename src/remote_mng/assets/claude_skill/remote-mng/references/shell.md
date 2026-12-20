@@ -1,18 +1,20 @@
 # 共享 Shell 与接管
 
-普通远程 Shell 命令用 `session run TARGET`。会话会保留目录和环境，用户可在控制台首页「共享终端」看到命令和回显，随时中断并接管。CTP/TI 等应用前台继续用各自的 `test` 或 `session step`。
+普通远程 Shell 命令用 `run TARGET COMMAND`。同一对话沿用设备上的共享终端、目录和环境。控制台「共享终端」能查看原命令和回显、等命令完成后接管或立即打断。应用前台仍用配置好的 `test` 或 `session step`。
 
 ## 执行并核对结果
 
 ```sh
-rmg --json session run TARGET 'cd /tmp' --request-id set-directory --handoff-wait 60
-rmg --json session run TARGET 'pwd' --request-id show-directory --handoff-wait 60
-rmg --json session run-get TARGET show-directory
+rmg --json run TARGET 'cd /tmp' --request-id set-directory
+rmg --json run TARGET 'pwd' --request-id show-directory
+rmg --json status TARGET show-directory --wait 20 --full
 ```
 
-首次使用会打开此设备的普通终端，看到 Shell 提示符后在同一条通道确认 POSIX 能力。以后按设备查找同一个当前连接。收到 `shared_session_ambiguous` 时，用原操作回执或让用户通过控制台选择，然后传 `--session SESSION_ID`。遇到 `shared_session_busy` 时，请用户回到原 Claude 对话继续，或在控制台结束旧连接后让新对话打开终端。命令通过 `run` 执行，无须复制控制令牌。只读查询使用 `run-get`、`session read` 或 `session observe`，无需任务参数和控制令牌。要把 `run` 关联到个人任务，可添加 `--task TASK_ID --step-id STEP_ID`，命令仍保留其自己的 `--request-id`。
+首次连接会在已识别的 Shell 提示下探测 POSIX 能力。出现 `shared_session_ambiguous` 时核对设备和会话，传 `--session SESSION_ID`。遇到 `shared_session_busy` 时回原对话继续。若用户明确要求新对话接续，调用 `session shared TARGET --session SID`，在终端详情核对本次申请码，由开发者明确授权。精简 MCP 对应 `request_handoff`。不要结束原会话或绕开接管。
 
-每个逻辑命令使用独立请求编号。收到中断、超时或丢失响应时，先用同一对话来源、设备和编号调用 `run-get`。若仍在观察超时状态，用户已归还控制时可以用同一 `run` 命令与原请求编号继续观察。保留回执的 `session_id`、`exit_code`、`state` 及 `output_range` 与 `observation.next_offset`。输出区间可能包含后台程序内容，业务判据由项目规定。
+每个逻辑命令单独编号。写入前固定 `--request-id`。中断、超时或回执丢失后，保持同一管理器、对话、设备，用 `status TARGET ID --wait 20` 读原结果。`tracking=true` 表示管理器仍在原连接等待结束标记。禁止重发。遗漏自动编号时用 `status TARGET` 查近期登记。关联任务步骤时改用 `session run` 加任务参数，查询用 `session run-get TARGET ID`。
+
+短回执看 `state`、`exit_code`、`output`，有截断、缺口或需要追溯会话时用 `status TARGET ID --full` 获取 `session_id`、`output_range` 和 `observation.next_offset`。输出区间可能混有后台程序内容，业务判据由项目规定。
 
 每条命令最多 1024 UTF-8 字节。大型脚本上传后调用，长任务使用 job。`exit/exec/set -e`、终端设置变化、信号或断线可能导致完成标记无法取得，结果保持 unknown，Shell 需要重新确认；不能凭提示符猜退出码。
 

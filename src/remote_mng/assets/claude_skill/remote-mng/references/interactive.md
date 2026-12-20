@@ -1,6 +1,6 @@
 # 持续交互、输出观察与控制权
 
-普通远程 Shell 命令使用 [共享 Shell](shell.md) 的 `session run`。下面的流程用于应用前台、按提示输入和明确授权的人工接管。设备已配置受管 CTP/TI 测试时，先读 [交互测试任务](testing.md)，使用 `test` 目录与任务接口。不要用本页的原始输入绕过测试参数规则、资源占用或未知任务。
+普通远程 Shell 命令使用 [共享 Shell](shell.md) 的 `run`。下面的流程用于应用前台、按提示输入和明确授权的人工接管。设备已配置受管 CTP/TI 测试时，先读 [交互测试任务](testing.md)，使用 `test` 目录与任务接口。不要用本页的原始输入绕过测试参数规则、资源占用或未知任务。
 
 以下 `rmg` 表示 SKILL.md 指定的 CLI 入口。`TARGET`、路径和返回值占位符替换成实际值。有明确输出判据的操作优先使用 `session step`，把稳定请求 ID、输入和等待交给工具记录；示例见 [个人任务](tasks.md)。Agent 使用非交互命令 `observe/step/write/wait`，开发者可在真实终端用 `session attach`。
 

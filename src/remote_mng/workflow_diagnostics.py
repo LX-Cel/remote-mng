@@ -91,6 +91,21 @@ def _log_links(run, spec, resource):
 
 def _cause(step, evidence, error, spec):
     reason = error.get("code") or step.get("reason") or evidence.get("reason")
+    if reason == "version_mismatch":
+        return f"版本不一致。预期 {evidence['expected_version']}，实际 {evidence['version_id']}。请核实部署和加载结果。"
+    if reason == "version_invalid":
+        return "未取得完整的单行版本号。请让命令只输出一个不含空格、颜色或提示符的公开版本标识。"
+    if reason == "version_source_unavailable":
+        return "上游未记录本次版本，已拦截版本核验命令。"
+    if step["kind"] == "test":
+        if reason == "workflow_test_mismatch":
+            return "测试请求与本步记录不一致，不能使用该结果。请核对本次请求编号和设备。"
+        if step["state"] == "unknown":
+            return "测试尚无完整结论。请打开原测试核实结果，切勿重新提交。"
+        if evidence.get("verdict") == "fail":
+            return "本次交互测试未通过。请查看原测试的失败证据。"
+        if evidence.get("test_state") in {"cancelled", "rejected"}:
+            return "本次测试已取消或被拒绝，未取得通过结论。"
     if reason == "workflow_step_timeout":
         return "等待步骤完成超时，已派发操作的最终结果待核实。"
     if reason in ("manager_interrupted", "update_shutdown"):
@@ -159,6 +174,8 @@ def step_diagnostic(run, step, spec, number, store=None):
         result["field"] = field
     elif stage == "artifact":
         result["field"] = "produces" if spec.get("produces") else "artifact"
+    elif evidence.get("reason") in {"version_mismatch", "version_invalid", "version_source_unavailable"}:
+        result["field"] = "action" if evidence["reason"] == "version_invalid" else "verify_version_from"
     elif spec["kind"] == "transfer" and error.get("code") in {"content_conflict", "already_exists"}:
         result["field"] = "destination_dir" if spec.get("destination_dir") else "destination"
     for key in ("exit_code", "stream_sizes", "stream_starts"):

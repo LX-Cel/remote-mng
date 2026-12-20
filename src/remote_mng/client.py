@@ -5,18 +5,15 @@ import asyncio
 import csv
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess
 
-import aiohttp
-from filelock import FileLock
-
-from .config import home_path
 from .errors import RemoteError
 from . import request_journal
 from .session_identity import cli_source, session_source
 from . import __version__
-from .runtime import command_prefix, subprocess_environment, process_context
+from .runtime import command_prefix, home_path, subprocess_environment, process_context
 
 
 def runtime_dir(home: Path) -> Path:
@@ -39,6 +36,8 @@ def runtime_dir(home: Path) -> Path:
 
 
 class Client:
+    short_lived = False
+
     def __init__(self, home=None, autostart=True):
         self.home = home_path(home)
         self.autostart = autostart
@@ -55,17 +54,51 @@ class Client:
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
-    async def request(self, info, method, params=None, timeout=90):
+    @staticmethod
+    async def _post(info, body, timeout):
+        """One-shot CLI transport. Always direct to loopback, no proxy, redirect or retry."""
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as stream:
+            async with asyncio.timeout(timeout):
+                stream.setblocking(False)
+                await asyncio.get_running_loop().sock_connect(stream, ("127.0.0.1", info["port"]))
+                stream.settimeout(timeout)
+                try:
+                    return await asyncio.to_thread(Client._exchange, stream, info, body)
+                except asyncio.CancelledError:
+                    # Interrupt a pending read before asyncio.run joins its executor.
+                    # The manager retains the original operation and its receipt.
+                    try:
+                        stream.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    raise
+
+    @staticmethod
+    def _exchange(stream, info, body):
+        import http.client
+
+        conn = http.client.HTTPConnection("127.0.0.1", info["port"])
+        conn.sock = stream
         try:
-            async with aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=timeout)) as client:
-                async with client.post(f"http://127.0.0.1:{info['port']}/rpc",
-                                       headers={"Authorization": f"Bearer {info['token']}"},
-                                       json={"method": method, "params": params or {},
-                                             **({"caller": self.caller} if self.caller else {})}) as response:
-                    if response.status != 200:
-                        raise RemoteError("daemon_rejected", f"Local daemon returned HTTP {response.status}")
-                    payload = await response.json()
-        except (aiohttp.ClientError, TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            conn.request("POST", "/rpc", body=json.dumps(body).encode("utf-8"),
+                         headers={"Authorization": "Bearer " + info["token"], "Content-Type": "application/json"})
+            response = conn.getresponse()
+            if response.status != 200:
+                raise RemoteError("daemon_rejected", f"Local daemon returned HTTP {response.status}")
+            return json.loads(response.read())
+        except http.client.HTTPException as exc:
+            raise OSError("Local RPC transport failed") from exc
+        finally:
+            conn.close()
+
+    async def request(self, info, method, params=None, timeout=90):
+        body = {"method": method, "params": params or {}, **({"caller": self.caller} if self.caller else {})}
+        try:
+            if self.short_lived:
+                payload = await self._post(info, body, timeout)
+            else:
+                payload = await self._async_post(info, body, timeout)
+        except (TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise RemoteError("daemon_unreachable", "Cannot reach the local daemon",
                               {"outcome": "unknown", "advice": "Query existing operation/job IDs before repeating a mutation"}) from exc
         if isinstance(payload, dict) and payload.get("ok") is True and "result" in payload:
@@ -75,6 +108,20 @@ class Client:
             raise RemoteError(err.get("code", "daemon_error"), err.get("message", "Local daemon error"), err.get("details"))
         raise RemoteError("daemon_receipt_unreadable", "The manager response did not confirm the request",
                           {"outcome": "unknown"})
+
+    @staticmethod
+    async def _async_post(info, body, timeout):
+        import aiohttp
+
+        try:
+            async with aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=timeout)) as client:
+                async with client.post(f"http://127.0.0.1:{info['port']}/rpc", allow_redirects=False,
+                                       headers={"Authorization": f"Bearer {info['token']}"}, json=body) as response:
+                    if response.status != 200:
+                        raise RemoteError("daemon_rejected", f"Local daemon returned HTTP {response.status}")
+                    return await response.json()
+        except aiohttp.ClientError as exc:
+            raise OSError("Local RPC transport failed") from exc
 
     async def healthy(self, info):
         if not info:
@@ -100,6 +147,7 @@ class Client:
             return info
         if not self.autostart:
             raise RemoteError("daemon_not_running", "Local daemon is not running")
+        from filelock import FileLock
         lock = FileLock(str(self.runtime / "startup.lock"), thread_local=False)
         await asyncio.to_thread(lock.acquire, timeout=20)
         try:

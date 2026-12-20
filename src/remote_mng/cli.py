@@ -24,6 +24,7 @@ import uuid
 import warnings
 
 from .client import Client
+from .agent_actions import shared_handoff_receipt, wait_shared_return
 from .errors import RemoteError
 from .session_identity import cli_source
 from . import __version__
@@ -187,18 +188,68 @@ def _test_commands(groups: Any) -> None:
     cleanup.add_argument("--expected-plan", help="Plan returned by the cleanup preview; required with --apply")
 
 
-def build_parser() -> argparse.ArgumentParser:
+def _quick_actions(groups):
+    run = _sub(groups, "run", "Run in the shared terminal and return output, exit code and a recovery ID",
+               allow_abbrev=False, track_task=False)
+    run.add_argument("target")
+    run.add_argument("command")
+    run.add_argument("--request-id", help="Stable ID for a retryable intent. Omit to journal a fresh ID.")
+    run.add_argument("--session", dest="session_id")
+    run.add_argument("--timeout", type=float, default=30)
+    run.add_argument("--handoff-wait", type=float, default=60)
+    run.add_argument("--confirm-posix", action="store_true")
+    run.add_argument("--sensitive", action="store_true")
+    status = _sub(groups, "status", "Read the original result. Without an ID, list recent generated IDs.",
+                  allow_abbrev=False, track_task=False)
+    status.add_argument("target")
+    status.add_argument("request_id", nargs="?")
+    status.add_argument("--wait", type=float, default=0, metavar="SECONDS")
+    status.add_argument("--full", action="store_true")
+    status.add_argument("--transfer", action="store_true")
+    transfer = _sub(groups, "transfer", "SFTP without overwriting. Always provide the local path first.",
+                    allow_abbrev=False, track_task=False)
+    transfer.add_argument("target")
+    transfer.add_argument("local_path")
+    transfer.add_argument("remote_path")
+    transfer.add_argument("--download", action="store_true")
+    transfer.add_argument("--request-id")
+    transfer.add_argument("--wait", type=float, default=60, metavar="SECONDS")
+
+
+def _quick_invocation(argv):
+    # Only skip building the full tree on an unambiguous leading command.
+    index = 0
+    while index < len(argv):
+        flag = argv[index]
+        if flag == "--json":
+            index += 1
+        elif flag.split("=", 1)[0] in {"--home", "--client-id", "--client-name"}:
+            index += 1 if "=" in flag else 2
+        else:
+            return flag in {"run", "status", "transfer"}
+    return False
+
+
+def build_parser(*, quick=False) -> argparse.ArgumentParser:
     parser = ArgumentErrorParser(prog="rmg", description="Remote sessions, transfers and durable jobs for agents. Use --json for structured results.")
     _common(parser)
     parser.set_defaults(home=None, json=False, task=None, step_id=None, label=None, client_id=None, client_name=None)
     parser.add_argument("--version", action="version", version=f"remote-mng {__version__}")
     groups = parser.add_subparsers(dest="group", required=True)
+    _quick_actions(groups)
+    if quick:
+        return parser
     storage = _sub(groups, "storage", "Inspect local disk usage and preview cleanup of completed operation logs")
     cleanup = _sub(storage.add_subparsers(dest="action", required=True), "cleanup", "Preview or apply a retention plan")
     cleanup.add_argument("--keep-days", type=int, default=30)
     cleanup.add_argument("--apply", action="store_true")
     cleanup.add_argument("--expected-plan", help="Exact plan ID from the preview")
     _test_commands(groups)
+    demo = _sub(groups, "demo", "Try the offline build, transfer, version and test workflow on loopback devices",
+                track_task=False)
+    demo.add_argument("--directory", help="New, separate demo directory. The default is a new temporary directory.")
+    demo.add_argument("--once", action="store_true", help="Verify both runs and exit without opening the console")
+    demo.add_argument("--no-open", action="store_true", help="Keep the demo alive without opening a browser")
     from .workflow_cli import commands as workflow_commands
     workflow_commands(groups, _sub)
 
@@ -311,7 +362,9 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--claude-dir")
     ui = _sub(groups, "ui", "Open the local developer management console")
     ui.add_argument("--no-open", action="store_true", help="Return the local URL without launching a browser")
-    ui.add_argument("--agents", action="store_true", help="Open Settings at Agent connections")
+    location = ui.add_mutually_exclusive_group()
+    location.add_argument("--agents", action="store_true", help="Open Settings at Agent connections")
+    location.add_argument("--workflow-run", help="Open an existing workflow run by its ID")
     ui.add_argument("--web-ide", action="store_true", help="Guide private HTTPS forwarding in a browser IDE")
     templates = _sub(groups, "template", "Use reviewed operation templates shared with the developer console")
     template_commands = templates.add_subparsers(dest="action", required=True)
@@ -383,6 +436,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     target = _sub(groups, "target", "Manage explicit remote targets")
     targets = target.add_subparsers(dest="action", required=True)
+    ssh_preview = _sub(targets, "ssh-preview", "Preview an SSH alias or connection command locally without connecting")
+    ssh_preview.add_argument("connection", nargs="?")
     _sub(targets, "list", "List configured targets (credential values are not returned)")
     export_devices = _sub(targets, "export", "Export selected targets into a portable device package")
     export_devices.add_argument("names", nargs="+", metavar="TARGET")
@@ -519,7 +574,7 @@ def build_parser() -> argparse.ArgumentParser:
     request.add_argument("request_id")
     requests = _sub(operations, "requests", "Find this caller's original direct request IDs, including lost replies")
     requests.add_argument("--target", help="Exact device alias")
-    requests.add_argument("--kind", choices=["exec", "transfer", "job", "session"])
+    requests.add_argument("--kind", choices=["exec", "transfer", "job", "session", "shell"])
     requests.add_argument("--limit", type=int, default=50)
     requests.add_argument("--offset", type=int, default=0)
     get_op = _sub(operations, "get", "Get operation state and result")
@@ -724,7 +779,8 @@ def build_parser() -> argparse.ArgumentParser:
         if action == "logs":
             _logs(item)
 
-    _sub(groups, "mcp", "Serve the official MCP protocol over stdio (stdout is protocol-only)")
+    mcp = _sub(groups, "mcp", "Serve the official MCP protocol over stdio (stdout is protocol-only)")
+    mcp.add_argument("--compact", action="store_true", help="Expose the small daily development tool set")
     return parser
 
 
@@ -971,10 +1027,12 @@ async def _wait_result(client: Client, result: dict[str, Any], *, method: str,
         raise ValueError("--wait-timeout must be non-negative")
     started = time.monotonic()
     task_context = result.get("_task")
+    delay = 0.035 if method == "operation.get" else 0.2
     while _state(result) not in TERMINAL_STATES:
         if timeout and time.monotonic() - started >= timeout:
             return {**result, "wait_timed_out": True, "message": "Local wait timed out; remote completion is not implied."}
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(min(delay, max(0, timeout - (time.monotonic() - started))) if timeout else delay)
+        delay = min(delay * 1.7, 2.0 if method == "job.status" else 0.5)
         result = await client.call(method, params)
         if task_context is not None:
             result = {**result, "_task": task_context}
@@ -984,32 +1042,6 @@ async def _wait_result(client: Client, result: dict[str, Any], *, method: str,
 def _validate_handoff_wait(seconds: float, option: str) -> None:
     if not math.isfinite(seconds) or not 0 <= seconds <= 600:
         raise RemoteError("invalid_arguments", f"{option} must be a finite number from 0 to 600 seconds")
-
-
-async def _wait_shared_return(client: Client, session_id: str, seconds: float) -> dict[str, Any]:
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + seconds
-    remaining = seconds
-    while True:
-        result = await client.call("session.shared.wait-return", {"id": session_id, "wait": min(20, remaining)})
-        state = _state(result)
-        if state not in {"waiting", "ready", "disconnected", "unavailable"} or result.get("session_id") != session_id:
-            raise RemoteError("invalid_handoff_result", "The manager did not return a valid receipt for the original terminal",
-                              {"session_id": session_id})
-        if state != "waiting" or not seconds:
-            return result
-        remaining = deadline - loop.time()
-        if remaining <= 0:
-            return {**result, "wait_timed_out": True,
-                    "message": "The developer still holds this terminal. Continue waiting on the same session."}
-
-
-async def _shared_handoff_receipt(client: Client, session_id: str, seconds: float) -> dict[str, Any]:
-    try:
-        return await _wait_shared_return(client, session_id, seconds)
-    except RemoteError as exc:
-        # An observation failure must not mask the original command's receipt.
-        return {"session_id": session_id, "state": "unavailable", "error": exc.as_dict()}
 
 
 async def _wait_test(client: Client, result: dict[str, Any], timeout: float) -> dict[str, Any]:
@@ -1169,6 +1201,14 @@ async def dispatch(args: argparse.Namespace) -> Any:
     """Dispatch one CLI invocation, retaining identifiers and output evidence."""
     if args.group == "schema":
         return command_schema()
+    if args.group == "demo":
+        if args.home or args.task or args.step_id or args.label:
+            raise RemoteError("invalid_arguments", "演示只能使用独立的新目录，请使用 --directory。")
+        from .demo import run
+        return await run(args.directory, once=args.once, no_open=args.no_open, as_json=args.json)
+    if args.group == "target" and args.action == "ssh-preview":
+        from .ssh_onboarding import preview_ssh
+        return preview_ssh(args.connection)
     if args.group in {"test", "monitor"} and args.action == "simulator":
         if args.task or args.step_id or args.label:
             raise RemoteError("invalid_arguments", "The simulator is a local fixture, not a tracked remote action")
@@ -1286,6 +1326,20 @@ async def dispatch(args: argparse.Namespace) -> Any:
                 (args.group == "session" and args.action == "wait-return"))
     client = Client(home=args.home, autostart=not no_start)
     client.caller = cli_source(args.client_id, args.client_name)
+    client.short_lived = True
+    if args.group in {"run", "transfer", "status"}:
+        from . import agent_actions
+        if args.task or args.step_id or args.label:
+            raise RemoteError("invalid_arguments", "Use session run or file upload/download to bind a task step")
+        if args.group == "run":
+            return await agent_actions.run(client, args.target, args.command, args.request_id,
+                session_id=args.session_id, timeout=args.timeout, sensitive=args.sensitive,
+                confirm_posix=args.confirm_posix, handoff_wait=args.handoff_wait)
+        if args.group == "transfer":
+            return await agent_actions.transfer(client, args.target, str(Path(args.local_path).expanduser().absolute()),
+                args.remote_path, request_id=args.request_id, download=args.download, wait=args.wait)
+        return await agent_actions.status(client, args.target, args.request_id, transfer=args.transfer,
+                                          wait=args.wait, full=args.full)
     if args.group == "vault" or (args.group == "target" and args.action == "password"):
         if args.task or args.step_id or args.label:
             raise RemoteError("invalid_arguments", "Credential management is local and cannot be recorded as a remote task step")
@@ -1325,6 +1379,10 @@ async def dispatch(args: argparse.Namespace) -> Any:
                     settings[field] = [] if empty else option
         return await client.call("monitor.configure", {"target": args.target, "settings": settings})
     if args.group == "ui":
+        if args.workflow_run is not None:
+            import re
+            if not re.fullmatch("[a-f0-9]{32}", args.workflow_run):
+                raise RemoteError("invalid_arguments", "请提供完整的工作流运行编号。")
         from .web_ide import maybe_open_web_ide
         result = await maybe_open_web_ide(
             client, requested=args.web_ide,
@@ -1332,10 +1390,11 @@ async def dispatch(args: argparse.Namespace) -> Any:
         )
         if result is None:
             result = await client.call("server.ui", {})
-        if args.agents:
+        if args.agents or args.workflow_run:
             from urllib.parse import urlsplit
             url = urlsplit(result["url"])
-            result["url"] = url._replace(query="view=settings&section=agent-integrations").geturl()
+            query = "view=settings&section=agent-integrations" if args.agents else "view=operations&run=" + args.workflow_run
+            result["url"] = url._replace(query=query).geturl()
         return result
     if args.group in {"template", "profile"}:
         if args.task or args.step_id or args.label:
@@ -1489,18 +1548,18 @@ async def dispatch(args: argparse.Namespace) -> Any:
             except RemoteError as exc:
                 session_id = exc.details.get("session_id")
                 if args.handoff_wait and session_id and exc.code == "developer_control":
-                    handoff = await _shared_handoff_receipt(observation_client, session_id, args.handoff_wait)
+                    handoff = await shared_handoff_receipt(observation_client, session_id, args.handoff_wait)
                     raise RemoteError(exc.code, exc.message, {**exc.details, "handoff_wait": handoff}) from exc
                 raise
             if args.handoff_wait and result.get("reason") == "interrupted" and result.get("session_id"):
-                handoff = await _shared_handoff_receipt(observation_client, result["session_id"], args.handoff_wait)
+                handoff = await shared_handoff_receipt(observation_client, result["session_id"], args.handoff_wait)
                 result = {**result, "handoff_wait": handoff}
             return result
         if args.action == "run-get":
             return await client.call("session.shared.get", {"target": args.target, "request_id": args.request_id})
         if args.action == "wait-return":
             _validate_handoff_wait(args.wait_timeout, "--wait-timeout")
-            return await _wait_shared_return(client, args.id, args.wait_timeout)
+            return await wait_shared_return(client, args.id, args.wait_timeout)
         if args.action == "shell-enable":
             return await client.call("session.shell.enable", {"id": args.id, "control_token": _control_token(args),
                 "confirm_posix": args.confirm_posix, "timeout": args.timeout})
@@ -1866,11 +1925,11 @@ def main(argv: list[str] | None = None) -> int:
     args = argparse.Namespace(json="--json" in argv)
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
     try:
-        parser = build_parser()
+        parser = build_parser(quick=_quick_invocation(argv))
         args = parser.parse_args(argv)
         if args.group == "mcp":
             from .mcp_server import run_mcp
-            run_mcp(args.home)
+            run_mcp(args.home, compact=args.compact, client_id=args.client_id, client_name=args.client_name)
             return 0
         result = asyncio.run(dispatch(args))
         if args.group == "ui":
@@ -1884,6 +1943,9 @@ def main(argv: list[str] | None = None) -> int:
             state = _state(result)
             if args.group == "workflow" and state in {"partial", "stopped"}:
                 return 1
+            if (args.group == "workflow" and args.action in {"run", "report"}
+                    and args.wait and state == "waiting"):
+                return 2
             if args.group == "test":
                 if result.get("verdict") == "fail" or state in {"cancelled", "rejected"}:
                     return 1

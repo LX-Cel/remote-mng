@@ -3,10 +3,21 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from . import agent_actions
 from .workflows import WORKFLOW_ACTIONS
 
 
-def register(server, rpc, read_only, mutate):
+def register(server, rpc, read_only, mutate, client, guarded):
+    @server.tool(annotations=read_only)
+    async def workflow_draft(ids: list[str]) -> dict[str, Any]:
+        """Preview a workflow from selected successful activity IDs. Does not save, connect or execute."""
+        return await rpc("workbench.draft", {"ids": ids})
+
+    @server.tool(annotations=read_only)
+    async def workflow_report(run_id: str, baseline: str | None = None, wait: float = 0) -> dict[str, Any]:
+        """Compare this run with a previous one, including device, artifact, version and test evidence."""
+        return await guarded(agent_actions.workflow_report(client.call, run_id, baseline, wait))
+
     def tool(action):
         return server.tool(annotations=read_only if WORKFLOW_ACTIONS[action].read_only else mutate)
 
@@ -57,7 +68,13 @@ def register(server, rpc, read_only, mutate):
     @tool("save")
     async def workflow_save(definition: dict[str, Any], request_id: str, id: str | None = None,
                             revision: int | None = None) -> dict[str, Any]:
-        """Save a portable definition. To edit a workflow, supply its ID and reviewed revision."""
+        """Save a portable definition. Supply ID and reviewed revision to edit.
+
+        V2 local/remote commands can capture_version=true or verify_version_from an upstream
+        capture step ID. Use only a single command printing one public version ID. V2 test
+        steps use a device role, test name, fixed parameters and when=success. Never replay
+        terminal commands in place of a managed test.
+        """
         params = {"definition": definition, "request_id": request_id}
         if id is not None:
             params["id"] = id
@@ -108,7 +125,10 @@ def register(server, rpc, read_only, mutate):
 
     @tool("preflight")
     async def workflow_preflight(id: str, revision: int, run_settings: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Check the exact run settings and file route. Save the review_token for a run with overrides."""
+        """Check locations, files, version checks and managed test previews.
+
+        Review the plan. Retain the review_token for runs with overrides or tests.
+        """
         params: dict[str, Any] = {"id": id, "revision": revision}
         if run_settings is not None:
             params["run_settings"] = run_settings
@@ -116,17 +136,18 @@ def register(server, rpc, read_only, mutate):
 
     @tool("run")
     async def workflow_run(id: str, revision: int, request_id: str,
-                           run_settings: dict[str, Any] | None = None, review_token: str | None = None) -> dict[str, Any]:
-        """Start one run. For temporary settings, send the same settings and token from preflight.
+                           run_settings: dict[str, Any] | None = None, review_token: str | None = None,
+                           wait: float = 0) -> dict[str, Any]:
+        """Start a run. For temporary settings or test steps, send the same settings and token from preflight.
 
-        Save the request ID before submitting and query it after a lost reply.
+        Save the request ID before submitting and query it after a lost reply. Set wait in seconds for a report.
         """
         params: dict[str, Any] = {"id": id, "revision": revision, "request_id": request_id}
         if run_settings is not None:
             params["run_settings"] = run_settings
         if review_token is not None:
             params["review_token"] = review_token
-        return await rpc("workflow.run", params)
+        return await guarded(agent_actions.workflow_run(client.call, params, wait))
 
     @tool("request-get")
     async def workflow_request_get(id: str, request_id: str) -> dict[str, Any]:
@@ -147,9 +168,15 @@ def register(server, rpc, read_only, mutate):
         return await rpc("workflow.status", {"run_id": run_id})
 
     @tool("approve")
-    async def workflow_approve(run_id: str, step_id: str) -> dict[str, Any]:
-        """Record an explicit approval for the named waiting step."""
-        return await rpc("workflow.approve", {"run_id": run_id, "step_id": step_id})
+    async def workflow_approve(run_id: str, step_id: str, test_run_id: str | None = None) -> dict[str, Any]:
+        """Approve a manual step, or apply a verified original test verdict and continue undispatched steps.
+
+        Only supply test_run_id from a step with can_apply_test_result and authorization to continue.
+        """
+        params = {"run_id": run_id, "step_id": step_id}
+        if test_run_id is not None:
+            params["test_run_id"] = test_run_id
+        return await rpc("workflow.approve", params)
 
     @tool("select-file")
     async def workflow_select_file(run_id: str, step_id: str, path: str, expected_request_id: str) -> dict[str, Any]:

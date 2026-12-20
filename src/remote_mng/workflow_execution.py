@@ -27,11 +27,13 @@ from .update_ownership import process_stamp
 from .workflow_package import open_project_file
 from .workflow_files import WorkflowFiles, local_environment_path
 from .workflow_diagnostics import command_lines, command_logs
+from .workflow_testing import execute_test
 from .session_identity import request_actor
 from .start_requests import parameters_hash
 
 
 _REFERENCE = re.compile(r"\{\{\s*(roles\.([\w-]+)|steps\.([\w-]+)\.output)\s*\}\}")
+_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}")
 # A reference in a command occupies a whole argument. Restrict that command to
 # a simple invocation so shell nesting cannot change the quoting context.
 _ARGUMENT = re.compile(
@@ -101,6 +103,21 @@ def snapshot_file(source, dest, *, native=False, expected=None, publish=False, o
 
 def _result(state="succeeded", output="", **evidence):
     return {"state": state, "output": output, "evidence": evidence}
+
+
+def _version_id(store, record, result):
+    """Check the untrimmed stdout. A cleaned display excerpt cannot establish a version."""
+    proof = result["evidence"]
+    value = result["output"]
+    if (proof.get("exit_code") != 0 or proof.get("output_truncated") or proof.get("stderr_truncated")
+            or not _VERSION.fullmatch(value) or value.lower() in {"unknown", "none", "null", "undefined"}):
+        return None
+    raw = store.read(record["resource"]["operation_id"], "stdout", 0, 131)
+    if (raw["gap"] or raw["log_truncated"] or not raw["eof"] or raw["state"] != "succeeded"
+            or raw["data"] not in (value, value + "\n", value + "\r\n")
+            or raw["next_offset"] != proof["stream_sizes"]["stdout"]):
+        return None
+    return value
 
 
 def _checked_command(lines, powershell, env, marker):
@@ -344,6 +361,33 @@ class StepExecutor:
     async def execute(self, spec, record):
         if skipped := self._skip_before_dispatch():
             return skipped
+        source = spec.get("verify_version_from")
+        if not (source or spec.get("capture_version")):
+            return await self._execute_step(spec, record)
+        check = {}
+        if source:
+            origin = next(s for s in self.run["steps"] if s["id"] == source)
+            expected = origin.get("evidence", {}).get("version_id")
+            if origin["state"] != "succeeded" or not expected or origin.get("output") != expected:
+                return _result("failed", reason="version_source_unavailable", version_source=source)
+            check.update(version_source=source, expected_version=expected)
+        result = await self._execute_step(spec, record)
+        evidence = result["evidence"]
+        evidence.update(check)
+        if result["state"] != "succeeded":
+            return result
+        value = _version_id(self.manager.store, record, result)
+        if not value:
+            return _result("failed", **evidence, reason="version_invalid")
+        evidence["version_id"] = value
+        if source:
+            evidence["version_matched"] = value == check["expected_version"]
+            if not evidence["version_matched"]:
+                result["state"] = "failed"
+                evidence["reason"] = "version_mismatch"
+        return result
+
+    async def _execute_step(self, spec, record):
         if spec.get("from_role"):
             return await self.files.transfer(spec, record)
         kind = spec["kind"]
@@ -367,6 +411,8 @@ class StepExecutor:
             return await self._upload(spec, record, target)
         if kind == "session":
             return await self._session(spec, record, target)
+        if kind == "test":
+            return await execute_test(self, spec, record, target)
         return await self._device_command(spec, record, target)
 
     async def select_file(self, spec, record, path):
@@ -402,8 +448,7 @@ class StepExecutor:
     async def _operation(self, record, op, key="operation_id"):
         self._mark(record, **{key: op["id"]})
         while op["state"] in {"running", "pending"}:
-            await asyncio.sleep(0.12)
-            op = self.manager.store.get(op["id"])
+            op = await self.manager.operation_wait(op["id"])
         return op
 
     async def _local(self, spec, record, workspace):

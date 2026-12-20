@@ -49,7 +49,7 @@ WORKFLOW_ACTIONS = {
     "request-get": WorkflowAction(("id", "request_id"), access=WorkflowAccess.READ_DURING_UPDATE),
     "runs": WorkflowAction(optional=("id", "limit", "offset"), access=WorkflowAccess.READ_DURING_UPDATE),
     "status": WorkflowAction(("run_id",), access=WorkflowAccess.READ_DURING_UPDATE),
-    "approve": WorkflowAction(("run_id", "step_id")),
+    "approve": WorkflowAction(("run_id", "step_id"), ("test_run_id",)),
     "select-file": WorkflowAction(("run_id", "step_id", "path", "expected_request_id")),
     "resolve-conflict": WorkflowAction(("run_id", "step_id", "expected_request_id", "conflict_id", "decision")),
     "retry": WorkflowAction(("run_id", "step_id", "expected_request_id")),
@@ -95,7 +95,7 @@ class Workflows:
             raise RemoteError("unknown_method", "Unknown workflow action")
         if set(spec.required) - params.keys() or params.keys() - set(spec.required + spec.optional):
             raise RemoteError("invalid_params", "工作流参数不完整或包含未知字段。", {"action": action})
-        for field in ("id", "workflow_id", "run_id", "step_id", "request_id", "expected_request_id", "conflict_id"):
+        for field in ("id", "workflow_id", "run_id", "step_id", "request_id", "expected_request_id", "conflict_id", "test_run_id"):
             if field in params and (not isinstance(params[field], str) or not 1 <= len(params[field]) <= 160):
                 raise RemoteError("invalid_params", "工作流标识无效。", {"field": field})
         if "revision" in params and (type(params["revision"]) is not int or params["revision"] < 1):
@@ -107,6 +107,8 @@ class Workflows:
         if action == "runs":
             return self.runner.list(params.get("id"), params.get("limit", 100), params.get("offset", 0))
         if action == "approve":
+            if "test_run_id" in params:
+                return await self.runner.apply_test_result(**params)
             return await self.runner.approve(params["run_id"], params["step_id"])
         if action == "select-file":
             return await self.runner.select_file(**params)

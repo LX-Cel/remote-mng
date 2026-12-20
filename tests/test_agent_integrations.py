@@ -47,6 +47,9 @@ def test_status_and_generic_connection_instructions_are_read_only(agent_paths):
     assert json.loads(instructions["mcp_config"]) == {"mcpServers": {"remote-mng": {
         "type": "stdio", "command": command[0], "args": [*command[1:], "mcp"],
     }}}
+    assert json.loads(instructions["compact_mcp_config"]) == {"mcpServers": {"remote-mng": {
+        "type": "stdio", "command": command[0], "args": [*command[1:], "mcp", "--compact"],
+    }}}
     assert not any(path.exists() for path in agent_paths.values())
 
 

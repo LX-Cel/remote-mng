@@ -105,6 +105,7 @@ class SessionCollaboration:
         )
         if not completed:
             return {"id": record["id"], "state": "running" if state == "running" else "unknown",
+                    **({"tracking": True} if record.get("tracking") else {}),
                     "exit_code": None, "output_range": None}
         output = record.get("output_range") or {}
         start, end = output.get("start"), output.get("end")
@@ -128,7 +129,7 @@ class SessionCollaboration:
                          "cursor": record["cursor"], "actor": public_actor(record.get("created_by")), "at": time.time()}
                 self.db.execute("INSERT INTO terminal_events(session_id,data) VALUES (?,?)",
                                 (session.id, json.dumps(event)))
-        if changed:
+        if changed or record.get("tracking") != before.get("tracking") or record["state"] != before.get("state"):
             session.changed.set()
         return record
 
@@ -171,6 +172,8 @@ class SessionCollaboration:
                 continue
             if mode == "shell":
                 event["command_receipt"] = self.shell_receipt(record)
+                if id not in self.manager.sessions:
+                    event["command_receipt"].pop("tracking", None)
             if event["kind"] != "input":
                 continue
             if record.get("sensitive") is True or "byte_length" not in event:

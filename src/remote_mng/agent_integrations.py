@@ -431,12 +431,14 @@ def instructions(home=None, *, install_dir=None):
     command = context.bound_command()
     environment = _environment()
     mcp = {"type": "stdio", "command": command[0], "args": [*command[1:], "mcp"]}
+    compact = {**mcp, "args": [*mcp["args"], "--compact"]}
     argv = json.dumps(command, ensure_ascii=False)
     prompt = (
         f"请在 {environment} 中使用已安装的 remote-mng 完成我的任务。"
         f"每次调用沿用下面的 JSON 参数数组。\n{argv}\n"
-        "先追加 --json target list 确认设备，按需要查 --help。普通远程命令用 session run。"
+        "目标明确时直接追加 --json run 设备名 命令。未指定设备时用 --json target list 查找。"
         "当前对话沿用同一个 --client-id。执行结果待核实时按原请求查询。"
     )
     return {"home": str(context.home), "environment": environment, "command": command, "prompt": prompt,
+            "compact_mcp_config": json.dumps({"mcpServers": {"remote-mng": compact}}, ensure_ascii=False, indent=2),
             "mcp": mcp, "mcp_config": json.dumps({"mcpServers": {"remote-mng": mcp}}, ensure_ascii=False, indent=2)}

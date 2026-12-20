@@ -62,6 +62,9 @@ class Session:
         self.developer_hold = False
         self.handoff = {"state": "idle", "returned_at": None, "acknowledged_at": None}
         self.handoff_waiters = 0
+        self.deferred_claim = None
+        self.handoff_candidates = {}
+        self.handoff_summary = None
         self.cleanup_stats = {"observers": 0, "console_leases": 0, "console_requests": 0}
         self.runtime_released = False
 
@@ -81,6 +84,17 @@ class Session:
         if not token or not self.token or not secrets.compare_digest(str(token), self.token):
             raise RemoteError("control_required", "Claim this session before writing; a previous owner may have taken control")
 
+    async def wait_changed(self, deadline):
+        # All readers inspect state synchronously before entering here. No
+        # other task can run between checking the cursor and registering the
+        # wait. Event.set wakes *all* registered readers, even after a clear.
+        self.changed.clear()
+        try:
+            async with asyncio.timeout_at(deadline):
+                await self.changed.wait()
+        except TimeoutError:
+            pass
+
 
 class Manager:
     def __init__(self, home=None):
@@ -95,6 +109,7 @@ class Manager:
         self.opening_targets = {}
         self.maintenance = False
         self.active_requests = 0
+        self.operation_waiters = {}
         self.request_tasks = set()
         self.update_shutdown = None
         self.closed = False
@@ -133,8 +148,16 @@ class Manager:
         # particular it must neither block an update nor prolong shutdown.
         if method == "session.observe":
             return await call_handler(method, self.session_observe, params or {})
+        if method == "operation.wait":
+            return await call_handler(method, self.operation_wait, params or {})
+        if method == "workbench.report":
+            from functools import partial
+            from .workbench import observe
+            return await call_handler(method, partial(observe, self), params or {})
         if method == "session.shared.wait-return":
             return await call_handler(method, self.shared_terminal.wait_return, params or {})
+        if method == "session.shared.get":
+            return await call_handler(method, self.shared_terminal.get_wait, params or {})
         if self.maintenance:
             from .update_shutdown import READ_METHODS
             reading_groups = method == "console.call" and isinstance(params, dict) and params.get("action") == "device_group.list"
@@ -189,6 +212,10 @@ class Manager:
             raise RemoteError("invalid_params", "Parameters must be an object")
         if method.startswith("test."):
             return await self.testing.call(method, params or {})
+        if method == "workbench.draft":
+            from functools import partial
+            from .workbench import draft
+            return await call_handler(method, partial(draft, self), params or {})
         if method.startswith("workflow."):
             return await self.workflows.call(method[9:], params or {})
         if method in {"session.claim", "session.open"} and isinstance(params, dict) and params.get("controller", "agent") != "agent":
@@ -216,7 +243,6 @@ class Manager:
             "operation.list": self.operation_list, "operation.logs": self.store.read,
             "session.open": self.session_open, "session.list": self.session_list,
             "session.shared.ensure": self.shared_terminal.ensure, "session.shared.run": self.shared_terminal.run,
-            "session.shared.get": self.shared_terminal.get,
             "activity.page": self.activity_page, "session.page": self.session_page,
             "session.get": self.session_get, "session.read": self.session_read,
             "session.write": self.session_write, "session.wait": self.session_wait,
@@ -357,6 +383,33 @@ class Manager:
             if err.get("details", {}).get("diagnostic", {}).get("business_input") == "not_sent":
                 uncertain = False
             self.store.update(id, state="unknown" if uncertain else "failed", error=err, finished_at=time.time())
+        finally:
+            for waiter in self.operation_waiters.pop(id, ()):
+                waiter.set()
+
+    async def operation_wait(self, id, wait=20):
+        """A disconnected observer cannot cancel, restart or own the underlying operation."""
+        if not isinstance(id, str) or type(wait) not in (float, int) or not 0 <= wait <= 20:
+            raise RemoteError("invalid_params", "Supply an operation ID and 0..20 second wait")
+        record = self.store.get(id)
+        if record["kind"] not in {"exec", "transfer"}:
+            raise RemoteError("invalid_params", "Only command and transfer receipts support this wait")
+        if not wait or record["state"] not in {"running", "pending"}:
+            return record
+        event = asyncio.Event()
+        waiters = self.operation_waiters.setdefault(id, set())
+        waiters.add(event)
+        try:
+            try:
+                async with asyncio.timeout(wait):
+                    await event.wait()
+            except TimeoutError:
+                pass
+            return self.store.get(id)
+        finally:
+            waiters.discard(event)
+            if not waiters:
+                self.operation_waiters.pop(id, None)
 
     @staticmethod
     def wrap_command(cfg, command, cwd, env):
@@ -391,7 +444,8 @@ class Manager:
             raise RemoteError("invalid_timeout", "Timeout must be in (0, 86400] seconds")
         wrapped = self.wrap_command(cfg, command, cwd, env)
         redactor = Redactor(target_secrets(cfg))
-        record = self.new_operation("exec", target, command=redactor.clean(command), **intent)
+        record = self.new_operation("exec", target, command=redactor.clean(command),
+                                    requires_environment=bool(env), cwd=redactor.clean(cwd) if cwd else None, **intent)
         self.launch(self.execute_operation(record,
                     lambda: transports.run_command(cfg, wrapped, timeout=timeout), redactor))
         return record
@@ -428,14 +482,37 @@ class Manager:
         cfg = self.connection_target(target, "transfer")
         record = self.new_operation("transfer", target, local_path=local_path, remote_path=remote_path,
                                     direction=direction, **intent)
-        self.launch(self.execute_operation(record, lambda: transports.transfer(
-            cfg, local_path, remote_path, direction=direction, protocol=protocol, overwrite=overwrite, recursive=recursive,
-            concurrency=concurrency, conflict=conflict, resume=resume,
-            **({"max_bytes": max_bytes} if max_bytes is not None else {}),
-            **({"expected_destination_sha256": expected_destination_sha256} if expected_destination_sha256 is not None else {}),
-            **({"expected_source_sha256": expected_source_sha256} if expected_source_sha256 is not None else {}),
-            progress=lambda value: self.store.update(record["id"], progress=value)),
-            TransferReceiptRedactor(target_secrets(cfg))))
+
+        async def run_transfer():
+            # Progress shares the manager's event loop with terminal input.
+            # Coalesce intermediate SQLite commits, never the terminal snapshot.
+            next_report = 0
+            pending = None
+
+            def progress(value):
+                nonlocal next_report, pending
+                now = time.monotonic()
+                single = value.get("total_files", 1) == 1
+                if now < next_report and not (single and value.get("phase") in ("verifying", "completed")):
+                    pending = value
+                    return
+                pending = None
+                self.store.update(record["id"], progress=value)
+                next_report = now + 0.1
+
+            try:
+                return await transports.transfer(
+                    cfg, local_path, remote_path, direction=direction, protocol=protocol,
+                    overwrite=overwrite, recursive=recursive, concurrency=concurrency, conflict=conflict, resume=resume,
+                    **({"max_bytes": max_bytes} if max_bytes is not None else {}),
+                    **({"expected_destination_sha256": expected_destination_sha256} if expected_destination_sha256 is not None else {}),
+                    **({"expected_source_sha256": expected_source_sha256} if expected_source_sha256 is not None else {}),
+                    progress=progress)
+            finally:
+                if pending is not None:
+                    self.store.update(record["id"], progress=pending)
+
+        self.launch(self.execute_operation(record, run_transfer, TransferReceiptRedactor(target_secrets(cfg))))
         return record
 
     @track_remote("session.open", "mutation")
@@ -603,6 +680,8 @@ class Manager:
         if not session.runtime_released:
             session.token = session.controller = session.control_expires_at = None
             session.developer_hold = False
+            session.deferred_claim = None
+            session.handoff_candidates.clear()
             self.store.update(session.id, controller=None, controller_source=None,
                               control_state="unavailable", control_expires_at=None)
             for release in self.session_cleanup_handlers:
@@ -712,6 +791,9 @@ class Manager:
             record["last_activity_at"] = session.last_activity_at
             if record.get("shared") and record["state"] == "open":
                 record["handoff"] = self.shared_terminal.handoff(session)
+                record["has_agent"] = self.shared_terminal.owners.get(session) is not None
+                if session.handoff_summary:
+                    record["handoff_summary"] = session.handoff_summary.copy()
         else:
             record.update(controller=None, controller_source=None, control_state="unavailable", control_expires_at=None)
         return {**record, "controlled": bool(session and session.token),
@@ -914,7 +996,7 @@ class Manager:
                         "truncated": discarded, "log_truncated": chunk["log_truncated"],
                         "base_offset": chunk["base_offset"], "gap": gap,
                         "state": chunk["state"], "outcome": "unknown"}
-            await asyncio.sleep(min(0.05, max(0, deadline - asyncio.get_running_loop().time())))
+            await self.live_session(id).wait_changed(deadline)
 
     @staticmethod
     def step_record_id(id, request_id):
@@ -1189,6 +1271,11 @@ class Manager:
                 require_reviewed_state()
             if not developer and (session.developer_hold or (session.controller or "").startswith("developer:")):
                 raise RemoteError("developer_control", "The developer must explicitly hand this session back")
+            owner = self.shared_terminal.owners.get(session)
+            if not developer and owner and (identity.get("id") != owner or
+                    request_actor().get("id") not in (None, owner)):
+                raise RemoteError("shared_session_busy", "Another conversation owns this shared terminal",
+                                  {"session_id": id, "business_input": "not_sent"})
             if session.token and not force:
                 raise RemoteError("session_busy", "Another controller owns this session; explicit takeover required")
             if interrupt:
@@ -1198,12 +1285,7 @@ class Manager:
                                       {"business_input": "not_sent"})
             if expected_epoch is not None and developer and force:
                 self.testing.handoff(id)
-            session.token = "rmg_" + secrets.token_urlsafe(32)
-            session.controller = controller
-            session.controller_source = session.redactor.structured(identity)
-            session.control_expires_at = time.time() + lease if developer else None
-            session.developer_hold = developer
-            self._record_control(session, "claim")
+            self._grant_control(session, controller, identity, lease)
             result = {}
             if interrupt:
                 # The Agent's old lease is revoked before any signal and the
@@ -1212,6 +1294,14 @@ class Manager:
                 result["interrupt"] = {"outcome": "sent" if receipt["written"] else "unknown",
                                        "operation_id": receipt["operation_id"], "process_state": "unknown"}
             return {**self.session_get(id), **result, "control_token": session.token}
+
+    def _grant_control(self, session, controller, identity, lease):
+        session.token = "rmg_" + secrets.token_urlsafe(32)
+        session.controller = controller
+        session.controller_source = session.redactor.structured(identity)
+        session.control_expires_at = time.time() + lease if lease is not None else None
+        session.developer_hold = lease is not None
+        self._record_control(session, "claim")
 
     async def session_heartbeat(self, id, control_token, lease_seconds=30):
         lease = self._control_lease(lease_seconds)
@@ -1226,7 +1316,7 @@ class Manager:
         return {"id": id, "controller": session.controller, "control_state": "owned",
                 "control_expires_at": session.control_expires_at}
 
-    async def session_release(self, id, control_token, resume=True):
+    async def session_release(self, id, control_token, resume=True, *, next_agent=None):
         if not isinstance(resume, bool):
             raise RemoteError("invalid_params", "resume must be a boolean")
         session = self.sessions.get(id)
@@ -1235,6 +1325,10 @@ class Manager:
         async with session.lock:
             session.authorize(control_token)
             by_developer = (session.controller or "").startswith("developer:")
+            if next_agent is not None:
+                if not by_developer or not resume:
+                    raise RemoteError("developer_control_required", "Only the current developer can choose a conversation")
+                self.shared_terminal.assign(session, next_agent)
             self._control_event(session, "release" if resume else "abandon")
             session.token = None
             session.controller = None
@@ -1248,6 +1342,8 @@ class Manager:
             if record.get("shared"):
                 self.shared_terminal.released(session, by_developer, resume, changed_at)
                 result["handoff"] = self.shared_terminal.handoff(session)
+                if session.handoff_summary:
+                    result["handoff_summary"] = session.handoff_summary.copy()
         return result
 
     async def session_close(self, id, control_token):

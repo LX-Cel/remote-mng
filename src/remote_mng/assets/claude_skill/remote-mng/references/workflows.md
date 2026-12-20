@@ -2,6 +2,24 @@
 
 从正常对话发起时，通过 SKILL.md 指定的 CLI 入口调用 CLI。从控制台复制的委托带有管理器所在系统、CLI 参数和 `--home` 时，在该系统使用给定入口和目录。每次调用都使用同一个管理器，控制台即可看到同一份定义和运行记录。
 
+## 连续构建、传输、核验与回归
+
+已有流程先查 `workflow list` 和当前修订。在用户授权的范围内预检，核对设备、执行位置、产物、覆盖影响及测试判据，再发起一次运行。
+
+```sh
+rmg --json workflow preflight FLOW_ID --revision N
+rmg --json workflow run FLOW_ID --revision N --review-token REVIEW --request-id INTENT --wait
+rmg --json workflow report RUN_ID --wait --wait-timeout 120
+```
+
+用预检实际返回的 review_token。临时设置要逐项沿用。运行已返回完整报告时不需要第三条命令。响应丢失用 `workflow request-get FLOW_ID --request-id INTENT` 先找回运行。等待超时不取消任务。遇到 waiting 时，在原运行核实指令、文件候选或覆盖差异，等授权后继续。不得自动确认。
+
+报告对比上次成功运行，可用 `--baseline RUN_ID` 指定同一工作流的记录。先看 `state`、`test_verdict` 和 `tests_skipped`。按 `timeline` 回查版本、文件摘要、日志和原始测试编号。环境为历史快照。项目 HEAD 不含未提交修改。比较有权限读取的项目源代码和日志，给出证据与待验证的解释，不把时间先后当作根因。排查请求不授权重跑。
+
+建流程时可用 `activity list` 找到独立成功操作，`workflow draft ID ...` 只返回草稿。保存时仅写出其 definition，绑定时核对设备身份。检查每步的独立 Shell、项目相对路径和环境。文件来源要明确指向本次构建产物。已有工作流的内部操作回到原工作流处理。
+
+用 version 2 格式。构建步骤声明 `produces`，传输步骤 `source` 引用 `{{steps.build.output}}`。另设一条只输出公开版本标识的命令，使用 `capture_version: true`。加载成功后从实际运行的设备回读单行版本，以 `verify_version_from` 指向上游版本步骤 ID。测试步骤用 `kind: test`、已配置的 `test` 名和 `parameters`，按 `needs` 串联版本核验。受管测试设备不接收直接 Shell 部署。未知结果只查原测试，补证后按授权使用 `workflow approve RUN_ID STEP_ID --test-run-id TEST_RUN_ID` 采纳。
+
 ## 根据一句话制作并保存
 
 可复用的一条命令也可保存为单步工作流。使用 `remote` 执行独立设备命令，使用 `job` 提交 Helper 后台作业。旧快捷命令继续用原模板名称和回执查询。

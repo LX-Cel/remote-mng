@@ -76,6 +76,9 @@ class ShellCommands:
         return state
 
     def invalidate(self, session, reason):
+        if session.deferred_claim:
+            session.deferred_claim = None
+            session.changed.set()
         if self.state(session).get("state") != "unconfirmed":
             self.set_state(session, state="lost", reason=reason, lost_at=time.time())
 
@@ -88,12 +91,15 @@ class ShellCommands:
 
     def complete_operation(self, session, record, observed):
         shell = self.finish_frame(session, observed, record["baseline_flags"], record["baseline_terminal"])
-        return self.manager.collaboration.update_shell_receipt(
+        result = self.manager.collaboration.update_shell_receipt(
             session, record["id"], state="succeeded" if observed["exit_code"] == 0 else "failed",
             phase="completed", outcome="shell_command_completed", exit_code=observed["exit_code"],
             observation=observed, output_range=observed["output_range"], finished_at=time.time(),
-            reason=None, shell_state=shell["state"],
+            reason=None, shell_state=shell["state"], tracking=False,
             advice="Command exit observed; verify business results separately")
+        if session.deferred_claim:
+            self.manager.shared_terminal.finish_claim(session, result)
+        return result
 
     async def foreground_completed(self, session, operation_id):
         """Reconcile a framed shell command whose trailer is already in the transcript."""
@@ -189,6 +195,8 @@ class ShellCommands:
         record = self.manager.store.get(self.record_id(id, request_id))
         if record["kind"] != "session_exec" or record["session_id"] != id:
             raise RemoteError("not_a_session_exec", "This is not a command for the given session")
+        if record.get("tracking") and id not in self.manager.sessions:
+            return {**record, "tracking": False, "reason": "local_observation_stopped"}
         return record
 
     async def execute(self, id, command, token, request_id, timeout, sensitive,
@@ -218,6 +226,9 @@ class ShellCommands:
                                   {"session_id": id, "request_id": request_id, "operation_id": operation_id})
             if operation_id in self.waiters:
                 return await asyncio.shield(self.waiters[operation_id])
+            if record.get("tracking") and id in manager.sessions:
+                # A retry of the same intent only waits on the manager's reader.
+                return await self.wait_receipt(record, timeout)
             if record["state"] != "unknown" or id not in manager.sessions or record.get("reason") in (
                     "log_gap", "interrupted", "subsequent_input"):
                 return record
@@ -293,10 +304,18 @@ class ShellCommands:
             reason = observed["reason"]
             if reason != "observation_timeout":
                 self.invalidate(session, reason)
-            return manager.collaboration.update_shell_receipt(
+            follow = (reason == "observation_timeout" and session.id in manager.sessions and
+                      manager.store.get(session.id).get("shared") is True and not manager.closing)
+            result = manager.collaboration.update_shell_receipt(
                 session, operation_id, state="unknown", phase="unconfirmed", outcome="unknown",
                 observation=observed, exit_code=None, reason=reason,
-                advice="Observe the same request_id; do not send it again with a new ID")
+                tracking=follow, advice="Observe the same request_id; do not send it again with a new ID")
+            if follow:
+                # No command, lease or credential is retained by this reader.
+                task = manager.launch(self.follow(session, operation_id))
+                manager.session_observers[task] = session.id
+                task.add_done_callback(lambda done: manager.session_observers.pop(done, None))
+            return result
         except asyncio.CancelledError:
             current = manager.store.get(operation_id)
             if current.get("reason") != "interrupted" and current.get("phase") != "completed":
@@ -315,6 +334,53 @@ class ShellCommands:
                 phase="unconfirmed" if attempted else "not_sent", outcome="unknown" if attempted else "not_sent",
                 reason="input_or_observation_error", exit_code=None)
 
+    async def wait_receipt(self, record, wait):
+        """Read-only wait, independent of the original caller and writer lease."""
+        manager = self.manager
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + wait
+        while record.get("tracking") or record["state"] in {"pending", "running"}:
+            session = manager.sessions.get(record["session_id"])
+            if session is None or manager.closing or manager.maintenance:
+                if record.get("tracking"):
+                    return {**record, "tracking": False, "reason": "local_observation_stopped"}
+                break
+            if deadline <= loop.time():
+                break
+            await session.wait_changed(deadline)
+            record = manager.store.get(record["id"])
+        return record
+
+    async def follow(self, session, operation_id):
+        """Only a matching trailer in the same uninterrupted frame can settle a timeout."""
+        manager = self.manager
+        reason = "local_observation_stopped"
+        try:
+            record = manager.store.get(operation_id)
+            if not record.get("tracking"):
+                return
+            observed = await self.observe(session.id, record, None, operation_id=operation_id)
+            if not manager.store.get(operation_id).get("tracking"):
+                return
+            current = manager.store.get(session.id)
+            if (current.get("input_generation") != record.get("input_generation") or
+                    current.get("shell", {}).get("active_operation") != operation_id):
+                reason = "subsequent_input"
+            elif observed["exit_code"] is None:
+                reason = observed["reason"]
+            else:
+                self.complete_operation(session, record, observed)
+                return
+        except (OSError, RemoteError):
+            reason = "observation_error"
+        finally:
+            if manager.store.get(operation_id).get("tracking"):
+                if self.state(session).get("active_operation") == operation_id:
+                    self.invalidate(session, reason)
+                manager.collaboration.update_shell_receipt(
+                    session, operation_id, tracking=False, reason=reason)
+                session.changed.set()
+
     async def observe(self, id, record, timeout, *, operation_id=None):
         manager = self.manager
         nonce = record["nonce"]
@@ -324,7 +390,7 @@ class ShellCommands:
         start = None
         captured = b""
         truncated = False
-        deadline = asyncio.get_running_loop().time() + timeout
+        deadline = None if timeout is None else asyncio.get_running_loop().time() + timeout
         while True:
             chunk = manager.session_read(id, offset=cursor, limit=65536)
             data = chunk["data"].encode("utf-8")
@@ -365,13 +431,15 @@ class ShellCommands:
             if not chunk["eof"]:
                 continue
             interrupted = operation_id is not None and manager.store.get(operation_id).get("reason") == "interrupted"
-            if interrupted or chunk["state"] != "open" or asyncio.get_running_loop().time() >= deadline:
-                reason = "interrupted" if interrupted else "connection_lost" if chunk["state"] != "open" else "observation_timeout"
+            session = manager.sessions.get(id)
+            disconnected = chunk["state"] != "open" or session is None
+            if interrupted or disconnected or (deadline is not None and asyncio.get_running_loop().time() >= deadline):
+                reason = "interrupted" if interrupted else "connection_lost" if disconnected else "observation_timeout"
                 return {"exit_code": None, "reason": reason,
                         "next_offset": cursor, "gap": False,
                         "data": (captured + buffer)[-MAX_CAPTURE:].decode("utf-8", errors="replace") if start is not None else "",
                         "truncated": truncated, "output_range": {"start": start, "end": None} if start is not None else None}
-            await asyncio.sleep(min(0.025, max(0, deadline - asyncio.get_running_loop().time())))
+            await session.wait_changed(deadline)
 
     async def interrupt(self, id, token):
         manager = self.manager
@@ -387,7 +455,7 @@ class ShellCommands:
         if active:
             manager.collaboration.update_shell_receipt(
                 session, active, state="unknown", phase="unconfirmed", outcome="unknown",
-                reason="interrupted", exit_code=None, interrupted_at=time.time())
+                reason="interrupted", exit_code=None, interrupted_at=time.time(), tracking=False)
         self.invalidate(session, "explicit_interrupt")
         # Remove the active fence only after recording the uncertain result.
         self.set_state(session, active_operation=None)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import PurePosixPath, PureWindowsPath
 import re
 
@@ -25,6 +26,7 @@ EXTRA = {
     "remote": {"script", "workspace", "cwd", "timeout", "command_mode"},
     "job": {"script", "workspace", "cwd", "timeout"},
     "session": {"expect", "session_from", "timeout"},
+    "test": {"test", "parameters"},
     "transfer": {"workspace", "source", "destination"},
     "confirm": set(), "report": set(),
 }
@@ -111,7 +113,7 @@ def _step(step, roles, requires, version):
     kind = step["kind"]
     extra = EXTRA[kind]
     if version == 2 and kind in {"local", "remote"}:
-        extra = extra | {"produces"}
+        extra = extra | {"produces", "capture_version", "verify_version_from"}
     relay = version == 2 and kind == "transfer" and ("from_role" in step or "destination_dir" in step)
     if relay:
         extra = {"from_role", "source", "destination_dir", "overwrite"}
@@ -128,13 +130,25 @@ def _step(step, roles, requires, version):
         if not isinstance(script, str) or script not in requires or action.strip():
             invalid("选择脚本时请引用已声明的文件，并留空命令。", "script")
         relative_file(script, field="script")
+    elif kind == "test":
+        if version != 2 or action.strip() or not text(step.get("test"), 80) or not re.fullmatch(r"[\w.-]+", step["test"]):
+            invalid("请在版本 2 的工作流中选择交互测试，不能直接填写命令。", "test")
+        params = step.get("parameters", {})
+        if (not isinstance(params, dict) or len(params) > 64 or any(
+            not isinstance(k, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", k)
+            or k in {"run_id", "remote_id"} or type(v) not in (str, int, float, bool)
+            or (isinstance(v, str) and (len(v) > 512 or re.search(r"[\x00-\x1f\x7f-\x9f]", v)))
+            or (type(v) is int and v.bit_length() > 1023) or (type(v) is float and not math.isfinite(v))
+            for k, v in params.items()
+        )):
+            invalid("测试参数请使用测试定义中的名称和固定文本、数字或布尔值。", "parameters")
     elif not action.strip() and kind not in {"transfer", "confirm", "report"}:
         invalid("请为步骤填写命令或选择脚本。", "action")
     if "workspace" in step and (not isinstance(step["workspace"], str)
                                 or roles.get(step["workspace"]) != "workspace"):
         invalid("步骤的项目目录引用无效。", "workspace")
     expected = {"local": "workspace", "remote": "device", "job": "device",
-                "session": "device", "transfer": "device"}.get(kind)
+                "session": "device", "test": "device", "transfer": "device"}.get(kind)
     role = step["role"]
     if (not isinstance(role, str) or (role and role not in roles)
             or (expected and not relay and roles.get(role) != expected) or (relay and role not in roles)):
@@ -145,6 +159,15 @@ def _step(step, roles, requires, version):
         invalid("步骤前置依赖需要唯一有效的编号。", "needs")
     if step["when"] not in ("success", "settled", "failure") or (not needs and step["when"] == "failure"):
         invalid("步骤执行条件与前置依赖不匹配。", "when")
+    if kind == "test" and step["when"] != "success":
+        invalid("交互测试仅在前置步骤全部成功后执行。", "when")
+    if "capture_version" in step or "verify_version_from" in step:
+        if ("capture_version" in step and (step["capture_version"] is not True or "verify_version_from" in step)
+                or "verify_version_from" in step and not identifier(step["verify_version_from"])):
+            invalid("版本步骤只能选择记录版本，或与上游记录的版本核对。", "verify_version_from")
+        if ({"script", "produces", "artifact"}.intersection(step) or step["when"] != "success"
+                or "{{" in action or re.search(r"[\r\n]", action.rstrip("\r\n"))):
+            invalid("请单独用一行固定命令读取版本，仅在前置成功后执行，不能引用其他输出或生成文件。", "action")
     if "timeout" in step and (type(step["timeout"]) is not int or not 1 <= step["timeout"] <= 86400):
         invalid("超时需为 1 至 86400 之间的整秒数。", "timeout")
     if "artifact" in step:
@@ -259,6 +282,11 @@ def validate_definition(doc):
 
     for number, (key, step) in enumerate(steps.items(), 1):
         parents = visit(key)
+        if "verify_version_from" in step:
+            source = step["verify_version_from"]
+            if source not in parents or not steps[source].get("capture_version"):
+                invalid(f"第 {number} 步需要选择记录了版本的上游命令。", "verify_version_from",
+                        step_id=key, step_number=number)
         if "session_from" in step:
             source = step["session_from"]
             if source not in parents or steps[source]["kind"] != "session" or steps[source]["role"] != step["role"]:

@@ -22,6 +22,13 @@ def management_home(home: str | Path | None = None) -> Path:
     return Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng")
 
 
+def home_path(home: str | Path | None = None) -> Path:
+    """Resolve the shared state root without importing the target validation stack."""
+    path = management_home(home).expanduser().resolve()
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return path
+
+
 def command_prefix():
     executable = str(Path(os.path.abspath(sys.executable)))
     return [executable] if getattr(sys, "frozen", False) else [executable, "-P", "-m", "remote_mng"]

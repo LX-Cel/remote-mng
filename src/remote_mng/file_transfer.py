@@ -26,6 +26,9 @@ from .transport_errors import transport_error
 # device is outside the lock, so re-read the selected file immediately before rename.
 _REMOTE_PUBLICATIONS = weakref.WeakValueDictionary()
 _LOCAL_PUBLICATIONS = tuple(threading.Lock() for _ in range(64))
+# AsyncSSH splits a large operation into parallel requests within the peer's
+# negotiated limits. Bound the buffer per worker and still read through EOF.
+_SFTP_WINDOW = 1024 * 1024
 
 
 def _check_download_size(size: int | None, max_bytes: int | None) -> None:
@@ -47,11 +50,17 @@ async def hash_sftp_file(sftp: Any, path: str, max_bytes: int | None = None) -> 
     return digest
 
 
-async def _remote_digest_size(sftp, path, max_bytes=None):
+def _read_window(offset, expected_size):
+    if expected_size is None or offset >= expected_size:
+        return 131072
+    return min(_SFTP_WINDOW, expected_size - offset)
+
+
+async def _remote_digest_size(sftp, path, max_bytes=None, *, expected_size=None):
     digest = hashlib.sha256()
     size = 0
     async with _open_sftp_file(sftp, path, "rb") as stream:
-        while chunk := await stream.read(131072):
+        while chunk := await stream.read(_read_window(size, expected_size)):
             size += len(chunk)
             _check_download_size(size, max_bytes)
             digest.update(chunk)
@@ -135,20 +144,24 @@ def _progress(callback, transferred, total, phase, remote):
 
 async def transfer_sftp_file(sftp: Any, local: Path, remote: str, direction: str, overwrite: bool,
                      progress=None, *, max_bytes: int | None = None, expected_destination_sha256=None,
-                     expected_source_sha256=None) -> dict[str, Any]:
+                     expected_source_sha256=None, write_window=_SFTP_WINDOW) -> dict[str, Any]:
     local_transfer_path(local)
     temporary_remote = remote + ".remote-mng-" + uuid.uuid4().hex + ".partial"
     temporary_local = local.with_name(local.name + ".remote-mng-" + uuid.uuid4().hex + ".partial")
     if direction == "upload":
         if local.is_symlink() or not local.is_file():
             raise RemoteError("unsafe_path", "Upload source must be a regular file, not a symlink")
-        attrs = await sftp.lstat(remote) if await sftp.lexists(remote) else None
+        try:
+            attrs = await sftp.lstat(remote)
+        except (asyncssh.SFTPNoSuchFile, asyncssh.SFTPNoSuchPath):
+            attrs = None
         if expected_destination_sha256 is not None and (not attrs or attrs.type != asyncssh.FILEXFER_TYPE_REGULAR):
             raise _destination_changed()
         if attrs and not overwrite:
             raise RemoteError("already_exists", "Remote destination already exists")
         if attrs and (attrs.type != asyncssh.FILEXFER_TYPE_REGULAR):
             raise RemoteError("unsafe_path", "Remote destination must be a regular file")
+        staged = False
         try:
             digest = hashlib.sha256()
             size = 0
@@ -156,8 +169,9 @@ async def transfer_sftp_file(sftp: Any, local: Path, remote: str, direction: str
             total = before.st_size
             _progress(progress, 0, total, "transferring", remote)
             async with _open_sftp_file(sftp, temporary_remote, "xb") as dest:
+                staged = True
                 with local.open("rb") as source:
-                    while chunk := source.read(131072):
+                    while chunk := source.read(write_window):
                         digest.update(chunk)
                         size += len(chunk)
                         await dest.write(chunk)
@@ -169,7 +183,8 @@ async def transfer_sftp_file(sftp: Any, local: Path, remote: str, direction: str
             if expected_source_sha256 is not None and expected != expected_source_sha256:
                 raise RemoteError("source_changed", "本次待传文件与确认时的内容不同，已保留接收文件。")
             _progress(progress, size, total, "verifying", remote)
-            if await hash_sftp_file(sftp, temporary_remote) != expected:
+            actual, _ = await _remote_digest_size(sftp, temporary_remote, expected_size=size)
+            if actual != expected:
                 raise RemoteError("verification_failed", "Uploaded file SHA-256 differs")
             if overwrite:
                 # Server must support atomic replacement. No remove-then-rename fallback.
@@ -177,9 +192,10 @@ async def transfer_sftp_file(sftp: Any, local: Path, remote: str, direction: str
                 async with _REMOTE_PUBLICATIONS.setdefault(key, asyncio.Lock()):
                     if expected_destination_sha256 is not None:
                         try:
-                            if (await sftp.lstat(remote)).type != asyncssh.FILEXFER_TYPE_REGULAR:
+                            attrs = await sftp.lstat(remote)
+                            if attrs.type != asyncssh.FILEXFER_TYPE_REGULAR:
                                 raise _destination_changed()
-                            digest, old_size = await _remote_digest_size(sftp, remote)
+                            digest, old_size = await _remote_digest_size(sftp, remote, expected_size=attrs.size)
                         except (asyncssh.SFTPNoSuchFile, asyncssh.SFTPNoSuchPath):
                             raise _destination_changed() from None
                         if digest != expected_destination_sha256:
@@ -194,10 +210,11 @@ async def transfer_sftp_file(sftp: Any, local: Path, remote: str, direction: str
                     if await sftp.lexists(temporary_remote) and await sftp.lexists(remote):
                         raise RemoteError("already_exists", "Remote destination already exists") from None
                     raise
+            staged = False
             _progress(progress, size, total, "completed", remote)
             return {"bytes": size, "sha256": expected}
         finally:
-            if not asyncio.current_task().cancelling():
+            if staged and not asyncio.current_task().cancelling():
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(sftp.remove(temporary_remote), 3)
     attrs = await sftp.lstat(remote)
@@ -214,7 +231,7 @@ async def transfer_sftp_file(sftp: Any, local: Path, remote: str, direction: str
         _progress(progress, 0, attrs.size, "transferring", remote)
         with temporary_local.open("xb") as dest:
             async with _open_sftp_file(sftp, remote, "rb") as source:
-                while chunk := await source.read(131072):
+                while chunk := await source.read(_read_window(size, attrs.size)):
                     _check_download_size(size + len(chunk), max_bytes)
                     digest.update(chunk)
                     dest.write(chunk)
@@ -224,7 +241,8 @@ async def transfer_sftp_file(sftp: Any, local: Path, remote: str, direction: str
         _progress(progress, size, attrs.size, "verifying", remote)
         if await asyncio.to_thread(_hash_local, temporary_local) != expected:
             raise RemoteError("verification_failed", "Downloaded file SHA-256 differs")
-        if await hash_sftp_file(sftp, remote, max_bytes=max_bytes) != expected:
+        actual, _ = await _remote_digest_size(sftp, remote, max_bytes, expected_size=size)
+        if actual != expected:
             raise RemoteError("verification_failed", "Remote file changed during download")
         size = temporary_local.stat().st_size
         await asyncio.to_thread(publish_local, temporary_local, local, overwrite)
@@ -370,21 +388,34 @@ async def transfer_sftp_batch(sftp, local, remote, direction, recursive, conflic
                 created_directories.append(str(path))
     total_bytes = sum(item["bytes"] for item in manifest)
     transferred = [0] * len(manifest)
+    total_transferred = completed_files = failed_files = verified_bytes = 0
     queue = asyncio.Queue()
     for index in range(len(manifest)):
         queue.put_nowait(index)
 
     def emit(index, event):
+        # Workers share this synchronous callback on one event loop. Account
+        # for a file once, after the worker has recorded its final state.
+        nonlocal total_transferred, completed_files, failed_files, verified_bytes
         item = manifest[index]
-        transferred[index] = event.get("bytes_transferred", transferred[index])
+        if event["phase"] == "completed" and item["state"] == "running":
+            return
+        count = event.get("bytes_transferred", transferred[index])
+        total_transferred += count - transferred[index]
+        transferred[index] = count
         item["phase"] = event.get("phase", item["phase"])
+        completed = item["state"] in ("completed", "skipped_verified")
+        failed = item["state"] in ("failed", "unknown")
+        verified = item["bytes"] if completed else 0
         if progress:
-            progress({**event, "total_bytes": total_bytes, "bytes_transferred": sum(transferred),
+            progress({**event, "total_bytes": total_bytes, "bytes_transferred": total_transferred,
                       "file_bytes_transferred": event.get("bytes_transferred", 0),
                       "file_total_bytes": item["bytes"], "total_files": len(manifest),
-                      "completed_files": sum(i["state"] in ("completed", "skipped_verified") for i in manifest),
-                      "failed_files": sum(i["state"] in ("failed", "unknown") for i in manifest),
-                      "verified_bytes": sum(i["bytes"] for i in manifest if i["state"] in ("completed", "skipped_verified"))})
+                      "completed_files": completed_files + completed, "failed_files": failed_files + failed,
+                      "verified_bytes": verified_bytes + verified})
+        completed_files += completed
+        failed_files += failed
+        verified_bytes += verified
 
     async def verify_existing(client, path, remote_path, index):
         remote_attrs = await client.lstat(remote_path)
@@ -395,7 +426,7 @@ async def transfer_sftp_batch(sftp, local, remote, direction, recursive, conflic
         local_hash = await asyncio.to_thread(_hash_local, path)
         if expected_source_sha256 is not None and local_hash != expected_source_sha256:
             raise RemoteError("source_changed", "本次待传文件与确认时的内容不同，已保留接收文件。")
-        remote_hash, remote_size = await _remote_digest_size(client, remote_path)
+        remote_hash, remote_size = await _remote_digest_size(client, remote_path, expected_size=remote_attrs.size)
         after = path.stat()
         if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
             raise RemoteError("source_changed", "Local file changed during resume verification")
@@ -419,14 +450,17 @@ async def transfer_sftp_batch(sftp, local, remote, direction, recursive, conflic
             try:
                 item["state"] = "running"
                 local_transfer_path(path)
-                exists = await client.lexists(remote_path) if direction == "upload" else path.exists() or path.is_symlink()
-                if exists and (resume or conflict == "skip-identical"):
-                    if await verify_existing(client, path, remote_path, index):
+                if resume or conflict == "skip-identical":
+                    exists = await client.lexists(remote_path) if direction == "upload" else path.exists() or path.is_symlink()
+                    if exists and await verify_existing(client, path, remote_path, index):
                         continue
                 try:
+                    # Concurrent files already pipeline requests over one SSH
+                    # socket. Give each channel a turn before filling it again.
                     result = await transfer_sftp_file(client, path, remote_path, direction, conflict == "overwrite",
                                               lambda event: emit(index, event), expected_destination_sha256=expected_destination_sha256,
-                                              expected_source_sha256=expected_source_sha256)
+                                              expected_source_sha256=expected_source_sha256,
+                                              write_window=131072 if len(clients) > 1 else _SFTP_WINDOW)
                 except RemoteError as error:
                     if error.code == "already_exists" and conflict == "skip-identical":
                         # A new file appeared during staging. Inspect it once, without replaying the upload.

@@ -20,6 +20,7 @@ from .workflow_execution import StepExecutor, directory_identity, invalid, proje
 from .workflow_files import local_environment_path
 from .workflow_package import bound_workspace, read_project_script, script_workspace
 from .workflow_run_config import path_fields, settings_snapshot
+from .workflow_testing import original_test, preview_test, test_result
 
 
 _RUN_HISTORY_DETAILS = """
@@ -46,6 +47,9 @@ def _json(value):
 
 def _review_token(workflow_id, revision, context):
     inputs = [workflow_id, revision, context["definition"], context["bindings"], context["devices"], context["workspaces"]]
+    if context.get("tests"):
+        inputs.append({name: {key: value for key, value in preview.items() if key != "blocked_by"}
+                       for name, preview in context["tests"].items()})
     return hashlib.sha256(_json(inputs).encode("utf-8")).hexdigest()
 
 
@@ -65,6 +69,8 @@ def _retryable_index(run, definition):
         if failed is None and step["state"] == "succeeded":
             continue
         if failed is None and step["state"] == "failed" and step.get("resource", {}).get("request_id"):
+            if step["kind"] == "test":
+                return None
             proof = step.get("evidence", {})
             if (spec.get("produces") or spec.get("artifact")) and (
                     proof.get("command_completed") or proof.get("reason") == "artifact_not_created_or_updated"):
@@ -76,6 +82,28 @@ def _retryable_index(run, definition):
         if spec.get("session_from") and any(s["id"] == spec["session_from"] for s in run["steps"][:failed]):
             return None
     return failed
+
+
+def _resumable_test(run, definition, selected):
+    """Only a sequential untouched suffix may follow a late test verdict."""
+    if run["state"] != "unknown" or run.get("stop_requested"):
+        return False
+    after = False
+    for i, (step, spec) in enumerate(zip(run["steps"], definition["steps"], strict=True)):
+        expected = [run["steps"][i-1]["id"]] if i else []
+        if spec["needs"] != expected or spec["when"] != "success" or spec["id"] != step["id"]:
+            return False
+        if step is selected:
+            if step["state"] != "unknown" or step["kind"] != "test":
+                return False
+            after = True
+        elif after:
+            if (step["state"] != "skipped" or step.get("resource") or spec.get("session_from")
+                    or step.get("reason") not in {"prior_result_unknown", "manager_interrupted", "update_shutdown"}):
+                return False
+        elif step["state"] != "succeeded":
+            return False
+    return after
 
 
 def _stage_scripts(directory, definition, bindings, attachments):
@@ -213,6 +241,22 @@ class WorkflowRunner:
                 skipped.append({"id": step["id"], "label": step["label"], "step_number": number})
             if step["state"] == "unknown":
                 observe_pending_receipts(self.manager, step["diagnostic"], step.get("resource") or {})
+                if step["kind"] == "test":
+                    original = original_test(self.manager, context, spec, step)
+                    if original:
+                        step["resource"]["test_run_id"] = original["id"]
+                        result = test_result(original)
+                        step["test_receipt"] = result["evidence"]
+                        if (result["state"] != "unknown" and current == run["revision"]
+                                and _resumable_test(run, definition, step) and self._has_retry_inputs(run)):
+                            try:
+                                self._check_retry_bindings(context, reconcile=False)
+                            except RemoteError as error:
+                                step["test_resume_blocked"] = error.message
+                            else:
+                                step["can_apply_test_result"] = True
+                        elif result["state"] != "unknown":
+                            step["test_resume_blocked"] = "原结果仅供核实。流程已变更、已停止，或不满足顺序继续条件。"
         return {**run, "definition": definition, "current_revision": current, "workflow_deleted": current is None,
                 "revision_changed": current is not None and current != run["revision"], "skipped_steps": skipped}
 
@@ -421,6 +465,8 @@ class WorkflowRunner:
         ):
             raise RemoteError("workflow_binding_required", "请先绑定本机设备和项目目录。")
         context = {"definition": definition, "bindings": dict(bindings), "devices": {}, "workspaces": {}}
+        if any(s["kind"] == "test" for s in definition["steps"]):
+            context["tests"] = {}
         for role in roles:
             key = role["key"]
             value = bindings[key]
@@ -478,6 +524,12 @@ class WorkflowRunner:
         role = step["role"]
         devices, bindings = context["devices"], context["bindings"]
         action = {"remote": "exec", "job": "job", "session": "session"}.get(step["kind"])
+        if step["kind"] == "test":
+            context["tests"][step["id"]] = preview_test(self.manager, bindings[role], step)
+            return
+        if "tests" in context and role in devices and (action or step["kind"] == "transfer"):
+            # Detect accidental deployment to a test-only endpoint before the build starts.
+            self.manager.testing.guard_target(bindings[role], action or "transfer.start")
         if action and role in devices:
             self.manager.config.target(bindings[role], action)
         file_roles = set()
@@ -501,8 +553,10 @@ class WorkflowRunner:
         for spec in definition["steps"]:
             row = {key: spec[key] for key in ("id", "kind", "label", "role", "action", "script", "command_mode",
                                                "cwd", "produces", "artifact", "source", "destination",
-                                               "destination_dir") if key in spec}
+                                               "destination_dir", "capture_version", "verify_version_from") if key in spec}
             row["location"] = bindings.get(spec["role"])
+            if spec["kind"] == "test":
+                row["test_preview"] = context["tests"][spec["id"]]
             if spec["kind"] == "transfer":
                 row["source_location"] = bindings.get(spec.get("from_role") or spec.get("workspace"))
                 row["overwrite"] = spec.get("overwrite", False)
@@ -540,6 +594,8 @@ class WorkflowRunner:
                     raise RemoteError("request_conflict", "这个请求编号已用于其他工作流参数或版本。")
                 return json.loads(row[1])
             context = self._context(definition, bindings, target_generations)
+            if context.get("tests") and require_library_revision and not review_token:
+                raise RemoteError("workflow_review_required", "请先预检测试设备、命令与参数，再使用预检标识运行。")
             if review_token is not None and review_token != _review_token(workflow_id, revision, context):
                 raise RemoteError("workflow_review_changed", "运行配置已变更，请重新核对本次运行。")
             if settings_intent is not None:
@@ -551,6 +607,8 @@ class WorkflowRunner:
                 context["scripts"] = await asyncio.to_thread(
                     _stage_scripts, directory, definition, context["bindings"], attachments
                 )
+                from .workbench import snapshot, source_heads
+                heads = await asyncio.to_thread(source_heads, context)
                 if self.closing or self.manager.closing or self.manager.maintenance:
                     raise RemoteError("update_in_progress", "管理器正在退出或更新。")
                 # The binding may have changed while scripts were being read.
@@ -575,6 +633,7 @@ class WorkflowRunner:
                     "updated_at": now,
                     "bindings": dict(bindings),
                     "target_bindings": context["devices"],
+                    "nodes": snapshot(self.manager, context, heads),
                     "run_settings": settings_snapshot(definition, context["bindings"], context["devices"]),
                     "script_sha256": context["scripts"],
                     "steps": steps,
@@ -658,6 +717,42 @@ class WorkflowRunner:
                 pending.clear()
                 pending.update(metadata, state="queued")
             step["attempts"] = attempts
+            run.update(state="running", continued_by=request_actor())
+            self._save(run, require_library_revision=True)
+            self._attach(run, context)
+            self._launch(run_id)
+            return deepcopy(run)
+
+    async def apply_test_result(self, run_id, step_id, test_run_id):
+        """Accept the original managed verdict. Never submit a second test."""
+        async with self.start_lock:
+            driver = self.drivers.get(run_id)
+            if driver and self._record(run_id)[0]["state"] == "unknown":
+                await asyncio.shield(driver)
+            run, context, current = self._record(run_id)
+            definition = context["definition"]
+            step = next((s for s in run["steps"] if s["id"] == step_id), None)
+            if not step or step["kind"] != "test":
+                raise RemoteError("invalid_workflow_approval", "请选择原测试步骤。")
+            if step.get("result_applied_at") and step["resource"]["test_run_id"] == test_run_id:
+                return self.get(run_id)
+            if (current != run["revision"] or not _resumable_test(run, definition, step)
+                    or not self._has_retry_inputs(run)):
+                raise RemoteError("workflow_not_resumable", "本次运行无法继续，请保留原测试记录并核实已执行步骤。")
+            if self.closing or self.manager.closing or self.manager.maintenance:
+                raise RemoteError("update_in_progress", "管理器正在退出或更新。")
+            index = run["steps"].index(step)
+            original = original_test(self.manager, context, definition["steps"][index], step)
+            if not original or original["id"] != test_run_id or test_result(original)["state"] == "unknown":
+                raise RemoteError("workflow_test_unconfirmed", "原测试还没有可用的结论，请先核实该测试。")
+            self._check_retry_bindings(context)
+            step["resource"].update(test_run_id=original["id"], test_state=original["state"], blocked_by=[])
+            step["previous_unknown"] = {k: step.pop(k) for k in ("diagnostic", "reason", "error", "evidence") if k in step}
+            step.update(**test_result(original), finished_at=time.time(), result_applied_at=time.time())
+            for pending in run["steps"][index+1:]:
+                pending.pop("reason", None)
+                pending["state"] = "queued"
+            run.pop("reason", None)
             run.update(state="running", continued_by=request_actor())
             self._save(run, require_library_revision=True)
             self._attach(run, context)
@@ -890,6 +985,10 @@ class WorkflowRunner:
                         if any(states[id] == "succeeded" for id in states.keys() - parents)
                         else "failed"
                     )
+                elif any(step["state"] != "succeeded" and (step["kind"] == "test"
+                         or specs[step["id"]].get("verify_version_from") or specs[step["id"]].get("capture_version"))
+                         for step in run["steps"]):
+                    run["state"] = "partial"
                 else:
                     run["state"] = "succeeded"
                 break

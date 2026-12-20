@@ -662,6 +662,7 @@
     $("agent-integrations-home").textContent = agentIntegrations?.home || "未知";
     $("agent-copy-guide").disabled = !agentIntegrations?.instructions;
     $("agent-copy-mcp").disabled = !agentIntegrations?.mcp_config;
+    $("agent-copy-compact").disabled = !agentIntegrations?.compact_mcp_config;
     $("agent-integrations-verify").hidden = !agents.some(agent => agent.state === "configured");
     const agentIds = new Set(agents.map(agent => agent.id));
     for (const [host, row] of agentRows) {
@@ -847,6 +848,7 @@
   });
   $("agent-copy-guide").addEventListener("click", () => copyAgentSetup("instructions", "接入指引"));
   $("agent-copy-mcp").addEventListener("click", () => copyAgentSetup("mcp_config", "本机 MCP 配置"));
+  $("agent-copy-compact").addEventListener("click", () => copyAgentSetup("compact_mcp_config", "日常 MCP 配置"));
   document.addEventListener("rmg:console-lock", () => {
     agentReadGeneration += 1;
     agentBusy = false;
@@ -874,6 +876,10 @@
     if (generation !== changeGeneration || !isCurrent() || (validatePreview && !validatePreview())) return;
     const revision = preview.revision || params.expected_revision;
     const applyParams = {...params, expected_revision: revision, dry_run: false};
+    if (action === "target.save" && preview.config?.port) {
+      // A change to a local SSH file must not redirect a reviewed port.
+      applyParams.config = {...params.config, port: preview.config.port};
+    }
     if (action === "target.delete") {
       if (preview.plan_id) applyParams.plan_id = preview.plan_id;
       if (preview.closeable_sessions?.length) applyParams.close_sessions = true;
@@ -881,7 +887,9 @@
     }
     pendingChange = {action, params: applyParams, onApplied, isCurrent, validatePreview, opener};
     $("change-title").textContent = title;
-    $("change-description").textContent = action === "target.delete" ? "从设备列表移除此连接。保留本地历史记录，不删除远端业务文件。" : action === "template.run" ? "确认后执行以下命令，进度见任务列表。" : action === "target.save" ? applyLabel === "保存并测试连接" ? "确认后保存配置，并测试此设备的连接。" : "确认后保存配置，暂不连接设备。" : "";
+    const saveDescription = applyLabel === "保存并打开终端" ? "确认后保存配置并打开此设备的共享终端。" :
+      applyLabel === "保存并测试连接" ? "确认后保存配置，并测试此设备的连接。" : "确认后保存配置，暂不连接设备。";
+    $("change-description").textContent = action === "target.delete" ? "从设备列表移除此连接。保留本地历史记录，不删除远端业务文件。" : action === "template.run" ? "确认后执行以下命令，进度见任务列表。" : action === "target.save" ? saveDescription : "";
     $("change-description").hidden = !$("change-description").textContent;
     $("change-preview").textContent = stringify(preview);
     renderChangeSummary(action, params, preview);
@@ -939,8 +947,30 @@
       const cfg = preview.config || params.config;
       const directTelnet = cfg.protocol === "telnet" && !cfg.login_flow && !cfg.login_steps?.length;
       const facts = node("dl", null, "facts");
-      for (const [label, value] of [["设备", params.name], ["连接地址", `${cfg.host}:${cfg.port || (cfg.protocol === "ssh" ? 22 : 23)}`], ["协议", cfg.protocol.toUpperCase()], ["用户名", directTelnet ? "无需填写" : cfg.username || "未填写"], ["登录方式", directTelnet ? "无需登录（直接进入终端）" : cfg.password_ref ? "密码登录" : cfg.password_env ? "环境变量密码" : cfg.client_keys?.length ? "私钥文件" : "系统 SSH 密钥 / 无自动登录"]]) facts.append(node("dt", label), node("dd", value));
-      summary.append(facts, node("p", (params.password || Object.keys(params.connection_passwords || {}).length || params.remember_password && cfg.password_ref?.startsWith("memory:")) ? params.remember_password ? "密码将加密保存在本机，配置导出中不含密码。" : "密码仅本次有效，管理器重启后需补填。" : directTelnet ? "只连接终端，不发送登录信息。独立 SSH 传包通道按其单独配置认证。" : "保留当前密码，不需要重新输入。", "small"));
+      const address = ({host, port, protocol}) => (host.includes(":") ? "[" + host + "]" : host) + ":" +
+        (port || (protocol === "telnet" ? 23 : 22));
+      const login = directTelnet ? "无需登录（直接进入终端）" : cfg.password_ref ? "密码登录" :
+        cfg.password_env ? "环境变量密码" : cfg.client_keys?.length ? "私钥文件" : "系统 SSH 密钥 / 无自动登录";
+      for (const [label, value] of [["设备", params.name], ["连接地址", address(cfg)], ["协议", cfg.protocol.toUpperCase()],
+        ["用户名", directTelnet ? "无需填写" : cfg.username || "未填写"], ["登录方式", login]]) {
+        facts.append(node("dt", label), node("dd", value));
+      }
+      if (cfg.protocol === "ssh") {
+        const route = cfg.jump ? "SSH 跳板 " + (cfg.jump.username ? cfg.jump.username + "@" : "") + address(cfg.jump) :
+          cfg.proxy ? cfg.proxy.type + " · " + address(cfg.proxy) :
+            cfg.ssh_config?.length === 0 ? "直连" : "按本机 SSH 配置";
+        facts.append(node("dt", "连接路径"), node("dd", route));
+        if (cfg.client_keys?.length) facts.append(node("dt", "密钥路径"), node("dd", cfg.client_keys.join("、")));
+        if (cfg.known_hosts) facts.append(node("dt", "指纹文件"), node("dd", cfg.known_hosts));
+        if (cfg.jump?.client_keys?.length) facts.append(node("dt", "跳板密钥路径"), node("dd", cfg.jump.client_keys.join("、")));
+        if (cfg.jump?.known_hosts) facts.append(node("dt", "跳板指纹文件"), node("dd", cfg.jump.known_hosts));
+      }
+      summary.append(facts);
+      if (params.password || Object.keys(params.connection_passwords || {}).length ||
+        params.remember_password && cfg.password_ref?.startsWith("memory:")) {
+        summary.append(node("p", params.remember_password ? "密码将加密保存在本机，配置导出中不含密码。" : "密码仅本次有效，管理器重启后需补填。", "small"));
+      } else if (directTelnet) summary.append(node("p", "只连接终端，不发送登录信息。独立 SSH 传包通道按其单独配置认证。", "small"));
+      else if (cfg.password_ref) summary.append(node("p", "保留当前密码，不需要重新输入。", "small"));
     } else if (action === "hostkey.trust") {
       summary.append(node("p", "设备：" + (preview.name || "当前所选设备")), node("p", "将保存你已独立核对的服务器身份。"), node("pre", params.fingerprint));
       if (params.replace) summary.append(node("p", "本次会替换该端点原来保存的服务器身份。", "advice"));
@@ -2069,7 +2099,18 @@
     return "打开终端";
   }
   dashboard.terminalShortcutLabel = terminalShortcutLabel;
+  let preparingTerminals = 0;
   async function prepareTerminal(subject) {
+    // Navigation starts an asynchronous session refresh. Don't let an older
+    // shared terminal win that race against an explicit device selection.
+    preparingTerminals++;
+    try {
+      await prepareSelectedTerminal(subject);
+    } finally {
+      preparingTerminals--;
+    }
+  }
+  async function prepareSelectedTerminal(subject) {
     const expected = typeof subject === "string" ? deviceByName(subject) : subject;
     if (!await navigate("sessions")) return;
     const navigation = navigationGeneration, previousSession = activeSession, opener = document.activeElement;
@@ -2278,6 +2319,9 @@
   function updateDeviceOptions() {
     const ssh = $("device-protocol").value === "ssh";
     const noLogin = !ssh && $("telnet-login-mode").value === "none";
+    const configMode = $("device-ssh-config-mode").value;
+    const readConfig = configMode === "files" || configMode === "default" && $("device-route").value === "direct";
+    $("device-port").placeholder = !ssh ? "23" : readConfig ? "SSH 配置或 22" : "22";
     $("device-ssh-options").hidden = !ssh; $("device-route-options").hidden = !ssh;
     $("device-jump-fields").hidden = $("device-route").value !== "jump";
     $("device-proxy-fields").hidden = !["http", "socks5"].includes($("device-route").value);
@@ -2387,12 +2431,12 @@
   }
   function clearDevicePasswords() { for (const id of ["device-password", "device-jump-password", "device-transfer-password"]) $(id).value = ""; }
 
-  async function editDevice(item = null, copy = false, groupId = "") {
+  async function editDevice(item = null, copy = false, groupId = "", suggestion = null) {
     const opener = document.activeElement;
     interactionGeneration += 1;
     if (!await discardDraft("设备配置")) return;
     if (!$("device-editor-panel").contains(opener)) deviceEditorOpener = opener;
-    const config = item?.config || {protocol: "ssh", encoding: "utf-8", connect_timeout: 15, shell: "posix", helper_dir: "~/.local/share/remote-mng"};
+    const config = item?.config || suggestion?.config || {protocol: "ssh", encoding: "utf-8", connect_timeout: 15, shell: "posix", helper_dir: "~/.local/share/remote-mng"};
     deviceOriginal = structuredClone(config);
     deviceShellSelected = Boolean(item && config.shell);
     editingDevice = copy ? null : item?.name || null;
@@ -2400,13 +2444,17 @@
     deviceGroupRevision = admin?.device_groups?.revision ?? null;
     $("device-group-field").hidden = Boolean(editingDevice) || !admin?.device_groups?.groups.length;
     deviceGroups?.fillEditor(groupId);
+    $("device-ssh-quick").hidden = Boolean(item);
+    $("device-ssh-connection").value = "";
+    $("device-ssh-aliases").replaceChildren();
+    message("device-ssh-error");
     $("device-name").value = copy ? item.name + "-copy" : item?.name || "";
     $("device-name").disabled = Boolean(editingDevice);
     $("device-protocol").value = config.protocol || "ssh";
     $("device-host").value = config.host || "";
     $("device-port").value = config.port || "";
     $("device-username").value = config.username || "";
-    $("device-auth").value = config.password_ref ? "password" : config.password_env ? "environment" : config.client_keys?.length ? "key" : item ? "agent" : "password";
+    $("device-auth").value = config.password_ref ? "password" : config.password_env ? "environment" : config.client_keys?.length ? "key" : item || suggestion ? "agent" : "password";
     deviceInitialAuth = $("device-auth").value;
     $("device-password").value = ""; $("device-password").type = "password";
     $("device-password-toggle").textContent = "显示"; $("device-password-toggle").setAttribute("aria-pressed", "false");
@@ -2431,12 +2479,16 @@
     $("device-editor-panel").hidden = false;
     message("device-error"); updateAuthFields();
     rememberDraft("设备配置");
+    if (suggestion) {
+      $("device-name").value = suggestion.name;
+      updateDraftStatus();
+    }
     if (narrowDeviceView()) $("device-editor-panel").scrollIntoView({block: "start"});
     else {
       const stage = $("workspace-stage");
       if (stage) stage.scrollTop = 0;
     }
-    $(editingDevice ? "device-host" : "device-name").focus({preventScroll: true});
+    $(editingDevice ? "device-host" : item || suggestion ? "device-name" : "device-ssh-connection").focus({preventScroll: true});
     return true;
   }
   function updateAuthFields() {
@@ -2488,6 +2540,8 @@
   $("device-password-toggle").addEventListener("click", () => { const visible = $("device-password").type === "password"; $("device-password").type = visible ? "text" : "password"; $("device-password-toggle").textContent = visible ? "隐藏" : "显示"; $("device-password-toggle").setAttribute("aria-pressed", String(visible)); $("device-password-toggle").setAttribute("aria-label", visible ? "隐藏密码" : "显示密码"); });
   const closeDeviceEditor = async (force = false) => {
     if (force !== true && !await discardDraft("设备配置")) return false;
+    $("device-ssh-connection").value = "";
+    $("device-ssh-aliases").replaceChildren();
     const destination = deviceEditorOpener;
     deviceEditorOpener = null;
     drafts.get("设备配置").baseline = null; closeChange(); $("device-editor-panel").hidden = true; clearDevicePasswords(); updateDraftStatus();
@@ -2509,15 +2563,69 @@
   $("reset-device").addEventListener("click", closeDeviceEditor);
   $("device-auth").addEventListener("change", () => { $("device-password").value = ""; updateAuthFields(); });
   $("device-shell").addEventListener("change", () => { deviceShellSelected = true; });
-  $("device-protocol").addEventListener("change", () => { const ssh = $("device-protocol").value === "ssh"; if (!deviceShellSelected) $("device-shell").value = ssh ? "posix" : "auto"; $("device-port").placeholder = ssh ? "22" : "23"; if ($("device-port").value === (ssh ? "23" : "22")) $("device-port").value = ssh ? "22" : "23"; $("device-password").value = ""; if (!ssh) { $("telnet-login-mode").value = "none"; $("device-username").value = ""; } updateAuthFields(); });
+  $("device-protocol").addEventListener("change", () => { const ssh = $("device-protocol").value === "ssh"; if (!deviceShellSelected) $("device-shell").value = ssh ? "posix" : "auto"; if ($("device-port").value === (ssh ? "23" : "22")) $("device-port").value = ssh ? "22" : "23"; $("device-password").value = ""; if (!ssh) { $("telnet-login-mode").value = "none"; $("device-username").value = ""; } updateAuthFields(); });
   $("telnet-login-mode").addEventListener("change", () => { if ($("telnet-login-mode").value === "none") { $("device-password").value = ""; $("device-username").value = ""; } updateAuthFields(); });
   for (const id of ["device-route", "device-transfer-mode", "device-ssh-config-mode", "device-passphrase-mode", "device-proxy-auth"]) $(id).addEventListener("change", () => { if (id === "device-route" && $(id).value !== "jump") $("device-jump-password").value = ""; if (id === "device-transfer-mode" && $(id).value !== "custom") $("device-transfer-password").value = ""; updateDeviceOptions(); updateDeviceRememberFields(); });
   for (const prefix of ["jump", "transfer"]) $("device-" + prefix + "-auth").addEventListener("change", () => { $("device-" + prefix + "-password").value = ""; updateEndpoint(prefix); updateDeviceRememberFields(); });
   dashboard.refreshAdmin = refreshAdmin;
+  const sshInput = $("device-ssh-connection");
+  sshInput.addEventListener("focus", async () => {
+    const generation = interactionGeneration;
+    if ($("device-ssh-aliases").children.length) return;
+    try {
+      const {aliases} = await adminCall("target.ssh-preview");
+      if (generation !== interactionGeneration || $("device-editor-panel").hidden || !dashboard.hasToken()) return;
+      $("device-ssh-aliases").replaceChildren(...aliases.map(name => {
+        const option = node("option", name);
+        option.value = name;
+        return option;
+      }));
+    } catch { /* A typed address and the manual form remain available. */ }
+  });
+  sshInput.addEventListener("paste", event => {
+    if (/[\r\n]/.test(event.clipboardData?.getData("text")?.trim() || "")) {
+      event.preventDefault();
+      message("device-ssh-error", "请只粘贴一行 SSH 连接命令。", true);
+    }
+  });
+  sshInput.addEventListener("input", () => {
+    interactionGeneration += 1;
+    message("device-ssh-error");
+  });
+  async function importSsh(open) {
+    const connection = sshInput.value.trim(), navigation = navigationGeneration, generation = interactionGeneration;
+    const current = () => navigation === navigationGeneration && generation === interactionGeneration &&
+      !$("device-editor-panel").hidden && dashboard.hasToken() && connection === sshInput.value.trim();
+    if (!connection) { sshInput.focus(); return; }
+    const buttons = [$("device-ssh-fill"), $("device-ssh-preview")];
+    if (buttons.some(item => item.disabled)) return;
+    buttons.forEach(item => { item.disabled = true; });
+    try {
+      const suggestion = await adminCall("target.ssh-preview", {connection});
+      if (!current() || !await editDevice(null, false, $("device-group").value, suggestion)) return;
+      if (deviceByName(suggestion.name)) {
+        message("device-ssh-error", "已有同名设备。请更改设备名称，或从设备列表打开原连接。", true);
+        return;
+      }
+      if (open) await submitDevice($("device-open-saved"));
+    } catch (error) {
+      if (current()) message("device-ssh-error", errorText(error), true);
+    } finally {
+      buttons.forEach(item => { item.disabled = false; });
+    }
+  }
+  $("device-ssh-quick").addEventListener("submit", event => { event.preventDefault(); return importSsh(true); });
+  $("device-ssh-fill").addEventListener("click", () => importSsh(false));
   $("device-test-saved").type = "submit";
-  $("device-form").addEventListener("submit", async (event) => {
+  $("device-open-saved").addEventListener("click", () => {
+    if ($("device-form").reportValidity()) return submitDevice($("device-open-saved"));
+  });
+  $("device-form").addEventListener("submit", event => {
     event.preventDefault();
-    const submit = event.submitter || $("device-save"), actions = [$("device-save"), $("device-test-saved")];
+    return submitDevice(event.submitter || $("device-save"));
+  });
+  async function submitDevice(submit) {
+    const actions = [$("device-save"), $("device-test-saved"), $("device-open-saved")];
     if (actions.some(control => control.disabled)) return;
     const generation = interactionGeneration, navigation = navigationGeneration;
     const label = submit.textContent;
@@ -2576,7 +2684,7 @@
       const savingSecrets = password || Object.keys(connectionPasswords).length || [config.password_ref, config.jump?.password_ref, config.transfer?.password_ref].some((ref) => ref?.startsWith("memory:") && credentialAvailable(ref));
       if (params.remember_password && savingSecrets && !await ensureVaultReady()) return;
       if (generation !== interactionGeneration || navigation !== navigationGeneration || !dashboard.hasToken()) return;
-      const testAfter = submit.id === "device-test-saved";
+      const testAfter = submit.id === "device-test-saved", openAfter = submit.id === "device-open-saved";
       const groupId = !editingDevice && !$("device-group-field").hidden && $("device-group").value;
       const groupLabel = groupId && deviceGroups.groupName(groupId);
       const groupRevision = deviceGroupRevision;
@@ -2605,12 +2713,15 @@
         selectDevice(deviceByName(name));
         if (card) { card.classList.add?.("is-highlighted"); card.tabIndex = -1; card.scrollIntoView({block: "center"}); card.focus({preventScroll: true}); const timer = setTimeout(() => card.classList.remove?.("is-highlighted"), 4000); timer?.unref?.(); }
         message("device-feedback", groupError, Boolean(groupError));
-        if (testAfter) {
+        if (openAfter && !groupError) {
+          if (helperIdentityMatches(saved, deviceByName(name))) await prepareTerminal(saved);
+          else message("device-feedback", "已保存。设备身份发生变化，请核对后从设备列表打开终端。", true);
+        } else if (testAfter) {
           await testDevice(saved);
           if (groupError && navigation === navigationGeneration && generation === interactionGeneration && dashboard.hasToken()) message("device-feedback", groupError, true);
         }
         else if (!groupError) dashboard.notice("已保存设备 " + name + "。", "success");
-      }, testAfter ? "保存并测试连接" : "保存设备");
+      }, openAfter ? "保存并打开终端" : testAfter ? "保存并测试连接" : "保存设备");
       if (generation === interactionGeneration && navigation === navigationGeneration && changeGeneration === previewGeneration && $("change-dialog").open) {
         clearDevicePasswords(); message("device-error");
       }
@@ -2622,7 +2733,7 @@
       actions.forEach(control => { control.disabled = false; });
       updateDraftStatus();
     }
-  });
+  }
 
   function vaultState() { return admin?.vault || {state: "unconfigured", automatic_unlock: true, requires_passphrase: false}; }
   function renderVault() {
@@ -3293,6 +3404,8 @@
 
   function sessionControlLabel(record, owns) {
     if (record?.state !== "open") return "";
+    if (record.handoff?.after_command) return record.queued_request ? "执行中 · 已预约接管" : "执行中 · 其他页面已预约";
+    if (owns && record.handoff?.requests?.length) return "你正在操作 · 有对话申请接续";
     if (owns) return record.handoff?.waiting ? "你正在操作 · Agent 等待归还" : "你正在操作";
     if (record.control_state === "developer_hold") return "等待人工归还";
     if (record.controller) {
@@ -3303,6 +3416,7 @@
       return name + (record.handoff?.state === "resumed" ? " 已接回" : " 持有终端");
     }
     const handoff = record.handoff;
+    if (record.has_agent === false) return "仅观察 · 尚无 Agent 接手";
     if (handoff?.state === "returned") {
       const now = Date.now() / 1000;
       const justReturned = Number.isFinite(handoff.returned_at) && now < handoff.returned_at + 8;
@@ -3363,7 +3477,7 @@
       saveReceipts();
       if (currentView === "sessions") {
         if (activeSession && !sessionRecord && !observation) pollSession();
-        if (!activeSession && !pendingOpen && !$("session-opening").open &&
+        if (!preparingTerminals && !activeSession && !pendingOpen && !$("session-opening").open &&
             $("session-state").value === "open" && !$("session-search").value.trim() &&
             page.active?.length === page.matched_active) {
           const live = page.active.filter(item => item.state === "open" && sharedSession(item));
@@ -3638,6 +3752,13 @@
     $("session-claim").hidden = owns || !open;
     $("session-claim").disabled = !open || owns || sessionBusy || Boolean(directPending);
     $("session-claim").textContent = interruptsOnClaim(record) ? "打断并接管" : "接管终端";
+    const after = $("session-claim-after");
+    after.hidden = owns || !open || !record.shared || record.shell?.state !== "busy" || !interruptsOnClaim(record) ||
+      record.controller_source?.kind !== "agent" || Boolean(record.handoff?.after_command && !record.queued_request);
+    after.disabled = after.hidden || sessionBusy || Boolean(directPending);
+    after.textContent = record?.queued_request ? "取消预约" : "本条结束后接管";
+    $("session-claim").classList.toggle("quiet", !after.hidden);
+    renderHandoff(record, open, owns, directPending || pendingInput);
     const pending = pendingPreparation(activeSession);
     $("session-tools").hidden = !owns && !pending;
     const shellReady = record?.shell?.state === "ready";
@@ -3652,15 +3773,15 @@
     $("prepare-query").disabled = $("prepare-forget").disabled = sessionBusy;
     $("session-release").hidden = !owns;
     $("session-release").disabled = !open || !owns || sessionBusy || Boolean(directPending);
-    $("session-release").textContent = agentActor(record?.created_by) || observedAgentCommand ? "归还给 Agent" :
-      sharedSession(record) ? "交给 Agent" : "释放控制权";
+    $("session-release").textContent = record?.has_agent ?? (agentActor(record?.created_by) || observedAgentCommand)
+      ? "归还给 Agent" : "释放控制权";
     $("session-end-actions").hidden = !owns;
     for (const id of ["session-interrupt", "session-leave", "session-close", "session-send", "session-resize"]) $(id).disabled = !open || !owns || sessionBusy || Boolean(directPending) || (id === "session-send" && Boolean(pendingInput));
     $("session-input").disabled = !open || !owns || sessionBusy;
     $("session-leave").hidden = !record?.profile?.exit;
     $("session-leave").disabled ||= $("session-leave").hidden;
     $("session-leave").title = record?.profile?.exit ? "按当前前台模板退出" : "当前会话未配置前台退出命令";
-    const infoLabel = pendingInput ? "查询命令回执" : "会话信息";
+    const infoLabel = pendingInput ? "查询命令回执" : record?.handoff?.requests?.length ? "查看交接申请" : "会话信息";
     if ($("session-options-open").textContent !== infoLabel) $("session-options-open").textContent = infoLabel;
     $("session-retry").hidden = !pendingInput;
     $("session-retry").disabled = sessionBusy;
@@ -3676,12 +3797,53 @@
     if (!details) { details = node("details"); details.id = "session-result-details"; $("session-options-body").append(details); }
     details.replaceChildren(node("summary", "本次操作的技术详情"), node("pre", stringify(result)));
   }
+  function renderHandoff(record, open, owns, pending) {
+    const group = $("session-handoff"), fallback = $("session-handoff-text");
+    group.hidden = !open || !record?.shared;
+    if (fallback.dataset.session !== record?.id || group.hidden) {
+      fallback.hidden = true; fallback.value = "";
+    }
+    if (group.hidden) return;
+    const summary = record.handoff_summary, handoff = record.handoff;
+    let hint = record.has_agent ? "原对话未在等待。归还后，回到该对话继续。" : "尚无 Agent 接手。把接续指令发给要使用此终端的对话。";
+    if (handoff?.waiting) hint = "原对话正在等待。归还后它会核对终端变化。";
+    if (!owns && record.has_agent) hint = "要换对话，请复制接续指令并发给新对话。";
+    if (summary?.needs_review) hint += summary.input_changed ? " 上次人工操作改变了终端输入，请核对当前前台。" : " 上次接管期间未发送输入。";
+    const requests = $("session-handoff-requests"), codes = handoff?.requests || [];
+    if (codes.length) hint = owns ? "请核对对话提供的申请码。交接后原对话无法继续输入。" : "接管终端后可选择接续对话。";
+    $("session-handoff-summary").textContent = hint;
+    requests.hidden = !owns || !codes.length;
+    if (requests.dataset.codes !== codes.join() || requests.dataset.session !== record.id) {
+      requests.dataset.session = record.id;
+      requests.dataset.codes = codes.join();
+      requests.replaceChildren(...codes.map(code => actionButton("交给对话 " + code, () =>
+        confirmSessionAction("release", "将 " + record.target + " 的当前终端交给申请码 " + code +
+          " 的对话。原对话将不能继续输入，接续对话可在此终端执行命令。", {next_agent: code}))));
+    }
+    for (const button of requests.children) button.disabled = !owns || sessionBusy || Boolean(pending || record.shell?.active_operation);
+  }
+  $("session-copy-handoff").addEventListener("click", async () => {
+    const record = sessionRecord;
+    if (!record?.shared || record.state !== "open" || !dashboard.hasToken()) return;
+    const text = "请接续 remote-mng 中设备 " + record.target + " 的原终端。先用 session observe " + record.id +
+      " 核对交接摘要、输出和前台，再用 session shared " + record.target + " --session " + record.id +
+      " 请求控制。有申请码请告诉我，待我交接后再领取。不要重发未核实命令，不要显示控制令牌。";
+    try {
+      await navigator.clipboard.writeText(text);
+      if (activeSession === record.id) sessionNotice("已复制，请粘贴到要接续的 Agent 对话。");
+    } catch {
+      if (activeSession !== record.id) return;
+      const fallback = $("session-handoff-text");
+      fallback.value = text; fallback.dataset.session = record.id; fallback.hidden = false; fallback.select();
+    }
+  });
   function stopObservation() {
     clearTimeout(observeTimer); observation?.abort(); observation = null;
   }
   function commandStatus(receipt, fallback) {
     const exit = receipt?.exit_code;
     if (receipt?.state === "running") return {label: "执行中", tone: "running"};
+    if (receipt?.tracking) return {label: "等待结束标记", tone: "running"};
     if (receipt?.state === "succeeded" && exit === 0) return {label: "退出码 0", tone: "succeeded"};
     if (receipt?.state === "failed") return {label: Number.isInteger(exit) ? "失败 · 退出码 " + exit : "失败", tone: "failed"};
     if (receipt?.state === "unknown") return {label: "结果待核实", tone: "unknown"};
@@ -3837,7 +3999,12 @@
       if (!current()) return;
       const record = page.session, log = page.output;
       if (record.id !== id) throw Error("收到其他终端的观察结果，请刷新连接。");
+      const granted = sessionRecord?.queued_request && record.owned_by_requester;
       sessionRecord = record; renderSession();
+      if (granted) {
+        sessionNotice("命令已结束。你已接管原终端。");
+        directTerminal?.takeControl(false);
+      }
       alignLinkedSession(record);
       const output = $("session-output"); const nearEnd = output.scrollHeight - output.scrollTop - output.clientHeight < 80;
       const display = terminalDisplay();
@@ -3886,6 +4053,12 @@
       const binding = ["claim", "release", "interrupt", "close", "resize"].includes(action) ? leaseBinding(sessionRecord.control_changed_at) : {};
       const result = await sessionApi("sessions/" + encodeURIComponent(id) + "/" + action, {...params, ...binding});
       if (id === activeSession) {
+        if (params.after_command) {
+          stopObservation();
+          sessionNotice(result.queued ? "已预约接管。命令结束后将暂停 Agent 输入。" : "已取消预约。");
+          await pollSession(true);
+          return;
+        }
         if (action === "claim" || action === "release" || action === "close") {
           stopObservation();
           if (action === "claim") {
@@ -3899,7 +4072,7 @@
         }
         const claim = result.interrupt?.outcome === "sent" ? "已接管并发送 Ctrl+C。请查看输出确认程序状态。" :
           result.interrupt?.outcome === "unknown" ? "已接管。Ctrl+C 的送达待核实，请先查看输出。" : "已接管，可以直接输入。";
-        const explanation = {claim, release: "",
+        const explanation = {claim, release: params.next_agent ? "已指定接续对话。请回该对话领取原终端。" : "",
           interrupt: "已发送 Ctrl+C，请检查输出确认程序状态。", leave: "已发送退出命令，请检查是否回到外层终端。未确认时不要重复退出。", close: "连接已关闭。远端后台进程可能仍在运行。", resize: "终端尺寸已调整。"};
         sessionFeedback(action === "shell-enable" ? (result.shell?.state === "ready" ? "已确认 POSIX Shell，可准备本会话的工具。" : "未确认 POSIX Shell，请核对终端输出。") : explanation[action] ?? "操作已记录。", result);
       }
@@ -4047,7 +4220,7 @@
     if (action !== "claim" && !ownsSession()) return;
     const expected = sessionContext();
     if (description) {
-      const label = {claim: "接管终端", close: "关闭连接", interrupt: "发送 Ctrl+C", leave: "退出前台", "shell-enable": "启用 Shell"}[action];
+      const label = {claim: "接管终端", release: "交给接续对话", close: "关闭连接", interrupt: "发送 Ctrl+C", leave: "退出前台", "shell-enable": "启用 Shell"}[action];
       if (!await confirmAction(description, {title: label, acceptLabel: label})) return;
     }
     if (expected !== sessionContext() || !dashboard.hasToken()) {
@@ -4055,6 +4228,13 @@
     }
     await performSession(action, params);
   }
+  $("session-claim-after").addEventListener("click", () => {
+    const record = sessionRecord;
+    if (!record?.shared || !interruptsOnClaim(record) || $("session-claim-after").disabled) return;
+    return confirmSessionAction("claim", null, {force: true, after_command: true, request_id: identifier(),
+      expected_operation_id: record.shell.active_operation, expected_input_generation: record.input_generation ?? 0,
+      ...(record.queued_request ? {cancel_queued: record.queued_request} : {})});
+  });
   $("session-claim").addEventListener("click", () => {
     const record = sessionRecord;
     const force = Boolean(record?.controller || record?.control_state === "developer_hold");

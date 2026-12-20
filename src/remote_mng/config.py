@@ -17,6 +17,8 @@ from .credentials import valid_reference
 from .errors import RemoteError
 from .store import open_readonly_database
 from .runtime import management_home
+from .runtime import home_path as home_path
+from .ssh_onboarding import endpoint_port
 
 
 class Target(BaseModel):
@@ -132,12 +134,6 @@ class ConsoleSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     local_log_max_bytes: int = Field(default=64 * 1024 * 1024, ge=4096, le=1024 * 1024 * 1024)
     default_timeout: float = Field(default=30, ge=5, le=60)
-
-
-def home_path(home: str | Path | None = None) -> Path:
-    path = management_home(home).expanduser().resolve()
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    return path
 
 
 def atomic_json(path: Path, data: dict) -> None:
@@ -322,7 +318,7 @@ class Config:
             # Do not echo raw input: an invalid config may contain a plaintext password.
             raise RemoteError("invalid_target", "Invalid target configuration; use documented fields and credential references") from exc
         data = target.model_dump(exclude_none=True)
-        data["port"] = target.port or (22 if target.protocol == "ssh" else 23)
+        data["port"] = endpoint_port(data)
         with self.lock:
             settings = self.read()
             before = settings.get("targets", {}).get(name)
@@ -391,7 +387,7 @@ class Config:
                 after = Target.model_validate(merge(before, patch)).model_dump(exclude_none=True)
             except (ValueError, TypeError, re.error) as exc:
                 raise RemoteError("invalid_target", "Patch is invalid; use documented fields and credential references") from exc
-            after["port"] = after.get("port") or (22 if after["protocol"] == "ssh" else 23)
+            after["port"] = endpoint_port(after)
             diff = [{"field": key, "before": before.get(key), "after": after.get(key)}
                     for key in sorted(set(before) | set(after)) if before.get(key) != after.get(key)]
             result = {"name": name, "revision": revision, "dry_run": dry_run, "diff": diff, "config": after}
@@ -415,7 +411,7 @@ class Config:
             result = Target.model_validate(raw).model_dump(exclude_none=True)
         except ValueError as exc:
             raise RemoteError("invalid_config", f"Invalid configuration for {name}") from exc
-        result["port"] = result.get("port") or (22 if result["protocol"] == "ssh" else 23)
+        result["port"] = endpoint_port(result)
         allowed = result.get("allowed_actions")
         if action and allowed is not None and action not in allowed:
             raise RemoteError("action_denied", f"Target {name} does not allow {action}")

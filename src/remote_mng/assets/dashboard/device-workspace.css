@@ -6,6 +6,10 @@
 }
 
 .device-workspace-navigation, .device-workspace-main { min-width: 0; }
+#device-ssh-quick > .actions { margin-top: 6px; }
+#device-ssh-connection { flex: 1 1 230px; min-width: 0; margin: 0; }
+#device-ssh-quick > label { color: var(--secondary); font-size: 13px; font-weight: 500; }
+#device-ssh-error { margin: 8px 0 0; overflow-wrap: anywhere; }
 .device-workspace-main:has(> #device-editor-panel:not([hidden])) > :not(#device-editor-panel) { display: none; }
 .device-workspace-main > #device-editor-panel {
   margin: 0;

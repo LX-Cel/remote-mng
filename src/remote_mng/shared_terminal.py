@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import secrets
 import time
 from weakref import WeakKeyDictionary, WeakValueDictionary
 
@@ -34,16 +35,126 @@ class SharedTerminal:
 
     @staticmethod
     def handoff(session):
-        return {**session.handoff, "waiting": bool(session.handoff_waiters)}
+        value = {**session.handoff, "waiting": bool(session.handoff_waiters)}
+        if session.deferred_claim:
+            value["after_command"] = session.deferred_claim["operation"]
+        if session.handoff_candidates:
+            value["requests"] = [code for code, item in session.handoff_candidates.items()
+                                 if item["expires"] > time.monotonic()]
+        return value
+
+    def offer(self, session, actor):
+        """Register interest only. A new conversation never obtains the input lease here."""
+        now = time.monotonic()
+        candidates = session.handoff_candidates
+        for code, item in list(candidates.items()):
+            if item["expires"] <= now:
+                del candidates[code]
+            elif item["actor"] == actor:
+                item["expires"] = now + 300
+                return code
+        if len(candidates) >= 8:
+            raise RemoteError("handoff_limit", "Too many pending conversation requests; retry in five minutes",
+                              {"session_id": session.id, "business_input": "not_sent"})
+        code = secrets.token_hex(4)
+        while code in candidates:
+            code = secrets.token_hex(4)
+        candidates[code] = {"actor": actor, "expires": now + 300}
+        session.changed.set()
+        return code
+
+    def assign(self, session, code):
+        """The console has already checked the browser token and control epoch."""
+        candidate = session.handoff_candidates.get(code) if isinstance(code, str) else None
+        if not candidate or candidate["expires"] <= time.monotonic():
+            raise RemoteError("handoff_expired", "Ask the destination conversation to request this terminal again")
+        record = self.manager.session_get(session.id)
+        if record.get("shell", {}).get("active_operation"):
+            raise RemoteError("shell_command_pending", "Resolve the foreground command before changing conversations")
+        self._select(record["target"], record["id"], self.manager.target_check_binding(record["target"]))
+        self.owners[session] = candidate["actor"]
+        session.handoff_candidates.clear()
+
+    def queue_claim(self, id, controller, epoch, operation, generation, request_id, grant, cancel=None):
+        manager = self.manager
+        session = manager.live_session(id)
+        record = manager.store.get(id)
+        if (not manager._validate_controller(controller) or not record.get("shared")
+                or type(epoch) not in (float, int) or record.get("control_changed_at") != epoch
+                or session.controller != "agent" or session.controller_source.get("kind") != "agent"
+                or manager.closing or manager.maintenance):
+            raise RemoteError("control_changed", "Refresh the current shared terminal before requesting control")
+        shell = record.get("shell", {})
+        current = shell.get("active_operation")
+        if (not current or current != operation or type(generation) is not int
+                or record.get("input_generation") != generation
+                or shell.get("state") != "busy" or manager.store.get(current)["kind"] != "session_exec"):
+            raise RemoteError("foreground_changed", "Refresh the foreground command before requesting control")
+        pending = session.deferred_claim
+        if cancel is not None:
+            if not pending or (pending["controller"], pending["request_id"]) != (controller, cancel):
+                raise RemoteError("control_changed", "This tab no longer has the reviewed request")
+            session.deferred_claim = None
+            session.changed.set()
+            return {"queued": False}
+        if pending:
+            raise RemoteError("session_busy", "Another takeover is already pending")
+        self._select(record["target"], id, manager.target_check_binding(record["target"]))
+        manager.testing.guard_session(id, "write", developer=True)
+        session.deferred_claim = {"controller": controller, "epoch": epoch, "operation": current,
+                                  "generation": generation, "grant": grant, "request_id": request_id}
+        session.changed.set()
+        return {"queued": True, "request_id": request_id}
+
+    def finish_claim(self, session, result):
+        # Called synchronously with the final receipt, before the old agent
+        # can queue the next input. No signal or other remote data is sent.
+        manager = self.manager
+        pending = session.deferred_claim
+        session.deferred_claim = None
+        session.changed.set()
+        current = manager.store.get(session.id)
+        if (manager.maintenance or manager.closing or manager.sessions.get(session.id) is not session
+                or current["state"] != "open" or current.get("control_changed_at") != pending["epoch"]
+                or session.controller != "agent" or result["id"] != pending["operation"]
+                or current.get("input_generation") != pending["generation"]):
+            return
+        try:
+            self._select(current["target"], session.id, manager.target_check_binding(current["target"]))
+            manager.testing.guard_session(session.id, "write", developer=True)
+        except RemoteError:
+            return
+        controller = pending["controller"]
+        manager.testing.handoff(session.id)
+        manager._grant_control(session, controller, request_actor(controller=controller), 30)
+        pending["grant"](session.token, manager.store.get(session.id)["control_changed_at"])
 
     def claimed(self, session):
+        session.deferred_claim = None
         if session.developer_hold:
             session.handoff = {"state": "held", "returned_at": None, "acknowledged_at": None}
+            # Reclaiming an abandoned/expired lease still belongs to the same
+            # unreturned human turn. Keep its original input and output cursors.
+            if not session.handoff_summary or "from_input" not in session.handoff_summary:
+                record = self.manager.store.get(session.id)
+                session.handoff_summary = {"from_offset": session.output_end or 0,
+                                           "from_input": record.get("input_generation", 0)}
         elif (session.handoff["state"] == "returned" and session.controller_source.get("kind") == "agent"
               and self.owners.get(session) == session.controller_source.get("id")):
             session.handoff["state"] = "resumed"
 
     def released(self, session, by_developer, resume, changed_at):
+        session.deferred_claim = None
+        if by_developer and resume and session.handoff_summary:
+            record = self.manager.store.get(session.id)
+            data = session.handoff_summary
+            session.handoff_summary = {
+                "from_offset": data["from_offset"], "to_offset": session.output_end or 0,
+                "input_changed": record.get("input_generation", 0) != data.get("from_input"),
+                "shell_state": record.get("shell", {}).get("state", "unconfirmed"),
+                "pending_operation": record.get("shell", {}).get("active_operation"),
+                "needs_review": True,
+            }
         if not resume:
             phase = "held"
         elif by_developer and self.owners.get(session):
@@ -119,12 +230,24 @@ class SharedTerminal:
     @staticmethod
     def _wait_result(record, state, handoff=None):
         return {"session_id": record["id"], "target": record["target"], "state": state,
-                "control_changed_at": record.get("control_changed_at"), "handoff": handoff}
+                "control_changed_at": record.get("control_changed_at"), "handoff": handoff,
+                **({"handoff_summary": record["handoff_summary"]} if record.get("handoff_summary") else {})}
 
     async def ensure(self, target, session_id=None):
         actor = self.actor()
         async with self.locked_target(target):
-            return await self._ensure(target, session_id, actor)
+            try:
+                return await self._ensure(target, session_id, actor)
+            except RemoteError as exc:
+                if session_id and exc.code in {"developer_control", "shared_session_busy"}:
+                    session = self.manager.live_session(session_id)
+                    if self.owners.get(session) != actor:
+                        code = self.offer(session, actor)
+                        raise RemoteError("handoff_requested",
+                            "Ask the developer to choose this code under Terminal details, then retry session shared",
+                            {"session_id": session_id, "handoff_code": code, "expires_in_seconds": 300,
+                             "business_input": "not_sent"}) from None
+                raise
 
     async def open_developer(self, target, controller, lease_seconds, expected_target_generation,
                              expected_target_config_fingerprint):
@@ -182,7 +305,7 @@ class SharedTerminal:
         owner = self.owners.get(session)
         if owner not in (None, actor) or (session.token and (
                 owner != actor or session.controller_source.get("id") != actor)):
-            raise RemoteError("shared_session_busy", "Continue in the owning Agent conversation, or end this terminal in the console before opening another",
+            raise RemoteError("shared_session_busy", "Continue in the owning conversation or request a handoff with session shared TARGET --session SESSION_ID",
                               {"session_id": id, "business_input": "not_sent"})
         if not session.token:
             record = await manager.session_claim(id)
@@ -213,7 +336,15 @@ class SharedTerminal:
             return {"id": request["operation_id"], "target": target, "session_id": request["session_id"],
                     "request_id": request_id, "state": "unknown", "outcome": "unknown",
                     "reason": "command_receipt_unavailable"}
+        if result.get("tracking") and request["session_id"] not in self.manager.sessions:
+            return {**result, "tracking": False, "reason": "local_observation_stopped"}
         return result
+
+    async def get_wait(self, target, request_id, wait=0):
+        if type(wait) not in (int, float) or not 0 <= wait <= 20:
+            raise RemoteError("invalid_timeout", "Shared command receipt wait must be 0..20 seconds")
+        receipt = self.get(target, request_id)
+        return await self.manager.shell_commands.wait_receipt(receipt, wait)
 
     async def run(self, target, command, request_id, session_id=None, confirm_posix=False, timeout=30, sensitive=False):
         manager = self.manager
@@ -227,6 +358,7 @@ class SharedTerminal:
         async with self.locked_target(target):
             previous = self._stored(key)
             if previous:
+                manager.lifecycle.require(target, previous.get("target_generation"))
                 id = previous["session_id"]
                 if previous["fingerprint"] != fingerprint or session_id not in (None, id):
                     raise RemoteError("request_conflict", "This request ID already belongs to a different shared command or terminal",
@@ -245,8 +377,15 @@ class SharedTerminal:
             id, token = terminal["id"], terminal["control_token"]
             if not previous:
                 await self._prepare(terminal, confirm_posix)
+                # The outer receipt is scoped to an Agent, but lower-level
+                # shell IDs are unique across the entire terminal. A successor
+                # may reuse e.g. "build-1". Do not link it to a prior owner.
+                operation_id = manager.shell_commands.record_id(id, request_id)
+                if self._stored(operation_id) is not None:
+                    raise RemoteError("request_conflict", "This terminal already has a command with that ID",
+                                      {"session_id": id, "request_id": request_id, "business_input": "not_sent"})
                 manager.store.put({"id": key, "kind": "shared_terminal_command", "target": target,
-                                   "session_id": id, "operation_id": manager.shell_commands.record_id(id, request_id),
+                                   "session_id": id, "operation_id": operation_id,
                                    "fingerprint": fingerprint, "request_id": request_id})
         return await manager.session_exec(id, command, token, request_id, timeout=timeout, sensitive=sensitive)
 
@@ -283,4 +422,4 @@ class SharedTerminal:
                 return prompt == "shell_candidate"
             if asyncio.get_running_loop().time() >= deadline:
                 return False
-            await asyncio.sleep(0.05)
+            await manager.live_session(id).wait_changed(deadline)

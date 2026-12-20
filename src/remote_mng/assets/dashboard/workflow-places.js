@@ -28,10 +28,10 @@
   function places(doc, {bindings, generations, targets, system}, changed) {
     const values = {...bindings}, identities = {...generations};
     function role(key) { return doc.roles.find(item => item.key === key); }
-    function add(kind) {
+    function add(kind, labelBase) {
       let key = kind, n = 1;
       while (role(key)) key = kind + (++n);
-      const base = kind === "workspace" ? "项目目录" : "目标设备";
+      const base = labelBase || (kind === "workspace" ? "项目目录" : "目标设备");
       let label = base, suffix = 1;
       while (doc.roles.some(item => item.label === label)) label = base + " " + (++suffix);
       doc.roles.push({key, kind, label});
@@ -119,7 +119,7 @@
       });
       return field(label,entry);
     }
-    return {first,role,summary,picker,project,binding,name};
+    return {add,first,role,summary,picker,project,binding,name};
   }
 
   Object.assign(ui,{locationName, outputReference, outputLabel, readable, places});

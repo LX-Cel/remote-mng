@@ -72,7 +72,7 @@ async function main() {
   const context = await browser.newContext({viewport: {width: 1440, height: 1000}});
   await context.route("**/*", route => {
     const request = route.request(), target = new URL(request.url());
-    if (target.origin !== url.origin || request.method() === "POST" && !/^\/ui\/api\/admin\/(target\.save|config\.export|vault\.setup)$/.test(target.pathname)) {
+    if (target.origin !== url.origin || request.method() === "POST" && !/^\/ui\/api\/admin\/(target\.save|target\.ssh-preview|config\.export|vault\.setup)$/.test(target.pathname)) {
       forbidden.push(target.pathname); return route.abort("blockedbyclient");
     }
     return route.continue();

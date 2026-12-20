@@ -136,6 +136,12 @@ async def test_ambiguity_and_stale_device_never_open_a_hidden_replacement(workbe
     with pytest.raises(RemoteError) as exc:
         await cli("run", "board", "pwd", "--request-id", "new")
     assert exc.value.code == "session_target_changed"
+    for opened in (old, other):
+        await manager.close_session_resources(manager.live_session(opened["id"]))
+    manager.config.put("board", {"host": "replacement.invalid"})
+    with pytest.raises(RemoteError) as stale:
+        await cli(*command)
+    assert stale.value.code == "target_binding_changed"
     assert await cli("run-get", "board", "check") == result
     assert len(connections) == 2 and not connections[1].writes
 

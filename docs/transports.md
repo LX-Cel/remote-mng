@@ -4,6 +4,20 @@
 
 ## SSH 配置和首次信任
 
+在控制台的「设备 → 添加设备」里，选一个本机 SSH 别名，或粘贴 `ssh -p 2222 demo@127.0.0.1`。按回车，核对实际账号、地址、端口、跳板及密钥路径，确认「保存并打开终端」。需要补填密码或更改名称时，可退回表单继续编辑。首次连接仍需独立核验主机指纹。
+
+用 CLI 可以单独预览。省略连接参数时列出本机配置中的明确别名，最多显示 500 个。指定连接参数会返回设备名称和配置草稿，方便核对。
+
+```sh
+rmg --json target ssh-preview
+rmg --json target ssh-preview lab
+rmg --json target ssh-preview "ssh -J gateway -p 2222 demo@lab"
+```
+
+预览只解析本机 `~/.ssh/config` 与其中指向 `~/.ssh` 下的相对 `Include`，合计最多 1 MiB。支持静态 `Host`、`HostName`、`User`、`Port`、`IdentityFile`、`UserKnownHostsFile` 和单层 `ProxyJump`。粘贴的 `-p`、`-l`、`-i`、`-J` 参数优先。预览不运行命令、不连接设备、不读私钥、不保存。请勿粘贴密码或远程命令。遇到 `Match`、`ProxyCommand` 或无法确认的路由时，请核对实际端点，改用手动配置。
+
+快捷接入把核对过的端点与跳板存为明确配置，并写入 `"ssh_config": []`。日后修改别名不会自动切换已保存的设备，变更时请重新预览并核对。手动添加 SSH 目标时，明确指定的端口优先。留空会在保存时采用适用 SSH 配置中的静态端口，缺省为 22。
+
 [target.example.json](../examples/target.example.json) 是可导入的单目标配置，示例指向本机 `127.0.0.1:2222`、用户 `demo`。使用前将地址、端口和用户名改为你的测试服务器；这个配置文件不会自行启动 SSH 服务。
 
 ```sh

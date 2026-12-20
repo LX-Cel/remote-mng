@@ -34,7 +34,8 @@ def reserve(runtime, method, params, actor):
     if request_id is None:
         request_id = uuid.uuid4().hex
     start_resource_id(request_id)
-    kind, target = STARTS[method], params.get("target")
+    kind = "shell" if method == "session.shared.run" else STARTS[method]
+    target = params.get("target")
     if not isinstance(target, str) or not target:
         raise RemoteError("invalid_params", "A direct start requires a target")
     # Names are editable display labels. Only the stable caller ID and the business
@@ -65,8 +66,8 @@ def list_requests(runtime, actor, target=None, kind=None, limit=50, offset=0, cl
         actor = session_source({"kind": "agent", "id": client_id})
     if type(limit) is not int or not 1 <= limit <= 200 or type(offset) is not int or offset < 0:
         raise RemoteError("invalid_params", "Use a limit from 1 to 200 and a nonnegative offset")
-    if kind is not None and kind not in STARTS.values():
-        raise RemoteError("invalid_params", "Choose exec, transfer, session or job")
+    if kind is not None and kind not in (*STARTS.values(), "shell"):
+        raise RemoteError("invalid_params", "Choose exec, transfer, session, shell or job")
     conditions = ["source_kind=?", "client_id=?"]
     values = [actor["kind"], actor["id"] or ""]
     for key, value in (("target", target), ("kind", kind)):

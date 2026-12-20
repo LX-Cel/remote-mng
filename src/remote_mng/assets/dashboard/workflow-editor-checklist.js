@@ -4,7 +4,7 @@
   const ui = window.rmgWorkflowEditor;
   const {el, button, input, select, field, choiceGroup, editorLayout, kinds, detailedEditor} = ui;
   const quickKinds = {local: "运行命令", remote: "运行命令", transfer: "传文件"};
-  const quickTitle = step => quickKinds[step.kind] || kinds[step.kind];
+  const quickTitle = step => step.capture_version?"记录版本":step.verify_version_from?"核验版本":quickKinds[step.kind] || kinds[step.kind];
   const noteKinds = new Set(["confirm", "report"]);
 
   function fitsChecklist(doc) {
@@ -18,6 +18,7 @@
   }
 
   function stepContent(step) {
+    if (step.kind === "test") return step.test || "";
     if (step.kind === "transfer") return [step.source, step.destination_dir || step.destination].filter(Boolean).join(" → ");
     return step.script || step.action || "";
   }
@@ -38,7 +39,7 @@
     const usedIds = new Set(doc.steps.map(step => step.id));
     const requestedStep = handlers.initialIssue?.step_id || handlers.initialStepId;
     let opened = doc.steps.find(step => step.id === requestedStep)?.id || doc.steps[0]?.id;
-    let dirty = false, busy = false, full = null;
+    let dirty = Boolean(handlers.fromHistory), busy = false, full = null;
     const locations = ui.places(doc,handlers.places,()=>{dirty=true;});
     const form = el("form", null, "wf-checklist"), list = el("ol", null, "wf-checklist-steps");
     const inspector = el("section", null, "wf-editor-inspector");
@@ -76,6 +77,10 @@
       if (kind === "job" || kind === "session") {
         if (locations.role(place)?.kind !== "device") place = locations.first("device");
       }
+      if (kind === "test") {
+        doc.version = 2;
+        place = doc.steps.find(s=>s.kind==="test")?.role || locations.add("device","测试前台");
+      }
       if (kind === "transfer") place ||= locations.first("workspace");
       const step = {id:nextStepId(),kind,label:quickKinds[kind] || kinds[kind],when:"success",needs:[],
         role:noteKinds.has(kind) ? "" : place};
@@ -88,10 +93,10 @@
       }
       if (kind === "transfer" || kind === "local" || kind === "remote") doc.version=2;
       doc.steps.push(step); opened = step.id; dirty = true;
-      render(kind === "transfer" ? "source" : "action");
+      render(kind === "transfer" ? "source" : kind === "test" ? "test" : "action");
     }
 
-    for (const [kind, label] of [["command","运行命令"],["transfer","传文件"],["confirm","添加人工确认"],
+    for (const [kind, label] of [["command","运行命令"],["transfer","传文件"],["test","交互测试"],["confirm","添加人工确认"],
       ["job","添加后台作业"],["session","交互终端"],["report","汇总结果"]]) {
       const item = button(label, () => addStep(kind), "quiet");
       item.setAttribute("aria-label", label);
@@ -135,7 +140,7 @@
       const step = doc.steps[i];
       const neighbour=doc.steps[i+delta];
       if (delta<0 ? references(step,neighbour.id) : references(neighbour,step.id)) {
-        handlers.error("这个文件由前面的步骤提供，请先更改文件来源。");return;
+        handlers.error("此处引用了前一步的输出，请先更改来源。");return;
       }
       doc.steps.splice(i, 1); doc.steps.splice(i + delta, 0, step); dirty = true;
       render(); list.children[i + delta]?.querySelector("[data-wf-step]")?.focus();
@@ -146,7 +151,7 @@
       const up = button("上移", () => move(i,-1)), down = button("下移", () => move(i,1));
       up.disabled = i === 0; down.disabled = i === doc.steps.length - 1;
       const remove = button("删除这一步", () => {
-        if(doc.steps.some(other=>references(other,step.id))){handlers.error("后面的步骤正在使用这一步的文件，请先更改文件来源。");return;}
+        if(doc.steps.some(other=>references(other,step.id))){handlers.error("后面的步骤正在使用这一步的输出，请先更改来源。");return;}
         doc.steps.splice(i,1); dirty = true;
         if (opened === step.id) opened = doc.steps[Math.min(i,doc.steps.length-1)]?.id;
         render(); (list.children[Math.min(i, doc.steps.length-1)]?.querySelector("[data-wf-step]") || add.firstChild).focus();
@@ -220,7 +225,7 @@
 
     function fileOutput(step) {return step.kind==="transfer" || Boolean(step.produces || step.artifact);}
     function references(step, id) {
-      return [step.action,step.source,step.destination,step.cwd].some(value=>
+      return step.verify_version_from===id || [step.action,step.source,step.destination,step.cwd].some(value=>
         [...(value || "").matchAll(/\{\{\s*steps\.([\w-]+)\.output\s*\}\}/g)].some(match=>match[1]===id));
     }
     function previousFiles(step, role) {
@@ -233,14 +238,14 @@
       if(step[key]===next)return true;
       if(key==="role"){
         const dependant=doc.steps.find(s=>references(s,step.id));
-        if(dependant){handlers.error("第 "+(doc.steps.indexOf(dependant)+1)+" 步引用此处的文件。请先修改那一步的文件来源。");return false;}
+        if(dependant){handlers.error("第 "+(doc.steps.indexOf(dependant)+1)+" 步引用此处的输出。请先修改那一步的来源。");return false;}
       }
       const destination=key==="role" && step.kind==="transfer";
-      const clear=step.kind!=="transfer"?["action","script","workspace","cwd","produces","artifact","expect"]:
+      const clear=step.kind==="test"?["test","parameters"]:step.kind!=="transfer"?["action","script","workspace","cwd","produces","artifact","expect"]:
         destination?["destination_dir","destination"]:["source"];
       if(clear.some(field=>Boolean(step[field]))){
         const confirmed=await handlers.confirm("将此步从「"+locations.summary(step[key])+"」切换到「"+locations.summary(next)+"」？请为新位置重新填写"+
-          (step.kind==="transfer"?"路径。":"命令和目录。"));
+          (step.kind==="transfer"?"路径。":step.kind==="test"?"测试和参数。":"命令和目录。"));
         if(!confirmed || !form.isConnected)return false;
       }
       for(const field of clear)delete step[field];
@@ -263,7 +268,7 @@
     }
 
     function stepPlace(step,key,label) {
-      const allowed=["job","session"].includes(step.kind)?["device"]:undefined;
+      const allowed=["job","session","test"].includes(step.kind)?["device"]:undefined;
       return locations.picker(label,step[key],next=>changePlace(step,key,next),allowed);
     }
     function pathField(label, role, entry) {
@@ -286,7 +291,7 @@
         }));return;
       }
       const sources=doc.steps.slice(0,doc.steps.indexOf(step)).filter(s=>s.role===step.from_role &&
-        (fileOutput(s) || ["local","remote"].includes(s.kind)));
+        (fileOutput(s) || ["local","remote"].includes(s.kind) && !s.capture_version && !s.verify_version_from));
       const upstream=sources.find(s=>ui.outputReference(s)===step.source);
       const from=el("div",null,"wf-checklist-paths");
       from.append(stepPlace(step,"from_role","从哪里取"));
@@ -332,6 +337,17 @@
       body.append(field("这一步做什么", name));
       if (step.kind === "transfer") {
         transferFields(step,body);
+      } else if (step.kind === "test") {
+        const target=locations.binding(doc).bindings[step.role];
+        body.append(stepPlace(step,"role","测试设备"),ui.testFields(step,target,()=>{
+          dirty=true;
+          if(!custom.has(step.id)) {
+            step.label=autoLabel(step);
+            name.placeholder=step.label;
+            const caption=list.querySelector(".is-open .wf-editor-step-title");
+            if(caption)caption.textContent=step.label;
+          }
+        }),locations.name(step.role));
       } else if (noteKinds.has(step.kind)) {
         body.append(field("说明",control(step,"action",step.kind === "confirm" ? "继续前需要确认什么" : "要在记录中汇总哪些内容",true)));
       } else {
@@ -360,7 +376,8 @@
           entry.setAttribute("list", choices.id); body.append(choices);
         }
         if (step.kind === "session") body.append(field("等到设备输出", control(step, "expect", "例如：Ready")));
-        if (!scriptMode && step.kind!=="session") {
+        const versioned=step.capture_version || step.verify_version_from;
+        if (!scriptMode && step.kind!=="session" && !versioned) {
           const received=previousFiles(step,step.role);
           if(received.length){
             const ref=el("div",null,"actions wf-artifact-actions");
@@ -381,7 +398,10 @@
           const limit=control(step,"timeout","沿用默认值");limit.type="number";limit.min=1;limit.max=86400;
           limit.addEventListener("input",()=>{if(limit.value)step.timeout=Number(limit.value);else delete step.timeout;});
           optional.append(field("最长等待（秒）",limit),locations.name(step.role));body.append(optional);
-          if (step.kind !== "job") {
+          if(step.kind!=="job" && !scriptMode)body.append(ui.versionField(doc,step,doc.steps.slice(0,doc.steps.indexOf(step)),handlers.error,()=>{
+            dirty=true;render("verify_version_from");
+          }));
+          if (step.kind !== "job" && !versioned) {
             const key=step.artifact?"artifact":"produces";
             body.append(pathField("本步生成的文件（可选）",step.role,control(step,key,key==="artifact"?"项目内的文件":"例如 /opt/ctp-*.tar.gz")));
           }
@@ -391,10 +411,10 @@
           body.append(field("最长等待（秒）",limit));
         }
         const extras = el("div", null, "wf-checklist-extras");
-        if (step.kind !== "session") {
+        if (step.kind !== "session" && !versioned) {
           extras.append(button(scriptMode ? "改为填写命令" : "用项目脚本", () => setScript(step, !scriptMode), "quiet"));
         }
-        if (!scriptMode && (step.kind === "session" || step.kind === "remote")) {
+        if (!scriptMode && !versioned && (step.kind === "session" || step.kind === "remote")) {
           const waiting = step.kind === "session";
           extras.append(button(waiting ? "取消等待输出" : "等待指定输出", () => {
             if (!waiting && (step.produces||step.artifact)) {handlers.error("这一步需要生成文件，请先清空输出文件。");return;}
@@ -432,7 +452,7 @@
         row.dataset.wfRow = step.id; const open = opened === step.id;
         const toggle = button("", () => {
           opened = step.id;
-          render(step.kind === "transfer" ? "source" : Object.hasOwn(step, "script") ? "script" : "action");
+          render(step.kind === "transfer" ? "source" : step.kind==="test" ? "test" : Object.hasOwn(step, "script") ? "script" : "action");
         }, "wf-checklist-toggle");
         toggle.dataset.wfStep = step.id; toggle.setAttribute("aria-pressed", String(open));
         const caption = el("span", null, "wf-editor-step-caption");
@@ -494,10 +514,10 @@
       if (!doc.steps.length) { handlers.error("先选一个操作添加到清单。"); add.firstChild.focus(); return; }
       for (const [i, s] of doc.steps.entries()) {
         const required = s.kind === "transfer" ? ["source",s.from_role?"destination_dir":"destination"] : Object.hasOwn(s,"script") ? ["script"] :
-          s.kind === "session" ? ["action","expect"] : noteKinds.has(s.kind) ? [] : ["action"];
+          s.kind === "session" ? ["action","expect"] : s.kind==="test" ? ["test"] : noteKinds.has(s.kind) ? [] : ["action"];
         const key = required.find(k => !s[k]?.trim());
         if (key) {
-          const labels = {source:"源文件",destination_dir:"接收目录",destination:"设备上的目标文件",script:"项目脚本的路径",action:"命令",expect:"等待的输出"};
+          const labels = {source:"源文件",destination_dir:"接收目录",destination:"设备上的目标文件",script:"项目脚本的路径",action:"命令",expect:"等待的输出",test:"交互测试"};
           const message="请填写第 " + (i+1) + " 步的" + labels[key] + "。";
           handlers.error(message);showIssue({step_id:s.id,field:key},message); return;
         }

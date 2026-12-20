@@ -12,6 +12,7 @@ import json
 import re
 import shlex
 import uuid
+from contextlib import nullcontext
 from importlib.resources import files
 from functools import lru_cache
 from typing import Any
@@ -19,7 +20,7 @@ from typing import Any
 from .errors import RemoteError, business_input_not_sent
 from .helper_storage import SUPPORT, execution, installation_expectation, storage_command, storage_result, validate_paths
 from .redact import Redactor, target_secrets
-from .transports import run_command
+from .transports import diagnostic_ssh, in_diagnostic_scope, run_command
 
 HELPER_NAME = "job-helper-v1.sh"
 MAX_LOG_BYTES = 262144
@@ -214,7 +215,21 @@ class JobClient:
         return result
 
     async def _raw(self, arguments: list[str], script: str | None = None, timeout: float = 30) -> str:
-        await self._check_shell()
+        # Only an individual read may borrow the probe's authenticated SSH
+        # connection. Never share login flows, credentials across requests, or
+        # reinstall/start/cancel channels. The existing inspection scope binds
+        # to this exact task + target and closes even on errors/cancellation.
+        paired_read = (
+            not self._shell_confirmed and not in_diagnostic_scope() and script is None
+            and arguments and arguments[0] in {"status", "list", "logs"}
+            and self.target.get("protocol", "ssh") == "ssh" and self.target.get("shell", "posix") == "posix"
+            and not self.target.get("login_flow") and not self.target.get("login_steps")
+        )
+        async with diagnostic_ssh(self.target) if paired_read else nullcontext():
+            await self._check_shell()
+            return await self._invoke(arguments, script, timeout)
+
+    async def _invoke(self, arguments, script, timeout):
         context = (SUPPORT + "\nrmg_storage_identity; rmg_storage_emit_identity; "
                    if arguments and arguments[0] in {"health", "probe"} else "")
         path_context = "rmg_storage_emit_path_status; " if context else ""

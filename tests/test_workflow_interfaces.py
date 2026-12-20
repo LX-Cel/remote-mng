@@ -266,6 +266,7 @@ async def test_workflow_mcp_annotations_distinguish_reads_from_mutations(tmp_pat
     assert {name for name, hints in tools.items() if hints.read_only_hint} == {
         "workflow_list", "workflow_get", "workflow_export", "workflow_import_preview", "workflow_preflight",
         "workflow_request_get", "workflow_runs", "workflow_status", "workflow_run_config", "workflow_groups",
+        "workflow_draft", "workflow_report",
     }
     assert {name for name, hints in tools.items() if hints.destructive_hint} == {
         "workflow_save", "workflow_bind", "workflow_import", "workflow_run", "workflow_approve",

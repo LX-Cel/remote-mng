@@ -10,19 +10,23 @@ const observeFailure = require("./browser/failure-evidence.cjs");
 
 const run = promisify(execFile);
 
-async function rmg(...args) {
+const rmg = (...args) => invoke("shared-terminal-agent", 0, ...args);
+
+async function invoke(actor, expected, ...args) {
   let processResult;
   try {
     processResult = await run(process.env.RMG_SMOKE_CLI, [
       "--json", "--home", process.env.RMG_SMOKE_HOME,
-      "--client-id", "shared-terminal-agent", "--client-name", "Build Agent",
+      "--client-id", actor, "--client-name", "Build Agent",
       ...args
     ], {env: process.env, timeout: 15000, windowsHide: true});
   } catch (error) {
     // Do not put the argument vector or a terminal control token in test output.
     const code = typeof error.code === "number" ? error.code : "unavailable";
+    if (code === expected) return JSON.parse(error.stdout);
     throw new Error("Isolated CLI operation failed (" + args.slice(0, 2).join(" ") + "): " + code);
   }
+  assert.equal(expected, 0, "The command should have been fenced");
   return JSON.parse(processResult.stdout);
 }
 
@@ -39,6 +43,9 @@ async function main() {
   try {
     await page.addInitScript(() => {
       window.fixtureCspErrors = [];
+      Object.defineProperty(navigator, "clipboard", {value: {
+        writeText: async text => { window.fixtureHandoff = text; },
+      }});
       document.addEventListener("securitypolicyviolation", event => window.fixtureCspErrors.push(event.effectiveDirective));
     });
     await page.route("**/*", route => new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort());
@@ -226,8 +233,10 @@ async function main() {
     const returned = await pendingReturn;
     assert.equal(returned.state, "ready");
     assert.equal(returned.session_id, id);
+    assert.equal(returned.handoff_summary.input_changed, true);
+    assert.ok(returned.handoff_summary.to_offset > returned.handoff_summary.from_offset);
     assert.equal(await page.locator("#session-feedback").isVisible(), false);
-    const restored = await rmg("session", "claim", id);
+    let restored = await rmg("session", "claim", id);
     assert.equal(restored.id, id);
     await owner.getByText("Build Agent 已接回", {exact: true}).waitFor();
     const handoff = await rmg("session", "observe", id, "--offset", String(seen.output.next_offset),
@@ -243,16 +252,34 @@ async function main() {
     await rmg("session", "step", id, "disable-echo", "--request-id", "disable-echo",
       "--expect", "ECHO DISABLED", "--timeout", "5", "--token", restored.control_token);
     await screen.getByText("ECHO DISABLED", {exact: true}).waitFor();
-    const completion = runFramed("agent-no-echo", "silent-command");
-    completion.catch(() => {});
+    // Let the client time out first. The manager must reconcile exactly the
+    // original command, even if the browser first cancels its takeover.
+    const pendingCommand = await invoke("shared-terminal-agent", 2, "session", "run", "shared-pty",
+      "agent-no-echo", "--session", id, "--confirm-posix", "--request-id", "silent-command", "--timeout", "0");
+    assert.equal(pendingCommand.tracking, true);
+    const queue = page.locator("#session-claim-after");
     try {
       await screen.getByText("命令 › agent-no-echo", {exact: true}).waitFor({timeout: 6500});
       assert.ok(!(await screen.textContent()).includes("QUIET EXEC COMPLETE"));
+      await queue.click();
+      await owner.getByText("执行中 · 已预约接管", {exact: true}).waitFor();
+      await queue.click();
+      await queue.getByText("本条结束后接管", {exact: true}).waitFor();
+      await queue.click();
+      await owner.getByText("执行中 · 已预约接管", {exact: true}).waitFor();
     } finally {
       await writeFile(process.env.RMG_SMOKE_ECHO_GATE, "", {flag: "wx"});
     }
-    assert.equal((await completion).exit_code, 0);
     await screen.getByText("QUIET EXEC COMPLETE", {exact: true}).waitFor();
+    await owner.getByText("你正在操作", {exact: true}).waitFor();
+    const completion = await rmg("session", "run-get", "shared-pty", "silent-command");
+    assert.equal(completion.id, pendingCommand.id);
+    assert.equal(completion.exit_code, 0);
+    await page.locator("#session-release").click();
+    await owner.getByText("已归还 · 等待 Agent 接回", {exact: true}).waitFor();
+    restored = await rmg("session", "shared", "shared-pty", "--session", id);
+    assert.equal(restored.id, id);
+    await owner.getByText("Build Agent 已接回", {exact: true}).waitFor();
     const ordered = await screen.textContent();
     assert.equal(ordered.split("agent-no-echo").length, 2);
     assert.ok(ordered.indexOf("agent-no-echo") < ordered.indexOf("QUIET EXEC COMPLETE"));
@@ -322,6 +349,27 @@ async function main() {
     await findInlineCommand(replay);
     await replay.close();
     await page.bringToFront();
+
+    await claim.click();
+    await owner.getByText("你正在操作", {exact: true}).waitFor();
+    await page.locator("#session-options-open").click();
+    await page.locator("#session-copy-handoff").click();
+    const safePrompt = await page.evaluate(() => window.fixtureHandoff);
+    assert.ok(safePrompt.includes("session shared shared-pty --session " + id));
+    assert.ok(!safePrompt.includes(restored.control_token));
+    const destination = ["session", "shared", "shared-pty", "--session", id];
+    const request = await invoke("new-conversation", 1, ...destination);
+    assert.equal(request.error.code, "handoff_requested");
+    const code = request.error.details.handoff_code;
+    await page.getByRole("button", {name: "交给对话 " + code, exact: true}).click();
+    await page.locator("#action-confirm").click();
+    await page.locator("#session-options-close").click();
+    await page.locator("#session-release").waitFor({state: "hidden"});
+    const successor = await invoke("new-conversation", 0, ...destination);
+    assert.equal(successor.id, id);
+    assert.equal(successor.handoff_summary.input_changed, false);
+    assert.equal((await invoke("shared-terminal-agent", 1, "session", "shared", "shared-pty")).error.code, "shared_session_busy");
+    console.log("Verified late shell completion, cancel/requeue, takeover without Ctrl+C and transfer to another conversation.");
 
     const telnet = await rmg("session", "open", "shared-telnet", "--request-id", "shared-telnet-open");
     await page.locator("#refresh-sessions").click();
