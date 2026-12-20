@@ -184,6 +184,32 @@
     return box;
   }
 
+  function usableTest(test) {
+    return test.enabled && ["device","simulator"].includes(test.validation) && test.risk !== "high";
+  }
+
+  // Saved steps may omit every optional value. Show defaults without writing
+  // them back until the user actually changes a control.
+  function testParameter(name, schema, value = schema.default) {
+    const options = schema.enum || (schema.type === "boolean" ? [false, true] : null);
+    const numeric = ["integer", "number"].includes(schema.type);
+    const serialize = v => v === undefined ? "" : options ? JSON.stringify(v) : String(v);
+    const control = options ? select([["", "请选择"], ...options.map(v => [serialize(v), String(v)])], serialize(value))
+      : input(serialize(value));
+    if (numeric && !options) {
+      control.type = "number";
+      control.step = schema.type === "integer" ? "1" : "any";
+      if (schema.minimum != null) control.min = schema.type === "integer" ? Math.ceil(schema.minimum) : schema.minimum;
+      if (schema.maximum != null) control.max = schema.type === "integer" ? Math.floor(schema.maximum) : schema.maximum;
+    }
+    control.required = schema.default === undefined;
+    control.dataset.wfTestParam = name;
+    const label = field(name, control);
+    if (schema.description) label.append(el("small", schema.description, "muted"));
+    return {label, control, event:options ? "change" : "input", serialize, read:() =>
+      control.value === "" ? undefined : options ? JSON.parse(control.value) : numeric ? Number(control.value) : control.value};
+  }
+
   function testFields(step, target, changed) {
     const box=el("div",null,"wf-checklist-paths"), params=el("div",null,"wf-checklist-paths");
     const picker=select([["","请选择测试"]],"");
@@ -199,7 +225,7 @@
         return;
       }
       if(!box.isConnected)return;
-      const tests=catalog.tests.filter(test=>test.enabled && test.validation!=="unverified" && test.risk!=="high");
+      const tests=catalog.tests.filter(usableTest);
       const options=tests.map(test=>[test.name,test.name+(test.validation==="simulator"?" · 模拟":"")]);
       if(step.test && !tests.some(t=>t.name===step.test))options.push([step.test,step.test+" · 当前不可用"]);
       for(const [value,label] of options){
@@ -215,25 +241,14 @@
         if(!selected)return;
         for(const [name,schema] of Object.entries(selected.parameters||{})){
           const existing=Object.hasOwn(step.parameters||{},name)?step.parameters[name]:schema.default;
-          const options=schema.enum || (schema.type==="boolean"?[false,true]:null);
-          const numeric=["integer","number"].includes(schema.type);
-          const control=options?select([["","请选择"],...options.map(v=>[JSON.stringify(v),String(v)])],
-            existing===undefined?"":JSON.stringify(existing)):input(existing===undefined?"":String(existing));
-          if(numeric && !options){
-            control.type="number";control.step=schema.type==="integer"?"1":"any";
-            if(schema.minimum!=null)control.min=schema.minimum;
-            if(schema.maximum!=null)control.max=schema.maximum;
-          }
-          control.required=schema.default===undefined;
-          control.dataset.wfTestParam=name;
-          control.addEventListener(options?"change":"input",()=>{
+          const {control, label, event, read} = testParameter(name, schema, existing);
+          control.addEventListener(event,()=>{
             const values=Object.assign(Object.create(null),step.parameters);
-            if(control.value==="")delete values[name];
-            else values[name]=options?JSON.parse(control.value):numeric?Number(control.value):control.value;
+            const value = read();
+            if(value===undefined)delete values[name];
+            else values[name]=value;
             step.parameters=values;changed();
           });
-          const label=field(name,control);
-          if(schema.description)label.append(el("small",schema.description,"muted"));
           params.append(label);
         }
       }
@@ -551,5 +566,5 @@
     else title.focus();
     return {dirty:()=>dirty,showIssue};
   }
-  window.rmgWorkflowEditor = {el,button,input,select,details,field,choiceGroup,editorLayout,kinds,conditions,blank,detailedEditor,outputField,focusField,testFields,versionField};
+  window.rmgWorkflowEditor = {el,button,input,select,details,field,choiceGroup,editorLayout,kinds,conditions,blank,detailedEditor,outputField,focusField,testFields,testParameter,usableTest,versionField};
 })();

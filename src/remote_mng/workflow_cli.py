@@ -5,13 +5,14 @@ import asyncio
 import base64
 import hashlib
 from pathlib import Path
+import sys
 import tempfile
 import time
 
 from . import agent_actions
 from .errors import RemoteError
 from .workflow_definition import MAX_DEFINITION
-from .workflow_package import MAX_PACKAGE, parse_definition_json
+from .workflow_package import MAX_PACKAGE, parse_definition_json, parse_workflow_json
 
 
 def _group_commands(actions, sub):
@@ -41,11 +42,61 @@ def _group_commands(actions, sub):
         command.add_argument("--request-id", required=True, help="Stable ID for repeating this same change")
 
 
+def _settings_options(command, *, allow_environment=True):
+    selection = command.add_mutually_exclusive_group()
+    selection.add_argument("--settings", metavar="FILE", help="Full run_settings JSON file, or - for standard input")
+    if allow_environment:
+        selection.add_argument("--environment", dest="environment_id", metavar="ENV_ID",
+                               help="Use a named environment from workflow environment list")
+    command.add_argument("--binding", action="append", default=[], metavar="ROLE=VALUE",
+                         help="Select a device alias or project directory")
+    command.add_argument("--expected-generation", action="append", default=[], metavar="ROLE=GENERATION",
+                         help="Pin the reviewed device identity")
+    command.add_argument("--path", action="append", default=[], metavar="STEP.FIELD=PATH",
+                         help="Supply a step path in its own environment")
+
+
+def _environment_commands(actions, sub):
+    root = sub(actions, "environment", "Manage local named workflow settings without running steps")
+    commands = root.add_subparsers(dest="environment_action", required=True)
+    for action, description in (
+        ("list", "Show local environments, default selection and list revision"),
+        ("resolve", "Check identity and return run_settings for this environment"),
+        ("save", "Save a new environment from reviewed settings or workflow defaults"),
+        ("default", "Set or clear the default selection in the local console"),
+        ("delete", "Remove a saved environment without deleting files or runs"),
+    ):
+        command = sub(commands, action, description)
+        command.add_argument("id", help="Workflow ID")
+        if action == "list":
+            continue
+        command.add_argument("--revision", type=int, required=True, help="Current workflow revision")
+        if action in {"resolve", "delete"}:
+            command.add_argument("environment_id", help="Environment ID from the list")
+        if action == "resolve":
+            command.add_argument("--review-only", action="store_true",
+                                 help="Inspect even stale settings and check whether they can be reused after review")
+            continue
+        if action == "default":
+            choice = command.add_mutually_exclusive_group(required=True)
+            choice.add_argument("environment_id", nargs="?", help="Environment ID from the list")
+            choice.add_argument("--clear", action="store_true", help="Return to the workflow's own bindings")
+        if action == "save":
+            command.add_argument("name", help="Unique name in this workflow")
+            command.add_argument("--make-default", action="store_true")
+            _settings_options(command, allow_environment=False)
+        command.add_argument("--environment-revision", type=int, required=True,
+                             help="Reviewed environment_revision from workflow environment list")
+        command.add_argument("--request-id", required=True, help="Stable ID for this exact change")
+
+
 def commands(groups, sub):
     root = sub(groups, "workflow", "Create, share and run the same workflows as the developer console")
     actions = root.add_subparsers(dest="action", required=True)
     draft = sub(actions, "draft", "Preview a reusable workflow from successful activity IDs, without saving or running")
     draft.add_argument("ids", nargs="+")
+    draft.add_argument("--review-only", action="store_true",
+                       help="Check each record independently and explain exclusions without building a draft")
     report = sub(actions, "report", "Compare recorded devices, build IDs, artifacts, test results and failure evidence")
     report.add_argument("run_id")
     report.add_argument("--baseline", help="Another run of this workflow; defaults to the last successful run")
@@ -54,6 +105,7 @@ def commands(groups, sub):
     listing.add_argument("--offset", type=int, default=0)
     listing.add_argument("--query", help="Search workflow names, groups and devices")
     _group_commands(actions, sub)
+    _environment_commands(actions, sub)
     get = sub(actions, "get", "Read a definition, its local bindings and current revision")
     get.add_argument("id")
     save = sub(actions, "save", "Save a new or edited workflow from a definition JSON file")
@@ -95,12 +147,7 @@ def commands(groups, sub):
     config.add_argument("id")
     config.add_argument("--revision", required=True, type=int)
     for command in (run, preview, config):
-        command.add_argument("--binding", action="append", default=[], metavar="ROLE=VALUE",
-                             help="Use a different device or workspace for this run only")
-        command.add_argument("--expected-generation", action="append", default=[], metavar="ROLE=GENERATION",
-                             help="Pin the reviewed device identity for this run")
-        command.add_argument("--path", action="append", default=[], metavar="STEP.FIELD=PATH",
-                             help="Use a different step path for this run only")
+        _settings_options(command)
     find = sub(actions, "request-get", "Find the original run after a lost submit response")
     find.add_argument("id")
     find.add_argument("--request-id", required=True)
@@ -146,6 +193,24 @@ def _role_values(items):
 
 
 def _run_settings(args):
+    if args.settings is not None or getattr(args, "environment_id", None) is not None:
+        if args.binding or args.path or args.expected_generation:
+            raise RemoteError("invalid_arguments", "选择环境或完整配置后，请勿同时指定单项设备或路径。")
+        if args.settings is None:
+            return {}
+        try:
+            if args.settings == "-":
+                raw = getattr(sys.stdin, "buffer", sys.stdin).read(MAX_DEFINITION + 1)
+                if isinstance(raw, str):
+                    raw = raw.encode("utf-8")
+            else:
+                raw = _file(args.settings, MAX_DEFINITION)
+        except (OSError, ValueError) as exc:
+            raise RemoteError("invalid_arguments", "无法读取运行配置，请指定 UTF-8 JSON 文件或标准输入。") from exc
+        settings = parse_workflow_json(raw)
+        if not isinstance(settings, dict):
+            raise RemoteError("invalid_arguments", "请提供 run_settings JSON 对象。")
+        return settings
     bindings = _role_values(args.binding)
     paths = {}
     for item in args.path:
@@ -193,12 +258,28 @@ async def dispatch(client, args):
     if action in {"run", "report", "status"} and args.wait and not 1 <= args.wait_timeout <= 86400:
         raise RemoteError("invalid_arguments", "等待时长应为 1 到 86400 秒。")
     if action == "draft":
-        return await client.call("workbench.draft", {"ids": args.ids})
+        params = {"ids": args.ids}
+        if args.review_only:
+            params["review_only"] = True
+        return await client.call("workbench.draft", params)
     if action == "report":
         return await agent_actions.workflow_report(client.call, args.run_id, args.baseline,
                                                    args.wait_timeout if args.wait else 0)
     params = {k: getattr(args, k) for k in ("id", "revision", "request_id", "run_id", "limit", "offset", "query")
               if getattr(args, k, None) is not None}
+    if action == "environment":
+        operation = args.environment_action
+        if operation == "list":
+            return await client.call("workflow.environments", params)
+        if operation != "resolve":
+            params["environment_revision"] = args.environment_revision
+        elif args.review_only:
+            params["review_only"] = True
+        if operation == "save":
+            params.update(name=args.name, make_default=args.make_default, run_settings=_run_settings(args))
+        else:
+            params["environment_id"] = args.environment_id
+        return await client.call("workflow.environment-" + operation, params)
     if action == "group":
         operation = args.group_action
         if operation == "list":
@@ -221,6 +302,8 @@ async def dispatch(client, args):
             params["expected_target_generations"] = _role_values(args.expected_generation)
     elif action in {"run-config", "preflight", "run"}:
         settings = _run_settings(args)
+        if args.environment_id is not None:
+            params["environment_id"] = args.environment_id
         if settings:
             params["run_settings"] = settings
         if action == "run" and args.review_token is not None:

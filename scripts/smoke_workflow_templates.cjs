@@ -1,0 +1,331 @@
+"use strict";
+
+// Real manager, SSH/SFTP loopback devices and the managed test simulator from smoke_browser_ci.py.
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const fs = require("node:fs/promises");
+const {chromium} = require(process.env.RMG_PLAYWRIGHT_MODULE || "playwright");
+
+let stage = "启动";
+async function main() {
+  const url = new URL(process.env.RMG_UI_URL);
+  assert.equal(url.hostname, "127.0.0.1");
+  const root = process.env.RMG_SMOKE_PROJECT;
+  assert(path.isAbsolute(root));
+  const filename = "template.tgz";
+  await fs.writeFile(path.join(root, filename), "fixture", {flag:"wx"});
+  const browser = await chromium.launch({headless:true,
+    ...(process.env.RMG_CHROME_PATH ? {executablePath:process.env.RMG_CHROME_PATH} : {})});
+  try {
+    const page = await browser.newPage({viewport:{width:1280, height:900}});
+    page.setDefaultTimeout(12000);
+    const panel = page.locator("#workflow-space");
+    const form = panel.locator("form.wf-template");
+    const button = name => panel.getByRole("button", {name, exact:true});
+    const control = name => form.locator('[data-wf-template-field="' + name + '"]');
+    const pathNote = form.locator(".wf-template-path-note");
+    const refresh = button("重新读取设备");
+    const fill = (key, value) => control(key).fill(value);
+    const choose = (key, value) => control(key).selectOption(value);
+    const preview = panel.locator(".wf-run-preview");
+    const dialog = page.locator("dialog.wf-run-picker[open]");
+    const parameter = name => dialog.locator('[data-wf-test-param="' + name + '"]');
+    const applyParameters = dialog.getByRole("button", {name:"应用参数", exact:true});
+    const errors = [], writes = [];
+    let runs = 0, reviewed, checked;
+    page.on("pageerror", e => errors.push(e.name));
+    await page.route("**/*", route => {
+      const request = route.request(), address = new URL(request.url());
+      if (address.origin !== url.origin) return route.abort();
+      if (request.method() === "POST") {
+        if (address.pathname === "/ui/api/workflows/save") writes.push(request.postDataJSON().definition);
+        if (address.pathname === "/ui/api/workflows/run") runs++;
+        if (address.pathname === "/ui/api/workflows/preflight") reviewed = request.postDataJSON().run_settings;
+        if (address.pathname === "/ui/api/testing/preflight") checked = request.postDataJSON();
+      }
+      return route.continue();
+    });
+    async function layout() {
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    }
+    async function capture(name) {
+      if (!process.env.RMG_WORKFLOW_SCREENSHOTS) return;
+      const directory = process.env.RMG_WORKFLOW_SCREENSHOTS;
+      await fs.mkdir(directory, {recursive:true});
+      const viewport = page.viewportSize();
+      const height = Math.ceil((await form.boundingBox()).height) + 340;
+      if (height > viewport.height) await page.setViewportSize({...viewport, height});
+      await form.screenshot({path:path.join(directory, name + ".png"), animations:"disabled"});
+      await page.setViewportSize(viewport);
+    }
+    async function create(label) {
+      stage = label + " · 打开表单";
+      await button("新建工作流").click();
+      await button("使用常用模板").click();
+      await button(label).press("Enter");
+      await form.waitFor();
+      assert(await control("name").evaluate(node => node === document.activeElement));
+      await fill("name", "示例 " + label);
+    }
+    async function review(expected) {
+      stage += " · 预检";
+      const before = runs;
+      await layout();
+      await button("保存并核对").click();
+      await button("确认并运行").waitFor();
+      assert.equal(runs, before);
+      const doc = writes.at(-1);
+      assert.deepEqual(doc.steps.map(s => s.id), expected);
+      doc.steps.forEach((step, i) => {
+        assert.equal(step.when, "success");
+        assert.deepEqual(step.needs, i ? [expected[i-1]] : []);
+      });
+      await layout();
+      return doc;
+    }
+    async function run() {
+      stage += " · 提交一次";
+      const before = runs;
+      await button("确认并运行").click();
+      await panel.locator(".wf-run-status").filter({hasText:"已完成"}).waitFor();
+      assert.equal(runs, before + 1);
+    }
+    async function selectTest(override = true) {
+      await choose("board", "sim-ssh");
+      await form.locator('[data-wf-field="test"]').selectOption("sim-prbs");
+      if (override) await form.locator('[data-wf-test-param="duration"]').fill("0.08");
+    }
+    stage = "打开控制台";
+    await page.goto(url.href);
+    stage = "进入工作流";
+    await page.locator('[data-view="operations"]').click();
+    await create("编译并部署");
+    stage = "编译、传包、解压、版本、测试及自动关联";
+    await choose("dev", "compiler");
+    await fill("buildDir", "/work/app");
+    await fill("buildCmd", "./build.sh");
+    await control("relativeOutput").check();
+    await fill("output", "out/app-*.tgz");
+    await choose("dest", "receiver");
+    await fill("receive", "/drop");
+    assert(await control("unpackDir").isHidden());
+    await fill("loadDir", "app");
+    await fill("loadCmd", "./load.sh");
+    await control("verify").check();
+    await fill("expected", "cat build-id");
+    await fill("actual", "./version.sh");
+    await control("test").check();
+    await selectTest();
+    assert(await pathNote.isVisible());
+    assert.match(await pathNote.innerText(), /解压命令使用文件通道返回的实际包路径.*工作目录不会转换包路径.*Shell.*请勿直接运行.*编辑完整步骤/);
+    stage = "设备和测试目录刷新保留原选择及参数";
+    await refresh.click();
+    await form.getByText("设备列表已更新。").waitFor();
+    assert.equal(await control("dev").locator('option[value="compiler"]').count(), 1);
+    assert.equal(await control("board").locator('option[value="sim-ssh"]').count(), 1);
+    assert.equal(await control("dev").inputValue(), "compiler");
+    assert.equal(await control("dest").inputValue(), "receiver");
+    assert.equal(await control("board").inputValue(), "sim-ssh");
+    assert.equal(await form.locator('[data-wf-test-param="duration"]').inputValue(), "0.08");
+    await capture("template-build-deploy");
+    const full = await review(["build","expected","ship","unpack","load","actual","test"]);
+    const [build, expected, ship, unpack, load, actual, test] = full.steps;
+    assert.equal(build.produces, "/work/app/out/app-*.tgz");
+    assert.equal(ship.source, "{{steps.build.output}}");
+    assert.equal(unpack.action, "tar -xf {{steps.ship.output}}");
+    assert.equal(load.cwd, "/drop/app");
+    assert.equal(actual.verify_version_from, expected.id);
+    assert.equal(test.test, "sim-prbs");
+    assert.equal(test.parameters.duration, 0.08);
+    assert((await preview.innerText()).includes("TI RUN"));
+    assert.deepEqual(full.path_links.find(l => l.target === "unpack.cwd"),
+      {source:"ship.destination_dir", target:"unpack.cwd", suffix:""});
+    assert.deepEqual(full.path_links.find(l => l.target === "load.cwd"),
+      {source:"ship.destination_dir", target:"load.cwd", suffix:"app"});
+    await button("取消运行").click();
+    assert.equal(runs, 0);
+    stage = "保留显式参数和未修改的目录默认值";
+    await button("本次参数").click();
+    assert.equal(await parameter("duration").inputValue(), "0.08");
+    assert.equal(await parameter("outcome").inputValue(), JSON.stringify("pass"));
+    await applyParameters.click();
+    await dialog.waitFor({state:"hidden"});
+    assert.equal(checked, undefined);
+    assert.equal(await button("恢复默认").count(), 0);
+
+    await create("远程编译");
+    stage = "编译产物使用开发机绝对路径";
+    await choose("dev", "compiler");
+    await fill("buildDir", "/work/app");
+    await fill("buildCmd", "./compile.sh");
+    await fill("output", "/opt/app-*.tar.gz");
+    await control("relativeOutput").check();
+    await button("保存并核对").click();
+    assert.equal(await control("output").getAttribute("aria-invalid"), "true");
+    assert.equal(writes.length, 1);
+    await control("relativeOutput").uncheck();
+    const compiled = await review(["build"]);
+    assert.equal(compiled.steps[0].produces, "/opt/app-*.tar.gz");
+    assert(!compiled.path_links?.length);
+    await button("取消运行").click();
+
+    await create("部署已有包");
+    stage = "切换为独立解压目录并在完整编辑器中保留部署配置";
+    await choose("origin", "compiler");
+    await fill("file", "/opt/app.zip");
+    await choose("dest", "receiver");
+    await fill("receive", "/drop");
+    await control("sameDir").uncheck();
+    await fill("unpackDir", "/srv/installed");
+    await fill("unpackCmd", "unzip");
+    await fill("loadDir", "v1");
+    await fill("loadCmd", "./start.sh");
+    await button("编辑完整步骤").click();
+    await panel.locator("form.wf-checklist").waitFor();
+    assert.equal(writes.length, 2);
+    await button("保存工作流").click();
+    await button("核对并运行").click();
+    await button("确认并运行").waitFor();
+    const separate = writes.at(-1);
+    assert.equal(separate.steps[1].cwd, "/srv/installed");
+    assert.equal(separate.steps[2].cwd, "/srv/installed/v1");
+    assert.deepEqual(separate.path_links, [{source:"unpack.cwd",target:"load.cwd",suffix:"v1"}]);
+    assert((await preview.innerText()).includes("receiver"));
+    await button("取消运行").click();
+
+    await page.setViewportSize({width:390,height:844});
+    await create("传输文件");
+    stage = "窄屏指定本机文件并纠正错误的匹配式";
+    await fill("originRoot", root);
+    await fill("file", "*.tgz");
+    await choose("dest", "receiver");
+    await fill("receive", "/drop");
+    stage = "同名设备身份变更须重新选择，保留本机目录和文件";
+    await page.route("**/ui/api/admin", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.result.targets.find(t => t.name === "receiver").target_generation = "replacement";
+      await route.fulfill({response, json});
+    });
+    await refresh.click();
+    await form.getByText(/设备身份或可用测试已变化/).waitFor();
+    await page.unroute("**/ui/api/admin");
+    assert.equal(await control("dest").inputValue(), "");
+    assert.equal(await control("origin").inputValue(), "@local");
+    assert.equal(await control("originRoot").inputValue(), root);
+    assert.equal(await control("file").inputValue(), "*.tgz");
+    await refresh.click();
+    await form.getByText("设备列表已更新。").waitFor();
+    await choose("dest", "receiver");
+    await button("保存并核对").click();
+    assert.equal(await control("file").getAttribute("aria-invalid"), "true");
+    assert.equal(writes.length, 3);
+    await fill("file", filename);
+    await review(["ship"]);
+    await run();
+    assert.equal(await fs.readFile(path.join(path.dirname(process.env.RMG_WORKFLOW_RECEIVED), filename), "utf8"), "fixture");
+
+    await create("常用命令");
+    stage = "窄屏设备命令";
+    await choose("target", "receiver");
+    await fill("action", "load-ctp");
+    await capture("template-command");
+    await review(["run"]);
+    await run();
+
+    await create("交互测试");
+    stage = "刷新后不可用的测试需重新选择";
+    await selectTest();
+    await page.route("**/ui/api/testing/catalog", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.result.tests = [];
+      await route.fulfill({response, json});
+    });
+    await refresh.click();
+    await form.getByText(/设备身份或可用测试已变化/).waitFor();
+    await page.unroute("**/ui/api/testing/catalog");
+    assert.equal(await control("board").inputValue(), "");
+    assert.equal(await form.locator("[data-wf-test-param]").count(), 0);
+    await refresh.click();
+    await form.getByText("设备列表已更新。").waitFor();
+    stage = "窄屏交互测试 · 未设置覆盖值的工作流";
+    await selectTest(false);
+    const defaults = await review(["test"]);
+    assert.deepEqual(defaults.steps[0].parameters, {});
+    await button("取消运行").click();
+    await button("本次参数").click();
+    await dialog.waitFor();
+    assert.equal(await dialog.locator('[data-wf-field="test"]').count(), 0);
+    assert.equal(await dialog.locator("[data-wf-test-param]").count(), 3);
+    assert.equal(await parameter("duration").inputValue(), "0.2");
+    assert.equal(await parameter("mode").inputValue(), JSON.stringify("async"));
+    assert.equal(await parameter("outcome").inputValue(), JSON.stringify("pass"));
+    await parameter("duration").fill("0");
+    assert(await parameter("duration").evaluate(input => input.validity.rangeUnderflow));
+    await applyParameters.click();
+    assert(await dialog.isVisible());
+    await dialog.getByRole("button", {name:"恢复此步参数"}).click();
+    assert.equal(await parameter("duration").inputValue(), "0.2");
+    await parameter("duration").fill("0.08");
+    await parameter("mode").selectOption({label:"sync"});
+    await applyParameters.click();
+    await dialog.waitFor({state:"hidden"});
+    assert.deepEqual(checked, {target:"sim-ssh", test:"sim-prbs", parameters:{duration:0.08,mode:"sync"}});
+    await button("本次参数").click();
+    assert.equal(await parameter("duration").inputValue(), "0.08");
+    await parameter("mode").selectOption({label:"async"});
+    await applyParameters.click();
+    await dialog.waitFor({state:"hidden"});
+    await button("核对并运行").click();
+    await button("确认并运行").waitFor();
+    assert.deepEqual(reviewed.test_parameters, {test:{duration:0.08}});
+    assert((await preview.innerText()).includes("0.08 async pass"));
+    assert.equal(runs, 2);
+    await run();
+    await layout();
+    assert.equal(writes.length, 6);
+    await create("部署已有包");
+    stage = "直接安装并保留独立目录";
+    await fill("name", "直接安装");
+    await fill("originRoot", root);
+    await fill("file", filename);
+    await choose("dest", "receiver");
+    await fill("receive", "/drop");
+    await control("unpack").uncheck();
+    assert(await control("unpackCmd").isHidden());
+    assert(await pathNote.isVisible());
+    assert.match(await pathNote.innerText(), /安装命令使用文件通道返回的实际包路径.*请勿直接运行/);
+    await control("relativeLoad").uncheck();
+    await fill("loadDir", "/srv/install");
+    await fill("loadCmd", "./install.sh");
+    const direct = await review(["ship","load"]);
+    assert.equal(direct.steps[1].action, "./install.sh {{steps.ship.output}}");
+    assert.equal(direct.steps[1].cwd, "/srv/install");
+    await button("取消运行").click();
+
+    await create("常用命令");
+    stage = "常用命令运行参数";
+    await fill("name", "选择构建参数");
+    await choose("target", "compiler");
+    await fill("action", "./build.sh");
+    await form.getByLabel("运行时选择一个命令参数").check();
+    await form.getByLabel("参数名称").fill("构建类型");
+    await form.getByLabel(/可选值/).fill("debug, release");
+    const parametric = await review(["run"]);
+    assert.deepEqual(parametric.steps[0].argument, {label:"构建类型", options:["debug","release"], default_option:"debug"});
+    assert((await preview.innerText()).includes("./build.sh debug"));
+    assert.equal(writes.length, 8);
+    assert.equal(runs, 3);
+    assert.deepEqual(errors, []);
+    console.log("All six workflow templates passed, including linked paths, editor handoff and three loopback runs");
+  } finally {
+    await browser.close();
+  }
+}
+main().catch(error => {
+  // The browser error and stack may contain a private control URL.
+  const line = error.stack?.match(/smoke_workflow_templates\.cjs:(\d+)/)?.[1];
+  console.error("Workflow templates failed", stage, error.name, line);
+  process.exitCode = 1;
+});

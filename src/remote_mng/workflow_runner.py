@@ -53,6 +53,16 @@ def _review_token(workflow_id, revision, context):
     return hashlib.sha256(_json(inputs).encode("utf-8")).hexdigest()
 
 
+def _resolved_step(spec):
+    """Keep one executable command for preview, diagnostics and retries after a rollback."""
+    if "argument" not in spec:
+        return spec
+    step = dict(spec)
+    option = step.pop("argument")["default_option"]
+    step["action"] += " " + option
+    return step
+
+
 def _missing():
     return RemoteError("workflow_run_not_found", "未找到这次工作流运行。")
 
@@ -458,15 +468,14 @@ class WorkflowRunner:
             for id, state in rows
         ]
 
-    def _context(self, definition, bindings, generations, *, reconcile=True):
+    def locations(self, definition, bindings, generations, *, reconcile=False):
+        """Resolve local directories and device identities without dispatching a step."""
         roles = definition["roles"]
         if set(bindings) != {r["key"] for r in roles} or not all(
             isinstance(v, str) and v for v in bindings.values()
         ):
             raise RemoteError("workflow_binding_required", "请先绑定本机设备和项目目录。")
         context = {"definition": definition, "bindings": dict(bindings), "devices": {}, "workspaces": {}}
-        if any(s["kind"] == "test" for s in definition["steps"]):
-            context["tests"] = {}
         for role in roles:
             key = role["key"]
             value = bindings[key]
@@ -479,6 +488,12 @@ class WorkflowRunner:
                 if generations is not None and generations.get(key) != identity["target_generation"]:
                     raise RemoteError("target_binding_changed", "此名称对应的设备已经变化，请重新绑定。")
                 context["devices"][key] = identity
+        return context
+
+    def _context(self, definition, bindings, generations, *, reconcile=True):
+        context = self.locations(definition, bindings, generations, reconcile=reconcile)
+        if any(s["kind"] == "test" for s in definition["steps"]):
+            context["tests"] = {}
         for number, step in enumerate(definition["steps"], 1):
             if step["kind"] == "transfer" and "from_role" not in step and not all(
                 step.get(k) for k in ("workspace", "source", "destination")
@@ -550,7 +565,7 @@ class WorkflowRunner:
         context = self._context(definition, record["bindings"], record["binding_generations"], reconcile=False)
         bindings = context["bindings"]
         steps = []
-        for spec in definition["steps"]:
+        for spec in map(_resolved_step, definition["steps"]):
             row = {key: spec[key] for key in ("id", "kind", "label", "role", "action", "script", "command_mode",
                                                "cwd", "produces", "artifact", "source", "destination",
                                                "destination_dir", "capture_version", "verify_version_from") if key in spec}
@@ -598,6 +613,9 @@ class WorkflowRunner:
                 raise RemoteError("workflow_review_required", "请先预检测试设备、命令与参数，再使用预检标识运行。")
             if review_token is not None and review_token != _review_token(workflow_id, revision, context):
                 raise RemoteError("workflow_review_changed", "运行配置已变更，请重新核对本次运行。")
+            # The saved workflow and run_settings retain their editable options. Only the
+            # execution snapshot stores the final command, so even older runners replay it exactly.
+            context["definition"] = {**definition, "steps": [_resolved_step(s) for s in definition["steps"]]}
             if settings_intent is not None:
                 context["settings_intent"] = settings_intent
             run_id = uuid.uuid4().hex

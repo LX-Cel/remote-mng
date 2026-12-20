@@ -7,6 +7,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 import re
 
 from .errors import RemoteError
+from .workflow_links import check_links
 
 try:
     from ntpath import isreserved as windows_reserved_name
@@ -113,7 +114,7 @@ def _step(step, roles, requires, version):
     kind = step["kind"]
     extra = EXTRA[kind]
     if version == 2 and kind in {"local", "remote"}:
-        extra = extra | {"produces", "capture_version", "verify_version_from"}
+        extra = extra | {"produces", "capture_version", "verify_version_from", "argument"}
     relay = version == 2 and kind == "transfer" and ("from_role" in step or "destination_dir" in step)
     if relay:
         extra = {"from_role", "source", "destination_dir", "overwrite"}
@@ -126,6 +127,18 @@ def _step(step, roles, requires, version):
         invalid("逐行检查只适用于直接填写的普通命令。")
     if not text(action, 9600, empty=True):
         invalid("动作或命令需要 UTF-8 文本。", "action")
+    if "argument" in step:
+        arg = step["argument"]
+        keys = {"label", "options", "default_option"}
+        _fields(arg, keys, keys, "运行参数")
+        options = arg["options"]
+        if (not text(arg["label"], 60) or not isinstance(options, list) or not 1 <= len(options) <= 32
+                or not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,79}", v)
+                           for v in options)
+                or arg["default_option"] not in options or len(set(options)) != len(options)
+                or not re.fullmatch(r"[A-Za-z0-9_./-]+(?: +[A-Za-z0-9_./:@+=,-]+)*", action.strip(" "))
+                or "capture_version" in step or "verify_version_from" in step or script is not None):
+            invalid("运行参数只能追加到简单单行命令，选项须为不重复的公开标识。", "argument")
     if script is not None:
         if not isinstance(script, str) or script not in requires or action.strip():
             invalid("选择脚本时请引用已声明的文件，并留空命令。", "script")
@@ -234,7 +247,7 @@ def _check_session_order(steps, ancestors):
 
 
 def validate_definition(doc):
-    _fields(doc, REQUIRED_FIELDS, REQUIRED_FIELDS, "工作流")
+    _fields(doc, REQUIRED_FIELDS, REQUIRED_FIELDS | {"path_links"}, "工作流")
     if doc["format"] != FORMAT or type(doc["version"]) is not int or doc["version"] not in {1, 2}:
         invalid("工作流格式或版本不受支持。")
     if not text(doc["name"], 100) or not text(doc["description"], 1600, empty=True):
@@ -316,6 +329,7 @@ def validate_definition(doc):
             if "{{" in REFERENCE.sub("", value):
                 invalid(f"第 {number} 步的引用未闭合。", field, step_id=key, step_number=number)
     _check_session_order(steps, ancestors)
+    check_links(doc)
     try:
         size = len(encode_json(doc))
     except (UnicodeError, ValueError, TypeError, RecursionError):

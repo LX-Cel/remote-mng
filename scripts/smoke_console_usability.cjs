@@ -809,7 +809,7 @@ async function main() {
 
   stage = "legacy shortcut command compatibility";
   await navigate("operations");
-  check(await page.locator("#page-heading").textContent() === "工作流", "The workflow page title changed");
+  check(await page.locator("#page-heading").textContent() === "常用任务", "The workflow page title changed");
   check(await page.locator("#single-command-panel").isHidden(), "Shortcut commands opened by default");
   check(await page.locator("#toggle-shortcut-commands").isHidden(), "Empty shortcut list is still offered");
   state = await api("admin");

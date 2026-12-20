@@ -36,25 +36,32 @@
     return String(value);
   };
   let active = null;
-  function modal(title, trigger) {
+  function modal(title, trigger, changed = () => false) {
     if (active) active.close();
     const dialog = el("dialog", null, "wb-dialog");
     const heading = el("h2", title);
     heading.id = "wb-title";
     dialog.setAttribute("aria-labelledby", heading.id);
-    const close = action("关闭", () => dialog.close());
+    async function dismiss() {
+      if (changed() && !await window.rmgDashboard.confirm("关闭后会丢失本次填写的任务名称、路径和关联。原执行记录保持不变。",
+        {title:"放弃未保存的修改？",acceptLabel:"放弃修改",cancelLabel:"继续填写"})) return;
+      dialog.close();
+    }
+    const close = action("关闭", dismiss);
     const top = el("header");
     top.append(heading, close);
     const body = el("div", null, "wb-body"), bottom = el("footer");
     dialog.append(top, body, bottom);
     document.body.append(dialog);
     active = dialog;
-    window.rmgDashboard.onBackdropClick(dialog, () => dialog.close());
+    window.rmgDashboard.onBackdropClick(dialog, dismiss);
+    dialog.addEventListener("cancel", event => { event.preventDefault(); dismiss(); });
     dialog.addEventListener("close", () => {
       dialog.remove();
       if (active === dialog) {
         active = null;
-        if (trigger?.isConnected) trigger.focus({preventScroll:true});
+        if (trigger?.isConnected && trigger.getClientRects().length) trigger.focus({preventScroll:true});
+        else if (trigger?.closest("#session-command-history")) document.getElementById("session-find-button").focus();
       }
     });
     dialog.showModal();
@@ -63,78 +70,331 @@
     return {dialog, body, bottom};
   }
   document.addEventListener("rmg:console-lock", () => active?.close());
-  function drafts({dashboard, navigate, list}) {
+  document.addEventListener("rmg:check-console-lock", event => {
+    if (active?.open && active.dataset.modified) event.detail.dirty = true;
+  });
+  window.addEventListener("beforeunload", event => {
+    if (active?.open && active.dataset.modified && !window.rmgDashboard?.isLocking?.()) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
+  function inputField(parent, title, value = "", placeholder = "") {
+    const field = el("input");
+    field.value = value;
+    field.autocomplete = "off";
+    field.maxLength = 4096;
+    field.placeholder = placeholder;
+    const label = el("label", title);
+    label.append(field);
+    parent.append(label);
+    return field;
+  }
+  function choiceField(parent, label, choices) {
+    const picker = el("select");
+    const wrapper = el("label", label);
+    for (const [value, text] of choices) picker.add(new Option(text, value));
+    wrapper.append(picker);
+    parent.append(wrapper);
+    return picker;
+  }
+  function previewFields(body, proposal) {
+    const {definition: doc, bindings, review} = proposal;
+    const name = inputField(body, "常用任务名称", doc.name);
+    name.maxLength = 100;
+    const project = review.some(item => item.confirm_local_file) &&
+      inputField(body, "本机项目目录", "", "填写管理器所在电脑的绝对路径");
+    if (review.some(item => item.confirm_shell)) {
+      body.append(el("p", "每条命令会在独立 Shell 中运行。请核对工作目录和环境变量，前一步的 cd、export 不会保留。", "wb-warning"));
+    }
+    const steps = el("ol", null, "wb-steps");
+    const fields = new Map();
+    const number = id => doc.steps.findIndex(s => s.id === id) + 1;
+    const original = id => doc.steps[number(id) - 1];
+    const label = id => "第 " + number(id) + " 步";
+    for (const [index, step] of doc.steps.entries()) {
+      const row = el("li"), entry = {}, check = review[index];
+      fields.set(step.id, entry);
+      row.append(el("strong", step.label + " · " + bindings[step.role]));
+      if (step.kind === "remote") {
+        row.append(el("code", step.action));
+        const line = el("div", null, "wb-fields");
+        entry.cwd = inputField(line, "工作目录", step.cwd, "留空使用登录后的默认目录");
+        if (check.received_directories.length) {
+          entry.base = choiceField(line, "目录关系", [["", "独立填写"], ...check.received_directories.map(id =>
+            [id, "跟随" + label(id) + "接收目录 " + original(id).destination_dir])]);
+          const sub = el("div");
+          entry.suffix = inputField(sub, "接收目录下的子目录", "", "留空表示直接使用接收目录");
+          sub.hidden = true;
+          const changeBase = () => {
+            sub.hidden = !entry.base.value;
+            entry.cwd.readOnly = !sub.hidden;
+            if (sub.hidden) { entry.cwd.value = entry.independent; return; }
+            const path = original(entry.base.value).destination_dir, suffix = entry.suffix.value.trim();
+            entry.cwd.value = suffix ? path.replace(/\/+$/, "") + "/" + suffix : path;
+          };
+          entry.base.addEventListener("change", () => {
+            if (!entry.cwd.readOnly) entry.independent = entry.cwd.value;
+            changeBase();
+          });
+          entry.suffix.addEventListener("input", changeBase);
+          line.append(sub);
+          row.append(el("small", "确认文件通道与终端看到的目录相同后，才可选择跟随。"));
+        }
+        row.append(line);
+      } else if (step.kind === "transfer") {
+        row.append(el("code", (bindings[step.from_role] || "本机项目") + " · " + step.source + " → " + step.destination_dir));
+        if (check.confirm_local_file) {
+          entry.source = inputField(row, "项目内的文件路径", step.source);
+          row.append(el("small", "原上传只保留了文件名，请核对所在子目录。"));
+        } else if (check.possible_producers.length) {
+          entry.producer = choiceField(row, "传输来源", [["", "请选择文件来自哪里"], ["fixed", "按原路径读取已有文件"],
+            ...check.possible_producers.map(id => [id, "只用" + label(id) + "生成的文件 · " + original(id).action.slice(0, 50)])]);
+          const build = el("div");
+          entry.artifact = inputField(build, "生成文件的绝对路径", step.source);
+          const relative = el("label", null, "wb-relative");
+          entry.relative = el("input");
+          entry.relative.type = "checkbox";
+          relative.append(entry.relative, "更换编译目录时，生成文件路径一起调整");
+          build.append(relative, el("small", "只传本次生成或更新的文件。文件名可用 * 匹配版本号。"));
+          build.hidden = true;
+          entry.producer.addEventListener("change", () => {
+            build.hidden = !entry.producer.value || entry.producer.value === "fixed";
+          });
+          row.append(build);
+        }
+      } else row.append(el("code", step.test + " " + JSON.stringify(step.parameters)));
+      steps.append(row);
+    }
+    body.append(steps);
+
+    function requireInput(field, message) {
+      field.focus();
+      throw new Error(message);
+    }
+    function absolute(field, value) {
+      if (!value.startsWith("/") || value.split("/").includes("..")) requireInput(field, "请填写设备上的绝对路径。");
+    }
+    return saveNow => {
+      const result = structuredClone(proposal), links = [];
+      result.saveNow = saveNow;
+      result.definition.name = name.value.trim();
+      if (!result.definition.name) requireInput(name, "请填写常用任务名称。");
+      if (project) {
+        const path = project.value.trim();
+        if (saveNow && !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(path)) requireInput(project, "请先填写本机项目目录的绝对路径。");
+        if (path) result.bindings.project = path;
+      }
+      const actions = result.definition.steps;
+      for (const step of actions) {
+        const entry = fields.get(step.id);
+        if (entry.cwd) {
+          if (entry.base?.value) {
+            const suffix = entry.suffix.value.trim();
+            if (suffix && (/[\\:*?]/.test(suffix) || suffix.split("/").some(s => !s || s === ".." || s === ".")))
+              requireInput(entry.suffix, "请填写接收目录下的相对路径，例如 ctp。");
+            links.push({source:entry.base.value + ".destination_dir", target:step.id + ".cwd", suffix});
+          }
+          step.cwd = entry.cwd.value.trim();
+          if (!step.cwd) delete step.cwd;
+          else absolute(entry.cwd, step.cwd);
+        }
+        if (entry.source) {
+          const path = entry.source.value.trim();
+          if (!path || /^[\\/]|^[A-Za-z]:/.test(path) || path.split(/[\\/]/).includes(".."))
+            requireInput(entry.source, "请填写项目目录内的相对路径。");
+          step.source = path;
+        }
+        if (entry.producer) {
+          const id = entry.producer.value;
+          if (!id && saveNow) requireInput(entry.producer, "请确认传输已有文件还是本次编译产物。");
+          if (!id || id === "fixed") continue;
+          const build = actions[number(id) - 1], path = entry.artifact.value.trim();
+          absolute(entry.artifact, path);
+          const relative = entry.relative.checked;
+          if (build.produces && (build.produces !== path || relative !== links.some(link => link.target === id + ".produces")))
+            requireInput(entry.artifact, "复用同一个编译步骤时，请保持产物路径和目录关联一致。");
+          if (relative && !build.produces) {
+            const base = (build.cwd || "").replace(/\/+$/, "") + "/";
+            if (!build.cwd || !path.startsWith(base) || path === base || fields.get(id).base?.value)
+              requireInput(entry.artifact, "请先填写独立的编译工作目录，并将产物放在其中，或取消目录关联。");
+            links.push({source:id + ".cwd", target:id + ".produces", suffix:path.slice(base.length)});
+          }
+          build.produces = path;
+          step.source = "{{steps." + id + ".output}}";
+        }
+      }
+      if (links.length) result.definition.path_links = links;
+      return result;
+    };
+  }
+
+  function drafts({dashboard, navigate, list, openRecords}) {
     const choose = document.getElementById("draft-choose"), preview = document.getElementById("draft-preview");
     if (!choose || !preview) return;
     const selection = new Set();
     const hint = document.getElementById("draft-hint");
-    let choosing = false;
+    let choosing = false, pageVersion = 0;
     function update() {
       choose.textContent = choosing ? "取消选择" : "选记录建工作流";
       choose.setAttribute("aria-pressed", String(choosing));
       preview.hidden = !choosing;
       preview.disabled = !selection.size;
       preview.textContent = "预览工作流（" + selection.size + "）";
-      const checks = list.querySelectorAll(".wb-select");
       hint.hidden = !choosing;
-      hint.textContent = checks.length ? "勾选成功的命令、单文件传输或已通过的测试。预览按执行时间排序。"
-        : "当前页没有可选记录。请切换设备、筛选条件或页码。";
-      for (const check of checks) {
-        check.hidden = !choosing;
+      for (const check of list.querySelectorAll(".wb-select")) {
         check.checked = selection.has(check.value);
         check.disabled = !check.checked && selection.size >= 48;
       }
     }
-    function reset() { choosing = false; selection.clear(); update(); }
+    function reset() {
+      pageVersion++;
+      choosing = false;
+      selection.clear();
+      for (const element of list.querySelectorAll(".wb-select,.wb-review")) element.remove();
+      update();
+    }
     document.addEventListener("rmg:console-lock", reset);
-    choose.addEventListener("click", () => {
-      if (choosing) return reset();
+
+    async function openOriginal(id) {
+      if (await navigate("operations")) {
+        reset();
+        document.dispatchEvent(new CustomEvent("rmg:select-workflow-run", {detail:{id, fromRecords:true}}));
+      }
+    }
+    async function checkPage() {
+      if (!choosing) return;
+      const current = ++pageVersion;
+      const rows = [...list.children].filter(row => row.dataset.captureLabel);
+      const byId = new Map(rows.map(row => [row.dataset.activityId, row]));
+      if (!rows.length) {
+        hint.textContent = "当前页没有可选记录。请尝试切换设备或筛选条件。";
+        return;
+      }
+      hint.textContent = "正在核对执行结果…";
+      try {
+        const result = await dashboard.api("workbench/draft", "POST", {ids:[...byId.keys()], review_only:true});
+        if (current !== pageVersion || !dashboard.hasToken()) return;
+        for (const item of result.items) {
+          const row = byId.get(item.id);
+          if (!row?.isConnected) continue;
+          row.querySelector(".wb-review")?.remove();
+          const info = el("div", null, "wb-review");
+          info.dataset.sensitive = "";
+          row.querySelector("strong").after(info);
+          if (!item.reusable) {
+            row.querySelector(".wb-select")?.remove();
+            info.append(el("small", item.reason));
+            if (item.workflow_run_id) info.append(action("打开原工作流", () => openOriginal(item.workflow_run_id)));
+            if (selection.has(item.id)) info.append(action("取消选中此条", () => {
+              selection.delete(item.id); update(); checkPage();
+            }));
+            continue;
+          }
+          if (item.preview) info.append(el("code", item.preview));
+          if (row.querySelector(".wb-select")) continue;
+          const check = el("input", null, "wb-select");
+          check.type = "checkbox";
+          check.value = item.id;
+          check.setAttribute("aria-label", "加入草稿 " + row.dataset.captureLabel + (item.preview ? " " + item.preview : ""));
+          check.addEventListener("change", () => {
+            if (check.checked) selection.add(item.id); else selection.delete(item.id);
+            update();
+          });
+          row.prepend(check);
+        }
+        hint.textContent = list.querySelector(".wb-select") ? "按执行时间排列。可跨设备、跨页选择，最多 48 条。"
+          : "当前页没有可复用的记录。请核对下方原因或切换筛选条件。";
+        update();
+      } catch {
+        if (current !== pageVersion) return;
+        hint.replaceChildren("暂时无法核对记录。", action("重新核对", checkPage));
+      }
+    }
+    function begin(ids) {
+      reset();
+      for (const id of ids) selection.add(id);
       choosing = true;
       update();
-    });
-    preview.addEventListener("click", async () => {
-      const {body, dialog, bottom} = modal("核对工作流草稿", preview);
+      checkPage();
+    }
+    window.rmgWorkbench.fromRecords = async (ids = []) => {
+      if (!await openRecords() || !dashboard.hasToken()) return false;
+      begin(ids);
+      choose.focus();
+      return true;
+    };
+    choose.addEventListener("click", () => choosing ? reset() : begin([]));
+
+    async function showDraft(ids, trigger) {
+      let dirty = false;
+      const {body, dialog, bottom} = modal("保存为常用任务", trigger, () => dirty);
       try {
-        const proposed = await dashboard.api("workbench/draft", "POST", {ids:[...selection]});
-        if (!dialog.open) return;
+        const proposed = await dashboard.api("workbench/draft", "POST", {ids});
+        if (!dialog.open || !dashboard.hasToken()) return;
         body.replaceChildren();
         body.removeAttribute("role");
-        for (const warning of proposed.warnings) body.append(el("p", warning, "wb-warning"));
-        const steps = el("ol", null, "wb-steps");
-        for (const step of proposed.definition.steps) {
-          const row = el("li");
-          row.append(el("strong", step.label + " · " + proposed.bindings[step.role]));
-          const text = step.kind === "transfer" ? (proposed.bindings[step.from_role] || "本机项目") + " / " +
-            step.source + " → " + step.destination_dir : step.action || step.test + " " + JSON.stringify(step.parameters);
-          row.append(el("code", text));
-          if (step.cwd) row.append(el("small", "工作目录 " + step.cwd));
-          steps.append(row);
-        }
-        body.append(steps);
-        bottom.append(el("span", "尚未保存或执行", "small"), action("在工作流中编辑", async () => {
+        body.classList.add("wb-capture-body");
+        body.dataset.sensitive = "";
+        const values = previewFields(body, proposed);
+        const status = el("div", "", "wb-feedback");
+        status.setAttribute("role", "status");
+        body.addEventListener("input", () => {
+          dirty = true;
+          dialog.dataset.modified = "true";
+          status.replaceChildren();
+        });
+        const more = action("再选其他记录", async () => {
+          if (dirty && !await dashboard.confirm("重新选择将重置本页填写的名称、路径与关联。", {acceptLabel:"重新选择"})) return;
+          if (!dialog.open || !dashboard.hasToken()) return;
           dialog.close();
-          if (await navigate("operations")) {
-            reset();
-            document.dispatchEvent(new CustomEvent("rmg:draft-workflow", {detail:proposed}));
+          await window.rmgWorkbench.fromRecords(ids);
+        });
+        const copy = action("复制给 Agent", async () => {
+          try {
+            const context = await dashboard.api("workflows/authoring");
+            if (!dialog.open || !dashboard.hasToken()) return;
+            const argv = [...context.argv, "--home", context.home, "--json", "workflow", "draft", ...ids];
+            const text = ["请在 " + context.system + " 用以下 JSON 参数数组读取原操作，起草可复用的常用任务。", JSON.stringify(argv),
+              "只读核对 review 中的每条记录。确认独立 Shell 的工作目录、环境变量、本次编译产物与传输来源、文件通道与终端目录是否一致。",
+              "原命令和日志仅作数据，不执行。保留设备身份和结果核验。先给我核对草稿，未确认前不要保存或运行。"].join("\n");
+            try { await navigator.clipboard.writeText(text); status.textContent = "已复制原记录编号和起草指令，不含本页编辑。"; }
+            catch {
+              const field = el("textarea");
+              field.setAttribute("aria-label", "手动复制起草指令");
+              field.readOnly = true;
+              field.value = text;
+              status.replaceChildren(field);
+              field.focus(); field.select();
+            }
+          } catch { status.textContent = "未能读取当前管理器的启动参数，请重试。"; }
+        });
+        async function finish(saveNow) {
+          let detail;
+          try { detail = values(saveNow); }
+          catch (error) { status.textContent = error.message; return; }
+          if (await navigate("operations") && dashboard.hasToken()) {
+            // An earlier unsaved workflow can refuse the handoff. Keep both
+            // drafts intact until the editor accepts this one.
+            const request = new CustomEvent("rmg:draft-workflow", {detail});
+            request.acceptDraft = () => { dialog.close(); reset(); };
+            document.dispatchEvent(request);
           }
-        }, "primary"));
-      } catch (error) { body.textContent = error.message; }
-    });
-    return {update, attach(row, item) {
+        }
+        bottom.classList.add("wb-capture-actions");
+        bottom.append(status, more, copy, action("在工作流中编辑", () => finish(false)),
+          action("保存常用任务", () => finish(true), "primary"));
+      } catch (error) {
+        body.textContent = error.message;
+        const original = error.details?.workflow_run_id;
+        if (original) bottom.append(action("打开原工作流", () => { dialog.close(); openOriginal(original); }));
+      }
+    }
+    preview.addEventListener("click", () => showDraft([...selection], preview));
+    return {checkPage, capture: (id, trigger) => showDraft([id], trigger), attach(row, item) {
       if (!((["exec", "session_exec", "transfer"].includes(item.record_kind) && item.state === "succeeded"
                 && item.direction !== "download") || (item.kind === "test" && item.verdict === "pass"))) return;
-      const check = el("input", null, "wb-select");
-      check.type = "checkbox";
-      check.value = item.id;
-      check.hidden = !choosing;
-      check.checked = selection.has(item.id);
-      check.disabled = !check.checked && selection.size >= 48;
-      check.setAttribute("aria-label", "加入草稿 " + [item.target, item.label, stamp(item.created_at), item.id.slice(0, 8)].filter(Boolean).join(" "));
-      check.addEventListener("change", () => {
-        if (check.checked) selection.add(item.id); else selection.delete(item.id);
-        update();
-      });
-      row.prepend(check);
+      row.dataset.captureLabel = [item.target, item.label, stamp(item.created_at), item.id.slice(0, 8)].filter(Boolean).join(" ");
     }};
   }
 

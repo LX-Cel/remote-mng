@@ -98,6 +98,16 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
             assert finished == from_mcp.structured_content == await console("status", {"run_id": rid})
             assert finished["state"] == "succeeded" and finished["steps"][1]["output"] == "shared-receipt"
             assert len(finished["steps"][2]["attempts"]) == 1
+            op = finished["steps"][2]["resource"]["operation_id"]
+            review = await command("draft", op, "missing-id", "--review-only")
+            assert review == (await server.call_tool("workflow_draft", {
+                "ids": [op, "missing-id"], "review_only": True,
+            })).structured_content
+            assert all(not item["reusable"] and "preview" not in item for item in review["items"])
+            assert review["items"][0]["workflow_run_id"] == rid
+            with pytest.raises(RemoteError) as rejected:
+                await command("draft", op)
+            assert rejected.value.code == "draft_not_reusable"
             assert (await console("runs", {"id": flow["id"]}))["total"] == 1
             directory = await console("list", {"summary": True, "query": "HÄND"})
             assert directory["total"] == 1
@@ -199,6 +209,52 @@ async def test_shared_run_across_console_cli_and_mcp(tmp_path):
             assert (drop / "two.pkg").read_bytes() == (receiver / "two.pkg").read_bytes()
             assert (await command("get", bound["id"])) == bound
 
+            # Selecting an environment is explicit on automation surfaces. All three
+            # interfaces use the same local list and the same effective review token.
+            local = await command("environment", "list", bound["id"])
+            assert local == await console("environments", {"id": bound["id"]})
+            assert local["environment_revision"] == 0 and not local["environments"]
+            settings = tmp_path / "settings.json"
+            settings.write_text(json.dumps(options), encoding="utf-8-sig")
+            base = (bound["id"], "--revision", str(bound["revision"]))
+            created = await command("environment", "save", bound["id"], "交付", *base[1:],
+                                    "--environment-revision", "0", "--request-id", "env-save",
+                                    "--settings", str(settings), "--make-default")
+            eid = created["environment_id"]
+            selected = {**ref, "environment_id": eid}
+            assert created["default_environment_id"] == eid
+            assert (await server.call_tool("workflow_environments", {"id": bound["id"]})).structured_content == (
+                await console("environments", {"id": bound["id"]}))
+            resolved = (await server.call_tool("workflow_environment_resolve", selected)).structured_content
+            assert resolved == await console("environment-resolve", selected)
+            assert resolved == await command("environment", "resolve", bound["id"], eid, *base[1:])
+            assert resolved["run_settings"] == preview["run_settings"]
+            inspect = {**selected, "review_only": True}
+            checked = await command("environment", "resolve", bound["id"], eid, *base[1:], "--review-only")
+            assert checked == {**resolved, "review_only": True, "saved_revision": bound["revision"],
+                               "stale": False, "can_reuse": True}
+            assert checked == await console("environment-resolve", inspect)
+            assert checked == (await server.call_tool("workflow_environment_resolve", inspect)).structured_content
+            assert await command("preflight", *base, "--settings", str(settings)) == preview
+            assert await command("run-config", *base, "--environment", eid) == config
+            assert (await server.call_tool("workflow_preflight", selected)).structured_content == preview
+            assert await command("preflight", *base, "--environment", eid) == preview
+            replay = (*base, "--environment", eid, "--review-token", preview["review_token"],
+                      "--request-id", "ship-named")
+            submitted = await command("run", *replay)
+            assert (await command("status", submitted["id"], "--wait"))["state"] == "succeeded"
+            cleared = await command("environment", "default", *base, "--clear", "--environment-revision", "1",
+                                    "--request-id", "env-clear")
+            assert cleared["default_environment_id"] is None
+            restored = await command("environment", "default", bound["id"], eid, *base[1:],
+                                     "--environment-revision", "2", "--request-id", "env-default")
+            assert restored["default_environment_id"] == eid
+            deleted = await console("environment-delete", {**selected, "environment_revision": 3,
+                                                            "request_id": "env-delete"})
+            assert deleted["environments"] == [] and deleted["default_environment_id"] is None
+            assert (await command("run", *replay))["id"] == submitted["id"]
+            assert (await command("get", bound["id"])) == bound
+
             groups = await command("group", "list")
             assert groups == await console("groups", {})
             args = ("--workflow", bound["id"], "--revision", str(groups["revision"]), "--request-id", "group-once")
@@ -266,12 +322,13 @@ async def test_workflow_mcp_annotations_distinguish_reads_from_mutations(tmp_pat
     assert {name for name, hints in tools.items() if hints.read_only_hint} == {
         "workflow_list", "workflow_get", "workflow_export", "workflow_import_preview", "workflow_preflight",
         "workflow_request_get", "workflow_runs", "workflow_status", "workflow_run_config", "workflow_groups",
-        "workflow_draft", "workflow_report",
+        "workflow_draft", "workflow_report", "workflow_environments", "workflow_environment_resolve",
     }
     assert {name for name, hints in tools.items() if hints.destructive_hint} == {
         "workflow_save", "workflow_bind", "workflow_import", "workflow_run", "workflow_approve",
         "workflow_select_file", "workflow_resolve_conflict", "workflow_retry", "workflow_stop",
         "workflow_group_create", "workflow_group_rename", "workflow_group_move", "workflow_group_dissolve",
+        "workflow_environment_save", "workflow_environment_default", "workflow_environment_delete",
     }
 
 
@@ -291,7 +348,8 @@ async def test_workflow_maintenance_only_allows_library_and_receipt_reads(tmp_pa
             assert rejected.value.code == code
         for action in ("export", "import-preview", "preflight", "run-config", "save", "bind", "import", "run", "approve",
                        "select-file", "resolve-conflict", "retry", "stop", "group-create", "group-move",
-                       "group-rename", "group-dissolve"):
+                       "group-rename", "group-dissolve", "environment-save", "environment-default",
+                       "environment-delete", "environment-resolve"):
             with pytest.raises(RemoteError) as rejected:
                 await manager.dispatch(f"workflow.{action}")
             assert rejected.value.code == "update_in_progress"

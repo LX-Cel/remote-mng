@@ -8,6 +8,7 @@ import hashlib
 import json
 
 from .errors import RemoteError
+from .workflow_environments import WorkflowEnvironments
 from .workflow_run_config import edited_definition, normalize_settings
 
 
@@ -37,15 +38,21 @@ WORKFLOW_ACTIONS = {
     "group-rename": WorkflowAction(("group_id", "name", "expected_revision", "request_id")),
     "group-move": WorkflowAction(("workflow_id", "group_id", "expected_revision", "request_id")),
     "group-dissolve": WorkflowAction(("group_id", "expected_revision", "request_id")),
+    "environments": WorkflowAction(("id",), access=WorkflowAccess.READ_DURING_UPDATE),
+    "environment-resolve": WorkflowAction(("id", "revision", "environment_id"), ("review_only",), WorkflowAccess.READ),
+    "environment-save": WorkflowAction(("id", "revision", "environment_revision", "name", "run_settings", "request_id"),
+                                       ("make_default",)),
+    "environment-default": WorkflowAction(("id", "revision", "environment_revision", "environment_id", "request_id")),
+    "environment-delete": WorkflowAction(("id", "revision", "environment_revision", "environment_id", "request_id")),
     "save": WorkflowAction(("definition",), ("id", "revision", "request_id")),
     "bind": WorkflowAction(("id", "bindings", "revision"), ("request_id", "expected_target_generations")),
     "delete": WorkflowAction(("id", "revision", "request_id")),
     "export": WorkflowAction(("id", "revision"), ("scripts", "workspace_role"), WorkflowAccess.READ),
     "import-preview": WorkflowAction(("content_b64",), access=WorkflowAccess.READ),
     "import": WorkflowAction(("content_b64", "sha256", "request_id")),
-    "run": WorkflowAction(("id", "revision", "request_id"), ("run_settings", "review_token")),
-    "preflight": WorkflowAction(("id", "revision"), ("run_settings",), WorkflowAccess.READ),
-    "run-config": WorkflowAction(("id", "revision"), ("run_settings",), WorkflowAccess.READ),
+    "run": WorkflowAction(("id", "revision", "request_id"), ("run_settings", "review_token", "environment_id")),
+    "preflight": WorkflowAction(("id", "revision"), ("run_settings", "environment_id"), WorkflowAccess.READ),
+    "run-config": WorkflowAction(("id", "revision"), ("run_settings", "environment_id"), WorkflowAccess.READ),
     "request-get": WorkflowAction(("id", "request_id"), access=WorkflowAccess.READ_DURING_UPDATE),
     "runs": WorkflowAction(optional=("id", "limit", "offset"), access=WorkflowAccess.READ_DURING_UPDATE),
     "status": WorkflowAction(("run_id",), access=WorkflowAccess.READ_DURING_UPDATE),
@@ -66,6 +73,7 @@ class Workflows:
         # interrupted runs before serving any read-only view of their state.
         self.library = WorkflowLibrary(manager.config.home)
         self.runner = WorkflowRunner(manager)
+        self.environments = WorkflowEnvironments(self)
 
     def update_blockers(self):
         return self.runner.update_blockers()
@@ -100,6 +108,17 @@ class Workflows:
                 raise RemoteError("invalid_params", "工作流标识无效。", {"field": field})
         if "revision" in params and (type(params["revision"]) is not int or params["revision"] < 1):
             raise RemoteError("invalid_params", "请重新读取工作流的版本。")
+        if "environment_id" in params and action != "environment-default":
+            if not isinstance(params["environment_id"], str) or not 1 <= len(params["environment_id"]) <= 160:
+                raise RemoteError("invalid_params", "请选择有效的运行环境。")
+            if "run_settings" in params:
+                raise RemoteError("invalid_params", "请选择运行环境或本次运行配置，两者不能同时指定。")
+        if action == "environments":
+            return await asyncio.to_thread(self.environments.listing, **params)
+        if action == "environment-resolve":
+            return await self.environments.resolve(**params)
+        if action in {"environment-save", "environment-default", "environment-delete"}:
+            return await self.environments.mutate(action, params)
         if action == "status":
             return self.runner.get(params["run_id"])
         if action == "request-get":
@@ -122,6 +141,8 @@ class Workflows:
             return await self._run(**params)
         if action in {"preflight", "run-config"}:
             record = await self._reviewed(params["id"], params["revision"])
+            if "environment_id" in params:
+                params = await self.environments.resolve(**params)
             settings = normalize_settings(params.get("run_settings"))
             record, config = self._run_config(record, settings)
             if action == "run-config":
@@ -193,6 +214,7 @@ class Workflows:
                                   {"role": role, "target": alias})
         remembered = self.runner.remembered_paths(record["id"], record["revision"], changed)
         definition, config = edited_definition(record, settings, remembered)
+        config["expected_target_generations"] = generations
         return {**record, "definition": definition, "bindings": config["bindings"],
                 "binding_generations": generations}, config
 
@@ -205,15 +227,17 @@ class Workflows:
             raise RemoteError("workflow_run_paths_required", "请选择本次运行需要使用的路径。",
                               {"missing_paths": config["missing_paths"]})
 
-    async def _run(self, id, revision, request_id, run_settings=None, review_token=None):
+    async def _run(self, id, revision, request_id, run_settings=None, review_token=None, environment_id=None):
         settings = normalize_settings(run_settings)
-        intent = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest() if settings else None
+        # A named environment is immutable. Recover replies by ID even if it was subsequently removed.
+        selection = {"environment_id": environment_id} if environment_id else settings
+        intent = hashlib.sha256(json.dumps(selection, sort_keys=True).encode()).hexdigest() if selection else None
         try:
             return self.runner.request_get(id, request_id, revision=revision, settings_intent=intent)
         except RemoteError as exc:
             if exc.code != "workflow_run_not_found":
                 raise
-        if settings and not review_token:
+        if selection and not review_token:
             raise RemoteError("workflow_review_required", "请先核对本次运行的设备和路径。")
         if review_token is not None and (
             not isinstance(review_token, str) or len(review_token) != 64
@@ -222,6 +246,13 @@ class Workflows:
             raise RemoteError("invalid_params", "请提供预检返回的核对标识。")
         record = await self._reviewed(id, revision)
         attachments = await asyncio.to_thread(self.library.attachments, id, revision)
+        if environment_id:
+            try:
+                selected = await self.environments.resolve(id, revision, environment_id)
+            except RemoteError as exc:
+                # A stale or deleted environment after review cannot have started this new run.
+                raise RemoteError(exc.code, exc.message, {**exc.details, "business_input": "not_sent"}) from exc
+            settings = normalize_settings(selected["run_settings"])
         record, config = self._run_config(record, settings)
         self._check_run_config(config)
         return await self.runner.start(id, record["definition"], record["bindings"], attachments,

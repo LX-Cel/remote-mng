@@ -5,6 +5,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 
 from .errors import RemoteError
 from .workflow_definition import REFERENCE, identifier, text, validate_definition
+from .workflow_links import check_links, linked_path
 
 
 PATH_LABELS = {
@@ -32,8 +33,15 @@ def path_fields(definition):
 def normalize_settings(settings):
     if settings is None:
         return {}
-    if not isinstance(settings, dict) or settings.keys() - {"bindings", "paths", "expected_target_generations"}:
-        raise RemoteError("invalid_params", "本次运行配置只接受设备、项目目录和步骤路径。")
+    extra = {"arguments", "test_parameters", "path_links"}
+    if not isinstance(settings, dict) or settings.keys() - ({"bindings", "paths", "expected_target_generations"} | extra):
+        raise RemoteError("invalid_params", "本次运行配置含有不支持的字段。")
+    for field in ("arguments", "test_parameters"):
+        values = settings.get(field, {})
+        if (not isinstance(values, dict) or len(values) > 96
+                or not all(identifier(k) and (text(v, 80) if field == "arguments" else isinstance(v, dict))
+                           for k, v in values.items())):
+            raise RemoteError("invalid_params", "请按步骤指定本次运行参数。")
     bindings = settings.get("bindings", {})
     if (not isinstance(bindings, dict) or len(bindings) > 24
             or any(not identifier(role) or not text(value, 4096) for role, value in bindings.items())):
@@ -52,19 +60,32 @@ def normalize_settings(settings):
     if (not isinstance(generations, dict) or len(generations) > 24
             or any(not identifier(role) or not text(value, 160) for role, value in generations.items())):
         raise RemoteError("invalid_params", "设备身份必须与选定的角色对应。")
-    return {key: value for key, value in (
+    result = {key: value for key, value in (
         ("bindings", bindings), ("paths", paths), ("expected_target_generations", generations),
     ) if value}
+    result.update({key: settings[key] for key in extra if key in settings})
+    return result
 
 
 def settings_snapshot(definition, bindings, devices):
     paths = {}
+    linked = {link["target"] for link in definition.get("path_links", [])}
     for row in path_fields(definition):
-        paths.setdefault(row["step_id"], {})[row["field"]] = row["value"]
-    return {
+        if row["step_id"] + "." + row["field"] not in linked:
+            paths.setdefault(row["step_id"], {})[row["field"]] = row["value"]
+    result = {
         "bindings": dict(bindings), "paths": paths,
         "expected_target_generations": {role: device["target_generation"] for role, device in devices.items()},
     }
+    if "path_links" in definition:
+        result["path_links"] = deepcopy(definition["path_links"])
+    args = {s["id"]: s["argument"]["default_option"] for s in definition["steps"] if "argument" in s}
+    tests = {s["id"]: s["parameters"] for s in definition["steps"] if s["kind"] == "test" and s.get("parameters")}
+    if args:
+        result["arguments"] = args
+    if tests:
+        result["test_parameters"] = tests
+    return result
 
 
 def _transfer_label(step):
@@ -80,14 +101,31 @@ def edited_definition(record, settings, remembered):
         raise RemoteError("invalid_params", "本次配置包含工作流中没有的角色。")
     bindings = {**record["bindings"], **supplied_bindings}
     steps = {step["id"]: step for step in definition["steps"]}
+    if "path_links" in settings:
+        definition["path_links"] = deepcopy(settings["path_links"])
+    check_links(definition, verify_paths=False)
+    links = {item["target"]: item for item in definition.get("path_links", [])}
+    for key, value in settings.get("arguments", {}).items():
+        if "argument" not in steps.get(key, {}):
+            raise RemoteError("invalid_params", "请为已声明运行参数的命令选择值。")
+        steps[key]["argument"]["default_option"] = value
+    for key, values in settings.get("test_parameters", {}).items():
+        if steps.get(key, {}).get("kind") != "test":
+            raise RemoteError("invalid_params", "请为交互测试步骤设置参数。")
+        steps[key].setdefault("parameters", {}).update(values)
     fields = list(path_fields(definition))
     supplied = {(step_id, field): value for step_id, paths in settings.get("paths", {}).items()
                 for field, value in paths.items()}
     if supplied.keys() - {(row["step_id"], row["field"]) for row in fields}:
         raise RemoteError("invalid_params", "本次配置包含不可更改的步骤路径。")
     missing_roles = [role for role in roles if not bindings.get(role)]
+    by_key = {row["step_id"] + "." + row["field"]: row for row in fields}
     for row in fields:
         key = row["step_id"], row["field"]
+        if ".".join(key) in links:
+            if key in supplied:
+                raise RemoteError("invalid_params", "请修改关联的起始目录，或先解除该路径的关联。")
+            continue
         role = row["role"]
         value = row["value"]
         if role in missing_roles:
@@ -104,6 +142,15 @@ def edited_definition(record, settings, remembered):
         row.update(value=value, required=value is None)
         if value is not None:
             steps[row["step_id"]][row["field"]] = value
+    for target, link in links.items():
+        row = by_key[target]
+        base = by_key[link["source"]]["value"]
+        value = linked_path(base, link["suffix"], local=roles[row["role"]] == "workspace") if base else None
+        row.update(value=value, required=False, linked_to=link["source"], suffix=link["suffix"])
+        if value is None:
+            root, field = link["source"].split(".")
+            value = linked_path(steps[root][field], link["suffix"], local=roles[row["role"]] == "workspace")
+        steps[row["step_id"]][row["field"]] = value
     # Checklist labels are generated from the transfer route. Keep the label
     # in this run's snapshot consistent with the actual route.
     for saved in record["definition"]["steps"]:
@@ -112,9 +159,11 @@ def edited_definition(record, settings, remembered):
             step["label"] = _transfer_label(step)
     for row in fields:
         row["step_label"] = steps[row["step_id"]]["label"]
+    # Missing roots are displayed as unresolved and blocked before preflight.
     validate_definition(definition)
     return definition, {
         "bindings": bindings,
+        "path_links": list(links.values()),
         "fields": fields,
         "missing_roles": missing_roles,
         "missing_paths": [row for row in fields if row["required"]],

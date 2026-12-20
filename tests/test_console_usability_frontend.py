@@ -1867,13 +1867,13 @@ customApi=(path,method,params)=>path==='admin/template.run'?
  (params.dry_run?{revision:configState.revision,diff:[]}:{task_id:'original-task',state:'submitted'}):undefined;
 (async()=>{load();await flush();await document.emit('rmg:navigate','operations');await flush();
  const panel=$('single-command-panel'),toggle=$('toggle-shortcut-commands');panel.open=false;
- assert.equal($('page-heading').textContent,'工作流');await toggle.click();assert.equal(panel.open,true);
+ assert.equal($('page-heading').textContent,'常用任务');await toggle.click();assert.equal(panel.open,true);
  assert.equal(document.activeElement,$('shortcut-commands-heading'));
  await findText($('template-list'),'button','预览并运行').click();
  await $('change-apply').click();
  const writes=calls.filter(call=>call.path==='admin/template.run'&&!call.params.dry_run);
  assert.equal(writes.length,1);assert.equal(writes[0].params.target,'sim-ssh');
- assert.equal($('page-heading').textContent,'工作流');assert.deepEqual(selectedTasks,[]);
+ assert.equal($('page-heading').textContent,'常用任务');assert.deepEqual(selectedTasks,[]);
  assert(textTree($('template-feedback')).includes('已向 sim-ssh 提交“inspect”'));
  await findText($('template-feedback'),'button','查看任务').click();
  assert.equal($('page-heading').textContent,'执行记录');assert.deepEqual(selectedTasks,['original-task']);

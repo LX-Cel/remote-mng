@@ -35,7 +35,7 @@ def _pairs(pairs):
     return obj
 
 
-def _json(data):
+def parse_workflow_json(data):
     if len(data) > MAX_DEFINITION:
         _error("工作流 JSON 文件过大。")
     try:
@@ -46,7 +46,7 @@ def _json(data):
 
 def parse_definition_json(data):
     """Use the same bounded, duplicate-key-aware parser for saving and importing."""
-    return validate_definition(_json(data))
+    return validate_definition(parse_workflow_json(data))
 
 
 def script_workspace(definition, filename, fallback=None, *, bindings=None):
@@ -275,7 +275,7 @@ def _unpack(archive):
         _error("分享包不完整或脚本总计超过 512 KiB。")
     definition_bytes = archive.read("workflow.json")
     definition = parse_definition_json(definition_bytes)
-    manifest = _json(archive.read("manifest.json"))
+    manifest = parse_workflow_json(archive.read("manifest.json"))
     if (not isinstance(manifest, dict) or set(manifest) != {"format", "version", "definition_sha256", "scripts"}
             or manifest["format"] != "remote-mng.workflow-package" or type(manifest["version"]) is not int
             or manifest["version"] != 1 or manifest["definition_sha256"] != sha256(definition_bytes)

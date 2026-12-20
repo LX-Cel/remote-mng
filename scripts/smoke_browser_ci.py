@@ -20,7 +20,8 @@ SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_brow
           "smoke_workflows.cjs", "smoke_sessions.cjs", "smoke_terminal_intents.cjs",
           "smoke_file_intents.cjs", "smoke_session_freshness.cjs", "smoke_workflow_feedback.cjs", "smoke_console_layout.cjs",
           "smoke_device_groups.cjs", "smoke_ssh_recovery.cjs", "smoke_shared_terminal.cjs", "smoke_ssh_onboarding.cjs",
-          "smoke_workflow_verification.cjs", "smoke_workbench.cjs", "smoke_demo.cjs")
+          "smoke_workflow_verification.cjs", "smoke_workbench.cjs", "smoke_demo.cjs",
+          "smoke_workflow_capture.cjs", "smoke_workflow_templates.cjs", "smoke_workflow_environments.cjs")
 
 
 def seed_session_history(home):
@@ -126,7 +127,8 @@ async def run_suite(name, root):
             env["RMG_UI_URL"] = await asyncio.to_thread(launcher_fallback, root, home, env, binary, env["RMG_UI_URL"])
         if name == "smoke_workflows.cjs":
             env["RMG_SMOKE_CLI"] = str(binary)
-        if name in {"smoke_workflow_feedback.cjs", "smoke_workbench.cjs"}:
+        if name in {"smoke_workflow_feedback.cjs", "smoke_workbench.cjs", "smoke_workflow_templates.cjs",
+                    "smoke_workflow_capture.cjs", "smoke_workflow_environments.cjs"}:
             from smoke_workflow_devices import workflow_devices
             env.update(await fixtures.enter_async_context(workflow_devices(client, root)))
         if name == "smoke_workbench.cjs":
@@ -141,7 +143,8 @@ async def run_suite(name, root):
             from smoke_activity_device import activity_device
             await fixtures.enter_async_context(activity_device(client, root))
             await client.call("session.open", {"target": "sessions-loopback"})
-        if name in {"smoke_console_layout.cjs", "smoke_workflow_verification.cjs", "smoke_demo.cjs"}:
+        if name in {"smoke_console_layout.cjs", "smoke_workflow_verification.cjs", "smoke_demo.cjs",
+                    "smoke_workflow_templates.cjs"}:
             from remote_mng.testing_simulator import CTPSimulator
             simulator = CTPSimulator(root / "test-simulator")
             fixtures.push_async_callback(simulator.close)
@@ -169,7 +172,7 @@ async def run_suite(name, root):
             result = await example(client)
             url = urlsplit(env["RMG_UI_URL"])
             env["RMG_UI_URL"] = url._replace(query="view=operations&run=" + result["run_id"]).geturl()
-        if name == "smoke_workflow_verification.cjs":
+        if name in {"smoke_workflow_verification.cjs", "smoke_workflow_templates.cjs"}:
             project = root / "build"
             project.mkdir()
             env["RMG_SMOKE_PROJECT"] = str(project)
@@ -194,7 +197,7 @@ async def run_suite(name, root):
                 sessions.append((await client.call("session.open", {"target": target}))["id"])
             env["RMG_SMOKE_SESSIONS"] = json.dumps(sessions)
             seed_readonly_history(home)
-        if name == "smoke_shared_terminal.cjs":
+        if name == "smoke_shared_terminal.cjs" or name == "smoke_workflow_capture.cjs":
             from smoke_shared_terminal import shared_terminal
             shared_env, verify_shared_input = await fixtures.enter_async_context(shared_terminal(client, root, binary))
             env.update(shared_env)

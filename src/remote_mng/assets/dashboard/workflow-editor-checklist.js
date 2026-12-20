@@ -393,6 +393,11 @@
         }
         if(step.kind!=="session"){
           const optional=[];
+          if(["local","remote"].includes(step.kind) && !scriptMode && !versioned){
+            const args=el("div");
+            ui.addArgument(step,args,()=>{doc.version=2;dirty=true;});
+            optional.push(args);
+          }
           if(step.kind==="local")optional.push(pathField("工作目录",step.role,control(step,"cwd","相对项目的目录或本机绝对路径")));
           const limit=control(step,"timeout","沿用默认值");limit.type="number";limit.min=1;limit.max=86400;
           limit.addEventListener("input",()=>{if(limit.value)step.timeout=Number(limit.value);else delete step.timeout;});

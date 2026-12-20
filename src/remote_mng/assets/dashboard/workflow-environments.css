@@ -1,0 +1,23 @@
+.wf-env-panel, .wf-env-choices, .wf-env-ops, .wf-env-manager, .wf-env-check {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0;
+}
+.wf-env-panel { padding: 12px 15px; justify-content: space-between; border-bottom: 1px solid var(--edge); }
+.wf-env-choices button, .wf-env-manager strong { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.wf-env-choices [aria-pressed="true"] { background: var(--ink,#242824); color: white; }
+.wf-env-choices [aria-pressed="true"]::before { content: "✓"; margin-inline-end: 7px; color: #fcf063; }
+.wf-env-choices button, .wf-env-ops button { padding: 6px 10px; font-size: 13px; }
+.wf-env-ops button { border-color: transparent; }
+.wf-env-manager { padding-block: 12px; border-bottom: 1px solid var(--edge); }
+.wf-env-manager strong { flex: 1; }
+.wf-env-snapshot { display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:8px 0; border-bottom:1px solid var(--edge); }
+.wf-env-snapshot code { white-space:pre-wrap; overflow-wrap:anywhere; }
+.wf-env-args:not([hidden]),.wf-env-map { display: grid; gap: 10px; margin-top: 8px; }
+.wf-env-check input { width: auto; }
+.wf-env-linked { margin-top: 4px; font-size: 13px; }
+.wf-env-linked summary { cursor: pointer; }
+.wf-env-linked small { display: block; padding-block: 3px; }
+.wf-run-config-role:has(.wf-env-linked) { align-self:start; }
+.wf-env-panel + div .wf-run-config-heading { padding-block: 10px; }
+.wf-env-panel + div .wf-run-config-heading h3 { font-size: 14px; }
+.wf-run-picker-body .wf-env-map { border-top:1px solid var(--edge);padding-top:10px; }
+.wf-run-picker-body .wf-env-map [hidden] { display:none; }

@@ -34,7 +34,7 @@ rmg --json status TARGET REQUEST_ID --wait 20
 
 ## 仅按本次需要加载
 
-- [工作流](references/workflows.md) 用于跨机编译、传包、版本核验与测试。用 `workflow draft` 从已选记录起草。执行前预检，按原编号查 `workflow report` 比较历史。
+- [常用任务与工作流](references/workflows.md) 用于复用命令、跨机编译、传包、版本核验与测试。用 `workflow draft --review-only` 核对记录，用 `workflow environment list` 查本机环境。执行前预检，按原编号查 `workflow report` 比较历史。
 - [长任务](references/jobs.md) 用于需要断线后查询的非交互作业。[测试](references/testing.md) 用于受管 TI。结果未知时不释放冲突资源，先按原编号核实。
 - [持续交互](references/interactive.md) 用于应用前台。[执行与传输](references/execution.md) 用于批量文件或明确要求独立执行的 `exec`。[任务](references/tasks.md) 用于跨对话办结原任务。
 - [设备](references/targets.md) · [观察](references/monitoring.md) · [连接恢复](references/recovery.md) · [更新与回退](references/updates.md)。首次接入或更新异常查 `doctor --json`，不确定参数查子命令 `--help`。

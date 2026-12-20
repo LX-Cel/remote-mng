@@ -9,9 +9,15 @@ from .workflows import WORKFLOW_ACTIONS
 
 def register(server, rpc, read_only, mutate, client, guarded):
     @server.tool(annotations=read_only)
-    async def workflow_draft(ids: list[str]) -> dict[str, Any]:
-        """Preview a workflow from selected successful activity IDs. Does not save, connect or execute."""
-        return await rpc("workbench.draft", {"ids": ids})
+    async def workflow_draft(ids: list[str], review_only: bool = False) -> dict[str, Any]:
+        """Preview a workflow from successful activity IDs without saving or executing.
+
+        Pass review_only=true to check each record and see why excluded records cannot be reused.
+        """
+        params: dict[str, Any] = {"ids": ids}
+        if review_only:
+            params["review_only"] = True
+        return await rpc("workbench.draft", params)
 
     @server.tool(annotations=read_only)
     async def workflow_report(run_id: str, baseline: str | None = None, wait: float = 0) -> dict[str, Any]:
@@ -35,6 +41,47 @@ def register(server, rpc, read_only, mutate, client, guarded):
     async def workflow_groups() -> dict[str, Any]:
         """List local workflow group IDs, names, member counts and the group revision."""
         return await rpc("workflow.groups", {})
+
+    @tool("environments")
+    async def workflow_environments(id: str) -> dict[str, Any]:
+        """List this workflow's local environments, default selection and environment_revision."""
+        return await rpc("workflow.environments", {"id": id})
+
+    @tool("environment-resolve")
+    async def workflow_environment_resolve(id: str, revision: int, environment_id: str,
+                                           review_only: bool = False) -> dict[str, Any]:
+        """Check saved identities and return run_settings for edits. Use the current workflow revision.
+
+        Set review_only=true to inspect stale settings. Only reuse when can_reuse is true,
+        after explicit review and a new preflight. This never connects, runs or changes bindings.
+        """
+        params: dict[str, Any] = {"id": id, "revision": revision, "environment_id": environment_id}
+        if review_only:
+            params["review_only"] = True
+        return await rpc("workflow.environment-resolve", params)
+
+    @tool("environment-save")
+    async def workflow_environment_save(id: str, revision: int, environment_revision: int, name: str,
+                                        run_settings: dict[str, Any], request_id: str,
+                                        make_default: bool = False) -> dict[str, Any]:
+        """Save a local copy of reviewed run_settings. It is not exported and does not start a run."""
+        return await rpc("workflow.environment-save", {"id": id, "revision": revision, "name": name,
+            "environment_revision": environment_revision, "run_settings": run_settings,
+            "make_default": make_default, "request_id": request_id})
+
+    @tool("environment-default")
+    async def workflow_environment_default(id: str, revision: int, environment_revision: int,
+                                           environment_id: str | None, request_id: str) -> dict[str, Any]:
+        """Select the console's default environment. Set environment_id to null to clear the selection."""
+        return await rpc("workflow.environment-default", {"id": id, "revision": revision,
+            "environment_revision": environment_revision, "environment_id": environment_id, "request_id": request_id})
+
+    @tool("environment-delete")
+    async def workflow_environment_delete(id: str, revision: int, environment_revision: int,
+                                          environment_id: str, request_id: str) -> dict[str, Any]:
+        """After user confirmation, permanently remove one local environment. Files and runs are retained."""
+        return await rpc("workflow.environment-delete", {"id": id, "revision": revision,
+            "environment_revision": environment_revision, "environment_id": environment_id, "request_id": request_id})
 
     @tool("group-create")
     async def workflow_group_create(name: str, expected_revision: int, request_id: str,
@@ -112,39 +159,47 @@ def register(server, rpc, read_only, mutate, client, guarded):
         return await rpc("workflow.import", {"content_b64": content_b64, "sha256": sha256, "request_id": request_id})
 
     @tool("run-config")
-    async def workflow_run_config(id: str, revision: int, run_settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def workflow_run_config(id: str, revision: int, run_settings: dict[str, Any] | None = None,
+                                  environment_id: str | None = None) -> dict[str, Any]:
         """Find the effective roles, editable path fields and missing values for a proposed run.
 
         run_settings may include bindings {role: alias_or_directory} and paths {step_id: {field: path}}.
-        These values apply only to this run. Use the returned field names to supply missing paths.
+        Alternatively pass environment_id alone to inspect a saved environment.
         """
         params: dict[str, Any] = {"id": id, "revision": revision}
         if run_settings is not None:
             params["run_settings"] = run_settings
+        if environment_id is not None:
+            params["environment_id"] = environment_id
         return await rpc("workflow.run-config", params)
 
     @tool("preflight")
-    async def workflow_preflight(id: str, revision: int, run_settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def workflow_preflight(id: str, revision: int, run_settings: dict[str, Any] | None = None,
+                                 environment_id: str | None = None) -> dict[str, Any]:
         """Check locations, files, version checks and managed test previews.
 
-        Review the plan. Retain the review_token for runs with overrides or tests.
+        Use environment_id or run_settings, never both. Review the plan and retain the review_token.
         """
         params: dict[str, Any] = {"id": id, "revision": revision}
         if run_settings is not None:
             params["run_settings"] = run_settings
+        if environment_id is not None:
+            params["environment_id"] = environment_id
         return await rpc("workflow.preflight", params)
 
     @tool("run")
     async def workflow_run(id: str, revision: int, request_id: str,
                            run_settings: dict[str, Any] | None = None, review_token: str | None = None,
-                           wait: float = 0) -> dict[str, Any]:
-        """Start a run. For temporary settings or test steps, send the same settings and token from preflight.
+                           wait: float = 0, environment_id: str | None = None) -> dict[str, Any]:
+        """Start a run, using the same environment_id or run_settings and token from preflight.
 
         Save the request ID before submitting and query it after a lost reply. Set wait in seconds for a report.
         """
         params: dict[str, Any] = {"id": id, "revision": revision, "request_id": request_id}
         if run_settings is not None:
             params["run_settings"] = run_settings
+        if environment_id is not None:
+            params["environment_id"] = environment_id
         if review_token is not None:
             params["review_token"] = review_token
         return await guarded(agent_actions.workflow_run(client.call, params, wait))

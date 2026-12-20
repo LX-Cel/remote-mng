@@ -6,11 +6,13 @@ CONSOLE_ASSETS = {
         "app.js", "help.js", "motion.js", "settings-draft.js", "console.js", "terminal-text.js", "log-page.js",
         "xterm.js", "xterm-fit.js", "direct-terminal.js", "testing.js", "workflows.js",
         "workflow-editor.js", "workflow-log.js", "workflow-places.js", "workflow-editor-checklist.js",
+        "workflow-templates.js", "workflow-environments.js",
         "files.js", "monitor.js", "environment.js", "inspections.js", "device-list.js",
         "device-groups.js", "device-packages.js", "device-activities.js", "work-views.js", "workbench.js",
     )},
     **{name: "text/css" for name in (
         "style.css", "xterm.css", "console-views.css", "workflow-checklist.css",
+        "workflow-templates.css", "workflow-environments.css",
         "device-workspace.css", "work-views.css", "workbench.css",
     )},
 }

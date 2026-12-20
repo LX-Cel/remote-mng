@@ -13,7 +13,7 @@
     if (className) item.className = className;
     return item;
   };
-  const headings = {devices: "设备", tasks: "执行记录", sessions: "共享终端", operations: "工作流", settings: "设置"};
+  const headings = {devices: "设备", tasks: "执行记录", sessions: "共享终端", operations: "常用任务", settings: "设置"};
   const testParents = new Map([["run", "tasks"], ["devices", "devices"]]);
   const testTabs = new Map([...testParents].map(([tab, view]) => [view, tab]));
   const actionButton = (label, callback, className = "quiet") => {
@@ -4039,7 +4039,7 @@
     const origin = [author, timestamp(event.at)].join(" · ");
     const receipt = event.command_receipt;
     const command = {text: hidden ? "敏感命令已隐藏" : literal ? event.command_text : event.command,
-      origin, receipt, fallback, truncated};
+      origin, receipt, fallback, truncated, reusable: event.mode === "shell" && !hidden && !truncated};
     applyCommandStatus(command, receipt);
     return command;
   }
@@ -4085,8 +4085,12 @@
   function renderCommandChoice(choice) {
     choice.status.textContent = choice.command.status.label;
     choice.status.dataset.commandTone = choice.command.status.tone;
+    const {receipt, reusable} = choice.command;
+    for (const control of choice.captureControls) {
+      control.hidden = !(reusable && receipt?.id && receipt.state === "succeeded" && receipt.exit_code === 0);
+    }
   }
-  function addCommandChoice(event, command) {
+  function addCommandChoice(event, command, activityRow) {
     if (!Number.isSafeInteger(event.sequence) || sessionCommands.has(event.sequence)) return;
     const row = node("li"), button = node("button", null, "quiet");
     button.type = "button";
@@ -4094,7 +4098,17 @@
     if (id) button.dataset.commandId = id;
     const text = node("code", command.text), status = node("small", null, "small");
     button.append(text, status); row.append(button);
-    const choice = {row, command, status};
+    const choice = {row, command, status, captureControls: []};
+    if (id && command.reusable && deviceActivities?.capture) {
+      for (const parent of [row, activityRow]) {
+        const capture = node("button", "保存为常用任务", "quiet wb-capture");
+        capture.type = "button";
+        capture.setAttribute("aria-haspopup", "dialog");
+        capture.addEventListener("click", () => deviceActivities.capture(id, capture));
+        choice.captureControls.push(capture);
+        parent.append(capture);
+      }
+    }
     renderCommandChoice(choice);
     button.addEventListener("click", () => {
       if (!id || !directTerminal?.locateCommand(id)) {
@@ -4135,9 +4149,9 @@
       const row = node("li", command?.meta || [timestamp(event.at), who, label + bytes + uncertain].join(" · "));
       if (command) {
         observedAgentCommand = true;
-        addCommandChoice(event, command);
         const body = node("pre", command.text, "session-command-text");
         body.dataset.sensitive = ""; row.append(body);
+        addCommandChoice(event, command, row);
       }
       if (event.kind === "input" && Number.isSafeInteger(event.cursor)) {
         const id = activeSession;

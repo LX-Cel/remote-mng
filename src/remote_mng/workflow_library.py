@@ -65,6 +65,21 @@ class WorkflowLibrary:
                     request_id TEXT PRIMARY KEY, intent TEXT NOT NULL, workflow_id TEXT NOT NULL,
                     revision INTEGER NOT NULL);
                 CREATE INDEX IF NOT EXISTS workflow_library_updated ON workflow_library(updated DESC, id);
+                CREATE TABLE IF NOT EXISTS workflow_environments (
+                    id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflow_library(id),
+                    name TEXT NOT NULL, name_key TEXT NOT NULL, revision INTEGER NOT NULL,
+                    snapshot TEXT NOT NULL, UNIQUE (workflow_id, name_key));
+                CREATE TABLE IF NOT EXISTS workflow_environment_lists (
+                    workflow_id TEXT PRIMARY KEY REFERENCES workflow_library(id),
+                    revision INTEGER NOT NULL, default_id TEXT);
+                CREATE TABLE IF NOT EXISTS workflow_environment_requests (
+                    request_id TEXT PRIMARY KEY, intent TEXT NOT NULL, environment_id TEXT);
+                CREATE TRIGGER IF NOT EXISTS workflow_environment_cleanup
+                    BEFORE DELETE ON workflow_library
+                    BEGIN
+                        DELETE FROM workflow_environments WHERE workflow_id=OLD.id;
+                        DELETE FROM workflow_environment_lists WHERE workflow_id=OLD.id;
+                    END;
                 CREATE TABLE IF NOT EXISTS workflow_groups (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE);
                 CREATE TABLE IF NOT EXISTS workflow_group_members (

@@ -316,7 +316,7 @@ def install_console_api(app, manager):
 
     async def workbench(request):
         action = request.match_info["action"]
-        fields = {"ids"} if action == "draft" else {"run_id", "baseline"}
+        fields = {"ids", "review_only"} if action == "draft" else {"run_id", "baseline"}
         params = await read_console_object(request, fields, limit=16384)
         return public_console_result(await manager.dispatch("workbench." + action, params))
 
@@ -750,7 +750,7 @@ def install_console_api(app, manager):
         public = _admin_public(value)
         # These maps have user-chosen role and step keys. Their values are
         # validated bindings, paths, generations or script digests.
-        for field in ("bindings", "binding_generations", "script_sha256", "run_settings"):
+        for field in ("bindings", "binding_generations", "expected_target_generations", "script_sha256", "run_settings"):
             if field in value:
                 public[field] = value[field]
         if action == "run-config":

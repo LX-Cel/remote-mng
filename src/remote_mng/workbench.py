@@ -36,8 +36,9 @@ def _command(item):
     if re.search(r"(?:^|\s)-p\s+", text) and not re.fullmatch(r"mkdir\s+-p\s+[\w./-]+", text):
         _reject("命令中的 -p 参数可能包含登录信息，请手动核对。")
     if item["kind"] == "session_exec":
-        if (item.get("exit_code") != 0 or item.get("observation", {}).get("truncated")
-                or item.get("observation", {}).get("gap")):
+        observation = item.get("observation") or {}
+        if (item.get("outcome") != "shell_command_completed" or item.get("exit_code") != 0
+                or observation.get("exit_code") != 0 or observation.get("truncated") or observation.get("gap")):
             _reject("所选终端命令缺少完整的退出或输出记录。")
     elif (item.get("result") or {}).get("exit_code") != 0:
         _reject("所选命令缺少成功退出记录。")
@@ -50,18 +51,72 @@ def _command(item):
     return step
 
 
-def draft(manager, ids):
+def _original(manager, rid):
+    try:
+        item = manager.store.get(rid)
+    except RemoteError as exc:
+        if exc.code != "not_found":
+            raise
+        item = {"kind": "test_run"}
+    if item["kind"] == "test_run":
+        # The activity index stores a summary without the original parser evidence.
+        return {**manager.testing.get(rid), "kind": "test_run"}
+    return item
+
+
+def draft(manager, ids, review_only=False):
+    """Check a page of history or produce a fresh draft for the selected records."""
     if (not isinstance(ids, list) or not 1 <= len(ids) <= 48 or
             not all(isinstance(i, str) and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,160}", i) for i in ids)
             or len(set(ids)) != len(ids)):
         _reject("请选择 1 到 48 条不同的操作记录。")
-    roles, bindings, generations, steps, warnings = [], {}, {}, [], []
+    if type(review_only) is not bool:
+        _reject("请确认是否仅检查所选记录。")
+    # Child operations lose approvals, version checks and artifact dependencies if
+    # flattened. Include previous attempts and both sides of a device transfer.
+    placeholders = ",".join("?" for _ in ids)
+    linked = dict(manager.store.db.execute(f"""
+        SELECT v.value,w.id FROM workflow_runs w, json_tree(w.record,'$.steps') v
+        WHERE v.key IN ('operation_id','download_operation_id','upload_operation_id','test_run_id')
+          AND v.value IN ({placeholders})""", ids))
+    if not review_only:
+        if linked:
+            raise RemoteError("draft_not_reusable", "所选记录来自已有工作流。请打开原工作流，保留审批、版本核验和产物依赖。",
+                              {"business_input": "not_sent", "workflow_run_id": next(iter(linked.values()))})
+        return _proposal(manager, [_original(manager, rid) for rid in ids])
+
+    # One check per visible page. Do not expose text from rejected records or
+    # send cached proposals back for saving. Preview validates the IDs again.
+    items, identities = [], {}
+    for rid in ids:
+        if rid in linked:
+            items.append({"id": rid, "reusable": False, "workflow_run_id": linked[rid],
+                          "reason": "已包含在工作流中，请从原流程运行。"})
+            continue
+        try:
+            step = _proposal(manager, [_original(manager, rid)], identities)["definition"]["steps"][0]
+        except RemoteError as exc:
+            reason = exc.message if exc.code == "draft_not_reusable" else "记录或设备已变化，请核对原操作。"
+            items.append({"id": rid, "reusable": False, "reason": reason})
+        else:
+            review = {"id": rid, "reusable": True}
+            if step["kind"] == "remote":
+                review["preview"] = step["action"][:160] + ("…" if len(step["action"]) > 160 else "")
+            items.append(review)
+    return {"items": items}
+
+
+def _proposal(manager, records, identities=None):
+    roles, bindings, generations, steps, warnings, review = [], {}, {}, [], [], []
+    if identities is None:
+        identities = {}
 
     def device(name, generation):
         if not name or not generation:
             _reject("所选记录缺少设备身份。")
-        identity = manager.target_check_binding(name, reconcile=False)
-        if generation != identity["target_generation"]:
+        if name not in identities:
+            identities[name] = manager.target_check_binding(name, reconcile=False)["target_generation"]
+        if generation != identities[name]:
             _reject("同名设备的身份已变化，请按当前设备重新制作流程。")
         key = next((k for k, v in bindings.items() if v == name), None)
         if key:
@@ -94,7 +149,8 @@ def draft(manager, ids):
         if kind != "transfer" or item.get("state") != "succeeded":
             _reject("只支持已完成的命令、单文件传输和通过的测试。")
         proof = item.get("result") or {}
-        if proof.get("verification") != "sha256" or proof.get("total_files", 1) != 1:
+        if (proof.get("verification") != "sha256" or proof.get("total_files", 1) != 1
+                or not re.fullmatch(r"[0-9a-fA-F]{64}", proof.get("sha256") or "")):
             _reject("只支持已校验的单文件传输。")
         destination = item.get("remote_path")
         if not _safe(destination) or not destination.startswith("/"):
@@ -117,27 +173,6 @@ def draft(manager, ids):
         return {"kind": "transfer", "from_role": origin, "source": path,
                 "destination_dir": str(PurePosixPath(destination).parent), "overwrite": False}
 
-    # Child operations lose approvals, version checks and artifact dependencies if
-    # flattened. Include previous attempts and both sides of a device transfer.
-    placeholders = ",".join("?" for _ in ids)
-    linked = manager.store.db.execute(f"""
-        SELECT 1 FROM workflow_runs w, json_tree(w.record,'$.steps') v
-        WHERE v.key IN ('operation_id','download_operation_id','upload_operation_id','test_run_id')
-          AND v.value IN ({placeholders}) LIMIT 1""", ids).fetchone()
-    if linked:
-        _reject("所选记录来自已有工作流。请打开原工作流，保留审批、版本核验和产物依赖。")
-    records = []
-    for rid in ids:
-        try:
-            item = manager.store.get(rid)
-        except RemoteError as exc:
-            if exc.code != "not_found":
-                raise
-            item = {"kind": "test_run"}
-        if item["kind"] == "test_run":
-            # The activity index stores a summary without the original parser evidence.
-            item = {**manager.testing.get(rid), "kind": "test_run"}
-        records.append(item)
     ordered = sorted(records, key=lambda v: v["created_at"])
     labels = {"remote": "运行命令", "transfer": "传输文件", "test": "交互测试"}
     for item in ordered:
@@ -145,13 +180,25 @@ def draft(manager, ids):
         step = fields(item)
         previous = steps[-1] if steps else None
         key = f"step{len(steps) + 1}"
+        # These are choices, not proof. In particular SFTP and the terminal
+        # can have different roots even when both refer to the same device.
+        checks = {"id": item["id"], "step_id": key}
+        if step["kind"] == "remote":
+            checks["confirm_shell"] = item["kind"] == "session_exec" or "requires_environment" not in item
+            checks["received_directories"] = [s["id"] for s in steps
+                                              if s["kind"] == "transfer" and s["role"] == role]
+        if step["kind"] == "transfer":
+            checks["confirm_local_file"] = step["from_role"] == "project"
+            checks["possible_producers"] = [s["id"] for s in steps
+                                            if s["kind"] == "remote" and s["role"] == step["from_role"]]
+        review.append(checks)
         steps.append({"id": key, "label": labels[step["kind"]],
                       "role": role, "when": "success", "needs": [previous["id"]] if previous else [], **step})
     name = " → ".join(list(bindings.values())[:3])
     doc = {"format": "remote-mng.workflow", "version": 2, "name": (name[:48] + " · 操作流程"),
            "description": "", "roles": roles, "steps": steps, "requires": []}
     return {"definition": validate_definition(doc), "bindings": bindings, "binding_generations": generations,
-            "warnings": list(dict.fromkeys(warnings))}
+            "warnings": list(dict.fromkeys(warnings)), "review": review}
 
 
 def source_heads(context):

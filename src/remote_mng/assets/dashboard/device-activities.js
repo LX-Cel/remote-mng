@@ -29,7 +29,12 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
   const advanced = $("activity-advanced-filters"), more = detailViews.trigger(advanced);
   const clear = $("activity-clear-filters"), kindChoices = [...document.querySelectorAll("#activity-kinds > button")];
   let restoredScroll = null;
-  const drafts = window.rmgWorkbench?.drafts({dashboard, navigate, list});
+  const drafts = window.rmgWorkbench?.drafts({dashboard, navigate, list, openRecords: async () => {
+    if (!await navigate("tasks", {pane:"activity"})) return false;
+    // A capture may span several devices. Previous filters can hide the selected command.
+    if (offset || filterKeys.some(key => $("activity-" + key).value)) open(null, "", taskOpener, "");
+    return true;
+  }});
 
   const identityFacts = node("dl", null, "console-detail-facts");
   const identityView = detailViews.create("记录编号", identityFacts);
@@ -69,7 +74,6 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     const row = node("article", null, "activity-row");
     row.dataset.activityId = item.id;
     row.dataset.activityKind = item.kind;
-    drafts?.attach(row, item);
     const kind = item.kind === "transfer" ? ({upload: "上传", download: "下载", relay: "设备互传"}[item.direction] || names.transfer)
       : names[item.kind] || item.kind;
     const info = node("div"), name = item.label ? kind + " · " + item.label : kind;
@@ -108,6 +112,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     detail.setAttribute("data-activity-identity", "");
     info.append(detail);
     row.append(info);
+    drafts?.attach(row, item);
     if (item.kind === "session") row.append(button("查看终端", () =>
       document.dispatchEvent(new CustomEvent("rmg:select-session", {detail: {id: item.session_id || item.id}}))));
     if (item.kind === "command") row.append(button("查看输出", async () => {
@@ -173,7 +178,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
         old.delete(recordKey);
       }
       for (const row of old.values()) row.remove();
-      drafts?.update();
+      drafts?.checkPage();
       if (focusAfter && document.activeElement !== focusAfter) focusAfter.focus({preventScroll: true});
       rendered = signature;
     }
@@ -363,5 +368,5 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
   document.addEventListener("rmg:overview", () => {
     if (view === host && !panel.hidden) { updateTargets(); refresh(); }
   });
-  return {open, toggle, hideSession() { if (host === "sessions") close(); }};
+  return {open, toggle, capture: drafts?.capture, hideSession() { if (host === "sessions") close(); }};
 };

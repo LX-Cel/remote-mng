@@ -203,6 +203,12 @@
     current = null;
     selectFlowId(null);
     present(null,[],"steps",empty?"还没有工作流":"选择一个工作流");
+    if(empty){
+      const start=el("div",null,"wf-create-options");
+      start.append(button("从执行记录创建",()=>window.rmgWorkbench.fromRecords()),
+        button("使用常用模板",chooseTemplate),button("让 Agent 创建",()=>agentHandoff()));
+      space.append(start);
+    }
   }
   function newFlow() {
     if (screen === "new") return;
@@ -213,7 +219,9 @@
     open("new");
     present(current,[],"steps","新建工作流");
     creationOptions("新建工作流", [
-      ["单步命令","保存一条可重复执行的设备命令",chooseSingleCommand],
+      ["从执行记录创建","复用已完成的命令、传包与测试",()=>window.rmgWorkbench.fromRecords()],
+      ["使用常用模板","编译、传包、部署、测试",chooseTemplate],
+      ["单步命令","先写命令，稍后选择设备，可用后台作业",chooseSingleCommand],
       ["手动创建","从空白步骤开始",()=>showEditor(null,ui.blank())],
       ["让 Agent 创建","复制工作流目标到 Agent 对话",()=>agentHandoff()],
       ["导入工作流","从 JSON 或 ZIP 创建副本",beginImport],
@@ -238,6 +246,11 @@
       ["设备命令","执行后返回退出码和输出",()=>startSingleCommand("remote")],
       ["后台作业","由 Helper 托管，断线后可查询",()=>startSingleCommand("job")],
     ], "返回创建方式", chooseCreation);
+  }
+  function chooseTemplate() {
+    open("new");
+    creationOptions("选择常用任务",ui.workflowTemplates.map(({key,label,description})=>
+      [label,description,()=>showEditor(null,ui.blank(),null,null,null,key)]),"返回创建方式",chooseCreation);
   }
   function startSingleCommand(kind) {
     const definition=ui.blank();
@@ -266,6 +279,11 @@
   function commandList(doc, visible = false, bindings = {}, plan = null, priorRun = null, stepId = null) {
     const list=el("ol",null,stepId?"wf-command-list wf-command-single":"wf-command-list");
     const reviewed = new Map((plan?.steps || []).map(row => [row.id,row]));
+    const replaced=doc.steps.flatMap(step=>["cwd","destination_dir","produces","source"].flatMap(field=>{
+      const old=step[field], next=reviewed.get(step.id)?.[field];
+      if(!old||!next||old===next||old.length<2||!(/^(?:\/|[a-z]:[\\/])/i.test(old)))return [];
+      return [{role:field==="source"?step.from_role:step.role,old}];
+    }));
     for(const spec of doc.steps.filter(step=>!stepId||step.id===stepId)) {
       const step = {...spec,...reviewed.get(spec.id)};
       const line=el("li");
@@ -291,6 +309,8 @@
         line.append(el("strong",label),el("small"," · "+context,"muted"));
       } else line.append(el("small",context,"muted"));
       if(content)line.append(el("pre",content));
+      const literal=replaced.find(item=>item.role===step.role&&step.action?.includes(item.old));
+      if(literal)line.append(el("small","命令里仍包含原路径 "+literal.old+"。请确认它在目标设备上仍然有效。","wf-replay-note"));
       const before=priorRun?.steps.find(s=>s.id===step.id);
       if(before && ["succeeded","failed","unknown"].includes(before.state)){
         const repeat = step.needs.length ? "本次满足执行条件时会重新执行。" : "本次会重新执行。";
@@ -349,7 +369,7 @@
     paint();
     return layout;
   }
-  async function showEditor(rec, definition, initialIssue = null, priorRun = null, seed = null) {
+  async function showEditor(rec, definition, initialIssue = null, priorRun = null, seed = null, templateKey = null) {
     const token=open("edit");
     if (rec) {
       current=rec;
@@ -359,18 +379,21 @@
     const write=repeatableWrite("save"), writeBinding=repeatableWrite("bind");
     const leave=async()=>{if(await allowSelection() && live(token)) rec ? setup(rec.id,false,priorRun) : returnToSteps();};
     const loading=waiting("正在读取执行环境…");
-    space.append(heading(rec?"编辑工作流":"新建工作流"),loading);
+    space.append(heading(templateKey?ui.workflowTemplates.find(t=>t.key===templateKey).label:rec?"编辑工作流":"新建工作流"),loading);
     const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),5000);
     const read=path=>dashboard.api(path,"GET",{}, {},false,controller.signal);
     const [admin,authoring]=await Promise.allSettled([read("admin"),read("workflows/authoring")]);
     clearTimeout(timer);
     if(token!==generation)return;
     loading.remove();
-    if(admin.status==="rejected")message("未取得已配置设备。仍可使用待绑定的环境保存工作流。",true);
+    if(admin.status==="rejected")message(templateKey?"未取得已配置设备，请点「重新读取设备」。":"未取得已配置设备。仍可使用待绑定的环境保存工作流。",true);
     const places={bindings:rec?.bindings||seed?.bindings||{},generations:rec?.binding_generations||seed?.binding_generations||{},
       targets:admin.value?.targets||[],system:authoring.value?.system};
-    draft=ui.editor(space,definition,{places,initialIssue,initialStepId:selectedStepId,fromHistory:Boolean(seed),confirm:dashboard.confirm,cancel:leave,error:text=>message(text,true),save:async (doc,locations)=>{
+    const handlers={places,initialIssue,initialStepId:selectedStepId,fromHistory:Boolean(seed),confirm:dashboard.confirm,
+      advanced:(doc,locations)=>showEditor(null,doc,null,null,{bindings:locations.bindings,binding_generations:locations.expected_target_generations}),
+      cancel:leave,error:text=>message(text,true),save:async (doc,locations,review=false)=>{
       try {
+        if(doc.path_links?.length)ui.syncPathLinks(doc,definition);
         const body = {definition:doc,...(rec?{id:rec.id,revision:rec.revision}:{})};
         const saved=await write(body);
         if(live(token)) {
@@ -388,7 +411,7 @@
             await setup(saved.id,true,priorRun,{details:boundError.details,attempted:locations,
               message:"工作流已保存。请核对运行位置后再运行："+boundError.message});
           }else{
-            await setup(saved.id,false,priorRun);
+            await setup(saved.id,false,priorRun,null,null,review&&!conflict);
             if(screen==="setup"&&current?.id===saved.id)message(conflict?"原保存请求已完成，现已显示最新版本。":"工作流已保存。");
           }
         }
@@ -399,9 +422,15 @@
         }
         return error;
       }
-    }});
+    }};
+    draft=templateKey?ui.templateEditor(space,templateKey,handlers):ui.editor(space,definition,handlers);
     const reload=button("查看最新版本",leave);
     reload.hidden=true;space.append(reload);
+    if(seed?.saveNow){
+      space.inert=true;
+      try{await handlers.save(definition,{bindings:places.bindings,expected_target_generations:places.generations});}
+      finally{space.inert=false;}
+    }
   }
   function paginate(host, offset, total, change) {
     if (total <= pageSize && !offset) return;
@@ -536,6 +565,7 @@
       const argv=[...context.argv,"--home",context.home,"--json"];
       const prompt=[target,"我的需求：",task,"","管理器终端："+context.system,"每次调用使用以下起始参数（JSON 数组，后接 workflow 子命令）：",
         JSON.stringify(argv),"工作流格式和保存示例见本机文件 "+JSON.stringify(context.guide),
+        "复用刚才的操作时先读取成功回执，按原编号用 workflow draft 起草。核对独立目录、产物与前后依赖，明确后用 path_links 关联同一位置下的路径。不要重放历史命令。",
         "根据授权核对项目命令和脚本。用 workflow save 保存，再用 workflow get 读回名称、编号和步骤给我。本次只制作和保存，设备与项目可以等我首次运行时再选。"].join("\n");
       try {
         await navigator.clipboard.writeText(prompt);
@@ -548,7 +578,7 @@
       } finally {copy.disabled=false;}
     });
   }
-  async function setup(workflowId, configure = false, priorRun = null, issue = null, savedRunSettings = null) {
+  async function setup(workflowId, configure = false, priorRun = null, issue = null, savedRunSettings = null, review=false) {
     const token=open(configure?"locations":"setup");
     const known=current?.id===workflowId?current:null;
     current=null;setupId=workflowId;
@@ -558,7 +588,7 @@
     try {
       const rec=await api("get",{id:workflowId});
       if(!live(token))return;
-      if(!configure || !rec.definition.roles.length){showDetails(rec,false,priorRun,savedRunSettings);return;}
+      if(!configure || !rec.definition.roles.length){showDetails(rec,review,priorRun,savedRunSettings);return;}
       const needsDevice=rec.definition.roles.some(role=>role.kind==="device");
       const [context,admin]=await Promise.all([
         dashboard.api("workflows/authoring"),needsDevice?dashboard.api("admin"):Promise.resolve({})
@@ -959,7 +989,7 @@
     const edit=button("编辑步骤",()=>showEditor(rec,doc,null,priorRun));
     const deleteKey = "delete:"+rec.id;
     const remove = button("删除工作流", async () => {
-      const accepted = await dashboard.confirm("工作流的步骤、设备与目录绑定、随工作流保存的脚本副本将永久删除。历史运行与日志保留，可继续查看。",
+      const accepted = await dashboard.confirm("工作流的步骤、设备与目录绑定、随工作流保存的脚本副本将永久删除。本任务的本机运行环境也将删除，无法撤销。历史运行与日志保留，可继续查看。",
         {title:`删除「${rec.name}」？`,acceptLabel:"永久删除工作流"});
       if (accepted && live(token) && !pending[deleteKey]) {
         detailViews.setOpen(more,false);
@@ -983,9 +1013,10 @@
     const configPanel=el("section",null,"wf-run-config");
     configPanel.setAttribute("aria-label","本次运行配置");
     const configBody=el("div"), stepPreview=el("div");
+    const original=button("更改默认位置",()=>setup(rec.id,true,priorRun));
+    const configActions=el("div",null,"actions wf-run-config-actions");
     if(doc.roles.length){
-      const configActions=el("div",null,"actions wf-run-config-actions");
-      configActions.append(button("更改默认位置",()=>setup(rec.id,true,priorRun)),launch);
+      configActions.append(original,launch);
       configPanel.append(configBody,configActions);setupBody.append(configPanel);
     }
     setupBody.append(recent,stepPreview);
@@ -1001,10 +1032,21 @@
     space.append(recover,review,setupBody);
     let submitting=false, readingConfig=false, config=null, reviewedPlan=null;
     let draftSettings=restoredSettings||{};
-    const hasSettings=()=>Object.values(draftSettings).some(values=>Object.keys(values).length);
+    let changing=false;
+    const environments=doc.roles.length?ui.taskEnvironments(rec,configPanel,{api,picker:runPicker,write:repeatableWrite,
+      live:()=>live(token),load:loadRunConfig,fail:failure,notify:message,
+      listChanged:hasEntries=>{
+        original.textContent=hasEntries?"编辑原始位置":"更改默认位置";
+        if(hasEntries)controls.append(original);
+        else configActions.prepend(original);
+      },
+      busy:value=>{changing=value;configBody.inert=value;recovery();}}):null;
+    const hasSettings=()=>Object.keys(draftSettings).length>0;
     const readiness=()=>Boolean(config && !config.missing_roles.length && !config.missing_paths.length);
-    const baseRequest=()=>({id:rec.id,revision:rec.revision,
-      ...(hasSettings()?{run_settings:draftSettings}:{})});
+    const baseRequest=()=>{
+      const environment=environments?.named(draftSettings);
+      return {id:rec.id,revision:rec.revision,...(environment?{environment_id:environment}:hasSettings()?{run_settings:draftSettings}:{})};
+    };
     const triggerKey=trigger=>trigger.dataset.wfRunInput;
     const restoreInput=key=>[...configBody.querySelectorAll("[data-wf-run-input]")].find(item=>item.dataset.wfRunInput===key);
     async function loadRunConfig(next=draftSettings,focusKey){
@@ -1033,13 +1075,14 @@
       }
     }
     function paintConfig(focusKey) {
+      environments.paint(config,draftSettings);
       const title=el("h3","本次运行配置"), header=el("header",null,"wf-run-config-heading");
-      const reset=button("恢复默认",async ()=>{
-        const error=await loadRunConfig({});
+      const reset=button(configPanel.dataset.hasEnvironments==="true"?"撤销本次调整":"恢复默认",async ()=>{
+        const error=await loadRunConfig(environments.reset());
         if(error)failure(error);
         else launch.focus({preventScroll:true});
       });
-      reset.hidden=!hasSettings();
+      reset.hidden=!environments.changed(draftSettings);
       header.append(title,reset);
       const cards=el("div",null,"wf-run-config-cards");
       for(const role of doc.roles){
@@ -1061,7 +1104,7 @@
                 else delete paths[item.step_id];
               }
             }
-            const next={bindings,paths};
+            const next={...draftSettings,bindings,paths};
             if(Object.keys(expected_target_generations).length)next.expected_target_generations=expected_target_generations;
             return loadRunConfig(next,triggerKey(changeBinding));
           });
@@ -1070,12 +1113,19 @@
         changeBinding.dataset.wfRunInput="role:"+role.key;
         bindingLine.append(el(role.kind==="device"?"strong":"code",actual||"待选择"),changeBinding);card.append(bindingLine);
         const fields=config.fields.filter(item=>item.role===role.key);
-        for(const item of fields){
+        for(const item of fields.filter(row=>!row.linked_to)){
           const line=el("div",null,"wf-run-config-value wf-run-config-path");
           const text=el("div");
           text.append(el("small",fields.filter(other=>other.label===item.label).length>1?
             [item.step_label,item.label].filter(Boolean).join(" · "):item.label,"muted"),
             el("code",item.value||"待填写"));
+          const linked=fields.filter(row=>row.linked_to===item.step_id+"."+item.field);
+          if(linked.length){
+            const list=el("details",null,"wf-env-linked");
+            list.append(el("summary","同步调整 "+linked.length+" 处路径"));
+            for(const row of linked)list.append(el("small",row.step_label+" · "+(row.value||"待填写")));
+            text.append(list);
+          }
           const change=button(item.value?"更换":"填写",()=>{
             editRunPath(item,role.kind==="device"?actual:null,change,async path=>{
               const paths={...draftSettings.paths,[item.step_id]:{...draftSettings.paths?.[item.step_id],[item.field]:path}};
@@ -1088,13 +1138,16 @@
         }
         cards.append(card);
       }
-      const note=el("p",readiness()?(hasSettings()?"调整仅用于本次运行。":"使用默认设备和目录。"):
+      const note=el("p",readiness()?(environments.changed(draftSettings)?"调整仅用于本次运行。":environments.named(draftSettings)?"":configPanel.dataset.hasEnvironments==="true"?"使用任务的原始位置。":"使用默认设备和目录。"):
         config.missing_roles.length?"请先选择尚未配置的运行位置。":"请填写尚未确认的路径。","muted wf-run-config-note");
       note.setAttribute("role","status");
+      note.hidden=!note.textContent;
       configBody.replaceChildren(header,cards,note);
       const effective=new Map(config.fields.map(item=>[item.step_id+":"+item.field,item.value]));
       const previewDoc={...doc,steps:doc.steps.map(step=>{
         const view={...step};
+        if(step.argument)view.action+=" "+(draftSettings.arguments?.[step.id]??step.argument.default_option);
+        if(step.kind==="test")view.parameters={...step.parameters,...draftSettings.test_parameters?.[step.id]};
         for(const key of Object.keys(step))
           if(effective.has(step.id+":"+key))view[key]=effective.get(step.id+":"+key)??"待填写";
         view.label=effectiveStepLabel(step,view);
@@ -1124,7 +1177,8 @@
     }
     function recovery(){
       const rid=pending[rec.id];
-      launch.disabled=submitting||Boolean(rid)||(doc.roles.length>0&&(readingConfig||!readiness()));recover.replaceChildren();
+      launch.disabled=changing||submitting||Boolean(rid)||(doc.roles.length>0&&(readingConfig||!readiness()));recover.replaceChildren();
+      configPanel.inert=submitting||readingConfig||changing;
       if(!rid)return;
       recover.append(el("p","本次提交还没有收到回执。请求编号："+rid));
       recover.append(button("查询本次提交",async()=>{
@@ -1138,7 +1192,7 @@
       }));
     }
     async function start(reviewed=false){
-      if(!live(token)||submitting||pending[rec.id])return;
+      if(!live(token)||changing||readingConfig||submitting||pending[rec.id])return;
       if(doc.roles.length&&!readiness())return;
       if(!reviewed){
         const startedVisit=visit;
@@ -1181,8 +1235,22 @@
     recovery();
     if(doc.roles.length){
       configBody.append(waiting("正在读取运行配置…"));
-      refreshRunConfig=()=>{if(!config&&!readingConfig)void loadRunConfig();};
-      void loadRunConfig().then(error=>{if(!error&&runAfterBind)void start();});
+      let initializing=false;
+      const initialize=async()=>{
+        if(initializing||!live(token))return;
+        initializing=true;
+        try{
+          const initial=await environments.init(restoredSettings);
+          if(!live(token))return;
+          const error=await loadRunConfig(initial);
+          if(!error&&runAfterBind)void start();
+        }catch(error){
+          if(live(token))configBody.replaceChildren(el("p",error.message+" 未选择其他设备。可核对原始位置，再点「需更新」查看旧配置。","muted"),button("重新读取环境",initialize),
+            button("核对原始位置",()=>setup(rec.id,false,priorRun,null,{})));
+        }finally{initializing=false;}
+      };
+      refreshRunConfig=()=>{if(!config&&!readingConfig&&configBody.querySelector("p:only-child"))void initialize();};
+      void initialize();
     }else if(runAfterBind)start();
   }
 
@@ -1970,6 +2038,7 @@
     if(!active || !dashboard.hasToken() || !event.detail?.definition)return;
     const seed=structuredClone(event.detail);
     if(!await allowSelection() || !live(origin) || visit!==openedVisit)return;
+    event.acceptDraft?.();
     current=null;selectFlowId(null);collapseDirectory();
     await showEditor(null,seed.definition,null,null,seed);
   });

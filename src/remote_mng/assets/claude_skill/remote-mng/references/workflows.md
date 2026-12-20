@@ -2,6 +2,14 @@
 
 从正常对话发起时，通过 SKILL.md 指定的 CLI 入口调用 CLI。从控制台复制的委托带有管理器所在系统、CLI 参数和 `--home` 时，在该系统使用给定入口和目录。每次调用都使用同一个管理器，控制台即可看到同一份定义和运行记录。
 
+## 从记录起草与切换环境
+
+先用 `workflow draft --review-only ID1 ID2` 核对用户选定记录的复用条件与排除原因。用 `workflow draft ID1 ID2` 生成草稿，不重发操作。核对原终端的目录和依赖，补足缺项。已有工作流内部的操作须回原任务处理，保留审批和核验。
+
+用 `workflow environment list FLOW_ID` 获取环境编号和修订号，再用 `workflow environment resolve FLOW_ID ENV_ID --revision N` 核对绑定和实际路径。控制台的默认环境不会自动用于 CLI。指定环境时给预检和运行都传 `--environment ENV_ID`。仅在用户要求运行时使用同一修订、核对令牌和稳定请求号提交。环境失效时停止并重新核对设备身份，不自动改用原位置。
+
+需要临时变更时，复制已核对的 `run_settings`，用 `--settings FILE` 或 `--settings -` 取代 `--environment`。只在用户要求保留时才用 `workflow environment save FLOW_ID NAME --revision N --environment-revision E --settings FILE --request-id ID` 另存。检查文件与终端账号各自看到的实际目录；仅在确认同一角色的目录关系后设置 `path_links`，不要批量替换命令正文。命令和测试参数只传公开值。
+
 ## 连续构建、传输、核验与回归
 
 已有流程先查 `workflow list` 和当前修订。在用户授权的范围内预检，核对设备、执行位置、产物、覆盖影响及测试判据，再发起一次运行。

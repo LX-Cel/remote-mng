@@ -2,7 +2,9 @@
 
 已指定设备时，普通 Shell 直接用 `rmg --json run DEVICE COMMAND`。按原编号查结果用 `status DEVICE ID`。传单文件用 `transfer DEVICE LOCAL_PATH REMOTE_PATH`。多节点验证先读 `workflow preflight`，执行时加 `--wait`，结束后直接得到报告。[日常入口与回环演示](agent-workbench.md)
 
-用户希望下次还能复用某个操作时，先在授权的项目里核对命令和脚本，再用 `workflow save` 保存定义，用 `workflow get` 读回。用户要求修改已有工作流时，保留其编号并携带刚读到的修订号。用户要求执行时才启动运行。控制台复制的委托给出了同一管理器的 CLI 参数。接续运行用原编号查询 `workflow status`。[工作流上手与分享](workflows.md)
+用户希望下次还能复用某个操作时，用 `workflow draft --review-only ID...` 检查所选记录能否复用，再用 `workflow draft ID...` 起草。在授权的项目里核对命令和脚本，用 `workflow save` 保存定义，用 `workflow get` 读回。修改已有工作流时保留其编号并携带刚读到的修订号。用户要求执行时才启动运行。接续运行用原编号查询 `workflow status`。[常用任务上手与分享](workflows.md)
+
+切换设备或目录时先用 `workflow environment list FLOW_ID` 找到环境。控制台的默认选择仅影响打开任务，CLI 和 MCP 必须显式指定环境。预检与运行保持同一修订、环境编号和核对令牌。若设备身份或配置变化，重新核对，不回退到原设备执行。
 
 用户用自然语言表达任务。能加载 Skill 的 Agent 使用安装好的 remote-mng Skill 调用 CLI。支持本地 stdio MCP 的宿主也可从控制台获取配置。开发者主要通过本地网页查看和管理执行状态；不要求用户记住日常命令。MCP 可选，下面以 CLI 为准。
 
