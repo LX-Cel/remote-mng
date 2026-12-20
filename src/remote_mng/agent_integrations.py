@@ -437,6 +437,8 @@ def instructions(home=None, *, install_dir=None):
         f"每次调用沿用下面的 JSON 参数数组。\n{argv}\n"
         "先追加 --json target list 确认设备，按需要查 --help。普通远程命令用 session run。"
         "当前对话沿用同一个 --client-id。执行结果待核实时按原请求查询。"
+        "按任务成功条件核对退出码、实际输出和目标状态。"
+        "提交成功不代表业务成功，证据不足时报告待核实，不重放可能已生效的操作。"
     )
     return {"home": str(context.home), "environment": environment, "command": command, "prompt": prompt,
             "mcp": mcp, "mcp_config": json.dumps({"mcpServers": {"remote-mng": mcp}}, ensure_ascii=False, indent=2)}

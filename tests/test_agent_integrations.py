@@ -42,8 +42,13 @@ def test_status_and_generic_connection_instructions_are_read_only(agent_paths):
     instructions = agents.instructions(home)
     command = instructions["command"]
     assert command[-2:] == ["--home", str(home)]
-    assert json.dumps(command, ensure_ascii=False) in instructions["prompt"]
-    assert "--client-id" in instructions["prompt"]
+    prompt = instructions["prompt"]
+    assert json.dumps(command, ensure_ascii=False) in prompt
+    assert "--client-id" in prompt
+    assert all(term in prompt for term in ("成功条件", "退出码", "实际输出", "目标状态"))
+    assert "提交成功不代表业务成功" in prompt
+    assert "证据不足时报告待核实" in prompt
+    assert "按原请求查询" in prompt
     assert json.loads(instructions["mcp_config"]) == {"mcpServers": {"remote-mng": {
         "type": "stdio", "command": command[0], "args": [*command[1:], "mcp"],
     }}}
