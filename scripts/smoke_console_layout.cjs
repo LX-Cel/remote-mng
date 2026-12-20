@@ -53,11 +53,20 @@ async function verifyWorkspaceLayout(page) {
       await openView(page, view);
       assert.deepEqual(await frame(), initial, view + " workbench frame at " + width);
     }
-    await page.locator('[data-page="settings"] details').evaluateAll(groups => {
-      for (const group of groups) group.open = true;
-    });
+    const defaults = page.locator("#settings-defaults");
+    await defaults.locator(".detail-view-trigger").click();
+    await defaults.locator("dialog[open]").waitFor();
+    assert.deepEqual(await frame(), initial, "A settings detail leaves the background frame in place");
+    await defaults.locator(".detail-view-back").click();
+    await defaults.locator("dialog[open]").waitFor({state: "detached"});
+    await defaults.locator(".detail-view-trigger").click();
+    await defaults.evaluate(element => { element.hidden = true; });
+    await defaults.locator("dialog[open]").waitFor({state: "detached"});
+    await defaults.evaluate(element => { element.hidden = false; });
+    assert.equal(await page.locator("details, summary").count(), 0);
     await stage.evaluate(element => { element.scrollTop = element.scrollHeight; });
-    assert.ok(await stage.evaluate(element => element.scrollTop > 0), "Settings uses the workbench scrollport");
+    assert.ok(await stage.evaluate(element => element.scrollHeight <= element.clientHeight + 1 || element.scrollTop > 0),
+      "When settings needs scrolling, it uses the workbench scrollport");
     assert.deepEqual(await frame(), initial, "Scrolling settings preserves the topbar and title");
     await openView(page, "operations");
     assert.equal(await page.getByRole("button", {name: "测试定义", exact: true}).count(), 0);
@@ -69,7 +78,6 @@ async function verifyWorkspaceLayout(page) {
   await page.setViewportSize({width: 1024, height: 530});
   await openView(page, "settings");
   assert.equal(await stage.evaluate(element => getComputedStyle(element).overflowY), "visible");
-  assert.ok(await page.evaluate(() => document.documentElement.scrollHeight > innerHeight));
   await page.setViewportSize({width: 1440, height: 900});
 }
 
@@ -136,9 +144,12 @@ async function verifyMotionAndThemes(page) {
     await join("settings");
   }
   const settings = page.locator('[data-page="settings"]');
+  const defaults = settings.locator("#settings-defaults");
+  if (!await defaults.locator("dialog[open]").count()) await defaults.locator(".detail-view-trigger").click();
   assert.ok(await settings.locator("#settings-log-limit").evaluate(contrast, "color") >= 4.5);
   await settings.locator("#settings-log-limit").fill("63");
   assert.ok(await settings.locator("#settings-save").evaluate(contrast, "color") >= 4.5);
+  await defaults.locator(".detail-view-back").click();
 
   const navigation = page.locator("#navigation-toggle");
   await navigation.click();
@@ -213,7 +224,30 @@ async function verifySessionDialogs(page) {
     await dialog.waitFor({state: "hidden"});
     assert.ok(await trigger.evaluate(element => element === document.activeElement));
     assert.deepEqual(await geometry(), before, dialogId + " must preserve layout on close");
+    await trigger.click();
+    await dialog.waitFor();
+    const box = await dialog.boundingBox();
+    assert.ok(box.x > 0);
+    await page.mouse.click(box.x / 2, box.y + 8);
+    await dialog.waitFor({state: "hidden"});
+    assert.ok(await trigger.evaluate(element => element === document.activeElement));
+    assert.deepEqual(await geometry(), before, dialogId + " backdrop dismissal must also preserve layout");
   }
+  const find = page.locator("#session-find-button"), finder = page.locator("#session-command-records");
+  await find.scrollIntoViewIfNeeded();
+  const before = await geometry();
+  await find.click();
+  await finder.waitFor();
+  assert.equal(await find.getAttribute("aria-expanded"), "true");
+  assert.deepEqual(await geometry(), before, "Opening command search must keep the terminal in place");
+  await find.click();
+  await finder.waitFor({state: "hidden"});
+  await find.click();
+  await finder.waitFor();
+  await page.keyboard.press("Escape");
+  await finder.waitFor({state: "hidden"});
+  assert.ok(await find.evaluate(element => element === document.activeElement));
+  assert.deepEqual(await geometry(), before, "Closing command search must keep the terminal in place");
 }
 
 async function sampleMotion(page) {
@@ -340,13 +374,39 @@ async function main() {
     const deviceDetail = page.locator("#device-workspace-detail");
     await deviceDetail.waitFor({state: "visible"});
     assert.equal(await row.isVisible(), false);
-    const values = {command: "0", job: "—", session: "1"};
-    for (const [kind, value] of Object.entries(values)) {
-      const count = deviceDetail.locator('[data-activity-kind="' + kind + '"]');
-      assert.ok(await count.isVisible());
-      assert.ok((await count.innerText()).includes(value), "Preserve " + kind + " count " + value);
+    const sessionCount = deviceDetail.locator('[data-activity-kind="session"]');
+    assert.ok(await sessionCount.isVisible() && (await sessionCount.innerText()).includes("1"));
+    for (const kind of ["command", "job"]) {
+      assert.equal(await deviceDetail.locator('[data-activity-kind="' + kind + '"]').isVisible(), false);
     }
-    assert.ok(await deviceDetail.getByText("系统登录记录", {exact: true}).isVisible());
+    assert.equal(await deviceDetail.getByRole("heading", {name: "设备环境", exact: true}).isVisible(), false);
+    const deviceTools = deviceDetail.getByRole("button", {name: "诊断与维护", exact: true});
+    await deviceTools.tap();
+    const diagnostics = page.getByRole("dialog", {name: /诊断与维护/});
+    await diagnostics.getByRole("heading", {name: "设备环境", exact: true}).waitFor();
+    assert.ok(await diagnostics.getByRole("button", {name: "完整诊断", exact: true}).isVisible());
+    await page.keyboard.press("Escape");
+    await diagnostics.waitFor({state: "hidden"});
+    await deviceTools.tap();
+    await diagnostics.getByRole("button", {name: "查看探测来源", exact: true}).tap();
+    const environment = page.locator(".device-environment-dialog[open]");
+    await environment.waitFor();
+    const changedDevice = async route => {
+      const response = await route.fetch();
+      const payload = await response.json();
+      const entry = payload.result.targets.find(target => target.name === "sessions-loopback");
+      entry.target_generation += "-changed";
+      await route.fulfill({response, json: payload});
+    };
+    await page.route("**/ui/api/admin", changedDevice);
+    try {
+      await page.evaluate(() => document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "devices"})));
+      await diagnostics.waitFor({state: "hidden"});
+      assert.equal(await page.locator(".device-environment-dialog[open]").count(), 0);
+      await page.locator("#device-feedback").getByText("设备配置已变更，请核对后重新打开诊断与维护。").waitFor();
+    } finally {
+      await page.unroute("**/ui/api/admin", changedDevice);
+    }
     await page.locator("#device-workspace-back").tap();
     assert.equal(await deviceDetail.isVisible(), false);
     assert.equal(await deviceSearch.inputValue(), "sessions-loopback");
@@ -407,6 +467,8 @@ async function main() {
 
     await page.locator("#navigation-toggle").click();
     await page.getByRole("button", {name: "设置", exact: true}).click();
+    const defaults = page.locator("#settings-defaults");
+    if (!await defaults.locator("dialog[open]").count()) await defaults.locator(".detail-view-trigger").click();
     const logLimit = page.getByRole("spinbutton", {name: "单条本机日志上限（MiB）", exact: true});
     const hint = page.getByRole("button", {name: "日志上限的适用范围", exact: true});
     const tooltip = page.locator("#" + await hint.getAttribute("aria-describedby"));

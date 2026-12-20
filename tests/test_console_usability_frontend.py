@@ -112,6 +112,7 @@ function loadDirectAdapter(){
   vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'direct-terminal.js'),'utf8'),context);
 }
 function load(){
+  vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'help.js'),'utf8'),context);
   vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'log-page.js'),'utf8'),context);
   vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'device-groups.js'),'utf8'),context);
   vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'device-list.js'),'utf8'),context);
@@ -413,7 +414,7 @@ def test_monitor_repair_preserves_file_endpoint_and_retests_unresolved_terminal_
  const publish=()=>document.emit('rmg:overview',{targets:[report],sessions:[]});
  const repair=()=>findText(devicePane(),'button','处理异常').click();
  await publish();await repair();await flush();
- assert($('device-auth-advanced').open);assert($('device-transfer-options').open);
+ assert(context.window.rmgDetailViews.isOpen($('device-auth-advanced')));assert(!$('device-transfer-options').hidden);
  assert.equal(document.activeElement,$('device-transfer-auth'));assert.equal($('device-transfer-ref').value,'memory:files');
  assert.equal($('device-credential').value,'memory:terminal');assert(!$('device-password-dialog').open);
  report.monitor.summary.state='trust_required';await publish();await findText(devicePane(),'button','核对 SSH 指纹').click();await flush();
@@ -641,8 +642,9 @@ attention.push({target:'known',task_id:'task-one',state:'needs_attention',messag
 context.location={hash:'#token=fixture',pathname:'/ui/',search:''};
 context.history={replaceState(){}};context.sessionStorage={setItem(){},getItem(){return 'fixture';}};
 context.fetch=async path=>({ok:true,json:async()=>({ok:true,result:path.endsWith('/overview?scope=workspace')?{server:{version:'test'},targets,attention,tasks:[],sessions:[],operations:[]}:path.endsWith('/admin')?configState:{installation:{},history:[]}})});
-function visibleText(node){return node.tagName==='details'&&!node.open?'':node.textContent+node.children.map(visibleText).join('');}
+function visibleText(node){return node.tagName==='dialog'&&!node.open?'':node.textContent+node.children.map(visibleText).join('');}
 (async()=>{
+ vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(APP_PATH),'help.js'),'utf8'),context);
  vm.runInNewContext(fs.readFileSync(APP_PATH,'utf8'),context);await flush();
  assert(visibleText($('attention')).includes(known.message));
  load();await flush();
@@ -1463,6 +1465,12 @@ def test_pending_input_receipt_survives_session_switch_refresh_and_late_response
  $('session-input').value='unsent-draft';
  await $('session-retry').click();await flush();assert.equal($('session-retry').hidden,false);
  assert.equal($('session-input').value,'unsent-draft');
+ await document.emit('rmg:select-session',{id:'s2'});await flush();
+ assert.equal($('session-input').value,'draft-on-s2');
+ await document.emit('rmg:select-session',{id:'s1'});await flush();
+ assert.equal($('session-input').value,'unsent-draft');
+ assert(![...stored.values()].some(v=>v.includes('draft-on-s2')));
+ mutations=calls.filter(c=>c.method==='POST').length;
  // Rebuild the document with the same tab storage and a new page controller.
  elements.clear();document.handlers={};owned=false;load();await flush();
  await document.emit('rmg:select-session',{id:'s1'});await flush();
@@ -1472,6 +1480,8 @@ def test_pending_input_receipt_survives_session_switch_refresh_and_late_response
  assert.equal(calls.filter(c=>c.method==='POST').length,mutations);
  assert.equal(calls.filter(c=>c.path==='sessions/s1/write').length,1);
  assert(![...stored.values()].some(v=>v.includes(rid)));
+ await document.emit('rmg:select-session',{id:'s2'});await flush();
+ assert.equal($('session-input').value,'');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -1856,9 +1866,9 @@ dashboard.selectTask=async id=>{selectedTasks.push(id);return true;};
 customApi=(path,method,params)=>path==='admin/template.run'?
  (params.dry_run?{revision:configState.revision,diff:[]}:{task_id:'original-task',state:'submitted'}):undefined;
 (async()=>{load();await flush();await document.emit('rmg:navigate','operations');await flush();
- const panel=$('single-command-panel'),toggle=$('toggle-shortcut-commands');panel.hidden=true;
- assert.equal($('page-heading').textContent,'工作流');await toggle.click();assert.equal(panel.hidden,false);
- assert.equal(toggle.getAttribute('aria-expanded'),'true');assert.equal(document.activeElement,$('shortcut-commands-heading'));
+ const panel=$('single-command-panel'),toggle=$('toggle-shortcut-commands');panel.open=false;
+ assert.equal($('page-heading').textContent,'工作流');await toggle.click();assert.equal(panel.open,true);
+ assert.equal(document.activeElement,$('shortcut-commands-heading'));
  await findText($('template-list'),'button','预览并运行').click();
  await $('change-apply').click();
  const writes=calls.filter(call=>call.path==='admin/template.run'&&!call.params.dry_run);
@@ -1875,7 +1885,7 @@ def test_legacy_shortcuts_appear_when_restored_and_edit_preserves_run_settings()
     run_node(r"""
 (async()=>{
  const panel=$('single-command-panel'),toggle=$('toggle-shortcut-commands');
- panel.hidden=true;
+ panel.open=false;
  configState.targets=[{name:'sim-ssh',config:{protocol:'ssh',host:'fixture.test'}}];
  load();await flush();await document.emit('rmg:navigate','operations');await flush();
  assert.equal(toggle.hidden,true);
@@ -1893,8 +1903,8 @@ def test_legacy_shortcuts_appear_when_restored_and_edit_preserves_run_settings()
      patch:{kind:'exec',command:'pwd; hostname',description:'',cwd:'/lab',timeout:19}}]
  ]);
  assert.equal($('template-form').hidden,true);assert.equal(document.activeElement,$('shortcut-commands-heading'));
- configState.operation_templates=[];await dashboard.refreshAdmin();await toggle.click();
- assert.equal(panel.hidden,true);assert.equal(toggle.hidden,true);
+ configState.operation_templates=[];await dashboard.refreshAdmin();await $('close-shortcut-commands').click();
+ assert.equal(panel.open,false);assert.equal(toggle.hidden,true);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -2226,8 +2236,10 @@ def test_retained_password_versions_are_folded_and_delete_exact_reference():
 (async()=>{
  confirmValue=true;configState.credentials=[{name:'hash-name',display_name:'实验板',reference:'vault:old:exact',storage:'persistent',available:true,retained:true}];
  customApi=(path)=>{if(path==='admin/credential.delete'){configState.credentials=[];return {deleted:true};}};
- load();await flush();const folded=$('credential-list').children.find(n=>n.tagName==='details');
- assert(folded);assert(!folded.open);assert(textTree(folded).includes('实验板'));assert(!textTree(folded).includes('hash-name'));
+ load();await flush();const folded=$('credential-list').children.find(n=>n.dataset.detailView?.startsWith('保留的旧密码'));
+ assert(folded);assert(!context.window.rmgDetailViews.isOpen(folded));
+ await context.window.rmgDetailViews.trigger(folded).click();assert(context.window.rmgDetailViews.isOpen(folded));
+ assert(textTree(folded).includes('实验板'));assert(!textTree(folded).includes('hash-name'));
  await findText(folded,'button','删除').click();assert.equal(calls.find(c=>c.path==='admin/credential.delete').params.name,'vault:old:exact');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -2439,6 +2451,7 @@ def test_workflow_records_open_in_unified_history_and_restore_page_on_return():
           workflow_conflict:{step_number:1,step_id:'upload'}}];
     return {items,total:50,next_offset:query.get('offset')==='25'?null:25};
   };
+  vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(ACTIVITY_SCRIPT_PATH),'help.js'),'utf8'),context);
   vm.runInNewContext(fs.readFileSync(ACTIVITY_SCRIPT_PATH,'utf8'),context);
   context.window.rmgDeviceActivities({dashboard,node:(tag,text,cls)=>Object.assign(new Element(tag),{textContent:text||'',className:cls||''}),
     button:(label,handler)=>{const control=new Element('button');control.textContent=label;control.addEventListener('click',handler);return control;},

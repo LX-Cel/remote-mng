@@ -29,6 +29,17 @@ def test_monitor_view_escapes_logs_and_keeps_real_sources():
   assert(texts(dialog).includes(dangerous));
   function tags(element){return [element.tagName,...element.children.flatMap(tags)];}
   assert(!tags(dialog).includes('img'),'Log text must never become markup');
+  assert(!tags(dialog).includes('details'),'Monitor settings must not expand within the status dialog');
+  const settingsButton=dialog.children
+    .flatMap(child=>child.children).find(child=>child.textContent==='监测设置');
+  const requestCount=calls.length;
+  await settingsButton.click();
+  assert(context.rmgDetailViews.isOpen(settingsButton.parentNode));
+  const detailDialog=settingsButton.parentNode.children.find(child=>child.tagName==='dialog');
+  const back=detailDialog.children[0].children.find(child=>child.textContent==='返回');
+  await back.click();
+  assert(!context.rmgDetailViews.isOpen(settingsButton.parentNode));
+  assert.equal(calls.length,requestCount,'Reading and closing settings must not request new device observations');
   status.stale=true;
   document.dispatchEvent(new context.CustomEvent('rmg:overview',{detail:overview}));
   assert(texts(dialog).includes('数据已过期'));

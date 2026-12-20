@@ -72,24 +72,31 @@ async function main() {
     await page.locator("#log-description", {hasText: process.env.RMG_SMOKE_COMMAND_ID}).waitFor();
     await fs.writeFile(process.env.RMG_SMOKE_RELEASE_COMMAND, "finish");
     await page.locator('[data-view="devices"]').click();
-    await commands.getByText("执行中命令 0").waitFor();
-    await commands.click();
+    await commands.waitFor({state: "hidden"});
+    await page.locator("#open-device-activities").click();
+    await page.locator('#activity-kinds [data-activity-filter-kind="command"]').click();
+    await page.locator("#activity-more-filters").click();
     await page.locator("#activity-state").selectOption("finished");
+    await page.locator(".detail-view-dialog[open] .detail-view-back").click();
     await command.waitFor();
     await command.getByRole("button", {name: "查看输出"}).click();
     await page.locator("#log-output", {hasText: "received activity marker"}).waitFor();
     assert.equal(takeovers, 0);
     await page.locator('[data-view="devices"]').click();
-    assert.match(await device.locator('[data-activity-kind="job"]').innerText(), /已知后台作业 0/);
+    assert.equal(await device.locator('[data-activity-kind="job"]').isVisible(), false);
     await terminals.click();
     await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "共 2 条操作");
     const activity = page.locator("#activity-list article");
     assert.deepEqual((await activity.evaluateAll(rows => rows.map(row => row.dataset.activityId))).sort(), [...sessions].sort());
+    await page.locator("#activity-more-filters").click();
     await page.locator("#activity-source").fill("agent-debug");
     await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "共 1 条操作");
+    await page.locator(".detail-view-dialog[open] .detail-view-back").click();
     assert.equal(await activity.getAttribute("data-activity-id"), sessions[1]);
-    await activity.locator("summary").click();
-    assert.match(await activity.innerText(), /来源 · agent-debug/);
+    await activity.getByRole("button", {name: "记录编号"}).click();
+    const identity = page.getByRole("dialog", {name: "记录编号", exact: true});
+    await identity.getByText("agent-debug", {exact: true}).waitFor();
+    await identity.getByRole("button", {name: "返回", exact: true}).click();
     await activity.getByRole("button", {name: "查看终端"}).click();
     await page.waitForFunction(id => document.querySelector("#session-source").textContent.includes(id), sessions[1]);
     assert.equal(takeovers, 0);
@@ -97,6 +104,7 @@ async function main() {
     // Open device operations without leaving the selected terminal.
     await page.locator("#session-activities").click();
     await page.locator("#activity-heading").waitFor();
+    assert.ok(await page.locator("#activity-context-dialog[open]").isVisible());
     const binding = JSON.parse(await page.locator("#activity-target").inputValue());
     assert.equal(binding[0], "sessions-loopback");
     assert.ok(binding[1]);
@@ -106,8 +114,10 @@ async function main() {
     assert.equal(takeovers, 0);
 
     // The task page reuses the same catalog, including time filtering over old pages.
+    await page.locator("#close-device-activities").click();
     await page.locator('[data-view="tasks"]').click();
     await page.locator("#task-activities").click();
+    await page.locator("#activity-more-filters").click();
     await page.locator('#activity-period').selectOption("86400");
     await page.locator("#activity-source").fill("earlier-agent");
     await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "没有匹配的操作记录");
@@ -115,6 +125,7 @@ async function main() {
     await page.locator("#activity-state").selectOption("finished");
     await page.locator("#activity-source").fill("earlier-agent");
     await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "共 151 条操作");
+    await page.locator(".detail-view-dialog[open] .detail-view-back").click();
     await page.locator("#activity-next").click();
     await page.waitForFunction(() => document.querySelector("#activity-page").textContent === "2 / 7");
     await page.locator("#activity-query").fill("archived-session-000");

@@ -25,7 +25,9 @@ async function main() {
     const count = page.locator("#session-count");
     await page.locator('[data-view="sessions"]').click();
     await page.waitForFunction(() => document.querySelector("#session-count").textContent === "0 个当前连接");
-    assert.equal(await page.locator("#session-list .empty").innerText(), "暂无当前连接");
+    await page.locator("#session-empty-title").getByText("暂无当前连接", {exact: true}).waitFor();
+    assert.equal(await page.locator("#session-list .empty").isVisible(), false);
+    assert.equal(await page.locator("#session-list-checked").isVisible(), false);
 
     // Capture an old zero from the real manager, then stop delivering list responses.
     let capture;
@@ -49,6 +51,7 @@ async function main() {
     await page.waitForFunction(() => document.querySelector("#session-list-error").textContent.includes("超时"));
     assert.equal(await count.textContent(), "状态待确认");
     assert.match(await page.locator("#session-list-checked").textContent(), /上次确认/);
+    assert.equal(await page.locator("#session-list-checked").isVisible(), true);
     assert.equal(await page.locator("#session-list .empty").count(), 0);
 
     // An independently stalled overview must not prevent a later list poll.
@@ -57,6 +60,7 @@ async function main() {
     await page.locator(`[data-session-id="${id}"]`).waitFor();
     assert.equal(await count.textContent(), "1 个当前连接");
     assert.ok(!(await page.locator("#session-list-error").isVisible()));
+    assert.ok(!(await page.locator("#session-list-checked").isVisible()));
     await original.fulfill({response: zero});
     assert.equal(await count.textContent(), "1 个当前连接");
 

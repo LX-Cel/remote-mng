@@ -1,14 +1,14 @@
 .activity-row input.wb-select { flex: 0 0 auto; width: 18px; height: 18px; margin: 0; accent-color: var(--accent-solid); }
 .wb-dialog { display: none; max-width: 780px; padding: 0; overflow: hidden; color: var(--text); }
 .wb-dialog[open] { display: flex; flex-direction: column; }
-.wb-dialog header, .wb-dialog footer, .wb-outcome { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-.wb-dialog header, .wb-dialog footer { padding: 14px 20px; }
-.wb-dialog header { border-bottom: 1px solid var(--edge); }
+.wb-dialog > header, .wb-dialog footer, .wb-outcome { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.wb-dialog > header, .wb-dialog footer { padding: 14px 20px; }
+.wb-dialog > header { border-bottom: 1px solid var(--edge); }
 .wb-dialog footer:not(:empty) { border-top: 1px solid var(--edge); }
 .wb-dialog footer:empty { display: none; }
 .wb-dialog footer { width: 100%; margin: 0; box-sizing: border-box; }
 .wb-dialog footer button { margin-left: auto; }
-.wb-steps summary { font-size: 12px; color: var(--muted); cursor: pointer; }
+.wb-body .detail-view-trigger { margin-top: 6px; }
 .wb-dialog h2 { margin: 0; font-size: 17px; }
 .wb-dialog h3 { margin: 22px 0 6px; font-size: 14px; }
 .wb-dialog small { color: var(--muted); font-size: 12px; }
@@ -27,7 +27,7 @@
 .wb-steps [data-state="succeeded"] { border-color: var(--good-dot); }
 .wb-steps :is([data-state="failed"],[data-state="unknown"]) { border-color: var(--bad-dot); }
 @media(max-width: 520px) {
-  .wb-dialog header, .wb-dialog footer, .wb-body { padding: 12px; }
+  .wb-dialog > header, .wb-dialog footer, .wb-body { padding: 12px; }
   .wb-roles { grid-template-columns: 1fr; gap: 2px; }
   .wb-roles dd { margin-bottom: 9px; }
 }

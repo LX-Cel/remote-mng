@@ -146,15 +146,25 @@
 .device-workspace-identity h3 { margin: 0 0 4px; font-size: 24px; line-height: 1.22; overflow-wrap: anywhere; }
 .device-workspace-identity p, .device-workspace-status p { margin: 0; }
 .device-workspace-status { display: grid; justify-items: end; gap: 4px; }
-.device-workspace-content { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(194px, 1fr); }
-.device-workspace-content > * { min-width: 0; }
 .device-workspace-sections { padding-inline: 24px; }
 .device-workspace-section { padding-block: 16px; }
-.device-workspace h4 { font-size: 16px; margin: 0 0 8px; }
+.device-workspace .device-details > dialog { margin: auto; }
+.device-management-actions { margin-top: 12px; }
+#device-management { max-width: 460px; }
+.device-details-dialog, .device-maintenance { max-width: 620px; }
+.device-details-dialog > .device-helper-status, .device-details-dialog > .device-environment { margin-top: 16px; }
+.device-details-dialog > .device-environment { border-top: 1px solid var(--edge); padding-top: 16px; }
+.device-last-check { margin-block: 10px 0; }
+.device-workspace-activity, .device-inspection { padding-block: 12px; border-top: 1px solid var(--edge); }
+.device-inspection > h4 { margin-bottom: 4px; }
+.device-inspection > p { margin-block: 4px; }
+.device-inspection .detail-view-trigger { margin-top: 8px; }
+.device-workspace h4, .device-details-dialog h4 { font-size: 16px; margin: 0 0 8px; }
 .device-workspace .helper-actions { margin-block: 12px 8px; }
 .device-workspace .helper-actions > * { min-width: 0; }
-.helper-other-actions > summary { display: flex; align-items: center; min-height: 34px; }
-.helper-other-actions > div { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 6px; }
+.helper-other-actions > .detail-view-trigger { min-height: 34px; }
+#device-auth-advanced > .detail-view-dialog { block-size: min(480px, calc(100dvh - 32px)); }
+.device-advanced-tabs { flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
 .device-workspace .helper-actions .device-utility {
   background: transparent;
   border-color: transparent;
@@ -164,7 +174,7 @@
 
 .device-workspace .helper-actions .device-utility:hover { background: var(--accent-soft, #edf4ff); }
 .device-workspace .helper-identity { font-weight: 500; }
-.device-workspace .device-helper-status {
+.device-details-dialog .device-helper-status {
   margin: 0;
   padding: 16px 0;
   background: var(--panel);
@@ -173,13 +183,11 @@
   border-radius: 0;
 }
 
-.device-workspace .device-helper-status h4 { margin: 0; }
+.device-details-dialog .device-helper-status h4 { margin: 0; }
 .device-workspace .device-row-actions { justify-content: flex-start; }
 .device-workspace .device-row-actions .device-primary:not(.quiet) { color: var(--on-accent); border-color: var(--accent-solid); background: var(--accent-solid); }
 .device-workspace .device-login-result { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .device-workspace .device-login-result button { margin: 0; }
-.device-workspace-aside { padding: 16px; background: var(--nav-surface, #fafbfd); border-inline-start: 1px solid var(--edge); }
-.device-workspace-aside > * + * { margin-top: 12px; }
 .device-workspace-facts > div, .device-system-logins {
   display: flex;
   justify-content: space-between;
@@ -192,7 +200,6 @@
 
 .device-workspace-facts dt, .device-system-logins > :first-child { color: var(--muted); }
 .device-workspace-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
-.device-workspace .device-activity-counts { display: grid; }
 .device-workspace .device-activity-link { width: fit-content; white-space: normal; text-align: start; }
 .device-workspace-facts { margin: 0 0 8px; }
 .device-workspace-tools {
@@ -242,11 +249,6 @@
 .device-import-requirements { padding: 12px 0; border-bottom: 1px solid var(--edge); }
 .device-import-requirements h3 { font-size: 14px; margin: 0; }
 
-@media (max-width: 1140px) {
-  .device-workspace-content { grid-template-columns: minmax(0, 1fr); }
-  .device-workspace-aside { border-inline-start: 0; border-top: 1px solid var(--edge); }
-}
-
 @media (min-width: 931px) and (min-height: 650px) {
   #workspace-stage .device-directory { display: flex; flex-direction: column; }
   #workspace-stage .device-workspace {
@@ -271,7 +273,8 @@
   #device-workspace-back { display: inline-flex; margin: 8px 12px 0; }
   .device-workspace-heading { padding: 12px 16px; }
   .device-workspace-identity h3 { font-size: 20px; }
-  .device-workspace-sections, .device-workspace-aside { padding-inline: 16px; }
+  .device-workspace-sections { padding-inline: 16px; }
+  #device-management button, .device-details-dialog button { min-height: 44px; }
   .device-workspace .device-list { max-height: none; }
   .device-workspace .device-protocol-options button { min-height: 44px; }
   .device-package-dialog button { min-height: 44px; }

@@ -49,6 +49,7 @@
     dialog.append(top, body, bottom);
     document.body.append(dialog);
     active = dialog;
+    window.rmgDashboard.onBackdropClick(dialog, () => dialog.close());
     dialog.addEventListener("close", () => {
       dialog.remove();
       if (active === dialog) {
@@ -180,10 +181,8 @@
         const hashes = ["sha256","script_sha256","target_config_fingerprint","head"].includes(c.field);
         const value = el("dd");
         if (hashes && c.before && c.after) {
-          const detail = el("details");
-          detail.append(el("summary", c.before.slice(0,12) + "… → " + c.after.slice(0,12) + "…"),
-                        el("small", c.before + " → " + c.after));
-          value.append(detail);
+          value.append(el("small", c.before.slice(0,12) + "… → " + c.after.slice(0,12) + "…"),
+            window.rmgDetailViews.create("查看完整差异", el("pre", c.before + "\n→ " + c.after)));
         } else value.textContent = c.changed ? "已变更" : display(c.before, c.field) + " → " + display(c.after, c.field);
         changes.append(el("dt", title + (labels[c.field] || c.field)), value);
       }
@@ -209,11 +208,7 @@
       if (s.next) row.append(el("p", ({"resolve-conflict":"需核对文件差异并选择是否覆盖",
         "approve":"等待人工确认", "select-file":"等待选择文件"})[s.next], "wb-warning"));
       const refs = [s.operation_id, s.job_id, s.test_run_id, s.download_operation_id, s.upload_operation_id].filter(Boolean);
-      if (refs.length) {
-        const ids = el("details");
-        ids.append(el("summary", "原记录编号"), el("small", refs.join(" · ")));
-        row.append(ids);
-      }
+      if (refs.length) row.append(window.rmgDetailViews.create("原记录编号", el("pre", refs.join("\n"))));
       steps.append(row);
     }
     body.append(steps);

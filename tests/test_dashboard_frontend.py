@@ -17,12 +17,13 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 class Element {
-  constructor(tag) { this.tagName = tag; this.children = []; this.textContent = ''; this.handlers = {}; this.hidden = false; }
+  constructor(tag) { this.tagName = tag; this.children = []; this.textContent = ''; this.handlers = {}; this.hidden = false; this.dataset = {}; this.isConnected = true; }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
   addEventListener(name, action) { this.handlers[name] = action; }
   setAttribute(name, value) { this[name] = value; }
   removeAttribute(name) { delete this[name]; }
+  contains(node) { return this === node || this.children.some(child => child.contains(node)); }
   scrollIntoView() {}
   focus() { document.activeElement = this; }
   showModal() { this.open = true; if (this === document.getElementById('action-dialog') && context.confirm !== null) queueMicrotask(() => document.getElementById(context.confirm() ? 'action-confirm' : 'action-cancel').handlers.click()); }
@@ -55,6 +56,8 @@ async function flush() { for (let i = 0; i < 6; i++) await new Promise(setImmedi
 function run(path) {
   const paths = require('node:path');
   if (paths.basename(path) === 'app.js') {
+    context.window ??= {};
+    vm.runInNewContext(fs.readFileSync(paths.join(paths.dirname(path),'help.js'),'utf8'),context);
     vm.runInNewContext(fs.readFileSync(paths.join(paths.dirname(path),'log-page.js'),'utf8'),context);
   }
   vm.runInNewContext(fs.readFileSync(path, 'utf8'), context);
@@ -311,10 +314,10 @@ let revision=1, focused=null, failSecond=false;
 Element.prototype.getAttribute=function(name){return this[name]??null;};
 Element.prototype.querySelectorAll=function(selector){
   const nodes=[];const visit=node=>{for(const child of node.children){nodes.push(child);visit(child);}};visit(this);
-  return nodes.filter(node=>selector==='details[data-disclosure]'?node.tagName==='details'&&node['data-disclosure']:node.tagName===selector);
+  return nodes.filter(node=>selector==='[data-disclosure]'?node['data-disclosure']:node.tagName===selector);
 };
 Element.prototype.querySelector=function(selector){return this.querySelectorAll(selector)[0]||null;};
-Element.prototype.focus=function(){focused=this;};
+Element.prototype.focus=function(){focused=this;document.activeElement=this;};
 const tasks=[{id:'one',title:'第一条任务',state:'running'},{id:'two',title:'第二条任务',state:'running'}];
 function response(path){
   if(path.includes('/tasks?'))return {items:tasks,total:tasks.length,offset:0,limit:50,next_offset:null};
@@ -326,20 +329,25 @@ function response(path){
 (async()=>{
   run(SCRIPT_PATH);enterPage('tasks');await flush();const $=id=>document.getElementById(id);const detail=$('task-detail');
   await $('tasks').children[0].handlers.click();await flush();
-  const find=key=>detail.querySelectorAll('details[data-disclosure]').find(node=>node['data-disclosure']===key);
-  find('metadata').open=true;find('step:step-a:result').open=true;detail.scrollTop=120;
-  document.activeElement={tagName:'SUMMARY',parentElement:find('metadata')};
+  const find=key=>detail.querySelectorAll('[data-disclosure]').find(node=>node['data-disclosure']===key);
+  const views=context.window.rmgDetailViews, result=find('step:step-a:result');
+  const trigger=views.trigger(result);
+  trigger.focus();trigger.handlers.click();detail.scrollTop=120;
   revision=2;await $('refresh-overview').handlers.click();await flush();
-  assert.equal(find('metadata').open,true);assert.equal(find('step:step-a:result').open,true);
-  assert.equal(find('step:step-a:parameters').open,false);assert.equal(detail.scrollTop,120);
-  assert.equal(focused,find('metadata').querySelector('summary'));
+  assert.equal(find('step:step-a:result'),result);
+  assert.equal(views.isOpen(result),true);
+  assert.equal(views.isOpen(find('step:step-a:parameters')),false);assert.equal(detail.scrollTop,120);
+  views.setOpen(result,false);
+  await $('refresh-overview').handlers.click();await flush();
+  assert.equal(views.isOpen(find('step:step-a:result')),false);
+  assert.equal(focused,views.trigger(find('step:step-a:result')));
   failSecond=true;await $('tasks').children[1].handlers.click();await flush();
   assert.equal($('task-title').textContent,'无法读取任务');
   assert.equal($('task-subtitle').textContent,'two');
   assert(!textTree(detail).includes('第一条任务'));
-  assert.equal(detail.querySelectorAll('details[data-disclosure]').length,0);
+  assert.equal(detail.querySelectorAll('[data-disclosure]').length,0);
   failSecond=false;await $('refresh-workspace').handlers.click();await flush();
-  assert(detail.querySelectorAll('details[data-disclosure]').every(node=>!node.open));
+  assert(detail.querySelectorAll('[data-disclosure]').every(node=>!views.isOpen(node)));
   assert.equal(detail.scrollTop,0);assert.equal($('task-title').textContent,'第二条任务');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
@@ -650,7 +658,10 @@ function response(path) {
 function findButton(node, text) { return node.tagName === 'button' && node.textContent === text ? node : node.children.map(child => findButton(child, text)).find(Boolean); }
 (async () => {
   run(SCRIPT_PATH);enterPage('settings'); await flush();
-  assert.equal(document.getElementById('update-history').open, true);
+  const history=document.getElementById('update-history'), views=context.window.rmgDetailViews;
+  assert.equal(views.isOpen(history), false);
+  await findButton(document.getElementById('update-plan'), '查看恢复记录').handlers.click();
+  assert.equal(views.isOpen(history), true);
   const button = findButton(document.getElementById('update-history-list'), '恢复此更新');
   assert(button);
   const count = requests.length;
@@ -732,9 +743,9 @@ function response(path){return path.endsWith('/overview?scope=workspace')?{serve
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
 
-def test_workspace_snapshot_skips_activity_and_task_identifiers_remain_folded():
+def test_workspace_snapshot_skips_activity_and_task_identifiers_have_separate_view():
     run_node(r"""
-function visibleText(node){return node.tagName==='details'&&!node.open?'':node.textContent+node.children.map(visibleText).join('');}
+function visibleText(node){return node.tagName==='dialog'&&!node.open?'':node.textContent+node.children.map(visibleText).join('');}
 context.window={};const listeners={};document.addEventListener=(name,callback)=>{listeners[name]=callback;};
 let snapshot;
 context.CustomEvent=class{constructor(type,{detail}={}){this.type=type;this.detail=detail;}};

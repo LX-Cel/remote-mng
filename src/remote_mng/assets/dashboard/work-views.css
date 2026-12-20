@@ -148,7 +148,6 @@
 #single-command-panel .target-card .actions select { flex: 1 1 112px; margin: 0; max-width: 100%; }
 #single-command-panel .template-manage { margin-top: 8px; }
 #single-command-panel .template-manage button { margin-top: 8px; }
-#single-command-panel .editor-form details > .form-grid { margin-top: 8px; }
 #single-command-panel .editor-form { padding-top: 16px; border-top: 1px solid var(--edge); }
 #single-command-panel .editor-form > .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 [data-page="operations"] .wf-heading { flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; }

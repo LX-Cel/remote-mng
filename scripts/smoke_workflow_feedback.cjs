@@ -145,7 +145,7 @@ async function main() {
   stage = "重开原记录，覆盖一次，丢回执后查回原运行";
   await openFlow(deploy.id);
   await tab("运行记录").click();
-  const waitingHistory=panel.locator("article").filter({hasText:original.id});
+  const waitingHistory=panel.locator('[data-wf-history-record="'+original.id+'"]');
   await waitingHistory.getByText(/等待选择是否覆盖.*receiver.*\/drop\/ctp.tgz/).waitFor();
   await waitingHistory.getByRole("button",{name:"处理同名文件"}).click();
   await conflict.waitFor();
@@ -210,7 +210,7 @@ async function main() {
   await panel.locator('[data-wf-inspect="send"]').click();
   await page.getByText("已核对原请求，工作流的最终结果仍待核实。",{exact:true}).waitFor();
   await button("查看上传记录").click();
-  await panel.locator('[data-wf-diagnostic="send"]').getByText("传输编号与校验记录",{exact:true}).waitFor();
+  await panel.locator('[data-wf-diagnostic="send"]').getByRole("button",{name:"传输编号与校验记录",exact:true}).waitFor();
   const found = await call("request-get", {id:deploy.id, request_id:uncertain.request_id});
   assert.equal(found.id, uncertain.id);
   assert(/^build-/.test(await fs.readFile(received,"utf8")));
@@ -277,8 +277,12 @@ async function main() {
   await diagnostic.waitFor();
   const visible = await diagnostic.innerText();
   for (const value of ["sdk.ready missing", "node compile.cjs", "23", project]) assert(visible.includes(value), visible);
-  await panel.locator('[data-wf-log="compile"]').click();
+  const toggleLog=panel.locator('[data-wf-log="compile"]');
+  await toggleLog.scrollIntoViewIfNeeded();
+  const beforeLog = await panel.locator(".wf-run").boundingBox();
+  await toggleLog.click();
   await sameWorkArea(build.id);
+  assert.deepEqual(await panel.locator(".wf-run").boundingBox(),beforeLog);
   const streams = panel.getByRole("group", {name:"日志来源", exact:true});
   stage = "运行步骤只显示一组序号，日志选项在桌面和窄屏都保持横排";
   const desktopSize = page.viewportSize();
@@ -300,7 +304,7 @@ async function main() {
       JSON.stringify(choices));
   }
   await page.setViewportSize(desktopSize);
-  stage = "原日志分页、搜索和收起";
+  stage = "原日志分页、搜索和返回";
   await streams.getByRole("radio", {name:"错误输出", exact:true}).check();
   await panel.locator("[data-wf-log-first]").click();
   await panel.locator("[data-wf-log-output]").filter({hasText:"sdk.ready missing"}).waitFor();
@@ -309,7 +313,15 @@ async function main() {
   const query = panel.locator("[data-wf-log-query]");
   await query.fill("包校验 retained-diagnostic-in-middle"); await query.press("Enter");
   await panel.locator("[data-wf-log-output] mark").filter({hasText:"包校验 retained-diagnostic-in-middle"}).waitFor();
-  await button("关闭原日志").click();
+  const logDialog=panel.getByRole("dialog",{name:"原日志",exact:true});
+  assert.equal(await toggleLog.getAttribute("aria-haspopup"),"dialog");
+  await page.keyboard.press("Escape");
+  await streams.waitFor({state:"hidden"});
+  assert(await toggleLog.evaluate(control=>control===document.activeElement));
+  await toggleLog.click();
+  await streams.waitFor();
+  await logDialog.getByRole("button",{name:"返回",exact:true}).click();
+  assert(await toggleLog.evaluate(control=>control===document.activeElement));
   await diagnostic.waitFor();
   await sameWorkArea(build.id);
 
@@ -332,6 +344,7 @@ async function main() {
   await button("确认并运行").waitFor();
   assert.equal((await call("get",{id:typo.id})).definition.steps[0].cwd,"misspelled-dir");
   assert.equal((await call("runs",{id:typo.id})).total,0);
+  await button("取消运行").click();
 
   stage = "从已完成的工作流打开原终端，保留原始屏幕并铺满查看区域";
   await page.setViewportSize({width:1728, height:1040});
@@ -430,7 +443,7 @@ async function main() {
     (await window.rmgDashboard.api("sessions/" + encodeURIComponent(id))).state === "disconnected", originalSession, {polling:200});
   await openFlow(foreground.id);
   await tab("运行记录").click();
-  await panel.locator("article").filter({hasText:completed.id}).getByRole("button", {name:"查看", exact:true}).click();
+  await panel.locator('[data-wf-history-record="'+completed.id+'"]').getByRole("button", {name:"查看", exact:true}).click();
   await openStepSession("screen", originalSession);
   await page.locator('[data-session-scope="disconnected"][aria-pressed="true"]').waitFor();
   await terminal.getByText("WORKFLOW SCREEN 80x24", {exact:false}).waitFor();
@@ -474,6 +487,6 @@ async function main() {
 
 main().catch(async error => {
   if (captureFailure) await captureFailure();
-  console.error(stage + ": " + String(error.message).replace(/token=[^&\s"']+/g,"token=<redacted>"));
+  console.error(stage + ": " + String(error.stack||error.message).replace(/token=[^&\s"']+/g,"token=<redacted>"));
   process.exitCode = 1;
 }).finally(async () => { if (browser) await browser.close(); });

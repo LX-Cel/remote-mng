@@ -6,6 +6,7 @@
   const dashboard = window.rmgDashboard;
   if (!dashboard || !$('test-run-form')) return;
   const confirmAction = dashboard.confirm;
+  const detailViews = window.rmgDetailViews;
   const clone = (value) => JSON.parse(JSON.stringify(value));
   const text = (tag, value, css) => {
     const item = document.createElement(tag);
@@ -108,6 +109,7 @@
     for (const [label, value] of values) container.append(text('dt', label), text('dd', value ?? '—'));
   }
   function showResult(container, result, heading) {
+    if (container.querySelector?.('dialog[open]')) return;
     container.replaceChildren(text('h3', heading));
     if (typeof result === 'string') { container.append(text('pre', result)); return; }
     if (result.verdict) container.append(badge(result.verdict, verdicts[result.verdict] || result.verdict));
@@ -120,11 +122,16 @@
       const translated = {'Execution and evidence are managed by the local daemon.': '可以关闭 Agent 或网页；本地管理器和设备连接需保持运行。', 'Query this same run ID; do not replay the test. Verify device state before releasing resources.': '请查询原测试，不要重跑。确认设备状态后再解除占用。'};
       container.append(text('p', translated[value] || value, 'advice'));
     }
-    const details = text('details'); details.append(text('summary', '查看完整检查结果'), text('pre', JSON.stringify(result, null, 2))); container.append(details);
+    container.append(detailViews.create('查看完整检查结果', text('pre', JSON.stringify(result, null, 2))));
   }
   function showTab(name, refreshPage = true) {
     const changed = currentTab !== name;
     if (changed) configPreviewScope += 1;
+    if (changed) {
+      closeResolve();
+      closeCleanup();
+      detailViews.closeWithin(document.querySelector('[data-page="testing"]'));
+    }
     currentTab = name;
     for (const page of document.querySelectorAll('[data-test-page]')) page.hidden = page.dataset.testPage !== name;
     if (changed) window.rmgMotion?.reveal(document.querySelector(`[data-test-page="${name}"] .panel-heading`), 'content');
@@ -139,7 +146,9 @@
     $('test-preview-dismiss').hidden = true;
     $('test-view-accepted').hidden = true;
     $('test-preflight').hidden = !$('test-run-target').value || !$('test-run-name').value;
-    $('test-run-preview').replaceChildren();
+    const preview = $('test-run-preview');
+    detailViews.closeWithin(preview);
+    preview.replaceChildren();
     message('', false, 'test-draft-message');
   }
   function lockRun(locked) {
@@ -281,12 +290,11 @@
     for (const control of displayedRun?.busyControls || []) {
       control.disabled = false; control.removeAttribute('aria-busy');
     }
-    resolvingRun = null;
-    $('test-resolve-form').hidden = true;
+    closeResolve();
     $('test-resolve-note').value = '';
     $('test-resolve-confirm').checked = false;
-    pendingCleanup = null;
-    $('test-cleanup-preview').hidden = true;
+    closeCleanup();
+    detailViews.closeWithin($('test-run-detail'));
   }
   function hideDetail() {
     resetRunControls();
@@ -347,12 +355,12 @@
     $('test-events').textContent = JSON.stringify(record, null, 2);
     const evidenceSignature = JSON.stringify([record.id, record.archive_cleaned, values]);
     if (evidenceSignature === displayedRun.evidenceSignature) return;
-    displayedRun.evidenceSignature = evidenceSignature;
     const evidence = $('test-evidence');
-    const opened = new Set(), disclosures = evidence.querySelectorAll?.('details') || [];
+    if (evidence.querySelector?.('dialog[open]')) return;
+    displayedRun.evidenceSignature = evidenceSignature;
+    const disclosures = evidence.querySelectorAll?.('[data-detail-view]') || [];
     let focused = null;
     for (const detail of disclosures) {
-      if (detail.open) opened.add(detail.dataset.key);
       if (detail.contains(document.activeElement)) focused = detail.dataset.key;
     }
     evidence.replaceChildren();
@@ -361,10 +369,10 @@
       const card = text('div', null, 'testing-evidence-card');
       card.append(text('strong', ({started: '确认测试开始', pass: '最终通过证据', fail: '最终失败证据', cancelled: '取消确认'}[value.event] || '结果证据')));
       const excerpt = text('pre', record.archive_cleaned ? '原始归档已清理；下方仍保留证据位置与摘要。' : '正在读取对应的日志片段…'); card.append(excerpt);
-      const details = text('details'); details.dataset ||= {}; details.dataset.key = JSON.stringify(value);
-      details.open = opened.has(details.dataset.key);
-      details.append(text('summary', '证据位置与校验摘要'), text('pre', JSON.stringify(value, null, 2))); card.append(details); evidence.append(card);
-      if (focused === details.dataset.key) details.querySelector('summary').focus({preventScroll: true});
+      const details = detailViews.create('查看证据位置与校验摘要', text('pre', JSON.stringify(value, null, 2)));
+      details.dataset.key = JSON.stringify(value);
+      card.append(details); evidence.append(card);
+      if (focused === details.dataset.key) detailViews.trigger(details).focus({preventScroll: true});
       if (!record.archive_cleaned && value.stream === 'normalized' && Number.isInteger(value.start) && value.end > value.start) {
         const key = record.id + ':' + value.start + ':' + value.end + ':' + value.sha256;
         if (evidenceCache.has(key)) excerpt.textContent = evidenceCache.get(key);
@@ -605,7 +613,11 @@
   document.addEventListener('rmg:navigate', (event) => { if (event.detail === 'testing') refresh(); });
   document.addEventListener('rmg:view-changed', (event) => {
     if ((event.detail?.view || event.detail) === 'testing') openTestContext(event.detail?.testing);
-    else { pendingTestTarget = null; configPreviewScope += 1; }
+    else {
+      pendingTestTarget = null; configPreviewScope += 1;
+      closeResolve(); closeCleanup();
+      detailViews.closeWithin(document.querySelector('[data-page="testing"]'));
+    }
   });
   document.addEventListener('rmg:select-test', async (event) => {
     if (!event.detail?.id || !dashboard.hasToken()) return;
@@ -703,9 +715,16 @@
   $('test-resolve').addEventListener('click', () => {
     if (!isDisplayed(displayedRun) || displayedRun.record.state !== 'needs_attention') return;
     resolvingRun = displayedRun;
-    $('test-resolve-form').hidden = false; $('test-resolve-confirm').checked = false; $('test-resolve-note').value = '';
+    $('test-resolve-confirm').checked = false; $('test-resolve-note').value = '';
+    $('test-resolve-dialog').showModal();
+    $('test-resolve-note').focus();
   });
-  $('test-resolve-dismiss').addEventListener('click', () => { resolvingRun = null; $('test-resolve-form').hidden = true; });
+  function closeResolve() {
+    resolvingRun = null;
+    if ($('test-resolve-dialog').open) $('test-resolve-dialog').close();
+  }
+  $('test-resolve-dismiss').addEventListener('click', closeResolve);
+  $('test-resolve-dialog').addEventListener('close', () => { if (!$('test-resolve-dialog').open) resolvingRun = null; });
   $('test-resolve-form').addEventListener('submit', event => {
     event.preventDefault();
     const view = resolvingRun;
@@ -713,7 +732,7 @@
     return runAction(event.submitter, async () => {
       await api(view.path + '/resolve', 'POST', {note: $('test-resolve-note').value.trim(), confirm: true, expected_state: view.record.state});
       if (!isDisplayed(view)) return;
-      resolvingRun = null; $('test-resolve-form').hidden = true;
+      closeResolve();
       message('已解除占用。队列暂停时，请通过「管理测试队列」恢复。', false, 'test-run-message');
       await refresh();
     });
@@ -736,20 +755,26 @@
     if (isDisplayed(view)) download(view.record.id + '-evidence.zip', blob, 'application/zip');
   }));
   $('test-cleanup').addEventListener('click', () => runAction($('test-cleanup'), async view => {
+    const archive = $('test-cleanup').closest?.('[data-detail-view]');
     const value = await api(view.path + '/cleanup', 'POST', {dry_run: true, expected_state: view.record.state});
-    if (!isDisplayed(view) || view.record.archive_cleaned) return;
+    if (!isDisplayed(view) || view.record.archive_cleaned || (archive && !detailViews.isOpen(archive))) return;
     pendingCleanup = {view, plan: value.expected_plan || value.plan};
     $('test-cleanup-summary').textContent = `将清理本任务的 ${value.files?.length || 0} 个归档文件，共 ${value.bytes || 0} 字节。`;
-    $('test-cleanup-preview').hidden = false;
+    $('test-cleanup-preview').showModal();
     $('test-cleanup-dismiss').focus({preventScroll: true});
     window.rmgMotion?.reveal($('test-cleanup-preview'), 'content');
   }));
-  $('test-cleanup-dismiss').addEventListener('click', () => { pendingCleanup = null; $('test-cleanup-preview').hidden = true; $('test-cleanup').focus({preventScroll: true}); });
+  function closeCleanup() {
+    pendingCleanup = null;
+    if ($('test-cleanup-preview').open) $('test-cleanup-preview').close();
+  }
+  $('test-cleanup-dismiss').addEventListener('click', closeCleanup);
+  $('test-cleanup-preview').addEventListener('close', () => { if (!$('test-cleanup-preview').open) pendingCleanup = null; });
   $('test-cleanup-apply').addEventListener('click', () => runAction($('test-cleanup-apply'), async view => {
     if (pendingCleanup?.view !== view || view.record.archive_cleaned) return;
     await api(view.path + '/cleanup', 'POST', {dry_run: false, expected_plan: pendingCleanup.plan, expected_state: view.record.state});
     if (!isDisplayed(view)) return;
-    pendingCleanup = null; $('test-cleanup-preview').hidden = true;
+    closeCleanup();
     message('本机归档已清理，测试结论和审计记录已保留。', false, 'test-run-message');
     await refresh();
   }));

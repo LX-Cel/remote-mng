@@ -40,13 +40,26 @@ async function testRunSelection(page) {
   assert.equal(resolved.get("pane"), "tests");
   assert.deepEqual(writes, []);
   await page.locator('[data-run-id="run-a"]').click();
+  const detail = page.locator("#test-run-detail");
+  const eventsButton = detail.getByRole("button", {name:"查看状态变化与完整记录",exact:true});
+  await eventsButton.scrollIntoViewIfNeeded();
+  const size = await detail.boundingBox();
+  await eventsButton.click();
+  const eventsDialog = page.getByRole("dialog", {name:"状态变化与完整记录",exact:true});
+  await eventsDialog.locator("#test-events").waitFor();
+  assert.deepEqual(await detail.boundingBox(),size);
+  await eventsDialog.getByRole("button", {name:"返回",exact:true}).click();
+  await eventsDialog.waitFor({state:"hidden"});
+  assert(await eventsButton.evaluate(control=>control===document.activeElement));
+  assert.deepEqual(writes, []);
   await page.locator("#test-resolve").click();
   await page.locator("#test-resolve-note").fill("Reviewed A");
   await page.locator("#test-resolve-confirm").check();
   const requested = page.waitForRequest(request => new URL(request.url()).pathname.endsWith("/runs/run-b"));
-  await page.locator('[data-run-id="run-b"]').click();
+  await page.locator('[data-run-id="run-b"]').dispatchEvent("click");
   try {
     await requested;
+    await page.locator("#test-resolve-dialog").waitFor({state:"hidden"});
     await page.locator("#test-run-detail").waitFor({state: "hidden"});
     await page.locator("#test-resolve-form").dispatchEvent("submit");
     assert.equal(await page.locator("#test-resolve-confirm").isChecked(), false);
@@ -186,6 +199,17 @@ async function navigate(page, view) {
 
 async function testSettingsConflict(page) {
   await navigate(page, "settings");
+  const defaults = page.locator("#settings-defaults");
+  const toggleDefaults = defaults.locator(".detail-view-trigger");
+  assert.ok(!await page.locator("#settings-log-limit").isVisible());
+  const cleanup = page.locator("#local-log-cleanup");
+  assert.ok(!await page.locator("#local-log-days").isVisible());
+  await cleanup.locator(".detail-view-trigger").click();
+  await page.locator("#local-log-preview").click();
+  await page.locator("#local-log-result", {hasText: "没有符合条件的日志"}).waitFor();
+  await cleanup.locator(".detail-view-back").click();
+  await page.locator("#local-log-days").waitFor({state: "hidden"});
+  await toggleDefaults.click();
   const agentPatch = timeout => page.evaluate(async value => {
     const admin = await window.rmgDashboard.api("admin");
     await window.rmgDashboard.api("admin/settings.patch", "POST", {
@@ -193,6 +217,10 @@ async function testSettingsConflict(page) {
     });
   }, timeout);
   await page.locator("#settings-log-limit").fill("12");
+  await defaults.locator(".detail-view-back").click();
+  await page.locator("#settings-draft-state", {hasText: "有未保存的修改"}).waitFor();
+  await toggleDefaults.click();
+  assert.equal(await page.locator("#settings-log-limit").inputValue(), "12");
   await agentPatch(41);
   const save = page.locator('#settings-form button[type="submit"]');
   const write = page.waitForRequest(req => new URL(req.url()).pathname.endsWith("/settings.patch") && !req.postDataJSON().dry_run);
@@ -225,6 +253,7 @@ async function testSettingsConflict(page) {
   await agentPatch(48);
   await page.locator("#settings-revert").click();
   await page.locator("#settings-error").filter({hasText: "已在别处更新"}).waitFor();
+  await defaults.locator(".detail-view-back").click();
   assert.equal((await current()).default_timeout, 48);
 }
 
@@ -275,7 +304,7 @@ async function testActivityNavigation(page) {
     const search = page.locator("#activity-query:focus");
     await search.waitFor();
     await search.fill("history-run");
-    await page.locator("#activity-kind").selectOption("test");
+    await page.locator('#activity-kinds [data-activity-filter-kind="test"]').click();
     const row = page.locator("#activity-list [data-activity-kind=test]").nth(9);
     const open = row.getByRole("button", {name: "查看运行"});
     await open.scrollIntoViewIfNeeded();
@@ -327,14 +356,17 @@ async function testHistoryAndFocus(page) {
     }
     await navigate(page, "devices");
     await page.locator("#open-device-activities").click();
+    await page.locator("#activity-more-filters").click();
     await page.locator("#activity-target").selectOption("");
-    await page.locator("#activity-kind").selectOption("transfer");
+    await page.locator(".detail-view-dialog[open] .detail-view-back").click();
+    await page.locator('#activity-kinds [data-activity-filter-kind="transfer"]').click();
     await page.locator("#activity-next:enabled").waitFor();
     const record = page.locator('#activity-list [data-activity-id="history-file-000"]');
     assert.equal(await record.count(), 0);
     await page.locator("#activity-query").fill("history-file-000");
-    const details = record.locator("details");
-    await details.locator("summary").click();
+    const identifier = record.getByRole("button", {name: "记录编号", exact: true});
+    await identifier.click();
+    const details = page.getByRole("dialog", {name: "记录编号", exact: true});
     for (let i = 0; i < 3; i++) {
       const previous = await record.locator("strong").textContent();
       await page.locator("#activity-refresh").evaluate(button => button.click());
@@ -342,8 +374,10 @@ async function testHistoryAndFocus(page) {
         const title = document.querySelector('[data-activity-id="history-file-000"] strong');
         return title && title.textContent !== old;
       }, previous);
-      assert.ok(await details.evaluate(d => d.open && d.querySelector("summary") === document.activeElement));
+      assert.ok(await details.evaluate(d => d.open && d.querySelector("h2") === document.activeElement));
     }
+    await details.getByRole("button", {name: "返回", exact: true}).click();
+    await identifier.and(page.locator(":focus")).waitFor();
     const openRecord = record.getByRole("button", {name: "查看传输详情"});
     await openRecord.click();
     await page.locator('#files-dialog[open] #files-active-receipt[data-transfer-id="history-file-000"]').waitFor();
@@ -351,6 +385,7 @@ async function testHistoryAndFocus(page) {
     await page.keyboard.press("Escape");
     await page.locator("#files-dialog").waitFor({state: "hidden"});
     await openRecord.and(page.locator(":focus")).waitFor();
+    await page.locator("#close-device-activities").click();
     await navigate(page, "testing");
     const testBack = page.locator('[data-work-back="test-workspace"]');
     if (await testBack.isVisible()) await testBack.click();
@@ -361,16 +396,19 @@ async function testHistoryAndFocus(page) {
     await page.locator('[data-run-id="history-run-000"]').click();
     await page.locator("#test-detail-subtitle", {hasText: "history-run-000"}).waitFor();
     assert.equal(await page.locator("#test-launch").isVisible(), false);
-    const evidence = page.locator("#test-evidence details").first();
-    if (!await evidence.evaluate(d => d.open)) await evidence.locator("summary").click();
-    await evidence.locator("summary").focus();
+    const evidence = page.locator("#test-evidence").getByRole("button", {name: "查看证据位置与校验摘要", exact: true}).first();
+    await evidence.click();
+    const evidenceView = page.getByRole("dialog", {name: "查看证据位置与校验摘要", exact: true});
+    await evidenceView.waitFor();
     for (let i = 0; i < 3; i++) {
       const report = page.waitForResponse(res => new URL(res.url()).pathname.endsWith("/history-run-000/report"));
       await page.locator("#refresh-workspace").evaluate(b => b.click());
       await report;
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      assert.ok(await evidence.evaluate(d => d.open && d.querySelector("summary") === document.activeElement));
+      assert.ok(await evidenceView.evaluate(d => d.open && d.querySelector("h2") === document.activeElement));
     }
+    await evidenceView.getByRole("button", {name: "返回", exact: true}).click();
+    await evidence.and(page.locator(":focus")).waitFor();
     if (width === 390) {
       assert.equal(await tests.isVisible(), false);
       await testBack.click();
@@ -387,16 +425,21 @@ async function testHistoryAndFocus(page) {
 
 async function testDocumentAnchor(page) {
   await navigate(page, "settings");
+  const defaults = page.locator("#settings-defaults");
+  if (!await defaults.locator("dialog[open]").count()) await defaults.locator(".detail-view-trigger").click();
   const timeout = page.locator("#settings-timeout");
   const original = await timeout.inputValue();
   const draft = original === "29" ? "30" : "29";
   await timeout.fill(draft);
+  await defaults.locator(".detail-view-back").click();
   await page.locator("#logout").click();
   await page.locator("#action-dialog[open]").getByRole("button", {name: "继续编辑"}).click();
   assert.equal(await timeout.inputValue(), draft);
   assert.ok(await page.evaluate(() => window.rmgDashboard.hasToken()));
+  await defaults.locator(".detail-view-trigger").click();
   await page.locator("#settings-revert").click();
   assert.equal(await timeout.inputValue(), original);
+  await defaults.locator(".detail-view-back").click();
   await page.locator(".skip-link").focus();
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => location.hash === "#main-content");

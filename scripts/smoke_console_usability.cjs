@@ -111,6 +111,7 @@ async function assertDevicePackages(ssh, telnet, suffix) {
       .map(item => ({name: item.name, generation: item.target_generation})),
   });
   await page.locator("#refresh-workspace").click();
+  await page.locator("#open-device-management").click();
   await page.locator("#export-devices").click();
   const exporting = page.locator("#device-export-dialog");
   await exporting.getByRole("button", {name: "选择整组 " + groupName, exact: true}).click();
@@ -150,6 +151,7 @@ async function assertDevicePackages(ssh, telnet, suffix) {
   await importing.getByRole("button", {name: "确认导入", exact: true}).click();
   await importing.getByText("已导入 1 台", {exact: false}).waitFor();
   await importing.getByRole("button", {name: "完成", exact: true}).click();
+  await page.locator("#close-device-management").click();
   const after = await api("admin");
   const copy = after.targets.find(item => item.name === renamed);
   check(copy?.config.host === "imported.fixture.invalid" && copy.target_generation !== original.target_generation, "The import did not create an independent device");
@@ -160,6 +162,7 @@ async function assertDevicePackages(ssh, telnet, suffix) {
   await details.getByRole("button", {name: "核对 SSH 指纹", exact: true}).waitFor();
   await page.locator("#device-workspace-back").click();
   await page.setViewportSize(desktop);
+  await page.locator("#open-device-management").click();
   await page.locator("#import-devices").click();
   await page.locator("#device-import-file").setInputFiles(fixture);
   await importing.getByRole("textbox", {name: "改名导入 " + ssh}).fill(renamed);
@@ -168,6 +171,7 @@ async function assertDevicePackages(ssh, telnet, suffix) {
   check(await importing.getByRole("button", {name: "确认导入", exact: true}).isDisabled(), "Repeated import would create another device");
   await page.keyboard.press("Escape");
   await importing.waitFor({state: "hidden"});
+  await page.locator("#close-device-management").click();
 }
 
 function templateCard(name) {
@@ -244,9 +248,9 @@ async function assertAgentIntegrations(ui, expectedHome) {
     link.searchParams.set("section", "agent-integrations");
     await page.goto(link.href);
     const panel = page.locator("#agent-integrations");
-    await panel.getByText("WSL", {exact: true}).waitFor();
+    await panel.locator("#agent-integrations-other > .detail-view-trigger").waitFor();
     check(await panel.locator("#agent-integrations-title").evaluate(el => document.activeElement === el), "Agent deep link did not focus the panel heading");
-    check(await panel.locator("#agent-integrations-home").textContent() === expectedHome, "Agent settings did not identify the selected manager");
+    check(!await panel.locator("#agent-integrations-home").isVisible(), "Technical paths should remain closed by default");
     const customOpen = panel.getByRole("button", {name: "自定义 Skill 安装目录", exact: true});
     check(await customOpen.isEnabled(), "A custom Skill directory cannot be added without detected clients");
     reportKnown = true;
@@ -323,9 +327,11 @@ async function assertAgentIntegrations(ui, expectedHome) {
     check(modalFits, "The custom Skill path preview overflows the mobile dialog");
     await customDialog.press("Escape");
     await customInput.waitFor();
-    await panel.locator("#agent-custom-cancel").click();
+    await panel.locator("#agent-custom-view .detail-view-back").click();
     check(await customOpen.evaluate(el => document.activeElement === el), "Closing custom installation did not return focus");
-    await panel.locator("#agent-integrations-other summary").click();
+    await panel.locator("#agent-integrations-other > .detail-view-trigger").click();
+    check(await panel.getByText("WSL", {exact: true}).isVisible(), "Connection information should be available on demand");
+    check(await panel.locator("#agent-integrations-home").textContent() === expectedHome, "Agent settings did not identify the selected manager");
     await panel.locator("#agent-copy-guide").click();
     const text = panel.locator("#agent-copy-text");
     await text.waitFor();
@@ -335,6 +341,7 @@ async function assertAgentIntegrations(ui, expectedHome) {
     await panel.locator("#agent-copy-compact").click();
     assert.equal(await text.inputValue(), compactMcp);
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "Agent settings overflow the mobile viewport");
+    await panel.locator("#agent-integrations-other .detail-view-back").click();
     await page.setViewportSize(viewport);
     await navigate("sessions");
   } finally {
@@ -695,13 +702,14 @@ async function main() {
   check(!directSent.password && !directSent.config.username && !directSent.config.password_ref && directSent.config.login_steps.length===0,'Direct Telnet submitted unwanted login fields');
   await (await deviceDetails(simulatorTarget)).getByRole('button', {name: '编辑连接',exact:true}).click();
   check(await page.locator('#telnet-login-mode').inputValue()==='none','Saved direct Telnet did not reopen in direct mode');
-  await page.locator('#device-auth-advanced > summary').click();
-  await page.getByText('独立 SSH 传包通道',{exact:true}).click();
+  await page.locator('#device-auth-advanced > .detail-view-trigger').click();
+  await page.locator('#device-transfer-options-tab').click();
   await page.locator('#device-transfer-mode').selectOption('custom');
   await page.locator('#device-transfer-host').fill('127.0.0.1');await page.locator('#device-transfer-port').fill(String(await unusedPort()));
   await page.locator('#device-transfer-user').fill('file-user');await page.locator('#device-transfer-auth').selectOption('password');
   await page.locator('#device-transfer-password').fill(passwords[2]);
   check(await page.locator('#device-transfer-remember-password').isVisible(),'Direct terminal hid independent transfer password saving');
+  await page.locator('#device-auth-advanced > .detail-view-dialog').getByRole('button',{name:'返回',exact:true}).click();
   await previewDevice();directSent=await saveDevice(simulatorTarget);
   check(!directSent.password && directSent.connection_passwords?.transfer===passwords[2] && !directSent.config.username,'Transfer credentials leaked into Telnet login');
   await (await deviceDetails(simulatorTarget)).getByRole('button', {name: '打开终端',exact:true}).click();
@@ -716,7 +724,10 @@ async function main() {
   await page.locator('#session-terminal .xterm-rows').getByText('SIMULATED_DIRECT_ROOT', {exact:false}).waitFor();
   await page.locator('#session-open-submit').waitFor({state:'hidden'});
   check(simulatorSessions.size===1,'The same device created a duplicate terminal');
-  await navigate('devices');await (await deviceDetails(simulatorTarget)).getByRole('button',{name:'设备维护',exact:true}).click();
+  await navigate('devices');
+  const simulatedDevice = await deviceDetails(simulatorTarget);
+  await simulatedDevice.getByRole('button',{name:'诊断与维护',exact:true}).click();
+  await page.locator('.device-details-dialog[open]').getByRole('button',{name:'设备维护',exact:true}).click();
   await page.locator('#device-maintenance').getByRole('button',{name:'删除设备',exact:true}).click();await page.locator('#change-dialog[open]').waitFor();
   check((await page.locator('#change-apply').textContent()).includes('关闭 1 个终端'),'Deleting direct Telnet did not review its open connection');
   const cleanupSummary=await page.locator('#change-summary').textContent();
@@ -782,7 +793,9 @@ async function main() {
   completed.push('legacy in-memory password migrated with no password re-entry');
 
   stage = "device deletion preview and single confirmation";
-  await (await deviceDetails(legacy)).getByRole('button',{name:'设备维护',exact:true}).click();
+  const legacyDevice = await deviceDetails(legacy);
+  await legacyDevice.getByRole('button',{name:'诊断与维护',exact:true}).click();
+  await page.locator('.device-details-dialog[open]').getByRole('button',{name:'设备维护',exact:true}).click();
   await page.locator('#device-maintenance').getByRole('button',{name:'删除设备',exact:true}).click();
   await page.locator('#change-dialog[open]').waitFor();
   check((await page.locator('#change-summary').textContent()).includes('历史'), 'Deletion did not explain history retention');
@@ -816,12 +829,12 @@ async function main() {
   await templateCard(operation).getByText("Updated configuration only", {exact: true}).waitFor();
   state = await api("admin");
   check(state.operation_templates.find(item => item.name === operation).config.timeout === 12, "Operation editing lost the timeout");
-  await templateCard(operation).getByText("管理命令", {exact: true}).click();
+  await templateCard(operation).getByRole("button", {name: "管理命令", exact: true}).click();
   await templateCard(operation).getByRole("button", {name: "删除命令", exact: true}).click();
   await page.locator("#change-dialog[open]").waitFor();
   await applyChange();
   await templateCard(operation).waitFor({state: "detached"});
-  await page.locator("#toggle-shortcut-commands").click();
+  await page.locator("#close-shortcut-commands").click();
   await page.locator("#single-command-panel").waitFor({state: "hidden"});
   check(await page.locator("#toggle-shortcut-commands").isHidden(), "The last deleted shortcut still leaves the shortcut entry visible");
   completed.push("workflow entry and existing shortcut editing, deletion and timeout compatibility");

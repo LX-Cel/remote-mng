@@ -324,10 +324,9 @@
       const overwrite=el("input");overwrite.type="checkbox";overwrite.checked=Boolean(step.overwrite);overwrite.dataset.wfOverwrite="";
       overwrite.addEventListener("change",()=>{if(overwrite.checked)step.overwrite=true;else delete step.overwrite;dirty=true;});
       const check=el("label",null,"wf-check");check.append(overwrite,el("span","每次运行都允许覆盖同名文件"));
-      const names=el("details",null,"wf-details");names.append(el("summary","传输选项"),check);
-      names.append(locations.name(step.from_role,"来源环境名称"));
-      if(step.role!==step.from_role)names.append(locations.name(step.role,"接收环境名称"));
-      body.append(names);
+      const names=[check,locations.name(step.from_role,"来源环境名称")];
+      if(step.role!==step.from_role)names.push(locations.name(step.role,"接收环境名称"));
+      body.append(ui.details("传输选项",...names));
     }
     function editStep(step) {
       const body = el("div", null, "wf-checklist-body");
@@ -393,11 +392,11 @@
           }
         }
         if(step.kind!=="session"){
-          const optional=el("details",null,"wf-details");optional.append(el("summary","更多命令设置"));
-          if(step.kind==="local")optional.append(pathField("工作目录",step.role,control(step,"cwd","相对项目的目录或本机绝对路径")));
+          const optional=[];
+          if(step.kind==="local")optional.push(pathField("工作目录",step.role,control(step,"cwd","相对项目的目录或本机绝对路径")));
           const limit=control(step,"timeout","沿用默认值");limit.type="number";limit.min=1;limit.max=86400;
           limit.addEventListener("input",()=>{if(limit.value)step.timeout=Number(limit.value);else delete step.timeout;});
-          optional.append(field("最长等待（秒）",limit),locations.name(step.role));body.append(optional);
+          body.append(ui.details("更多命令设置",...optional,field("最长等待（秒）",limit),locations.name(step.role)));
           if(step.kind!=="job" && !scriptMode)body.append(ui.versionField(doc,step,doc.steps.slice(0,doc.steps.indexOf(step)),handlers.error,()=>{
             dirty=true;render("verify_version_from");
           }));

@@ -23,38 +23,55 @@ window.rmgInspectionPanels = function ({dashboard, node, button, identifier, ide
     const bound = binding(item);
     let run = runs.get(item.name);
     if (run?.binding === bound) return run;
-    run = {name: item.name, binding: bound, expected: expectedBinding(item), box: node("section"), rid: null, snapshot: null, busy: false, error: ""};
+    const box = node("section", null, "device-inspection");
+    const title = node("h4", "完整诊断 · " + item.name), status = node("p", "", "small");
+    status.setAttribute("role", "status");
+    const list = node("ul"), progress = window.rmgDetailViews.create("查看检查过程", list);
+    const result = node("div");
+    box.append(title, status, progress, result);
+    run = {name: item.name, binding: bound, expected: expectedBinding(item), box, status, progress, list, result,
+      rid: null, snapshot: null, busy: false, error: ""};
     run.box.setAttribute("aria-label", "完整诊断 · " + item.name);
     try {
       const saved = JSON.parse(sessionStorage.getItem(key(item.name)));
       if (identity(item) && saved?.binding === bound && typeof saved.rid === "string") run.rid = saved.rid;
     } catch { /* No recoverable receipt in this tab. */ }
     runs.set(item.name, run);
+    render(run);
     return run;
   }
   function render(run) {
-    const box = run.box, snapshot = run.snapshot;
+    const {box, status, progress, list, result, snapshot} = run;
     box.hidden = !run.rid;
-    box.replaceChildren();
     if (box.hidden) return;
-    box.append(node("h4", "完整诊断 · " + run.name));
-    if (run.stale) { box.append(node("p", "设备配置已变更。请刷新设备卡，核对后重新运行完整诊断。", "advice")); return; }
+    result.replaceChildren();
+    progress.hidden = !snapshot?.stages?.length;
+    if (progress.hidden) window.rmgDetailViews.setOpen(progress, false);
+    if (run.stale) {
+      status.textContent = "设备配置已变更。请核对设备后重新诊断。";
+      return;
+    }
+    let message = "正在读取诊断进度…";
     if (snapshot) {
-      const label = snapshot.result?.state === "needs_attention" ? "已完成，有项目需要处理" : states[snapshot.state];
-      box.append(node("p", [label, duration(snapshot.elapsed_ms)].filter(Boolean).join(" · "), "small"));
-      const list = node("ul");
+      const stage = snapshot.stages?.find(step => step.state === "running");
+      const label = snapshot.result?.state === "needs_attention" ? "已完成，有项目需要处理" :
+        snapshot.state === "succeeded" && snapshot.result?.state === "ready" ? "检查通过" :
+        stage ? "正在检查" + (stages[stage.name] || stage.name) : states[snapshot.state];
+      message = [label, finished(run) && duration(snapshot.elapsed_ms)].filter(Boolean).join(" · ");
+      list.replaceChildren();
       for (const step of snapshot.stages || []) {
         list.append(node("li", [stages[step.name] || step.name, states[step.state] || step.state,
           duration(step.elapsed_ms)].filter(Boolean).join(" · ")));
       }
-      box.append(list);
-      if (snapshot.error || snapshot.reason) box.append(node("p", snapshot.error?.message || snapshot.reason, "advice"));
-      if (snapshot.result) showReport(box, snapshot.result);
-    } else if (!run.error) box.append(node("p", "正在读取诊断进度…", "small"));
+      if (snapshot.error || snapshot.reason) result.append(node("p", snapshot.error?.message || snapshot.reason, "advice"));
+      if (snapshot.result) showReport(result, snapshot.result);
+    }
     if (run.error) {
-      box.append(node("p", run.error, "advice"), button(run.missing ? "以原请求重试" : "查询原诊断",
+      message = run.error;
+      result.append(button(run.missing ? "以原请求重试" : "查询原诊断",
         () => update(run, run.missing)));
     }
+    if (status.textContent !== message) status.textContent = message;
   }
   async function update(run, submit = false) {
     if (run.busy || !current(run)) return;
@@ -89,18 +106,16 @@ window.rmgInspectionPanels = function ({dashboard, node, button, identifier, ide
   setInterval(poll, 700);
   return {
     mount(item) {
-      const run = obtain(item);
       // Rendering a card, including after reload, only observes an existing request.
-      if (!run.box.children.length) render(run);
-      return run.box;
+      return obtain(item).box;
     },
     async start(item) {
       const run = obtain(item);
       if (run.busy) return;
       if (run.rid && !finished(run) && !run.stale) return update(run);
       run.rid = identifier(); run.snapshot = null; run.error = ""; run.missing = false; run.stale = false;
+      window.rmgDetailViews.setOpen(run.progress, false);
       remember(run); render(run);
-      run.box.scrollIntoView({block: "nearest"});
       await update(run, true);
     },
     clear() { runs.clear(); },
