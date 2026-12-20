@@ -345,6 +345,11 @@ async function main() {
   assert.equal((await call("get",{id:typo.id})).definition.steps[0].cwd,"misspelled-dir");
   assert.equal((await call("runs",{id:typo.id})).total,0);
   await button("取消运行").click();
+  await button("编辑这一步").click();
+  await button("更多命令设置").click();
+  const commandSettings=panel.getByRole("dialog",{name:"更多命令设置",exact:true});
+  assert.equal(await commandSettings.locator('[data-wf-field="cwd"]').inputValue(),"misspelled-dir");
+  await commandSettings.getByRole("button",{name:"返回",exact:true}).click();
 
   stage = "从已完成的工作流打开原终端，保留原始屏幕并铺满查看区域";
   await page.setViewportSize({width:1728, height:1040});
