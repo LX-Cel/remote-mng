@@ -2,6 +2,8 @@
 # Portable Skill maintenance. Never start rmg or execute files in a candidate.
 set -euo pipefail
 umask 077
+# Git Bash without a locale can mistake UTF-8 path bytes for control characters.
+if [[ $OSTYPE == @(msys|cygwin)* ]]; then export LC_ALL=C.UTF-8; fi
 unset CDPATH PYTHONPATH PYTHONHOME
 export MSYS2_ARG_CONV_EXCL='*'
 fail() { printf 'remote-mng Skill: %s\n' "$1" >&2; exit 2; }

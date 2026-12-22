@@ -10,7 +10,7 @@ import zipfile
 
 import pytest
 
-from test_skill_install import bash_executable
+from test_skill_install import bash_executable, isolated_shell_system
 
 
 SCRIPT = (Path(__file__).parents[1] / "src/remote_mng/assets/claude_skill/remote-mng/scripts/prepare.sh")
@@ -52,7 +52,7 @@ def isolated(tmp_path):
     bash = bash_executable()
 
     def invoke(archive, sha, *, script=SCRIPT, target=cache, download=None):
-        system = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "LANG") if k in os.environ}
+        system = isolated_shell_system()
         env = dict(system, PATH=str(home), HOME=str(home), USERPROFILE=str(home),
                    LOCALAPPDATA=str(home / "Local"), APPDATA=str(home / "Roaming"), TEMP=str(home), TMP=str(home),
                    RMG_HOME=str(home / "state"), RMG_INSTALL_ROOT=str(home / "installation"),

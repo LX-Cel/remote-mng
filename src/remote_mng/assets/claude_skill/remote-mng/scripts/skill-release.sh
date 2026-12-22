@@ -2,6 +2,8 @@
 # Read metadata or fetch one pinned Skill archive, without running any downloaded content.
 set -euo pipefail
 umask 077
+# Git Bash without a locale can mistake UTF-8 path bytes for control characters.
+if [[ $OSTYPE == @(msys|cygwin)* ]]; then export LC_ALL=C.UTF-8; fi
 export MSYS2_ARG_CONV_EXCL='*'
 unset CDPATH PYTHONPATH PYTHONHOME
 fail() { printf 'remote-mng: %s\n' "$1" >&2; exit 2; }

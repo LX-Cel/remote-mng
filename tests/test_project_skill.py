@@ -225,6 +225,8 @@ def invoke(project, monkeypatch):
         env = dict(os.environ, PATH=os.pathsep.join(map(str, paths)), PYTHONPATH="untrusted-modules",
                    HOME=str(project.parent), USERPROFILE=str(project.parent))
         env.pop("RMG_CLI", None)
+        env.pop("LANG", None)
+        env.pop("LC_ALL", None)
         if override is not None:
             env["RMG_CLI"] = str(override)
         return subprocess.run([bash, "--noprofile", "--norc", launcher.as_posix(), *args], env=env,

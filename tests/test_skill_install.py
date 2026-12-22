@@ -263,6 +263,15 @@ def test_python_binding_does_not_resolve_virtualenv_symlink(claude_dir, source, 
     assert str(python) in (Path(result["skill_dir"]) / "scripts/rmg.sh").read_text(encoding="utf-8")
 
 
+def isolated_shell_system():
+    # Preserve the OS context used by native Windows PowerShell. Do not inherit
+    # installed tools, user profiles, credentials or a developer's UTF-8 locale.
+    names = ("SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "COMPUTERNAME", "USERDOMAIN",
+             "USERNAME", "PROCESSOR_ARCHITECTURE", "OS", "PROGRAMDATA", "PROGRAMFILES",
+             "PROGRAMFILES(X86)", "PROGRAMW6432", "PATHEXT", "NUMBER_OF_PROCESSORS")
+    return {key: os.environ[key] for key in names if os.name == "nt" and key in os.environ}
+
+
 def bash_executable():
     if os.name == "nt":
         git = shutil.which("git")

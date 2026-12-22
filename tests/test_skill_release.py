@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from test_skill_install import bash_executable
+from test_skill_install import bash_executable, isolated_shell_system
 
 SCRIPT = Path(__file__).parents[1] / "src/remote_mng/assets/claude_skill/remote-mng/scripts/skill-release.sh"
 REPO = "LX-Cel/remote-mng"
@@ -85,7 +85,7 @@ def remote(tmp_path):
         (tmp_path / name).write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode("utf-8"))
 
     def invoke(*args, method=None, mirror=None):
-        system = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "LANG") if key in os.environ}
+        system = isolated_shell_system()
         env = dict(system, PATH=str(home), HOME=str(home), USERPROFILE=str(home), TEMP=str(home), TMP=str(home),
                    APPDATA=str(home / "Roaming"), LOCALAPPDATA=str(home / "Local"), FIXTURES=tmp_path.as_posix(),
                    FIXTURE_PYTHON=Path(sys.executable).as_posix(), GH_REPO="unrelated/project",

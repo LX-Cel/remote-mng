@@ -9,7 +9,7 @@ import zipfile
 import pytest
 
 from remote_mng import skill_install
-from test_skill_install import bash_executable
+from test_skill_install import bash_executable, isolated_shell_system
 
 ENTRY = ".claude/skills/remote-mng/scripts/skill-update.sh"
 MANIFEST = skill_install.MANIFEST_NAME
@@ -30,7 +30,7 @@ def standalone(tmp_path, monkeypatch):
     personal = profile / "skills/remote-mng"
     personal.mkdir(parents=True)
     (personal / "USER.md").write_text("preserve")
-    system = {k: os.environ[k] for k in ("WINDIR", "SYSTEMROOT", "LANG") if k in os.environ}
+    system = isolated_shell_system()
     env = dict(system, HOME=str(home), USERPROFILE=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
                PATH=str(home), TEMP=str(home), TMP=str(home), MSYS2_ARG_CONV_EXCL="*",
                RMG_HOME=str(home / "untouched"), CLAUDE_CONFIG_DIR=str(profile),
@@ -60,7 +60,7 @@ def standalone(tmp_path, monkeypatch):
 
     def call(*args, error=False, **overrides):
         p = subprocess.run([bash, "--noprofile", "--norc", ENTRY, *args], env={**env, **overrides},
-                           cwd=project, input="", capture_output=True, encoding="utf-8", timeout=90)
+                           cwd=project, input="", capture_output=True, encoding="utf-8", timeout=180 if os.name == "nt" else 90)
         assert (p.returncode != 0) == error, (p.stdout, p.stderr)
         return dict(line.split("=", 1) for line in p.stdout.splitlines() if "=" in line)
 

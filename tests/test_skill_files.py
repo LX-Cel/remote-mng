@@ -10,7 +10,7 @@ import zipfile
 
 import pytest
 
-from test_skill_install import bash_executable
+from test_skill_install import bash_executable, isolated_shell_system
 
 SCRIPT = Path(__file__).parents[1] / "src/remote_mng/assets/claude_skill/remote-mng/scripts/skill-files.sh"
 MANIFEST = ".remote-mng-install.json"
@@ -55,7 +55,7 @@ def invoke(tmp_path):
     bash = bash_executable()
     home = tmp_path / "local"
     home.mkdir()
-    system = {k: os.environ[k] for k in ("WINDIR", "SYSTEMROOT", "LANG") if k in os.environ}
+    system = isolated_shell_system()
     env = dict(system, HOME=str(home), USERPROFILE=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
                PATH=str(home), TEMP=str(home), TMP=str(home), MSYS2_ARG_CONV_EXCL="*")
 
