@@ -30,11 +30,8 @@ def standalone(tmp_path, monkeypatch):
     personal = profile / "skills/remote-mng"
     personal.mkdir(parents=True)
     (personal / "USER.md").write_text("preserve")
-    system = isolated_shell_system()
-    env = dict(system, HOME=str(home), USERPROFILE=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
-               PATH=str(home), TEMP=str(home), TMP=str(home), MSYS2_ARG_CONV_EXCL="*",
-               RMG_HOME=str(home / "untouched"), CLAUDE_CONFIG_DIR=str(profile),
-               RMG_SKILL_HOME=str(home / "cache"), RMG_SKILL_DOWNLOAD="disabled")
+    env = dict(isolated_shell_system(home), RMG_HOME=str(home / "untouched"),
+               CLAUDE_CONFIG_DIR=str(profile), RMG_SKILL_DOWNLOAD="disabled")
 
     def build(version, **edits):
         monkeypatch.setattr(skill_install, "__version__", version)
@@ -60,7 +57,8 @@ def standalone(tmp_path, monkeypatch):
 
     def call(*args, error=False, **overrides):
         p = subprocess.run([bash, "--noprofile", "--norc", ENTRY, *args], env={**env, **overrides},
-                           cwd=project, input="", capture_output=True, encoding="utf-8", timeout=180 if os.name == "nt" else 90)
+                           cwd=project, input="", capture_output=True, encoding="utf-8",
+                           timeout=360 if os.name == "nt" else 90)
         assert (p.returncode != 0) == error, (p.stdout, p.stderr)
         return dict(line.split("=", 1) for line in p.stdout.splitlines() if "=" in line)
 

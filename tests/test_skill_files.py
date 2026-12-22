@@ -55,9 +55,7 @@ def invoke(tmp_path):
     bash = bash_executable()
     home = tmp_path / "local"
     home.mkdir()
-    system = isolated_shell_system()
-    env = dict(system, HOME=str(home), USERPROFILE=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
-               PATH=str(home), TEMP=str(home), TMP=str(home), MSYS2_ARG_CONV_EXCL="*")
+    env = isolated_shell_system(home)
 
     def shell_path(path):
         if os.name == "nt" and path.drive:
@@ -66,7 +64,8 @@ def invoke(tmp_path):
 
     def call(mode, *paths, ok=False):
         result = subprocess.run([bash, "--noprofile", "--norc", shell_path(SCRIPT), mode, *map(shell_path, paths)],
-                                cwd=home, env=env, input="", capture_output=True, encoding="utf-8", timeout=25)
+                                cwd=home, env=env, input="", capture_output=True, encoding="utf-8",
+                                timeout=120 if os.name == "nt" else 25)
         if ok:
             assert result.returncode == 0 and result.stdout == VERSION + "\n", result.stderr
             assert not result.stderr

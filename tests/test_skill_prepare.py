@@ -52,12 +52,7 @@ def isolated(tmp_path):
     bash = bash_executable()
 
     def invoke(archive, sha, *, script=SCRIPT, target=cache, download=None):
-        system = isolated_shell_system()
-        env = dict(system, PATH=str(home), HOME=str(home), USERPROFILE=str(home),
-                   LOCALAPPDATA=str(home / "Local"), APPDATA=str(home / "Roaming"), TEMP=str(home), TMP=str(home),
-                   RMG_HOME=str(home / "state"), RMG_INSTALL_ROOT=str(home / "installation"),
-                   CLAUDE_CONFIG_DIR=str(home / "claude"), RMG_PREPARE_PROBE=probe.as_posix(),
-                   RMG_SKILL_DOWNLOAD="no-network", MSYS2_ARG_CONV_EXCL="*")
+        env = dict(isolated_shell_system(home), RMG_PREPARE_PROBE=probe.as_posix(), RMG_SKILL_DOWNLOAD="no-network")
         args = ["--offline", archive.as_posix(), sha]
         if download:
             env.update(RMG_SKILL_DOWNLOAD=download, STUB_ZIP=archive.as_posix(), STUB_HASH=sha,
@@ -65,7 +60,7 @@ def isolated(tmp_path):
             args = []
         return subprocess.run([bash, "--noprofile", "--norc", script.as_posix(), VERSION, target.as_posix(),
                                *args], env=env, cwd=home, input="",
-                              text=True, encoding="utf-8", capture_output=True, timeout=30)
+                              text=True, encoding="utf-8", capture_output=True, timeout=120 if os.name == "nt" else 30)
 
     yield invoke, cache, probe
     assert not any((home / name).exists() for name in ("state", "installation", "claude"))

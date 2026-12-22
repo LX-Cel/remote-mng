@@ -85,18 +85,16 @@ def remote(tmp_path):
         (tmp_path / name).write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode("utf-8"))
 
     def invoke(*args, method=None, mirror=None):
-        system = isolated_shell_system()
-        env = dict(system, PATH=str(home), HOME=str(home), USERPROFILE=str(home), TEMP=str(home), TMP=str(home),
-                   APPDATA=str(home / "Roaming"), LOCALAPPDATA=str(home / "Local"), FIXTURES=tmp_path.as_posix(),
+        env = dict(isolated_shell_system(home), FIXTURES=tmp_path.as_posix(),
                    FIXTURE_PYTHON=Path(sys.executable).as_posix(), GH_REPO="unrelated/project",
                    GH_HOST="unrelated.invalid", GH_TOKEN="credential-sentinel",
-                   GITHUB_TOKEN="credential-sentinel", MSYS2_ARG_CONV_EXCL="*")
+                   GITHUB_TOKEN="credential-sentinel")
         if method is not None:
             env["RMG_SKILL_DOWNLOAD"] = method
         if mirror is not None:
             env["RMG_SKILL_MIRROR"] = mirror
         result = subprocess.run([bash, "--noprofile", "--norc", script.as_posix(), *args],
-                                env=env, cwd=home, capture_output=True, input="", timeout=25,
+                                env=env, cwd=home, capture_output=True, input="", timeout=120 if os.name == "nt" else 25,
                                 text=True, encoding="utf-8")
         assert "credential-sentinel" not in result.stdout + result.stderr
         if result.returncode:

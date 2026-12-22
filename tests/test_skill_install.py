@@ -263,13 +263,19 @@ def test_python_binding_does_not_resolve_virtualenv_symlink(claude_dir, source, 
     assert str(python) in (Path(result["skill_dir"]) / "scripts/rmg.sh").read_text(encoding="utf-8")
 
 
-def isolated_shell_system():
-    # Preserve the OS context used by native Windows PowerShell. Do not inherit
-    # installed tools, user profiles, credentials or a developer's UTF-8 locale.
+def isolated_shell_system(home):
+    # Keep the same native PowerShell module, OS cache and temporary directories
+    # as the launcher tests. Redirect the user and all remote-mng locations.
     names = ("SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "COMPUTERNAME", "USERDOMAIN",
              "USERNAME", "PROCESSOR_ARCHITECTURE", "OS", "PROGRAMDATA", "PROGRAMFILES",
-             "PROGRAMFILES(X86)", "PROGRAMW6432", "PATHEXT", "NUMBER_OF_PROCESSORS")
-    return {key: os.environ[key] for key in names if os.name == "nt" and key in os.environ}
+             "PROGRAMFILES(X86)", "PROGRAMW6432", "PATHEXT", "NUMBER_OF_PROCESSORS",
+             "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "ALLUSERSPROFILE", "PSMODULEPATH",
+             "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432",
+             "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION", "PUBLIC")
+    system = {key: os.environ[key] for key in names if os.name == "nt" and key in os.environ}
+    return dict(system, PATH="", HOME=str(home), USERPROFILE=str(home), MSYS2_ARG_CONV_EXCL="*",
+                RMG_HOME=str(home / "state"), RMG_INSTALL_ROOT=str(home / "installation"),
+                RMG_SKILL_HOME=str(home / "cache"), CLAUDE_CONFIG_DIR=str(home / "claude"))
 
 
 def bash_executable():
