@@ -33,7 +33,7 @@ if [[ -v RMG_SKILL_MIRROR ]]; then
 fi
 case $OSTYPE in
     linux*) need /usr/bin/python3 python3 ;;
-    msys*)
+    msys*|cygwin*)
         ps="${SYSTEMROOT:-C:/Windows}/System32/WindowsPowerShell/v1.0/powershell.exe"
         need "$ps" 'Windows PowerShell'
         need /usr/bin/cygpath 'Git Bash (cygpath)' ;;
@@ -42,13 +42,16 @@ esac
 case $method in
     curl)
         curl=/usr/bin/curl
-        if [[ $OSTYPE == msys* ]]; then curl=/mingw64/bin/curl; fi
+        if [[ $OSTYPE == @(msys|cygwin)* ]]; then
+            curl=/ucrt64/bin/curl
+            if [[ ! -x $curl ]]; then curl=/mingw64/bin/curl; fi
+        fi
         need "$curl" curl
         unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
         ;;
     gh)
         gh=/usr/bin/gh
-        if [[ $OSTYPE == msys* ]]; then gh="${PROGRAMFILES:-C:/Program Files}/GitHub CLI/gh.exe"
+        if [[ $OSTYPE == @(msys|cygwin)* ]]; then gh="${PROGRAMFILES:-C:/Program Files}/GitHub CLI/gh.exe"
         elif [[ ! -x $gh ]]; then gh=/usr/local/bin/gh; fi
         need "$gh" 'GitHub CLI'
         export GH_HOST=github.com GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_NO_EXTENSION_UPDATE_NOTIFIER=1
@@ -71,7 +74,7 @@ if [[ $action == fetch ]]; then
     [[ $3 =~ ^[a-fA-F0-9]{64}$ ]] || fail '请提供查询结果中的完整 SHA-256。'
     expected=${3,,}
     destination=$4
-    if [[ $OSTYPE == msys* ]]; then
+    if [[ $OSTYPE == @(msys|cygwin)* ]]; then
         destination=${destination//\\//}
         [[ /$destination/ != */../* && /$destination/ != */./* ]] || fail 'ZIP 路径须规范化。'
         if [[ $destination == [a-zA-Z]:/* ]]; then
@@ -145,7 +148,7 @@ fi
 # Emit only type-checked ASCII fields. GitHub prereleases are eligible; draft
 # releases, CLI-only older versions and incomplete uploads are not.
 parse_index() {
-    if [[ $OSTYPE == msys* ]]; then
+    if [[ $OSTYPE == @(msys|cygwin)* ]]; then
         INDEX_KIND=$kind "$ps" -NoLogo -NoProfile -NonInteractive -Command '
 $ErrorActionPreference = "Stop"
 $raw = [IO.File]::ReadAllText("payload", [Text.UTF8Encoding]::new($false, $true)).Trim()

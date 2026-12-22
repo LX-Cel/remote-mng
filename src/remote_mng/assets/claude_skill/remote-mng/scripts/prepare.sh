@@ -12,7 +12,7 @@ version=$1
 [[ $version =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}([-+][a-zA-Z0-9.-]+)?$ ]] || fail '仅接受精确版本号。'
 case $OSTYPE in
     linux*) platform=linux-x86_64; exe=rmg; need /usr/bin/python3 python3 ;;
-    msys*)
+    msys*|cygwin*)
         platform=windows-x86_64; exe=rmg.exe
         ps="${SYSTEMROOT:-C:/Windows}/System32/WindowsPowerShell/v1.0/powershell.exe"
         need "$ps" 'Windows PowerShell'
@@ -25,7 +25,7 @@ asset="remote-mng-$version-$platform.zip"
 
 absolute() {
     local path=$1
-    if [[ $OSTYPE == msys* ]]; then
+    if [[ $OSTYPE == @(msys|cygwin)* ]]; then
         path=${path//\\//}
         if [[ $path == [a-zA-Z]:/* ]]; then path=$(/usr/bin/cygpath -u "$path"); fi
     fi
@@ -47,7 +47,16 @@ check_cache() {
 check_cache
 /usr/bin/mkdir -p -- "$parent" || fail '无法创建本机缓存目录。'
 lock=$cache.lock
-/usr/bin/mkdir -- "$lock" 2>/dev/null || fail '缓存正由其他准备任务使用，请稍后重试。'
+acquire_lock() {
+    # Some Linux mkdir implementations report success to both contenders.
+    # Use the same exclusive mkdir syscall and directory as older clients.
+    if [[ $OSTYPE == linux* ]]; then
+        /usr/bin/python3 -I -B -S -c 'import os, sys; os.mkdir(sys.argv[1], 0o700)' "$lock"
+    else
+        /usr/bin/mkdir -- "$lock"
+    fi
+}
+acquire_lock 2>/dev/null || fail '缓存正由其他准备任务使用，请稍后重试。'
 stage=
 cleanup() {
     cd -- / || return
@@ -68,7 +77,10 @@ else
     case ${RMG_SKILL_DOWNLOAD:-curl} in
         curl)
             curl=/usr/bin/curl
-            if [[ $OSTYPE == msys* ]]; then curl=/mingw64/bin/curl; fi
+            if [[ $OSTYPE == @(msys|cygwin)* ]]; then
+                curl=/ucrt64/bin/curl
+                if [[ ! -x $curl ]]; then curl=/mingw64/bin/curl; fi
+            fi
             need "$curl" curl
             for file in "$asset.sha256" "$asset"; do
                 "$curl" -q --proto '=https' --proto-redir '=https' --fail --silent --location \
@@ -78,7 +90,7 @@ else
             done ;;
         gh)
             gh=/usr/bin/gh
-            if [[ $OSTYPE == msys* ]]; then gh="${PROGRAMFILES:-C:/Program Files}/GitHub CLI/gh.exe"
+            if [[ $OSTYPE == @(msys|cygwin)* ]]; then gh="${PROGRAMFILES:-C:/Program Files}/GitHub CLI/gh.exe"
             elif [[ ! -x $gh ]]; then gh=/usr/local/bin/gh; fi
             need "$gh" 'GitHub CLI'
             GH_HOST=github.com GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
@@ -96,7 +108,7 @@ hash() { local sum; sum=$(/usr/bin/sha256sum < "$1") || exit 2; printf '%s' "${s
 # Release ZIPs contain only regular files, listed in rmg-release.json. Never
 # restore archive links or device files. Extract exclusively into a fresh tree.
 unpack() {
-    if [[ $OSTYPE == msys* ]]; then
+    if [[ $OSTYPE == @(msys|cygwin)* ]]; then
         RMG_ZIP=$(/usr/bin/cygpath -aw "$asset") RMG_VERSION=$version "$ps" -NoLogo -NoProfile -NonInteractive -Command '
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem

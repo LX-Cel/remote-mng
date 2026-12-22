@@ -105,6 +105,52 @@ async def test_concurrent_duplicate_submission(client):
     assert output.read_text() == "X"
 
 
+@pytest.mark.parametrize("different", [False, True])
+async def test_only_one_submitter_writes_even_if_mkdir_reports_two_successes(client, monkeypatch, different):
+    root = Path(client.helper_dir)
+    gate = root / "barrier"
+    gate.mkdir()
+    # Hold both callers until they have checked the missing job directory. Model
+    # a mkdir implementation returning success to both during concurrent creation.
+    wrapper = gate / "mkdir"
+    wrapper.write_text("""#!/bin/sh
+if [ "$#" -ne 1 ] || [ "$1" != "$RMG_TEST_JOB" ]; then exec /bin/mkdir "$@"; fi
+: > "$RMG_TEST_GATE/arrived.$$"
+n=0
+while [ "$n" -lt 300 ]; do
+    set -- "$RMG_TEST_GATE"/arrived.*
+    if [ "$#" -eq 2 ]; then
+        /bin/mkdir -p "$RMG_TEST_JOB" || exit 1
+        : > "$RMG_TEST_GATE/success.$$"
+        exit 0
+    fi
+    n=$((n + 1))
+    sleep 0.01
+done
+exit 1
+""")
+    wrapper.chmod(0o700)
+    monkeypatch.setenv("RMG_TEST_GATE", str(gate))
+    monkeypatch.setenv("RMG_TEST_JOB", str(root / "jobs" / "same-id"))
+    monkeypatch.setenv("PATH", str(gate) + os.pathsep + os.environ["PATH"])
+    output = root / "effect"
+    values = ("X", "Y" if different else "X")
+    results = await asyncio.gather(*(
+        client.start(f"printf {value} >> '{output}'", job_id="same-id") for value in values
+    ), return_exceptions=True)
+    assert len(list(gate.glob("success.*"))) == 2
+    assert (await finished(client, "same-id"))["state"] == "succeeded"
+    winners = [i for i, reply in enumerate(results) if isinstance(reply, dict) and not reply["reused"]]
+    assert len(winners) == 1, results
+    winner = winners[0]
+    assert output.read_text() == values[winner]
+    other = results[1 - winner]
+    if different:
+        assert isinstance(other, RemoteError) and other.code == "job_id_conflict"
+    else:
+        assert isinstance(other, dict) and other["reused"]
+
+
 async def test_exact_binary_log_cursors_and_limit(client):
     await client.start("printf 'a\\000bcdefgh'", job_id="binary")
     await finished(client, "binary")
@@ -225,6 +271,7 @@ async def test_persisted_unacknowledged_submission_is_never_replayed(client):
     assert status["state"] == "unknown"
     assert status["reused"] is True
     assert not (directory / "identity").exists()
+    assert not (directory / "submission-claim").exists()
 
 
 async def test_unknown_identity_is_not_signalled(client):

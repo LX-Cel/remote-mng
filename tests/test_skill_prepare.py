@@ -125,12 +125,28 @@ def test_prepare_respects_occupied_cache_and_lock(isolated, tmp_path):
     assert sentinel.read_bytes() == b"local data" and not probe.exists()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Linux mkdir implementation")
+def test_lock_survives_mkdir_reporting_existing_directory_as_created(isolated, tmp_path):
+    invoke, cache, probe = isolated
+    lock = cache.with_name(cache.name + ".lock")
+    lock.mkdir(parents=True)
+    # Simulate a concurrent EEXIST being reported as success by the userland utility.
+    shim = tmp_path / "mkdir"
+    shim.write_text('#!/bin/sh\nexec /usr/bin/mkdir -p "$@"\n', encoding="utf-8")
+    shim.chmod(0o700)
+    script = tmp_path / "contended.sh"
+    script.write_text(SCRIPT.read_text(encoding="utf-8").replace("/usr/bin/mkdir", f'"{shim}"'), encoding="utf-8")
+    result = invoke(*artifact(tmp_path), script=script)
+    assert result.returncode == 2 and "其他准备任务" in result.stderr
+    assert lock.is_dir() and not cache.exists() and not probe.exists()
+
+
 def test_prepare_only_one_concurrent_writer(isolated, tmp_path):
     invoke, cache, probe = isolated
     package = artifact(tmp_path)
     with ThreadPoolExecutor(max_workers=2) as workers:
         results = list(workers.map(lambda _: invoke(*package), range(2)))
-    assert sorted(r.returncode for r in results) == [0, 2]
+    assert sorted(r.returncode for r in results) == [0, 2], [r.stderr for r in results]
     assert probe.read_text().splitlines() == ["checked"]
     assert (cache / ".rmg-ready").exists() and not cache.with_name(cache.name + ".lock").exists()
 

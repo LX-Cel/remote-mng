@@ -118,7 +118,7 @@ check() {
     elif (( $# == 3 )) && [[ $1 == --offline ]]; then
         explicit=true
         archive=$2
-        if [[ $OSTYPE == msys* && $archive == [a-zA-Z]:[\\/]* ]]; then archive=$(/usr/bin/cygpath -u "$archive"); fi
+        if [[ $OSTYPE == @(msys|cygwin)* && $archive == [a-zA-Z]:[\\/]* ]]; then archive=$(/usr/bin/cygpath -u "$archive"); fi
         expected=${3,,}
         [[ $archive == /* && $archive != //* && -f $archive && ! -L $archive ]] &&
             is_hash "$expected" || fail '需要本机 Skill ZIP 绝对路径及可信 SHA-256。'
@@ -230,7 +230,7 @@ main() {
     from=$(digest "$target/$manifest")
     printf 'current=%s\nmanifest=%s\n' "$current" "$from"
     local profile=${CLAUDE_CONFIG_DIR:-$HOME/.claude} storage project part key
-    if [[ $OSTYPE == msys* ]]; then
+    if [[ $OSTYPE == @(msys|cygwin)* ]]; then
         profile=$(/usr/bin/cygpath -au "$profile")
         storage=${RMG_SKILL_HOME:-${LOCALAPPDATA:-$HOME}/remote-mng-skill}
         [[ $storage == /* || $storage == [a-zA-Z]:[\\/]* ]] || fail '缓存目录须为绝对路径。'
@@ -268,7 +268,7 @@ main() {
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     # Git Bash holds its script open, which blocks renaming its parent on Windows.
     # Sourcing the definitions closes the handle before calling main.
-    if [[ $OSTYPE == msys* && ( ${1-} == update || ${1-} == rollback ) ]]; then
+    if [[ $OSTYPE == @(msys|cygwin)* && ( ${1-} == update || ${1-} == rollback ) ]]; then
         exec /usr/bin/bash --noprofile --norc -c 'source "$1"; shift; main "$@"' skill-maintenance "$0" "$@"
     fi
     main "$@"

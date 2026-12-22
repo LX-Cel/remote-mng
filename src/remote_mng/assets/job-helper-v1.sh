@@ -227,7 +227,11 @@ case "$action" in
             storage_health > /dev/null
             awk -v available="$free_kb" -v minimum="$minimum" 'BEGIN { exit !(available * 1024 >= minimum) }' || fail insufficient_space 'Remote free space is below configured minimum; no job command was executed'
         fi
-        if ! mkdir "$dir" 2>/dev/null; then
+        # Some mkdir implementations can report success to two racing callers.
+        # Claim once with POSIX noclobber before either writes the shared request.
+        # Never remove this file or claim a pre-existing (possibly legacy) job.
+        if [ -d "$dir" ] || ! mkdir "$dir" 2>/dev/null ||
+                ! (set -C && : > "$dir/submission-claim") 2>/dev/null; then
             require_job
             # A concurrent submission may still be writing its request.
             attempts=0

@@ -57,9 +57,9 @@ cli=
 cached=false
 if [[ -v RMG_CLI ]]; then
     cli=$RMG_CLI
-    if [[ $OSTYPE == msys* ]]; then cli=${cli//\\//}; fi
+    if [[ $OSTYPE == @(msys|cygwin)* ]]; then cli=${cli//\\//}; fi
 else
-    if [[ $OSTYPE == msys* ]]; then
+    if [[ $OSTYPE == @(msys|cygwin)* ]]; then
         platform=windows-x86_64
         program=rmg.exe
         storage=${RMG_SKILL_HOME:-${LOCALAPPDATA:-$HOME}/remote-mng-skill}
@@ -78,7 +78,7 @@ else
         if [[ -z ${RMG_HOME-} ]]; then
             export RMG_HOME=$storage/state/$platform/$minimum
             check_storage "$RMG_HOME" 状态目录
-            if [[ $OSTYPE == msys* ]]; then RMG_HOME=$(/usr/bin/cygpath -am "$RMG_HOME"); fi
+            if [[ $OSTYPE == @(msys|cygwin)* ]]; then RMG_HOME=$(/usr/bin/cygpath -am "$RMG_HOME"); fi
         fi
         if [[ ! -e $cache ]]; then
             /usr/bin/bash "$scripts/prepare.sh" "$minimum" "$cache" "$@" </dev/null
@@ -113,7 +113,7 @@ if [[ ! -v RMG_CLI ]] && ! $cached; then
         type -aP rmg 2>/dev/null || :
         # MSYS does not classify batch files as executables. Locate the sibling
         # shell entry explicitly, including the old-installation case.
-        if [[ $OSTYPE == msys* ]]; then
+        if [[ $OSTYPE == @(msys|cygwin)* ]]; then
             IFS=: read -r -a dirs <<< "$PATH"
             for dir in "${dirs[@]}"; do
                 if [[ -f ${dir:-.}/rmg.cmd ]]; then printf '%s\n' "${dir:-.}/rmg.cmd"; fi
@@ -122,7 +122,7 @@ if [[ ! -v RMG_CLI ]] && ! $cached; then
     )
 fi
 [[ -n $cli ]] || missing '找不到本机 rmg。'
-[[ $cli == /* || ( $OSTYPE == msys* && $cli == [A-Za-z]:/* ) ]] || fail 'RMG_CLI 必须是绝对路径。'
+[[ $cli == /* || ( $OSTYPE == @(msys|cygwin)* && $cli == [A-Za-z]:/* ) ]] || fail 'RMG_CLI 必须是绝对路径。'
 case ${cli,,} in *.cmd|*.bat|*.ps1) fail '请使用 Git Bash 的 commands/rmg.sh 或 rmg.exe。';; esac
 [[ -f $cli && -x $cli ]] || fail '所选入口不存在或无法执行。'
 [[ ! $cli -ef ${BASH_SOURCE[0]} ]] || fail 'RMG_CLI 指向项目脚本本身，请选择本机安装的入口。'

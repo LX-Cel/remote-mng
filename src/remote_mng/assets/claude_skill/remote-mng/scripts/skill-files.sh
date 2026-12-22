@@ -10,7 +10,7 @@ fail() { printf 'remote-mng: %s\n' "$1" >&2; exit 2; }
 
 local_path() {
     local p=$1
-    if [[ $OSTYPE == msys* ]]; then
+    if [[ $OSTYPE == @(msys|cygwin)* ]]; then
         p=${p//\\//}
         if [[ $p == [a-zA-Z]:/* ]]; then p=$(/usr/bin/cygpath -u "$p"); fi
     fi
@@ -253,7 +253,7 @@ PS
 
 case $OSTYPE in
     linux*) [[ -x /usr/bin/python3 ]] || fail '需要系统 Python 3.8 或更高版本。'; run=linux_files ;;
-    msys*)
+    msys*|cygwin*)
         ps="${SYSTEMROOT:-C:/Windows}/System32/WindowsPowerShell/v1.0/powershell.exe"
         [[ -x $ps ]] || fail '需要 Windows PowerShell 5.1。'
         run=windows_files ;;
