@@ -57,6 +57,21 @@ async function main() {
     const viewport = page.locator("#session-terminal");
     const keyboard = viewport.locator("textarea.xterm-helper-textarea");
     const screen = viewport.locator(".xterm-rows");
+    const cdp = await context.newCDPSession(page);
+    async function metrics(width, height, deviceScaleFactor) {
+      await cdp.send("Emulation.setDeviceMetricsOverride", {width, height, deviceScaleFactor, mobile:false});
+      await page.waitForFunction(dpr => devicePixelRatio === dpr, deviceScaleFactor);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    }
+    async function assertCursorVisible() {
+      await page.waitForFunction(() => {
+        const host = document.getElementById("session-terminal");
+        const cursor = host.querySelector(".xterm-cursor")?.getBoundingClientRect();
+        const box = host.getBoundingClientRect();
+        return cursor && cursor.width && cursor.left >= box.left && cursor.top >= box.top &&
+          cursor.right <= box.left + host.clientWidth + 1 && cursor.bottom <= box.top + host.clientHeight + 1;
+      });
+    }
     const findButton = page.locator("#session-find-button");
     const commandHistory = page.locator("#session-command-history");
     const draftMode = page.locator("#session-draft-mode");
@@ -100,6 +115,16 @@ async function main() {
     await rmg("session", "step", id, "agent-before", "--request-id", "before-handoff",
       "--expect", "RESULT agent-before", "--timeout", "5", "--token", session.control_token);
     await screen.getByText("RESULT agent-before", {exact: false}).waitFor();
+    await selectedRow.click();
+    await metrics(650, 540, 2);
+    await page.locator("#session-list-back").click();
+    await viewport.waitFor({state:"hidden"});
+    await selectedRow.click();
+    await viewport.waitFor();
+    await screen.getByText("RESULT agent-before", {exact:false}).waitFor();
+    await metrics(1440, 940, 1);
+    await page.waitForFunction(rows => document.querySelector(".xterm-rows").children.length > rows, nativeGrid.rows);
+    assert.equal((await rmg("session", "get", id)).cols, nativeGrid.cols);
     await rmg("session", "step", id, "screen", "--request-id", "watch-alternate-enter",
       "--expect", "FULL-SCREEN", "--timeout", "5", "--token", session.control_token);
     await screen.getByText("FULL-SCREEN", {exact: false}).waitFor();
@@ -133,6 +158,38 @@ async function main() {
     assert.ok(await keyboard.evaluate(field => document.activeElement === field));
     await page.setViewportSize({width: 1440, height: 940});
     await page.waitForFunction(before => document.querySelector(".xterm-rows").children.length === before, rowsBefore);
+    await page.waitForFunction(before => [...document.querySelector(".xterm-rows").children]
+      .filter(line => line.textContent.includes("TTY-SIZE")).at(-1)?.textContent.trim().endsWith("x" + before), rowsBefore);
+    const echo = "zoom-" + "中".repeat(29) + "文尾";
+    await keyboard.focus();
+    await paste(echo);
+    await page.waitForFunction(text => document.querySelector(".xterm-rows").textContent.includes(text), echo);
+    let settled;
+    for (const [width, height, dpr] of [[390,660,2], [1320,850,1.25], [480,510,1.75], [1440,940,1]]) {
+      const resized = page.waitForResponse(response =>
+        response.url().endsWith("/sessions/" + id + "/resize") && response.ok());
+      await metrics(width,height,dpr);
+      settled = (await resized).request().postDataJSON();
+      assert.equal(await screen.locator(":scope > div").count(), settled.rows);
+      assert.equal((await screen.textContent()).split(echo).length, 2, "Live CJK echo must survive reflow exactly once");
+      await assertCursorVisible();
+      assert.ok(await keyboard.evaluate(input => document.activeElement === input));
+    }
+    const actualSize = await rmg("session", "get", id);
+    assert.deepEqual([actualSize.cols,actualSize.rows], [settled.cols,settled.rows]);
+    const cursorCell = await viewport.evaluate(host => {
+      const grid = host.querySelector(".xterm-screen").getBoundingClientRect();
+      const cursor = host.querySelector(".xterm-cursor").getBoundingClientRect();
+      const ime = host.querySelector(".xterm-helper-textarea").getBoundingClientRect();
+      return [Math.round(grid.width / ime.width), Math.round((cursor.left-grid.left)/ime.width),
+        Math.abs(cursor.left-ime.left) < 2 && Math.abs(cursor.top-ime.top) < 2,
+        host.scrollWidth <= host.clientWidth && host.scrollHeight <= host.clientHeight];
+    });
+    assert.deepEqual(cursorCell, [settled.cols, 67, true, true], "Cursor, IME and SSH grid must align after DPR changes");
+    await page.keyboard.type("-ok");
+    await page.waitForFunction(text => document.querySelector(".xterm-rows").textContent.includes(text + "-ok"), echo);
+    await page.keyboard.press("Enter");
+    await screen.getByText("RESULT " + echo + "-ok", {exact:false}).waitFor();
     const tabStart = performance.now();
     await page.keyboard.press("Tab");
     await screen.getByText("TAB-KEY", {exact: false}).waitFor();
@@ -303,6 +360,12 @@ async function main() {
     await page.waitForFunction(() => !document.querySelector(".xterm-rows").textContent.includes("SCROLL-HISTORY-END"));
     const olderRows = await screen.locator(":scope > div").allTextContents();
     assert.ok(olderRows.some(row => row.includes("SCROLL-HISTORY-")));
+    await metrics(590, 590, 1.75);
+    await page.waitForFunction(() => {
+      const host = document.querySelector("#session-terminal");
+      return host.scrollHeight > host.clientHeight;
+    });
+    assert.deepEqual(await screen.locator(":scope > div").allTextContents(), olderRows);
     const observedMore = page.waitForResponse(async response => {
       if (!response.url().includes("/sessions/" + id + "/observe?") || !response.ok()) return false;
       const payload = await response.json().catch(() => null);
@@ -315,6 +378,13 @@ async function main() {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.deepEqual(await screen.locator(":scope > div").allTextContents(), olderRows);
     await followOutput.click();
+    await assertCursorVisible();
+    await viewport.evaluate(host => {host.scrollTop = 0;});
+    await followOutput.waitFor();
+    await followOutput.click();
+    await assertCursorVisible();
+    await metrics(1440, 940, 1);
+    await assertCursorVisible();
     const colors = async rows => {
       const green = rows.getByText("SCROLL-GREEN", {exact: true});
       const plain = rows.getByText("SCROLL-PLAIN", {exact: true});
@@ -390,6 +460,7 @@ async function main() {
     await page.keyboard.press("Enter");
     await screen.getByText("RESULT human-telnet", {exact: false}).waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixtureCspErrors), []);
+    console.log("Verified repeated viewport and DPR changes, list/detail switching, Chinese line reflow, IME alignment, PTY dimensions and detached scrollback.");
     console.log("The shared terminal shows original Agent commands once before real output, including no-echo and replay. The finder jumps to those rows without a second transcript.");
     console.log(`Shared terminal: stable shortcut and footer while input is pending, Shift+Esc focus escape, original receipt recovery, SSH resize ${rowsBefore} → ${rowsAfter} rows without moving focus, Telnet, Chinese IME, paste, alternate buffer, two live observers/controllers and same-session handoff. Loopback Tab to display: ${tabMs} ms.`);
   } catch (error) {

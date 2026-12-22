@@ -14,15 +14,35 @@ def publisher(monkeypatch):
     return publish_verified_release
 
 
-@pytest.mark.parametrize(("platform", "installer_suffix", "wheel"), [
+@pytest.mark.parametrize(("platform", "installer_suffix", "shared"), [
     ("windows", "exe", []),
-    ("linux", "run", ["remote_mng-1.2.3-py3-none-any.whl"]),
+    ("linux", "run", ["remote_mng-1.2.3-py3-none-any.whl", "remote-mng-1.2.3-skill.zip"]),
 ])
-def test_publisher_keeps_existing_platform_asset_names(publisher, platform, installer_suffix, wheel):
+def test_publisher_keeps_existing_platform_asset_names(publisher, platform, installer_suffix, shared):
     prefix = f"remote-mng-1.2.3-{platform}-x86_64"
     assert publisher.packages("1.2.3", platform) == [
-        prefix + ".zip", prefix + f"-setup.{installer_suffix}", prefix + ".release.json", *wheel,
+        prefix + ".zip", prefix + f"-setup.{installer_suffix}", prefix + ".release.json", *shared,
     ]
+
+
+@pytest.mark.parametrize("tag", ["v0.33.0", "v0.33.1"])
+def test_only_historical_receipts_can_omit_the_project_skill(publisher, tag, remote_release, tmp_path):
+    names = {name for _, group in publisher.directories(tmp_path, tag) for name in group}
+    skill = f"remote-mng-{tag[1:]}-skill.zip"
+    names.remove(skill)
+    record = {"size": 4, "digest": "sha256:" + "a" * 64}
+    assets = {item: record for name in names for item in (name, name + ".sha256")}
+    receipt = {"tag": tag, "commit": remote_release["commit"], "assets": assets}
+    remote_release["release"] = {
+        "databaseId": 11, "tagName": tag, "targetCommitish": "main", "isDraft": False,
+        "assets": [{"name": name, "state": "uploaded", **record} for name in assets],
+    }
+    if tag == "v0.33.0":
+        assert publisher.verify_publication(receipt)["status"] == "published"
+        assets[skill + ".sha256"] = record  # never permit a partial pair
+    with pytest.raises(ValueError, match="Invalid release input"):
+        publisher.verify_publication(receipt)
+    assert remote_release["writes"] == []
 
 
 @pytest.mark.parametrize("entry", ["publish_verified_release.py", "release_handoff.py"])
@@ -148,6 +168,7 @@ def test_publish_handoff_clears_only_its_verified_staging(
     result = publisher.publish_handoff(tmp_path, "v1.2.3", remote_release["commit"], archives, seals,
                                        cleanup_preview=preview)
     assert result["publication"]["status"] == "published"
+    assert {"remote-mng-1.2.3-skill.zip", "remote-mng-1.2.3-skill.zip.sha256"} <= set(result["publication"]["assets"])
     cleanup = result["cleanup"]
     assert cleanup["state"] == ("preview" if preview else "cleaned")
     assert cleanup["targets"] == ["scratch"]

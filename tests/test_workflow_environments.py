@@ -52,6 +52,16 @@ def _save_args(ref):
             "request_id": "save-lab"}
 
 
+async def test_old_environment_workspace_never_becomes_a_device_alias(manager, tmp_path):  # noqa: F811
+    ref = await _save_flow(manager, tmp_path)
+    await manager.dispatch("workflow.environment-save", _save_args(ref))
+    updated = definition(step("check", "remote", "pwd", role="project"), roles=[{**DEVICE, "key": "project"}])
+    await manager.dispatch("workflow.save", {**ref, "definition": updated})
+    row = (await manager.dispatch("workflow.list", {"summary": True}))["workflows"][0]
+    assert row["environments"][0]["stale"] and row["environments"][0]["devices"] == ["lab"]
+    assert not (await manager.dispatch("workflow.list", {"summary": True, "query": str(tmp_path / "work")}))["total"]
+
+
 async def test_snapshot_is_local_and_revision_checked(manager, tmp_path):  # noqa: F811
     ref = await _save_flow(manager, tmp_path)
     call = manager.dispatch
@@ -64,6 +74,13 @@ async def test_snapshot_is_local_and_revision_checked(manager, tmp_path):  # noq
     selected = {**ref, "environment_id": eid}
     assert saved["environment_revision"] == 1 and saved["default_environment_id"] == eid
     assert saved["environments"] == [{"id": eid, "name": "Lab", "revision": ref["revision"], "stale": False}]
+    directory = await call("workflow.list", {"query": "LAB", "summary": True})
+    assert directory["total"] == 1
+    card = directory["workflows"][0]
+    assert card["default_environment_id"] == eid
+    assert card["environments"] == [{"id": eid, "name": "Lab", "stale": False, "devices": ["lab"]}]
+    assert "paths" not in str(directory) and "/srv/incoming" not in str(directory)
+    assert (await call("workflow.list", {"query": "/srv/incoming", "summary": True}))["total"] == 0
     assert await call("workflow.get", local) == original
     assert not (await call("workflow.runs", local))["total"]
     assert (await call("workflow.run-config", ref))["bindings"]["board"] == "qa"

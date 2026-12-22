@@ -187,8 +187,12 @@ class WorkflowLibrary:
                      WHERE json_extract(role.value,'$.kind')='device'"""
         query = query.strip().casefold()
         search = (f"WHERE instr(casefold(flow.name),?) OR instr(casefold(coalesce(grp.name,'')),?) OR EXISTS "
-                  f"(SELECT 1 FROM ({devices}) WHERE instr(casefold(value),?))") if query else ""
-        terms = (query, query, query) if query else ()
+                  f"(SELECT 1 FROM ({devices}) WHERE instr(casefold(value),?)) OR EXISTS "
+                  "(SELECT 1 FROM workflow_environments AS env WHERE env.workflow_id=flow.id AND "
+                  "(instr(casefold(env.name),?) OR EXISTS (SELECT 1 FROM json_each(env.snapshot,'$.devices') AS device "
+                  "JOIN json_each(env.snapshot,'$.run_settings.bindings') AS position "
+                  "ON position.key=device.key WHERE instr(casefold(position.value),?))))") if query else ""
+        terms = (query,) * 5 if query else ()
         group_order = "grp.id IS NULL,grp.name_key,grp.id," if summary else ""
         with self._connection() as db:
             if query:
@@ -201,18 +205,37 @@ class WorkflowLibrary:
                         grp.id AS group_id,grp.name AS group_name"""
             if summary:
                 fields += f", (SELECT json_group_array(value) FROM ({devices})) AS devices"
+                fields += """, json_array_length(flow.definition,'$.roles') AS position_count,
+                    (SELECT default_id FROM workflow_environment_lists WHERE workflow_id=flow.id)
+                    AS default_environment_id"""
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_runs'").fetchone():
-                    fields += """, (SELECT json_object('id',run.id,'state',run.state)
+                    fields += """, (SELECT json_object('id',run.id,'state',run.state,'at',run.created_at)
                                      FROM workflow_runs AS run WHERE run.workflow_id=flow.id
                                      ORDER BY run.created_at DESC,run.id LIMIT 1) AS latest_run"""
             rows = [dict(row) for row in db.execute(
                 f"SELECT {fields} FROM workflow_library AS flow {_GROUPS_JOIN} {search} "
                 f"ORDER BY {group_order}flow.updated DESC,flow.id LIMIT ? OFFSET ?",
                 (*terms, limit, offset))]
-            if summary:
+            if summary and rows:
+                # Fetch the current page in one query. Keep paths, commands, arguments and
+                # device identity records out of the directory and console search results.
+                by_id = {row["id"]: row for row in rows}
                 for row in rows:
                     row["devices"] = json.loads(row["devices"])
                     row["latest_run"] = json.loads(row.get("latest_run") or "null")
+                    row["last_run_at"] = row["latest_run"].pop("at") if row["latest_run"] else None
+                    row["environments"] = []
+                slots = ",".join("?" for _ in rows)
+                for item in db.execute(f"""SELECT workflow_id,id,name,revision,
+                        json_extract(snapshot,'$.run_settings.bindings') AS bindings,
+                        json_extract(snapshot,'$.devices') AS devices FROM workflow_environments
+                        WHERE workflow_id IN ({slots}) ORDER BY name_key""", tuple(by_id)):
+                    row = by_id[item["workflow_id"]]
+                    bindings = json.loads(item["bindings"])
+                    row["environments"].append({
+                        "id": item["id"], "name": item["name"], "stale": row["revision"] != item["revision"],
+                        "devices": list(dict.fromkeys(bindings[k] for k in json.loads(item["devices"]) if k in bindings)),
+                    })
             return {"workflows": rows, "total": count, "offset": offset}
 
     def get(self, id):

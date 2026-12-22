@@ -13,9 +13,11 @@
 
 [查看所有版本和校验文件](https://github.com/LX-Cel/remote-mng/releases) · [查看 v0.33.0 发布说明](https://github.com/LX-Cel/remote-mng/releases/tag/v0.33.0)
 
+团队希望先放入 Skill、再由 Agent 准备工具时，见[项目级 Claude Code Skill](docs/project-skill.md)。这是当前源码新增的安装方式，已发布的 v0.33.0 没有独立 Skill ZIP 或 `--project` 入口。
+
 要找人或 Agent 刚做过的事，打开「执行记录 → 操作记录」，按设备、来源或时间查找。设备页也可查看该设备的操作。Agent 使用 `rmg --json activity list` 查询同一份记录。
 
-在共享终端把成功执行过的命令「保存为常用任务」，或进入「常用任务」从执行记录和六种模板起步。把设备和目录另存为「样机 A」「样机 B」，下次切换环境，核对后运行。也可以请 Agent 制作，或导入同事的流程再绑定自己的环境。[常用任务入门](docs/workflows.md)
+在共享终端选中一行，点「保存命令」。传包后也可以从回执保存。打开「常用任务」，直接从任务卡切换样机，点「换设备或目录」核对关联路径，再点「核对运行」。也可从最近操作或六个模板开始。[常用任务入门](docs/workflows.md)
 
 Windows 与 Linux 安装包通过安装、升级和回退验收后发布。保留 v0.10.4 初版基线。openUBMC 的平台和执行边界见[嵌入式 Helper 指南](docs/helper-embedded.md)。
 
@@ -118,6 +120,8 @@ chmod +x ./remote-mng-0.33.0-linux-x86_64-setup.run
 可以先打开控制台，在“设备”添加 SSH/Telnet 连接，直接填写用户名和密码，或选择私钥/系统 SSH 密钥。点击“检查配置并测试”，核对摘要后确认“保存并测试连接”；也可选择“检查配置”，确认后只保存。之后在设备卡片测试连接、传文件或打开终端。默认勾选“在本机记住密码”，由系统密钥保护加密保存；选择仅本次使用时，密码才会在管理器重启后失效。Windows 双击安装目录的 `bin/Open remote-mng.cmd`，Linux / WSL 运行 `bin/open-console.sh`；详细流程见 [开发者控制台指南](docs/console.md)。
 
 安装时可选择 Claude Code、Codex、OpenCode、Hermes，或填写 Agent 会扫描的自定义 Skill 目录。多个 Agent 可以接入同一管理器。接入后在业务项目目录开启新对话。以后运行 `rmg ui --agents` 可补装和管理接入。[安装和接入指南](docs/distribution.md#接入-agent)
+
+**随项目共享 Claude Code Skill**。将 Skill ZIP 解压到项目的 `.claude/skills/`，或用支持项目安装的 CLI 执行 `rmg skill install --project .`。把 `.claude/skills/remote-mng/` 纳入 Git。成员首次使用时，Agent 会检查本机程序，缺少兼容版本时经授权获取指定版本。配置、凭据和任务记录留在本机。[项目级安装、核验与更新](docs/project-skill.md)
 
 先从本地检查开始：
 

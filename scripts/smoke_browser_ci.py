@@ -21,7 +21,8 @@ SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_brow
           "smoke_file_intents.cjs", "smoke_session_freshness.cjs", "smoke_workflow_feedback.cjs", "smoke_console_layout.cjs",
           "smoke_device_groups.cjs", "smoke_ssh_recovery.cjs", "smoke_shared_terminal.cjs", "smoke_ssh_onboarding.cjs",
           "smoke_workflow_verification.cjs", "smoke_workbench.cjs", "smoke_demo.cjs",
-          "smoke_workflow_capture.cjs", "smoke_workflow_templates.cjs", "smoke_workflow_environments.cjs")
+          "smoke_workflow_capture.cjs", "smoke_workflow_templates.cjs", "smoke_workflow_environments.cjs",
+          "smoke_task_home.cjs")
 
 
 def seed_session_history(home):
@@ -128,7 +129,7 @@ async def run_suite(name, root):
         if name == "smoke_workflows.cjs":
             env["RMG_SMOKE_CLI"] = str(binary)
         if name in {"smoke_workflow_feedback.cjs", "smoke_workbench.cjs", "smoke_workflow_templates.cjs",
-                    "smoke_workflow_capture.cjs", "smoke_workflow_environments.cjs"}:
+                    "smoke_workflow_capture.cjs", "smoke_workflow_environments.cjs", "smoke_task_home.cjs"}:
             from smoke_workflow_devices import workflow_devices
             env.update(await fixtures.enter_async_context(workflow_devices(client, root)))
         if name == "smoke_workbench.cjs":

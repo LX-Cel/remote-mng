@@ -11,6 +11,10 @@
 #session-command-history .wb-capture[hidden] { display: none; }
 .wb-capture-body label { display: grid; gap: 5px; font-size: 13px; color: var(--secondary); min-width: 0; }
 .wb-capture-body :is(input,select) { width: 100%; min-width: 0; margin: 0; color: var(--text); }
+.wb-capture-body textarea { width: 100%; max-width: 100%; box-sizing: border-box; font: 14px/1.5 var(--mono); resize: vertical; }
+.wb-suggestion { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
+  margin-bottom: 14px; padding: 10px 12px; background: var(--info-wash); border-radius: 6px; }
+.wb-suggestion span { flex: 1 1 220px; font-size: 13px; }
 .wb-capture-body input:read-only { background: var(--inset); }
 .wb-capture-body .wb-relative { display: flex; align-items: center; gap: 8px; margin-top: 9px; }
 .wb-capture-body .wb-relative input { flex: none; width: 16px; height: 16px; accent-color: var(--accent-solid); }

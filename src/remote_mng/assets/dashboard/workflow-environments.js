@@ -209,7 +209,7 @@
       body.append(el("p","保存于第 "+record.saved_revision+" 版，当前为第 "+rec.revision+" 版。","muted"));
       for(const [role,value] of Object.entries(settings.bindings))
         add(rec.definition.roles.find(r=>r.key===role)?.label||role,value);
-      const names={cwd:"工作目录",source:"来源",produces:"产物",destination_dir:"接收目录",destination:"目标",artifact:"产物"};
+      const names={cwd:"工作目录",source:"来源",produces:"产物",destination_dir:"接收目录",destination:"目标",artifact:"产物",command_dir:"命令中的目录"};
       for(const [id,paths] of Object.entries(settings.paths))
         for(const [k,value] of Object.entries(paths))add(label(id)+" · "+(names[k]||k),value);
       for(const link of settings.path_links||[]){
@@ -322,13 +322,14 @@
       }
       if(different)choose.append(el("small","本次调整","muted"));
     }
-    async function init(restored){
+    async function init(restored,chosen){
       state=await api("environments",{id:rec.id});
       if(state.revision!==rec.revision)throw Error("工作流已修改，请重新选择。");
       if(restored!=null)return restored;
-      if(!state.default_environment_id)return {};
-      const initial=await resolve(state.default_environment_id);
-      remember(state.default_environment_id,initial);
+      const environment=chosen===undefined?state.default_environment_id:chosen;
+      if(!environment)return {};
+      const initial=await resolve(environment);
+      remember(environment,initial);
       return initial;
     }
     return {init,paint,reset:()=>structuredClone(base),

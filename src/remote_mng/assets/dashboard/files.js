@@ -138,6 +138,17 @@
     action.dataset.code = problem?.code || '';
     action.dataset.target = repairTarget;
   }
+  const saveTask = button('保存为常用任务', () => {
+    const record = view?.mode === 'record' ? view.record : view?.draft?.receipt?.record;
+    if (!dashboard.hasToken() || !record || saveTask.hidden || view?.draft?.busy || view?.draft?.staging) return;
+    const id = recordId(record);
+    closeDrawer();
+    void window.rmgWorkbench.preview([id], opener);
+  });
+  saveTask.id = 'files-save-task';
+  saveTask.hidden = true;
+  saveTask.setAttribute('aria-haspopup', 'dialog');
+  $('files-receipt-actions').append(saveTask);
   function renderReceipt(receipt, readonly = false) {
     const record = receipt?.record;
     const box = $('files-active-receipt'), complete = completedRelay(record);
@@ -152,6 +163,10 @@
     const relay = record.direction === 'relay', waiting = relay && record.state === 'waiting' && record.conflict?.id;
     const ready = record.direction === 'download' && record.state === 'succeeded' && record.can_download;
     const progress = record.progress, result = record.result || {};
+    saveTask.hidden = !(id && window.rmgWorkbench?.preview && ['relay', 'upload'].includes(record.direction) &&
+      record.state === 'succeeded' && result.verification === 'sha256' && (result.total_files ?? 1) === 1 &&
+      /^[0-9a-f]{64}$/i.test(result.sha256 || ''));
+    saveTask.disabled = Boolean(view?.draft?.busy || view?.draft?.staging);
     const success = result.skipped_files > 0 ? record.target + ' 已有相同文件' : '已发送到 ' + record.target;
     setText('files-active-receipt-status', ready ? '已取回，可保存到电脑' : complete ? success : labels[record.state] || '已提交');
     setText('files-active-receipt-path', complete ? '' : relay ? '来源  ' + sourceLocation(record) + '\n接收位置  ' + targetLocation(record) :

@@ -1,0 +1,98 @@
+# 在项目里共享 Claude Code Skill
+
+把 Skill 放进项目一次，成员拉取仓库就能让 Agent 检查并准备工具。仓库保存操作说明、版本要求和启动脚本。程序、设备、凭据和任务记录都留在成员自己的电脑上。
+
+## 从 Skill 开始
+
+1. 从可信来源取得团队指定的 `remote-mng-版本号-skill.zip`，用独立取得的 SHA-256 核对。解压至业务项目的 `.claude/skills/`，确认得到 `.claude/skills/remote-mng/SKILL.md`。如已存在同名目录，先比较差异，避免覆盖个人改动。
+2. 审阅 `scripts/rmg.sh`、`scripts/prepare.sh` 和其余文件，把完整的 `.claude/skills/remote-mng/` 纳入 Git，包括隐藏的清单与换行规则。无需把程序 ZIP 或设备配置放进 Git。
+3. 成员在可信项目里打开新的 Claude Code 会话，可以直接说「用项目的 remote-mng Skill 检查本机程序，缺少时允许下载并校验指定版本，先告诉我版本，不连接设备。」
+
+Agent 先运行项目入口的 `--version`。有兼容版本时直接使用。只有收到 `RMG_SKILL_NEEDS_CLI` 时，才经授权单独运行 `--prepare`。脚本按版本和系统选择官方 GitHub Release 的独立程序 ZIP，核对校验文件、包内清单、各文件摘要及实际版本后放入用户目录。它不会写入 PATH、替换个人安装、重启管理器或执行上次的业务命令。
+
+当前源码新增了独立 Skill ZIP。已发布的 v0.33.0 没有这份资产，也不提供 `skill --project`。维护者可以在本仓库锁定的开发环境中运行 `python scripts/build_project_skill.py --output .test-state/skill`，再追加 `--verify` 核对。使用未发布源码生成的 Skill 时，在线准备能获取的是相应标签已发布的 CLI，无法取得尚未发布的代码。
+
+## 已有 CLI 的维护者
+
+在可信项目的根目录运行以下命令，也可把 `.` 换成已有项目目录。请传入项目根目录，工具会自动添加 `.claude/skills/remote-mng`。用户主目录、个人 Claude 配置目录和项目内已有的 `.claude` 目录受保护，不能作为项目根目录。
+
+Windows 独立安装的 `rmg` 管理命令在 PowerShell 或命令提示符中运行。仅使用 Git Bash 时，可将下面命令开头的 `rmg` 换成默认安装的 `"$LOCALAPPDATA/remote-mng/commands/rmg.sh"`。Linux 和 WSL 直接在本机终端运行。
+
+```sh
+rmg skill install --project .
+rmg skill status --project . --json
+git status --short --untracked-files=all -- .claude/skills/remote-mng
+```
+
+确认 `scope` 为 `project`、`integrity` 为 `verified`、`cli_compatible` 为 `true`。审阅后只将 `.claude/skills/remote-mng/` 纳入版本管理，包括两个隐藏文件。若项目已经忽略 `.claude/`，先检查忽略规则，避免把其他配置一起提交。
+
+| 目录内的文件 | 用途 |
+| --- | --- |
+| `SKILL.md` 与 `references/` | 随当前版本提供的通用说明 |
+| `scripts/rmg.sh`、`scripts/prepare.sh` | 查找成员本机程序，按需准备指定版本，检查版本后再转发命令 |
+| `.remote-mng-install.json` | 记录版本、相对文件名和 SHA-256 摘要 |
+| `.gitattributes` | 仅在这个目录内固定 LF 换行，避免跨系统检出后脚本失效或摘要变化 |
+
+项目安装不修改项目的 `CLAUDE.md`、Claude 权限、个人 Skill 或 PATH，不启动管理器，不连接设备，也不会自动提交。它不会复制个人解释器路径、管理器地址、设备配置、会话记录或密钥。状态输出含本机目录，留在本机排查即可。团队约定写在项目已有的文档或 `CLAUDE.md`，避免手改以上托管文件。
+
+## 手工检查与离线准备
+
+在项目根目录用 Bash 执行。Windows 原生使用 Git Bash 和系统 Windows PowerShell。Linux / WSL 准备程序时需要系统 Python 3.8 或更高版本。两者均需 x86_64，在线准备默认使用 curl，Linux 还须满足所选发行包的 glibc 要求。
+
+```sh
+entry=.claude/skills/remote-mng/scripts/rmg.sh
+bash "$entry" --version
+```
+
+缺少兼容程序且允许下载时，运行下面的命令。明确执行 `--prepare` 会准备项目要求的精确版本，已准备好时直接复用。普通命令不会自动下载。
+
+```sh
+bash "$entry" --prepare
+bash "$entry" --version
+```
+
+若默认下载受限，已登录并有仓库访问权限的成员可选 `RMG_SKILL_DOWNLOAD=gh bash "$entry" --prepare`。下载源固定为 `github.com/LX-Cel/remote-mng` 的对应版本，绝不把令牌交给 Agent。离线时，先从可信发行记录取得对应系统的 `remote-mng-版本号-平台-x86_64.zip` 和 SHA-256。传入本机 ZIP 的绝对路径与独立核对过的 64 位十六进制摘要。
+
+```sh
+bash "$entry" --prepare --offline "$ZIP" "$SHA256"
+bash "$entry" --version
+```
+
+收到校验错误时停止，核对项目来源、版本与下载文件。校验文件与程序来自同一个发行渠道。若团队要求独立固定摘要，使用离线方式配合团队审核的 SHA-256。
+
+## 版本与状态放在哪里
+
+程序选择顺序为显式指定的 `RMG_CLI`、已准备的精确版本、本机 PATH 上唯一的兼容 `rmg`。配置了 `RMG_CLI` 时，`--prepare` 会停止并提示核对指定入口。个人也装有同名 Skill 时，先核对 Agent 使用的是项目下的脚本。宿主的技能加载和权限设置仍然生效。
+
+Windows 缓存根目录为 `%LOCALAPPDATA%\remote-mng-skill`，Linux / WSL 为 `~/.local/share/remote-mng-skill`。可在成员本机用 `RMG_SKILL_HOME` 指定项目之外的绝对目录。程序位于 `runtimes/平台/版本`，默认状态位于 `state/平台/版本`。同一用户的多个项目使用同一平台、同一缓存版本时共用这份状态。切换版本后，旧状态保留，新版本需要重新配置设备。已设置 `RMG_HOME` 时沿用显式设置，切换前先核对是否有正在使用该目录的管理器。
+
+需要打开同一份控制台时运行 `bash "$entry" ui`。希望沿用日常安装与设备配置时选择对应的 `RMG_CLI`。
+
+自动查找 PATH 时会拒绝来自当前项目或相对路径的候选项。Windows 独立安装由 `commands/rmg.cmd` 定位同目录的 `rmg.sh`，保留该安装绑定的管理器目录，远程参数避免经过批处理二次解析。本地 Windows 文件用 `C:/...` 或相对路径，远端路径用 `/...`。
+
+找不到程序、存在多个入口或版本不符时，脚本会停止并写入标准错误。可先升级对应系统的本机工具、重新打开终端，或在**启动 Claude Code 的本机环境**中设置 `RMG_CLI`。它只接受一个可信可执行文件的绝对路径，不接受带参数的命令行，也不会在指定路径失效后自动换用另一个程序。
+
+Linux / WSL 默认独立安装
+
+```sh
+export RMG_CLI="$HOME/.local/share/remote-mng/commands/rmg"
+```
+
+Windows Git Bash 默认独立安装
+
+```sh
+export RMG_CLI="$LOCALAPPDATA/remote-mng/commands/rmg.sh"
+```
+
+若 Windows 旧安装缺少 `commands/rmg.sh`，可更新本机安装，或将 `RMG_CLI` 指向其他已核实的新版 `rmg.exe`。直接指定独立可执行文件时，若管理器使用非默认目录，请同时核对本机 `RMG_HOME`。不要把个人环境变量写进仓库。安装方式见 [安装与分发](distribution.md)。
+
+## 检查、升级和移除
+
+`status` 只读检查目录和当前调用它的 CLI。它不会执行项目脚本，也不会探测 PATH 上的其他程序。脚本在实际调用时先用 `--version` 检查候选程序，再转发原参数、标准输入和退出码。
+
+- `integrity=absent` 表示项目中尚无 Skill。`modified`、`unknown` 或 `unsafe` 时核对 `issues`、文件差异及目录链接。安装和卸载都会保留无法验证的文件。先备份手工改动，再由维护者决定如何合并。清单可用于发现改动，仓库来源及脚本仍需单独审核。
+- `cli_compatible=false` 表示本机版本不符合项目要求。按 [更新指南](updates.md) 更新本机程序，不要用旧版本降低团队的 Skill 版本。
+- `update_available=true` 表示本机带有更新的 Skill。维护者确认团队可使用相应版本后，再次运行 `rmg skill install --project .`，检查状态并审阅 Git 差异。同一版本内容没有变化时返回 `unchanged`。个人安装升级不会自动重写项目目录。
+- 团队确定移除时，运行 `rmg skill uninstall --project .`，只移除该项目内通过校验的托管 Skill。提交并同步这次变更后，其他成员的项目副本也会移除。个人安装、配置及运行历史保留。
+
+`--project` 与 `--claude-dir` 互斥。省略 `--project` 时仍使用 [个人 Skill](claude-skill.md) 的安装与检查规则。

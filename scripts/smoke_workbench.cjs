@@ -32,16 +32,16 @@ async function main() {
 
   stage = "选择操作";
   await page.locator('[data-view="tasks"][data-pane="activity"]').click();
-  await page.locator("#draft-choose").click();
+  await page.getByRole("button", {name:"选记录建任务", exact:true}).click();
   await page.locator(".wb-select").first().waitFor();
   assert.equal(await page.locator(".wb-select").count(), 2);
   for (const row of await page.locator(".wb-select").all()) await row.check();
-  await page.locator("#draft-preview").click();
+  await page.getByRole("button", {name:"预览任务（2）", exact:true}).click();
   stage = "预览";
   await dialog.locator(".wb-steps").waitFor();
   assert.deepEqual(await dialog.locator("code").allTextContents(), pair.map(item => item[1]));
   await snapshot("preview");
-  await dialog.getByText("在工作流中编辑").click();
+  await dialog.getByText("编辑完整步骤").click();
   stage = "编辑";
   await button("保存工作流").click();
   for (let n = 1; n <= 2; n++) {

@@ -1,5 +1,6 @@
 """Creating a reusable task only inspects the original, independently verified records."""
 import json
+import time
 
 import pytest
 from aiohttp import web
@@ -78,11 +79,62 @@ async def test_capture_offers_valid_same_target_links_without_guessing(manager, 
         assert [item["id"] for item in proposal["review"]] == ids
         _, _, ship, load, finish = proposal["review"]
         assert ship["possible_producers"] == ["step1"] and not ship["confirm_local_file"]
+        assert ship["suggested_producer"] == "step1"
         assert load["received_directories"] == ["step3"] and not finish["received_directories"]
         doc = proposal["definition"]
         assert not doc.get("path_links")
         assert "produces" not in doc["steps"][0] and "cwd" not in doc["steps"][3]
         assert doc["steps"][2]["source"] == "/project/out/pkg"
+
+
+async def test_recent_suggests_verified_adjacent_actions_and_keeps_paths_for_review(manager, tmp_path):  # noqa: F811
+    async with place(manager, "build", tmp_path / "dev", lambda _: 0) as compiler, place(
+            manager, "lab", tmp_path / "lab", lambda _: 0) as lab:
+        now = time.time()
+
+        def put(id, offset, target="lab", **options):
+            manager.store.put({"id": id, "target": target, "kind": "exec", "state": "succeeded",
+                               "created_at": now + offset, "command": "uname", "requires_environment": False,
+                               "result": {"exit_code": 0}, **options})
+
+        put("old", -1000)
+        put("before", -90)
+        put("private", -80, command="do-not-echo", sensitive=True)
+        put("first", -70)
+        put("failed", -60, state="failed")
+        put("one", -55)
+        put("build", -50, "build", cwd="/opt", command="./build.sh")
+        put("relay", -40, kind="transfer", direction="relay", source_target="build",
+            source_target_generation=manager.target_check_binding("build")["target_generation"],
+            source_remote_path="/opt/out/app.tgz", remote_path="/drop/app.tgz",
+            result={"verification": "sha256", "sha256": "a" * 64})
+        put("unpack", -30, cwd="/drop", command="tar xf app.tgz")
+        put("load", -20, cwd="/drop/app", command="./load")
+        put("stale", -10, target_generation="previous")
+        put("after", -5, created_by={"id": "alice"})
+        put("unrelated", -4, created_by={"id": "bob"})
+        app = web.Application()
+        install_dashboard(app, manager, TOKEN, lambda: {})
+        async with TestClient(TestServer(app, host="127.0.0.1")) as client:
+            path = "/ui/api/workbench/recent"
+            assert (await client.post(path, json={})).status in (401, 403)
+            response = await client.post(path, json={}, headers=headers(client))
+            result = (await response.json())["result"]
+        assert "do-not-echo" not in json.dumps(result)
+        (group,) = result["groups"]
+        assert group["ids"] == ["build", "relay", "unpack", "load"]
+        assert group["label"] == "build → lab"
+        assert group["detail"] == "编译 → 传包 → 命令 → 命令"
+        draft = workbench.draft(manager, group["ids"])
+        _, ship, unpack, load = draft["review"]
+        assert ship["suggested_producer"] == "step1"
+        assert unpack["suggested_directory"] == {"id": "step2", "field": "destination_dir", "suffix": ""}
+        assert load["suggested_directory"] == {"id": "step3", "field": "cwd", "suffix": "app"}
+        assert "path_links" not in draft["definition"]
+        manager.store.update("relay", state="unknown")
+        with pytest.raises(RemoteError):
+            workbench.draft(manager, group["ids"])
+        assert compiler == lab == []
 
 
 async def test_history_preserves_workflow_checks_and_returns_original_run(manager, tmp_path):  # noqa: F811

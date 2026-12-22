@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="/ui/workflow-checklist.css">
     <link rel="stylesheet" href="/ui/workflow-templates.css">
     <link rel="stylesheet" href="/ui/workflow-environments.css">
+    <link rel="stylesheet" href="/ui/task-home.css">
     <link rel="stylesheet" href="/ui/device-workspace.css">
     <link rel="stylesheet" href="/ui/work-views.css">
     <link rel="stylesheet" href="/ui/workbench.css">
@@ -45,6 +46,8 @@
     <script src="/ui/workflow-editor-checklist.js" defer></script>
     <script src="/ui/workflow-templates.js" defer></script>
     <script src="/ui/workflow-environments.js" defer></script>
+    <script src="/ui/task-home.js" defer></script>
+    <script src="/ui/task-locations.js" defer></script>
     <script src="/ui/workflows.js" defer></script>
     <script src="/ui/work-views.js" defer></script>
   </head>
@@ -408,8 +411,8 @@
                   <p id="activity-count" role="status" class="small"></p>
                   <div class="actions">
                     <button id="activity-file-cache" type="button" class="quiet" hidden>清理本机暂存</button>
-                    <button id="draft-choose" type="button" class="quiet" aria-pressed="false">选记录建工作流</button>
-                    <button id="draft-preview" type="button" hidden disabled>预览工作流</button>
+                    <button id="draft-choose" type="button" class="quiet" aria-pressed="false">选记录建任务</button>
+                    <button id="draft-preview" type="button" hidden disabled>预览任务</button>
                     <button id="activity-refresh" type="button" class="quiet">刷新记录</button>
                   </div>
                 </div>
@@ -582,6 +585,7 @@
                 </div>
                 <div id="session-controls" class="editor-form" hidden>
                   <div class="session-command-toolbar">
+                    <button id="session-save-command" type="button" class="quiet" hidden>保存命令</button>
                     <button id="session-find-button" type="button" class="quiet" aria-expanded="false" aria-controls="session-command-records">查找命令</button>
                     <button id="session-options-open" type="button" class="quiet" aria-haspopup="dialog" aria-controls="session-options">会话信息</button>
                     <section id="session-command-records" aria-label="查找命令" hidden>
@@ -684,7 +688,7 @@
                 </div>
               </form>
             </dialog>
-            <section class="panel workflow-panel glass-surface" aria-label="工作流工作区">
+            <section class="panel workflow-panel glass-surface" aria-label="常用任务">
               <div id="workflow-notice" class="notice" role="status" hidden></div>
               <div id="workflow-space"></div>
             </section>
@@ -807,6 +811,11 @@
               </div>
               <div class="editor-form agent-integrations-content">
                 <p id="agent-integrations-feedback" role="status">正在读取接入状态…</p>
+                <div id="agent-project-skill" class="project-skill-info" data-detail-view="团队共用项目级 Claude Code Skill">
+                  <p>将指定版本的 Skill ZIP 解压到项目的 <code>.claude/skills/</code>。已安装新版 rmg 也可以在项目根目录运行</p>
+                  <code>rmg skill install --project .</code>
+                  <p>将 <code>.claude/skills/remote-mng/</code> 随项目提交。成员首次使用时，Agent 会先检查本机程序。缺少兼容版本时，经授权获取并校验对应版本。个人设备与凭据留在本机。</p>
+                </div>
                 <div id="agent-custom-view" class="agent-custom-install" data-detail-view="自定义 Skill 安装目录" data-detail-trigger-id="agent-custom-open" data-detail-manual>
                   <form id="agent-custom-form">
                     <label for="agent-custom-dir">Agent 的 Skill 目录</label>

@@ -25,6 +25,43 @@ def example():
     return doc
 
 
+def test_move_literal_command_directory_is_reviewable_and_round_trips():
+    action = "cd /opt/app\ntar -xf /opt/app/package.tar.gz\n./start"
+    doc = definition(step("load", "remote", action), roles=[DEVICE])
+    record = {"definition": doc, "bindings": {"board": "A"}}
+    _, config = edited_definition(record, {"bindings": {"board": "B"}}, {})
+    assert [f["field"] for f in config["missing_paths"]] == ["command_dir"]
+    settings = {"paths": {"load": {"command_dir": "/srv/app"}}}
+    moved, config = edited_definition(record, normalize_settings(settings), {})
+    expected = "cd /srv/app && tar -xf /srv/app/package.tar.gz && ./start"
+    assert moved["steps"][0]["action"] == config["fields"][0]["command"] == expected
+    assert settings_snapshot(moved, record["bindings"], {})["paths"] == settings["paths"]
+    assert doc["steps"][0]["action"] == action
+    assert edited_definition(record, {}, {})[0]["steps"][0]["action"] == action
+    same = {"bindings": {"board": "B"}, "paths": {"load": {"command_dir": "/opt/app"}}}
+    assert edited_definition(record, same, {})[0]["steps"][0]["action"] == action.replace("\n", " && ")
+    doc["steps"][0]["command_mode"] = "checked"
+    assert edited_definition(record, settings, {})[0]["steps"][0]["action"] == expected.replace(" && ", "\n")
+    for unsafe in ("/tmp/x\necho", "/tmp/x;reboot", "/tmp/../app", "/tmp/$env", "/tmp/x y", "/", "./dir"):
+        with pytest.raises(RemoteError):
+            edited_definition(record, normalize_settings({"paths": {"load": {"command_dir": unsafe}}}), {})
+
+
+@pytest.mark.parametrize("action", [
+    "cd /app\ncp /app-old/a .", "cd /app\necho $PATH", "cd /app && cd /other",
+    "cd /app\ncat '../env'", "cd /app\ncat /app/../env", "cd /app\n./start | tee output",
+    "cd /app\n/app/run", "cd /app\nsh -c 'echo secret'", "cd /app\nrm -f *",
+    "cd /app\ntar xf /other/pkg", "cd /app\n./load --dest=/other/pkg",
+])
+def test_no_inferred_rewrite_of_complex_commands(action):
+    doc = definition(step("load", "remote", action), roles=[DEVICE])
+    record = {"definition": doc, "bindings": {"board": "A"}}
+    data, config = edited_definition(record, {}, {})
+    assert not config["fields"] and data["steps"][0]["action"] == action
+    with pytest.raises(RemoteError):
+        edited_definition(record, {"paths": {"load": {"command_dir": "/new"}}}, {})
+
+
 def test_switch_only_asks_for_root_and_history_is_reusable():
     doc = validate_definition(example())
     rec = {"definition": doc, "bindings": {"project": "/dev", "board": "A"}}

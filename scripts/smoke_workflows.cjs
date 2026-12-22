@@ -48,7 +48,7 @@ async function main() {
     }
   };
   async function createFlow() {
-    await button("新建工作流").click();
+    await button("添加任务").click();
     await button("手动创建").click();
   }
   async function workflowAction(name) {
@@ -66,7 +66,7 @@ async function main() {
     return {name:file.suggestedFilename(), buffer:await fs.readFile(await file.path())};
   }
   async function importPreview(file) {
-    await button("新建工作流").click();
+    await button("添加任务").click();
     await button("导入工作流").click();
     await page.locator("#wf-import-file").setInputFiles({...file,mimeType:"application/octet-stream"});
     await button("导入为副本").waitFor();
@@ -74,19 +74,23 @@ async function main() {
 
   stage = "从空库新建顺序工作流";
   await page.locator('[data-view="operations"]').click();
-  await panel.getByRole("heading",{name:"还没有工作流",exact:true}).waitFor();
+  await panel.getByRole("heading",{name:"还没有保存的任务",exact:true}).waitFor();
   await capture("01-library");
   const desktop=page.viewportSize();
   await page.setViewportSize({width:390,height:844});
-  const directoryButton=button("工作流列表"), workArea=panel.locator(".wf-workarea");
+  await button("编译并部署").waitFor();
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  await button("添加任务").click();
+  const directoryButton=button("任务列表"), workArea=panel.locator(".wf-workarea");
   const beforeDialog=await workArea.boundingBox();
   await directoryButton.click();
-  const directoryDialog=panel.getByRole("dialog",{name:"工作流列表",exact:true});
-  assert(await directoryDialog.getByRole("searchbox",{name:"搜索工作流、设备或分组"}).isVisible());
+  const directoryDialog=panel.getByRole("dialog",{name:"任务列表",exact:true});
+  assert(await directoryDialog.getByRole("searchbox",{name:"搜索任务、环境、设备或分组"}).isVisible());
   assert.deepEqual(await workArea.boundingBox(),beforeDialog);
   await directoryDialog.getByRole("button",{name:"返回",exact:true}).click();
   assert(await directoryButton.evaluate(control=>control===document.activeElement));
   await page.setViewportSize(desktop);
+  await button("全部任务").click();
   await createFlow();
   await panel.getByLabel("工作流名称").fill("核对交付清单");
   assert.equal(await panel.locator("[data-wf-row]").count(),0);
@@ -149,7 +153,7 @@ async function main() {
   const namedGroup=panel.getByRole("region",{name:"交付分类",exact:true});
   await namedGroup.locator('[data-wf-use="'+original.id+'"]').waitFor();
   assert.equal(await flowRow.getAttribute("aria-pressed"),"true");
-  const groupSearch=panel.getByRole("searchbox",{name:"搜索工作流、设备或分组"});
+  const groupSearch=panel.getByRole("searchbox",{name:"搜索任务、环境、设备或分组"});
   const groupSearchReply=page.waitForResponse(response=>response.url().endsWith("/workflows/list")&&
     response.request().postDataJSON().query==="交付分类");
   await groupSearch.fill("交付分类");
@@ -160,7 +164,7 @@ async function main() {
 
   stage = "窄屏解散分组后保留工作流和运行记录";
   await page.setViewportSize({width:390,height:844});
-  await panel.getByRole("button",{name:"工作流列表",exact:true}).click();
+  await panel.getByRole("button",{name:"任务列表",exact:true}).click();
   await button("管理分组").click();
   await groupButton("解散 交付分类").click();
   await groupDialog.getByText("1 个工作流将移至「未分组」。工作流和运行记录保留。").waitFor();
@@ -461,7 +465,7 @@ async function main() {
 
   stage = "Agent 制作、命名和修改后由人接手同一份定义";
   await refreshDirectory();
-  await button("新建工作流").click();
+  await button("添加任务").click();
   await button("让 Agent 创建").click();
   const goal="把项目检查保存成工作流";
   await panel.getByRole("textbox").fill(goal);
@@ -593,7 +597,7 @@ async function main() {
   await button("保存工作流").click();
   await button("核对并运行").waitFor();
   const deployed=(await api("list")).workflows.find(w=>w.name==="双设备交付");
-  const search = panel.getByRole("searchbox",{name:"搜索工作流、设备或分组"});
+  const search = panel.getByRole("searchbox",{name:"搜索任务、环境、设备或分组"});
   await search.fill("place-test");
   await panel.locator('[data-wf-use="'+deployed.id+'"]').waitFor();
   await panel.locator("[data-wf-use]").last().waitFor();
@@ -674,7 +678,7 @@ async function main() {
       {id:"send",kind:"transfer",role:"q",from_role:"p",label:"传包",source:"{{steps.pack.output}}",destination_dir:".",needs:["pack"],when:"success"}]};
   const pick=await api("save",{definition:placeFlow,request_id:"browser-choose-place-file"});
   await api("bind",{id:pick.id,revision:pick.revision,bindings:{p:sender,q:receiver}});
-  await button("新建工作流").click();
+  await button("添加任务").click();
   await button("取消").click();
   await refreshDirectory();
   await panel.locator('[data-wf-use="'+pick.id+'"]').click();
@@ -822,7 +826,7 @@ async function main() {
     await deletionGate;
     await route.continue();
   });
-  await panel.getByRole("searchbox",{name:"搜索工作流、设备或分组"}).fill("唯一筛选结果");
+  await panel.getByRole("searchbox",{name:"搜索任务、环境、设备或分组"}).fill("唯一筛选结果");
   const loneSelection=panel.locator('[data-wf-use="'+lone.id+'"]');
   await loneSelection.click();
   await workflowAction("删除工作流");
@@ -833,7 +837,7 @@ async function main() {
   allowDeletion();
   await page.locator("#workflow-notice").filter({hasText:"已删除「唯一筛选结果」"}).waitFor();
   await page.unroute(deleteUrl);
-  const emptyTitle=panel.getByRole("heading",{name:"选择一个工作流",exact:true});
+  const emptyTitle=panel.getByRole("heading",{name:"快速创建",exact:true});
   assert(await emptyTitle.evaluate(title=>title===document.activeElement));
   assert.deepEqual(errors,[]);
   console.log("Workflow browser checks passed, including separate build/test device bindings, file selection and lost-receipt recovery with exactly one build and transfer.");

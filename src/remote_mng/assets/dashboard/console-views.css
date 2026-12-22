@@ -566,13 +566,16 @@
 [data-command-tone="unknown"] { color: #805018; }
 [data-command-tone="running"] { color: var(--blue); }
 #session-terminal-grid, #session-terminal .xterm { min-width: 0; height: 100%; }
+/* The IME anchor is a single cell, not a dashboard form control. */
+#session-terminal .xterm-helper-textarea { max-width: none; min-height: 0; margin: 0; }
+#session-terminal .xterm-scrollable-element > .scrollbar.vertical { max-height: 100%; overflow: hidden; }
 /* Keep the original grid scrollable inside the full-size terminal viewport. */
 #session-terminal[data-grid="fixed"] { scrollbar-gutter: stable; }
 #session-terminal[data-grid="fixed"] #session-terminal-grid { width: max-content; height: auto; }
 #session-terminal[data-grid="fixed"] .xterm { height: auto; }
-/* The fitted grid reserves a scrollbar gutter. Let fractional glyph edges
-   paint into that gutter while the outer terminal still clips and scrolls. */
-#session-terminal[data-grid="fit"] .xterm-rows > div { overflow: visible !important; }
+/* Allow a fractional final glyph to paint into the gutter or padding.
+   The outer terminal still clips and scrolls. */
+#session-terminal[data-grid] .xterm-rows > div { overflow: visible !important; }
 #session-terminal .xterm-rows > .rmg-command-target { background-color: #254665; }
 /* The bundled xterm paints and scrolls through its separate scrollable element. */
 #session-terminal .xterm > .xterm-viewport { visibility: hidden; }

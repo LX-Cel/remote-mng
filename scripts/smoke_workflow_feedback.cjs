@@ -393,21 +393,40 @@ async function main() {
     "The terminal surface must use its panel's available width and height: " + JSON.stringify(size));
   await rows.last().filter({hasText:"#"}).waitFor();
   assert.equal((await rows.last().textContent()).indexOf("#"), 79, "Fixed renderer must retain the last native cell");
-  const nativeCanvas = await terminal.evaluate(host => {
-    const style = getComputedStyle(host);
-    const available = host.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-    const width = host.querySelector(".xterm-screen").getBoundingClientRect().width;
-    return {available, width, remainder: available - width};
-  });
-  if (nativeCanvas.remainder < -1 || nativeCanvas.remainder > 2 * nativeCanvas.width / 80 + 1) {
-    layoutIssues.push("80×24 screen must paint to within two cells of the available right edge: " + JSON.stringify(nativeCanvas));
+  await terminal.locator(".xterm-helper-textarea").focus();
+  await terminal.locator(".xterm-cursor").waitFor();
+  async function checkNativeCanvas() {
+    const canvas = await terminal.evaluate(host => {
+      const style = getComputedStyle(host), box = host.getBoundingClientRect();
+      const grid = host.querySelector(".xterm-screen").getBoundingClientRect();
+      const cursor = host.querySelector(".xterm-cursor").getBoundingClientRect();
+      const last = host.querySelector(".xterm-rows > div:last-child");
+      const range = document.createRange();
+      range.selectNodeContents(last);
+      const mark = range.getBoundingClientRect();
+      const inside = rect => rect.width > 0 && rect.height > 0 && rect.left >= box.left &&
+        rect.top >= box.top && rect.bottom <= box.top + host.clientHeight + 1 && rect.right <= box.left + host.clientWidth + 1;
+      return {width:grid.width, height:grid.height,
+        spareX: host.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - grid.width,
+        spareY: host.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - grid.height,
+        complete: inside(cursor) && inside(mark) && last.textContent.indexOf("#") === 79,
+        scroll: host.scrollHeight > host.clientHeight || host.scrollWidth > host.clientWidth};
+    });
+    // Grow uniformly until the first limiting edge. Physical row heights round to whole pixels.
+    assert(canvas.spareX >= -1 && canvas.spareY >= -1 && !canvas.scroll && canvas.complete,
+      "80×24 grid, cursor and final glyph must fit without scrolling: " + JSON.stringify(canvas));
+    assert(canvas.spareX <= 2 * canvas.width / 80 + 1 || canvas.spareY <= 1.5 * canvas.height / 24 + 1,
+      "Native grid must fill the available width or height: " + JSON.stringify(canvas));
+    return canvas;
   }
-  await rows.last().scrollIntoViewIfNeeded();
-  assert(await terminal.evaluate(host => {
-    const boundary = host.getBoundingClientRect();
-    const lastRow = host.querySelector(".xterm-rows > div:last-child").getBoundingClientRect();
-    return lastRow.top >= boundary.top - 1 && lastRow.bottom <= boundary.bottom + 1;
-  }), "The last enlarged native row must be visible after scrolling within the terminal");
+  const nativeCanvas = await checkNativeCanvas();
+  // Leave enough room for the minimum 80-column DejaVu Sans Mono grid on Linux.
+  await page.setViewportSize({width:1400, height:1140});
+  await page.waitForFunction(width =>
+    document.querySelector("#session-terminal .xterm-screen").getBoundingClientRect().width < width,
+  nativeCanvas.width);
+  const taller = await checkNativeCanvas();
+  assert(taller.spareX <= 2 * taller.width / 80 + 1, "A tall viewport should still fill the width");
   await page.setViewportSize({width:390, height:844});
   assert(await terminal.evaluate(host =>
     host.scrollWidth > host.clientWidth && document.documentElement.scrollWidth <= innerWidth + 1),
@@ -420,6 +439,7 @@ async function main() {
   await rows.last().filter({hasText:"#"}).waitFor();
   assert.equal(await rows.count(), 24);
   assert.equal((await rows.last().textContent()).indexOf("#"), 79);
+  assert.deepEqual(await checkNativeCanvas(), nativeCanvas, "Returning to the original layout must restore its grid");
 
   stage = "工作流普通输出重绘一行后按查看宽度换行，保持远端原始尺寸";
   const shell = await save("工作流普通终端", [{key:"lab", kind:"device", label:"测试机"}], [
@@ -459,7 +479,7 @@ async function main() {
 
   stage = "新建并运行一条设备命令";
   await page.locator('[data-view="operations"]').click();
-  await button("新建工作流").click();
+  await button("添加任务").click();
   await button("单步命令").click();
   await button("设备命令").click();
   await panel.getByLabel("工作流名称").fill("单步启动验证");

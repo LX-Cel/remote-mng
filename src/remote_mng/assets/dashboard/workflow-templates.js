@@ -106,7 +106,7 @@
       return picker;
     }
 
-    const title = text(form, "name", "工作流名称", "例如：开发版交付");
+    const title = text(form, "name", "任务名称", "例如：开发版交付");
     title.maxLength = 100;
     const devices = el("div", null, "actions");
     const status = el("span", targets.length ? "" : "尚未配置设备。", "muted");
@@ -396,7 +396,7 @@
     }
 
     const actions = el("div", null, "wf-template-actions");
-    const save = el("button", "保存工作流", "quiet");
+    const save = el("button", "保存任务", "quiet");
     const preview = el("button", "保存并核对", "primary");
     const advanced = button("编辑完整步骤", () => {
       if (busy || !checkFields()) return;

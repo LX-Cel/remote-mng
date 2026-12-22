@@ -41,7 +41,7 @@ def packages(version, platform):
     names = [_ASSETS.standalone_archive_name(version, target), _ASSETS.offline_installer_name(version, target),
              _ASSETS.standalone_metadata_name(version, target)]
     if platform == "linux":
-        names.append(_ASSETS.source_wheel_name(version))
+        names.extend((_ASSETS.source_wheel_name(version), _ASSETS.project_skill_archive_name(version)))
     return names
 
 
@@ -110,9 +110,16 @@ def prepare_release(tag, commit, *, draft=True):
     return verified_release(tag, commit, draft=draft)
 
 
-def directories(scratch, tag):
+def directories(scratch, tag, *, receipt_assets=None):
+    linux = packages(tag[1:], "linux")
+    # Only historical cleanup receipts may lack the separately downloadable Skill.
+    # New builds, handoffs and publication inputs always require the full set.
+    skill = _ASSETS.project_skill_archive_name(tag[1:])
+    if (isinstance(receipt_assets, dict) and skill not in receipt_assets
+            and tuple(map(int, tag[1:].split("."))) <= (0, 33, 0)):
+        linux.remove(skill)
     return (
-        (scratch / "linux", packages(tag[1:], "linux")),
+        (scratch / "linux", linux),
         (scratch / "windows", packages(tag[1:], "windows")),
         (scratch / "bootstrap", [path.name for path in BOOTSTRAPS]),
     )
@@ -173,7 +180,8 @@ def verify_publication(inputs):
     if tag == "v0.10.4" or not release_identity(tag, commit):
         raise ValueError("Managed cleanup requires an eligible release identity")
     expected_names = {
-        asset for _, names in directories(Path(), tag) for name in names for asset in (name, name + ".sha256")
+        asset for _, names in directories(Path(), tag, receipt_assets=expected)
+        for name in names for asset in (name, name + ".sha256")
     }
     if not isinstance(expected, dict) or set(expected) != expected_names or not all(
         isinstance(record, dict) and set(record) == {"size", "digest"}
@@ -189,7 +197,7 @@ def verify_publication(inputs):
 
 def verify_staged_duplicates(run, publication):
     stages = {directory: set(names) | {name + ".sha256" for name in names}
-              for directory, names in directories(run.scratch, publication["tag"])}
+              for directory, names in directories(run.scratch, publication["tag"], receipt_assets=publication["assets"])}
     if not run.scratch.exists():
         return
     for directory in run.scratch.iterdir():
@@ -203,7 +211,7 @@ def verify_staged_duplicates(run, publication):
 
 
 def preserve_release_metadata(run, publication):
-    for directory, names in directories(run.scratch, publication["tag"]):
+    for directory, names in directories(run.scratch, publication["tag"], receipt_assets=publication["assets"]):
         try:
             info = directory.lstat()
         except FileNotFoundError:

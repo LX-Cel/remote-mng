@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from pathlib import PurePosixPath, PureWindowsPath
+import re
 
 from .errors import RemoteError
 from .workflow_definition import REFERENCE, identifier, text, validate_definition
@@ -15,18 +16,65 @@ PATH_LABELS = {
     "source": "来源文件",
     "destination_dir": "接收目录",
     "destination": "目标文件",
+    "command_dir": "命令中的目录",
 }
+
+
+_ABSOLUTE = re.compile(r"/[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*")
+_SIMPLE = re.compile(r"[A-Za-z0-9_./+-]+(?: +[A-Za-z0-9_./:@+=,-]+)*")
+
+
+def _command_dir(step):
+    """Recognize only literal POSIX 'cd /dir' followed by simple commands.
+
+    No shell evaluation, quoting, expansion, pipes or script parsing. Rewriting
+    is limited to complete path arguments under the same directory.
+    """
+    if (step["kind"] != "remote" or step.get("script") or step.get("capture_version")
+            or step.get("verify_version_from") or step.get("argument")):
+        return None
+    lines = re.split(r"\n| && ", step.get("action", ""))
+    if len(lines) < 2 or not lines[0].startswith("cd "):
+        return None
+    root = lines[0][3:]
+    if not _ABSOLUTE.fullmatch(root) or {".", ".."}.intersection(root.split("/")):
+        return None
+    for line in lines[1:]:
+        if not _SIMPLE.fullmatch(line) or line.split(" ", 1)[0] == "cd":
+            return None
+        for word in line.split():
+            if ".." in word.split("/"):
+                return None
+            if word == root or word.startswith(root + "/"):
+                continue
+            if root in word or re.search(r"(?:^|[=:])/", word):
+                return None
+        if line.startswith(root + "/") or line.split(" ", 1)[0] == root:
+            return None
+    return root
+
+
+def _move_command(step, root, path, *, device_changed):
+    if not _ABSOLUTE.fullmatch(path) or {".", ".."}.intersection(path.split("/")):
+        raise RemoteError("invalid_params", "命令目录需为简单绝对路径，不能包含空格、上级目录或 Shell 符号。")
+    step["action"] = re.sub(r"(?<= )" + re.escape(root) + r"(?=/| |\n|$)", lambda _: path, step["action"])
+    if (path != root or device_changed) and step.get("command_mode") != "checked":
+        # Do not run in the login directory if cd to the new location fails.
+        step["action"] = step["action"].replace("\n", " && ")
+    if _command_dir(step) != path:
+        raise RemoteError("invalid_params", "命令中的路径无法安全区分，请单独编辑命令。")
 
 
 def path_fields(definition):
     for step in definition["steps"]:
         for field, label in PATH_LABELS.items():
-            if field not in step or REFERENCE.search(step[field]):
+            value = _command_dir(step) if field == "command_dir" else step.get(field)
+            if not value or REFERENCE.search(value):
                 continue
             role = (step.get("from_role") or step.get("workspace")) if field == "source" else step["role"]
             yield {
                 "step_id": step["id"], "step_label": step["label"], "field": field, "role": role,
-                "label": label, "value": step[field],
+                "label": label, "value": value,
             }
 
 
@@ -141,7 +189,13 @@ def edited_definition(record, settings, remembered):
                 value = None
         row.update(value=value, required=value is None)
         if value is not None:
-            steps[row["step_id"]][row["field"]] = value
+            if row["field"] == "command_dir":
+                step = steps[row["step_id"]]
+                _move_command(step, _command_dir(step), value,
+                              device_changed=bindings.get(role) != record["bindings"].get(role))
+                row["command"] = step["action"]
+            else:
+                steps[row["step_id"]][row["field"]] = value
     for target, link in links.items():
         row = by_key[target]
         base = by_key[link["source"]]["value"]

@@ -18,6 +18,7 @@ from . import __version__, skill_install
 from .errors import RemoteError
 from .install_files import STABLE_SHELL_LAUNCHER, read_install_marker, safe_install_path, write_install_json
 from .runtime import command_prefix, management_home
+from .skill_install import validate_skill_dir
 
 
 HOSTS = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "hermes": "Hermes"}
@@ -136,46 +137,6 @@ def discover(home=None, *, install_dir=None, claude_dir=None, codex_dir=None):
     return rows
 
 
-def _local_directory(value):
-    raw = os.fspath(value) if isinstance(value, (str, Path)) else ""
-    if not raw or not raw.strip() or any(ord(c) < 32 or ord(c) == 127 for c in raw):
-        raise RemoteError("invalid_skill_path", "Choose a nonempty local Skill directory")
-    try:
-        directory = Path(raw).expanduser()
-    except RuntimeError as exc:
-        raise RemoteError("invalid_skill_path", "The user home in the Skill directory could not be resolved") from exc
-    unsafe_windows_path = os.name == "nt" and (
-        directory.drive.startswith("\\\\") or any(
-            part[-1:] in {".", " "} or any(ch in part for ch in ':*?"<>|')
-            or part.split(".", 1)[0].upper() in skill_install._RESERVED
-            for part in directory.parts[1:]
-        )
-    )
-    if not directory.is_absolute() or directory == directory.parent or ".." in directory.parts or unsafe_windows_path:
-        raise RemoteError("invalid_skill_path", "Use an absolute local Skill directory below the filesystem root",
-                          {"path": raw})
-    return directory
-
-
-def validate_skill_dir(value, *, home=None, install_dir=None):
-    """Normalize a Skill parent for preview; the parent may not exist yet."""
-    directory = _local_directory(value)
-    target = directory / skill_install.SKILL_NAME
-    for protected in (home, install_dir):
-        if protected is None:
-            continue
-        protected = Path(protected).expanduser().resolve()
-        if target.is_relative_to(protected) or protected.is_relative_to(target):
-            raise RemoteError("invalid_skill_path", "The Skill directory overlaps remote-mng's program or state directory",
-                              {"path": str(target), "protected": str(protected)})
-    try:
-        skill_install._safe_chain(directory, directory=True)
-    except OSError as exc:
-        raise RemoteError("invalid_skill_path", "Could not inspect the requested local Skill directory",
-                          {"path": str(directory), "reason": str(exc)}) from exc
-    return directory
-
-
 def bindings_registry_path(home):
     return management_home(home).expanduser().resolve() / "agent-skills.json"
 
@@ -201,7 +162,7 @@ def _registry(home):
             raise ValueError("Unknown Agent registry format")
         records = {}
         for host, directory in data["bindings"].items():
-            path_value = _local_directory(directory)
+            path_value = skill_install._local_directory(directory)
             if host not in HOSTS and host != _custom_id(path_value):
                 raise ValueError("Unexpected Agent or inconsistent custom directory")
             records[host] = path_value

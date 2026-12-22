@@ -74,6 +74,7 @@ async function main(){
     }
     await page.reload();
     await page.locator('[data-view="operations"]').click();
+    await panel.locator('[data-wf-use="'+saved.id+'"]').click();
     await button("样机 B · 默认").waitFor();
     assert.equal(await button("样机 B · 默认").getAttribute("aria-pressed"),"true");
     await button("核对并运行").press("Enter");
@@ -95,6 +96,7 @@ async function main(){
     await page.setViewportSize({width:1380,height:900});
     await page.reload();
     await page.locator('[data-view="operations"]').click();
+    await button("核对旧配置").click();
     await button("核对原始位置").waitFor();
     assert(await button("核对并运行").isDisabled());
     await button("核对原始位置").click();

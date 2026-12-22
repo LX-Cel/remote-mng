@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import math
 import re
+import time
 from pathlib import Path, PurePosixPath
 
 from .errors import RemoteError
@@ -64,6 +65,16 @@ def _original(manager, rid):
     return item
 
 
+def _linked_runs(manager, ids):
+    # Child operations lose approvals, version checks and artifact dependencies if
+    # flattened. Include previous attempts and both sides of a device transfer.
+    placeholders = ",".join("?" for _ in ids)
+    return dict(manager.store.db.execute(f"""
+        SELECT v.value,w.id FROM workflow_runs w, json_tree(w.record,'$.steps') v
+        WHERE v.key IN ('operation_id','download_operation_id','upload_operation_id','test_run_id')
+          AND v.value IN ({placeholders})""", ids))
+
+
 def draft(manager, ids, review_only=False):
     """Check a page of history or produce a fresh draft for the selected records."""
     if (not isinstance(ids, list) or not 1 <= len(ids) <= 48 or
@@ -72,13 +83,7 @@ def draft(manager, ids, review_only=False):
         _reject("请选择 1 到 48 条不同的操作记录。")
     if type(review_only) is not bool:
         _reject("请确认是否仅检查所选记录。")
-    # Child operations lose approvals, version checks and artifact dependencies if
-    # flattened. Include previous attempts and both sides of a device transfer.
-    placeholders = ",".join("?" for _ in ids)
-    linked = dict(manager.store.db.execute(f"""
-        SELECT v.value,w.id FROM workflow_runs w, json_tree(w.record,'$.steps') v
-        WHERE v.key IN ('operation_id','download_operation_id','upload_operation_id','test_run_id')
-          AND v.value IN ({placeholders})""", ids))
+    linked = _linked_runs(manager, ids)
     if not review_only:
         if linked:
             raise RemoteError("draft_not_reusable", "所选记录来自已有工作流。请打开原工作流，保留审批、版本核验和产物依赖。",
@@ -104,6 +109,73 @@ def draft(manager, ids, review_only=False):
                 review["preview"] = step["action"][:160] + ("…" if len(step["action"]) > 160 else "")
             items.append(review)
     return {"items": items}
+
+
+def _looks_like_build(step):
+    if step["kind"] != "remote" or re.search(r"(?:^|\s)(?:\w*clean|help|--help|--version|-n)(?:\s|$)", step["action"]):
+        return False
+    return bool(re.match(r"^\s*(?:\./)?(?:make|ninja|cmake\s+--build|build(?:[-.][\w.-]+)?)(?:\s|$)", step["action"]))
+
+
+def recent(manager):
+    """Suggest adjacent successful actions. Never expose commands or automatically save a group."""
+    since = int(time.time()) - 7 * 86400
+    page = manager.activity_page(since=since, limit=48)
+    rows = [r for r in page["items"] if r["kind"] != "session" and (r.get("created_at") or 0) >= since]
+    if not rows:
+        return []
+    blocked = _linked_runs(manager, [r["id"] for r in rows])
+    groups, chain, identities = [], [], {}
+    for row in sorted(rows, key=lambda r: r["created_at"]):
+        rid = row["id"]
+        if (rid in blocked or row["status_group"] != "finished"
+                or row["record_kind"] not in {"exec", "session_exec", "transfer", "test_run"}):
+            chain = []
+            continue
+        try:
+            item = _original(manager, rid)
+            step = _proposal(manager, [item], identities)["definition"]["steps"][0]
+        except RemoteError:
+            chain = []
+            continue
+        if chain:
+            last, _ = chain[-1]
+            start = item.get("source_target") if step["kind"] == "transfer" else item["target"]
+            actor, previous_actor = (item.get("created_by") or {}).get("id"), (last.get("created_by") or {}).get("id")
+            if (last["target"] != start or item["created_at"] - last["created_at"] > 900
+                    or (actor and previous_actor and actor != previous_actor)
+                    or (item.get("session_id") and last.get("session_id") and item["session_id"] != last["session_id"])
+                    or len(chain) >= 8):
+                chain = []
+        if not chain:
+            groups.append(chain)
+        chain.append((item, step))
+
+    result = []
+    for group in reversed(groups):
+        if len(group) < 2:
+            continue
+        kinds = {"transfer": "传包", "remote": "命令", "test": "测试"}
+        route = [group[0][0].get("source_target"), *(item["target"] for item, _ in group)]
+        labels = ["编译" if _looks_like_build(step) else kinds[step["kind"]] for _, step in group]
+        route = [name for i, name in enumerate(route) if name and (not i or route[i - 1] != name)]
+        result.append({"ids": [item["id"] for item, _ in group], "label": " → ".join(route),
+                       "detail": " → ".join(labels), "created_at": group[-1][0]["created_at"]})
+        if len(result) >= 3:
+            break
+    return result
+
+
+def _relative(path, base):
+    if path and base and path.startswith("/") and base.startswith("/"):
+        prefix = base.rstrip("/") + "/"
+        if path.rstrip("/") == base.rstrip("/"):
+            return ""
+        if path.startswith(prefix):
+            suffix = path[len(prefix):]
+            if not re.search(r"[\\:*?]", suffix) and not {"", ".", ".."}.intersection(suffix.split("/")):
+                return suffix
+    return None
 
 
 def _proposal(manager, records, identities=None):
@@ -187,10 +259,23 @@ def _proposal(manager, records, identities=None):
             checks["confirm_shell"] = item["kind"] == "session_exec" or "requires_environment" not in item
             checks["received_directories"] = [s["id"] for s in steps
                                               if s["kind"] == "transfer" and s["role"] == role]
+            for prior in reversed(steps):
+                if prior["role"] != role or prior["kind"] not in {"remote", "transfer"}:
+                    continue
+                field = "cwd" if prior["kind"] == "remote" else "destination_dir"
+                suffix = _relative(step.get("cwd"), prior.get(field))
+                if suffix is not None:
+                    checks["suggested_directory"] = {"id": prior["id"], "field": field, "suffix": suffix}
+                    break
         if step["kind"] == "transfer":
             checks["confirm_local_file"] = step["from_role"] == "project"
             checks["possible_producers"] = [s["id"] for s in steps
                                             if s["kind"] == "remote" and s["role"] == step["from_role"]]
+            builds = [s for s in steps if s["id"] in checks["possible_producers"] and _looks_like_build(s)]
+            if len(builds) == 1:
+                suffix = _relative(step["source"], builds[0].get("cwd"))
+                if suffix or not builds[0].get("cwd"):
+                    checks["suggested_producer"] = builds[0]["id"]
         review.append(checks)
         steps.append({"id": key, "label": labels[step["kind"]],
                       "role": role, "when": "success", "needs": [previous["id"]] if previous else [], **step})

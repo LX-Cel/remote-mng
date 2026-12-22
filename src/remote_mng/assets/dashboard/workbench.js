@@ -43,7 +43,7 @@
     heading.id = "wb-title";
     dialog.setAttribute("aria-labelledby", heading.id);
     async function dismiss() {
-      if (changed() && !await window.rmgDashboard.confirm("关闭后会丢失本次填写的任务名称、路径和关联。原执行记录保持不变。",
+      if (changed() && !await window.rmgDashboard.confirm("关闭后会丢失本次填写的任务名称、命令、路径和关联。原执行记录保持不变。",
         {title:"放弃未保存的修改？",acceptLabel:"放弃修改",cancelLabel:"继续填写"})) return;
       dialog.close();
     }
@@ -120,26 +120,41 @@
         row.append(el("code", step.action));
         const line = el("div", null, "wb-fields");
         entry.cwd = inputField(line, "工作目录", step.cwd, "留空使用登录后的默认目录");
-        if (check.received_directories.length) {
+        const suggested = check.suggested_directory;
+        const shellBase = suggested?.field === "cwd" ? suggested.id : null;
+        if (check.received_directories.length || shellBase) {
           entry.base = choiceField(line, "目录关系", [["", "独立填写"], ...check.received_directories.map(id =>
-            [id, "跟随" + label(id) + "接收目录 " + original(id).destination_dir])]);
+            [id, "跟随" + label(id) + "接收目录 " + original(id).destination_dir]),
+            ...(shellBase ? [[shellBase, "跟随" + label(shellBase) + "工作目录"]] : [])]);
           const sub = el("div");
-          entry.suffix = inputField(sub, "接收目录下的子目录", "", "留空表示直接使用接收目录");
+          entry.suffix = inputField(sub, shellBase ? "相对子目录" : "接收目录下的子目录", "", "留空表示使用同一目录");
           sub.hidden = true;
+          entry.independent = entry.cwd.value;
           const changeBase = () => {
             sub.hidden = !entry.base.value;
             entry.cwd.readOnly = !sub.hidden;
             if (sub.hidden) { entry.cwd.value = entry.independent; return; }
-            const path = original(entry.base.value).destination_dir, suffix = entry.suffix.value.trim();
+            const path = entry.base.value === shellBase ? fields.get(shellBase).cwd.value.trim() :
+              original(entry.base.value).destination_dir;
+            const suffix = entry.suffix.value.trim();
             entry.cwd.value = suffix ? path.replace(/\/+$/, "") + "/" + suffix : path;
           };
           entry.base.addEventListener("change", () => {
             if (!entry.cwd.readOnly) entry.independent = entry.cwd.value;
+            entry.suffix.value = entry.base.value === suggested?.id ? suggested.suffix : "";
             changeBase();
           });
           entry.suffix.addEventListener("input", changeBase);
           line.append(sub);
-          row.append(el("small", "确认文件通道与终端看到的目录相同后，才可选择跟随。"));
+          if (shellBase) {
+            entry.base.value = shellBase;
+            entry.suffix.value = suggested.suffix;
+            changeBase();
+            row.append(el("small", "已按同一设备的工作目录关联，可改为独立填写。"));
+          }
+          if (check.received_directories.length)
+            row.append(el("small", "确认文件通道与终端看到的目录相同后，才可选择跟随。"));
+          entry.refresh = () => { if (entry.base.value === shellBase) changeBase(); };
         }
         row.append(line);
       } else if (step.kind === "transfer") {
@@ -160,13 +175,25 @@
           build.hidden = true;
           entry.producer.addEventListener("change", () => {
             build.hidden = !entry.producer.value || entry.producer.value === "fixed";
+            const source = fields.get(entry.producer.value);
+            const base = source?.cwd?.value.trim();
+            entry.relative.checked = Boolean(base && !source.base?.value && entry.artifact.value.startsWith(base.replace(/\/+$/, "") + "/"));
           });
+          if (check.suggested_producer) {
+            entry.producer.value = check.suggested_producer;
+            entry.producer.dispatchEvent(new Event("change"));
+            build.prepend(el("small", "按编译命令推荐了" + label(check.suggested_producer) + "。若文件已存在，请改选按原路径读取。"));
+          }
           row.append(build);
         }
       } else row.append(el("code", step.test + " " + JSON.stringify(step.parameters)));
       steps.append(row);
     }
     body.append(steps);
+    // Update dependent shell directories in execution order, including chains.
+    const refresh = () => { for (const entry of fields.values()) entry.refresh?.(); };
+    steps.addEventListener("input", refresh);
+    steps.addEventListener("change", refresh);
 
     function requireInput(field, message) {
       field.focus();
@@ -177,6 +204,11 @@
     }
     return saveNow => {
       const result = structuredClone(proposal), links = [];
+      // A chain of related fields is stored as direct links to its root.
+      function link(source, target, suffix) {
+        const base = links.find(item => item.target === source);
+        links.push({source:base?.source || source, target, suffix:[base?.suffix, suffix].filter(Boolean).join("/")});
+      }
       result.saveNow = saveNow;
       result.definition.name = name.value.trim();
       if (!result.definition.name) requireInput(name, "请填写常用任务名称。");
@@ -193,7 +225,10 @@
             const suffix = entry.suffix.value.trim();
             if (suffix && (/[\\:*?]/.test(suffix) || suffix.split("/").some(s => !s || s === ".." || s === ".")))
               requireInput(entry.suffix, "请填写接收目录下的相对路径，例如 ctp。");
-            links.push({source:entry.base.value + ".destination_dir", target:step.id + ".cwd", suffix});
+            const parent = original(entry.base.value);
+            if (parent.kind === "remote" && !fields.get(parent.id).cwd.value.trim())
+              requireInput(fields.get(parent.id).cwd, "请补齐关联的工作目录，或改为独立填写。");
+            link(parent.id + (parent.kind === "remote" ? ".cwd" : ".destination_dir"), step.id + ".cwd", suffix);
           }
           step.cwd = entry.cwd.value.trim();
           if (!step.cwd) delete step.cwd;
@@ -216,9 +251,9 @@
             requireInput(entry.artifact, "复用同一个编译步骤时，请保持产物路径和目录关联一致。");
           if (relative && !build.produces) {
             const base = (build.cwd || "").replace(/\/+$/, "") + "/";
-            if (!build.cwd || !path.startsWith(base) || path === base || fields.get(id).base?.value)
-              requireInput(entry.artifact, "请先填写独立的编译工作目录，并将产物放在其中，或取消目录关联。");
-            links.push({source:id + ".cwd", target:id + ".produces", suffix:path.slice(base.length)});
+            if (!build.cwd || !path.startsWith(base) || path === base)
+              requireInput(entry.artifact, "请先填写编译工作目录，并将产物放在其中，或取消目录关联。");
+            link(id + ".cwd", id + ".produces", path.slice(base.length));
           }
           build.produces = path;
           step.source = "{{steps." + id + ".output}}";
@@ -229,6 +264,22 @@
     };
   }
 
+  // Only inspect explicitly selected text or the local form. Do not subscribe to
+  // terminal input, inspect scrollback, read the clipboard, or submit a probe.
+  function manualProblem(value) {
+    if (!value.trim()) return "请填写一条命令。";
+    if (value.length > 4096 || /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u2028\u2029]/.test(value))
+      return "请只填写一行命令，不含控制字符，最多 4096 个字符。";
+    if (/\[redacted\]|\{\{|\}\}|password|passwd|passphrase|token|secret|authorization|api[_-]?key|private[_-]?key|密码|口令|密钥/i.test(value)
+        || /(?:^|\s)(?:-p\S+|-u\s*\S+:|--user[= ]\S+:|--cookie\b|-b\s*\S+=)|:\/\/[^ /]+@|BEGIN [A-Z ]*PRIVATE/i.test(value)
+        || /\b(?:cookie|set-cookie)\s*:|(?:^|\s)[a-z0-9_]*(?:auth|pwd|cred|key|session)[a-z0-9_]*=/i.test(value)
+        || /(?:^|\s)(?:Bearer |Basic )\S+|(?:^|\W)(?:sk-|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{12,}/i.test(value)
+        || /(?:^|\s)-p\s+/.test(value) && !/^mkdir\s+-p\s+[\w./-]+$/.test(value))
+      return "内容可能含凭据或占位符，请移除后再保存。";
+    if (/^\s*(?:[#$>] |[^\s]+@[^\s]+[#$]\s)/.test(value))
+      return "请去掉终端提示符，只保留命令。";
+    return "";
+  }
   function drafts({dashboard, navigate, list, openRecords}) {
     const choose = document.getElementById("draft-choose"), preview = document.getElementById("draft-preview");
     if (!choose || !preview) return;
@@ -236,11 +287,11 @@
     const hint = document.getElementById("draft-hint");
     let choosing = false, pageVersion = 0;
     function update() {
-      choose.textContent = choosing ? "取消选择" : "选记录建工作流";
+      choose.textContent = choosing ? "取消选择" : "选记录建任务";
       choose.setAttribute("aria-pressed", String(choosing));
       preview.hidden = !choosing;
       preview.disabled = !selection.size;
-      preview.textContent = "预览工作流（" + selection.size + "）";
+      preview.textContent = "预览任务（" + selection.size + "）";
       hint.hidden = !choosing;
       for (const check of list.querySelectorAll(".wb-select")) {
         check.checked = selection.has(check.value);
@@ -326,6 +377,79 @@
     };
     choose.addEventListener("click", () => choosing ? reset() : begin([]));
 
+    async function handoff(dialog, detail) {
+      if (!dialog.open || !await navigate("operations") || !dashboard.hasToken() || !dialog.open) return;
+      // Keep both drafts if an existing task declines the handoff.
+      const request = new CustomEvent("rmg:draft-workflow", {detail});
+      request.acceptDraft = () => { dialog.close(); reset(); };
+      document.dispatchEvent(request);
+    }
+    function manual(record, selection, trigger) {
+      if (!dashboard.hasToken() || !record?.target || !record.target_generation) return;
+      const {target, target_generation} = record;
+      let dirty = false;
+      const {dialog, body, bottom} = modal("保存命令 · " + target, trigger, () => dirty);
+      body.replaceChildren();
+      body.removeAttribute("role");
+      body.dataset.sensitive = "";
+      body.classList.add("wb-capture-body");
+      const problem = selection ? manualProblem(selection) : "";
+      const name = inputField(body, "常用任务名称", target.slice(0, 64) + " · 设备命令");
+      name.maxLength = 100;
+      const label = el("label", "命令（单行）"), command = el("textarea");
+      command.rows = 3;
+      command.spellcheck = false;
+      command.autocomplete = "off";
+      command.placeholder = "输入命令，或先在终端选中一行再点保存命令";
+      if (!problem) command.value = selection;
+      label.append(command);
+      body.append(label);
+      const cwd = inputField(body, "工作目录", "", "留空使用登录后的默认目录");
+      body.append(el("p", "没有执行回执，结果未核实。保存不会执行命令。以后将在独立 Shell 中运行，请核对目录和环境，勿填写密码或密钥。", "wb-warning"));
+      const status = el("div", problem ? "未带入选区。" + problem : "", "wb-feedback");
+      status.setAttribute("role", "alert");
+      body.addEventListener("input", () => {
+        dirty = true;
+        dialog.dataset.modified = "true";
+        status.textContent = "";
+      });
+      function finish(saveNow) {
+        for (const control of [command, name, ...(cwd.value.trim() ? [cwd] : [])]) {
+          const error = manualProblem(control.value);
+          if (!error) continue;
+          control.focus();
+          status.textContent = control === name && !name.value.trim() ? "请填写常用任务名称。" : error;
+          return;
+        }
+        const path = cwd.value.trim();
+        if (path && (!path.startsWith("/") || path.split("/").includes(".."))) {
+          status.textContent = "请填写设备上的绝对路径。";
+          cwd.focus();
+          return;
+        }
+        const definition = window.rmgWorkflowEditor.blank();
+        definition.version = 2;
+        definition.name = name.value.trim();
+        definition.roles.push({key:"device", kind:"device", label:"执行设备"});
+        definition.steps.push({id:"step1", label:"运行命令", kind:"remote", role:"device", action:command.value,
+          needs:[], when:"success", ...(path ? {cwd:path} : {})});
+        return handoff(dialog, {definition, bindings:{device:target}, binding_generations:{device:target_generation}, saveNow});
+      }
+      bottom.classList.add("wb-capture-actions");
+      bottom.append(status, action("编辑完整步骤", () => finish(false)),
+        action("保存常用任务", () => finish(true), "primary"));
+      command.focus();
+    }
+    window.rmgWorkbench.recent = async () => {
+      if (!dashboard.hasToken()) return [];
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      try {
+        const result = await dashboard.api("workbench/recent", "POST", {}, {}, false, controller.signal);
+        return dashboard.hasToken() && Array.isArray(result.groups) ? result.groups : [];
+      } catch { return []; }
+      finally { clearTimeout(timeout); }
+    };
     async function showDraft(ids, trigger) {
       let dirty = false;
       const {body, dialog, bottom} = modal("保存为常用任务", trigger, () => dirty);
@@ -373,25 +497,31 @@
           let detail;
           try { detail = values(saveNow); }
           catch (error) { status.textContent = error.message; return; }
-          if (await navigate("operations") && dashboard.hasToken()) {
-            // An earlier unsaved workflow can refuse the handoff. Keep both
-            // drafts intact until the editor accepts this one.
-            const request = new CustomEvent("rmg:draft-workflow", {detail});
-            request.acceptDraft = () => { dialog.close(); reset(); };
-            document.dispatchEvent(request);
-          }
+          return handoff(dialog, detail);
         }
         bottom.classList.add("wb-capture-actions");
-        bottom.append(status, more, copy, action("在工作流中编辑", () => finish(false)),
+        bottom.append(status, more, copy, action("编辑完整步骤", () => finish(false)),
           action("保存常用任务", () => finish(true), "primary"));
+        if (ids.length === 1) {
+          const groups = await window.rmgWorkbench.recent();
+          const group = groups.find(item => item.ids.includes(ids[0]));
+          if (!group || !dialog.open || dirty || !dashboard.hasToken()) return;
+          const suggestion = el("div", null, "wb-suggestion");
+          suggestion.append(el("span", group.label + " · " + group.detail), action("一起预览这 " + group.ids.length + " 步", async () => {
+            if (dirty && !await dashboard.confirm("改为组合会重置本页填写的名称、路径与关联。", {acceptLabel:"查看组合"})) return;
+            if (dialog.open && dashboard.hasToken()) showDraft(group.ids, trigger);
+          }));
+          body.prepend(suggestion);
+        }
       } catch (error) {
         body.textContent = error.message;
         const original = error.details?.workflow_run_id;
         if (original) bottom.append(action("打开原工作流", () => { dialog.close(); openOriginal(original); }));
       }
     }
+    window.rmgWorkbench.preview = showDraft;
     preview.addEventListener("click", () => showDraft([...selection], preview));
-    return {checkPage, capture: (id, trigger) => showDraft([id], trigger), attach(row, item) {
+    return {checkPage, manual, capture: (id, trigger) => showDraft([id], trigger), attach(row, item) {
       if (!((["exec", "session_exec", "transfer"].includes(item.record_kind) && item.state === "succeeded"
                 && item.direction !== "download") || (item.kind === "test" && item.verdict === "pass"))) return;
       row.dataset.captureLabel = [item.target, item.label, stamp(item.created_at), item.id.slice(0, 8)].filter(Boolean).join(" ");

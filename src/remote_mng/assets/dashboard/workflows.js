@@ -10,7 +10,7 @@
   const notice = document.getElementById("workflow-notice");
   const shortcutToggle = document.getElementById("toggle-shortcut-commands");
   const directory = el("aside", null, "wf-directory");
-  directory.setAttribute("aria-label", "工作流列表");
+  directory.setAttribute("aria-label", "任务列表");
   const workarea = el("section", null, "wf-workarea");
   const workhead = el("header", null, "wf-workhead"), tabs = el("div", null, "wf-tabs");
   const space = el("div", null, "wf-stage");
@@ -23,24 +23,24 @@
   const directoryContent = el("div",null,"detail-view-content");
   directoryDialog.id = "wf-directory-dialog";
   directoryDialog.setAttribute("aria-labelledby", "wf-directory-dialog-title");
-  const directoryToggle = button("工作流列表", () => {
+  const directoryToggle = button("任务列表", () => {
     directoryContent.append(libraryPane);
     directoryDialog.showModal();
     librarySearch.focus();
   }, "quiet wf-directory-toggle");
   directoryToggle.setAttribute("aria-haspopup", "dialog");
   directoryToggle.setAttribute("aria-controls", directoryDialog.id);
-  const librarySearch = input("", "搜索工作流、设备或分组");
+  const librarySearch = input("", "搜索任务、环境、设备或分组");
   librarySearch.type = "search";
   librarySearch.maxLength = 160;
   librarySearch.classList.add("wf-directory-search");
-  librarySearch.setAttribute("aria-label", "搜索工作流、设备或分组");
+  librarySearch.setAttribute("aria-label", "搜索任务、环境、设备或分组");
   const libraryTitle = el("div", null, "wf-directory-head");
   const libraryCount = el("small", null, "muted");
   const manageGroups = button("管理分组", () => openWorkflowGroups(manageGroups));
-  libraryTitle.append(el("h2", "工作流列表"), libraryCount, manageGroups);
+  libraryTitle.append(el("h2", "任务列表"), libraryCount, manageGroups);
   const libraryPane = el("div",null,"wf-directory-pane"), directoryHeader = el("div",null,"dialog-heading detail-view-heading");
-  const directoryHeading = el("h2","工作流列表");
+  const directoryHeading = el("h2","任务列表");
   directoryHeading.id = "wf-directory-dialog-title";
   directoryHeader.append(directoryHeading,button("返回",collapseDirectory));
   directoryDialog.append(directoryHeader,directoryContent);
@@ -70,6 +70,29 @@
   let historyFilter = null, runFromRecords = false;
   let libraryReady = false;
   const runWrites = new Set(), deletionWrites = new Set();
+  const home=ui.taskHome({
+    create:key=>showEditor(null,ui.blank(),null,null,null,key),add:newFlow,agent:()=>agentHandoff(),
+    open:(row,environment,review)=>setup(row.id,false,null,null,null,review,{environment,revision:row.revision}),
+    relocate:(row,environment,trigger)=>changeLocations(row,environment,trigger),
+    status:state=>statusMark(state,states[state]||state),viewRun:run=>viewRun(run,null),
+    recover:flow=>Boolean(pending[flow])
+  });
+  libraryPane.prepend(home.box);
+  const listTitle=libraryTitle.querySelector("h2");
+  function modeHome(enabled) {
+    workbench.classList.toggle("task-home",enabled);
+    home.box.hidden=!enabled;
+    listTitle.textContent=enabled?"已保存":"任务列表";
+    if(enabled) {
+      collapseDirectory();
+      libraryPane.insertBefore(deletionRecovery,libraryTitle);
+      libraryPane.insertBefore(deletionIssue,libraryTitle);
+      if(shortcutToggle)home.box.querySelector(".actions").prepend(shortcutToggle);
+    } else {
+      workarea.insertBefore(deletionRecovery,space);
+      workarea.insertBefore(deletionIssue,space);
+    }
+  }
   try {
     const stored = JSON.parse(sessionStorage.getItem(recoveryKey) || "{}");
     if (stored && typeof stored === "object" && !Array.isArray(stored)) pending = stored;
@@ -110,6 +133,7 @@
     const restoreFocus = space.contains(document.activeElement);
     closeLog();
     detailViews.closeWithin(workbench);
+    modeHome(name==="library");
     runConfigDialog?.close();
     refreshRunConfig = null;
     setupId = null; refreshLocations = null;
@@ -177,12 +201,17 @@
     }
     const buttons = el("div",null,"actions wf-workhead-actions");
     if(shortcutToggle)buttons.append(shortcutToggle);
-    buttons.append(button("新建工作流",newFlow,rec ? "quiet" : "primary"),...actions);
+    buttons.append(button("添加任务",newFlow,rec ? "quiet" : "primary"),...actions);
     if (runFromRecords) buttons.prepend(button("返回执行记录",()=>document.dispatchEvent(new CustomEvent(
       "rmg:navigate",{detail:{view:"tasks",pane:"activity"}}
     )),"quiet"));
     const focusedTab=tabs.contains(document.activeElement)?document.activeElement.dataset.wfTab:null;
-    workhead.replaceChildren(copy,buttons);
+    const homeLink=button("全部任务",async()=>{
+      const token=generation;
+      if(await allowSelection()&&live(token)){showLibrary();void library(libraryOffset);home.title.focus();}
+    },"quiet task-back");
+    homeLink.setAttribute("aria-label","全部任务");
+    workhead.replaceChildren(homeLink,copy,buttons);
     tabs.hidden = !rec?.id;
     tabs.replaceChildren();
     if (rec?.id) {
@@ -198,17 +227,11 @@
     }
     markSelection();
   }
-  function showLibrary(empty = false) {
+  function showLibrary() {
     open("library");
     current = null;
     selectFlowId(null);
-    present(null,[],"steps",empty?"还没有工作流":"选择一个工作流");
-    if(empty){
-      const start=el("div",null,"wf-create-options");
-      start.append(button("从执行记录创建",()=>window.rmgWorkbench.fromRecords()),
-        button("使用常用模板",chooseTemplate),button("让 Agent 创建",()=>agentHandoff()));
-      space.append(start);
-    }
+    void home.refresh();
   }
   function newFlow() {
     if (screen === "new") return;
@@ -217,8 +240,8 @@
   async function chooseCreation() {
     if(!await allowSelection() || !active || !dashboard.hasToken())return;
     open("new");
-    present(current,[],"steps","新建工作流");
-    creationOptions("新建工作流", [
+    present(current,[],"steps","添加任务");
+    creationOptions("选择创建方式", [
       ["从执行记录创建","复用已完成的命令、传包与测试",()=>window.rmgWorkbench.fromRecords()],
       ["使用常用模板","编译、传包、部署、测试",chooseTemplate],
       ["单步命令","先写命令，稍后选择设备，可用后台作业",chooseSingleCommand],
@@ -375,20 +398,11 @@
       current=rec;
       selectFlowId(rec.id);
     }
-    present(rec,[],"steps","新建工作流");
     const write=repeatableWrite("save"), writeBinding=repeatableWrite("bind");
     const leave=async()=>{if(await allowSelection() && live(token)) rec ? setup(rec.id,false,priorRun) : returnToSteps();};
-    const loading=waiting("正在读取执行环境…");
-    space.append(heading(templateKey?ui.workflowTemplates.find(t=>t.key===templateKey).label:rec?"编辑工作流":"新建工作流"),loading);
-    const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),5000);
-    const read=path=>dashboard.api(path,"GET",{}, {},false,controller.signal);
-    const [admin,authoring]=await Promise.allSettled([read("admin"),read("workflows/authoring")]);
-    clearTimeout(timer);
-    if(token!==generation)return;
-    loading.remove();
-    if(admin.status==="rejected")message(templateKey?"未取得已配置设备，请点「重新读取设备」。":"未取得已配置设备。仍可使用待绑定的环境保存工作流。",true);
-    const places={bindings:rec?.bindings||seed?.bindings||{},generations:rec?.binding_generations||seed?.binding_generations||{},
-      targets:admin.value?.targets||[],system:authoring.value?.system};
+    const reload=button("查看最新版本",leave);
+    reload.hidden=true;
+    const places={bindings:rec?.bindings||seed?.bindings||{},generations:rec?.binding_generations||seed?.binding_generations||{}};
     const handlers={places,initialIssue,initialStepId:selectedStepId,fromHistory:Boolean(seed),confirm:dashboard.confirm,
       advanced:(doc,locations)=>showEditor(null,doc,null,null,{bindings:locations.bindings,binding_generations:locations.expected_target_generations}),
       cancel:leave,error:text=>message(text,true),save:async (doc,locations,review=false)=>{
@@ -409,10 +423,10 @@
           void library(0);
           if(boundError){
             await setup(saved.id,true,priorRun,{details:boundError.details,attempted:locations,
-              message:"工作流已保存。请核对运行位置后再运行："+boundError.message});
+              message:"任务已保存。请核对运行位置后再运行："+boundError.message});
           }else{
             await setup(saved.id,false,priorRun,null,null,review&&!conflict);
-            if(screen==="setup"&&current?.id===saved.id)message(conflict?"原保存请求已完成，现已显示最新版本。":"工作流已保存。");
+            if(screen==="setup"&&current?.id===saved.id)message(conflict?"原保存请求已完成，现已显示最新版本。":"任务已保存。");
           }
         }
       } catch(error) {
@@ -423,14 +437,29 @@
         return error;
       }
     }};
-    draft=templateKey?ui.templateEditor(space,templateKey,handlers):ui.editor(space,definition,handlers);
-    const reload=button("查看最新版本",leave);
-    reload.hidden=true;space.append(reload);
     if(seed?.saveNow){
-      space.inert=true;
-      try{await handlers.save(definition,{bindings:places.bindings,expected_target_generations:places.generations});}
-      finally{space.inert=false;}
+      // A reviewed receipt already carries its bindings. Avoid fetching the
+      // whole device catalog or flashing the editor during a direct save.
+      present(null,[],"steps","保存常用任务");
+      space.append(waiting("正在保存「"+definition.name+"」…"));
+      const error=await handlers.save(definition,{bindings:places.bindings,expected_target_generations:places.generations});
+      if(!error||!live(token))return;
+      space.replaceChildren();
     }
+    present(rec,[],"steps",templateKey?"添加任务":"高级编辑");
+    const loading=waiting("正在读取执行环境…");
+    space.append(heading(templateKey?ui.workflowTemplates.find(t=>t.key===templateKey).label:rec?"编辑工作流":"新建工作流"),loading);
+    const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),5000);
+    const read=path=>dashboard.api(path,"GET",{}, {},false,controller.signal);
+    const [admin,authoring]=await Promise.allSettled([read("admin"),read("workflows/authoring")]);
+    clearTimeout(timer);
+    if(token!==generation)return;
+    loading.remove();
+    if(admin.status==="rejected"&&!seed?.saveNow)message(templateKey?"未取得已配置设备，请点「重新读取设备」。":"未取得已配置设备。仍可使用待绑定的环境保存工作流。",true);
+    places.targets=admin.value?.targets||[];
+    places.system=authoring.value?.system;
+    draft=templateKey?ui.templateEditor(space,templateKey,handlers):ui.editor(space,definition,handlers);
+    space.append(reload);
   }
   function paginate(host, offset, total, change) {
     if (total <= pageSize && !offset) return;
@@ -460,12 +489,17 @@
       const focus = host.contains(document.activeElement) ? document.activeElement.dataset.wfUse : null;
       host.replaceChildren();
       if (!result.workflows.length && libraryQuery) {
-        host.append(el("p","没有匹配的工作流。","empty"),button("清除搜索",()=>{
+        host.append(el("p","没有匹配的任务。","empty"),button("清除搜索",()=>{
           clearTimeout(searchTimer);
           libraryQuery=librarySearch.value="";
           librarySearch.focus();
           void library(0);
         }));
+      }
+      if(!result.total&&!libraryQuery){
+        const empty=el("div",null,"task-empty");
+        empty.append(el("h3","还没有保存的任务"),el("p","选上方模板，或从最近执行过的操作开始。","muted"));
+        host.append(empty);
       }
       const list=el("div",null,"wf-directory-groups"), sections=new Map();
       for(const row of result.workflows) {
@@ -474,7 +508,8 @@
           if(await allowSelection() && live(origin)) {
             const narrow=directoryToggle.getClientRects().length;
             collapseDirectory();
-            await setup(row.id);
+            const env=screen==="library"?use.closest(".task-card").querySelector("select")?.value||"":undefined;
+            await setup(row.id,false,null,null,null,false,env===undefined?null:{environment:env,revision:row.revision});
             if(narrow && current?.id===row.id && document.activeElement===document.body)
               workhead.querySelector("h2")?.focus({preventScroll:true});
           }
@@ -493,7 +528,7 @@
           sections.set(groupId,items);
           list.append(section);
         }
-        sections.get(groupId).append(use);
+        sections.get(groupId).append(home.card(row,use));
       }
       host.append(list);
       paginate(host,offset,result.total,library);
@@ -507,8 +542,7 @@
       if (!libraryReady) {
         libraryReady=true;
         if(screen==="library" && !libraryQuery) {
-          const first=selectedFlowId || result.workflows[0]?.id;
-          if(result.total && first)await setup(first);else showLibrary(true);
+          showLibrary();
         }
       }
     } catch(error) {
@@ -578,7 +612,7 @@
       } finally {copy.disabled=false;}
     });
   }
-  async function setup(workflowId, configure = false, priorRun = null, issue = null, savedRunSettings = null, review=false) {
+  async function setup(workflowId, configure = false, priorRun = null, issue = null, savedRunSettings = null, review=false,choice=null) {
     const token=open(configure?"locations":"setup");
     const known=current?.id===workflowId?current:null;
     current=null;setupId=workflowId;
@@ -588,7 +622,12 @@
     try {
       const rec=await api("get",{id:workflowId});
       if(!live(token))return;
-      if(!configure || !rec.definition.roles.length){showDetails(rec,review,priorRun,savedRunSettings);return;}
+      if(choice&&choice.revision!==rec.revision){
+        showDetails(rec);
+        message("任务已被修改，请重新核对当前设备与步骤。",true);
+        void library(libraryOffset);return;
+      }
+      if(!configure || !rec.definition.roles.length){showDetails(rec,review,priorRun,savedRunSettings,choice?.environment);return;}
       const needsDevice=rec.definition.roles.some(role=>role.kind==="device");
       const [context,admin]=await Promise.all([
         dashboard.api("workflows/authoring"),needsDevice?dashboard.api("admin"):Promise.resolve({})
@@ -652,7 +691,8 @@
       else if (screen==="history") await refreshHistory(generation);
       if (active) {
         message(`已删除「${name}」。可在执行记录中查看历史与日志。`);
-        if (fromWorkbench && document.activeElement===document.body) workhead.querySelector("h2")?.focus({preventScroll:true});
+        if (fromWorkbench && document.activeElement===document.body)
+          (screen==="library"?home.title:workhead.querySelector("h2"))?.focus({preventScroll:true});
       }
     } catch (error) {
       const {run_id, state} = error.details || {};
@@ -981,7 +1021,18 @@
     body.append(form);dialog.showModal();value.focus();
   }
 
-  function showDetails(rec, runAfterBind = false, priorRun = null, restoredSettings = null) {
+  function changeLocations(row,environment,trigger,seed=null,priorRun=null){
+    const token=generation;
+    if(pending[row.id]){void setup(row.id);return;}
+    return ui.changeLocations({row,environment,trigger,seed,api,picker:runPicker,write:repeatableWrite,
+      apply:(settings,saved,review)=>{
+        if(!live(token))return;
+        if(saved)void library(libraryOffset);
+        void setup(row.id,false,priorRun,null,saved?null:settings,review,{environment:saved,revision:row.revision});
+      }});
+  }
+
+  function showDetails(rec, runAfterBind = false, priorRun = null, restoredSettings = null, chosenEnvironment) {
     const token=open("setup");current=rec;
     selectFlowId(rec.id);
     const doc=rec.definition;
@@ -1014,9 +1065,11 @@
     configPanel.setAttribute("aria-label","本次运行配置");
     const configBody=el("div"), stepPreview=el("div");
     const original=button("更改默认位置",()=>setup(rec.id,true,priorRun));
+    const relocate=button("换设备或目录",()=>changeLocations(rec,environments.named(draftSettings),relocate,draftSettings,priorRun));
+    relocate.disabled=true;
     const configActions=el("div",null,"actions wf-run-config-actions");
     if(doc.roles.length){
-      configActions.append(original,launch);
+      configActions.append(original,relocate,launch);
       configPanel.append(configBody,configActions);setupBody.append(configPanel);
     }
     setupBody.append(recent,stepPreview);
@@ -1030,7 +1083,7 @@
     }).catch(()=>{ /* Run history remains available from its tab. */ });
     const recover=el("div",null,"wf-recovery"), review=el("div",null,"wf-run-preview");
     space.append(recover,review,setupBody);
-    let submitting=false, readingConfig=false, config=null, reviewedPlan=null;
+    let submitting=false, readingConfig=false, config=null;
     let draftSettings=restoredSettings||{};
     let changing=false;
     const environments=doc.roles.length?ui.taskEnvironments(rec,configPanel,{api,picker:runPicker,write:repeatableWrite,
@@ -1050,14 +1103,14 @@
     const triggerKey=trigger=>trigger.dataset.wfRunInput;
     const restoreInput=key=>[...configBody.querySelectorAll("[data-wf-run-input]")].find(item=>item.dataset.wfRunInput===key);
     async function loadRunConfig(next=draftSettings,focusKey){
-      if(readingConfig||!live(token))return Error("工作流配置正在更新，请稍后再试。");
+      if(readingConfig||submitting||setupBody.hidden||!live(token))return Error("任务正在核对或更新，请稍后再试。");
       const dialog=focusKey?runConfigDialog:null;
       readingConfig=true;configBody.inert=true;recovery();
       try{
         const loaded=await api("run-config",{id:rec.id,revision:rec.revision,run_settings:next});
         if(!live(token))return Error("当前工作流已切换。");
         if(dialog&&!dialog.open)return Error("已取消本次选择。");
-        config=loaded;draftSettings=next;reviewedPlan=null;
+        config=loaded;draftSettings=next;
         paintConfig(focusKey);
         return null;
       }catch(error){
@@ -1146,6 +1199,8 @@
       const effective=new Map(config.fields.map(item=>[item.step_id+":"+item.field,item.value]));
       const previewDoc={...doc,steps:doc.steps.map(step=>{
         const view={...step};
+        const mapped=config.fields.find(f=>f.step_id===step.id&&f.field==="command_dir");
+        if(mapped)view.action=mapped.command||"待填写命令目录";
         if(step.argument)view.action+=" "+(draftSettings.arguments?.[step.id]??step.argument.default_option);
         if(step.kind==="test")view.parameters={...step.parameters,...draftSettings.test_parameters?.[step.id]};
         for(const key of Object.keys(step))
@@ -1177,6 +1232,7 @@
     }
     function recovery(){
       const rid=pending[rec.id];
+      relocate.disabled=changing||submitting||Boolean(rid)||readingConfig||!config;
       launch.disabled=changing||submitting||Boolean(rid)||(doc.roles.length>0&&(readingConfig||!readiness()));recover.replaceChildren();
       configPanel.inert=submitting||readingConfig||changing;
       if(!rid)return;
@@ -1191,19 +1247,24 @@
         if(await dashboard.confirm("结束查询会保留已有运行记录。准备重新运行前，请先核对这次是否已经执行。")&&live(token)&&pending[rec.id]===rid){remember(rec.id,null);recovery();}
       }));
     }
-    async function start(reviewed=false){
+    async function start(reviewed=null){
       if(!live(token)||changing||readingConfig||submitting||pending[rec.id])return;
       if(doc.roles.length&&!readiness())return;
       if(!reviewed){
         const startedVisit=visit;
-        submitting=true;launch.disabled=true;launch.textContent="正在核对…";message();
+        submitting=true;recovery();launch.textContent="正在核对…";message();
         try{
-          const plan=await api("preflight",baseRequest());
+          // Confirm exactly the configuration that produced this preview.
+          const request=structuredClone(baseRequest());
+          const plan=await api("preflight",request);
           if(!live(token)||startedVisit!==visit)return;
-          reviewedPlan=plan;
+          if(!/^[0-9a-f]{64}$/.test(plan.review_token))throw Error("缺少有效的核对结果，请重新核对运行。");
           const rows=commandList(doc,true,config?.bindings||rec.bindings,plan,priorRun);
           const dismiss=()=>{review.replaceChildren();launch.hidden=false;edit.hidden=false;more.hidden=false;setupBody.hidden=false;};
-          const confirm=button("确认并运行",()=>{dismiss();start(true);},"primary");
+          const confirm=button("确认并运行",()=>{
+            if(!review.contains(confirm))return;
+            dismiss();start({...request,review_token:plan.review_token});
+          },"primary");
           const title=priorRun?"用当前版本开始新运行":"核对本次运行";
           review.replaceChildren(el("h3",title),rows,confirm,button("取消运行",()=>{dismiss();launch.focus();}));
           setupBody.hidden=true;launch.hidden=true;edit.hidden=true;more.hidden=true;confirm.focus({preventScroll:true});
@@ -1212,11 +1273,10 @@
         return;
       }
       const rid=id(),startedVisit=visit;
-      submitting=true;launch.disabled=true;launch.textContent="正在提交…";message();
+      submitting=true;recovery();launch.textContent="正在提交…";message();
       remember(rec.id,rid);
       try {
-        const run=await api("run",{...baseRequest(),request_id:rid,
-          ...(reviewedPlan?.review_token?{review_token:reviewedPlan.review_token}:{})});
+        const run=await api("run",{...reviewed,request_id:rid});
         if(pending[rec.id]===rid)remember(rec.id,null);
         if(live(token)&&visit===startedVisit)viewRun(run.id,rec,run);
       } catch(error) {
@@ -1240,7 +1300,7 @@
         if(initializing||!live(token))return;
         initializing=true;
         try{
-          const initial=await environments.init(restoredSettings);
+          const initial=await environments.init(restoredSettings,chosenEnvironment);
           if(!live(token))return;
           const error=await loadRunConfig(initial);
           if(!error&&runAfterBind)void start();
@@ -2026,6 +2086,7 @@
     if(!active){runConfigDialog?.close();closeLog();collapseDirectory();detailViews.closeWithin(workbench);}
     if(!active||!dashboard.hasToken())return;
     void library(libraryOffset);
+    if(screen==="library"&&libraryReady)void home.refresh();
     openLinkedRun();
     if(screen==="history"||space.querySelector("#wf-history"))refreshHistory(generation);
     if(screen==="run"&&runId)refreshRun(generation);
@@ -2049,6 +2110,7 @@
   });
   async function refreshSaved() {
     if(!active||!dashboard.hasToken())return;
+    if(screen==="library")void home.refresh();
     await library(libraryOffset);
     if(screen==="run"&&runId){await refreshRun(generation);return;}
     if(screen==="history"){await refreshHistory(generation);return;}
@@ -2069,7 +2131,7 @@
   window.addEventListener("focus",refreshSaved);
   document.getElementById("refresh-workspace")?.addEventListener("click",refreshSaved);
   document.addEventListener("rmg:check-console-lock", event => { event.detail.dirty ||= Boolean(draft?.dirty()); });
-  document.addEventListener("rmg:console-lock",()=>{runConfigDialog?.close();closeLog();collapseDirectory();detailViews.closeWithin(workbench);});
+  document.addEventListener("rmg:console-lock",()=>{home.clear();librarySignature="";runConfigDialog?.close();closeLog();collapseDirectory();detailViews.closeWithin(workbench);});
   window.addEventListener("beforeunload", event => {
     if (!dashboard.isLocking?.() && draft?.dirty()) { event.preventDefault(); event.returnValue = ""; }
   });
@@ -2077,6 +2139,8 @@
     if(polling||!active||document.hidden||!dashboard.hasToken())return;
     polling=true;
     try{
+      if(screen==="library"&&libraryResults.querySelector('[data-state="running"],[data-state="queued"],[data-state="waiting"]'))
+        await library(libraryOffset);
       if(screen==="run"&&runId&&(!displayedRun||["queued","waiting","running"].includes(displayedRun.state))){
         const prior=displayedRun?.state;
         const run=await refreshRun(generation);
@@ -2086,6 +2150,7 @@
     }finally{polling=false;}
   },3000);
   present(null);
+  modeHome(true);
   paintDeletionRecovery();
   if(active&&dashboard.hasToken())library();
   openLinkedRun();

@@ -3913,6 +3913,8 @@
     const owns = ownsSession(record);
     showSessionSelection();
     $("session-activities").hidden = !record?.target;
+    const saveCommand = $("session-save-command");
+    if (saveCommand) saveCommand.hidden = !record?.target_generation || !deviceActivities?.manual;
     $("session-title").textContent = record?.target || "共享终端";
     $("session-status").textContent = record ? sessionStatus(record) : activeSession ? "正在读取会话…" : "";
     const controlLabel = sessionControlLabel(record, owns);
@@ -4068,6 +4070,10 @@
     empty.textContent = query ? "未找到匹配的命令" : "暂无命令记录";
   }
   $("session-find-button").addEventListener("click", () => setCommandFinder($("session-command-records").hidden));
+  $("session-save-command")?.addEventListener("click", event => {
+    if (!dashboard.hasToken() || !sessionRecord || sessionRecord.id !== activeSession) return;
+    deviceActivities?.manual?.(sessionRecord, directTerminal?.getSelection?.() || "", event.currentTarget);
+  });
   document.addEventListener("click", event => {
     const panel = $("session-command-records"), trigger = $("session-find-button");
     if (!panel.hidden && event.target !== trigger && !panel.contains(event.target)) setCommandFinder(false);

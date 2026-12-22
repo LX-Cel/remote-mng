@@ -316,6 +316,10 @@ def install_console_api(app, manager):
 
     async def workbench(request):
         action = request.match_info["action"]
+        if action == "recent":
+            from .workbench import recent
+            await read_console_object(request, set(), limit=16384)
+            return public_console_result({"groups": recent(manager)})
         fields = {"ids", "review_only"} if action == "draft" else {"run_id", "baseline"}
         params = await read_console_object(request, fields, limit=16384)
         return public_console_result(await manager.dispatch("workbench." + action, params))
@@ -829,7 +833,7 @@ def install_console_api(app, manager):
     app.router.add_post("/ui/api/targets/{name}/helper/storage/{action:install}", helper_storage)
     app.router.add_get("/ui/api/sessions", session_page)
     app.router.add_get("/ui/api/activities", activities)
-    app.router.add_post("/ui/api/workbench/{action:draft|report}", workbench)
+    app.router.add_post("/ui/api/workbench/{action:draft|report|recent}", workbench)
     app.router.add_get("/ui/api/sessions/{id}", session_get)
     app.router.add_get("/ui/api/sessions/{id}/observe", observe)
     app.router.add_get("/ui/api/sessions/{id}/inputs/{request_id}", direct_input)

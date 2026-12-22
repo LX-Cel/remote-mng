@@ -414,15 +414,18 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
             item.add_argument("--method", required=True)
             item.add_argument("--params-file", required=True, help="JSON RPC parameters, or '-' for standard input")
 
-    skill = _sub(groups, "skill", "Install or inspect the local Claude skill (no daemon or remote connection)")
+    skill = _sub(groups, "skill", "Manage a personal or project Claude skill without a daemon or device connection")
     skill_commands = skill.add_subparsers(dest="action", required=True)
     for action, help_text in (
         ("install", "Install/update the packaged Claude skill without overwriting local edits"),
-        ("status", "Inspect the local Claude skill and its bound Python interpreter"),
+        ("status", "Check skill files and the personal binding or project CLI requirement"),
         ("uninstall", "Remove only an unmodified skill owned by this installer"),
     ):
         item = _sub(skill_commands, action, help_text)
-        item.add_argument("--claude-dir", help="Claude config directory; defaults to CLAUDE_CONFIG_DIR or ~/.claude")
+        location = item.add_mutually_exclusive_group()
+        location.add_argument("--claude-dir", help="Personal Claude config directory (CLAUDE_CONFIG_DIR or ~/.claude)")
+        location.add_argument("--project", metavar="DIR",
+                              help="Manage only the portable .claude/skills/remote-mng in this project root")
 
     server = _sub(groups, "server", "Manage the per-user local daemon")
     server_commands = server.add_subparsers(dest="action", required=True)
@@ -1315,6 +1318,9 @@ async def dispatch(args: argparse.Namespace) -> Any:
             raise RemoteError("invalid_arguments", "--directory requires a target")
         return result
     if args.group == "skill":
+        if args.project is not None:
+            from .skill_install import project_skill
+            return project_skill(args.action, args.project, home=args.home)
         from .skill_install import install_skill, skill_status, uninstall_skill
         handlers = {"install": install_skill, "status": skill_status, "uninstall": uninstall_skill}
         return handlers[args.action](args.claude_dir)

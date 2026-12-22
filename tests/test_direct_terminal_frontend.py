@@ -18,7 +18,7 @@ const source = require('node:fs').readFileSync(SCRIPT_PATH,'utf8');
 const storage=new Map(), calls=[], screens=[], notices=[];
 const sessionStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
 class Field {
-  constructor(){this.handlers={};this.dataset={};this.clientWidth=560;this.clientHeight=410;}
+  constructor(){this.handlers={};this.dataset={};this.clientWidth=560;this.clientHeight=410;this.scrollTop=this.scrollLeft=0;}
   setAttribute(k,v){this[k]=v;}
   addEventListener(k,fn){this.handlers[k]=fn;}
   focus(){this.focused=true;}
@@ -28,10 +28,10 @@ class Terminal {
   constructor(options){
     this.options=options;this.textarea=new Field();screens.push(this);
     this.cols=options.cols;this.rows=options.rows;this.writes=[];
-    this.buffer={active:{type:'normal',baseY:0,viewportY:0,cursorY:23}};
+    this.buffer={active:{type:'normal',baseY:0,viewportY:0,cursorX:0,cursorY:23}};
     this.classes=new Set();
     this.element={querySelector:selector=>selector==='.xterm-screen'
-      ? {getBoundingClientRect:()=>({width:this.cols*this.options.fontSize*0.55})}
+      ? {getBoundingClientRect:()=>({width:this.cols*this.options.fontSize*0.55,height:this.rows*this.options.fontSize*1.2})}
       : {children:[{classList:{add:x=>this.classes.add(x),remove:x=>this.classes.delete(x)}}]}};
   }
   open(){} dispose(){} focus(){this.focused=true;} loadAddon(){} attachCustomKeyEventHandler(fn){this.handleKey=fn;}
@@ -39,6 +39,7 @@ class Terminal {
   resize(cols,rows){this.cols=cols;this.rows=rows;this.afterResize?.();}
   reset(){this.output='';this.selection=false;this.buffer.active={type:'normal',baseY:0,viewportY:0,cursorY:0};}
   hasSelection(){return Boolean(this.selection);} clearSelection(){this.selection=false;}
+  getSelection(){return this.selection||'';}
   scrollToLine(row){this.buffer.active.viewportY=row;this.onScrollHandler(row);this.onRenderHandler();}
   scrollToBottom(){this.scrollToLine(this.buffer.active.baseY);}
   registerMarker(offset){
@@ -55,7 +56,7 @@ class Terminal {
 }
 let fitSize={cols:100,rows:32};
 const window={Terminal,FitAddon:{FitAddon:class{proposeDimensions(){return fitSize;}}},
- getComputedStyle(){return {paddingLeft:'8px',paddingRight:'8px'};},
+ getComputedStyle(){return {paddingLeft:'8px',paddingRight:'8px',paddingTop:'8px',paddingBottom:'8px'};},
  requestAnimationFrame(fn){timers.set(++timerId,{fn,ms:0});return timerId;},
  cancelAnimationFrame(id){timers.delete(id);}};
 const timers=new Map();
@@ -155,6 +156,70 @@ def test_resize_updates_remote_ssh_only_for_the_selected_writer_and_local_size_f
  adapter.scheduleFit();tick(0);tick(80);assert.equal(calls.length,1);
  ctx.protocol='telnet';adapter.scheduleFit();tick(0);tick(80);await flush();
  assert.equal(term.cols,120);assert.equal(term.rows,30);assert.equal(calls.length,1);
+})()
+""")
+
+
+def test_density_only_changes_remeasure_ssh_and_remove_the_old_listener_on_switch():
+    run_node(r"""
+(async()=>{
+ const listeners=new Map();
+ window.matchMedia=query=>({
+   addEventListener:(name,fn)=>listeners.set(query,fn),
+   removeEventListener:()=>listeners.delete(query),
+ });
+ ctx.protocol='ssh';window.devicePixelRatio=1;open();
+ tick(0);tick(80);await flush();
+ const term=screens.at(-1), host=field('session-terminal');
+ assert.equal(term.options.reflowCursorLine,true);
+ assert.equal(calls.length,1);
+ window.devicePixelRatio=1.25;fitSize={cols:99,rows:28};
+ listeners.get('(resolution: 1dppx)')();
+ assert.deepEqual([...listeners.keys()],['(resolution: 1.25dppx)']);
+ tick(0);tick(80);await flush();
+ assert.deepEqual([term.cols,term.rows],[99,28]);
+ assert.equal(calls.length,2);
+ host.clientHeight=0;fitSize={cols:2,rows:1};
+ adapter.scheduleFit();tick(0);tick(80);await flush();
+ assert.deepEqual([term.cols,term.rows],[99,28],'list-only layout must not collapse the PTY');
+ assert.equal(calls.length,2);
+ term.selection='选中内容';assert.equal(adapter.getSelection(),'选中内容');
+ adapter.reset(null);
+ assert.equal(listeners.size,0);
+ assert.equal(adapter.getSelection(),'');
+})()
+""")
+
+
+def test_fixed_grid_scales_with_both_axes_and_respects_manual_scrolling():
+    run_node(r"""
+(async()=>{
+ ctx.owns=false;open();
+ const term=screens.at(-1), host=field('session-terminal');
+ host.clientWidth=1320;host.clientHeight=480;
+ tick(0);await flush();
+ const fitted=term.options.fontSize;
+ assert.equal(fitted,16,'short viewport, not the available width, limits font size');
+ for(let i=0;i<3;i++){
+   host.clientWidth=400;host.clientHeight=235;
+   term.buffer.active.cursorX=75;
+   adapter.scheduleFit();tick(0);await flush();
+   assert.equal(term.options.fontSize,14);
+   assert(host.scrollTop>0 && host.scrollLeft>0);
+   host.scrollTop=0;host.handlers.scroll();term.onRenderHandler();
+   assert.equal(host.scrollTop,0,'manual scroll stays detached');
+   assert.equal(field('session-follow-output').hidden,false);
+   field('session-follow-output').click();
+   assert(host.scrollTop>0);
+   assert.equal(field('session-follow-output').hidden,true);
+   term.buffer.active.cursorX=0;term.onRenderHandler();
+   assert.equal(host.scrollLeft,0,'next prompt returns to the left margin');
+   host.clientWidth=1320;host.clientHeight=480;
+   adapter.scheduleFit();tick(0);await flush();
+   assert.equal(term.options.fontSize,fitted);
+   assert.deepEqual([term.cols,term.rows],[80,24]);
+ }
+ assert.deepEqual(calls,[],'a fixed grid must never resize a remote terminal');
 })()
 """)
 

@@ -174,6 +174,11 @@ def install_command(root):
                 'if defined RMG_CODEPAGE "%SystemRoot%\\System32\\chcp.com" %RMG_CODEPAGE% >nul\r\n'
                 'exit /b %RMG_EXIT%\r\n').encode("utf-8")
             payloads = {name + ".cmd": payload for name in ("rmg", "remote-mng")}
+            # Keep the selected management home without passing untrusted shell arguments
+            # through cmd.exe a second time when the project skill runs under Git Bash.
+            launcher = shlex.quote((root / STABLE_SHELL_LAUNCHER).as_posix())
+            payloads["rmg.sh"] = ("#!/bin/sh\nset -eu\nexport MSYS2_ARG_CONV_EXCL='*'\n"
+                                  f"exec /bin/sh {launcher} --home {shlex.quote(home)} \"$@\"\n").encode()
         else:
             payload = ("#!/bin/sh\nset -eu\n"
                        f"exec /bin/sh {shlex.quote(str(root / STABLE_SHELL_LAUNCHER))} --home {shlex.quote(home)} \"$@\"\n").encode()

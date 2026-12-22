@@ -368,5 +368,5 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
   document.addEventListener("rmg:overview", () => {
     if (view === host && !panel.hidden) { updateTargets(); refresh(); }
   });
-  return {open, toggle, capture: drafts?.capture, hideSession() { if (host === "sessions") close(); }};
+  return {open, toggle, capture: drafts?.capture, manual: drafts?.manual, hideSession() { if (host === "sessions") close(); }};
 };

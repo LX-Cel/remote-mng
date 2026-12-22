@@ -20,3 +20,7 @@ def offline_installer_name(version: str, platform: str) -> str:
 
 def source_wheel_name(version: str) -> str:
     return f"remote_mng-{version}-py3-none-any.whl"
+
+
+def project_skill_archive_name(version: str) -> str:
+    return f"remote-mng-{version}-skill.zip"

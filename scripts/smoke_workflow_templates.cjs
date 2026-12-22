@@ -60,7 +60,7 @@ async function main() {
     }
     async function create(label) {
       stage = label + " · 打开表单";
-      await button("新建工作流").click();
+      await button("添加任务").click();
       await button("使用常用模板").click();
       await button(label).press("Enter");
       await form.waitFor();

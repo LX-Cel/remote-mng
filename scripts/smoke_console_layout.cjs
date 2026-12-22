@@ -64,6 +64,11 @@ async function verifyWorkspaceLayout(page) {
     await defaults.locator("dialog[open]").waitFor({state: "detached"});
     await defaults.evaluate(element => { element.hidden = false; });
     assert.equal(await page.locator("details, summary").count(), 0);
+    const project=page.locator("#agent-project-skill");
+    await project.locator(".detail-view-trigger").click();
+    await project.locator("dialog[open]").getByText("rmg skill install --project .",{exact:true}).waitFor();
+    await page.keyboard.press("Escape");
+    await project.locator("dialog[open]").waitFor({state:"detached"});
     await stage.evaluate(element => { element.scrollTop = element.scrollHeight; });
     assert.ok(await stage.evaluate(element => element.scrollHeight <= element.clientHeight + 1 || element.scrollTop > 0),
       "When settings needs scrolling, it uses the workbench scrollport");

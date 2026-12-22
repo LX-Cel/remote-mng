@@ -4,6 +4,8 @@ remote-mng 随工具一起分发个人 Skill。开发者向 Claude Code 终端�
 
 ## 安装与更新
 
+团队使用时可先将独立 Skill ZIP 解压到项目的 `.claude/skills/`。缺少兼容程序时，Agent 可经授权在本机获取指定版本。已安装新版工具的维护者也可以在业务项目根目录运行 `rmg skill install --project .`。个人安装的启动脚本绑定本机绝对路径，请勿把个人副本复制给其他成员。[项目级 Skill 与团队使用](project-skill.md)
+
 从 [README](../README.md#一次安装之后用自然语言)下载离线安装器。Windows 双击 EXE，Linux/WSL 运行 RUN。安装完成后运行 `rmg ui --agents`，在「设置 → 接入 Agent」连接 Claude Code。原来的受管接入随安装保留。离线更新时运行新版安装包。
 
 完整离线安装器不依赖联网下载，也不要求预装 Python、uv 或 GitHub CLI。可选在线脚本与旧版维护见 [高级安装指南](distribution.md)。

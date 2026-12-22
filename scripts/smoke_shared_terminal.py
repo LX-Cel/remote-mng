@@ -30,6 +30,9 @@ class SharedShell(asyncssh.SSHServerSession):
         self.channel.write("\x1b[32mREADY\x1b[0m\r\nfixture> ")
 
     def terminal_size_changed(self, width, height, pixwidth, pixheight):
+        # Leave the live echo intact while the browser exercises line reflow.
+        if self.typed.startswith("zoom-"):
+            return
         self.channel.write(f"\r\nTTY-SIZE {width}x{height}\r\n")
 
     def finish_frame(self, prefix, output):
@@ -153,6 +156,7 @@ async def shared_terminal(client, root, executable):
             wire = "".join(received)
             assert wire.count("human-中文") == 1
             assert wire.count("human-paste") == 1
+            assert wire.count("zoom-") == 1 and wire.count("尾-ok\r") == 1
             assert wire.count("human-receipt") == 1
             assert wire.count("native-framed") == 1
             assert wire.count("agent-before") == 1
