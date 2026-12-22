@@ -30,8 +30,9 @@ RUNTIME_RESOURCES = (
     "job-helper-v1.sh", "job-storage-v1.sh", "helper-runtime-v1.sh", "monitor-v1.sh",
     "claude_skill/remote-mng/SKILL.md", "claude_skill/remote-mng/scripts/rmg.sh",
     "claude_skill/remote-mng/scripts/prepare.sh",
+    *(f"claude_skill/remote-mng/scripts/skill-{name}.sh" for name in ("update", "files", "release")),
     *(f"claude_skill/remote-mng/references/{name}.md" for name in (
         "execution", "interactive", "jobs", "monitoring", "recovery", "shell",
-        "targets", "tasks", "testing", "updates", "workflows",
+        "targets", "tasks", "testing", "updates", "workflows", "skill-updates",
     )),
 )

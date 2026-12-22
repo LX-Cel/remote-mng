@@ -45,7 +45,8 @@ def test_zip_entry_point_is_portable_and_recognized_after_extraction(builder, tm
     assert not (tmp_path / "private sentinel").exists()
 
     expected, _ = skill_install._project_files()
-    required = {"SKILL.md", "scripts/rmg.sh", "scripts/prepare.sh", ".gitattributes", skill_install.MANIFEST_NAME}
+    required = {"SKILL.md", "scripts/rmg.sh", "scripts/prepare.sh", ".gitattributes", skill_install.MANIFEST_NAME,
+                "scripts/skill-update.sh", "scripts/skill-files.sh", "scripts/skill-release.sh", "references/skill-updates.md"}
     assert required <= expected.keys()
     project = tmp_path / "project"
     with zipfile.ZipFile(output / ASSET) as archive:

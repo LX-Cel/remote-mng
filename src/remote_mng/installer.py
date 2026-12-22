@@ -56,7 +56,8 @@ def _response(result, root, version, action, claude):
     elif skill.get("integrity") == "verified" and skill.get("package_version") == version:
         steps.append("Open a new Claude Code session to load its updated Skill.")
     else:
-        steps.append("To connect an agent, run: rmg ui --agents.")
+        steps.append("The project Skill is separate. If missing, run 'rmg skill install --project .' in the project root.")
+        steps.append("Upgrades maintain existing managed Skills. Manage personal connections with 'rmg ui --agents'.")
     if command and command["state"] != "ready":
         steps.insert(0, "CLI PATH setup needs attention; open the console with: " + command["fallback"])
     return {**result, "state": state, "action": action, "version": version, "skill": skill,

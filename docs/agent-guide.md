@@ -6,13 +6,17 @@
 
 切换设备或目录时先用 `workflow environment list FLOW_ID` 找到环境。控制台的默认选择仅影响打开任务，CLI 和 MCP 必须显式指定环境。预检与运行保持同一修订、环境编号和核对令牌。若设备身份或配置变化，重新核对，不回退到原设备执行。
 
-用户用自然语言表达任务。能加载 Skill 的 Agent 使用安装好的 remote-mng Skill 调用 CLI。支持本地 stdio MCP 的宿主也可从控制台获取配置。开发者主要通过本地网页查看和管理执行状态；不要求用户记住日常命令。MCP 可选，下面以 CLI 为准。
+用户用自然语言表达任务，Agent 通过 Skill 或接入指引调用 CLI。开发者可以独立在本地网页查看和管理执行状态。支持本地 stdio MCP 的宿主也可从控制台获取配置。下面以 CLI 为准。
+
+接入前先核对用户选择的 Skill 目录。项目已有 `.claude/skills/remote-mng/` 时，避免再装同名个人副本。当前源码默认只安装程序，`rmg setup` 不会仅因设置了 `CLAUDE_CONFIG_DIR` 就写入个人 Skill。使用 v0.33.0 安装器时可按回车跳过 Agent 选择，使用该版本的 `rmg setup` 时可加 `--core-only` 跳过个人接入。确需跨项目使用个人 Skill 时，再按授权通过[接入页或显式安装参数](distribution.md#接入-agent)处理。
 
 同一账户的多个 Agent 应各自沿用稳定的 `--client-id` 或 `RMG_CLIENT_ID`。工具也能采用宿主提供的 `CLAUDE_CODE_SESSION_ID` 或 `CODEX_THREAD_ID`。无宿主编号时，为每个独立对话分配并沿用不同的 `RMG_CLIENT_ID`。MCP 的来源身份在启动时绑定；复用同一个 MCP 进程的多条对话会显示同一来源。每次直接启动命令、传输、终端或作业前，CLI 和 MCP 将请求编号、来源、设备、类型和时间记入本机。相似操作并发时，预先给每次操作指定独立 `--request-id`。回执丢失后，用 `rmg operation requests --client-id CLIENT --target DEVICE --json` 或 MCP `operation_requests` 查原编号，再用 `operation request-get ID` 或 `operation_request_get` 核实派发结果。管理器尚无原记录时保留未知，避免重复执行。远端作业的后续状态仍用原 `job_id` 查询。
 
 ## 1. 发现环境和能力
 
 Claude Code 使用 Skill 实际目录下的 `scripts/rmg.sh`，其他 Agent 使用 Skill 或接入指引给出的完整命令。以下示例用 `rmg` 表示该入口。不要切回工具源码仓库执行业务任务。Windows 本地路径用 `C:/...` 或相对路径，远端路径保持 `/...`，入口已处理 UTF-8 和 MSYS 路径转换。
+
+若只维护独立 Skill，直接按[独立 Skill 检查、更新与回退流程](project-skill.md#直接让-agent-更新或回退)处理，跳过下面的程序和设备检查。v0.33.0 发布包尚未提供独立 Skill ZIP。
 
 ```sh
 rmg schema --json
@@ -203,8 +207,10 @@ rmg target password set DEVICE --revision REVISION --request-id REQUEST_ID
 
 用 `rmg storage cleanup --keep-days 30 --json` 预览本机容量和可释放的过期日志。获得清理授权后，在原命令中加入 `--apply --expected-plan <plan_id>`。计划改变时需重新预览。终端、未知操作、任务引用的证据和更新恢复材料受保护。
 
-用户发起更新即授权结束当前管理器下的全部活动会话。使用统一安装或更新入口，工具准备安装包后自动收尾并重启，保存更新编号与逐项结果。完成后核对程序、管理器和 Skill 版本，按原 ID 查询受管作业与未确认的执行。步骤详见 [安装与升级](claude-skill.md#升级旧版本)。
+只更新或回退独立 Skill 时，先核对指定副本的 `scripts/skill-update.sh` 和本地改动。存在多份副本且目标不明确时，先确认目录。只要求检查时停在预览，保持程序和会话原样。不要调用 `rmg update` 或安装个人副本来替代独立更新。
 
-汇报具体目标、产物摘要、脚本退出状态、业务验证证据和待确认项。个人试用路线见 [试用指南](personal-trial.md)，本版验证见 [0.2 验证记录](v02-validation.md)。
+用户发起**程序更新**即授权结束当前管理器下的全部活动会话。使用统一安装或更新入口，工具校验安装包后自动收尾并重启，保存更新编号与逐项结果。完成后核对程序、管理器和已接入的受管个人 Skill，按原 ID 查询受管作业与未确认的执行。[程序更新与恢复](updates.md)
+
+汇报具体目标、产物摘要、脚本退出状态、业务验证证据和待确认项。个人试用路线见 [试用指南](personal-trial.md)，早期测试范围见 [0.2 验证记录](v02-validation.md)。
 
 在控制台「执行记录 → 任务归档」和 `rmg --json task search --query 关键词 --state active` 中，按标题、设备别名或任务编号搜索会遍历全部任务后分页。根据返回的 `next_offset` 继续，找到后用 `task get` 读取原记录。

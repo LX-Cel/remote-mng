@@ -18,11 +18,13 @@ chmod +x ./remote-mng-0.33.0-linux-x86_64-setup.run
 ./remote-mng-0.33.0-linux-x86_64-setup.run
 ```
 
-`.run` 是包含运行时的原生可执行文件，不是需要下载依赖的 Shell 脚本。安装器检查内含文件，安装到个人目录并启动管理器；默认不需要管理员权限，安装器配置当前用户的命令入口。只有最终验证通过才报告成功。
+`.run` 是包含运行时的原生可执行文件，安装时无需另行下载依赖。安装器会检查内含文件，安装到个人目录，配置当前用户的命令入口并启动管理器。默认无需管理员权限，只有最终验证通过才报告成功。
+
+如果**只安装工具**，使用上方链接中的 v0.33.0 安装包时，遇到 Agent 选择提示可按回车或输入 `0` 跳过，也可在启动时指定 `--agents none`。当前源码的在线和离线安装器均已取消默认选择提示。已有的受管个人 Skill 会在升级时按原路径核对，不会因跳过新增接入而删除。
 
 本次 Linux 制品来自 glibc 2.39 的 Ubuntu 24.04 发行构建，不能用于 glibc 更低的系统；不承诺 Ubuntu 22.04 兼容。Windows 原生 Claude Code 仍需自身的 Git Bash。
 
-**离线更新时带入并运行新版安装包。** 它核验已有安装和候选程序，自动收尾当前管理器的活动会话，再切换版本并验证。任务、远端 job ID 及个人 `USER.md` 可继续查询和使用。同版本完整性校验通过后直接完成，修复运行文件时执行同一退出流程。托管 Skill 完整性、安装来源及兼容性按实际检查结果处理。
+**离线更新时带入并运行新版安装包。** 它核验已有安装和候选程序，自动收尾当前管理器的活动会话，再切换版本并验证。任务、远端 job ID 及个人 `USER.md` 可继续查询和使用。同版本完整性校验通过后直接完成，修复运行文件时执行同一退出流程。独立 Skill 另按[项目维护指南](project-skill.md#直接让-agent-更新或回退)更新或回退。
 
 成功后重新打开终端，执行 `rmg ui` 或 `remote-mng ui` 即可打开控制台。无需先启动 Agent；旧终端不会自动获得新的 PATH。接入 Agent 并开启新对话后，可以对它说：
 
@@ -57,9 +59,11 @@ sh ./install.sh
 
 默认优先选择支持新入口的正式发布；当前预览期若尚无兼容正式版，会明确提示并选择兼容预览。`-Preview` / `--preview` 可主动包含预览，指定精确版本属于高级用法。新入口不会把 GitHub 上的新提交直接作为可安装版本。
 
-**手动更新时，重新运行已经下载的同一脚本。** 它识别现有安装并处理安全切换，不需要手动停止服务、卸载、重新安装和单独复制 Skill。日常直接向 Claude 说“更新 remote-mng”即可；Agent 的通道选择会随安装记录保存，见 [更新指南](updates.md)。
+上方脚本固定来自 v0.33.0。如果出现 Agent 选择提示，按回车跳过，或在 PowerShell 加 `-Agents none`，在 Linux / WSL 加 `--agents none`。当前源码中的脚本只在显式指定个人接入参数时新增 Skill。
 
-如果显示阻碍，按提示处理后再试；安装器不会强制断开普通前台、结束业务操作或覆盖被修改的 Skill。正在运行的 0.3 管理器缺少新版安全更新协议，需要你确认普通前台可以断开后再由 Agent 处理。Windows 宿主若不允许独立进程创建，仍会明确报告，不能保证换成安装脚本就自动解决。
+**手动更新时，重新运行已下载的同一脚本。** 发起程序更新会收尾当前管理器的活动会话。脚本识别现有安装并处理切换，保留已有任务。Agent 的通道选择随安装记录保存，见[更新指南](updates.md)。
+
+如果显示阻碍，按提示处理后再试。安装器会保留被修改的 Skill。正在运行的 0.3 管理器缺少新版安全更新协议，需要你确认普通前台可以断开后再由 Agent 处理。Windows 宿主若不允许独立进程创建，安装脚本也会明确报告。
 
 在线脚本的 Linux/WSL 入口需要 `curl`、`awk`、Info-ZIP `unzip` 和 `sha256sum`；缺失时给出安装建议，不自动 sudo。这些是可选在线脚本的依赖，离线安装包不需要它们。
 
@@ -75,7 +79,7 @@ sh ./install.sh
 
 默认程序目录为 Windows `%LOCALAPPDATA%/remote-mng` 或 Linux `~/.local/share/remote-mng`，状态默认在 `~/.remote-mng`。Windows 和 WSL 分别安装，不共用管理器、认证环境和路径。
 
-安装器为当前用户配置命令入口，保留系统级 PATH；具体结果及修复提示以安装报告为准。Skill 继续绑定个人安装的稳定入口。原有独立包仍提供 Windows `bin/Open remote-mng.cmd`、Linux/WSL `bin/open-console.sh`。
+安装器为当前用户配置命令入口，保留系统级 PATH。具体结果及修复提示以安装报告为准。已接入独立版程序的个人 Skill 继续使用本机稳定入口。原有独立包仍提供 Windows `bin/Open remote-mng.cmd`、Linux/WSL `bin/open-console.sh`。
 
 ### 自己打开控制台
 
@@ -93,13 +97,13 @@ Windows 只添加当前用户的 PATH；Linux / WSL 使用 Bash、Zsh、Fish 的
 
 ### 接入 Agent
 
-安装包和交互式在线脚本可以选择 Claude Code、Codex、OpenCode 或 Hermes，也可以在同一步添加自定义 Skill 目录。安装器显示发现的客户端、将写入的目录和共用目录的影响。确认后写入随包的 Skill，并绑定本次安装使用的管理器。跳过 Agent 选择即可只安装工具。
+项目已有 `.claude/skills/remote-mng/` 时，先核对 Claude Code 加载的实际目录，避免重复安装同名个人副本。独立 Skill 的安装、升级和回退见[项目级 Skill](project-skill.md)。这些功能来自当前源码，v0.33.0 未提供独立 Skill ZIP 或 `--project`。
 
-**自定义路径填写 Agent 实际扫描的 Skills 父目录。** 例如选 `/home/me/my-agent/skills`，安装器会预览 `/home/me/my-agent/skills/remote-mng/SKILL.md`，并将相邻脚本和参考资料一起写入。接入后在 Agent 中开启新对话，试着说「用 remote-mng 看看有哪些设备」。Windows 和 WSL 中运行的 Agent 分别使用各自环境的 Skill 和管理器。
+需要跨项目使用个人 Skill 时，运行 `rmg ui --agents` 打开「设置 → 接入 Agent」。选择 Claude Code、Codex、OpenCode 或 Hermes，核对将要写入的目录后接入。多个客户端共用目录时，取消接入会同时影响这些客户端。仅使用 MCP 的客户端可以导入「复制本机 MCP 配置」提供的本地 stdio 服务。
 
-运行 `rmg ui --agents` 打开「设置 → 接入 Agent」，可以补装、查看目录、修复或取消接入。只支持 MCP 的客户端可以按自身要求导入「复制本机 MCP 配置」提供的本地 stdio 服务。
+**自定义路径填写 Agent 实际扫描的 Skills 父目录。** 例如填写 `/home/me/my-agent/skills`，控制台将预览 `/home/me/my-agent/skills/remote-mng/SKILL.md`。勿把项目的 `.claude/skills/` 作为个人接入目录。接入后新开 Agent 对话，试着说「用 remote-mng 看看有哪些设备」。Windows 和 WSL 分别使用各自环境的 Skill 和管理器。
 
-升级会刷新仍可核验的托管 Skill。遇到个人修改、同名文件或其他管理器的绑定时会显示原因。Claude Code 的个人约定保存在 `~/.claude/remote-mng/USER.md`，自定义 Claude 配置目录时跟随该目录。接入、更新和取消接入均保留这个文件。
+升级会在原位置刷新仍归本机安装管理且文件完整的个人 Skill。已经移除的副本不会自动补装。遇到个人修改、同名文件或其他管理器的绑定时，先在接入页核对原因，再按需修复。Claude Code 的个人约定保存在 `~/.claude/remote-mng/USER.md`，自定义 Claude 配置目录时跟随该目录。接入、更新和取消接入均保留这个文件。
 
 <details>
 <summary>高级：自定义离线安装目录或只安装</summary>
@@ -110,9 +114,10 @@ Windows `.exe` 和 Linux `.run` 使用相同参数；通常无需填写。更新
 | --- | --- |
 | `--install-dir PATH` | 程序目录 |
 | `--home PATH` | 状态目录 |
-| `--claude-dir PATH` | 安装时同时接入指定的 Claude 配置目录 |
+| `--claude-dir PATH` | 旧接口，首次安装时明确要求将个人 Skill 写入指定的 Claude 配置目录 |
 | `--agent NAME` | 安装指定客户端的 Skill，可重复指定，例如 `--agent codex --agent opencode` |
-| `--skill-dir PATH` | 安装到指定 Skills 父目录，可重复指定 |
+| `--skill-dir PATH` | 安装到指定的个人 Skills 父目录，可重复指定 |
+| `--agents none` | 跳过新增接入，不能与以上三种 Skill 参数同时使用 |
 | `--no-start` | 仅安装，不主动启动管理器 |
 | `--json` | 为 Agent 返回结构化结果 |
 
@@ -129,7 +134,10 @@ Windows `.exe` 和 Linux `.run` 使用相同参数；通常无需填写。更新
 | 精确发布版本 | `-Version vX.Y.Z` | `--version vX.Y.Z` |
 | 程序目录 | `-InstallDir PATH` | `--install-dir PATH` |
 | 状态目录 | `-StateDir PATH` | `--home PATH` |
-| Claude 配置目录 | `-ClaudeDir PATH` | `--claude-dir PATH` |
+| 同时安装指定的个人 Skill | `-Agent codex` | `--agent codex` |
+| 自定义个人 Skills 父目录 | `-SkillDir PATH` | `--skill-dir PATH` |
+| Claude 配置目录（旧接口） | `-ClaudeDir PATH` | `--claude-dir PATH` |
+| 跳过新增接入 | `-Agents none` | `--agents none` |
 | 仅安装，不启动 | `-NoStart` | `--no-start` |
 | 其他仓库 | `-Repository OWNER/REPO` | `--repository OWNER/REPO` |
 
@@ -161,7 +169,7 @@ sha256sum --check install-release.sh.sha256 && \
   "$(cut -d ' ' -f 1 ./remote-mng-0.4.0-linux-x86_64.zip.sha256)"
 ```
 
-旧安装器仍要求管理器已经显式停止；先让 Agent 核对普通前台、操作及作业 ID，在适合断开时再处理。它不会安全自动停止运行中的旧管理器。安装成功后默认尝试启动，完成后新开 Claude Code 会话。
+v0.4.0 旧安装器会写入个人 Skill，且要求管理器已经显式停止。先核对普通前台、操作及作业 ID，在适合断开时再处理。它不会安全自动停止运行中的旧管理器。安装成功后默认尝试启动，完成后新开 Claude Code 会话。
 
 离线安装也可以使用已有 `rmg` 的底层入口：
 
@@ -180,7 +188,7 @@ rmg distribution install ./ARTIFACT.zip --sha256 SHA256 --json
 <details>
 <summary>展开：只供需要源码或维护 Python 环境的开发者</summary>
 
-准备 Python 3.11+、Git 和 uv：
+以下为历史 v0.4.0 的手工安装示例，当时的 `setup` 会写入个人 Skill。当前源码中的 `rmg setup` 默认只核验程序，即使已设置 `CLAUDE_CONFIG_DIR` 也不会写入该目录。显式传入 `--claude-dir` 才会安装或刷新个人 Skill。准备 Python 3.11+、Git 和 uv 后再执行旧版示例。
 
 ```sh
 git clone --branch v0.4.0 https://github.com/LX-Cel/remote-mng.git

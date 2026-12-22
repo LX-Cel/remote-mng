@@ -176,6 +176,8 @@ def test_default_context_is_discovered_by_bootstrap_and_actual_root_is_displayed
     assert "--install-dir" not in args
     assert "--home" not in args
     assert "--claude-dir" not in args
+    assert not {"--agent", "--agent-selection-file", "--skill-dir"}.intersection(args)
+    assert "rmg skill install --project ." in printed
     assert "Installed for this user: " + str(previous_root) in printed
     assert "remote-mng 0.6.0 is ready." in printed
 

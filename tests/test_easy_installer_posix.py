@@ -163,7 +163,8 @@ def test_default_context_is_resolved_by_candidate(fixture):
     assert result.returncode == 0, result.stderr
     arguments = (directory / "candidate-arguments").read_text().splitlines()
     assert arguments[:2] == ["--json", "bootstrap"]
-    assert not {"--home", "--install-dir", "--claude-dir"}.intersection(arguments)
+    assert not {"--home", "--install-dir", "--claude-dir", "--agent", "--agent-selection-file", "--skill-dir"}.intersection(arguments)
+    assert "rmg skill install --project ." in result.stdout
 
 
 def test_custom_agent_directories_are_literal_and_partial_results_are_visible(fixture):

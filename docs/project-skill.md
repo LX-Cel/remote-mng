@@ -12,6 +12,39 @@ Agent 先运行项目入口的 `--version`。有兼容版本时直接使用。�
 
 当前源码新增了独立 Skill ZIP。已发布的 v0.33.0 没有这份资产，也不提供 `skill --project`。维护者可以在本仓库锁定的开发环境中运行 `python scripts/build_project_skill.py --output .test-state/skill`，再追加 `--verify` 核对。使用未发布源码生成的 Skill 时，在线准备能获取的是相应标签已发布的 CLI，无法取得尚未发布的代码。
 
+## 直接让 Agent 更新或回退
+
+团队通常只需一名维护者升级。其他成员按平常方式拉取经过评审的 Git 变更，重新打开 Agent 会话就能加载新说明。无需给每个人安装个人 Skill，也无需先安装 remote-mng。新装工具默认不再写入个人 Skill。若已有同名个人副本，请说清要操作哪个项目，检查结果会提示两个副本共存。
+
+| 想做的事 | 可以直接对 Agent 说 |
+| --- | --- |
+| 只检查 | 「检查这个项目的 remote-mng Skill，告诉我版本和文件变化，先不更新。」 |
+| 升级 | 「把本项目的 remote-mng Skill 更新到团队指定版本，备份旧版并验证结果，先不提交。」 |
+| 回退 | 「把项目的 remote-mng Skill 回退到上一次升级前的版本，验证文件已经恢复。」 |
+| 离线升级 | 「用我提供的 Skill ZIP 和 SHA-256 更新本项目的 remote-mng Skill，全程离线。」 |
+
+Agent 会检查本地清单，预览目标版本及变动文件。在获得替换授权后，它会保存并重新验证原版备份，使用已预览的包切换目录，最后复查版本和文件摘要。个人指引、工具安装、设备状态、运行中的任务与会话均保持原样。新版本对程序的要求可能变化，下一次业务操作时再按需准备。**只更新 Skill 无需执行 `rmg update`。**
+
+已有旧版目录但缺少 `scripts/skill-update.sh` 时，需要一次迁移。核对 Git 差异，保留原版后从可信的新版独立 ZIP 重新引入整个目录。不要在旧目录上混合解压。使用包含此功能的 CLI 也可以按下一节重新安装已验证的项目副本。个人绑定版仍由个人安装维护。
+
+### 检查来源与恢复
+
+独立 Skill 包含 [Agent 操作步骤](../src/remote_mng/assets/claude_skill/remote-mng/references/skill-updates.md)。Windows 用 Git Bash 和系统 Windows PowerShell，Linux / WSL 使用 Bash 和系统 Python 3.8 以上。需要手工排查时，可在项目根目录运行以下命令。
+
+```sh
+updater=.claude/skills/remote-mng/scripts/skill-update.sh
+bash "$updater" status
+bash "$updater" check
+bash "$updater" history
+```
+
+- 默认检查 LX-Cel/remote-mng 的 GitHub Releases，在提供独立 Skill ZIP、大小和 SHA-256 的发行版中按版本号选择，包含预览版。私库可用 `RMG_SKILL_DOWNLOAD=gh` 复用本机已登录的 GitHub CLI。指定版本使用 `check --version X.Y.Z`。来源没有可用资产时停止。
+- 内网可将 `RMG_SKILL_MIRROR` 指向可信 HTTPS 目录。目录下提供 `latest.json`、`X.Y.Z.json` 与 `remote-mng-X.Y.Z-skill.zip`。每个 JSON 包含字符串 `version`、64 位十六进制字符串 `sha256` 和整数字节数 `size`。镜像使用 curl，禁止跳转或回退到 GitHub，只影响 Skill 更新。在线暂存需要支持硬链接的本地磁盘。
+- 离线使用 `check --offline "$SKILL_ZIP" "$SHA256"`，提供本地 Skill ZIP 绝对路径及可信渠道确认的摘要。在线包和摘要来自同一来源，需要独立固定摘要时请用离线方式。
+- 本机有备份时，`check --backup "$SHA256"` 可预览和当前版本的差异。回退也会备份新版，可用同样的方式离线恢复。
+- 检查只将预览包放在项目外。更新、回退使用当前清单和指定包的 SHA-256，不重新联网。计划与备份位于本机缓存根目录的 `skill-updates/项目路径摘要/`。换电脑或移动项目后本机记录不会跟随，可指定旧版本、使用可信旧 ZIP 或在 Git 中评审并还原对应改动。未授权时 Agent 不会提交或推送。
+- 本地修改、陌生文件、校验失败和正在写入的目录会阻止替换。若中断，先检查 `status`、`history` 和同级 `.remote-mng-swap.*`，保留其中的 `previous` 或 `unverified` 供核对，避免重复写入或直接清锁。
+
 ## 已有 CLI 的维护者
 
 在可信项目的根目录运行以下命令，也可把 `.` 换成已有项目目录。请传入项目根目录，工具会自动添加 `.claude/skills/remote-mng`。用户主目录、个人 Claude 配置目录和项目内已有的 `.claude` 目录受保护，不能作为项目根目录。
@@ -30,6 +63,7 @@ git status --short --untracked-files=all -- .claude/skills/remote-mng
 | --- | --- |
 | `SKILL.md` 与 `references/` | 随当前版本提供的通用说明 |
 | `scripts/rmg.sh`、`scripts/prepare.sh` | 查找成员本机程序，按需准备指定版本，检查版本后再转发命令 |
+| `scripts/skill-update.sh`、`scripts/skill-files.sh`、`scripts/skill-release.sh` | 独立检查、验证、备份及切换 Skill |
 | `.remote-mng-install.json` | 记录版本、相对文件名和 SHA-256 摘要 |
 | `.gitattributes` | 仅在这个目录内固定 LF 换行，避免跨系统检出后脚本失效或摘要变化 |
 
@@ -86,9 +120,9 @@ export RMG_CLI="$LOCALAPPDATA/remote-mng/commands/rmg.sh"
 
 若 Windows 旧安装缺少 `commands/rmg.sh`，可更新本机安装，或将 `RMG_CLI` 指向其他已核实的新版 `rmg.exe`。直接指定独立可执行文件时，若管理器使用非默认目录，请同时核对本机 `RMG_HOME`。不要把个人环境变量写进仓库。安装方式见 [安装与分发](distribution.md)。
 
-## 检查、升级和移除
+## 用已有 CLI 检查、升级和移除
 
-`status` 只读检查目录和当前调用它的 CLI。它不会执行项目脚本，也不会探测 PATH 上的其他程序。脚本在实际调用时先用 `--version` 检查候选程序，再转发原参数、标准输入和退出码。
+`rmg skill status --project .` 只读检查目录和当前调用它的 CLI。它不会执行项目脚本，也不会探测 PATH 上的其他程序。脚本在实际调用时先用 `--version` 检查候选程序，再转发原参数、标准输入和退出码。
 
 - `integrity=absent` 表示项目中尚无 Skill。`modified`、`unknown` 或 `unsafe` 时核对 `issues`、文件差异及目录链接。安装和卸载都会保留无法验证的文件。先备份手工改动，再由维护者决定如何合并。清单可用于发现改动，仓库来源及脚本仍需单独审核。
 - `cli_compatible=false` 表示本机版本不符合项目要求。按 [更新指南](updates.md) 更新本机程序，不要用旧版本降低团队的 Skill 版本。

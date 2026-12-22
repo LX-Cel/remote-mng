@@ -20,7 +20,7 @@ import tempfile
 import zipfile
 import zlib
 
-from remote_mng.agent_selection import AGENT_IDS, absolute_user_dir, select_agents
+from remote_mng.agent_selection import AGENT_IDS, absolute_user_dir
 
 
 METADATA = "offline-metadata.json"
@@ -243,30 +243,6 @@ def _user_dir(value):
         raise SetupError("invalid_install_directory", "Enter a valid local directory.") from exc
 
 
-def _discover_agents(binary, args, stage):
-    command = [str(binary), "--json"]
-    if args.home is not None:
-        command.extend(("--home", _user_dir(args.home)))
-    command.extend(("agent", "detect"))
-    if args.install_dir is not None:
-        command.extend(("--install-dir", _user_dir(args.install_dir)))
-    with tempfile.TemporaryFile() as output:
-        try:
-            completed = subprocess.run(command, cwd=stage, env=_environment(),
-                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL, timeout=15,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-            if completed.returncode == 0:
-                rows = _json(_read_output(output).decode("utf-8")).get("hosts")
-                if isinstance(rows, list):
-                    return [row for row in rows if isinstance(row, dict) and row.get("id") in AGENT_IDS
-                            and isinstance(row.get("label"), str) and row.get("skills_dir")
-                            and isinstance(row.get("skills_dir"), str) and isinstance(row.get("detected"), bool)]
-        except (OSError, ValueError, SetupError, subprocess.SubprocessError):
-            pass
-    print("无法自动检测 Agent。仍可指定自定义 Skill 安装目录。", file=sys.stderr)
-    return []
-
-
 def invoke(binary, archive, selected, args, stage):
     command = [str(binary), "--json"]
     if args.home is not None:
@@ -315,12 +291,8 @@ def install(args, bundle):
         stage = Path(temporary)
         stage.chmod(0o700)
         binary = extract(archive, selected, stage)
-        explicit = any(getattr(args, option, None) for option in ("agents", "agent", "skill_dir", "claude_dir"))
-        if (not args.json and not explicit and sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()):
-            choices = select_agents(_discover_agents(binary, args, stage))
-            args.agent, args.skill_dir = choices["agents"], choices["skill_dirs"]
         if not args.json:
-            print("Installing remote-mng; existing tasks, settings and Agent connections are retained...", file=sys.stderr)
+            print("正在安装 remote-mng，保留已有任务、设置和 Agent 接入。", file=sys.stderr)
         return invoke(binary, archive, selected, args, stage)
 
 
@@ -338,12 +310,12 @@ def main(argv=None, *, bundle=None):
     parser = argparse.ArgumentParser(description="Install or update remote-mng entirely from this offline package.")
     parser.add_argument("--install-dir")
     parser.add_argument("--home")
-    parser.add_argument("--claude-dir", help="Select a Claude Code configuration directory for optional Skill setup")
+    parser.add_argument("--claude-dir", help="Explicitly select a Claude Code configuration directory for personal Skill setup")
     parser.add_argument("--agent", action="append", default=[], choices=AGENT_IDS,
                         help="Install the Skill for this Agent. Repeat to select multiple Agents.")
     parser.add_argument("--skill-dir", action="append", default=[], metavar="DIRECTORY",
                         help="Install into the directory your Agent scans for Skills. Repeat for multiple directories.")
-    parser.add_argument("--agents", choices=("none",), help="Skip the Agent selection prompt")
+    parser.add_argument("--agents", choices=("none",), help="Add no Agent connections (default)")
     parser.add_argument("--no-start", action="store_true")
     parser.add_argument("--json", action="store_true", help="Return a machine-readable result without waiting for keyboard input")
     args = parser.parse_args(argv)
@@ -376,7 +348,8 @@ def main(argv=None, *, bundle=None):
                     print(f"  {label} · 需要处理：{error.get('message') or row.get('message') or row.get('state')}")
             if any(row.get("state") == "configured" for row in result.get("agent_connections", [])):
                 print("在 Agent 中新开对话，验证能否加载 remote-mng Skill。")
-            print("在设置的「接入 Agent」中可以补装或修复。")
+            print("项目 Skill 单独提供。项目尚未包含时，可在项目根目录运行 rmg skill install --project .")
+            print("升级会维护已有的受管 Skill。个人接入可在设置的「接入 Agent」中管理。")
     except KeyboardInterrupt:
         result = {"state": "interrupted", "error": {"code": "interrupted", "message":
             "Installation was interrupted. Ask your Agent to inspect remote-mng update status before retrying."}}

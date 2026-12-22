@@ -155,9 +155,33 @@ async def test_installer_defaults_to_core_and_keeps_null_update_receipt(tmp_path
         result = await installer.install(archive, digest, **paths, repository="LX-Cel/remote-mng", tag="v" + version)
         assert result["state"] == "succeeded"
         assert result["skill"]["integrity"] == "not_selected"
+        assert any("rmg skill install --project ." in step for step in result["next_steps"])
     assert result["plan"]["claude_dir"] is None
     assert not claude.exists()
     assert not any(action == "setup" for action, _ in environment["calls"])
+
+
+def test_setup_needs_explicit_personal_skill_opt_in_even_in_a_claude_environment(tmp_path, monkeypatch, capsys):
+    home, ambient = tmp_path / "state", tmp_path / "configured profile"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(ambient))
+    monkeypatch.setenv("RMG_HOME", str(home))
+    monkeypatch.setenv("RMG_INSTALL_ROOT", str(tmp_path / "program"))
+
+    def setup(*options):
+        assert cli.main(["--json", "--home", str(home), "setup", *options]) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["state"] == "ready"
+        return result["skill"]
+
+    assert setup()["integrity"] == "not_selected"
+    assert not ambient.exists() and not (tmp_path / ".claude").exists()
+    assert setup("--claude-dir", str(ambient))["integrity"] == "verified"
+    skill = ambient / "skills/remote-mng/SKILL.md"
+    skill.write_text("personal edits", encoding="utf-8")
+    assert setup()["integrity"] == "not_selected"
+    assert skill.read_text(encoding="utf-8") == "personal edits"
 
 
 @pytest.mark.asyncio

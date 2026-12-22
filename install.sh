@@ -11,14 +11,15 @@ usage() {
 Usage: sh install.sh [--preview] [--version vX.Y.Z] [advanced options]
 
 Install or safely update remote-mng. During preview, a compatible preview may be selected.
+New installations set up the tool only by default. Upgrades maintain existing managed Skills.
   --preview               Include reviewed GitHub prereleases in selection
   --version vX.Y.Z        Install one exact published release
   --install-dir DIRECTORY Personal program directory
   --home DIRECTORY        Personal remote-mng state directory
-  --claude-dir DIRECTORY  Optional Claude Code configuration directory for the Skill
+  --claude-dir DIRECTORY  Select a Claude Code config directory for the personal Skill (legacy)
   --agent NAME            Install the Skill for claude-code, codex, opencode, or hermes (repeatable)
   --skill-dir DIRECTORY   Install into a directory your Agent scans for Skills (repeatable)
-  --agents none           Skip interactive Agent selection
+  --agents none           Add no Agent connections (default)
   --repository OWNER/REPO Release repository (default LX-Cel/remote-mng)
   --no-start              Install without starting the local manager
 USAGE
@@ -34,7 +35,7 @@ state_home=''
 claude_dir=''
 agent_names=''
 skill_dirs=''
-agent_choice=yes
+agents_none=no
 newline='
 '
 while [ "$#" -gt 0 ]; do
@@ -56,14 +57,14 @@ while [ "$#" -gt 0 ]; do
         --skill-dir)
           case "$2" in *"$newline"*) fail 'A Skill directory cannot contain a newline.';; esac
           skill_dirs="${skill_dirs}$2$newline" ;;
-        --agents) [ "$2" = none ] || fail 'Use --agents none to skip Agent selection.'; agent_choice=no ;;
+        --agents) [ "$2" = none ] || fail 'Use --agents none to add no Agent connections.'; agents_none=yes ;;
       esac
       shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; fail "Unknown option: $1" ;;
   esac
 done
-if [ "$agent_choice" = no ] && [ -n "$agent_names$skill_dirs$claude_dir" ]; then
+if [ "$agents_none" = yes ] && [ -n "$agent_names$skill_dirs$claude_dir" ]; then
   fail '--agents none cannot be used with an explicit Agent or Skill directory.'
 fi
 printf '%s\n' "$repository" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || fail 'Use a GitHub OWNER/REPO repository.'
@@ -374,18 +375,6 @@ while IFS= read -r directory; do
 done <<DIRECTORIES
 $skill_dirs
 DIRECTORIES
-if [ "$agent_choice" = yes ] && [ -z "$agent_names$skill_dirs$claude_dir" ] &&
-    [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && "$stage/payload/rmg" agent select --help >/dev/null 2>&1; then
-  select_agents() {
-    set --
-    if [ -n "$state_home" ]; then set -- "$@" --home "$state_home"; fi
-    set -- "$@" agent select --output "$stage/agent-selection.json"
-    if [ -n "$install_dir" ]; then set -- "$@" --install-dir "$install_dir"; fi
-    "$stage/payload/rmg" "$@"
-  }
-  select_agents || fail 'Agent selection was cancelled.'
-  set -- "$@" --agent-selection-file "$stage/agent-selection.json"
-fi
 if [ "$start" = no ]; then set -- "$@" --no-start; fi
 if [ "$preview" = yes ]; then set -- "$@" --preview; fi
 printf '%s\n' 'Installing remote-mng; this may take a moment...'
@@ -413,7 +402,8 @@ fi
 printf '\nremote-mng %s is ready.\n' "${outcome_version:-${selected_tag#v}}"
 [ -z "$outcome_advice" ] || printf '%s\n' "$outcome_advice"
 [ -z "$outcome_agents" ] || printf '%s\n' "$outcome_agents"
-printf '%s\n' 'To connect an Agent, open Settings > Connect Agent in the console.'
+printf '%s\n' 'The project Skill is separate. With a compatible rmg, run "rmg skill install --project ." once in the project root.'
+printf '%s\n' 'Upgrades maintain existing managed Skills. Use Settings > Connect Agent for personal connections.'
 if [ -n "$claude_dir" ]; then
     printf '%s\n' 'If you selected Claude Code, open a new Claude Code session to load its Skill.'
 fi

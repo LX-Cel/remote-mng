@@ -7,6 +7,8 @@ No Python, uv, GitHub CLI, administrator account, or manually selected ZIP is
 required. Downloads are pinned to one GitHub release and SHA256 is checked
 before any downloaded program runs. Re-running this installer also updates an
 existing supported installation. It never forcibly disconnects remote sessions.
+New installations set up the tool only unless you specify ClaudeDir, Agent or
+SkillDir. Upgrades maintain existing managed Skills.
 .EXAMPLE
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 .EXAMPLE
@@ -287,24 +289,6 @@ function Install-RemoteMng {
         if ($ClaudeDir) { $arguments += @('--claude-dir', $ClaudeDir) }
         foreach ($name in $Agent) { $arguments += @('--agent', $name.ToLowerInvariant()) }
         foreach ($directory in $SkillDir) { $arguments += @('--skill-dir', $directory) }
-        if (-not ($Agents -or $Agent -or $SkillDir -or $ClaudeDir) -and
-                -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected -and -not [Console]::IsErrorRedirected) {
-            $hasAgentChooser = $false
-            try {
-                & $candidate agent select --help *> $null
-                $hasAgentChooser = $LASTEXITCODE -eq 0
-            } catch { $hasAgentChooser = $false }
-            if ($hasAgentChooser) {
-                $selection = Join-Path $work 'agent-selection.json'
-                $choiceArguments = @()
-                if ($StateDir) { $choiceArguments += @('--home', $StateDir) }
-                $choiceArguments += @('agent', 'select', '--output', $selection)
-                if ($InstallDir) { $choiceArguments += @('--install-dir', $selectedRoot) }
-                & $candidate @choiceArguments
-                if ($LASTEXITCODE -ne 0) { throw 'Agent selection was cancelled.' }
-                $arguments += @('--agent-selection-file', $selection)
-            }
-        }
         if ($NoStart) { $arguments += '--no-start' }
         if ($Preview -or (Get-RmgProperty $release 'prerelease')) { $arguments += '--preview' }
         Write-Host 'Installing remote-mng. Existing activity is checked before switching versions...'
@@ -334,7 +318,8 @@ function Install-RemoteMng {
                 Write-Warning ('  ' + $label + ' - Needs attention: ' + $message)
             }
         }
-        Write-Host 'To connect an Agent, open Settings > Connect Agent in the console.'
+        Write-Host 'The project Skill is separate. With a compatible rmg, run "rmg skill install --project ." once in the project root.'
+        Write-Host 'Upgrades maintain existing managed Skills. Use Settings > Connect Agent for personal connections.'
         if ($ClaudeDir) { Write-Host 'If you selected Claude Code, open a new Claude Code session to load its Skill.' }
         return $result
     } finally {

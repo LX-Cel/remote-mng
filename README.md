@@ -13,11 +13,11 @@
 
 [查看所有版本和校验文件](https://github.com/LX-Cel/remote-mng/releases) · [查看 v0.33.0 发布说明](https://github.com/LX-Cel/remote-mng/releases/tag/v0.33.0)
 
-团队希望先放入 Skill、再由 Agent 准备工具时，见[项目级 Claude Code Skill](docs/project-skill.md)。这是当前源码新增的安装方式，已发布的 v0.33.0 没有独立 Skill ZIP 或 `--project` 入口。
+**只用工具时无需安装 Skill。** 使用上方 v0.33.0 安装包时，若出现 Agent 选择提示，按回车或选 `0` 即可跳过。当前源码已取消默认提示，首次安装工具不会自动给个人账户添加 Skill。v0.33.0 尚无独立 Skill ZIP 和 `--project` 参数，团队试用见[项目级 Claude Code Skill](docs/project-skill.md)。
 
 要找人或 Agent 刚做过的事，打开「执行记录 → 操作记录」，按设备、来源或时间查找。设备页也可查看该设备的操作。Agent 使用 `rmg --json activity list` 查询同一份记录。
 
-在共享终端选中一行，点「保存命令」。传包后也可以从回执保存。打开「常用任务」，直接从任务卡切换样机，点「换设备或目录」核对关联路径，再点「核对运行」。也可从最近操作或六个模板开始。[常用任务入门](docs/workflows.md)
+当前源码中的「常用任务」支持从共享终端选中一行并点「保存命令」，也可从传包回执、最近操作或六个模板开始。打开任务卡可以切换样机，点「换设备或目录」核对关联路径，再点「核对运行」。[常用任务入门](docs/workflows.md)
 
 Windows 与 Linux 安装包通过安装、升级和回退验收后发布。保留 v0.10.4 初版基线。openUBMC 的平台和执行边界见[嵌入式 Helper 指南](docs/helper-embedded.md)。
 
@@ -39,7 +39,7 @@ Hi1712/openUBMC 设备可在当前终端检查和准备 mdbctl、ipmitool，随�
 
 在本地向 **Claude Code、Codex 或其他已接入的 Agent** 描述需求，由它调用 remote-mng 完成远程连接、传包、部署、交互调试和长任务查询。开发者也可以在本地网页直接配置设备、上传安装包、下载日志、管理交互模板、运行工作流、查看任务和接管会话；网页与 Agent 使用同一份配置和执行记录，日常 CLI 参数仍可交给 Agent。
 
-主入口是 `rmg` CLI。在安装时选择 Agent 或自定义 Skill 目录，就能接入当前管理器。后续可在「设置 → 接入 Agent」补装、修复或复制本机 MCP 配置。打开 `rmg ui` 就能在共享终端看命令和输出。人工接管后可把控制权归还给原 Agent，正在等待的任务会在原终端继续。remote-mng 本身不内置模型，也不替代项目的构建脚本和业务验证规则。
+主入口是 `rmg` CLI。运行 `rmg ui` 就能在共享终端看命令和输出。人工接管后可把控制权归还给原 Agent，正在等待的任务会在原终端继续。需要个人接入时，打开「设置 → 接入 Agent」安装或修复 Skill，也可复制本机 MCP 配置。remote-mng 本身不内置模型，也不替代项目的构建脚本和业务验证规则。
 
 **v0.10.4 基线已适配精简设备的 Helper 环境**：区分受限 CLP 与 Linux Shell，复用已有 BusyBox，兼容精简存储命令，并明确说明无主目录、目录不可写和命令功能缺失。不会自动提权或把已有任务迁移到临时目录。见 [0.10.4 发布说明](docs/releases/v0.10.4.md)。
 
@@ -49,7 +49,7 @@ Hi1712/openUBMC 设备可在当前终端检查和准备 mdbctl、ipmitool，随�
 
 “文件”页面让开发者自己传包，无需记住命令，也无需先与 Agent 对话。设备卡片上的“传文件”可直接进入对应设备；网页与 Agent 共用传输记录。功能及验证边界见 [0.9.2 发布说明](docs/releases/v0.9.2.md)。
 
-上传只需 **选设备 → 选择或拖入文件 → 确认远端路径 → 上传**；下载可浏览目录或填写文件路径，完成后点击“保存到电脑”。默认不覆盖同名文件，上传完成不会自动部署。网页支持单个普通文件，最大 **512 MiB**；本机暂存总配额 **2 GiB**，目录最多显示 **500 项**。SFTP 自动核对 SHA-256，遗留 SCP 明确显示未校验；Telnet 设备需独立 SSH 传包通道。见 [手动传包说明](docs/console.md#手动上传下载与传输记录)。
+上传只需 **选设备 → 选择或拖入文件 → 确认远端路径 → 上传**；下载可浏览目录或填写文件路径，完成后点击“保存到电脑”。默认不覆盖同名文件，上传完成不会自动部署。网页支持单个普通文件，最大 **512 MiB**；本机暂存总配额 **2 GiB**，目录最多显示 **500 项**。SFTP 自动核对 SHA-256，遗留 SCP 明确显示未校验；Telnet 设备需独立 SSH 传包通道。见 [手动传包说明](docs/console.md#手动上传下载与设备互传)。
 
 受管交互测试、串行队列、结果证据与 helper 持久作业继续提供。Agent 优先使用 CLI + Skill，可选 MCP 共用接口；交互测试的断线恢复取决于设备已有的状态和日志能力。使用及模拟验证见 [交互测试指南](docs/interactive-tests.md)。
 
@@ -89,7 +89,7 @@ rmg test simulator --directory ./ctp-simulator-lab
 | 交互命令超时，Agent 容易重复发送 | 将一次输入与请求 ID 关联，超时后继续观察原请求；不因未等到提示符自动重发 |
 | 批量传文件失败后需要恢复 | SFTP 目录清单、SHA-256 验证、冲突策略和文件级恢复；提供遗留 SCP 兼容路径 |
 | 开发者配置和排障都依赖 Agent | 网页直接填写设备登录信息、手动传包、测试连接和打开终端，显示执行证据，并提供明确的会话接管与归还 |
-| 经常迭代，程序和 Skill 容易不同步 | 统一更新入口固定版本和摘要，保留更新记录，核对组件状态，提供兼容回退和失败恢复 |
+| 经常迭代，程序和 Skill 容易不同步 | 程序更新时核对已有的受管个人 Skill。项目中的独立 Skill 可单独检查版本和回退，见[项目维护指南](docs/project-skill.md#直接让-agent-更新或回退) |
 
 例如，“文件已上传”“Shell 退出码为 0”“测试输出符合成功规则”是三种不同证据。remote-mng 保留这些证据，不把提示符出现或连接断开自动判定成业务成功。重复提交保护只覆盖对应的受管步骤和请求，不能保证任意业务命令天然幂等。
 
@@ -119,9 +119,9 @@ chmod +x ./remote-mng-0.33.0-linux-x86_64-setup.run
 
 可以先打开控制台，在“设备”添加 SSH/Telnet 连接，直接填写用户名和密码，或选择私钥/系统 SSH 密钥。点击“检查配置并测试”，核对摘要后确认“保存并测试连接”；也可选择“检查配置”，确认后只保存。之后在设备卡片测试连接、传文件或打开终端。默认勾选“在本机记住密码”，由系统密钥保护加密保存；选择仅本次使用时，密码才会在管理器重启后失效。Windows 双击安装目录的 `bin/Open remote-mng.cmd`，Linux / WSL 运行 `bin/open-console.sh`；详细流程见 [开发者控制台指南](docs/console.md)。
 
-安装时可选择 Claude Code、Codex、OpenCode、Hermes，或填写 Agent 会扫描的自定义 Skill 目录。多个 Agent 可以接入同一管理器。接入后在业务项目目录开启新对话。以后运行 `rmg ui --agents` 可补装和管理接入。[安装和接入指南](docs/distribution.md#接入-agent)
+需要**个人接入**时，运行 `rmg ui --agents`，在「设置 → 接入 Agent」选择 Claude Code、Codex、OpenCode、Hermes 或自定义 Skill 目录。多个 Agent 可以接入同一管理器。接入后在业务项目目录开启新对话。[安装和接入指南](docs/distribution.md#接入-agent)
 
-**随项目共享 Claude Code Skill**。将 Skill ZIP 解压到项目的 `.claude/skills/`，或用支持项目安装的 CLI 执行 `rmg skill install --project .`。把 `.claude/skills/remote-mng/` 纳入 Git。成员首次使用时，Agent 会检查本机程序，缺少兼容版本时经授权获取指定版本。配置、凭据和任务记录留在本机。[项目级安装、核验与更新](docs/project-skill.md)
+**团队共用 Skill** 时，如果项目已有 `.claude/skills/remote-mng/`，请先核对 Claude Code 加载的目录，避免再装同名个人副本。使用支持项目安装的源码版本时，维护者可在项目根目录运行 `rmg skill install --project .`，审阅后将该目录纳入 Git。个人配置、凭据和任务记录留在本机。[独立 Skill 的安装、核验、更新与回退](docs/project-skill.md)
 
 先从本地检查开始：
 
@@ -152,7 +152,7 @@ chmod +x ./remote-mng-0.33.0-linux-x86_64-setup.run
 - **测试**：配置设备与规则，选择参数并预检后提交；查看队列、结果证据和日志，取消或核实原测试，下载 JSON/JUnit 报告。
 - **共享终端**显示 Agent 的命令和实际回显。开发者可在原终端打断并接管、直接输入，再把输入权还给原 Agent。
 - **常用任务**支持从记录或模板创建工作流，切换设备和路径后可核对实际命令、运行并查看日志。
-- **设置**：查看程序与 Skill 的版本和更新方式，管理加密凭据库、临时凭据、本地日志配额、配置导入导出与备份恢复。配置变更先核对摘要，可展开原始差异，并检查版本冲突。
+- 在**设置**中查看程序与受管个人 Skill 的状态，管理加密凭据库、临时凭据、本地日志配额、配置导入导出与备份恢复。配置变更先核对摘要，可展开原始差异，并检查版本冲突。
 
 删除设备会保留本地历史，完成的任务和已断开的会话不再阻挡删除。删除弹窗列出实际活动与清理范围：普通终端可一次确认关闭，工具等待连接和本地读取任务结束，清理该设备独占的网页上传/下载暂存文件。正在检查连接、读取目录或操作 helper 时需等待结束再删除，防止配置已移除而连接仍在执行。清理失败会保留设备入口供重试。
 
@@ -256,7 +256,7 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 | 开发者控制台 | HTML / CSS / JavaScript，由 `aiohttp` 提供页面与接口；直接管理设备、文件、任务和终端 | [dashboard.py](src/remote_mng/dashboard.py)、[console_management.py](src/remote_mng/console_management.py)、[console_files.py](src/remote_mng/console_files.py)、[页面资源](src/remote_mng/assets/dashboard) |
 | 交互测试 | 本地队列、资源占用、版本化测试定义、确定性解析和证据报告；回环模拟器用于验收 | [testing.py](src/remote_mng/testing.py)、[testing_evidence.py](src/remote_mng/testing_evidence.py)、[testing_simulator.py](src/remote_mng/testing_simulator.py) |
 | 远端作业 | Python 客户端调用 POSIX Shell helper；进程身份校验、持久记录和日志轮转 | [jobs.py](src/remote_mng/jobs.py)、[作业脚本](src/remote_mng/assets/job-helper-v1.sh)、[存储脚本](src/remote_mng/assets/job-storage-v1.sh) |
-| 分发与更新 | PyInstaller 打包解释器与依赖，生成独立发行包和离线安装器；校验制品、切换版本、同步 Skill | [构建脚本](scripts/build_release.py)、[离线安装器](packaging/offline_setup.py)、[distribution.py](src/remote_mng/distribution.py)、[updates.py](src/remote_mng/updates.py) |
+| 分发与更新 | PyInstaller 打包解释器与依赖，生成独立发行包和离线安装器，校验制品、切换程序版本并维护已有的受管个人 Skill | [构建脚本](scripts/build_release.py)、[离线安装器](packaging/offline_setup.py)、[distribution.py](src/remote_mng/distribution.py)、[updates.py](src/remote_mng/updates.py) |
 
 ### 状态保存在哪里
 
@@ -268,13 +268,15 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 
 ## 更新、回退与个人约定
 
-对 Claude 说：
+更新本机程序时，可以请 Agent 先核对当前安装和活动会话。
 
-> 检查 remote-mng 是否有新版，说明更新影响。如果没有阻碍，更新到最新版，保留已有任务，完成后核对程序、管理器和 Skill 版本。
+> 检查 remote-mng 程序是否有新版，说明更新会影响哪些会话。等我确认后再更新，保留任务，完成后核对程序、管理器和已接入的个人 Skill。
 
-离线安装时，Claude 会读取本地状态并提示需要新版离线安装包，不会联网查新。将新版安装包带入环境并运行即可更新；你也可以让 Claude 核对包的路径和当前活动，在安装后确认组件版本。
+程序升级会维护归属和文件完整性可核验的个人 Skill，保留本地修改。**只更新或回退独立 Skill** 时，请指定要维护的目录，例如「检查这个项目的 remote-mng Skill，先给我看版本和改动，保留本机程序与会话」。当前源码提供的[独立 Skill 更新与回退](docs/project-skill.md#直接让-agent-更新或回退)与程序更新分开进行。
 
-在线安装则按保存的正式或预览通道查询 GitHub，支持让 Agent 更新，或重跑在线脚本。发起更新即授权结束当前管理器的全部活动会话。安装器先准备并校验程序，再停止调度、有界退出前台、关闭连接并切换版本。每条会话记录更新编号与关闭结果，远端结束未确认的执行保留待核实状态。旧管理器通过兼容退出流程收尾。Skill 本地修改和兼容性问题通过完整性检查处理。详情见 [更新与恢复](docs/updates.md)。
+离线安装时，Claude 会读取本地状态并提示需要新版离线安装包，不会联网查新。将新版安装包带入环境并运行即可更新。也可以让 Claude 核对包的路径和当前活动，在安装后确认组件版本。
+
+在线安装按保存的正式或预览通道查询 GitHub，支持让 Agent 更新或重跑在线脚本。发起程序更新即授权结束当前管理器的全部活动会话。安装器先准备并校验程序，再停止调度、有界退出前台、关闭连接并切换版本。每条会话记录更新编号与关闭结果，远端结束未确认的执行保留待核实状态。旧管理器通过兼容退出流程收尾。详情见[更新与恢复](docs/updates.md)。
 
 独立安装保留兼容版本供回退；受支持的 uv 在线更新在替换前缓存原程序和依赖，供恢复。更新不重新提交远端作业，也不批量更新设备 helper。失败后恢复旧版不等于升级成功；更新后新开 Agent 对话加载新版 Skill。**0.10.0 的设备身份记录和加密凭据库需要兼容程序；存在这些记录时会阻止回退到 0.10.0 之前，防止旧版本误用历史设备身份或丢失凭据能力。** 先审查并恢复兼容配置，不会为回退自动删除你的设置。各版本实际验证范围见对应发布说明；本轮见 [0.33.0 发布说明](docs/releases/v0.33.0.md)。
 

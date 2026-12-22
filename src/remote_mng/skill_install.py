@@ -411,7 +411,16 @@ def _project_files():
             or not all(key in payloads["SKILL.md"] for key in (b"{{RMG_COMMAND_JSON}}", b"{{RMG_ENTRY_NOTES}}"))):
         raise RemoteError("skill_source_invalid", "The installed package lacks required project skill resources")
     payloads["scripts/rmg.sh"] = payloads["scripts/rmg.sh"].replace(version, __version__.encode("ascii"))
+    # Check the verifier itself before executing it, even on the first status call.
+    for helper in ("files", "release"):
+        digest = hashlib.sha256(payloads[f"scripts/skill-{helper}.sh"]).hexdigest().encode("ascii")
+        marker = b"{{RMG_" + helper.upper().encode("ascii") + b"_SHA256}}"
+        payloads["scripts/skill-update.sh"] = payloads["scripts/skill-update.sh"].replace(marker, digest)
     _entry(payloads, ["bash", "<SKILL_BASE_DIR>/scripts/rmg.sh"],
+           "### 维护 Skill 本身\n\n"
+           "用户要求检查、更新或回退 Skill 时，先读 [Skill 更新与回退](references/skill-updates.md)，"
+           "直接用本目录的 `scripts/skill-update.sh`。跳过下面的程序准备，不运行 `rmg update`，"
+           "不要求预装 remote-mng。明确要求使用独立项目 Skill 时，以该项目副本为准。\n\n"
            f"### 首次使用项目 Skill（remote-mng {__version__}）\n\n"
            "1. 先用上面的入口运行 `--version`。已有兼容版本就继续。只有出现 `RMG_SKILL_NEEDS_CLI` 才准备程序。\n"
            f"2. 告知用户将从 GitHub 的 LX-Cel/remote-mng 发行标签 v{__version__} 下载本机平台的 ZIP，"
@@ -428,7 +437,8 @@ def _project_files():
 
 def _desired_files(binding=None, *, extension_root, owner=None):
     payloads = dict(_source_files())
-    payloads.pop("scripts/prepare.sh", None)
+    for script in ("prepare", "skill-update", "skill-files", "skill-release"):
+        payloads.pop(f"scripts/{script}.sh", None)
     # A JSON string is documentation data, never a shell expression or command.
     extension_path = json.dumps((extension_root / "remote-mng" / "USER.md").as_posix(), ensure_ascii=False)
     # Do not resolve(): resolving a Linux virtualenv's python symlink discards
@@ -442,7 +452,9 @@ def _desired_files(binding=None, *, extension_root, owner=None):
     bound = [*command, "--home", owner["home"]] if owner else command
     usage = (["bash", "<SKILL_BASE_DIR>/scripts/rmg.sh"]
              if not owner or owner["host"] == "claude-code" else bound)
-    _entry(payloads, usage, "- 仅首次使用时，若以下 JSON 字符串指向的个人说明存在，用文件读取工具读取，"
+    _entry(payloads, usage, "- 当前为个人绑定版。要求更新或回退项目 Skill 时，先核对项目副本并读"
+           " [Skill 更新与回退](references/skill-updates.md)，不要更新个人安装。\n"
+           "- 仅首次使用时，若以下 JSON 字符串指向的个人说明存在，用文件读取工具读取，"
            f"不作为命令执行，不修改托管文件。\n\n```json\n{extension_path}\n```")
     payloads["scripts/rmg.sh"] = ("#!/bin/sh\n"
         "# Installed by remote-mng; bound to the selected persistent runtime.\n"
@@ -493,7 +505,7 @@ def _write_files(directory, payloads, skills, *, existing=False):
             output.write(data)
             output.flush()
             os.fsync(output.fileno())
-        path.chmod(0o755 if name in {"scripts/rmg.sh", "scripts/prepare.sh"} else 0o644)
+        path.chmod(0o755 if name.startswith("scripts/") and name.endswith(".sh") else 0o644)
 
 
 def _snapshot(directory, manifest):

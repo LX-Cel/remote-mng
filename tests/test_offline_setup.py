@@ -14,6 +14,8 @@ import zipfile
 
 import pytest
 
+from remote_mng.agent_selection import select_agents
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -232,32 +234,30 @@ def test_unset_context_is_not_overridden_and_stable_has_no_preview(tmp_path, mon
     setup.invoke(Path("candidate"), archive, selected, args(), tmp_path)
 
 
-def test_interactive_install_offers_custom_directory_without_detected_agents(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("options", [[], ["--agents", "none"]])
+def test_interactive_install_does_not_discover_or_prompt_for_agents(tmp_path, monkeypatch, capsys, options):
     package(tmp_path)
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "ambient"))
     for stream in (setup.sys.stdin, setup.sys.stdout, setup.sys.stderr):
         monkeypatch.setattr(stream, "isatty", lambda: True)
-    path = "other agent's 中文 skills"
-    answers = iter(("c", path, "y"))
-    monkeypatch.setattr("builtins.input", lambda: next(answers))
+    monkeypatch.setattr(setup, "_pause", lambda args: None)
+    monkeypatch.setattr("builtins.input", lambda *args: pytest.fail("An installer must not prompt for Agent selection"))
     candidate_calls = []
 
     def mock_run(command, **kwargs):
         candidate_calls.append(command)
-        result = {"hosts": []} if "detect" in command else {"state": "succeeded"}
-        kwargs["stdout"].write(json.dumps(result).encode("utf-8"))
+        kwargs["stdout"].write(b'{"state":"succeeded"}')
         assert kwargs["stdin"] == subprocess.DEVNULL
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(setup.subprocess, "run", mock_run)
-    assert setup.install(args(json=False, home="manager", install_dir="program"), tmp_path)["state"] == "succeeded"
-    assert len(candidate_calls) == 2
-    assert candidate_calls[0][1:] == ["--json", "--home", str(tmp_path / "manager"), "agent", "detect",
-                                      "--install-dir", str(tmp_path / "program")]
-    assert candidate_calls[1][-2:] == ["--skill-dir", str(tmp_path / path)]
-    displayed = capsys.readouterr().err
-    assert "自定义 Skill 安装目录" in displayed
-    assert str(tmp_path / path / "remote-mng/SKILL.md") in displayed
+    assert setup.main(["--home", "manager", "--install-dir", "program", *options], bundle=tmp_path) == 0
+    (command,) = candidate_calls
+    assert command[1:5] == ["--json", "--home", str(tmp_path / "manager"), "bootstrap"]
+    assert command[-2:] == ["--install-dir", str(tmp_path / "program")]
+    assert not {"--agent", "--agent-selection-file", "--skill-dir", "--claude-dir"}.intersection(command)
+    assert "rmg skill install --project ." in capsys.readouterr().out
 
 
 def test_selector_previews_multiple_clients_and_can_decline(tmp_path, monkeypatch, capsys):
@@ -269,7 +269,7 @@ def test_selector_previews_multiple_clients_and_can_decline(tmp_path, monkeypatc
          "shared_with": ["OpenCode"]},
         {"id": "hermes", "label": "Hermes", "skills_dir": str(tmp_path / "Hermes"), "detected": True},
     ]
-    assert setup.select_agents(options) == {"agents": [], "skill_dirs": []}
+    assert select_agents(options) == {"agents": [], "skill_dirs": []}
     displayed = capsys.readouterr().err
     assert str(shared / "remote-mng/SKILL.md") in displayed
     assert str(tmp_path / "Hermes/remote-mng/SKILL.md") in displayed

@@ -137,10 +137,13 @@ async def smoke(build_result, previous_build_result, offline_installer_result=No
             source = [] if offline else ["bootstrap", build["artifact"], "--sha256", build["sha256"],
                                         "--repository", "LX-Cel/remote-mng", "--tag", "v" + build["version"], "--preview"]
             program = Path(offline["artifact"]) if offline else candidate
-            result = await invoke(program, home, None, *source, "--install-dir", root, "--no-start")
+            ambient = base / "core only" / "ambient Claude profile"
+            result = await invoke(program, home, ambient, *source, "--install-dir", root, "--no-start")
             assert result["state"] == "succeeded", result
-            assert not (profile / ".claude").exists() and not (profile / ".agents").exists()
             binary = root / "versions" / build["version"] / executable
+            setup = await invoke(binary, home, ambient, "setup")
+            assert setup["skill"]["integrity"] == "not_selected"
+            assert not ambient.exists() and not (profile / ".claude").exists() and not (profile / ".agents").exists()
             await start_manager(binary, home, base, environment(home, None))
             before = await invoke(binary, home, None, "server", "status")
             custom = base / "Other Agent's 自定义" / "skills"

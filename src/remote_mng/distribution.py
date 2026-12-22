@@ -536,6 +536,8 @@ def _remove_stage(stage, root):
 async def setup(home=None, claude_dir=None, *, binding=None, start_daemon=False, core_only=False):
     """Verify the tool and optionally configure the legacy Claude Code Skill."""
     from .diagnostics import local_doctor
+    # An ambient CLAUDE_CONFIG_DIR locates a profile, never opts into writing it.
+    core_only = core_only or claude_dir is None
     runtime_manifest()  # Verify packaged resources and crypto before modifying Skill.
     installed = legacy_skill_status(None) if core_only else skill_install.install_skill(claude_dir, binding=binding)
     daemon = None

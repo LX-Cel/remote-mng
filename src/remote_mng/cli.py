@@ -255,8 +255,8 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
 
     _sub(groups, "schema", "Describe available CLI commands and machine-result conventions without connecting")
     _sub(groups, "runtime-info", "Read installed runtime, resources and protocol compatibility without starting services")
-    setup = _sub(groups, "setup", "Verify the local installation and optionally set up the Claude Code Skill")
-    setup.add_argument("--claude-dir")
+    setup = _sub(groups, "setup", "Verify the local installation. Skills are installed separately by default.")
+    setup.add_argument("--claude-dir", help="Also install the personal Skill in this Claude Code configuration directory")
     setup.add_argument("--core-only", action="store_true", help=argparse.SUPPRESS)
     setup.add_argument("--start-daemon", action="store_true", help="Start the local manager during installation outside an Agent sandbox")
     setup.add_argument("--bind-command-json", help=argparse.SUPPRESS)
@@ -1226,8 +1226,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
     if args.group == "setup":
         from .distribution import setup
         binding = json.loads(args.bind_command_json) if args.bind_command_json else None
-        core_only = args.core_only or not (args.claude_dir or os.environ.get("CLAUDE_CONFIG_DIR"))
-        return await setup(args.home, args.claude_dir, binding=binding, start_daemon=args.start_daemon, core_only=core_only)
+        return await setup(args.home, args.claude_dir, binding=binding, start_daemon=args.start_daemon, core_only=args.core_only)
     if args.group == "agent":
         from . import agent_integrations
         if args.task or args.step_id or args.label:

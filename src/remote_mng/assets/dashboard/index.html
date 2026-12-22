@@ -814,7 +814,8 @@
                 <div id="agent-project-skill" class="project-skill-info" data-detail-view="团队共用项目级 Claude Code Skill">
                   <p>将指定版本的 Skill ZIP 解压到项目的 <code>.claude/skills/</code>。已安装新版 rmg 也可以在项目根目录运行</p>
                   <code>rmg skill install --project .</code>
-                  <p>将 <code>.claude/skills/remote-mng/</code> 随项目提交。成员首次使用时，Agent 会先检查本机程序。缺少兼容版本时，经授权获取并校验对应版本。个人设备与凭据留在本机。</p>
+                  <p>将 <code>.claude/skills/remote-mng/</code> 随项目提交。需要升级或回退时，直接让 Agent 检查项目 Skill。缺少兼容程序时，经授权获取对应版本。</p>
+                  <p>项目成员无需再接入同名个人 Skill。已有个人副本时，先核对 Agent 实际使用的目录。</p>
                 </div>
                 <div id="agent-custom-view" class="agent-custom-install" data-detail-view="自定义 Skill 安装目录" data-detail-trigger-id="agent-custom-open" data-detail-manual>
                   <form id="agent-custom-form">
