@@ -6,7 +6,7 @@ import re
 
 from .errors import RemoteError
 from .workflow_definition import REFERENCE, identifier, text, validate_definition
-from .workflow_links import check_links, linked_path
+from .workflow_links import check_links, linked_path, location_role
 
 
 PATH_LABELS = {
@@ -71,7 +71,7 @@ def path_fields(definition):
             value = _command_dir(step) if field == "command_dir" else step.get(field)
             if not value or REFERENCE.search(value):
                 continue
-            role = (step.get("from_role") or step.get("workspace")) if field == "source" else step["role"]
+            role = location_role(step, field)
             yield {
                 "step_id": step["id"], "step_label": step["label"], "field": field, "role": role,
                 "label": label, "value": value,

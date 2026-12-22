@@ -4,13 +4,13 @@
 
 ## 从 Skill 开始
 
-1. 从可信来源取得团队指定的 `remote-mng-版本号-skill.zip`，用独立取得的 SHA-256 核对。解压至业务项目的 `.claude/skills/`，确认得到 `.claude/skills/remote-mng/SKILL.md`。如已存在同名目录，先比较差异，避免覆盖个人改动。
+1. 下载 [v0.34.0 独立 Skill ZIP](https://github.com/LX-Cel/remote-mng/releases/download/v0.34.0/remote-mng-0.34.0-skill.zip) 和 [SHA-256 校验文件](https://github.com/LX-Cel/remote-mng/releases/download/v0.34.0/remote-mng-0.34.0-skill.zip.sha256)，或从可信来源取得团队指定版本。核对摘要后，解压至业务项目的 `.claude/skills/`，确认得到 `.claude/skills/remote-mng/SKILL.md`。如已存在同名目录，先比较差异，避免覆盖个人改动。
 2. 审阅 `scripts/rmg.sh`、`scripts/prepare.sh` 和其余文件，把完整的 `.claude/skills/remote-mng/` 纳入 Git，包括隐藏的清单与换行规则。无需把程序 ZIP 或设备配置放进 Git。
 3. 成员在可信项目里打开新的 Claude Code 会话，可以直接说「用项目的 remote-mng Skill 检查本机程序，缺少时允许下载并校验指定版本，先告诉我版本，不连接设备。」
 
 Agent 先运行项目入口的 `--version`。有兼容版本时直接使用。只有收到 `RMG_SKILL_NEEDS_CLI` 时，才经授权单独运行 `--prepare`。脚本按版本和系统选择官方 GitHub Release 的独立程序 ZIP，核对校验文件、包内清单、各文件摘要及实际版本后放入用户目录。它不会写入 PATH、替换个人安装、重启管理器或执行上次的业务命令。
 
-当前源码新增了独立 Skill ZIP。已发布的 v0.33.0 没有这份资产，也不提供 `skill --project`。维护者可以在本仓库锁定的开发环境中运行 `python scripts/build_project_skill.py --output .test-state/skill`，再追加 `--verify` 核对。使用未发布源码生成的 Skill 时，在线准备能获取的是相应标签已发布的 CLI，无法取得尚未发布的代码。
+v0.34.0 首次提供独立 Skill ZIP 和 `rmg skill install --project .`。此版 Skill 调用业务命令需要 v0.34.0 或更高版本的程序。自更新和回退 Skill 本身无需安装程序。维护者也可在本仓库锁定的开发环境中运行 `python scripts/build_project_skill.py --output .test-state/skill` 构建，再追加 `--verify` 核对。在线准备程序只会获取对应标签已发布的 CLI。
 
 ## 直接让 Agent 更新或回退
 
@@ -25,7 +25,9 @@ Agent 先运行项目入口的 `--version`。有兼容版本时直接使用。�
 
 Agent 会检查本地清单，预览目标版本及变动文件。在获得替换授权后，它会保存并重新验证原版备份，使用已预览的包切换目录，最后复查版本和文件摘要。个人指引、工具安装、设备状态、运行中的任务与会话均保持原样。新版本对程序的要求可能变化，下一次业务操作时再按需准备。**只更新 Skill 无需执行 `rmg update`。**
 
-已有旧版目录但缺少 `scripts/skill-update.sh` 时，需要一次迁移。核对 Git 差异，保留原版后从可信的新版独立 ZIP 重新引入整个目录。不要在旧目录上混合解压。使用包含此功能的 CLI 也可以按下一节重新安装已验证的项目副本。个人绑定版仍由个人安装维护。
+**v0.34.0 是首个支持自更新的独立 Skill。** 如果发布源只有这一版，检查同版本会返回 `state=unchanged`。日后有更高版本的独立 ZIP 才能从本版升级。切换前保存的备份可供回退。v0.33.0 及以前没有独立 ZIP，不能通过此入口回退到那些版本。程序升级与回退另见[更新指南](updates.md)。
+
+旧副本缺少 `scripts/skill-update.sh` 时，需要一次迁移。核对 Git 差异并另存旧目录，再从可信的新版独立 ZIP 引入完整副本，勿在旧目录上混合解压。也可使用 v0.34.0 或更高版本的 CLI 按下一节安装项目副本。个人绑定版仍由个人安装维护。
 
 ### 检查来源与恢复
 

@@ -1,26 +1,28 @@
 # 安装与手动更新
 
-**[0.33.0 预览版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.33.0) 提供单文件离线安装器。** 下载对应系统的一个文件后，可直接带入内网安装和更新；联网脚本与历史包维护保留在高级说明中。当前仓库公开，可直接下载。使用私有仓库时，需登录有访问权限的 GitHub 账号。
+**[v0.34.0 为 GitHub 公开预览版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.34.0)**，可直接下载。使用私有仓库时，需登录有访问权限的 GitHub 账号。下载后核对相应的 SHA-256，再运行或解压。
 
 ## 推荐：下载一个离线安装包
 
 安装包内含程序及运行依赖、Agent 接入资源、远端 Linux helper 和安装逻辑。将对应本机系统的一个文件带入内网即可，安装过程不访问 GitHub、Python 软件源或其他外网下载地址，也不需要外部 ZIP、wheel 或下载器。
 
-| 本机系统 | 离线安装包 | 运行方式 |
-| --- | --- | --- |
-| Windows x86_64 | [remote-mng-0.33.0-windows-x86_64-setup.exe](https://github.com/LX-Cel/remote-mng/releases/download/v0.33.0/remote-mng-0.33.0-windows-x86_64-setup.exe) | 双击 |
-| Linux / WSL x86_64（glibc ≥ 2.39） | [remote-mng-0.33.0-linux-x86_64-setup.run](https://github.com/LX-Cel/remote-mng/releases/download/v0.33.0/remote-mng-0.33.0-linux-x86_64-setup.run) | 在当前环境中赋予执行权限后运行 |
+| 使用环境 | 下载 | 校验文件 | 用法 |
+| --- | --- | --- | --- |
+| Windows x86_64 | **[离线安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.34.0/remote-mng-0.34.0-windows-x86_64-setup.exe)** | [SHA-256](https://github.com/LX-Cel/remote-mng/releases/download/v0.34.0/remote-mng-0.34.0-windows-x86_64-setup.exe.sha256) | 双击安装 |
+| Linux / WSL x86_64，glibc ≥ 2.39 | **[离线安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.34.0/remote-mng-0.34.0-linux-x86_64-setup.run)** | [SHA-256](https://github.com/LX-Cel/remote-mng/releases/download/v0.34.0/remote-mng-0.34.0-linux-x86_64-setup.run.sha256) | 在 Linux 或 WSL 中赋予执行权限后运行 |
+| 团队共用 Claude Code Skill | **[独立 Skill（ZIP）](https://github.com/LX-Cel/remote-mng/releases/download/v0.34.0/remote-mng-0.34.0-skill.zip)** | [SHA-256](https://github.com/LX-Cel/remote-mng/releases/download/v0.34.0/remote-mng-0.34.0-skill.zip.sha256) | 解压到项目的 [.claude/skills/](project-skill.md) |
 
-Linux / WSL：
+Windows 可用 `Get-FileHash -Algorithm SHA256 文件路径` 查看摘要，与对应校验文件中的首个字段比较。Linux / WSL 可将安装包和同名 `.sha256` 文件放在同一目录，校验通过后再运行安装包。
 
 ```sh
-chmod +x ./remote-mng-0.33.0-linux-x86_64-setup.run
-./remote-mng-0.33.0-linux-x86_64-setup.run
+sha256sum --check remote-mng-0.34.0-linux-x86_64-setup.run.sha256 && \
+  chmod +x ./remote-mng-0.34.0-linux-x86_64-setup.run && \
+  ./remote-mng-0.34.0-linux-x86_64-setup.run
 ```
 
 `.run` 是包含运行时的原生可执行文件，安装时无需另行下载依赖。安装器会检查内含文件，安装到个人目录，配置当前用户的命令入口并启动管理器。默认无需管理员权限，只有最终验证通过才报告成功。
 
-如果**只安装工具**，使用上方链接中的 v0.33.0 安装包时，遇到 Agent 选择提示可按回车或输入 `0` 跳过，也可在启动时指定 `--agents none`。当前源码的在线和离线安装器均已取消默认选择提示。已有的受管个人 Skill 会在升级时按原路径核对，不会因跳过新增接入而删除。
+v0.34.0 起，在线和离线安装器默认只安装程序，取消首次安装的 Agent 选择提示。升级会按原路径核对已有的受管个人 Skill。需要新增个人接入时，在[接入 Agent](#接入-agent)中选择客户端，或使用下方显式参数。团队共用项目 Skill 时，先核对项目目录，避免重复安装同名个人副本。
 
 本次 Linux 制品来自 glibc 2.39 的 Ubuntu 24.04 发行构建，不能用于 glibc 更低的系统；不承诺 Ubuntu 22.04 兼容。Windows 原生 Claude Code 仍需自身的 Git Bash。
 
@@ -46,20 +48,20 @@ chmod +x ./remote-mng-0.33.0-linux-x86_64-setup.run
 Windows PowerShell：
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.33.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.34.0/install.ps1 -OutFile install.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 Linux / WSL：
 
 ```sh
-curl -fL https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.33.0/install.sh -o install.sh
+curl -fL https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.34.0/install.sh -o install.sh
 sh ./install.sh
 ```
 
 默认优先选择支持新入口的正式发布；当前预览期若尚无兼容正式版，会明确提示并选择兼容预览。`-Preview` / `--preview` 可主动包含预览，指定精确版本属于高级用法。新入口不会把 GitHub 上的新提交直接作为可安装版本。
 
-上方脚本固定来自 v0.33.0。如果出现 Agent 选择提示，按回车跳过，或在 PowerShell 加 `-Agents none`，在 Linux / WSL 加 `--agents none`。当前源码中的脚本只在显式指定个人接入参数时新增 Skill。
+上方脚本固定来自 v0.34.0，默认不新增个人 Skill。继续使用 v0.33.0 的在线脚本时，若出现 Agent 选择提示，按回车跳过，或在 PowerShell 加 `-Agents none`，在 Linux / WSL 加 `--agents none`。
 
 **手动更新时，重新运行已下载的同一脚本。** 发起程序更新会收尾当前管理器的活动会话。脚本识别现有安装并处理切换，保留已有任务。Agent 的通道选择随安装记录保存，见[更新指南](updates.md)。
 
@@ -97,7 +99,7 @@ Windows 只添加当前用户的 PATH；Linux / WSL 使用 Bash、Zsh、Fish 的
 
 ### 接入 Agent
 
-项目已有 `.claude/skills/remote-mng/` 时，先核对 Claude Code 加载的实际目录，避免重复安装同名个人副本。独立 Skill 的安装、升级和回退见[项目级 Skill](project-skill.md)。这些功能来自当前源码，v0.33.0 未提供独立 Skill ZIP 或 `--project`。
+项目已有 `.claude/skills/remote-mng/` 时，先核对 Claude Code 加载的实际目录。v0.34.0 首次提供独立 Skill ZIP 和 `rmg skill install --project .`。独立副本的安装、升级和回退见[项目级 Skill](project-skill.md)。
 
 需要跨项目使用个人 Skill 时，运行 `rmg ui --agents` 打开「设置 → 接入 Agent」。选择 Claude Code、Codex、OpenCode 或 Hermes，核对将要写入的目录后接入。多个客户端共用目录时，取消接入会同时影响这些客户端。仅使用 MCP 的客户端可以导入「复制本机 MCP 配置」提供的本地 stdio 服务。
 
@@ -188,7 +190,7 @@ rmg distribution install ./ARTIFACT.zip --sha256 SHA256 --json
 <details>
 <summary>展开：只供需要源码或维护 Python 环境的开发者</summary>
 
-以下为历史 v0.4.0 的手工安装示例，当时的 `setup` 会写入个人 Skill。当前源码中的 `rmg setup` 默认只核验程序，即使已设置 `CLAUDE_CONFIG_DIR` 也不会写入该目录。显式传入 `--claude-dir` 才会安装或刷新个人 Skill。准备 Python 3.11+、Git 和 uv 后再执行旧版示例。
+以下为历史 v0.4.0 的手工安装示例，当时的 `setup` 会写入个人 Skill。从 v0.34.0 起，`rmg setup` 默认只核验程序，即使已设置 `CLAUDE_CONFIG_DIR` 也不会写入该目录。显式传入 `--claude-dir` 才会安装或刷新个人 Skill。准备 Python 3.11+、Git 和 uv 后再执行旧版示例。
 
 ```sh
 git clone --branch v0.4.0 https://github.com/LX-Cel/remote-mng.git

@@ -8,7 +8,7 @@
 
 用户用自然语言表达任务，Agent 通过 Skill 或接入指引调用 CLI。开发者可以独立在本地网页查看和管理执行状态。支持本地 stdio MCP 的宿主也可从控制台获取配置。下面以 CLI 为准。
 
-接入前先核对用户选择的 Skill 目录。项目已有 `.claude/skills/remote-mng/` 时，避免再装同名个人副本。当前源码默认只安装程序，`rmg setup` 不会仅因设置了 `CLAUDE_CONFIG_DIR` 就写入个人 Skill。使用 v0.33.0 安装器时可按回车跳过 Agent 选择，使用该版本的 `rmg setup` 时可加 `--core-only` 跳过个人接入。确需跨项目使用个人 Skill 时，再按授权通过[接入页或显式安装参数](distribution.md#接入-agent)处理。
+接入前先核对用户选择的 Skill 目录。项目已有 `.claude/skills/remote-mng/` 时，避免再装同名个人副本。v0.34.0 起首次安装默认只装程序，`rmg setup` 不会仅因设置了 `CLAUDE_CONFIG_DIR` 就写入个人 Skill。使用 v0.33.0 安装器时可按回车跳过 Agent 选择，使用该版本的 `rmg setup` 时可加 `--core-only` 跳过个人接入。确需跨项目使用个人 Skill 时，再按授权通过[接入页或显式安装参数](distribution.md#接入-agent)处理。
 
 同一账户的多个 Agent 应各自沿用稳定的 `--client-id` 或 `RMG_CLIENT_ID`。工具也能采用宿主提供的 `CLAUDE_CODE_SESSION_ID` 或 `CODEX_THREAD_ID`。无宿主编号时，为每个独立对话分配并沿用不同的 `RMG_CLIENT_ID`。MCP 的来源身份在启动时绑定；复用同一个 MCP 进程的多条对话会显示同一来源。每次直接启动命令、传输、终端或作业前，CLI 和 MCP 将请求编号、来源、设备、类型和时间记入本机。相似操作并发时，预先给每次操作指定独立 `--request-id`。回执丢失后，用 `rmg operation requests --client-id CLIENT --target DEVICE --json` 或 MCP `operation_requests` 查原编号，再用 `operation request-get ID` 或 `operation_request_get` 核实派发结果。管理器尚无原记录时保留未知，避免重复执行。远端作业的后续状态仍用原 `job_id` 查询。
 
@@ -16,7 +16,7 @@
 
 Claude Code 使用 Skill 实际目录下的 `scripts/rmg.sh`，其他 Agent 使用 Skill 或接入指引给出的完整命令。以下示例用 `rmg` 表示该入口。不要切回工具源码仓库执行业务任务。Windows 本地路径用 `C:/...` 或相对路径，远端路径保持 `/...`，入口已处理 UTF-8 和 MSYS 路径转换。
 
-若只维护独立 Skill，直接按[独立 Skill 检查、更新与回退流程](project-skill.md#直接让-agent-更新或回退)处理，跳过下面的程序和设备检查。v0.33.0 发布包尚未提供独立 Skill ZIP。
+若只维护独立 Skill，直接按[独立 Skill 检查、更新与回退流程](project-skill.md#直接让-agent-更新或回退)处理，跳过下面的程序和设备检查。v0.34.0 是首个支持自更新的独立版本。旧副本没有 `scripts/skill-update.sh` 时，先保留本地改动，再按授权引入完整副本。
 
 ```sh
 rmg schema --json

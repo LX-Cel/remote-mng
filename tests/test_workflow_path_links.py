@@ -25,6 +25,25 @@ def example():
     return doc
 
 
+def test_move_legacy_workspace_transfer_in_a_version_two_task():
+    doc = definition(
+        step("build", "local", "echo built", cwd="build"),
+        step("ship", "transfer", workspace="project", source="build/file.bin",
+             destination="/incoming/file.bin", needs=["build"]),
+        roles=[WORK, DEVICE],
+    )
+    doc["version"] = 2
+    record = {"definition": validate_definition(doc), "bindings": {"project": "/dev", "board": "A"}}
+    settings = {"paths": {"build": {"cwd": "out"}},
+                "path_links": [{"source": "build.cwd", "target": "ship.source", "suffix": "file.bin"}]}
+    moved, _ = edited_definition(record, normalize_settings(settings), {})
+    assert moved["steps"][1]["source"] == "out/file.bin"
+    assert moved["steps"][1]["destination"] == "/incoming/file.bin"
+    assert doc["steps"][1]["source"] == "build/file.bin"
+    saved = settings_snapshot(moved, record["bindings"], {})
+    assert edited_definition(record, saved, {})[0] == moved
+
+
 def test_move_literal_command_directory_is_reviewable_and_round_trips():
     action = "cd /opt/app\ntar -xf /opt/app/package.tar.gz\n./start"
     doc = definition(step("load", "remote", action), roles=[DEVICE])

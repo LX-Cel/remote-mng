@@ -4,9 +4,9 @@
 
 ## 安装与更新
 
-**团队共用时先检查项目。** 如果已有 `.claude/skills/remote-mng/`，核对 Claude Code 实际加载的目录，避免再装同名个人副本。独立 Skill 的获取、核验、更新与回退见[项目级 Skill 与团队使用](project-skill.md)。当前源码提供独立 Skill ZIP 的构建工具和 `rmg skill install --project .`，已发布的 v0.33.0 尚未提供这份 ZIP 或 `--project` 参数。
+**团队共用时先检查项目。** 如果已有 `.claude/skills/remote-mng/`，核对 Claude Code 实际加载的目录，避免再装同名个人副本。v0.34.0 起可下载独立 ZIP 或使用 `rmg skill install --project .`。独立 Skill 的获取、核验、更新与回退见[项目级 Skill 与团队使用](project-skill.md)。
 
-从 [README](../README.md#一次安装之后用自然语言)下载离线安装器。Windows 双击 EXE，Linux/WSL 运行 RUN。使用 v0.33.0 时，若出现 Agent 选择提示，按回车或输入 `0` 即可跳过。当前源码已取消默认选择提示，首次安装程序不会自动新增个人 Skill。
+从 [README](../README.md#下载与安装)下载适合本机的离线安装器。Windows 双击 EXE，Linux/WSL 运行 RUN。v0.34.0 起首次安装默认只装程序，取消 Agent 选择提示。原有受管个人 Skill 仍随程序升级核验和维护。
 
 完整离线安装器不依赖联网下载，也不要求预装 Python、uv 或 GitHub CLI。可选在线脚本与旧版维护见 [高级安装指南](distribution.md)。
 
@@ -59,23 +59,23 @@ Skill 入口只封装本地启动，不另建一套远程连接。CLI、本地�
 <details>
 <summary>展开：只适合明确选择源码或 Python 环境维护的开发者</summary>
 
-准备 Python 3.11+、Git 和 uv。以下以 v0.33.0 为例，若只要工具，使用 `--core-only` 避免该版本因设置了 `CLAUDE_CONFIG_DIR` 而写入个人 Skill。
+准备 Python 3.11+、Git 和 uv。以下以 v0.34.0 为例，先安装工具并启动本地管理器。
 
 ```sh
-git clone --branch v0.33.0 https://github.com/LX-Cel/remote-mng.git
+git clone --branch v0.34.0 https://github.com/LX-Cel/remote-mng.git
 cd remote-mng
 uv tool install .
-rmg setup --core-only --start-daemon
+rmg setup --start-daemon
 ```
 
-当前源码的 `rmg setup` 已默认跳过个人接入，即使设置了 `CLAUDE_CONFIG_DIR` 也不会写入该目录。显式指定 `rmg setup --claude-dir /path/to/claude-config` 才会安装或刷新个人 Skill。普通 uv 环境会绑定持久工具路径，一次性临时环境不适合作为安装位置。若工具目录不在 PATH，按 uv 提示运行 `uv tool update-shell` 并重开终端。
+v0.34.0 的 `rmg setup` 默认跳过个人接入，即使设置了 `CLAUDE_CONFIG_DIR` 也不会写入该目录。显式指定 `rmg setup --claude-dir /path/to/claude-config` 才会安装或刷新个人 Skill。普通 uv 环境会绑定持久工具路径，一次性临时环境不适合作为安装位置。若工具目录不在 PATH，按 uv 提示运行 `uv tool update-shell` 并重开终端。
 
 手工升级源码安装时，先让 Agent 核对活动前台、操作和原 job ID；在源码仓库中选择已核验的 tag 或提交，处理本地修改，不能用 reset 覆盖。确认普通前台可以断开后，在实际安装环境中停止管理器，再重装：
 
 ```sh
 rmg server stop
 uv tool install --reinstall .
-rmg setup --core-only --start-daemon
+rmg setup --start-daemon
 rmg doctor --json
 ```
 

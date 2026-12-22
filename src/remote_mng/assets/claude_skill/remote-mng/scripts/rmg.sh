@@ -44,6 +44,15 @@ outside_project() {
     done
 }
 
+check_storage() {
+    local part=$1
+    outside_project "$part" "禁止将项目目录用作$2。"
+    while [[ -n $part ]]; do
+        [[ ! -L $part ]] || fail "$2不能是链接。"
+        part=${part%/*}
+    done
+}
+
 cli=
 cached=false
 if [[ -v RMG_CLI ]]; then
@@ -65,14 +74,10 @@ else
     cache=$storage/runtimes/$platform/$minimum
     if $prepare || [[ -e $cache || -L $cache ]]; then
         [[ $minimum =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.-]+)?$ ]] || fail '未指定有效的发行版本。'
-        outside_project "$cache" '禁止将项目目录用作程序缓存。'
-        part=$cache
-        while [[ -n $part ]]; do
-            [[ ! -L $part ]] || fail '缓存目录不能是链接。'
-            part=${part%/*}
-        done
+        check_storage "$cache" 程序缓存目录
         if [[ -z ${RMG_HOME-} ]]; then
             export RMG_HOME=$storage/state/$platform/$minimum
+            check_storage "$RMG_HOME" 状态目录
             if [[ $OSTYPE == msys* ]]; then RMG_HOME=$(/usr/bin/cygpath -am "$RMG_HOME"); fi
         fi
         if [[ ! -e $cache ]]; then

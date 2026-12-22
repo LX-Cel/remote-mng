@@ -1,4 +1,5 @@
 """Portable skills bind to each member's CLI, never to the authoring machine."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -286,6 +287,40 @@ def test_first_use_has_no_implicit_download_or_command_replay(invoke, tmp_path, 
     calls = marker.read_bytes()
     result = invoke(args=("--version",))
     assert result.returncode == 2 and "校验失败" in result.stderr and marker.read_bytes() == calls
+
+
+@pytest.mark.parametrize("level", ["state", "platform", "version"])
+def test_default_skill_state_rejects_links_into_project(invoke, project, tmp_path, monkeypatch, level):
+    from test_skill_prepare import EXE, PLATFORM
+
+    root = tmp_path / "member's cache"
+    monkeypatch.setenv("RMG_SKILL_HOME", str(root))
+    monkeypatch.delenv("RMG_HOME")
+    runtime = root / "runtimes" / PLATFORM / "0.10.0"
+    cli_path = _probe(runtime / EXE)
+    (runtime / ".rmg-ready").write_text(hashlib.sha256(cli_path.read_bytes()).hexdigest(), encoding="ascii")
+    state = root / "state" / PLATFORM / "0.10.0"
+    link = {"state": state.parent.parent, "platform": state.parent, "version": state}[level]
+    link.parent.mkdir(parents=True, exist_ok=True)
+    dest = project / "tracked"
+    dest.mkdir()
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(dest), str(link))
+    else:
+        link.symlink_to(dest, target_is_directory=True)
+    try:
+        result = invoke()
+        assert result.returncode == 2 and "状态目录" in result.stderr
+        assert not list(runtime.glob("*.checked"))
+        monkeypatch.setenv("RMG_HOME", str(tmp_path / "explicit"))
+        assert invoke().returncode == 7
+        assert not list(dest.iterdir())
+    finally:
+        if os.name == "nt":
+            link.rmdir()
+        else:
+            link.unlink()
 
 
 def test_project_wrapper_no_lookup_fallback_or_checkout_execution(invoke, project, tmp_path):

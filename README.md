@@ -4,20 +4,21 @@
 
 ## 下载与安装
 
-**当前版本为 v0.33.0 预览版。** 公开发行包可直接下载。若使用私有仓库，需登录有访问权限的 GitHub 账号。离线安装包包含程序、依赖、Agent 接入资源和远端 helper。
+**[v0.34.0 是 GitHub 公开预览版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.34.0)**，可直接下载。使用私有仓库时，请先登录有访问权限的 GitHub 账号。下载后核对对应的 SHA-256，再运行或解压。
 
-| 使用环境 | 下载离线安装包 | 安装方式 |
-| --- | --- | --- |
-| Windows x86_64 | **[下载 Windows 安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.33.0/remote-mng-0.33.0-windows-x86_64-setup.exe)** | 双击安装 |
-| Linux / WSL x86_64（glibc 2.39 基线） | **[下载 Linux / WSL 安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.33.0/remote-mng-0.33.0-linux-x86_64-setup.run)** | 添加执行权限后运行，见[安装步骤](#一次安装之后用自然语言) |
+| 使用环境 | 下载 | 校验文件 | 用法 |
+| --- | --- | --- | --- |
+| Windows x86_64 | **[离线安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.34.0/remote-mng-0.34.0-windows-x86_64-setup.exe)** | [SHA-256](https://github.com/LX-Cel/remote-mng/releases/download/v0.34.0/remote-mng-0.34.0-windows-x86_64-setup.exe.sha256) | 双击安装 |
+| Linux / WSL x86_64，glibc ≥ 2.39 | **[离线安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.34.0/remote-mng-0.34.0-linux-x86_64-setup.run)** | [SHA-256](https://github.com/LX-Cel/remote-mng/releases/download/v0.34.0/remote-mng-0.34.0-linux-x86_64-setup.run.sha256) | [赋予执行权限后运行](#一次安装之后用自然语言) |
+| 团队共用 Claude Code Skill | **[独立 Skill（ZIP）](https://github.com/LX-Cel/remote-mng/releases/download/v0.34.0/remote-mng-0.34.0-skill.zip)** | [SHA-256](https://github.com/LX-Cel/remote-mng/releases/download/v0.34.0/remote-mng-0.34.0-skill.zip.sha256) | 解压到项目的 [.claude/skills/](docs/project-skill.md) |
 
-[查看所有版本和校验文件](https://github.com/LX-Cel/remote-mng/releases) · [查看 v0.33.0 发布说明](https://github.com/LX-Cel/remote-mng/releases/tag/v0.33.0)
+只用控制台或 CLI，选对应系统的安装包即可。**首次安装默认只装程序**，不再弹出 Agent 选择或写入个人 Skill。升级保留原有受管个人接入。[安装与接入](docs/distribution.md) · [v0.34.0 发布说明](docs/releases/v0.34.0.md)
 
-**只用工具时无需安装 Skill。** 使用上方 v0.33.0 安装包时，若出现 Agent 选择提示，按回车或选 `0` 即可跳过。当前源码已取消默认提示，首次安装工具不会自动给个人账户添加 Skill。v0.33.0 尚无独立 Skill ZIP 和 `--project` 参数，团队试用见[项目级 Claude Code Skill](docs/project-skill.md)。
+团队使用**独立 Skill** 时，先检查项目有无同名目录。独立 Skill 自更新和按需准备程序在 Windows 上使用 Git Bash 与系统 Windows PowerShell，在 Linux / WSL 上使用 Bash 与系统 Python 3.8 或更高版本。离线安装程序本身无需预装 Python。
 
 要找人或 Agent 刚做过的事，打开「执行记录 → 操作记录」，按设备、来源或时间查找。设备页也可查看该设备的操作。Agent 使用 `rmg --json activity list` 查询同一份记录。
 
-当前源码中的「常用任务」支持从共享终端选中一行并点「保存命令」，也可从传包回执、最近操作或六个模板开始。打开任务卡可以切换样机，点「换设备或目录」核对关联路径，再点「核对运行」。[常用任务入门](docs/workflows.md)
+「常用任务」首页按组展示任务，支持从共享终端选中一行点「保存命令」，或从传包回执、近期操作建议、六个模板开始。可在任务卡直接切换样机，点「换设备或目录」核对关联路径，再点「核对运行」。[常用任务入门](docs/workflows.md)
 
 Windows 与 Linux 安装包通过安装、升级和回退验收后发布。保留 v0.10.4 初版基线。openUBMC 的平台和执行边界见[嵌入式 Helper 指南](docs/helper-embedded.md)。
 
@@ -100,8 +101,8 @@ rmg test simulator --directory ./ctp-simulator-lab
 从[页面开头的下载入口](#下载与安装)选择安装包，带入需要安装的电脑。Windows 双击 EXE；Linux / WSL 执行：
 
 ```sh
-chmod +x ./remote-mng-0.33.0-linux-x86_64-setup.run
-./remote-mng-0.33.0-linux-x86_64-setup.run
+chmod +x ./remote-mng-0.34.0-linux-x86_64-setup.run
+./remote-mng-0.34.0-linux-x86_64-setup.run
 ```
 
 安装器默认安装程序到个人目录并启动本地管理器，不需要管理员权限，并配置当前用户的命令入口。安装包通过校验后，更新会自动结束当前管理器的活动会话与前台执行，再安装并验证新版。配置归属、文件完整性或平台校验失败时显示具体错误。**离线更新同样只需带入并运行新版安装包**，已有任务和个人配置会保留。重新运行旧安装包不会获取新版。
@@ -121,7 +122,7 @@ chmod +x ./remote-mng-0.33.0-linux-x86_64-setup.run
 
 需要**个人接入**时，运行 `rmg ui --agents`，在「设置 → 接入 Agent」选择 Claude Code、Codex、OpenCode、Hermes 或自定义 Skill 目录。多个 Agent 可以接入同一管理器。接入后在业务项目目录开启新对话。[安装和接入指南](docs/distribution.md#接入-agent)
 
-**团队共用 Skill** 时，如果项目已有 `.claude/skills/remote-mng/`，请先核对 Claude Code 加载的目录，避免再装同名个人副本。使用支持项目安装的源码版本时，维护者可在项目根目录运行 `rmg skill install --project .`，审阅后将该目录纳入 Git。个人配置、凭据和任务记录留在本机。[独立 Skill 的安装、核验、更新与回退](docs/project-skill.md)
+**团队共用 Skill** 时，如果项目已有 `.claude/skills/remote-mng/`，请先核对 Claude Code 加载的目录，避免再装同名个人副本。维护者可解压独立 ZIP，或用 v0.34.0 及以上的 `rmg` 在项目根目录运行 `rmg skill install --project .`，审阅后将该目录纳入 Git。成员拉取项目后，Agent 可经授权按需准备指定版本的程序。个人配置、凭据和任务记录留在本机。[独立 Skill 的安装、核验、更新与回退](docs/project-skill.md)
 
 先从本地检查开始：
 
@@ -272,13 +273,15 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 
 > 检查 remote-mng 程序是否有新版，说明更新会影响哪些会话。等我确认后再更新，保留任务，完成后核对程序、管理器和已接入的个人 Skill。
 
-程序升级会维护归属和文件完整性可核验的个人 Skill，保留本地修改。**只更新或回退独立 Skill** 时，请指定要维护的目录，例如「检查这个项目的 remote-mng Skill，先给我看版本和改动，保留本机程序与会话」。当前源码提供的[独立 Skill 更新与回退](docs/project-skill.md#直接让-agent-更新或回退)与程序更新分开进行。
+程序升级会维护归属和文件完整性可核验的个人 Skill，保留本地修改。**只更新或回退独立 Skill** 时，请指定要维护的目录，例如「检查这个项目的 remote-mng Skill，先给我看版本和改动，保留本机程序与会话」。
+
+v0.34.0 是首个支持自更新的独立 Skill 版本。v0.33.0 及以前没有独立 ZIP，不能通过此入口将 Skill 回退到这些版本。旧副本缺少更新脚本时，先保留本地改动，再按[独立 Skill 迁移、更新与回退指南](docs/project-skill.md#直接让-agent-更新或回退)引入完整副本。
 
 离线安装时，Claude 会读取本地状态并提示需要新版离线安装包，不会联网查新。将新版安装包带入环境并运行即可更新。也可以让 Claude 核对包的路径和当前活动，在安装后确认组件版本。
 
 在线安装按保存的正式或预览通道查询 GitHub，支持让 Agent 更新或重跑在线脚本。发起程序更新即授权结束当前管理器的全部活动会话。安装器先准备并校验程序，再停止调度、有界退出前台、关闭连接并切换版本。每条会话记录更新编号与关闭结果，远端结束未确认的执行保留待核实状态。旧管理器通过兼容退出流程收尾。详情见[更新与恢复](docs/updates.md)。
 
-独立安装保留兼容版本供回退；受支持的 uv 在线更新在替换前缓存原程序和依赖，供恢复。更新不重新提交远端作业，也不批量更新设备 helper。失败后恢复旧版不等于升级成功；更新后新开 Agent 对话加载新版 Skill。**0.10.0 的设备身份记录和加密凭据库需要兼容程序；存在这些记录时会阻止回退到 0.10.0 之前，防止旧版本误用历史设备身份或丢失凭据能力。** 先审查并恢复兼容配置，不会为回退自动删除你的设置。各版本实际验证范围见对应发布说明；本轮见 [0.33.0 发布说明](docs/releases/v0.33.0.md)。
+独立安装保留兼容版本供回退；受支持的 uv 在线更新在替换前缓存原程序和依赖，供恢复。更新不重新提交远端作业，也不批量更新设备 helper。失败后恢复旧版不等于升级成功；更新后新开 Agent 对话加载新版 Skill。**0.10.0 的设备身份记录和加密凭据库需要兼容程序；存在这些记录时会阻止回退到 0.10.0 之前，防止旧版本误用历史设备身份或丢失凭据能力。** 先审查并恢复兼容配置，不会为回退自动删除你的设置。各版本实际验证范围见对应发布说明；本轮见 [0.34.0 发布说明](docs/releases/v0.34.0.md)。
 
 个人部署规范可以保存在 `~/.claude/remote-mng/USER.md`，自定义 Claude 配置目录时跟随该目录。安装、升级和卸载都不修改这个文件；不要直接修改托管的 `skills/remote-mng` 目录。已存在的用户修改会被保护并报告冲突，不能靠强制覆盖跳过。
 
@@ -304,7 +307,7 @@ helper 不需要远端 Python/Node，也不新开网络监听端口。普通终�
 | 管理远端长任务、日志和空间 | [helper 存储与维护](docs/helper-storage-v03.md) |
 | 查看更新状态、回退和失败恢复 | [更新指南](docs/updates.md) |
 | 在网页配置、管理和接管 | [开发者控制台指南](docs/console.md) |
-| 了解当前版本和验证边界 | [0.33.0 发布说明](docs/releases/v0.33.0.md) · [0.10.0 密码管理](docs/releases/v0.10.0.md) · [0.9.4 标题栏修复](docs/releases/v0.9.4.md) |
+| 了解当前版本和验证边界 | [0.34.0 发布说明](docs/releases/v0.34.0.md) · [0.10.0 密码管理](docs/releases/v0.10.0.md) · [0.9.4 标题栏修复](docs/releases/v0.9.4.md) |
 | 了解原理和历史演示 | [当前工作原理与实现框架](#工作原理与实现框架) · [交互原理演示](docs/explainer-v02.html) · [0.5 历史记录](docs/v05-validation.md) |
 
 版本命名的历史文档记录当时的范围，不代表新版验证已完成。Agent 的完整参数可从 `rmg schema --json` 和各命令的 `--help` 获取；`python -m remote_mng` 与 `rmg` 使用同一入口。
@@ -341,7 +344,7 @@ uv run --frozen --group bundle python scripts/build_release.py
 uv run --frozen python scripts/smoke_release.py --build-result dist/release/build-result.json
 ```
 
-每个发行标签分别验证 Windows 和 Linux 的离线安装、前一版升级、回退及命令入口。托管 Windows 遇到系统阻止独立进程时会单列结果。具体机型和固件的现场验收单独记录。[本版发布说明](docs/releases/v0.33.0.md) · [发布流水线](.github/workflows/release.yml)
+每个发行标签分别验证 Windows 和 Linux 的离线安装、前一版升级、回退及命令入口。托管 Windows 遇到系统阻止独立进程时会单列结果。具体机型和固件的现场验收单独记录。[本版发布说明](docs/releases/v0.34.0.md) · [发布流水线](.github/workflows/release.yml)
 
 历史验收可按版本查询。[v0.10.4 精简环境](docs/validation-embedded-helper-v0104-20261030.md) · [v0.10.2 Helper 安装](docs/validation-helper-20261030.md) · [v0.10.1 设备移除与 Telnet 直连](docs/validation-device-cleanup-20261028.md)
 

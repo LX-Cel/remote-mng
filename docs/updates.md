@@ -1,6 +1,6 @@
 # 更新 remote-mng
 
-**只更新或回退独立 Skill** 时，指定实际目录，例如「先检查这个项目的 remote-mng Skill，列出版本和改动，不更新程序」。带有 `scripts/skill-update.sh` 的独立副本按[项目级 Skill 指南](project-skill.md#直接让-agent-更新或回退)维护，即使解压在个人目录也一样。这个流程不调用 `rmg update`，不切换程序或结束会话。当前源码提供相关脚本，已发布的 v0.33.0 尚无独立 Skill ZIP。
+**只更新或回退独立 Skill** 时，指定实际目录，例如「先检查这个项目的 remote-mng Skill，列出版本和改动，不更新程序」。带有 `scripts/skill-update.sh` 的独立副本按[项目级 Skill 指南](project-skill.md#直接让-agent-更新或回退)维护，即使解压在个人目录也一样。这个流程不调用 `rmg update`，不切换程序或结束会话。v0.34.0 是首个支持自更新的独立 Skill。若发布源仅有这一版，检查同版本会报告无变化。v0.33.0 及以前没有可供回退的独立 ZIP。
 
 **更新本机程序** 时，可以直接对已接入的 Agent 说以下任一句话。
 
@@ -40,7 +40,7 @@ Linux / WSL：
 sh ./install.sh
 ```
 
-在线脚本会联网选择兼容版本，检查当前活动，安装程序，核对已有受管个人 Skill，并启动和验证管理器。如果旧脚本出现 Agent 选择提示，按回车跳过新增接入即可。当前源码已取消默认选择提示。[在线脚本来源和首次下载](distribution.md#可选在线安装)
+在线脚本会联网选择兼容版本，检查当前活动，安装程序，核对已有受管个人 Skill，并启动和验证管理器。如果旧脚本出现 Agent 选择提示，按回车跳过新增接入即可。v0.34.0 起取消默认选择提示。[在线脚本来源和首次下载](distribution.md#可选在线安装)
 
 重新运行在线脚本表示主动选择联网安装方式，后续 Agent 更新恢复使用在线渠道。内网环境继续使用离线安装包即可。
 
@@ -143,7 +143,7 @@ uv 更新与恢复使用已验证的独立更新器做该启动能力检查，�
 
 ## 保留个人 Skill 约定
 
-Claude Code 个人接入的补充说明默认放在 `~/.claude/remote-mng/USER.md`。使用自定义 Claude 配置目录时，文件位于该目录下的 `remote-mng/USER.md`。`rmg skill status --json` 返回所选配置目录对应的路径及可读状态。当前源码的 `rmg setup` 不会仅因设置了 `CLAUDE_CONFIG_DIR` 就安装个人 Skill。
+Claude Code 个人接入的补充说明默认放在 `~/.claude/remote-mng/USER.md`。使用自定义 Claude 配置目录时，文件位于该目录下的 `remote-mng/USER.md`。`rmg skill status --json` 返回所选配置目录对应的路径及可读状态。从 v0.34.0 起，`rmg setup` 不会仅因设置了 `CLAUDE_CONFIG_DIR` 就安装个人 Skill。
 
 此文件由用户维护，可以写入部署规范、业务成功判据和操作偏好。工具不会自动创建、读取、覆盖或删除其内容，Agent 按 Skill 说明在文件存在时读取。它不参与托管文件摘要，因此修改不会阻碍升级。不要在文件中存密码、私钥等凭据。
 

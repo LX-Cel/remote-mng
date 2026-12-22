@@ -15,6 +15,13 @@ def linked_path(base, suffix, *, local):
     return str(path(base) / suffix)
 
 
+def location_role(step, field):
+    # Version 2 also accepts the original workspace-to-device transfer format.
+    if field == "source":
+        return step.get("from_role") or step.get("workspace")
+    return step["role"]
+
+
 def check_links(doc, *, verify_paths=True):
     links = doc.get("path_links", [])
     if not isinstance(links, list) or len(links) > 288 or (links and doc["version"] != 2):
@@ -27,9 +34,9 @@ def check_links(doc, *, verify_paths=True):
         for name in ("cwd", "destination_dir", "produces", "source"):
             if name not in step or "{{" in step[name]:
                 continue
-            if name == "source" and "from_role" not in step:
+            role = location_role(step, name)
+            if not role:
                 continue
-            role = step["from_role"] if name == "source" else step["role"]
             locations[f"{step['id']}.{name}"] = role, step[name]
     sources, targets = set(), set()
     for link in links:
