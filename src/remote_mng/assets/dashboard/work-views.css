@@ -18,6 +18,26 @@
 .work-list > .panel-heading { padding: 16px; }
 .work-list > .list-toolbar { padding: 0 16px 12px; }
 .work-list .work-filters { margin-top: 8px; }
+.work-list .work-choices[data-segments] { width: 100%; }
+.work-list .work-choices[data-segments] button { padding-inline: 4px; font-size: 12px; font-weight: 500; }
+.work-list .work-choices[data-segments] button[aria-pressed="true"] { background: transparent; }
+.empty-symbol { display: none; }
+#workspace-stage :is(#task-workspace, #workspace-pending).empty-records {
+  display: grid; align-content: center; grid-template-columns: minmax(0,1fr); min-height: min(56dvh,480px);
+  background: transparent; border-color: transparent; box-shadow: none;
+}
+#task-workspace.empty-records .work-list { display: block; background: transparent; border: 0; }
+#task-workspace.empty-records :is(.list-toolbar, .work-detail, #tasks),
+#workspace-pending.empty-records #attention { display: none; }
+#workspace-stage #task-workspace.standalone-output { grid-template-columns: minmax(0,1fr); }
+#log-return, #task-workspace.standalone-output :is(.work-list, .work-list-return) { display: none; }
+#task-workspace.standalone-output #log-return { display: inline-flex; margin: 12px 16px 0; }
+.empty-records .empty-symbol { display: block; color: var(--blue); }
+.empty-records .panel-heading {
+  flex-direction: column; justify-content: center; gap: 16px; border: 0; text-align: center;
+}
+.empty-records .panel-heading h2 { font-size: 20px; font-weight: 600; }
+.empty-records .work-inline-state { text-align: center; }
 .work-list .work-reset { padding: 2px 6px; min-height: 32px; margin-top: 4px; border-color: transparent; background: transparent; color: var(--blue); }
 .work-list > .work-reset { margin: 0 16px 12px; }
 .work-list .work-page-controls { margin-top: 8px; }
@@ -31,7 +51,7 @@
   border-radius: 6px;
   background: transparent;
 }
-.work-list :is(.task-row, .test-run-row):hover { background: var(--card); border-color: var(--edge); }
+@media (hover: hover) { .work-list :is(.task-row, .test-run-row):hover { background: var(--card); border-color: var(--edge); } }
 .work-list :is(.task-row, .test-run-row).selected {
   background: var(--accent-soft, #edf4ff);
   border-color: var(--accent-dim, #cfe0f5);
@@ -79,7 +99,7 @@
   text-align: start;
   overflow-wrap: anywhere;
 }
-.work-choices button:hover { background: var(--card); border-color: var(--edge); }
+@media (hover: hover) { .work-choices button:hover { background: var(--card); border-color: var(--edge); } }
 .work-choices button[aria-pressed="true"] {
   background: var(--panel);
   border-color: var(--accent-dim, #cfe0f5);
@@ -95,6 +115,7 @@
 #template-kind + .work-choices > button { border-color: var(--edge); }
 
 .testing-navigation { padding-bottom: 4px; }
+.testing-navigation:has(#test-parent-view[hidden]) { display: none; }
 .test-run-work[data-run-view="record"] > #test-launch,
 .test-run-work[data-run-view="draft"] > :is(#test-run-detail, #test-run-loading),
 .test-run-work:has(#test-run-detail:not([hidden])) > #test-run-loading { display: none; }

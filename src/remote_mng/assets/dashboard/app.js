@@ -442,7 +442,10 @@
     if (container.contains?.(document.activeElement) || (selection && !selection.isCollapsed && container.contains?.(selection.anchorNode))) return;
     if (!changed("attention", [items, total])) return;
     container.replaceChildren();
-    if (!items.length) container.append(empty("暂无待处理事项"));
+    const none = !items.length && !total;
+    $("workspace-pending")?.classList?.toggle("empty-records", none);
+    visibleText($("workspace-pending-heading"), none ? "暂无待处理事项" : "待处理事项");
+    if (!items.length && total) container.append(empty("正在核对待处理事项…"));
     for (const item of items) {
       const deviceIssue = !item.task_id && !item.workflow_run_id;
       const target = deviceIssue && snapshot?.targets.find((target) => target.name === item.target);
@@ -571,10 +574,12 @@
         taskSearchPage = {...page, key};
         taskStatus("task-list-message");
         renderTasks();
+        return true;
       } catch (error) {
         if (taskSearchRequest !== request || !token) return;
         taskStatus("task-list-message", (taskSearchPage ? "任务列表更新失败，仍显示上次结果。" : "无法读取任务列表。") + " " + error.message, true);
         $("task-list-retry").hidden = false;
+        return false;
       } finally {
         if (taskSearchRequest === request) taskSearchRequest = null;
       }
@@ -582,8 +587,25 @@
     return request.promise;
   }
 
+  function showArchiveState() {
+    const workspace = $("task-workspace");
+    if (!taskSearchPage) return false;
+    const {query, state} = taskFilters();
+    const none = !taskSearchPage.total && !query && state === "all" && !selectedTask;
+    // Command and Helper logs exist independently of archived tasks.
+    const output = none && workspace?.hasAttribute?.("data-work-output-only") && workspace.dataset.workScreen === "detail";
+    workspace?.classList?.toggle("standalone-output", Boolean(output));
+    workspace?.classList?.toggle("empty-records", none && !output);
+    return none;
+  }
+  $("task-workspace")?.addEventListener("rmg:work-screen", showArchiveState);
+  $("log-return")?.addEventListener("click", () => {
+    globalThis.window?.rmgWorkViews?.showScreen("task-workspace", "list");
+  });
+
   function renderTasks() {
     if (!taskSearchPage) return;
+    const none = showArchiveState();
     const {query, state} = taskFilters();
     const {items: matches, offset, total} = taskSearchPage;
     if (!changed("tasks", [matches, selectedTask, query, state, offset, total])) return;
@@ -594,7 +616,8 @@
     if ($("task-filter-count")) $("task-filter-count").textContent = total ? `${offset+1}–${offset+matches.length} / ${total} 条` : "0 条";
     if ($("task-clear-filters")) $("task-clear-filters").hidden = !query && state === "all";
     if ($("task-selection-note")) $("task-selection-note").hidden = !selectedTask || matches.some((task) => task.id === selectedTask);
-    if (!matches.length) container.append(empty(query || state !== "all" ? "没有匹配的任务" : "暂无任务"));
+    visibleText($("task-list-title"), none ? "还没有归档任务" : "任务列表");
+    if (!matches.length && !none) container.append(empty(query || state !== "all" ? "没有匹配的任务" : "暂无任务"));
     for (const task of matches) {
       const row = button("", () => selectTask(task.id, row), "task-row" + (selectedTask === task.id ? " selected" : ""));
       row.dataset ||= {};
@@ -874,6 +897,7 @@
     logDisplay().reset();
     const kinds = {job: "作业", operation: "操作", session: "会话"};
     $("log-description").textContent = `${label} · ${kinds[kind] || kind} ${id}`;
+    visibleText($("task-output-title"), taskId ? "任务输出" : kind === "job" ? "作业日志" : "操作输出");
     $("log-stream").value = "stdout";
     $("log-stream").disabled = kind === "session";
     globalThis.window?.rmgWorkViews?.sync("log-stream");
@@ -881,7 +905,9 @@
     $("load-log").disabled = false;
     $("log-note").textContent = kind === "job" ? "正在读取远端日志…" : "正在读取已保存的输出…";
     await loadLog();
-    if (generation === logGeneration && navigationState().view === "tasks") $("log-output").scrollIntoView({block: "nearest"});
+    const output = $("log-output");
+    if (generation === logGeneration && navigationState().view === "tasks" && output.getClientRects?.().length !== 0)
+      output.scrollIntoView({block: "nearest"});
   }
 
   async function loadLog() {
@@ -917,13 +943,6 @@
     }
   }
 
-  $("refresh-overview").addEventListener("click", async () => {
-    const refresh = $("refresh-overview");
-    if (refresh.disabled) return;
-    refresh.disabled = true; refresh.setAttribute("aria-busy", "true");
-    try { await Promise.all([refreshOverview(), loadTaskPage()]); }
-    finally { refresh.disabled = false; refresh.removeAttribute("aria-busy"); }
-  });
   $("check-update").addEventListener("click", () => runUpdateAction("check", {}));
   $("install-update").addEventListener("click", () => {
     if (updatePlan?.state !== "ready" || !updatePlan.id) return;
@@ -994,65 +1013,81 @@
   $("task-state")?.addEventListener("change", () => loadTaskPage(0));
   $("task-clear-filters")?.addEventListener("click", resetTaskFilters);
   $("task-list-retry")?.addEventListener("click", () => loadTaskPage());
-  let refreshReset;
+  let refreshReset, refreshGeneration = 0;
+  function settleRefresh() {
+    const control = $("refresh-workspace");
+    if (!control) return;
+    control.disabled = false;
+    control.removeAttribute("aria-busy");
+  }
   $("refresh-workspace")?.addEventListener("click", async () => {
     const refresh = $("refresh-workspace");
     if (refresh.disabled) return;
+    const generation = ++refreshGeneration;
+    const dashboard = globalThis.window?.rmgDashboard;
+    const {view, pane} = navigationState();
+    const read = view === "sessions" ? dashboard?.refreshSessions
+      : view === "operations" ? dashboard?.refreshWorkflows
+      : view === "tasks" && pane === "activity" ? dashboard?.refreshActivities : null;
     if (refreshReset) clearTimeout(refreshReset);
-    visibleText(refresh, "刷新");
+    refresh.removeAttribute("data-complete");
     if ($("refresh-result")) $("refresh-result").textContent = "";
-    refresh.disabled = true; refresh.setAttribute("aria-busy", "true");
+    // The current list can retry a stalled read independently of manager
+    // status. Only the most recent click can settle the toolbar indicator.
+    refresh.disabled = !read;
+    refresh.setAttribute("aria-busy", "true");
     try {
-      const [overview, admin] = await Promise.all([refreshOverview(), globalThis.window?.rmgDashboard?.refreshAdmin?.(),
-        globalThis.window?.rmgTesting?.refresh?.()]);
-      if (!overview || admin === false || !token || typeof setTimeout !== "function") return;
-      visibleText(refresh, "完成");
-      if ($("refresh-result")) $("refresh-result").textContent = "管理器状态已刷新";
-      refreshReset = setTimeout(() => { visibleText(refresh, "刷新"); refreshReset = null; }, 1200);
+      const overview = refreshOverview(), admin = dashboard?.refreshAdmin?.();
+      if (read) {
+        if (!await read()) return;
+      } else {
+        const [loaded, ...updates] = await Promise.all([overview, admin, globalThis.window?.rmgTesting?.refresh?.(),
+          view === "tasks" && !pane ? loadTaskPage() : undefined]);
+        if (!loaded || updates.includes(false)) return;
+      }
+      if (generation !== refreshGeneration || !token || typeof setTimeout !== "function") return;
+      refresh.setAttribute("data-complete", "");
+      if ($("refresh-result")) $("refresh-result").textContent = !read ? "管理器状态已刷新" :
+        view === "sessions" ? "会话已刷新" : view === "operations" ? "常用任务已刷新" : "执行记录已刷新";
+      refreshReset = setTimeout(() => { refresh.removeAttribute("data-complete"); refreshReset = null; }, 1200);
       refreshReset?.unref?.();
-    }
-    finally { refresh.disabled = false; refresh.removeAttribute("aria-busy"); }
+    } finally { if (generation === refreshGeneration) settleRefresh(); }
   });
   $("workspace-pending-toggle")?.addEventListener("click", () => {
     if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:open-pending"));
     if (token) refreshOverview();
   });
-  let menuOpen = false;
-  const narrowNav = globalThis.window?.matchMedia?.("(max-width: 760px)");
-  const setMenu = (open) => {
-    menuOpen = open;
-    document.querySelector?.(".shell")?.classList.toggle("navigation-open", open);
-    $("navigation-toggle")?.setAttribute("aria-expanded", String(open));
-    $("navigation-toggle")?.setAttribute("aria-label", open ? "关闭导航" : "打开导航");
-    if ($("workspace-navigation")) $("workspace-navigation").inert = Boolean(narrowNav?.matches && !open);
-    if (open) document.querySelector?.(".workspace-nav [aria-current='page']")?.focus();
-  };
-  narrowNav?.addEventListener?.("change", () => {
-    const hadFocus = $("workspace-navigation")?.contains(document.activeElement);
-    setMenu(false);
-    if (narrowNav.matches && hadFocus) $("navigation-toggle")?.focus({preventScroll: true});
-  });
-  setMenu(false);
-  $("navigation-toggle")?.addEventListener("click", () => setMenu(!menuOpen));
-  document.addEventListener?.("click", (event) => {
-    if (menuOpen && event.target?.closest && !event.target.closest("#workspace-navigation, #navigation-toggle")) setMenu(false);
-  });
   document.addEventListener?.("rmg:view-changed", (event) => {
-    const wasMenuOpen = menuOpen;
     const {view, pane, changed} = event.detail;
-    if (changed && noticeKind === "success" && noticePage !== view) notice();
+    if (changed) {
+      refreshGeneration++;
+      settleRefresh();
+      $("refresh-workspace")?.removeAttribute("data-complete");
+      if (noticeKind === "success" && noticePage !== view) notice();
+    }
     if (view === "tasks" && !pane) loadTaskPage();
     if (token && !document.hidden && view === "settings") refreshUpdates();
-    setMenu(false);
-    if (wasMenuOpen) $(pane === "pending" ? "workspace-pending-heading" : "page-heading")?.focus({preventScroll: true});
   });
   document.addEventListener?.("keydown", (event) => {
+    if (event.key === "Tab" && !event.defaultPrevented && !event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      // A browser can finish native Tab navigation with just part of the next control in view.
+      const previous = document.activeElement;
+      window.requestAnimationFrame?.(() => {
+        const focused = document.activeElement;
+        if (focused === previous || !focused?.matches?.("#workspace-stage :focus-visible") ||
+            focused.closest("dialog, .xterm, [hidden]")) return;
+        const rect = focused.getBoundingClientRect();
+        if (rect.height && rect.height < innerHeight && (rect.top < 0 || rect.bottom > innerHeight)) {
+          focused.scrollIntoView({block: "nearest", inline: "nearest", behavior: "instant"});
+        }
+      });
+      return;
+    }
     if (event.key === "Enter" && event.repeat && !event.isComposing &&
         (event.target?.tagName === "BUTTON" || event.target?.tagName === "INPUT" && event.target.form)) {
       event.preventDefault();
       return;
     }
-    if (event.key === "Escape" && menuOpen) { setMenu(false); $("navigation-toggle")?.focus(); }
     if (event.key !== "/" || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
         ["INPUT", "TEXTAREA", "SELECT"].includes(event.target?.tagName) || event.target?.isContentEditable || event.target?.closest?.("dialog[open]")) return;
     const {view} = navigationState();
@@ -1082,7 +1117,7 @@
       const {view} = navigationState();
       if (connectionError && (view === "settings" || acceptedUpdate)) await refreshUpdates();
       const follow = $("follow-log");
-      if (view === "tasks" && follow?.checked && !follow.closest?.("[hidden]")) await loadLog();
+      if (view === "tasks" && follow?.checked && !follow.closest?.("[hidden]") && follow.getClientRects?.().length !== 0) await loadLog();
     }, 3000);
   }
 

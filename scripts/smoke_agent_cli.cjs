@@ -41,6 +41,15 @@ async function check() {
     assert(await page.evaluate(()=>[document.documentElement, ...document.querySelectorAll("dialog[open], dialog[open] .ac-content")]
       .every(node=>node.scrollWidth<=node.clientWidth+1)));
   };
+  const manage = async row => {
+    const toggle = row.locator('[data-agent-action="manage"]');
+    if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+    await row.locator(".ac-management").waitFor();
+  };
+  const verifyReply = async row => {
+    await manage(row);
+    await row.locator('[data-agent-action="test"]').click();
+  };
   const closeResult = async () => {
     await page.locator("#agent-run-dialog header button").click();
     await page.locator("#agent-run-dialog").waitFor({state:"hidden"});
@@ -206,7 +215,7 @@ async function check() {
     await closeResult();
     for (const mode of modes) {
       stage="verify return "+mode;
-      await mainRow.locator('[data-agent-action="test"]').click();
+      await verifyReply(mainRow);
       if (profile.mode!==mode) await page.click('[data-agent-switch="'+mode+'"]');
       await page.waitForSelector("#agent-confirm");
       const response=startResponse();
@@ -240,7 +249,12 @@ async function check() {
   if (options.checksOnly) return finish();
   if (!options.real) {
     stage="optional probe";
-    await mainRow.getByRole("button",{name:"管理 codeagent",exact:true}).click();
+    await manage(mainRow);
+    await mainRow.locator('[data-agent-action="edit"]').focus();
+    await page.keyboard.press("Escape");
+    await mainRow.getByRole("button",{name:"管理 codeagent",exact:true}).and(page.locator(":focus")).waitFor();
+    assert(await mainRow.locator(".ac-management").isHidden());
+    await manage(mainRow);
     await page.click("#agent-cli-refresh");
     await page.waitForSelector("#agent-cli-refresh:enabled");
     assert(await mainRow.locator('[data-agent-action="edit"]').isVisible());
@@ -260,7 +274,9 @@ async function check() {
     if (!editing) await button("让 Agent 创建").first().click();
     else {
       await page.click("#refresh-workspace");
-      await panel.locator("[data-wf-use]").first().click();
+      await page.locator("#refresh-workspace:enabled").waitFor();
+      assert.equal(await panel.locator("#wf-current-title").innerText(),records[0].name);
+      assert.equal(await panel.locator("[data-wf-use]:visible").count(),0);
       await button("更多操作").click();
       await button("让 Agent 修改").click();
     }
@@ -339,7 +355,7 @@ async function check() {
       await button("保存工作流").click();
     }
     assert.equal((await (await saved).json()).ok,true);
-    await button("核对并运行").waitFor();
+    await button("核对运行").waitFor();
     const list=await flows();
     assert.equal(list.length,1);
     if (editing) assert.equal(list[0].id,records[0].workflow);
@@ -384,7 +400,7 @@ async function check() {
     await page.waitForFunction(()=>document.querySelectorAll('[data-agent-profile^="custom-"]').length===2);
     for (const mode of modes) {
       stage="verify exit 126 "+mode;
-      await denied.locator('[data-agent-action="test"]').click();
+      await verifyReply(denied);
       if (mode==="batch") await page.click('[data-agent-switch="batch"]');
       const start=startResponse();
       await page.click("#agent-confirm");
@@ -422,7 +438,7 @@ async function check() {
     await page.waitForSelector("#agent-result");
     await closeResult();
     stage="connection lost";
-    await mainRow.locator('[data-agent-action="test"]').click();
+    await verifyReply(mainRow);
     await page.waitForSelector("#agent-confirm");
     const posts=[];
     page.on("request",r=>{if(r.method()==="POST") posts.push(new URL(r.url()).pathname);});
@@ -448,7 +464,7 @@ async function check() {
     await closeResult();
     stage="response and lookup both lost";
     posts.length=0;
-    await mainRow.locator('[data-agent-action="test"]').click();
+    await verifyReply(mainRow);
     await page.waitForSelector("#agent-confirm");
     await loseResponse();
     await page.route("**/ui/api/agent-runs/lookup",route=>route.abort(),{times:1});

@@ -193,8 +193,10 @@ def test_resize_updates_remote_ssh_only_for_the_selected_writer_and_local_size_f
 def test_density_only_changes_remeasure_ssh_and_remove_the_old_listener_on_switch():
     run_node(r"""
 (async()=>{
- const listeners=new Map();
+ const listeners=new Map(), motion="(prefers-reduced-motion: reduce)";
+ let reduce=false;
  window.matchMedia=query=>({
+   get matches(){return query===motion && reduce;},
    addEventListener:(name,fn)=>listeners.set(query,fn),
    removeEventListener:()=>listeners.delete(query),
  });
@@ -205,7 +207,12 @@ def test_density_only_changes_remeasure_ssh_and_remove_the_old_listener_on_switc
  assert.equal(calls.length,1);
  window.devicePixelRatio=1.25;fitSize={cols:99,rows:28};
  listeners.get('(resolution: 1dppx)')();
- assert.deepEqual([...listeners.keys()],['(resolution: 1.25dppx)']);
+ assert.deepEqual([...listeners.keys()],[motion,'(resolution: 1.25dppx)']);
+ assert.equal(term.options.cursorBlink,true);
+ reduce=true;listeners.get(motion)();
+ assert.equal(term.options.cursorBlink,false);
+ reduce=false;listeners.get(motion)();
+ assert.equal(term.options.cursorBlink,true);
  tick(0);tick(80);await flush();
  assert.deepEqual([term.cols,term.rows],[99,28]);
  assert.equal(calls.length,2);

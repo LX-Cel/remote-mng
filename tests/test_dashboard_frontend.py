@@ -301,7 +301,7 @@ function response(path) {
   assert(textTree($('attention')).includes('暂时无法读取'));
   unavailable=false;await $('refresh-workspace').handlers.click();await flush();
   assert.equal($('connection-state').textContent,'管理器已连接');
-  assert(textTree($('attention')).includes('暂无待处理事项'));
+  assert.equal($('workspace-pending-heading').textContent, '暂无待处理事项');
   assert.equal($('workspace-pending-count').hidden,true);
   assert.equal($('workspace-pending-toggle').hidden,true);
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -333,12 +333,12 @@ function response(path){
   const views=context.window.rmgDetailViews, result=find('step:step-a:result');
   const trigger=views.trigger(result);
   trigger.focus();trigger.handlers.click();detail.scrollTop=120;
-  revision=2;await $('refresh-overview').handlers.click();await flush();
+  revision=2;await $('refresh-workspace').handlers.click();await flush();
   assert.equal(find('step:step-a:result'),result);
   assert.equal(views.isOpen(result),true);
   assert.equal(views.isOpen(find('step:step-a:parameters')),false);assert.equal(detail.scrollTop,120);
   views.setOpen(result,false);
-  await $('refresh-overview').handlers.click();await flush();
+  await $('refresh-workspace').handlers.click();await flush();
   assert.equal(views.isOpen(find('step:step-a:result')),false);
   assert.equal(focused,views.trigger(find('step:step-a:result')));
   failSecond=true;await $('tasks').children[1].handlers.click();await flush();
@@ -353,28 +353,24 @@ function response(path){
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
 
-def test_mobile_navigation_and_search_shortcut_preserve_form_typing():
+def test_search_shortcut_preserves_form_typing_after_navigation():
     run_node(r"""
-const listeners={};const shellClasses=new Set();let focused='';
+const listeners={};let focused='';
 document.addEventListener=(type,handler)=>{listeners[type]=handler;};
-document.querySelector=selector=>selector==='.shell'?{classList:{toggle(name,value){value?shellClasses.add(name):shellClasses.delete(name);}}}:selector.startsWith('.workspace-nav')?{focus(){focused='active-navigation';}}:null;
+document.querySelector=()=>null;
 document.querySelectorAll=()=>[];
-for(const id of ['navigation-toggle','device-search','task-search','page-heading'])document.getElementById(id).focus=()=>{focused=id;};
+for(const id of ['device-search','task-search','page-heading'])document.getElementById(id).focus=()=>{focused=id;};
 function response(path) {return path.endsWith('/overview?scope=workspace')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:{installation:{},history:[]};}
 (async()=>{
   run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id);
-  $('navigation-toggle').handlers.click();
-  assert.equal($('navigation-toggle')['aria-expanded'],'true');assert(shellClasses.has('navigation-open'));
-  assert.equal(focused,'active-navigation');
   enterPage('devices',listeners);
-  assert.equal($('navigation-toggle')['aria-expanded'],'false');
-  assert.equal(focused,'page-heading');
   let prevented=false;listeners.keydown({key:'/',target:{tagName:'BODY'},preventDefault(){prevented=true;}});
   assert.equal(focused,'device-search');assert(prevented);
   focused='';prevented=false;listeners.keydown({key:'/',target:{tagName:'TEXTAREA'},preventDefault(){prevented=true;}});
   assert.equal(focused,'');assert.equal(prevented,false);
-  $('navigation-toggle').handlers.click();listeners.keydown({key:'Escape'});
-  assert.equal(focused,'navigation-toggle');assert.equal($('navigation-toggle')['aria-expanded'],'false');
+  enterPage('tasks',listeners);
+  listeners.keydown({key:'/',target:{tagName:'BODY'},preventDefault(){prevented=true;}});
+  assert.equal(focused,'task-search');assert(prevented);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace("SCRIPT_PATH", json.dumps(str(ASSETS / "app.js"))))
 
@@ -789,7 +785,7 @@ context.fetch=async(path,options)=>{
  enterPage('tasks',listeners);await api.selectTask('task-A');
  await findButton($('task-detail'),'查看日志').handlers.click();assert.equal($('log-output').textContent,'OUTPUT_FROM_A');
  assert($('log-description').textContent.includes('task-A'));assert($('log-description').textContent.includes('op-A'));
- $('follow-log').checked=true;await $('refresh-overview').handlers.click();
+ $('follow-log').checked=true;await $('refresh-workspace').handlers.click();
  assert.equal($('log-output').textContent,'OUTPUT_FROM_A');assert.equal($('follow-log').checked,true);
  holdA=true;const loading=$('load-log').handlers.click();await flush();await api.selectTask('task-B');
  assert(!$('log-output').textContent.includes('OUTPUT_FROM_A'));assert.equal($('follow-log').checked,false);assert.equal($('load-log').disabled,true);

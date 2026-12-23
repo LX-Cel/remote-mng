@@ -101,7 +101,7 @@ Windows 只添加当前用户的 PATH；Linux / WSL 使用 Bash、Zsh、Fish 的
 
 项目已有 `.claude/skills/remote-mng/` 时，先核对 Claude Code 加载的实际目录。v0.34.0 首次提供独立 Skill ZIP 和 `rmg skill install --project .`。独立副本的安装、升级和回退见[项目级 Skill](project-skill.md)。
 
-需要跨项目使用个人 Skill 时，运行 `rmg ui --agents` 打开「设置 → 接入 Agent」。选择 Claude Code、Codex、OpenCode 或 Hermes，核对将要写入的目录后接入。多个客户端共用目录时，取消接入会同时影响这些客户端。仅使用 MCP 的客户端可以导入「复制本机 MCP 配置」提供的本地 stdio 服务。
+需要跨项目使用个人 Skill 时，运行 `rmg ui --agents` 打开「设置 → Skill 与 MCP」。选择 Claude Code、Codex、OpenCode 或 Hermes，核对将要写入的目录后接入。多个客户端共用目录时，取消接入会同时影响这些客户端。仅使用 MCP 的客户端可以导入「复制本机 MCP 配置」提供的本地 stdio 服务。
 
 **自定义路径填写 Agent 实际扫描的 Skills 父目录。** 例如填写 `/home/me/my-agent/skills`，控制台将预览 `/home/me/my-agent/skills/remote-mng/SKILL.md`。勿把项目的 `.claude/skills/` 作为个人接入目录。接入后新开 Agent 对话，试着说「用 remote-mng 看看有哪些设备」。Windows 和 WSL 分别使用各自环境的 Skill 和管理器。
 

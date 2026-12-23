@@ -1,5 +1,7 @@
 "use strict";
 
+const chooseActivityKind = require("./browser/activity-kind.cjs");
+
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const fs = require("node:fs/promises");
@@ -31,7 +33,7 @@ async function main() {
     page.on("request", request => { if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/claim")) takeovers++; });
     await page.locator(`[data-session-id="${sessions[0]}"]`).click();
     await page.waitForFunction(() => document.querySelector("#session-source").textContent.includes("Build Agent"));
-    await page.locator("#refresh-sessions").click();
+    await page.locator("#refresh-workspace").click();
     await page.waitForFunction(id => document.querySelector('#session-list [aria-pressed="true"]')?.dataset.sessionId === id, sessions[0]);
     assert.equal(takeovers, 0);
     await page.reload();
@@ -59,7 +61,7 @@ async function main() {
 
     await page.locator('[data-view="devices"]').click();
     const device = page.locator("#device-workspace-detail");
-    await page.locator('[data-device-name="sessions-loopback"]').getByRole("button", {name: "sessions-loopback", exact: true}).click();
+    await page.locator('[data-device-name="sessions-loopback"]').getByRole("button", {name: /^sessions-loopback.*(?:SSH|Telnet)/i}).click();
     const terminals = device.locator('[data-activity-kind="session"]');
     await terminals.getByText("可接管终端 2").waitFor();
     const commands = device.locator('[data-activity-kind="command"]');
@@ -74,7 +76,7 @@ async function main() {
     await page.locator('[data-view="devices"]').click();
     await commands.waitFor({state: "hidden"});
     await page.locator("#open-device-activities").click();
-    await page.locator('#activity-kinds [data-activity-filter-kind="command"]').click();
+    await chooseActivityKind(page, "command");
     await page.locator("#activity-more-filters").click();
     await page.locator("#activity-state").selectOption("finished");
     assert.equal(await page.locator("dialog[open]").count(), 1);
@@ -89,7 +91,21 @@ async function main() {
     assert.ok(await page.locator("#activity-context-dialog").isVisible());
     await command.waitFor();
     await command.getByRole("button", {name: "查看输出"}).click();
-    await page.locator("#log-output", {hasText: "received activity marker"}).waitFor();
+    const output = page.locator("#log-output", {hasText: "received activity marker"});
+    await output.waitFor();
+    await page.locator("#refresh-workspace").click();
+    await page.locator("#refresh-workspace:not([aria-busy])").waitFor();
+    for (const width of [390, 1360]) {
+      await page.setViewportSize({width, height: 844});
+      assert.ok(await output.isVisible(), "A command log is independent of the task archive");
+      assert.ok(await page.locator("#task-search").isHidden());
+      assert.ok(await page.locator("#log-return").isVisible());
+    }
+    await page.locator("#log-return").click();
+    await page.locator("#device-activities").waitFor();
+    await page.locator('[data-pane="archive"]').click();
+    await page.getByRole("heading",{name:"还没有归档任务"}).waitFor();
+    assert.ok(await output.isHidden());
     assert.equal(takeovers, 0);
     await page.locator('[data-view="devices"]').click();
     assert.equal(await device.locator('[data-activity-kind="job"]').isVisible(), false);

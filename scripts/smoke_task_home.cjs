@@ -41,7 +41,7 @@ async function main(){
     assert.equal(await panel.locator(".task-template:visible").count(),0);
     assert.equal(await first.getByRole("button",{name:"详情",exact:true}).count(),0);
     await shot("task-home-first");
-    await button("更换"+one.name+"的设备或目录",first).click();
+    await button("换设备或目录 · "+one.name,first).click();
     await modal.getByLabel("设备",{exact:true}).selectOption("receiver");
     assert(await modal.getByRole("checkbox",{name:/确认在新设备/}).isVisible());
     await modal.getByLabel("工作目录",{exact:true}).fill("/srv/next");
@@ -86,7 +86,7 @@ async function main(){
     await page.keyboard.press("Enter");
     assert(await button("确认并运行",plan).isVisible());
     await page.keyboard.press("Escape");
-    assert(await button("核对并运行").evaluate(node=>node===document.activeElement));
+    assert(await button("核对运行").evaluate(node=>node===document.activeElement));
     stage="recheck named environment";
     await button("换设备或目录").click();
     const namedReview=page.waitForRequest(preflight);
@@ -99,7 +99,7 @@ async function main(){
     await card(three.name).waitFor({state:"detached"});
     await panel.getByRole("searchbox").clear();
     stage="split paths";
-    await button("更换"+one.name+"的设备或目录",first).click();
+    await button("换设备或目录 · "+one.name,first).click();
     await modal.getByLabel("分别填写这些路径").check();
     await modal.getByLabel("工作目录",{exact:true}).fill("/incoming");
     await modal.getByLabel("启动 · 工作目录").fill("/srv/separate");
@@ -110,7 +110,7 @@ async function main(){
     await button("全部任务").click();
     stage="unconfirmed destination";
     await button(two.name,card(two.name)).press("Enter");
-    await button("更换目标设备").click();
+    await panel.getByRole("button",{name:/^更换设备 · 目标设备 · /}).click();
     await page.locator("dialog[open] .wf-run-option").filter({hasText:"receiver"}).click();
     await panel.locator(".wf-run-config").getByText("待填写",{exact:true}).waitFor();
     await button("换设备或目录").click();
@@ -126,7 +126,7 @@ async function main(){
         needs:[],when:"success"}]}});
     await api("bind",{id:local.id,revision:local.revision,bindings:{src:project}});
     await page.locator("#refresh-workspace").click();
-    await button("更换本机编译的设备或目录",card(local.name)).click();
+    await button("换设备或目录 · 本机编译",card(local.name)).click();
     await modal.getByLabel("项目目录",{exact:true}).fill(path.join(project,"receiver"));
     const keep=modal.getByRole("checkbox",{name:/确认换项目/});
     assert(await keep.isVisible()&&!await modal.locator("form").evaluate(form=>form.checkValidity()));
@@ -151,7 +151,7 @@ async function main(){
       return el.contains(document.elementFromPoint(rect.left+4,rect.top+rect.height/2));
     }));
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-    await button("更换"+two.name+"的设备或目录",card(two.name)).click();
+    await button("换设备或目录 · "+two.name,card(two.name)).click();
     await modal.getByLabel("命令中的目录").fill("/tmp/new");
     await button("核对运行",modal).click();
     await button("确认并运行",plan).waitFor();

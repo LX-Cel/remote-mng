@@ -38,12 +38,13 @@
     const version={id:rec.id,revision:rec.revision};
     const save=write("environment-save"), setDefault=write("environment-default"), remove=write("environment-delete");
     const panel=el("div",null,"wf-env-panel");
+    panel.hidden=true;
     const controls=el("div",null,"wf-env-ops");
     const choose=el("div",null,"wf-env-choices");
     choose.setAttribute("role","group");choose.setAttribute("aria-label","运行环境");
     const adjustment=el("small","本次调整","muted");
     choose.append(el("strong","运行环境"),adjustment);
-    panel.append(choose,controls);host.prepend(panel);
+    panel.append(choose);host.prepend(panel);
     const guarded=async fn=>{
       if(!live()||blocked)return;
       blocked=true;panel.inert=true;busy(true);
@@ -280,7 +281,7 @@
         if(slot!==pick)choose.insertBefore(pick,slot||null);
       }
       for(const node of previous.values())node.remove();
-      choose.hidden=position===1;
+      panel.hidden=!state.environments.length;
       adjustment.hidden=!different;
       const persist=button("另存环境",()=>{
         const name=input("","例如 联调样机");name.maxLength=80;name.required=true;
@@ -298,7 +299,7 @@
             notify("已保存运行环境。");
           });
       });
-      persist.disabled=!!(config.missing_roles.length||config.missing_paths.length);
+      persist.hidden=Boolean(config.missing_roles.length||config.missing_paths.length);
       const link=button("关联目录",()=>paths(link,config,settings));
       if(rec.definition.version===2 && config.fields.some(r=>positions.includes(r.field)&&config.fields.some(f=>f.role===r.role&&f!==r)))
         controls.append(link);
@@ -350,7 +351,7 @@
       remember(environment,initial);
       return initial;
     }
-    return {init,paint,reset:()=>structuredClone(base),
+    return {init,paint,controls,reset:()=>structuredClone(base),
       changed:settings=>JSON.stringify(settings)!==JSON.stringify(base),
       useOriginal:()=>remember(null,{}),
       named:settings=>selected&&JSON.stringify(settings)===JSON.stringify(base)?selected:null};

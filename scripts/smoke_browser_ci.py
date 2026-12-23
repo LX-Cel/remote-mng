@@ -113,6 +113,8 @@ async def run_suite(name, root):
     async def terminal(reader, writer):
         peers.add(writer)
         try:
+            if name == "smoke_motion.cjs":
+                writer.write("开发板已就绪 · 中文终端\r\n".encode())
             writer.write(b"local console fixture\r\nfixture# ")
             await writer.drain()
             while chunk := await reader.read(4096):

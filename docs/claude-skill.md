@@ -14,7 +14,7 @@ Windows 原生、WSL 和 Linux 各自安装，工具路径、认证环境和状�
 
 ## 开始个人试用
 
-需要跨项目使用个人 Skill 时，运行 `rmg ui --agents` 打开「设置 → 接入 Agent」，选择 Claude Code，核对目标目录后接入。默认写入 `~/.claude/skills/remote-mng/`。若设置了 `CLAUDE_CONFIG_DIR`，请核对所选目录下的 `skills/remote-mng/`。接入不会添加 MCP、修改业务项目的 CLAUDE.md、认证配置或宿主权限规则。个人 Skill 的加载机制见 [Claude Code 官方文档](https://code.claude.com/docs/en/skills)。
+需要跨项目使用个人 Skill 时，运行 `rmg ui --agents` 打开「设置 → Skill 与 MCP」，选择 Claude Code，核对目标目录后接入。默认写入 `~/.claude/skills/remote-mng/`。若设置了 `CLAUDE_CONFIG_DIR`，请核对所选目录下的 `skills/remote-mng/`。接入不会添加 MCP、修改业务项目的 CLAUDE.md、认证配置或宿主权限规则。个人 Skill 的加载机制见 [Claude Code 官方文档](https://code.claude.com/docs/en/skills)。
 
 接入后在业务仓库开启**新的 Claude Code 会话**，可以这样描述任务。
 
@@ -52,7 +52,7 @@ Skill 入口只封装本地启动，不另建一套远程连接。CLI、本地�
 
 要升级程序时，可以告诉 Claude「更新 remote-mng 程序」。离线安装需要带入并运行新版完整安装包，在线安装使用已有更新入口。发起程序更新会结束当前管理器的活动会话。安装器先校验程序，再按旧管理器支持的退出能力收尾，保留任务和原 job ID。旧 uv/Python 环境暂不支持离线迁移。[程序更新与恢复](updates.md)
 
-原安装中归属和完整性可核验的受管个人 Skill 会按原路径刷新。已取消的接入不会自动补装。若遇到个人修改、文件缺失或绑定冲突，先在「设置 → 接入 Agent」核对原因，保留自定义内容后再处理。
+原安装中归属和完整性可核验的受管个人 Skill 会按原路径刷新。已取消的接入不会自动补装。若遇到个人修改、文件缺失或绑定冲突，先在「设置 → Skill 与 MCP」核对原因，保留自定义内容后再处理。
 
 ## 源码手工维护
 
@@ -87,7 +87,7 @@ rmg doctor --json
 
 ## 完整性保护与卸载
 
-在「设置 → 接入 Agent」核对受管个人 Skill 的路径和状态，再按需修复或取消接入。独立副本另按[项目级 Skill 指南](project-skill.md)管理。
+在「设置 → Skill 与 MCP」核对受管个人 Skill 的路径和状态，再按需修复或取消接入。独立副本另按[项目级 Skill 指南](project-skill.md)管理。
 
 使用旧版 Claude 个人接入命令时，先运行 `rmg skill status --json` 核对目录。明确需要安装或刷新时使用 `rmg skill install`，确认要移除该个人副本时使用 `rmg skill uninstall`。相同内容重复安装不会创建副本。已有同名非受管目录、被用户修改的文件或额外文件会阻止覆盖和卸载。
 

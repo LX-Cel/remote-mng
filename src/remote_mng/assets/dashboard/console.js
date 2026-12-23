@@ -59,6 +59,7 @@
   let interactionGeneration = 0;
   let configGeneration = 0;
   let editingDevice = null;
+  let suggestedDeviceName = null;
   let deviceEditorOpener = null;
   let deviceShellSelected = false;
   let deviceOriginal = {};
@@ -89,7 +90,6 @@
   const sessionListInterval = 3000, sessionListTimeout = 5000;
   let sessionListPath = "", sessionListError = "", sessionListCheckedAt = 0;
   let sessionListRequest = null;
-  let manualSessionRefresh = 0;
   const pendingInputs = new Map();
   const sessionDrafts = new Map();
   const pendingPreparations = new Map();
@@ -131,7 +131,7 @@
     } catch { /* In-memory locators still work in this tab until it reloads. */ }
   }
   let terminalOutput = null;
-  let renderedDevices = "", renderedSessions = "", renderedTemplates = "";
+  let renderedDevices = null, renderedSessions = "", renderedTemplates = "";
   const pendingProfileTests = new Map();
   const helperStates = new Map();
   const helperPanels = new Map();
@@ -141,6 +141,10 @@
   function watchDraft(name, view, fields, panel) {
     const draft = {view, fields, panel, baseline: null, observed: null}; drafts.set(name, draft);
     for (const id of fields) for (const event of ["input", "change"]) $(id)?.addEventListener(event, () => {
+      if (id === "device-host" && event === "input") {
+        suggestNameFromHost();
+        updatePortHint();
+      }
       const value = draftValue(draft);
       if (event === "input" || value !== draft.observed) interactionGeneration += 1;
       draft.observed = value; updateDraftStatus();
@@ -170,7 +174,7 @@
   watchDraft("快捷命令", "operations", ["template-name", "template-kind", "template-description", "template-command", "template-cwd", "template-timeout"], "template-form");
   const settingsDraft = globalThis.RmgSettingsDraft.create({
     field: $, latest: () => readAdmin(), active: dashboard.hasToken,
-    visible: () => currentView === "settings" && !document.hidden,
+    visible: () => currentView === "settings" && !$("preferences-execution")?.hidden && !document.hidden,
     confirm: confirmAction, label: (key) => configFieldLabel("settings." + key), errorText,
     feedback: value => message("settings-feedback", value),
     error: (value) => { if (value) message("settings-feedback"); message("settings-error", value, Boolean(value)); },
@@ -207,7 +211,7 @@
       if (!helperIdentityMatches(item, current)) return null;
       revealDeviceCard(current);
       const row = deviceRows.get(item.name);
-      return row?.details.querySelector?.(".device-group-move") || row?.name;
+      return row?.details?.querySelector?.(".device-group-move") || row?.name;
     },
     active: () => dashboard.hasToken() && currentView === "devices", errorText,
     feedback: value => message("device-feedback", value), mutate: mutateGroup});
@@ -374,7 +378,62 @@
     if (!value) throw new Error("请先添加并保存一台设备。");
     return value;
   }
-  async function navigate(view, {pane = "", testing = null, historyMode = "push", focusHeading = true} = {}) {
+  // Keep forms mounted when switching categories. This preserves drafts, pending
+  // receipts and the original target of a confirmation across size changes.
+  const settingsButtons = Array.from(document.querySelectorAll("[data-setting]"));
+  const settingsNarrow = window.matchMedia?.("(max-width: 930px)");
+  let selectedSetting = "";
+  function displaySettings(section, {focus = false, animate = false} = {}) {
+    if (!settingsButtons.length) return;
+    const previous = selectedSetting;
+    const available = settingsButtons.filter(button => !button.hidden);
+    const chosen = available.find(button => button.dataset.setting === section) ||
+      (settingsNarrow?.matches ? null : available[0]);
+    selectedSetting = chosen?.dataset.setting || "";
+    const list = $("settings-sections");
+    list.hidden = Boolean(settingsNarrow?.matches && chosen);
+    $("settings-detail").hidden = !chosen;
+    for (const button of settingsButtons) {
+      if (button === chosen) button.setAttribute("aria-current", "true");
+      else button.removeAttribute("aria-current");
+      $("preferences-" + button.dataset.setting).hidden = button !== chosen;
+    }
+    const panel = chosen ? $("preferences-" + selectedSetting) : list;
+    if (animate && previous !== selectedSetting) {
+      window.rmgMotion?.reveal(panel, settingsNarrow?.matches ? chosen ? "forward" : "back" : "surface");
+    }
+    if (focus) {
+      const destination = chosen ? panel.querySelector("h2") || panel :
+        available.find(button => button.dataset.setting === previous) || available[0];
+      if (destination?.tagName === "H2") destination.tabIndex = -1;
+      destination?.focus({preventScroll: true});
+    }
+  }
+  for (const button of settingsButtons) {
+    if (button.dataset.setting === "agent-cli" && $("agent-cli").hidden) button.hidden = true;
+    button.addEventListener("click", () => navigate("settings", {section: button.dataset.setting}));
+  }
+  function leaveSetting() {
+    if (window.history?.state?.fromSettingsList) window.history.back();
+    else navigate("settings", {section: "", historyMode: "replace"});
+  }
+  $("settings-back")?.addEventListener("click", leaveSetting);
+  $("settings-detail")?.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.isComposing ||
+        !settingsNarrow?.matches || event.target.closest("dialog[open]")) return;
+    event.preventDefault();
+    leaveSetting();
+  });
+  settingsNarrow?.addEventListener?.("change", () => {
+    if (currentView !== "settings") return;
+    const active = document.activeElement;
+    const retain = $("settings-detail").contains(active) && active !== $("settings-back");
+    const section = new URL(window.location.href).searchParams.get("section");
+    displaySettings(section || (retain ? selectedSetting : ""), {focus: active === $("settings-back")});
+    if (active.closest?.("[hidden]")) $("page-heading").focus({preventScroll: true});
+  });
+
+  async function navigate(view, {pane = "", section = "", testing = null, historyMode = "push", focusHeading = true} = {}) {
     const legacyFiles = view === "files";
     if (legacyFiles) { view = "tasks"; pane = "activity"; }
     if (view === "overview") {
@@ -398,7 +457,10 @@
       id: testTab === "run" && typeof testing?.id === "string" ? testing.id : "",
     }) : null;
     navigationGeneration += 1;
+    const withinSettings = activePage === "settings" && currentView === "settings";
+    const fromSettingsList = Boolean(withinSettings && !selectedSetting && section);
     const changed = activePage !== currentView || pane !== currentPane || testContext?.tab !== currentTesting?.tab;
+    if (withinSettings && selectedSetting !== section) viewRevision += 1;
     if (changed) document.dispatchEvent(new CustomEvent("rmg:before-view-change", {detail: {view: currentView, pane: currentPane}}));
     if (activePage !== "devices") {
       activeDeviceTools?.close();
@@ -418,6 +480,9 @@
     }
     const back = $("test-parent-view");
     if (back && testTab) {
+      // The active record switcher already offers a direct route back.
+      // A device-specific test still needs its return to that device.
+      back.hidden = view === "tasks";
       back.dataset.goView = view;
       back.dataset.pane = view === "tasks" ? "activity" : "";
       back.textContent = "返回" + headings[view];
@@ -425,7 +490,7 @@
     $("page-heading").textContent = headings[view];
     if (changed) {
       if (focusHeading && pane !== "pending") $("page-heading").focus({preventScroll: true});
-      globalThis.window?.rmgMotion?.reveal($("page-heading"), "content");
+      globalThis.window?.rmgMotion?.reveal($("page-heading"), "status");
       // Align the workspace, not its heading: long pages otherwise scroll the
       // non-sticky desktop topbar partly out of view.
       window.scrollTo({top: 0, left: 0, behavior: "instant"});
@@ -443,20 +508,23 @@
         if (value) url.searchParams.set(key, value);
         else url.searchParams.delete(key);
       }
-      if (view !== "settings" && url.searchParams.get("section") === "agent-integrations") url.searchParams.delete("section");
-      if (historyMode === "replace") window.history.replaceState({view, pane}, "", url);
-      else if (url.href !== window.location.href) window.history.pushState({view, pane}, "", url);
+      if (view === "settings" && section) url.searchParams.set("section", section);
+      else url.searchParams.delete("section");
+      if (historyMode === "replace") {
+        window.history.replaceState({view, pane, fromSettingsList: Boolean(section && window.history.state?.fromSettingsList)}, "", url);
+      } else if (url.href !== window.location.href) window.history.pushState({view, pane, fromSettingsList}, "", url);
     }
-    document.dispatchEvent(new CustomEvent("rmg:view-changed", {detail: {view: activePage, pane, parentView: view, testing: testContext, changed}}));
-    if (focusHeading && pane === "pending") ($("workspace-pending-heading") || $("page-heading")).focus({preventScroll: true});
-    if (view === "settings") {
-      refreshAgentIntegrations();
-      if (window.location && new URL(window.location.href).searchParams.get("section") === "agent-integrations") {
-        const heading = $("agent-integrations-title");
-        heading?.focus({preventScroll: true});
-        heading?.scrollIntoView({block: "center"});
+    if (activePage === "settings") {
+      if (withinSettings) {
+        window.scrollTo({top: 0, left: 0, behavior: "instant"});
+        $("workspace-stage").scrollTop = 0;
       }
+      displaySettings(section, {focus: withinSettings || Boolean(section), animate: withinSettings});
     }
+    document.dispatchEvent(new CustomEvent("rmg:view-changed", {detail: {view: activePage, pane, parentView: view,
+      section: activePage === "settings" ? selectedSetting : "", testing: testContext, changed}}));
+    if (focusHeading && pane === "pending") ($("workspace-pending-heading") || $("page-heading")).focus({preventScroll: true});
+    if (view === "settings" && (!withinSettings || selectedSetting === "agent-integrations")) refreshAgentIntegrations();
     if (legacyFiles) deviceActivities?.open(null, "transfer", $("task-activities"), "");
     return true;
   }
@@ -464,7 +532,7 @@
     const query = new URL(window.location.href).searchParams;
     const view = query.get("view");
     const known = viewNames.has(view) || ["files", "overview", "testing"].includes(view);
-    return navigate(known ? view : "sessions", {...options, pane: query.get("pane") || "",
+    return navigate(known ? view : "sessions", {...options, section: query.get("section") || "", pane: query.get("pane") || "",
       testing: {id: query.get("test"), target: query.get("target")}});
   }
   function openTesting(detail) {
@@ -1645,11 +1713,13 @@
     return deviceRows.get(name)?.root;
   }
   let deviceProtocol = "all";
+  const touchPointer = () => Boolean(window.matchMedia?.("(pointer: coarse)")?.matches);
   const narrowDeviceView = () => Boolean(window.matchMedia?.("(max-width: 760px)").matches);
   function selectDevice(subject, openNarrow = false) {
     const item = reviewedDevice(subject);
     if (!item) return;
     const opensNarrow = openNarrow && narrowDeviceView() && $("device-workspace").dataset.deviceDetail !== "true";
+    const previous = deviceRows.get(selectedDevice);
     const changed = selectedDevice !== item.name;
     if (opensNarrow) {
       deviceListScroll = $("device-list").scrollTop;
@@ -1661,12 +1731,26 @@
     }
     deviceDetailActivated = true;
     if (openNarrow && narrowDeviceView()) $("device-workspace").dataset.deviceDetail = "true";
-    renderDevices();
+    // Selecting an existing row changes exactly two rows and the detail pane.
+    // Keep the search field, scroll position and every other button intact.
+    const row = deviceRows.get(item.name);
+    if (!row) renderDevices();
+    else {
+      if (previous !== row) previous?.select(false);
+      selectDeviceContext(selectedDevice);
+      row.select(true);
+      const target = overview?.targets?.find(entry => entry.name === item.name);
+      updateDeviceRow(item, row, fullObservation(item, target));
+      presentDevice(row, item, target);
+    }
     if (opensNarrow) {
       window.scrollTo({top: 0});
       deviceRows.get(item.name)?.title.focus({preventScroll: true});
     }
-    if (opensNarrow || changed) window.rmgMotion?.reveal(deviceRows.get(item.name)?.header, opensNarrow ? "forward" : "content");
+    if (opensNarrow || changed) {
+      const header = deviceRows.get(item.name)?.header;
+      window.rmgMotion?.reveal(header?.querySelector?.(".device-workspace-identity") || header, opensNarrow ? "forward" : "content");
+    }
   }
   document.addEventListener("rmg:show-target", async event => {
     if (!await navigate("devices")) return;
@@ -1767,7 +1851,7 @@
       else {
         advanced.remove();
         if (currentView === "devices" && selectedDevice === item.name && dashboard.hasToken()) {
-          deviceRows.get(item.name)?.details.querySelector(".device-tools-trigger")?.focus({preventScroll: true});
+          deviceRows.get(item.name)?.details?.querySelector(".device-tools-trigger")?.focus({preventScroll: true});
         }
       }
     });
@@ -1822,7 +1906,38 @@
     }, "danger"));
   }
 
-  function renderDevices() {
+  function deviceSummary(observation) {
+    const report = observation?.monitor?.summary;
+    return overviewAvailable || !report ? report : {...report, state: report.enrolled ? "stale" : "unknown",
+      state_label: report.enrolled ? "确认已过期" : "状态待确认", collection_deferred: null, local_sessions: null, system_logins: null, needs_attention: report.enrolled, alerts: []};
+  }
+  function updateDeviceRow(item, row, observed) {
+    const login = loginResults.get(item.name);
+    row.update(deviceSummary(observed), login && login.binding === loginBinding(item) ? login : null,
+      overviewAvailable ? observed?.activity : null, observed);
+  }
+  function presentDevice(row, item, target) {
+    const pane = $("device-workspace-detail");
+    pane.hidden = false;
+    $("device-workspace-empty").hidden = Boolean(row || !admin.targets.length);
+    if (pane.children[0] !== row?.details) pane.replaceChildren(...(row ? [row.details] : []));
+    if (deviceDetailActivated && row) loadDeviceDetails(item, target);
+  }
+  function appendDeviceRows(container, rows) {
+    // Keep every result reachable by Tab and browser find. Chromium can skip
+    // layout and paint for offscreen ranges without a second scroll model.
+    const batch = 24;
+    let index = 0;
+    if (rows.length >= 4 * batch) {
+      for (; index + batch <= rows.length; index += batch) {
+        const range = node("div", null, "device-range");
+        range.append(...rows.slice(index, index + batch));
+        container.append(range);
+      }
+    }
+    container.append(...rows.slice(index));
+  }
+  function renderDevices({filterOnly = false} = {}) {
     devicePackages?.availability();
     let closedStaleTools = false;
     if (activeDeviceTools?.dialog.open) {
@@ -1839,30 +1954,23 @@
     const protocol = deviceProtocol;
     $("device-protocol-options").hidden = protocols.size < 2;
     for (const option of ["all", "ssh", "telnet"]) $("device-filter-" + option).setAttribute("aria-pressed", String(option === protocol));
+    window.rmgMotion?.segment?.($("device-protocol-options"));
     const observations = new Map((overview?.targets || []).map(t => [t.name, t]));
-    const observation = item => {
-      const target = observations.get(item.name);
-      return fullObservation(item, target);
-    };
-    const summary = item => {
-      const report = observation(item)?.monitor?.summary;
-      return overviewAvailable || !report ? report : {...report, state: report.enrolled ? "stale" : "unknown",
-        state_label: report.enrolled ? "确认已过期" : "状态待确认", collection_deferred: null,
-        local_sessions: null, system_logins: null, needs_attention: report.enrolled, alerts: []};
+    const urgent = item => {
+      const summary = deviceSummary(fullObservation(item, observations.get(item.name)));
+      return Boolean(summary?.needs_attention || summary?.alerts?.length);
     };
     const grouped = Boolean(deviceGroups && admin.device_groups?.groups.length);
     const groupNames = new Map((admin.device_groups?.groups || []).map(group => [group.id, group.name]));
     const matched = (admin.targets || []).filter(item => (protocol === "all" || (item.config.protocol || "ssh") === protocol) &&
       deviceSearchMatches(item, query, grouped ? groupNames.get(deviceGroups.member(item.name)) || "未分组" : ""));
-    const urgent = item => Boolean(summary(item)?.needs_attention || summary(item)?.alerts?.length);
     const total = admin.targets.length, attention = admin.targets.filter(urgent).length;
     const count = (matched.length === total ? total : matched.length + " / " + total) + (grouped ? " 个连接" : " 台设备") + (attention ? " · " + attention + (grouped ? " 个需关注" : " 台需关注") : "");
     updateText($("device-count"), count);
     $("device-clear-filters").hidden = !query && protocol === "all";
     $("device-list-empty").hidden = Boolean(total || grouped);
     const previousFocus = document.activeElement;
-    const focusedRow = [...deviceRows.entries()].find(([, row]) => row.name === previousFocus)?.[0];
-    const listScroll = list.scrollTop;
+    const focusedRow = list.contains(previousFocus) && previousFocus?.closest?.("[data-device-name]")?.dataset.deviceName;
     if (!deviceByName(selectedDevice)) {
       selectedDevice = (matched[0] || admin.targets[0])?.name ?? null;
       deviceDetailActivated = false;
@@ -1871,30 +1979,33 @@
     }
     selectDeviceContext(selectedDevice || "");
     if (closedStaleTools) message("device-feedback", "设备配置已变更，请核对后重新打开诊断与维护。", true);
-    // Filtering rebuilds the list without replacing the selected detail.
-    const bindings = new Map(admin.targets.map(item => [item.name, helperBinding(item, observations.get(item.name) || null)]));
-    const signature = stringify([admin.targets, [...bindings], admin.device_groups?.revision, query, protocol]);
-    if (renderedDevices !== signature) {
-      renderedDevices = signature;
-      list.replaceChildren(); inspections?.prune();
-      deviceGroups?.layout(list, matched, urgent, query, protocol, true);
-      for (const name of deviceRows.keys()) if (!deviceByName(name)) { deviceRows.delete(name); deviceRowKeys.delete(name); }
-      for (const name of deviceDetails.keys()) if (!deviceByName(name)) deviceDetails.delete(name);
-      for (const name of loginResults.keys()) if (!deviceByName(name)) loginResults.delete(name);
-      for (const name of helperStates.keys()) if (!deviceByName(name)) { helperStates.delete(name); helperPanels.delete(name); }
-      if ((query || protocol !== "all") && !matched.length && !deviceGroups?.panels.size) list.append(node("p", "没有匹配的设备。", "empty"));
+    const sameData = renderedDevices?.targets === admin.targets && renderedDevices.groups === admin.device_groups;
+    const refreshRows = !filterOnly || !sameData;
+    let rebuild = !renderedDevices || renderedDevices.groups?.revision !== admin.device_groups?.revision ||
+      matched.length !== renderedDevices.matched.length ||
+      matched.some((item, i) => item.name !== renderedDevices.matched[i].name) ||
+      grouped && (renderedDevices.query !== query || renderedDevices.protocol !== protocol);
+    if (refreshRows) {
+      // Key by the reviewed identity as well as the display name. A new host
+      // with the same alias must never inherit the old row's actions.
+      const names = new Set(admin.targets.map(item => item.name));
+      inspections?.prune();
+      for (const name of deviceRows.keys()) if (!names.has(name)) { deviceRows.delete(name); deviceRowKeys.delete(name); }
+      for (const name of deviceDetails.keys()) if (!names.has(name)) deviceDetails.delete(name);
+      for (const name of loginResults.keys()) if (!names.has(name)) loginResults.delete(name);
+      for (const name of helperStates.keys()) if (!names.has(name)) { helperStates.delete(name); helperPanels.delete(name); }
       for (const item of admin.targets) {
         const groupId = grouped ? deviceGroups.member(item.name) : "";
         const groupLabel = groupId ? groupNames.get(groupId) : "";
-        const key = stringify([item, groupLabel, bindings.get(item.name)]);
+        const key = JSON.stringify([item, groupLabel, helperBinding(item, observations.get(item.name) || null)]);
         if (deviceRowKeys.get(item.name) === key) continue;
-        const inspection = inspections?.mount(item);
+        rebuild = true;
         const row = window.rmgDeviceRow({item, groupLabel, node, button: actionButton,
           openActivity: (subject, kind, trigger) => {
             const current = reviewedDevice(subject);
             if (current?.target_generation) deviceActivities?.open(current, kind, trigger);
           },
-          openDetails: () => selectDevice(item, true), buildDetails: (box, sections) => buildDeviceDetails(box, item, inspection, sections),
+          openDetails: () => selectDevice(item, true), buildDetails: (box, sections) => buildDeviceDetails(box, item, inspections?.mount(item), sections),
           test: () => testDevice(item), terminal: () => prepareTerminal(item), terminalLabel: () => terminalShortcutLabel(item),
           ownedTest: async id => {
             if (reviewedDevice(item)) await openTestRecord(id);
@@ -1904,7 +2015,7 @@
               target_config_fingerprint: item.target_config_fingerprint, restoreFocus: () => {
                 const row = deviceRows.get(item.name);
                 if (currentView !== "devices" || !helperIdentityMatches(item, deviceByName(item.name))) return $("page-heading");
-                return row?.details.querySelector('button[aria-haspopup="dialog"]:not([hidden])') || row?.name;
+                return row?.details?.querySelector('button[aria-haspopup="dialog"]:not([hidden])') || row?.name;
               }},
           })),
           repair: report => repairConnection(item, report), recoverLogin: login => recoverLogin(item, login),
@@ -1916,37 +2027,47 @@
           }});
         deviceRows.set(item.name, row); deviceRowKeys.set(item.name, key);
       }
-    } else deviceGroups?.layout(list, matched, urgent, query, protocol, false);
-    const focused = document.activeElement;
-    const positions = new Map();
-    for (const item of matched) {
-      const row = deviceRows.get(item.name);
-      const container = grouped ? deviceGroups.panels.get(deviceGroups.member(item.name)).body : list;
-      const index = positions.get(container) || 0;
-      positions.set(container, index + 1);
-      if (container.children[index] !== row.root) {
-        if (container.moveBefore && row.root.parentNode === container) container.moveBefore(row.root, container.children[index] || null);
-        else container.insertBefore(row.root, container.children[index] || null);
+    }
+    const selected = deviceRows.get(selectedDevice);
+    if (refreshRows) {
+      for (const item of admin.targets) {
+        const row = deviceRows.get(item.name);
+        row.select(row === selected);
+        updateDeviceRow(item, row, fullObservation(item, observations.get(item.name)));
       }
+      presentDevice(selected, deviceByName(selectedDevice), observations.get(selectedDevice));
     }
-    const pane = $("device-workspace-detail"), selected = deviceRows.get(selectedDevice);
-    $("device-workspace-empty").hidden = Boolean(selected || !total);
-    for (const item of admin.targets) {
-      const row = deviceRows.get(item.name);
-      const login = loginResults.get(item.name);
-      const observed = observation(item);
-      row.select(row === selected);
-      row.update(summary(item), login?.binding === loginBinding(item) ? login : null,
-        overviewAvailable ? observed?.activity : null, observed);
+    if (rebuild) {
+      list.replaceChildren();
+      deviceGroups?.layout(list, matched, urgent, query, protocol, true);
+      if ((query || protocol !== "all") && !matched.length && !deviceGroups?.panels.size) {
+        list.append(node("p", "没有匹配的设备。", "empty"));
+      }
+      const buckets = new Map();
+      for (const item of matched) {
+        const container = grouped ? deviceGroups.panels.get(deviceGroups.member(item.name)).body : list;
+        if (!buckets.has(container)) buckets.set(container, []);
+        buckets.get(container).push(deviceRows.get(item.name).root);
+      }
+      for (const [container, rows] of buckets) appendDeviceRows(container, rows);
+      if (filterOnly) list.scrollTop = 0;
+    } else if (refreshRows) deviceGroups?.layout(list, matched, urgent, query, protocol, false);
+    renderedDevices = {targets:admin.targets, groups:admin.device_groups, matched, query, protocol};
+    // A filtered-out device must not leave live action buttons beside a
+    // different result. Retain its detail so clearing the filter restores it.
+    const pane = $("device-workspace-detail");
+    const outside = selected && !matched.some(item => item.name === selectedDevice);
+    pane.hidden = Boolean(outside);
+    $("device-workspace-empty").hidden = !outside || !matched.length;
+    if (outside && matched.length) {
+      const keyboard = document.activeElement === $("device-search") && !touchPointer();
+      const hint = matched.length === 1 && keyboard ? "按回车查看 " + matched[0].name : "选择左侧设备查看详情";
+      updateText($("device-workspace-empty"), hint);
     }
-    if (pane.children[0] !== selected?.details) pane.replaceChildren(...(selected ? [selected.details] : []));
-    if (deviceDetailActivated && selected) loadDeviceDetails(deviceByName(selectedDevice), observations.get(selectedDevice));
-    list.scrollTop = listScroll;
     if (focusedRow && previousFocus !== document.activeElement) {
       const row = deviceRows.get(focusedRow);
       if (row && list.contains(row.name)) row.name.focus({preventScroll: true});
     } else if (previousFocus && previousFocus !== document.activeElement && pane.contains(previousFocus)) previousFocus.focus({preventScroll: true});
-    if (focused && focused !== document.activeElement && list.contains(focused)) focused.focus({preventScroll: true});
   }
   function updateDeviceContext() {
     const item = admin?.targets?.find((target) => target.name === $("manage-target").value);
@@ -2149,9 +2270,10 @@
     }
     terminalPickerPage(settings);
     refreshTerminalTargets();
-    const fallback = $("session-open-submit").disabled ? "session-open-close" : "session-open-submit";
-    $(focus || (pendingOpen ? "session-open-retry" : $("session-opening-search").hidden ?
-      fallback : "session-target-search")).focus({preventScroll: true});
+    const initial = pendingOpen ? "session-open-retry" : touchPointer() ? "session-opening-title" :
+      !$("session-opening-search").hidden ? "session-target-search" :
+      $("session-open-submit").disabled ? "session-open-close" : "session-open-submit";
+    $(focus || initial).focus({preventScroll: true});
     return true;
   }
   function closeTerminalPicker() {
@@ -2169,7 +2291,7 @@
       if (!$("session-opening").open || terminalOpeningRevision !== revision) return;
       if (ready && document.activeElement === retry) {
         const fallback = $("session-open-submit").disabled ? "session-open-close" : "session-open-submit";
-        $($("session-opening-search").hidden ? fallback : "session-target-search").focus({preventScroll: true});
+        $(touchPointer() ? "session-opening-title" : $("session-opening-search").hidden ? fallback : "session-target-search").focus({preventScroll: true});
       }
       retry.hidden = ready;
       message("session-device-read-error", ready ? "" : "未能读取设备，请重试。", !ready);
@@ -2405,17 +2527,39 @@
       }));
     }
   }
-  $("device-search")?.addEventListener("input", () => { if (admin) renderDevices(); });
+  $("device-search")?.addEventListener("input", () => { if (admin) renderDevices({filterOnly:true}); });
+  function directoryKey(event) {
+    return !event.defaultPrevented && !event.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+  }
+  $("device-search").addEventListener("keydown", event => {
+    if (!directoryKey(event) || !["ArrowDown", "Enter"].includes(event.key)) return;
+    const list = $("device-list"), rows = list.querySelectorAll(".device-summary");
+    if (!rows.length) return;
+    event.preventDefault();
+    if (event.key === "Enter" && rows.length === 1) rows[0].click();
+    else rows[0].focus();
+  });
+  $("device-list").addEventListener("keydown", event => {
+    if (!directoryKey(event) || !["ArrowUp","ArrowDown","Home","End","Escape"].includes(event.key)) return;
+    const rows = Array.from($("device-list").querySelectorAll(".device-summary"));
+    const index = rows.indexOf(event.target);
+    if (index < 0) return;
+    event.preventDefault();
+    if (event.key === "Escape" || (event.key === "ArrowUp" && !index)) return $("device-search").focus();
+    const to = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 :
+      event.key === "ArrowDown" ? Math.min(rows.length - 1, index + 1) : index - 1;
+    rows[to].focus();
+  });
   const setDeviceManagement = window.rmgDetailViews.disclosure($("open-device-management"), $("device-management"));
   $("device-clear-filters").addEventListener("click", () => {
     $("device-search").value = "";
     deviceProtocol = "all";
-    if (admin) renderDevices();
+    if (admin) renderDevices({filterOnly:true});
     $("device-search").focus({preventScroll: true});
   });
   for (const option of ["all", "ssh", "telnet"]) $("device-filter-" + option).addEventListener("click", () => {
     deviceProtocol = option;
-    if (admin) renderDevices();
+    if (admin) renderDevices({filterOnly:true});
   });
   const deviceFields = new Set(["protocol", "host", "port", "username", "password_ref", "password_env", "client_keys", "passphrase_ref", "passphrase_env", "encoding", "connect_timeout", "shell", "helper_dir", "transfer", "jump", "proxy"]);
   let deviceInitialAuth = "", endpointInitialForms = {};
@@ -2434,10 +2578,20 @@
     if (!Number.isFinite(value) || value <= minimum || value > maximum || integer && !Number.isInteger(value)) { $(id).focus(); throw new Error(`${label}应为 ${integer ? "整数" : "数字"}，范围大于 ${minimum} 且不超过 ${maximum}。`); }
     return value;
   }
+  function addressParts(input) {
+    return /^\[([^\[\]]+)\](?::(\d+))?$/.exec(input) || /^([^:/\s]+):(\d+)$/.exec(input);
+  }
+  function updatePortHint() {
+    const embedded = addressParts($("device-host").value.trim())?.[2];
+    const ssh = $("device-protocol").value === "ssh";
+    const mode = $("device-ssh-config-mode").value;
+    const readConfig = mode === "files" || mode === "default" && $("device-route").value === "direct";
+    $("device-port").placeholder = embedded ? "沿用 " + embedded : !ssh ? "23" : readConfig ? "SSH 配置或 22" : "22";
+  }
   function deviceAddress() {
     const input = $("device-host").value.trim(), port = $("device-port");
     const explicit = port.value ? formNumber("device-port", "设备端口", 22, 65535, true) : undefined;
-    const address = /^\[([^\[\]]+)\](?::(\d+))?$/.exec(input) || /^([^:/\s]+):(\d+)$/.exec(input);
+    const address = addressParts(input);
     if (!address) return {host: input, port: explicit};
     const embedded = address[2] ? Number(address[2]) : undefined;
     if (embedded !== undefined && (embedded < 1 || embedded > 65535)) {
@@ -2490,9 +2644,7 @@
   function updateDeviceOptions() {
     const ssh = $("device-protocol").value === "ssh";
     const noLogin = !ssh && $("telnet-login-mode").value === "none";
-    const configMode = $("device-ssh-config-mode").value;
-    const readConfig = configMode === "files" || configMode === "default" && $("device-route").value === "direct";
-    $("device-port").placeholder = !ssh ? "23" : readConfig ? "SSH 配置或 22" : "22";
+    updatePortHint();
     selectDeviceAdvanced();
     $("device-jump-fields").hidden = $("device-route").value !== "jump";
     $("device-proxy-fields").hidden = !["http", "socks5"].includes($("device-route").value);
@@ -2623,6 +2775,7 @@
     message("device-ssh-error");
     $("device-name").value = copy ? item.name + "-copy" : item?.name || "";
     $("device-name").disabled = Boolean(editingDevice);
+    suggestedDeviceName = item || suggestion ? null : "";
     $("device-protocol").value = config.protocol || "ssh";
     $("device-host").value = config.host || "";
     $("device-port").value = config.port || "";
@@ -2650,7 +2803,7 @@
     $("telnet-password-prompt").value = "(?i)password:\\s*$";
     $("device-editor-title").textContent = editingDevice ? "编辑设备 · " + editingDevice : copy ? "复制设备" : "添加设备";
     $("device-editor-panel").hidden = false;
-    window.rmgMotion?.reveal(editor, "content");
+    window.rmgMotion?.reveal(editor, "surface");
     message("device-error"); updateAuthFields();
     rememberDraft("设备配置");
     if (suggestion) {
@@ -2662,7 +2815,8 @@
       const stage = $("workspace-stage");
       if (stage) stage.scrollTop = 0;
     }
-    $(editingDevice ? "device-host" : item || suggestion ? "device-name" : "device-ssh-connection").focus({preventScroll: true});
+    const firstField = editingDevice ? "device-host" : item || suggestion ? "device-name" : "device-ssh-connection";
+    $(touchPointer() ? "device-editor-title" : firstField).focus({preventScroll: true});
     return true;
   }
   function updateAuthFields() {
@@ -2696,7 +2850,6 @@
     const ref = deviceOriginal.password_ref;
     $("device-password-status").hidden = !ref;
     $("device-password-status").textContent = passwordState(ref);
-    $("device-vault-hint").textContent = admin?.vault?.requires_passphrase ? "本机凭据库需要密码。首次设置后，每次启动管理器需解锁一次。" : "密码受系统密钥保护，管理器重启后可自动读取。";
     $("device-credential-field").hidden = noLogin || !["memory", "environment"].includes(method);
     $("device-credential").disabled = $("device-credential-field").hidden;
     $("device-credential").placeholder = method === "memory" ? "在设置中创建的凭据引用" : "管理器进程可读取的环境变量名";
@@ -2710,8 +2863,16 @@
       $("device-transfer-mode").value === "custom" && ["password", "memory"].includes($("device-transfer-auth").value));
     $("device-remember-password-field").hidden = !available;
     $("device-remember-password").disabled = !available;
+    const remember = $("device-remember-password").checked;
+    $("device-remember-scope").hidden = !available || !remember ||
+      !($("device-route").value === "jump" && ["password", "memory"].includes($("device-jump-auth").value) ||
+        $("device-transfer-mode").value === "custom" && ["password", "memory"].includes($("device-transfer-auth").value));
     $("device-vault-hint").hidden = !available;
+    updateText($("device-vault-hint"), !remember ? "新密码仅本次使用，已保存的密码会保留。" :
+      admin?.vault?.requires_passphrase ? "首次设置后，每次启动管理器需解锁一次本机凭据库。" :
+        "密码受系统密钥保护，管理器重启后可自动读取。");
   }
+  $("device-remember-password").addEventListener("change", updateDeviceRememberFields);
   $("device-password-toggle").addEventListener("click", () => { const visible = $("device-password").type === "password"; $("device-password").type = visible ? "text" : "password"; $("device-password-toggle").textContent = visible ? "隐藏" : "显示"; $("device-password-toggle").setAttribute("aria-pressed", String(visible)); $("device-password-toggle").setAttribute("aria-label", visible ? "隐藏密码" : "显示密码"); });
   const closeDeviceEditor = async (force = false) => {
     if (force !== true && !await discardDraft("设备配置")) return false;
@@ -2734,10 +2895,28 @@
     testCatalog = testCatalogRead = null;
     closePasswordEditor(); closeVaultDialog(false); closeDeviceEditor(true); closeChange();
     $("credential-value").value = ""; $("session-input").value = "";
+    firstConnection.value = ""; updateFirstConnection();
+  });
+  $("device-name").addEventListener("input", () => { suggestedDeviceName = $("device-name").value ? null : ""; });
+  function suggestNameFromHost() {
+    if (editingDevice || $("device-name").value !== suggestedDeviceName) return;
+    const raw = $("device-host").value.trim();
+    // An alias is a local identifier, never a source of connection parameters.
+    // Leave ambiguous addresses (and any pasted credentials) for explicit input.
+    const host = /^\[([a-fA-F0-9:.]+)\](?::\d+)?$/.exec(raw)?.[1] ??
+      /^([\p{L}\p{N}_.-]+)(?::\d+)?$/u.exec(raw)?.[1];
+    const name = host?.replaceAll(":", "-");
+    suggestedDeviceName = name && name.length <= 80 && !deviceByName(name) ? name : "";
+    $("device-name").value = suggestedDeviceName;
+  }
+  $("device-editor-panel").addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || event.repeat ||
+        event.target.closest("dialog[open]") || $("device-editor-panel").hidden) return;
+    event.preventDefault();
+    closeDeviceEditor();
   });
   $("add-device").addEventListener("click", () => editDevice());
   $("close-device-editor").addEventListener("click", closeDeviceEditor);
-  $("reset-device").addEventListener("click", closeDeviceEditor);
   $("device-auth").addEventListener("change", () => { $("device-password").value = ""; updateAuthFields(); });
   $("device-shell").addEventListener("change", () => { deviceShellSelected = true; });
   $("device-protocol").addEventListener("change", () => { const ssh = $("device-protocol").value === "ssh"; if (!deviceShellSelected) $("device-shell").value = ssh ? "posix" : "auto"; if ($("device-port").value === (ssh ? "23" : "22")) $("device-port").value = ssh ? "22" : "23"; $("device-password").value = ""; if (!ssh) { $("telnet-login-mode").value = "none"; $("device-username").value = ""; } updateAuthFields(); });
@@ -2746,12 +2925,69 @@
   for (const prefix of ["jump", "transfer"]) $("device-" + prefix + "-auth").addEventListener("change", () => { $("device-" + prefix + "-password").value = ""; updateEndpoint(prefix); updateDeviceRememberFields(); });
   dashboard.refreshAdmin = refreshAdmin;
   const sshInput = $("device-ssh-connection");
-  sshInput.addEventListener("focus", async () => {
+  const firstConnection = $("first-ssh-input");
+  const firstPreview = $("first-ssh-preview");
+  let previewRequest = null;
+  function cancelFirstPreview() {
+    if (!previewRequest) return;
+    previewRequest = null;
+    firstPreview.removeAttribute("aria-busy");
+    updateText(firstPreview, "预览连接");
+  }
+  function updateFirstConnection() {
+    cancelFirstPreview();
+    firstPreview.disabled = !firstConnection.value.trim();
+    message("first-ssh-error");
+  }
+  firstConnection.addEventListener("input", () => {
+    interactionGeneration += 1;
+    updateFirstConnection();
+  });
+  updateFirstConnection();
+  $("first-ssh").addEventListener("keydown", event => {
+    if (event.key === "Escape" && !event.isComposing && previewRequest) {
+      event.preventDefault();
+      cancelFirstPreview();
+      firstConnection.focus();
+    }
+  });
+  $("first-ssh").addEventListener("submit", async event => {
+    event.preventDefault();
+    const connection = firstConnection.value.trim();
+    if (previewRequest) return cancelFirstPreview();
+    if (!connection || !dashboard.hasToken()) return;
+    const request = previewRequest = {};
+    const navigation = navigationGeneration, generation = interactionGeneration;
+    const current = () => request === previewRequest && navigation === navigationGeneration &&
+      generation === interactionGeneration && !$("session-onboarding").hidden &&
+      dashboard.hasToken() && firstConnection.value.trim() === connection;
+    firstPreview.setAttribute("aria-busy", "true");
+    updateText(firstPreview, "取消预览");
+    message("first-ssh-error");
+    try {
+      // The same read-only parser and reviewed save path as the full editor.
+      const suggestion = await adminCall("target.ssh-preview", {connection});
+      if (!current() || !await navigate("devices")) return;
+      const reached = navigationGeneration;
+      if (!await refreshAdmin() || request !== previewRequest || reached !== navigationGeneration ||
+          generation !== interactionGeneration) return;
+      if (await showSshSuggestion(suggestion, true)) {
+        firstConnection.value = "";
+        updateFirstConnection();
+      }
+    } catch (error) {
+      if (current()) message("first-ssh-error", errorText(error), true);
+    } finally {
+      if (request === previewRequest) cancelFirstPreview();
+    }
+  });
+  for (const input of [sshInput, firstConnection]) input.addEventListener("focus", async () => {
     const generation = interactionGeneration;
     if ($("device-ssh-aliases").children.length) return;
     try {
       const {aliases} = await adminCall("target.ssh-preview");
-      if (generation !== interactionGeneration || $("device-editor-panel").hidden || !dashboard.hasToken()) return;
+      const container = input === sshInput ? $("device-editor-panel") : $("session-onboarding");
+      if (generation !== interactionGeneration || container.hidden || !dashboard.hasToken()) return;
       $("device-ssh-aliases").replaceChildren(...aliases.map(name => {
         const option = node("option", name);
         option.value = name;
@@ -2759,16 +2995,23 @@
       }));
     } catch { /* A typed address and the manual form remain available. */ }
   });
-  sshInput.addEventListener("paste", event => {
+  for (const input of [sshInput, firstConnection]) input.addEventListener("paste", event => {
     if (/[\r\n]/.test(event.clipboardData?.getData("text")?.trim() || "")) {
       event.preventDefault();
-      message("device-ssh-error", "请只粘贴一行 SSH 连接命令。", true);
+      message(input === sshInput ? "device-ssh-error" : "first-ssh-error", "请只粘贴一行 SSH 连接命令。", true);
     }
   });
   sshInput.addEventListener("input", () => {
     interactionGeneration += 1;
     message("device-ssh-error");
   });
+  async function showSshSuggestion(suggestion, open, group = "") {
+    if (!await editDevice(null, false, group, suggestion)) return false;
+    if (deviceByName(suggestion.name)) {
+      message("device-ssh-error", "已有同名设备。请更改设备名称，或从设备列表打开原连接。", true);
+    } else if (open) await submitDevice($("device-open-saved"));
+    return true;
+  }
   async function importSsh(open) {
     const connection = sshInput.value.trim(), navigation = navigationGeneration, generation = interactionGeneration;
     const current = () => navigation === navigationGeneration && generation === interactionGeneration &&
@@ -2776,19 +3019,17 @@
     if (!connection) { sshInput.focus(); return; }
     const buttons = [$("device-ssh-fill"), $("device-ssh-preview")];
     if (buttons.some(item => item.disabled)) return;
+    const action = $(open ? "device-ssh-preview" : "device-ssh-fill");
+    action.setAttribute("aria-busy", "true");
     buttons.forEach(item => { item.disabled = true; });
     try {
       const suggestion = await adminCall("target.ssh-preview", {connection});
-      if (!current() || !await editDevice(null, false, $("device-group").value, suggestion)) return;
-      if (deviceByName(suggestion.name)) {
-        message("device-ssh-error", "已有同名设备。请更改设备名称，或从设备列表打开原连接。", true);
-        return;
-      }
-      if (open) await submitDevice($("device-open-saved"));
+      if (current()) await showSshSuggestion(suggestion, open, $("device-group").value);
     } catch (error) {
       if (current()) message("device-ssh-error", errorText(error), true);
     } finally {
       buttons.forEach(item => { item.disabled = false; });
+      action.removeAttribute("aria-busy");
     }
   }
   $("device-ssh-quick").addEventListener("submit", event => { event.preventDefault(); return importSsh(true); });
@@ -3703,6 +3944,7 @@
           if (live.length === 1) selectSession(live[0].id);
         }
       }
+      return true;
     } catch (error) {
       if (request !== sessionListRequest) return;
       sessionListError = errorText(error);
@@ -3749,7 +3991,7 @@
       renderedSessions = ""; list.replaceChildren();
       $("session-count").textContent = stale ? "状态待确认" : "正在读取…";
       $("session-empty-title").textContent = stale ? "暂时无法读取会话" : "正在读取会话…";
-      $("session-empty-guide").textContent = stale ? "点击刷新会话重试。" : "";
+      $("session-empty-guide").textContent = stale ? "点击顶部的刷新按钮重试。" : "";
       $("session-history-pager").hidden = true;
       return;
     }
@@ -3759,7 +4001,7 @@
     const searching = Boolean($("session-search").value.trim());
     const empty = searching ? "没有匹配的终端" : history ? "暂无历史连接" : "暂无当前连接";
     $("session-empty-title").textContent = sessions.length ? "选择一个会话" : stale ? "暂时无法读取会话" : empty;
-    $("session-empty-guide").textContent = sessions.length || $("session-quick-connect")?.hidden === false ? "" : stale ? "点击刷新会话重试。" :
+    $("session-empty-guide").textContent = sessions.length || $("session-quick-connect")?.hidden === false ? "" : stale ? "点击顶部的刷新按钮重试。" :
       searching || history ? "" : "点击「新建终端」连接设备，或等 Agent 启动会话。";
     const signature = stringify([sessions, activeSession, filter, stale, page?.offset, page?.matched_active, page?.matched_history, [...pendingInputs.keys()]]);
     if (signature === renderedSessions) return; renderedSessions = signature;
@@ -3816,6 +4058,7 @@
   const sessionScopeButtons = document.querySelectorAll("[data-session-scope]");
   function reflectSessionScope() {
     for (const control of sessionScopeButtons) control.setAttribute("aria-pressed", String(control.dataset.sessionScope === $("session-state").value));
+    window.rmgMotion?.segment?.(sessionScopeButtons[0]?.parentElement);
   }
   reflectSessionScope();
   function changeSessionScope() {
@@ -3879,8 +4122,16 @@
     if (pendingInputs.has(activeSession)) {
       directTerminal?.showDraft();
       if (!$("session-retry").disabled) $("session-retry").focus();
+    } else if (sessionRecord?.handoff?.requests?.length || pendingPreparation(activeSession)) {
+      directTerminal?.showActivity();
     } else directTerminal?.render();
   });
+  function showSessionId(show) {
+    $("session-id-toggle").setAttribute("aria-expanded",String(show));
+    $("session-identifier").hidden = !show;
+    if (show) window.rmgMotion?.reveal?.($("session-identifier"),"status");
+  }
+  $("session-id-toggle").addEventListener("click", () => showSessionId($("session-identifier").hidden));
   $("session-options-close").addEventListener("click", closeSessionOptions);
   dashboard.onBackdropClick?.($("session-options"), closeSessionOptions);
   $("session-options").addEventListener("close", () => {
@@ -4025,7 +4276,15 @@
     const controlLabel = sessionControlLabel(record, owns);
     updateText($("session-owner"), controlLabel);
     $("session-owner").dataset.mode = owns ? "mine" : agentActor(record?.controller_source) ? "agent" : "observer";
-    updateText($("session-source"), record ? `创建者 ${sourceLabel(record.created_by)} · ${timestamp(record.created_at)} · ${record.id}` : "");
+    updateText($("session-options-device"), record?.target || "");
+    const source = $("session-source");
+    if (source.dataset.session !== (activeSession || "")) {
+      showSessionId(false);
+      source.dataset.session = activeSession || "";
+    }
+    source.hidden = !record;
+    updateText($("session-origin"), record ? `创建者 ${sourceLabel(record.created_by)} · ${timestamp(record.created_at)}` : "");
+    updateText($("session-identifier"), record?.id || "");
     const disconnected = disconnectLabel(record);
     updateText($("session-disconnect"), disconnected ? `${disconnected} · ${timestamp(record.disconnect?.at || record.finished_at || record.updated_at)}${record.disconnect?.update_id ? " · 更新 " + record.disconnect.update_id : ""}` : "");
     $("session-claim").hidden = owns || !open;
@@ -4163,11 +4422,15 @@
     command.meta = command.origin + " · " + command.status.label + (command.truncated ? " · 命令已截断" : "");
   }
   function setCommandFinder(open) {
-    $("session-command-records").hidden = !open;
+    const panel = $("session-command-records");
+    const changed = panel.hidden === open;
+    panel.hidden = !open;
+    if (changed && open) window.rmgMotion?.reveal(panel);
+    if (changed && !open) window.rmgMotion?.reveal($("session-find-button"), "status");
     $("session-find-button").setAttribute("aria-expanded", String(open));
     $("session-find-button").textContent = open ? "收起查找" : "查找命令";
     $("session-command-navigation").textContent = "";
-    if (open) $("session-find-query").focus();
+    if (open) $("session-find-query").focus({preventScroll: true});
   }
   function filterSessionCommands() {
     const query = $("session-find-query").value.trim().toLowerCase();
@@ -4200,7 +4463,7 @@
     filterSessionCommands();
   });
   $("session-command-records").addEventListener("keydown", event => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
     event.preventDefault();
     setCommandFinder(false);
     $("session-find-button").focus({preventScroll: true});
@@ -4368,6 +4631,7 @@
         }
       }
       if (!log.eof || page.events?.length >= 100 || record.state === "open") scheduleObservation(log.eof ? 10 : 0, 0);
+      return true;
     } catch (error) {
       if (current() && !read.signal.aborted) {
         paintedSession = null; directTerminal?.render();
@@ -4622,17 +4886,15 @@
     pendingOpen = null; saveReceipts(); renderOpening();
     message("session-open-error", "已结束查询，原连接或命令不会因此取消。");
   });
-  $("refresh-sessions").addEventListener("click", async event => {
-    const control = event.currentTarget;
-    const generation = ++manualSessionRefresh;
-    control.setAttribute("aria-busy", "true");
-    try {
-      await refreshSessionList(true);
-      if (generation === manualSessionRefresh) await pollSession(true);
-    } finally {
-      if (generation === manualSessionRefresh) control.removeAttribute("aria-busy");
-    }
-  });
+  dashboard.refreshSessions = async () => {
+    // The directory and the current terminal can recover independently.
+    // Start both reads on the original selection, before yielding to a switch.
+    const [listed, observed] = await Promise.all([
+      refreshSessionList(true),
+      activeSession && !unavailableSelection ? pollSession(true) : true,
+    ]);
+    return Boolean(listed && observed && currentView === "sessions");
+  };
   function refreshVisibleSessionList() {
     if (!document.hidden && currentView === "sessions") refreshSessionList();
   }
@@ -4779,7 +5041,7 @@
     if (document.hidden) stopObservation();
     else if (activeSession && currentView === "sessions") { pollSession(true); directTerminal?.scheduleFit(); }
   });
-  function clearFormSecrets() { $("device-password").value = ""; $("credential-value").value = ""; pendingChange = null; helperStates.clear(); helperPanels.clear(); loginResults.clear(); deviceRows.clear(); deviceRowKeys.clear(); selectedDevice = null; deviceDetailActivated = false; closeDeviceMaintenance(); activeDeviceTools?.close(); setDeviceManagement(false); inspections?.clear(); renderedDevices = ""; }
+  function clearFormSecrets() { $("device-password").value = ""; $("credential-value").value = ""; pendingChange = null; helperStates.clear(); helperPanels.clear(); loginResults.clear(); deviceRows.clear(); deviceRowKeys.clear(); selectedDevice = null; deviceDetailActivated = false; closeDeviceMaintenance(); activeDeviceTools?.close(); setDeviceManagement(false); inspections?.clear(); renderedDevices = null; }
   window.addEventListener("pagehide", clearFormSecrets);
   window.addEventListener("pagehide", () => { deviceDetails.clear(); pendingDetails.clear(); });
   setInterval(async () => {

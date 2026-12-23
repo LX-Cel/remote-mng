@@ -295,6 +295,7 @@
     $('files-download-panel').hidden = draft.direction !== 'download' || pickingDirectory;
     for (const choice of directionButtons) choice.setAttribute('aria-pressed', String(choice.dataset.filesDirection === draft.direction));
     for (const choice of protocolButtons) choice.setAttribute('aria-pressed', String(choice.dataset.fileProtocol === draft.protocol));
+    window.rmgMotion?.segment?.(protocolButtons[0]?.parentElement);
     for (const item of [...directionButtons,...protocolButtons]) item.disabled = writing;
     for (const choice of directionButtons) {
       const direction = choice.dataset.filesDirection;

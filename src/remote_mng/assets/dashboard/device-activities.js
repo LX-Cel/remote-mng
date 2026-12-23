@@ -34,6 +34,11 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
   let resultMotion = null;
   const setFiltersExpanded = detailViews.disclosure(more, $("activity-advanced-filters"));
   const clear = $("activity-clear-filters"), kindChoices = [...document.querySelectorAll("#activity-kinds > button")];
+  const kindPicker = $("activity-kind");
+  for (const choice of kindChoices) {
+    const kind = choice.dataset.activityFilterKind;
+    kindPicker.add(new Option(kind ? choice.textContent : "全部类型", kind));
+  }
   let restoredScroll = null;
   const drafts = window.rmgWorkbench?.drafts({dashboard, navigate, list, openRecords: async () => {
     if (!await navigate("tasks", {pane:"activity"})) return false;
@@ -93,13 +98,24 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
       : timestamp(item.updated_at || item.created_at);
     const state = item.kind === "job" && item.status_group === "attention" && !item.observed_at && ["running", "pending"].includes(item.state)
       ? "远端状态待确认" : states[item.state] || item.state || groups[item.status_group];
-    info.append(node("p", [state, sourceName, time].filter(Boolean).join(" · ")));
+    // Keep an execution result distinct from the test verdict and any
+    // outstanding receipt. Never infer a passing test from "completed".
+    const meta = node("p", null, "activity-meta");
+    const tone = item.state === "failed" ? "bad" : item.status_group === "attention" ? "warn" :
+      item.state === "succeeded" ? "good" : item.status_group === "active" ? "active" : "";
+    const result = node("span", state, "badge" + (tone ? " " + tone : ""));
+    const verdict = {pass: "测试通过", fail: "测试未通过"}[item.verdict];
+    meta.append(result);
+    if (item.kind === "test" && verdict) meta.append(node("span", verdict, item.verdict === "pass" ? "activity-pass" : "danger-text"));
+    if (sourceName) meta.append(node("span", sourceName));
+    if (time) meta.append(node("span", time));
+    info.append(meta);
     if (item.kind === "workflow") {
       if (item.workflow_deleted) info.append(node("p", "工作流已删除", "small"));
       const step = item.workflow_conflict || item.workflow_issue;
       if (step) {
         const status = item.workflow_conflict ? "等待选择是否覆盖" : states[step.state];
-        info.append(node("p", ["第 " + step.step_number + " 步", status].filter(Boolean).join(" · "), "small"));
+        info.append(node("p", ["第 " + step.step_number + " 步", status].filter(Boolean).join(" · "), "activity-issue"));
       }
     }
     const detail = button("记录编号", () => {
@@ -116,8 +132,12 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     });
     detail.setAttribute("aria-haspopup", "dialog");
     detail.setAttribute("data-activity-identity", "");
-    info.append(detail);
-    row.append(info);
+    detail.setAttribute("aria-label", "记录编号");
+    detail.title = "查看记录编号";
+    const icon = node("span", null, "info-symbol");
+    icon.setAttribute("aria-hidden", "true");
+    detail.replaceChildren(icon);
+    row.append(info, detail);
     drafts?.attach(row, item);
     if (item.kind === "session") row.append(button("查看终端", () =>
       document.dispatchEvent(new CustomEvent("rmg:select-session", {detail: {id: item.session_id || item.id}}))));
@@ -162,6 +182,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     // A filtered miss must always leave the search controls within reach.
     // Never remove a control under a person editing filters or a draft.
     if (toolbar) toolbar.hidden = empty && !toolbar.contains(document.activeElement);
+    panel.classList.toggle("empty-history", Boolean(empty && toolbar?.hidden && closeButton.hidden));
     if (choose) choose.hidden = !result.total && choose.getAttribute("aria-pressed") !== "true";
     const caption = result.total ? "共 " + result.total + " 条操作"
       : filtered ? "没有匹配的操作记录" : "还没有执行记录";
@@ -248,10 +269,13 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
       $("activity-error").hidden = true;
       if (offset && offset >= result.total) {
         offset = Math.max(0, Math.floor((result.total - 1) / limit) * limit);
-        reload();
-      } else showPage(result);
+        return reload();
+      }
+      showPage(result);
+      return true;
     } catch (error) {
       if (request !== controller || !dashboard.hasToken()) return;
+      panel.classList.remove("empty-history");
       if (!page) { list.replaceChildren(); rendered = ""; }
       count.textContent = page ? "上次读取共 " + page.total + " 条操作" : "操作记录待确认";
       $("activity-error").textContent = controller.signal.aborted ? "读取超时，可刷新重试。" : "读取失败，可刷新重试。";
@@ -275,7 +299,8 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     // Keep the previous results in place during text entry. They must not
     // accept clicks for a query the user can no longer see.
     page = null; resultMotion = motion;
-    if (!delay) { rendered = ""; list.replaceChildren(); }
+    panel.classList.remove("empty-history");
+    if (!delay && !list.children.length) rendered = "";
     list.inert = true;
     list.setAttribute("aria-busy","true");
     const kind = $("activity-kind").value;
@@ -292,11 +317,13 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     $("activity-error").hidden = true; $("activity-pager").hidden = true;
     count.textContent = "正在查找操作…";
     if (delay) debounce = setTimeout(applyPendingFilter, delay);
-    else refresh();
+    else return refresh();
   }
 
   function open(item, kind, trigger = opener, state = kind ? "active" : "", {restore = null, focus = true} = {}) {
     origin = trigger;
+    // A new device or page must not show results from a previous context.
+    rendered = ""; list.replaceChildren();
     host = view === "tasks" || view === "sessions" ? view : "devices";
     contextTarget = item ? targetValue(item) : "";
     const fullPage = host === "tasks" && pane === "activity";
@@ -308,7 +335,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     }
     panel.hidden = false;
     if (toolbar) toolbar.hidden = false;
-    closeButton.hidden = fullPage;
+    closeButton.hidden = refreshButton.hidden = fullPage;
     opener.setAttribute("aria-expanded", String(host === "devices"));
     sessionOpener.setAttribute("aria-expanded", String(host === "sessions"));
     updateTargets(restore?.values.target || contextTarget);
@@ -377,12 +404,14 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
       });
     }
   }
-  refreshButton.addEventListener("click", () => {
+  function refreshActivities() {
     cancelRead();
-    if (!page) { reload(); return; }
-    refreshButton.setAttribute("aria-busy","true");
-    refresh();
-  });
+    if (!page) return reload();
+    if (!refreshButton.hidden) refreshButton.setAttribute("aria-busy","true");
+    return refresh();
+  }
+  refreshButton.addEventListener("click", refreshActivities);
+  dashboard.refreshActivities = refreshActivities;
   $("activity-prev").addEventListener("click", () => { offset = Math.max(0, offset - limit); reload(0,"back"); });
   $("activity-next").addEventListener("click", () => { if (page?.next_offset != null) { offset = page.next_offset; reload(0,"forward"); } });
   document.addEventListener("rmg:before-view-change", ({detail}) => {
@@ -415,6 +444,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
         if (selected) button.setAttribute("aria-current", "page");
         else button.removeAttribute("aria-current");
       }
+      window.rmgMotion?.segment?.(bar);
     }
     if (archive) archive.hidden = view !== "tasks" || Boolean(pane);
     if (pending) pending.hidden = view !== "tasks" || pane !== "pending";

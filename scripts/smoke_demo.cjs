@@ -30,6 +30,10 @@ async function main() {
 
   stage = "回读版本";
   await panel.locator('[data-wf-diagnostic="verify"]').waitFor();
+  assert.equal(await panel.locator(".wf-run-inspector h3").count(),1, "A failure needs one step heading");
+  assert.match(await panel.locator(".wf-run-status").innerText(), /失败.*第 5 步/);
+  const reason = panel.locator(".wf-run-reason");
+  assert.ok(await reason.isHidden());
   await snapshot("open");
   await button("查看验证与差异").click();
   await dialog.getByText("交互测试 未运行").waitFor();
@@ -49,6 +53,9 @@ async function main() {
   await snapshot("mobile");
   assert(await dialog.evaluate(node => node.querySelector(".wb-body").scrollWidth <= node.clientWidth + 1));
   await page.keyboard.press("Escape");
+  await reason.waitFor();
+  assert.match(await reason.innerText(), /版本不一致.*demo-v2.*demo-v1/);
+  assert.ok((await reason.boundingBox()).y < (await panel.locator(".wf-run-actions").boundingBox()).y);
   await page.setViewportSize({width:1280,height:840});
   stage = "核对修正后的加载命令";
   await button("核对当前版本并重新运行").click();

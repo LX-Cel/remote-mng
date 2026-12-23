@@ -37,7 +37,7 @@ async function main() {
   const api = (endpoint, body) => page.evaluate(([name, data]) =>
     window.rmgDashboard.api(name, data ? "POST" : "GET", data), [endpoint, body]);
   async function saved(name) {
-    await button("核对并运行").waitFor();
+    await button("核对运行").waitFor();
     const result = await api("workflows/list", {query:name});
     assert.equal(result.workflows.length, 1);
     return api("workflows/get", {id:result.workflows[0].id});

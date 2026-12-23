@@ -84,7 +84,7 @@ async function main(){
     await panel.locator('[data-wf-use="'+saved.id+'"]').click();
     await button("样机 B · 默认").waitFor();
     assert.equal(await button("样机 B · 默认").getAttribute("aria-pressed"),"true");
-    await button("核对并运行").press("Enter");
+    await button("核对运行").press("Enter");
     const review=panel.locator(".wf-run-preview");
     await button("确认并运行").waitFor();
     const preview=await review.innerText();
@@ -109,7 +109,7 @@ async function main(){
     await page.locator('[data-view="operations"]').click();
     await button("核对旧配置").click();
     await button("核对原始位置").waitFor();
-    assert(await button("核对并运行").isDisabled());
+    assert(await button("核对运行").isDisabled());
     await button("核对原始位置").click();
     await button("样机 B · 需更新").click();
     await dialog.getByText("/srv/drop",{exact:true}).waitFor();

@@ -29,7 +29,6 @@ async function verify(browser, url, width, outcome) {
     stage = "new workflow";
     await page.goto(url.href);
     const tab = page.locator('[data-view="operations"]');
-    if (!await tab.isVisible()) await page.locator("#navigation-toggle").click();
     await tab.click();
     await button("添加任务").click();
     await button("手动创建").click();
@@ -56,7 +55,7 @@ async function verify(browser, url, width, outcome) {
     await button("保存工作流").click();
 
     stage = "review before submit";
-    await button("核对并运行").click();
+    await button("核对运行").click();
     const preview = panel.locator(".wf-run-preview");
     await preview.getByText("TI RUN", {exact: false}).first().waitFor();
     await preview.getByText("核验运行版本", {exact: false}).first().waitFor();

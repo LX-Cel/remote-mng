@@ -3,6 +3,7 @@
   const ui=window.rmgWorkflowEditor;
   const {el,button,select}=ui;
   const drawings={
+    workflow:"M4 3h6v6H4zM14 15h6v6h-6zM7 9v5a4 4 0 0 0 4 4h3",
     command:"M4 5l7 7-7 7 M13 19h7",
     build:"M8 5l-6 7 6 7m8-14 6 7-6 7M14 3l-4 18",
     transfer:"M3 7h18l-4-4m4 14H3l4 4",
@@ -30,8 +31,13 @@
     recent.hidden=true;
     const toolbar=el("div",null,"task-start-row");
     const fromRecords=button("从执行记录创建",()=>window.rmgWorkbench.fromRecords());
-    actions.append(fromRecords,button("让 Agent 创建",agent),button("添加任务",add,"primary"));
-    const title=el("h2","快速创建");title.tabIndex=-1;
+    fromRecords.hidden=true;
+    actions.append(fromRecords,button(window.rmgAgentRuns?"让 Agent 创建":"生成 Agent 指令",agent),button("添加任务",add,"primary"));
+    const title=el("h2","常用任务");title.tabIndex=-1;
+    const intro=el("div",null,"task-intro");
+    const symbol=icon("workflow");
+    const tip=el("p","保存编译、传包或上板验证的步骤，下次换台设备也能用。");
+    intro.append(symbol,title,tip);
     function templateButtons(){
       const buttons=el("div",null,"task-templates");
       for(const template of ui.workflowTemplates){
@@ -42,9 +48,11 @@
       }
       return buttons;
     }
-    const templates=templateButtons();
-    templates.hidden=true;
-    toolbar.append(title,actions);box.append(toolbar,recent,templates);
+    toolbar.append(intro,actions);box.append(toolbar,recent);
+    function setEmpty(empty) {
+      box.classList.toggle("task-empty",empty);
+      fromRecords.hidden=recent.hidden;
+    }
     let read=0,signature;
     async function refresh(){
       const token=++read;
@@ -53,6 +61,7 @@
         if(token!==read||signature===JSON.stringify(groups))return;
         signature=JSON.stringify(groups);
         recent.hidden=!groups.length;recent.replaceChildren();
+        fromRecords.hidden=recent.hidden;
         if(groups.length)recent.append(el("h3","最近做过，可以复用"));
         for(const entry of groups){
           const row=el("div",null,"task-suggestion");
@@ -64,10 +73,10 @@
           row.append(review);recent.append(row);
         }
       }catch{
-        if(token===read){signature=null;recent.replaceChildren();recent.hidden=true;}
+        if(token===read){signature=null;recent.replaceChildren();recent.hidden=true;fromRecords.hidden=true;}
       }
     }
-    function clear(){read++;signature=null;recent.hidden=true;templates.hidden=true;recent.replaceChildren();selectedEnvironments.clear();}
+    function clear(){read++;signature=null;recent.hidden=true;fromRecords.hidden=true;recent.replaceChildren();selectedEnvironments.clear();}
     function card(row,use){
       const container=el("article",null,"task-card");
       const content=el("div",null,"task-content");
@@ -106,7 +115,7 @@
       const change=button("换设备或目录",()=>relocate(row,environments.value,change),"quiet");
       run.dataset.taskAction="run";
       change.dataset.taskAction="relocate";
-      change.setAttribute("aria-label","更换"+row.name+"的设备或目录");
+      change.setAttribute("aria-label","换设备或目录 · "+row.name);
       function paint(){
         const item=selected(), missing=Boolean(environments.value&&!item);
         run.disabled=missing;
@@ -133,6 +142,6 @@
       container.append(use,content,footer);
       return container;
     }
-    return {box,refresh,clear,card,title,templates,templateButtons};
+    return {box,refresh,clear,card,title,setEmpty,templateButtons};
   };
 })();

@@ -16,7 +16,7 @@
     const b = el("button", label, cls);
     b.type = "button";
     if (id) b.id = id;
-    b.addEventListener("click", handler);
+    if (handler) b.addEventListener("click", handler);
     return b;
   }
   function field(label, item) {
@@ -32,13 +32,8 @@
   }
   function disclosure(title, content, id = "", expanded = false) {
     const root = el("div", null, "ac-disclosure");
-    const toggle = button(title, () => {
-      content.hidden = !content.hidden;
-      toggle.setAttribute("aria-expanded", String(!content.hidden));
-      if (!content.hidden) window.rmgMotion?.reveal(content);
-    }, "quiet ac-link ac-toggle", id);
-    toggle.setAttribute("aria-expanded", String(expanded));
-    content.hidden = !expanded;
+    const toggle = button(title, null, "quiet ac-link ac-toggle", id);
+    window.rmgDetailViews.disclosure(toggle, content, {expanded});
     root.append(toggle, content);
     return root;
   }
@@ -200,13 +195,14 @@
       const allowed = Boolean(info.available || (info.shell_candidate && useShell));
       save.disabled = probe.disabled = !allowed || busy;
       retry.hidden = allowed;
-      say(note, allowed ? "" : info.reason || "找不到程序。请核对命令或填写完整路径。", "error");
+      say(note);
       say(env, [info.environment, info.username, modeNames[mode.value]].filter(Boolean).join(" · "));
       const entry = info.launcher || info.path;
       say(program, entry ? (useShell ? "当前检测到 " : "启动入口 ") + entry : "");
       const real = info.target && info.target !== entry ? "实际文件 " + info.target : "";
       say(target, real);
-      say(resolution, useShell ? "保存和启动时会加载 " + info.shell + " 配置。" : "");
+      if (allowed) say(resolution, useShell ? "保存和启动时会加载 " + info.shell + " 配置。" : "");
+      else say(resolution, info.reason || "找不到程序。请核对命令或填写完整路径。", "error");
     }
     shell.control.addEventListener("change", () => {
       shellChoice = shell.control.checked;
@@ -388,8 +384,8 @@
     }
     if (item.available) {
       add(ops, "launch", "测试启动", () => window.rmgAgentRuns.open({intent:"launch", profile:item}));
-      add(ops, "test", "验证回传", () => window.rmgAgentRuns.open({intent:"test", profile:item}));
-      if (!isDefault) add(item.builtin ? ops : more, "default", "设为默认", e => change("default", item, e.currentTarget));
+      add(more, "test", "验证回传", () => window.rmgAgentRuns.open({intent:"test", profile:item}));
+      if (!isDefault) add(more, "default", "设为默认", e => change("default", item, e.currentTarget));
     }
     if (!item.builtin) {
       add(item.available ? more : ops, "edit", "编辑", () => editor(item));
@@ -397,15 +393,11 @@
     }
     row.append(info, ops);
     if (more.childElementCount) {
-      const manage = button("管理", () => {
-        more.hidden = !more.hidden;
-        manage.setAttribute("aria-expanded", String(!more.hidden));
-        if (!more.hidden) window.rmgMotion?.reveal(more);
-      }, "quiet ac-link ac-toggle");
-      manage.setAttribute("aria-expanded", String(expanded));
+      const manage = button("管理", null, "quiet ac-link ac-toggle");
+      manage.dataset.agentAction = "manage";
+      window.rmgDetailViews.disclosure(manage, more, {expanded});
       manage.setAttribute("aria-label", "管理 " + item.name);
       more.classList.add("ac-management");
-      more.hidden = !expanded;
       ops.append(manage);
       row.append(more);
     }
@@ -421,6 +413,10 @@
     try {
       const data = await post("agent-cli/" + action, {id:profile.id});
       await refresh(action === "default" ? "已将 " + profile.name + " 设为默认。" : "已移除配置。", data);
+      if (document.activeElement === document.body && !trigger.isConnected) {
+        const row = [...list.children].find(item => item.dataset.agentProfile === profile.id);
+        (row?.querySelector('[data-agent-action="manage"]') || $("agent-cli-add")).focus({preventScroll:true});
+      }
     } catch (error) { if (dashboard.hasToken()) say(feedback, error.message, "error"); }
     finally { changing = false; pending(trigger, false); }
   }
@@ -464,7 +460,7 @@
   $("agent-cli-add").addEventListener("click", () => editor(null, null, defaultId ?? null));
   $("agent-cli-history").addEventListener("click", () => window.rmgAgentRuns.history());
   document.addEventListener("rmg:view-changed", event => {
-    if (event.detail?.view === "settings") refresh();
+    if (event.detail?.view === "settings" && (event.detail.changed || event.detail.section === "agent-cli")) refresh();
   });
   document.addEventListener("rmg:console-lock", () => {
     generation++;

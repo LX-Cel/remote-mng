@@ -9,16 +9,18 @@
 .ac-profile > div:first-child { flex:1 1 130px; min-width:0; }
 .ac-profile .actions { gap:6px; }
 .ac-profile .ac-management { flex-basis:100%; justify-content:flex-end; }
-.ac-profile .actions button { font-size:12px; padding:5px 9px; min-height:32px; }
+.ac-profile .ac-management button:first-child { margin-inline-end:auto; }
+.ac-profile .actions button { font-size:13px; padding:5px 9px; min-height:34px; }
 .ac-profile strong, .ac-flex strong { font-size:14px; }
 .ac-profile p, #agent-cli-feedback { font-size:12px; margin:2px 0 0; color:var(--muted); }
 #agent-cli-feedback:not([hidden]) { margin-top:10px; }
-.ac-dialog[open] {
-  display:flex; flex-direction:column; padding:0; max-width:640px;
+.ac-dialog[open] { display:flex; }
+.ac-dialog {
+  flex-direction:column; padding:0; max-width:640px;
   max-height:91vh; max-height:min(91dvh,1000px); border-radius:14px;
   overflow:hidden; overflow-wrap:anywhere; font-size:14px;
 }
-.ac-dialog[open].ac-live { width:min(95vw,1050px); max-width:none; }
+.ac-dialog.ac-live { width:min(95vw,1050px); max-width:none; }
 .ac-dialog > header, .ac-dialog > footer { padding:14px 22px; flex:none; }
 .ac-dialog > header { border-bottom:1px solid var(--edge); }
 .ac-dialog h2 { min-width:0; flex:1; font-size:18px; line-height:1.5; }
@@ -68,7 +70,7 @@
 #agent-cli [data-tone="good"] { color:var(--good); }
 .ac-disclosure > :last-child { margin-top:10px; }
 .ac-link.quiet { padding:4px; border-color:transparent; background:transparent; color:var(--accent); min-height:30px; }
-.ac-link.quiet:hover { border-color:transparent; background:var(--accent-soft); }
+@media (hover: hover) { .ac-link.quiet:hover { border-color:transparent; background:var(--accent-soft); } }
 .ac-toggle::before { content:""; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); }
 .ac-toggle[aria-expanded="true"]::before { transform:rotate(45deg); }
 .ac-steps { list-style:none; counter-reset:step; padding:0; }
@@ -92,11 +94,12 @@
 .ac-tty .xterm-scrollable-element > .scrollbar.vertical { max-height:100%; overflow:hidden; }
 .ac-tty .xterm > .xterm-viewport { visibility:hidden; }
 #session-agent-analyze.quiet { color:var(--accent); }
-@container (max-width:420px) {
+@container (max-width:320px) {
   .ac-profile .actions { flex:1 0 100%; }
+  .ac-profile .ac-management { justify-content:flex-start; }
 }
 @media (max-width:640px) {
-  .ac-dialog[open] { width:calc(100vw - 18px); max-height:96dvh; }
+  .ac-dialog { width:calc(100vw - 18px); max-height:96dvh; }
   .ac-dialog > :is(header,footer) { padding:10px 14px; gap:8px; }
   .ac-content { padding:15px; gap:11px; }
   #agent-cli-editor .ac-detection { min-height:110px; }
@@ -110,5 +113,5 @@
   .ac-dialog .ac-content { overflow:visible; }
 }
 @media (pointer:coarse) {
-  .ac-dialog button, .ac-profile .actions button, .ac-stack button { min-height:44px; }
+  .ac-dialog button, .ac-profile .actions button, .ac-stack button, .ac-link.quiet { min-height:44px; min-width:44px; }
 }

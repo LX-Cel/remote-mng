@@ -64,7 +64,7 @@ rmg --json status lab send-7 --transfer --wait 20
 
 ### 高频操作
 
-「设置 → 接入 Agent → 复制日常 MCP 配置」对应 `rmg mcp --compact`。它提供命令、文件、接管、观察和工作流共 14 个工具。用 `terminal_look` 只读查看终端。用户要求打开页面时，用 `terminal_show` 定位到原终端或设备。需要配置、助手安装、长作业或深入排障时，仍可用 CLI 或完整 MCP。Windows 的 stdio 宿主需要已有的独立管理器，可先打开控制台。每个独立对话使用自己的 MCP 连接。没有宿主会话 ID 时，请保存初始化说明中的临时编号，断线后用该编号恢复。
+「设置 → Skill 与 MCP → 复制日常 MCP 配置」对应 `rmg mcp --compact`。它提供命令、文件、接管、观察和工作流共 14 个工具。用 `terminal_look` 只读查看终端。用户要求打开页面时，用 `terminal_show` 定位到原终端或设备。需要配置、助手安装、长作业或深入排障时，仍可用 CLI 或完整 MCP。Windows 的 stdio 宿主需要已有的独立管理器，可先打开控制台。每个独立对话使用自己的 MCP 连接。没有宿主会话 ID 时，请保存初始化说明中的临时编号，断线后用该编号恢复。
 
 ## 下一次让 Agent 执行整条流程
 

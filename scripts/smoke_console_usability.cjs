@@ -94,7 +94,7 @@ async function deviceDetails(name) {
   if (!await heading.isVisible()) {
     const back = page.locator("#device-workspace-back");
     if (await back.isVisible()) await back.click();
-    await card(name).getByRole("button", {name, exact: true}).click();
+    await card(name).getByRole("button", {name}).click();
   }
   await heading.waitFor({state: "visible"});
   return pane;
@@ -180,8 +180,6 @@ function templateCard(name) {
 
 async function navigate(view) {
   const tab = page.locator(`[data-view="${view === "testing" ? "tasks" : view}"]`);
-  const navigation = page.locator("#navigation-toggle");
-  if (await navigation.isVisible() && await navigation.getAttribute("aria-expanded") === "false") await navigation.click();
   await tab.click();
   if (view === "testing") await page.locator('[data-workspace-switch="tasks"] [data-open-testing="run"]').click();
   await page.locator(`[data-page="${view}"]`).waitFor({state: "visible"});
@@ -409,6 +407,8 @@ async function assertStableHeaders() {
       if (needsShortWindow) {
         await page.setViewportSize({width, height: 500});
         await navigate("settings");
+        await page.locator("[data-setting=agent-integrations]").click();
+        await page.locator("#agent-integrations-other > .detail-view-trigger").waitFor();
         scrolled = await scrollWorkspace();
       }
       check(scrolled > 10, `No workspace scroll to exercise at ${width}x${height}`);
@@ -595,6 +595,7 @@ async function main() {
   if (process.argv.includes('--passphrase-vault')) {
     stage='explicit passphrase vault setup';
     await navigate('settings');
+    await page.locator('[data-setting=credentials]').click();
     await page.locator('#vault-use-passphrase').click();
     await finishVaultDialog();
     state=await api('admin');
@@ -798,6 +799,7 @@ async function main() {
   state = await api('admin');
   check(state.targets.find(item=>item.name===ssh).config.password_ref.startsWith('vault:'), 'Quick password update did not retain persistent storage');
   await navigate('settings');
+  await page.locator('[data-setting=credentials]').click();
   await page.locator('#vault-lock').click();
   await page.getByText('已保存的密码需要解锁',{exact:true}).waitFor();
   state = await api('admin');

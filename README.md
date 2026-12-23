@@ -40,13 +40,13 @@ Windows 与 Linux 安装包通过安装、升级和回退验收后发布。保�
 2. 点「核对当前版本并重新运行」，查看修正后的加载命令，确认并运行。点最后一步查看原测试报告。
 3. 按 Ctrl+C 停止演示。演示使用独立状态目录。日常设备、安装和对话不会参与。
 
-已有设备时，Agent 可直接 `rmg --json run DEVICE 'pwd'`。使用常驻工具时可在「设置 → 接入 Agent」复制日常 MCP 配置。首次接入可粘贴 SSH 命令并核对端点。[上手与验证](docs/agent-workbench.md) · [工作流](docs/workflows.md)
+已有设备时，Agent 可直接 `rmg --json run DEVICE 'pwd'`。使用常驻工具时可在「设置 → Skill 与 MCP」复制日常 MCP 配置。首次接入可粘贴 SSH 命令并核对端点。[上手与验证](docs/agent-workbench.md) · [工作流](docs/workflows.md)
 
 Hi1712/openUBMC 设备可在当前终端检查和准备 mdbctl、ipmitool，随后在同一会话继续操作。Ubuntu、openEuler 和 BMC 管理入口的环境证据也可从设备卡或 `rmg target environment TARGET --json` 获取。[目标环境与工具准备](docs/target-environment.md)
 
 在本地向 **Claude Code、Codex 或其他已接入的 Agent** 描述需求，由它调用 remote-mng 完成远程连接、传包、部署、交互调试和长任务查询。开发者也可以在本地网页直接配置设备、上传安装包、下载日志、管理交互模板、运行工作流、查看任务和接管会话；网页与 Agent 使用同一份配置和执行记录，日常 CLI 参数仍可交给 Agent。
 
-主入口是 `rmg` CLI。运行 `rmg ui` 就能在共享终端看命令和输出。人工接管后可把控制权归还给原 Agent，正在等待的任务会在原终端继续。需要个人接入时，打开「设置 → 接入 Agent」安装或修复 Skill，也可复制本机 MCP 配置。remote-mng 本身不内置模型，也不替代项目的构建脚本和业务验证规则。
+主入口是 `rmg` CLI。运行 `rmg ui` 就能在共享终端看命令和输出。人工接管后可把控制权归还给原 Agent，正在等待的任务会在原终端继续。需要个人接入时，打开「设置 → Skill 与 MCP」安装或修复 Skill，也可复制本机 MCP 配置。remote-mng 本身不内置模型，也不替代项目的构建脚本和业务验证规则。
 
 **v0.10.4 基线已适配精简设备的 Helper 环境**：区分受限 CLP 与 Linux Shell，复用已有 BusyBox，兼容精简存储命令，并明确说明无主目录、目录不可写和命令功能缺失。不会自动提权或把已有任务迁移到临时目录。见 [0.10.4 发布说明](docs/releases/v0.10.4.md)。
 
@@ -62,9 +62,9 @@ Hi1712/openUBMC 设备可在当前终端检查和准备 mdbctl、ipmitool，随�
 
 ### 无设备也能体验交互测试
 
-先看 [HTML 使用指南与交互演示](docs/remote-mng-guide.html)：说明安装、自然语言操作、控制台和两种长任务的区别。下载该 HTML 后可直接用浏览器离线打开，截图与脚本已内嵌；页面演示不会连接设备。演示画面对应 0.9.0，当前页面入口见 [控制台指南](docs/console.md)。
+当前界面见[控制台指南](docs/console.md)。想试一次完整的交互测试，可以用下面的本机模拟器。只想离线了解执行过程，可以打开 [0.9.0 历史演示](docs/remote-mng-guide.html)，演示不会连接设备。
 
-让 Agent 启动随包模拟器，并使用它返回的独立状态目录打开控制台：
+让 Agent 启动随包模拟器，或在本机终端运行以下命令。
 
 ```sh
 rmg test simulator --directory ./ctp-simulator-lab
@@ -126,7 +126,7 @@ chmod +x ./remote-mng-0.38.0-linux-x86_64-setup.run
 
 可以先打开控制台，在“设备”添加 SSH/Telnet 连接，直接填写用户名和密码，或选择私钥/系统 SSH 密钥。点击“检查配置并测试”，核对摘要后确认“保存并测试连接”；也可选择“检查配置”，确认后只保存。之后在设备卡片测试连接、传文件或打开终端。默认勾选“在本机记住密码”，由系统密钥保护加密保存；选择仅本次使用时，密码才会在管理器重启后失效。Windows 双击安装目录的 `bin/Open remote-mng.cmd`，Linux / WSL 运行 `bin/open-console.sh`；详细流程见 [开发者控制台指南](docs/console.md)。
 
-需要**个人接入**时，运行 `rmg ui --agents`，在「设置 → 接入 Agent」选择 Claude Code、Codex、OpenCode、Hermes 或自定义 Skill 目录。多个 Agent 可以接入同一管理器。接入后在业务项目目录开启新对话。[安装和接入指南](docs/distribution.md#接入-agent)
+需要**个人接入**时，运行 `rmg ui --agents`，在「设置 → Skill 与 MCP」选择 Claude Code、Codex、OpenCode、Hermes 或自定义 Skill 目录。多个 Agent 可以接入同一管理器。接入后在业务项目目录开启新对话。[安装和接入指南](docs/distribution.md#接入-agent)
 
 **团队共用 Skill** 时，如果项目已有 `.claude/skills/remote-mng/`，请先核对 Claude Code 加载的目录，避免再装同名个人副本。维护者可解压独立 ZIP，或用 v0.34.0 及以上的 `rmg` 在项目根目录运行 `rmg skill install --project .`，审阅后将该目录纳入 Git。成员拉取项目后，Agent 可经授权按需准备指定版本的程序。个人配置、凭据和任务记录留在本机。[独立 Skill 的安装、核验、更新与回退](docs/project-skill.md)
 
@@ -148,7 +148,7 @@ chmod +x ./remote-mng-0.38.0-linux-x86_64-setup.run
 
 ## 开发者怎样配置、查看和接管
 
-安装完成后重新打开终端，执行 `rmg ui` 即可启动管理器并打开控制台，也可以使用 `remote-mng ui`。控制台默认打开**共享终端**。从侧栏进入**设备**、**常用任务**与**执行记录**，本机设置位于侧栏底部。首次使用从「添加设备」开始，传文件与适用的交互测试从设备详情开始。执行记录提供操作历史、任务归档、测试判定和待处理事项。Agent 继续使用同一份配置与记录。已保存的检查附有时间，用户可以主动刷新远端状态。
+安装完成后重新打开终端，执行 `rmg ui` 即可启动管理器并打开控制台，也可以使用 `remote-mng ui`。控制台默认打开**共享终端**。桌面侧栏和手机底栏都能进入**设备**、**常用任务**、**执行记录**和**设置**。首次使用可粘贴 SSH 命令或别名并预览连接，也可手动添加设备。传文件与适用的交互测试从设备详情开始。执行记录提供操作历史、任务归档、测试判定和待处理事项。Agent 继续使用同一份配置与记录。已保存的检查附有时间，用户可以主动刷新远端状态。
 
 独立包还提供固定入口：Windows 双击安装目录的 `bin/Open remote-mng.cmd`；Linux / WSL 使用 `bin/open-console.sh`。电脑重启后也可从这里启动管理器并打开页面。网页与本地 RPC 只监听 loopback，访问链接包含本机访问凭证，不应分享到公共文档。
 

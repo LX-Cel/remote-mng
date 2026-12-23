@@ -97,7 +97,7 @@ function findElement(node,predicate){if(predicate(node))return node;for(const ch
 function findText(node,tag,text){return findElement(node,item=>item.tagName===tag&&item.textContent===text);}
 async function flush(){for(let i=0;i<6;i++)await new Promise(setImmediate);}
 const devicePane=()=>$('device-workspace-detail');
-const deviceButton=card=>findElement(card,item=>item.tagName==='button'&&item.getAttribute('aria-label')===card.dataset.deviceName);
+const deviceButton=card=>findElement(card,item=>item.tagName==='button'&&item.classList.contains('device-summary')&&textTree(item).startsWith(card.dataset.deviceName));
 const groupChoice=(field,value)=>findElement($(field),item=>item.type==='radio'&&item.value===value);
 async function openDevice(card=$('device-list').children[0]){
  await deviceButton(card).click();
@@ -1316,7 +1316,7 @@ def test_command_finder_indexes_attributed_text_and_keeps_sensitive_input_hidden
  for(const [kind,mode,extra] of [['console','step',{command:'PRIVATE_CONSOLE'}],['agent','direct',{command:'PRIVATE_RAW'}],
    ['agent','write',{data:'PRIVATE_DATA'}],['agent','shell',{command:{text:'PRIVATE_OBJECT'}}],
    ['agent','shell',{command:'PRIVATE_SECRET',command_hidden:true}]])events.push(input(kind,mode,extra));
- await $('refresh-sessions').click();await flush();
+ await dashboard.refreshSessions();await flush();
  assert(textTree(list).includes('敏感命令已隐藏'));assert(!textTree(list).includes('PRIVATE'));assert(!textTree(history).includes('PRIVATE'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -1335,7 +1335,7 @@ def test_switch_clears_command_finder_before_next_read_and_rejects_old_events():
  load();await flush();await document.emit('rmg:select-session',{id:'a'});
  assert(textTree($('session-command-history')).includes('only-a'));
  await $('session-find-button').click();
- const old=$('refresh-sessions').click();await flush();
+ const old=dashboard.refreshSessions();await flush();
  const change=document.emit('rmg:select-session',{id:'b'});await flush();
  assert($('session-command-records').hidden);assert.equal($('session-command-history').children.length,0);
  assert.equal($('session-live-activity').children.length,0);
@@ -1374,7 +1374,7 @@ def test_session_command_receipts_update_in_place_and_locate_the_original_termin
  const choice=$('session-command-history').children[0].children[0];
  assert.equal(choice.children[0].textContent,command);assert.equal(choice.children[1].textContent,'执行中');
  events.push({sequence:2,kind:'command_update',command_receipt:{id:'op',state:'failed',exit_code:7}});
- await $('refresh-sessions').click();await flush();
+ await dashboard.refreshSessions();await flush();
  assert.equal($('session-command-history').children[0].children[0],choice);
  assert.equal(choice.children[1].textContent,'失败 · 退出码 7');
  await $('session-find-button').click();await choice.click();
@@ -1439,7 +1439,7 @@ def test_session_open_and_input_receipts_never_resend_new_requests():
  await $('session-open-retry').click();await flush();assert.equal($('session-open-retry').hidden,true);
  $('session-input').value='sensitive test input';$('session-sensitive').checked=true;
  await $('session-input-form').fire('submit');await flush();
- owned=false;await $('refresh-sessions').click();await flush();assert.equal($('session-send').disabled,true);
+ owned=false;await dashboard.refreshSessions();await flush();assert.equal($('session-send').disabled,true);
  await $('session-retry').click();await flush();assert.equal($('session-retry').hidden,false);
  await $('session-retry').click();await flush();assert.equal($('session-retry').hidden,true);
  assert.equal(seenInput,2);assert.equal(seenOpen,2);
@@ -1623,9 +1623,9 @@ def test_terminal_confirmation_cannot_follow_a_changed_session_or_controller():
   if(path.endsWith('/release')||path.endsWith('/claim')||path.endsWith('/close'))return {};
  };
  load();await flush();await document.emit('rmg:select-session',{id:'first'});
- const claim=$('session-claim').click();await flush();controller='other-page';await $('refresh-sessions').click();accept(true);await claim;
+ const claim=$('session-claim').click();await flush();controller='other-page';await dashboard.refreshSessions();accept(true);await claim;
  assert.equal(calls.filter(call=>call.path.endsWith('/claim')).length,0);
- controller='self';await $('refresh-sessions').click();
+ controller='self';await dashboard.refreshSessions();
  const close=$('session-close').click();await flush();await document.emit('rmg:select-session',{id:'second'});accept(true);await close;
  assert.equal(calls.filter(call=>call.path.endsWith('/close')).length,0);
  const confirmed=$('session-close').click();await flush();accept(true);await confirmed;
@@ -1817,12 +1817,12 @@ customApi=path=>{if(path.startsWith('sessions?'))return {active:[records[0]],his
  const list=textTree($('session-list'));assert(list.includes('已连接'));assert(list.includes('控制 · 调试'));assert(!list.includes('创建 · 构建验证'));assert(!list.includes('终端环境未识别'));
  assert.equal($('session-count').textContent,'1 个当前连接');
  records[0].controller=null;records[0].control_state='developer_hold';
- await $('refresh-sessions').click();await flush();assert(textTree($('session-list')).includes('创建 · 构建验证'));
+ await dashboard.refreshSessions();await flush();assert(textTree($('session-list')).includes('创建 · 构建验证'));
  await document.emit('rmg:select-session',{id:'s1'});assert.equal($('session-owner').textContent,'等待人工归还');
  $('session-state').value='disconnected';await $('session-state').fire('change');await flush();
  assert(textTree($('session-list')).includes('因版本更新关闭'));assert.equal($('session-count').textContent,'101 条历史');
  await document.emit('rmg:select-session',{id:'s2'});assert($('session-disconnect').textContent.includes('update-1'));
- delete records[1].disconnect;await $('refresh-sessions').click();await flush();
+ delete records[1].disconnect;await dashboard.refreshSessions();await flush();
  assert(textTree($('session-list')).includes('创建 · 来源未知'));assert($('session-disconnect').textContent.includes('断开原因未记录'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -1859,7 +1859,7 @@ const page=id=>({active:id?[{id,target:id,state:'open'}]:[],history:[],matched_a
  assert.equal($('session-count').textContent,'正在读取…');
  const expire=[...deadlines].find(([,ms])=>ms===5000)[0];
  expire();assert.equal($('session-count').textContent,'状态待确认');assert.equal($('session-list-checked').textContent,'');
- const next=$('refresh-sessions').click();await flush();pending[1](page('real-agent'));await next;
+ const next=dashboard.refreshSessions();await flush();pending[1](page('real-agent'));await next;
  pending[0](page(null));await flush();
  assert.match(textTree($('session-list')),/real-agent/);assert.equal($('session-count').textContent,'1 个当前连接');
  assert.match($('session-list-checked').textContent,/上次确认/);assert.equal($('session-list-error').hidden,true);

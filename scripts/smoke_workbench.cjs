@@ -51,7 +51,7 @@ async function main() {
       await page.locator('[data-view="operations"]').click();
       await panel.locator("[data-wf-use]").first().click();
     }
-    await button("核对并运行").click();
+    await button("核对运行").click();
     await button("确认并运行").waitFor();
     assert.deepEqual(await deliveries(), Array(n).fill(pair).flat());
     stage = "执行" + n;

@@ -349,7 +349,7 @@ def main(argv=None, *, bundle=None):
             if any(row.get("state") == "configured" for row in result.get("agent_connections", [])):
                 print("在 Agent 中新开对话，验证能否加载 remote-mng Skill。")
             print("项目 Skill 单独提供。项目尚未包含时，可在项目根目录运行 rmg skill install --project .")
-            print("升级会维护已有的受管 Skill。个人接入可在设置的「接入 Agent」中管理。")
+            print("升级会维护已有的受管 Skill。个人接入可在「设置 → Skill 与 MCP」中管理。")
     except KeyboardInterrupt:
         result = {"state": "interrupted", "error": {"code": "interrupted", "message":
             "Installation was interrupted. Ask your Agent to inspect remote-mng update status before retrying."}}

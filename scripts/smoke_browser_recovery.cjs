@@ -1,5 +1,7 @@
 "use strict";
 
+const chooseActivityKind = require("./browser/activity-kind.cjs");
+
 const observeFailure = require("./browser/failure-evidence.cjs");
 let writeFailure;
 
@@ -189,8 +191,6 @@ async function testDirectInputRecoveryOnNarrowScreen(page, [original, other]) {
 
 async function navigate(page, view) {
   const tab = page.locator('[data-view="' + (view === "testing" ? "tasks" : view) + '"]');
-  const navigation = page.locator("#navigation-toggle");
-  if (await navigation.isVisible() && await navigation.getAttribute("aria-expanded") === "false") await navigation.click();
   await tab.click();
   if (view === "tasks") await page.locator('[data-workspace-switch="tasks"] [data-pane="archive"]').click();
   if (view === "testing") await page.locator('[data-workspace-switch="tasks"] [data-open-testing="run"]').click();
@@ -199,9 +199,9 @@ async function navigate(page, view) {
 
 async function testSettingsConflict(page) {
   await navigate(page, "settings");
-  const defaults = page.locator("#settings-defaults");
-  const toggleDefaults = defaults.locator(".detail-view-trigger");
+  const toggleDefaults = page.locator("[data-setting=execution]");
   assert.ok(!await page.locator("#settings-log-limit").isVisible());
+  await toggleDefaults.click();
   const cleanup = page.locator("#local-log-cleanup");
   assert.ok(!await page.locator("#local-log-days").isVisible());
   await cleanup.locator(".detail-view-trigger").click();
@@ -209,7 +209,6 @@ async function testSettingsConflict(page) {
   await page.locator("#local-log-result", {hasText: "没有符合条件的日志"}).waitFor();
   await cleanup.locator(".detail-view-back").click();
   await page.locator("#local-log-days").waitFor({state: "hidden"});
-  await toggleDefaults.click();
   const agentPatch = timeout => page.evaluate(async value => {
     const admin = await window.rmgDashboard.api("admin");
     await window.rmgDashboard.api("admin/settings.patch", "POST", {
@@ -217,7 +216,7 @@ async function testSettingsConflict(page) {
     });
   }, timeout);
   await page.locator("#settings-log-limit").fill("12");
-  await defaults.locator(".detail-view-back").click();
+  await page.locator("[data-setting=configuration]").click();
   await page.locator("#settings-draft-state", {hasText: "有未保存的修改"}).waitFor();
   await toggleDefaults.click();
   assert.equal(await page.locator("#settings-log-limit").inputValue(), "12");
@@ -253,7 +252,7 @@ async function testSettingsConflict(page) {
   await agentPatch(48);
   await page.locator("#settings-revert").click();
   await page.locator("#settings-error").filter({hasText: "已在别处更新"}).waitFor();
-  await defaults.locator(".detail-view-back").click();
+  await page.locator("[data-setting=configuration]").click();
   assert.equal((await current()).default_timeout, 48);
 }
 
@@ -304,7 +303,7 @@ async function testActivityNavigation(page) {
     const search = page.locator("#activity-query:focus");
     await search.waitFor();
     await search.fill("history-run");
-    await page.locator('#activity-kinds [data-activity-filter-kind="test"]').click();
+    await chooseActivityKind(page, "test");
     // A repeated search leaves the previous rows in place, inert until the
     // matching response arrives. Scroll only the active result, as a user can.
     const row = page.locator("#activity-list:not([inert]) [data-activity-kind=test]").nth(9);
@@ -361,7 +360,7 @@ async function testHistoryAndFocus(page) {
     await page.locator("#activity-more-filters").click();
     await page.locator("#activity-target").selectOption("");
     await page.locator('#activity-more-filters[aria-expanded="true"]').click();
-    await page.locator('#activity-kinds [data-activity-filter-kind="transfer"]').click();
+    await chooseActivityKind(page, "transfer");
     await page.locator("#activity-next:enabled").waitFor();
     const record = page.locator('#activity-list [data-activity-id="history-file-000"]');
     assert.equal(await record.count(), 0);
@@ -371,7 +370,7 @@ async function testHistoryAndFocus(page) {
     const details = page.getByRole("dialog", {name: "记录编号", exact: true});
     for (let i = 0; i < 3; i++) {
       const previous = await record.locator("strong").textContent();
-      await page.locator("#activity-refresh").evaluate(button => button.click());
+      await page.locator("#refresh-workspace").evaluate(button => button.click());
       await page.waitForFunction(old => {
         const title = document.querySelector('[data-activity-id="history-file-000"] strong');
         return title && title.textContent !== old;
@@ -427,21 +426,20 @@ async function testHistoryAndFocus(page) {
 
 async function testDocumentAnchor(page) {
   await navigate(page, "settings");
-  const defaults = page.locator("#settings-defaults");
-  if (!await defaults.locator("dialog[open]").count()) await defaults.locator(".detail-view-trigger").click();
+  await page.locator("[data-setting=execution]").click();
   const timeout = page.locator("#settings-timeout");
   const original = await timeout.inputValue();
   const draft = original === "29" ? "30" : "29";
   await timeout.fill(draft);
-  await defaults.locator(".detail-view-back").click();
+  await page.locator("[data-setting=configuration]").click();
   await page.locator("#logout").click();
   await page.locator("#action-dialog[open]").getByRole("button", {name: "继续编辑"}).click();
   assert.equal(await timeout.inputValue(), draft);
   assert.ok(await page.evaluate(() => window.rmgDashboard.hasToken()));
-  await defaults.locator(".detail-view-trigger").click();
+  await page.locator("[data-setting=execution]").click();
   await page.locator("#settings-revert").click();
   assert.equal(await timeout.inputValue(), original);
-  await defaults.locator(".detail-view-back").click();
+  await page.locator("[data-setting=configuration]").click();
   await page.locator(".skip-link").focus();
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => location.hash === "#main-content");

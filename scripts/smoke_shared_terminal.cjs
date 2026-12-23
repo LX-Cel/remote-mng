@@ -490,7 +490,7 @@ async function main() {
     console.log("Verified late shell completion, cancel/requeue, takeover without Ctrl+C and transfer to another conversation.");
 
     const telnet = await rmg("session", "open", "shared-telnet", "--request-id", "shared-telnet-open");
-    await page.locator("#refresh-sessions").click();
+    await page.locator("#refresh-workspace").click();
     assert.equal(await selectedRow.getAttribute("aria-pressed"), "true");
     const chooser = await context.newPage();
     await chooser.goto(url.href);

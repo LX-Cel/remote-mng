@@ -282,7 +282,7 @@
         }
       }
     }
-    $("import-devices").addEventListener("click", event => {
+    for (const id of ["import-devices", "import-first-device"]) $(id)?.addEventListener("click", event => {
       if (!active() || importing) return;
       importing = {trigger: event.currentTarget, renames: new Map(), conflicts: new Set(), inputs: []};
       $("device-import-filename").textContent = "";

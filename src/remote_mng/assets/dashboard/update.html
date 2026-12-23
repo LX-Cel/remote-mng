@@ -2,20 +2,59 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>remote-mng · 更新进度</title>
   <link rel="stylesheet" href="/update/style.css">
   <script src="/update/motion.js" defer></script>
   <script src="/update/update.js" defer></script>
 </head>
 <body>
-  <div class="shell update-monitor">
-    <header class="topbar"><div class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 6 6-6 6m9 0h7"/></svg></span><div><h1>remote-mng</h1><p>独立更新进度</p></div></div><div class="connection"><span id="monitor-dot" class="dot"></span><span id="monitor-connection">正在连接更新进程</span></div></header>
-    <div id="monitor-notice" role="status" class="notice" hidden></div>
+  <div class="update-monitor">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m4 6 6 6-6 6m9 0h7"/>
+          </svg>
+        </span>
+        <div><h1>remote-mng</h1><p>软件更新</p></div>
+      </div>
+      <div class="connection">
+        <span id="monitor-dot" class="dot"></span>
+        <span id="monitor-connection">正在连接更新进程</span>
+      </div>
+    </header>
     <main>
-      <section class="intro"><div><h2 id="monitor-title">正在读取更新记录…</h2></div><button id="monitor-refresh" class="quiet">刷新状态</button></section>
-      <section class="panel"><div class="panel-heading"><div><h2>更新记录</h2><p id="monitor-summary">关页后更新仍会继续，可凭更新 ID 查询。</p></div></div><div class="update-content"><dl id="monitor-facts" class="facts"></dl><ol id="monitor-events" class="timeline"></ol></div></section>
-      <section id="monitor-result-panel" class="panel" hidden><div class="panel-heading"><div><h2 id="monitor-result-title">更新结果</h2></div></div><div class="update-content"><p id="monitor-result" class="monitor-result"></p><p id="monitor-advice" class="advice" hidden></p><p id="monitor-agent" class="small" hidden>请在 Agent 客户端新开会话加载新版接入指引。已有任务可按原 ID 查询。</p><div id="monitor-recovery" hidden><p class="small">可在控制台恢复此更新，或将恢复请求交给 Agent。</p><p><code id="monitor-recovery-command"></code></p><button id="monitor-copy-recovery" class="quiet">复制恢复请求给 Agent</button></div><a id="monitor-console" hidden>打开本地控制台</a></div></section>
+      <section class="intro" aria-labelledby="monitor-title">
+        <div>
+          <h2 id="monitor-title" aria-live="polite" aria-atomic="true">正在读取更新记录…</h2>
+          <p id="monitor-summary">关闭此页不会中断更新，可凭更新 ID 查询进度。</p>
+        </div>
+        <button id="monitor-refresh" class="quiet">刷新状态</button>
+      </section>
+      <div id="monitor-notice" role="status" class="notice" hidden></div>
+      <section id="monitor-result-panel" class="panel" aria-labelledby="monitor-result-title" hidden>
+        <h2 id="monitor-result-title" class="sr-only">更新结果</h2>
+        <p id="monitor-result" class="monitor-result"></p>
+        <p id="monitor-advice" class="advice" hidden></p>
+        <p id="monitor-agent" class="small" hidden>新开 Agent 会话即可加载更新后的 Skill。已有任务请沿用原 ID 查询。</p>
+        <div id="monitor-recovery" hidden>
+          <p>可在控制台恢复此更新，或将恢复请求交给 Agent。</p>
+          <p><code id="monitor-recovery-command"></code></p>
+          <button id="monitor-copy-recovery" class="quiet" aria-live="polite">复制恢复请求给 Agent</button>
+        </div>
+        <a id="monitor-console" hidden>打开本地控制台</a>
+      </section>
+      <section id="monitor-history" class="panel" aria-labelledby="monitor-history-title" hidden>
+        <div class="panel-heading">
+          <h2 id="monitor-history-title">更新记录</h2>
+          <button id="monitor-copy-id" class="quiet" aria-live="polite" hidden>复制更新 ID</button>
+        </div>
+        <div class="update-content">
+          <dl id="monitor-facts" class="facts"></dl>
+          <ol id="monitor-events" class="timeline"></ol>
+        </div>
+      </section>
     </main>
     <footer><span id="monitor-observed">尚未读取</span></footer>
   </div>

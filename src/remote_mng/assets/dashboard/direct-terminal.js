@@ -17,6 +17,10 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   let terminal, fit, observer, sessionId, authority, sending, sendTimer;
   let fitFrame, resizeTimer, nextSize, acknowledgedSize, viewerResizeTimer;
   let densityQuery, fixedFont, outerView;
+  const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+  function syncCursor() {
+    if (terminal) terminal.options.cursorBlink = !reducedMotion.matches;
+  }
   const replayLimit = 512 * 1024, pageLimit = 2048;
   const geometryGuard = globalThis.RmgTerminalText?.createGeometryGuard?.();
   let replayPages = [], replayChars = 0, nativeOnly = false, viewerFitted = false;
@@ -142,6 +146,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     field("session-draft-mode").disabled = Boolean(pending(ctx.id));
     field("session-draft-mode").textContent = ctx.owns ? "命令草稿" : "文本记录";
     field("session-direct-mode").setAttribute("aria-pressed", String(mode === "direct"));
+    window.rmgMotion?.segment?.(field("session-direct-mode").parentElement);
     field("session-direct-mode").disabled = Boolean(pending(ctx.id));
     field("session-input-form").hidden = mode !== "draft" || !(ctx.owns || ctx.draftPending);
     field("session-output").hidden = mode !== "draft";
@@ -443,10 +448,11 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     const ctx = context();
     terminal = new window.Terminal({fontFamily: "Consolas, 'DejaVu Sans Mono', monospace", fontSize: terminalFontSize,
       cols: ctx.cols, rows: ctx.rows, reflowCursorLine: true,
-      scrollback: 4000, cursorBlink: true, screenReaderMode: Boolean(field("session-screen-reader").checked), disableStdin: true, logLevel: "off",
+      scrollback: 4000, cursorBlink: !reducedMotion?.matches, screenReaderMode: Boolean(field("session-screen-reader").checked), disableStdin: true, logLevel: "off",
       linkHandler: {activate() {}, allowNonHttpProtocols: false}, theme: rmgTerminalTheme});
     fit = new window.FitAddon.FitAddon(); terminal.loadAddon(fit);
     terminal.open(field("session-terminal-grid"));
+    reducedMotion?.addEventListener?.("change", syncCursor);
     installWideCursor(terminal);
     terminal.textarea.setAttribute("aria-label", "交互终端，Shift+Esc 移出焦点");
     const instance = terminal, textarea = instance.textarea;
@@ -624,7 +630,10 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (viewChoices.size > 100) viewChoices.delete(viewChoices.keys().next().value);
     try { sessionStorage.setItem(viewsKey, JSON.stringify([...viewChoices])); } catch { /* In-memory choice remains. */ }
     stateChanged();
-    if (value === "draft") field(context().owns ? "session-input" : "session-output").focus();
+    const body = field("session-options-body");
+    body.scrollTop = 0;
+    window.rmgMotion?.reveal?.(body, "surface");
+    if (value === "draft") field(context().owns ? "session-input" : "session-output").focus({preventScroll:true});
   }
   field("session-direct-mode").addEventListener("click", () => changeMode("direct"));
   field("session-draft-mode").addEventListener("click", () => changeMode("draft"));
@@ -703,6 +712,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     observer?.disconnect(); clearTimeout(viewerResizeTimer);
     densityQuery?.removeEventListener("change", watchDensity);
     densityQuery = fixedFont = outerView = null;
+    reducedMotion?.removeEventListener?.("change", syncCursor);
     clearCommandMarkers();
     geometryGuard?.reset();
     replayPages = []; replayChars = 0; nativeOnly = viewerFitted = false;
@@ -837,6 +847,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   return {render, reset, scheduleFit, discardUnsent, pending, focus, locateCommand, mode: () => mode,
     getSelection: () => terminal?.getSelection() || "",
     showDraft() { temporaryMode = "draft"; render(); },
+    showActivity() { temporaryMode = "direct"; render(); },
     takeControl(shouldFocus = true) { if (shouldFocus) focus(); scheduleFit(); },
     write(data, gap, anchors = []) {
       if (!terminal && context().visible && sessionId) mount();

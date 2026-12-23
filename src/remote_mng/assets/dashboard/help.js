@@ -26,7 +26,7 @@
     const box = bubble.getBoundingClientRect();
     const above = anchor.top - box.height - 3;
     const fitsBelow = anchor.bottom + box.height + 6 <= height;
-    const top = (button.closest(".detail-view-dialog") && above >= 6) || !fitsBelow ? above : anchor.bottom + 3;
+    const top = (button.closest(".detail-view-dialog, .setting-field, fieldset") && above >= 6) || !fitsBelow ? above : anchor.bottom + 3;
     bubble.style.left = Math.max(6, Math.min(anchor.left, width - box.width - 6)) + "px";
     bubble.style.top = Math.max(4, top) + "px";
   }
@@ -193,16 +193,19 @@
   }
 
   window.rmgDetailViews = {
-    disclosure(trigger, panel) {
+    disclosure(trigger, panel, {expanded = false, onToggle} = {}) {
+      if (!panel.id) panel.id = "disclosure-" + ++sequence;
+      trigger.setAttribute("aria-controls", panel.id);
       function setExpanded(expanded) {
         const changed = panel.hidden === expanded;
         panel.hidden = !expanded;
         trigger.setAttribute("aria-expanded", String(expanded));
         if (changed && expanded) window.rmgMotion?.reveal(panel);
         if (changed && !expanded && trigger === document.activeElement) window.rmgMotion?.reveal(trigger, "status");
+        if (changed) onToggle?.(expanded);
       }
       function escape(event) {
-        if (event.key !== "Escape" || panel.hidden || event.defaultPrevented || event.isComposing) return;
+        if (event.key !== "Escape" || panel.hidden || trigger.closest?.("[hidden]") || event.defaultPrevented || event.isComposing) return;
         event.preventDefault();
         event.stopPropagation();
         setExpanded(false);
@@ -210,7 +213,8 @@
       }
       trigger.addEventListener("click", () => setExpanded(panel.hidden));
       for (const target of [trigger, panel]) target.addEventListener("keydown", escape);
-      setExpanded(false);
+      panel.hidden = !expanded;
+      trigger.setAttribute("aria-expanded", String(expanded));
       return setExpanded;
     },
     create(label, ...children) {

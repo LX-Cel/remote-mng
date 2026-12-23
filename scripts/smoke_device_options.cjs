@@ -22,7 +22,7 @@ async function deviceDetails(name) {
   if (!await heading.isVisible()) {
     const back = page.locator("#device-workspace-back");
     if (await back.isVisible()) await back.click();
-    await card(name).getByRole("button", {name, exact: true}).click();
+    await card(name).getByRole("button", {name}).click();
   }
   await heading.waitFor({state: "visible"});
   return pane;

@@ -174,7 +174,7 @@ def test_idle_takeover_requires_the_painted_cursor_and_cannot_overwrite_a_newer_
  assert.equal(original.idleClaimable,true);
  assert.equal(original.cursor,8);assert.equal(original.generation,3);
  record.cursor=9;record.control_changed_at=34;
- const update=$('refresh-sessions').click();await flush();
+ const update=dashboard.refreshSessions();await flush();
  assert.equal(terminal.context().idleClaimable,false);
  assert.equal(terminal.claimed(33,original),false);
  paint();await update;
@@ -315,7 +315,7 @@ def test_changing_lease_during_handback_dialog_invalidates_confirmation():
 (async()=>{
  let accept;dashboard.confirm=()=>new Promise(resolve=>{accept=resolve;});
  await select();const attempt=$('session-release').click();await flush();
- record.control_changed_at=106;await $('refresh-sessions').click();
+ record.control_changed_at=106;await dashboard.refreshSessions();
  accept(true);await attempt;await flush();
  assert.equal(releases.length,1);assert(!$('session-release').hidden);
 })()

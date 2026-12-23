@@ -89,29 +89,21 @@
     grid.append(selector, modeField);
     const summary = el("div", null, "ac-current");
     const selection = el("strong");
-    const edit = button("更改", () => {
-      grid.hidden = !grid.hidden;
-      edit.setAttribute("aria-expanded", String(!grid.hidden));
-      if (!grid.hidden) {
-        window.rmgMotion?.reveal(grid);
-        picker.focus();
-      }
-    }, "quiet ac-link ac-toggle");
+    const edit = button("更改", null, "quiet ac-link ac-toggle");
+    window.rmgDetailViews.disclosure(edit, grid, {onToggle: open => {
+      if (open) picker.focus();
+    }});
     edit.dataset.agentChange = "";
     edit.setAttribute("aria-label", "更改 Agent 或调用方式");
     summary.append(selection, edit);
     grid.hidden = summary.hidden = true;
     const recent = select([["","仅使用上面的需求"]]);
     const source = field("参考记录（可选）", recent);
-    const include = button("引用操作记录", () => {
-      source.hidden = !source.hidden;
-      include.setAttribute("aria-expanded", String(!source.hidden));
-      if (source.hidden) recent.value = "";
-      else {
-        window.rmgMotion?.reveal(source);
-        recent.focus();
-      }
-    }, "quiet ac-link ac-toggle");
+    const include = button("引用操作记录", null, "quiet ac-link ac-toggle");
+    window.rmgDetailViews.disclosure(include, source, {onToggle: open => {
+      if (open) recent.focus();
+      else recent.value = "";
+    }});
     source.hidden = include.hidden = true;
     if (spec.intent === "create" && spec.refs?.ids?.length) {
       recent.add(new Option("沿用上次选择的 " + spec.refs.ids.length + " 条记录", "previous"));
@@ -739,7 +731,7 @@
       else if (launch) say(explain, "看到程序就绪后，点击「已正常启动」结束测试。此次不发送需求。");
       else if (tty && !sent) say(explain, "先完成程序的启动提示，看到输入框后再发送需求。");
       else if (tty && !run.delivered) say(explain, "正在核对发送状态，请勿重复发送。");
-      else say(explain, "收起后可在「设置 → 查看 Agent 任务」继续查看。");
+      else say(explain, "收起后可在「设置 → 本机 Agent → 查看 Agent 任务」继续查看。");
       timer = setTimeout(read, tty ? 200 : 650);
     }
     async function read() {
@@ -765,7 +757,7 @@
       }
     }
     dialog.addEventListener("close", () => {
-      if (!complete && dashboard.hasToken()) dashboard.notice("Agent 任务已收起。可从「设置 → 查看 Agent 任务」继续查看。");
+      if (!complete && dashboard.hasToken()) dashboard.notice("Agent 任务已收起。可从「设置 → 本机 Agent → 查看 Agent 任务」继续查看。");
     }, {once:true});
     render(initial);
   }

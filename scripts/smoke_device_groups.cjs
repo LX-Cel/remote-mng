@@ -22,7 +22,8 @@ async function checkDeviceRows(list, longAlias, ipv6, width) {
         right: rect.right,
         stateFits: stateRect.right <= rect.right && stateRect.left >= rect.left &&
           state.scrollWidth <= state.clientWidth + 1 && Boolean(state.textContent.trim()),
-        twoLines: nameRect.bottom <= stateRect.top && nameRect.left === row.querySelector(".device-endpoint").getBoundingClientRect().left,
+        twoLines: Math.max(nameRect.bottom, stateRect.bottom) <= address.getBoundingClientRect().top &&
+          nameRect.right <= stateRect.left && nameRect.left === row.querySelector(".device-endpoint").getBoundingClientRect().left,
         nameWidth: name.clientWidth,
         addressWidth: address.clientWidth,
         clippedName: name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === "ellipsis",
@@ -34,7 +35,7 @@ async function checkDeviceRows(list, longAlias, ipv6, width) {
   assert.equal(new Set(measurements.map(row => row.rowHeight)).size, 1, "Rows have equal height at " + width + " pixels");
   const issues = measurements.filter(row => !row.twoLines || !row.stateFits || row.right > width ||
     row.nameWidth <= 0 || row.addressWidth <= 0);
-  assert.deepEqual(issues, [], "Names occupy the first line above addresses and complete state text at " + width + " pixels");
+  assert.deepEqual(issues, [], "Names and full state labels share the first line above addresses at " + width + " pixels");
   const longRow = measurements.find(row => row.alias === longAlias);
   assert.ok(longRow?.clippedName);
   assert.ok(longRow.clippedAddress);
@@ -146,7 +147,8 @@ async function main() {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await checkDeviceRows(list, longAlias, ipv6, 320);
     await search.fill(longAlias.slice(-6));
-    const longButton = longNode.getByRole("button", {name: longAlias, exact: true});
+    const longButton = longNode.getByRole("button", {name: longAlias});
+    assert.ok((await longButton.ariaSnapshot()).includes("[" + ipv6 + "]:65535"));
     await longButton.focus();
     await page.keyboard.press("Enter");
     const detail = page.locator("#device-workspace-detail");
@@ -158,7 +160,7 @@ async function main() {
     assert.ok(await longButton.evaluate(element => document.activeElement === element));
     await search.clear();
 
-    await bmc.getByRole("button", {name: "sample-bmc", exact: true}).tap();
+    await bmc.getByRole("button", {name: /^sample-bmc.*(?:SSH|Telnet)/i}).tap();
     const move = detail.getByRole("button", {name: "移动到分组", exact: true});
     await move.tap();
     assert.equal(await dialog.locator("select, details, [role=combobox], [role=menu]").count(), 0);

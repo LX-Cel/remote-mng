@@ -60,6 +60,9 @@ async function main() {
     }
     async function create(label) {
       stage = label + " · 打开表单";
+      if (page.viewportSize().width <= 700 && await button("全部任务").isVisible()) {
+        await button("全部任务").click();
+      }
       await button("添加任务").click();
       await panel.locator(".wf-stage .task-template:focus").waitFor();
       assert.equal(await panel.locator(".task-template:visible").count(),6);
@@ -187,7 +190,7 @@ async function main() {
     await panel.locator("form.wf-checklist").waitFor();
     assert.equal(writes.length, 2);
     await button("保存工作流").click();
-    await button("核对并运行").click();
+    await button("核对运行").click();
     await button("确认并运行").waitFor();
     const separate = writes.at(-1);
     assert.equal(separate.steps[1].cwd, "/srv/installed");
@@ -284,7 +287,7 @@ async function main() {
     await parameter("mode").selectOption({label:"async"});
     await applyParameters.click();
     await dialog.waitFor({state:"hidden"});
-    await button("核对并运行").click();
+    await button("核对运行").click();
     await button("确认并运行").waitFor();
     assert.deepEqual(reviewed.test_parameters, {test:{duration:0.08}});
     assert((await preview.innerText()).includes("0.08 async pass"));

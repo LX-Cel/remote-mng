@@ -93,6 +93,41 @@
     };
   }
 
+  // Keep one highlight on the selected button. The labels, click areas and
+  // focus rings never move. An interrupted change starts at the painted rect.
+  const selections = new WeakMap();
+  function segment(group) {
+    const item = group?.querySelector?.(':scope > button:is([aria-pressed="true"],[aria-current="page"])');
+    let marker = selections.get(group);
+    if (!item) {
+      if (marker) {
+        cancel(marker);
+        marker.remove();
+      }
+      return;
+    }
+    if (marker?.parentElement === item) return;
+    if (!marker) {
+      marker = document.createElement("span");
+      marker.className = "segment-selection";
+      marker.setAttribute("aria-hidden", "true");
+      selections.set(group, marker);
+    }
+    const start = marker.isConnected && available() && marker.getBoundingClientRect();
+    cancel(marker);
+    item.prepend(marker);
+    if (!start?.width) return;
+    const end = marker.getBoundingClientRect();
+    if (!end.width) return;
+    if (Math.abs(start.y - end.y) > 2) return reveal(marker, "status");
+    const dx = start.x - end.x + (start.width - end.width) / 2;
+    if (Math.abs(dx) < .5) return;
+    play(marker, [
+      {transform: "translateX(" + dx + "px) scaleX(" + start.width / end.width + ")"},
+      {transform: "none"},
+    ], "feedback");
+  }
+
   function finish() {
     for (const animation of running.values()) animation.cancel();
     running.clear();
@@ -100,7 +135,7 @@
   preference?.addEventListener?.("change", finish);
   document.addEventListener("visibilitychange", finish);
   window.addEventListener("resize", finish, {passive: true});
-  window.rmgMotion = {reveal, text, capture};
+  window.rmgMotion = {reveal, text, capture, segment};
 
   const sidebar = document.getElementById("workspace-navigation");
   if (!sidebar?.querySelector) return; // The independent update monitor uses only feedback.

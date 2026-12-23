@@ -43,7 +43,7 @@ async function main() {
   }
   async function launch(id) {
     await openFlow(id);
-    await button("核对并运行").click();
+    await button("核对运行").click();
     await sameWorkArea(id);
     await button("确认并运行").click();
     await sameWorkArea(id);
@@ -180,7 +180,7 @@ async function main() {
   await sameWorkArea(deploy.id);
   await panel.getByRole("textbox", {name:"命令", exact:true}).fill("unpack-fixed");
   await button("保存工作流").click();
-  await button("核对并运行").waitFor();
+  await button("核对运行").waitFor();
   await tab("运行记录").click();
   await button("查看").click();
   await panel.locator("[data-wf-restart]").waitFor();
@@ -242,7 +242,7 @@ async function main() {
   ], [step("send","transfer","lab",[],{workspace:"p",source:"from-build.tgz",destination:"/drop/ctp.tgz"})],
     {p:project,lab:"receiver"},1);
   await openFlow(legacy.id);
-  await button("核对并运行").click();
+  await button("核对运行").click();
   await button("确认并运行").click();
   await conflict.waitFor();
   const previous=(await latest(legacy.id)).steps[0].conflict;
@@ -330,7 +330,7 @@ async function main() {
     step("here", "local", "p", [], {action:"echo here", cwd:"misspelled-dir"}),
   ], {p:project});
   await openFlow(typo.id);
-  await button("核对并运行").click();
+  await button("核对运行").click();
   await button("调整本次配置").click();
   const pathDialog = page.getByRole("dialog");
   const badCwd = pathDialog.getByRole("textbox", {name:"工作目录", exact:true});
@@ -340,7 +340,7 @@ async function main() {
   assert.equal((await call("runs",{id:typo.id})).total,0);
   await badCwd.fill(".");
   await pathDialog.getByRole("button", {name:"使用此路径"}).click();
-  await button("核对并运行").click();
+  await button("核对运行").click();
   await button("确认并运行").waitFor();
   assert.equal((await call("get",{id:typo.id})).definition.steps[0].cwd,"misspelled-dir");
   assert.equal((await call("runs",{id:typo.id})).total,0);
@@ -496,7 +496,7 @@ async function main() {
   assert.deepEqual(definition.steps.map(s => [s.kind,s.action]), [["remote","load-ctp"]]);
   await button("选择目标设备").click();
   await page.getByRole("dialog").getByRole("button",{name:/receiver/}).click();
-  await button("核对并运行").click();
+  await button("核对运行").click();
   await button("确认并运行").waitFor();
   assert.deepEqual(await counts(), beforeSingle, "Creating, binding and previewing a command must not dispatch it");
   await button("确认并运行").click();

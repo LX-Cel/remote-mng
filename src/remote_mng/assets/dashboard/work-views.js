@@ -84,11 +84,13 @@
       item.disabled = control.disabled || choice.disabled;
       item.setAttribute("aria-pressed", String(control.value === choice.value));
     }
+    if (group.hasAttribute("data-segments")) window.rmgMotion?.segment?.(group);
   }
 
   for (const control of document.querySelectorAll("select[data-work-choices]")) {
     const group = document.createElement("div");
     group.className = "work-choices";
+    if (["task-state", "test-run-state", "log-stream"].includes(control.id)) group.dataset.segments = "";
     group.dataset.workFor = control.id;
     group.setAttribute("role", "group");
     group.setAttribute("aria-label", control.dataset.workChoices);
@@ -109,7 +111,9 @@
     if (workspace) showScreen(id, "list");
     const key = workspace && openers.get(workspace);
     const opener = key && [...workspace.querySelectorAll("[data-work-focus-key]")].find(item => item.dataset.workFocusKey === key);
-    const destination = opener || document.getElementById(returnButton.dataset.workFocus);
+    const preferred = opener || document.getElementById(returnButton.dataset.workFocus);
+    const destination = preferred?.getClientRects().length ? preferred :
+      workspace?.querySelector(".work-list .panel-heading button:enabled, .work-list [data-work-focus-key], #task-list-title");
     destination?.scrollIntoView({block: "nearest"});
     destination?.focus({preventScroll: true});
   });

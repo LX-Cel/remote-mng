@@ -1,4 +1,13 @@
 .wf-run-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.wf-run-status strong { font-size: 16px; }
+.wf-run-status[data-state="failed"] strong { color: var(--red); }
+.wf-run-status:is([data-state="waiting"],[data-state="unknown"]) strong { color: var(--amber); }
+.wf-run-reason { display: none; }
+/* The inspector sits below all steps at this breakpoint. Keep the reason
+   for a failure in view before offering a retry. */
+@media (max-width: 700px) {
+  .wf-run-reason:not(:empty) { display: block; margin: -6px 0 14px; overflow-wrap: anywhere; }
+}
 .wf-workhead .wf-detail-tools {
   padding: 10px;
   margin: 0 0 14px;
@@ -59,7 +68,7 @@
   border-radius: 8px;
   text-align: left;
 }
-.wf-checklist-toggle:where(:not(:disabled)):hover { background: var(--card); }
+@media (hover: hover) { .wf-checklist-toggle:where(:not(:disabled)):hover { background: var(--card); } }
 .wf-checklist-toggle[aria-pressed="true"], .wf-checklist-toggle[aria-pressed="true"]:where(:not(:disabled)):hover {
   background: var(--accent-soft);
   border-color: var(--accent-dim);
@@ -89,7 +98,7 @@
 .wf-checklist-extras button, .wf-checklist-extras button:where(:not(:disabled)):hover {
   min-height: 32px; padding: 4px; color: var(--blue); border: 0; background: transparent; font-weight: 500;
 }
-.wf-checklist-extras button:hover { text-decoration: underline; }
+@media (hover: hover) { .wf-checklist-extras button:hover { text-decoration: underline; } }
 .wf-project-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .wf-project-picker select { width: auto; max-width: 100%; margin: 0; }
 .wf-project-picker button { min-height: 32px; padding-block: 4px; }
@@ -128,7 +137,7 @@
 }
 .wf-choice input[type="radio"] { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--accent-solid); }
 .wf-choice span { min-width: 0; }
-.wf-choice:hover { border-color: var(--control-hover); }
+@media (hover: hover) { .wf-choice:hover { border-color: var(--control-hover); } }
 .wf-choice:has(:checked) { background: var(--accent-soft); color: var(--blue); border-color: var(--accent-dim); }
 .wf-choice:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .wf-artifact-actions > button { max-width: 100%; font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
@@ -147,6 +156,11 @@
 .wf-field [aria-invalid="true"] { border-color: var(--red, #ad2534); }
 .wf-diagnostic { margin: 16px 0; padding: 16px 20px; border: 1px solid var(--edge); border-inline-start: 3px solid var(--red); border-radius: 8px; }
 .wf-diagnostic h3, .wf-diagnostic p { margin: 0 0 8px; }
+.wf-run-inspector .wf-diagnostic:first-child {
+  margin-block: 0 12px; padding: 0; border: none;
+}
+.wf-run-inspector:has(.wf-diagnostic:first-child) { border-inline-start: 3px solid var(--red); }
+.wf-run-inspector:has(.wf-diagnostic[data-state="unknown"]:first-child) { border-inline-start-color: var(--amber); }
 .wf-diagnostic .actions { margin-top: 12px; }
 .wf-file-conflict, .wf-diagnostic[data-state="unknown"] { border-inline-start-color: var(--amber); }
 .wf-file-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 16px 0; background: var(--card); border-radius: 8px; }

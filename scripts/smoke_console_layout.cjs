@@ -53,7 +53,9 @@ async function verifyWorkspaceLayout(page) {
       await openView(page, view);
       assert.deepEqual(await frame(), initial, view + " workbench frame at " + width);
     }
-    const defaults = page.locator("#settings-defaults");
+    await page.locator("[data-setting=execution]").click();
+    await page.locator("#settings-log-limit").waitFor();
+    const defaults = page.locator("#local-log-cleanup");
     await defaults.locator(".detail-view-trigger").click();
     await defaults.locator("dialog[open]").waitFor();
     assert.deepEqual(await frame(), initial, "A settings detail leaves the background frame in place");
@@ -64,6 +66,7 @@ async function verifyWorkspaceLayout(page) {
     await defaults.locator("dialog[open]").waitFor({state: "detached"});
     await defaults.evaluate(element => { element.hidden = false; });
     assert.equal(await page.locator("details, summary").count(), 0);
+    await page.locator("[data-setting=agent-integrations]").click();
     const project=page.locator("#agent-project-skill");
     await project.locator(".detail-view-trigger").click();
     await project.locator("dialog[open]").getByText("rmg skill install --project .",{exact:true}).waitFor();
@@ -149,23 +152,27 @@ async function verifyMotionAndThemes(page) {
     await join("settings");
   }
   const settings = page.locator('[data-page="settings"]');
-  const defaults = settings.locator("#settings-defaults");
-  if (!await defaults.locator("dialog[open]").count()) await defaults.locator(".detail-view-trigger").click();
+  await settings.locator("[data-setting=execution]").click();
   assert.ok(await settings.locator("#settings-log-limit").evaluate(contrast, "color") >= 4.5);
   await settings.locator("#settings-log-limit").fill("63");
   assert.ok(await settings.locator("#settings-save").evaluate(contrast, "color") >= 4.5);
-  await defaults.locator(".detail-view-back").click();
-
-  const navigation = page.locator("#navigation-toggle");
-  await navigation.click();
-  assert.equal(await navigation.getAttribute("aria-expanded"), "true");
-  await navigation.click();
-  assert.equal(await navigation.getAttribute("aria-expanded"), "false");
-  assert.ok(await page.locator("#workspace-navigation").evaluate(element => element.inert));
-  await navigation.click();
+  await page.locator("#settings-back").click();
+  await page.locator("[data-setting=execution]:focus").waitFor();
+  await page.locator("[data-setting=execution]").click();
+  assert.equal(await settings.locator("#settings-log-limit").inputValue(), "63");
   await page.keyboard.press("Escape");
-  assert.equal(await navigation.getAttribute("aria-expanded"), "false");
-  assert.ok(await navigation.evaluate(element => element === document.activeElement));
+  await page.locator("[data-setting=execution]:focus").waitFor();
+
+  // On a phone every destination stays reachable without a menu, even after
+  // an interrupted switch or a round trip through the browser history.
+  const navigation = page.locator("#workspace-navigation");
+  assert.equal(await navigation.locator("[data-view]:visible").count(), 5);
+  for (const view of views) {
+    await navigation.locator("[data-view=" + view + "]").click();
+    await page.locator("[data-page=" + view + "]:visible").waitFor();
+    assert.equal(await navigation.locator("[aria-current=page]").getAttribute("data-view"), view);
+    assert.ok(await navigation.evaluate(el => !el.inert && el.getBoundingClientRect().bottom <= innerHeight));
+  }
 
   await page.setViewportSize({width: 1440, height: 900});
   const motionTarget = await page.evaluate(async () => {
@@ -370,13 +377,13 @@ async function main() {
     const railContrast = await devices.evaluate(contrast, "outlineColor");
     assert.ok(railContrast >= 3, "Navigation focus must be visible on the rail");
     for (const h of await page.locator(".workspace-nav button").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().height))) {
-      assert.ok(h >= 32 && h <= 40, "Desktop navigation rows should stay between 32 and 40px");
+      assert.ok(h >= 44 && h <= 48, "A wide touchscreen still needs a full-size tap target");
     }
     await page.keyboard.press("Enter");
     const article = page.locator('[data-device-name="sessions-loopback"]');
     const row = article.locator(".device-summary");
     await row.waitFor();
-    const deviceName = article.getByRole("button", {name: "sessions-loopback", exact: true});
+    const deviceName = article.getByRole("button", {name: /^sessions-loopback.*(?:SSH|Telnet)/i});
     await deviceName.focus();
     assert.ok(await deviceName.evaluate(n => n.matches(":focus-visible")));
     assert.ok(await row.evaluate(n => getComputedStyle(n).outlineStyle !== "none"));
@@ -435,7 +442,6 @@ async function main() {
     assert.equal(await deviceSearch.inputValue(), "sessions-loopback");
     assert.equal(await deviceName.getAttribute("aria-current"), "true");
     assert.ok(await deviceName.evaluate(n => n === document.activeElement));
-    await page.locator("#navigation-toggle").click();
     await page.locator('[data-view="sessions"]').click();
     const sessionBack = page.locator("#session-list-back");
     if (await sessionBack.isVisible()) await sessionBack.click();
@@ -459,6 +465,19 @@ async function main() {
     await first.click();
     await sessionBack.waitFor();
     assert.ok(!await first.isVisible());
+    for (const [width, height] of [[768, 900], [390, 844]]) {
+      await page.setViewportSize({width, height});
+      const findButton = page.locator("#session-find-button");
+      await findButton.waitFor();
+      const y = (await findButton.boundingBox()).y;
+      await findButton.tap();
+      await page.locator("#session-find-query:focus").waitFor();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1),
+        "The fitted terminal must not leave a scrollable band behind the tab bar");
+      assert.equal((await findButton.boundingBox()).y, y);
+      await page.keyboard.press("Escape");
+      await page.locator("#session-command-records").waitFor({state: "hidden"});
+    }
     await sessionBack.click();
     assert.ok(await first.evaluate(element => element === document.activeElement));
     await first.click();
@@ -469,29 +488,49 @@ async function main() {
     if (!await page.locator("#session-options").evaluate(details => details.open)) {
       await page.locator("#session-options-open").click();
     }
-    await page.locator("#session-draft-mode").click();
+    const draftMode = page.locator("#session-draft-mode");
+    // The remembered pane can already be the draft after the desktop visit.
+    await page.locator("#session-direct-mode").click();
+    const beforeModeChange = await draftMode.boundingBox();
+    const identifier = page.locator("#session-identifier");
+    assert.ok(await identifier.isHidden());
+    await page.locator("#session-id-toggle").click();
+    assert.ok(await identifier.isVisible());
+    await page.locator("#session-id-toggle").click();
+    assert.ok(await identifier.isHidden());
+    await draftMode.click();
+    assert.ok(await page.locator("#session-close").isHidden());
+    assert.ok(await page.locator("#session-options-device").innerText());
+    assert.equal((await draftMode.boundingBox()).y, beforeModeChange.y);
     for (const id of ["session-input", "session-send"]) {
       const control = page.locator("#" + id);
       assert.ok(await control.isVisible(), "Visible phone control: " + id);
-      await control.scrollIntoViewIfNeeded();
       const bounds = await control.boundingBox();
+      const viewport = await page.locator("#session-options-body").boundingBox();
+      assert.ok(bounds.y >= viewport.y && bounds.y + bounds.height <= viewport.y + viewport.height + 1,
+        "Draft controls must be visible without scrolling through terminal output");
       assert.ok(await control.isEnabled() && bounds && bounds.width > 0 && bounds.height > 0 &&
         bounds.x >= 0 && bounds.x + bounds.width <= 390 && bounds.y >= 0 && bounds.y + bounds.height <= 844,
       "Reachable phone control: " + id);
     }
+    const draft = page.locator("#session-input");
+    await draft.fill("留在本地的草稿");
+    await page.locator("#session-direct-mode").click();
+    assert.ok(await draft.isHidden());
     await page.locator("#session-close").click();
     const dialog = page.locator("#action-dialog:modal");
     await dialog.waitFor();
     assert.match(await dialog.innerText(), /远端程序|远端进程/);
     await page.locator("#action-cancel").click();
+    await draftMode.click();
+    assert.equal(await draft.inputValue(), "留在本地的草稿");
+    await draft.fill("");
     assert.ok(await page.locator("#session-send").isEnabled(), "Cancelling retains the connected session");
     await page.keyboard.press("Escape");
     await page.locator("#session-options").waitFor({state: "hidden"});
 
-    await page.locator("#navigation-toggle").click();
     await page.getByRole("button", {name: "设置", exact: true}).click();
-    const defaults = page.locator("#settings-defaults");
-    if (!await defaults.locator("dialog[open]").count()) await defaults.locator(".detail-view-trigger").click();
+    await page.locator("[data-setting=execution]").click();
     const logLimit = page.getByRole("spinbutton", {name: "单条本机日志上限（MiB）", exact: true});
     const hint = page.getByRole("button", {name: "日志上限的适用范围", exact: true});
     const tooltip = page.locator("#" + await hint.getAttribute("aria-describedby"));
@@ -557,6 +596,40 @@ async function main() {
     await stalled.abort().catch(() => {});
     await page.locator("#monitor-refresh").click();
     await page.locator("#monitor-dot.online").waitFor();
+    // A failure can follow many install steps. Recovery and copying the
+    // original reference stay in reach without scrolling through old logs.
+    await page.setViewportSize({width: 320, height: 670});
+    const record = {id: "b".repeat(32), state: "preparing", plan: {current_version: "1", target_version: "2"},
+      events: Array.from({length: 99}, (_, i) => ({state: "preparing", at: 1720000000 + i}))};
+    await page.route("**/update/api/status", route => route.fulfill({json:{ok:true, result:record}}));
+    await page.locator("#monitor-refresh").click();
+    const events = page.locator("#monitor-events li");
+    await events.nth(98).waitFor();
+    const firstEvent = await events.first().elementHandle();
+    record.state = "failed";
+    record.can_recover = true;
+    record.events.push({state:"failed", at:1720000099});
+    await page.locator("#monitor-refresh").click();
+    const copy = page.locator("#monitor-copy-recovery");
+    await copy.waitFor();
+    assert.equal(await events.count(), 100);
+    assert.ok(await firstEvent.evaluate(node => node === document.querySelector("#monitor-events li")));
+    assert.ok(await copy.evaluate(node => node.getBoundingClientRect().bottom <= innerHeight));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {value:{
+      writeText: async value => { window.copied = value; },
+    }}));
+    await copy.click();
+    assert.ok((await page.evaluate(() => window.copied)).includes("rmg update recover --id " + record.id));
+    await page.locator("#monitor-copy-id").click();
+    await page.locator("#monitor-copy-id[data-copied]").waitFor();
+    assert.equal(await page.evaluate(() => window.copied), record.id);
+    await page.evaluate(() => sessionStorage.removeItem("remote-mng.update-token"));
+    await page.reload();
+    await page.locator("#monitor-title").filter({hasText:"无法读取更新记录"}).waitFor();
+    assert.ok(await page.locator("#monitor-history").isHidden());
+    assert.ok(await page.locator("#monitor-refresh").isHidden());
+    assert.equal(await page.evaluate(() => document.getAnimations().length), 0);
     console.log("Verified console layout", {rowHeight, sessionTop, railContrast: railContrast.toFixed(2),
       deviceContrast: deviceContrast.toFixed(2), brandContrast});
   } catch (error) {

@@ -119,7 +119,7 @@ async function selectSession() {
   await flush();
   await $('session-list').children[0].click(); await flush();
 }
-async function pollSession() { await $('refresh-sessions').click(); await flush(); }
+async function pollSession() { await $('refresh-workspace').click(); await flush(); }
 function outputHasNoTerminalCodes(text) {
   assert(!/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u.test(text),'control characters must not appear as terminal text: '+JSON.stringify(text));
   assert(!text.includes('?2004h'),'bracketed-paste mode must not be visible');

@@ -1,5 +1,7 @@
 "use strict";
 
+const chooseActivityKind = require("./browser/activity-kind.cjs");
+
 const assert = require("node:assert/strict");
 const {createHash} = require("node:crypto");
 const fs = require("node:fs/promises");
@@ -15,8 +17,6 @@ const receipt = (page, id) => page.locator('#files-active-receipt[data-transfer-
 async function navigate(page, view) {
   const visible = page.locator('[data-page="' + view + '"]');
   if (await visible.isVisible()) return;
-  const navigation = page.locator("#navigation-toggle");
-  if (await navigation.isVisible() && await navigation.getAttribute("aria-expanded") === "false") await navigation.click();
   await page.locator('[data-view="' + view + '"]').click();
   await visible.waitFor();
 }
@@ -28,7 +28,7 @@ async function selectDevice(page, target) {
   if (!await heading.isVisible()) {
     const back = page.locator("#device-workspace-back");
     if (await back.isVisible()) await back.click();
-    await page.locator('[data-device-name="' + target + '"]').getByRole("button", {name: target, exact: true}).click();
+    await page.locator('[data-device-name="' + target + '"]').getByRole("button", {name: target}).click();
   }
   await heading.waitFor();
   return pane;
@@ -105,7 +105,8 @@ async function checkEmptyRecords(page) {
   await page.locator("#activity-count", {hasText:"还没有执行记录"}).waitFor();
   assert.equal(await page.locator("#activity-query").isVisible(), false);
   assert.equal(await page.locator("#draft-choose").isVisible(), false);
-  assert.ok(await page.locator("#activity-refresh").isVisible());
+  assert.ok(await page.locator("#activity-refresh").isHidden());
+  assert.ok(await page.locator("#refresh-workspace").isVisible());
 }
 
 async function backdropPosition(page) {
@@ -341,8 +342,10 @@ async function showActivity(page, view, query) {
   await navigate(page, view);
   const action = page.locator(view === "tasks" ? "#task-activities" : "#open-device-activities");
   if (view === "devices" || !await page.locator("#device-activities").isVisible()) await action.click();
-  await page.locator('#activity-kinds [data-activity-filter-kind="transfer"]').click();
+  await chooseActivityKind(page, "transfer");
   await page.locator("#activity-query").fill(query);
+  // Rows remain in place but inert until the new search result has committed.
+  await page.locator("#activity-list:not([inert])").waitFor({state: "attached"});
 }
 
 async function prepareRelay(page, filename) {

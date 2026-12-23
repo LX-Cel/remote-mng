@@ -271,6 +271,10 @@
     const visible = loadedHistory === historyQuery() ? runs : runs.filter((run) => (filter === 'all' || filter === 'active' && ['queued', 'running'].includes(run.state) || filter === 'attention' && (run.state === 'needs_attention' || run.verdict === 'unknown') || filter === 'completed' && ['completed', 'cancelled', 'rejected'].includes(run.state)) && [run.id, run.target, run.test, run.test_name, run.definition_name].some((value) => String(value || '').toLowerCase().includes(query)));
     if ($('test-history-next')) $('test-history-next').hidden = nextCursor == null;
     if ($('test-history-prev')) $('test-history-prev').hidden = !historyStack.length;
+    const tools = $('test-run-search')?.closest?.('.list-toolbar');
+    if (tools && !tools.contains(document.activeElement)) {
+      tools.hidden = runs.length <= 1 && !historyStack.length && nextCursor == null && !query && filter === 'all';
+    }
     const count = $('test-run-count');
     if (count) {
       const paged = historyStack.length || nextCursor != null;
@@ -521,6 +525,7 @@
         message((loadedHistory ? '无法更新测试记录，仍显示上次结果。 ' : '无法读取测试记录。 ') + errorMessage(error), true, 'test-list-message');
         $('test-list-retry').hidden = false;
       } else if (currentTab !== 'run') message(errorMessage(error), true);
+      return false;
     }
     finally { refreshBusy = false; if ((referencesPending || configPending || historyPending) && dashboard.hasToken()) queueMicrotask(() => refresh()); }
   }

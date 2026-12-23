@@ -44,7 +44,7 @@ async function main() {
     });
     await page.route(/\/ui\/api\/overview\?scope=workspace$/, () => {});
     const stalledOverview = page.waitForRequest(/\/ui\/api\/overview\?scope=workspace$/);
-    await page.locator("#refresh-sessions").click();
+    await page.locator("#refresh-workspace").click();
     const original = await firstRoute;
     const zero = await original.fetch();
     assert.equal((await zero.json()).result.active_total, 0);
@@ -72,11 +72,11 @@ async function main() {
     // A direct retry can also replace a slow GET without waiting for its deadline.
     hold = true;
     const slow = new Promise(resolve => { capture = resolve; });
-    await page.locator("#refresh-sessions").click();
+    await page.locator("#refresh-workspace").click();
     await slow;
     hold = false;
     const reread = page.waitForResponse(response => new URL(response.url()).pathname === "/ui/api/sessions" && response.ok(), {timeout: 2500});
-    await page.locator("#refresh-sessions").click();
+    await page.locator("#refresh-workspace").click();
     await reread;
     assert.equal(await count.textContent(), "1 个当前连接");
     console.log("Chromium passed: a timed-out zero becomes unknown and recovers the real Agent session during a stalled overview; manual retry reads again.");
