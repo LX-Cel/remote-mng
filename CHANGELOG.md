@@ -4,7 +4,7 @@
 
 - 控制台可以调用本机 Agent 创建和修改常用任务、整理成功记录、分析运行失败和共享终端选区。保存草稿和执行任务分开确认。
 - 预设 Claude Code、Codex 和 DeepSeek Harness，支持用 `codeagent` 等命令接入自定义 CLI。可分别测试直接调用和交互终端，断线后找回原调用。
-- 同步提供独立 Claude Code Skill 和双平台离线安装包。详见[发布说明](docs/releases/v0.36.0.md)。
+- 修复 WSL 在 Windows 挂载盘上更新独立 Skill 时可能因文件占用而无法切换目录的问题。分支和发布检查覆盖独立 ZIP 中的 Bash 脚本。详见[发布说明](docs/releases/v0.36.0.md)。
 
 ## 0.35.0
 

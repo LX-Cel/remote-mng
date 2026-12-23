@@ -170,6 +170,10 @@ jobs:
       - name: Verify the project Skill and checksum against source
         if: runner.os == 'Linux'
         run: python scripts/build_project_skill.py --output dist/release --verify
+      - uses: ./.github/actions/check-skill-scripts
+        if: runner.os == 'Linux'
+        with:
+          directory: dist/release
       - name: Seal exactly the validated release files
         id: seal
         run: python scripts/release_handoff.py pack --platform ${{ runner.os == 'Windows' && 'windows' || 'linux' }}

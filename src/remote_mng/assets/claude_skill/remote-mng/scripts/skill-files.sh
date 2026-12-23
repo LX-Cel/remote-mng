@@ -6,7 +6,10 @@ umask 077
 if [[ $OSTYPE == @(msys|cygwin)* ]]; then export LC_ALL=C.UTF-8; fi
 export MSYS2_ARG_CONV_EXCL='*'
 unset PYTHONHOME PYTHONPATH CDPATH
-fail() { printf 'remote-mng: %s\n' "$1" >&2; exit 2; }
+fail() {
+    printf 'remote-mng: %s\n' "$1" >&2
+    exit 2
+}
 [[ ($# == 2 && $1 == verify) || ($# == 3 && ($1 == pack || $1 == unpack)) ]] ||
     fail '用法：skill-files.sh verify 目录 | pack 目录 新ZIP | unpack ZIP 新目录'
 
@@ -17,7 +20,7 @@ local_path() {
         if [[ $p == [a-zA-Z]:/* ]]; then p=$(/usr/bin/cygpath -u "$p"); fi
     fi
     [[ $p == /* && $p != //* && $p != */ && ! $p =~ [[:cntrl:]] &&
-       /$p/ != */../* && /$p/ != */./* ]] || fail '请使用本机绝对路径。'
+        /$p/ != */../* && /$p/ != */./* ]] || fail '请使用本机绝对路径。'
     printf '%s' "$p"
 }
 src=$(local_path "$2")
@@ -32,13 +35,19 @@ if [[ $# == 3 ]]; then
         p=${p%/*}
     done
 fi
-export RMG_FILES_MODE=$1 RMG_FILES_REQUIRED='SKILL.md .gitattributes scripts/rmg.sh scripts/prepare.sh scripts/skill-update.sh scripts/skill-files.sh scripts/skill-release.sh'
+export RMG_FILES_MODE=$1
+RMG_FILES_REQUIRED='SKILL.md .gitattributes scripts/rmg.sh scripts/prepare.sh'
+RMG_FILES_REQUIRED+=' scripts/skill-update.sh scripts/skill-files.sh scripts/skill-release.sh'
+export RMG_FILES_REQUIRED
 export RMG_FILES_VERSION='(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})'
-export RMG_FILES_UNSAFE='[\\:\x00-\x1f\x7f*?<>|\x22]|(^|/)(/|$)|[. ](/|$)|(^|/)(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9]|LPT[1-9]) *([./]|$)|(^|/)\.git(/|$)'
+RMG_FILES_UNSAFE='[\\:\x00-\x1f\x7f*?<>|\x22]|(^|/)(/|$)|[. ](/|$)'
+RMG_FILES_UNSAFE+='|(^|/)(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9]|LPT[1-9]) *([./]|$)'
+RMG_FILES_UNSAFE+='|(^|/)\.git(/|$)'
+export RMG_FILES_UNSAFE
 export RMG_FILES_MANIFEST='.remote-mng-install.json'
 
 linux_files() {
-    /usr/bin/python3 -I -B - "$src" "$dst" <<'PY'
+    /usr/bin/python3 -I -B - "$src" "$dst" << 'PY'
 import hashlib, json, os, pathlib, re, stat, sys, zipfile
 
 mode = os.environ['RMG_FILES_MODE']
@@ -132,7 +141,7 @@ windows_files() {
     export RMG_FILES_SRC RMG_FILES_DST=
     RMG_FILES_SRC=$(/usr/bin/cygpath -aw "$src")
     if [[ -n $dst ]]; then RMG_FILES_DST=$(/usr/bin/cygpath -aw "$dst"); fi
-    IFS= read -r -d '' code <<'PS' || :
+    IFS= read -r -d '' code << 'PS' || :
 $ErrorActionPreference = 'Stop'
 [AppContext]::SetSwitch('Switch.System.IO.UseLegacyPathHandling', $false)
 [AppContext]::SetSwitch('Switch.System.IO.BlockLongPaths', $false)
@@ -227,7 +236,8 @@ $lines = foreach ($name in $files.get_Keys()) {
     '    "' + $name + '": "' + $digest + '"'
 }
 $expected = @('{', '  "files": {', ($lines -join ",`n"), '  },', '  "format": 1,',
-              '  "managed_by": "remote-mng.project-skill",', ('  "package_version": "' + $version + '"'), '}', '') -join "`n"
+              '  "managed_by": "remote-mng.project-skill",',
+              ('  "package_version": "' + $version + '"'), '}', '') -join "`n"
 if (!$raw.Equals($expected)) { throw 'manifest' }
 
 if ($mode -eq 'pack') {
@@ -254,24 +264,30 @@ PS
 }
 
 case $OSTYPE in
-    linux*) [[ -x /usr/bin/python3 ]] || fail '需要系统 Python 3.8 或更高版本。'; run=linux_files ;;
-    msys*|cygwin*)
+    linux*)
+        [[ -x /usr/bin/python3 ]] || fail '需要系统 Python 3.8 或更高版本。'
+        run=linux_files
+        ;;
+    msys* | cygwin*)
         ps="${SYSTEMROOT:-C:/Windows}/System32/WindowsPowerShell/v1.0/powershell.exe"
         [[ -x $ps ]] || fail '需要 Windows PowerShell 5.1。'
-        run=windows_files ;;
+        run=windows_files
+        ;;
     *) fail '仅支持 Linux、WSL 或 Windows Git Bash。' ;;
 esac
 if [[ -n $dst ]]; then
     final=$dst
-    stage=$(/usr/bin/mktemp -d -- "${dst%/*}/.rmg-files-XXXXXXXX" 2>/dev/null) || fail '无法创建暂存目录。'
+    stage=$(/usr/bin/mktemp -d -- "${dst%/*}/.rmg-files-XXXXXXXX" 2> /dev/null) || fail '无法创建暂存目录。'
     trap '/usr/bin/rm -rf -- "$stage"' EXIT
     trap 'exit 2' HUP INT TERM
     dst=$stage/item
 fi
-version=$("$run" 2>/dev/null) || fail 'Skill 文件或归档校验失败，请检查目录、托管清单、发行版本和文件完整性。'
+version=$("$run" 2> /dev/null) || fail 'Skill 文件或归档校验失败，请检查目录、托管清单、发行版本和文件完整性。'
 version=${version%$'\r'}
 [[ $version =~ ^$RMG_FILES_VERSION$ ]] || fail '未能核对 Skill 版本。'
 if [[ -n $dst ]]; then
-    /usr/bin/mv -nT -- "$dst" "$final" 2>/dev/null && [[ ! -e $dst ]] || fail '无法写入新目标，未覆盖已有内容。'
+    if ! /usr/bin/mv -nT -- "$dst" "$final" 2> /dev/null || [[ -e $dst ]]; then
+        fail '无法写入新目标，未覆盖已有内容。'
+    fi
 fi
 printf '%s\n' "$version"

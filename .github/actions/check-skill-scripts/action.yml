@@ -1,0 +1,31 @@
+name: Check standalone Skill scripts
+description: Check Bash syntax, ShellCheck diagnostics and formatting on the scripts shipped in the ZIP
+inputs:
+  directory:
+    description: Directory with the verified standalone Skill ZIP
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Check the extracted project Skill
+      shell: bash
+      env:
+        ASSET_DIR: ${{ inputs.directory }}
+      run: |
+        set -euo pipefail
+        if ! command -v shellcheck >/dev/null || ! command -v shfmt >/dev/null; then
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends shellcheck shfmt
+        fi
+        shellcheck --version
+        shfmt --version
+        destination=$(mktemp -d "$RUNNER_TEMP/skill-scripts.XXXXXXXX")
+        archives=("$ASSET_DIR"/remote-mng-*-skill.zip)
+        [[ ${#archives[@]} == 1 && -f ${archives[0]} ]]
+        python3 -m zipfile -e "${archives[0]}" "$destination"
+        cd "$destination/remote-mng/scripts"
+        for script in ./*.sh; do
+          bash -n "$script"
+        done
+        shellcheck ./*.sh
+        shfmt -i 4 -ci -sr -d ./*.sh

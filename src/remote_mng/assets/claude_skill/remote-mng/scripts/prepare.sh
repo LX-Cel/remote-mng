@@ -6,19 +6,28 @@ umask 077
 if [[ $OSTYPE == @(msys|cygwin)* ]]; then export LC_ALL=C.UTF-8; fi
 export MSYS2_ARG_CONV_EXCL='*'
 unset CDPATH PYTHONPATH PYTHONHOME
-fail() { printf 'remote-mng: %s\n' "$1" >&2; exit 2; }
+fail() {
+    printf 'remote-mng: %s\n' "$1" >&2
+    exit 2
+}
 need() { [[ -x $1 && -f $1 ]] || fail "缺少工具 $2，请先在本机安装。"; }
 
-[[ $# == 2 || ( $# == 5 && $3 == --offline ) ]] || fail '用法：prepare.sh VERSION CACHE_DIR [--offline ZIP SHA256]'
+[[ $# == 2 || ($# == 5 && $3 == --offline) ]] || fail '用法：prepare.sh VERSION CACHE_DIR [--offline ZIP SHA256]'
 version=$1
 [[ $version =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}([-+][a-zA-Z0-9.-]+)?$ ]] || fail '仅接受精确版本号。'
 case $OSTYPE in
-    linux*) platform=linux-x86_64; exe=rmg; need /usr/bin/python3 python3 ;;
-    msys*|cygwin*)
-        platform=windows-x86_64; exe=rmg.exe
+    linux*)
+        platform=linux-x86_64
+        exe=rmg
+        need /usr/bin/python3 python3
+        ;;
+    msys* | cygwin*)
+        platform=windows-x86_64
+        exe=rmg.exe
         ps="${SYSTEMROOT:-C:/Windows}/System32/WindowsPowerShell/v1.0/powershell.exe"
         need "$ps" 'Windows PowerShell'
-        need /usr/bin/cygpath 'Git Bash (cygpath)' ;;
+        need /usr/bin/cygpath 'Git Bash (cygpath)'
+        ;;
     *) fail '仅支持 x86_64 Linux、WSL 或 Windows Git Bash。' ;;
 esac
 [[ $(/usr/bin/uname -m) == x86_64 ]] || fail '当前系统不是 x86_64。'
@@ -32,7 +41,7 @@ absolute() {
         if [[ $path == [a-zA-Z]:/* ]]; then path=$(/usr/bin/cygpath -u "$path"); fi
     fi
     [[ $path == /* && $path != //* && $path != */ && ! $path =~ [[:cntrl:]] &&
-       /$path/ != */../* && /$path/ != */./* ]] || fail '请使用本机绝对路径。'
+        /$path/ != */../* && /$path/ != */./* ]] || fail '请使用本机绝对路径。'
     printf '%s' "$path"
 }
 cache=$(absolute "$2")
@@ -58,7 +67,7 @@ acquire_lock() {
         /usr/bin/mkdir -- "$lock"
     fi
 }
-acquire_lock 2>/dev/null || fail '缓存正由其他准备任务使用，请稍后重试。'
+acquire_lock 2> /dev/null || fail '缓存正由其他准备任务使用，请稍后重试。'
 stage=
 cleanup() {
     cd -- / || return
@@ -88,30 +97,38 @@ else
                 "$curl" -q --proto '=https' --proto-redir '=https' --fail --silent --location \
                     --connect-timeout 15 --max-time 300 --output "$file" \
                     "https://github.com/LX-Cel/remote-mng/releases/download/v$version/$file" \
-                    </dev/null 2>/dev/null || fail '下载失败。私有仓库请设置 RMG_SKILL_DOWNLOAD=gh 或使用 --offline。'
-            done ;;
+                    < /dev/null 2> /dev/null || fail '下载失败。私有仓库请设置 RMG_SKILL_DOWNLOAD=gh 或使用 --offline。'
+            done
+            ;;
         gh)
             gh=/usr/bin/gh
-            if [[ $OSTYPE == @(msys|cygwin)* ]]; then gh="${PROGRAMFILES:-C:/Program Files}/GitHub CLI/gh.exe"
+            if [[ $OSTYPE == @(msys|cygwin)* ]]; then
+                gh="${PROGRAMFILES:-C:/Program Files}/GitHub CLI/gh.exe"
             elif [[ ! -x $gh ]]; then gh=/usr/local/bin/gh; fi
             need "$gh" 'GitHub CLI'
             GH_HOST=github.com GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
                 "$gh" release download "v$version" --repo github.com/LX-Cel/remote-mng \
-                --pattern "$asset" --pattern "$asset.sha256" </dev/null >/dev/null 2>&1 ||
-                fail '下载失败。请核对 gh 的 GitHub 登录和仓库权限，或使用 --offline。' ;;
+                --pattern "$asset" --pattern "$asset.sha256" < /dev/null > /dev/null 2>&1 ||
+                fail '下载失败。请核对 gh 的 GitHub 登录和仓库权限，或使用 --offline。'
+            ;;
         *) fail 'RMG_SKILL_DOWNLOAD 仅支持 curl 或 gh。' ;;
     esac
     read -r expected filename < "$asset.sha256" || fail '无法读取发行包校验文件。'
     [[ ${filename%$'\r'} == "$asset" ]] || fail '校验文件与发行包不匹配。'
 fi
-hash() { local sum; sum=$(/usr/bin/sha256sum < "$1") || exit 2; printf '%s' "${sum:0:64}"; }
+hash() {
+    local sum
+    sum=$(/usr/bin/sha256sum < "$1") || exit 2
+    printf '%s' "${sum:0:64}"
+}
 [[ $expected =~ ^[0-9a-fA-F]{64}$ && $(hash "$asset") == "${expected,,}" ]] || fail 'ZIP 的 SHA-256 不匹配，未运行任何包内程序。'
 
 # Release ZIPs contain only regular files, listed in rmg-release.json. Never
 # restore archive links or device files. Extract exclusively into a fresh tree.
 unpack() {
     if [[ $OSTYPE == @(msys|cygwin)* ]]; then
-        RMG_ZIP=$(/usr/bin/cygpath -aw "$asset") RMG_VERSION=$version "$ps" -NoLogo -NoProfile -NonInteractive -Command '
+        local code
+        IFS= read -r -d '' code << 'PS' || :
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::OpenRead($env:RMG_ZIP)
@@ -148,15 +165,19 @@ foreach ($entry in $zip.Entries) {
 $zip.Dispose()
 $m = ConvertFrom-Json ([IO.File]::ReadAllText([IO.Path]::Combine($root, "rmg-release.json")))
 if ($m.format -ne 1 -or $m.product -cne "remote-mng" -or $m.version -cne $env:RMG_VERSION -or
-    $m.platform -cne "windows-x86_64" -or $m.executable -cne "rmg.exe" -or !$actual.ContainsKey("rmg.exe")) { throw "release" }
+    $m.platform -cne "windows-x86_64" -or $m.executable -cne "rmg.exe" -or
+    !$actual.ContainsKey("rmg.exe")) { throw "release" }
 foreach ($file in $m.files.PSObject.Properties) {
     if (!$actual.ContainsKey($file.Name) -or $actual[$file.Name] -ne $file.Value) { throw "digest" }
     $actual.Remove($file.Name)
 }
 if ($actual.Count) { throw "inventory" }
-'
+PS
+        local zip
+        zip=$(/usr/bin/cygpath -aw "$asset") || fail '无法确定离线包路径。'
+        RMG_ZIP=$zip RMG_VERSION=$version "$ps" -NoLogo -NoProfile -NonInteractive -Command "$code"
     else
-        /usr/bin/python3 -I -B - "$asset" "$version" <<'PY'
+        /usr/bin/python3 -I -B - "$asset" "$version" << 'PY'
 import hashlib, json, pathlib, re, stat, sys, zipfile
 
 actual = {}
@@ -193,12 +214,14 @@ if (m["format"] != 1 or m["product"] != "remote-mng" or m["version"] != sys.argv
 PY
     fi
 }
-unpack </dev/null >/dev/null 2>&1 || fail '发行包格式、平台、版本或文件校验不符。'
+unpack < /dev/null > /dev/null 2>&1 || fail '发行包格式、平台、版本或文件校验不符。'
 /usr/bin/chmod 700 "files/$exe"
 digest=$(hash "files/$exe")
-reported=$("./files/$exe" --version </dev/null 2>/dev/null) || fail '无法运行发行包的版本检查。'
+reported=$("./files/$exe" --version < /dev/null 2> /dev/null) || fail '无法运行发行包的版本检查。'
 [[ ${reported%$'\r'} == "remote-mng $version" ]] || fail 'CLI 报告的版本与要求不一致。'
 printf '%s\n' "$digest" > files/.rmg-ready
 check_cache
 cd -- "$parent"
-/usr/bin/mv -nT -- "$stage/files" "$cache" && [[ ! -d $stage/files ]] || fail '无法原子创建缓存，未覆盖已有内容。'
+if ! /usr/bin/mv -nT -- "$stage/files" "$cache" || [[ -d $stage/files ]]; then
+    fail '无法原子创建缓存，未覆盖已有内容。'
+fi
