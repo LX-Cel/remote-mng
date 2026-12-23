@@ -648,13 +648,25 @@ async function main() {
 
   stage = "device transfer drawer";
   const transfer = (await deviceDetails(ssh)).getByRole("button", {name: "传文件", exact: true});
-  await transfer.click();
+  // The drawer automatically lists /tmp. This fixture deliberately uses an
+  // unused loopback port, so wait for its failure instead of sampling loading UI.
+  const [listing] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/ui/api/files/list"),
+    transfer.click(),
+  ]);
+  const requested = listing.request().postDataJSON();
+  check(requested.target === ssh && requested.path === "/tmp", "Initial listing used the wrong device or directory");
+  check(!listing.ok(), "Unexpected directory listing from an offline device");
   await page.locator("#files-dialog[open]").waitFor();
   check(await page.locator('[data-page="devices"]').isVisible(), "The drawer navigated away from Devices");
   check((await page.locator("#files-device-name").textContent()).includes(ssh), "Selected device missing from the drawer");
-  check(!await page.locator("#files-browser-content").isVisible(), "Device directory displayed before browsing");
+  await page.locator('#files-notice[role="alert"]').waitFor();
+  await page.locator("#files-browse-form").waitFor();
+  check(!await page.locator("#files-table-wrap").isVisible(), "Failed listing exposed a stale directory");
   await page.locator('[data-files-direction="upload"]').click();
   await page.locator("#files-upload-panel").waitFor();
+  check(!await page.locator("#files-browser-content").isVisible(), "Directory picker remained open after switching to upload");
   await page.locator("#files-input").setInputFiles({name:"demo.log", mimeType:"text/plain", buffer:Buffer.from("smoke")});
   check(await page.locator("#files-destination").inputValue() === "/tmp", "Unexpected default destination directory");
   check((await page.locator("#files-upload-destination").textContent()).includes("/tmp/demo.log"), "Destination preview did not follow the file selection");
