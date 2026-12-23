@@ -271,7 +271,15 @@
     const visible = loadedHistory === historyQuery() ? runs : runs.filter((run) => (filter === 'all' || filter === 'active' && ['queued', 'running'].includes(run.state) || filter === 'attention' && (run.state === 'needs_attention' || run.verdict === 'unknown') || filter === 'completed' && ['completed', 'cancelled', 'rejected'].includes(run.state)) && [run.id, run.target, run.test, run.test_name, run.definition_name].some((value) => String(value || '').toLowerCase().includes(query)));
     if ($('test-history-next')) $('test-history-next').hidden = nextCursor == null;
     if ($('test-history-prev')) $('test-history-prev').hidden = !historyStack.length;
-    if ($('test-run-count')) $('test-run-count').textContent = '第 ' + (historyStack.length + 1) + ' 页 · ' + `${visible.length} / ${runs.length} 条`;
+    const count = $('test-run-count');
+    if (count) {
+      const paged = historyStack.length || nextCursor != null;
+      const total = visible.length === runs.length ? runs.length : visible.length + ' / ' + runs.length;
+      const label = (paged ? '第 ' + (historyStack.length + 1) + ' 页 · ' : '') + total + ' 条';
+      count.hidden = !visible.length && !paged;
+      if (window.rmgMotion) window.rmgMotion.text(count, label);
+      else count.textContent = label;
+    }
     const note = $('test-selection-note');
     if (note) note.hidden = !active || visible.some(run => run.id === active);
     for (const run of visible) {
@@ -283,7 +291,7 @@
       const top = text('div', null, 'row-top'); top.append(text('strong', run.test || run.test_name || run.definition_name || run.id), badge(run.verdict, verdicts[run.verdict]));
       item.append(top, text('span', `${run.target} · ${stateLabel(run.state)}`, 'small'), text('span', stamp(run.created_at), 'small')); root.append(item); if (focused === run.id) item.focus({preventScroll: true});
     }
-    if (!visible.length) root.append(text('p', runs.length ? '没有匹配的记录。清除搜索或切换状态试试。' : '还没有测试记录。', 'empty'));
+    if (!visible.length) root.append(text('p', runs.length || query || filter !== 'all' ? '没有匹配的记录。清除搜索或切换状态试试。' : '还没有测试记录。', 'empty'));
     root.scrollTop = scroll;
   }
   function resetRunControls() {
@@ -679,7 +687,8 @@
     const detail = text('dl', null, 'facts'); facts(detail, [['设备', intent.target], ['测试', intent.test], ['参数', JSON.stringify(intent.parameters)]]); $('test-run-preview').prepend(detail);
     window.rmgMotion?.reveal($('test-run-preview').firstElementChild, 'content');
     $('test-submit').hidden = !allowed; $('test-preview-dismiss').hidden = !allowed; $('test-preflight').hidden = allowed;
-    if (allowed && pageVisible() && runView === 'draft' && (document.activeElement === focused || document.activeElement === document.body)) $('test-submit').focus();
+    // A second Enter after preflight must not dispatch a remote test.
+    if (pageVisible() && runView === 'draft' && (document.activeElement === focused || document.activeElement === document.body)) $('test-run-preview').focus();
   }, () => dashboard.hasToken(), 'test-draft-message'); });
   $('test-preview-dismiss').addEventListener('click', () => { invalidatePreview(); $('test-preflight').focus(); });
   $('test-view-accepted').addEventListener('click', async () => {

@@ -28,6 +28,8 @@ async function main() {
     await dialog.waitFor();
     assert.equal(await dialog.locator("select, details").count(), 0);
     await page.locator("#session-target-search:focus").waitFor();
+    assert.equal(await device.inputValue(), "");
+    assert.ok(await submit.isDisabled());
     await search.fill("no terminal matches");
     await page.getByText("没有匹配的设备。").waitFor();
     await search.press("Enter");
@@ -35,6 +37,12 @@ async function main() {
     assert.ok(await submit.isDisabled());
     await search.fill("board-a");
     assert.equal(await choices.getByRole("radio").count(), 1);
+    await page.keyboard.down("Enter");
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    assert.equal(await device.inputValue(), "board-a");
+    assert.ok(await dialog.isVisible());
+    assert.equal(await choices.getByRole("radio").evaluate(radio => radio === document.activeElement), true);
     await page.keyboard.press("Escape");
     await dialog.waitFor({state:"hidden"});
     await page.locator("#session-open-picker:focus").waitFor();
@@ -58,8 +66,7 @@ async function main() {
       return response;
     }
 
-    assert.equal(await device.inputValue(), "");
-    assert.ok(await submit.isDisabled());
+    assert.equal(await device.inputValue(), "board-a");
     await choose("board-a");
     await initialCommand("echo INTENT_ONLY_A");
     assert.ok((await open()).ok);

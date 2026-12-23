@@ -18,11 +18,11 @@
   --info: #345a82; --info-line: #cadcf2; --info-wash: #edf4fc; --info-dot: #6999d4;
   --scrim: #17243670; --overlay-shadow: #0f172a40;
   --tip-ink: #fff; --tip-surface: #263441;
-  --motion-press: 85ms;
+  --motion-press: 80ms;
   --motion-feedback: 120ms;
   --motion-enter: 180ms;
   --motion-exit: 135ms;
-  --motion-ease: cubic-bezier(.22, .68, .2, 1);
+  --motion-ease: cubic-bezier(.2, .75, .22, 1);
   --motion-out: cubic-bezier(.4, 0, .75, .6);
 }
 
@@ -350,8 +350,11 @@ a { color: var(--blue); }
 .workspace-nav { display: flex; flex-direction: column; gap: 4px; margin-top: 20px; }
 .workspace-nav button { justify-content: flex-start; gap: 10px; min-height: 38px; padding: 6px 11px; color: var(--secondary); background: transparent; border: 1px solid transparent; border-radius: 10px; font-size: 14px; font-weight: 500; }
 .workspace-nav button:hover { color: var(--text); background: var(--hover); border-color: transparent; }
-.workspace-nav button[aria-current="page"] {
-  color: var(--blue); background-color: var(--accent-soft); border-color: var(--accent-dim); font-weight: 600;
+.workspace-nav button[aria-current="page"] { color: var(--blue); font-weight: 600; }
+.workspace-nav button { position: relative; isolation: isolate; }
+.nav-selection {
+  position: absolute; pointer-events: none; inset: -1px; z-index: -1;
+  background-color: var(--accent-soft); border: 1px solid var(--accent-dim); border-radius: inherit;
   background-image: linear-gradient(155deg, var(--panel), transparent);
   box-shadow: inset 0 1px var(--panel), var(--shadow);
 }
@@ -368,7 +371,7 @@ a { color: var(--blue); }
 .connection button { min-height: 30px; padding: 4px 9px; font-size: 12px; }
 .workspace > .topbar .quiet { border-radius: 9px; }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
-  .sidebar, .workspace > .topbar, .workspace-nav button[aria-current="page"] { background-image: none; box-shadow: none; }
+  .sidebar, .workspace > .topbar, .nav-selection { background-image: none; box-shadow: none; }
   .workspace-nav button[aria-current="page"] { border-color: currentColor; }
 }
 .dot { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: var(--warn-dot); }
@@ -663,6 +666,7 @@ dialog pre { background: var(--inset); border: 1px solid var(--edge); border-rad
 .activity-search input { flex: 1 1 160px; min-width: 0; max-width: 340px; }
 .activity-filters { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,160px),1fr)); gap: 12px; padding: 12px 20px 0; }
 .activity-filters label { min-width: 0; }
+#activity-header.sr-only + .activity-toolbar { padding-top: 16px; }
 .activity-results { padding: 10px 20px 20px; }
 .activity-results .panel-heading { padding: 8px 0; }
 .activity-results .activity-row, .activity-results .activity-row p { overflow-wrap: anywhere; }
@@ -758,21 +762,38 @@ button.help-trigger:is(:hover, :focus-visible, [aria-expanded="true"]) {
 #monitor-title.good { color: var(--good); }
 
 /* Feedback follows state, while selection, layout and focus change immediately. */
-button, .dot {
+button, .dot, .badge, .device-state, .terminal-open-choice, #session-owner,
+:is(input, select, textarea):not([type="range"], .xterm-helper-textarea) {
   transition: background-color var(--motion-feedback) var(--motion-ease),
     border-color var(--motion-feedback) var(--motion-ease),
     color var(--motion-feedback) var(--motion-ease),
-    translate var(--motion-press) var(--motion-ease);
+    translate var(--motion-press) var(--motion-ease),
+    scale var(--motion-press) var(--motion-ease);
 }
 button:where(:not(:disabled)):active { translate: 0 1px; }
+button:where(.icon-button, .help-trigger):not(:disabled):active { scale: .94; }
+.ac-toggle::before { transition: transform var(--motion-feedback) var(--motion-ease); }
+#navigation-toggle path { transform-origin: center; transition: transform var(--motion-enter) var(--motion-ease), opacity var(--motion-feedback) var(--motion-ease); }
+#navigation-toggle[aria-expanded="true"] path:first-child { transform: rotate(45deg) translateY(6px); }
+#navigation-toggle[aria-expanded="true"] path:nth-child(2) { opacity: 0; }
+#navigation-toggle[aria-expanded="true"] path:last-child { transform: rotate(-45deg) translateY(-6px); }
+.toolbar-count, .badge, time, #workspace-pending-count, #session-history-page {
+  font-variant-numeric: tabular-nums;
+}
 button[aria-busy="true"] { position: relative; }
 button[aria-busy="true"]::after {
-  content: ""; position: absolute; inset: auto 22% 2px; height: 2px;
-  border-radius: 2px; background: currentColor; opacity: .62; pointer-events: none;
+  content: ""; position: absolute; inset: auto 34% 2px; height: 2px;
+  border-radius: 2px; background: currentColor; opacity: .78; pointer-events: none;
+  animation: waiting .82s var(--motion-ease) var(--motion-feedback) infinite alternate;
 }
+@keyframes waiting { from { translate: -72% 0; } to { translate: 72% 0; } }
+#refresh-sessions[aria-busy="true"] .nav-icon { animation: refreshing .8s linear infinite; }
+@keyframes refreshing { to { rotate: 1turn; } }
+#refresh-sessions[aria-busy="true"]::after { content: none; }
 
 dialog, .help-bubble {
-  opacity: 0; translate: 0 5px;
+  --motion-origin: 0 6px;
+  opacity: 0; translate: var(--motion-origin);
   transition: opacity var(--motion-exit) var(--motion-out), translate var(--motion-exit) var(--motion-out),
     display var(--motion-exit) allow-discrete, overlay var(--motion-exit) allow-discrete;
 }
@@ -789,7 +810,7 @@ dialog::backdrop {
 }
 dialog[open]::backdrop { opacity: 1; pointer-events: auto; transition-duration: var(--motion-enter); }
 @starting-style {
-  dialog[open], .help-bubble:not([hidden]) { opacity: 0; translate: 0 5px; }
+  dialog[open], .help-bubble:not([hidden]) { opacity: 0; translate: var(--motion-origin); }
   dialog[open]::backdrop { opacity: 0; }
 }
 
@@ -816,7 +837,8 @@ dialog[open]::backdrop { opacity: 1; pointer-events: auto; transition-duration: 
   }
   dialog::backdrop { transition: none !important; }
   details::details-content { transition: none !important; }
-  button:active { translate: none; }
+  button:active, button:where(.icon-button, .help-trigger):not(:disabled):active { translate: none; scale: none; }
+  #refresh-sessions[aria-busy="true"]::after { content: ""; }
 }
 
 /* finesse · register=product · design-language=apple · apple-mode=app */
@@ -824,8 +846,6 @@ dialog[open]::backdrop { opacity: 1; pointer-events: auto; transition-duration: 
   --glass-radius: 20px;
   --glass-fill: #ffffffbd;
   --glass-edge: #8798b019;
-  --glass-rim-light: #fff;
-  --glass-rim-depth: #788ca94a;
   --glass-scene: linear-gradient(130deg, #fff 4%, #fbfcff 25%, #f7f9fc 44%, #e8edf5 58%, #fafafd 79%, #f4f6fa);
   font-family: -apple-system, BlinkMacSystemFont, var(--sans);
 }
@@ -834,8 +854,6 @@ dialog[open]::backdrop { opacity: 1; pointer-events: auto; transition-duration: 
   .shell {
     --glass-fill: #18222de6;
     --glass-edge: #a4b2cb40;
-    --glass-rim-light: #ecf4ffd4;
-    --glass-rim-depth: #829cbd65;
     --glass-scene: linear-gradient(130deg, #141b24 4%, #17202a 25%, #151e29 44%, #202c3d 58%, #151e29 79%, #171e28);
   }
 }
@@ -855,35 +873,7 @@ dialog[open]::backdrop { opacity: 1; pointer-events: auto; transition-duration: 
     position: relative;
     border-color: var(--glass-edge);
     background-color: var(--glass-fill);
-    -webkit-backdrop-filter: blur(12px) saturate(1.08);
-    backdrop-filter: blur(12px) saturate(1.08);
     box-shadow: 0 6px 17px -14px var(--glass-edge);
-  }
-
-  @supports (mask-composite: exclude) {
-    @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-      .workspace .glass-surface::after {
-        content: "";
-        position: absolute;
-        z-index: 1;
-        inset: 0;
-        padding: 2px;
-        border-radius: calc(var(--glass-radius) - 1px);
-        pointer-events: none;
-        opacity: var(--glass-rim-strength, 0);
-        transition: opacity 150ms ease-out;
-        background-image: radial-gradient(86px 66px at var(--glass-light-x, 50%) var(--glass-light-y, 50%),
-          var(--glass-rim-light) 12%, transparent 100%),
-          linear-gradient(150deg, var(--glass-rim-light), transparent 42%, var(--glass-rim-depth) 86%),
-          var(--glass-scene);
-        background-size: 100% 100%, 100% 100%, var(--glass-rim-size, 100% 100%);
-        background-position: center, center, var(--glass-rim-position, 0 0);
-        background-repeat: no-repeat;
-        mask: radial-gradient(76px 62px at var(--glass-light-x, 50%) var(--glass-light-y, 50%), black 12%, transparent 100%),
-          linear-gradient(black 0 0), linear-gradient(black 0 0) content-box;
-        mask-composite: intersect, exclude;
-      }
-    }
   }
 }
 
@@ -892,7 +882,6 @@ dialog[open]::backdrop { opacity: 1; pointer-events: auto; transition-duration: 
   .shell > .sidebar { background: var(--nav-surface); }
   .workspace .glass-surface { background-color: var(--panel); border-color: var(--edge); box-shadow: none; }
   .shell > .sidebar, .workspace .glass-surface { -webkit-backdrop-filter: none; backdrop-filter: none; }
-  .workspace .glass-surface::after { display: none; }
 }
 
 #workspace-stage { min-inline-size: 0; }

@@ -75,7 +75,7 @@
     finished = terminal.has(state);
     text($("monitor-title"), names[state] || state);
     $("monitor-title").className = state === "failed" ? "bad" : successful ? "good" : finished ? "warn" : "";
-    $("monitor-connection").textContent = finished ? "已读取最终记录" : "独立更新进程已连接";
+    text($("monitor-connection"), finished ? "已读取最终记录" : "独立更新进程已连接");
     $("monitor-dot").className = "dot online";
     $("monitor-observed").textContent = "本地读取 · " + new Date().toLocaleTimeString("zh-CN", {hour12: false});
     const fields = [["更新 ID", record.id], ["操作", (record.action || record.plan?.action) === "rollback" ? "兼容回退" : "安装更新"], ["原版本", record.current_version || record.previous_version || record.plan?.current_version], ["目标版本", record.target_version || record.plan?.target_version], ["开始时间", stamp(record.started_at || record.created_at)], ["记录更新", stamp(record.updated_at)]];
@@ -93,6 +93,7 @@
     const events = (record.events || record.steps || []).slice(-100);
     const eventKey = JSON.stringify([events, events.length ? "" : record.message]);
     if (eventKey !== previousEvents) {
+      const continuing = Boolean(previousEvents);
       previousEvents = eventKey;
       timeline.replaceChildren();
       for (const event of events) {
@@ -104,6 +105,7 @@
         timeline.append(item);
       }
       if (!timeline.children.length) timeline.append(el("li", record.message || "更新进程已记录当前阶段。", "step"));
+      if (continuing) globalThis.window?.rmgMotion?.reveal(timeline.lastElementChild, "status");
     }
     const resultAppeared = finished && $("monitor-result-panel").hidden;
     $("monitor-result-panel").hidden = !finished;
@@ -146,7 +148,7 @@
       notice();
     } catch (error) {
       $("monitor-dot").className = "dot offline";
-      $("monitor-connection").textContent = "连接中断，保留已读取记录";
+      text($("monitor-connection"), "连接中断，保留已读取记录");
       const reason = deadline.signal.aborted ? "读取更新进度超时，可再次刷新。" : error.message;
       notice(reason + " 更新可能仍在进行；请勿重复启动。可让 Agent 查询原更新 ID。");
     } finally { clearTimeout(timer); }

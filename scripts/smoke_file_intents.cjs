@@ -51,6 +51,63 @@ async function closeTransfer(page) {
   await page.locator("#files-dialog").waitFor({state: "hidden"});
 }
 
+async function checkMonitorDraft(page) {
+  const pane = await selectDevice(page, "file-a");
+  await pane.getByRole("button", {name: "诊断与维护", exact: true}).click();
+  const open = page.getByRole("button", {name:"查看监测记录"});
+  await open.click();
+  const status = page.locator("#monitor-dialog[open]");
+  await status.getByRole("button", {name:"监测设置", exact:true}).click();
+  const form = status.locator(".monitor-settings");
+  const paths = form.getByLabel("采集日志的文件", {exact:true});
+  assert.equal(await paths.isVisible(), false);
+  await form.getByRole("checkbox").check();
+  await paths.fill("/tmp/保留.log");
+  await form.getByRole("button", {name:"添加 openUBMC 常用日志"}).click();
+  assert.ok((await paths.inputValue()).startsWith("/tmp/保留.log\n"));
+  await form.getByRole("button", {name:"撤销添加"}).click();
+  assert.equal(await paths.inputValue(), "/tmp/保留.log");
+  await page.keyboard.press("Escape");
+  await status.getByRole("button", {name:/未保存/}).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("#action-cancel").click();
+  await form.waitFor();
+  assert.equal(await paths.inputValue(), "/tmp/保留.log");
+  await form.getByRole("button", {name:"还原设置"}).click();
+  assert.equal(await paths.isVisible(), false);
+  await form.getByRole("combobox").selectOption("30");
+  await form.getByRole("button", {name:"保存监测设置"}).click();
+  await status.getByText("监测设置已保存。", {exact:true}).filter({visible:true}).waitFor();
+  await page.keyboard.press("Escape");
+  await open.and(page.locator(":focus")).waitFor();
+  await open.click();
+  await status.getByRole("button", {name:"监测设置", exact:true}).click();
+  assert.equal(await form.getByRole("combobox").inputValue(), "30");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await open.and(page.locator(":focus")).waitFor();
+  await page.getByRole("button", {name:"导出此设备", exact:true}).click();
+  const review = page.locator("#device-export-dialog[open]");
+  await review.getByRole("button", {name:"下载 JSON", exact:true}).waitFor();
+  assert.equal(await review.locator("#device-export-reviewed li.device-package-row").count(), 1);
+  assert.equal(await review.locator("#device-export-reviewed strong").first().textContent(), "file-a");
+  await review.getByRole("button", {name:"修改选择", exact:true}).click();
+  assert.ok(await review.getByRole("checkbox", {name:"file-a",exact:true}).isChecked());
+  await page.keyboard.press("Escape");
+  await review.waitFor({state:"hidden"});
+  await page.keyboard.press("Escape");
+  await pane.getByRole("button", {name:"诊断与维护", exact:true}).and(page.locator(":focus")).waitFor();
+}
+
+async function checkEmptyRecords(page) {
+  await navigate(page, "tasks");
+  if (!await page.locator("#device-activities").isVisible()) await page.locator("#task-activities").click();
+  await page.locator("#activity-count", {hasText:"还没有执行记录"}).waitFor();
+  assert.equal(await page.locator("#activity-query").isVisible(), false);
+  assert.equal(await page.locator("#draft-choose").isVisible(), false);
+  assert.ok(await page.locator("#activity-refresh").isVisible());
+}
+
 async function backdropPosition(page) {
   const box = await page.locator("#files-dialog").boundingBox();
   assert.ok(box && box.x > 0, "The desktop drawer has a visible backdrop");
@@ -605,6 +662,8 @@ async function main() {
     failure = observeFailure(page, "file-intents");
     assert.equal(await page.locator('[data-view="files"]').count(), 0);
     const base = path.dirname(admin.paths.home);
+    await checkEmptyRecords(page);
+    await checkMonitorDraft(page);
     await checkBackdropDismissal(page);
     await checkDraftAndDeviceIsolation(page, base);
     await checkCollision(page, base);
@@ -619,7 +678,7 @@ async function main() {
     await page.locator('[data-page="tasks"]').waitFor();
     await page.locator("#device-activities").waitFor();
     assert.equal(await page.locator("#activity-kind").inputValue(), "transfer");
-    console.log("Chromium passed: backdrop dismissal, upload and download, two-loopback relay phases, conflict, lost-receipt recovery, one record on both devices, 320px layout");
+    console.log("Chromium passed: empty history, monitor draft recovery, single-device export review, backdrop dismissal, upload and download, two-loopback relay phases, conflict, lost-receipt recovery, one record on both devices, 320px layout");
   } catch (error) {
     await failure?.();
     throw error;

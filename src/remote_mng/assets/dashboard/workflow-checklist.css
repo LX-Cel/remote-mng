@@ -97,6 +97,14 @@
 .wf-checklist-add > button:not(.wf-advanced-editor)::before { content: "+"; font-size: 14px; font-weight: 400; }
 .wf-advanced-editor { color: var(--blue); }
 .wf-step-tools { margin-top: 12px; }
+.wf-step-undo {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  margin-top: 10px; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--accent-soft);
+}
+.wf-step-undo span { flex: 1 1 10rem; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.wf-step-undo button { color: var(--blue); }
+.wf-command-inspect > .wf-details + button { margin-top: 8px; }
+.wf-run-status, .wf-history-list, .wf-step-number { font-variant-numeric: tabular-nums; }
 .wf-checklist-footer { justify-content: flex-end; }
 .wf-choices { min-width: 0; border: 0; margin: 0; padding: 0; }
 .wf-choices > legend { font-size: 13px; font-weight: 600; padding: 0; margin-bottom: 6px; }

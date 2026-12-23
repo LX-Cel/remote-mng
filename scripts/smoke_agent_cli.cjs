@@ -51,8 +51,17 @@ async function check() {
     assert(await page.locator("#agent-cli-command").evaluate(input=>input===document.activeElement));
     assert(await page.locator("#agent-cli-save").isDisabled());
     assert(await page.locator("#agent-cli-name").isHidden());
+    const top = () => page.locator("#agent-cli-command").evaluate(node=>node.offsetParent.offsetTop + node.offsetTop);
+    const before = await top();
     await page.fill("#agent-cli-command",command);
     await page.waitForSelector("#agent-cli-save:enabled");
+    await page.focus("#agent-cli-command");
+    await page.keyboard.down("Enter");
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    assert.ok(await page.locator("#agent-cli-detection:focus").isVisible());
+    assert.ok(await page.locator("#agent-cli-save").isVisible());
+    if (command === "codeagent" && process.platform === "win32") assert(Math.abs(await top()-before)<2);
     assert.equal(await page.inputValue("#agent-cli-mode"),"interactive");
     assert.equal(await page.inputValue("#agent-cli-name"),"");
   };
@@ -104,12 +113,36 @@ async function check() {
   }
   if (!options.real) {
     stage = "custom profile";
+    await page.locator("#agent-cli-add").click();
+    await page.fill("#agent-cli-command","temporary");
+    await page.keyboard.press("Escape");
+    await page.locator("#action-cancel").click();
+    assert.equal(await page.inputValue("#agent-cli-command"),"temporary");
+    await page.fill("#agent-cli-command","");
+    await page.keyboard.press("Escape");
+    await page.locator("#agent-cli-editor").waitFor({state:"hidden"});
     await add("codeagent");
     assert(await page.isChecked("#agent-cli-default"));
     await shot("add-command");
     await setWidth(390,844);
     await shot("mobile-command");
+    await page.emulateMedia({colorScheme:"dark",reducedMotion:"reduce"});
+    await page.click("#agent-cli-more");
+    await setWidth(360,780);
+    assert.equal(await page.locator("#agent-cli-editor").evaluate(node=>node.getAnimations({subtree:true}).length),0);
+    await shot("mobile-command-detail-dark");
+    await page.click("#agent-cli-more");
+    await page.emulateMedia({colorScheme:"light",reducedMotion:"no-preference"});
     await setWidth(1270,920);
+    // A failed save cannot dispose of the draft, even if Escape arrives mid-write.
+    const intercepted = new Promise(resolve => page.route("**/ui/api/agent-cli/save", resolve, {times:1}));
+    await page.click("#agent-cli-save");
+    const held = await intercepted;
+    await page.keyboard.press("Escape");
+    assert.ok(await page.locator("#agent-cli-editor[open]").isVisible());
+    await held.fulfill({status:409, json:{ok:false, error:{message:"模拟保存失败"}}});
+    await page.waitForSelector("#agent-cli-save:enabled");
+    assert.equal(await page.inputValue("#agent-cli-command"),"codeagent");
     await save();
     const list=await api("agent-cli");
     const profile=list.profiles.find(p=>p.command==="codeagent");
@@ -140,6 +173,20 @@ async function check() {
     assert.equal(run.intent,"launch");
     await ready(run);
     assert.equal(await page.locator("#agent-send").count(),0);
+    if (!options.real) {
+      const state=page.locator("#agent-run-dialog .ac-pill");
+      await state.getByText("等待确认",{exact:true}).waitFor();
+      // Polling an unchanged stream should not restart motion or re-announce the same text.
+      const mutations=await state.evaluate(async element=>{
+        let total=0;
+        const observer=new MutationObserver(records=>total+=records.length);
+        observer.observe(element,{subtree:true,childList:true,characterData:true,attributes:true});
+        await new Promise(resolve=>setTimeout(resolve,520));
+        observer.disconnect();
+        return total;
+      });
+      assert.equal(mutations,0);
+    }
     await shot("test-startup");
     await page.click("#agent-launched");
     await page.waitForSelector("#agent-result");
@@ -150,6 +197,11 @@ async function check() {
     assert.equal(launched.state,"succeeded");
     assert.equal(launched.sent,false);
     checks.push({intent:launched.intent,mode:launched.mode,state:launched.state,sent:launched.sent});
+    if (!options.real) {
+      await page.locator("#agent-run-dialog").getByRole("button",{name:"验证回传",exact:true}).click();
+      await page.waitForSelector("#agent-confirm");
+      assert.equal((await api("agent-runs")).runs.length,1);
+    }
     console.log("startup confirmed, no request sent");
     await closeResult();
     for (const mode of modes) {
@@ -189,6 +241,9 @@ async function check() {
   if (!options.real) {
     stage="optional probe";
     await mainRow.getByRole("button",{name:"管理 codeagent",exact:true}).click();
+    await page.click("#agent-cli-refresh");
+    await page.waitForSelector("#agent-cli-refresh:enabled");
+    assert(await mainRow.locator('[data-agent-action="edit"]').isVisible());
     await mainRow.locator('[data-agent-action="edit"]').click();
     await page.click("#agent-cli-more");
     await page.click("#agent-cli-probe");
@@ -232,6 +287,17 @@ async function check() {
     if (!options.real) {
       const summary = await page.locator("#agent-run-dialog .ac-box").first().innerText();
       assert(summary.includes("启动命令  codeagent") && !summary.includes("node.exe"));
+      if (!editing) {
+        const goal = panel.getByRole("textbox").first();
+        const text = await goal.inputValue();
+        await page.getByRole("button",{name:"返回修改",exact:true}).click();
+        await page.locator("#agent-run-dialog").waitFor({state:"hidden"});
+        assert(await goal.evaluate(node=>node===document.activeElement));
+        assert.equal(await goal.inputValue(),text);
+        assert.equal(await callMode.inputValue(),mode);
+        await panel.locator("[data-agent-preview]").click();
+        await page.locator("#agent-confirm").waitFor();
+      }
     }
     await shot(mode+"-preview");
     stage="confirm "+mode;
@@ -287,6 +353,27 @@ async function check() {
     stage="startup exit 126";
     await page.locator('[data-view="settings"]').click();
     await mainRow.waitFor();
+    if (records.some(record => record.revision === 2)) {
+      stage = "late workflow response after changing requirements";
+      await page.click("#agent-cli-history");
+      const edit = page.locator("#agent-history .ac-profile").filter({hasText:"修改常用任务"}).first();
+      const held = new Promise(resolve => page.route("**/ui/api/workflows/get", resolve, {times:1}));
+      await edit.getByRole("button", {name:"查看结果"}).click();
+      const lookup = await held;
+      const dialog = page.locator("#agent-run-dialog");
+      await dialog.getByRole("button", {name:"调整需求"}).click();
+      await dialog.locator("textarea").fill("新的要求");
+      const consumed = page.waitForResponse(r => r.url().endsWith("/workflows/get"));
+      await lookup.continue();
+      await (await consumed).finished();
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      assert.equal(await dialog.locator("textarea").inputValue(), "新的要求");
+      assert.equal(await dialog.locator("#agent-save, #agent-adopt, .ac-steps").count(), 0);
+      await page.keyboard.press("Escape");
+      await page.click("#action-confirm");
+      await dialog.waitFor({state:"hidden"});
+    }
+    stage="startup exit 126";
     await add(options.denied);
     await page.click("#agent-cli-more");
     await page.fill("#agent-cli-name","旧版入口");
@@ -340,12 +427,31 @@ async function check() {
     const posts=[];
     page.on("request",r=>{if(r.method()==="POST") posts.push(new URL(r.url()).pathname);});
     const count = path=>posts.filter(p=>p.endsWith(path)).length;
-    await page.route("**/ui/api/agent-runs",async route=>{
+    const loseResponse=()=>page.route("**/ui/api/agent-runs",async route=>{
       if(route.request().method()==="POST"){
         await route.fetch();
         await route.abort();
       } else await route.continue();
     },{times:1});
+    await loseResponse();
+    await page.click("#agent-confirm");
+    await page.waitForSelector("#agent-cancel");
+    await page.getByText("CODEAGENT_READY",{exact:false}).first().waitFor();
+    assert.equal(count("/agent-runs"),1);
+    assert.equal(count("/lookup"),1);
+    assert.equal(count("/send"),0);
+    await page.click("#agent-cancel");
+    await page.click("#action-confirm");
+    await page.waitForSelector("#agent-result");
+    assert.equal(count("/cancel"),1);
+    recovery.automaticLookup={starts:count("/agent-runs"),lookups:count("/lookup"),sends:count("/send")};
+    await closeResult();
+    stage="response and lookup both lost";
+    posts.length=0;
+    await mainRow.locator('[data-agent-action="test"]').click();
+    await page.waitForSelector("#agent-confirm");
+    await loseResponse();
+    await page.route("**/ui/api/agent-runs/lookup",route=>route.abort(),{times:1});
     await page.click("#agent-confirm");
     await page.getByRole("button",{name:"查询原任务"}).waitFor();
     await page.reload();
@@ -354,7 +460,7 @@ async function check() {
     await page.waitForSelector("#agent-cancel");
     await page.getByText("CODEAGENT_READY",{exact:false}).first().waitFor();
     assert.equal(count("/agent-runs"),1);
-    assert.equal(count("/lookup"),1);
+    assert.equal(count("/lookup"),2);
     await setWidth(390,844);
     await shot("mobile-resume");
     await page.click("#agent-cancel");

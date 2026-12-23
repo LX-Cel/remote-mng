@@ -33,6 +33,11 @@
 .ac-current { flex-wrap:wrap; color:var(--secondary); }
 .ac-current strong { overflow-wrap:anywhere; }
 #agent-cli-editor .ac-box p { color:var(--secondary); font-size:12px; margin-top:4px; }
+#agent-cli-editor .ac-detection {
+  min-height:90px; display:grid; align-content:center; grid-template-columns:minmax(0,1fr);
+}
+#agent-cli-editor .ac-detection p[data-tone="error"] { color:var(--red); }
+#agent-cli-editor .ac-detection strong[hidden] ~ p { margin-top:0; }
 #agent-cli-editor .ac-target { font:12px/1.6 var(--mono); color:var(--secondary); }
 #agent-cli-editor .ac-disclosure .ac-stack { padding-top:12px; border-top:1px solid var(--edge); }
 .ac-stack, .ac-content { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; min-width:0; }
@@ -73,10 +78,13 @@
 .ac-steps .ac-pill { margin-inline-end:7px; }
 .ac-text { line-height:1.8; white-space:pre-wrap; }
 .ac-dialog .ac-text { color:var(--text); }
-.ac-progress { height:4px; overflow:hidden; background:var(--edge); border-radius:4px; }
-.ac-progress::after { content:""; display:block; width:44%; height:100%; background:var(--accent); animation:ac-slide 1.5s ease-in-out infinite alternate; }
-@keyframes ac-slide { to { transform:translateX(130%); } }
-@media (prefers-reduced-motion:reduce) { .ac-progress::after { animation:none; } }
+.ac-success { color:var(--good); display:flex; align-items:center; gap:9px; }
+.ac-success::before {
+  content:""; width:6px; height:11px; border:solid currentColor; border-width:0 2px 2px 0;
+  transform:translateY(-2px) rotate(45deg);
+}
+.ac-dialog .ac-pill { font-variant-numeric:tabular-nums; }
+.ac-profile [data-agent-action="remove"] { color:var(--red); }
 .ac-tty { padding:8px; height:clamp(185px,49dvh,650px); min-width:0; overflow:hidden; background:#101a29; border-radius:8px; }
 .ac-tty .xterm { height:100%; min-width:0; }
 .ac-tty:focus-within { outline:2px solid var(--accent); outline-offset:2px; }
@@ -91,6 +99,7 @@
   .ac-dialog[open] { width:calc(100vw - 18px); max-height:96dvh; }
   .ac-dialog > :is(header,footer) { padding:10px 14px; gap:8px; }
   .ac-content { padding:15px; gap:11px; }
+  #agent-cli-editor .ac-detection { min-height:110px; }
   .ac-dialog h2 { font-size:16px; }
   .ac-dialog footer .ac-caution, .ac-dialog footer .ac-caution p { font-size:12px; line-height:1.5; }
   .ac-grid { grid-template-columns:minmax(0,1fr); }

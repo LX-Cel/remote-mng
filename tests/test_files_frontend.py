@@ -382,6 +382,61 @@ def test_directory_listing_does_not_offer_download_for_symbolic_links():
 """)
 
 
+def test_file_selection_keeps_large_directory_and_upload_uses_browsed_folder_unless_edited():
+    run_node(r"""
+  const folder = '/tmp/产品 文件';
+  listing.entries = Array.from({length:500},(_,i)=>({
+    name:String(i),path:folder+'/'+i,kind:'file',size:10,
+  }));
+  await openDrawer();
+  await browse(folder);
+  const buttons = $('files-entries').querySelectorAll('[data-file-select-source]');
+  assert.equal(buttons.length,500);
+  buttons[458].focus(); buttons[458].click();
+  assert.equal(buttons[458].getAttribute('aria-pressed'),'true');
+  assert.equal(document.activeElement,buttons[458]);
+  buttons[16].click();
+  assert.equal(buttons[458].getAttribute('aria-pressed'),'false');
+  assert.equal(buttons[16].getAttribute('aria-pressed'),'true');
+  assert.equal($('files-entries').querySelector('[data-file-select-source]'),buttons[0]);
+  buttons[16].click();
+  assert($('files-source-actions').hidden);
+  await chooseDirection('upload');
+  assert.equal($('files-destination').value, folder);
+  change('files-destination','/user-choice');
+  await chooseDirection('browse');
+  await chooseDirection('upload');
+  assert.equal($('files-destination').value, '/user-choice');
+  assert.equal(writes().length,0);
+""")
+
+
+def test_relay_overwrite_requires_confirmation_for_the_same_conflict():
+    run_node(r"""
+  load();
+  const waiting = {direction:'relay',target:'other',source_target:'lab',remote_path:'/data/log.txt',
+    source_remote_path:'/tmp/log.txt',operation_id:'move-log',state:'waiting',conflict:{id:'collision-1'}};
+  records.push(waiting);
+  let confirmations = 0;
+  window.rmgDashboard.confirm = async (message,options) => {
+    assert(message.includes('other:/data/log.txt') && message.includes('lab:/tmp/log.txt'));
+    assert(message.includes('无法撤销'));
+    assert.equal(options.acceptLabel,'覆盖并发送');
+    return ++confirmations > 1;
+  };
+  document.emit('rmg:transfer-history',{target:'other',id:'move-log'});
+  await flush();
+  const resolves = () => calls.filter(call => call.path.endsWith('/resolve'));
+  $('files-relay-overwrite').click();
+  await flush();
+  assert.equal(resolves().length,0);
+  $('files-relay-overwrite').click();
+  await flush();
+  assert.equal(resolves().length,1);
+  assert.deepEqual(resolves()[0].body,{conflict_id:'collision-1',action:'overwrite'});
+""")
+
+
 def test_device_relay_pins_both_file_endpoints_without_uploading_browser_bytes():
     run_node(r"""
   await openDrawer();

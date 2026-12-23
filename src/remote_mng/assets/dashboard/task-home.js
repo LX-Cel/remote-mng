@@ -75,6 +75,7 @@
       const last=row.latest_run, pending=recover(row.id);
       if(last){
         const log=button(when(row.last_run_at),()=>viewRun(last.id),"quiet task-log");
+        log.dataset.taskAction="history";
         log.prepend(status(last.state));
         log.setAttribute("aria-label","查看"+row.name+"最近运行记录，"+log.textContent);
         state.append(log);
@@ -93,14 +94,18 @@
         (e.stale?" · 需更新":e.id===row.default_environment_id?" · 默认":"")]),
         ...(removed?[[preferred,"环境已移除，请重选"]]:[])],preferred);
       environments.setAttribute("aria-label",row.name+"的运行环境");
+      environments.dataset.taskAction="environment";
       const selected=()=>saved.find(e=>e.id===environments.value);
       const route=el("span",null,"task-route");
+      route.setAttribute("role","status");
       const run=button("核对运行",()=>{
         if(pending||selected()?.stale)open(row,environments.value,false);
         else if(["running","queued","waiting","unknown"].includes(last?.state))viewRun(last.id);
         else open(row,environments.value,true);
       },"primary");
       const change=button("换设备或目录",()=>relocate(row,environments.value,change),"quiet");
+      run.dataset.taskAction="run";
+      change.dataset.taskAction="relocate";
       change.setAttribute("aria-label","更换"+row.name+"的设备或目录");
       function paint(){
         const item=selected(), missing=Boolean(environments.value&&!item);
@@ -115,7 +120,9 @@
       }
       environments.addEventListener("change",()=>{
         selectedEnvironments.set(row.id,{id:environments.value,revision:row.revision,defaultId:row.default_environment_id});
+        const previous=route.textContent;
         paint();
+        if(route.textContent!==previous)window.rmgMotion?.reveal(route,"status");
       });
       if(saved.length||removed)targets.append(environments);
       targets.append(route);content.append(targets);

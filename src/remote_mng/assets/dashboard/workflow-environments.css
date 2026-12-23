@@ -3,10 +3,21 @@
 }
 .wf-env-panel { padding: 12px 15px; justify-content: space-between; border-bottom: 1px solid var(--edge); }
 .wf-env-choices button, .wf-env-manager strong { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
-.wf-env-choices [aria-pressed="true"] { background: var(--ink,#242824); color: white; }
-.wf-env-choices [aria-pressed="true"]::before { content: "✓"; margin-inline-end: 7px; color: #fcf063; }
+.wf-env-choices button[aria-pressed="true"] {
+  background: var(--accent-soft); color: var(--blue); border-color: var(--blue);
+}
+.wf-env-choices button::before {
+  content: ""; flex: none; width: 6px; height: 11px; border: solid currentColor;
+  border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg); opacity: 0;
+}
+.wf-env-choices button[aria-pressed="true"]::before { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .wf-env-choices button::before { transition: opacity var(--motion-feedback) var(--motion-ease); }
+}
 .wf-env-choices button, .wf-env-ops button { padding: 6px 10px; font-size: 13px; }
+.wf-env-choices button { gap: 6px; }
 .wf-env-ops button { border-color: transparent; }
+.wf-env-ops { margin-inline-start: auto; }
 .wf-env-manager { padding-block: 12px; border-bottom: 1px solid var(--edge); }
 .wf-env-manager strong { flex: 1; }
 .wf-env-snapshot { display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:8px 0; border-bottom:1px solid var(--edge); }

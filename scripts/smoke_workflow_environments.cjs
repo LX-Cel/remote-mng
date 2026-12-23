@@ -62,8 +62,14 @@ async function main(){
     await button("应用参数",dialog).click();
     await dialog.waitFor({state:"hidden"});
     await save("样机 B",true);
+    const widths=()=>panel.locator(".wf-env-choices button").evaluateAll(nodes=>nodes.map(node=>node.offsetWidth));
+    const beforeSwitch=await widths();
+    await page.emulateMedia({colorScheme:"dark"});
     await button("样机 A").press("Enter");
     await panel.locator(".wf-run-config-path").getByText("/drop",{exact:true}).waitFor();
+    assert.deepEqual(await widths(),beforeSwitch);
+    assert.equal(await panel.locator(".wf-env-choices small:visible").count(),0);
+    assert(await button("样机 A").evaluate(node=>node===document.activeElement));
     await button("样机 B · 默认").click();
     await panel.locator(".wf-run-config-path").getByText("/srv/drop",{exact:true}).waitFor();
     await panel.getByText("同步调整 2 处路径").click();
@@ -72,6 +78,7 @@ async function main(){
       await fs.mkdir(process.env.RMG_BROWSER_EVIDENCE,{recursive:true});
       await panel.screenshot({path:path.join(process.env.RMG_BROWSER_EVIDENCE,"named-environments.png")});
     }
+    await page.emulateMedia({colorScheme:"light"});
     await page.reload();
     await page.locator('[data-view="operations"]').click();
     await panel.locator('[data-wf-use="'+saved.id+'"]').click();
@@ -86,6 +93,10 @@ async function main(){
     await page.setViewportSize({width:390,height:844});
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
     await button("管理环境").click();
+    await button("删除",dialog).first().click();
+    assert(await button("取消",dialog).evaluate(node=>node===document.activeElement));
+    await page.keyboard.press("Enter");
+    assert.equal((await api("environments",{id:rec.id})).environments.length,2);
     await button("删除",dialog).first().click();
     await button("永久删除环境",dialog).press("Enter");
     await dialog.waitFor({state:"hidden"});

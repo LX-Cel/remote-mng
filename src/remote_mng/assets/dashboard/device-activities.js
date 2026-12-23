@@ -27,6 +27,11 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
   const filterKeys = ["target", "state", "kind", "source", "query", "period"];
   const advancedKeys = ["target", "state", "source", "period"];
   const more = $("activity-more-filters");
+  const refreshButton = $("activity-refresh");
+  const count = $("activity-count");
+  const toolbar = $("activity-kinds").parentElement;
+  const choose = $("draft-choose");
+  let resultMotion = null;
   const setFiltersExpanded = detailViews.disclosure(more, $("activity-advanced-filters"));
   const clear = $("activity-clear-filters"), kindChoices = [...document.querySelectorAll("#activity-kinds > button")];
   let restoredScroll = null;
@@ -153,8 +158,17 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     page = result;
     const rows = result.items;
     const filtered = filterKeys.some(key => $("activity-" + key).value.trim());
-    $("activity-count").textContent = result.total ? "共 " + result.total + " 条操作"
+    const empty = !result.total && !filtered;
+    // A filtered miss must always leave the search controls within reach.
+    // Never remove a control under a person editing filters or a draft.
+    if (toolbar) toolbar.hidden = empty && !toolbar.contains(document.activeElement);
+    if (choose) choose.hidden = !result.total && choose.getAttribute("aria-pressed") !== "true";
+    const caption = result.total ? "共 " + result.total + " 条操作"
       : filtered ? "没有匹配的操作记录" : "还没有执行记录";
+    if (count.textContent !== caption) {
+      count.textContent = caption;
+      window.rmgMotion?.reveal(count, "status");
+    }
     const signature = JSON.stringify(rows);
     if (signature !== rendered) {
       const keyOf = (kind, id) => JSON.stringify([kind, id]);
@@ -175,13 +189,17 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
           row = next;
         }
         if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
-        if (recordKey === focusedKey) focusAfter = row.contains(active) ? active : row.querySelector(active.tagName);
+        if (recordKey === focusedKey) {
+          focusAfter = row.contains(active) ? active :
+            [...row.querySelectorAll(active.tagName)].find(item => item.textContent === active.textContent);
+        }
         old.delete(recordKey);
       }
       for (const row of old.values()) row.remove();
       drafts?.checkPage();
       if (focusAfter && document.activeElement !== focusAfter) focusAfter.focus({preventScroll: true});
       rendered = signature;
+      if (resultMotion && rows.length) window.rmgMotion?.reveal(list, resultMotion);
     }
     $("activity-pager").hidden = result.total <= limit;
     $("activity-page").textContent = Math.floor(offset / limit) + 1 + " / " + Math.max(1, Math.ceil(result.total / limit));
@@ -195,9 +213,16 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     }
   }
 
+  function finishRead() {
+    list.inert = false;
+    list.removeAttribute("aria-busy");
+    refreshButton.removeAttribute("aria-busy");
+    resultMotion = null;
+  }
   function cancelRead() {
     clearTimeout(debounce); debounce = null;
     request?.abort(); request = null;
+    finishRead();
   }
 
   async function refresh() {
@@ -227,29 +252,46 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
       } else showPage(result);
     } catch (error) {
       if (request !== controller || !dashboard.hasToken()) return;
-      $("activity-count").textContent = page ? "上次读取共 " + page.total + " 条操作" : "操作记录待确认";
+      if (!page) { list.replaceChildren(); rendered = ""; }
+      count.textContent = page ? "上次读取共 " + page.total + " 条操作" : "操作记录待确认";
       $("activity-error").textContent = controller.signal.aborted ? "读取超时，可刷新重试。" : "读取失败，可刷新重试。";
       $("activity-error").hidden = false;
+      window.rmgMotion?.reveal($("activity-error"), "status");
     } finally {
       clearTimeout(timeout);
-      if (request === controller) request = null;
+      if (request === controller) { request = null; finishRead(); }
     }
   }
 
-  function reload(delay = 0) {
+  function applyPendingFilter() {
+    if (debounce === null) return;
+    clearTimeout(debounce);
+    debounce = null;
+    refresh();
+  }
+
+  function reload(delay = 0, motion = "surface") {
     cancelRead();
-    page = null; rendered = ""; list.replaceChildren();
+    // Keep the previous results in place during text entry. They must not
+    // accept clicks for a query the user can no longer see.
+    page = null; resultMotion = motion;
+    if (!delay) { rendered = ""; list.replaceChildren(); }
+    list.inert = true;
+    list.setAttribute("aria-busy","true");
     const kind = $("activity-kind").value;
     $("activity-heading").textContent = picker.value ? JSON.parse(picker.value)[0] + " · 执行记录" : "执行记录";
+    // The full page already names this section. Keep the focus target for keyboard users.
+    $("activity-header").className = closeButton.hidden && !picker.value ? "sr-only" : "panel-heading";
     for (const choice of kindChoices) choice.setAttribute("aria-pressed", String(choice.dataset.activityFilterKind === kind));
     clear.hidden = !filterKeys.some(key => $("activity-" + key).value.trim());
+    if (toolbar && !clear.hidden) toolbar.hidden = false;
     updateAdvanced();
     fileCache.hidden = kind !== "transfer";
     $("activity-query").placeholder = kind === "transfer" ? "搜索文件名或路径"
       : kind === "workflow" ? "搜索工作流或设备" : "搜索记录或设备";
     $("activity-error").hidden = true; $("activity-pager").hidden = true;
-    $("activity-count").textContent = "正在查找操作…";
-    if (delay) debounce = setTimeout(() => { debounce = null; refresh(); }, delay);
+    count.textContent = "正在查找操作…";
+    if (delay) debounce = setTimeout(applyPendingFilter, delay);
     else refresh();
   }
 
@@ -265,6 +307,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
       context.append(panel);
     }
     panel.hidden = false;
+    if (toolbar) toolbar.hidden = false;
     closeButton.hidden = fullPage;
     opener.setAttribute("aria-expanded", String(host === "devices"));
     sessionOpener.setAttribute("aria-expanded", String(host === "sessions"));
@@ -313,18 +356,35 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
   });
   for (const choice of kindChoices) choice.addEventListener("click", () => {
     const kind = choice.dataset.activityFilterKind;
-    if ($("activity-kind").value === kind) return;
+    if ($("activity-kind").value === kind) return applyPendingFilter();
     $("activity-kind").value = kind;
     offset = 0;
     reload();
   });
   for (const key of filterKeys) {
     const text = ["source", "query"].includes(key);
-    $("activity-" + key).addEventListener(text ? "input" : "change", () => { offset = 0; reload(text ? 180 : 0); });
+    const input = $("activity-" + key);
+    const filter = event => {
+      if (event.isComposing) return;
+      offset = 0;
+      reload(text ? 180 : 0);
+    };
+    input.addEventListener(text ? "input" : "change", filter);
+    if (text) {
+      input.addEventListener("compositionend", filter);
+      input.addEventListener("keydown", event => {
+        if (event.key === "Enter" && !event.isComposing) applyPendingFilter();
+      });
+    }
   }
-  $("activity-refresh").addEventListener("click", () => { cancelRead(); refresh(); });
-  $("activity-prev").addEventListener("click", () => { offset = Math.max(0, offset - limit); reload(); });
-  $("activity-next").addEventListener("click", () => { if (page?.next_offset != null) { offset = page.next_offset; reload(); } });
+  refreshButton.addEventListener("click", () => {
+    cancelRead();
+    if (!page) { reload(); return; }
+    refreshButton.setAttribute("aria-busy","true");
+    refresh();
+  });
+  $("activity-prev").addEventListener("click", () => { offset = Math.max(0, offset - limit); reload(0,"back"); });
+  $("activity-next").addEventListener("click", () => { if (page?.next_offset != null) { offset = page.next_offset; reload(0,"forward"); } });
   document.addEventListener("rmg:before-view-change", ({detail}) => {
     if (context.open) close();
     if (detail.view !== "tasks" || detail.pane !== "activity" || panel.hidden) return;

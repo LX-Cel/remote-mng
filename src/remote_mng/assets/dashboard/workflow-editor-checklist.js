@@ -43,6 +43,9 @@
     const locations = ui.places(doc,handlers.places,()=>{dirty=true;});
     const form = el("form", null, "wf-checklist"), list = el("ol", null, "wf-checklist-steps");
     const inspector = el("section", null, "wf-editor-inspector");
+    const edits = ui.stepEdits(form, list, inspector, doc, (step, modified) => {
+      opened = step; dirty = modified; render();
+    });
     const title = input(doc.name, "例如：检查设备空间");
     title.dataset.wfTitle = ""; title.required = true; title.maxLength = 100;
     title.addEventListener("input", () => { dirty = true; });
@@ -68,6 +71,7 @@
     }
 
     function addStep(kind) {
+      edits.clear();
       const previous = doc.steps.at(-1);
       let place = [...doc.steps].reverse().find(step => step.role)?.role;
       if (kind === "command") {
@@ -142,22 +146,21 @@
       if (delta<0 ? references(step,neighbour.id) : references(neighbour,step.id)) {
         handlers.error("此处引用了前一步的输出，请先更改来源。");return;
       }
-      doc.steps.splice(i, 1); doc.steps.splice(i + delta, 0, step); dirty = true;
-      render(); list.children[i + delta]?.querySelector("[data-wf-step]")?.focus();
+      doc.steps.splice(i, 1); doc.steps.splice(i + delta, 0, step);
+      edits.moved(i, delta);
     }
 
     function tools(step, i) {
       const options = el("div", null, "wf-step-tools actions");
       const up = button("上移", () => move(i,-1)), down = button("下移", () => move(i,1));
       up.disabled = i === 0; down.disabled = i === doc.steps.length - 1;
-      const remove = button("删除这一步", () => {
+      const remove = button("移除这一步", () => {
         if(doc.steps.some(other=>references(other,step.id))){handlers.error("后面的步骤正在使用这一步的输出，请先更改来源。");return;}
-        doc.steps.splice(i,1); dirty = true;
-        if (opened === step.id) opened = doc.steps[Math.min(i,doc.steps.length-1)]?.id;
-        render(); (list.children[Math.min(i, doc.steps.length-1)]?.querySelector("[data-wf-step]") || add.firstChild).focus();
+        edits.remove(step, dirty);
       });
       remove.classList.add("danger-text");
-      options.append(up, down, remove);
+      if (doc.steps.length > 1) options.append(up, down);
+      options.append(remove);
       return options;
     }
 
@@ -471,6 +474,7 @@
         list.append(row);
       }
       if (!inspector.children.length) inspector.append(el("p", doc.steps.length ? "选择一步查看配置。" : "添加第一步，填写执行内容。", "muted"));
+      edits.feedback();
       if (focusKey) inspector.querySelector('[data-wf-field="' + focusKey + '"]')?.focus();
     }
 
@@ -538,10 +542,10 @@
           }
         }
       }
-      busy = true; form.inert = true;
+      busy = true; form.inert = true; submit.setAttribute("aria-busy","true");
       let problem;
       try { const saved=currentDefinition();problem=await handlers.save(saved,locations.binding(saved)); }
-      finally { busy = false; form.inert = false; }
+      finally { busy = false; form.inert = false; submit.removeAttribute("aria-busy"); }
       if (problem?.details?.step_id) showIssue(problem.details, problem.message);
     });
     if(handlers.initialIssue?.step_id===opened && opened)showIssue(handlers.initialIssue,handlers.initialIssue.message);

@@ -305,7 +305,9 @@ async function testActivityNavigation(page) {
     await search.waitFor();
     await search.fill("history-run");
     await page.locator('#activity-kinds [data-activity-filter-kind="test"]').click();
-    const row = page.locator("#activity-list [data-activity-kind=test]").nth(9);
+    // A repeated search leaves the previous rows in place, inert until the
+    // matching response arrives. Scroll only the active result, as a user can.
+    const row = page.locator("#activity-list:not([inert]) [data-activity-kind=test]").nth(9);
     const open = row.getByRole("button", {name: "查看运行"});
     await open.scrollIntoViewIfNeeded();
     const id = await row.getAttribute("data-activity-id");

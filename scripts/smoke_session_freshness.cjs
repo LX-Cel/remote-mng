@@ -26,6 +26,11 @@ async function main() {
     await page.locator('[data-view="sessions"]').click();
     await page.waitForFunction(() => document.querySelector("#session-count").textContent === "0 个当前连接");
     await page.locator("#session-empty-title").getByText("暂无当前连接", {exact: true}).waitFor();
+    const quick = page.getByRole("button", {name:"连接 freshness-loopback", exact:true});
+    await quick.waitFor();
+    await page.setViewportSize({width: 390, height: 844});
+    await quick.waitFor();
+    await page.setViewportSize({width: 1280, height: 800});
     assert.equal(await page.locator("#session-list .empty").isVisible(), false);
     assert.equal(await page.locator("#session-list-checked").isVisible(), false);
 

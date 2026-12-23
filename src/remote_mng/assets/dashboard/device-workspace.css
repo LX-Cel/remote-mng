@@ -113,6 +113,18 @@
 .device-workspace .device-summary .device-state.ok { color: var(--good); }
 .device-workspace .device-summary .device-state.warn { color: var(--amber); }
 .device-workspace .device-summary .device-state::before { width: 6px; height: 6px; }
+.monitor-settings .monitor-tracking { display: grid; gap: 12px; min-inline-size: 0; }
+.monitor-settings .monitor-tracking button { justify-self: start; }
+.monitor-settings :is(label, textarea) { min-inline-size: 0; }
+.monitor-dialog .monitor-timeline { scroll-padding-block: 10px; }
+.monitor-dialog :is(.actions,.detail-view) { margin-block-end: 8px; }
+.monitor-metrics strong, .device-activity-link, .device-system-logins { font-variant-numeric: tabular-nums; }
+#activity-list[inert] { opacity: .62; cursor: progress; }
+#activity-count, #activity-page, .group-count, #device-export-count { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: no-preference) {
+  #activity-list { transition: opacity var(--motion-feedback) var(--motion-ease); }
+  .device-workspace .device-state::before { transition: background-color var(--motion-feedback) var(--motion-ease); }
+}
 .device-workspace .device-group + .device-group {
   margin-top: 7px;
   padding-top: 5px;

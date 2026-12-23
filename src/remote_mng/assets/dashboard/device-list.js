@@ -86,7 +86,12 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     stale: "确认已过期", unknown: "状态待确认", never_connected: "待首次连接",
   };
   const directoryRecoveryLabels = {host_key: "需核对指纹", unlock: "密码待解锁"};
-  const setText = (element, value) => { if (element.textContent !== value) element.textContent = value; };
+  const setText = (element, value, animate = false) => {
+    if (element.textContent === value) return;
+    const feedback = animate && selected && element.isConnected && element.textContent && !element.hidden;
+    element.textContent = value;
+    if (feedback) window.rmgMotion?.reveal(element, "status");
+  };
   function syncActions() {
     if (!detailActions) return;
     detailActions.test.hidden = ["test", "file", "recover"].includes(action);
@@ -129,7 +134,7 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     setText(state, compactLabel || label);
     const tooltip = [item.name, protocol + " · " + endpoint, label].join("\n");
     if (name.title !== tooltip) name.title = tooltip;
-    setText(detailState, label);
+    setText(detailState, label, true);
     if (state.className !== "device-state " + appearance) state.className = detailState.className = "device-state " + appearance;
     const confirmedAt = latest ? login.completedAt : summary?.last_confirmed_at;
     setText(confirmationSource, latest ? "登录测试 " : "最近确认 ");
@@ -148,13 +153,13 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
       const hasActivity = Number.isInteger(count) && count > 0;
       link.hidden = !hasActivity;
       link.classList.toggle("has-activity", hasActivity);
-      setText(link, label + " " + value);
+      setText(link, label + " " + value, hasActivity);
       link.title = kind === "job" ? (counts?.jobs_observed_at
         ? "上次确认作业状态于 " + new Date(counts.jobs_observed_at * 1000).toLocaleString()
         : "尚无远端运行状态的确认记录") : "查看" + item.name + "的" + label;
       link.setAttribute("aria-label", item.name + " · " + label + " " + (value === "—" ? "数量待确认" : value));
     });
-    setText(logins, Number.isInteger(summary?.system_logins) ? summary.system_logins + " 条" : "—");
+    setText(logins, Number.isInteger(summary?.system_logins) ? summary.system_logins + " 条" : "—", true);
     logins.title = Number.isInteger(summary?.system_logins) ? "设备当前提供的系统登录记录" : "尚无有效的系统登录记录数据";
     system.hidden = !Number.isInteger(summary?.system_logins) || summary.system_logins <= 0;
     activityFacts.hidden = system.hidden && links.every(link => link.hidden);
@@ -162,7 +167,7 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     const notes = alerts.map(a => (a.metric === "cpu" ? "CPU " : "内存 ") + Math.round(a.percent) + "%");
     if (summary?.collection_deferred?.reason === "test_resource_busy") notes.unshift("测试占用，采集暂缓");
     owned.hidden = !summary?.collection_deferred?.runs?.length;
-    setText(warnings, notes.join(" · "));
+    setText(warnings, notes.join(" · "), true);
     warnings.hidden = notes.length === 0;
     action = summary?.primary_action || "test";
     const verifiedRoute = currentState === "trust_required" && (summary?.channel === "file" || summary?.channels?.terminal?.error?.route);
@@ -172,7 +177,7 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     else if (latest && login.actionLabel) action = "recover";
     if (testing) action = action === "file" ? "file" : "test";
     setText(main, action === "file" ? "传文件" : action === "repair" ? (verifiedRoute ? "核对 SSH 指纹" : "处理异常") : action === "recover" ? login.actionLabel :
-      action === "terminal" ? terminalLabel() : testing ? "正在连接…" : checkTrust ? "重新测试连接" : "测试连接");
+      action === "terminal" ? terminalLabel() : testing ? "正在连接…" : checkTrust ? "重新测试连接" : "测试连接", true);
     if (!main.getAttribute("aria-busy")) main.disabled = Boolean(testing && action === "test");
     secondary.hidden = action !== "file" && !fileAllowed;
     setText(secondary, action === "file" ? testing ? "正在连接…" : "测试连接" : "传文件");

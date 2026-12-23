@@ -61,7 +61,13 @@
 .task-card-actions { margin-top:12px; border-top:1px solid var(--edge); padding-top:12px; justify-content:flex-end; gap:6px; }
 .task-card-actions button { min-height:34px; padding:6px 10px; font-size:13px; }
 .task-card-actions button:first-child { margin-inline-end:auto; }
-.task-home .wf-all-runs { margin-top:16px; }
+.wf-directory-list .wf-all-runs { margin-top:16px; }
+.task-home .wf-directory-pane:has(.task-empty) :is(.wf-directory-head,.wf-directory-tools) { display:none; }
+#workspace-stage .workflow-workbench #workflow-space[data-task-screen="edit"]:has(.task-empty) {
+  grid-template-columns:minmax(0,1fr);
+}
+#workflow-space[data-task-screen="edit"]:has(.task-empty) > .wf-directory { display:none; }
+.task-start-row h2, .task-last, .wf-directory-head small { font-variant-numeric:tabular-nums; }
 .task-empty { text-align:center; padding:24px 10px; background:var(--card); border-radius:12px; }
 .task-empty h3,.task-suggestions h3 { margin:0; font-size:15px; }
 .task-empty p { margin:6px 0 0; }

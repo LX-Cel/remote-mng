@@ -30,23 +30,34 @@
     if (value) control.value = value;
     return control;
   }
-  function disclosure(title, content, id = "") {
+  function disclosure(title, content, id = "", expanded = false) {
     const root = el("div", null, "ac-disclosure");
     const toggle = button(title, () => {
       content.hidden = !content.hidden;
       toggle.setAttribute("aria-expanded", String(!content.hidden));
+      if (!content.hidden) window.rmgMotion?.reveal(content);
     }, "quiet ac-link ac-toggle", id);
-    toggle.setAttribute("aria-expanded", "false");
-    content.hidden = true;
+    toggle.setAttribute("aria-expanded", String(expanded));
+    content.hidden = !expanded;
     root.append(toggle, content);
     return root;
   }
   function say(element, text, kind = "") {
+    if (element.textContent === (text || "") && element.hidden === !text && element.dataset.tone === kind) return;
     element.hidden = !text;
-    element.textContent = text || "";
     element.dataset.tone = kind;
+    if (window.rmgMotion) window.rmgMotion.text(element, text || "", {animate:Boolean(text && element.isConnected)});
+    else element.textContent = text || "";
+  }
+  function pending(control, value) {
+    control.disabled = value;
+    if (value) control.setAttribute("aria-busy", "true");
+    else control.removeAttribute("aria-busy");
   }
   function modal(id, label) {
+    const origin = document.activeElement;
+    const profile = origin?.closest("[data-agent-profile]")?.dataset.agentProfile;
+    const action = origin?.dataset.agentAction;
     const dialog = el("dialog", null, "ac-dialog");
     dialog.id = id;
     dialog.setAttribute("aria-labelledby", id + "-title");
@@ -61,13 +72,21 @@
     note.hidden = true;
     note.setAttribute("role", "status");
     async function dismiss() {
-      if (dialog.dataset.dirty && !await dashboard.confirm("关闭后尚未保存的 Agent 配置将丢失。", {
+      if (!dialog.open || dialog.dataset.saving) return;
+      if (dialog.dataset.dirty && !await dashboard.confirm(dialog.dataset.dirty, {
         title:"放弃修改？", acceptLabel:"放弃修改", cancelLabel:"继续填写"})) return;
       dialog.close();
     }
     dialog.addEventListener("cancel", event => { event.preventDefault(); dismiss(); });
     dashboard.onBackdropClick(dialog, dismiss);
-    dialog.addEventListener("close", () => dialog.remove(), {once:true});
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      // Refreshing a profile can replace the button that opened this dialog.
+      if (!profile || !action || origin.isConnected || document.activeElement !== document.body) return;
+      const row = [...document.querySelectorAll("[data-agent-profile]")]
+        .find(item => item.dataset.agentProfile === profile);
+      row?.querySelector('[data-agent-action="' + action + '"]')?.focus({preventScroll:true});
+    }, {once:true});
     dialog.append(header, body, note, footer);
     document.body.append(dialog);
     dialog.showModal();
@@ -79,7 +98,7 @@
   const fetchProfiles = () => dashboard.api("agent-cli");
 
   function editor(profile, onSaved, defaultId = "") {
-    const {dialog, body, note, footer} = modal("agent-cli-editor", profile ? "编辑本机 Agent" : "添加本机 Agent");
+    const {dialog, body, note, footer, close} = modal("agent-cli-editor", profile ? "编辑本机 Agent" : "添加本机 Agent");
     function input(id, value, placeholder = "") {
       const item = el("input");
       item.id = "agent-cli-" + id;
@@ -93,11 +112,18 @@
     command.required = true;
     const name = input("name", profile?.name || "", "默认使用程序名");
     name.maxLength = 60;
-    const inspected = el("div", null, "ac-box");
-    inspected.hidden = true;
+    const inspected = el("div", null, "ac-box ac-detection");
     inspected.setAttribute("role", "status");
     const program = el("code"), env = el("strong"), resolution = el("p");
     inspected.append(env, program, resolution);
+    inspected.id = "agent-cli-detection";
+    inspected.tabIndex = -1;
+    command.setAttribute("aria-describedby", inspected.id);
+    function detecting(label) {
+      program.hidden = env.hidden = true;
+      say(resolution, label || "输入平时在本机终端使用的启动命令，系统会自动检测。不要填写密钥或口令。");
+    }
+    detecting();
     function option(id, text) {
       const control = input(id, "");
       control.type = "checkbox";
@@ -165,8 +191,7 @@
     const save = button("信任并保存", saveProfile, "primary", "agent-cli-save");
     save.disabled = probe.disabled = true;
     const caveat = el("p", "仅信任熟悉的命令。程序会以当前用户权限运行并继承本机运行环境。", "ac-caution");
-    body.append(field("启动命令", command), el("p", "填写平时在本机终端输入的命令，不要填密钥或口令。", "ac-hint"),
-      inspected, preferred.label, extra, exposure);
+    body.append(field("启动命令", command), inspected, preferred.label, extra, exposure);
     footer.append(caveat, retry, save);
     let info, busy = false, timer, generation = 0, shellChoice;
     function describe() {
@@ -176,7 +201,7 @@
       save.disabled = probe.disabled = !allowed || busy;
       retry.hidden = allowed;
       say(note, allowed ? "" : info.reason || "找不到程序。请核对命令或填写完整路径。", "error");
-      env.textContent = [info.environment, info.username, modeNames[mode.value]].filter(Boolean).join(" · ");
+      say(env, [info.environment, info.username, modeNames[mode.value]].filter(Boolean).join(" · "));
       const entry = info.launcher || info.path;
       say(program, entry ? (useShell ? "当前检测到 " : "启动入口 ") + entry : "");
       const real = info.target && info.target !== entry ? "实际文件 " + info.target : "";
@@ -192,29 +217,42 @@
       clearTimeout(timer);
       generation++;
       info = null;
-      shell.label.hidden = target.hidden = retry.hidden = inspected.hidden = true;
+      shell.label.hidden = target.hidden = retry.hidden = true;
       save.disabled = probe.disabled = true;
+      detecting(command.value.trim() ? "正在检测命令…" : "");
       say(note);
       say(hint);
       if (command.value.trim() && !event.isComposing) timer = setTimeout(inspect, 280);
     });
-    body.addEventListener("input", () => {dialog.dataset.dirty = "true";});
+    function fingerprint() {
+      return JSON.stringify([command.value, name.value, cwd.value, mode.value, modeArgs, output.value,
+        timeout.value, vars.value, preferred.control.checked, shellChoice ?? (profile?.use_shell ?? true)]);
+    }
+    const initial = fingerprint();
+    function markEdited() {
+      if (fingerprint() === initial) delete dialog.dataset.dirty;
+      else dialog.dataset.dirty = "关闭后尚未保存的 Agent 配置将丢失。";
+    }
+    body.addEventListener("input", markEdited);
+    body.addEventListener("change", markEdited);
     dialog.addEventListener("close", () => clearTimeout(timer), {once:true});
     command.focus();
     command.addEventListener("keydown", event => {
       if (event.key === "Enter" && !event.isComposing) {
         event.preventDefault();
-        if (info && !save.disabled) save.focus();
+        if (event.repeat) return;
+        if (info && !save.disabled) inspected.focus();
         else inspect();
       }
     });
     if (profile) inspect();
     async function inspect() {
       clearTimeout(timer);
-      if (!command.reportValidity() || busy) return;
+      if (!command.reportValidity() || !command.value.trim() || busy) return;
       const request = ++generation;
       const value = command.value.trim();
-      say(note, "正在检测命令…");
+      say(note);
+      detecting("正在检测命令…");
       retry.hidden = save.disabled = probe.disabled = true;
       try {
         const result = await post("agent-cli/inspect", {command:value});
@@ -224,13 +262,12 @@
         shell.label.hidden = !info.shell;
         const original = profile?.command === value && !profile.legacy_launch ? profile.use_shell : undefined;
         shell.control.checked = Boolean(info.shell && (shellChoice ?? original ?? true));
-        inspected.hidden = false;
         describe();
       } catch (error) {
         if (!dialog.open || request !== generation) return;
         info = null;
         retry.hidden = false;
-        say(note, error.message, "error");
+        say(resolution, error.message, "error");
       }
     }
     function launchOptions() {
@@ -240,14 +277,23 @@
         env_names:vars.value.split(/[,，\s]+/).filter(Boolean)
       };
     }
-    async function guarded(fn) {
+    async function guarded(action, fn) {
       if (busy || !info || save.disabled) return;
       busy = true;
       const controls = [...body.querySelectorAll("input,select,button"), retry, save];
       controls.forEach(control => control.disabled = true);
+      pending(action, true);
+      if (action === save) {
+        dialog.dataset.saving = "true";
+        close.disabled = true;
+      }
       try {
         await fn();
       } catch (error) {
+        if (!dialog.open) {
+          if (action === save && dashboard.hasToken()) dashboard.notice("保存 Agent 配置未获确认，请在设置中重新检测。", "bad");
+          return;
+        }
         say(note, error.message, "error");
         retry.hidden = false;
         if (/名称已使用/.test(error.message)) {
@@ -257,6 +303,9 @@
         }
       } finally {
         busy = false;
+        pending(action, false);
+        delete dialog.dataset.saving;
+        close.disabled = false;
         controls.forEach(control => control.disabled = false);
       }
     }
@@ -265,7 +314,7 @@
       if (!await dashboard.confirm(shellHint + "将以当前用户权限运行上方程序并读取 --help。程序可能执行启动逻辑。", {
         title:"读取程序帮助？", acceptLabel:"运行并读取帮助"
       }) || !dialog.open) return;
-      await guarded(async () => {
+      await guarded(probe, async () => {
         say(note, "正在读取程序帮助…");
         const result = await post("agent-cli/probe", launchOptions());
         if (!dialog.open || !dashboard.hasToken()) return;
@@ -275,7 +324,7 @@
         refreshMode();
         describe();
         say(hint, (result.hints || []).join(" ") || "已填入推荐设置。请核对调用方式。");
-        dialog.dataset.dirty = "true";
+        markEdited();
         say(note);
       });
     }
@@ -285,17 +334,29 @@
         if (args.reportValidity()) timeout.reportValidity();
         return;
       }
-      await guarded(async () => {
-        say(note, "正在保存…");
-        const {profile:saved} = await post("agent-cli/save", {
-          ...(profile ? {id:profile.id} : {}), ...launchOptions(), set_default:preferred.control.checked,
-          name:name.value.trim() || info.suggested_name || command.value.trim(),
-          mode:mode.value, args:args.value, batch_args:modeArgs.batch, interactive_args:modeArgs.interactive,
-          output:output.value, timeout:Number(timeout.value)
-        });
+      await guarded(save, async () => {
+        say(note, "正在保存配置…");
+        // Bound the modal wait. A timed-out write must not be replayed.
+        const deadline = new AbortController();
+        const timer = setTimeout(() => deadline.abort(), 12000);
+        let saved;
+        try {
+          const response = await dashboard.api("agent-cli/save", "POST", {
+            ...(profile ? {id:profile.id} : {}), ...launchOptions(), set_default:preferred.control.checked,
+            name:name.value.trim() || info.suggested_name || command.value.trim(),
+            mode:mode.value, args:args.value, batch_args:modeArgs.batch, interactive_args:modeArgs.interactive,
+            output:output.value, timeout:Number(timeout.value)
+          }, {}, false, deadline.signal);
+          saved = response.profile;
+        } catch (error) {
+          if (deadline.signal.aborted) throw new Error("保存结果未确认，填写的内容已保留。请先核对设置中的 Agent 列表。");
+          throw error;
+        } finally {
+          clearTimeout(timer);
+        }
         if (!dashboard.hasToken()) return;
         delete dialog.dataset.dirty;
-        await refresh("已保存 " + saved.name + "。");
+        void refresh("已保存 " + saved.name + "。");
         if (!dialog.open || !dashboard.hasToken()) return;
         dialog.close();
         onSaved?.(saved);
@@ -304,8 +365,9 @@
   }
 
   const list = $("agent-cli-list"), feedback = $("agent-cli-feedback");
-  let generation = 0, defaultId;
-  function profileRow(item, isDefault) {
+  const refreshButton = $("agent-cli-refresh");
+  let generation = 0, defaultId, rendered, changing = false;
+  function profileRow(item, isDefault, expanded = false) {
     const row = el("div", null, "ac-profile"), info = el("div"), ops = el("div", null, "actions");
     row.dataset.agentProfile = item.id;
     info.append(el("strong", item.name));
@@ -314,7 +376,7 @@
     const checked = (item.verified_modes || []).map(mode => modeNames[mode]).join("、");
     if (!item.available) say(state, item.changed ? "程序已变更，请编辑并重新核对" : item.reason || "当前环境未找到程序");
     else if (checked) say(state, checked + " · 回传已验证", "good");
-    else if (item.launched) say(state, "已确认启动 · 尚未验证回传", "good");
+    else if (item.launched) say(state, "已确认启动", "good");
     else say(state, modeNames[item.mode]);
     info.append(state);
     const more = el("div", null, "actions");
@@ -327,59 +389,78 @@
     if (item.available) {
       add(ops, "launch", "测试启动", () => window.rmgAgentRuns.open({intent:"launch", profile:item}));
       add(ops, "test", "验证回传", () => window.rmgAgentRuns.open({intent:"test", profile:item}));
-      if (!isDefault) add(item.builtin ? ops : more, "default", "设为默认", () => change("default", item));
+      if (!isDefault) add(item.builtin ? ops : more, "default", "设为默认", e => change("default", item, e.currentTarget));
     }
     if (!item.builtin) {
       add(item.available ? more : ops, "edit", "编辑", () => editor(item));
-      add(more, "remove", "移除", () => change("remove", item));
+      add(more, "remove", "移除", e => change("remove", item, e.currentTarget));
     }
     row.append(info, ops);
     if (more.childElementCount) {
       const manage = button("管理", () => {
         more.hidden = !more.hidden;
         manage.setAttribute("aria-expanded", String(!more.hidden));
+        if (!more.hidden) window.rmgMotion?.reveal(more);
       }, "quiet ac-link ac-toggle");
-      manage.setAttribute("aria-expanded", "false");
+      manage.setAttribute("aria-expanded", String(expanded));
       manage.setAttribute("aria-label", "管理 " + item.name);
       more.classList.add("ac-management");
-      more.hidden = true;
+      more.hidden = !expanded;
       ops.append(manage);
       row.append(more);
     }
     return row;
   }
-  async function change(action, profile) {
+  async function change(action, profile, trigger) {
+    if (changing) return;
     if (action === "remove" && !await dashboard.confirm("将移除本机的「" + profile.name +
         "」调用设置。程序和常用任务会保留，若要再次使用需重新配置。", {title:"移除 Agent 配置？", acceptLabel:"移除配置"})) return;
+    if (!trigger.isConnected || !dashboard.hasToken()) return;
+    changing = true;
+    pending(trigger, true);
     try {
-      await post("agent-cli/" + action, {id:profile.id});
-      refresh(action === "default" ? "已将 " + profile.name + " 设为默认。" : "已移除配置。");
-    } catch (error) { say(feedback, error.message, "error"); }
+      const data = await post("agent-cli/" + action, {id:profile.id});
+      await refresh(action === "default" ? "已将 " + profile.name + " 设为默认。" : "已移除配置。", data);
+    } catch (error) { if (dashboard.hasToken()) say(feedback, error.message, "error"); }
+    finally { changing = false; pending(trigger, false); }
   }
-  async function refresh(message = "") {
+  async function refresh(message = "", snapshot) {
     if (!dashboard.hasToken() || $("agent-cli").closest("[data-page]").hidden) return;
     const read = ++generation;
-    say(feedback, "正在检测本机程序…");
+    pending(refreshButton, true);
+    if (!rendered) say(feedback, "正在检测本机程序…");
     try {
-      const data = await fetchProfiles();
+      const data = snapshot || await fetchProfiles();
       if (!dashboard.hasToken() || generation !== read) return;
       $("agent-cli-environment").textContent = data.environment;
       defaultId = data.default_id;
+      const key = JSON.stringify(data.profiles.map(p => [p.id, p.name, p.signature, p.available,
+        p.launched, p.verified_modes, p.reason, p.id === defaultId]));
+      say(feedback, message, "good");
+      if (key === rendered) return;
+      rendered = key;
+      const expanded = new Set([...list.querySelectorAll(".ac-profile .ac-toggle[aria-expanded=true]")]
+        .map(b => b.closest(".ac-profile").dataset.agentProfile));
+      const showPresets = Boolean(list.querySelector(".ac-disclosure > .ac-toggle[aria-expanded=true]"));
       const visible = data.profiles.filter(p => p.available || !p.builtin || p.id === defaultId);
       const hidden = data.profiles.filter(p => !visible.includes(p));
       visible.sort((a,b) => Number(b.id === defaultId) - Number(a.id === defaultId));
-      list.replaceChildren(...visible.map(p => profileRow(p, p.id === defaultId)));
+      const previous = new Map([...list.children].map(row => [row.dataset.agentProfile, row]));
+      const moved = snapshot && window.rmgMotion?.capture?.(visible.map(p => previous.get(p.id)));
+      const rows = visible.map(p => profileRow(p, p.id === defaultId, expanded.has(p.id)));
+      list.replaceChildren(...rows);
       if (!visible.length) list.append(el("p", "还没有可用的 Agent。添加本机的启动命令即可使用。"));
       if (hidden.length) {
         const presets = el("div");
         presets.append(...hidden.map(p => profileRow(p, false)));
-        list.append(disclosure("未检测到的预设程序（" + hidden.length + "）", presets));
+        list.append(disclosure("未检测到的预设程序（" + hidden.length + "）", presets, "", showPresets));
       }
-      say(feedback, message, "good");
+      moved?.(rows);
     } catch (error) { if (generation === read) say(feedback, error.message, "error"); }
+    finally { if (generation === read) pending(refreshButton, false); }
   }
   $("agent-cli").hidden = false;
-  $("agent-cli-refresh").addEventListener("click", () => refresh());
+  refreshButton.addEventListener("click", () => refresh("已重新检测本机 Agent。"));
   $("agent-cli-add").addEventListener("click", () => editor(null, null, defaultId ?? null));
   $("agent-cli-history").addEventListener("click", () => window.rmgAgentRuns.history());
   document.addEventListener("rmg:view-changed", event => {
@@ -387,6 +468,8 @@
   });
   document.addEventListener("rmg:console-lock", () => {
     generation++;
+    rendered = defaultId = undefined;
+    pending(refreshButton, false);
     list.replaceChildren();
     say(feedback);
     for (const dialog of document.querySelectorAll("dialog.ac-dialog")) dialog.close();
@@ -400,5 +483,5 @@
       event.returnValue = "";
     }
   });
-  window.rmgAgentCLI = {el, field, button, modal, select, disclosure, say, post, fetchProfiles, modeNames, editor, refresh};
+  window.rmgAgentCLI = {el, field, button, modal, select, disclosure, say, post, fetchProfiles, modeNames, editor, refresh, pending};
 })();

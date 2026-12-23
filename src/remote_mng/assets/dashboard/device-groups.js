@@ -75,7 +75,7 @@ window.rmgDeviceGroups = function ({field, node, state, mutate, refresh, edit, r
     if (!dialog.open) {
       origin = trigger || document.activeElement;
       dialog.showModal();
-    }
+    } else window.rmgMotion?.reveal(field("device-group-form"), managing ? "back" : "forward");
   }
   function renderManager() {
     const data = snapshot();
@@ -84,9 +84,17 @@ window.rmgDeviceGroups = function ({field, node, state, mutate, refresh, edit, r
     field("group-list-field").hidden = !groups.length;
     field("group-list-empty").hidden = Boolean(groups.length);
     field("group-members-actions").hidden = !groups.length;
+    field("group-rename").hidden = field("group-dissolve").hidden = !groups.length;
     field("group-rename").disabled = field("group-dissolve").disabled = !groups.length;
     draft.revision = data?.revision;
-    return radioChoices(field("group-list"), groups, "group-manager", selectedGroup, id => { selectedGroup = id; });
+    const updateCollect = () => {
+      field("group-collect").hidden = !state().targets.some(item => item.target_generation && member(item.name) !== selectedGroup);
+    };
+    updateCollect();
+    return radioChoices(field("group-list"), groups, "group-manager", selectedGroup, id => {
+      selectedGroup = id;
+      updateCollect();
+    });
   }
   function openManager(trigger, status = "") {
     if (!snapshot() || !active()) return;
@@ -131,7 +139,7 @@ window.rmgDeviceGroups = function ({field, node, state, mutate, refresh, edit, r
     members.replaceChildren(...choices);
     const count = counts().get(id) || 0;
     const description = mode === "dissolve"
-      ? (count ? count + " 台设备将移至「未分组」，已有终端和任务继续保留。" : "此空分组将被移除。")
+      ? (count ? count + " 台设备将移至「未分组」，已有终端和任务继续保留。解散后无法撤销。" : "此空分组将被移除，无法撤销。")
       : mode === "collect" && !choices.length ? "没有可以移入的连接。" : "";
     submit.textContent = actions[mode];
     submit.disabled = mode === "move" || mode === "collect";
@@ -165,6 +173,9 @@ window.rmgDeviceGroups = function ({field, node, state, mutate, refresh, edit, r
   field("device-group-close").addEventListener("click", () => close(true));
   field("group-cancel").addEventListener("click", cancel);
   dialog.addEventListener("cancel", event => { event.preventDefault(); cancel(); });
+  window.rmgDashboard?.onBackdropClick?.(dialog, () => {
+    if (draft?.mode === "manage") close(true);
+  });
   document.addEventListener("rmg:view-changed", event => { if (event.detail.view !== "devices") close(); });
   document.addEventListener("rmg:console-lock", () => close());
 
@@ -187,6 +198,7 @@ window.rmgDeviceGroups = function ({field, node, state, mutate, refresh, edit, r
     }
     request.busy = true;
     submit.disabled = true;
+    submit.setAttribute("aria-busy","true");
     try {
       const result = await mutate(mode === "collect" ? "move" : mode, params);
       if (draft !== request || !active()) return;
@@ -210,7 +222,7 @@ window.rmgDeviceGroups = function ({field, node, state, mutate, refresh, edit, r
       }
       report(errorText(error));
       submit.disabled = false;
-    } finally { request.busy = false; }
+    } finally { request.busy = false; submit.removeAttribute("aria-busy"); }
   });
 
   function buildPanel(group, list) {

@@ -96,6 +96,8 @@ async function main() {
   await button("全部任务").click();
   await createFlow();
   await panel.getByLabel("工作流名称").fill("核对交付清单");
+  assert.equal(await button("添加任务").count(),0);
+  assert.equal(await panel.locator(".wf-directory:visible").count(),0);
   assert.equal(await panel.locator("[data-wf-row]").count(),0);
   await button("添加人工确认").click();
   await panel.getByLabel("用途").fill("确认交付文件后保存本次记录。");
@@ -104,12 +106,33 @@ async function main() {
     await panel.getByLabel("这一步做什么").fill(name);
     await panel.getByLabel("说明",{exact:true}).fill(explanation);
   }
+  stage = "步骤换位、连续移除和撤销都保留内容";
+  const orderedSteps = () => panel.locator("[data-wf-step] .wf-editor-step-title").allTextContents();
+  await button("上移").click();
+  assert.deepEqual(await orderedSteps(), ["生成检查记录","核对目录"]);
+  await button("下移").click();
+  await button("移除这一步").click();
+  assert.deepEqual(await orderedSteps(), ["核对目录"]);
+  assert.equal(await button("上移").count(), 0);
+  await button("移除这一步").click();
+  assert.deepEqual(await orderedSteps(), []);
+  await button("撤销移除").press("Enter");
+  await button("撤销移除").press("Enter");
+  assert.deepEqual(await orderedSteps(), ["核对目录","生成检查记录"]);
+  assert.equal(await panel.getByLabel("说明",{exact:true}).inputValue(), "已核对交付清单");
   await capture("02-editor");
   await button("保存工作流").click();
   await button("核对并运行").waitFor();
 
   stage = "CLI 与人共享同一运行记录";
   const original = (await cli("list")).workflows[0];
+  await button("编辑步骤").click();
+  await button("编辑依赖与条件").click();
+  await button("移除这一步").click();
+  await button("撤销移除").click();
+  assert.deepEqual(await orderedSteps(), ["核对目录","生成检查记录"]);
+  await button("取消编辑").click();
+  await button("核对并运行").waitFor();
   const agentRun = await cli("run",original.id,"--revision",String(original.revision),"--request-id","browser-shared-agent-run");
   await button("运行记录").click();
   await button("查看").click();
@@ -472,6 +495,9 @@ async function main() {
   await button("让 Agent 创建").click();
   const goal="把项目检查保存成工作流";
   await panel.getByRole("textbox").fill(goal);
+  await button("全部任务").click();
+  await button("让 Agent 创建").click();
+  assert.equal(await panel.getByRole("textbox").inputValue(),goal);
   // Exercise the browser-denied clipboard fallback without touching the host clipboard.
   await page.evaluate(()=>Object.defineProperty(navigator.clipboard,"writeText",{
     configurable:true,value:async()=>{throw new DOMException("Denied","NotAllowedError");}

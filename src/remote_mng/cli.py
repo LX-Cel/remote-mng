@@ -236,11 +236,17 @@ def _quick_invocation(argv):
 
 
 def build_parser(*, quick=False) -> argparse.ArgumentParser:
-    parser = ArgumentErrorParser(prog="rmg", description="Remote sessions, transfers and durable jobs for agents. Use --json for structured results.")
+    parser = ArgumentErrorParser(
+        prog="rmg", usage="%(prog)s [options] COMMAND ...",
+        description=(
+            "Open the console with rmg ui, or try rmg demo with local simulators. "
+            "Use rmg COMMAND --help for details and --json for structured results."
+        ),
+    )
     _common(parser)
     parser.set_defaults(home=None, json=False, task=None, step_id=None, label=None, client_id=None, client_name=None)
     parser.add_argument("--version", action="version", version=f"remote-mng {__version__}")
-    groups = parser.add_subparsers(dest="group", required=True)
+    groups = parser.add_subparsers(prog=parser.prog, dest="group", required=True, title="commands", metavar="COMMAND")
     _quick_actions(groups)
     if quick:
         return parser

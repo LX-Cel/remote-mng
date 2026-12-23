@@ -58,6 +58,13 @@ async function main(){
     assert.equal(await picker.inputValue(),"");
     await picker.selectOption({label:"联调板 B"});
     await first.locator(".task-route").getByText("receiver").waitFor();
+    stage="refresh keeps unrelated controls";
+    await picker.evaluate(node=>{node.dataset.savedControl="still-here";});
+    await api("save",{id:three.id,revision:three.revision,definition:{
+      ...(await api("get",{id:three.id})).definition,description:"更新后的任务说明"}});
+    await page.locator("#refresh-workspace").click();
+    await card(three.name).getByText("更新后的任务说明").waitFor();
+    assert.equal(await picker.getAttribute("data-saved-control"),"still-here");
     await shot("task-home");
     stage="preflight only";
     let release;
@@ -75,7 +82,11 @@ async function main(){
     await button("确认并运行",plan).waitFor();
     const text=await plan.innerText();
     assert(text.includes("/srv/next/bin")&&text.includes("receiver")&&!text.includes("/opt/ctp"));
-    await button("取消运行").click();
+    assert(await plan.locator("h3").evaluate(node=>node===document.activeElement));
+    await page.keyboard.press("Enter");
+    assert(await button("确认并运行",plan).isVisible());
+    await page.keyboard.press("Escape");
+    assert(await button("核对并运行").evaluate(node=>node===document.activeElement));
     stage="recheck named environment";
     await button("换设备或目录").click();
     const namedReview=page.waitForRequest(preflight);
@@ -83,6 +94,7 @@ async function main(){
     assert.equal((await namedReview).postDataJSON().environment_id,request.postDataJSON().environment_id);
     await button("取消运行").click();
     await button("全部任务").click();
+    assert(await button(one.name,first).evaluate(node=>node===document.activeElement));
     await panel.getByRole("searchbox").fill("联调板 B");
     await card(three.name).waitFor({state:"detached"});
     await panel.getByRole("searchbox").clear();

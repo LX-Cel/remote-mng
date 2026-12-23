@@ -44,6 +44,18 @@ def fake_client(monkeypatch):
     return FakeClient
 
 
+def test_help_offers_a_starting_point_without_repeating_the_command_list(monkeypatch, capsys):
+    monkeypatch.setenv("COLUMNS", "54")
+    parser = cli.build_parser()
+    help_text = " ".join(parser.format_help().split())
+    assert "rmg ui" in help_text and "rmg demo" in help_text and "rmg COMMAND --help" in help_text
+    assert "{look,run,status," not in help_text
+    with pytest.raises(SystemExit) as result:
+        parser.parse_args(["run", "--help"])
+    assert result.value.code == 0
+    assert "usage: rmg run " in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("argv", [
     ["--home", "custom home", "--json", "target", "list"],
     ["target", "--home", "custom home", "list", "--json"],

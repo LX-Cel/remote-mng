@@ -41,6 +41,8 @@
     const controls=el("div",null,"wf-env-ops");
     const choose=el("div",null,"wf-env-choices");
     choose.setAttribute("role","group");choose.setAttribute("aria-label","运行环境");
+    const adjustment=el("small","本次调整","muted");
+    choose.append(el("strong","运行环境"),adjustment);
     panel.append(choose,controls);host.prepend(panel);
     const guarded=async fn=>{
       if(!live()||blocked)return;
@@ -63,10 +65,10 @@
       form.onsubmit=async event=>{
         event.preventDefault();
         if(confirm.disabled)return;
-        confirm.disabled=true;message.textContent="";
+        confirm.disabled=true;confirm.setAttribute("aria-busy","true");message.textContent="";
         try{await submit();if(dialog.open)dialog.close();}
         catch(error){if(dialog.open)message.textContent=error.message;}
-        finally{confirm.disabled=false;}
+        finally{confirm.disabled=false;confirm.removeAttribute("aria-busy");}
       };
       body.append(form);dialog.showModal();(form.querySelector("input,select")||confirm).focus();
     }
@@ -240,7 +242,8 @@
     }
     function paint(config,settings){
       if(!state)return;
-      choose.replaceChildren(el("strong","运行环境"));controls.replaceChildren();
+      const previous=new Map([...choose.querySelectorAll("button")].map(node=>[node.dataset.wfEnvironment,node]));
+      controls.replaceChildren();
       host.dataset.hasEnvironments=String(Boolean(state.environments.length));
       listChanged(Boolean(state.environments.length));
       const different=JSON.stringify(settings)!==JSON.stringify(base);
@@ -252,20 +255,33 @@
         remember(target,next);
         const error=await load(next);
         if(error){remember(...last);throw error;}
-        if(live()){
-          notify();
-          choose.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
-        }
+        if(live())notify();
       };
+      let position=1;
       for(const item of [{id:null,name:"原始位置"},...state.environments]){
         const name=item.name+(item.stale?" · 需更新":item.id&&item.id===state.default_environment_id?" · 默认":"");
         if(!item.id&&!state.environments.length&&!different)continue;
-        const pick=button(name,()=>guarded(()=>item.stale?reviewSaved(item,pick):activate(item)));
+        const key=item.id||"";
+        const pick=previous.get(key)||el("button",name,"quiet");
+        previous.delete(key);
+        pick.type="button";
+        if(pick.textContent!==name)pick.textContent=name;
+        pick.onclick=async()=>{
+          if(blocked||pick.getAttribute("aria-pressed")==="true")return;
+          pick.setAttribute("aria-busy","true");
+          try{await guarded(()=>item.stale?reviewSaved(item,pick):activate(item));}
+          finally{pick.removeAttribute("aria-busy");}
+          if(live() && document.activeElement===document.body)pick.focus({preventScroll:true});
+        };
         pick.setAttribute("aria-label",name);
         pick.setAttribute("aria-pressed",String(!different&&selected===item.id));
-        pick.dataset.wfEnvironment=item.id||"";
-        choose.append(pick);
+        pick.dataset.wfEnvironment=key;
+        const slot=choose.children[position++];
+        if(slot!==pick)choose.insertBefore(pick,slot||null);
       }
+      for(const node of previous.values())node.remove();
+      choose.hidden=position===1;
+      adjustment.hidden=!different;
       const persist=button("另存环境",()=>{
         const name=input("","例如 联调样机");name.maxLength=80;name.required=true;
         const primary=check("下次打开此任务时默认选中");
@@ -309,9 +325,12 @@
             def.disabled=item.stale&&!isDefault;
             const del=button("删除",()=>{
               const warn=el("p","将永久删除本机环境「"+item.name+"」，无法撤销。设备、工作流和历史记录保留。");
-              row.replaceChildren(warn,button("取消",()=>row.replaceChildren(...baseRow)),
+              const cancel=button("取消",()=>{row.replaceChildren(...baseRow);del.focus();});
+              row.replaceChildren(warn,cancel,
                 button("永久删除环境",()=>update(()=>remove({...revision(),environment_id:item.id}),
                   ()=>{if(item.id===selected)remember(null,{});}),"danger"));
+              cancel.focus();
+              window.rmgMotion?.reveal(warn,"status");
             });
             const baseRow=[el("strong",item.name+(item.stale?" · 需更新":"")),def,del];
             row.append(...baseRow);body.append(row);
@@ -320,7 +339,6 @@
         });
         controls.append(manage);
       }
-      if(different)choose.append(el("small","本次调整","muted"));
     }
     async function init(restored,chosen){
       state=await api("environments",{id:rec.id});

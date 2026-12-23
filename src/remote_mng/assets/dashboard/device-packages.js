@@ -36,10 +36,12 @@
     let exporting = null, importing = null;
     const exportFeedback = $("device-export-feedback"), importFeedback = $("device-import-feedback");
     function report(element, description = "", error = false) {
+      const changed = element.textContent !== description;
       element.textContent = description;
       element.hidden = !description;
       element.setAttribute("role", error ? "alert" : "status");
       element.classList.toggle("error-message", error);
+      if (changed && description) window.rmgMotion?.reveal(element, "status");
     }
     function control(label, handler) {
       const button = node("button", label, "quiet");
@@ -53,11 +55,15 @@
     function syncExport(request) {
       const review = Boolean(request.package);
       const allSelected = request.targets.length === request.selected.size;
-      $("device-export-count").textContent = `已选 ${request.selected.size} / ${request.targets.length} 台`;
+      const count = $("device-export-count"), value = `已选 ${request.selected.size} / ${request.targets.length} 台`;
+      if (count.textContent !== value) {
+        count.textContent = value;
+        if (exportDialog.open && !review) window.rmgMotion?.reveal(count, "status");
+      }
       $("device-export-select-all").textContent = allSelected ? "清空选择" : "全选";
-      $("device-export-selection").hidden = review;
+      $("device-export-selection").hidden = review || request.single && request.busy;
       $("device-export-preview").hidden = !review;
-      $("device-export-review").hidden = review;
+      $("device-export-review").hidden = review || request.single && request.busy;
       $("device-export-back").hidden = !review;
       $("device-export-download").hidden = !review;
       $("device-export-review").disabled = request.busy || !request.selected.size;
@@ -118,7 +124,9 @@
         content.append(fieldset);
       }
       report(exportFeedback);
-      syncExport(request);
+      request.single = Boolean(name && request.selected.has(name));
+      if (request.single) void reviewExport();
+      else syncExport(request);
       exportDialog.showModal();
       $("device-export-title").focus();
     }
@@ -146,7 +154,7 @@
       request.selected = request.selected.size === request.targets.length ? new Set() : new Set(request.targets.map(item => item.name));
       syncExport(request);
     });
-    $("device-export-review").addEventListener("click", async () => {
+    async function reviewExport() {
       const request = exporting;
       if (!request?.selected.size || request.busy) return;
       request.busy = true;
@@ -164,13 +172,19 @@
         if (validExport(request)) {
           request.busy = false;
           syncExport(request);
-          if (request.package) $("device-export-download").focus();
+          if (request.package) {
+            window.rmgMotion?.reveal($("device-export-preview"), "forward");
+            $("device-export-download").focus();
+          }
         }
       }
-    });
+    }
+    $("device-export-review").addEventListener("click", reviewExport);
     $("device-export-back").addEventListener("click", () => {
       exporting.package = null;
+      exporting.single = false;
       syncExport(exporting);
+      window.rmgMotion?.reveal($("device-export-selection"), "back");
       $("device-export-review").focus();
     });
     $("device-export-download").addEventListener("click", () => {
@@ -187,9 +201,9 @@
       $("device-import-choose").disabled = busy || Boolean(request.submission);
       $("device-import-file-control").hidden = completed;
       $("device-import-preview").hidden = !request.preview;
-      $("device-import-repreview").hidden = !request.package || completed || Boolean(request.submission);
-      $("device-import-repreview").disabled = busy || Boolean(request.preview && !request.dirty);
-      $("device-import-apply").hidden = completed;
+      $("device-import-repreview").hidden = !request.package || !request.dirty || completed || Boolean(request.submission);
+      $("device-import-repreview").disabled = busy;
+      $("device-import-apply").hidden = completed || !request.preview || Boolean(request.dirty);
       $("device-import-apply").disabled = busy || request.dirty || !request.preview?.counts?.new;
       $("device-import-apply").textContent = request.submission ? "重试本次导入" : "确认导入";
       $("device-import-done").hidden = !completed;
@@ -264,6 +278,7 @@
         if (validImport(request)) {
           request.busy = false;
           syncImport(request);
+          if (request.preview && !request.dirty) window.rmgMotion?.reveal($("device-import-summary"), "status");
         }
       }
     }
@@ -347,8 +362,13 @@
     for (const [dialog, closeId, getRequest] of [[exportDialog, "device-export-close", () => exporting],
       [importDialog, "device-import-close", () => importing]]) {
       $(closeId).addEventListener("click", () => dialog.close());
+      window.rmgDashboard?.onBackdropClick?.(dialog, () => {
+        const request = getRequest();
+        if (request && !request.busy && !request.submission && !request.renames?.size) dialog.close();
+      });
       dialog.addEventListener("cancel", event => { if ($(closeId).disabled) event.preventDefault(); });
       dialog.addEventListener("close", () => {
+        if (dialog.open) return;
         const request = getRequest();
         if (dialog === exportDialog) {
           exporting = null;

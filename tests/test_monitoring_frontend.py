@@ -88,3 +88,60 @@ def test_timeline_rejects_replaced_devices_on_first_and_older_pages():
   }
 })().catch(error=>{console.error(error);process.exitCode=1});
 """)
+
+
+def test_monitor_preserves_custom_paths_and_does_not_rebuild_unchanged_samples():
+    run_node(r"""
+(async()=>{
+  Element.prototype.showModal=function(){this.open=true;};
+  Element.prototype.close=function(){this.open=false;return this.fire('close');};
+  const own={target:'lab',target_generation:'one',target_config_fingerprint:'same'};
+  const status={...own,revision:0,settings:{enabled:false,interval:15,watch_paths:[],
+    log_paths:['/custom.log','/var/log/framework.log']},local_sessions:0,
+    snapshot:{state:'online',observed_at:1,metrics:{cpu_percent:10},sessions:{count:0,rows:[]}}};
+  const original=context.fetch, posts=[];
+  context.fetch=async(url,options)=>{
+    if(!url.includes('/monitor'))return original(url,options);
+    if(url.endsWith('/configure')) {
+      const payload=JSON.parse(options.body);
+      posts.push(payload);
+      status.settings=payload.settings;
+      status.revision++;
+    }
+    return {ok:true,status:200,json:async()=>({ok:true,result:url.endsWith('/events')?
+      {...own,events:[{id:7,kind:'log',title:'same row',observed_at:1}],next_before:null}:status})};
+  };
+  loadThrough('monitor.js');await flush();
+  overview.targets=[{name:'lab',...own,monitor:status}];
+  await context.rmgMonitor.open(overview.targets[0]);await flush();
+  const all=el=>[el,...el.children.flatMap(all)];
+  const dialog=document.body.children.find(e=>e.id==='monitor-dialog');
+  const find=text=>all(dialog).find(e=>e.textContent===text);
+  const byClass=name=>all(dialog).find(e=>e.className===name);
+  const form=byClass('monitor-settings'),tracking=byClass('monitor-tracking');
+  const enabled=all(dialog).find(e=>e.type==='checkbox');
+  const logs=all(dialog).find(e=>e['aria-label']==='采集日志的文件');
+  const row=find('same row'), metric=find('10.0%'),saved=logs.value;
+  assert(tracking.hidden); assert(find('保存监测设置').disabled);
+  await find('监测设置').click();
+  enabled.checked=true; await form.fire('input',{target:enabled});
+  assert(!tracking.hidden);
+  await find('添加 openUBMC 常用日志').click();
+  assert(logs.value.startsWith(saved)); assert.equal(logs.value.split('\n').length,5);
+  await find('撤销添加').click();
+  assert.equal(logs.value,saved);
+  logs.value+='\n/keep-me'; await form.fire('input',{target:logs});
+  status.snapshot.metrics.cpu_percent=21;
+  document.dispatchEvent(new context.CustomEvent('rmg:overview',{detail:overview}));await flush();
+  assert.equal(find('same row'),row); assert.equal(find('21.0%'),metric);
+  assert(logs.value.endsWith('/keep-me'));assert(find('监测设置 · 未保存'));
+  await find('还原设置').click();assert.equal(logs.value,saved);assert(tracking.hidden);
+  assert.equal(posts.length,0);
+  enabled.checked=true;await form.fire('input',{target:enabled});
+  await form.fire('submit');await flush();
+  assert.equal(posts.length,1);
+  assert.deepEqual(posts[0].settings.log_paths,['/custom.log','/var/log/framework.log']);
+  assert.equal(posts[0].expected_revision,0);
+  assert(find('监测设置'));assert(!find('监测设置 · 未保存'));
+})().catch(error=>{console.error(error);process.exitCode=1});
+""")

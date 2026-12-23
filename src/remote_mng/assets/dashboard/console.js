@@ -157,7 +157,9 @@
   }
   async function discardDraft(name) {
     const draft = drafts.get(name), baseline = draft.baseline, value = draftValue(draft);
-    if (isDirty(name) && !await confirmAction(name + "尚未保存，放弃这些修改？")) return false;
+    if (isDirty(name) && !await confirmAction(name + "尚未保存。放弃后无法恢复这次修改。", {
+      title: "放弃" + name + "的修改？", acceptLabel: "放弃修改", cancelLabel: "继续编辑",
+    })) return false;
     if (draft.baseline !== baseline || draftValue(draft) !== value || !dashboard.hasToken()) return false;
     draft.baseline = null; updateDraftStatus(); return true;
   }
@@ -225,6 +227,11 @@
     deviceActivities?.toggle(item, "", $("session-activities"));
   });
 
+  function updateText(target, value) {
+    if (target.textContent === value) return;
+    if (window.rmgMotion) window.rmgMotion.text(target, value);
+    else target.textContent = value;
+  }
   function message(id, value = "", error = false) {
     const target = $(id);
     const changed = target.textContent !== value || target.classList.contains("error-message") !== error;
@@ -246,13 +253,14 @@
     return advice[error.code] || hostKeyAdvice[error.code] || error.message || String(error);
   }
   async function runButton(button, callback) {
-    if (button.disabled) return;
+    if (button.disabled || button.getAttribute("aria-busy") === "true") return;
     interactionGeneration += 1;
-    button.disabled = true;
+    // Keep the trigger focusable so native dialogs can restore focus. Only
+    // the view knows whether this action is still valid after the request.
     button.setAttribute("aria-busy", "true");
     try { await callback(); }
     catch (error) { dashboard.notice(errorText(error), "bad"); }
-    finally { button.disabled = false; button.removeAttribute("aria-busy"); }
+    finally { button.removeAttribute("aria-busy"); }
   }
   function showResult(id, title, result) {
     const container = $(id);
@@ -470,7 +478,14 @@
   for (const tab of document.querySelectorAll("[data-view]")) tab.addEventListener("click", () => navigate(tab.dataset.view, {pane: tab.dataset.pane}));
   for (const entry of document.querySelectorAll("[data-go-view]")) entry.addEventListener("click", () => navigate(entry.dataset.goView, {pane: entry.dataset.pane}));
   for (const entry of document.querySelectorAll("[data-open-testing]")) entry.addEventListener("click", () => openTesting({tab: entry.dataset.openTesting}));
-  for (const entry of document.querySelectorAll("[data-add-device]")) entry.addEventListener("click", async () => { if (!await navigate("devices")) return; await refreshAdmin(); editDevice(); });
+  for (const entry of document.querySelectorAll("[data-add-device]")) entry.addEventListener("click", async () => {
+    if (entry.disabled) return;
+    closeTerminalPicker();
+    if (!await navigate("devices")) return;
+    const generation = navigationGeneration, opener = document.activeElement;
+    if (!await refreshAdmin() || generation !== navigationGeneration || document.activeElement !== opener) return;
+    await editDevice();
+  });
   document.addEventListener("rmg:navigate", (event) => {
     const request = event.detail;
     return typeof request === "string" ? navigate(request) : navigate(request?.view, {pane: request?.pane});
@@ -709,9 +724,9 @@
       if (commonPath && agent.manageable !== false) shownSharedPaths.add(agent.skill_dir);
       row.title.textContent = label;
       row.status.dataset.state = agent.state;
-      row.status.textContent = [agentStates[agent.state] || "状态待确认", agent.version].filter(Boolean).join(" · ");
+      updateText(row.status, [agentStates[agent.state] || "状态待确认", agent.version].filter(Boolean).join(" · "));
       row.location.textContent = agent.skill_dir ? "Skill 目录 " + agent.skill_dir : "";
-      row.location.hidden = !row.location.textContent;
+      row.location.hidden = !row.location.textContent || (!repair && agent.kind !== "custom");
       row.detail.textContent = agent.detail || agentIssues[agent.reason] || "";
       if (agent.reason === "another_binding" && agent.bound_home) row.detail.textContent += " 原目录 " + agent.bound_home;
       if (shared.length) row.detail.textContent += (row.detail.textContent ? " " : "") + "与 " + shared.join("、") + " 共用 Skill。";
@@ -1842,7 +1857,7 @@
     const urgent = item => Boolean(summary(item)?.needs_attention || summary(item)?.alerts?.length);
     const total = admin.targets.length, attention = admin.targets.filter(urgent).length;
     const count = (matched.length === total ? total : matched.length + " / " + total) + (grouped ? " 个连接" : " 台设备") + (attention ? " · " + attention + (grouped ? " 个需关注" : " 台需关注") : "");
-    if ($("device-count").textContent !== count) $("device-count").textContent = count;
+    updateText($("device-count"), count);
     $("device-clear-filters").hidden = !query && protocol === "all";
     $("device-list-empty").hidden = Boolean(total || grouped);
     const previousFocus = document.activeElement;
@@ -1915,7 +1930,7 @@
       }
     }
     const pane = $("device-workspace-detail"), selected = deviceRows.get(selectedDevice);
-    $("device-workspace-empty").hidden = Boolean(selected);
+    $("device-workspace-empty").hidden = Boolean(selected || !total);
     for (const item of admin.targets) {
       const row = deviceRows.get(item.name);
       const login = loginResults.get(item.name);
@@ -2024,8 +2039,12 @@
   const terminalDevices = () => (admin?.targets || []).filter(item =>
     item.config.allowed_actions?.includes("session") ?? true);
   function terminalPickerPage(settings) {
+    const changed = $("session-opening-devices").hidden !== settings;
     $("session-opening-devices").hidden = settings;
     $("session-opening-advanced").hidden = !settings;
+    if (changed && $("session-opening").open) {
+      window.rmgMotion?.reveal($(settings ? "session-opening-advanced" : "session-opening-devices"), settings ? "forward" : "back");
+    }
   }
   function resetTerminalDraft() {
     $("session-command").value = "";
@@ -2167,7 +2186,17 @@
   dashboard.onBackdropClick?.($("session-opening"), closeTerminalPicker);
   $("session-target-search").addEventListener("input", () => { renderTerminalDevices(); renderOpening(); });
   $("session-target-search").addEventListener("keydown", event => {
-    if (event.key === "Enter") event.preventDefault();
+    if (event.isComposing || event.defaultPrevented) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      const rows = $("session-device-choices").children;
+      if (event.repeat || rows.length !== 1 || pendingOpen || !$("session-target-search").value.trim()) return;
+      const radio = rows[0].firstChild;
+      // Search can select a unique match. Connecting always takes a separate action.
+      if (!radio.checked && ($("session-command").value || $("session-profile").value)) return;
+      if (!radio.checked) radio.click();
+      if (radio.checked) radio.focus({preventScroll: true});
+    }
     if (event.key === "Escape") { event.preventDefault(); closeTerminalPicker(); }
   });
   $("session-target").addEventListener("change", terminalDeviceChanged);
@@ -2588,7 +2617,7 @@
     deviceGroupRevision = admin?.device_groups?.revision ?? null;
     $("device-group-field").hidden = Boolean(editingDevice) || !admin?.device_groups?.groups.length;
     deviceGroups?.fillEditor(groupId);
-    $("device-ssh-quick").hidden = Boolean(item);
+    $("device-ssh-quick").dataset.available = String(!item);
     $("device-ssh-connection").value = "";
     $("device-ssh-aliases").replaceChildren();
     message("device-ssh-error");
@@ -2621,6 +2650,7 @@
     $("telnet-password-prompt").value = "(?i)password:\\s*$";
     $("device-editor-title").textContent = editingDevice ? "编辑设备 · " + editingDevice : copy ? "复制设备" : "添加设备";
     $("device-editor-panel").hidden = false;
+    window.rmgMotion?.reveal(editor, "content");
     message("device-error"); updateAuthFields();
     rememberDraft("设备配置");
     if (suggestion) {
@@ -2637,6 +2667,7 @@
   }
   function updateAuthFields() {
     const telnet = $("device-protocol").value === "telnet", mode = $("telnet-login-mode").value;
+    $("device-ssh-quick").hidden = telnet || $("device-ssh-quick").dataset.available !== "true";
     const noLogin = telnet && mode === "none", simpleLogin = telnet && ["user-password", "password"].includes(mode);
     if (simpleLogin && ["key", "agent"].includes($("device-auth").value)) $("device-auth").value = "password";
     const method = $("device-auth").value;
@@ -3701,6 +3732,7 @@
   }
 
   function renderSessionList() {
+    renderConnectionStart();
     const list = $("session-list");
     const filter = $("session-state")?.value || "open";
     const page = sessionPage;
@@ -3725,11 +3757,11 @@
     const searching = Boolean($("session-search").value.trim());
     const empty = searching ? "没有匹配的终端" : history ? "暂无历史连接" : "暂无当前连接";
     $("session-empty-title").textContent = sessions.length ? "选择一个会话" : stale ? "暂时无法读取会话" : empty;
-    $("session-empty-guide").textContent = sessions.length ? "" : stale ? "点击刷新会话重试。" :
+    $("session-empty-guide").textContent = sessions.length || $("session-quick-connect")?.hidden === false ? "" : stale ? "点击刷新会话重试。" :
       searching || history ? "" : "点击「新建终端」连接设备，或等 Agent 启动会话。";
     const signature = stringify([sessions, activeSession, filter, stale, page?.offset, page?.matched_active, page?.matched_history, [...pendingInputs.keys()]]);
     if (signature === renderedSessions) return; renderedSessions = signature;
-    $("session-count").textContent = stale ? "状态待确认" : !page ? "正在读取…" : history ? `${page.matched_history} 条历史` : `${page.matched_active} 个当前连接`;
+    updateText($("session-count"), stale ? "状态待确认" : !page ? "正在读取…" : history ? `${page.matched_history} 条历史` : `${page.matched_active} 个当前连接`);
     $("session-history-pager").hidden = !history || !page || page.matched_history <= page.limit;
     if (page) {
       $("session-history-prev").disabled = page.offset === 0;
@@ -3869,6 +3901,7 @@
         page: window.scrollY, stage: stage?.scrollTop};
       layout.dataset.sessionScreen = "detail";
       if (narrowSessionView()) {
+        window.rmgMotion?.reveal($("session-title"), "forward");
         window.scrollTo({top: 0, left: 0, behavior: "instant"});
         if (stage) stage.scrollTop = 0;
       }
@@ -3895,6 +3928,7 @@
     window.scrollTo({top: points?.page || 0, left: 0, behavior: "instant"});
     const row = [...list.children].find(item => item.dataset.sessionId === (points?.id || activeSession) && !item.disabled);
     (row || $("session-search")).focus({preventScroll: true});
+    window.rmgMotion?.reveal(row || $("session-search"), "back");
   });
   async function selectLinkedSession(id) {
     const navigation = navigationGeneration, opener = document.activeElement;
@@ -3982,24 +4016,24 @@
     if (saveCommand) saveCommand.hidden = !record?.target_generation || !deviceActivities?.manual;
     const analyze = $("session-agent-analyze");
     if (analyze) analyze.hidden = !window.rmgAgentRuns || !record || activeSession !== record.id;
-    $("session-title").textContent = record?.target || "共享终端";
+    updateText($("session-title"), record?.target || "共享终端");
     const showStatus = !open || (record.state_label && !["unclassified", "unknown"].includes(record.state_label));
-    $("session-status").textContent = record ? (showStatus ? sessionStatus(record) : "") :
-      unavailableSelection ? "请从会话列表重新选择。" : activeSession ? "正在读取会话…" : "";
+    updateText($("session-status"), record ? (showStatus ? sessionStatus(record) : "") :
+      unavailableSelection ? "请从会话列表重新选择。" : activeSession ? "正在读取会话…" : "");
     const controlLabel = sessionControlLabel(record, owns);
-    if ($("session-owner").textContent !== controlLabel) $("session-owner").textContent = controlLabel;
+    updateText($("session-owner"), controlLabel);
     $("session-owner").dataset.mode = owns ? "mine" : agentActor(record?.controller_source) ? "agent" : "observer";
-    $("session-source").textContent = record ? `创建者 ${sourceLabel(record.created_by)} · ${timestamp(record.created_at)} · ${record.id}` : "";
+    updateText($("session-source"), record ? `创建者 ${sourceLabel(record.created_by)} · ${timestamp(record.created_at)} · ${record.id}` : "");
     const disconnected = disconnectLabel(record);
-    $("session-disconnect").textContent = disconnected ? `${disconnected} · ${timestamp(record.disconnect?.at || record.finished_at || record.updated_at)}${record.disconnect?.update_id ? " · 更新 " + record.disconnect.update_id : ""}` : "";
+    updateText($("session-disconnect"), disconnected ? `${disconnected} · ${timestamp(record.disconnect?.at || record.finished_at || record.updated_at)}${record.disconnect?.update_id ? " · 更新 " + record.disconnect.update_id : ""}` : "");
     $("session-claim").hidden = owns || !open;
     $("session-claim").disabled = !open || owns || sessionBusy || Boolean(directPending);
-    $("session-claim").textContent = interruptsOnClaim(record) ? "打断并接管" : "接管终端";
+    updateText($("session-claim"), interruptsOnClaim(record) ? "打断并接管" : "接管终端");
     const after = $("session-claim-after");
     after.hidden = owns || !open || !record.shared || record.shell?.state !== "busy" || !interruptsOnClaim(record) ||
       record.controller_source?.kind !== "agent" || Boolean(record.handoff?.after_command && !record.queued_request);
     after.disabled = after.hidden || sessionBusy || Boolean(directPending);
-    after.textContent = record?.queued_request ? "取消预约" : "本条结束后接管";
+    updateText(after, record?.queued_request ? "取消预约" : "本条结束后接管");
     if (moreClaim) {
       if (after.hidden || moreClaim.dataset.session !== activeSession) closeClaimChoice();
       moreClaim.dataset.session = activeSession || "";
@@ -4393,6 +4427,8 @@
     if (action !== "claim" && !ownsSession()) return;
     const origin = document.activeElement, navigation = navigationGeneration;
     const restoreFocus = ["release", "close"].includes(action) && origin === $("session-" + action);
+    const control = $(params.after_command ? "session-claim-after" : action === "shell-enable" ? "prepare-shell" : "session-" + action);
+    control?.setAttribute("aria-busy", "true");
     sessionBusy = true; renderSession();
     const id = activeSession;
     try {
@@ -4435,6 +4471,7 @@
       }
     }
     finally {
+      control?.removeAttribute("aria-busy");
       if (id === activeSession) {
         sessionBusy = false; renderSession(); directTerminal?.scheduleFit();
         if (restoreFocus && currentView === "sessions" && document.activeElement === document.body) {
@@ -4444,14 +4481,38 @@
       }
     }
   }
+  function renderConnectionStart() {
+    const layout = sessionLayout();
+    if (!layout) return;
+    // A machine can still have useful history after its last device is removed.
+    const empty = !activeSession && !pendingOpen && !sessionListError && !unavailableSelection &&
+      !$("session-search").value && $("session-state").value === "open" && sessionPage?.matched_active === 0;
+    const noRecords = Boolean(empty && sessionPage.matched_history === 0);
+    layout.toggleAttribute?.("data-no-records", noRecords);
+    layout.toggleAttribute?.("data-first-connection", Boolean(noRecords && admin &&
+      !admin.targets.length && !admin.profiles?.length && !isDirty("前台模板")));
+    const quick = $("session-quick-connect");
+    const targets = empty ? terminalDevices() : [];
+    const target = targets.length === 1 ? targets[0] : null;
+    if (!quick) return;
+    quick.hidden = !target || terminalNeedsSelection || !helperIdentity(target) ||
+      Boolean($("session-command").value || $("session-profile").value);
+    if (!quick.hidden) {
+      updateText(quick, "连接 " + target.name);
+      quick.onclick = () => runButton(quick, () => prepareTerminal(target));
+    }
+  }
   function renderOpening() {
+    renderConnectionStart();
     const submit = $("session-open-submit");
     const busy = submit.getAttribute("aria-busy") === "true";
     const query = $("session-target-search").value.trim().toLowerCase();
     const filtered = terminalTarget && !$("session-opening-devices").hidden && query &&
       !deviceSearchMatches(terminalTarget, query, "");
     submit.disabled = busy || !terminalTarget || Boolean(filtered || pendingOpen || directTerminal?.pending(activeSession));
-    submit.textContent = busy ? (pendingOpen?.request_id ? "正在连接…" : "正在处理…") : "打开终端";
+    const action = $("session-command").value ? "打开并执行初始命令" :
+      $("session-profile").value ? "打开并启动模板" : "打开终端";
+    updateText(submit, busy ? (pendingOpen?.request_id ? "正在连接…" : "正在处理…") : action);
     submit.hidden = !busy && Boolean(pendingOpen || admin && !terminalDevices().length);
     $("session-add-device").hidden = !admin || Boolean(admin.targets.length || pendingOpen);
     const onboarding = Boolean(admin && !admin.targets.length && !pendingOpen);
@@ -4553,7 +4614,8 @@
   $("session-open-retry").addEventListener("click", () => openSession(true));
   $("session-open-forget").addEventListener("click", async () => {
     const request = pendingOpen;
-    if (!request || $("session-open-submit").getAttribute("aria-busy") === "true" || !await confirmAction("结束查询不会取消已发出的连接或命令。请先检查会话列表，再决定是否新建连接。继续？")) return;
+    if (!request || $("session-open-submit").getAttribute("aria-busy") === "true" || !await confirmAction("结束查询不会取消已发出的连接或命令。请先检查会话列表，再决定是否新建连接。",
+      {title: "结束连接查询？", acceptLabel: "结束查询", cancelLabel: "保留查询"})) return;
     if (pendingOpen !== request || $("session-open-submit").getAttribute("aria-busy") === "true" || !dashboard.hasToken()) return;
     pendingOpen = null; saveReceipts(); renderOpening();
     message("session-open-error", "已结束查询，原连接或命令不会因此取消。");
@@ -4647,7 +4709,8 @@
   $("prepare-resume").addEventListener("click", () => prepareSession("resume"));
   $("prepare-forget").addEventListener("click", async () => {
     const sid = activeSession, rid = pendingPreparation(sid);
-    if (!rid || sessionBusy || !await confirmAction("请先核对本会话和原准备回执。结束查询不会取消已发送的步骤，继续？")) return;
+    if (!rid || sessionBusy || !await confirmAction("请先核对本会话和原准备回执。结束查询不会取消已发送的步骤。",
+      {title: "结束准备结果查询？", acceptLabel: "结束查询", cancelLabel: "保留查询"})) return;
     if (activeSession !== sid || sessionBusy || pendingPreparation(sid) !== rid || !dashboard.hasToken()) return;
     keepPreparation(sid, null); $("prepare-status").textContent = "已结束查询 · " + rid; renderSession();
   });
@@ -4694,7 +4757,8 @@
   $("session-retry").addEventListener("click", () => sendInput(true));
   $("session-input-forget").addEventListener("click", async () => {
     const id = activeSession, rid = pendingInputs.get(id);
-    if (!rid || sessionBusy || !await confirmAction("请先核对终端输出。结束查询不会取消原输入。确认结束查询？")) return;
+    if (!rid || sessionBusy || !await confirmAction("请先核对终端输出。结束查询不会取消原输入。",
+      {title: "结束输入结果查询？", acceptLabel: "结束查询", cancelLabel: "保留查询"})) return;
     if (activeSession !== id || pendingInputs.get(id) !== rid || sessionBusy || !dashboard.hasToken()) return;
     pendingInputs.delete(id); saveReceipts(); renderSession(); renderSessionList(); sessionNotice("已结束查询。原请求编号：" + rid);
   });

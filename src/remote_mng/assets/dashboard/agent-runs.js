@@ -92,7 +92,10 @@
     const edit = button("更改", () => {
       grid.hidden = !grid.hidden;
       edit.setAttribute("aria-expanded", String(!grid.hidden));
-      if (!grid.hidden) picker.focus();
+      if (!grid.hidden) {
+        window.rmgMotion?.reveal(grid);
+        picker.focus();
+      }
     }, "quiet ac-link ac-toggle");
     edit.dataset.agentChange = "";
     edit.setAttribute("aria-label", "更改 Agent 或调用方式");
@@ -101,16 +104,21 @@
     const recent = select([["","仅使用上面的需求"]]);
     const source = field("参考记录（可选）", recent);
     const include = button("引用操作记录", () => {
-      include.hidden = true;
-      source.hidden = false;
-      recent.focus();
-    }, "quiet ac-link");
+      source.hidden = !source.hidden;
+      include.setAttribute("aria-expanded", String(!source.hidden));
+      if (source.hidden) recent.value = "";
+      else {
+        window.rmgMotion?.reveal(source);
+        recent.focus();
+      }
+    }, "quiet ac-link ac-toggle");
     source.hidden = include.hidden = true;
     if (spec.intent === "create" && spec.refs?.ids?.length) {
       recent.add(new Option("沿用上次选择的 " + spec.refs.ids.length + " 条记录", "previous"));
       recent.value = "previous";
-      source.hidden = false;
+      source.hidden = include.hidden = false;
     }
+    include.setAttribute("aria-expanded", String(!source.hidden));
     const status = el("p", null, "ac-hint");
     status.setAttribute("role", "status");
     const actions = el("div", null, "actions");
@@ -134,16 +142,20 @@
     if (fallback) actions.append(fallback);
     actions.append(button("最近的 Agent 任务", history, "quiet ac-link"));
     const scope = spec.intent === "terminal" ? terminalScope(box, spec, update) : null;
+    const retry = button("重新检测", () => load(spec.profile?.id || spec.profile_id));
+    retry.hidden = true;
+    actions.prepend(retry);
     box.append(summary, grid, include, source, status, actions);
     let data, generation = 0, groups = [];
     function current() { return data?.profiles.find(item => item.id === picker.value); }
     function update() {
       const item = current();
       next.disabled = !item?.available || !mode.value || Boolean(scope && !scope());
+      next.hidden = picker.hidden;
       summary.hidden = !item;
       if (!item) grid.hidden = false;
       edit.setAttribute("aria-expanded", String(!grid.hidden));
-      selection.textContent = item ? [item.name, modeNames[mode.value]].join(" · ") : "";
+      say(selection, item ? [item.name, modeNames[mode.value]].join(" · ") : "");
       say(status, picker.hidden ? "未找到可用程序，请添加本机 Agent。" : "");
     }
     function updateMode(preferred) {
@@ -158,6 +170,7 @@
     mode.addEventListener("change", update);
     async function load(id) {
       const request = ++generation;
+      retry.hidden = true;
       next.disabled = picker.disabled = mode.disabled = true;
       say(status, "正在查找本机程序…");
       try {
@@ -176,7 +189,12 @@
         picker.hidden = label.hidden = !choices.length;
         picker.disabled = mode.disabled = false;
         updateMode(spec.mode);
-      } catch (error) { if (generation === request) say(status, error.message, "error"); }
+      } catch (error) {
+        if (generation !== request || !box.isConnected || !dashboard.hasToken()) return;
+        next.hidden = true;
+        retry.hidden = false;
+        say(status, error.message, "error");
+      }
     }
     load(spec.profile?.id || spec.profile_id);
     if (spec.intent === "create") window.rmgWorkbench?.recent?.().then(rows => {
@@ -189,7 +207,7 @@
           recent.value = String(i);
         }
       });
-      include.hidden = !source.hidden;
+      include.hidden = false;
     }).catch(() => {});
     return next;
   }
@@ -201,7 +219,7 @@
       preview(view, {...spec, goal:defaults[spec.intent] || "", mode});
     } else composeView(view, spec);
   }
-  function composeView(view, spec) {
+  function composeView(view, spec, direction) {
     const {body, footer, title, close, note} = view;
     title.textContent = titleOf(spec);
     body.replaceChildren();
@@ -213,6 +231,12 @@
     goal.maxLength = 3000;
     goal.required = true;
     goal.value = spec.goal || defaults[spec.intent] || "";
+    const original = view.originalGoal ??= goal.value;
+    goal.addEventListener("input", () => {
+      if (goal.value.trim() && goal.value !== original) {
+        view.dialog.dataset.dirty = "关闭后会丢失本次尚未发送的需求。";
+      } else delete view.dialog.dataset.dirty;
+    });
     if (spec.question) {
       const question = el("div", null, "ac-box");
       question.id = "ac-question";
@@ -222,6 +246,7 @@
     }
     body.append(field("需求", goal));
     composer(body, goal, spec, options => preview(view, options));
+    if (direction) window.rmgMotion?.reveal(body, direction);
     goal.focus();
   }
 
@@ -234,7 +259,30 @@
     body.replaceChildren(el("p", launch ? "正在启动本机终端…" : "正在整理发送内容…"));
     say(note);
     footer.replaceChildren();
-    const back = check ? button("取消", () => dialog.close()) : button("返回修改", () => composeView(view, spec));
+    const back = check ? button("取消", () => dialog.close()) : button("返回修改", () => {
+      if (!view.sourceGoal?.isConnected) return composeView(view, spec, "back");
+      dialog.close();
+      view.sourceGoal.focus();
+    });
+    function failed(error) {
+      if (!dialog.open || !dashboard.hasToken()) return;
+      say(note, error.message, "error");
+      back.disabled = false;
+      footer.replaceChildren(back);
+      if (launch) return;
+      const retry = button("重新预览", async () => {
+        cli.pending(retry, true);
+        back.disabled = true;
+        try {
+          const {profiles} = await fetchProfiles();
+          if (!dialog.open || !dashboard.hasToken()) return;
+          const current = profiles.find(item => item.id === profile.id && item.available);
+          if (!current) throw new Error("原程序不可用，请先检查本机 Agent 设置。");
+          await preview(view, {...spec, profile:current});
+        } catch (refreshError) { failed(refreshError); }
+      }, "primary");
+      footer.append(retry);
+    }
     try {
       const data = await post("agent-runs/preview", {profile_id:profile.id, intent, goal, mode, refs:refs || {}});
       if (!dialog.open || !dashboard.hasToken()) return;
@@ -300,7 +348,9 @@
       const confirm = button(mode === "interactive" ? "启动交互终端" : testing ? "发送示例需求" :
         ["failure", "terminal"].includes(intent) ? "确认分析" : "确认生成草稿", start, "primary", "agent-confirm");
       async function start() {
-        confirm.disabled = back.disabled = true;
+        if (confirm.disabled) return;
+        cli.pending(confirm, true);
+        back.disabled = true;
         const change = heading.querySelector("[data-agent-switch]");
         if (change) change.disabled = true;
         say(note, "正在启动 " + data.name + "…");
@@ -312,34 +362,42 @@
           if (!check) lastProfile = profile.id;
           if (dialog.open) watch(view, run, spec);
         } catch (error) {
+          if (!dashboard.hasToken()) return;
           if (!error.code || ["manager_unreachable","internal_error"].includes(error.code)) {
-            say(note, "提交状态未知。请先查看原任务，不要重复发起。", "error");
-            const lookup = button("查询原任务", async () => {
-              lookup.disabled = true;
+            // A lost response is not a failed start. Resolve the same ticket once
+            // automatically. Subsequent clicks only read it, never repeat the POST.
+            if (!dialog.open) return;
+            const lookup = button("查询原任务", recover, "primary");
+            async function recover() {
+              if (lookup.disabled) return;
+              cli.pending(lookup, true);
+              say(note, "正在核对原任务，不会重复启动。");
               try {
                 const run = await recoverOwner(request_id);
                 if (!dashboard.hasToken()) return;
+                if (!check) lastProfile = profile.id;
                 if (dialog.open) watch(view, run, spec);
               } catch (lookupError) {
-                say(note, lookupError.message, "error");
-                lookup.disabled = false;
+                if (!dashboard.hasToken() || !dialog.open) return;
+                say(note, "提交状态未知。请勿重复发起。" + lookupError.message, "error");
+                cli.pending(lookup, false);
+                footer.replaceChildren(lookup);
               }
-            }, "primary");
-            footer.replaceChildren(lookup);
+            }
+            await recover();
           } else {
             markPending(request_id, false);
-            say(note, error.message, "error");
-            back.disabled = false;
+            failed(error);
           }
         }
       }
-      if (launch) await start();
-      else footer.append(back, confirm);
+      if (launch) return await start();
+      footer.append(back, confirm);
+      window.rmgMotion?.reveal(body, check ? "surface" : "forward");
     } catch (error) {
       body.replaceChildren();
-      say(note, error.message, "error");
       if (check) cli.refresh();
-      footer.append(back);
+      failed(error);
     }
     body.scrollTop = 0;
     title.focus();
@@ -348,7 +406,10 @@
   function history() {
     const view = modal("agent-history", "最近的 Agent 任务");
     const {dialog, body, note} = view;
+    const refresh = button("刷新任务", read);
     async function read() {
+      if (refresh.disabled) return;
+      cli.pending(refresh, true);
       say(note, "正在读取任务…");
       try {
         for (const ticket of pending) {
@@ -368,21 +429,35 @@
           const time = new Date(run.started_at*1000).toLocaleString("zh-CN", {hour12:false});
           info.append(el("strong", [titles[run.intent], run.name].join(" · ")),
             el("p", [states[run.state], modeNames[run.mode],time].join(" · ")), el("p", run.goal?.slice(0,80)));
-          row.append(info, button(active(run) ? "查看进度" : "查看结果", async () => {
+          const inspect = button(active(run) ? "查看进度" : "查看结果", async () => {
+            if (body.hasAttribute("aria-busy")) return;
+            body.setAttribute("aria-busy", "true");
+            cli.pending(inspect, true);
             try {
               const data = await dashboard.api(runPath(run.id));
               if (!dialog.open || !dashboard.hasToken()) return;
-              dialog.close();
               const prior = document.getElementById("agent-run-dialog");
+              if (prior?.dataset.dirty && !await dashboard.confirm("查看历史任务会替换当前尚未发送的需求。", {
+                title:"放弃当前需求？", acceptLabel:"放弃并查看", cancelLabel:"保留需求"
+              })) return;
+              if (!dialog.open || !dashboard.hasToken()) return;
+              dialog.close();
               prior?.close();
               watch(modal("agent-run-dialog", titles[run.intent]), data, data);
             } catch (error) { say(note, error.message, "error"); }
-          }));
+            finally {
+              body.removeAttribute("aria-busy");
+              cli.pending(inspect, false);
+            }
+          });
+          row.append(info, inspect);
           body.append(row);
         }
+        window.rmgMotion?.reveal(body, "surface");
       } catch (error) { say(note, error.message, "error"); }
+      finally { cli.pending(refresh, false); }
     }
-    view.footer.append(button("刷新任务", read));
+    view.footer.append(refresh);
     read();
   }
 
@@ -502,17 +577,21 @@
 
   function watch(view, initial, spec) {
     const {body, footer, title, note, close, dialog} = view;
+    delete dialog.dataset.dirty;
+    delete view.originalGoal;
+    delete view.sourceGoal;
     const {id} = initial, owner = ownerOf(id), tty = initial.mode === "interactive";
     const launch = initial.intent === "launch";
     const path = runPath(id);
     const act = (action, args = {}) => post(path + "/" + action, {...args, owner});
     let timer, stopped = false, sending = false, sent = initial.sent, stream, cursor = 0, failedReads = 0;
-    let uncertainSend = false;
+    let readSequence = 0, uncertainAt = null, stopping = false, hasOutput = false;
     let complete = false;
     title.textContent = titles[initial.intent] + " · " + initial.name;
     close.textContent = "收起";
     say(note);
     const info = el("div", null, "ac-flex"), state = el("span", null, "ac-pill");
+    state.setAttribute("role", "status");
     info.append(el("strong", modeNames[initial.mode]), state);
     const explain = el("p", null, "ac-hint");
     body.replaceChildren(info, explain);
@@ -524,36 +603,50 @@
         title:"停止本次调用？",acceptLabel:"停止调用",cancelLabel:"继续等待"
       })) return;
       if (stopped || !dialog.open) return;
-      cancel.disabled = true;
+      stopping = true;
+      cli.pending(cancel, true);
+      send.disabled = finish.disabled = true;
+      say(note, launch ? "正在结束测试…" : "正在停止调用…");
       try { await act("cancel"); }
-      catch (error) { cancel.disabled = false; say(note, error.message, "error"); }
+      catch (error) {
+        if (stopped) return;
+        stopping = false;
+        cli.pending(cancel, false);
+        if (!finish.hasAttribute("aria-busy")) finish.disabled = false;
+        say(note, error.message, "error");
+      }
     }, "quiet", "agent-cancel");
     const send = button(launch ? "已正常启动" : "已就绪，发送需求", async () => {
-      if (sending || sent || stopped) return;
+      if (sending || sent || stopped || stopping) return;
       if (stream.pending()) {say(note, "请先等待终端输入确认。"); return;}
-      sending = send.disabled = true;
+      sending = true;
+      cli.pending(send, true);
       if (launch) {
         cancel.disabled = true;
+        say(note, "正在结束测试…");
         try { await act("finish"); }
         catch (error) {
           if (stopped || !dialog.open) return;
-          sending = send.disabled = cancel.disabled = false;
+          sending = cancel.disabled = false;
+          cli.pending(send, false);
           say(note, error.message, "error");
         }
         return;
       }
       try {
         await act("send");
+        if (stopped) return;
         sent = true;
         send.hidden = true;
         say(note);
       } catch (error) {
+        if (stopped) return;
         if (error.code === "agent_line_limit") {
           sent = send.hidden = true;
           say(note, error.message + " 请先停止本次调用。", "error");
           return;
         }
-        uncertainSend = true;
+        uncertainAt = readSequence;
         say(note, "发送结果待核实，正在查询原任务。请勿重复发送。", "error");
       }
     }, "primary", launch ? "agent-launched" : "agent-send");
@@ -562,9 +655,13 @@
     answer.rows = 4;
     const finish = button("校验回答并结束本次调用", async () => {
       if (!answer.value.trim()) { answer.focus(); return; }
-      finish.disabled = true;
+      cli.pending(finish, true);
       try { await act("finish", {text:answer.value.trim()}); }
-      catch (error) { finish.disabled = false; say(note, error.message, "error"); }
+      catch (error) {
+        if (stopped) return;
+        cli.pending(finish, false);
+        say(note, error.message, "error");
+      }
     }, "primary");
     const manual = el("div", null, "ac-stack");
     manual.append(field("终端中的完整回答", answer),
@@ -588,26 +685,27 @@
         stream = terminal(view, Boolean(owner), act, send);
         if (owner && initial.intent !== "test" && !launch) body.append(fallback);
       } else {
-        const progress = el("div", null, "ac-progress");
-        body.append(progress, output);
+        body.append(output);
         output.hidden = true;
       }
       if (owner) footer.append(cancel, send);
+      title.focus();
+      window.rmgMotion?.reveal(info, "surface");
     }
-    function render(run) {
+    function render(run, sequence = 0) {
       if (stopped || !dialog.open || !dashboard.hasToken()) return;
       cursor = run.cursor;
       sent ||= run.sent;
-      if (uncertainSend) {
-        uncertainSend = sending = false;
+      // An in-flight poll can predate an ambiguous write. Wait for a read
+      // that actually started afterwards before exposing the send button.
+      if (uncertainAt !== null && sequence > uncertainAt) {
+        uncertainAt = null;
+        sending = false;
+        send.removeAttribute("aria-busy");
         if (run.delivered) say(note, "已确认派发，未再次发送。");
         else if (sent) say(note, "已尝试发送，未确认写入。请核对本地终端。", "error");
         else say(note, "尚未查到派发记录。核对终端后，可再次点击发送。");
       }
-      state.textContent = states[run.state];
-      send.hidden = !tty || sent;
-      send.disabled = sending || run.state !== "running";
-      fallback.hidden = !run.delivered;
       if (!active(run)) {
         stop();
         complete = true;
@@ -616,27 +714,41 @@
         cli.refresh();
         return;
       }
+      hasOutput ||= Boolean(run.output?.trim());
+      let label = states[run.state];
+      if (stopping) label = "正在停止";
+      else if (run.state === "running") {
+        if (launch) label = hasOutput ? "等待确认" : "等待启动画面";
+        else label = tty && !sent ? "等待发送" : "等待回答";
+      }
+      say(state, owner ? label : "只读");
+      if (send.hidden !== (!tty || sent)) send.hidden = !tty || sent;
+      const disabled = sending || stopping || run.state !== "running" || (launch && !hasOutput);
+      if (send.disabled !== disabled) send.disabled = disabled;
+      if (fallback.hidden !== !run.delivered) fallback.hidden = !run.delivered;
       if (run.output) {
         if (stream) stream.write(run.output);
         else {
+          const follow = output.hidden || output.scrollHeight - output.scrollTop - output.clientHeight < 8;
           output.hidden = false;
           output.append(document.createTextNode(run.output));
-          output.scrollTop = output.scrollHeight;
+          if (follow) output.scrollTop = output.scrollHeight;
         }
       }
-      if (!owner) explain.textContent = "此窗口只读。请在发起调用的标签页继续操作。";
-      else if (launch) explain.textContent = "看到程序就绪后，点击「已正常启动」关闭测试终端。此次不发送需求。";
-      else if (tty && !sent) explain.textContent = "请先完成程序的启动提示。看到输入框后，点击下方按钮发送需求。";
-      else if (tty && !run.delivered) explain.textContent = "正在核对发送状态，请勿重复发送。";
-      else explain.textContent = "正在等待回答。收起后可在「设置 → 查看 Agent 任务」继续查看。";
+      if (!owner) say(explain, "请在发起调用的标签页继续操作。");
+      else if (launch) say(explain, "看到程序就绪后，点击「已正常启动」结束测试。此次不发送需求。");
+      else if (tty && !sent) say(explain, "先完成程序的启动提示，看到输入框后再发送需求。");
+      else if (tty && !run.delivered) say(explain, "正在核对发送状态，请勿重复发送。");
+      else say(explain, "收起后可在「设置 → 查看 Agent 任务」继续查看。");
       timer = setTimeout(read, tty ? 200 : 650);
     }
     async function read() {
       if (stopped || !dialog.open || !dashboard.hasToken()) return;
+      const sequence = ++readSequence;
       try {
         const run = await dashboard.api(path + "?after=" + cursor);
         if (failedReads) {failedReads = 0; say(note);}
-        render(run);
+        render(run, sequence);
       } catch (error) {
         if (stopped) return;
         if (error.code === "not_found") {
@@ -737,6 +849,10 @@
 
   async function result(view, run, spec) {
     const {dialog, body, title, footer, note, close} = view;
+    const revision = Symbol();
+    view.resultRevision = revision;
+    const currentResult = () => view.resultRevision === revision && body.id === "agent-result" &&
+      dialog.open && dashboard.hasToken();
     title.textContent = titles[run.intent] + " · " + run.name;
     body.id = "agent-result";
     body.replaceChildren();
@@ -746,10 +862,12 @@
     close.textContent = "关闭";
     say(note);
     const draft = run.result;
+    window.rmgMotion?.reveal(body, "surface");
     function reviseGoal(profile) {
+      if (!currentResult()) return;
       body.removeAttribute("id");
       composeView(view, {...spec, profile, profile_id:run.profile_id, refs:run.refs || spec.refs,
-        mode:run.mode, goal:run.goal || spec.goal, question:draft?.kind === "needs_input" ? draft.text : ""});
+        mode:run.mode, goal:run.goal || spec.goal, question:draft?.kind === "needs_input" ? draft.text : ""}, "back");
     }
     const revise = button("调整需求", () => reviseGoal(spec.profile));
     const check = run.intent === "test" || run.intent === "launch";
@@ -775,7 +893,7 @@
         if (!profile) {
           try {
             const current = await fetchProfiles();
-            if (!dialog.open || body.id !== "agent-result" || !dashboard.hasToken()) return;
+            if (!currentResult()) return;
             profile = current.profiles.find(item => item.id === run.profile_id);
           } catch { return; }
         }
@@ -794,11 +912,17 @@
       return;
     }
     if (run.intent === "launch") {
-      body.append(el("strong", "已确认启动"), el("p", "测试终端已关闭，未发送需求。"));
+      body.append(el("strong", "已确认启动", "ac-success"), el("p", "测试终端已关闭，未发送需求。"));
+      if (spec.profile?.available && !spec.profile.verified) {
+        footer.append(button("验证回传", () => {
+          body.removeAttribute("id");
+          preview(view, {profile:spec.profile, intent:"test", mode:spec.profile.mode, goal:defaults.test});
+        }, "primary"));
+      }
       return;
     }
     if (run.intent === "test") {
-      body.append(el("strong", modeNames[run.mode] + "回传验证通过"));
+      body.append(el("strong", modeNames[run.mode] + "回传验证通过", "ac-success"));
       return;
     }
     if (run.manual) body.append(el("p", "来自手动提交的终端回答，已通过格式校验。", "ac-caution"));
@@ -815,12 +939,13 @@
       say(note, "正在核对原任务版本…");
       try {
         original = await post("workflows/get", {id:run.refs.id});
-        if (!dialog.open || !dashboard.hasToken()) return;
+        if (!currentResult()) return;
         if (original.revision !== run.refs.revision || original.id !== run.refs.id) {
           throw new Error("原任务已被修改。请打开最新版后重新生成，当前草稿不能覆盖它。");
         }
         say(note);
       } catch (error) {
+        if (!currentResult()) return;
         say(note, error.message, "error");
         presentDraft(body, draft);
         revise.hidden = true;
@@ -829,6 +954,7 @@
     }
     presentDraft(body, draft, original);
     function handoff(save) {
+      if (!currentResult()) return;
       document.dispatchEvent(new CustomEvent("rmg:navigate", {detail:"operations"}));
       const detail = {
         rec:original, definition:draft.definition, bindings:draft.bindings || {},
@@ -853,7 +979,9 @@
   function mount(box, goal, spec, fallback) {
     goal.maxLength = 3000;
     return composer(box, goal, spec, options => {
-      preview(modal("agent-run-dialog", titleOf(options)), options);
+      const view = modal("agent-run-dialog", titleOf(options));
+      view.sourceGoal = goal;
+      preview(view, options);
     }, fallback);
   }
   document.addEventListener("rmg:console-lock", () => {

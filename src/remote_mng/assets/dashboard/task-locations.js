@@ -178,6 +178,7 @@
         event.preventDefault();
         if(form.inert)return;
         const run=event.submitter===preview;
+        event.submitter?.setAttribute("aria-busy","true");
         form.inert=true;message.textContent="";
         try{
           if(environment){
@@ -203,7 +204,7 @@
           if(!dialog.open)return;
           dialog.close();apply(next,saved?.environment_id,run);
         }catch(error){message.textContent=error.message;message.className="bad";}
-        finally{form.inert=false;}
+        finally{form.inert=false;event.submitter?.removeAttribute("aria-busy");}
       };
       form.querySelector("input:not([type=checkbox]),select")?.focus({preventScroll:true});
     }catch(error){message.textContent=error.message;message.className="bad";}

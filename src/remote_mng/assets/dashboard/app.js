@@ -119,7 +119,7 @@
     const {resolve, origin} = confirmation;
     confirmation = null;
     if ($("action-dialog").open) $("action-dialog").close();
-    if (origin?.isConnected && !origin.disabled) origin.focus();
+    if (origin?.isConnected && !origin.disabled) origin.focus({preventScroll: true});
     resolve(accepted);
   }
   function confirmAction(message, {title = "确认操作", acceptLabel = "确认继续", cancelLabel = "取消"} = {}) {
@@ -138,6 +138,7 @@
   $("action-cancel")?.addEventListener("click", () => finishConfirmation(false));
   $("action-dialog")?.addEventListener("cancel", (event) => { event.preventDefault(); finishConfirmation(false); });
   $("action-dialog")?.addEventListener("close", () => { if (!$("action-dialog").open) finishConfirmation(false); });
+  if ($("action-dialog")) onBackdropClick($("action-dialog"), () => finishConfirmation(false));
 
   function onBackdropClick(dialog, dismiss) {
     const outside = event => {
@@ -830,6 +831,7 @@
         loadTaskPage();
       }
       if (view === "settings" || acceptedUpdate) refreshUpdates();
+      return true;
     } catch (error) {
       if (received) { notice("部分状态未能读取，可刷新重试。", "bad"); return; }
       if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:overview-unavailable", {detail: {}}));
@@ -992,11 +994,23 @@
   $("task-state")?.addEventListener("change", () => loadTaskPage(0));
   $("task-clear-filters")?.addEventListener("click", resetTaskFilters);
   $("task-list-retry")?.addEventListener("click", () => loadTaskPage());
+  let refreshReset;
   $("refresh-workspace")?.addEventListener("click", async () => {
     const refresh = $("refresh-workspace");
+    if (refresh.disabled) return;
+    if (refreshReset) clearTimeout(refreshReset);
+    visibleText(refresh, "刷新");
+    if ($("refresh-result")) $("refresh-result").textContent = "";
     refresh.disabled = true; refresh.setAttribute("aria-busy", "true");
-    try { await Promise.all([refreshOverview(), globalThis.window?.rmgDashboard?.refreshAdmin?.(),
-      globalThis.window?.rmgTesting?.refresh?.()]); }
+    try {
+      const [overview, admin] = await Promise.all([refreshOverview(), globalThis.window?.rmgDashboard?.refreshAdmin?.(),
+        globalThis.window?.rmgTesting?.refresh?.()]);
+      if (!overview || admin === false || !token || typeof setTimeout !== "function") return;
+      visibleText(refresh, "完成");
+      if ($("refresh-result")) $("refresh-result").textContent = "管理器状态已刷新";
+      refreshReset = setTimeout(() => { visibleText(refresh, "刷新"); refreshReset = null; }, 1200);
+      refreshReset?.unref?.();
+    }
     finally { refresh.disabled = false; refresh.removeAttribute("aria-busy"); }
   });
   $("workspace-pending-toggle")?.addEventListener("click", () => {
@@ -1033,8 +1047,14 @@
     if (wasMenuOpen) $(pane === "pending" ? "workspace-pending-heading" : "page-heading")?.focus({preventScroll: true});
   });
   document.addEventListener?.("keydown", (event) => {
+    if (event.key === "Enter" && event.repeat && !event.isComposing &&
+        (event.target?.tagName === "BUTTON" || event.target?.tagName === "INPUT" && event.target.form)) {
+      event.preventDefault();
+      return;
+    }
     if (event.key === "Escape" && menuOpen) { setMenu(false); $("navigation-toggle")?.focus(); }
-    if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || ["INPUT", "TEXTAREA", "SELECT"].includes(event.target?.tagName) || event.target?.isContentEditable) return;
+    if (event.key !== "/" || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
+        ["INPUT", "TEXTAREA", "SELECT"].includes(event.target?.tagName) || event.target?.isContentEditable || event.target?.closest?.("dialog[open]")) return;
     const {view} = navigationState();
     const id = view === "tasks" && $("activity-query")?.getClientRects?.().length ? "activity-query"
       : {devices: "device-search", tasks: "task-search", sessions: "session-search"}[view];

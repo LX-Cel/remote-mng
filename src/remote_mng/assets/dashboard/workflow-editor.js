@@ -96,6 +96,62 @@
     return layout;
   }
 
+  // Removals are draft edits only. Keep the original dependency edges until
+  // the next edit, so undo never rewrites a later change to the graph.
+  function stepEdits(form, list, inspector, doc, redraw) {
+    const removed = [];
+    const bar = el("div", null, "wf-step-undo");
+    const notice = el("span");
+    notice.setAttribute("role", "status");
+    const undo = button("撤销移除", () => {
+      const {index, step, edges, clean} = removed.pop();
+      doc.steps.splice(index, 0, step);
+      for (const [next, needs] of edges) next.needs = needs;
+      redraw(step.id, clean===null || clean!==JSON.stringify(doc));
+      const row = list.children[index];
+      window.rmgMotion?.reveal(row);
+      row.querySelector("[data-wf-step]").focus();
+    });
+    bar.append(notice, undo);
+    function feedback() {
+      if (!removed.length) { bar.remove(); return; }
+      const {index, step} = removed.at(-1);
+      notice.textContent = "已移除第 " + (index + 1) + " 步「" + (step.label || kinds[step.kind]) + "」";
+      inspector.append(bar);
+    }
+    function clear() {
+      removed.length = 0;
+      bar.remove();
+    }
+    form.addEventListener("input", event => {
+      if (removed.length && event.target.type !== "search") clear();
+    }, true);
+    function remove(step, dirty) {
+      const index = doc.steps.indexOf(step);
+      const clean = dirty ? null : JSON.stringify(doc);
+      const edges = new Map();
+      doc.steps.splice(index, 1);
+      for (const next of doc.steps) {
+        if (!next.needs.includes(step.id)) continue;
+        edges.set(next, next.needs);
+        next.needs = [...new Set(next.needs.flatMap(id => id === step.id ? step.needs : [id]))];
+      }
+      removed.push({index, step, edges, clean});
+      redraw((doc.steps[index] || doc.steps.at(-1))?.id, true);
+      undo.focus();
+      window.rmgMotion?.reveal(bar, "status");
+    }
+    function moved(index, delta) {
+      clear();
+      const follow = window.rmgMotion?.capture?.([list.children[index], list.children[index + delta]]);
+      redraw(doc.steps[index + delta].id, true);
+      const row = list.children[index + delta];
+      follow?.([row, list.children[index]]);
+      row.querySelector("[data-wf-step]").focus();
+    }
+    return {clear, remove, moved, feedback};
+  }
+
   function field(label, control) {
     const wrapper = el("label", label, "wf-field");
     if (control.tagName === "SELECT" && !control.hasAttribute("aria-label")) control.setAttribute("aria-label",label);
@@ -210,7 +266,7 @@
       control.value === "" ? undefined : options ? JSON.parse(control.value) : numeric ? Number(control.value) : control.value};
   }
 
-  function testFields(step, target, changed) {
+  function testFields(step, target, changed, initial = false) {
     const box=el("div",null,"wf-checklist-paths"), params=el("div",null,"wf-checklist-paths");
     const picker=select([["","请选择测试"]],"");
     picker.dataset.wfField="test";
@@ -231,6 +287,7 @@
       for(const [value,label] of options){
         const option=el("option",label);option.value=value;picker.append(option);
       }
+      if(initial && !step.test && tests.length===1)step.test=tests[0].name;
       picker.value=step.test||"";
       function paint() {
         params.replaceChildren();
@@ -296,6 +353,7 @@
 
     function appendStep(kind) {
       if (busy) return;
+      edits.clear();
       if (kind === "test") doc.version=2;
       const step = {id: unique("step", doc.steps.map(s => s.id)), label: kinds[kind], kind,
         role: "", action: "", when: "success", needs: doc.steps.length ? [doc.steps.at(-1).id] : []};
@@ -382,14 +440,12 @@
         }
         seen.add(s.id);
       }
-      sequence(); dirty = true; renderSteps(); list.children[i+delta]?.querySelector("[data-wf-step]")?.focus();
+      sequence(); edits.moved(i, delta);
     }
 
     function removeStep(step) {
       if (stepReference(step.id)) { error("后续步骤还引用它的输出或会话，请先修改引用。"); return; }
-      doc.steps = doc.steps.filter(s => s !== step);
-      for (const s of doc.steps) if (s.needs.includes(step.id)) s.needs = [...new Set(s.needs.flatMap(id => id === step.id ? step.needs : [id]))];
-      expanded = doc.steps[0]?.id; dirty = true; renderSteps();
+      edits.remove(step, dirty);
     }
 
     function advanced(step,refreshSources) {
@@ -495,7 +551,8 @@
       fields.append(advanced(step,()=>refreshSources?.()));
       const tools = el("div", null, "actions"); const up = button("上移",()=>move(i,-1)), down = button("下移",()=>move(i,1));
       up.disabled = !i; down.disabled = i === doc.steps.length-1;
-      tools.append(up,down,button("移除这一步",()=>removeStep(step),"danger"));
+      if (doc.steps.length > 1 && simpleSequence()) tools.append(up, down);
+      tools.append(button("移除这一步",()=>removeStep(step),"quiet danger-text"));
       fields.append(tools);return fields;
     }
 
@@ -522,8 +579,12 @@
         list.append(item);
       }
       if (!inspector.children.length) inspector.append(el("p","添加第一步，填写执行内容。","muted"));
+      edits.feedback();
     }
     const form = el("form",null,"wf-editor"); const buttons = el("div",null,"actions wf-checklist-footer");
+    const edits = stepEdits(form, list, inspector, doc, (step, modified) => {
+      expanded = step; dirty = modified; renderSteps();
+    });
     const submit = el("button","保存工作流");submit.type = "submit";
     buttons.append(submit, button("取消编辑", cancel));
     const add = el("div",null,"actions wf-checklist-add");
@@ -543,10 +604,10 @@
       if (copy.requires.length && !copy.roles.some(r=>r.kind==="workspace") && !definition.requires.length) {
         copy.roles.push({key:unique("workspace",copy.roles.map(r=>r.key)),label:"项目目录",kind:"workspace"});
       }
-      busy = true;form.inert = true;
+      busy = true;form.inert = true;submit.setAttribute("aria-busy","true");
       let problem;
       try { problem = await save(copy); }
-      finally {busy=false;form.inert=false;}
+      finally {busy=false;form.inert=false;submit.removeAttribute("aria-busy");}
       if (problem?.details?.step_id) showIssue(problem.details, problem.message);
     });
     host.append(form);renderSteps();
@@ -566,5 +627,5 @@
     else title.focus();
     return {dirty:()=>dirty,showIssue};
   }
-  window.rmgWorkflowEditor = {el,button,input,select,details,field,choiceGroup,editorLayout,kinds,conditions,blank,detailedEditor,outputField,focusField,testFields,testParameter,usableTest,versionField};
+  window.rmgWorkflowEditor = {el,button,input,select,details,field,choiceGroup,editorLayout,stepEdits,kinds,conditions,blank,detailedEditor,outputField,focusField,testFields,testParameter,usableTest,versionField};
 })();

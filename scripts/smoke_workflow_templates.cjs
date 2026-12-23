@@ -237,6 +237,10 @@ async function main() {
     await run();
 
     await create("交互测试");
+    stage = "唯一可用设备和测试已预填，仍可核对";
+    await form.locator('[data-wf-test-param="duration"]').waitFor();
+    assert.equal(await control("board").inputValue(), "sim-ssh");
+    assert.equal(await form.locator('[data-wf-field="test"]').inputValue(), "sim-prbs");
     stage = "刷新后不可用的测试需重新选择";
     await selectTest();
     await page.route("**/ui/api/testing/catalog", async route => {

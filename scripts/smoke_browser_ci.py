@@ -22,7 +22,7 @@ SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_brow
           "smoke_device_groups.cjs", "smoke_ssh_recovery.cjs", "smoke_shared_terminal.cjs", "smoke_ssh_onboarding.cjs",
           "smoke_workflow_verification.cjs", "smoke_workbench.cjs", "smoke_demo.cjs",
           "smoke_workflow_capture.cjs", "smoke_workflow_templates.cjs", "smoke_workflow_environments.cjs",
-          "smoke_task_home.cjs", "smoke_terminal_collaboration.cjs")
+          "smoke_task_home.cjs", "smoke_terminal_collaboration.cjs", "smoke_motion.cjs")
 
 
 def seed_session_history(home):
@@ -124,6 +124,9 @@ async def run_suite(name, root):
     fixtures = AsyncExitStack()
     try:
         env["RMG_UI_URL"] = (await client.call("server.ui"))["url"]
+        if name == "smoke_motion.cjs":
+            listener = await asyncio.start_server(terminal, "127.0.0.1", 0)
+            env["RMG_MOTION_LOOPBACK_PORT"] = str(listener.sockets[0].getsockname()[1])
         if name == "smoke_console_usability.cjs":
             env["RMG_UI_URL"] = await asyncio.to_thread(launcher_fallback, root, home, env, binary, env["RMG_UI_URL"])
         if name == "smoke_workflows.cjs":
@@ -324,6 +327,8 @@ async def run_suite(name, root):
             assert deliveries == [marker], "Reading sessions, activity and logs must never resend the command"
         if name == "smoke_terminal_intents.cjs":
             verify_commands()
+        if name == "smoke_motion.cjs":
+            assert not received, "Opening a shared terminal must never send automatic input"
         if name in ("smoke_shared_terminal.cjs", "smoke_terminal_collaboration.cjs"):
             verify_shared_input()
         if name == "smoke_browser_recovery.cjs" and received.count(b"receipt-once") != 1:

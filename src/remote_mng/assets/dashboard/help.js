@@ -195,8 +195,11 @@
   window.rmgDetailViews = {
     disclosure(trigger, panel) {
       function setExpanded(expanded) {
+        const changed = panel.hidden === expanded;
         panel.hidden = !expanded;
         trigger.setAttribute("aria-expanded", String(expanded));
+        if (changed && expanded) window.rmgMotion?.reveal(panel);
+        if (changed && !expanded && trigger === document.activeElement) window.rmgMotion?.reveal(trigger, "status");
       }
       function escape(event) {
         if (event.key !== "Escape" || panel.hidden || event.defaultPrevented || event.isComposing) return;

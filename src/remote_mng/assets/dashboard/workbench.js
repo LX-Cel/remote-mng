@@ -287,11 +287,13 @@
     const hint = document.getElementById("draft-hint");
     let choosing = false, pageVersion = 0;
     function update() {
+      const previous = preview.textContent;
       choose.textContent = choosing ? "取消选择" : "选记录建任务";
       choose.setAttribute("aria-pressed", String(choosing));
       preview.hidden = !choosing;
       preview.disabled = !selection.size;
       preview.textContent = "预览任务（" + selection.size + "）";
+      if (choosing && previous !== preview.textContent) window.rmgMotion?.reveal(preview, "status");
       hint.hidden = !choosing;
       for (const check of list.querySelectorAll(".wb-select")) {
         check.checked = selection.has(check.value);
@@ -354,7 +356,7 @@
           });
           row.prepend(check);
         }
-        hint.textContent = list.querySelector(".wb-select") ? "按执行时间排列。可跨设备、跨页选择，最多 48 条。"
+        hint.textContent = list.querySelector(".wb-select") ? "可跨页选择，按执行时间排列。最多 48 条。"
           : "当前页没有可复用的记录。请核对下方原因或切换筛选条件。";
         update();
       } catch {
@@ -366,6 +368,7 @@
       reset();
       for (const id of ids) selection.add(id);
       choosing = true;
+      choose.hidden = false;
       update();
       checkPage();
     }

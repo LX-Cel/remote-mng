@@ -69,9 +69,11 @@
     }
     function visibleWhen(control, element, predicate) {
       const update = () => {
+        const wasHidden = element.hidden;
         element.hidden = !predicate();
         if (element.tagName === "FIELDSET") element.disabled = element.hidden;
         else element.querySelectorAll("input,select,textarea").forEach(c => { c.disabled = element.hidden; });
+        if (wasHidden && !element.hidden) window.rmgMotion?.reveal(element,"surface");
       };
       control.addEventListener("change", update);
       update();
@@ -98,6 +100,10 @@
       if (allowLocal) options.push([local, "本机项目" + (system ? " · " + system : "")]);
       const picker = entry(parent, id, label, select(options, initial));
       updateDevices(picker, targets);
+      // Only prefill a new template, never a refresh or a choice between
+      // local and remote execution. The selected device remains visible.
+      if (!initial && !allowLocal && targets.length===1 && targets[0].target_generation)
+        picker.value = targets[0].name;
       pickers.push(picker);
       if (allowLocal) {
         const root = text(parent, id+"Root", "本机项目目录", system?.includes("Windows") ? "D:\\projects\\app" : "/home/me/app");
@@ -117,6 +123,7 @@
     const refresh = button("重新读取设备", async () => {
       if (busy) return;
       busy = refresh.disabled = true;
+      refresh.setAttribute("aria-busy","true");
       status.textContent = "正在读取设备…";
       try {
         const admin = await window.rmgDashboard.api("admin");
@@ -129,7 +136,7 @@
           ? "设备身份或可用测试已变化，请重新选择。" : "设备列表已更新。";
       } catch (error) {
         if (form.isConnected) status.textContent = "读取设备失败。" + error.message;
-      } finally { busy = refresh.disabled = false; }
+      } finally { busy = refresh.disabled = false; refresh.removeAttribute("aria-busy"); }
     });
     devices.append(refresh, configure, status);
     form.append(devices);
@@ -235,10 +242,10 @@
       const params = el("div", null, "wf-template-tests"), hint = el("small", "", "muted");
       hint.setAttribute("role", "status");
       fields.append(hint, params);
-      function showTests(keep) {
+      function showTests(keep, initial = false) {
         if (!keep) test = {};
         params.replaceChildren();
-        if (picker.value) params.append(ui.testFields(test, picker.value, mark));
+        if (picker.value) params.append(ui.testFields(test, picker.value, mark, initial));
       }
       picker.addEventListener("change", () => showTests(false));
       let reading = 0;
@@ -257,7 +264,10 @@
           const kept = updateDevices(picker, targets.filter(t => devices.some(d => d.target === t.name))) &&
             (!test.test || tests.some(t => t.name === test.test && t.allowed_targets.includes(picker.value)));
           picker.setCustomValidity("");
-          showTests(kept);
+          const only = picker.options[1];
+          if (current === 1 && picker.options.length === 2 && only.dataset.generation)
+            picker.value = only.value;
+          showTests(kept, current === 1);
           hint.textContent = picker.options.length > 1 ? "" : "暂无可用测试。请检查设备和测试定义。";
           hint.hidden = !hint.textContent;
           return kept;
@@ -411,12 +421,13 @@
       const {doc, locations} = buildDefinition();
       busy = true;
       form.inert = true;
+      event.submitter?.setAttribute("aria-busy","true");
       let problem;
       try { problem = await handlers.save(doc, locations, event.submitter === preview); }
-      finally { busy = false; form.inert = false; }
+      finally { busy = false; form.inert = false; event.submitter?.removeAttribute("aria-busy"); }
       if (problem?.details?.step_id) showIssue(problem.details, problem.message);
     });
     title.focus();
-    return {dirty:() => dirty, showIssue};
+    return {dirty:() => dirty, showIssue, refreshDevices:() => refresh.click()};
   };
 })();

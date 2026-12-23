@@ -59,7 +59,10 @@ async def test_old_environment_workspace_never_becomes_a_device_alias(manager, t
     await manager.dispatch("workflow.save", {**ref, "definition": updated})
     row = (await manager.dispatch("workflow.list", {"summary": True}))["workflows"][0]
     assert row["environments"][0]["stale"] and row["environments"][0]["devices"] == ["lab"]
-    assert not (await manager.dispatch("workflow.list", {"summary": True, "query": str(tmp_path / "work")}))["total"]
+    # Search the unique workspace suffix even when the checkout prefix alone
+    # would exceed the 160-character query limit. Matching is by substring.
+    query = str((tmp_path / "work").relative_to(tmp_path.parent))
+    assert not (await manager.dispatch("workflow.list", {"summary": True, "query": query}))["total"]
 
 
 async def test_snapshot_is_local_and_revision_checked(manager, tmp_path):  # noqa: F811
