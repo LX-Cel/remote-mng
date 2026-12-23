@@ -12,6 +12,7 @@ from aiohttp import web
 from filelock import FileLock, Timeout
 
 from . import __version__
+from .browser_site import start_browser_site
 from .client import runtime_dir
 from .config import atomic_json, home_path
 from .core import Manager
@@ -151,8 +152,7 @@ async def run(home=None):
         web_console = WebConsole(manager, overview_status)
         runner = web.AppRunner(app, access_log=None, shutdown_timeout=5)
         await runner.setup()
-        site = web.TCPSite(runner, "127.0.0.1", 0)
-        await site.start()
+        await start_browser_site(runner)
         manager.monitoring.start()
         manager.workflows.resume_file_selections()
         port = runner.addresses[0][1]

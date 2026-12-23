@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import web
 
+from .browser_site import start_browser_site
 from .dashboard import install_dashboard
 from .errors import RemoteError
 
@@ -74,7 +75,7 @@ class WebConsole:
                 runner = web.AppRunner(app, access_log=None, shutdown_timeout=5)
                 try:
                     await runner.setup()
-                    await web.TCPSite(runner, "127.0.0.1", 0).start()
+                    await start_browser_site(runner)
                 except BaseException:
                     await runner.cleanup()
                     raise

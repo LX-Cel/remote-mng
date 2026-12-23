@@ -24,6 +24,7 @@ from aiohttp import web
 from filelock import FileLock, Timeout
 
 from . import __version__, distribution as dist, skill_install
+from .browser_site import start_browser_site
 from .client import Client, runtime_dir
 from .errors import RemoteError
 from .update_ownership import observe_worker, process_stamp
@@ -947,12 +948,16 @@ async def _monitor(home, record):
     app.router.add_get(f"/update/{{asset:{asset_names}}}", static)
     app.router.add_get("/update/api/status", status)
     runner = web.AppRunner(app, access_log=None)
-    await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", 0).start()
-    port = runner.addresses[0][1]
-    dist._json(_directory(home) / f"monitor-{record['id']}.json",
-               {"url": f"http://127.0.0.1:{port}/update/#token={token}", "pid": os.getpid(),
-                "instance": record.get("worker_instance")})
+    try:
+        await runner.setup()
+        await start_browser_site(runner)
+        port = runner.addresses[0][1]
+        dist._json(_directory(home) / f"monitor-{record['id']}.json",
+                   {"url": f"http://127.0.0.1:{port}/update/#token={token}", "pid": os.getpid(),
+                    "instance": record.get("worker_instance")})
+    except BaseException:
+        await runner.cleanup()
+        raise
     return runner
 
 
