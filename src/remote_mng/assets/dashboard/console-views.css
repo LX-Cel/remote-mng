@@ -590,12 +590,21 @@
 [data-command-tone="unknown"] { color: #805018; }
 [data-command-tone="running"] { color: var(--blue); }
 #session-terminal-grid, #session-terminal .xterm { min-width: 0; height: 100%; }
+#session-terminal[data-grid="fit"] { overflow: clip; }
 /* The IME anchor is a single cell, not a dashboard form control. */
 #session-terminal .xterm-helper-textarea { max-width: none; min-height: 0; margin: 0; }
 #session-terminal .xterm-scrollable-element > .scrollbar.vertical { max-height: 100%; overflow: hidden; }
-/* Keep the original grid scrollable inside the full-size terminal viewport. */
-#session-terminal[data-grid="fixed"] { scrollbar-gutter: stable; }
-#session-terminal[data-grid="fixed"] #session-terminal-grid { width: max-content; height: auto; }
+/* Only paint the real cells of a VT application. A fixed 80×24 screen must
+   remain readable on a narrow display and not grow a black band on ultrawide
+   screens. Auto margins collapse to zero when either axis needs scrolling. */
+#session-terminal[data-grid="fixed"] {
+  display: flex; flex-direction: column;
+  background: transparent; border-color: transparent;
+}
+#session-terminal[data-grid="fixed"] #session-terminal-grid {
+  flex: none; width: max-content; height: auto; margin: auto;
+  background: #101a29; box-shadow: 0 0 0 8px #101a29; border-radius: 1px;
+}
 #session-terminal[data-grid="fixed"] .xterm { height: auto; }
 /* Allow a fractional final glyph to paint into the gutter or padding.
    The outer terminal still clips and scrolls. */
@@ -705,6 +714,7 @@
 
 @media (max-width: 930px) {
   .session-layout.panel, .settings-workbench { grid-template-columns: minmax(0, 1fr); }
+  .session-layout #session-controls { padding-inline: 10px; }
   .session-navigator { border-inline-end: 0; border-bottom: 1px solid var(--edge); }
   #session-list { max-height: 280px; }
   .settings-side { border-inline-start: 0; border-top: 1px solid var(--edge); }

@@ -67,9 +67,9 @@ const field=id=>fields[id]||=(new Field());
 const geometryOperation='\x1b[5;7H';
 let requiredColumns=0;
 const RmgTerminalText={createGeometryGuard(){
-  let safe=true;
-  return {accept(data){safe &&= !data.includes(geometryOperation);return safe;},
-    minimumColumns(){return requiredColumns;},reset(){safe=true;}};
+  let safe=true,alternate=false;
+  return {accept(data){alternate=data.includes('\x1b[?1049h');safe &&= !alternate&&!data.includes(geometryOperation);return safe;},
+    alternate(){return alternate;},minimumColumns(){return requiredColumns;},reset(){safe=true;alternate=false;}};
 }};
 const realm={window,sessionStorage,TextEncoder,RmgTerminalText,ResizeObserver:class{observe(){} disconnect(){}},
  setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId;},clearTimeout:id=>timers.delete(id)};
@@ -389,7 +389,7 @@ def test_replacement_observation_waits_until_all_chunks_of_projected_page_are_wr
 ''')
 
 
-def test_observer_fit_only_applies_to_confirmed_ssh_shell_and_never_changes_remote_pty():
+def test_observer_fit_only_applies_to_plain_shells_and_never_changes_remote_pty():
     run_node(r"""
 (async()=>{
  ctx.protocol='ssh';ctx.owns=false;open();
@@ -407,8 +407,45 @@ def test_observer_fit_only_applies_to_confirmed_ssh_shell_and_never_changes_remo
 
  ctx.id='telnet';ctx.protocol='telnet';ctx.fitObserver=true;
  adapter.reset(ctx.id);adapter.render();tick(0);tick(80);await flush();
- assert.deepEqual([screens.at(-1).cols,screens.at(-1).rows],[72,20],'Telnet uses negotiated geometry');
+ const telnet=screens.at(-1);
+ await adapter.write('普通输出\r\n',false);
+ assert.deepEqual([telnet.cols,telnet.rows],[136,38],'plain Telnet output wraps locally');
+ ctx.owns=true;adapter.render();tick(0);tick(80);await flush();
+ assert.deepEqual([telnet.cols,telnet.rows],[136,38]);
+ await adapter.write(geometryOperation+'固定位置',false);
+ assert.deepEqual([telnet.cols,telnet.rows],[72,20],'Telnet applications use negotiated geometry');
+ assert(telnet.writes.filter(write=>write.text.includes(geometryOperation)).every(write=>write.cols===72&&write.rows===20));
  assert.deepEqual(calls,[],'all observer geometry is browser-local');
+})()
+""")
+
+
+def test_ssh_fit_survives_owner_resize_and_split_alternate_screen_return_without_replay():
+    run_node(r"""
+(async()=>{
+ ctx.owns=false;ctx.protocol='ssh';ctx.fitObserver=true;open();
+ const term=screens.at(-1);
+ await adapter.write('历史\r\n',false);
+ ctx.owns=true;adapter.render();tick(0);await flush();
+ await adapter.write('控制方输入\r\n',false);
+ ctx.cols=105;ctx.rows=42;ctx.owns=false;adapter.render();tick(0);await flush();
+ fitSize={cols:110,rows:37};adapter.scheduleFit();tick(0);await flush();
+ assert.deepEqual([term.cols,term.rows],[110,37]);
+ term.beforePaint=()=>{if(term.writes.at(-1).text.includes('\x1b[?1049h'))term.buffer.active.type='alternate';};
+ await adapter.write('\x1b[?1049h'+geometryOperation+'应用',false);
+ assert.deepEqual([term.cols,term.rows],[105,42]);
+ await adapter.write('末尾\x1b[?1049',false);
+ term.buffer.active.type='normal';
+ await adapter.write('l\r\n回到 Shell\r\n',false);
+ assert.deepEqual([term.cols,term.rows],[110,37]);
+ await adapter.write('继续输出\r\n',false);
+ fitSize={cols:86,rows:25};adapter.scheduleFit();tick(0);tick(80);await flush();
+ assert.deepEqual([term.cols,term.rows],[86,25]);
+ assert.equal(term.output.split('历史').length,2);
+ assert.equal(term.output.split('控制方输入').length,2);
+ assert.equal(term.output.split('应用').length,2);
+ assert.equal(term.output.split('继续输出').length,2);
+ assert.deepEqual(calls,[],'local layout never writes to the server');
 })()
 """)
 
@@ -559,11 +596,17 @@ def test_observer_fit_repaints_cached_commands_on_viewport_change_and_bounds_ope
 
  const oversized='x'.repeat(513*1024);
  await adapter.write(oversized,false);
- assert.deepEqual([term.cols,term.rows],[80,24]);
+ assert.deepEqual([term.cols,term.rows],[145,41],'long plain output remains fitted');
  assert.equal(term.output,prefix+first+oversized);
- assert(term.writes.some(write=>write.text===oversized&&write.cols===80&&write.rows===24));
+ const writes=term.writes.length;
  fitSize={cols:159,rows:43};adapter.scheduleFit();tick(0);tick(80);await flush();
+ assert.deepEqual([term.cols,term.rows],[159,43]);
+ assert.equal(term.writes.length,writes,'the bounded opening cache was dropped, not replayed');
+ assert(adapter.locateCommand('compile'));
+ await adapter.write(geometryOperation+'定位',false);
  assert.deepEqual([term.cols,term.rows],[80,24]);
+ assert.equal(term.writes.at(-1).cols,80);
+ assert.equal(term.output,prefix+first+oversized+geometryOperation+'定位');
  assert.deepEqual(calls,[]);
 })()
 """)

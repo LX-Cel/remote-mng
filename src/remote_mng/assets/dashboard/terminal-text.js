@@ -198,10 +198,23 @@
     return Object.freeze({write, projectPage, reset, continuation});
   }
 
+  // Match the bundled xterm's wide ranges for CJK, including extension planes.
+  // Combining marks share a cell with their base even across output pages.
+  function cellWidth(character) {
+    const code = character.codePointAt(0);
+    if (code < 0x300) return 1;
+    if (/[\u1100-\u115f\u2329\u232a\u2e80-\u3029\u3030-\u303e\u3040-\u3098\u309b-\ua4cf]/u.test(character) ||
+        /[\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]/u.test(character) ||
+        /[\u{20000}-\u{2fffd}\u{30000}-\u{3fffd}]/u.test(character)) return 2;
+    if (/[\p{Mn}\p{Me}\u1160-\u11ff\u200b-\u200f\u202a-\u202e\u2060-\u2063\u302e\u302f\ufeff]/u.test(character)) return 0;
+    return 1;
+  }
+
   function createView(element, options = {}) {
     const requested = Number(options.maxChars ?? DEFAULT_LIMIT);
     const maxChars = Number.isFinite(requested) ? Math.max(1, Math.min(DEFAULT_LIMIT, Math.floor(requested))) : DEFAULT_LIMIT;
-    const maxMovement = Math.min(MAX_MOVEMENT, maxChars);
+    const maxColumns = maxChars * 2;
+    const maxMovement = Math.min(MAX_MOVEMENT, maxColumns);
     const maxRows = Math.min(MAX_RETAINED_ROWS, maxChars + 1);
     let lines, first, row, column, saved, units;
     let state, parameters, stringKind, pendingHigh;
@@ -226,7 +239,7 @@
       }
       const item = lines[first];
       let removed = 0;
-      while (units > maxChars && item.first < item.cells.length) {
+      while (item.first < item.cells.length && (units > maxChars || item.cells[item.first] === "")) {
         const size = item.cells[item.first].length;
         item.cells[item.first++] = null;
         item.units -= size; units -= size; removed++;
@@ -253,17 +266,40 @@
       while (lines.length <= index) { lines.push(line()); units++; }
       row = index; prune();
     }
+    // A wide glyph occupies [text, ""]. If an edit cuts through it, blank
+    // both cells first so the unaffected side remains in its original column.
+    function splitGlyph(cells, at) {
+      if (cells[at] !== "") return 0;
+      const delta = 2 - cells[at - 1].length;
+      cells[at - 1] = cells[at] = " ";
+      return delta;
+    }
     function put(character) {
       const item = lines[row];
+      const width = cellWidth(character);
+      if (!width) {
+        if (!column || column > length(item)) return;
+        let index = item.first + column - 1;
+        if (item.cells[index] === "") index--;
+        item.cells[index] += character;
+        item.units += character.length; units += character.length;
+        prune();
+        return;
+      }
       // Cursor movements may introduce blanks, but never an unbounded sparse array.
-      column = Math.min(column, length(item) + maxMovement, maxChars);
+      column = Math.min(column, length(item) + maxMovement, maxColumns);
       while (length(item) < column) { item.cells.push(" "); item.units++; units++; }
       const index = item.first + column;
-      const previous = item.cells[index] || "";
+      let delta = character.length;
+      if (index < item.cells.length) {
+        delta += splitGlyph(item.cells, index) + splitGlyph(item.cells, index + width);
+        delta -= item.cells[index].length;
+        if (width === 2) delta -= item.cells[index + 1]?.length || 0;
+      }
       item.cells[index] = character;
-      item.units += character.length - previous.length;
-      units += character.length - previous.length;
-      column++; prune();
+      if (width === 2) item.cells[index + 1] = "";
+      item.units += delta; units += delta;
+      column += width; prune();
     }
     function newline() {
       ensureRow(row + 1);
@@ -273,9 +309,12 @@
     function clearLine(mode) {
       const item = lines[row];
       const cells = item.cells.slice(item.first);
-      if (mode === 0) cells.splice(column);
-      else if (mode === 1) {
-        const end = Math.min(column + 1, maxChars);
+      if (mode === 0) {
+        splitGlyph(cells, column);
+        cells.splice(column);
+      } else if (mode === 1) {
+        const end = Math.min(column + 1, maxColumns);
+        splitGlyph(cells, end);
         while (cells.length < end) cells.push(" ");
         cells.fill(" ", 0, end);
       } else if (mode === 2) cells.length = 0;
@@ -306,7 +345,7 @@
       const item = lines[row];
       if (final === "A") row = Math.max(first, row - count);
       else if (final === "B" || final === "e") ensureRow(row + count);
-      else if (final === "C" || final === "a") column = Math.min(maxChars, column + count);
+      else if (final === "C" || final === "a") column = Math.min(maxColumns, column + count);
       else if (final === "D") column = Math.max(0, column - count);
       else if (final === "E") { ensureRow(row + count); column = 0; }
       else if (final === "F") { row = Math.max(first, row - count); column = 0; }
@@ -316,17 +355,22 @@
       else if (final === "J") clearDisplay(values[0] || 0);
       else if (final === "K") clearLine(values[0] || 0);
       else if (final === "s") saved = {row, column};
-      else if (final === "u" && saved) { ensureRow(saved.row); column = Math.min(maxChars, saved.column); }
+      else if (final === "u" && saved) { ensureRow(saved.row); column = Math.min(maxColumns, saved.column); }
       else if (final === "P" || final === "@" || final === "X") {
         const cells = item.cells.slice(item.first);
+        splitGlyph(cells, column);
+        const end = Math.min(maxColumns, column + count);
+        if (final !== "@") splitGlyph(cells, end);
         if (final === "P") cells.splice(column, count);
         else {
-          const end = Math.min(maxChars, column + count);
           while (cells.length < column) cells.push(" ");
           if (final === "@") cells.splice(column, 0, ...Array(end - column).fill(" "));
           else { while (cells.length < end) cells.push(" "); cells.fill(" ", column, end); }
           // Inserting blanks must not grow a single row past the display budget.
-          if (cells.length > maxChars) cells.length = maxChars;
+          if (cells.length > maxColumns) {
+            splitGlyph(cells, maxColumns);
+            cells.length = maxColumns;
+          }
         }
         replace(item, cells); prune();
       }
@@ -377,7 +421,7 @@
       if (character === "\r") column = 0;
       else if (character === "\n" || character === "\v" || character === "\f") newline();
       else if (character === "\b") column = Math.max(0, column - 1);
-      else if (character === "\t") column = Math.min(maxChars, (Math.floor(column / 8) + 1) * 8);
+      else if (character === "\t") column = Math.min(maxColumns, (Math.floor(column / 8) + 1) * 8);
       else if (code === 0x84 || code === 0x85) newline();
       else if (code === 0x8d) row = Math.max(first, row - 1);
       else if (code >= 0x20 && !(code >= 0x7f && code <= 0x9f)) put(character);
@@ -422,7 +466,7 @@
     // A read-only viewport can reflow line-oriented output. Keep parser state
     // across pages so a split screen operation causes fallback before xterm
     // receives its final byte.
-    let state = "text", sequence = "", fixed = false;
+    let state = "text", sequence = "", fixed = false, alternate = false;
     // A row with an unknown column cannot be cleared safely at another width.
     let columns = 0, viewerMinimum = 0, clearingLine = false;
     function unsafe() { fixed = true; sequence = ""; return false; }
@@ -445,7 +489,7 @@
             else if (printable) {
               if (columns !== null) columns += code < 0x80 ? 1 : 2;
             } else if (character === "\t" || (character === "\n" && columns !== 0)) columns = null;
-            else if (character !== "\n") return unsafe();
+            else if (character !== "\n" && character !== "\x07") return unsafe();
             break;
           case "cr":
             if (character === "\n") { state = "text"; columns = 0; }
@@ -466,7 +510,8 @@
           case "csi":
             if (code >= 0x40 && code <= 0x7e) {
               const color = character === "m" && /^[0-9;:]*$/.test(sequence);
-              const paste = (character === "h" || character === "l") && sequence === "?2004";
+              const displayMode = (character === "h" || character === "l") &&
+                (sequence === "?2004" || sequence === "?25");
               // Bash readline can clear the blank suffix of an append-only
               // row. Any operation that moves into existing text is rejected.
               const clearSuffix = character === "K" && (sequence === "" || sequence === "0");
@@ -475,7 +520,10 @@
                 viewerMinimum = Math.max(viewerMinimum, columns + 1);
                 columns = 0;
                 clearingLine = false;
-              } else if (!color && !paste && !clearSuffix) return unsafe();
+              } else if (!color && !displayMode && !clearSuffix) {
+                alternate = character === "h" && /^\?(?:47|1047|1049)$/.test(sequence);
+                return unsafe();
+              }
               state = "text"; sequence = "";
             } else {
               if (!/[0-9;:?]/.test(character) || sequence.length >= MAX_PARAMETER_CHARS) return unsafe();
@@ -500,10 +548,10 @@
       return true;
     }
     function reset() {
-      state = "text"; sequence = ""; fixed = clearingLine = false;
+      state = "text"; sequence = ""; fixed = clearingLine = alternate = false;
       columns = viewerMinimum = 0;
     }
-    return Object.freeze({accept, minimumColumns: () => viewerMinimum, reset});
+    return Object.freeze({accept, alternate: () => alternate, minimumColumns: () => viewerMinimum, reset});
   }
 
   globalThis.RmgTerminalText = Object.freeze({createView, createShellDisplay, createGeometryGuard});

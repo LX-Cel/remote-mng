@@ -244,6 +244,37 @@ for (const [raw, expected] of cases) {
 """)
 
 
+def test_text_record_uses_terminal_columns_when_editing_wide_and_combining_text():
+    run_node(r"""
+const cases = [
+  ['中A\x1b[3GZ', '中Z'], ['界A\x1b[3G\x1b[K', '界'],
+  ['e\u0301A\x1b[2GZ', 'e\u0301Z'], ['中\u0301A\x1b[3GZ', '中\u0301Z'],
+  ['𠀀A\x1b[3GZ', '𠀀Z'], ['中文\tX', '中文    X'],
+  ['中A\rX', 'X A'], ['中AB\x1b[2GZ', ' ZAB'], ['abc\r你', '你c'],
+  ['中A\x1b[2G\x1b[P', ' A'], ['中A\x1b[2G\x1b[@', '   A'],
+  ['中A\r\x1b[X', '  A'], ['中A\r\x1b[1K', '  A'],
+  ['ab中d\x1b[2G界', 'a界 d'], ['中A\x1b[2G\x1b[K!', ' !'],
+];
+for (const [raw, expected] of cases) {
+  for (let split = 0; split <= raw.length; split++) {
+    const {element, view} = fixture();
+    view.write(raw.slice(0, split)); view.write(raw.slice(split));
+    assert.equal(element.textContent, expected, JSON.stringify(raw) + ' at ' + split);
+  }
+}
+const tiny = fixture(3);
+tiny.view.write('甲乙丙丁戊己');
+assert.equal(tiny.element.textContent, '丁戊己');
+tiny.view.write('\x1b[5G庚');
+assert.equal(tiny.element.textContent, '丁戊庚');
+tiny.view.write('\rX');
+assert.equal(tiny.element.textContent, ' 戊庚');
+const batch = fixture();
+batch.view.write('中文'.repeat(100000) + '\r好');
+assert.equal(batch.element.textContent, '好文' + '中文'.repeat(99999));
+""")
+
+
 def test_reset_and_stream_break_clear_pending_sequences_without_mixing_views():
     run_node(r"""
 const left = fixture(); const right = fixture();
@@ -298,6 +329,7 @@ assert(Date.now() - start < 3000, 'cursor projection must not stall on a log pag
 def test_shell_geometry_guard_accepts_split_text_color_titles_and_hyperlinks():
     run_node(r"""
 const safe = '中文😀\ttext\r\r\n' +
+  '\x1b[?25lbusy\x07\x1b[?25h\r\n' +
   '\x1b[38:2::42:100:200mcolored\x1b[m\x9b1;34mblue\x1b[0m' +
   '\x1b[?2004hprompt\x1b[K\x1b[0K\x1b[?2004l\r\n' +
   '\x1b]0;window title\x07\x1b]1;icon\x1b\\\x9d2;other title\x9c' +

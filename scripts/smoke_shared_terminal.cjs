@@ -131,10 +131,39 @@ async function main() {
     assert.equal(await viewport.getAttribute("data-grid"), "fixed", "Fall back before painting the alternate screen");
     assert.equal(await screen.locator(":scope > div").count(), nativeGrid.rows);
     assert.equal(await screen.getByText("RESULT agent-before", {exact: false}).count(), 0);
+    const followOutput = page.getByRole("button", {name: "回到最新输出"});
+    for (const [width, height, dpr] of [[1920,800,1], [840,1140,1], [390,740,2], [1440,940,1]]) {
+      await metrics(width, height, dpr);
+      await page.waitForFunction(() => {
+        const host = document.querySelector("#session-terminal");
+        const screen = host.querySelector(".xterm-screen").getBoundingClientRect();
+        const frame = host.querySelector("#session-terminal-grid").getBoundingClientRect();
+        const available = host.getBoundingClientRect();
+        return getComputedStyle(host).backgroundColor === "rgba(0, 0, 0, 0)" &&
+          Math.abs(screen.width - frame.width) <= 1 && Math.abs(screen.height - frame.height) <= 1 &&
+          (screen.width > available.width || Math.abs(frame.left + frame.right - available.left - available.right) <= 18);
+      });
+      await assertCursorVisible();
+      assert.equal(await screen.locator(":scope > div").count(), nativeGrid.rows);
+      if (width === 390) {
+        await viewport.evaluate(host => {host.scrollLeft = 0;});
+        await followOutput.waitFor();
+        await followOutput.click();
+        await assertCursorVisible();
+      } else {
+        await page.waitForFunction(() => {
+          const host = document.querySelector("#session-terminal");
+          return host.scrollWidth <= host.clientWidth && host.scrollHeight <= host.clientHeight;
+        });
+        await assertCursorVisible();
+      }
+    }
+    assert.equal((await rmg("session", "get", id)).cols, nativeGrid.cols);
     await rmg("session", "step", id, "quit-screen", "--request-id", "watch-alternate-exit",
       "--expect", "NORMAL-SCREEN", "--timeout", "5", "--token", session.control_token);
     await screen.getByText("NORMAL-SCREEN", {exact: false}).waitFor();
     await screen.getByText("RESULT agent-before", {exact: false}).waitFor();
+    await page.waitForFunction(() => document.querySelector("#session-terminal").dataset.grid === "fit");
     const seen = await rmg("session", "observe", id, "--limit", "16384");
     assert.ok(seen.output.data.includes("RESULT agent-before"));
 
@@ -366,7 +395,6 @@ async function main() {
     await viewport.scrollIntoViewIfNeeded();
     await viewport.locator(".xterm-screen").hover();
     await page.mouse.wheel(0, -360);
-    const followOutput = page.getByRole("button", {name: "回到最新输出"});
     await followOutput.waitFor();
     await page.waitForFunction(() => !document.querySelector(".xterm-rows").textContent.includes("SCROLL-HISTORY-END"));
     const olderRows = await screen.locator(":scope > div").allTextContents();
@@ -374,9 +402,13 @@ async function main() {
     await metrics(590, 590, 1.75);
     await page.waitForFunction(() => {
       const host = document.querySelector("#session-terminal");
-      return host.scrollHeight > host.clientHeight;
+      const rows = host.querySelector(".xterm-rows");
+      return host.dataset.grid === "fit" && rows.getBoundingClientRect().height <= host.clientHeight &&
+        rows.getBoundingClientRect().width <= host.clientWidth;
     });
-    assert.deepEqual(await screen.locator(":scope > div").allTextContents(), olderRows);
+    const narrowRows = await screen.locator(":scope > div").allTextContents();
+    assert.ok(narrowRows.length < olderRows.length);
+    assert.deepEqual(narrowRows, olderRows.slice(0, narrowRows.length), "Keep the first visible line on resize");
     const observedMore = page.waitForResponse(async response => {
       if (!response.url().includes("/sessions/" + id + "/observe?") || !response.ok()) return false;
       const payload = await response.json().catch(() => null);
@@ -387,11 +419,7 @@ async function main() {
     await observedMore;
     // Give the parser a render turn without altering the viewer's position.
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    assert.deepEqual(await screen.locator(":scope > div").allTextContents(), olderRows);
-    await followOutput.click();
-    await assertCursorVisible();
-    await viewport.evaluate(host => {host.scrollTop = 0;});
-    await followOutput.waitFor();
+    assert.deepEqual(await screen.locator(":scope > div").allTextContents(), narrowRows);
     await followOutput.click();
     await assertCursorVisible();
     await metrics(1440, 940, 1);
@@ -465,6 +493,14 @@ async function main() {
     await chooser.close();
     await page.locator('[data-session-id="' + telnet.id + '"]').click();
     await screen.getByText("TELNET-READY", {exact: false}).waitFor();
+    await page.waitForFunction(() => document.querySelector("#session-terminal").dataset.grid === "fit");
+    await metrics(590, 700, 2);
+    await page.waitForFunction(() => {
+      const host = document.querySelector("#session-terminal");
+      const screen = host.querySelector(".xterm-screen").getBoundingClientRect();
+      return screen.width <= host.clientWidth && screen.width > host.clientWidth - 48;
+    });
+    assert.equal((await rmg("session", "get", telnet.id)).cols, telnet.cols);
     await claim.click();
     await page.locator("#session-owner").getByText("你正在操作", {exact: true}).waitFor();
     assert.ok(await viewport.isVisible());

@@ -85,7 +85,13 @@ class SharedShell(asyncssh.SSHServerSession):
                 if self.receive_frame(command):
                     continue
                 if command == "screen":
-                    self.channel.write("\x1b[?1049h\x1b[H\x1b[2JFULL-SCREEN")
+                    # Fill the negotiated 80x24 screen through the last cell.
+                    # Visible edges catch clipping and unused bands at odd zoom.
+                    rows = "".join(
+                        f"\x1b[{row};1H| {row:02d}  中文终端   CPU: 5%   MEM: 18%\x1b[{row};80H|"
+                        for row in range(2, 25)
+                    )
+                    self.channel.write("\x1b[?1049h\x1b[H\x1b[2JFULL-SCREEN" + rows)
                 elif command == "quit-screen":
                     self.channel.write("\x1b[?1049l\r\nNORMAL-SCREEN\r\nfixture> ")
                 elif command == "scroll-fill":

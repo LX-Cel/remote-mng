@@ -3622,7 +3622,7 @@
           sessionRecord.cursor === paintedCursor && sessionRecord.idle_claimable === true,
         cursor: sessionRecord?.cursor, generation: sessionRecord?.input_generation,
         cols: sessionRecord?.cols || config?.cols || 80, rows: sessionRecord?.rows || config?.rows || 24,
-        fitObserver: sessionRecord?.protocol === "ssh" &&
+        fitObserver: ["ssh", "telnet"].includes(sessionRecord?.protocol) &&
           !sessionRecord.command && !Object.keys(sessionRecord.profile || {}).length,
         draftPending: pendingInputs.has(activeSession),
         blocked: sessionBusy || pendingInputs.has(activeSession) || Boolean(pendingPreparation(activeSession))};

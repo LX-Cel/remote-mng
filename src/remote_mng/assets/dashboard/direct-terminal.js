@@ -9,6 +9,7 @@ const rmgTerminalTheme = Object.freeze({
   brightBlue: "#afcdff", brightMagenta: "#e0c9ff", brightCyan: "#a7e7eb", brightWhite: "#f7faff",
 });
 const terminalFontSize = 14;
+const minimumGridFont = 11;
 
 // Only acknowledged direct input advances the queue. Stored locators contain
 // no terminal text, credentials or controller identity.
@@ -18,7 +19,8 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   let densityQuery, fixedFont, outerView;
   const replayLimit = 512 * 1024, pageLimit = 2048;
   const geometryGuard = globalThis.RmgTerminalText?.createGeometryGuard?.();
-  let replayPages = [], replayChars = 0, nativeOnly = false, viewerFitted = false, remoteGrid;
+  let replayPages = [], replayChars = 0, nativeOnly = false, viewerFitted = false;
+  let alternateTail = null, hasOpening = true;
   const resizesInFlight = new Map();
   let querying;
   let buffer = "", mode = "direct", focusPending = false;
@@ -205,21 +207,37 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       height: host.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
     };
   }
+  function fitShell(instance) {
+    const host = field("session-terminal");
+    if (host.dataset.grid !== "fit") {
+      host.dataset.grid = "fit";
+      host.scrollLeft = host.scrollTop = 0;
+      fixedFont = outerView = null;
+      instance.options.letterSpacing = 0;
+      instance.options.lineHeight = 1;
+      instance.options.fontSize = terminalFontSize;
+      syncRenderer(instance);
+    }
+    return fitDimensions();
+  }
   function fitFixedFont(instance, host) {
-    // Measure from a known font. Repeatedly scaling the last rounded size
-    // makes a fixed VT grid drift between neighbouring font sizes.
+    // Always start from the same metrics, including after a DPR change.
     const screen = instance.element?.querySelector(".xterm-screen");
     if (!screen || !host.clientWidth || !host.clientHeight) return;
     const key = [host.clientWidth, host.clientHeight, instance.cols, instance.rows, window.devicePixelRatio].join("/");
     if (fixedFont?.key === key && fixedFont.size === instance.options.fontSize) return;
     const {width, height} = availableSpace(host);
-    instance.options.fontSize = terminalFontSize;
-    const base = screen.getBoundingClientRect();
-    if (!base.width || !base.height) return;
+    instance.options.letterSpacing = 0;
+    instance.options.lineHeight = 1;
+    instance.options.fontSize = minimumGridFont;
+    const min = screen.getBoundingClientRect();
+    if (!min.width || !min.height) return;
     // Row heights are rounded to physical pixels. Find the largest quarter
     // pixel font that fits both edges instead of stretching the grid.
-    let low = 4 * terminalFontSize, high = 4 * 40;
-    if (base.width > width || base.height > height) high = low;
+    let low = 4 * minimumGridFont, high = 4 * 40;
+    // If the full grid would require illegibly small text, keep regular
+    // terminal type and scroll to the active cell instead.
+    if (min.width > width || min.height > height) low = high = 4 * terminalFontSize;
     while (low < high) {
       const mid = Math.ceil((low + high) / 2);
       instance.options.fontSize = mid / 4;
@@ -228,6 +246,19 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       else high = mid - 1;
     }
     instance.options.fontSize = low / 4;
+    // Let xterm space the cells itself so selection, caret and IME all use
+    // the same coordinates. Never stretch the DOM with CSS transforms.
+    const base = screen.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const extra = Math.min(instance.options.fontSize / 8, (width - base.width - 1) / instance.cols);
+    if (extra > 0) {
+      instance.options.letterSpacing = Math.floor(extra * dpr);
+      if (screen.getBoundingClientRect().width > width) instance.options.letterSpacing = 0;
+    }
+    if (height > base.height) {
+      instance.options.lineHeight = Math.min(1.3, height / base.height);
+      if (screen.getBoundingClientRect().height > height) instance.options.lineHeight = 1;
+    }
     fixedFont = {key, size:instance.options.fontSize};
     syncRenderer(instance);
     followFixedCursor(instance);
@@ -326,14 +357,12 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   function dimensions() {
     const ctx = context(), instance = terminal;
     if (!instance || !ctx.id || !ctx.visible) return;
-    if (ctx.protocol !== "ssh" || control(ctx) == null) {
+    if (ctx.protocol !== "ssh" || !ctx.owns) {
       queueTerminalWork(instance, () => reconcileViewer(instance, context()));
       return;
     }
-    field("session-terminal").dataset.grid = "fit";
-    fixedFont = outerView = null;
-    instance.options.fontSize = terminalFontSize;
-    const dim = fitDimensions();
+    if (control(ctx) == null) return;
+    const dim = fitShell(instance);
     if (!dim) return;
     const {cols, rows} = dim;
     if (instance.cols !== cols || instance.rows !== rows) resizeGrid(instance, cols, rows);
@@ -648,7 +677,9 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     densityQuery = fixedFont = outerView = null;
     clearCommandMarkers();
     geometryGuard?.reset();
-    replayPages = []; replayChars = 0; nativeOnly = viewerFitted = false; remoteGrid = null;
+    replayPages = []; replayChars = 0; nativeOnly = viewerFitted = false;
+    alternateTail = null;
+    hasOpening = true;
     const instance = terminal;
     terminal = null; fit = null; terminalWrites = Promise.resolve();
     instance?.dispose();
@@ -703,14 +734,12 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   }
   function forgetReplay() { replayPages = []; replayChars = 0; }
   async function reconcileViewer(instance, ctx) {
-    if (terminal !== instance || (ctx.protocol === "ssh" && control(ctx) != null)) return;
+    if (terminal !== instance || (ctx.protocol === "ssh" && ctx.owns)) return;
     const host = field("session-terminal");
-    let fitLocal = !ctx.owns && ctx.protocol === "ssh" && ctx.fitObserver && !nativeOnly && Boolean(geometryGuard);
+    let fitLocal = ctx.fitObserver && !nativeOnly && Boolean(geometryGuard);
     let size;
     if (fitLocal) {
-      host.dataset.grid = "fit";
-      instance.options.fontSize = terminalFontSize;
-      size = fitDimensions();
+      size = fitShell(instance);
       if (!size) return;
       fitLocal = size.cols >= geometryGuard.minimumColumns();
     }
@@ -725,29 +754,54 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     else if (changed) resizeGrid(instance, cols, rows);
     const current = context();
     const ssh = current.protocol === "ssh";
-    if (terminal !== instance || (ssh && control(current) != null)) return;
+    if (terminal !== instance || (ssh && current.owns)) return;
     viewerFitted = fitLocal;
     if (fitLocal) fixedFont = outerView = null;
-    if (!fitLocal && current.visible && (!ssh || !current.owns)) fitFixedFont(instance, host);
+    if (!fitLocal && current.visible) fitFixedFont(instance, host);
     if (nativeOnly && !viewerFitted) forgetReplay();
   }
   async function paintPage(instance, data, gap, anchors) {
     const ctx = context();
-    const observedGrid = ctx.cols + "/" + ctx.rows;
     if (gap) {
       nativeOnly = true; viewerFitted = false;
+      alternateTail = null;
       clearCommandMarkers(); forgetReplay();
       instance.reset(); instance.writeln("\r\n[输出记录有缺口，后续屏幕可能不完整]");
     }
-    if (ctx.owns || ctx.protocol !== "ssh" || remoteGrid && remoteGrid !== observedGrid) nativeOnly = true;
-    remoteGrid = observedGrid;
-    if (!nativeOnly && (replayChars + data.length > replayLimit || replayPages.length >= pageLimit ||
-        !geometryGuard?.accept(data, ctx.cols))) nativeOnly = true;
-    if (ctx.protocol !== "ssh" || control(ctx) == null) await reconcileViewer(instance, ctx);
+    // A change in ownership or remote size does not make plain Shell text
+    // position-dependent. Only the SSH writer ever sends a PTY resize.
+    if (hasOpening && (replayChars + data.length > replayLimit || replayPages.length >= pageLimit)) {
+      // Losing the optional replay cache is not an output gap. Keep long
+      // shell sessions resizable using xterm's existing buffer and markers.
+      hasOpening = false;
+      forgetReplay();
+    }
+    if (!nativeOnly && !geometryGuard?.accept(data, ctx.cols)) {
+      nativeOnly = true;
+      if (geometryGuard?.alternate?.()) alternateTail = "";
+    }
+    if (ctx.protocol !== "ssh" || !ctx.owns) await reconcileViewer(instance, ctx);
     else if (nativeOnly) forgetReplay();
     if (terminal !== instance) return;
     await paintOutput(instance, data, anchors);
-    if (terminal === instance && !nativeOnly && data) {
+    if (terminal !== instance) return;
+    if (alternateTail !== null && instance.buffer.active.type === "alternate") {
+      // Preserve a possible split CSI ?1049l, never the full application.
+      alternateTail = (alternateTail + data).slice(-7);
+    } else if (alternateTail !== null) {
+      // xterm has restored the normal buffer. Let it reflow that buffer in
+      // place. Replaying only the pages after the application would erase
+      // all earlier commands, and replaying the application would corrupt it.
+      hasOpening = false;
+      forgetReplay();
+      const exit = /(?:\x1b\[|\x9b)\?(?:47|1047|1049)l([\s\S]*)$/.exec(alternateTail + data);
+      alternateTail = null;
+      if (exit) {
+        geometryGuard.reset();
+        nativeOnly = !geometryGuard.accept(exit[1], ctx.cols);
+        if (!nativeOnly) await reconcileViewer(instance, context());
+      }
+    } else if (hasOpening && !nativeOnly && data) {
       replayPages.push({data, anchors});
       replayChars += data.length;
     }
