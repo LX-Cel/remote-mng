@@ -189,6 +189,11 @@ def _test_commands(groups: Any) -> None:
 
 
 def _quick_actions(groups):
+    look = _sub(groups, "look", "Read recent terminal output without opening a connection or taking input control",
+                allow_abbrev=False, track_task=False)
+    look.add_argument("target", nargs="?", help="Exact device name. Omit to use a unique live or focused terminal.")
+    look.add_argument("--session", dest="session_id", metavar="ID", help="Select a terminal by ID. Required for history.")
+    look.add_argument("--lines", type=int, default=40, metavar="N", help="Visible lines to return (1..200, default 40, up to 16 KiB)")
     run = _sub(groups, "run", "Run in the shared terminal and return output, exit code and a recovery ID",
                allow_abbrev=False, track_task=False)
     run.add_argument("target")
@@ -226,7 +231,7 @@ def _quick_invocation(argv):
         elif flag.split("=", 1)[0] in {"--home", "--client-id", "--client-name"}:
             index += 1 if "=" in flag else 2
         else:
-            return flag in {"run", "status", "transfer"}
+            return flag in {"look", "run", "status", "transfer"}
     return False
 
 
@@ -364,6 +369,8 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     ui.add_argument("--no-open", action="store_true", help="Return the local URL without launching a browser")
     location = ui.add_mutually_exclusive_group()
     location.add_argument("--agents", action="store_true", help="Open Settings at Agent connections")
+    location.add_argument("--session", metavar="ID", help="Show an existing terminal without taking control")
+    location.add_argument("--device", metavar="TARGET", help="Show the configured device without connecting")
     location.add_argument("--workflow-run", help="Open an existing workflow run by its ID")
     ui.add_argument("--web-ide", action="store_true", help="Guide private HTTPS forwarding in a browser IDE")
     templates = _sub(groups, "template", "Use reviewed operation templates shared with the developer console")
@@ -1204,6 +1211,18 @@ async def dispatch(args: argparse.Namespace) -> Any:
     """Dispatch one CLI invocation, retaining identifiers and output evidence."""
     if args.group == "schema":
         return command_schema()
+    if args.group == "look":
+        from .runtime import management_home
+        from .terminal_look import look
+        if args.task or args.step_id or args.label:
+            raise RemoteError("invalid_arguments", "只读观察不能记录任务步骤。")
+        # Constructing Client creates the state directory. Leave an unused home untouched.
+        client = None
+        if (management_home(args.home).expanduser() / "runtime").is_dir():
+            client = Client(home=args.home, autostart=False)
+            client.caller = cli_source(args.client_id, args.client_name)
+            client.short_lived = True
+        return await look(client, args.target, args.session_id, args.lines)
     if args.group == "demo":
         if args.home or args.task or args.step_id or args.label:
             raise RemoteError("invalid_arguments", "演示只能使用独立的新目录，请使用 --directory。")
@@ -1384,6 +1403,10 @@ async def dispatch(args: argparse.Namespace) -> Any:
                     settings[field] = [] if empty else option
         return await client.call("monitor.configure", {"target": args.target, "settings": settings})
     if args.group == "ui":
+        destination = None
+        if args.session is not None or args.device is not None:
+            from .console_destination import resolve_destination, with_destination
+            destination = await resolve_destination(client, session_id=args.session, target=args.device)
         if args.workflow_run is not None:
             import re
             if not re.fullmatch("[a-f0-9]{32}", args.workflow_run):
@@ -1395,6 +1418,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
         )
         if result is None:
             result = await client.call("server.ui", {})
+        if destination:
+            return with_destination(result, destination)
         if args.agents or args.workflow_run:
             from urllib.parse import urlsplit
             url = urlsplit(result["url"])
@@ -1939,6 +1964,16 @@ def main(argv: list[str] | None = None) -> int:
         result = asyncio.run(dispatch(args))
         if args.group == "ui":
             from .web_ide import configured_proxy_uri
+            if ("destination" in result and not args.no_open and "local_forward" not in result
+                    and result.get("scope") != "web_ide_console"):
+                from .console_destination import open_destination
+                receipt = open_destination(result, local=not configured_proxy_uri())
+                if args.json:
+                    _print_result(receipt, as_json=True)
+                else:
+                    print(receipt.get("advice") or "已请求浏览器打开" + ("终端 " if args.session else "设备 ") +
+                          (args.session or args.device) + "。")
+                return 0 if receipt["browser_opened"] else 2
             _show_console(result, no_open=args.no_open or bool(configured_proxy_uri()), as_json=args.json)
             return 0
         _print_result(result, args.json)
@@ -1946,6 +1981,8 @@ def main(argv: list[str] | None = None) -> int:
             if result.get("wait_timed_out"):
                 return 124
             state = _state(result)
+            if args.group == "look" and state != "observed":
+                return 2
             if args.group == "workflow" and state in {"partial", "stopped"}:
                 return 1
             if (args.group == "workflow" and args.action in {"run", "report"}

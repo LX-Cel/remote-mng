@@ -88,6 +88,7 @@ async def test_small_mcp_toolset_and_local_discovery(tmp_path, monkeypatch):
     server = mcp_server.create_server(tmp_path, compact=True)
     names = {tool.name for tool in await server.list_tools()}
     assert names == {"run", "status", "transfer", "inspect_devices", "wait_return", "observe", "request_handoff",
+                     "terminal_look", "terminal_show",
                      "workflow_preflight", "workflow_run", "workflow_report", "workflow_list", "workflow_status"}
     response = await server.call_tool("inspect_devices", {})
     assert "private" not in str(response) and "lab" in str(response)

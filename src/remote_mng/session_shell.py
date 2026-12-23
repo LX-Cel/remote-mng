@@ -136,7 +136,7 @@ class ShellCommands:
         if len(frame_command(command, "0" * 32).encode("utf-8")) > 3500:
             raise RemoteError("invalid_command", "Quoted command exceeds the safe terminal input size; upload a script")
 
-    async def enable(self, id, token, confirm_posix, timeout):
+    async def enable(self, id, token, confirm_posix, timeout, *, automatic=False):
         self.validate_timeout(timeout)
         if confirm_posix is not True:
             raise RemoteError("shell_confirmation_required", "Explicitly confirm that this terminal is at a POSIX Shell, not an application frontend")
@@ -156,7 +156,8 @@ class ShellCommands:
             if terminal_prompt(tail) in {"login", "management_cli"} or is_bare_percent_prompt(tail):
                 raise RemoteError("shell_not_ready", "Leave the login or management frontend before enabling Shell commands",
                                   {"business_input": "not_sent", "session_id": id})
-            if self.state(session).get("state") == "ready":
+            refresh = session.input_state.check_handoff(manager, session, current, confirmed=not automatic)
+            if not refresh and self.state(session).get("state") == "ready":
                 return {"id": id, "shell": self.state(session), "written": False}
             nonce = secrets.token_hex(16)
             cursor = manager.store.size(id)
@@ -176,6 +177,8 @@ class ShellCommands:
                         shell = self.set_state(session, state="lost", reason="unsupported_shell_options",
                                                flags=flags, active_operation=None)
                     else:
+                        _, marker, tail = observed["data"].partition(observed["match"])
+                        session.input_state.frame_end = observed["next_offset"] - len(tail.encode()) if marker else 0
                         shell = self.set_state(session, state="ready", flags=flags,
                                                terminal_settings=terminal_settings, confirmed_at=time.time(),
                                                reason=None, active_operation=None)
@@ -281,6 +284,7 @@ class ShellCommands:
                     shell = self.state(session)
                     if shell.get("state") != "ready" or shell.get("active_operation"):
                         raise RemoteError("shell_not_ready", "Another input changed the Shell before dispatch")
+                    session.input_state.check_handoff(manager, session, current)
                     cursor = manager.store.size(session.id)
                     record = manager.store.update(operation_id, state="running", phase="sending", cursor=cursor,
                                                   input_generation=manager.store.get(session.id).get("input_generation", 0) + 1,
@@ -415,6 +419,8 @@ class ShellCommands:
                     if code > 255:
                         return {"exit_code": None, "reason": "invalid_exit_code", "gap": False,
                                 "next_offset": cursor, "data": result.decode("utf-8", errors="replace"), "output_range": None}
+                    if session := manager.sessions.get(id):
+                        session.input_state.frame_end = cursor - len(buffer) + match.end()
                     return {"exit_code": code, "flags": match.group(2).decode(),
                             "terminal_settings": match.group(3).decode(), "next_offset": cursor, "gap": False,
                             "data": result.decode("utf-8", errors="replace"),

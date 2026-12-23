@@ -7,11 +7,18 @@
   const webIDE = document.querySelector?.('meta[name="rmg-console-scope"]')?.content === "web_ide_console";
   const storageKey = webIDE ? "remote-mng.web-ide-token" : "remote-mng.ui-token";
   const webRecovery = "请在 Web IDE 终端重新运行刚才的打开命令（rmg ui 或 rmg ui --web-ide），打开新链接。";
-  const lockedAdvice = webIDE ? webRecovery : "重新打开控制台启动器，或让 Agent 提供新的本地链接。";
+  const lockedAdvice = webIDE ? webRecovery : "重新打开控制台启动器，或让 Agent 重新打开原终端。";
   const browserConnection = webIDE ? {credentials: "same-origin", redirect: "error"} : {credentials: "omit"};
   const fragment = location.hash.slice(1);
   const localLink = fragment.startsWith("token=") || /^[A-Za-z0-9_-]{64}$/.test(fragment);
   const launch = webIDE ? new URLSearchParams(fragment).get("launch") : null;
+  // A single launch can select a view, never a connection or an input action.
+  // Read it before removing the private fragment. Do not store it alongside the token.
+  const linkFields = localLink || launch !== null ? new URLSearchParams(fragment) : null;
+  const destination = linkFields?.has("device") ? Object.freeze({
+    device: linkFields.get("device"), session: linkFields.get("session"),
+    generation: linkFields.get("generation"), fingerprint: linkFields.get("fingerprint"),
+  }) : null;
   let token = "";
   // Remove credentials before opening a connection. A new Web IDE launch must
   // never quietly fall back to a previous console session.
@@ -170,8 +177,7 @@
       headers: {Authorization: "Bearer " + token, ...extraHeaders, ...(method === "POST" ? {"Content-Type": "application/json"} : {})},
       ...(method === "POST" ? {body: JSON.stringify(body)} : {}),
     });
-    if (response.status === 401) throw new Error("访问链接已失效。" +
-      (webIDE ? webRecovery : "重新打开控制台启动器，或让 Agent 提供新链接。"));
+    if (response.status === 401) throw new Error("访问链接已失效。" + lockedAdvice);
     const payload = await response.json();
     if (!response.ok || !payload.ok) {
       const error = new Error(payload.error?.message || "暂时无法读取状态，请稍后重试。");
@@ -1040,6 +1046,7 @@
   });
 
   if (typeof window !== "undefined") window.rmgDashboard = {api, readState, download, upload, notice, confirm: confirmAction, onBackdropClick, refreshOverview, chooseLog, hasToken: () => Boolean(token), isLocking: () => locking,
+    destination,
     setDiagnosticRenderer: (renderer) => {
       diagnosticRenderer = renderer;
       rendered.delete("attention");

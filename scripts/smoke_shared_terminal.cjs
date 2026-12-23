@@ -286,6 +286,10 @@ async function main() {
     const owner = page.locator("#session-owner");
     await owner.getByText("你正在操作 · Agent 等待归还", {exact: true}).waitFor();
     await page.locator("#session-release").click();
+    // This fixture's custom "fixture>" prompt after a full-screen program
+    // is not proof that an ordinary shell is back in the foreground.
+    await page.locator("#action-title", {hasText: "核对终端状态"}).waitFor();
+    await page.locator("#action-confirm", {hasText: "仍要归还给 Agent"}).click();
     await owner.getByText("已归还 · 等待 Agent 接回", {exact: true}).waitFor();
     const returned = await pendingReturn;
     assert.equal(returned.state, "ready");
@@ -316,6 +320,12 @@ async function main() {
     assert.equal(pendingCommand.tracking, true);
     const queue = page.locator("#session-claim-after");
     try {
+      await queue.waitFor();
+      assert.ok(!await claim.isVisible());
+      await page.getByRole("button", {name: "其他接管方式"}).click();
+      assert.ok(await claim.isVisible());
+      await page.keyboard.press("Escape");
+      assert.ok(!await claim.isVisible());
       await screen.getByText("命令 › agent-no-echo", {exact: true}).waitFor({timeout: 6500});
       assert.ok(!(await screen.textContent()).includes("QUIET EXEC COMPLETE"));
       await queue.click();
@@ -333,6 +343,7 @@ async function main() {
     assert.equal(completion.id, pendingCommand.id);
     assert.equal(completion.exit_code, 0);
     await page.locator("#session-release").click();
+    await page.locator("#action-confirm", {hasText: "仍要归还给 Agent"}).click();
     await owner.getByText("已归还 · 等待 Agent 接回", {exact: true}).waitFor();
     restored = await rmg("session", "shared", "shared-pty", "--session", id);
     assert.equal(restored.id, id);
@@ -433,6 +444,8 @@ async function main() {
     const code = request.error.details.handoff_code;
     await page.getByRole("button", {name: "交给对话 " + code, exact: true}).click();
     await page.locator("#action-confirm").click();
+    await page.locator("#action-title", {hasText: "核对终端状态"}).waitFor();
+    await page.locator("#action-confirm", {hasText: "仍要交给接续对话"}).click();
     await page.locator("#session-options-close").click();
     await page.locator("#session-release").waitFor({state: "hidden"});
     const successor = await invoke("new-conversation", 0, ...destination);

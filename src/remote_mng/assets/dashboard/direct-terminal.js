@@ -12,7 +12,7 @@ const terminalFontSize = 14;
 
 // Only acknowledged direct input advances the queue. Stored locators contain
 // no terminal text, credentials or controller identity.
-window.rmgDirectTerminal = function ({field, api, identifier, context, feedback, confirm, refresh, stateChanged}) {
+window.rmgDirectTerminal = function ({field, api, identifier, context, feedback, confirm, refresh, stateChanged, claimed}) {
   let terminal, fit, observer, sessionId, authority, sending, sendTimer;
   let fitFrame, resizeTimer, nextSize, acknowledgedSize, viewerResizeTimer;
   let densityQuery, fixedFont, outerView;
@@ -22,6 +22,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   const resizesInFlight = new Map();
   let querying;
   let buffer = "", mode = "direct", focusPending = false;
+  let claiming, armed = false, paused = false, tabbing = false, keyEvent, composition, committed;
   let temporaryMode = null, highlightedMarker, highlightedRow;
   const commandMarkers = new Map();
   let terminalWrites = Promise.resolve();
@@ -56,20 +57,85 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   function control(status = context()) {
     return status.owns && Number.isFinite(status.lease) && !status.blocked ? status.lease : null;
   }
+  function idle(ctx) {
+    return ctx.visible && mode === "direct" && ctx.id === sessionId && !ctx.owns && !ctx.blocked &&
+      ctx.idleClaimable && Number.isFinite(ctx.lease) && Number.isSafeInteger(ctx.generation) && Number.isSafeInteger(ctx.cursor);
+  }
+  function sameIdle(ctx, previous) {
+    return idle(ctx) && ctx.id === previous.id && ctx.lease === previous.lease &&
+      ctx.cursor === previous.cursor && ctx.generation === previous.generation;
+  }
+  function clearIntent() {
+    armed = false; keyEvent = composition = committed = null;
+    if (claiming && buffer) { discardUnsent(); stateChanged(); }
+  }
+  const resumeHint = "请核对终端输出后点击终端，或用 Tab 重新进入。";
+  function pauseTakeover() {
+    if (!claiming) return;
+    // A suppressed edit must not turn the rest of a line into another
+    // command. Keep the first receipt, drop the entire local tail, and
+    // require a fresh gesture even if the lease arrives before Enter.
+    const submitted = Boolean(sending?.claim);
+    paused = true; discardUnsent(); clearIntent(); stateChanged();
+    feedback((submitted ? "已暂停输入。首批输入可能已送达，后续按键未发送。" : "已取消本次输入，未发送到终端。") + resumeHint, true);
+  }
+  function arm() {
+    if (paused && pending(sessionId)) return;
+    armed = true;
+    if (paused) { paused = false; feedback(""); render(); }
+  }
+  // Focus restored by navigation is not a request to take control.
+  window.addEventListener?.("keydown", event => {
+    tabbing = event.isTrusted && event.key === "Tab" && event.target !== terminal?.textarea;
+    if (tabbing) setTimeout(() => { tabbing = false; }, 0);
+  }, true);
+  window.addEventListener?.("blur", clearIntent);
+  const grid = field("session-terminal-grid");
+  grid.addEventListener("pointerdown", event => {
+    if (event.isTrusted && event.button === 0) arm();
+  }, true);
+  // xterm also emits onData for mouse reports and other terminal events.
+  // Admit only the data generated during a real browser input event. IME
+  // completion is asynchronous and is matched separately below.
+  function inputEvent(event) {
+    if (event.isTrusted && !event.isComposing && /^(delete|history|insertReplacementText)/.test(event.inputType)) {
+      pauseTakeover(); return;
+    }
+    if (composition && event.isTrusted && event.inputType === "insertCompositionText") {
+      composition.text = event.data;
+      return;
+    }
+    if (event.isTrusted && !event.isComposing && (event.type === "paste" || event.inputType === "insertText")) {
+      keyEvent = event;
+      setTimeout(() => { if (keyEvent === event) keyEvent = null; }, 0);
+    }
+  }
+  grid.addEventListener("paste", inputEvent, true);
+  grid.addEventListener("input", inputEvent, true);
   function pending(id) { return receipts.has(id) || (id === sessionId && Boolean(buffer)); }
   function discardUnsent(rejected = "") {
     clearTimeout(sendTimer); sendTimer = null;
     const bytes = (rejected || buffer) ? new TextEncoder().encode(rejected + buffer).length : 0;
     if (bytes && sessionId) { discarded.set(sessionId, (discarded.get(sessionId) || 0) + bytes); save(); }
-    buffer = "";
+    buffer = ""; claiming = null;
   }
   function render() {
     const ctx = context();
     const chosenMode = temporaryMode || viewChoices.get(sessionId) || "direct";
     const infoOpen = field("session-options").open;
     mode = infoOpen ? chosenMode : "direct";
-    const owner = control();
-    if (authority !== owner) { discardUnsent(); resetSizing(); authority = owner; scheduleFit(); }
+    const owner = control(ctx);
+    // Observe may report this tab's new lease before its first input receipt.
+    const acquiring = claiming && sending?.claim === claiming && owner != null;
+    if (claiming && !acquiring && !sameIdle(ctx, claiming)) {
+      discardUnsent(); armed = false;
+      if (!sending) setTimeout(stateChanged, 0);
+    }
+    if (!ctx.visible || (owner == null && !idle(ctx))) armed = false;
+    if (authority !== owner) {
+      if (!acquiring) discardUnsent();
+      resetSizing(); authority = owner; scheduleFit();
+    }
     field("session-draft-mode").setAttribute("aria-pressed", String(mode === "draft"));
     field("session-draft-mode").disabled = Boolean(pending(ctx.id));
     field("session-draft-mode").textContent = ctx.owns ? "命令草稿" : "文本记录";
@@ -87,8 +153,11 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     field("session-direct-loss").hidden = !discarded.has(ctx.id);
     if (discarded.has(ctx.id)) field("session-direct-loss-count").textContent = discarded.get(ctx.id) + " 字节输入未发送，已从暂存队列移除。";
     if (ctx.visible && ctx.id && !terminal) mount();
+    const canType = idle(ctx) && !paused && !uncertain && !pending(ctx.id);
+    if (field("session-type-hint")) field("session-type-hint").hidden = !canType;
     if (terminal) {
-      terminal.options.disableStdin = !ctx.visible || owner == null || uncertain;
+      terminal.textarea.setAttribute("aria-describedby", canType ? "session-owner session-type-hint" : "session-owner");
+      terminal.options.disableStdin = paused || !ctx.visible || (owner == null && !idle(ctx)) || uncertain;
       if (owner == null && (terminal.cols !== ctx.cols || terminal.rows !== ctx.rows)) scheduleFit();
       if (focusPending && ctx.visible) {
         focusPending = false;
@@ -323,7 +392,31 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     fit = new window.FitAddon.FitAddon(); terminal.loadAddon(fit);
     terminal.open(field("session-terminal-grid"));
     terminal.textarea.setAttribute("aria-label", "交互终端，Shift+Esc 移出焦点");
-    terminal.onData(type);
+    const instance = terminal, textarea = instance.textarea;
+    textarea.addEventListener("focus", () => { if (tabbing) arm(); });
+    textarea.addEventListener("blur", clearIntent);
+    textarea.addEventListener("compositionstart", event => {
+      const ctx = context();
+      if (event.isTrusted && ((armed && idle(ctx)) || control(ctx) != null)) composition = {ctx};
+    });
+    textarea.addEventListener("compositionend", event => {
+      const start = composition; composition = null;
+      // Chromium may report an untrusted compositionend after trusted native
+      // insertCompositionText events. Accept only that exact composition.
+      if (!start || !event.data || (!event.isTrusted && event.data !== start.text)) return;
+      const ctx = context();
+      if (start.ctx.owns ? ctx.id !== start.ctx.id || control(ctx) !== start.ctx.lease : !sameIdle(ctx, start.ctx)) return;
+      const commit = committed = {data: event.data};
+      // Submit before Enter can clear xterm's textarea. Ignore its deferred
+      // duplicate, without swallowing a second physical key with the same text.
+      type(event.data, true);
+      setTimeout(() => { if (committed === commit) committed = null; }, 0);
+    });
+    instance.onKey?.(({domEvent}) => {
+      if (!textarea.readOnly && domEvent.isTrusted && !domEvent.isComposing && !domEvent.metaKey &&
+          ((!domEvent.ctrlKey && !domEvent.altKey) || domEvent.getModifierState?.("AltGraph"))) keyEvent = domEvent;
+    });
+    instance.onData(data => { if (terminal === instance) type(data); });
     terminal.onScroll(renderFollow);
     terminal.onRender(() => {
       renderCommandLocation();
@@ -334,45 +427,107 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
         if (event.type === "keydown") field("session-title").focus({preventScroll: true});
         return false;
       }
-      return !(event.key.toLowerCase() === "c" && (event.ctrlKey || event.metaKey) && terminal.hasSelection());
+      const key = event.key.toLowerCase();
+      if (key === "c" && (event.ctrlKey || event.metaKey) && terminal.hasSelection()) return false;
+      if (paused) return false;
+      if (!context().owns || claiming) {
+        if (!armed) return false;
+        const shortcut = (event.ctrlKey || event.altKey || event.metaKey) && !event.getModifierState?.("AltGraph");
+        if (shortcut || /^(Escape|Delete|Home|End|Insert|PageUp|PageDown|F\d+)$/.test(event.key)) {
+          const modifier = /^(Control|Shift|Alt|AltGraph|Meta)$/.test(event.key);
+          const clipboard = (key === "v" && (event.ctrlKey || event.metaKey)) ||
+            (key === "insert" && (event.shiftKey || event.ctrlKey));
+          if (claiming && event.type === "keydown" && event.isTrusted && !event.isComposing &&
+              event.keyCode !== 229 && !modifier && !clipboard) {
+            pauseTakeover();
+            event.preventDefault?.();
+          }
+          return false;
+        }
+      }
+      return true;
     });
     observer = new ResizeObserver(scheduleViewerResize);
     observer.observe(host);
     watchDensity();
   }
-  function type(data) {
-    const ctx = context();
-    if (!ctx.visible || ctx.id !== sessionId || control() == null || authority !== ctx.lease ||
+  function type(data, fromIme = false) {
+    const ctx = context(), event = keyEvent; keyEvent = null;
+    if (!fromIme && committed?.data === data && (!event?.eventPhase || event.type === "input")) return;
+    if (paused || !data || !ctx.visible || ctx.id !== sessionId ||
+        (sending?.claim && sending.claim !== claiming) ||
         (receipts.has(sessionId) && sending?.id !== sessionId)) return;
-    if (buffer.length + data.length > 65536) { feedback("输入暂存已满，请等待已输入的内容发送完毕后再粘贴。", true); return; }
-    const idle = !pending(ctx.id);
+    const owner = control(ctx);
+    if (owner == null || claiming) {
+      if (!armed || !focused() || (owner == null && !idle(ctx))) return;
+      if (!fromIme && (!event?.eventPhase || composition)) return;
+      if (event?.type?.startsWith("key") && !(/^[^\x00-\x1f\x7f]+$/u.test(data) ||
+          /^(?:[\r\t\b\x7f]|\x1b(?:O|\[)[ABCD])$/.test(data))) {
+        pauseTakeover(); return;
+      }
+    } else if (authority !== ctx.lease) return;
+    if (buffer.length + data.length > 65536) {
+      if (claiming) pauseTakeover();
+      else feedback("输入暂存已满，请等待已输入的内容发送完毕后再粘贴。", true);
+      return;
+    }
+    if (owner == null && !claiming) claiming = {...ctx};
+    // The server accepts an arrow, deletion or bracketed paste by itself
+    // as takeover evidence. Keep a rapid following Enter in the next frame.
+    if (claiming && !sending && /[\b\x1b\x7f]/.test(data)) claiming.limit ??= buffer.length || data.length;
+    const first = !pending(ctx.id);
     buffer += data;
-    if (idle) stateChanged();
+    if (first) stateChanged();
     if (!sending && !sendTimer) sendTimer = setTimeout(drain, 12);
+  }
+  function focused() {
+    return terminal?.textarea === globalThis.document?.activeElement && (globalThis.document?.hasFocus?.() ?? true);
   }
   async function drain() {
     sendTimer = null;
     const ctx = context();
     if (!buffer || sending || receipts.has(ctx.id)) return;
-    if (ctx.id !== sessionId || control() == null || authority !== ctx.lease) {
+    if (ctx.id !== sessionId || (claiming ? !sameIdle(ctx, claiming) || !armed || !focused()
+                                           : control(ctx) == null || authority !== ctx.lease)) {
       discardUnsent(); stateChanged(); return;
     }
-    let end = Math.min(2048, buffer.length);
+    let end = Math.min(2048, buffer.length, claiming?.limit ?? Infinity);
+    const marker = buffer.lastIndexOf("\x1b", end - 1);
+    if (marker > 0 && end - marker < 6 && buffer.startsWith("\x1b[201~", marker)) end = marker;
     if (end < buffer.length && /[\uD800-\uDBFF]/.test(buffer[end - 1])) end--;
     const data = buffer.slice(0, end); buffer = buffer.slice(end);
-    const frame = {id: ctx.id, lease: ctx.lease, rid: identifier()};
+    const frame = {id: ctx.id, lease: ctx.lease, rid: identifier(), claim: claiming};
     sending = frame; receipts.set(frame.id, frame.rid); save();
     try {
-      const result = await api(path(frame.id) + "/input", {request_id: frame.rid, data, expected_control_changed_at: frame.lease});
-      if (result.id === frame.id && result.written === true && result.request_id === frame.rid && receipts.get(frame.id) === frame.rid) receipts.delete(frame.id);
+      const proof = frame.claim ? {claim_if_idle: true, expected_input_generation: ctx.generation, expected_cursor: ctx.cursor} : {};
+      const result = await api(path(frame.id) + "/input", {request_id: frame.rid, data, expected_control_changed_at: frame.lease, ...proof});
+      if (result.id === frame.id && result.written === true && result.request_id === frame.rid && receipts.get(frame.id) === frame.rid) {
+        receipts.delete(frame.id);
+        if (frame.claim && sending === frame && sessionId === frame.id) {
+          if (!result.claimed || !Number.isFinite(result.control_changed_at) ||
+              !claimed?.(result.control_changed_at, frame.claim)) {
+            discardUnsent(); refresh();
+          } else {
+            claiming = null; authority = result.control_changed_at; resetSizing();
+          }
+        }
+      }
     } catch (error) {
       if (error.details?.business_input === "not_sent" && receipts.get(frame.id) === frame.rid) {
         receipts.delete(frame.id);
-        if (sessionId === frame.id) { discardUnsent(data); feedback(error.message, true); refresh(); }
+        if (sessionId === frame.id) {
+          discardUnsent(data);
+          if (frame.claim) armed = false;
+          feedback(frame.claim ? "未接管，输入未发送。请核对当前前台和控制者后再操作。" : error.message, true);
+          refresh();
+        }
       }
     } finally {
       if (sending === frame) sending = null;
-      if (receipts.get(frame.id) === frame.rid && sessionId === frame.id) discardUnsent();
+      if (receipts.get(frame.id) === frame.rid && sessionId === frame.id) {
+        discardUnsent();
+        if (frame.claim) refresh();
+      }
       save(); stateChanged();
       if (buffer && !sending && !receipts.has(sessionId)) drain();
       else if (!pending(sessionId)) scheduleFit();
@@ -388,7 +543,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       if (result.id === id && result.request_id === rid && (result.written || result.outcome === "not_sent")) {
         if (receipts.get(id) === rid) receipts.delete(id);
         save(); stateChanged();
-        if (sessionId === id) feedback(result.written ? "已核实，原输入已发送。" : "已核实，原输入未发送。");
+        if (sessionId === id) feedback((result.written ? "已核实，原输入已发送。" : "已核实，原输入未发送。") + (paused ? resumeHint : ""));
       } else if (sessionId === id) feedback("原输入结果仍待核实。", true);
     } catch (error) { if (sessionId === id) feedback(error.message, true); }
     finally { if (querying === query) { querying = null; stateChanged(); } }
@@ -396,7 +551,10 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   field("session-direct-dismiss").addEventListener("click", async () => {
     const id = sessionId, rid = receipts.get(id);
     if (!rid || !await confirm("结束此次查询后可以继续输入。已发送的按键可能已在远端生效。", {acceptLabel: "结束此次查询"})) return;
-    if (sessionId === id && receipts.get(id) === rid) { receipts.delete(id); save(); stateChanged(); }
+    if (sessionId === id && receipts.get(id) === rid) {
+      receipts.delete(id); save(); stateChanged();
+      if (paused) feedback("首批输入可能已送达。" + resumeHint, true);
+    }
   });
   function focus() {
     focusPending = true;
@@ -484,6 +642,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   }
   function reset(id, draft = false) {
     discardUnsent(); resetSizing(); sending = null; authority = null; sessionId = id;
+    paused = false; clearIntent();
     observer?.disconnect(); clearTimeout(viewerResizeTimer);
     densityQuery?.removeEventListener("change", watchDensity);
     densityQuery = fixedFont = outerView = null;

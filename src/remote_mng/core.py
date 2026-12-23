@@ -23,6 +23,7 @@ from .file_transfer import local_transfer_path
 from .redact import Redactor, TransferReceiptRedactor, target_secrets
 from .rpc_dispatch import call_handler, remember_operation
 from .session_collaboration import SessionCollaboration, command_preview, next_control_change
+from .session_readiness import InputState
 from .start_requests import get_start_request, start_intent
 from .session_identity import REQUEST_SOURCE, request_actor, session_source
 from .store import Store
@@ -52,6 +53,7 @@ class Session:
         self.lock = asyncio.Lock()
         self.changed = asyncio.Event()
         self.output_end = None
+        self.input_state = InputState()
         self.pump = None
         self.profile = profile or {}
         self.leave_task = None
@@ -115,6 +117,8 @@ class Manager:
         self.closed = False
         self.session_observers = {}
         self.session_cleanup_handlers = []
+        from .terminal_views import TerminalViews
+        self.terminal_views = TerminalViews()
         from .taskbook import TaskBook
         self.taskbook = TaskBook(self)
         self.lifecycle = TargetLifecycle(self)
@@ -242,6 +246,7 @@ class Manager:
             "operation.request.get": self.operation_request_get,
             "operation.list": self.operation_list, "operation.logs": self.store.read,
             "session.open": self.session_open, "session.list": self.session_list,
+            "session.viewed": self.terminal_views.current,
             "session.shared.ensure": self.shared_terminal.ensure, "session.shared.run": self.shared_terminal.run,
             "activity.page": self.activity_page, "session.page": self.session_page,
             "session.get": self.session_get, "session.read": self.session_read,
@@ -608,6 +613,7 @@ class Manager:
         self._record_control(session)
         initial = getattr(terminal, "initial_output", "")
         if initial:
+            session.input_state.output(initial)
             session.output_end = self.store.append(id, session.redactor.feed(initial))
         session.pump = self.launch(self.pump_session(session))
         result = {**self.store.get(id), "control_token": session.token, "cursor": self.store.size(id)}
@@ -633,6 +639,7 @@ class Manager:
         try:
             while data := await session.terminal.read(4096):
                 session.last_activity_at = time.time()
+                session.input_state.output(data)
                 clean = session.redactor.feed(data)
                 if clean:
                     session.output_end = self.store.append(session.id, clean)
@@ -885,14 +892,16 @@ class Manager:
             try:
                 await session.terminal.write(wire_data)
             except (Exception, asyncio.CancelledError):
+                session.input_state.uncertain = True
                 self.collaboration.event(session, "input", **fields, next_offset=self.store.size(session.id), outcome="unknown")
                 raise
+        session.input_state.sent(wire_data, framed=shell_owned)
         self.collaboration.event(session, "input", **fields, next_offset=self.store.size(session.id), outcome="input_sent")
         return before
 
-    async def session_shell_enable(self, id, control_token, confirm_posix=False, timeout=10):
+    async def session_shell_enable(self, id, control_token, confirm_posix=False, timeout=10, *, automatic=False):
         self.testing.guard_session(id, "shell.enable")
-        task = self.launch(self.shell_commands.enable(id, control_token, confirm_posix, timeout))
+        task = self.launch(self.shell_commands.enable(id, control_token, confirm_posix, timeout, automatic=automatic))
         self.control_observers[task] = id
         task.add_done_callback(lambda completed: self.control_observers.pop(completed, None))
         return await asyncio.shield(task)
@@ -1316,15 +1325,28 @@ class Manager:
         return {"id": id, "controller": session.controller, "control_state": "owned",
                 "control_expires_at": session.control_expires_at}
 
-    async def session_release(self, id, control_token, resume=True, *, next_agent=None):
+    async def session_release(self, id, control_token, resume=True, *, next_agent=None, smart=False,
+                              confirmation=None, expected_control_changed_at=None):
         if not isinstance(resume, bool):
             raise RemoteError("invalid_params", "resume must be a boolean")
+        if (type(smart) is not bool or smart and not resume
+                or confirmation is not None and (not smart or not isinstance(confirmation, str)
+                                                  or not regex.fullmatch("[0-9a-f]{64}", confirmation))):
+            raise RemoteError("invalid_params", "Choose a valid handback review")
         session = self.sessions.get(id)
         if not session:
             raise RemoteError("session_disconnected", "No live session")
         async with session.lock:
             session.authorize(control_token)
             by_developer = (session.controller or "").startswith("developer:")
+            risk = None
+            if smart:
+                if not by_developer:
+                    raise RemoteError("developer_control_required", "Only the current console can review handback")
+                review, risk = self.collaboration.review_release(
+                    session, expected_control_changed_at, next_agent, confirmation)
+                if review:
+                    return {"id": id, "released": False, "review": review}
             if next_agent is not None:
                 if not by_developer or not resume:
                     raise RemoteError("developer_control_required", "Only the current developer can choose a conversation")
@@ -1340,7 +1362,9 @@ class Manager:
             result = {"id": id, "released": True, "control_state": "unclaimed" if resume else "developer_hold",
                       "control_changed_at": changed_at}
             if record.get("shared"):
-                self.shared_terminal.released(session, by_developer, resume, changed_at)
+                if by_developer and resume:
+                    session.input_state.smart_handoff = smart
+                self.shared_terminal.released(session, by_developer, resume, changed_at, risk=risk)
                 result["handoff"] = self.shared_terminal.handoff(session)
                 if session.handoff_summary:
                     result["handoff_summary"] = session.handoff_summary.copy()

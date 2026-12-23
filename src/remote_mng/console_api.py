@@ -346,6 +346,17 @@ def install_console_api(app, manager):
             raise RemoteError("invalid_params", "Session details do not accept query parameters")
         return public_console_result(await resolve_value(manager.session_get(console_name(request.match_info["id"], task=True))))
 
+    async def report_view(request):
+        tab = controller(request)
+        data = await read_console_object(request, {"id", "revision"}, limit=1024)
+        sid = data.get("id")
+        if sid is not None:
+            sid = console_name(sid, task=True)
+            if sid not in manager.sessions:
+                sid = None
+        manager.terminal_views.report(tab, sid, data.get("revision"))
+        return public_console_result({"ok": True})
+
     async def observe(request):
         if set(request.query) - {"offset", "after_event", "wait", "limit"}:
             raise RemoteError("invalid_params", "Unsupported observation parameter")
@@ -379,6 +390,9 @@ def install_console_api(app, manager):
         owner = owners.get(id)
         session = manager.sessions.get(id)
         value["session"]["owned_by_requester"] = bool(owner and owner[0] == tab and session and session.token == owner[1])
+        value["session"].setdefault("input_generation", 0)
+        value["session"]["idle_claimable"] = bool(session and not session.lock.locked()
+                                                   and manager.collaboration.idle_claimable(session, value["session"]))
         pending = getattr(session, "deferred_claim", None)
         if pending and pending["controller"] == "developer:" + (tab or ""):
             value["session"]["queued_request"] = pending["request_id"]
@@ -393,14 +407,26 @@ def install_console_api(app, manager):
         if request.method == "GET":
             return public_console_result(manager.collaboration.input_receipt(id, console_name(request.match_info["request_id"], task=True)))
         identity = controller(request)
-        params = await read_console_object(request, {"request_id", "data", "expected_control_changed_at"})
+        params = await read_console_object(request, {"request_id", "data", "expected_control_changed_at",
+                                                     "claim_if_idle", "expected_cursor", "expected_input_generation"})
         request_id = console_name(params.get("request_id"), task=True)
         owner = owners.get(id)
-        if not owner or owner[0] != identity:
+        auto = params.get("claim_if_idle", False)
+        if type(auto) is not bool or (not auto and {"expected_cursor", "expected_input_generation"} & params.keys()):
+            raise RemoteError("invalid_params", "Choose manual input or idle takeover", {"business_input": "not_sent"})
+        options = {}
+        if auto:
+            def grant(token, epoch):
+                owners[id] = (identity, token, epoch)
+
+            options = {"idle_controller": "developer:" + identity, "grant": grant,
+                       "expected_cursor": params.get("expected_cursor"),
+                       "expected_input_generation": params.get("expected_input_generation")}
+        elif not owner or owner[0] != identity:
             raise RemoteError("control_required", "This tab must claim the terminal before typing", {"business_input": "not_sent"})
         try:
-            value = await manager.collaboration.direct_input(id, owner[1], request_id, params.get("data"),
-                                                            params.get("expected_control_changed_at"))
+            value = await manager.collaboration.direct_input(id, None if auto else owner[1], request_id, params.get("data"),
+                                                            params.get("expected_control_changed_at"), **options)
         except RemoteError as exc:
             # Dispatch uncertainty is a durable receipt, never a preflight rejection.
             raise RemoteError(exc.code, exc.message, {"business_input": "not_sent", **exc.details}) from exc
@@ -620,7 +646,7 @@ def install_console_api(app, manager):
         fields = {
             "claim": {"force", "request_id", "expected_control_changed_at", "interrupt",
                       "expected_operation_id", "expected_input_generation", "after_command", "cancel_queued"},
-            "heartbeat": set(), "release": {"abandon", "next_agent"},
+            "heartbeat": set(), "release": {"abandon", "next_agent", "smart", "confirmation"},
             "shell-enable": {"confirm_posix"}, "prepare": {"request_id", "tools"}, "prepare-resume": {"request_id"},
             "write": {"data", "request_id", "pattern", "timeout", "regex", "newline", "sensitive"},
             "interrupt": {"request_id"}, "leave": set(), "close": set(), "resize": {"cols", "rows"},
@@ -642,6 +668,10 @@ def install_console_api(app, manager):
                               {"business_input": "not_sent"})
         if "next_agent" in params and "expected_control_changed_at" not in params:
             raise RemoteError("control_changed", "Refresh the terminal before choosing a conversation")
+        if action == "release" and (type(params.get("smart", False)) is not bool or
+                ("confirmation" in params and (not params.get("smart") or not isinstance(params["confirmation"], str)))
+                or params.get("smart") and ("expected_control_changed_at" not in params or params.get("abandon"))):
+            raise RemoteError("invalid_params", "Review current control before returning it")
         if "expected_control_changed_at" in params:
             expected = params.pop("expected_control_changed_at")
             if type(expected) not in (int, float) or expected != owner[2]:
@@ -682,8 +712,11 @@ def install_console_api(app, manager):
                     if not isinstance(params["next_agent"], str) or not re.fullmatch("[0-9a-f]{8}", params["next_agent"]):
                         raise RemoteError("invalid_params", "Choose a pending conversation request")
                     destination["next_agent"] = params["next_agent"]
+                if params.get("smart"):
+                    destination.update(smart=True, confirmation=params.get("confirmation"),
+                                       expected_control_changed_at=owner[2])
                 value = await manager.session_release(id, token, resume=not params.get("abandon", False), **destination)
-                if owners.get(id) == owner:
+                if value.get("released") and owners.get(id) == owner:
                     owners.pop(id, None)
                 return value
             if action == "write":
@@ -832,6 +865,7 @@ def install_console_api(app, manager):
     app.router.add_post("/ui/api/targets/{name}/helper/storage", helper_storage)
     app.router.add_post("/ui/api/targets/{name}/helper/storage/{action:install}", helper_storage)
     app.router.add_get("/ui/api/sessions", session_page)
+    app.router.add_post("/ui/api/sessions/view", report_view)
     app.router.add_get("/ui/api/activities", activities)
     app.router.add_post("/ui/api/workbench/{action:draft|report|recent}", workbench)
     app.router.add_get("/ui/api/sessions/{id}", session_get)

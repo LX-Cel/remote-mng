@@ -595,6 +595,10 @@ async def test_real_cli_observes_browser_terminal_and_handoff_without_sending_in
             assert code == 0 and marker in observed["output"]["data"]
             assert [event["request_id"] for event in observed["events"] if event["kind"] == "input"] == ["browser-input"]
             assert observed["session"]["controller"] == initial["session"]["controller"]
+            code, snapshot = await _run_cli(home, "look")
+            assert code == 0 and snapshot["session_id"] == session_id and marker in snapshot["output"]["text"]
+            assert snapshot["input_owner"] == "console" and "terminal-cli-fixture" not in str(snapshot)
+            assert (await client.call("session.get", {"id": session_id}))["control_changed_at"] == opened["control_changed_at"]
             code, original = await _run_cli(home, "session", "step-observe", session_id, "browser-input")
             assert code == 0 and original["written"] is True
 

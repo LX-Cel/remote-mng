@@ -146,6 +146,7 @@ class SessionPreparation:
             if shell.get("state") != "ready" or shell.get("active_operation"):
                 raise RemoteError("shell_not_ready", "Confirm the original POSIX Shell before preparing tools",
                                   {"business_input": "not_sent", "session_id": sid})
+            session.input_state.check_handoff(manager, session, manager.session_get(sid))
             record = manager.store.put({"id": op, "kind": "session_prepare", "session_id": sid, "target": original["target"],
                 "created_by": session.redactor.structured(request_actor()),
                 "request_id": rid, "binding": binding, "control_changed_at": original.get("control_changed_at"),
@@ -228,7 +229,7 @@ class SessionPreparation:
                 while True:
                     manager.live_session(session.id)
                     session.authorize(token)
-                    current = manager.store.get(session.id)
+                    current = manager.session_get(session.id)
                     if (record["binding"] != shell.environment_binding(current)
                             or record["control_changed_at"] != current.get("control_changed_at")
                             or record["input_generation"] != current.get("input_generation", 0)):
@@ -241,6 +242,7 @@ class SessionPreparation:
                     else:
                         if state.get("state") != "ready" or state.get("active_operation"):
                             raise RemoteError("shell_not_ready", "Confirm the original POSIX Shell before preparing tools")
+                        session.input_state.check_handoff(manager, session, current)
                         stage, tool = self.next_stage(record)
                         if stage is None:
                             self.finish(record)

@@ -521,6 +521,14 @@ async function main() {
   await context.route("**/*", async route => {
     const request = route.request();
     const url = new URL(request.url());
+    if (url.origin === ui.origin && request.method() === "POST" && url.pathname === "/ui/api/sessions/view") {
+      const view = request.postDataJSON();
+      if ((view.id === null || simulatorSessions.has(view.id)) && Number.isSafeInteger(view.revision) &&
+          view.revision > 0 && Object.keys(view).length === 2) {
+        await route.continue();
+        return;
+      }
+    }
     if (url.origin === ui.origin && request.method() === 'POST' && url.pathname === '/ui/api/sessions/open') {
       const body=request.postDataJSON();
       if (simulatorTarget && body.target===simulatorTarget && !body.command && !body.profile) {

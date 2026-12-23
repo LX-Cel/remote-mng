@@ -2,6 +2,13 @@
 
 普通远程 Shell 命令用 `run TARGET COMMAND`。同一对话沿用设备上的共享终端、目录和环境。控制台「共享终端」能查看原命令和回显、等命令完成后接管或立即打断。应用前台仍用配置好的 `test` 或 `session step`。
 
+## 查看与打开
+
+- 只看终端用 `rmg --json look`。它选择唯一在线会话，或在有多个会话时选唯一可见的在线终端。指定别名用 `look TARGET`，指定编号用 `look --session SID`。默认读取最近 40 行，可加 `--lines 80`，最多 200 行、16 KiB。显式选择的历史记录不能继续输入。
+- `selection_required` 只返回候选，请用户选择。`no_active_session` 表示没有匹配的在线会话。没有管理器、程序不支持此命令或读取失败时也不要尝试探测设备。用 `session observe` 查已知会话的增量时保留原游标。日志有缺口、截断或仍有新输出时说明范围。不要根据屏幕推断退出码。
+- 用户明确要求打开界面时，`rmg --json ui --session SID` 打开原终端，`rmg --json ui --device TARGET` 定位设备。它们不会新建连接。`browser_status=requested` 表示已请求浏览器打开。`unavailable` 时告诉用户在管理器所在环境的私人终端使用回执中的命令。不要让用户发送地址。
+- 点击空闲终端并输入可触发人工接管。即使人仅输入了一个字符也须暂停派发。收到归还回执后，先读新增输出，特别注意尚未提交的文字、交互程序和未决命令。用户确认归还不能证明 Shell 已空闲。无法确认时请用户先处理前台，禁止补发回车、清行、Ctrl+C 或探测命令。
+
 ## 执行并核对结果
 
 ```sh
@@ -22,7 +29,7 @@ rmg --json status TARGET show-directory --wait 20 --full
 
 1. 开发者接管时暂停本次任务的下一步。在当前执行中调用 `session wait-return SESSION_ID --wait-timeout 60` 等待原连接，保留同一管理器、对话来源、会话 ID 和观察游标。超时仍返回 `state=waiting`（退出码 124）时继续等，直到工具报告 `ready`、用户取消或连接无法接续。关闭页面或租约到期仍处于人工保留状态。用户只需在网页归还控制权。
 2. `session run --handoff-wait 60` 在命令被打断或调用遇到人工控制时，可随原回执返回 `handoff_wait`。命令回执在顶层返回该字段，派发前被拒绝时在 `error.details` 中返回。该等待只读，原命令的退出状态保持原样。若返回 `waiting`，继续调用 `session wait-return`。准备从原终端切换到本次任务的传输、独立命令或另一设备前，先用原会话调用一次 `session wait-return`，处理两个命令之间发生的接管。
-3. 收到 `ready` 后先用 `session observe SESSION_ID` 读取归还期间的新增输出，按已保存游标继续。人工输入或前台变化可能使 Shell 失去确认。遇到 `shell_confirmation_required` 时，确认已回到 POSIX Shell，才对未发送的请求加 `--confirm-posix`。从实际记录确认本次任务的下一步，然后使用原会话继续。用 `session run-get` 核实已派发且结果未知的命令，保留原请求编号。中断信号本身不能证明远端进程已停止。
+3. 收到 `ready` 后按原游标用 `session observe SESSION_ID` 读取新增输出。检查 `handoff_summary` 中的 `review_reason`、`foreground` 和 `pending_input`。遇到 `shell_not_ready` 或仍有未提交输入，请用户先处理前台。仅在已核实空白 POSIX 提示符且收到 `shell_confirmation_required` 时，才对未发送的请求加 `--confirm-posix`。用 `session run-get` 核实已派发且结果未知的命令，保留原请求编号。中断信号本身不能证明远端进程已停止。
 
 普通共享 Shell 执行结束后保留终端，以便用户查看回显与接管。用户要求关闭时再调用 `session close SESSION_ID --token TOKEN`。`session shared TARGET` 可以查找并领取允许接续的共享终端，供需要控制令牌的底层命令使用。令牌仅留在工具操作上下文。连接断开后，在原记录核实已派发命令，通过 `job` 处理接下来明确需要断线后继续跟踪的工作。
 

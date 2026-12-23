@@ -9,8 +9,9 @@ from remote_mng.session_shell import enable_command, frame_command
 
 
 class SharedShell(asyncssh.SSHServerSession):
-    def __init__(self, received, echo_gate=None):
+    def __init__(self, received, echo_gate=None, *, prompt="fixture> "):
         self.received = received
+        self.prompt = prompt
         self.channel = None
         self.typed = ""
         self.echo = True
@@ -36,7 +37,7 @@ class SharedShell(asyncssh.SSHServerSession):
         self.channel.write(f"\r\nTTY-SIZE {width}x{height}\r\n")
 
     def finish_frame(self, prefix, output):
-        self.channel.write(f"{output}\r\n{prefix}END:0:hi:0:1\x1ffixture> ")
+        self.channel.write(f"{output}\r\n{prefix}END:0:hi:0:1\x1f{self.prompt}")
 
     async def quiet_reply(self, prefix):
         while not self.echo_gate.exists():
@@ -112,7 +113,7 @@ class SharedShell(asyncssh.SSHServerSession):
 
 
 @asynccontextmanager
-async def shared_terminal(client, root, executable):
+async def shared_terminal(client, root, executable, *, collaboration=False):
     received = []
     telnet_input = bytearray()
     telnet_peers = set()
@@ -123,7 +124,7 @@ async def shared_terminal(client, root, executable):
             return False
 
         def session_requested(self):
-            return SharedShell(received, echo_gate)
+            return SharedShell(received, echo_gate, prompt="fixture@board:~$ " if collaboration else "fixture> ")
 
     async def telnet_shell(reader, writer):
         telnet_peers.add(writer)
@@ -154,6 +155,14 @@ async def shared_terminal(client, root, executable):
             "protocol": "telnet", "host": "127.0.0.1", "port": telnet.sockets[0].getsockname()[1], "shell": "unknown"}})
         def verify():
             wire = "".join(received)
+            if collaboration:
+                assert wire.count("中文first-input\r") == 1
+                assert "aborted-tail" not in wire and "\x03" not in wire
+                assert wire.count("partial-line\r") == 1
+                assert "blocked-input" not in wire
+                assert wire.count("native-framed") == 1
+                assert not telnet_input
+                return
             assert wire.count("human-中文") == 1
             assert wire.count("human-paste") == 1
             assert wire.count("zoom-") == 1 and wire.count("尾-ok\r") == 1

@@ -11,6 +11,8 @@ import time
 
 from .errors import RemoteError
 from .redact import public_record
+from .session_identity import request_actor
+from .session_readiness import manual_input, reserved
 from .session_shell import MAX_COMMAND_BYTES, PROTOCOL
 
 
@@ -288,7 +290,60 @@ class SessionCollaboration:
             raise RemoteError("not_found", "No direct input receipt with this session and request ID")
         return json.loads(row[0])
 
-    async def direct_input(self, id, token, request_id, data, expected_control_changed_at):
+    def idle_claimable(self, session, record):
+        manager = self.manager
+        if (not session or record.get("shared") is not True or record["state"] != "open"
+                or manager.maintenance or manager.closing or session.developer_hold
+                or session.controller not in {None, "agent"} or session.id in manager.testing.active):
+            return False
+        if session.controller == "agent":
+            actor = session.controller_source
+            if (not session.token or actor.get("kind") != "agent" or not actor.get("id")
+                    or manager.shared_terminal.owners.get(session) != actor["id"]):
+                return False
+        elif session.token:
+            return False
+        if (record.get("last_input_source") == "agent" and record.get("input_generation")
+                and record.get("shell", {}).get("state") != "ready"):
+            return False
+        if reserved(manager, session, record):
+            return False
+        return session.input_state.assess(manager, session, record)[0] is None
+
+    def review_release(self, session, epoch, next_agent, confirmation):
+        """Return a blocking review or the confirmed handoff risk, never both."""
+        manager = self.manager
+        if manager.live_session(session.id) is not session or manager.maintenance or manager.closing:
+            raise RemoteError("session_disconnected", "Refresh the current terminal before returning control")
+        current = manager.session_get(session.id)
+        if type(epoch) not in (int, float) or current["control_changed_at"] != epoch:
+            raise RemoteError("control_changed", "Refresh terminal ownership before returning control")
+        reason, foreground = session.input_state.assess(manager, session, current)
+        if not reason and confirmation is None:
+            return None, None
+        shell = current.get("shell", {})
+        handoff = current.get("handoff", {})
+        review = {"reason": reason or "uncertain", "foreground": foreground,
+                  "pending_input": session.input_state.pending, "waiting": bool(handoff.get("waiting")),
+                  "operation_id": shell.get("active_operation"), "shell_state": shell.get("state", "unconfirmed")}
+        # Only this manager can mint a confirmation for the exact terminal, input,
+        # output, foreground, destination and handoff state the developer saw.
+        scope = [session.id, epoch, current.get("input_generation", 0), current["cursor"], shell,
+                 current.get("state_label"), session.input_state.output_revision, handoff, next_agent, review]
+
+        def review_code():
+            value = json.dumps([session.input_state.review_serial, *scope], sort_keys=True).encode()
+            return hmac.digest(self.input_key, value, "sha256").hex()
+
+        if confirmation is not None and hmac.compare_digest(review_code(), confirmation):
+            risk = {"review_reason": reason, "foreground": foreground,
+                    "pending_input": review["pending_input"]} if reason else None
+            return None, risk
+        session.input_state.review_serial += 1
+        return {**review, "changed": confirmation is not None, "confirmation": review_code()}, None
+
+    async def direct_input(self, id, token, request_id, data, expected_control_changed_at, *,
+                           idle_controller=None, expected_input_generation=None, expected_cursor=None, grant=None):
         manager = self.manager
         manager.step_record_id(id, request_id)
         try:
@@ -300,32 +355,56 @@ class SessionCollaboration:
         if (type(expected_control_changed_at) not in (int, float)
                 or not 0 < expected_control_changed_at <= 2**53 - 1):
             raise RemoteError("invalid_params", "Supply the current control_changed_at", {"business_input": "not_sent"})
+        idle = idle_controller is not None
+        if idle and (not manager._validate_controller(idle_controller) or not callable(grant)
+                     or not all(type(value) is int and 0 <= value <= 2**53 - 1
+                                for value in (expected_input_generation, expected_cursor))
+                     or not manual_input(data)):
+            raise RemoteError("invalid_input", "Review this terminal before manual input", {"business_input": "not_sent"})
         session = manager.live_session(id)
         async with session.lock:
-            manager.live_session(id)
-            session.authorize(token)
+            if manager.live_session(id) is not session:
+                raise RemoteError("session_disconnected", "The original terminal is no longer connected")
+            if not idle:
+                session.authorize(token)
             current = manager.session_get(id)
             if manager.maintenance or manager.closing:
                 raise RemoteError("update_in_progress", "The manager is ending current sessions", {"business_input": "not_sent"})
-            if current["control_changed_at"] != expected_control_changed_at:
-                raise RemoteError("control_changed", "Refresh terminal ownership before typing", {"business_input": "not_sent"})
-            manager.lifecycle.require(current["target"], current["target_generation"])
-            manager.testing.guard_session(id, "write", developer=True)
             scope = f"{id}\0{request_id}\0".encode()
+            if idle:
+                scope += json.dumps([idle_controller, expected_control_changed_at,
+                                     expected_input_generation, expected_cursor]).encode() + b"\0"
             mac = hmac.digest(self.input_key, scope + encoded, "sha256")
             previous = self.db.execute("SELECT mac,data FROM terminal_input_receipts WHERE session_id=? AND request_id=?",
                                        (id, request_id)).fetchone()
             if previous:
                 receipt = json.loads(previous[1])
-                if (not hmac.compare_digest(mac, previous[0]) or
-                        receipt["control_changed_at"] != expected_control_changed_at):
+                if (receipt.get("claimed", False) != idle or not hmac.compare_digest(mac, previous[0]) or
+                        receipt["control_changed_at"] != current["control_changed_at"] or
+                        (not idle and receipt["control_changed_at"] != expected_control_changed_at)):
                     raise RemoteError("request_conflict", "This direct input ID already identifies a different batch",
                                       {"business_input": "not_sent"})
                 return receipt
+            if current["control_changed_at"] != expected_control_changed_at:
+                raise RemoteError("control_changed", "Refresh terminal ownership before typing", {"business_input": "not_sent"})
+            manager.lifecycle.require(current["target"], current["target_generation"])
+            manager.testing.guard_session(id, "write", developer=not idle)
+            if idle:
+                manager.target_check_binding(current["target"], current["target_generation"],
+                                             current["target_config_fingerprint"])
+                if (current.get("input_generation", 0) != expected_input_generation
+                        or current["cursor"] != expected_cursor or not self.idle_claimable(session, current)):
+                    raise RemoteError("foreground_changed", "Review the terminal before taking control",
+                                      {"business_input": "not_sent"})
+                manager._grant_control(session, idle_controller, request_actor(controller=idle_controller), 30)
+                expected_control_changed_at = manager.store.get(id)["control_changed_at"]
+                grant(session.token, expected_control_changed_at)
             cursor = manager.store.size(id)
             receipt = {"id": id, "request_id": request_id, "outcome": "unknown", "written": False,
                        "cursor": cursor, "next_offset": cursor, "control_changed_at": expected_control_changed_at,
                        "actor": public_actor(session.controller_source), "at": time.time()}
+            if idle:
+                receipt["claimed"] = True
             with self.db:
                 self.db.execute("INSERT INTO terminal_input_receipts VALUES (?,?,?,?)",
                                 (id, request_id, mac, json.dumps(receipt)))

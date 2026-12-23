@@ -143,7 +143,7 @@ class SharedTerminal:
               and self.owners.get(session) == session.controller_source.get("id")):
             session.handoff["state"] = "resumed"
 
-    def released(self, session, by_developer, resume, changed_at):
+    def released(self, session, by_developer, resume, changed_at, *, risk=None):
         session.deferred_claim = None
         if by_developer and resume and session.handoff_summary:
             record = self.manager.store.get(session.id)
@@ -154,6 +154,7 @@ class SharedTerminal:
                 "shell_state": record.get("shell", {}).get("state", "unconfirmed"),
                 "pending_operation": record.get("shell", {}).get("active_operation"),
                 "needs_review": True,
+                **(risk or {}),
             }
         if not resume:
             phase = "held"
@@ -393,17 +394,20 @@ class SharedTerminal:
         id, token = terminal["id"], terminal["control_token"]
         manager = self.manager
         shell = terminal.get("shell", {})
-        if shell.get("state") == "ready":
-            return
         if shell.get("active_operation"):
             raise RemoteError("shell_command_pending", "Read or interrupt the existing command before starting another",
                               {"session_id": id, "operation_id": shell["active_operation"], "business_input": "not_sent"})
-        if not confirm_posix and not terminal.get("input_generation"):
+        session = manager.live_session(id)
+        refresh = session.input_state.check_handoff(manager, session, terminal, confirmed=confirm_posix)
+        if not refresh and shell.get("state") == "ready":
+            return
+        automatic = not confirm_posix
+        if automatic and not terminal.get("input_generation"):
             confirm_posix = await self._initial_shell_prompt(id, token)
         if not confirm_posix:
             raise RemoteError("shell_confirmation_required", "Observe this same terminal; once at a POSIX prompt, retry with --confirm-posix",
                               {"session_id": id, "business_input": "not_sent"})
-        result = await manager.session_shell_enable(id, token, confirm_posix=True)
+        result = await manager.session_shell_enable(id, token, confirm_posix=True, automatic=automatic)
         if result["shell"]["state"] != "ready":
             raise RemoteError("shell_not_ready", "The current terminal did not confirm a POSIX Shell; check its output before continuing",
                               {"session_id": id, "shell": result["shell"], "business_input": "not_sent"})

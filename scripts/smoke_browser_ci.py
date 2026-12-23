@@ -22,7 +22,7 @@ SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_brow
           "smoke_device_groups.cjs", "smoke_ssh_recovery.cjs", "smoke_shared_terminal.cjs", "smoke_ssh_onboarding.cjs",
           "smoke_workflow_verification.cjs", "smoke_workbench.cjs", "smoke_demo.cjs",
           "smoke_workflow_capture.cjs", "smoke_workflow_templates.cjs", "smoke_workflow_environments.cjs",
-          "smoke_task_home.cjs")
+          "smoke_task_home.cjs", "smoke_terminal_collaboration.cjs")
 
 
 def seed_session_history(home):
@@ -198,9 +198,10 @@ async def run_suite(name, root):
                 sessions.append((await client.call("session.open", {"target": target}))["id"])
             env["RMG_SMOKE_SESSIONS"] = json.dumps(sessions)
             seed_readonly_history(home)
-        if name == "smoke_shared_terminal.cjs" or name == "smoke_workflow_capture.cjs":
+        if name in ("smoke_shared_terminal.cjs", "smoke_workflow_capture.cjs", "smoke_terminal_collaboration.cjs"):
             from smoke_shared_terminal import shared_terminal
-            shared_env, verify_shared_input = await fixtures.enter_async_context(shared_terminal(client, root, binary))
+            shared_env, verify_shared_input = await fixtures.enter_async_context(
+                shared_terminal(client, root, binary, collaboration=name == "smoke_terminal_collaboration.cjs"))
             env.update(shared_env)
         if name == "smoke_ssh_onboarding.cjs":
             import asyncssh
@@ -323,7 +324,7 @@ async def run_suite(name, root):
             assert deliveries == [marker], "Reading sessions, activity and logs must never resend the command"
         if name == "smoke_terminal_intents.cjs":
             verify_commands()
-        if name == "smoke_shared_terminal.cjs":
+        if name in ("smoke_shared_terminal.cjs", "smoke_terminal_collaboration.cjs"):
             verify_shared_input()
         if name == "smoke_browser_recovery.cjs" and received.count(b"receipt-once") != 1:
             raise AssertionError("The loopback device must receive the original input exactly once")
