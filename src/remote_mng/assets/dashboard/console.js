@@ -3970,6 +3970,8 @@
     $("session-activities").hidden = !record?.target;
     const saveCommand = $("session-save-command");
     if (saveCommand) saveCommand.hidden = !record?.target_generation || !deviceActivities?.manual;
+    const analyze = $("session-agent-analyze");
+    if (analyze) analyze.hidden = !window.rmgAgentRuns || !record || activeSession !== record.id;
     $("session-title").textContent = record?.target || "共享终端";
     const showStatus = !open || (record.state_label && !["unclassified", "unknown"].includes(record.state_label));
     $("session-status").textContent = record ? (showStatus ? sessionStatus(record) : "") :
@@ -4134,6 +4136,11 @@
     empty.textContent = query ? "未找到匹配的命令" : "暂无命令记录";
   }
   $("session-find-button").addEventListener("click", () => setCommandFinder($("session-command-records").hidden));
+  $("session-agent-analyze")?.addEventListener("click", () => {
+    if (!dashboard.hasToken() || !sessionRecord || sessionRecord.id !== activeSession) return;
+    window.rmgAgentRuns?.open({intent:"terminal", label:sessionRecord.target, selection:directTerminal?.getSelection?.() || "",
+      refs:{session_id:activeSession}});
+  });
   $("session-save-command")?.addEventListener("click", event => {
     if (!dashboard.hasToken() || !sessionRecord || sessionRecord.id !== activeSession) return;
     deviceActivities?.manual?.(sessionRecord, directTerminal?.getSelection?.() || "", event.currentTarget);

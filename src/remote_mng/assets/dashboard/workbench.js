@@ -500,7 +500,13 @@
           return handoff(dialog, detail);
         }
         bottom.classList.add("wb-capture-actions");
-        bottom.append(status, more, copy, action("编辑完整步骤", () => finish(false)),
+        bottom.append(status, more);
+        if (window.rmgAgentRuns) bottom.append(action("让 Agent 整理", async () => {
+          if (dirty && !await dashboard.confirm("将使用原始记录。采纳 Agent 草稿时会放弃本页未保存的名称、路径和关联。", {acceptLabel:"使用原始记录"})) return;
+          if (!dialog.open) return;
+          window.rmgAgentRuns.open({intent:"reuse", refs:{ids}, label:ids.length+" 条记录", onAdopt:() => {dialog.close(); reset();}});
+        }));
+        bottom.append(copy, action("编辑完整步骤", () => finish(false)),
           action("保存常用任务", () => finish(true), "primary"));
         if (ids.length === 1) {
           const groups = await window.rmgWorkbench.recent();
@@ -635,10 +641,17 @@
           }
         });
         bottom.append(status, copy);
+        if (window.rmgAgentRuns) bottom.append(action("让 Agent 分析", () =>
+          window.rmgAgentRuns.open({intent:"failure", refs:{run_id:report.id, baseline:report.baseline || null}}), "primary"));
       } catch (error) { body.textContent = error.message; }
     });
     trigger.dataset.wfRunAction = "report";
     toolbar.append(trigger);
+    if (window.rmgAgentRuns && ["failed", "partial", "unknown"].includes(run.state)) {
+      const analyze = action("让 Agent 分析", () => window.rmgAgentRuns.open({intent:"failure", refs:{run_id:run.id}}));
+      analyze.dataset.wfRunAction = "analyze";
+      toolbar.append(analyze);
+    }
   });
   window.rmgWorkbench = {drafts};
 })();

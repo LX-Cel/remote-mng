@@ -22,6 +22,8 @@
 
 「常用任务」首页按组展示任务，支持从共享终端选中一行点「保存命令」，或从传包回执、近期操作建议、六个模板开始。可在任务卡直接切换样机，点「换设备或目录」核对关联路径，再点「核对运行」。[常用任务入门](docs/workflows.md)
 
+在本机控制台的「设置 → 本机 Agent」选择 Claude Code、Codex、DeepSeek Harness，或添加公司内部的 `codeagent` 等 CLI。点「让 Agent 创建」写下目标，核对发送范围后可直接取回草稿。也能让 Agent 修改步骤、整理成功记录或分析选中的终端输出。模型服务可能计费，保存任务和运行都需另行确认。[配置与使用本机 Agent](docs/agent-cli.md)
+
 Windows 与 Linux 安装包通过安装、升级和回退验收后发布。保留 v0.10.4 初版基线。openUBMC 的平台和执行边界见[嵌入式 Helper 指南](docs/helper-embedded.md)。
 
 本次 Linux 安装包面向 glibc 2.39 的 Linux/WSL 环境构建，发行元数据标记的 glibc 要求为 2.39；**不承诺 Ubuntu 22.04 兼容**。请先核对本机运行环境，不要仅凭“Linux x86_64”判断兼容。

@@ -54,7 +54,9 @@
           const caption=el("div");
           caption.append(el("strong",entry.detail),el("small",[entry.label,when(entry.created_at)].filter(Boolean).join(" · "),"muted"));
           const review=button("核对并保存",()=>window.rmgWorkbench.preview(entry.ids,review));
-          row.append(caption,review);recent.append(row);
+          row.append(caption);
+          if(window.rmgAgentRuns)row.append(button("让 Agent 整理",()=>window.rmgAgentRuns.open({intent:"reuse",refs:{ids:entry.ids},label:entry.label})));
+          row.append(review);recent.append(row);
         }
       }catch{
         if(token===read){signature=null;recent.replaceChildren();recent.hidden=true;}

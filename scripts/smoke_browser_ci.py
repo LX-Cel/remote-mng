@@ -360,6 +360,11 @@ async def main():
     with tempfile.TemporaryDirectory(prefix="chromium-", dir=output) as directory:
         for name in suites:
             await run_suite(name, Path(directory) / name.removesuffix(".cjs"))
+    if not sys.argv[1:]:
+        # Only the local fixture belongs in CI. Live model use is always explicit.
+        proc = await asyncio.create_subprocess_exec(sys.executable, str(SCRIPTS / "smoke_agent_cli.py"))
+        if await proc.wait():
+            raise RuntimeError("Local Agent browser checks failed")
 
 
 if __name__ == "__main__":

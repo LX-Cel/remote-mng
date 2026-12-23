@@ -267,6 +267,9 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     setup.add_argument("--bind-command-json", help=argparse.SUPPRESS)
     agent = _sub(groups, "agent", "Connect local Agents to the selected manager")
     agent_commands = agent.add_subparsers(dest="action", required=True)
+    submit = _sub(agent_commands, "submit", "Return a draft or analysis to the current local Agent task")
+    submit.add_argument("--task-id", required=True)
+    submit.add_argument("--file", required=True, help="UTF-8 result JSON, or - for standard input")
     detect = _sub(agent_commands, "detect", "Detect Agent clients and their Skill directories without writing files")
     chooser = _sub(agent_commands, "select", argparse.SUPPRESS)
     chooser.add_argument("--output", required=True)
@@ -1250,6 +1253,9 @@ async def dispatch(args: argparse.Namespace) -> Any:
         from . import agent_integrations
         if args.task or args.step_id or args.label:
             raise RemoteError("invalid_arguments", "Agent connections are local setup, separate from remote task tracking")
+        if args.action == "submit":
+            from .agent_reply import submit
+            return await asyncio.to_thread(submit, args.task_id, args.file)
         if args.action == "detect":
             return {"hosts": await asyncio.to_thread(agent_integrations.discover, args.home, install_dir=args.install_dir)}
         if args.action == "select":

@@ -115,11 +115,11 @@
   function id() {
     return "ui-workflow-" + (typeof crypto.randomUUID === "function" ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(18)),v=>v.toString(16).padStart(2,"0")).join(""));
   }
-  function repeatableWrite(action) {
+  function repeatableWrite(action, firstRequestId = null) {
     let prior, requestId;
     return body=>{
       const intent=JSON.stringify(body);
-      if(intent!==prior){prior=intent;requestId=id();}
+      if(intent!==prior){prior=intent;requestId=firstRequestId||id();firstRequestId=null;}
       return api(action,{...body,request_id:requestId});
     };
   }
@@ -201,7 +201,8 @@
     }
     const buttons = el("div",null,"actions wf-workhead-actions");
     if(shortcutToggle)buttons.append(shortcutToggle);
-    buttons.append(button("添加任务",newFlow,rec ? "quiet" : "primary"),...actions);
+    if(screen!=="agent")buttons.append(button("添加任务",newFlow,rec ? "quiet" : "primary"));
+    buttons.append(...actions);
     if (runFromRecords) buttons.prepend(button("返回执行记录",()=>document.dispatchEvent(new CustomEvent(
       "rmg:navigate",{detail:{view:"tasks",pane:"activity"}}
     )),"quiet"));
@@ -246,7 +247,7 @@
       ["使用常用模板","编译、传包、部署、测试",chooseTemplate],
       ["单步命令","先写命令，稍后选择设备，可用后台作业",chooseSingleCommand],
       ["手动创建","从空白步骤开始",()=>showEditor(null,ui.blank())],
-      ["让 Agent 创建","复制工作流目标到 Agent 对话",()=>agentHandoff()],
+      ["让 Agent 创建",window.rmgAgentRuns?"描述需求，核对生成的任务草稿":"复制工作流目标到 Agent 对话",()=>agentHandoff()],
       ["导入工作流","从 JSON 或 ZIP 创建副本",beginImport],
     ], "取消", returnToSteps);
   }
@@ -398,7 +399,7 @@
       current=rec;
       selectFlowId(rec.id);
     }
-    const write=repeatableWrite("save"), writeBinding=repeatableWrite("bind");
+    const write=repeatableWrite("save",seed?.agentRequestId), writeBinding=repeatableWrite("bind");
     const leave=async()=>{if(await allowSelection() && live(token)) rec ? setup(rec.id,false,priorRun) : returnToSteps();};
     const reload=button("查看最新版本",leave);
     reload.hidden=true;
@@ -562,15 +563,22 @@
   async function agentHandoff(rec = null) {
     const token=open("agent");
     if(rec)current=rec;
-    present(current);
-    const leave=back();
-    space.append(heading(rec?"让 Agent 修改工作流":"让 Agent 创建工作流",leave));
+    present(rec,[],"steps","让 Agent 创建任务");
+    if(rec)space.append(heading("让 Agent 修改任务",back()));
     const form=el("form",null,"wf-bind-form");
     const goal=input("",rec?"例如：在最后加一步查看设备剩余空间。":"例如：收集项目的版本信息，再到设备上检查磁盘空间。",true);
     goal.required=true;
-    const copy=el("button","复制给 Agent","primary");copy.type="submit";copy.disabled=true;
+    const agents=window.rmgAgentRuns;
+    const copy=el("button","复制给 Agent",agents?"quiet":"primary");copy.type="button";copy.disabled=true;
     const fallback=el("div");fallback.hidden=true;
-    form.append(field(rec?"要改什么":"想把什么操作做成工作流？",goal),copy,fallback);
+    form.append(field(rec?"要改什么":"想把什么操作保存为常用任务？",goal));
+    let primary=copy;
+    if(agents){
+      const panel=el("div",null,"ac-stack");
+      form.append(panel);
+      primary=agents.mount(panel,goal,rec?{intent:"edit",refs:{id:rec.id,revision:rec.revision},label:rec.name}:{intent:"create"},copy);
+    }else form.append(copy);
+    form.append(fallback);
     space.append(form);goal.focus();
     let context;
     try {
@@ -581,8 +589,8 @@
       if(token===generation){failure(error);copy.disabled=false;}
     }
     goal.addEventListener("input",()=>{fallback.hidden=true;message();});
-    form.addEventListener("submit",async event=>{
-      event.preventDefault();
+    form.addEventListener("submit",event=>{event.preventDefault();primary.click();});
+    copy.addEventListener("click",async ()=>{
       const task=goal.value.trim();
       if(!task){goal.focus();return;}
       if(!live(token) || copy.disabled)return;
@@ -595,12 +603,12 @@
       }
       if(!live(token)){copy.disabled=false;return;}
       const target=rec ? "请修改现有工作流 "+JSON.stringify(rec.name)+"（ID "+rec.id+"）。先用 workflow get 读取当前修订号，保存时带上原 ID 和已读取的修订号。" :
-        "请根据需求制作一份可复用的 remote-mng 工作流，并保存到工作流库。";
+        "请根据需求起草一份可复用的 remote-mng 工作流。";
       const argv=[...context.argv,"--home",context.home,"--json"];
       const prompt=[target,"我的需求：",task,"","管理器终端："+context.system,"每次调用使用以下起始参数（JSON 数组，后接 workflow 子命令）：",
         JSON.stringify(argv),"工作流格式和保存示例见本机文件 "+JSON.stringify(context.guide),
         "复用刚才的操作时先读取成功回执，按原编号用 workflow draft 起草。核对独立目录、产物与前后依赖，明确后用 path_links 关联同一位置下的路径。不要重放历史命令。",
-        "根据授权核对项目命令和脚本。用 workflow save 保存，再用 workflow get 读回名称、编号和步骤给我。本次只制作和保存，设备与项目可以等我首次运行时再选。"].join("\n");
+        "根据授权核对项目命令和脚本。先给我核对草稿，未经确认不要保存或运行。确认保存后用 workflow save 保存，再用 workflow get 读回名称、编号和步骤给我。"].join("\n");
       try {
         await navigator.clipboard.writeText(prompt);
         if(live(token)){fallback.hidden=true;message("已复制。粘贴到你平时使用的 Agent 对话即可。");}
@@ -2093,6 +2101,19 @@
     if(screen==="locations"&&refreshLocations)refreshLocations();
     else if(screen==="setup"&&refreshRunConfig)refreshRunConfig();
     else if(["setup","locations"].includes(screen)&&!current&&setupId)setup(setupId,screen==="locations");
+  });
+  document.addEventListener("rmg:agent-draft",async event=>{
+    const origin=generation, openedVisit=visit;
+    if(!active || !dashboard.hasToken() || !event.detail?.definition)return;
+    const {rec,definition,bindings,binding_generations}=structuredClone(event.detail);
+    const save=event.saveRequestId;
+    if(save && !/^agent-save-[0-9a-f]{32}$/.test(save))return;
+    if(!await allowSelection() || !live(origin) || visit!==openedVisit)return;
+    event.acceptDraft?.();
+    current=rec||null;selectFlowId(rec?.id||null);collapseDirectory();
+    // Only the explicit save button can request a write. Never accept save flags from the draft.
+    const seed=save?{agentRequestId:save,saveNow:true}:rec?null:{bindings,binding_generations};
+    await showEditor(current,definition,null,null,seed);
   });
   document.addEventListener("rmg:draft-workflow",async event=>{
     const origin=generation, openedVisit=visit;

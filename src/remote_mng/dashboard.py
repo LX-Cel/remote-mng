@@ -115,6 +115,9 @@ def install_dashboard(app, manager, ui_token, status_provider, *, web_console=No
         return response
 
     app.middlewares.append(boundary)
+    if web_console is None:
+        from .agent_console import install_agent_console
+        install_agent_console(app, manager)
 
     async def static(request):
         name = request.match_info.get("asset", "index.html")

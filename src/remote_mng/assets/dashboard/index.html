@@ -15,6 +15,7 @@
     <link rel="stylesheet" href="/ui/device-workspace.css">
     <link rel="stylesheet" href="/ui/work-views.css">
     <link rel="stylesheet" href="/ui/workbench.css">
+    <link rel="stylesheet" href="/ui/agent-cli.css">
     <script src="/ui/motion.js" defer></script>
     <script src="/ui/help.js" defer></script>
     <script src="/ui/terminal-text.js" defer>
@@ -34,6 +35,8 @@
     <script src="/ui/xterm.js" defer></script>
     <script src="/ui/xterm-fit.js" defer></script>
     <script src="/ui/direct-terminal.js" defer></script>
+    <script src="/ui/agent-cli.js" defer></script>
+    <script src="/ui/agent-runs.js" defer></script>
     <script src="/ui/console.js" defer>
     </script>
     <script src="/ui/testing.js" defer>
@@ -589,6 +592,7 @@
                 </div>
                 <div id="session-controls" class="editor-form" hidden>
                   <div class="session-command-toolbar">
+                    <button id="session-agent-analyze" type="button" class="quiet" hidden>让 Agent 分析</button>
                     <button id="session-save-command" type="button" class="quiet" hidden>保存命令</button>
                     <button id="session-find-button" type="button" class="quiet" aria-expanded="false" aria-controls="session-command-records">查找命令</button>
                     <button id="session-options-open" type="button" class="quiet" aria-haspopup="dialog" aria-controls="session-options">会话信息</button>
@@ -808,9 +812,23 @@
           <div data-page="settings" hidden>
             <div class="settings-workbench panel glass-surface">
               <div class="settings-main">
+            <section id="agent-cli" class="settings-section" aria-labelledby="agent-cli-title" hidden>
+              <div class="panel-heading">
+                <h2 id="agent-cli-title">本机 Agent <span id="agent-cli-environment"></span></h2>
+                <button id="agent-cli-add" type="button">添加 Agent</button>
+              </div>
+              <div class="editor-form">
+                <div id="agent-cli-list"></div>
+                <div class="actions">
+                  <button type="button" class="quiet" id="agent-cli-history">查看 Agent 任务</button>
+                  <button type="button" class="quiet" id="agent-cli-refresh">重新检测</button>
+                </div>
+                <p id="agent-cli-feedback" role="status" hidden></p>
+              </div>
+            </section>
             <section id="agent-integrations" class="settings-section" aria-labelledby="agent-integrations-title">
               <div class="panel-heading">
-                <h2 id="agent-integrations-title" tabindex="-1">接入 Agent</h2>
+                <h2 id="agent-integrations-title" tabindex="-1">给 Agent 安装 Skill</h2>
                 <button id="agent-integrations-refresh" class="quiet" type="button" disabled>刷新状态</button>
               </div>
               <div class="editor-form agent-integrations-content">
