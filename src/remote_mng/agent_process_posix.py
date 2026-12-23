@@ -6,6 +6,7 @@ from pathlib import Path
 import select
 import signal
 import subprocess
+import sys
 import termios
 import threading
 import time
@@ -26,6 +27,12 @@ class Child:
                 child.callback(os.close, slave)
                 parent.callback(os.close, master)
                 termios.tcsetwinsize(master, (rows, cols))
+                if sys.platform == "linux":
+                    # Erase one UTF-8 character per Backspace in canonical mode.
+                    # Python 3.11/3.12 don't expose Linux's IUTF8 flag.
+                    attrs = termios.tcgetattr(slave)
+                    attrs[0] |= getattr(termios, "IUTF8", 0x4000)
+                    termios.tcsetattr(slave, termios.TCSANOW, attrs)
                 env.setdefault("TERM", "xterm-256color")
                 self._input = self.outputs["stdout"] = master
                 incoming = outgoing = error = slave

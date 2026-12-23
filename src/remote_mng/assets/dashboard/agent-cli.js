@@ -78,7 +78,7 @@
   const post = (route, body) => dashboard.api(route, "POST", body);
   const fetchProfiles = () => dashboard.api("agent-cli");
 
-  async function editor(profile, onSaved) {
+  function editor(profile, onSaved, defaultId = "") {
     const {dialog, body, note, footer} = modal("agent-cli-editor", profile ? "编辑本机 Agent" : "添加本机 Agent");
     function input(id, value, placeholder = "") {
       const item = el("input");
@@ -93,13 +93,25 @@
     command.required = true;
     const name = input("name", profile?.name || "", "默认使用程序名");
     name.maxLength = 60;
-    const base = el("div", null, "ac-stack");
-    base.append(field("启动命令", command), el("p", "填写程序和通用参数。请勿输入密钥或登录口令。", "ac-hint"), field("显示名称（可选）", name));
-    const inspected = el("div", null, "ac-stack"), path = el("div", null, "ac-box");
+    const inspected = el("div", null, "ac-box");
     inspected.hidden = true;
-    const program = el("code"), env = el("strong");
-    path.append(env, program);
-    const mode = select(Object.entries(modeNames), profile?.mode || "batch");
+    inspected.setAttribute("role", "status");
+    const program = el("code"), env = el("strong"), resolution = el("p");
+    inspected.append(env, program, resolution);
+    function option(id, text) {
+      const control = input(id, "");
+      control.type = "checkbox";
+      const label = el("label", null, "ac-option");
+      label.append(control, text);
+      return {control, label};
+    }
+    const preferred = option("default", "用作默认 Agent");
+    preferred.label.hidden = Boolean(profile);
+    preferred.control.checked = !profile && defaultId === "";
+    const shell = option("shell", "按本机终端启动，加载用户 Shell 配置");
+    shell.label.hidden = true;
+    const cwd = input("cwd", profile?.cwd || "", "留空使用独立临时目录，或填写绝对路径");
+    const mode = select(Object.entries(modeNames), profile?.mode || "interactive");
     mode.id = "agent-cli-mode";
     const modeHint = el("p", null, "ac-hint");
     const modeArgs = {
@@ -116,8 +128,14 @@
     const timeout = input("timeout", profile?.timeout || 300);
     timeout.type = "number"; timeout.required = true; timeout.min = 5; timeout.max = 3600;
     const vars = input("vars", (profile?.env_names || []).join(", "), "用逗号分隔，只填名称");
+    const probe = button("读取程序帮助并推荐设置", suggest, "quiet ac-link", "agent-cli-probe");
+    const hint = el("p", null, "ac-hint");
+    const target = el("code", null, "ac-target");
+    target.hidden = true;
     const advanced = el("div", null, "ac-stack");
-    advanced.append(argLabel, argsHint, formatLabel, field("超时（秒）", timeout), field("额外传递的环境变量名", vars));
+    advanced.append(field("显示名称", name), shell.label, target, field("工作目录", cwd),
+      field("默认调用方式", mode), modeHint, argLabel, argsHint, retained, formatLabel,
+      field("超时（秒）", timeout), field("额外传递的环境变量名", vars), probe, hint);
     const extra = disclosure("高级设置", advanced, "agent-cli-more");
     function updateArgs() {
       modeArgs[mode.value] = args.value;
@@ -142,76 +160,122 @@
     }
     refreshMode();
     mode.addEventListener("change", refreshMode);
-    const check = button("核对命令", inspect, "primary", "agent-cli-inspect");
-    const probe = button("读取帮助并推荐设置", suggest, "quiet ac-link", "agent-cli-probe");
-    const hint = el("p", null, "ac-hint");
+    const retry = button("重新检测", inspect, "quiet", "agent-cli-inspect");
+    retry.hidden = true;
     const save = button("信任并保存", saveProfile, "primary", "agent-cli-save");
-    const caveat = el("p", "保存后可从控制台以当前用户权限启动此程序。仅信任来源明确的程序。", "ac-caution");
-    save.hidden = true;
-    inspected.append(path, probe, hint, field("默认调用方式", mode), modeHint, retained, extra);
-    body.append(base, inspected);
-    const impact = el("div", null, "ac-impact");
-    impact.append(exposure, caveat);
-    impact.hidden = true;
-    footer.append(impact, check, save);
-    let fingerprint, defaultName, busy = false;
-    command.addEventListener("input", () => {
-      fingerprint = null;
-      check.hidden = false;
-      impact.hidden = save.hidden = inspected.hidden = true;
+    save.disabled = probe.disabled = true;
+    const caveat = el("p", "仅保存可信命令。启动时，程序将以当前用户权限运行。", "ac-caution");
+    body.append(field("启动命令", command), el("p", "填写平时在本机终端输入的命令，不要填密钥或口令。", "ac-hint"),
+      inspected, preferred.label, extra, exposure);
+    footer.append(caveat, retry, save);
+    let info, busy = false, timer, generation = 0, shellChoice;
+    function describe() {
+      if (!info) return;
+      const useShell = shell.control.checked;
+      const allowed = Boolean(info.available || (info.shell_candidate && useShell));
+      save.disabled = probe.disabled = !allowed || busy;
+      retry.hidden = allowed;
+      say(note, allowed ? "" : info.reason || "找不到程序。请核对命令或填写完整路径。", "error");
+      env.textContent = [info.environment, info.username, modeNames[mode.value]].filter(Boolean).join(" · ");
+      const entry = info.launcher || info.path;
+      say(program, entry ? (useShell ? "当前检测到 " : "启动入口 ") + entry : "");
+      const real = info.target && info.target !== entry ? "实际文件 " + info.target : "";
+      say(target, real);
+      say(resolution, useShell ? "保存和启动时会加载 " + info.shell + " 配置，按终端中的命令查找程序。" : "");
+    }
+    shell.control.addEventListener("change", () => {
+      shellChoice = shell.control.checked;
+      describe();
+    });
+    mode.addEventListener("change", describe);
+    command.addEventListener("input", event => {
+      clearTimeout(timer);
+      generation++;
+      info = null;
+      shell.label.hidden = target.hidden = retry.hidden = inspected.hidden = true;
+      save.disabled = probe.disabled = true;
       say(note);
       say(hint);
+      if (command.value.trim() && !event.isComposing) timer = setTimeout(inspect, 280);
     });
     body.addEventListener("input", () => {dialog.dataset.dirty = "true";});
+    dialog.addEventListener("close", () => clearTimeout(timer), {once:true});
     command.focus();
     command.addEventListener("keydown", event => {
-      if (event.key === "Enter" && !event.isComposing && !check.hidden) {event.preventDefault(); inspect();}
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        if (info && !save.disabled) save.focus();
+        else inspect();
+      }
     });
+    if (profile) inspect();
+    async function inspect() {
+      clearTimeout(timer);
+      if (!command.reportValidity() || busy) return;
+      const request = ++generation;
+      const value = command.value.trim();
+      say(note, "正在检测命令…");
+      retry.hidden = save.disabled = probe.disabled = true;
+      try {
+        const result = await post("agent-cli/inspect", {command:value});
+        if (!dialog.open || !dashboard.hasToken() || request !== generation) return;
+        info = result;
+        name.placeholder = info.suggested_name || value;
+        const bare = /^[\w.+-]+$/.test(value);
+        shell.label.hidden = !info.shell;
+        const original = profile?.command === value && !profile.legacy_launch ? profile.use_shell : undefined;
+        shell.control.checked = Boolean(info.shell && (shellChoice ?? original ?? bare));
+        inspected.hidden = false;
+        describe();
+      } catch (error) {
+        if (!dialog.open || request !== generation) return;
+        info = null;
+        retry.hidden = false;
+        say(note, error.message, "error");
+      }
+    }
+    function launchOptions() {
+      return {
+        command:command.value.trim(), fingerprint:info.fingerprint, confirmed:true,
+        use_shell:shell.control.checked, cwd:cwd.value.trim(),
+        env_names:vars.value.split(/[,，\s]+/).filter(Boolean)
+      };
+    }
     async function guarded(fn) {
-      if (busy) return;
+      if (busy || !info || save.disabled) return;
       busy = true;
-      const controls = [...body.querySelectorAll("input,select,button"), check, save];
+      const controls = [...body.querySelectorAll("input,select,button"), retry, save];
       controls.forEach(control => control.disabled = true);
-      say(note, "正在核对…");
       try {
         await fn();
-      } catch (error) { say(note, error.message, "error"); }
-      finally {
+      } catch (error) {
+        say(note, error.message, "error");
+        retry.hidden = false;
+        if (/名称已使用/.test(error.message)) {
+          advanced.hidden = false;
+          $("agent-cli-more").setAttribute("aria-expanded", "true");
+          requestAnimationFrame(() => name.focus());
+        }
+      } finally {
         busy = false;
         controls.forEach(control => control.disabled = false);
       }
     }
-    async function inspect() {
-      if (!command.reportValidity()) return;
-      await guarded(async () => {
-        const info = await post("agent-cli/inspect", {command:command.value.trim()});
-        if (!info.available) throw new Error("当前环境未找到程序。请检查命令，或填写完整路径。");
-        fingerprint = info.fingerprint;
-        defaultName = info.suggested_name;
-        name.placeholder = defaultName;
-        env.textContent = info.environment + " · 将使用";
-        program.textContent = [info.path, ...info.argv.slice(1)].join(" ");
-        check.hidden = true;
-        impact.hidden = save.hidden = inspected.hidden = false;
-        say(note);
-      });
-      if (fingerprint && dialog.open) probe.focus();
-    }
     async function suggest() {
-      if (!await dashboard.confirm("将以当前用户权限运行上方程序并读取 --help。自定义程序可能执行其自身的启动逻辑。", {
+      const shellHint = shell.control.checked ? "会先加载 " + info.shell + " 配置。" : "";
+      if (!await dashboard.confirm(shellHint + "将以当前用户权限运行上方程序并读取 --help。程序可能执行启动逻辑。", {
         title:"读取程序帮助？", acceptLabel:"运行并读取帮助"
       }) || !dialog.open) return;
       await guarded(async () => {
-        const result = await post("agent-cli/probe", {command:command.value.trim(), fingerprint, confirmed:true});
+        say(note, "正在读取程序帮助…");
+        const result = await post("agent-cli/probe", launchOptions());
+        if (!dialog.open || !dashboard.hasToken()) return;
         mode.value = result.mode;
         modeArgs[mode.value] = result.args || "";
         if (mode.value === "batch") output.value = result.output || "auto";
         refreshMode();
+        describe();
         say(hint, (result.hints || []).join(" ") || "已填入推荐设置。请核对调用方式。");
-        if (args.value && advanced.hidden) {
-          advanced.hidden = false;
-          $("agent-cli-more").setAttribute("aria-expanded", "true");
-        }
         dialog.dataset.dirty = "true";
         say(note);
       });
@@ -223,50 +287,66 @@
         return;
       }
       await guarded(async () => {
+        say(note, "正在保存…");
         const {profile:saved} = await post("agent-cli/save", {
-          ...(profile ? {id:profile.id} : {}), command:command.value.trim(), fingerprint, confirmed:true,
-          name:name.value.trim() || defaultName,
+          ...(profile ? {id:profile.id} : {}), ...launchOptions(), set_default:preferred.control.checked,
+          name:name.value.trim() || info.suggested_name || command.value.trim(),
           mode:mode.value, args:args.value, batch_args:modeArgs.batch, interactive_args:modeArgs.interactive,
-          output:output.value, timeout:Number(timeout.value),
-          env_names:vars.value.split(/[,，\s]+/).filter(Boolean)
+          output:output.value, timeout:Number(timeout.value)
         });
         if (!dashboard.hasToken()) return;
+        delete dialog.dataset.dirty;
+        await refresh("已保存 " + saved.name + "。");
+        if (!dialog.open || !dashboard.hasToken()) return;
         dialog.close();
         onSaved?.(saved);
-        refresh("已保存 " + saved.name + "。首次使用前可测试调用。");
       });
     }
   }
 
   const list = $("agent-cli-list"), feedback = $("agent-cli-feedback");
-  let generation = 0;
+  let generation = 0, defaultId;
   function profileRow(item, isDefault) {
     const row = el("div", null, "ac-profile"), info = el("div"), ops = el("div", null, "actions");
     row.dataset.agentProfile = item.id;
-    const name = el("strong", item.name);
-    info.append(name);
+    info.append(el("strong", item.name));
     if (isDefault) info.append(el("span", "默认", "ac-pill"));
     const state = el("p");
     const checked = (item.verified_modes || []).map(mode => modeNames[mode]).join("、");
-    if (!item.available) say(state, item.changed ? "程序已变更，请编辑并重新核对" : "当前环境未找到程序");
-    else if (checked) say(state, checked + "已验证", "good");
-    else say(state, modeNames[item.mode] + " · 待验证");
+    if (!item.available) say(state, item.changed ? "程序已变更，请编辑并重新核对" : item.reason || "当前环境未找到程序");
+    else if (checked) say(state, checked + " · 回传已验证", "good");
+    else if (item.launched) say(state, "已确认启动 · 尚未验证回传", "good");
+    else say(state, modeNames[item.mode]);
     info.append(state);
-    function add(key, label, fn) {
+    const more = el("div", null, "actions");
+    function add(group, key, label, fn) {
       const b = button(label, fn);
       b.dataset.agentAction = key;
       b.setAttribute("aria-label", label + " · " + item.name);
-      ops.append(b);
+      group.append(b);
     }
     if (item.available) {
-      add("test", "测试调用", () => window.rmgAgentRuns.open({intent:"test", profile:item}));
-      if (!isDefault) add("default", "设为默认", () => change("default", item));
+      add(ops, "launch", "测试启动", () => window.rmgAgentRuns.open({intent:"launch", profile:item}));
+      add(ops, "test", "验证回传", () => window.rmgAgentRuns.open({intent:"test", profile:item}));
+      if (!isDefault) add(item.builtin ? ops : more, "default", "设为默认", () => change("default", item));
     }
     if (!item.builtin) {
-      add("edit", "编辑", () => editor(item));
-      add("remove", "移除", () => change("remove", item));
+      add(item.available ? more : ops, "edit", "编辑", () => editor(item));
+      add(more, "remove", "移除", () => change("remove", item));
     }
     row.append(info, ops);
+    if (more.childElementCount) {
+      const manage = button("管理", () => {
+        more.hidden = !more.hidden;
+        manage.setAttribute("aria-expanded", String(!more.hidden));
+      }, "quiet ac-link ac-toggle");
+      manage.setAttribute("aria-expanded", "false");
+      manage.setAttribute("aria-label", "管理 " + item.name);
+      more.classList.add("ac-management");
+      more.hidden = true;
+      ops.append(manage);
+      row.append(more);
+    }
     return row;
   }
   async function change(action, profile) {
@@ -285,13 +365,23 @@
       const data = await fetchProfiles();
       if (!dashboard.hasToken() || generation !== read) return;
       $("agent-cli-environment").textContent = data.environment;
-      list.replaceChildren(...data.profiles.map(p => profileRow(p, p.id === data.default_id)));
+      defaultId = data.default_id;
+      const visible = data.profiles.filter(p => p.available || !p.builtin || p.id === defaultId);
+      const hidden = data.profiles.filter(p => !visible.includes(p));
+      visible.sort((a,b) => Number(b.id === defaultId) - Number(a.id === defaultId));
+      list.replaceChildren(...visible.map(p => profileRow(p, p.id === defaultId)));
+      if (!visible.length) list.append(el("p", "还没有可用的 Agent。添加本机的启动命令即可使用。"));
+      if (hidden.length) {
+        const presets = el("div");
+        presets.append(...hidden.map(p => profileRow(p, false)));
+        list.append(disclosure("未检测到的预设程序（" + hidden.length + "）", presets));
+      }
       say(feedback, message, "good");
     } catch (error) { if (generation === read) say(feedback, error.message, "error"); }
   }
   $("agent-cli").hidden = false;
   $("agent-cli-refresh").addEventListener("click", () => refresh());
-  $("agent-cli-add").addEventListener("click", () => editor());
+  $("agent-cli-add").addEventListener("click", () => editor(null, null, defaultId ?? null));
   $("agent-cli-history").addEventListener("click", () => window.rmgAgentRuns.history());
   document.addEventListener("rmg:view-changed", event => {
     if (event.detail?.view === "settings") refresh();

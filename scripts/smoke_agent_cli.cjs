@@ -33,26 +33,157 @@ async function check() {
     }
     throw new Error("Missing expected prompt");
   }
+  const startResponse = () => page.waitForResponse(r =>
+    r.url().endsWith("/api/agent-runs") && r.request().method()==="POST");
+  const setWidth = async (width,height) => {
+    await page.setViewportSize({width,height});
+    await page.waitForTimeout(300);
+    assert(await page.evaluate(()=>[document.documentElement, ...document.querySelectorAll("dialog[open], dialog[open] .ac-content")]
+      .every(node=>node.scrollWidth<=node.clientWidth+1)));
+  };
+  const closeResult = async () => {
+    await page.locator("#agent-run-dialog header button").click();
+    await page.locator("#agent-run-dialog").waitFor({state:"hidden"});
+  };
+  const mainRow = page.locator(options.real ? '[data-agent-profile="claude"]' : '[data-agent-profile^="custom-"]').first();
+  const add = async command => {
+    await page.locator("#agent-cli-add").click();
+    assert(await page.locator("#agent-cli-command").evaluate(input=>input===document.activeElement));
+    assert(await page.locator("#agent-cli-save").isDisabled());
+    assert(await page.locator("#agent-cli-name").isHidden());
+    await page.fill("#agent-cli-command",command);
+    await page.waitForSelector("#agent-cli-save:enabled");
+    assert.equal(await page.inputValue("#agent-cli-mode"),"interactive");
+    assert.equal(await page.inputValue("#agent-cli-name"),"");
+  };
+  const save = async () => {
+    await page.click("#agent-cli-save");
+    await page.locator("#agent-cli-editor").waitFor({state:"hidden"});
+  };
+  const ready = async run => {
+    const tty=page.locator("#agent-terminal textarea");
+    await tty.waitFor({state:"attached"});
+    if (!options.real) {
+      await waitOutput(run.id,/CODEAGENT_READY/);
+      await page.locator("#agent-terminal .xterm-rows").getByText("中文终端已就绪",{exact:false}).first().waitFor();
+      return;
+    }
+    // Only the sterile, dedicated temporary work directory just created by this test.
+    const text=await waitOutput(run.id,/trustthisfolder|shift\+tabtocycle|foragents|forshortcuts/i);
+    if (/trustthisfolder/i.test(text) && /No,exit.*Yes,Itrustthisfolder/i.test(text)) {
+      await page.waitForTimeout(1200);
+      await shot(run.intent+"-trust-dialog");
+      await tty.focus();
+      if (/❯No,exit/.test(text)) {
+        await page.keyboard.press("ArrowDown");
+        await waitOutput(run.id,/❯Yes,Itrustthisfolder/i);
+      }
+      await page.waitForTimeout(300);
+      await shot(run.intent+"-trust-selected");
+      await page.keyboard.press("Enter");
+    }
+    await waitOutput(run.id,/shift\+tabtocycle|foragents|forshortcuts/i);
+  };
   stage = "initial";
   assert.equal((await flows()).length,0);
+  const modes=options.mode==="both" ? ["batch","interactive"] : [options.mode];
+  if (!options.real || options.checksOnly) {
+    await page.locator('[data-view="settings"]').click();
+    await page.waitForSelector("#agent-cli-list > *");
+  }
   if (!options.real) {
     stage = "custom profile";
-    await page.locator('[data-view="settings"]').click();
-    await page.locator("#agent-cli-add").click();
-    await page.fill("#agent-cli-name","内部 codeagent");
-    await page.fill("#agent-cli-command",options.command);
-    await page.click("#agent-cli-inspect");
+    await add("codeagent");
+    assert(await page.isChecked("#agent-cli-default"));
+    await shot("add-command");
+    await setWidth(390,844);
+    await shot("mobile-command");
+    await setWidth(1270,920);
+    await save();
+    const list=await api("agent-cli");
+    const profile=list.profiles.find(p=>p.command==="codeagent");
+    assert.equal(list.default_id,profile.id);
+    assert.equal(profile.mode,"interactive");
+    assert.equal(profile.name,"codeagent");
+    assert.equal(profile.use_shell,Boolean(profile.shell));
+    if(profile.use_shell) {
+      assert(profile.launcher.endsWith("/bin/codeagent"));
+      assert(profile.target.endsWith("/codeagentcli/codeagent"));
+      assert.equal(profile.argv[0],profile.launcher);
+    }
+  }
+  const profiles=(await api("agent-cli")).profiles;
+  const profile=profiles.find(p=>options.real ? p.id==="claude" : p.name==="codeagent");
+  assert(profile?.available);
+  const checks=[], recovery={};
+  if (!options.real || options.checksOnly) {
+    assert(!profile.launched && !profile.verified);
+    stage = "test startup";
+    const started=startResponse();
+    await mainRow.locator('[data-agent-action="launch"]').click();
+    const run=(await (await started).json()).result;
+    assert.equal(run.intent,"launch");
+    await ready(run);
+    assert.equal(await page.locator("#agent-send").count(),0);
+    await shot("test-startup");
+    await page.click("#agent-launched");
+    await page.waitForSelector("#agent-result");
+    assert((await page.locator("#agent-result").innerText()).includes("已确认启动"));
+    const checked=(await api("agent-cli")).profiles.find(p=>p.id===profile.id);
+    assert(checked.launched && !checked.verified);
+    const launched=await api("agent-runs/"+run.id);
+    assert.equal(launched.state,"succeeded");
+    assert.equal(launched.sent,false);
+    checks.push({intent:launched.intent,mode:launched.mode,state:launched.state,sent:launched.sent});
+    console.log("startup confirmed, no request sent");
+    await closeResult();
+    for (const mode of modes) {
+      stage="verify return "+mode;
+      await mainRow.locator('[data-agent-action="test"]').click();
+      if (profile.mode!==mode) await page.click('[data-agent-switch="'+mode+'"]');
+      await page.waitForSelector("#agent-confirm");
+      const response=startResponse();
+      await page.click("#agent-confirm");
+      const task=(await (await response).json()).result;
+      assert.equal(task.intent,"test");
+      assert.equal(task.mode,mode);
+      if(mode==="interactive") {
+        await ready(task);
+        assert.equal((await api("agent-runs/"+task.id)).sent,false);
+        await page.click("#agent-send");
+      }
+      await page.locator("#agent-result").waitFor({timeout:125000});
+      const result=await api("agent-runs/"+task.id);
+      console.log("verified return",mode,result.state,result.result?.kind,result.error||"");
+      await shot("verify-"+mode);
+      assert.equal(result.state,"succeeded");
+      assert.equal(result.result.kind,"analysis");
+      assert((await page.locator("#agent-result").innerText()).includes("回传验证通过"));
+      assert((await api("agent-cli")).profiles.find(p=>p.id===profile.id).verified_modes.includes(mode));
+      checks.push({intent:result.intent,mode,state:result.state,kind:result.result.kind});
+      await closeResult();
+    }
+    assert.equal((await flows()).length,0);
+  }
+  function finish() {
+    assert.deepEqual(errors,[]);
+    fs.writeFileSync(evidence("result.json"),JSON.stringify({agent:profile.name,checks,records,recovery,errors},null,2));
+    console.log("passed",modes.join(","));
+  }
+  if (options.checksOnly) return finish();
+  if (!options.real) {
+    stage="optional probe";
+    await mainRow.getByRole("button",{name:"管理 codeagent",exact:true}).click();
+    await mainRow.locator('[data-agent-action="edit"]').click();
+    await page.click("#agent-cli-more");
     await page.click("#agent-cli-probe");
     await page.getByRole("button",{name:"运行并读取帮助",exact:true}).click();
     await page.waitForFunction(()=>document.querySelector("#agent-cli-args")?.value.includes("{prompt}"));
-    await page.click("#agent-cli-save");
-    await page.locator("#agent-cli-editor").waitFor({state:"hidden"});
+    await page.selectOption("#agent-cli-mode","interactive");
+    assert.equal(await page.inputValue("#agent-cli-args"),"");
+    await save();
   }
-  const profiles=(await api("agent-cli")).profiles;
-  const profile=profiles.find(p=>options.real ? p.id==="claude" : p.name==="内部 codeagent");
-  assert(profile?.available);
   await page.locator('[data-view="operations"]').click();
-  const modes=options.mode==="both" ? ["batch","interactive"] : [options.mode];
   for (const mode of modes) {
     const editing = records.length>0;
     stage = "compose "+mode;
@@ -66,37 +197,36 @@ async function check() {
     await panel.getByRole("textbox").first().fill(editing ?
       "仅把原任务的名称改成“核对设备信息”，其余内容保持原样。" :
       "新建一个名为“查看磁盘空间”的任务，在一台 Linux 设备上只执行 df -h，设备在运行前选择。");
-    await panel.locator("[data-agent-select]").selectOption(profile.id);
-    await panel.locator("[data-agent-mode]").selectOption(mode);
+    const picker=panel.locator("[data-agent-select]"), callMode=panel.locator("[data-agent-mode]");
+    await page.waitForFunction(()=>document.querySelector("[data-agent-select]")?.options.length);
+    if(!options.real) {
+      assert.equal(await picker.inputValue(),profile.id);
+      assert(await picker.isHidden() && await callMode.isHidden());
+      if (!editing) await shot("compose-default");
+    }
+    if(await picker.inputValue()!==profile.id) {
+      if(await picker.isHidden()) await panel.locator("[data-agent-change]").click();
+      await picker.selectOption(profile.id);
+    }
+    if(await callMode.inputValue()!==mode) {
+      if(await callMode.isHidden()) await panel.locator("[data-agent-change]").click();
+      await callMode.selectOption(mode);
+    }
     await panel.locator("[data-agent-preview]").click();
     await page.locator("#agent-confirm").waitFor();
+    if (!options.real) {
+      const summary = await page.locator("#agent-run-dialog .ac-box").first().innerText();
+      assert(summary.includes("启动命令  codeagent") && !summary.includes("node.exe"));
+    }
     await shot(mode+"-preview");
     stage="confirm "+mode;
-    const started=page.waitForResponse(r=>r.url().endsWith("/api/agent-runs") && r.request().method()==="POST");
+    const started=startResponse();
     await page.click("#agent-confirm");
     const run=(await (await started).json()).result;
     assert.equal(run.mode,mode);
     if(mode==="interactive") {
       stage="interactive ready";
-      const tty=page.locator("#agent-terminal textarea");
-      await tty.waitFor({state:"attached"});
-      if(options.real) {
-        // Only the sterile, dedicated temporary work directory just created by this test.
-        const text=await waitOutput(run.id,/trustthisfolder|shift\+tabtocycle/i);
-        if (/trustthisfolder/i.test(text) && /No,exit.*Yes,Itrustthisfolder/i.test(text)) {
-          await page.waitForTimeout(1200);
-          await shot("trust-dialog");
-          await tty.focus();
-          if (/❯No,exit/.test(text)) {
-            await page.keyboard.press("ArrowDown");
-            await waitOutput(run.id,/❯Yes,Itrustthisfolder/i);
-          }
-          await page.waitForTimeout(300);
-          await shot("trust-selected");
-          await page.keyboard.press("Enter");
-        }
-        await waitOutput(run.id,/shift\+tabtocycle|foragents|forshortcuts/i);
-      } else await waitOutput(run.id,/CODEAGENT_READY/);
+      await ready(run);
       await page.setViewportSize({width:910,height:800});
       await page.waitForTimeout(500);
       await page.setViewportSize({width:1270,height:920});
@@ -139,11 +269,58 @@ async function check() {
     records.push({mode,workflow:full.id,revision:full.revision,name:full.definition.name,kind:final.result.kind});
   }
   if (!options.real) {
-    stage="connection lost";
+    stage="startup exit 126";
     await page.locator('[data-view="settings"]').click();
-    await page.click('[data-agent-profile^="custom-"] [data-agent-action="test"]');
-    await page.selectOption('[data-agent-mode]',"interactive");
-    await page.click("[data-agent-preview]");
+    await mainRow.waitFor();
+    await add(options.denied);
+    await page.click("#agent-cli-more");
+    await page.fill("#agent-cli-name","旧版入口");
+    assert(!(await page.isChecked("#agent-cli-default")));
+    await save();
+    assert.equal((await api("agent-cli")).default_id,profile.id);
+    const denied=page.locator('[data-agent-profile^="custom-"]').last();
+    await page.waitForFunction(()=>document.querySelectorAll('[data-agent-profile^="custom-"]').length===2);
+    for (const mode of modes) {
+      stage="verify exit 126 "+mode;
+      await denied.locator('[data-agent-action="test"]').click();
+      if (mode==="batch") await page.click('[data-agent-switch="batch"]');
+      const start=startResponse();
+      await page.click("#agent-confirm");
+      const run=(await (await start).json()).result;
+      await page.waitForSelector("#agent-result");
+      const failure=await api("agent-runs/"+run.id);
+      assert.equal(failure.mode,mode);
+      assert.equal(failure.state,"failed");
+      assert.equal(failure.diagnosis.code,126);
+      assert((await page.locator("#agent-result").innerText()).includes("126"));
+      await closeResult();
+    }
+    stage="startup exit 126";
+    await denied.locator('[data-agent-action="launch"]').click();
+    await page.waitForSelector("#agent-result");
+    await page.getByRole("button",{name:"查看启动详情"}).click();
+    assert((await page.locator("#agent-result").innerText()).includes("126"));
+    await shot("exit-126");
+    recovery.exit126=["launch",...modes];
+    await page.getByRole("button",{name:"编辑启动命令"}).click();
+    await page.fill("#agent-cli-command","codeagent");
+    assert(await page.isDisabled("#agent-cli-save"));
+    await save();
+    await page.locator("#agent-run-dialog").waitFor({state:"hidden"});
+    const repaired=(await api("agent-cli")).profiles.find(p=>p.id!==profile.id && p.command==="codeagent");
+    assert(repaired.available);
+    assert.equal(repaired.use_shell,Boolean(repaired.shell));
+    const retry=startResponse();
+    await denied.locator('[data-agent-action="launch"]').click();
+    await ready((await (await retry).json()).result);
+    recovery.correctedCommand=repaired.command;
+    recovery.shell=repaired.use_shell;
+    console.log("exit 126 diagnosed and corrected without losing the default");
+    await page.click("#agent-launched");
+    await page.waitForSelector("#agent-result");
+    await closeResult();
+    stage="connection lost";
+    await mainRow.locator('[data-agent-action="test"]').click();
     await page.waitForSelector("#agent-confirm");
     const posts=[];
     page.on("request",r=>{if(r.method()==="POST") posts.push(new URL(r.url()).pathname);});
@@ -163,9 +340,7 @@ async function check() {
     await page.getByText("CODEAGENT_READY",{exact:false}).first().waitFor();
     assert.equal(count("/agent-runs"),1);
     assert.equal(count("/lookup"),1);
-    await page.setViewportSize({width:390,height:844});
-    await page.waitForTimeout(500);
-    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    await setWidth(390,844);
     await shot("mobile-resume");
     await page.click("#agent-cancel");
     await page.click("#action-confirm");
@@ -173,11 +348,10 @@ async function check() {
     assert((await page.locator("#agent-result").innerText()).includes("已停止"));
     assert.equal(count("/cancel"),1);
     assert.equal(count("/send"),0);
+    recovery.responseLost={starts:count("/agent-runs"),lookups:count("/lookup"),cancellations:count("/cancel"),sends:count("/send")};
     console.log("resumed original request after response loss, cancelled without replay");
   }
-  assert.deepEqual(errors,[]);
-  fs.writeFileSync(evidence("result.json"),JSON.stringify({agent:profile.name,records,errors},null,2));
-  console.log("passed",records.map(x=>x.mode).join(","));
+  finish();
 }
 check().catch(async e=>{
   console.error("Failed stage:",stage,e.name,e.stack.split("\n").find(s=>s.includes("smoke_agent_cli.cjs")&&s.includes(" at ")));

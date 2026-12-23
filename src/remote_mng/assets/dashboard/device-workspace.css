@@ -150,7 +150,20 @@
 .device-workspace-section { padding-block: 16px; }
 .device-workspace .device-details > dialog { margin: auto; }
 .device-management-actions { margin-top: 12px; }
-#device-management { max-width: 460px; }
+.device-details-dialog .device-management-actions { margin-bottom: 16px; }
+.device-config-actions { margin-top: 18px; border-top: 1px solid var(--edge); padding-top: 14px; }
+.device-config-actions .danger { margin-inline-start: auto; }
+.device-details-dialog .dialog-heading h2 { overflow-wrap: anywhere; min-width: 0; }
+#device-management { justify-content: flex-end; padding: 0 20px 14px; }
+@container directory (max-width: 410px) {
+  .device-directory > .panel-heading > .actions, #device-management {
+    display: grid; width: 100%; grid-template-columns: 1fr 1.65fr 1fr; gap: 6px;
+  }
+  #device-management { grid-template-columns: repeat(3, minmax(0, 1fr)); padding-inline: 16px; }
+  .device-directory > .panel-heading > .actions button, #device-management button {
+    min-height: 44px; padding-inline: 2px; font-size: 13px;
+  }
+}
 .device-details-dialog, .device-maintenance { max-width: 620px; }
 .device-details-dialog > .device-helper-status, .device-details-dialog > .device-environment { margin-top: 16px; }
 .device-details-dialog > .device-environment { border-top: 1px solid var(--edge); padding-top: 16px; }
@@ -260,7 +273,7 @@
 
 @media (max-width: 760px) {
   .device-workspace { display: block; min-height: 0; }
-  .device-directory:has(.device-workspace[data-device-detail="true"], #device-editor-panel:not([hidden])) > .panel-heading {
+  .device-directory:has(.device-workspace[data-device-detail="true"], #device-editor-panel:not([hidden])) > :is(.panel-heading, #device-management) {
     display: none;
   }
   .device-directory > .panel-heading { flex-wrap: wrap; }

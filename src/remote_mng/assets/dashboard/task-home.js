@@ -28,18 +28,23 @@
     const selectedEnvironments=new Map();
     const recent=el("section",null,"task-suggestions");
     recent.hidden=true;
-    const templates=el("div",null,"task-templates");
     const toolbar=el("div",null,"task-start-row");
     const fromRecords=button("从执行记录创建",()=>window.rmgWorkbench.fromRecords());
     actions.append(fromRecords,button("让 Agent 创建",agent),button("添加任务",add,"primary"));
     const title=el("h2","快速创建");title.tabIndex=-1;
-    toolbar.append(title,actions);box.append(toolbar,recent,templates);
-    for(const template of ui.workflowTemplates){
-      const tile=button(template.label,()=>create(template.key),"quiet task-template");
-      tile.prepend(icon(template.key));
-      tile.title=template.description;
-      templates.append(tile);
+    function templateButtons(){
+      const buttons=el("div",null,"task-templates");
+      for(const template of ui.workflowTemplates){
+        const tile=button(template.label,()=>create(template.key),"quiet task-template");
+        tile.prepend(icon(template.key));
+        tile.title=template.description;
+        buttons.append(tile);
+      }
+      return buttons;
     }
+    const templates=templateButtons();
+    templates.hidden=true;
+    toolbar.append(title,actions);box.append(toolbar,recent,templates);
     let read=0,signature;
     async function refresh(){
       const token=++read;
@@ -62,7 +67,7 @@
         if(token===read){signature=null;recent.replaceChildren();recent.hidden=true;}
       }
     }
-    function clear(){read++;signature=null;recent.hidden=true;recent.replaceChildren();selectedEnvironments.clear();}
+    function clear(){read++;signature=null;recent.hidden=true;templates.hidden=true;recent.replaceChildren();selectedEnvironments.clear();}
     function card(row,use){
       const container=el("article",null,"task-card");
       const content=el("div",null,"task-content");
@@ -102,7 +107,8 @@
         run.disabled=missing;
         change.disabled=missing;
         const names=item?item.devices:row.devices;
-        route.textContent=missing?"待选择":names?.length?names.join(" → "):row.position_count?"查看位置":"无需选择设备";
+        route.textContent=missing?"待选择":names?.length?names.join(" → "):"";
+        targets.hidden=!route.textContent&&!saved.length&&!removed;
         run.textContent=pending?"查询提交":item?.stale?"核对旧配置":
           ["running","queued","waiting","unknown"].includes(last?.state)?"查看进度":"核对运行";
         change.hidden=Boolean(item?.stale||pending);
@@ -114,12 +120,12 @@
       if(saved.length||removed)targets.append(environments);
       targets.append(route);content.append(targets);
       if(row.position_count)footer.append(change);
-      const detail=button("详情",()=>open(row,environments.value,false),"quiet");
-      footer.append(detail,run);
+      use.title="查看"+row.name+"详情";
+      footer.append(run);
       paint();
       container.append(use,content,footer);
       return container;
     }
-    return {box,refresh,clear,card,title};
+    return {box,refresh,clear,card,title,templates,templateButtons};
   };
 })();

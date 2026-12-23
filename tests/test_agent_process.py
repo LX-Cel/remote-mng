@@ -24,7 +24,7 @@ def program(tmp_path):
 
 def options(cwd, **kw):
     env = {k: os.environ[k] for k in ("SYSTEMROOT", "PATH", "TEMP", "TMP") if k in os.environ}
-    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8", SELECTED="模板 1")
+    env.update(SELECTED="模板 1")
     return dict(cwd=cwd, env=env, interactive=False, on_output=lambda *_: None) | kw
 
 
@@ -91,6 +91,70 @@ async def _until(check, outputs):
         pytest.fail(f"Missing terminal reply. Received {''.join(outputs)[-300:]!r}")
 
 
+@pytest.mark.parametrize("interactive", [False, True])
+async def test_agent_utf8_text_and_split_ansi_bytes_in_legacy_locale(tmp_path, program, interactive):
+    # Write bytes like a native CLI as well as text like a Python wrapper.
+    # Windows' Unicode console APIs alone bypass the console code page.
+    argv = program(r"""
+import locale, os, time
+if os.name == "posix":
+    assert locale.nl_langinfo(locale.CODESET).replace("-", "").upper() == "UTF8"
+print("READY")
+value = input()
+print("收到：" + value)
+data = "\x1b[32m字节：中文测试\x1b[0m\r\n".encode()
+os.write(1, data[:6])  # first byte of 字
+time.sleep(.05)
+os.write(1, data[6:])
+""")
+    output = []
+    prompt = "测试反馈"
+    opts = options(tmp_path, interactive=interactive, stdin=None if interactive else prompt + "\n",
+                   on_output=lambda _, text: output.append(text))
+    opts["env"].update(PYTHONIOENCODING="gbk", PYTHONUTF8="0")
+    opts["env"]["LC_ALL" if interactive else "LANG"] = "C"
+    process = await spawn(argv, **opts)
+    try:
+        if interactive:
+            await _until(lambda: "READY" in "".join(output), output)
+            await process.write(prompt + "\r")
+        assert await asyncio.wait_for(process.wait(), 12) == 0
+        result = "".join(output)
+        assert "收到：" + prompt in result
+        assert "字节：中文测试" in result and "�" not in result
+        assert "\x1b[32m" in result and "65001" not in result
+        assert opts["env"]["PYTHONIOENCODING"] == "gbk"
+    finally:
+        await process.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows ConPTY")
+async def test_windows_code_page_setup_is_isolated_and_optional(tmp_path, program, monkeypatch):
+    from remote_mng import agent_process_windows
+
+    launch = agent_process_windows._launch
+    calls = []
+
+    def restricted(argv, cwd, env, job, handles, console):
+        calls.append(Path(argv[0]).name)
+        if calls[-1] == "chcp.com":
+            assert Path(argv[0]).is_absolute() and Path(argv[0]).parent == cwd != tmp_path
+            assert argv[1:] == ["65001"] and set(env) == {"SystemRoot"}
+            raise PermissionError("System utility blocked by policy")
+        return launch(argv, cwd, env, job, handles, console)
+
+    monkeypatch.setattr(agent_process_windows, "_launch", restricted)
+    output = []
+    opts = options(tmp_path, interactive=True, on_output=lambda _, text: output.append(text))
+    process = await spawn(program('print("READY")\nprint("中文可用")'), **opts)
+    try:
+        assert await asyncio.wait_for(process.wait(), 12) == 0
+        assert "中文可用" in "".join(output)
+        assert calls == ["chcp.com", Path(sys.executable).name]
+    finally:
+        await process.close()
+
+
 async def test_codeagent_native_terminal_resize_multiple_turns(tmp_path, program):
     argv = program("""
 import os, sys
@@ -123,6 +187,23 @@ for turn in range(2):
         assert "REPLY-1-done-70x24" in "".join(output)
         with pytest.raises(BrokenPipeError):
             await process.write("cannot replay")
+    finally:
+        await process.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux n_tty line discipline")
+async def test_cooked_terminal_backspace_removes_one_whole_chinese_character(tmp_path, program):
+    argv = program("""
+import sys
+print("READY")
+assert sys.stdin.buffer.readline() == "再见\\n".encode()
+""")
+    output = []
+    process = await spawn(argv, **options(tmp_path, interactive=True, on_output=lambda _, t: output.append(t)))
+    try:
+        await _until(lambda: "READY" in "".join(output), output)
+        await process.write("再错\x7f见\r")
+        assert await asyncio.wait_for(process.wait(), 12) == 0
     finally:
         await process.close()
 

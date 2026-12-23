@@ -35,6 +35,12 @@ async function main(){
     await page.locator('[data-view="operations"]').click();
     stage="home move";
     const first=card(one.name);
+    await first.waitFor();
+    await panel.getByRole("heading",{name:"已保存的任务 3",exact:true}).waitFor();
+    assert.equal(await panel.getByRole("heading",{name:"已保存",exact:true}).count(),0);
+    assert.equal(await panel.locator(".task-template:visible").count(),0);
+    assert.equal(await first.getByRole("button",{name:"详情",exact:true}).count(),0);
+    await shot("task-home-first");
     await button("更换"+one.name+"的设备或目录",first).click();
     await modal.getByLabel("设备",{exact:true}).selectOption("receiver");
     assert(await modal.getByRole("checkbox",{name:/确认在新设备/}).isVisible());
@@ -91,7 +97,7 @@ async function main(){
     await button("取消运行").click();
     await button("全部任务").click();
     stage="unconfirmed destination";
-    await button("详情",card(two.name)).click();
+    await button(two.name,card(two.name)).press("Enter");
     await button("更换目标设备").click();
     await page.locator("dialog[open] .wf-run-option").filter({hasText:"receiver"}).click();
     await panel.locator(".wf-run-config").getByText("待填写",{exact:true}).waitFor();
@@ -128,7 +134,7 @@ async function main(){
     await page.setViewportSize({width:360,height:810});
     stage="compact and cd";
     await shot("task-home-narrow",page);
-    assert(await panel.getByRole("heading",{name:"快速创建"}).evaluate(el=>{
+    assert(await panel.getByRole("heading",{name:"已保存的任务 4",exact:true}).evaluate(el=>{
       const rect=el.getBoundingClientRect();
       return el.contains(document.elementFromPoint(rect.left+4,rect.top+rect.height/2));
     }));

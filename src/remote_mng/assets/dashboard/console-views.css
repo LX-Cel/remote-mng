@@ -399,7 +399,10 @@
   padding: 0;
 }
 .activity-context-dialog > #device-activities { margin: 0; border: 0; border-radius: 0; }
-.activity-filters { padding: 0; }
+.activity-filters { flex: 1 1 100%; min-width: 0; padding: 0; }
+#activity-more-filters[aria-expanded="true"], #open-device-management[aria-expanded="true"] {
+  border-color: var(--control-hover); background: var(--accent-soft); color: var(--accent);
+}
 .activity-filters input { max-width: none; }
 #activity-list [data-activity-identity] { margin-top: 5px; }
 @media (max-width: 400px) {

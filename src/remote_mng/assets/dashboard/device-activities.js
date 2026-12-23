@@ -26,7 +26,8 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
   const stage = $("workspace-stage");
   const filterKeys = ["target", "state", "kind", "source", "query", "period"];
   const advancedKeys = ["target", "state", "source", "period"];
-  const advanced = $("activity-advanced-filters"), more = detailViews.trigger(advanced);
+  const more = $("activity-more-filters");
+  const setFiltersExpanded = detailViews.disclosure(more, $("activity-advanced-filters"));
   const clear = $("activity-clear-filters"), kindChoices = [...document.querySelectorAll("#activity-kinds > button")];
   let restoredScroll = null;
   const drafts = window.rmgWorkbench?.drafts({dashboard, navigate, list, openRecords: async () => {
@@ -271,7 +272,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     $("activity-kind").value = kind || ""; $("activity-state").value = state;
     $("activity-source").value = ""; $("activity-query").value = ""; $("activity-period").value = "";
     if (restore) for (const key of filterKeys) $("activity-" + key).value = restore.values[key];
-    detailViews.setOpen(advanced, false);
+    setFiltersExpanded(false);
     offset = restore?.offset || 0;
     restoredScroll = restore?.scroll ?? null;
     reload();

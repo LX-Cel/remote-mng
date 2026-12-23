@@ -9,15 +9,16 @@ import tempfile
 import time
 
 from . import agent_process
-from .agent_profiles import Profiles, child_environment, inspect_command, require
-from .agent_runs import ACTIVE, Run, identifier, prepare
+from .agent_profiles import Profiles, confirmed_options, inspect_command, require, resolve_launch
+from .agent_runs import ACTIVE, Run, _exit_error, identifier, prepare, start_error
 from .console_http import console_result, read_console_object
 from .errors import RemoteError
 
 _PROFILE_PARAMS = {
     "inspect": {"command"},
-    "probe": {"command", "confirmed", "fingerprint"},
-    "save": {"id", "command", "confirmed", "fingerprint", "name", "mode", "args", "batch_args", "interactive_args", "output", "timeout", "env_names"},
+    "probe": {"command", "confirmed", "fingerprint", "cwd", "env_names", "use_shell"},
+    "save": {"id", "command", "confirmed", "fingerprint", "name", "mode", "args", "batch_args", "interactive_args", "output", "timeout", "env_names",
+             "cwd", "use_shell", "set_default"},
     "default": {"id"}, "remove": {"id"},
 }
 _RUN_PARAMS = {"cancel": set(), "resize": {"cols", "rows"}, "send": set(),
@@ -25,9 +26,7 @@ _RUN_PARAMS = {"cancel": set(), "resize": {"cols", "rows"}, "send": set(),
 
 
 async def probe(params):
-    info = inspect_command(params.get("command"))
-    require(params.get("confirmed") is True and info["available"] and info["fingerprint"] == params.get("fingerprint"),
-            "请先核对需要读取帮助的程序。")
+    info = confirmed_options(params)
     chunks = []
     size = 0
 
@@ -40,15 +39,21 @@ async def probe(params):
     try:
         with tempfile.TemporaryDirectory(prefix="rmg-help-") as cwd:
             async with asyncio.timeout(8):
-                proc = await agent_process.spawn([*info["argv"], "--help"], cwd=Path(cwd),
-                                                  env=child_environment({}), interactive=False, on_output=collect)
+                work = Path(info["cwd"] or cwd)
+                base, env, _ = await resolve_launch(info, Path(cwd))
+                proc = await agent_process.spawn([*base, *info["argv"][1:], "--help"], cwd=work,
+                                                  env=env, interactive=False, on_output=collect)
                 try:
                     code = await proc.wait()
                 finally:
                     with contextlib.suppress(Exception):
                         await proc.close()
-        require(code == 0, "没有读到有效的帮助，请手动配置。")
-    except (ValueError, OSError):
+        require(code == 0, _exit_error(code, "".join(chunks)))
+    except TimeoutError:
+        raise RemoteError("agent_probe_failed", "读取帮助超时。可先保存并测试启动。") from None
+    except OSError as exc:
+        raise RemoteError("agent_probe_failed", start_error(exc)) from None
+    except ValueError:
         raise RemoteError("agent_probe_failed", "读取帮助失败，请核对路径，或手动配置。") from None
     help_text = "".join(chunks)
     args = ""
@@ -93,7 +98,11 @@ def install_agent_console(app, manager):
                 return console_result(await probe(params))
             finally:
                 probing = False
-        return console_result(profiles().change(action, params))
+        binding = None
+        if action == "save" and params.get("use_shell"):
+            info = confirmed_options(params)
+            _, _, binding = await resolve_launch(info)
+        return console_result(profiles().change(action, params, binding=binding))
 
     async def preview(request):
         params = await read_console_object(request, {"profile_id", "mode", "goal", "refs", "intent"}, limit=65536)

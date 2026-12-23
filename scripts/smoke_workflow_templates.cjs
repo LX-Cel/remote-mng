@@ -61,7 +61,10 @@ async function main() {
     async function create(label) {
       stage = label + " · 打开表单";
       await button("添加任务").click();
-      await button("使用常用模板").click();
+      await panel.locator(".wf-stage .task-template:focus").waitFor();
+      assert.equal(await panel.locator(".task-template:visible").count(),6);
+      assert.equal(await panel.locator("dialog[open]").count(),0);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
       await button(label).press("Enter");
       await form.waitFor();
       assert(await control("name").evaluate(node => node === document.activeElement));

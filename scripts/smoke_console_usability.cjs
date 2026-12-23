@@ -151,7 +151,7 @@ async function assertDevicePackages(ssh, telnet, suffix) {
   await importing.getByRole("button", {name: "确认导入", exact: true}).click();
   await importing.getByText("已导入 1 台", {exact: false}).waitFor();
   await importing.getByRole("button", {name: "完成", exact: true}).click();
-  await page.locator("#close-device-management").click();
+  await page.locator("#open-device-management").click();
   const after = await api("admin");
   const copy = after.targets.find(item => item.name === renamed);
   check(copy?.config.host === "imported.fixture.invalid" && copy.target_generation !== original.target_generation, "The import did not create an independent device");
@@ -171,7 +171,7 @@ async function assertDevicePackages(ssh, telnet, suffix) {
   check(await importing.getByRole("button", {name: "确认导入", exact: true}).isDisabled(), "Repeated import would create another device");
   await page.keyboard.press("Escape");
   await importing.waitFor({state: "hidden"});
-  await page.locator("#close-device-management").click();
+  await page.locator("#open-device-management").click();
 }
 
 function templateCard(name) {
@@ -720,9 +720,16 @@ async function main() {
   await page.locator('#device-auth-advanced > .detail-view-dialog').getByRole('button',{name:'返回',exact:true}).click();
   await previewDevice();directSent=await saveDevice(simulatorTarget);
   check(!directSent.password && directSent.connection_passwords?.transfer===passwords[2] && !directSent.config.username,'Transfer credentials leaked into Telnet login');
+  await page.evaluate(() => {
+    window.pickerTransitions = 0;
+    const picker = document.querySelector("#session-opening");
+    new MutationObserver(records => { window.pickerTransitions += records.length; })
+      .observe(picker, {attributeFilter: ["open"]});
+  });
   await (await deviceDetails(simulatorTarget)).getByRole('button', {name: '打开终端',exact:true}).click();
   await page.locator('#session-terminal .xterm-rows').getByText('SIMULATED_DIRECT_ROOT', {exact:false}).waitFor();
   await page.waitForFunction(() => document.getElementById('session-open-submit').getAttribute('aria-busy') !== 'true');
+  check(await page.evaluate(() => window.pickerTransitions === 0), "Opening a known target flashed a redundant device picker");
   check(simulatorSessions.size===1 && Buffer.concat(simulatorInput).length===0,'Direct Telnet sent unexpected login or command bytes');
   stage = "reuse direct Telnet terminal";
   await navigate('devices');
@@ -735,8 +742,9 @@ async function main() {
   await navigate('devices');
   const simulatedDevice = await deviceDetails(simulatorTarget);
   await simulatedDevice.getByRole('button',{name:'诊断与维护',exact:true}).click();
-  await page.locator('.device-details-dialog[open]').getByRole('button',{name:'设备维护',exact:true}).click();
-  await page.locator('#device-maintenance').getByRole('button',{name:'删除设备',exact:true}).click();await page.locator('#change-dialog[open]').waitFor();
+  await page.locator('.device-details-dialog[open]').getByRole('button',{name:'删除设备',exact:true}).click();
+  await page.locator('#change-dialog[open]').waitFor();
+  check(await page.locator('dialog[open]').count() === 2, 'Maintenance added an extra menu before the deletion review');
   check((await page.locator('#change-apply').textContent()).includes('关闭 1 个终端'),'Deleting direct Telnet did not review its open connection');
   const cleanupSummary=await page.locator('#change-summary').textContent();
   check(cleanupSummary.includes('1 个本地连接') && cleanupSummary.includes('专属的临时文件') && cleanupSummary.includes('主机指纹') && cleanupSummary.includes('远端业务'),'Deletion did not explain automatic local cleanup and preserved shared resources');
@@ -803,8 +811,7 @@ async function main() {
   stage = "device deletion preview and single confirmation";
   const legacyDevice = await deviceDetails(legacy);
   await legacyDevice.getByRole('button',{name:'诊断与维护',exact:true}).click();
-  await page.locator('.device-details-dialog[open]').getByRole('button',{name:'设备维护',exact:true}).click();
-  await page.locator('#device-maintenance').getByRole('button',{name:'删除设备',exact:true}).click();
+  await page.locator('.device-details-dialog[open]').getByRole('button',{name:'删除设备',exact:true}).click();
   await page.locator('#change-dialog[open]').waitFor();
   check((await page.locator('#change-summary').textContent()).includes('历史'), 'Deletion did not explain history retention');
   await applyChange();

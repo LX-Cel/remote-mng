@@ -480,7 +480,7 @@ async function main() {
   stage = "新建并运行一条设备命令";
   await page.locator('[data-view="operations"]').click();
   await button("添加任务").click();
-  await button("单步命令").click();
+  assert(await button("后台作业").isVisible());
   await button("设备命令").click();
   await panel.getByLabel("工作流名称").fill("单步启动验证");
   assert.equal(await panel.locator("[data-wf-row]").count(), 1);

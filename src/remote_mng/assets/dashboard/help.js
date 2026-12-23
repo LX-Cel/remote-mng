@@ -193,6 +193,23 @@
   }
 
   window.rmgDetailViews = {
+    disclosure(trigger, panel) {
+      function setExpanded(expanded) {
+        panel.hidden = !expanded;
+        trigger.setAttribute("aria-expanded", String(expanded));
+      }
+      function escape(event) {
+        if (event.key !== "Escape" || panel.hidden || event.defaultPrevented || event.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setExpanded(false);
+        trigger.focus();
+      }
+      trigger.addEventListener("click", () => setExpanded(panel.hidden));
+      for (const target of [trigger, panel]) target.addEventListener("keydown", escape);
+      setExpanded(false);
+      return setExpanded;
+    },
     create(label, ...children) {
       const root = element("div", "detail-view");
       root.dataset.detailView = label;

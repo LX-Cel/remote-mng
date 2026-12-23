@@ -65,7 +65,7 @@ def interactive_input():
         attrs[3] &= ~(termios.ECHO | termios.ICANON)
         attrs[6][termios.VMIN], attrs[6][termios.VTIME] = 1, 0
         termios.tcsetattr(sys.stdin, termios.TCSANOW, attrs)
-    print("CODEAGENT_READY", flush=True)
+    print("中文终端已就绪 CODEAGENT_READY", flush=True)
     while True:
         prompt = input()
         if prompt == "size":

@@ -81,6 +81,9 @@ async function main() {
   await button("编译并部署").waitFor();
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   await button("添加任务").click();
+  await panel.locator(".wf-stage .task-template:focus").waitFor();
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  await capture("01-create-mobile");
   const directoryButton=button("任务列表"), workArea=panel.locator(".wf-workarea");
   const beforeDialog=await workArea.boundingBox();
   await directoryButton.click();
@@ -837,8 +840,10 @@ async function main() {
   allowDeletion();
   await page.locator("#workflow-notice").filter({hasText:"已删除「唯一筛选结果」"}).waitFor();
   await page.unroute(deleteUrl);
-  const emptyTitle=panel.getByRole("heading",{name:"快速创建",exact:true});
+  const emptyTitle=panel.getByRole("heading",{name:"搜索结果 0",exact:true});
   assert(await emptyTitle.evaluate(title=>title===document.activeElement));
+  await button("清除搜索").click();
+  await panel.getByRole("heading",{name:/已保存的任务 [1-9]/}).waitFor();
   assert.deepEqual(errors,[]);
   console.log("Workflow browser checks passed, including separate build/test device bindings, file selection and lost-receipt recovery with exactly one build and transfer.");
 }

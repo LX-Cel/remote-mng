@@ -390,6 +390,12 @@ async function main() {
     const diagnostics = page.getByRole("dialog", {name: /诊断与维护/});
     await diagnostics.getByRole("heading", {name: "设备环境", exact: true}).waitFor();
     assert.ok(await diagnostics.getByRole("button", {name: "完整诊断", exact: true}).isVisible());
+    assert.ok(await diagnostics.getByRole("button", {name: "清理任务日志", exact: true}).isVisible());
+    assert.ok(await diagnostics.getByRole("button", {name: "删除设备", exact: true}).isVisible());
+    if (process.env.RMG_BROWSER_EVIDENCE) {
+      await fs.mkdir(process.env.RMG_BROWSER_EVIDENCE, {recursive: true});
+      await diagnostics.screenshot({path: path.join(process.env.RMG_BROWSER_EVIDENCE, "maintenance.png"), animations: "disabled"});
+    }
     await page.keyboard.press("Escape");
     await diagnostics.waitFor({state: "hidden"});
     await deviceTools.tap();

@@ -127,21 +127,15 @@
                 </div>
                 <div class="actions">
                   <button id="open-device-activities" type="button" class="quiet" aria-controls="device-activities" aria-expanded="false">执行记录</button>
-                  <button id="open-device-management" type="button" class="quiet" aria-haspopup="dialog" aria-controls="device-management">管理设备</button>
+                  <button id="open-device-management" type="button" class="quiet" aria-expanded="false" aria-controls="device-management">分组与导入导出</button>
                   <button id="add-device">添加设备</button>
                 </div>
               </div>
-              <dialog id="device-management" aria-labelledby="device-management-heading">
-                <div class="dialog-heading">
-                  <h2 id="device-management-heading">管理设备</h2>
-                  <button id="close-device-management" type="button" class="quiet">关闭</button>
-                </div>
-                <div class="actions device-management-actions">
-                  <button id="manage-device-groups" type="button" class="quiet" aria-haspopup="dialog" disabled>管理分组</button>
-                  <button id="import-devices" type="button" class="quiet" aria-haspopup="dialog">导入设备</button>
-                  <button id="export-devices" type="button" class="quiet" aria-haspopup="dialog" disabled>导出设备</button>
-                </div>
-              </dialog>
+              <div id="device-management" class="actions" role="group" aria-labelledby="open-device-management" hidden>
+                <button id="manage-device-groups" type="button" class="quiet" aria-haspopup="dialog" disabled>管理分组</button>
+                <button id="import-devices" type="button" class="quiet" aria-haspopup="dialog">导入设备</button>
+                <button id="export-devices" type="button" class="quiet" aria-haspopup="dialog" disabled>导出设备</button>
+              </div>
               <div id="device-tools-layer"></div>
               <div id="device-workspace" class="device-workspace" data-device-detail="false">
                 <section class="device-workspace-navigation" aria-label="查找设备">
@@ -397,15 +391,14 @@
                 <div class="activity-search">
                   <label class="sr-only" for="activity-query">搜索记录</label>
                   <input id="activity-query" type="search" placeholder="搜索记录" maxlength="128">
-                  <div id="activity-advanced-filters" data-detail-view="更多筛选" data-detail-trigger-id="activity-more-filters">
-                    <div class="activity-filters">
-                      <label>设备<select id="activity-target"><option value="">全部设备（含历史）</option></select></label>
-                      <label>状态<select id="activity-state"><option value="">全部状态</option><option value="active">进行中</option><option value="attention">需核实或处理</option><option value="finished">已结束</option></select></label>
-                      <label>更新时间<select id="activity-period"><option value="">全部时间</option><option value="86400">最近 24 小时</option><option value="604800">最近 7 天</option><option value="2592000">最近 30 天</option></select></label>
-                      <label>来源<input id="activity-source" type="search" placeholder="Agent 名称、编号或来源" maxlength="128" list="activity-sources"><datalist id="activity-sources"><option value="agent">全部 Agent</option><option value="console">控制台</option><option value="cli">本机终端</option><option value="unknown">来源未知</option></datalist></label>
-                    </div>
-                  </div>
+                  <button id="activity-more-filters" type="button" class="quiet" aria-expanded="false" aria-controls="activity-advanced-filters">更多筛选</button>
                   <button id="activity-clear-filters" type="button" class="quiet" hidden>清除筛选</button>
+                </div>
+                <div id="activity-advanced-filters" class="activity-filters" role="group" aria-label="更多筛选" hidden>
+                  <label>设备<select id="activity-target"><option value="">全部设备（含历史）</option></select></label>
+                  <label>状态<select id="activity-state"><option value="">全部状态</option><option value="active">进行中</option><option value="attention">需核实或处理</option><option value="finished">已结束</option></select></label>
+                  <label>更新时间<select id="activity-period"><option value="">全部时间</option><option value="86400">最近 24 小时</option><option value="604800">最近 7 天</option><option value="2592000">最近 30 天</option></select></label>
+                  <label>来源<input id="activity-source" type="search" placeholder="Agent 名称、编号或来源" maxlength="128" list="activity-sources"><datalist id="activity-sources"><option value="agent">全部 Agent</option><option value="console">控制台</option><option value="cli">本机终端</option><option value="unknown">来源未知</option></datalist></label>
                 </div>
                 <input id="activity-kind" type="hidden">
               </div>
@@ -435,12 +428,6 @@
               </div>
               <input id="manage-target" type="hidden">
               <div class="device-maintenance-content">
-                <div id="device-maintenance-actions" class="actions">
-                  <button id="open-hostkey-maintenance" type="button" class="quiet">核对 SSH 指纹</button>
-                  <button id="open-helper-maintenance" type="button" class="quiet">清理任务日志</button>
-                </div>
-                <div id="device-maintenance-custom" class="actions"></div>
-                <button id="back-device-maintenance" type="button" class="quiet" hidden>返回维护</button>
                 <div id="device-action-result" class="action-result" role="status">
                 </div>
                 <div class="device-maintenance-options">
@@ -529,6 +516,7 @@
             </div>
           </div>
           <div data-page="sessions">
+            <p id="session-connect-progress" class="inline-message" role="status" hidden></p>
             <div class="session-layout panel glass-surface" data-session-screen="list">
               <section class="session-navigator" aria-labelledby="session-list-title">
                 <div class="panel-heading">

@@ -36,6 +36,7 @@
   librarySearch.classList.add("wf-directory-search");
   librarySearch.setAttribute("aria-label", "搜索任务、环境、设备或分组");
   const libraryTitle = el("div", null, "wf-directory-head");
+  const libraryTools = el("div", null, "wf-directory-tools");
   const libraryCount = el("small", null, "muted");
   const manageGroups = button("管理分组", () => openWorkflowGroups(manageGroups));
   libraryTitle.append(el("h2", "任务列表"), libraryCount, manageGroups);
@@ -44,7 +45,8 @@
   directoryHeading.id = "wf-directory-dialog-title";
   directoryHeader.append(directoryHeading,button("返回",collapseDirectory));
   directoryDialog.append(directoryHeader,directoryContent);
-  libraryPane.append(libraryTitle,librarySearch,libraryResults,libraryStatus);
+  libraryTools.append(librarySearch);
+  libraryPane.append(libraryTitle,libraryTools,libraryResults,libraryStatus);
   directory.append(directoryToggle,directoryDialog,libraryPane);
   directoryDialog.addEventListener("close", () => { if (!directoryDialog.open) directory.append(libraryPane); });
   dashboard.onBackdropClick?.(directoryDialog,collapseDirectory);
@@ -79,10 +81,17 @@
   });
   libraryPane.prepend(home.box);
   const listTitle=libraryTitle.querySelector("h2");
+  function updateLibraryHeader() {
+    const compact=workbench.classList.contains("task-home") && home.templates.hidden;
+    libraryTitle.hidden=compact;
+    const parent=compact?libraryTools:libraryTitle;
+    if(manageGroups.parentNode!==parent)parent.append(manageGroups);
+  }
   function modeHome(enabled) {
     workbench.classList.toggle("task-home",enabled);
     home.box.hidden=!enabled;
     listTitle.textContent=enabled?"已保存":"任务列表";
+    updateLibraryHeader();
     if(enabled) {
       collapseDirectory();
       libraryPane.insertBefore(deletionRecovery,libraryTitle);
@@ -201,7 +210,7 @@
     }
     const buttons = el("div",null,"actions wf-workhead-actions");
     if(shortcutToggle)buttons.append(shortcutToggle);
-    if(screen!=="agent")buttons.append(button("添加任务",newFlow,rec ? "quiet" : "primary"));
+    if(screen!=="agent"&&screen!=="new")buttons.append(button("添加任务",newFlow,rec ? "quiet" : "primary"));
     buttons.append(...actions);
     if (runFromRecords) buttons.prepend(button("返回执行记录",()=>document.dispatchEvent(new CustomEvent(
       "rmg:navigate",{detail:{view:"tasks",pane:"activity"}}
@@ -234,47 +243,18 @@
     selectFlowId(null);
     void home.refresh();
   }
-  function newFlow() {
-    if (screen === "new") return;
-    chooseCreation();
-  }
-  async function chooseCreation() {
+  async function newFlow() {
     if(!await allowSelection() || !active || !dashboard.hasToken())return;
     open("new");
-    present(current,[],"steps","添加任务");
-    creationOptions("选择创建方式", [
-      ["从执行记录创建","复用已完成的命令、传包与测试",()=>window.rmgWorkbench.fromRecords()],
-      ["使用常用模板","编译、传包、部署、测试",chooseTemplate],
-      ["单步命令","先写命令，稍后选择设备，可用后台作业",chooseSingleCommand],
-      ["手动创建","从空白步骤开始",()=>showEditor(null,ui.blank())],
-      ["让 Agent 创建",window.rmgAgentRuns?"描述需求，核对生成的任务草稿":"复制工作流目标到 Agent 对话",()=>agentHandoff()],
-      ["导入工作流","从 JSON 或 ZIP 创建副本",beginImport],
-    ], "取消", returnToSteps);
-  }
-  function creationOptions(title, choices, backLabel, goBack) {
-    const options=el("div",null,"wf-create-options");
-    for (const [index,[label,description,go]] of choices.entries()) {
-      const choice=button(label,go), detail=el("small",description,"muted");
-      detail.id="wf-create-option-detail-"+index;
-      choice.append(detail);
-      choice.setAttribute("aria-label",label);
-      choice.setAttribute("aria-describedby",detail.id);
-      options.append(choice);
-    }
-    space.append(heading(title,button(backLabel,goBack)),options);
-    options.firstElementChild.focus();
-  }
-  function chooseSingleCommand() {
-    open("new");
-    creationOptions("单步命令", [
-      ["设备命令","执行后返回退出码和输出",()=>startSingleCommand("remote")],
-      ["后台作业","由 Helper 托管，断线后可查询",()=>startSingleCommand("job")],
-    ], "返回创建方式", chooseCreation);
-  }
-  function chooseTemplate() {
-    open("new");
-    creationOptions("选择常用任务",ui.workflowTemplates.map(({key,label,description})=>
-      [label,description,()=>showEditor(null,ui.blank(),null,null,null,key)]),"返回创建方式",chooseCreation);
+    present(null,current ? [button("取消",returnToSteps)] : [],"steps","添加任务");
+    const templates=home.templateButtons(), custom=el("div",null,"actions wf-create-options");
+    custom.append(button("设备命令",()=>startSingleCommand("remote")),
+      button("后台作业",()=>startSingleCommand("job")),
+      button("手动创建",()=>showEditor(null,ui.blank())),
+      button("导入工作流",beginImport));
+    space.append(heading("常用模板",button("从执行记录创建",()=>window.rmgWorkbench.fromRecords()),
+      button("让 Agent 创建",()=>agentHandoff())),templates,heading("自定义任务"),custom);
+    templates.firstElementChild.focus();
   }
   function startSingleCommand(kind) {
     const definition=ui.blank();
@@ -485,6 +465,9 @@
       status.textContent = "";
       const signature = JSON.stringify([libraryQuery, offset, result.total, result.workflows]);
       libraryCount.textContent=result.total+" 个";
+      home.templates.hidden=Boolean(result.total||libraryQuery);
+      home.title.textContent=libraryQuery ? "搜索结果 "+result.total : result.total ? "已保存的任务 "+result.total : "快速创建";
+      updateLibraryHeader();
       if (signature === librarySignature) return;
       librarySignature = signature;
       const focus = host.contains(document.activeElement) ? document.activeElement.dataset.wfUse : null;

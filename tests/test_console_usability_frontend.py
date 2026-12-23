@@ -105,8 +105,8 @@ async function openDevice(card=$('device-list').children[0]){
 }
 async function maintenanceAction(action){
  await document.emit('rmg:navigate','devices');
- await findText(devicePane(),'button','设备维护').click();
- return findText($('device-maintenance-custom'),'button',action).click();
+ await findText(devicePane(),'button','诊断与维护').click();
+ return findText($('device-tools-layer'),'button',action).click();
 }
 function loadDirectAdapter(){
   vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'direct-terminal.js'),'utf8'),context);
@@ -149,11 +149,15 @@ def test_device_maintenance_rejects_stale_cleanup_preview_and_restores_checked_d
  const row=name=>$('device-list').children.find(card=>card.dataset.deviceName===name);
  const result=$('device-action-result');
  const clickPane=text=>findText(devicePane(),'button',text).click();
- async function helper(){await clickPane('设备维护');await $('open-helper-maintenance').click();}
+ async function helper(){
+   await clickPane('诊断与维护');
+   await findText($('device-tools-layer').children.at(-1),'button','清理任务日志').click();
+ }
  await openDevice(row('alpha'));await clickPane('测试连接');await helper();
  $('helper-job-ids').value='alpha-job';
  const pending=$('helper-cleanup').click();await flush();
  await $('close-device-maintenance').click();
+ await findText($('device-tools-layer'),'button','关闭').click();
  await openDevice(row('beta'));await clickPane('测试连接');await helper();
  assert.equal($('helper-job-ids').value,'');
  finishPreview({plan_id:'alpha-plan',jobs:[{job_id:'alpha-job',eligible:true}]});await pending;
@@ -165,9 +169,9 @@ def test_device_maintenance_rejects_stale_cleanup_preview_and_restores_checked_d
  let confirmCleanup;
  confirmValue=new Promise(resolve=>{confirmCleanup=resolve;});
  const applying=betaApply.click();await flush();
- await $('back-device-maintenance').click();confirmCleanup(true);await applying;
+ await $('close-device-maintenance').click();confirmCleanup(true);await applying;
  assert(!calls.some(call=>call.params.apply===true));
- await $('close-device-maintenance').click();
+ await findText($('device-tools-layer').children.at(-1),'button','关闭').click();
  await openDevice(row('alpha'));await clickPane('查看检查详情');
  assert(textTree(result).includes('Alpha login evidence'));
  assert(!textTree(result).includes('Beta login evidence'));
@@ -181,10 +185,11 @@ def test_delete_preview_will_not_rebind_to_a_same_name_replacement_after_refresh
 (async()=>{
  const old={name:'lab',config:{host:'original.test'},target_generation:'old',target_config_fingerprint:'config'};
  configState.targets=[old];load();await flush();await document.emit('rmg:navigate','devices');
- await findText(devicePane(),'button','设备维护').click();
+ await findText(devicePane(),'button','诊断与维护').click();
+ const tools=$('device-tools-layer').children[0];
  configState={...configState,revision:'rev-2',targets:[{...old,config:{host:'replacement.test'},target_generation:'new'}]};
- await findText($('device-maintenance-custom'),'button','删除设备').click();
- assert.equal($('device-maintenance').open,false);
+ await findText(tools,'button','删除设备').click();
+ assert.equal(tools.open,false);
  assert(!calls.some(call=>call.path==='admin/target.delete'));
  assert(!$('change-dialog').open);
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -780,6 +785,41 @@ def test_terminal_navigation_waits_for_inflight_admin_refresh_before_selecting_d
 """)
 
 
+def test_device_shortcut_exposes_refusal_and_recovers_lost_response_without_resubmitting():
+    run_node(r"""
+(async()=>{
+ const target={name:'lab',config:{protocol:'ssh',host:'lab.test'},target_generation:'gen',target_config_fingerprint:'fp'};
+ configState.targets=[target];
+ let opens=0,lookup;
+ customApi=(path,method,params)=>{
+   if(path==='sessions/open'){
+     assert.notEqual($('session-opening').open,true);
+     if(++opens===1)throw Object.assign(Error('refused'),{code:'authentication_failed',details:{open_outcome:'not_started'}});
+     lookup='sessions/open/requests/'+params.request_id;
+     throw Error('response lost');
+   }
+   if(path===lookup){assert.equal(method,'GET');return {id:'recovered'};}
+   if(observes(path,'recovered'))return observation({id:'recovered',target:'lab',state:'open'});
+ };
+ load();await flush();
+ await document.emit('rmg:terminal-target',target);await flush();
+ assert.equal($('session-opening').open,true);
+ assert(findText($('session-open-error'),'button','检查设备登录信息'));
+ assert.equal($('session-open-retry').hidden,true);
+ await $('session-open-close').click();
+ await document.emit('rmg:terminal-target',target);await flush();
+ assert.equal($('session-opening').open,true);
+ assert.equal($('session-open-retry').hidden,false);
+ assert.equal($('session-open-submit').disabled,true);
+ await $('session-open-retry').click();await flush();
+ assert.equal($('session-opening').open,false);
+ assert.equal($('session-title').textContent,'lab');
+ assert.equal(opens,2);
+ assert.equal(calls.filter(call=>call.path===lookup).length,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_device_shortcut_opens_once_reuses_the_bound_session_and_preserves_drafts():
     run_node(r"""
 (async()=>{
@@ -794,6 +834,9 @@ def test_device_shortcut_opens_once_reuses_the_bound_session_and_preserves_draft
   if(path==='sessions/open'){
    const {target}=params;
    record={id:'opened-by-shortcut',state:'open',target,target_generation:target+'-g',target_config_fingerprint:target+'-f'};
+   assert.notEqual($('session-opening').open,true);
+   assert.equal($('session-connect-progress').hidden,false);
+   assert.equal($('session-open-picker').disabled,true);
    assert.equal(params.expected_target_generation,record.target_generation);
    assert.equal(params.expected_target_config_fingerprint,record.target_config_fingerprint);
    assert.equal(params.command,undefined);assert.equal(params.profile,undefined);
@@ -810,6 +853,8 @@ def test_device_shortcut_opens_once_reuses_the_bound_session_and_preserves_draft
  assert.equal(opens().length,0,'Entering the terminal page must not connect');
  await document.emit('rmg:terminal-target',alpha);await flush();
  assert.equal(opens().length,1);assert.equal(opens()[0].params.target,'alpha');
+ assert.equal($('session-connect-progress').hidden,true);
+ assert.equal($('session-open-picker').disabled,false);
  await document.emit('rmg:terminal-target',alpha);await flush();
  assert.equal(opens().length,1,'A verified existing session must be reused');
  const previousFocus=focusCount;
@@ -822,6 +867,7 @@ def test_device_shortcut_opens_once_reuses_the_bound_session_and_preserves_draft
  $('session-command').value='unfinished command';
  await document.emit('rmg:terminal-target',beta);await flush();
  assert.equal(opens().length,1);assert.equal($('session-target').value,'alpha');
+ assert.equal($('session-opening').open,true);
  assert.equal($('session-command').value,'unfinished command');
  await findText($('session-open-error'),'button','放弃草稿并打开 beta').click();
  assert.equal(opens().length,1);assert.equal($('session-command').value,'unfinished command');

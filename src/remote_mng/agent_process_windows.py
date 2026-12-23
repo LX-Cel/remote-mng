@@ -111,9 +111,10 @@ def _launch(argv, cwd, env, job, handles, console):
     startup, info = _Startup(), _ProcessInfo()
     startup.cb = C.sizeof(startup)
     size = _SIZE()
-    _init(None, 2, 0, C.byref(size))
+    count = 1 + bool(console) + bool(handles)
+    _init(None, count, 0, C.byref(size))
     attributes = C.create_string_buffer(size.value)
-    _checked(_init(attributes, 2, 0, C.byref(size)))
+    _checked(_init(attributes, count, 0, C.byref(size)))
     try:
         startup.attributes = C.addressof(attributes)
         flags = 0x80000 | 0x400  # EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
@@ -124,10 +125,14 @@ def _launch(argv, cwd, env, job, handles, console):
         startup.flags = subprocess.STARTF_USESTDHANDLES
         if console:
             _checked(_add(attributes, 0, _PSEUDOCONSOLE, console, C.sizeof(_HANDLE), None, None))
+            if handles:
+                startup.title = "Agent"
         else:
             flags |= subprocess.CREATE_NO_WINDOW
+        inherited = list(dict.fromkeys(handles))
+        if inherited:
             startup.stdin, startup.stdout, startup.stderr = handles
-            stdio = (_HANDLE * 3)(*handles)
+            stdio = (_HANDLE * len(inherited))(*inherited)
             _checked(_add(attributes, 0, _HANDLE_LIST, stdio, C.sizeof(stdio), None, None))
         if any(not key or "=" in key or "\0" in key or "\0" in value for key, value in env.items()):
             raise ValueError("Invalid Agent environment")
@@ -135,17 +140,48 @@ def _launch(argv, cwd, env, job, handles, console):
         environment = C.create_unicode_buffer(block + "\0")
         line = C.create_unicode_buffer(subprocess.list2cmdline(argv))
         with _LAUNCH_LOCK, ExitStack() as stack:
-            if not console:
-                for handle in handles:
-                    os.set_handle_inheritable(handle, True)
-                    stack.callback(os.set_handle_inheritable, handle, False)
+            for handle in inherited:
+                os.set_handle_inheritable(handle, True)
+                stack.callback(os.set_handle_inheritable, handle, False)
             with _external_program():
-                _checked(_create(argv[0], line, None, None, not console, flags, environment,
+                _checked(_create(argv[0], line, None, None, bool(inherited), flags, environment,
                                  str(cwd), C.byref(startup), C.byref(info)))
         _close(info.thread)
         return info.process
     finally:
         _delete(attributes)
+
+
+def _configure_utf8(job, console):
+    # ConPTY transports UTF-8, but byte writes inside it still use the system
+    # OEM code page. Configure only this new console, before the Agent starts.
+    # No shell, user PATH, Agent credentials or visible chcp banner.
+    directory = C.create_unicode_buffer(32768)
+    length = _checked(_api("GetSystemDirectoryW", W.UINT, W.LPWSTR, W.UINT)(directory, len(directory)))
+    if length >= len(directory):
+        raise OSError("Windows system path too long")
+    system = Path(directory.value)
+    with open(os.devnull, "r+b") as null:
+        handle = msvcrt.get_osfhandle(null.fileno())
+        try:
+            process = _launch([str(system / "chcp.com"), "65001"], system, {"SystemRoot": str(system.parent)},
+                              job, [handle] * 3, console)
+        except OSError as exc:
+            # Unicode clients can still use the original console if the
+            # utility is absent or blocked by policy (ERROR_ACCESS_DISABLED_BY_POLICY).
+            if isinstance(exc, (FileNotFoundError, PermissionError)) or exc.winerror == 1260:
+                return
+            raise
+    try:
+        status = W.DWORD()
+        if _wait(process, 5000) != 0:
+            _terminate(job, 1)
+            raise OSError("Windows terminal setup timed out")
+        _checked(_result(process, C.byref(status)))
+        if status.value:
+            raise OSError("Cannot set the Windows terminal to UTF-8")
+    finally:
+        _close(process)
 
 
 class Child:
@@ -171,6 +207,8 @@ class Child:
             if interactive:
                 self._console = _console(cols, rows, *handles)
                 parent.callback(self._release_console)
+                _configure_utf8(self._job, self._console)
+                handles = []
             else:
                 self.outputs["stderr"], error = os.pipe()
                 child.callback(os.close, error)

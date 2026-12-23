@@ -33,6 +33,13 @@ def _check_size(cols: int, rows: int):
 def _environment(env: dict[str, str]):
     # Start from the caller's allowlist. Never reintroduce daemon credentials.
     env = dict(env)
+    # Both directions use UTF-8, including pipes on Windows where Python
+    # otherwise falls back to the system ANSI code page. Change only the child.
+    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    if os.name == "posix":
+        locale = env.get("LC_ALL") or env.get("LC_CTYPE") or env.get("LANG", "")
+        if "utf8" not in locale.lower().replace("-", ""):
+            env["LC_ALL" if env.get("LC_ALL") else "LC_CTYPE"] = "C.UTF-8"
     if getattr(sys, "frozen", False):
         if "LD_LIBRARY_PATH" in env:
             env.pop("LD_LIBRARY_PATH")

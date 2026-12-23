@@ -358,7 +358,7 @@ async function testHistoryAndFocus(page) {
     await page.locator("#open-device-activities").click();
     await page.locator("#activity-more-filters").click();
     await page.locator("#activity-target").selectOption("");
-    await page.locator(".detail-view-dialog[open] .detail-view-back").click();
+    await page.locator('#activity-more-filters[aria-expanded="true"]').click();
     await page.locator('#activity-kinds [data-activity-filter-kind="transfer"]').click();
     await page.locator("#activity-next:enabled").waitFor();
     const record = page.locator('#activity-list [data-activity-id="history-file-000"]');

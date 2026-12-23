@@ -294,9 +294,7 @@ button.wf-step-row {
 .wf-run-inspector pre.wf-run-output { margin-block: 0 9px; border-radius: 0 0 7px 7px; }
 .wf-bind-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
 .wf-bind-layout > * { min-width: 0; }
-.wf-create-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr)); gap: 8px; }
-.wf-create-options button { display: grid; justify-content: start; gap: 3px; padding: 10px 12px; text-align: start; white-space: normal; }
-.wf-create-options small { font-weight: 400; }
+.wf-create-options { flex-wrap: wrap; gap: 8px; }
 @media (max-width: 1020px) {
   .workflow-workbench #workflow-space:has(> .wf-workarea) { grid-template-columns: minmax(170px, 205px) minmax(0, 1fr); }
   .wf-stage, .wf-workhead, .wf-tabs { padding-inline: 14px; }
@@ -310,7 +308,7 @@ button.wf-step-row {
   .wf-directory > .wf-directory-pane { display: none; }
   .wf-workhead { gap: 8px; padding-block: 12px 8px; }
   .wf-workhead :is(h2, h3) { font-size: 18px; }
-  .wf-step-layout, .wf-bind-layout, .wf-create-options { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .wf-step-layout, .wf-bind-layout { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 }
 
 * { box-sizing: border-box; }

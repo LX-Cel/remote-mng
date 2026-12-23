@@ -77,7 +77,16 @@ async function main() {
     await page.locator('#activity-kinds [data-activity-filter-kind="command"]').click();
     await page.locator("#activity-more-filters").click();
     await page.locator("#activity-state").selectOption("finished");
-    await page.locator(".detail-view-dialog[open] .detail-view-back").click();
+    assert.equal(await page.locator("dialog[open]").count(), 1);
+    if (process.env.RMG_BROWSER_EVIDENCE) {
+      await fs.mkdir(process.env.RMG_BROWSER_EVIDENCE, {recursive: true});
+      await page.locator("#activity-context-dialog").screenshot({
+        path: path.join(process.env.RMG_BROWSER_EVIDENCE, "activity-filters.png"), animations: "disabled"
+      });
+    }
+    await page.keyboard.press("Escape");
+    await page.locator('#activity-more-filters[aria-expanded="false"]:focus').waitFor();
+    assert.ok(await page.locator("#activity-context-dialog").isVisible());
     await command.waitFor();
     await command.getByRole("button", {name: "查看输出"}).click();
     await page.locator("#log-output", {hasText: "received activity marker"}).waitFor();
@@ -91,7 +100,8 @@ async function main() {
     await page.locator("#activity-more-filters").click();
     await page.locator("#activity-source").fill("agent-debug");
     await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "共 1 条操作");
-    await page.locator(".detail-view-dialog[open] .detail-view-back").click();
+    await page.locator('#activity-more-filters[aria-expanded="true"]').click();
+    assert.ok(await page.locator("#activity-advanced-filters").isHidden());
     assert.equal(await activity.getAttribute("data-activity-id"), sessions[1]);
     await activity.getByRole("button", {name: "记录编号"}).click();
     const identity = page.getByRole("dialog", {name: "记录编号", exact: true});
@@ -125,7 +135,8 @@ async function main() {
     await page.locator("#activity-state").selectOption("finished");
     await page.locator("#activity-source").fill("earlier-agent");
     await page.waitForFunction(() => document.querySelector("#activity-count").textContent === "共 151 条操作");
-    await page.locator(".detail-view-dialog[open] .detail-view-back").click();
+    assert.equal(await page.locator("dialog[open]").count(), 0);
+    await page.locator('#activity-more-filters[aria-expanded="true"]').click();
     await page.locator("#activity-next").click();
     await page.waitForFunction(() => document.querySelector("#activity-page").textContent === "2 / 7");
     await page.locator("#activity-query").fill("archived-session-000");

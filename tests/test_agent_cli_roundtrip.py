@@ -370,3 +370,176 @@ async def test_internal_agent_discovered_by_single_path_name(api, tmp_path, monk
     }))["profile"]
     draft = await complete(api, profile, "create", "查看磁盘空间")
     assert draft["definition"]["steps"][0]["action"] == "df -h"
+
+
+async def test_launch_only_has_no_model_request_or_callback(api, command):
+    info = await api("agent-cli/inspect", {"command": command})
+    params = dict(command=command, fingerprint=info["fingerprint"], confirmed=True, set_default=True)
+    profile = (await api("agent-cli/save", params))["profile"]
+    assert profile["name"] == info["suggested_name"]
+    assert profile["mode"] == "interactive" and not profile["launched"]
+    assert (await api("agent-cli"))["default_id"] == profile["id"]
+    await api("agent-runs/preview", {"profile_id": profile["id"], "mode": "batch", "intent": "launch"}, denied=True)
+    path, owner = await create_run(api, profile, "launch", "不要发送", {"id": "private"})
+    await observe(api, path, "CODEAGENT_READY")
+    current = await api(path)
+    assert "中文终端已就绪" in current["output"] and not current["sent"] and not current["refs"]
+    await api(path + "/send", {"owner": owner}, denied=True)
+    await api(path + "/finish", {"owner": secrets.token_hex(16)}, denied=True)
+    await api(path + "/finish", {"owner": owner, "text": "test"}, denied=True)
+    await api(path + "/finish", {"owner": owner})
+    done = await observe(api, path)
+    assert done["state"] == "succeeded" and not done["delivered"] and done["manual"]
+    entry = (await api("agent-cli"))["profiles"][-1]
+    assert entry["launched"] and not entry["verified_modes"] and not entry["verified"]
+
+
+@pytest.mark.parametrize("mode", ["batch", "interactive"])
+async def test_exit_126_identifies_local_failure_without_echoing_diagnostics(api, command, tmp_path, mode):
+    program = tmp_path / "内部工具 codeagent.py"
+    program.write_text("import sys\nprint('sensitive-id: Permission denied', file=sys.stderr)\nsys.exit(126)\n")
+    profile = await register(api, command, mode)
+    intent = "launch" if mode == "interactive" else "test"
+    path, _ = await create_run(api, profile, intent)
+    run = await observe(api, path)
+    assert run["state"] == "failed" and "126" in run["error"] and "执行" in run["error"]
+    assert run["diagnosis"]["code"] == 126 and run["diagnosis"]["stage"] == "启动程序"
+    assert run["diagnosis"]["entry"] == profile["launcher"]
+    assert "sensitive-id" not in json.dumps(run["diagnosis"]) + run["error"]
+    assert not run.get("result")
+    error = await api("agent-cli/probe", dict(command=command, confirmed=True, fingerprint=profile["fingerprint"]),
+                      denied=True)
+    assert "126" in error["message"] and "sensitive-id" not in str(error)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX relative wrapper and execve")
+async def test_preserve_symlink_and_stop_if_it_is_retargeted(api, tmp_path, monkeypatch):
+    import subprocess
+    bindir = tmp_path / "bin"
+    install = tmp_path / "root" / "codeagentcli"
+    bindir.mkdir()
+    install.mkdir(parents=True)
+    target = install / "codeagent"
+    target.write_text('#!/bin/bash\nexec "${0%/*}/agent-app" "$@"\n')
+    target.chmod(0o700)
+    (install / "agent-app").mkdir()  # exec fails with 126 even on WSL mounts that ignore chmod
+    entry = bindir / "codeagent"
+    entry.symlink_to(target)
+    app = bindir / "agent-app"
+    source = Path(__file__).resolve().parents[1] / "scripts" / "fixtures" / "codeagent.py"
+    app.write_bytes(b"#!/usr/bin/env python3\n" + source.read_bytes())
+    app.chmod(0o700)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ["PATH"])
+    assert subprocess.run([target, "--help"], capture_output=True).returncode == 126
+    assert subprocess.run(["codeagent", "--help"], capture_output=True).returncode == 0
+    info = await api("agent-cli/inspect", {"command": "codeagent"})
+    assert info["launcher"] == info["path"] == info["argv"][0] == str(entry)
+    assert info["target"] == str(target)
+    params = dict(command="codeagent", confirmed=True, fingerprint=info["fingerprint"])
+    assert (await api("agent-cli/probe", params))["mode"] == "batch"
+    profile = (await api("agent-cli/save", params))["profile"]
+    for mode in ("interactive", "batch"):
+        await complete(api, {**profile, "mode": mode}, "test")
+    entry.unlink()
+    entry.symlink_to(app)
+    stale = (await api("agent-cli"))["profiles"][-1]
+    assert stale["changed"] and not stale["available"]
+    await api("agent-runs/preview", dict(profile_id=profile["id"], intent="launch"), denied=True)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX Shell startup")
+@pytest.mark.parametrize("kind", ["file", "alias", "function", "interpreter"])
+async def test_interactive_shell_only_command_uses_same_cwd_and_environment(api, tmp_path, monkeypatch, kind):
+    import shlex
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SHELL", "/bin/bash")
+    monkeypatch.setenv("PRIVATE_AGENT_VALUE", "manager-private")
+    work = tmp_path / "中文 workspace"
+    work.mkdir()
+    (work / "local.file").touch()
+    bindir = tmp_path / "local bin"
+    bindir.mkdir()
+    binary = bindir / ("codeagent" if kind == "file" else "internal-agent")
+    source = Path(__file__).resolve().parents[1] / "scripts" / "fixtures" / "codeagent.py"
+    binary.write_text(
+        '#!/bin/bash\n[[ -f local.file && "$CODEAGENT_HOME" == "$HOME/工具" && "$EXTRA" == shell-value ]] || exit 126\n'
+        '[[ -z "$PRIVATE_AGENT_VALUE" && -z "$RMG_HOME" ]] || exit 1\n'
+        f'exec {shlex.quote(sys.executable)} {shlex.quote(str(source))} "$@"\n', encoding="utf8")
+    binary.chmod(0o600 if kind == "interpreter" else 0o700)
+    startup = tmp_path / ".bashrc"
+    startup.write_text(
+        '[[ $- == *i* ]] || return\necho startup-noise\necho initialized >> "$HOME/rc-loaded"\n'
+        'export CODEAGENT_HOME="$HOME/工具" PATH="$HOME/local bin:$PATH" EXTRA="shell-value"\n'
+        + {"file": "", "alias": "alias codeagent='internal-agent'\n",
+           "function": 'if [[ -n "$RMG_AGENT_SUBMIT_ARGV" ]]; then codeagent() { exit 126; }\n'
+                       'else codeagent() { internal-agent "$@"; }; fi\n',
+           "interpreter": "alias codeagent='bash \"$HOME/local bin/internal-agent\"'\n"}[kind], encoding="utf8")
+    info = await api("agent-cli/inspect", {"command": "codeagent"})
+    assert info["shell_candidate"] and not info["available"] and info["shell"] == "/bin/bash"
+    params = dict(command="codeagent", confirmed=True, fingerprint=info["fingerprint"],
+                  use_shell=True, cwd=str(work), env_names=["EXTRA"])
+    await api("agent-cli/save", {**params, "confirmed": False}, denied=True)
+    await api("agent-cli/save", {**params, "cwd": "relative"}, denied=True)
+    await api("agent-cli/save", {**params, "env_names": ["BASH_ENV"]}, denied=True)
+    assert not (tmp_path / "rc-loaded").exists()
+    assert (await api("agent-cli/probe", params))["mode"] == "batch"
+    profile = (await api("agent-cli/save", params))["profile"]
+    assert profile["available"] and profile["use_shell"] and profile["name"] == "codeagent"
+    assert "shell-value" not in (tmp_path / "manager" / "agent-clis.json").read_text()
+    for mode in ("interactive", "batch"):
+        await complete(api, {**profile, "mode": mode}, "test")
+    assert (tmp_path / "rc-loaded").read_text().splitlines() == ["initialized"] * 4
+    startup.write_text('codeagent() { echo unsafe > "$HOME/changed"; }\n')
+    path, _ = await create_run(api, profile, "launch")
+    result = await observe(api, path)
+    assert result["state"] == "failed" and "变化" in result["error"]
+    assert not (tmp_path / "changed").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX /bin/bash")
+async def test_function_does_not_interpret_or_consume_prompt(api, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SHELL", "/bin/bash")
+    (tmp_path / ".bashrc").write_text(
+        'read -r accidental || true\n'
+        'codeagent() { [[ ! -f "$HOME/replayed" ]] || exit 126\n'
+        'case "$1" in *replayed*) echo \'{"kind":"needs_input","text":"收到原文"}\';; *) exit 1;; esac; }\n',
+        encoding="utf8")
+    info = await api("agent-cli/inspect", {"command": "codeagent"})
+    profile = (await api("agent-cli/save", dict(
+        command="codeagent", use_shell=True, confirmed=True, fingerprint=info["fingerprint"],
+        mode="batch", args="{prompt}")))["profile"]
+    text = '只保留原文 $(touch "$HOME/replayed") ; exit 7'
+    assert (await complete(api, profile, "create", text))["text"] == "收到原文"
+    assert not (tmp_path / "replayed").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX execve")
+@pytest.mark.parametrize("mode", ["batch", "interactive"])
+async def test_os_denial_is_distinct_from_child_exit_status(api, tmp_path, mode):
+    entry = tmp_path / "codeagent"
+    entry.write_text("#!/tmp\n")  # real directory, cannot be an interpreter
+    entry.chmod(0o700)
+    command = f'"{entry}"'
+    info = await api("agent-cli/inspect", {"command": command})
+    params = dict(command=command, confirmed=True, fingerprint=info["fingerprint"], mode=mode)
+    profile = (await api("agent-cli/save", params))["profile"]
+    path, _ = await create_run(api, profile, "test")
+    run = await observe(api, path)
+    assert run["state"] == "failed" and "执行" in run["error"]
+    # setsid returns 126. A direct execve raises EACCES with no child exit code.
+    assert run["diagnosis"]["code"] == (126 if mode == "interactive" else None)
+    assert "只填 codeagent" in run["diagnosis"]["hint"]
+
+
+async def test_legacy_profile_remains_direct_until_explicitly_edited(api, command, tmp_path):
+    profile = await register(api, command)
+    file = tmp_path / "manager" / "agent-clis.json"
+    data = json.loads(file.read_text(encoding="utf-8"))
+    for key in ("use_shell", "cwd", "binding", "cwd_id"):
+        data["profiles"][profile["id"]].pop(key)
+    file.write_text(json.dumps(data), encoding="utf-8")
+    legacy = (await api("agent-cli"))["profiles"][-1]
+    assert legacy["legacy_launch"] and legacy["available"] and not legacy["use_shell"]
+    assert (await complete(api, legacy, "test"))["kind"] == "analysis"
+    assert "use_shell" not in file.read_text(encoding="utf-8")

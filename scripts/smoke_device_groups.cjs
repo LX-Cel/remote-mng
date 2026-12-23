@@ -1,6 +1,8 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const path = require("node:path");
+const fs = require("node:fs/promises");
 const {chromium} = require(process.env.RMG_PLAYWRIGHT_MODULE || "playwright");
 const observeFailure = require("./browser/failure-evidence.cjs");
 
@@ -74,7 +76,18 @@ async function main() {
     const submit = dialog.locator("#group-submit");
     const openManagement = async () => {
       await page.locator("#open-device-management").click();
+      assert.equal(await page.locator("#open-device-management").getAttribute("aria-expanded"), "true");
+      assert.equal(await page.locator("dialog[open]").count(), 0);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      if (process.env.RMG_BROWSER_EVIDENCE) {
+        await fs.mkdir(process.env.RMG_BROWSER_EVIDENCE, {recursive: true});
+        await page.screenshot({
+          path: path.join(process.env.RMG_BROWSER_EVIDENCE, "device-management-" + page.viewportSize().width + ".png"),
+          animations: "disabled"
+        });
+      }
       await manage.click();
+      assert.equal(await page.locator("dialog[open]").count(), 1);
       await management.waitFor();
     };
 
@@ -99,7 +112,9 @@ async function main() {
     await page.keyboard.press("Escape");
     await dialog.waitFor({state: "hidden"});
     assert.ok(await manage.evaluate(element => document.activeElement === element));
-    await page.locator("#close-device-management").click();
+    await page.keyboard.press("Escape");
+    await page.locator('#open-device-management[aria-expanded="false"]:focus').waitFor();
+    assert.ok(await page.locator("#device-management").isHidden());
     await group("样机 A").locator('[data-device-name="sample-main"]').waitFor();
     assert.match(await group("样机 A").locator(".group-count").innerText(), /2 台/);
     await bmc.waitFor();
@@ -177,7 +192,8 @@ async function main() {
     await submit.tap();
     await management.waitFor();
     await dialog.getByRole("button", {name: "关闭", exact: true}).tap();
-    await page.locator("#close-device-management").tap();
+    await page.locator("#open-device-management").tap();
+    assert.ok(await page.locator("#device-management").isHidden());
     await group("联调样机").waitFor({state: "detached"});
     await group("未分组").locator('[data-device-name="sample-bmc"]').waitFor();
     await group("未分组").locator('[data-device-name="sample-main"]').waitFor();

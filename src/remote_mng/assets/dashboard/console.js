@@ -394,7 +394,7 @@
     if (changed) document.dispatchEvent(new CustomEvent("rmg:before-view-change", {detail: {view: currentView, pane: currentPane}}));
     if (activePage !== "devices") {
       activeDeviceTools?.close();
-      if ($("device-management")?.open) $("device-management").close();
+      setDeviceManagement(false);
     }
     if (currentView === "sessions" && activePage !== "sessions") stopObservation();
     currentView = activePage; currentPane = pane; currentTesting = testContext;
@@ -1700,7 +1700,7 @@
       for (const child of [...advanced.querySelectorAll?.("dialog[open]") || []].reverse()) child.close();
       if (advanced.open) advanced.close();
     };
-    advancedHeading.append(node("h2", "诊断与维护"), actionButton("关闭", closeAdvanced));
+    advancedHeading.append(node("h2", "诊断与维护 · " + item.name), actionButton("关闭", closeAdvanced));
     dashboard.onBackdropClick?.(advanced, closeAdvanced);
     const deviceTools = node("div", null, "actions device-management-actions");
     const health = actionButton("完整诊断", () => {
@@ -1708,13 +1708,27 @@
       more.focus({preventScroll: true});
       return startInspection(item);
     });
-    deviceTools.append(health, actionButton("设备维护", () => openDeviceMaintenance(item)));
+    deviceTools.append(health);
     const environment = window.rmgEnvironment?.devicePanel(item.name);
     const launchTest = actionButton("运行交互测试", () => {
       if (reviewedDevice(item) && deviceCanRunTest(item)) return openTesting({tab: "run", target: item.name});
     });
     launchTest.hidden = !deviceCanRunTest(item);
     if (window.rmgMonitor) deviceTools.append(actionButton("查看监测记录", () => window.rmgMonitor.open(item)));
+    if (connectionHostKeyRoutes(item.config).length) {
+      deviceTools.append(actionButton("手动核对 SSH 指纹", () => {
+        const current = reviewedDevice(item);
+        if (!current) return;
+        openDeviceMaintenance(current, "hostkey");
+        showHostKeyEndpoints(connectionHostKeyRoutes(current.config));
+        $("probe-hostkey").focus({preventScroll: true});
+      }));
+    }
+    deviceTools.append(actionButton("清理任务日志", () => {
+      if (!reviewedDevice(item)) return;
+      openDeviceMaintenance(item, "helper");
+      $("helper-job-ids").focus({preventScroll: true});
+    }));
     const move = deviceGroups && actionButton("移动到分组", () => {
       const current = reviewedDevice(item);
       if (current?.target_generation) deviceGroups.move(current, move);
@@ -1724,7 +1738,7 @@
     const openTools = () => {
       const current = reviewedDevice(item);
       if (!current || activeDeviceTools?.dialog.open) return;
-      advanced.insertBefore(helperPanel(current), environment?.element || null);
+      advanced.insertBefore(helperPanel(current), environment?.element || configActions);
       activeDeviceTools = {name: item.name, binding: loginBinding(current), dialog: advanced, close: closeAdvanced};
       $("device-tools-layer").append(advanced);
       advanced.showModal();
@@ -1744,16 +1758,19 @@
     });
     footer.append(actionButton("编辑连接", () => editDevice(item)), launchTest, more);
     if (move) footer.append(move);
+    const configActions = node("div", null, "actions device-config-actions");
     if (devicePackages) {
       const exportOne = actionButton("导出此设备", () => devicePackages.openExport(item.name, exportOne));
       exportOne.setAttribute("aria-haspopup", "dialog");
-      deviceTools.append(exportOne);
+      configActions.append(exportOne);
     }
+    maintenanceActions(item, advanced, configActions);
     const lastCheck = node("p", "", "small device-last-check");
     lastCheck.hidden = true;
     advanced.append(advancedHeading, deviceTools, lastCheck);
     if (activeDeviceTools?.name !== item.name) advanced.append(helperPanel(item));
     if (environment) advanced.append(environment.element);
+    advanced.append(configActions);
     card.append(header, body, footer, advanced);
     return {test, terminal, openTools, observe(observed) {
       launchTest.hidden = !deviceCanRunTest(item);
@@ -1766,9 +1783,7 @@
       updateHelperPanel(item);
     }};
   }
-  function maintenanceActions(item) {
-    const extra = $("device-maintenance-custom");
-    extra.replaceChildren();
+  function maintenanceActions(item, dialog, extra) {
     extra.append(actionButton("复制配置", () => {
       const current = reviewedDevice(item);
       if (!current) return;
@@ -1777,7 +1792,10 @@
       return editDevice(current, true);
     }), actionButton("删除设备", () => {
       if (!reviewedDevice(item)) return;
-      const validate = maintenanceContext(item, "menu");
+      const tools = activeDeviceTools;
+      const validate = () => tools?.dialog === dialog && tools === activeDeviceTools && dialog.open &&
+        currentView === "devices" && dashboard.hasToken() && deviceContext === item.name &&
+        deviceContextBinding === tools.binding && loginBinding(item) === tools.binding;
       if (!validate()) return;
       return previewChange("target.delete", {name: item.name, expected_revision: admin.revision}, "删除设备 " + item.name, (result) => {
         closeDeviceMaintenance();
@@ -1953,23 +1971,15 @@
     $("hostkey-endpoint").value = route;
     for (const [key, value] of Object.entries(hostKeyRoutes)) $("hostkey-" + key).setAttribute("aria-pressed", String(value === route));
   }
-  function showMaintenanceMode(mode) {
-    maintenanceMode = mode;
-    maintenanceGeneration += 1;
-    $("device-maintenance-actions").hidden = mode !== "menu";
-    $("device-maintenance-custom").hidden = mode !== "menu";
-    $("hostkey-maintenance").hidden = mode !== "hostkey";
-    $("helper-maintenance").hidden = mode !== "helper";
-    $("device-action-result").hidden = mode === "menu";
-    $("back-device-maintenance").hidden = mode === "menu";
-  }
-  function openDeviceMaintenance(subject, mode = "menu") {
+  function openDeviceMaintenance(subject, mode) {
     const item = reviewedDevice(subject);
     if (!item) return;
     selectDeviceContext(item.name);
-    showMaintenanceMode(mode);
-    maintenanceActions(item);
-    $("open-hostkey-maintenance").hidden = !connectionHostKeyRoutes(item.config).length;
+    maintenanceMode = mode;
+    maintenanceGeneration += 1;
+    $("hostkey-maintenance").hidden = mode !== "hostkey";
+    $("helper-maintenance").hidden = mode !== "helper";
+    if (mode !== "result") $("device-action-result").replaceChildren();
     const dialog = $("device-maintenance");
     if (!dialog.open) dialog.showModal();
   }
@@ -2178,6 +2188,7 @@
   document.addEventListener("rmg:console-lock", () => {
     closeTerminalPicker();
     resetTerminalDraft();
+    message("session-connect-progress");
     message("session-open-error");
   });
   function canReuseTerminal(target) {
@@ -2249,15 +2260,33 @@
     terminalTarget = current;
     $("session-target").value = current.name;
     message("session-open-error");
-    showTerminalPicker({focus: "session-open-submit"});
     if (!helperIdentity(current) || sessionHasUnfinishedWork()) {
+      showTerminalPicker({focus: "session-open-submit"});
       message("session-open-error", helperIdentity(current) ?
         "正在使用的终端仍可继续。准备好后，点击“打开终端”连接 " + current.name + "。" :
         "设备身份还有待核对。刷新设备列表后再打开终端。");
       if (submit.disabled) $("session-target-search").focus({preventScroll: true});
       return;
     }
-    await openSession(false, {preserveWork: true});
+    // The device action already identified the destination. Keep the picker for
+    // drafts, conflicts and recovery, without flashing it over a normal launch.
+    const opening = terminalOpeningRevision;
+    const screen = sessionScreenRevision;
+    $("session-target-search").value = "";
+    message("session-connect-progress", "正在连接 " + current.name + "…");
+    try {
+      await openSession(false, {preserveWork: true});
+    } finally {
+      message("session-connect-progress");
+    }
+    if (!dashboard.hasToken() || currentView !== "sessions" || navigation !== navigationGeneration ||
+        opening !== terminalOpeningRevision || screen !== sessionScreenRevision || previousSession !== activeSession ||
+        $("session-open-error").hidden) return;
+    if (!sessionHasUnfinishedWork() && (document.activeElement === opener || document.activeElement === document.body)) {
+      showTerminalPicker();
+    } else {
+      dashboard.notice(pendingOpen ? "连接结果待核对，请点击“查询连接结果”。" : "连接失败，请在“新建终端”中查看原因。", "bad");
+    }
   }
   function loginBinding(item) { return JSON.stringify(helperIdentity(item) || item.config); }
   function loginFailure(item, failure) {
@@ -2348,10 +2377,7 @@
     }
   }
   $("device-search")?.addEventListener("input", () => { if (admin) renderDevices(); });
-  const deviceManagement = $("device-management");
-  $("open-device-management")?.addEventListener("click", () => deviceManagement.showModal());
-  $("close-device-management")?.addEventListener("click", () => deviceManagement.close());
-  if (deviceManagement) dashboard.onBackdropClick?.(deviceManagement, () => deviceManagement.close());
+  const setDeviceManagement = window.rmgDetailViews.disclosure($("open-device-management"), $("device-management"));
   $("device-clear-filters").addEventListener("click", () => {
     $("device-search").value = "";
     deviceProtocol = "all";
@@ -3028,22 +3054,6 @@
 
   $("close-device-maintenance").addEventListener("click", closeDeviceMaintenance);
   $("device-maintenance").addEventListener("close", () => { if (!$("device-maintenance").open) resetDeviceMaintenance(); });
-  $("back-device-maintenance").addEventListener("click", () => {
-    clearHostKeyReview();
-    showMaintenanceMode("menu");
-    $("open-hostkey-maintenance").focus({preventScroll: true});
-  });
-  $("open-hostkey-maintenance").addEventListener("click", () => {
-    showMaintenanceMode("hostkey");
-    const device = deviceByName(deviceContext);
-    showHostKeyEndpoints(device ? connectionHostKeyRoutes(device.config) : []);
-    $("probe-hostkey").focus({preventScroll: true});
-  });
-  $("open-helper-maintenance").addEventListener("click", () => {
-    showMaintenanceMode("helper");
-    $("device-action-result").replaceChildren();
-    $("helper-job-ids").focus({preventScroll: true});
-  });
   for (const [key, route] of Object.entries(hostKeyRoutes)) {
     $("hostkey-" + key).addEventListener("click", () => setHostKeyEndpoint(route));
   }
@@ -4447,7 +4457,8 @@
     const onboarding = Boolean(admin && !admin.targets.length && !pendingOpen);
     $("session-open-picker").hidden = onboarding;
     $("session-onboarding").hidden = !onboarding || Boolean(activeSession);
-    $("session-open-picker").textContent = pendingOpen ? "查询连接结果" : "新建终端";
+    $("session-open-picker").disabled = busy;
+    $("session-open-picker").textContent = busy ? "正在连接…" : pendingOpen ? "查询连接结果" : "新建终端";
     $("session-open-selected-target").textContent = terminalTarget?.name || "";
     $("session-open-settings").textContent = $("session-command").value || $("session-profile").value ? "启动设置 · 已配置" : "启动设置";
     for (const id of ["session-open-retry", "session-open-forget"]) {
@@ -4702,7 +4713,7 @@
     if (document.hidden) stopObservation();
     else if (activeSession && currentView === "sessions") { pollSession(true); directTerminal?.scheduleFit(); }
   });
-  function clearFormSecrets() { $("device-password").value = ""; $("credential-value").value = ""; pendingChange = null; helperStates.clear(); helperPanels.clear(); loginResults.clear(); deviceRows.clear(); deviceRowKeys.clear(); selectedDevice = null; deviceDetailActivated = false; closeDeviceMaintenance(); activeDeviceTools?.close(); if ($("device-management")?.open) $("device-management").close(); inspections?.clear(); renderedDevices = ""; }
+  function clearFormSecrets() { $("device-password").value = ""; $("credential-value").value = ""; pendingChange = null; helperStates.clear(); helperPanels.clear(); loginResults.clear(); deviceRows.clear(); deviceRowKeys.clear(); selectedDevice = null; deviceDetailActivated = false; closeDeviceMaintenance(); activeDeviceTools?.close(); setDeviceManagement(false); inspections?.clear(); renderedDevices = ""; }
   window.addEventListener("pagehide", clearFormSecrets);
   window.addEventListener("pagehide", () => { deviceDetails.clear(); pendingDetails.clear(); });
   setInterval(async () => {
