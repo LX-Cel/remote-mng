@@ -288,6 +288,33 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     outerView.detached = Math.abs(host.scrollLeft - outerView.x) > 1 || Math.abs(host.scrollTop - outerView.y) > 1;
     renderFollow();
   });
+  // xterm's DOM renderer skips the second cell of a wide glyph. With wrap
+  // pending it clamps the cursor to that cell and gives the IME zero width.
+  // Map only display coordinates. The next byte must still wrap normally.
+  function installWideCursor(instance) {
+    const core = instance._core;
+    const factory = core?._renderService?._renderer?.value?._rowFactory;
+    if (!factory?.createRow) return;
+    const createRow = factory.createRow;
+    factory.createRow = function (line, row, cursorRow, style, inactive, col, ...rest) {
+      if (cursorRow && col > 0 && line.getWidth(col) === 0 && line.getWidth(col - 1) === 2) col--;
+      return createRow.call(this, line, row, cursorRow, style, inactive, col, ...rest);
+    };
+    const sync = core._syncTextArea;
+    if (!sync) return;
+    core._syncTextArea = function () {
+      sync.call(this);
+      const buffer = this.buffer;
+      if (!buffer.isCursorInViewport || this._compositionHelper?.isComposing || this.textarea?.style.width !== "0px") return;
+      const col = Math.min(buffer.x, instance.cols - 1);
+      const line = buffer.lines.get(buffer.ybase + buffer.y);
+      if (col > 0 && line?.getWidth(col) === 0 && line.getWidth(col - 1) === 2) {
+        const width = this._renderService.dimensions.css.cell.width;
+        this.textarea.style.left = (col - 1) * width + "px";
+        this.textarea.style.width = 2 * width + "px";
+      }
+    };
+  }
   function syncRenderer(instance) {
     // The bundled xterm only moves the IME textarea on cursor events, and
     // only syncs the scroll track on row/column changes, not a font change.
@@ -420,6 +447,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       linkHandler: {activate() {}, allowNonHttpProtocols: false}, theme: rmgTerminalTheme});
     fit = new window.FitAddon.FitAddon(); terminal.loadAddon(fit);
     terminal.open(field("session-terminal-grid"));
+    installWideCursor(terminal);
     terminal.textarea.setAttribute("aria-label", "交互终端，Shift+Esc 移出焦点");
     const instance = terminal, textarea = instance.textarea;
     textarea.addEventListener("focus", () => { if (tabbing) arm(); });

@@ -445,10 +445,19 @@ async def test_real_shell_timeout_retries_execute_business_once(real_shell, tmp_
     import shlex
 
     counter = tmp_path / "counter"
-    command = f"printf x >> {shlex.quote(str(counter))}; sleep .15; printf done"
-    first = await manager.session_exec(**params(real_shell, command=command, timeout=0.025))
-    assert first["state"] == "unknown"
+    release = tmp_path / "release"
+    # A busy runner can pause the observer longer than any fixed shell sleep.
+    # Hold the completion frame until the first observation has timed out.
+    command = (f"printf x >> {shlex.quote(str(counter))}; "
+               f"while [ ! -f {shlex.quote(str(release))} ]; do sleep 0.01; done; printf done")
+    try:
+        first = await manager.session_exec(**params(real_shell, command=command, timeout=0.025))
+        assert first["state"] == "unknown"
+        assert first["written"] and first["reason"] == "observation_timeout"
+    finally:
+        release.touch()
     second = await manager.session_exec(**params(real_shell, command=command, timeout=2))
+    assert second["id"] == first["id"]
     assert second["state"] == "succeeded" and second["observation"]["data"] == "done"
     assert counter.read_text() == "x"
 

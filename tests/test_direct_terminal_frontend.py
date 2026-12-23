@@ -94,6 +94,36 @@ def run_node(scenario):
     run_scenario(NODE, HARNESS.replace("SCRIPT_PATH", json.dumps(str(SCRIPT))) + scenario)
 
 
+def test_wide_character_at_right_margin_keeps_ime_and_cursor_without_consuming_wrap():
+    run_node(r"""
+(async()=>{
+const line={getWidth:col=>col===32 ? 2 : col===33 ? 0 : 1};
+const buffer={isCursorInViewport:true,x:34,y:0,ybase:0,lines:{get:()=>line}};
+const factory={createRow:(line,row,active,style,inactive,col)=>col};
+const style={};
+Terminal.prototype.open=function(){
+  this.cols=34;
+  this._core={buffer,textarea:{style},_compositionHelper:{isComposing:false},
+    _renderService:{_renderer:{value:{_rowFactory:factory}},dimensions:{css:{cell:{width:8.5}}}},
+    _syncTextArea(){if(!this._compositionHelper.isComposing)style.width='0px';}};
+};
+open();
+const core=screens.at(-1)._core;
+assert.equal(factory.createRow(line,0,true,'block','outline',33),32);
+assert.equal(factory.createRow(line,1,false,'block','outline',33),33);
+assert.equal(factory.createRow(line,0,true,'block','outline',11),11);
+core._syncTextArea();
+assert.deepEqual(style,{left:'272px',width:'17px'});
+assert.equal(buffer.x,34);
+core._compositionHelper.isComposing=true;
+Object.assign(style,{left:'8px',width:'0px'});
+core._syncTextArea();
+assert.deepEqual(style,{left:'8px',width:'0px'});
+assert.equal(calls.length,0);
+})()
+""")
+
+
 def test_only_current_writer_sends_ordered_frames_and_interrupting_a_batch_allows_new_input():
     run_node(r"""
 (async()=>{

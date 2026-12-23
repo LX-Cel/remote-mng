@@ -202,6 +202,13 @@ async function main() {
       assert.equal(await screen.locator(":scope > div").count(), settled.rows);
       assert.equal((await screen.textContent()).split(echo).length, 2, "Live CJK echo must survive reflow exactly once");
       await assertCursorVisible();
+      const caret = await viewport.evaluate(host => {
+        const cursor = host.querySelector(".xterm-cursor").getBoundingClientRect();
+        const ime = host.querySelector(".xterm-helper-textarea").getBoundingClientRect();
+        return {width:ime.width, dx:Math.abs(cursor.left-ime.left), dy:Math.abs(cursor.top-ime.top)};
+      });
+      assert.ok(caret.width > 0 && caret.dx < 2 && caret.dy < 2,
+        "IME must follow the cursor, including a wide character at the right margin: " + JSON.stringify({width,caret}));
       assert.ok(await keyboard.evaluate(input => document.activeElement === input));
     }
     const actualSize = await rmg("session", "get", id);
