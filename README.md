@@ -1,6 +1,8 @@
 # remote-mng
 
-**让 Agent 在你看得见、能接手的终端里工作。跨机编译、传包、加载后，核对设备实际运行的版本，再决定能否开始测试。**
+**在 Claude Code 等开发 Agent 里完成 CTP 上板验证。** remote-mng 负责跨机编译、传包、加载、回读设备版本和 TI 取证。开发者可以随时从控制台观察、独立操作和接管终端。
+
+当前开发分支支持[项目上板验证](docs/board-verification.md)。团队共享验证方案，每人在本机绑定一次设备，日常交给 Agent 执行 `rmg --json verify run --request-id RID` 即可。下方已发行的 v0.37.0 尚未包含这些新命令。
 
 ## 下载与安装
 

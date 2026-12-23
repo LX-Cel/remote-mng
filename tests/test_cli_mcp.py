@@ -133,6 +133,9 @@ def test_target_group_incomplete_or_incompatible_arguments_never_call_manager(ar
     (["target", "inspect-start", "board", "--request-id", "check-1", "--directory", "/tmp"],
      "target.inspect.start", {"target": "board", "directory": "/tmp", "request_id": "check-1"}),
     (["target", "inspect-get", "run-1"], "target.inspect.get", {"id": "run-1"}),
+    (["task", "cleanup", "deploy"], "task.cleanup", {"id": "deploy", "apply": False, "expected_plan": None}),
+    (["task", "cleanup", "deploy", "--apply", "--expected-plan", "approved"],
+     "task.cleanup", {"id": "deploy", "apply": True, "expected_plan": "approved"}),
     (["target", "environment-set", "board", "--profile", "hi1712-openubmc", "--expected-generation", "g",
       "--expected-fingerprint", "f"], "target.environment.set", {"target": "board", "profile": "hi1712-openubmc",
       "expected_target_generation": "g", "expected_target_config_fingerprint": "f"}),
@@ -152,6 +155,12 @@ def test_environment_cli_forwards_only_requested_action(argv, method, params, fa
 
 
 @pytest.mark.parametrize("arguments,method,params", [
+    (["write", "s", "status", "--token", "t", "--request-id", "once"], "session.write",
+     {"id": "s", "data": "status", "control_token": "t", "request_id": "once", "sensitive": False, "newline": False}),
+    (["interrupt", "s", "--token", "t", "--request-id", "stop"], "session.interrupt",
+     {"id": "s", "control_token": "t", "request_id": "stop"}),
+    (["interrupt-get", "s", "stop"], "session.interrupt.get", {"id": "s", "request_id": "stop"}),
+    (["input-get", "s", "keys"], "session.input.get", {"id": "s", "request_id": "keys"}),
     (["observe", "terminal-1"], "session.observe", {"id": "terminal-1", "offset": 0, "after_event": 0,
       "wait": 0, "limit": 65536}),
     (["observe", "terminal-1", "--offset", "15", "--after-event", "3", "--wait", "5", "--limit", "4096"],

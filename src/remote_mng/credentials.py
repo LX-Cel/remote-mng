@@ -84,6 +84,7 @@ class CredentialVault:
     def __init__(self, home):
         self.scope = hashlib.sha256(str(home).encode()).hexdigest()[:20]
         self.entries: dict[str, str] = {}
+        self._memory_generation = uuid.uuid4().hex
         self.file = storage.VaultFile(home)
         self.path = self.file.path
         self._lock = threading.RLock()
@@ -318,6 +319,7 @@ class CredentialVault:
             self.validate_value(value)
             self.entries[name] = reference
             _VALUES[reference] = value
+            self._memory_generation = uuid.uuid4().hex
             return {"name": name, "reference": reference, "storage": "memory", "available": True, "expires": "manager_restart"}
 
     def remember(self, reference, name=None):
@@ -326,6 +328,20 @@ class CredentialVault:
         if name is None and reference in self._saved:
             name = self._saved[reference]["name"]
         return self.prepare_batch([{"name": name, "reference": reference}])
+
+    def review_revision(self, config_revision):
+        # A temporary reference can be reused after rotation or manager restart.
+        # Bind deletion to those changes without deriving a digest from a secret.
+        with self._lock:
+            return hashlib.sha256(f"{config_revision}:{self._memory_generation}".encode()).hexdigest()
+
+    def delete_reviewed(self, reference, *, config_revision, expected_revision, confirmed):
+        with self._lock:
+            if not valid_reference(reference) or confirmed is not True:
+                raise RemoteError("confirmation_required", "Confirm the exact reference from credential list")
+            if expected_revision != self.review_revision(config_revision):
+                raise RemoteError("config_conflict", "Review credential usage again before deleting")
+            return self.delete(reference)
 
     def delete(self, name):
         with self._lock:

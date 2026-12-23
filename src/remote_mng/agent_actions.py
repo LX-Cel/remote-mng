@@ -32,6 +32,8 @@ def compact(result):
                 receipt[k] = details[k]
         if result["state"] not in TERMINAL or result["state"] == "unknown":
             receipt["next"] = "status --transfer"
+        if result.get("direction") == "relay" and (result["state"] == "waiting" or result.get("retryable")):
+            receipt["next"] = "file status"
         return receipt
     obs = result.get("observation") or {}
     if result.get("sensitive"):

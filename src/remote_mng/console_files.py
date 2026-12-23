@@ -115,9 +115,9 @@ class ConsoleFiles:
         return {"max_file_bytes": MAX_FILE_BYTES, "cache_max_bytes": CACHE_MAX_BYTES,
                 "retention_seconds": RETENTION_SECONDS}
 
-    def audit(self, action, **fields):
+    def audit(self, action, *, source="developer_console", **fields):
         self.store.put({"id": "console-" + uuid.uuid4().hex, "kind": "console_audit", "action": action,
-                        "source": "developer_console", "state": fields.pop("state", "succeeded"),
+                        "source": source, "state": fields.pop("state", "succeeded"),
                         "observed_at": time.time(), **fields})
 
     @staticmethod
@@ -413,18 +413,22 @@ class ConsoleFiles:
                                   {"cache_cleanup": result}) from None
         return result
 
-    def cleanup(self, *, expired_only=False):
-        self.directory()
-        removed, total, kept = 0, 0, 0
+    def cleanup_candidates(self, *, expired_only=False):
+        candidates, kept = [], 0
         for cache in self.store.list(_CACHE_KIND):
             if cache.get("removed"):
                 continue
             if self.active_cache(cache) or (expired_only and time.time() - cache.get("created_at", time.time()) < RETENTION_SECONDS):
                 kept += 1
                 continue
-            total += self.remove_cache(cache["cache_id"])
-            removed += 1
-        return {"removed_files": removed, "freed_bytes": total, "kept_active_or_recent": kept}
+            candidates.append(cache["cache_id"])
+        return sorted(candidates), kept
+
+    def cleanup(self, *, expired_only=False):
+        self.directory()
+        candidates, kept = self.cleanup_candidates(expired_only=expired_only)
+        total = sum(self.remove_cache(cache_id) for cache_id in candidates)
+        return {"removed_files": len(candidates), "freed_bytes": total, "kept_active_or_recent": kept}
 
     def remove_cache(self, cache_id):
         cache = self.cached(cache_id)
@@ -547,11 +551,11 @@ class ConsoleFiles:
             raise RemoteError("invalid_params", "下载无需上传缓存或覆盖本机路径")
         return normalized
 
-    async def start(self, params):
+    async def start(self, params, *, native=False):
         params = self.normalize(params)
         fingerprint = hashlib.sha256(json.dumps(params, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         if params["direction"] == "relay":
-            return await self.relay.start(params, fingerprint, MAX_FILE_BYTES)
+            return await self.relay.start(params, fingerprint, MAX_FILE_BYTES, native=native)
         async with self.lock:
             previous = self.request_record(params["request_id"])
             if previous:
@@ -639,17 +643,28 @@ class ConsoleFiles:
         finally:
             self.reserved.pop(cache_id, None)
 
-    async def content(self, request, operation_id):
+    @contextlib.contextmanager
+    def download(self, operation_id):
         record = self.operation(operation_id)
         owner = self.owner(operation_id)
         if not owner or owner.get("direction") != "download" or record.get("state") != "succeeded":
-            raise RemoteError("download_unavailable", "只能保存本页面已完成的下载，请先核对传输状态")
+            raise RemoteError("download_unavailable", "只能另存已完成且有下载缓存的传输，请先核对传输状态")
         cache_id = owner["cache_id"]
         if not self.cache_available(cache_id):
             raise RemoteError("file_cache_expired", "本机下载缓存已清理，请重新发起下载")
         path = self.path(cache_id)
         self.serving[cache_id] = self.serving.get(cache_id, 0) + 1
         try:
+            yield path, owner, record
+        finally:
+            remaining_readers = self.serving[cache_id] - 1
+            if remaining_readers:
+                self.serving[cache_id] = remaining_readers
+            else:
+                self.serving.pop(cache_id, None)
+
+    async def content(self, request, operation_id):
+        with self.download(operation_id) as (path, owner, _):
             flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
             with os.fdopen(os.open(path, flags), "rb") as stream:
                 info = os.fstat(stream.fileno())
@@ -669,12 +684,6 @@ class ConsoleFiles:
                 await response.write_eof()
             self.audit("files.download.save", resource_id=operation_id, target=owner["target"])
             return response
-        finally:
-            remaining_readers = self.serving[cache_id] - 1
-            if remaining_readers:
-                self.serving[cache_id] = remaining_readers
-            else:
-                self.serving.pop(cache_id, None)
 
 
 def ensure_console_files(manager):

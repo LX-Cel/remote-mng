@@ -21,6 +21,19 @@ def public_record(value):
     return value
 
 
+def public_update(value):
+    """The local monitor URL is a bearer capability, including in worker history."""
+    def scrub(item):
+        if isinstance(item, dict):
+            return {key: scrub(v) for key, v in item.items() if key not in {"monitor_url", "console_url"}}
+        if isinstance(item, list):
+            return [scrub(v) for v in item]
+        if isinstance(item, str) and "#token=" in item:
+            return "[redacted]"
+        return item
+    return scrub(public_record(value))
+
+
 def target_secrets(target):
     values = []
     from .credentials import resolve

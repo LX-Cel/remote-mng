@@ -107,8 +107,11 @@ class Manager:
                                      "control_token": control_token}
         return self.steps[request_id]
 
-    async def session_interrupt(self, id, control_token):
-        self.calls.append(("session.interrupt", {}))
+    async def session_write(self, id, data, control_token, request_id=None, **params):
+        return await self.session_step(id, data, control_token, request_id, pattern=None, **params)
+
+    async def session_interrupt(self, id, control_token, request_id=None):
+        self.calls.append(("session.interrupt", {"request_id": request_id}))
         return {"id": id, "outcome": "interrupt_sent"}
 
     async def session_close(self, id, control_token):
@@ -366,7 +369,7 @@ async def test_input_retries_are_idempotent_and_unobserved_result_is_unknown(con
     assert (await second.json())["result"]["input"] == "[REDACTED]"
     sends = [params for method, params in manager.calls if method == "session.step"]
     assert len(sends) == 1
-    assert sends[0]["pattern"] == "(?!)" and sends[0]["timeout"] == 0
+    assert sends[0]["pattern"] is None and sends[0]["request_id"] == "request-1"
     assert "deploy" not in str(manager.store.records)
 
 
@@ -376,7 +379,7 @@ async def test_interrupt_retries_do_not_send_second_control_character(console):
     for _ in range(2):
         response = await post(console, "sessions/session-1/interrupt", {"request_id": "interrupt-1"})
         assert response.status == 200
-    assert sum(method == "session.interrupt" for method, _ in manager.calls) == 1
+    assert [params for method, params in manager.calls if method == "session.interrupt"] == [{"request_id": "interrupt-1"}]
 
 
 async def test_abandon_does_not_resume_agent_but_explicit_handback_does(console):
@@ -840,6 +843,25 @@ async def test_real_http_saved_password_setup_quick_update_lock_and_single_unloc
     assert {"vault.setup", "vault.lock", "vault.unlock", "target.password.save"} <= {item["action"] for item in audit}
     evidence = "\n".join(observed) + json.dumps([locked_state, unlocked_state, exported, audit]) + manager.config.path.read_text(encoding="utf-8")
     assert all(secret not in evidence for secret in secrets)
+
+
+async def test_real_http_delete_only_one_reviewed_credential_version(real_console):
+    client, manager, _ = real_console
+    console = (client, manager)
+    response = await post(console, "admin/vault.setup", {"passphrase": "SYNTHETIC_TEST_PASSPHRASE"})
+    assert response.status == 200
+    vault = manager.console.administration.vault
+    old, new = [vault.set("lab", value, "persistent")["reference"] for value in ("old", "new")]
+    snapshot = await state(real_console)
+    reviewed = {"name": old, "expected_revision": snapshot["credential_revision"], "confirmed": True}
+    for invalid in ({"name": old}, {**reviewed, "name": "lab"}, {**reviewed, "confirmed": False},
+                    {**reviewed, "expected_revision": "stale"}):
+        response = await post(console, "admin/credential.delete", invalid)
+        assert (await response.json())["error"]["code"] in {"confirmation_required", "config_conflict"}
+        assert {item["reference"] for item in vault.list()} == {old, new}
+    response = await post(console, "admin/credential.delete", reviewed)
+    assert (await response.json())["result"]["removed"]
+    assert [item["reference"] for item in vault.list()] == [new]
 
 
 async def test_real_configuration_transactions_refs_conflicts_and_export(real_console):

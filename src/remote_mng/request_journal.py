@@ -8,10 +8,11 @@ from contextlib import closing, contextmanager
 
 from .errors import RemoteError
 from .session_identity import session_source
-from .start_requests import start_resource_id
+from .start_requests import start_resource_id, validate_relay_bindings
 
 
-STARTS = {"exec.start": "exec", "transfer.start": "transfer", "session.open": "session", "job.start": "job"}
+STARTS = {"exec.start": "exec", "transfer.start": "transfer", "file.relay": "transfer",
+          "session.open": "session", "job.start": "job"}
 
 
 @contextmanager
@@ -30,6 +31,8 @@ def _journal(runtime):
 
 
 def reserve(runtime, method, params, actor):
+    if method == "file.relay":
+        validate_relay_bindings(params)
     request_id = params.get("request_id")
     if request_id is None:
         request_id = uuid.uuid4().hex

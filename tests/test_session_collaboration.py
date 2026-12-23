@@ -32,6 +32,9 @@ async def test_browser_direct_ssh_and_agent_share_one_pty(real_console):
     assert (initial["session"]["cols"], initial["session"]["rows"], initial["session"]["protocol"]) == (98, 31, "ssh")
     sent = (await (await post(console, path + "/input", body)).json())["result"]
     assert sent["written"] and sent["outcome"] == "input_sent"
+    receipt = await manager.dispatch("session.input.get", {"id": sid, "request_id": "shared-1"})
+    assert receipt == sent
+    assert "shared-input" not in json.dumps(receipt) and "control_token" not in receipt
     assert (await (await post(console, path + "/input", body)).json())["result"] == sent
     assert (await (await post(console, path + "/input", {**body, "data": "different"})).json())["error"]["code"] == "request_conflict"
     await wait_for_output(manager, sid, "shared-input")

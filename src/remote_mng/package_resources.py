@@ -33,6 +33,6 @@ RUNTIME_RESOURCES = (
     *(f"claude_skill/remote-mng/scripts/skill-{name}.sh" for name in ("update", "files", "release")),
     *(f"claude_skill/remote-mng/references/{name}.md" for name in (
         "execution", "interactive", "jobs", "monitoring", "recovery", "shell",
-        "targets", "tasks", "testing", "updates", "workflows", "skill-updates",
+        "targets", "tasks", "testing", "updates", "workflows", "skill-updates", "boards", "agents",
     )),
 )

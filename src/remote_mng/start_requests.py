@@ -7,6 +7,15 @@ from .errors import RemoteError
 from .session_identity import request_actor
 
 
+def validate_relay_bindings(params):
+    """Either bind both reviewed peers or let the manager snapshot both at submission."""
+    values = [params.get(f"expected_{peer}_{field}")
+              for peer in ("source", "target") for field in ("generation", "config_fingerprint")]
+    if any(value is not None for value in values) and not all(isinstance(v, str) and v for v in values):
+        raise RemoteError("invalid_params", "请同时提供源设备和接收设备的代次及配置指纹。",
+                          {"business_input": "not_sent"})
+
+
 def start_resource_id(request_id):
     if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", request_id):
         raise RemoteError("invalid_request_id", "Use 1 to 128 ASCII characters for a start request ID")

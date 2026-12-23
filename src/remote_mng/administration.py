@@ -63,6 +63,16 @@ def _diff(before, after, prefix=""):
     return result
 
 
+def cached_observations(manager, name, generation, fingerprint):
+    from .console_http import public_target_report
+    from .redact import public_record
+    binding = manager.target_check_binding(name, generation, fingerprint)
+    checks = manager.store.latest_target_checks([(name, generation, fingerprint)])
+    report = checks.get((name, "target_inspection"))
+    return {**binding, "inspection": public_target_report(report) if report else None,
+            "storage": public_record(checks.get((name, "storage_health")))}
+
+
 class Administration:
     def __init__(self, manager):
         self.manager = manager
@@ -406,8 +416,11 @@ class Administration:
         return result
 
     def get_target(self, name):
-        value = self.config.snapshot(_name(name))
+        with self.config.lock:
+            value = self.config.snapshot(_name(name))
+            value.update(self.manager.target_check_binding(name))
         value["authentication"] = authentication(value["config"])
+        value.update(cached_observations(self.manager, name, value["target_generation"], value["target_config_fingerprint"]))
         return value
 
     def backups(self):
@@ -415,6 +428,34 @@ class Administration:
         return [{"name": item.name, "created_at": item.stat().st_mtime, "bytes": item.stat().st_size}
                 for item in sorted(directory.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:200]
                 if item.is_file() and not item.is_symlink()]
+
+    def _credentials(self, targets):
+        credentials = {entry["reference"]: {**entry, "used_by": []} for entry in self.vault.list()}
+        for target in targets:
+            for reference in target["authentication"]["references"]:
+                if reference.get("storage") not in {"memory", "persistent"}:
+                    continue
+                ref = reference["reference"]
+                item = credentials.setdefault(ref, {**reference, "name": ref, "used_by": []})
+                usage = {"target": target["name"], "field": reference["field"]}
+                if usage not in item["used_by"]:
+                    item["used_by"].append(usage)
+        for item in credentials.values():
+            item["retained"] = item.get("storage") == "persistent" and not item["used_by"]
+            if item["used_by"]:
+                item["display_name"] = "、".join(dict.fromkeys(use["target"] for use in item["used_by"]))
+        return {"credentials": list(credentials.values()), "vault": self.vault.status()}
+
+    def _settings(self, value):
+        settings = self._apply_settings(value.get("settings", {}))
+        effective = {"local_log_max_bytes": settings["local_log_max_bytes"], "log_limit_source": "settings"}
+        if "RMG_MAX_LOG_BYTES" in os.environ:
+            try:
+                effective.update(local_log_max_bytes=max(4, int(os.environ["RMG_MAX_LOG_BYTES"])),
+                                 log_limit_source="RMG_MAX_LOG_BYTES")
+            except ValueError:
+                effective.update(local_log_max_bytes=None, log_limit_source="invalid_RMG_MAX_LOG_BYTES")
+        return {"revision": self.config._revision(value), "settings": settings, "settings_effective": effective}
 
     async def state(self):
         from .diagnostics import local_doctor
@@ -433,36 +474,14 @@ class Administration:
                                 **({"import_requirements": requirements} if requirements else {})})
             device_groups = self.device_groups.snapshot({
                 target["name"]: target["target_generation"] for target in targets if "target_generation" in target})
-        credentials = {entry["reference"]: {**entry, "used_by": []} for entry in self.vault.list()}
-        for target in targets:
-            for reference in target["authentication"]["references"]:
-                if reference.get("storage") not in {"memory", "persistent"}:
-                    continue
-                ref = reference["reference"]
-                item = credentials.setdefault(ref, {**reference, "name": ref, "used_by": []})
-                usage = {"target": target["name"], "field": reference["field"]}
-                if usage not in item["used_by"]:
-                    item["used_by"].append(usage)
-        for item in credentials.values():
-            item["retained"] = item.get("storage") == "persistent" and not item["used_by"]
-            if item["used_by"]:
-                item["display_name"] = "、".join(dict.fromkeys(use["target"] for use in item["used_by"]))
-        settings = self._apply_settings(value.get("settings", {}))
-        effective = {"local_log_max_bytes": settings["local_log_max_bytes"], "log_limit_source": "settings"}
-        if "RMG_MAX_LOG_BYTES" in os.environ:
-            try:
-                effective.update(local_log_max_bytes=max(4, int(os.environ["RMG_MAX_LOG_BYTES"])),
-                                 log_limit_source="RMG_MAX_LOG_BYTES")
-            except ValueError:
-                effective.update(local_log_max_bytes=None, log_limit_source="invalid_RMG_MAX_LOG_BYTES")
-        return {"revision": self.config._revision(value),
+        settings = self._settings(value)
+        return {**settings, "credential_revision": self.vault.review_revision(settings["revision"]),
+                **self._credentials(targets),
                 "targets": targets, "device_groups": device_groups,
                 "profiles": [{"name": name, "config": cfg} for name, cfg in value.get("profiles", {}).items()],
-                "settings": settings, "settings_effective": effective,
                 "paths": {"home": str(self.config.home), "config": str(self.config.path),
                           "backups": str(self.config.home / "config-backups"), "logs": str(self.manager.store.logs_dir)},
-                "diagnostics": await local_doctor(self.config.home), "credentials": list(credentials.values()),
-                "vault": self.vault.status(),
+                "diagnostics": await local_doctor(self.config.home),
                 "backups": self.backups(), "remote_checked": False}
 
     async def call(self, action, params=None):
@@ -471,6 +490,13 @@ class Administration:
             raise RemoteError("invalid_argument", "Administration parameters must be an object")
         if action == "state":
             return await self.state()
+        if action == "settings.get":
+            return self._settings(self.config.read())
+        if action == "credential.list":
+            value = self.config.read()
+            targets = ({"name": name, "authentication": authentication(cfg)}
+                       for name, cfg in value.get("targets", {}).items())
+            return {"revision": self.vault.review_revision(self.config._revision(value)), **self._credentials(targets)}
         if action in GROUP_FIELDS:
             return self.device_groups.call(action, params)
         if action == "target.get":
@@ -537,8 +563,10 @@ class Administration:
             patch = params.get("patch")
             if not isinstance(patch, dict):
                 raise RemoteError("invalid_settings", "A settings merge patch is required")
-            return self._transaction(action, lambda doc: {**doc, "settings": _merge(doc.get("settings", {}), patch)},
-                                     params.get("expected_revision"), params.get("dry_run", True))
+            result = self._transaction(action, lambda doc: {**doc, "settings": _merge(doc.get("settings", {}), patch)},
+                                       params.get("expected_revision"), params.get("dry_run", True))
+            result["config"] = {"settings": result["config"]["settings"]}
+            return result
         if action == "credential.set":
             result = self._store_credential(params.get("name"), params.get("value"))
             if getattr(self.manager, "monitoring", None):
@@ -546,9 +574,11 @@ class Administration:
             self._audit(action, name=result["name"])
             return result
         if action == "credential.delete":
-            from .credentials import valid_reference
-            selected = params.get("name")
-            result = self.vault.delete(selected if valid_reference(selected) else _name(selected))
+            with self.config.lock:
+                result = self.vault.delete_reviewed(
+                    params.get("name"), config_revision=self.config._revision(self.config.read()),
+                    expected_revision=params.get("expected_revision"), confirmed=params.get("confirmed"),
+                )
             self._audit(action, name=result.get("name"))
             return result
         if action == "config.export":

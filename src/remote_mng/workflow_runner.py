@@ -148,6 +148,7 @@ class WorkflowRunner:
         self.root = manager.config.home / "workflow-runs"
         self.active = {}
         self.drivers = {}
+        self.resume_signals = {}
         self.children = {}
         self.workspace_locks = weakref.WeakValueDictionary()
         self.start_lock = asyncio.Lock()
@@ -164,6 +165,9 @@ class WorkflowRunner:
             "CREATE INDEX IF NOT EXISTS workflow_runs_by_workflow ON workflow_runs(workflow_id,created_at DESC,id)"
         )
         self.db.execute("CREATE INDEX IF NOT EXISTS workflow_runs_by_state ON workflow_runs(state)")
+        self.db.execute("""CREATE INDEX IF NOT EXISTS board_series ON workflow_runs(
+            json_extract(context,'$.verification.series'), created_at DESC) WHERE state='succeeded'""")
+        self.db.execute("CREATE INDEX IF NOT EXISTS board_requests ON workflow_runs(request_id)")
         self.db.commit()
         # A driver that lost its process cannot safely infer the extent of a write.
         # A checkpoint waiting only for human approval has no outstanding dispatch.
@@ -584,7 +588,7 @@ class WorkflowRunner:
 
     async def start(
         self, workflow_id, definition, bindings, attachments, request_id, revision, target_generations=None,
-        *, require_library_revision=False, review_token=None, settings_intent=None,
+        *, require_library_revision=False, review_token=None, settings_intent=None, verification=None,
     ):
         if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 160:
             raise RemoteError("invalid_request_id", "请在启动前提供稳定的请求编号。")
@@ -596,6 +600,8 @@ class WorkflowRunner:
         intent_inputs = [definition, bindings, attachment_hashes, revision, target_generations]
         if settings_intent is not None:
             intent_inputs.append(settings_intent)
+        if verification:
+            intent_inputs.append(verification)
         intent = hashlib.sha256(_json(intent_inputs).encode()).hexdigest()
         async with self.start_lock:
             row = self.db.execute(
@@ -604,6 +610,8 @@ class WorkflowRunner:
                 (workflow_id, request_id),
             ).fetchone()
             if row:
+                if verification:
+                    raise RemoteError("request_conflict", "请求编号已用于其他工作流。")
                 same_settings_request = settings_intent is not None and row[2:] == (revision, settings_intent)
                 if not same_settings_request and row[0] != intent:
                     raise RemoteError("request_conflict", "这个请求编号已用于其他工作流参数或版本。")
@@ -625,6 +633,9 @@ class WorkflowRunner:
                 context["scripts"] = await asyncio.to_thread(
                     _stage_scripts, directory, definition, context["bindings"], attachments
                 )
+                if verification and context["scripts"] != verification["scripts"]:
+                    raise RemoteError("workflow_review_changed", "项目脚本已变化，请重新核对。",
+                                      {"business_input": "not_sent"})
                 from .workbench import snapshot, source_heads
                 heads = await asyncio.to_thread(source_heads, context)
                 if self.closing or self.manager.closing or self.manager.maintenance:
@@ -634,6 +645,8 @@ class WorkflowRunner:
                     self.manager.target_check_binding(
                         bindings[role], identity["target_generation"], identity["target_config_fingerprint"]
                     )
+                from .board_verification import reserve
+                reserve(self, context, verification)
                 now = time.time()
                 steps = [
                     {"id": s["id"], "label": s["label"], "kind": s["kind"], "state": "queued"}
@@ -705,6 +718,9 @@ class WorkflowRunner:
             run = self.active[run_id].run if run_id in self.active else self.get(run_id)
             with caller_scope(run.get("continued_by") or run.get("created_by") or session_source()):
                 self.drivers[run_id] = self.manager.launch(self._drive(run_id))
+            signal = self.resume_signals.pop(run_id, None)
+            if signal:
+                signal.set()
 
     async def retry(self, run_id, step_id, expected_request_id):
         async with self.start_lock:
@@ -727,6 +743,8 @@ class WorkflowRunner:
             run, context, _ = self._record(run_id)
             step = next(s for s in run["steps"] if s["id"] == step_id)
             self._check_retry_bindings(context)
+            from .board_verification import reserve
+            reserve(self, context, context.get("verification"), skip=run_id)
             index = run["steps"].index(step)
             attempts = step.pop("attempts", [])
             attempts.append(dict(step))
@@ -764,6 +782,8 @@ class WorkflowRunner:
             if not original or original["id"] != test_run_id or test_result(original)["state"] == "unknown":
                 raise RemoteError("workflow_test_unconfirmed", "原测试还没有可用的结论，请先核实该测试。")
             self._check_retry_bindings(context)
+            from .board_verification import reserve
+            reserve(self, context, context.get("verification"), skip=run_id)
             step["resource"].update(test_run_id=original["id"], test_state=original["state"], blocked_by=[])
             step["previous_unknown"] = {k: step.pop(k) for k in ("diagnostic", "reason", "error", "evidence") if k in step}
             step.update(**test_result(original), finished_at=time.time(), result_applied_at=time.time())
@@ -879,7 +899,11 @@ class WorkflowRunner:
         return deepcopy(executor.run)
 
     async def _one(self, executor, spec, step):
+        from .board_verification import CURRENT_RUN, guard_handoff
+        token = CURRENT_RUN.set(executor.run["id"])
         try:
+            if executor.context.get("verification"):
+                guard_handoff(self.manager, executor.context)
             if step.get("conflict_resolution", {}).get("decision") == "overwrite":
                 with caller_scope(step["conflict_resolution"]["decided_by"]):
                     result = await executor.files.overwrite(spec, step)
@@ -908,6 +932,8 @@ class WorkflowRunner:
                 "state": "unknown",
                 "error": {"code": "workflow_result_unknown", "message": "无法确认步骤结果，请查阅原资源。"},
             }
+        finally:
+            CURRENT_RUN.reset(token)
         step.update(result)
         if step["state"] in {"failed", "unknown"}:
             number = executor.run["steps"].index(step) + 1

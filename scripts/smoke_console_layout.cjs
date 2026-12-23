@@ -191,8 +191,20 @@ async function verifyMotionAndThemes(page) {
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("#action-dialog").evaluate(element => element.open), false);
 
+  // Switch preferences while the heading is in flight. A locator wait can
+  // yield to the next frame and hide a stale animation from the previous view.
+  const active = await page.evaluate(async () => {
+    await new Promise(requestAnimationFrame);
+    document.querySelector('[data-view="tasks"]').click();
+    return document.getElementById("page-heading").getAnimations().length;
+  });
+  assert.ok(active > 0, "The previous view must still be animating before the preference change");
   await page.emulateMedia({reducedMotion: "reduce"});
-  await join("devices");
+  const immediate = await page.evaluate(() => {
+    document.querySelector('[data-view="devices"]').click();
+    return document.getElementById("page-heading").getAnimations().length;
+  });
+  assert.equal(immediate, 0, "Reduced motion must cancel the old heading before the next frame");
   await page.locator('[data-page="devices"]:visible').waitFor();
   assert.equal(await requested.evaluate(element => element.getAnimations().length), 0);
   assert.equal(await page.locator('[data-view="devices"]').evaluate(element => getComputedStyle(element).transitionDuration), "0s");

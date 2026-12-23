@@ -1,4 +1,24 @@
-# 从控制台调用本机 Agent
+# 调用本机 Agent
+
+在已有对话里可以直接执行 `rmg --json agent profile list` 查看可用程序。命令行、完整 MCP 和本地控制台共用同一份配置、预览和调用记录。正常上板验证用当前对话直接完成，无需另外启动模型。
+
+## 从 CLI 或 MCP 调用
+
+若需要测试已选 Agent 的回传，先运行 `rmg --json agent run preview test --mode batch`。要指定程序可加 `--profile ID`。预览不会发送数据。核对完整内容并获得用户同意后，使用预览中的两个编号。
+
+```sh
+rmg --json agent run start PREVIEW_ID --request-id RID --confirm
+rmg --json agent run lookup RID
+rmg --json agent run get RUN_ID --owner RID
+```
+
+请保管好 RID。CLI 和 MCP 的 `list` 及未提供 RID 的 `get` 只返回状态摘要，标记为 `status_only: true`。查看目标、输出、结果和诊断时，原调用方使用 `lookup RID` 恢复，或在 `get` 时传入 `--owner RID` 和可选的 `--after CURSOR`。MCP 的 `agent_run_get` 用 `owner` 传入 RID。本机控制台用户仍可查看所有调用记录，只有原调用方持有 RID 才能输入和停止。
+
+管理器重启后不重发。交互模式需要先观察就绪状态，再用 `agent run send RUN_ID --owner RID` 发送核对过的需求。
+
+自定义程序先运行 `rmg --json agent profile inspect codeagent`。确认账号、程序和 Shell 后运行 `rmg --json agent profile save codeagent --fingerprint FINGERPRINT --confirm`。若要设置默认程序，可另加 `--set-default`。完整 MCP 对应 `agent_profile_inspect`、`agent_profile_save` 和 `agent_run_*`。更多操作见 [Skill 本机 Agent 指引](../src/remote_mng/assets/claude_skill/remote-mng/references/agents.md)。
+
+## 从本地控制台调用
 
 打开 `rmg ui`，进入「设置 → 本机 Agent」。想先体验一次，可在「常用任务」点「让 Agent 创建」，输入「做一项查看设备磁盘空间的任务」。核对使用的程序和发送内容，确认后会启动本机 CLI。收到草稿后，可以检查命令、修改步骤、保存，下次再选择设备运行。
 

@@ -87,3 +87,5 @@ rmg --json workflow report RUN_ID --wait --wait-timeout 120
 - 原日志引用按 `kind` 读取。普通命令用 `rmg --json operation logs ID --stream stderr --offset 0 --limit 65536`，后台作业用 `rmg --json job logs TARGET ID --stream stderr`，终端用 `rmg --json session read ID --offset 0`。按返回的 `next_offset` 翻页。上传或下载用 `rmg --json operation get ID` 核对原传输记录。
 - 顺序流程明确失败后查看 `retryable_step`，核实本步已有副作用。得到用户对此次再次执行的授权后，使用 `workflow retry RUN_ID STEP_ID --expected-request-id FAILED_REQUEST_ID` 接续，编号取自该字段。本步从头执行，之前成功的步骤保留。若 `revision_changed` 为真，原运行仍对应旧定义。读取和预检当前修订，列出重新执行的步骤，获得新运行授权后另取请求编号。已派发而结果待确认时只查原资源。
 - 导出使用 `workflow export FLOW_ID --revision N --output FILE`。仅在确实要随包分享时逐个添加 `--script 相对路径`。分享前核对命令与脚本中的内容。
+
+项目已配置上板验证时，优先用 [verify run](boards.md)。`workflow recent` 查找可复用的成功操作组。经用户明确确认后，`workflow delete ID --revision N --request-id RID` 删除选定工作流及本机绑定，保留历史运行。

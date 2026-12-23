@@ -3,8 +3,15 @@
 (() => {
   const preference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   const running = new Map();
-  const available = () => preference && !preference.matches && !document.hidden;
   let timing;
+
+  function available() {
+    if (preference && !preference.matches && !document.hidden) return true;
+    // matches can change before the browser delivers the change event. Settle
+    // the previous view now, even if the next reveal skips play() entirely.
+    if (running.size) finish();
+    return false;
+  }
 
   function cancel(element) {
     const previous = running.get(element);

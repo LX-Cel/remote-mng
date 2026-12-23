@@ -2280,13 +2280,16 @@ def test_changed_delete_plan_refreshes_same_dialog_without_reapplying():
 def test_retained_password_versions_are_folded_and_delete_exact_reference():
     run_node(r"""
 (async()=>{
- confirmValue=true;configState.credentials=[{name:'hash-name',display_name:'实验板',reference:'vault:old:exact',storage:'persistent',available:true,retained:true}];
+ configState.credential_revision='review-1';
+ configState.credentials=[{name:'hash-name',display_name:'实验板',reference:'vault:old:exact',storage:'persistent',available:true,retained:true}];
  customApi=(path)=>{if(path==='admin/credential.delete'){configState.credentials=[];return {deleted:true};}};
  load();await flush();const folded=$('credential-list').children.find(n=>n.dataset.detailView?.startsWith('保留的旧密码'));
  assert(folded);assert(!context.window.rmgDetailViews.isOpen(folded));
  await context.window.rmgDetailViews.trigger(folded).click();assert(context.window.rmgDetailViews.isOpen(folded));
  assert(textTree(folded).includes('实验板'));assert(!textTree(folded).includes('hash-name'));
- await findText(folded,'button','删除').click();assert.equal(calls.find(c=>c.path==='admin/credential.delete').params.name,'vault:old:exact');
+ await findText(folded,'button','删除').click();assert(!calls.some(c=>c.path==='admin/credential.delete'));
+ confirmValue=true;await findText(folded,'button','删除').click();
+ assert.deepEqual(calls.find(c=>c.path==='admin/credential.delete').params,{name:'vault:old:exact',confirmed:true,expected_revision:'review-1'});
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 

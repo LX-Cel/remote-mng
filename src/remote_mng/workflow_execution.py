@@ -612,7 +612,7 @@ class StepExecutor:
             source_path = project_path(workspace, source)
             if not source_path.is_file():
                 raise invalid(f"找不到要传输的源文件：{source_path}", field="source")
-            expected = None
+            expected = self.context.get("verification", {}).get("artifacts", {}).get(spec["id"])
         staged = self.directory / "uploads" / record["resource"]["request_id"]
         try:
             receipt = await asyncio.to_thread(snapshot_file, source_path, staged)

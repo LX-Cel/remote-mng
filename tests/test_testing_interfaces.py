@@ -1,7 +1,9 @@
 """Agent-facing interactive test contracts: no replay, honest verdicts and bounded exports."""
 
+import hashlib
 import json
 from types import SimpleNamespace
+import zipfile
 
 import pytest
 
@@ -28,6 +30,14 @@ from test_cli_mcp import fake_client  # noqa: F401
     (["logs", "ti-1", "--stream", "events"],
      "test.logs", {"id": "ti-1", "stream": "events", "offset": 0, "limit": 65536}),
     (["cancel", "ti-1", "--request-id", "cancel-1"], "test.cancel", {"id": "ti-1", "request_id": "cancel-1"}),
+    (["cancel", "ti-1", "--request-id", "c", "--expected-state", "queued"],
+     "test.cancel", {"id": "ti-1", "request_id": "c", "expected_state": "queued"}),
+    (["reconcile", "ti-1", "--expected-state", "needs_attention"],
+     "test.reconcile", {"id": "ti-1", "expected_state": "needs_attention"}),
+    (["resolve", "ti-1", "--note", "checked", "--confirm", "--expected-state", "needs_attention"],
+     "test.resolve", {"id": "ti-1", "note": "checked", "confirm": True, "expected_state": "needs_attention"}),
+    (["cleanup", "ti-1", "--expected-state", "completed"],
+     "test.cleanup", {"id": "ti-1", "dry_run": True, "expected_plan": None, "expected_state": "completed"}),
     (["reconcile", "ti-1"], "test.reconcile", {"id": "ti-1"}),
     (["resolve", "ti-1", "--note", "Operator verified device idle", "--confirm"],
      "test.resolve", {"id": "ti-1", "note": "Operator verified device idle", "confirm": True}),
@@ -175,6 +185,14 @@ def test_junit_export_is_exact_and_cannot_overwrite(fake_client, tmp_path, capsy
     ("test_get", {"id": "t"}, "test.get", {"id": "t"}),
     ("test_logs", {"id": "t"}, "test.logs", {"id": "t", "stream": "normalized", "offset": 0, "limit": 65536}),
     ("test_cancel", {"id": "t", "request_id": "c"}, "test.cancel", {"id": "t", "request_id": "c"}),
+    ("test_cancel", {"id": "t", "request_id": "c", "expected_state": "queued"},
+     "test.cancel", {"id": "t", "request_id": "c", "expected_state": "queued"}),
+    ("test_reconcile", {"id": "t", "expected_state": "needs_attention"},
+     "test.reconcile", {"id": "t", "expected_state": "needs_attention"}),
+    ("test_resolve", {"id": "t", "note": "checked", "expected_state": "needs_attention"},
+     "test.resolve", {"id": "t", "note": "checked", "confirm": False, "expected_state": "needs_attention"}),
+    ("test_cleanup", {"id": "t", "expected_state": "completed"},
+     "test.cleanup", {"id": "t", "dry_run": True, "expected_plan": None, "expected_state": "completed"}),
     ("test_reconcile", {"id": "t"}, "test.reconcile", {"id": "t"}),
     ("test_resolve", {"id": "t", "note": "manual"}, "test.resolve", {"id": "t", "note": "manual", "confirm": False}),
     ("test_resume", {"target": "bmc"}, "test.resume", {"target": "bmc"}),
@@ -202,6 +220,8 @@ async def test_mcp_annotations_distinguish_query_commands_from_observation(fake_
     for name in ("test_run", "test_cancel", "test_reconcile", "test_resolve", "test_pause", "test_resume", "test_config_put", "test_cleanup"):
         assert definitions[name].annotations.destructive_hint
     assert "request_id" in definitions["test_run"].input_schema["required"]
+    assert not definitions["test_export"].annotations.read_only_hint
+    assert "include_raw" not in definitions["test_export"].input_schema["properties"]
     assert definitions["test_resolve"].input_schema["properties"]["confirm"]["default"] is False
     with pytest.raises(ToolError, match="invalid_stream"):
         await server.call_tool("test_logs", {"id": "t", "stream": "raw"})
@@ -214,3 +234,67 @@ def test_schema_is_discoverable_without_starting_manager(fake_client):  # noqa: 
     assert {"run", "status", "logs", "cancel", "reconcile", "replay", "config", "simulator"} <= commands.keys()
     assert schema["result_contract"]["interactive_tests"]["submit"] == "Accepted/queued is not a passing test"
     assert not fake_client.instances and not fake_client.calls
+
+
+def snapshot():
+    return [{"report": {"run": {"id": "t", "state": "completed", "verdict": "fail",
+                                "log_sizes": {"normalized": 7}, "token": "private"},
+                        "events": [{"event": "completed", "secret": "private"}]}},
+            {"offset": 0, "next_offset": 3, "size": 7, "data": "中", "data_base64": "private"},
+            {"offset": 3, "next_offset": 12, "size": 12, "data": "文\nlater"}]
+
+
+def test_raw_export_rejects_json_before_rpc(fake_client, capsys, tmp_path):  # noqa: F811
+    path = tmp_path / "forbidden.zip"
+    assert cli.main(["--json", "test", "export", "a" * 32, "--output", str(path), "--include-raw"]) == 1
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "raw_confirmation_required"
+    assert fake_client.calls == [] and not path.exists()
+
+
+def assert_snapshot(path, receipt):
+    assert receipt["verdict"] == "fail"
+    assert receipt["export"]["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert receipt["export"]["includes_raw"] is False
+    with zipfile.ZipFile(path) as archive:
+        assert "raw.bin" not in archive.namelist()
+        assert all(b"private" not in archive.read(item) for item in archive.namelist())
+        assert archive.read("normalized.log") == "中文\n".encode()
+
+
+def test_cli_evidence_export_is_a_snapshot_and_never_overwrites(fake_client, tmp_path, capsys):  # noqa: F811
+    path = tmp_path / "证据.zip"
+    argv = ["--json", "test", "export", "t", "--output", str(path)]
+    fake_client.responses = snapshot()
+    assert cli.main(argv) == 1
+    receipt = json.loads(capsys.readouterr().out)
+    assert_snapshot(path, receipt)
+    assert cli.main(argv) == 1
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "destination_exists"
+    assert_snapshot(path, receipt)
+
+
+async def test_mcp_evidence_export_only_requests_normalized_logs(fake_client, tmp_path):  # noqa: F811
+    path = tmp_path / "evidence.zip"
+    fake_client.responses = snapshot()
+    result = await mcp_server.create_server().call_tool("test_export", {"id": "t", "output": str(path)})
+    assert_snapshot(path, result.structured_content)
+    assert [params["stream"] for method, params in fake_client.calls if method == "test.logs"] == [
+        "normalized", "normalized"]
+
+
+def test_unsafe_archive_fails_without_a_partial_file(fake_client, tmp_path, capsys):  # noqa: F811
+    fake_client.responses = snapshot()
+    fake_client.responses[2]["gap"] = True
+    assert cli.main(["--json", "test", "export", "t", "--output", str(tmp_path / "result.zip")]) == 1
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "test_archive_gap"
+    assert not list(tmp_path.iterdir())
+
+
+def test_queued_snapshot_excludes_output_created_after_the_report(fake_client, tmp_path, capsys):  # noqa: F811
+    fake_client.responses = [{"report": {"run": {"id": "t", "state": "queued"}, "archive": []}},
+                             {"data": "later", "size": 5, "next_offset": 5}]
+    path = tmp_path / "queued.zip"
+    assert cli.main(["--json", "test", "export", "t", "--output", str(path)]) == 0
+    assert json.loads(capsys.readouterr().out)["export"]["streams"]["normalized"]["snapshot_end"] == 0
+    with zipfile.ZipFile(path) as archive:
+        assert not archive.read("normalized.log")

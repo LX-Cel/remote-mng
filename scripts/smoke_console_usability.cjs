@@ -503,7 +503,10 @@ async function removeCreatedResources() {
     }
   }
   // The home was verified empty before mutation, so these are test credentials.
-  for (const item of (await api("admin")).credentials) await api("admin/credential.delete", "POST", {name: item.reference || item.name});
+  const snapshot = await api("admin");
+  for (const item of snapshot.credentials) {
+    await api("admin/credential.delete", "POST", {name: item.reference, expected_revision: snapshot.credential_revision, confirmed: true});
+  }
 }
 
 async function main() {

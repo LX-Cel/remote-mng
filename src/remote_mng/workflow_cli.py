@@ -93,6 +93,11 @@ def _environment_commands(actions, sub):
 def commands(groups, sub):
     root = sub(groups, "workflow", "Create, share and run the same workflows as the developer console")
     actions = root.add_subparsers(dest="action", required=True)
+    sub(actions, "recent", "Find successful activities suitable for reuse without starting a run")
+    delete = sub(actions, "delete", "Delete the reviewed workflow and local bindings, keeping run history")
+    delete.add_argument("id")
+    delete.add_argument("--revision", type=int, required=True)
+    delete.add_argument("--request-id", required=True)
     draft = sub(actions, "draft", "Preview a reusable workflow from successful activity IDs, without saving or running")
     draft.add_argument("ids", nargs="+")
     draft.add_argument("--review-only", action="store_true",
@@ -255,6 +260,8 @@ async def dispatch(client, args):
     if args.task or args.step_id or args.label:
         raise RemoteError("invalid_arguments", "工作流使用自己的运行和步骤编号。")
     action = args.action
+    if action == "recent":
+        return await client.call("workbench.recent", {})
     if action in {"run", "report", "status"} and args.wait and not 1 <= args.wait_timeout <= 86400:
         raise RemoteError("invalid_arguments", "等待时长应为 1 到 86400 秒。")
     if action == "draft":

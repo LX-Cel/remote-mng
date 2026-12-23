@@ -6,9 +6,12 @@
 
 ```sh
 rmg --json target list
+rmg --json target get TARGET
 rmg --json server status
 rmg --json target check TARGET
 ```
+
+`target get` 在本机读取设备定义、认证引用可用性、`revision`、`target_generation` 和 `target_config_fingerprint`。检查指定身份时，给 `target check`、`target inspect`、`target inspect-start` 加 `--expected-generation GENERATION --expected-fingerprint FINGERPRINT`。启动诊断回执丢失时用 `target inspect-request TARGET REQUEST_ID` 只读查询。Helper 的 `health`、`storage`、`install` 支持 `--revision REVISION --expected-generation GENERATION`。身份冲突时先重新核对设备。
 
 Windows 原生、WSL 和 Linux 分别使用其自身的用户目录、SSH 配置与管理进程。默认状态目录是该环境用户的 `~/.remote-mng`；可用 `RMG_HOME` 或每次一致的绝对 `--home` 指定其他目录。进入另一个项目不会自动切换目标配置；每次明确选择目标。
 
@@ -49,10 +52,11 @@ rmg --json target group dissolve GROUP_ID --revision REVISION
 只询问缺失信息。不要要求把密码或私钥粘贴进对话。认证可引用开发者已配置的环境变量、密钥文件或 SSH agent；先准备脱敏配置，再按任务授权写入目标。
 
 ```sh
-rmg --json target add TARGET --file ./remote-target.json
+rmg --json target save TARGET --file ./remote-target.json
+rmg --json target save TARGET --file ./remote-target.json --revision REVISION --apply
 ```
 
-`target add` 会**替换同名目标的完整配置**。更新前检查已有配置，保留仍需使用的认证、传输入口和动作限制；不要用不完整的新 JSON 无意清除它们。
+第一条仅预览，默认拒绝同名覆盖。第二条使用预览返回的 `revision`。有 SSH 别名或登录命令时先用 `target ssh-preview 'ssh ALIAS'` 解析本机配置。局部修改用 `target patch TARGET --file PATCH.json --revision REVISION --expected-generation GENERATION`，核对后加 `--apply`。只有明确要替换完整定义时，才在预览和应用时都加 `target save` 的 `--replace`。旧命令 `target add` 会直接替换同名目标的完整配置。
 
 ## SSH 配置模板
 
@@ -85,7 +89,14 @@ rmg --json target add TARGET --file ./remote-target.json
 
 无登录步骤的 SSH 默认假设 `shell: "posix"`，Telnet 默认 `auto`；配置 `login_steps` / `login_flow` 时默认 `unknown`。实际远端不是 POSIX Shell 时明确设为 `unknown`，使用适合该设备的交互入口。`auto` 只用于新建独立命令通道的只读验证；逐条 `session exec` 仍需显式确认当前 Shell，不能借用另一连接的识别结果。
 
-遇到 `host_key_untrusted` 时，指纹可能是首次遇到或已有记录不匹配。请让用户在设备页点“核对 SSH 指纹”，通过服务器控制台或管理员提供的独立渠道核实同一端点的 SHA256 指纹，再保存并测试连接。也可使工具读取经独立核验的 `known_hosts`。设备仍不可达时，等 SSH 服务恢复后先运行新的连接检查。不要自动关闭主机身份检查，也不要仅凭 `ssh-keyscan` 返回的密钥就接受身份。
+遇到 `host_key_untrusted` 时，按错误中的实际入口选择 `--route target`、`jump`、`transfer` 或 `transfer.jump`，逐个核对。通过跳板时先核实跳板。
+
+```sh
+rmg --json target hostkey probe TARGET --route target
+rmg --json target hostkey trust PROBE_ID --fingerprint SHA256:VERIFIED --revision REVISION --confirm
+```
+
+探测结果尚未受信。只有从服务器控制台或管理员等独立可信渠道核实同一主机、端口和指纹，且已获授权时，才执行第二条预览。核对后加 `--apply` 保存，再做连接检查。更换已有密钥须单独确认更换原因和新指纹，在预览和应用时都加 `--replace`。超时、设备身份或原信任文件变化时重新探测。禁止照抄探测结果自动信任、跨入口套用或关闭校验。
 
 ## Telnet 配置与传包入口
 
@@ -140,9 +151,26 @@ rmg target password status TARGET --request-id REQUEST_ID --json
 
 默认更新主登录入口。只有设备实际配置了独立跳板或传包入口时，才用 `--endpoint jump` 或 `--endpoint transfer`。CLI 会加密保存密码。可信本地自动化可将密码从本地提供者直接送入 `target password set --stdin`，也可用 `vault setup --stdin` 或 `vault unlock --stdin` 提供库密码。不要把密码作为命令参数或粘贴进对话、共享终端及日志。响应丢失时用原请求编号查询，确认结果后再决定下一步。保存成功后，主入口用 `target check` 单独核对登录；其他入口可查看 `target inspect` 对应阶段。
 
-遇到已失效的 `memory:` 或实际认证失败，可补填或更换对应入口密码。已有可用临时密码可在控制台直接转存。配置导出只包含引用，不包含凭据值。
+用 `credential list` 查看引用、有效期和关联设备。临时凭据由开发者在本地 `credential set NAME` 无回显输入，或由可信本地提供者经 `--stdin` 直接传入。把返回的引用填入 `password_ref` 等对应字段。
+
+要记住已有的临时主登录密码，先用 `target password remember TARGET` 预览，授权后加 `--revision REVISION --apply`。无需重输，跳板和传包密码保持原样。仅当用户也授权转存跳板和传包的临时密码时，才在完整设备定义的 `target save` 预览及应用时都加 `--remember-password`。`vault lock` 锁定本机凭据库。
+
+永久删除凭据前，用 `credential list` 核对使用范围，取得用户明确授权后执行 `credential delete REFERENCE --revision REVISION --confirm`。引用和版本号都取自同一次 `credential list`。遇到版本冲突，重新核对并获得确认，禁止自动重试。
 
 采用 `password_env`、`passphrase_env` 或 `send_env` 时，其值仍必须存在于**管理进程启动时**的环境中。另一个终端后来设置变量，不会更新已运行管理进程；可以改用控制台保存密码，或在已有授权下安排重启并说明普通共享终端会断开。不要打印环境变量值或读取私钥内容来诊断。
+
+## 前台、快捷命令与本机设置
+
+先查已有定义。需要新增或修改时用 `profile create NAME --file FILE`、`profile patch NAME --file FILE` 或 `profile delete NAME` 预览。前台文件使用项目给出的 `enter`、`prompt`、`exit`、`exit_prompt`、`timeout`。快捷命令使用对应的 `template` 命令，文件包括 `kind`（`exec` 或 `job`）和 `command`。检查预览后沿用文件和参数，加 `--revision REVISION --apply` 执行。提交结果不明时先用 `get` 或 `list` 查现状。
+
+```sh
+rmg --json profile get NAME
+rmg --json profile test NAME --target TARGET --revision REVISION --request-id REQUEST_ID
+```
+
+前台验证会真正进入专用终端。保留会话 ID 和控制权，核对 `profile_observation.matched` 与实际输出，结束时按配置退出并关闭该会话。回执丢失时按原请求号查询，不能另起一个验证会话。进入前台不代表业务测试通过。已配置的受管测试按[测试指引](testing.md)执行。
+
+`settings get` 查看默认超时和日志限制，`settings patch --file FILE` 预览修改。`config export --output NEW_FILE` 将本机配置写到新文件，包含认证引用和命令，按私有文件保管。`config backups` 查看备份。`config import --file FILE` 和 `config restore BACKUP` 预览全量替换，需特别核对设备删除和地址变更。上述配置变更均须在有授权时用预览的 `--revision REVISION --apply` 提交。
 
 ## 删除设备与历史记录
 

@@ -3479,6 +3479,7 @@
 
   function renderCredentials() {
     const list = $("credential-list"); list.replaceChildren();
+    const revision = admin.credential_revision;
     const retainedList = node("div");
     const oldCount = (admin.credentials || []).filter((item) => item.retained).length;
     const retained = window.rmgDetailViews.create(`保留的旧密码 · ${oldCount} 项`,
@@ -3492,7 +3493,8 @@
       if (usage) info.append(node("p", usage, "small"));
       row.append(info, actionButton("删除", async () => {
         if (!await confirmAction(`删除${persistent ? "已保存的" : "临时"}凭据 ${name}？${item.retained ? "恢复引用此密码的旧配置时，需要重新输入密码。" : "引用它的设备之后需要重新补填。"}`, {title: "删除凭据", acceptLabel: "删除凭据"})) return;
-        await adminCall("credential.delete", {name: item.reference || item.name}); await refreshAdmin();
+        await adminCall("credential.delete", {name: item.reference, expected_revision: revision, confirmed: true});
+        await refreshAdmin();
       }, "danger")); (item.retained ? retainedList : list).append(row);
     }
     if (oldCount) list.append(retained);

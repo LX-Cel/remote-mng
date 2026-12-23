@@ -45,7 +45,7 @@ _ADMIN_FIELDS = {
     "profile.patch": {"name", "patch", "expected_revision", "dry_run"},
     "profile.delete": {"name", "expected_revision", "dry_run"},
     "credential.set": {"name", "value"},
-    "credential.delete": {"name"},
+    "credential.delete": {"name", "expected_revision", "confirmed"},
     "vault.setup": {"passphrase"},
     "vault.unlock": {"passphrase"},
     "vault.lock": set(),
@@ -274,21 +274,8 @@ def install_console_api(app, manager):
         action = request.match_info["action"]
         allowed = {"expected_revision", "expected_target_generation"} if action == "install" else {"job_ids", "apply", "expected_plan"}
         params = await read_console_object(request, allowed)
-        if action == "install" and params:
-            with manager.config.lock:
-                if "expected_revision" in params:
-                    expected = params.pop("expected_revision")
-                    if not isinstance(expected, str) or not expected:
-                        raise RemoteError("invalid_argument", "An exact configuration revision is required")
-                    current = manager.config._revision(manager.config.read())
-                    if expected != current:
-                        raise RemoteError("config_conflict", "Configuration changed; refresh and review before installing the helper",
-                                          {"revision": current})
-                if "expected_target_generation" in params:
-                    generation = params.pop("expected_target_generation")
-                    if not isinstance(generation, str) or not generation:
-                        raise RemoteError("invalid_argument", "An exact device generation is required")
-                    manager.lifecycle.require(target, generation)
+        if action == "install" and any(not isinstance(v, str) or not v for v in params.values()):
+            raise RemoteError("invalid_argument", "Provide a valid device generation and configuration revision")
         if action == "cleanup":
             if not isinstance(params.get("apply", False), bool):
                 raise RemoteError("invalid_params", "apply must be a boolean")
@@ -734,10 +721,13 @@ def install_console_api(app, manager):
                 if observing and (type(timeout) not in (int, float) or not 0 <= timeout <= 20):
                     raise RemoteError("invalid_timeout", "Console observation must be 0..20 seconds; read output for longer waits")
                 try:
+                    if not observing:
+                        return await manager.session_write(
+                            id, params["data"], token, request_id=request_id,
+                            newline=params.get("newline", True), sensitive=params.get("sensitive", False))
                     return await manager.session_step(
                         id, params["data"], token, request_id,
-                        pattern=pattern if observing else "(?!)", timeout=timeout if observing else 0,
-                        regex=params.get("regex", False) if observing else True,
+                        pattern=pattern, timeout=timeout, regex=params.get("regex", False),
                         newline=params.get("newline", True), sensitive=params.get("sensitive", False))
                 except asyncio.CancelledError:
                     # A force takeover stops the old observer, not the HTTP
@@ -756,7 +746,7 @@ def install_console_api(app, manager):
                 # Record uncertainty before attempting input. A lost reply
                 # must never replay Ctrl-C into a different foreground app.
                 input_requests[key] = {"id": id, "request_id": request_id, "outcome": "unknown"}
-                value = await manager.session_interrupt(id, token)
+                value = await manager.session_interrupt(id, token, request_id=request_id)
                 input_requests[key] = value
                 return value
             if action == "resize":
@@ -816,9 +806,9 @@ def install_console_api(app, manager):
             if host == "custom":
                 if action not in {"connect", "preview"} or not isinstance(params.get("skill_dir"), str):
                     raise RemoteError("invalid_params", "A custom Skill installation requires its parent directory")
-                parent = await asyncio.to_thread(agent_integrations.validate_skill_dir, params["skill_dir"], home=home)
                 if action == "preview":
-                    return console_result({"skills_dir": str(parent), "skill_file": str(parent / "remote-mng" / "SKILL.md")})
+                    return console_result(await asyncio.to_thread(agent_integrations.preview, home, params["skill_dir"]))
+                parent = await asyncio.to_thread(agent_integrations.validate_skill_dir, params["skill_dir"], home=home)
                 options["skill_dir"] = parent
             elif "skill_dir" in params or action == "preview":
                 raise RemoteError("invalid_params", "Choose the custom Skill option to provide a directory")

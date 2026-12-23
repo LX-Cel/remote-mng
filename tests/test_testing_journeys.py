@@ -2,6 +2,8 @@
 import asyncio
 import base64
 import json
+from types import SimpleNamespace
+import zipfile
 
 import pytest
 import pytest_asyncio
@@ -10,6 +12,7 @@ from remote_mng.config import atomic_json
 from remote_mng.core import Manager, REQUEST_SOURCE
 from remote_mng.errors import RemoteError
 from remote_mng.testing_simulator import CTPSimulator
+from remote_mng import testing_export
 
 
 @pytest_asyncio.fixture
@@ -62,6 +65,32 @@ async def test_long_test_is_independent_of_caller_and_preserves_evidence(lab, ta
     assert result["raw_capture"]["source"] == "terminal_application_bytes"
     with pytest.raises(RemoteError):
         await submit(manager, "once", target=target, duration=0.3)
+
+
+async def test_raw_export_requires_local_confirmation_and_never_exposes_raw_rpc(lab, monkeypatch):
+    manager, simulator, home = lab
+    run = await submit(manager, "export-once")
+    run_id = run["id"]
+    await wait_for(manager, run_id)
+    path = home / "raw.zip"
+    client = SimpleNamespace(call=manager.dispatch, home=home, caller={"kind": "agent"})
+    terminal = SimpleNamespace(isatty=lambda: True, write=lambda _: None, readline=lambda: run_id)
+    monkeypatch.setattr(testing_export, "sys", SimpleNamespace(stdin=terminal, stdout=terminal, stderr=terminal))
+    for kind, reply in [("agent", run_id), ("cli", "no")]:
+        client.caller["kind"] = kind
+        terminal.readline = lambda: reply
+        with pytest.raises(RemoteError, match="(interactive|confirmed)"):
+            await testing_export.export_evidence(client, run_id, path, include_raw=True, as_json=False)
+        assert not path.exists()
+    terminal.readline = lambda: run_id
+    receipt = await testing_export.export_evidence(client, run_id, path, include_raw=True, as_json=False)
+    assert receipt["export"]["includes_raw"]
+    with zipfile.ZipFile(path) as archive:
+        assert b"\x1b[?2004h" in archive.read("raw.bin")
+    with pytest.raises(RemoteError) as denied:
+        await manager.dispatch("test.logs", {"id": run_id, "stream": "raw"})
+    assert denied.value.code == "raw_access_denied"
+    assert simulator.starts.count(run_id) == 1
 
 
 async def test_shared_resource_serializes_two_connections(lab):

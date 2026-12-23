@@ -729,6 +729,27 @@ class TaskBook:
         self._save_step(task_id, step)
         return step
 
+    async def cleanup(self, id, apply=False, expected_plan=None):
+        """Only clean outputs of jobs this task started on its original device."""
+        if not isinstance(apply, bool) or (apply and not expected_plan):
+            raise RemoteError("invalid_cleanup", "Applying cleanup requires the unchanged preview plan")
+        task = self._task(id)
+        self._require_target(task)
+        target = task["target"]
+        ids = set()
+        for step in self._steps(id):
+            # A dispatch intent already contains the proposed job ID. Only
+            # a receipt confirms ownership; observing a job never grants it.
+            resource = step.get("resource", {})
+            if (step.get("method") == "job.start" and not step.get("error") and not step.get("_definite_failure")
+                    and resource.get("kind") == "job" and resource.get("target") == target and resource.get("job_id")
+                    and (step.get("result") or {}).get("job_id") == resource["job_id"]):
+                ids.add(resource["job_id"])
+        if not ids:
+            raise RemoteError("cleanup_unavailable", "This task has no accepted managed jobs to clean")
+        return await self.manager.dispatch("job.cleanup", {
+            "target": target, "job_ids": sorted(ids), "apply": apply, "expected_plan": expected_plan})
+
     async def cancel(self, id):
         task = self._task(id)
         self._require_target(task)

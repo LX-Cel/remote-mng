@@ -311,7 +311,7 @@ class WorkflowFiles:
                 raise file_error("设备的接收目录需要绝对路径。")
         executor._mark(record, source_role=src, destination_role=dst, source_location=self._place(src),
                        destination_location=self._place(dst), source_path=source, destination_path=str(destination))
-        expected = None
+        expected = executor.context.get("verification", {}).get("artifacts", {}).get(spec["id"])
         staged = executor.directory / "uploads" / record["resource"]["request_id"]
         frozen = None
         match = _OUTPUT.fullmatch(spec["source"])

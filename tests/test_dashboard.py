@@ -417,28 +417,33 @@ async def test_internal_errors_do_not_return_exception_credentials(dashboard):
     assert "PASSWORD" not in await response.text()
 
 
-async def test_cleanup_only_uses_jobs_owned_by_task_and_forwards_preview_token(dashboard):
+async def test_cleanup_only_uses_jobs_owned_by_task_and_forwards_preview_token(dashboard, tmp_path, request):
+    from remote_mng.store import Store
+    from remote_mng.taskbook import TaskBook
     client, manager = dashboard
-
-    async def get_task(id):
-        return {"id": id, "target": "lab", "steps": [
-            {"method": "job.start", "resource": {"kind": "job", "target": "lab", "job_id": "owned"}},
-            {"method": "job.start", "resource": {"kind": "job", "target": "other", "job_id": "foreign"}},
-            {"method": "job.status", "resource": {"kind": "job", "target": "lab", "job_id": "observed"}},
-            {"method": "job.start", "error": {"code": "job_id_conflict"},
-             "resource": {"kind": "job", "target": "lab", "job_id": "conflicted"}},
-        ]}
+    manager.store = Store(tmp_path)
+    request.addfinalizer(manager.store.close)
+    manager.taskbook = TaskBook(manager)
+    manager.taskbook._save_task({"id": "task-1", "target": "lab"})
+    for name in ("owned", "foreign", "observed", "conflicted", "dispatching"):
+        step = {"id": name, "method": "job.status" if name == "observed" else "job.start",
+                "resource": {"kind": "job", "target": "other" if name == "foreign" else "lab", "job_id": name}}
+        if name == "conflicted":
+            step["error"] = {"code": "job_id_conflict"}
+        if name != "dispatching":
+            step["result"] = {"job_id": name}
+        manager.taskbook._save_step("task-1", step)
 
     async def dispatch(method, params):
         manager.calls.append((method, params))
         return {"plan_id": "sample-plan", "jobs": [{"job_id": "owned", "eligible": True}]}
 
-    manager.taskbook.get = get_task
     manager.dispatch = dispatch
     path = "/ui/api/tasks/task-1/cleanup"
     assert (await client.post(path, json={}, headers=auth(client))).status == 403
     assert (await client.post(path, json={"job_ids": ["foreign"]}, headers=same_origin(client))).status == 400
     assert (await client.post(path, json={"apply": "yes"}, headers=same_origin(client))).status == 400
+    assert (await client.post(path, json={"apply": True}, headers=same_origin(client))).status == 400
     assert manager.calls == []
     assert (await client.post(path, json={}, headers=same_origin(client))).status == 200
     assert manager.calls[-1] == ("job.cleanup", {"target": "lab", "job_ids": ["owned"],

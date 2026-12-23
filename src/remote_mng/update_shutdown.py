@@ -18,8 +18,9 @@ from .workflows import WORKFLOW_ACTIONS, WorkflowAccess
 READ_METHODS = frozenset({
     "activity.page", "task.page", "session.list", "session.page", "session.get", "session.read", "session.step.get",
     "session.observe", "session.step.observe", "session.exec.get", "session.prepare.get", "operation.list", "operation.get",
-    "session.shared.get",
+    "session.shared.get", "session.interrupt.get", "session.input.get", "verify.lookup",
     "operation.logs", "operation.request.get", "test.get", "test.list", "test.logs",
+    "file.status", "file.history", "file.request.get",
     "target.password.status", "vault.status",
 }) | frozenset(f"workflow.{action}" for action, spec in WORKFLOW_ACTIONS.items()
                if spec.access is WorkflowAccess.READ_DURING_UPDATE)

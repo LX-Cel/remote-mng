@@ -1,0 +1,327 @@
+"""No web console, real isolated SSH, SFTP and TI endpoints."""
+import asyncio
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from remote_mng import board_actions as board
+from remote_mng import cli, mcp_server
+from remote_mng.board_project import validate_chain as _validate_chain
+from remote_mng.client import Client
+from remote_mng.config import atomic_json
+from remote_mng.core import Manager
+from remote_mng.demo import definition
+from remote_mng.demo_devices import devices
+from remote_mng.errors import RemoteError
+from remote_mng.testing_simulator import CTPSimulator
+from remote_mng.workflow_definition import validate_definition
+
+
+BINDINGS = {"buildhost": "demo-build", "loader": "demo-loader", "tester": "sim-ssh"}
+
+
+@pytest.fixture
+async def lab(tmp_path):
+    home = tmp_path / "state"
+    home.mkdir()
+    project = tmp_path / "workspace"
+    project.mkdir()
+    simulator = CTPSimulator(tmp_path / "testing")
+    async with devices(tmp_path / "devices") as targets:
+        try:
+            await simulator.start()
+            config = simulator.document()
+            config["targets"].update(targets)
+            atomic_json(home / "config.json", config)
+            manager = Manager(home)
+            try:
+                yield manager, str(project)
+            finally:
+                await manager.close()
+        finally:
+            await simulator.close()
+
+
+async def bind(manager, project, suite, name="board-a", bindings=BINDINGS):
+    call = manager.dispatch
+    params = {"project": project, "suite": suite, "target": name, "settings": {"bindings": bindings}}
+    preview = await call("project.bind", params)
+    assert preview["state"] == "preview"
+    return await call("project.bind", {**params, "review_token": preview["review_token"]})
+
+
+async def test_complete_run_and_drift(lab):
+    manager, project = lab
+    call = manager.dispatch
+    saved = await board.save_recipe(call, project, "smoke", definition=definition())
+    assert (await call("project.context", {"project": project}))["next"] == "project bind"
+    await bind(manager, project, "smoke")
+    assert (await call("project.context", {"project": project}))["next"] == "verify run"
+    plan = board.selection(project)
+    pending = await board.execute(call, plan, "first", wait=0)
+    result = await board.observe(call, request_id="first", wait=35)
+    assert pending["id"] == result["id"] and result["verdict"] == "pass", result
+    assert result["test_verdict"] == "pass" and result["devices"] == BINDINGS
+    steps = {s["id"]: s for s in result["evidence"]}
+    assert steps["build"]["sha256"] == steps["send"]["sha256"] and steps["send"]["verification"] == "sha256"
+    assert steps["verify"]["version_matched"] and steps["test"]["test_run_id"]
+    assert (await board.execute(call, plan, "first"))["id"] == result["id"]
+    learned = await board.save_recipe(call, project, "learned", run_id=result["id"])
+    assert learned["recipe_sha256"] == saved["recipe_sha256"]
+    exported = await board.export(call, result["id"], project + "/report.json")
+    for file in (learned, exported):
+        assert file["sha256"] == hashlib.sha256(Path(file["output"]).read_bytes()).hexdigest()
+    with pytest.raises(RemoteError, match="已存在"):
+        await board.export(call, result["id"], project + "/report.json")
+    atomic_json(Path(saved["output"]), definition(True))
+    with pytest.raises(RemoteError) as error:
+        await board.execute(call, board.selection(project, "smoke"), "drift")
+    assert error.value.code == "suite_changed"
+    assert (await board.execute(call, plan, "first"))["id"] == result["id"]
+    assert manager.workflows.runner.list()["total"] == 1
+    rebound = await bind(manager, project, "smoke", bindings={})
+    assert rebound["devices"] == BINDINGS
+    failed = await board.execute(call, board.selection(project, "smoke"), "new-recipe")
+    assert failed["verdict"] == "fail" and failed["baseline"] == result["id"]
+    assert "recipe_sha256" in failed["changed"] and "version_id" in failed["changed"]
+
+
+async def test_stale_load_is_not_a_test_result(lab):
+    manager, project = lab
+    call = manager.dispatch
+    await board.save_recipe(call, project, "stale", definition=definition(True))
+    await bind(manager, project, "stale")
+    result = await board.execute(call, board.selection(project), "old-package")
+    assert result["verdict"] == "fail" and result["test_verdict"] == "not_evaluated"
+    steps = {s["id"]: s for s in result["evidence"]}
+    assert steps["load"]["state"] == "succeeded"
+    assert steps["verify"]["expected_version"] != steps["verify"]["version_id"]
+    assert steps["test"]["state"] == "skipped" and "test_run_id" not in steps["test"]
+    with pytest.raises(RemoteError, match="证据完整"):
+        await board.save_recipe(call, project, "bad", run_id=result["id"])
+
+
+async def test_busy_board_and_explicit_batch(lab):
+    manager, project = lab
+    call = manager.dispatch
+    await board.save_recipe(call, project, "regression", definition=definition())
+    await bind(manager, project, "regression")
+    await bind(manager, project, "regression", "board-b", {**BINDINGS, "tester": "sim-telnet"})
+    with pytest.raises(RemoteError) as error:
+        await board.execute(call, board.selection(project), "ambiguous")
+    assert error.value.code == "target_selection_required"
+    current = await board.execute(call, board.selection(project, target="board-a"), "one", wait=0)
+    with pytest.raises(RemoteError) as error:
+        manager.testing.guard_target("demo-loader", "exec.start")
+    assert error.value.code == "board_busy"
+    with pytest.raises(RemoteError) as error:
+        await board.execute(call, board.selection(project, target="board-b"), "two")
+    assert error.value.code == "board_busy" and error.value.details["run_id"] == current["id"]
+    assert (await board.observe(call, current["id"], wait=35))["verdict"] == "pass"
+    result = await board.batch(call, project, "regression", ["board-a", "board-b"], request_id="pair")
+    assert result["state"] == "succeeded", result
+    assert result["runs"][1]["baseline"] == result["runs"][0]["id"]
+    assert (await board.batch(call, project, "regression", ["board-a", "board-b"], request_id="pair")) == result
+    assert (await board.observe(call, request_id="pair")) == result
+    with pytest.raises(RemoteError) as conflict:
+        await board.batch(call, project, "regression", ["board-b", "board-a"], request_id="pair")
+    assert conflict.value.code == "request_conflict"
+    assert manager.workflows.runner.list()["total"] == 3
+    await bind(manager, project, "regression", "board-c")
+    with pytest.raises(RemoteError) as duplicate:
+        await board.batch(call, project, "regression", ["board-a", "board-c"], request_id="duplicate")
+    assert duplicate.value.code == "duplicate_board"
+    assert manager.workflows.runner.list()["total"] == 3
+
+
+def test_version_gate_must_propagate_failure_even_for_unordered_recipes():
+    doc = definition()
+    doc["steps"].reverse()
+    _validate_chain(validate_definition(doc), "verify")
+    wrong_host = definition(True)
+    wrong_host["steps"][-2].update(role="buildhost", action="read-build-id")
+    with pytest.raises(RemoteError, match="接收包"):
+        _validate_chain(validate_definition(wrong_host), "verify")
+    circular = definition(True)
+    circular["steps"][2]["needs"] = ["build"]
+    circular["steps"][1].update(role="loader", action="read-running-id", needs=["load"])
+    circular["steps"][4]["needs"] = ["version"]
+    with pytest.raises(RemoteError, match="预期包版本"):
+        _validate_chain(validate_definition(circular), "verify")
+    doc = definition()
+    doc["steps"].insert(-1, {"id": "summary", "role": "loader", "kind": "report", "label": "观察",
+                              "action": "finished", "needs": ["verify"], "when": "settled"})
+    doc["steps"][-1]["needs"] = ["summary"]
+    with pytest.raises(RemoteError) as error:
+        _validate_chain(validate_definition(doc), "verify")
+    assert error.value.code == "version_gate_required"
+    doc = definition()
+    doc["roles"].append({"kind": "workspace", "key": "project", "label": "项目"})
+    doc["steps"][-2].update(kind="local", role="project")
+    with pytest.raises(RemoteError) as error:
+        _validate_chain(validate_definition(doc), "verify")
+    assert error.value.code == "version_gate_required"
+
+
+async def test_unknown_keeps_reservation_and_recovers_only_original_ti(lab):
+    manager, project = lab
+    call = manager.dispatch
+    doc = definition()
+    doc["steps"][-1]["parameters"]["outcome"] = "drop"
+    await board.save_recipe(call, project, "drop", definition=doc)
+    await bind(manager, project, "drop")
+    options = board.selection(project)
+    pending = await board.execute(call, options, "lost")
+    assert pending["state"] == pending["verdict"] == "unknown"
+    tid = pending["evidence"][-1]["test_run_id"]
+    with pytest.raises(RemoteError) as blocked:
+        manager.testing.guard_target("demo-loader", "exec.start")
+    assert blocked.value.code == "board_busy"
+    assert (await board.observe(call, request_id="lost"))["id"] == pending["id"]
+    await asyncio.sleep(.3)
+    await call("test.reconcile", {"id": tid})
+    async with asyncio.timeout(12):
+        while manager.testing.get(tid)["state"] != "completed":
+            await asyncio.sleep(.03)
+    observed = await board.observe(call, pending["id"])
+    assert observed["available_test_result"]["test_run_id"] == tid
+    await call("workflow.approve", {"run_id": pending["id"], **observed["available_test_result"]})
+    recovered = await board.observe(call, pending["id"], wait=15)
+    assert recovered["verdict"] == "pass" and recovered["evidence"][-1]["late_verdict"]
+    assert recovered["evidence"][-1]["test_run_id"] == tid
+    assert manager.workflows.runner.list()["total"] == 1
+    manager.testing.guard_target("demo-loader", "exec.start")
+
+
+async def test_batch_survives_client_exit_and_waits_for_each_manual_checkpoint(lab):
+    manager, project = lab
+    call = manager.dispatch
+    doc = definition()
+    doc["steps"][0]["needs"] = ["approve"]
+    doc["steps"].insert(0, {"id": "approve", "kind": "confirm", "label": "人工确认",
+                            "role": "loader", "needs": [], "when": "success", "action": "核实板卡"})
+    await board.save_recipe(call, project, "manual", definition=doc)
+    await bind(manager, project, "manual")
+    await bind(manager, project, "manual", "board-b", {**BINDINGS, "tester": "sim-telnet"})
+    initial = await board.batch(call, project, "manual", ["board-a", "board-b"], request_id="review", wait=0)
+    assert initial["state"] == "running"
+    first = await board.observe(call, request_id="review", wait=12)
+    assert first["state"] == "waiting" and first["not_started"] == ["board-b"]
+    assert first["runs"][0]["next"] == "workflow approve"
+    await call("workflow.approve", {"run_id": first["runs"][0]["id"], "step_id": "approve"})
+    second = await board.observe(call, request_id="review", wait=12)
+    assert second["state"] == "waiting" and second["not_started"] == []
+    assert second["runs"][0]["verdict"] == "pass" and second["runs"][1]["state"] == "waiting"
+    await call("workflow.approve", {"run_id": second["runs"][1]["id"], "step_id": "approve"})
+    final = await board.observe(call, request_id="review", wait=12)
+    assert final["state"] == "succeeded" and manager.workflows.runner.list()["total"] == 2
+
+
+async def test_busy_ti_wins_during_project_snapshot(lab, monkeypatch):
+    import threading
+    from remote_mng import workbench
+    manager, project = lab
+    call = manager.dispatch
+    await board.save_recipe(call, project, "check", definition=definition())
+    await bind(manager, project, "check")
+    started, release = threading.Event(), threading.Event()
+    def heads(context):
+        started.set()
+        release.wait(10)
+        return {}
+    monkeypatch.setattr(workbench, "source_heads", heads)
+    running = asyncio.create_task(board.execute(call, board.selection(project), "busy"))
+    try:
+        assert await asyncio.to_thread(started.wait, 10)
+        direct = manager.testing.submit("sim-ssh", "sim-prbs", {"duration": 1}, "direct")
+    finally:
+        release.set()
+    with pytest.raises(RemoteError) as conflict:
+        await running
+    assert conflict.value.code == "test_resource_busy" and direct["id"] in conflict.value.details["runs"]
+    assert manager.workflows.runner.list()["total"] == 0
+
+
+async def test_deploy_and_token_prevent_local_input_switch(lab):
+    manager, project = lab
+    call = manager.dispatch
+    doc = definition()
+    doc["steps"].pop()
+    doc["roles"].pop()
+    doc["roles"].append({"kind": "workspace", "key": "project", "label": "项目"})
+    doc["steps"][2].update(from_role="project", source="board.pkg")
+    package = Path(project) / "board.pkg"
+    package.write_bytes(b"input")
+    await board.save_recipe(call, project, "deploy", definition=doc)
+    settings = {k: v for k, v in BINDINGS.items() if k != "tester"}
+    await bind(manager, project, "deploy", bindings=settings)
+    deploy = board.selection(project, artifact="board.pkg", mode="deploy")
+    token = (await call("verify.preflight", {"selection": deploy}))["review_token"]
+    package.write_bytes(b"changed")
+    with pytest.raises(RemoteError) as stale:
+        await board.execute(call, deploy, "changed", review_token=token)
+    assert stale.value.code == "workflow_review_changed"
+    with pytest.raises(RemoteError) as wrong_mode:
+        await board.execute(call, board.selection(project), "not-a-test")
+    assert wrong_mode.value.code == "verification_suite_required"
+    assert manager.workflows.runner.list()["total"] == 0
+    normal = definition()
+    normal["steps"].pop()
+    normal["roles"].pop()
+    await board.save_recipe(call, project, "load", definition=normal)
+    await bind(manager, project, "load", bindings=settings)
+    result = await board.execute(call, board.selection(project, "load", mode="deploy"), "load-only")
+    assert result["verdict"] == "deployed" and result["test_verdict"] == "not_evaluated"
+
+
+async def test_existing_workflow_adopts_only_reviewed_default(lab):
+    manager, project = lab
+    call = manager.dispatch
+    flow = await call("workflow.save", {"definition": definition()})
+    bound = await call("workflow.bind", {"id": flow["id"], "revision": flow["revision"], "bindings": BINDINGS})
+    ref = {"id": flow["id"], "revision": bound["revision"]}
+    saved = await call("workflow.environment-save", {**ref, "name": "默认", "environment_revision": 0,
+        "request_id": "choose", "run_settings": {"bindings": {"tester": "sim-telnet"}}, "make_default": True})
+    selection = board.selection(workflow=flow["id"])
+    preview = await call("verify.preflight", {"selection": selection})
+    assert preview["source"] == "default" and preview["environment_id"] == saved["environment_id"]
+    assert preview["steps"][-1]["location"] == "sim-telnet"
+    assert (await call("workflow.preflight", ref))["steps"][-1]["location"] == "sim-ssh"
+    with pytest.raises(RemoteError) as unreviewed:
+        await board.execute(call, selection, "without-review")
+    assert unreviewed.value.code == "workflow_review_required"
+    await call("workflow.environment-default", {**ref, "environment_revision": 1,
+               "environment_id": None, "request_id": "clear"})
+    with pytest.raises(RemoteError) as changed:
+        await board.execute(call, selection, "changed", review_token=preview["review_token"])
+    assert changed.value.code == "workflow_review_changed"
+    assert manager.workflows.runner.list()["total"] == 0
+
+
+@pytest.mark.parametrize("mode", ["cli", "mcp", "compact"])
+async def test_native_agent_contracts(lab, monkeypatch, mode):
+    manager, project = lab
+    await board.save_recipe(manager.dispatch, project, "smoke", definition=definition())
+    await bind(manager, project, "smoke")
+
+    async def call(self, name, params):
+        assert name != "console.call" and not name.startswith("server.ui")
+        return await manager.dispatch(name, params)
+
+    monkeypatch.setattr(Client, "call", call)
+    if mode == "cli":
+        parser = cli.build_parser()
+        result = await cli.dispatch(parser.parse_args(["verify", "run", "--project", project, "--request-id", mode]))
+        recovered = await cli.dispatch(parser.parse_args(["verify", "resume", "--request-id", mode]))
+    else:
+        server = mcp_server.create_server(manager.config.home, compact=mode == "compact")
+        async def invoke(name, **params):
+            response = await server.call_tool(name, params)
+            assert not response.is_error, str(response.content)[:500]
+            return json.loads(response.content[0].text)
+        result = await invoke("verify_run", project=project, request_id=mode)
+        recovered = await invoke("verify_resume", request_id=mode)
+    assert result == recovered and result["verdict"] == "pass"
+    assert manager.workflows.runner.list()["total"] == 1

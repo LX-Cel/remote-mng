@@ -442,7 +442,16 @@ def report(manager, run_id, baseline=None):
         raise RemoteError("invalid_params", "请提供运行编号。")
     runner = manager.workflows.runner
     run, context, _ = runner._record(run_id)
-    if baseline is None:
+    series = context.get("verification", {}).get("series")
+    if baseline is None and series:
+        row = runner.db.execute(
+            """SELECT id FROM workflow_runs WHERE json_extract(context,'$.verification.series')=?
+               AND state='succeeded' AND created_at<? AND updated_at<=?
+               ORDER BY (json_extract(context,'$.verification.target')=?) DESC, created_at DESC,id DESC LIMIT 1""",
+            (series, run["created_at"], run["created_at"], context["verification"]["target"])).fetchone()
+        if row:
+            baseline = row[0]
+    elif baseline is None:
         row = runner.db.execute(
             """SELECT id FROM workflow_runs WHERE workflow_id=? AND state='succeeded'
                AND created_at<? AND updated_at<=? ORDER BY created_at DESC,id DESC LIMIT 1""",
@@ -455,8 +464,12 @@ def report(manager, run_id, baseline=None):
     old = {}
     if baseline:
         old, previous, _ = runner._record(baseline)
-        if old["workflow_id"] != run["workflow_id"] or baseline == run_id:
+        same_series = series and series == previous.get("verification", {}).get("series")
+        if (old["workflow_id"] != run["workflow_id"] and not same_series) or baseline == run_id:
             raise RemoteError("invalid_baseline", "请选择同一个工作流的另一次运行。")
+        if same_series and previous["verification"]["recipe_sha256"] != context["verification"]["recipe_sha256"]:
+            changes.append({"id": "project", "field": "recipe_sha256", "before": previous["verification"]["recipe_sha256"],
+                            "after": context["verification"]["recipe_sha256"]})
         if old["revision"] != run["revision"]:
             changes.append({"id": "workflow", "field": "revision", "before": old["revision"], "after": run["revision"]})
         if old.get("nodes") and nodes:
@@ -478,7 +491,11 @@ def report(manager, run_id, baseline=None):
         elif all(s.get("verdict") == "pass" and s["state"] == "succeeded" and s.get("test_run_id")
                  and not s.get("log_incomplete") for s in tests):
             verdict = "pass"
+    verification = context.get("verification")
+    scope = {k: verification[k] for k in ("mode", "source", "environment_id", "suite", "target", "recipe_sha256",
+                                         "released") if k in verification} if verification else None
     return {"id": run_id, "request_id": run["request_id"], "workflow_id": run["workflow_id"],
+            **({"verification": scope} if scope else {}),
             "name": run["name"], "revision": run["revision"],
             "tests_skipped": skipped,
             "state": run["state"], "test_verdict": verdict, "nodes": nodes, "timeline": timeline,

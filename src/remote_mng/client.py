@@ -210,9 +210,9 @@ class Client:
         try:
             return await self._call(method, params)
         except RemoteError as exc:
-            if self.caller and method == "operation.request.get" and exc.code == "not_found":
+            if self.caller and method in {"operation.request.get", "file.request.get"} and exc.code == "not_found":
                 record = await asyncio.to_thread(request_journal.unconfirmed, self.runtime, params["request_id"])
-                if record is not None:
+                if record is not None and (method == "operation.request.get" or record["kind"] == "transfer"):
                     return record
             raise
 

@@ -156,7 +156,7 @@ def _test_commands(groups: Any) -> None:
     logs = _sub(commands, "logs", "Read bounded test evidence by byte cursor; normalized is the default")
     logs.add_argument("id")
     logs.add_argument("--stream", choices=("normalized", "events"), default="normalized",
-                      help="Agent-readable evidence; restricted raw archives are available only in the developer console")
+                      help="Agent-readable evidence; original bytes require developer authorization at local export")
     _logs(logs, stream=False)
     cancel = _sub(commands, "cancel", "Cancel queued work or request the configured device cancellation; no blind Ctrl-C")
     cancel.add_argument("id")
@@ -182,10 +182,17 @@ def _test_commands(groups: Any) -> None:
     report.add_argument("id")
     report.add_argument("--format", choices=("json", "junit"), default="json")
     report.add_argument("--output", help="Write a new local report file; existing files are never overwritten")
+    export = _sub(commands, "export", "Save one evidence ZIP with the report, run, events and normalized log")
+    export.add_argument("id")
+    export.add_argument("--output", required=True, help="New local ZIP file. Existing files are never overwritten")
+    export.add_argument("--include-raw", action="store_true",
+                        help="Developer only. Include confidential original bytes after interactive local confirmation")
     cleanup = _sub(commands, "cleanup", "Preview deletion of one finished test's archives; retain request IDs and result records")
     cleanup.add_argument("id")
     cleanup.add_argument("--apply", action="store_true", help="Delete only archives approved by the unchanged preview plan")
     cleanup.add_argument("--expected-plan", help="Plan returned by the cleanup preview; required with --apply")
+    for item in (cancel, reconcile, resolve, cleanup):
+        item.add_argument("--expected-state", help="Reject changes since the reviewed test status. Use its exact state")
 
 
 def _quick_actions(groups):
@@ -273,6 +280,8 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     setup.add_argument("--bind-command-json", help=argparse.SUPPRESS)
     agent = _sub(groups, "agent", "Connect local Agents to the selected manager")
     agent_commands = agent.add_subparsers(dest="action", required=True)
+    from .agent_runtime_cli import commands as agent_runtime_commands
+    agent_runtime_commands(agent_commands, _sub)
     submit = _sub(agent_commands, "submit", "Return a draft or analysis to the current local Agent task")
     submit.add_argument("--task-id", required=True)
     submit.add_argument("--file", required=True, help="UTF-8 result JSON, or - for standard input")
@@ -393,15 +402,17 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     template_run.add_argument("--request-id", required=True, help="Stable identifier; reuse after an uncertain response")
     template_run.add_argument("--revision", required=True, help="Configuration revision returned by list/get")
     template_run.add_argument("--apply", action="store_true", help="Submit the exact reviewed operation; default is preview only")
-    profile = _sub(groups, "profile", "Read interactive profiles configured in the developer console")
+    profile = _sub(groups, "profile", "Manage and test named interactive terminal profiles")
     profile_commands = profile.add_subparsers(dest="action", required=True)
     _sub(profile_commands, "list", "List saved interactive profiles without connecting")
     profile_get = _sub(profile_commands, "get", "Read a saved interactive profile")
     profile_get.add_argument("name")
-    project = _sub(groups, "project", "Read a personal project recipe without executing it")
+    project = _sub(groups, "project", "Inspect portable verification suites and bind local devices")
     projects = project.add_subparsers(dest="action", required=True)
     project_inspect = _sub(projects, "inspect", "Validate input files and show the explicit operation plan")
     project_inspect.add_argument("--file", default="rmg-project.json")
+    from .board_cli import commands as board_commands
+    board_commands(groups, projects, _sub)
     task = _sub(groups, "task", "Manage evidence-backed personal task records")
     tasks = task.add_subparsers(dest="action", required=True)
     create = _sub(tasks, "create", "Create an idempotent task before starting remote actions")
@@ -417,6 +428,10 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     search.add_argument("--state", choices=("all", "active", "attention", "completed"), default="all")
     search.add_argument("--limit", type=int, default=50)
     search.add_argument("--offset", type=int, default=0)
+    cleanup = _sub(tasks, "cleanup", "Preview removal of logs from managed jobs started by this task")
+    cleanup.add_argument("id")
+    cleanup.add_argument("--apply", action="store_true", help="Delete approved job logs permanently, retaining receipts")
+    cleanup.add_argument("--expected-plan", help="Unchanged plan_id returned by the preview, required with --apply")
     for action in ("get", "seal", "cancel", "invoke"):
         item = _sub(tasks, action, {"get": "Read task progress and evidence", "seal": "Finish submitting steps; derive completion from actual evidence",
                                    "cancel": "Request cancellation of this task's durable jobs", "invoke": "Execute one tracked action from a JSON parameter file"}[action])
@@ -487,6 +502,8 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
 
     vault = _sub(groups, "vault", "Manage the local encrypted password vault", allow_abbrev=False, track_task=False)
     vault_actions = vault.add_subparsers(dest="action", required=True)
+    from . import admin_cli
+    admin_cli.add_commands(_sub, groups, targets, profile_commands, template_commands, vault_actions, password_actions)
     _sub(vault_actions, "status", "Check vault configuration and unlock status", allow_abbrev=False, track_task=False)
     for action, description in (("setup", "Enable saved passwords on this manager"),
                                 ("unlock", "Unlock saved passwords on this manager")):
@@ -504,6 +521,7 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     selection.add_argument("--expected-fingerprint", required=True, help="target_config_fingerprint from target environment")
     patch = _sub(targets, "patch", "Preview or apply a validated configuration repair with revision checking")
     patch.add_argument("target")
+    patch.add_argument("--expected-generation", help="Require the same device identity from target get")
     patch.add_argument("--file", required=True, help="JSON merge patch; '-' reads stdin")
     patch.add_argument("--revision", required=True)
     patch.add_argument("--apply", action="store_true", help="Apply the previewed repair and keep a backup")
@@ -521,6 +539,9 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     add.add_argument("--encoding", help="Remote terminal encoding")
     inspection = _sub(targets, "inspect-get", "Read a complete or in-progress diagnostic by its ID without connecting")
     inspection.add_argument("id")
+    lookup = _sub(targets, "inspect-request", "Recover a diagnostic by its original target and request ID without connecting")
+    lookup.add_argument("target")
+    lookup.add_argument("request_id")
     for action, description in (
         ("remove", "Remove configuration"),
         ("check", "Test the configured SSH or Telnet login"),
@@ -529,6 +550,8 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     ):
         item = _sub(targets, action, description)
         item.add_argument("target")
+        if action in {"check", "inspect", "inspect-start"}:
+            admin_cli.add_binding(item)
         if action in {"inspect", "inspect-start"}:
             item.add_argument("--directory")
         if action == "inspect-start":
@@ -554,6 +577,11 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     ):
         item = _sub(monitors, action, description)
         item.add_argument("target")
+        if action in {"start", "stop", "configure", "refresh"}:
+            item.add_argument("--expected-generation", help="Reviewed device identity from monitor status")
+            item.add_argument("--expected-fingerprint", help="Reviewed device configuration from monitor status")
+        if action in {"start", "stop", "configure"}:
+            item.add_argument("--revision", type=int, help="Reviewed monitoring revision from monitor status")
         if action in {"start", "configure"}:
             item.add_argument("--interval", type=int)
             item.add_argument("--watch", action="append", help="Absolute regular file path; repeat to replace watched files")
@@ -654,7 +682,11 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     shell_get.add_argument("request_id")
     interrupt = _sub(sessions, "interrupt", "Explicitly interrupt a pending shell command; result may remain unknown")
     interrupt.add_argument("id")
+    interrupt.add_argument("--request-id", help="Stable ID to prevent a repeated Ctrl-C. Recover with interrupt-get")
     _token(interrupt)
+    interrupt_get = _sub(sessions, "interrupt-get", "Read the original interrupt receipt without sending Ctrl-C")
+    interrupt_get.add_argument("id")
+    interrupt_get.add_argument("request_id")
     opened = _sub(sessions, "open", "Open a session and obtain its input-control token")
     opened.add_argument("target")
     opened.add_argument("--expected-generation", help="Reviewed target_generation; use with --expected-fingerprint")
@@ -662,7 +694,7 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     opened.add_argument("--request-id", help="Stable start ID for read-only recovery after a lost response")
     opened.add_argument("--command", help="Optional program to start in the remote terminal")
     opened.add_argument("--profile-file", help="JSON interaction profile, or '-' for stdin")
-    opened.add_argument("--profile", help="Named interactive profile configured in the developer console")
+    opened.add_argument("--profile", help="Named interactive profile from profile list")
     _sub(sessions, "list", "List interactive sessions")
     page = _sub(sessions, "page", "List all active terminals and a searchable page of history")
     page.add_argument("--query", default="", help="Search device, session or client identity")
@@ -689,6 +721,9 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     step_get = _sub(sessions, "step-get", "Read a previously recorded interactive step without sending input")
     step_get.add_argument("id")
     step_get.add_argument("request_id")
+    input_get = _sub(sessions, "input-get", "Read the delivery receipt of a browser keystroke batch, without key data")
+    input_get.add_argument("id")
+    input_get.add_argument("request_id")
     step_observe = _sub(sessions, "step-observe", "Observe the original interactive step criteria without sending input")
     step_observe.add_argument("id")
     step_observe.add_argument("request_id")
@@ -713,6 +748,7 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
             _token(item)
         if action == "write":
             item.add_argument("data", nargs="?", help="Input text (quote as one argument)")
+            item.add_argument("--request-id", help="Send only once. Recover via step-get and read from cursor")
             item.add_argument("--data-file", help="Read input from UTF-8 file; '-' reads stdin")
             item.add_argument("--newline", action="store_true", help="Append a terminal newline")
             item.add_argument("--sensitive", action="store_true", help="Register this input for output redaction (use --data-file - for secrets)")
@@ -738,6 +774,8 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     file_list = _sub(files, "list", "List a remote directory over SFTP (at most 500 entries)")
     file_list.add_argument("target")
     file_list.add_argument("path", nargs="?", default="/")
+    from .file_cli import commands as file_commands
+    file_commands(files, _sub, _wait_option)
     for direction in ("upload", "download"):
         item = _sub(files, direction, "Upload local files" if direction == "upload" else "Download remote files")
         item.add_argument("target")
@@ -762,6 +800,9 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     storage = _sub(helpers, "storage", "Check execution identity and available directories using disposable private write probes")
     storage.add_argument("target")
     storage.add_argument("--path", action="append", dest="paths", help="Also check this absolute directory (up to eight)")
+    for item in (storage, health, install):
+        item.add_argument("--revision", help="Reviewed configuration revision from target get")
+        item.add_argument("--expected-generation", "--generation", help="Reviewed device identity from target get")
     choose = _sub(helpers, "install-at", "Save a checked directory and install; never migrate existing jobs")
     choose.add_argument("target")
     choose.add_argument("path")
@@ -1048,6 +1089,8 @@ async def _wait_result(client: Client, result: dict[str, Any], *, method: str,
     task_context = result.get("_task")
     delay = 0.035 if method == "operation.get" else 0.2
     while _state(result) not in TERMINAL_STATES:
+        if method == "file.status" and _state(result) == "waiting":
+            break
         if timeout and time.monotonic() - started >= timeout:
             return {**result, "wait_timed_out": True, "message": "Local wait timed out; remote completion is not implied."}
         await asyncio.sleep(min(delay, max(0, timeout - (time.monotonic() - started))) if timeout else delay)
@@ -1087,6 +1130,9 @@ async def _dispatch_test(client: Client, args: argparse.Namespace) -> dict[str, 
         raise RemoteError("invalid_arguments", "--wait-timeout must be finite and non-negative")
     if args.action == "cleanup" and args.apply and not args.expected_plan:
         raise RemoteError("invalid_arguments", "Cleanup --apply requires the unchanged --expected-plan from a preview")
+    if args.action == "export":
+        from .testing_export import export_evidence
+        return await export_evidence(client, args.id, args.output, include_raw=args.include_raw, as_json=args.json)
     if args.action == "config":
         params = {} if args.config_action == "get" else {
             "config": _read_json(args.file), "expected_revision": args.revision, "dry_run": not args.apply}
@@ -1124,6 +1170,8 @@ async def _dispatch_test(client: Client, args: argparse.Namespace) -> dict[str, 
             params["run_id"] = args.run_id
     else:
         params["id"] = args.id
+        if getattr(args, "expected_state", None) is not None:
+            params["expected_state"] = args.expected_state
         if args.action in {"status", "get"}:
             method = "test.get"
         elif args.action == "logs":
@@ -1210,6 +1258,12 @@ def command_schema():
     return {"schema_version": 1, "tool_version": __version__, "cli": describe(build_parser()),
             "result_contract": {"format": "JSON with --json", "errors": {"error": {"code": "string", "message": "string", "details": "object"}},
                                 "exit_codes": {"0": "call completed; inspect state", "1": "error or failed operation", "2": "unknown result or invalid arguments", "124": "local wait timeout", "130": "local interruption"},
+                                "board_verification": {
+                                    "submit": "verify run", "recover": "verify resume --request-id ID",
+                                    "verdict": ["pass", "fail", "deployed", "unknown", "inconclusive", "pending"],
+                                    "success": "Only pass confirms TI. deployed confirms running version only.",
+                                    "evidence": "Per-step IDs, transfer hashes, expected and running versions, managed TI receipt",
+                                    "replay": "Observe the original ID after timeouts or lost replies. Never replay writes."},
                                 "interactive_tests": {"submit": "Accepted/queued is not a passing test", "verdict": "not_evaluated, pass, fail or unknown",
                                     "exit_codes": {"1": "fail, rejected or cancelled", "2": "needs_attention or unknown verdict"},
                                     "recovery": "Keep the same request/task ID. UNKNOWN retains resource ownership; never replay a TI."},
@@ -1218,6 +1272,8 @@ def command_schema():
 
 async def dispatch(args: argparse.Namespace) -> Any:
     """Dispatch one CLI invocation, retaining identifiers and output evidence."""
+    if os.environ.get("RMG_AGENT_CHILD") and not (args.group == "agent" and args.action == "submit"):
+        raise RemoteError("agent_child_restricted", "本机助手只能通过 agent submit 交回本次结果。")
     if args.group == "schema":
         return command_schema()
     if args.group == "look":
@@ -1262,6 +1318,14 @@ async def dispatch(args: argparse.Namespace) -> Any:
         if args.action == "submit":
             from .agent_reply import submit
             return await asyncio.to_thread(submit, args.task_id, args.file)
+        if args.action == "preview":
+            return await asyncio.to_thread(agent_integrations.preview, args.home, args.skill_dir)
+        if args.action in {"profile", "run"}:
+            from .agent_runtime_cli import dispatch as dispatch_agent_runtime
+            client = Client(home=args.home)
+            client.caller = cli_source(args.client_id, args.client_name)
+            client.short_lived = True
+            return await dispatch_agent_runtime(client, args, _read_text, _read_json)
         if args.action == "detect":
             return {"hosts": await asyncio.to_thread(agent_integrations.discover, args.home, install_dir=args.install_dir)}
         if args.action == "select":
@@ -1332,7 +1396,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return await rollback_install(install_dir=args.install_dir, home=args.home,
                                           claude_dir=args.claude_dir, version=args.to_version)
         return download_release(args.repository, args.tag, args.asset, args.sha256, args.destination)
-    if args.group == "project":
+    if args.group == "project" and args.action == "inspect":
         from .project import inspect_project
         return inspect_project(args.file)
     if args.group == "doctor":
@@ -1376,12 +1440,18 @@ async def dispatch(args: argparse.Namespace) -> Any:
                 args.remote_path, request_id=args.request_id, download=args.download, wait=args.wait)
         return await agent_actions.status(client, args.target, args.request_id, transfer=args.transfer,
                                           wait=args.wait, full=args.full)
+    if getattr(args, "admin_command", False):
+        from . import admin_cli
+        return await admin_cli.dispatch(client, args, _read_json, _read_secret)
     if args.group == "vault" or (args.group == "target" and args.action == "password"):
         if args.task or args.step_id or args.label:
             raise RemoteError("invalid_arguments", "Credential management is local and cannot be recorded as a remote task step")
         if args.group == "vault":
             return await _dispatch_vault(client, args)
         return await _dispatch_password(client, args)
+    if args.group in {"verify", "project", "deploy"}:
+        from .board_cli import dispatch as dispatch_board
+        return await dispatch_board(client, args)
     if args.group == "workflow":
         from .workflow_cli import dispatch as dispatch_workflow
         return await dispatch_workflow(client, args)
@@ -1399,6 +1469,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
             raise RemoteError("invalid_arguments", "Do not combine a path list and its clear option")
         if args.action in {"status", "refresh", "events"}:
             params = {"target": args.target}
+            if args.action == "refresh" and (args.expected_generation is not None or args.expected_fingerprint is not None):
+                params.update(expected_generation=args.expected_generation, expected_config_fingerprint=args.expected_fingerprint)
             if args.action == "events":
                 params.update(before=args.before, limit=args.limit)
             return await client.call("monitor." + args.action, params)
@@ -1413,7 +1485,9 @@ async def dispatch(args: argparse.Namespace) -> Any:
                     raise RemoteError("invalid_arguments", "Do not combine file/log paths with the corresponding --no option")
                 if option is not None or empty:
                     settings[field] = [] if empty else option
-        return await client.call("monitor.configure", {"target": args.target, "settings": settings})
+        from .admin_client import configure_monitor
+        return await configure_monitor(client.call, args.target, settings, args.revision,
+                                       args.expected_generation, args.expected_fingerprint)
     if args.group == "ui":
         destination = None
         if args.session is not None or args.device is not None:
@@ -1451,6 +1525,10 @@ async def dispatch(args: argparse.Namespace) -> Any:
                           expected_revision=args.revision, dry_run=not args.apply)
         return await client.call("console.call", {"action": args.group + "." + args.action, "params": params})
     if args.group == "task":
+        if args.action == "cleanup":
+            if args.apply and not args.expected_plan:
+                raise RemoteError("invalid_arguments", "Cleanup --apply requires the unchanged --expected-plan from a preview")
+            return await client.call("task.cleanup", {"id": args.id, "apply": args.apply, "expected_plan": args.expected_plan})
         if args.action == "search":
             return await client.call("task.page", {key: getattr(args, key) for key in ("query", "state", "limit", "offset")})
         params = {}
@@ -1507,6 +1585,10 @@ async def dispatch(args: argparse.Namespace) -> Any:
         if args.action == "snapshot":
             return await client.call("target.snapshot", {"name": args.target})
         if args.action == "patch":
+            if args.expected_generation is not None:
+                return await client.call("console.call", {"action": "target.patch", "params": {
+                    "name": args.target, "patch": _read_json(args.file), "expected_revision": args.revision,
+                    "expected_target_generation": args.expected_generation, "dry_run": not args.apply}})
             return await client.call("target.patch", {"name": args.target, "patch": _read_json(args.file),
                 "expected_revision": args.revision, "dry_run": not args.apply})
         if args.action == "list":
@@ -1520,11 +1602,17 @@ async def dispatch(args: argparse.Namespace) -> Any:
                 config["client_keys"] = args.client_key
             config.setdefault("protocol", "ssh")
             return await client.call("target.put", {"name": args.name, "config": config})
-        if args.action == "inspect":
-            return await client.call("target.inspect", {"target": args.target, "directory": args.directory})
-        if args.action == "inspect-start":
-            return await client.call("target.inspect.start", {"target": args.target, "directory": args.directory,
-                                                              "request_id": args.request_id})
+        if args.action in {"check", "inspect", "inspect-start"}:
+            from .admin_client import target_params
+            params = target_params(args.target, args.expected_generation, args.expected_fingerprint)
+            if args.action != "check":
+                params["directory"] = args.directory
+            if args.action == "inspect-start":
+                params["request_id"] = args.request_id
+            return await client.call("target." + args.action.replace("-", "."), params)
+        if args.action == "inspect-request":
+            from .inspection_runs import inspection_run_id
+            return await client.call("target.inspect.get", {"id": inspection_run_id(args.target, args.request_id)})
         if args.action == "inspect-get":
             return await client.call("target.inspect.get", {"id": args.id})
         if args.action == "environment":
@@ -1546,7 +1634,6 @@ async def dispatch(args: argparse.Namespace) -> Any:
             if args.acknowledge_unknown:
                 params["acknowledge_unknown"] = True
             return await client.call("target.remove", params)
-        return await client.call("target.check", {"target": args.target})
     if args.group == "exec":
         params: dict[str, Any] = {"target": args.target, "command": _command(args), "env": _environment(args.env)}
         if args.request_id is not None:
@@ -1622,7 +1709,12 @@ async def dispatch(args: argparse.Namespace) -> Any:
         if args.action == "exec-get":
             return await client.call("session.exec.get", {"id": args.id, "request_id": args.request_id})
         if args.action == "interrupt":
-            return await client.call("session.interrupt", {"id": args.id, "control_token": _control_token(args)})
+            params = {"id": args.id, "control_token": _control_token(args)}
+            if args.request_id is not None:
+                params["request_id"] = args.request_id
+            return await client.call("session.interrupt", params)
+        if args.action == "interrupt-get":
+            return await client.call("session.interrupt.get", {"id": args.id, "request_id": args.request_id})
         if args.action == "list":
             return await client.call("session.list", {})
         if args.action == "page":
@@ -1648,6 +1740,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return await client.call("session.open", params)
         if args.action == "step-get":
             return await client.call("session.step.get", {"id": args.id, "request_id": args.request_id})
+        if args.action == "input-get":
+            return await client.call("session.input.get", {"id": args.id, "request_id": args.request_id})
         if args.action == "step-observe":
             return await client.call("session.step.observe", {"id": args.id, "request_id": args.request_id, "timeout": args.timeout})
         if args.action == "step":
@@ -1675,6 +1769,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
             if sources != 1:
                 raise ValueError("Provide exactly one of DATA, --data-file, or --key")
             keys = {"ctrl-c": "\x03", "ctrl-d": "\x04", "escape": "\x1b", "enter": "\r", "tab": "\t"}
+            if args.request_id is not None:
+                params["request_id"] = args.request_id
             params.update(data=keys[args.key] if args.key else (_read_text(args.data_file) if args.data_file is not None else args.data), newline=args.newline, sensitive=args.sensitive)
         if args.action == "wait":
             params.update(pattern=args.pattern, offset=args.offset, timeout=args.timeout, regex=args.regex)
@@ -1691,6 +1787,9 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return await client.call("file.endpoint", {"target": args.target})
         if args.action == "list":
             return await client.call("file.list", {"target": args.target, "path": args.path})
+        if args.action not in {"upload", "download"}:
+            from .file_cli import dispatch as dispatch_file
+            return await dispatch_file(client, args, _wait_result)
         if args.wait_timeout < 0:
             raise ValueError("--wait-timeout must be non-negative")
         upload = args.action == "upload"
@@ -1708,18 +1807,19 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return result
         return await _wait_result(client, result, method="operation.get", params={"id": result["id"]}, timeout=args.wait_timeout) if args.wait else result
     if args.group == "helper":
-        if args.action == "storage":
-            return await client.call("job.storage", {"target": args.target, **({"paths": args.paths} if args.paths else {})})
+        if args.action in {"install", "health", "storage"}:
+            from .admin_client import helper_params
+            params = helper_params(args.target, args.revision, args.expected_generation)
+            if args.action == "storage" and args.paths:
+                params["paths"] = args.paths
+            return await client.call("job." + args.action, params)
         if args.action == "install-at":
             return await client.call("job.storage.install", {"target": args.target, "path": args.path,
                 "plan_id": args.plan_id, "expected_revision": args.revision,
                 "expected_target_generation": args.generation, "confirmed": args.confirm})
-        if args.action == "health":
-            return await client.call("job.health", {"target": args.target})
         if args.action == "cleanup":
             return await client.call("job.cleanup", {"target": args.target, "job_ids": args.job_ids,
                 "apply": args.apply, "expected_plan": args.plan_id})
-        return await client.call("job.install", {"target": args.target})
     if args.group == "job":
         params = {"target": args.target}
         if args.action == "start":
@@ -1970,10 +2070,15 @@ def main(argv: list[str] | None = None) -> int:
         parser = build_parser(quick=_quick_invocation(argv))
         args = parser.parse_args(argv)
         if args.group == "mcp":
+            if os.environ.get("RMG_AGENT_CHILD"):
+                raise RemoteError("agent_child_restricted", "本机助手不能启动嵌套 MCP。")
             from .mcp_server import run_mcp
             run_mcp(args.home, compact=args.compact, client_id=args.client_id, client_name=args.client_name)
             return 0
         result = asyncio.run(dispatch(args))
+        if args.group == "update" and args.json:
+            from .redact import public_update
+            result = public_update(result)
         if args.group == "ui":
             from .web_ide import configured_proxy_uri
             if ("destination" in result and not args.no_open and "local_forward" not in result
@@ -1994,6 +2099,13 @@ def main(argv: list[str] | None = None) -> int:
                 return 124
             state = _state(result)
             if args.group == "look" and state != "observed":
+                return 2
+            if args.group in {"verify", "deploy"}:
+                if state in {"unknown", "waiting"} or result.get("verdict") == "unknown":
+                    return 2
+                if state in {"partial", "stopped"} or result.get("verdict") in {"fail", "inconclusive"}:
+                    return 1
+            if args.group == "file" and state == "waiting":
                 return 2
             if args.group == "workflow" and state in {"partial", "stopped"}:
                 return 1

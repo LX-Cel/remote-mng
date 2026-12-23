@@ -325,6 +325,12 @@ def _change(home, host, action, *, install_dir=None, claude_dir=None, codex_dir=
                           {"home": str(context.home), "reason": str(exc)}) from exc
 
 
+def preview(home, skill_dir):
+    """Validate the parent, without installing a Skill or running the Agent."""
+    parent = validate_skill_dir(skill_dir, home=home)
+    return {"skills_dir": str(parent), "skill_file": str(parent / "remote-mng" / "SKILL.md")}
+
+
 def connect(home, host, *, install_dir=None, claude_dir=None, codex_dir=None, skill_dir=None):
     return _change(home, host, "connect", install_dir=install_dir, claude_dir=claude_dir, codex_dir=codex_dir,
                    skill_dir=skill_dir)

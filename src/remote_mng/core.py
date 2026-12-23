@@ -140,6 +140,8 @@ class Manager:
         self.inspections = InspectionRuns(self)
         from .workflows import Workflows
         self.workflows = Workflows(self)
+        from .board_verification import BoardVerification
+        self.boards = BoardVerification(self)
 
     def launch(self, coro):
         task = asyncio.create_task(coro)
@@ -216,12 +218,23 @@ class Manager:
             raise RemoteError("invalid_params", "Parameters must be an object")
         if method.startswith("test."):
             return await self.testing.call(method, params or {})
+        if method.startswith(("project.", "verify.")):
+            return await self.boards.call(method, params or {})
+        if method == "workbench.recent":
+            from .workbench import recent
+            return {"suggestions": await call_handler(method, lambda: recent(self), params or {})}
         if method == "workbench.draft":
             from functools import partial
             from .workbench import draft
             return await call_handler(method, partial(draft, self), params or {})
         if method.startswith("workflow."):
             return await self.workflows.call(method[9:], params or {})
+        if method.startswith("file.") and method not in {"file.list", "file.endpoint"}:
+            from .native_files import NativeFiles
+            return await NativeFiles(self).call(method, params or {})
+        if method.startswith(("agent.profile.", "agent.run.")):
+            from .agent_runtime import agent_runtime
+            return await call_handler(method, agent_runtime(self).call, {"method": method, "params": params or {}})
         if method in {"session.claim", "session.open"} and isinstance(params, dict) and params.get("controller", "agent") != "agent":
             raise RemoteError("developer_control_required", "Developer ownership is only granted by the local console")
         credentials = self.console.credentials
@@ -240,7 +253,7 @@ class Manager:
             "vault.setup": credentials.setup_vault, "vault.unlock": credentials.unlock_vault,
             "task.create": self.taskbook.create, "task.list": self.taskbook.list, "task.page": self.taskbook.page,
             "task.get": self.taskbook.get, "task.invoke": self.taskbook.invoke,
-            "task.seal": self.taskbook.seal, "task.cancel": self.taskbook.cancel,
+            "task.seal": self.taskbook.seal, "task.cancel": self.taskbook.cancel, "task.cleanup": self.taskbook.cleanup,
             "profile.list": lambda: self.config.read().get("profiles", {}),
             "exec.start": self.exec_start, "operation.get": self.store.get,
             "operation.request.get": self.operation_request_get,
@@ -250,6 +263,7 @@ class Manager:
             "session.shared.ensure": self.shared_terminal.ensure, "session.shared.run": self.shared_terminal.run,
             "activity.page": self.activity_page, "session.page": self.session_page,
             "session.get": self.session_get, "session.read": self.session_read,
+            "session.input.get": self.collaboration.input_receipt,
             "session.write": self.session_write, "session.wait": self.session_wait,
             "session.claim": self.session_claim, "session.release": self.session_release,
             "session.heartbeat": self.session_heartbeat,
@@ -260,7 +274,7 @@ class Manager:
             "session.shell.enable": self.session_shell_enable,
             "session.exec": self.session_exec, "session.exec.get": self.session_exec_get,
             "session.prepare": self.session_prepare, "session.prepare.get": self.session_prepare_get,
-            "session.interrupt": self.session_interrupt,
+            "session.interrupt": self.session_interrupt, "session.interrupt.get": self.session_interrupt_get,
             "transfer.start": self.transfer_start, "file.list": self.file_list, "file.endpoint": self.file_endpoint,
             "job.install": self.job_install, "job.start": self.job_start,
             "job.status": self.job_status, "job.list": self.job_list,
@@ -294,9 +308,16 @@ class Manager:
             "acknowledge_unknown": acknowledge_unknown})
 
     @track_remote("target.inspect")
-    async def target_inspect(self, target, directory=None):
+    async def target_inspect(self, target, directory=None, expected_target_generation=None,
+                             expected_target_config_fingerprint=None):
         self.testing.guard_target(target, "target.inspect")
         from .diagnostics import inspect_target
+        if expected_target_generation is not None or expected_target_config_fingerprint is not None:
+            from .target_environment import declared_profile
+            with self.config.lock:
+                binding = self.target_check_binding(target, expected_target_generation, expected_target_config_fingerprint)
+                profile = declared_profile(self, binding)
+            return await inspect_target(self, target, directory, expected_binding=binding, expected_profile=profile)
         return await inspect_target(self, target, directory)
 
     async def open_check_connection(self, target, cfg, resources, *, need_terminal):
@@ -460,9 +481,12 @@ class Manager:
 
     @track_remote("file.list")
     async def file_list(self, target, path="/"):
-        cfg = self.connection_target(target, "transfer")
+        with self.config.lock:
+            revision = self.config._revision(self.config.read())
+            binding = self.target_check_binding(target)
+            cfg = self.connection_target(target, "transfer", binding)
         try:
-            return await transports.list_remote_files(cfg, path)
+            return {**await transports.list_remote_files(cfg, path), "config_revision": revision, **binding}
         except RemoteError as exc:
             error = Redactor(target_secrets(cfg)).structured(exc.as_dict())
             raise RemoteError(error["code"], error["message"], error["details"]) from None
@@ -522,12 +546,15 @@ class Manager:
 
     @track_remote("session.open", "mutation")
     async def session_open(self, target, command=None, profile=None, controller="agent", lease_seconds=None, request_id=None, source=None,
-                           expected_target_generation=None, expected_target_config_fingerprint=None, shared=False):
+                           expected_target_generation=None, expected_target_config_fingerprint=None, shared=False,
+                           expected_revision=None):
         if type(shared) is not bool or (shared and (command is not None or profile is not None)):
             raise RemoteError("invalid_params", "Shared terminals open a plain shell without an initial command or profile",
                               {"open_outcome": "not_started"})
         identity = request_actor(source, controller=controller)
         parameters = [command, profile, controller, lease_seconds]
+        if expected_revision is not None:
+            parameters.append({"expected_revision": expected_revision})
         if expected_target_generation is not None or expected_target_config_fingerprint is not None:
             parameters.extend([expected_target_generation, expected_target_config_fingerprint])
         if shared:
@@ -549,6 +576,9 @@ class Manager:
                                                                 expected_target_config_fingerprint)
                 cfg = self.connection_target(target, "session", opening_binding)
                 opening_revision = self.config._revision(self.config.read())
+                if expected_revision is not None and expected_revision != opening_revision:
+                    raise RemoteError("config_conflict", "Review the profile again before opening the terminal",
+                                      {"revision": opening_revision})
                 spec = dict(self.config.profile(profile))
                 if spec:
                     spec.setdefault("timeout", self.config.read().get("settings", {}).get("default_timeout", 30))
@@ -822,7 +852,11 @@ class Manager:
     async def session_observe(self, id, offset=0, after_event=0, wait=0, limit=65536):
         return await self.collaboration.observe(id, offset, after_event, wait, limit)
 
-    async def session_write(self, id, data, control_token, newline=False, sensitive=False, raw=False):
+    async def session_write(self, id, data, control_token, newline=False, sensitive=False, raw=False, request_id=None):
+        if request_id is not None:
+            if raw is not False:
+                raise RemoteError("invalid_params", "Raw terminal keys cannot be recorded as an interactive step")
+            return await self._recorded_input(id, data, control_token, request_id, None, 0, False, newline, sensitive, False)
         return await self._write_session_input(id, data, control_token, newline, sensitive, raw,
                                                command_line=newline and not raw and not self.testing.is_internal())
 
@@ -922,9 +956,34 @@ class Manager:
     def session_prepare_get(self, id, request_id):
         return self.session_preparation.get(id, request_id)
 
-    async def session_interrupt(self, id, control_token):
+    def session_interrupt_get(self, id, request_id):
+        self.session_get(id)
+        return self.store.get(self.step_record_id(id, request_id, kind="session_interrupt"))["receipt"]
+
+    async def session_interrupt(self, id, control_token, request_id=None):
+        if request_id is not None:
+            key = self.step_record_id(id, request_id, kind="session_interrupt")
+            try:
+                return self.session_interrupt_get(id, request_id)
+            except RemoteError as exc:
+                if exc.code != "not_found":
+                    raise
+            session = self.live_session(id)
+            session.authorize(control_token)
+            self.testing.guard_session(id, "write", developer=(session.controller or "").startswith("developer:"))
+            # Persist before the first await. Lost responses, including a manager
+            # restart, never turn a retry into Ctrl-C for a later foreground app.
+            self.store.put({"id": key, "kind": "session_interrupt", "session_id": id,
+                            "target": self.store.get(id)["target"], "request_id": request_id,
+                            "created_by": session.redactor.structured(request_actor()), "state": "unknown",
+                            "receipt": {"id": id, "request_id": request_id, "state": "unknown",
+                                        "outcome": "unknown", "remote_process_state": "unknown"}})
         await self.session_preparation.stop_observer(id, control_token)
-        return await self.shell_commands.interrupt(id, control_token)
+        receipt = await self.shell_commands.interrupt(id, control_token)
+        if request_id is not None:
+            receipt = {**receipt, "request_id": request_id}
+            self.store.update(key, state="observed", receipt=receipt)
+        return receipt
 
     def _observe_outer_prompt(self, id, window, cursor):
         """Recognize an explicitly configured outer prompt in fresh output.
@@ -1008,10 +1067,10 @@ class Manager:
             await self.live_session(id).wait_changed(deadline)
 
     @staticmethod
-    def step_record_id(id, request_id):
+    def step_record_id(id, request_id, *, kind="session_step"):
         if not isinstance(request_id, str) or not regex.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", request_id):
             raise RemoteError("invalid_request_id", "request_id must be 1..128 ASCII letters, digits, '.', '_', ':' or '-'")
-        return hashlib.sha256(f"session_step\0{id}\0{request_id}".encode()).hexdigest()
+        return hashlib.sha256(f"{kind}\0{id}\0{request_id}".encode()).hexdigest()
 
     def session_step_get(self, id, request_id):
         self.session_get(id)
@@ -1056,10 +1115,15 @@ class Manager:
         response nor a restarted manager grants permission to repeat input.
         Matching output is evidence of a pattern, not remote exactly-once work.
         """
-        self.validate_session_input(data, newline, sensitive)
         self.compile_session_pattern(pattern, timeout, regex)
         if not isinstance(normalize, bool):
             raise RemoteError("invalid_params", "normalize must be a boolean")
+        return await self._recorded_input(id, data, control_token, request_id, pattern, timeout, regex,
+                                          newline, sensitive, normalize)
+
+    async def _recorded_input(self, id, data, control_token, request_id, pattern, timeout, regex,
+                              newline, sensitive, normalize):
+        self.validate_session_input(data, newline, sensitive)
         session_record = self.session_get(id)
         operation_id = self.step_record_id(id, request_id)
         parameters = [data, pattern, regex, newline, sensitive]
@@ -1078,7 +1142,7 @@ class Manager:
                                   {"session_id": id, "request_id": request_id, "operation_id": operation_id})
             if operation_id in self.step_tasks:
                 return await asyncio.shield(self.step_tasks[operation_id])
-            if record["state"] != "unknown" or id not in self.sessions:
+            if pattern is None or record["state"] != "unknown" or id not in self.sessions:
                 return record
             if record.get("input_generation") != session_record.get("input_generation", 0):
                 return self.store.update(operation_id, reason="subsequent_input",
@@ -1095,8 +1159,9 @@ class Manager:
                 "target": session_record["target"], "request_id": request_id,
                 "request_fingerprint": fingerprint, "state": "pending", "phase": "queued",
                 "input": "[REDACTED]" if sensitive else session.redactor.clean(data),
-                "pattern": session.redactor.clean(pattern), "regex": regex, "newline": newline, "normalize": normalize,
-                "can_observe_pattern": not sensitive and session.redactor.clean(pattern) == pattern,
+                "pattern": session.redactor.clean(pattern) if pattern else None,
+                "regex": regex, "newline": newline, "normalize": normalize,
+                "can_observe_pattern": bool(pattern) and not sensitive and session.redactor.clean(pattern) == pattern,
                 "sensitive": sensitive, "written": False, "outcome": "not_sent",
                 "advice": "Query this request_id before deciding whether to send different input",
             })
@@ -1128,6 +1193,10 @@ class Manager:
                                               outcome="unknown", started_at=time.time())
                     attempted = True
                     await self._session_send(session, data, newline, sensitive, mode="step", request_id=record["request_id"])
+                    if pattern is None:
+                        return self.store.update(operation_id, written=True, state="unknown", phase="unconfirmed",
+                                                 next_offset=self.store.size(session.id), outcome="input_sent",
+                                                 advice="Read from cursor. Input was sent without a completion condition")
                     record = self.store.update(operation_id, written=True, phase="observing")
                 elif record.get("input_generation") != current.get("input_generation", 0):
                     return self.store.update(operation_id, reason="subsequent_input", outcome="unknown")
@@ -1481,14 +1550,18 @@ class Manager:
         return {"target_generation": generation, "target_config_fingerprint": fingerprint}
 
     @track_remote("job.install", "mutation")
-    async def job_install(self, target):
+    async def job_install(self, target, expected_revision=None, expected_target_generation=None):
         self.testing.guard_target(target, "job.install")
-        return await self.jobs(target).install()
+        with self.config.lock:
+            self._helper_storage_binding(target, expected_revision, expected_target_generation)
+            client = self.jobs(target)
+        return await client.install()
 
     def _helper_storage_binding(self, target, revision=None, generation=None):
         current = self.config._revision(self.config.read())
         if revision is not None and revision != current:
-            raise RemoteError("config_conflict", "Configuration changed; check available directories again")
+            raise RemoteError("config_conflict", "Configuration changed; review the device before using Helper",
+                              {"revision": current})
         if generation is not None:
             self.lifecycle.require(target, generation)
         return {"revision": current, **self.target_check_binding(target)}

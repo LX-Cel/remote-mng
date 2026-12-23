@@ -541,6 +541,7 @@ class Testing:
         preview = self.preflight(target, test, parameters)
         if not preview["allowed"]:
             raise RemoteError("test_not_allowed", "The test is not approved for this device", preview)
+        self.manager.boards.guard_write(preview["resources"])
         doc = self._document()
         storage = {**DEFAULT_SETTINGS, **doc.get("settings", {})}
         if self.db.execute("SELECT count(*) FROM testing_runs WHERE json_extract(data,'$.state')='queued'").fetchone()[0] >= storage["max_queue"]:
@@ -885,6 +886,8 @@ class Testing:
             return
         device = self._managed_device(target)
         resources = self._resources(target, device)
+        if action in {"exec.start", "job.start", "job.install", "transfer.start", "session.open", "upload"}:
+            self.manager.boards.guard_write(resources)
         busy = self._conflicts(resources)
         if busy and action not in {"job.status", "job.logs", "job.list", "read", "download"}:
             raise RemoteError("test_resource_busy", "A test owns this device; inspect or resolve it before another operation", {"runs": busy})
@@ -902,7 +905,10 @@ class Testing:
         device = self._managed_device(record.get("target"))
         if action in {"read", "wait", "resize", "session.read", "session.wait", "session.resize"}:
             return
-        busy = self._conflicts(self._resources(record["target"], device))
+        resources = self._resources(record["target"], device)
+        if not developer and action not in {"close", "leave", "session.close", "session.leave"}:
+            self.manager.boards.guard_write(resources)
+        busy = self._conflicts(resources)
         if busy and not (developer and id in self.active and action not in {"close", "leave", "session.close", "session.leave"}):
             raise RemoteError("test_resource_busy", "An unresolved test still owns this frontend", {"runs": busy})
         if not device or not device.get("enabled", True):
@@ -1154,7 +1160,7 @@ class Testing:
                               {"id": id, "cleaned_at": run.get("archive_cleaned_at"), "log_incomplete": True})
         if stream == "raw":
             if REQUEST_SOURCE.get() != "developer_console":
-                raise RemoteError("raw_access_denied", "Use the developer console to inspect restricted raw evidence; agents receive normalized logs")
+                raise RemoteError("raw_access_denied", "Only a local developer may export original evidence. Agents receive normalized logs")
         result = self._archive(run).read(stream, offset, limit, expected_size=run.get("log_sizes", {}).get(stream))
         result.update(id=id, log_incomplete=run.get("log_incomplete", False), raw_capture=run["raw_capture"])
         return result

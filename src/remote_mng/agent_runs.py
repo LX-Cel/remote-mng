@@ -134,6 +134,11 @@ class Run:
             self.output = ""
         return self._diagnose(failure, code)
 
+    def status(self):
+        """Only fixed metadata for native readers without a private owner ticket."""
+        return dict(id=self.id, mode=self.mode, intent=self.intent, state=self.state, sent=self.sent,
+                    started_at=self.started, manual=self.manual, delivered=self.delivered, status_only=True)
+
     def view(self, after=0, *, compact=False):
         cursor = self.discarded_cursor or len(self.output)
         require(0 <= after <= cursor, "无效的输出位置，请重新打开记录。")
@@ -214,7 +219,7 @@ class Run:
         self.reply_dir = folder / "return"
         if not self.interactive:
             self.reply_dir.mkdir(mode=0o700)
-        env = self.env.copy()
+        env = {**self.env, "RMG_AGENT_CHILD": "1"}
         if not self.profile["builtin"] and self.intent != "launch":
             env.update(agent_reply.channel_env(self.reply_dir, self.id))
         prompt = self.preview["public"]["prompt"]
@@ -332,11 +337,15 @@ class Run:
                 require(isinstance(text, str) and 0 < len(text.encode()) <= 16384)
                 digest = hashlib.sha256(text.encode()).hexdigest()
                 if key in self.input_ids:
-                    require(self.input_ids[key] == digest, "同一输入编号不能用于不同内容。")
+                    previous, delivered = self.input_ids[key]
+                    require(previous == digest, "同一输入编号不能用于不同内容。")
+                    if not delivered:
+                        raise RemoteError("agent_input_unknown", "未能确认上次输入状态，请查看原终端，不要重发。")
                     return
                 require(len(self.input_ids) < 10000, "已达到本次终端输入上限。")
-                self.input_ids[key] = digest
+                self.input_ids[key] = (digest, False)
                 await self.proc.write(text)
+                self.input_ids[key] = (digest, True)
             elif action == "resize":
                 cols, rows = params.get("cols"), params.get("rows")
                 require(type(cols) is int and type(rows) is int and 1 <= cols <= 1000 and 1 <= rows <= 600)

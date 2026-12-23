@@ -115,7 +115,11 @@ Agent 退出且 daemon 与设备连接存活时继续采集；daemon 重启、�
 
 任务证据独立于终端滚动显示，按流分段归档。normalized 日志去掉终端控制序列并作已知秘密脱敏；结果事件关联证据范围。原始归档保留级别与完整性在任务中明确显示，不能因有 `raw` 文件就宣称网络字节无损或不存在敏感数据。
 
-默认 Agent 只能读取 normalized/events。受限原始归档由开发者在控制台明确导出，避免自动交给模型。容量限制与磁盘不足会被明确标记，不能静默删除任务证据后仍称完整。
+用 `rmg --json test export RUN_ID --output ./evidence.zip` 导出任务记录、报告、事件、normalized 日志和清单。只写入新文件，返回路径、字节数、SHA-256 和完整性标志。导出成功时，退出码仍反映测试结论。运行中的快照按当次报告的字节边界截取，仍可能有后续输出。
+
+Agent 只能读取 normalized/events。开发者需要敏感原始归档时，可在控制台确认，或在本机交互终端执行 `rmg test export RUN_ID --output ./restricted.zip --include-raw`。确认目录权限后键入完整运行 ID。此选项拒绝 Agent 身份、管道和 JSON 调用，按本机原始分段校验报告里的 SHA-256，原始字节不返回模型。即使已作已知秘密脱敏，分享归档前也要检查设备私有信息。
+
+取消、核查、人工处置和清理支持 `--expected-state`。完整 MCP 参数为 `expected_state`。使用刚确认的运行状态，收到 `test_state_changed` 后先核实新的状态再决定。
 
 解析规则可以离线回放：
 
@@ -144,7 +148,7 @@ rmg --json test cleanup RUN_ID --apply --expected-plan PLAN
 
 ## MCP 和离线交付
 
-可选 MCP 工具包括 `test_catalog`、`test_preflight`、`test_run`、`test_get`、`test_list`、`test_logs`、`test_cancel`、`test_reconcile`、`test_resolve`、`test_pause/resume`、`test_replay`、`test_report`、`test_cleanup`、`test_config_get/put`。它们不另建连接管理器；CLI 优先，不要求先安装或配置 MCP。
+可选完整 MCP 工具包括 `test_catalog`、`test_preflight`、`test_run`、`test_request_get`、`test_get`、`test_list`、`test_logs`、`test_cancel`、`test_reconcile`、`test_resolve`、`test_pause/resume`、`test_replay`、`test_report`、`test_export`、`test_cleanup`、`test_config_get/put`。它们共用本机管理器。CLI 优先，不要求先安装或配置 MCP。
 
 测试模块、Skill、控制台和本地模拟器随同一发行包交付，不额外下载执行组件。可运行 `rmg test simulator --directory NEW_DIRECTORY` 启动隔离的本机 SSH/Telnet 模拟环境；进程会输出专用 home 和端点，持续运行到 Ctrl+C。另一个终端使用输出的 home 调用 CLI，不改真实设备或默认状态目录。
 

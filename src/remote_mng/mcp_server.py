@@ -19,6 +19,8 @@ from .errors import RemoteError
 
 
 INSTRUCTIONS = """remote-mng shares remote connections with the developer's local CLI.
+Use verify_run for an authorized project board verification. project_context shows local bindings.
+Use verify_resume on a missing receipt. Never repeat a deployment to find its outcome.
 Every operation must name its target or use a returned session, operation, or job ID.
 Use job_start for tasks that must remain queryable after SSH disconnects or local restarts;
 install the lightweight helper explicitly with helper_install first. Reuse the job ID to
@@ -31,7 +33,8 @@ session_shared_get with the original request ID after a lost response. Use sessi
 while the developer holds input control. Observe the original terminal after return and
 continue the next pending step. Find other browser terminals with session_page. Follow one session ID with session_observe
 without taking control, using output.next_offset and next_event from the last response read.
-Use session_step_observe with the original request ID to continue observing without sending input.
+For one interactive input use session_step. Recover the same request via session_step_get
+or session_step_observe without sending input.
 For terminal automation, session_write returns
 the cursor preceding the write; pass that cursor to session_wait to avoid matching old
 output. Input written and pattern matched are observations, not business success.
@@ -135,9 +138,18 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
         from .console_destination import show_terminal
         return await guarded(show_terminal(client, session_id=session_id, target=target))
 
+    from .board_mcp import register as register_boards
+    register_boards(server, client, rpc, guarded, read_only, mutate, compact)
     if compact:
         agent_mcp.register(server, client, rpc, guarded, read_only, mutate)
         return server
+
+    from .update_mcp import register as register_updates
+    from .runtime import management_home
+    register_updates(server, management_home(home), guarded, read_only, mutate)
+
+    from . import agent_runtime_mcp
+    agent_runtime_mcp.register(server, rpc, guarded, home, read_only, mutate)
 
     @server.tool(annotations=mutate)
     async def local_storage_cleanup(keep_days: int = 30, apply: bool = False, expected_plan: str | None = None) -> dict[str, Any]:
@@ -163,11 +175,9 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
     async def monitor_configure(target: str, settings: dict[str, Any], expected_revision: int | None = None,
                                 expected_generation: str | None = None, expected_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Set interval (5-300), watch_paths, log_paths and enabled for optional tracking. Previously connected devices retain basic monitoring."""
-        params = {"target": target, "settings": settings, "expected_revision": expected_revision,
-                  "expected_generation": expected_generation}
-        if expected_config_fingerprint is not None:
-            params["expected_config_fingerprint"] = expected_config_fingerprint
-        return await rpc("monitor.configure", params)
+        from .admin_client import configure_monitor
+        return await configure_monitor(rpc, target, settings, expected_revision,
+                                       expected_generation, expected_config_fingerprint)
 
     @server.tool(annotations=read_only)
     async def monitor_events(target: str, before: int | None = None, limit: int = 100) -> dict[str, Any]:
@@ -186,6 +196,23 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
         if step_id is not None:
             params["step_id"] = step_id
         return await rpc("task.get", params)
+
+    @server.tool(annotations=read_only)
+    async def task_refresh(id: str) -> dict[str, Any]:
+        """Check linked remote jobs and return task progress. Preserve the last known state on disconnect."""
+        return await rpc("task.get", {"id": id, "refresh": True})
+
+    @server.tool(annotations=mutate)
+    async def task_cancel(id: str) -> dict[str, Any]:
+        """Request cancellation of this task's managed jobs. Check task_refresh for confirmed outcomes."""
+        return await rpc("task.cancel", {"id": id})
+
+    @server.tool(annotations=mutate)
+    async def task_cleanup(id: str, apply: bool = False, expected_plan: str | None = None) -> dict[str, Any]:
+        """Preview deletion of logs for jobs started by this task. Only apply with explicit
+        authorization and the exact preview plan_id. Job IDs and exit evidence remain.
+        """
+        return await rpc("task.cleanup", {"id": id, "apply": apply, "expected_plan": expected_plan})
 
     @server.tool(annotations=read_only)
     async def test_config_get() -> dict[str, Any]:
@@ -273,27 +300,33 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
                 "details": {}}, ensure_ascii=False))
         return await rpc("test.logs", {"id": id, "stream": stream, "offset": offset, "limit": limit})
 
+    async def test_action(action: str, id: str, expected_state: str | None, **params: Any) -> dict[str, Any]:
+        if expected_state is not None:
+            params["expected_state"] = expected_state
+        return await rpc("test." + action, {"id": id, **params})
+
     @server.tool(annotations=mutate)
-    async def test_cancel(id: str, request_id: str) -> dict[str, Any]:
+    async def test_cancel(id: str, request_id: str, expected_state: str | None = None) -> dict[str, Any]:
         """Cancel queued work or send the configured cancellation once. Preserve the
         cancellation request ID. A cancellation request is not confirmed remote termination.
         """
-        return await rpc("test.cancel", {"id": id, "request_id": request_id})
+        return await test_action("cancel", id, expected_state, request_id=request_id)
 
     @server.tool(annotations=mutate)
-    async def test_reconcile(id: str) -> dict[str, Any]:
+    async def test_reconcile(id: str, expected_state: str | None = None) -> dict[str, Any]:
         """Investigate an uncertain run using its configured state-query command.
         This may reconnect and sends only the reviewed query, never the original TI.
         """
-        return await rpc("test.reconcile", {"id": id})
+        return await test_action("reconcile", id, expected_state)
 
     @server.tool(annotations=mutate)
-    async def test_resolve(id: str, note: str, confirm: bool = False) -> dict[str, Any]:
+    async def test_resolve(id: str, note: str, confirm: bool = False,
+                           expected_state: str | None = None) -> dict[str, Any]:
         """Record an explicitly authorized manual disposition of an uncertain run.
         confirm=true releases its blocked resources but does not create a passing verdict.
         Do not call merely to bypass a queue which is safely waiting for device evidence.
         """
-        return await rpc("test.resolve", {"id": id, "note": note, "confirm": confirm})
+        return await test_action("resolve", id, expected_state, note=note, confirm=confirm)
 
     @server.tool(annotations=mutate)
     async def test_pause(target: str) -> dict[str, Any]:
@@ -334,14 +367,23 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
         return await rpc("test.report", {"id": id, "format": format})
 
     @server.tool(annotations=mutate)
+    async def test_export(id: str, output: str) -> dict[str, Any]:
+        """Save a normalized evidence ZIP to a new local path. Returns a receipt and
+        completeness flags, never original device bytes. Check verdict separately.
+        """
+        from .testing_export import export_evidence
+        return await guarded(export_evidence(client, id, output))
+
+    @server.tool(annotations=mutate)
     async def test_cleanup(id: str, dry_run: bool = True,
-                            expected_plan: str | None = None) -> dict[str, Any]:
+                            expected_plan: str | None = None,
+                            expected_state: str | None = None) -> dict[str, Any]:
         """Preview removal of one finished, unreserved test's archived logs. Applying
         requires the unchanged preview plan and existing authorization to clean this
         evidence. Export needed evidence first. Request IDs, verdict and evidence hashes
         remain; never use cleanup to release an unknown resource or replay an old test.
         """
-        return await rpc("test.cleanup", {"id": id, "dry_run": dry_run, "expected_plan": expected_plan})
+        return await test_action("cleanup", id, expected_state, dry_run=dry_run, expected_plan=expected_plan)
 
     @server.tool(annotations=read_only)
     async def server_status() -> dict[str, Any]:
@@ -349,6 +391,10 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
         started first in an independent terminal with rmg server start and the same --home.
         """
         return await rpc("server.status", {})
+
+    from . import admin_mcp
+    from .admin_client import target_params, helper_params
+    admin_mcp.register(server, rpc, client.caller, read_only, mutate)
 
     @server.tool(annotations=read_only)
     async def target_list() -> dict[str, Any]:
@@ -411,9 +457,10 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
         return await rpc("target.remove", params)
 
     @server.tool(annotations=read_only)
-    async def target_check(target: str) -> dict[str, Any]:
+    async def target_check(target: str, expected_target_generation: str | None = None,
+                           expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Test the configured SSH or Telnet login only. For capabilities and timings, use target_inspect_start."""
-        return await rpc("target.check", {"target": target})
+        return await rpc("target.check", target_params(target, expected_target_generation, expected_target_config_fingerprint))
 
     @server.tool(annotations=read_only)
     async def target_environment(target: str) -> dict[str, Any]:
@@ -421,14 +468,25 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
         return await rpc("target.environment", {"target": target})
 
     @server.tool(annotations=read_only)
-    async def target_inspect(target: str, directory: str | None = None) -> dict[str, Any]:
+    async def target_inspect(target: str, directory: str | None = None, expected_target_generation: str | None = None,
+                             expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Actively inspect the configured target's read-only capabilities and environment evidence."""
-        return await rpc("target.inspect", {"target": target, "directory": directory})
+        params = target_params(target, expected_target_generation, expected_target_config_fingerprint)
+        return await rpc("target.inspect", {**params, "directory": directory})
 
     @server.tool(annotations=read_only)
-    async def target_inspect_start(target: str, request_id: str, directory: str | None = None) -> dict[str, Any]:
+    async def target_inspect_start(target: str, request_id: str, directory: str | None = None,
+                                   expected_target_generation: str | None = None,
+                                   expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Start full diagnostics. Keep the returned ID for progress. Retry a lost start reply with the same arguments."""
-        return await rpc("target.inspect.start", {"target": target, "request_id": request_id, "directory": directory})
+        params = target_params(target, expected_target_generation, expected_target_config_fingerprint)
+        return await rpc("target.inspect.start", {**params, "directory": directory, "request_id": request_id})
+
+    @server.tool(annotations=read_only)
+    async def target_inspect_request(target: str, request_id: str) -> dict[str, Any]:
+        """Recover an inspection by its original target and request ID without starting or reconnecting."""
+        from .inspection_runs import inspection_run_id
+        return await rpc("target.inspect.get", {"id": inspection_run_id(target, request_id)})
 
     @server.tool(annotations=read_only)
     async def target_inspect_get(id: str) -> dict[str, Any]:
@@ -450,12 +508,15 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
 
     @server.tool(annotations=mutate)
     async def target_patch(name: str, patch: dict[str, Any], expected_revision: str,
-                           dry_run: bool = True) -> dict[str, Any]:
+                           dry_run: bool = True, expected_target_generation: str | None = None) -> dict[str, Any]:
         """Preview a validated configuration repair; dry_run=false applies it with a backup
         only if expected_revision still matches. No credentials or identities are guessed.
         """
-        return await rpc("target.patch", {"name": name, "patch": patch,
-                                          "expected_revision": expected_revision, "dry_run": dry_run})
+        params = {"name": name, "patch": patch, "expected_revision": expected_revision, "dry_run": dry_run}
+        if expected_target_generation is not None:
+            params["expected_target_generation"] = expected_target_generation
+            return await rpc("console.call", {"action": "target.patch", "params": params})
+        return await rpc("target.patch", params)
 
     @server.tool(annotations=mutate)
     async def exec_start(target: str, command: str, cwd: str | None = None,
@@ -529,12 +590,12 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
 
     @server.tool(annotations=mutate)
     async def session_open(target: str, command: str | None = None,
-                           profile: dict[str, Any] | None = None, request_id: str | None = None,
+                           profile: dict[str, Any] | str | None = None, request_id: str | None = None,
                            client_id: str | None = None, client_name: str | None = None,
                            expected_target_generation: str | None = None,
                            expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Open a persistent SSH/Telnet terminal. Returns a session ID, output cursor and
-        exclusive control_token. Optional command/profile starts a caller-defined interface;
+        exclusive control_token. Use a saved profile name, profile object or command for a frontend.
         Pass both reviewed target identifiers to reject a changed device. Keep the token for writes.
         """
         params: dict[str, Any] = {"target": target, "source": {"kind": "agent",
@@ -613,6 +674,30 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
                                                "wait": wait, "limit": limit})
 
     @server.tool(annotations=read_only)
+    async def session_input_get(id: str, request_id: str) -> dict[str, Any]:
+        """Read a browser's direct input delivery receipt, never the keystrokes or a control token."""
+        return await rpc("session.input.get", {"id": id, "request_id": request_id})
+
+    @server.tool(annotations=read_only)
+    async def session_step_get(id: str, request_id: str) -> dict[str, Any]:
+        """Read one saved interactive input receipt without writing, claiming or re-observing."""
+        return await rpc("session.step.get", {"id": id, "request_id": request_id})
+
+    @server.tool(annotations=mutate)
+    async def session_step(id: str, data: str, control_token: str, request_id: str,
+                           pattern: str, timeout: float = 30, regex: bool = False,
+                           newline: bool = True, sensitive: bool = False,
+                           normalize: bool = False) -> dict[str, Any]:
+        """Submit one interactive input and observe only its new output. Retain request_id
+        before calling. Use session_step_get or session_step_observe after an uncertain result.
+        A match is not a business verdict. Never put credentials into model arguments.
+        """
+        return await rpc("session.step", {"id": id, "data": data, "control_token": control_token,
+                                          "request_id": request_id, "pattern": pattern, "timeout": timeout,
+                                          "regex": regex, "newline": newline, "sensitive": sensitive,
+                                          "normalize": normalize})
+
+    @server.tool(annotations=read_only)
     async def session_step_observe(id: str, request_id: str, timeout: float = 0) -> dict[str, Any]:
         """Observe a recorded interactive step using its saved criteria. Keep the original
         terminal and request IDs. This sends no input and requires no control token.
@@ -621,15 +706,19 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
 
     @server.tool(annotations=mutate)
     async def session_write(id: str, data: str, control_token: str,
-                            newline: bool = False, sensitive: bool = False) -> dict[str, Any]:
+                            newline: bool = False, sensitive: bool = False,
+                            request_id: str | None = None) -> dict[str, Any]:
         """Write input using the current exclusive control token. Set newline to submit a
         line. Control characters may be included explicitly (for example \u0003 for Ctrl-C).
-        Success only means input was written. Save the returned cursor for session_wait.
+        Prefer a stable request_id and recover via session_step_get. Without a completion
+        condition the outcome stays unconfirmed. Save the returned cursor for session_wait.
         sensitive registers the input for output redaction, but do not pass credentials
         through the model; use local CLI --data-file - --sensitive for human secret input.
         """
-        return await rpc("session.write", {"id": id, "data": data, "control_token": control_token,
-                                                   "newline": newline, "sensitive": sensitive})
+        params = {"id": id, "data": data, "control_token": control_token, "newline": newline, "sensitive": sensitive}
+        if request_id is not None:
+            params["request_id"] = request_id
+        return await rpc("session.write", params)
 
     @server.tool(annotations=read_only)
     async def session_wait(id: str, pattern: str, offset: int, timeout: float = 30,
@@ -691,11 +780,20 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
         return await rpc("session.exec.get", {"id": id, "request_id": request_id})
 
     @server.tool(annotations=mutate)
-    async def session_interrupt(id: str, control_token: str) -> dict[str, Any]:
+    async def session_interrupt(id: str, control_token: str, request_id: str | None = None) -> dict[str, Any]:
         """Explicitly send Ctrl-C to a terminal and revoke Shell capability. Any pending
         framed command remains unknown. Sending the interrupt does not prove it stopped.
+        Supply one stable request_id and recover via session_interrupt_get without replay.
         """
-        return await rpc("session.interrupt", {"id": id, "control_token": control_token})
+        params = {"id": id, "control_token": control_token}
+        if request_id is not None:
+            params["request_id"] = request_id
+        return await rpc("session.interrupt", params)
+
+    @server.tool(annotations=read_only)
+    async def session_interrupt_get(id: str, request_id: str) -> dict[str, Any]:
+        """Read an earlier interrupt receipt. Never sends terminal input."""
+        return await rpc("session.interrupt.get", {"id": id, "request_id": request_id})
 
     @server.tool(annotations=mutate)
     async def session_claim(id: str, force: bool = False,
@@ -777,25 +875,93 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
             "conflict": conflict, "resume": resume, **({"request_id": request_id} if request_id is not None else {})})
 
     @server.tool(annotations=mutate)
-    async def helper_install(target: str) -> dict[str, Any]:
+    async def file_relay(source_target: str, source_remote_path: str, target: str, remote_path: str,
+                         request_id: str, expected_revision: str | None = None,
+                         expected_source_generation: str | None = None,
+                         expected_source_config_fingerprint: str | None = None,
+                         expected_target_generation: str | None = None,
+                         expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
+        """Transfer one file between devices over SFTP, up to 512 MiB. Use absolute paths with
+        matching filenames or a destination directory ending in /. For reviewed peers, supply both
+        generations and both config fingerprints from file_list. A revision alone cannot detect
+        an identical replacement. Recover by file_request_get and check file_status for evidence."""
+        bindings = {"expected_source_generation": expected_source_generation,
+                    "expected_source_config_fingerprint": expected_source_config_fingerprint,
+                    "expected_target_generation": expected_target_generation,
+                    "expected_target_config_fingerprint": expected_target_config_fingerprint}
+        return await rpc("file.relay", {"source_target": source_target, "source_remote_path": source_remote_path,
+            "target": target, "remote_path": remote_path, "request_id": request_id,
+            "expected_revision": expected_revision, **{k: v for k, v in bindings.items() if v is not None}})
+
+    @server.tool(annotations=read_only)
+    async def file_history(query: str = "", state: str | None = None, limit: int = 25,
+                           cursor: str | None = None) -> dict[str, Any]:
+        """Page through shared transfer receipts. Search by device, path, ID or date. Follow next_cursor."""
+        return await rpc("file.history", {"query": query, "state": state, "limit": limit, "cursor": cursor})
+
+    @server.tool(annotations=read_only)
+    async def file_status(operation_id: str) -> dict[str, Any]:
+        """Read transfer progress, verification, conflict or retry evidence. Unknown never permits replay."""
+        return await rpc("file.status", {"operation_id": operation_id})
+
+    @server.tool(annotations=read_only)
+    async def file_request_get(request_id: str) -> dict[str, Any]:
+        """Find a transfer by its original request ID without sending any data."""
+        return await rpc("file.request.get", {"request_id": request_id})
+
+    @server.tool(annotations=mutate)
+    async def file_resolve(operation_id: str, conflict_id: str, action: str) -> dict[str, Any]:
+        """Resolve a waiting relay with the observed conflict.id. Use keep to preserve both files.
+        Only use overwrite if explicitly approved for this destination and content."""
+        return await rpc("file.resolve", {"operation_id": operation_id, "conflict_id": conflict_id, "action": action})
+
+    @server.tool(annotations=mutate)
+    async def file_retry(operation_id: str, attempt: int) -> dict[str, Any]:
+        """Resume only a safely unwritten relay delivery. Supply retryable.attempt from its receipt."""
+        return await rpc("file.retry", {"operation_id": operation_id, "attempt": attempt})
+
+    @server.tool(annotations=mutate)
+    async def file_cancel(operation_id: str) -> dict[str, Any]:
+        """Cancel a relay. Check file_status since cancellation cannot undo or disprove a write."""
+        return await rpc("file.cancel", {"operation_id": operation_id})
+
+    @server.tool(annotations=mutate)
+    async def file_save(operation_id: str, local_path: str) -> dict[str, Any]:
+        """Save a cached download with can_download=true to a new absolute local file, without remote access."""
+        return await rpc("file.save", {"operation_id": operation_id, "local_path": local_path})
+
+    @server.tool(annotations=mutate)
+    async def file_cleanup(apply: bool = False, expected_plan: str | None = None,
+                           expired_only: bool = False) -> dict[str, Any]:
+        """Preview staged file removal. Cached downloads and retries may be lost.
+        After approval, pass apply=true with the exact plan_id as expected_plan and the same scope."""
+        return await rpc("file.cleanup", {"apply": apply, "expected_plan": expected_plan,
+                                           "expired_only": expired_only})
+
+    @server.tool(annotations=mutate)
+    async def helper_install(target: str, expected_revision: str | None = None,
+                             expected_target_generation: str | None = None) -> dict[str, Any]:
         """Install the lightweight, on-demand durable-job helper on a selected target.
         This writes remote files; it adds no listening network service. Report unsupported
         target capabilities explicitly. Installation is required before managed jobs.
         """
-        return await rpc("job.install", {"target": target})
+        return await rpc("job.install", helper_params(target, expected_revision, expected_target_generation))
 
     @server.tool(annotations=read_only)
-    async def helper_health(target: str) -> dict[str, Any]:
+    async def helper_health(target: str, expected_revision: str | None = None,
+                            expected_target_generation: str | None = None) -> dict[str, Any]:
         """Query helper protocol, remote free space, log usage and configured storage limits."""
-        return await rpc("job.health", {"target": target})
+        return await rpc("job.health", helper_params(target, expected_revision, expected_target_generation))
 
     @server.tool(annotations=mutate)
-    async def helper_storage(target: str, paths: list[str] | None = None) -> dict[str, Any]:
+    async def helper_storage(target: str, paths: list[str] | None = None, expected_revision: str | None = None,
+                             expected_target_generation: str | None = None) -> dict[str, Any]:
         """Check actual main-connection identity and directory writability with tiny private
         temporary writes, cleaned afterward. Does not install or change configuration.
         Transfer-account permissions are independent. Retain plan, revision and generation.
         """
-        return await rpc("job.storage", {"target": target, **({"paths": paths} if paths is not None else {})})
+        params = helper_params(target, expected_revision, expected_target_generation)
+        return await rpc("job.storage", {**params, **({"paths": paths} if paths is not None else {})})
 
     @server.tool(annotations=mutate)
     async def helper_install_at(target: str, path: str, plan_id: str, expected_revision: str,

@@ -241,11 +241,9 @@ def install_dashboard(app, manager, ui_token, status_provider, *, web_console=No
         gen, fingerprint = request.query.get("generation"), request.query.get("fingerprint")
         if not gen or not fingerprint:
             raise RemoteError("invalid_params", "Both reviewed device identifiers are required")
-        binding = manager.target_check_binding(name, gen, fingerprint)
-        checks = manager.store.latest_target_checks([(name, gen, fingerprint)])
-        report = checks.get((name, "target_inspection"))
-        return web.json_response({"ok": True, "result": {**binding, "inspection": public_target_report(report) if report else None,
-            "storage": public_record(checks.get((name, "storage_health")))}})
+        from .administration import cached_observations
+        result = cached_observations(manager, name, gen, fingerprint)
+        return web.json_response({"ok": True, "result": result})
 
     async def task_group(request):
         group = request.match_info["group"]
@@ -331,7 +329,6 @@ def install_dashboard(app, manager, ui_token, status_provider, *, web_console=No
 
     async def cleanup(request):
         id = console_name(request.match_info["id"], task=True)
-        task_record = await resolve_value(manager.taskbook.get(id))
         try:
             body = await request.json()
         except (ValueError, TypeError):
@@ -339,21 +336,7 @@ def install_dashboard(app, manager, ui_token, status_provider, *, web_console=No
         if (not isinstance(body, dict) or set(body) - {"apply", "expected_plan"}
                 or not isinstance(body.get("apply", False), bool)):
             raise RemoteError("invalid_params", "Cleanup accepts apply and expected_plan only")
-        target = task_record.get("target")
-        steps = list(task_record.get("steps", []))
-        while task_record.get("next_offset") is not None:
-            task_record = await resolve_value(manager.taskbook.get(id, offset=task_record["next_offset"]))
-            steps.extend(task_record.get("steps", []))
-        ids = sorted({step["resource"]["job_id"] for step in steps
-                      if step.get("method") == "job.start" and not step.get("error")
-                      and step.get("resource", {}).get("kind") == "job"
-                      and step["resource"].get("target") == target and step["resource"].get("job_id")})
-        if not ids:
-            raise RemoteError("cleanup_unavailable", "This task has no accepted managed jobs to clean")
-        return public_console_result(await manager.dispatch("job.cleanup", {
-            "target": target, "job_ids": ids, "apply": body.get("apply", False),
-            "expected_plan": body.get("expected_plan"),
-        }))
+        return public_console_result(await manager.taskbook.cleanup(id, **body))
 
     async def logs(request):
         query = request.query

@@ -219,6 +219,20 @@ async def test_step_reobserves_original_cursor_after_second_full_page_without_re
     assert terminal.writes == ["test smoke\n"]
 
 
+async def test_recorded_input_without_a_condition_can_only_be_observed(connected):
+    manager, terminal, id, token = connected
+    params = {"id": id, "data": "one input", "control_token": token, "request_id": "once", "newline": True}
+    sent = await manager.dispatch("session.write", params)
+    assert sent["written"] and sent["state"] == "unknown" and sent["pattern"] is None
+    assert sent == await manager.dispatch("session.write", params)
+    assert sent == await manager.dispatch("session.step.get", {"id": id, "request_id": "once"})
+    assert sent == await manager.dispatch("session.step.observe", {"id": id, "request_id": "once"})
+    with pytest.raises(RemoteError) as conflict:
+        await manager.dispatch("session.step", {**params, "pattern": "READY"})
+    assert conflict.value.code == "request_conflict"
+    assert terminal.writes == ["one input\n"]
+
+
 async def test_step_persists_before_write_and_same_id_never_replays(connected):
     manager, terminal, id, token = connected
 

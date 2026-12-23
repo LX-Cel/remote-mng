@@ -161,6 +161,34 @@ async def test_raw_input_revokes_attestation(shell):
     assert len(terminal.writes) == 2
 
 
+async def test_recorded_interrupt_never_replays_into_a_later_foreground(shell):
+    manager, terminal, id, token = shell
+    params = {"id": id, "request_id": "stop-one"}
+    with pytest.raises(RemoteError):
+        await manager.dispatch("session.interrupt", {**params, "control_token": "invalid"})
+    first = await manager.dispatch("session.interrupt", {**params, "control_token": token})
+    await manager.session_write(id, "later", token)
+    assert await manager.dispatch("session.interrupt", {**params, "control_token": token}) == first
+    assert await manager.dispatch("session.interrupt.get", params) == first
+    assert first["outcome"] == "interrupt_sent" and first["remote_process_state"] == "unknown"
+    assert terminal.writes == ["\x03", "later"]
+
+
+async def test_lost_interrupt_receipt_remains_unknown_instead_of_retrying(shell, monkeypatch):
+    manager, terminal, id, token = shell
+    interrupt = manager.shell_commands.interrupt
+
+    async def lose_reply(sid, control):
+        await interrupt(sid, control)
+        raise ConnectionError
+
+    monkeypatch.setattr(manager.shell_commands, "interrupt", lose_reply)
+    with pytest.raises(ConnectionError):
+        await manager.session_interrupt(id, token, request_id="original")
+    receipt = await manager.session_interrupt(id, token, request_id="original")
+    assert receipt["state"] == "unknown" and terminal.writes == ["\x03"]
+
+
 async def test_explicit_interrupt_is_immediate_and_result_stays_unknown(shell):
     manager, terminal, id, token = shell
     await enable(shell)

@@ -10,7 +10,9 @@ import uuid
 from . import transports
 from .errors import RemoteError, business_input_not_sent
 from .redact import TransferReceiptRedactor, target_secrets
+from .rpc_dispatch import remember_operation
 from .session_identity import REQUEST_SOURCE, request_actor
+from .start_requests import start_intent
 
 
 class ConsoleRelay:
@@ -47,18 +49,31 @@ class ConsoleRelay:
             error.details.setdefault("target", name)
             raise
 
-    async def start(self, params, fingerprint, limit):
+    async def start(self, params, fingerprint, limit, *, native=False):
         async with self.files.lock:
             previous = self.files.request_record(params["request_id"])
+            source = REQUEST_SOURCE.get() if native else "developer_console"
+            actor = request_actor() if native else request_actor({"kind": "console", "name": "控制台"})
+            intent = {}
+            if native:
+                # The same operation must be addressable from both the direct
+                # request journal and the shared file history. No await between
+                # checking its ID and committing both records.
+                intent, direct = start_intent(self.manager, "transfer", params["target"],
+                                              params["request_id"], ["file.relay", fingerprint])
+                if direct and previous and direct["id"] == previous.get("operation_id"):
+                    return {**self.files.summary(direct, previous), "duplicate": True}
+                if direct or previous:
+                    raise RemoteError("request_conflict", "该请求编号已用于另一项传输，请查询原记录")
             if previous:
-                if previous.get("fingerprint") != fingerprint:
+                if previous.get("source") != source or previous.get("fingerprint") != fingerprint:
                     raise RemoteError("request_conflict", "该请求编号已用于不同的传输，请查询原记录")
                 return self.files.summary(previous)
-            cache_id, operation_id = uuid.uuid4().hex, uuid.uuid4().hex
+            cache_id, operation_id = uuid.uuid4().hex, intent.get("id") or uuid.uuid4().hex
             name = PurePosixPath(params["source_remote_path"]).name
             request = {
                 "id": self.files.request_key(params["request_id"]), "kind": "console_file_request",
-                "state": "accepted", "source": "developer_console", "fingerprint": fingerprint,
+                "state": "accepted", "source": source, "fingerprint": fingerprint,
                 "cache_id": cache_id, "operation_id": operation_id, "name": name, **params,
                 "target_generation": params["expected_target_generation"],
                 "target_config_fingerprint": params["expected_target_config_fingerprint"],
@@ -71,7 +86,7 @@ class ConsoleRelay:
                 with self.store.db:
                     record = self.store.write_record({
                         "id": operation_id, "kind": "transfer", "direction": "relay", "state": "running",
-                        "source": "developer_console", "created_by": request_actor({"kind": "console", "name": "控制台"}),
+                        "source": source, "created_by": actor, **intent,
                         "request_id": request["request_id"], "config_revision": request["expected_revision"],
                         "target": request["target"], "target_generation": request["target_generation"],
                         "source_target": request["source_target"], "source_target_generation": request["source_target_generation"],
@@ -86,8 +101,9 @@ class ConsoleRelay:
             except BaseException:
                 self.files.reserved.pop(cache_id, None)
                 raise
+            remember_operation(record)
             self._launch(request, configs, limit=limit)
-            self.files.audit("files.relay.start", resource_id=operation_id, target=params["target"],
+            self.files.audit("files.relay.start", source=source, resource_id=operation_id, target=params["target"],
                              source_target=params["source_target"])
             return self.files.summary(record, request)
 
@@ -96,7 +112,10 @@ class ConsoleRelay:
         self.files.requests[request["id"]] = task
 
         def finished(completed):
-            self.files.requests.pop(request["id"], None)
+            for waiter in self.manager.operation_waiters.pop(request["operation_id"], ()):
+                waiter.set()
+            if self.files.requests.get(request["id"]) is completed:
+                self.files.requests.pop(request["id"])
             self.files.reserved.pop(request["cache_id"], None)
             if completed.cancelled():
                 # A cancellation before the coroutine starts skips its finally block.
@@ -197,7 +216,7 @@ class ConsoleRelay:
         operation_id = request["operation_id"]
         source_cfg, target_cfg = configs
         redactor = TransferReceiptRedactor(target_secrets(source_cfg) + target_secrets(target_cfg))
-        token = REQUEST_SOURCE.set("developer_console")
+        token = REQUEST_SOURCE.set(request["source"])
         writing, keep_cache = False, False
         try:
             # Guard both immutable generations before contacting either peer. Hold

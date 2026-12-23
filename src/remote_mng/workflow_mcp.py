@@ -27,6 +27,16 @@ def register(server, rpc, read_only, mutate, client, guarded):
     def tool(action):
         return server.tool(annotations=read_only if WORKFLOW_ACTIONS[action].read_only else mutate)
 
+    @server.tool(annotations=read_only)
+    async def workflow_recent() -> dict[str, Any]:
+        """Find recent reusable activities without starting or saving a workflow."""
+        return await rpc("workbench.recent", {})
+
+    @tool("delete")
+    async def workflow_delete(id: str, revision: int, request_id: str) -> dict[str, Any]:
+        """After explicit consent delete this exact workflow and bindings. Keeps run history."""
+        return await rpc("workflow.delete", {"id": id, "revision": revision, "request_id": request_id})
+
     @tool("list")
     async def workflow_list(limit: int = 100, offset: int = 0, query: str = "") -> dict[str, Any]:
         """Find workflows by name, group or device and read their IDs and revisions."""

@@ -103,3 +103,5 @@ rmg --json template run OPERATION --target TARGET --request-id REQUEST_ID --revi
 最后一条默认仅预览。核对目标、固定命令、工作目录和现有授权后，用相同参数加 `--apply` 提交。保存返回 task_id，随后 `task get TASK_ID --refresh` 和读取日志；不把 submitted 当成功。响应不明时重用原 request-id/版本只返回原任务，不换 ID 重发。命名操作不插值变量，不在命令中嵌入密码；长任务选择 job 模板并先确认 Helper 能力。
 
 明确需要取消时，用网页确认或 `task cancel TASK_ID`。只取消本任务自己创建的受管作业；取消请求不等于已经退出，之后刷新确认。普通 exec、前台应用和其他业务进程不会因此被终止。
+
+要清理这个任务创建的受管作业日志，先 `task cleanup TASK_ID` 查看计划。核对设备、作业范围和需保留的证据，获得删除授权后用 `task cleanup TASK_ID --apply --expected-plan PLAN_ID`，其中 `PLAN_ID` 来自预览的 `plan_id`。日志删除无法撤销。完整 MCP 可用 `task_search`、`task_get`、`task_refresh`、`task_cancel`、`task_cleanup`。

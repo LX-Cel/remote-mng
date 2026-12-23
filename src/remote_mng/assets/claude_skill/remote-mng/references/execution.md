@@ -30,7 +30,7 @@ rmg --json exec TARGET --script ./remote-check.sh --cwd /REMOTE/DIRECTORY --time
 
 需要确认远端目录时，使用 `file list TARGET /REMOTE/DIRECTORY`。该只读操作通过已配置的 SFTP 通道列出最多 500 项；留意 `truncated`，不要将截断列表当成完整目录。它不执行 Shell 命令，也不自动跟随列表中的符号链接。
 
-开发者也可以在控制台“文件”页手动上传或下载，并看到本技能发起的传输记录。先用 `operation list` / `operation get` 核对已有操作，避免重复传包。网页只提供单文件、有大小上限的交互；目录和较大文件继续使用下列 CLI。网页暂存成功、远端传输成功、部署成功是不同阶段。
+用 `file history --query TARGET` 查看所有入口的传输记录。下载到本机可直接指定路径。若已有回执显示 `can_download=true`，用 `file save OPERATION_ID ./results.log` 将暂存下载另存为新文件，无需再次连接设备。传输和部署分别验证。
 
 ```sh
 rmg --json file upload TARGET ./package.tar.gz /REMOTE/DIRECTORY/package.tar.gz --wait --wait-timeout 60
@@ -54,6 +54,22 @@ rmg --json file upload TARGET ./package.tar.gz /REMOTE/DIRECTORY/package.tar.gz 
 - 失败可能留下 `.partial` 文件；不按 partial 长度续写。SFTP 可用 `--resume --conflict skip-identical` 基于 SHA-256 跳过已完整发布且内容相同的文件，再传剩余文件。这是文件级恢复，不是字节级断点续传。先查询旧操作，确认已结束及部分文件状态再创建恢复步骤。
 
 SFTP 目录可指定 `--recursive --concurrency 3`（1..8 个独立 SFTP 通道，共用一条 SSH 连接）。`--conflict error` 拒绝冲突；`skip-identical` 仅跳过摘要一致的目标；`overwrite` 明确替换。摘要不一致不会因 `--resume` 被自动覆盖。返回 `manifest` 和总体进度，失败清单区分 completed/failed/unknown/not_started；未确认的文件不能算完成。遗留 SCP 不支持这些批量优化选项。
+
+## 设备间传文件
+
+两台设备分别具备 SFTP 文件通道时，系统默认在提交时绑定两端身份。目的目录以 `/` 结尾时自动沿用文件名。单文件上限 512 MiB。
+
+```sh
+rmg --json file relay BUILD /out/package.tar.gz BOARD /tmp/ --request-id REQUEST_ID --wait --wait-timeout 60
+rmg --json file request-get REQUEST_ID
+rmg --json file status OPERATION_ID
+```
+
+- 若用户已核对具体设备，或根据先前的目录结果决定传输，分别取两端原 `file list` 回执中的 `target_generation` 和 `target_config_fingerprint`。提交时同时追加 `--source-generation SG --source-fingerprint SF --target-generation TG --target-fingerprint TF`。MCP 对应 `expected_source_generation`、`expected_source_config_fingerprint`、`expected_target_generation`、`expected_target_config_fingerprint`。这四项一起提供，不能用刷新后的值替换之前确认的身份。
+- 两端 `config_revision` 一致时还可传 `--revision REV`。同名同配置重建设备可能保留相同配置摘要。遇到 `target_binding_changed` 或 `config_conflict` 请停止，重新核对两端，禁止自动改用新设备。
+- 同名同内容自动跳过。`waiting` 时核对目的路径和摘要，用 `file resolve OPERATION_ID keep --conflict-id ID --wait` 保留两份。只有用户明确同意替换该内容才用 `overwrite`，ID 取本次 `conflict.id`。冲突已变化则重新核对。
+- 仅当有 `retryable.attempt` 时用 `file retry OPERATION_ID --attempt N --wait` 续传。`file cancel OPERATION_ID --wait` 停止中转。取消、超时或 `unknown` 不能证明目标未写入，只查原记录。
+- `file cleanup --expired-only` 预览清理。省略该筛选会涉及所有非活动暂存，包括可另存的下载和可重试的中转。用户确认后才追加 `--apply --expected-plan PLAN_ID`，保留原筛选。
 
 ## 操作记录与日志
 

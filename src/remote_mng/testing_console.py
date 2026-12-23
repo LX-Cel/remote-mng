@@ -1,12 +1,9 @@
 """Bounded developer test management routes under the existing local UI boundary."""
 from __future__ import annotations
 
-import base64
-import json
 import tempfile
 import time
 import uuid
-import zipfile
 
 from aiohttp import web
 
@@ -18,8 +15,8 @@ from .console_http import (
     read_console_object,
 )
 from .errors import RemoteError
-from .redact import public_record
 from .session_identity import REQUEST_SOURCE
+from .testing_export import write_evidence
 
 
 _ACTIONS = {
@@ -130,55 +127,8 @@ def install_testing_console(app, manager):
                 or (include_raw and params.get("confirm_raw") is not True)):
             raise RemoteError("raw_confirmation_required", "Explicitly confirm inclusion of restricted original evidence")
         id = console_name(request.match_info["id"], task=True)
-        record = await call("test.get", {"id": id})
-        report_value = await call("test.report", {"id": id, "format": "json"})
-        manifest = {"task_id": id, "created_at": time.time(), "snapshot": True,
-                    "state": record.get("state"), "includes_raw": include_raw, "streams": {},
-                    "raw_capture": record.get("raw_capture"),
-                    "notice": "A running test may produce more evidence after this snapshot. "
-                              "Raw evidence may contain device-specific confidential information."}
-        # A spooled file bounds RAM while preserving the complete accepted log
-        # snapshot. No user-controlled path can become an archive member.
         with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b") as bundle:
-            with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                archive.writestr("result.json", json.dumps(public_record(report_value), ensure_ascii=False, indent=2))
-                archive.writestr("task.json", json.dumps(public_record(record), ensure_ascii=False, indent=2))
-                events = report_value.get("report", {}).get("events", record.get("events", []))
-                archive.writestr("events.jsonl", "".join(json.dumps(public_record(event), ensure_ascii=False) + "\n"
-                                                        for event in events))
-                for stream in ["normalized"] + (["raw"] if include_raw else []):
-                    page = await call("test.logs", {"id": id, "stream": stream, "offset": 0, "limit": 262144})
-                    end = page.get("size", page.get("next_offset", 0))
-                    if not isinstance(end, int) or not 0 <= end <= 2 * 1024**3:
-                        raise RemoteError("export_too_large", "Evidence snapshot exceeds the 2 GiB console export limit")
-                    position, incomplete = 0, False
-                    with archive.open("raw.bin" if stream == "raw" else "normalized.log", "w") as output:
-                        while True:
-                            if stream == "raw":
-                                encoded = page.get("data_base64")
-                                if not isinstance(encoded, str):
-                                    raise RemoteError("raw_unavailable", "Original byte evidence is not available for this task")
-                                try:
-                                    payload = base64.b64decode(encoded, validate=True)
-                                except (ValueError, TypeError):
-                                    raise RemoteError("invalid_archive", "Original evidence could not be decoded") from None
-                            else:
-                                payload = page.get("data", "").encode("utf-8")
-                            # The final page may have grown since the initial
-                            # snapshot. The manifest records the byte boundary.
-                            output.write(payload[:max(0, end - position)])
-                            incomplete |= bool(page.get("gap") or page.get("log_incomplete"))
-                            next_position = page.get("next_offset", position)
-                            if next_position <= position:
-                                incomplete |= position < end
-                                break
-                            position = next_position
-                            if position >= end:
-                                break
-                            page = await call("test.logs", {"id": id, "stream": stream, "offset": position,
-                                                            "limit": min(262144, end - position)})
-                    manifest["streams"][stream] = {"snapshot_end": end, "log_incomplete": incomplete}
-                archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+            await write_evidence(call, id, bundle, include_raw=include_raw)
             manager.store.put({"id": "console-" + uuid.uuid4().hex, "kind": "console_audit",
                                "action": "test.export", "test_id": id, "source": "developer_console",
                                "includes_raw": include_raw, "state": "succeeded", "observed_at": time.time()})

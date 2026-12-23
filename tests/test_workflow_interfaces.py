@@ -322,10 +322,10 @@ async def test_workflow_mcp_annotations_distinguish_reads_from_mutations(tmp_pat
     assert {name for name, hints in tools.items() if hints.read_only_hint} == {
         "workflow_list", "workflow_get", "workflow_export", "workflow_import_preview", "workflow_preflight",
         "workflow_request_get", "workflow_runs", "workflow_status", "workflow_run_config", "workflow_groups",
-        "workflow_draft", "workflow_report", "workflow_environments", "workflow_environment_resolve",
+        "workflow_draft", "workflow_report", "workflow_recent", "workflow_environments", "workflow_environment_resolve",
     }
     assert {name for name, hints in tools.items() if hints.destructive_hint} == {
-        "workflow_save", "workflow_bind", "workflow_import", "workflow_run", "workflow_approve",
+        "workflow_save", "workflow_bind", "workflow_delete", "workflow_import", "workflow_run", "workflow_approve",
         "workflow_select_file", "workflow_resolve_conflict", "workflow_retry", "workflow_stop",
         "workflow_group_create", "workflow_group_rename", "workflow_group_move", "workflow_group_dissolve",
         "workflow_environment_save", "workflow_environment_default", "workflow_environment_delete",

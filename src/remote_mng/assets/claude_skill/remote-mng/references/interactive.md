@@ -49,16 +49,26 @@ rmg --json session observe SESSION_ID --offset NEXT_OFFSET --after-event NEXT_EV
 
 观察返回 `session`、`output` 和 `events`，可以在他人输入时继续使用。用 `output.next_offset` 和 `next_event` 分别推进字节与事件位置。断线或回执丢失时从最后已读位置继续。输入和控制权事件可帮助核对操作者和交接动作。直接键入的原始键序列不进入事件正文，设备回显从终端输出读取。已发送输入、匹配提示符和业务结果各自需要证据。
 
+网页逐键输入的送达回执用 `session input-get SESSION_ID REQUEST_ID` 核对。该回执不含原始按键。完整命令和带请求编号的 Agent 输入用 `session step-get` 核对。
+
 ## 写入后只观察本次的新输出
+
+有明确条件时优先一次提交，工具在写入前保存请求和输出起点。
+
+```sh
+rmg --json session step SESSION_ID "INPUT_TEXT" --expect "EXPECTED_TEXT" --request-id REQUEST_ID --token CONTROL_TOKEN
+```
+
+完整 MCP 用 `session_step`，丢失回执后用 `session_step_get` 和 `session_step_observe`。按原请求找回，不换 ID 重发。匹配结果需结合当前任务的完成判据核实。
 
 下面的 `INPUT_TEXT` 和 `EXPECTED_TEXT` 来自当前任务；`SESSION_ID`、`CONTROL_TOKEN`、`WRITE_CURSOR` 都是实际返回值。
 
 ```sh
-rmg --json session write SESSION_ID "INPUT_TEXT" --newline --token CONTROL_TOKEN
+rmg --json session write SESSION_ID "INPUT_TEXT" --newline --request-id REQUEST_ID --token CONTROL_TOKEN
 rmg --json session wait SESSION_ID "EXPECTED_TEXT" --offset WRITE_CURSOR --timeout 15
 ```
 
-`WRITE_CURSOR` 必须取自**刚才那次 write 响应中的 `cursor`**。不要用上一次测试的起点，也不要将 `next_offset` 当成写入前游标，否则可能漏掉快速输出。对 `matched` 和返回的 `data` 做判断，不能只看 CLI 是否返回 0。
+只有输入、没有预设等待条件时，带请求编号的 `write` 也能用 `step-get` 找回。`written=true` 表示输入已写入，`state=unknown` 表示后续效果仍待确认。使用**这次回执中的 `cursor`** 作为 `WRITE_CURSOR`，用 `next_offset` 可能漏掉快速输出。结合 `matched` 和返回的 `data` 判断实际效果。
 
 `wait` 默认按文本匹配；需要正则时加 `--regex`。如输出含颜色、回车覆盖等控制字符，可给 `wait` 或 `step` 加 `--normalize`，按可见终端文本匹配。原始输出与字节游标仍可读取。单次 `wait` 范围为 0–60 秒，更长观察分次进行。若模式可能跨分片，下一次观察保留必要的重叠上下文，最早边界是本次 write 的游标。
 
@@ -83,11 +93,13 @@ rmg --json session step-observe SESSION_ID REQUEST_ID --timeout 10
 ## 输入文件、秘密与控制键
 
 ```sh
-rmg --json session write SESSION_ID --data-file ./console-input.txt --newline --token CONTROL_TOKEN
-rmg --json session write SESSION_ID --key ctrl-c --token CONTROL_TOKEN
+rmg --json session write SESSION_ID --data-file ./console-input.txt --newline --request-id REQUEST_ID --token CONTROL_TOKEN
+rmg --json session write SESSION_ID --key ctrl-c --request-id KEY_REQUEST_ID --token CONTROL_TOKEN
 ```
 
 文本、`--data-file`、`--key` 三者选一。支持的键包括 `ctrl-c`、`ctrl-d`、`escape`、`enter`、`tab`。发送 Ctrl-C 只是输入，之后仍须观察程序状态。
+
+明确获准中断挂起的 Shell 命令时用 `session interrupt SESSION_ID --request-id STOP_ID --token CONTROL_TOKEN`。回执不明只查 `session interrupt-get SESSION_ID STOP_ID`。即使显示 `interrupt_sent`，远端进程仍可能存活。
 
 敏感输入可从已授权的受保护来源传到 `--data-file - --sensitive`，必须提供 EOF；不要把秘密值写在命令参数或用户总结里。`--sensitive` 注册已知输入以便输出脱敏，不是任意秘密的自动识别器。控制令牌也可通过 `RMG_CONTROL_TOKEN` 提供；该变量在每次客户端调用中生效，不要把它与管理进程启动时读取的远端密码变量混淆。
 
