@@ -1,6 +1,7 @@
 """Machine-local CLI bindings. Project and workflow data never select an executable."""
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import getpass
 import hashlib
 import json
@@ -12,9 +13,9 @@ import shlex
 from pathlib import Path
 
 from . import agent_shell
-from .config import atomic_json
+from .agent_environment import child_environment, contains_credential, device_variables, reserved
+from .config import Config, atomic_json
 from .errors import RemoteError
-from .runtime import external_environment
 
 MODES = ("batch", "interactive")
 PRESETS = {
@@ -24,10 +25,10 @@ PRESETS = {
 }
 WSL = os.name == "posix" and bool(os.environ.get("WSL_DISTRO_NAME"))
 ENVIRONMENT = "WSL " + os.environ["WSL_DISTRO_NAME"] if WSL else platform.system()
-_SECRET = re.compile(r"(?:api[-_]?key|access[-_]?key|password|token|secret|authorization|passphrase)\b|sk-[\w-]{10}", re.I)
-_BLOCK_ENV = re.compile(
-    r"(?:RMG_|_?PYI|PYTHON|LD_|DYLD_|NODE_OPTIONS|BASH_ENV|COMSPEC|"
-    r"(?:PATH|ENV|HOME|BASHOPTS|SHELLOPTS|PS[0-4]|PROMPT_COMMAND|ZDOTDIR|FPATH|MODULE_PATH|HISTFILE|CDPATH)$)", re.I)
+_SECRET = re.compile(
+    r"(?:api[-_]?key|access[-_]?key|password|token|secret|authorization|passphrase)\b"
+    r"|(?:^|\s)--(?:pat|cookie|jwt)(?:\s|=|$)", re.I)
+_MANAGED = {"PATH", "HOME", "ENV", "COMSPEC", "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONSAFEPATH"}
 
 
 def require(ok, message="请核对 Agent 设置。"):
@@ -38,7 +39,8 @@ def require(ok, message="请核对 Agent 设置。"):
 def split_args(line):
     require(isinstance(line, str) and len(line) <= 3000 and not re.search(r"[\0-\x1f\x7f|;<>\x60&]|\$\(", line),
             "仅支持单个程序和固定参数，不支持 Shell 管道或组合命令。")
-    require(not _SECRET.search(line), "请从本机登录或指定环境变量名，不要在命令中填写凭据。")
+    require(not (_SECRET.search(line) or contains_credential(line)),
+            "请从本机登录或指定环境变量名，不要在命令中填写凭据。")
     if not line.strip():
         return []
     if os.name == "nt":
@@ -152,31 +154,9 @@ def inspect_command(command):
 def _valid_names(values):
     require(isinstance(values, list) and len(values) <= 12 and all(
         isinstance(name, str) and re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,80}", name)
-        and not _BLOCK_ENV.match(name) for name in values),
+        and not reserved(name) and name.upper() not in _MANAGED for name in values),
         "只填写要继承的普通环境变量名，不支持加载器、Shell、路径或管理器变量。")
     return sorted(set(values))
-
-
-def _environment_names(profile):
-    names = set(("PATH HOME USER USERNAME LOGNAME SHELL TMP TEMP TMPDIR SYSTEMROOT SYSTEMDRIVE WINDIR "
-                 "COMSPEC LOCALAPPDATA APPDATA USERPROFILE HOMEDRIVE HOMEPATH PROGRAMDATA PROGRAMFILES "
-                 "PROGRAMFILES(X86) PROGRAMW6432 PATHEXT LANG LC_ALL LC_CTYPE TERM COLORTERM XDG_CONFIG_HOME "
-                 "XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR WSL_DISTRO_NAME "
-                 "HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS "
-                 "PYTHONUTF8 PYTHONIOENCODING PYTHONSAFEPATH").split())
-    if profile.get("builtin"):
-        names.update({"claude": {"CLAUDE_CONFIG_DIR", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
-                                "ANTHROPIC_MODEL", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN"},
-                      "codex": {"CODEX_HOME", "OPENAI_API_KEY", "OPENAI_BASE_URL"},
-                      "dsh": {"DSH_HOME", "DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL"}}[profile["id"]])
-    return names
-
-
-def child_environment(profile):
-    names = _environment_names(profile)
-    env = {k: v for k, v in external_environment().items() if k.upper() in names or k in profile.get("env_names", [])}
-    env.update(TERM="xterm-256color", COLORTERM="truecolor")
-    return env
 
 
 def _directory_id(value):
@@ -219,23 +199,27 @@ def _alias_words(definition):
     return words
 
 
-async def resolve_launch(profile, scratch=None):
-    """Recheck the same binding for help, terminal and batch. No task data goes to lookup."""
-    env = child_environment(profile)
+@dataclass(frozen=True)
+class Launch:
+    """Verified executable and fixed arguments. Never put the environment into previews or storage."""
+    argv: tuple[str, ...]
+    env: dict[str, str] = field(repr=False)
+    binding: dict | None = None
+
+    def with_args(self, args):
+        return [*self.argv, *args]
+
+
+async def _resolve_launch(profile, scratch, protected):
+    env = child_environment(profile, protected=protected)
     if not profile.get("use_shell"):
-        return profile["argv"][:1], env, None
+        return Launch(tuple(profile["argv"]), env)
     shell = profile["shell"]
     name = split_args(profile["command"])[0]
     require(shell and shell == agent_shell.shell_for(name), "本机 Shell 已变化，请重新确认。")
-    # Import only runtime paths and explicitly selected names, never the shell's entire environment.
-    names = set(profile["env_names"]) | {"PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
-                                         "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"}
-    prefix = re.sub(r"[^A-Z0-9_]", "_", name.upper()) + "_"
-    names.update(prefix + key for key in ("BIN", "DIR", "HOME", "CONFIG_DIR", "PATH")
-                 if not _BLOCK_ENV.match(prefix + key))
-    source = external_environment()
-    env.update({key: source[key] for key in names if key in source})
-    kind, definition = await agent_shell.lookup(shell, name, env, names)
+    names = _valid_names(profile.get("env_names", []))
+    kind, definition, exports = await agent_shell.lookup(shell, name, env, names)
+    env = child_environment(profile, exports, protected=protected)
     if kind == "function":
         entry = name
         target = shell
@@ -255,7 +239,7 @@ async def resolve_launch(profile, scratch=None):
         require(profile["binding"] == binding, "终端中的启动程序、别名或函数已变化，请重新确认后再试。")
     if kind == "function" and scratch:
         base = agent_shell.function_argv(shell, scratch, name, definition)
-    return base, env, binding
+    return Launch((*base, *profile["argv"][1:]), env, binding)
 
 
 class Profiles:
@@ -263,6 +247,11 @@ class Profiles:
         self.path = Path(home) / "agent-clis.json"
         self.verified = set()
         self.launched = set()
+
+    async def launch(self, profile, scratch=None):
+        # Re-evaluate device references at dispatch, including after a configuration edit.
+        protected = device_variables(Config(self.path.parent).read())
+        return await _resolve_launch(profile, scratch, protected)
 
     def _read(self):
         if not self.path.exists():
@@ -317,7 +306,15 @@ class Profiles:
 
     def list(self):
         data = self._read()
-        profiles = [self.resolve(key, data) for key in [*PRESETS, *data["profiles"]]]
+        profiles = [self.resolve(key, data) for key in PRESETS]
+        for key, record in data["profiles"].items():
+            try:
+                profiles.append(self.resolve(key, data))
+            except RemoteError:
+                # New credential checks may reject an old command. Keep it
+                # editable without exposing the arguments or disabling other CLIs.
+                profiles.append(dict(id=key, name=record["name"], builtin=False, available=False,
+                                     command="", reason="原命令或参数已不受支持，请重新编辑启动命令。"))
         return dict(environment=ENVIRONMENT, profiles=profiles, default_id=data.get("default_id", ""))
 
     def change(self, action, params, *, binding=None):
@@ -368,18 +365,18 @@ class Profiles:
         return {"profile": self.resolve(key, data)} if action == "save" else self.list()
 
 
-def launch_argv(profile, mode):
+def mode_arguments(profile, mode):
+    """Only the adapter-specific tail. The trusted launcher owns all fixed arguments."""
     require(mode in MODES)
-    base = profile["argv"].copy()
     if profile["builtin"]:
         if profile["id"] == "claude":
             args = ["--tools", "", "--strict-mcp-config", "--disable-slash-commands",
                     "--settings", '{"disableAllHooks":true}', "--setting-sources", "user"]
             if mode == "batch":
                 args.extend(["--no-session-persistence", "--output-format", "text", "-p"])
-            return base + args
+            return args
         if profile["id"] == "codex" and mode == "interactive":
-            return base + ["--sandbox", "read-only", "--ask-for-approval", "never"]
+            return ["--sandbox", "read-only", "--ask-for-approval", "never"]
         if mode == "interactive":
-            return base + ["--permission-mode", "read-only"]
-    return base + split_args(profile[mode + "_args"])
+            return ["--permission-mode", "read-only"]
+    return split_args(profile[mode + "_args"])

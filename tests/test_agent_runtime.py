@@ -11,7 +11,7 @@ from aiohttp import web
 import pytest
 
 from remote_mng import agent_reply
-from remote_mng.agent_profiles import Profiles, child_environment, inspect_command, launch_argv
+from remote_mng.agent_profiles import Profiles, child_environment, inspect_command, mode_arguments
 from remote_mng.agent_runs import Run, _exit_error, prepare
 from remote_mng.core import Manager
 from remote_mng.dashboard import install_dashboard
@@ -87,13 +87,13 @@ def test_provider_arguments_are_explicit_and_secrets_not_inherited(tmp_path, mon
     monkeypatch.setenv("OTHER_SECRET", "synthetic")
     profiles = Profiles(tmp_path)
     for p in profiles.list()["profiles"]:
-        argv = launch_argv(p, "batch")
+        argv = mode_arguments(p, "batch")
         assert not {"--dangerously-skip-permissions", "--yolo"}.intersection(argv)
         if p["id"] == "claude":
             assert "--strict-mcp-config" in argv and argv[argv.index("--tools") + 1] == ""
-            assert "-p" not in launch_argv(p, "interactive")
+            assert "-p" not in mode_arguments(p, "interactive")
         else:
-            assert "read-only" in argv and "read-only" in launch_argv(p, "interactive")
+            assert "read-only" in argv and "read-only" in mode_arguments(p, "interactive")
         env = child_environment(p)
         assert "RMG_HOME" not in env and "OTHER_SECRET" not in env
         assert ("CLAUDE_CODE_OAUTH_TOKEN" in env) == (p["id"] == "claude")

@@ -12,12 +12,19 @@ from .errors import RemoteError
 # No shell is started while typing, listing profiles, or previewing a request.
 # Do not interpret project files, arguments, model input or terminal output as code.
 _NAME = re.compile(r"[a-zA-Z_][a-zA-Z_0-9.+-]{0,127}")
+# A disposable terminal lets normal -t guards work. Noncanonical reads return
+# immediately, so startup prompts can never consume task text or need user input.
+_TTY = r'''
+if [[ -t 0 && -x /usr/bin/stty ]]; then
+    /usr/bin/stty -echo -icanon min 0 time 0 -opost
+fi
+'''
 _BASH = r'''
 set +o history
 set +m
 HISTFILE=/dev/null
 if [[ -r "$HOME/.bashrc" ]]; then
-    builtin source "$HOME/.bashrc" </dev/null >/dev/null 2>&1
+    builtin source "$HOME/.bashrc"
 fi
 set +o history
 set +m
@@ -28,13 +35,16 @@ unsetopt MONITOR
 HISTFILE=/dev/null
 for _rmg_rc in .zshenv .zshrc; do
     if [[ -r "$HOME/$_rmg_rc" ]]; then
-        builtin source "$HOME/$_rmg_rc" </dev/null >/dev/null 2>&1
+        builtin source "$HOME/$_rmg_rc"
     fi
 done
 unsetopt MONITOR
 HISTFILE=/dev/null
 '''
 _LOOKUP = r'''
+# Print a NUL-framed record only after initialization. No parsing of "export"
+# listings, splitting on newlines or evaluation of shell-escaped values.
+if [[ -t 0 ]]; then /usr/bin/stty -opost || exit 1; fi
 builtin printf '\0rmg\0'
 if [[ -n "$BASH_VERSION" ]]; then
     if [[ -n "${BASH_ALIASES[$1]-}" ]]; then
@@ -44,8 +54,6 @@ if [[ -n "$BASH_VERSION" ]]; then
     else
         builtin printf 'file\0\0'
     fi
-    shift
-    for _rmg_key in "$@"; do builtin printf '%s\0' "${!_rmg_key-}"; done
 else
     if (( $+aliases[$1] )); then
         builtin printf 'alias\0%s\0' "$aliases[$1]"
@@ -54,9 +62,11 @@ else
     else
         builtin printf 'file\0\0'
     fi
-    shift
-    for _rmg_key in "$@"; do builtin printf '%s\0' "${(P)_rmg_key}"; done
 fi
+# Explicitly selected names may be shell-local (legacy profiles).
+shift
+if (( $# )); then builtin export "$@"; fi
+exec /usr/bin/env -0
 '''
 
 
@@ -74,10 +84,10 @@ def shell_for(command):
 
 
 def _lookup_argv(shell):
-    # Suppress startup chatter and prevent the rc file consuming a request on stdin.
+    # No command arguments, prompts, variable values or callback reach startup scripts.
     if shell.endswith("/bash"):
-        return [shell, "--noprofile", "--norc", "-ic", _BASH + _LOOKUP, "bash"]
-    return [shell, "-fic", _ZSH + _LOOKUP, "zsh"]
+        return [shell, "--noprofile", "--norc", "-ic", _TTY + _BASH + _LOOKUP, "bash"]
+    return [shell, "-fic", _TTY + _ZSH + _LOOKUP, "zsh"]
 
 
 def function_argv(shell, folder, name, definition):
@@ -96,9 +106,9 @@ def function_argv(shell, folder, name, definition):
 
 
 async def lookup(shell, name, env, names):
-    """Resolve only the approved name and allowlisted variables. Discard all other output."""
-    keys = sorted(names)
-    argv = [*_lookup_argv(shell), name, *keys]
+    """Read the command and exported environment together. Nothing is logged or stored."""
+    argv = [*_lookup_argv(shell), name, *names]
+    tty = os.access("/usr/bin/stty", os.X_OK) and os.access("/usr/bin/setsid", os.X_OK)
     chunks = []
     size = 0
 
@@ -112,7 +122,7 @@ async def lookup(shell, name, env, names):
 
     try:
         async with asyncio.timeout(6):
-            proc = await agent_process.spawn(argv, cwd=Path.home(), env=env, interactive=False, on_output=collect)
+            proc = await agent_process.spawn(argv, cwd=Path.home(), env=env, interactive=tty, on_output=collect)
             try:
                 status = await proc.wait()
             finally:
@@ -122,11 +132,11 @@ async def lookup(shell, name, env, names):
     except OSError:
         raise RemoteError("agent_shell", "无法打开本机 Shell。请检查路径与权限或关闭按终端启动。") from None
     fields = "".join(chunks).partition("\0rmg\0")[2].split("\0")
-    if status or len(fields) != len(keys) + 3 or fields[0] not in ("file", "function", "alias"):
+    if status or len(fields) < 3 or fields[0] not in ("file", "function", "alias") or fields[-1]:
         raise RemoteError("agent_shell", "无法读取终端配置。请检查 Shell 启动脚本或关闭按终端启动。")
-    for key, value in zip(keys, fields[2:-1], strict=True):
-        if value:
-            env[key] = value
-        else:
-            env.pop(key, None)
-    return fields[:2]
+    exports = {}
+    for item in fields[2:-1]:
+        key, sep, value = item.partition("=")
+        if sep and key:
+            exports[key] = value
+    return fields[0], fields[1], exports

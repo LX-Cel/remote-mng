@@ -40,20 +40,18 @@ def mock_command(work, root):
         # The real installation path is not the terminal entry. Invoking the
         # dereferenced wrapper tries to exec a directory and genuinely exits 126.
         os.environ.update(HOME=str(work), ZDOTDIR=str(work), SHELL="/bin/bash")
-        (work / ".bashrc").write_text('export CODEAGENT_HOME="$HOME/codeagentcli"\n', encoding="utf8")
         install = work / "codeagentcli"
         install.mkdir()
         (install / "app").mkdir()
         wrapper = install / "codeagent"
-        wrapper.write_text('#!/bin/bash\n'
-                           'if [[ "$0" == "$HOME/bin/codeagent" && "$CODEAGENT_HOME" != "$HOME/codeagentcli" ]]; '
-                           'then exit 1; fi\nexec "${0%/*}/app" "$@"\n', encoding="utf8")
+        wrapper.write_text('#!/bin/bash\nexec "${0%/*}/app" "$@"\n', encoding="utf8")
         wrapper.chmod(0o700)
         (bin_dir / "codeagent").symlink_to(wrapper)
         app = bin_dir / "app"
         app.write_bytes(b"#!/usr/bin/env python3\n" + fixture.read_bytes())
         app.chmod(0o700)
         failing_command = f'"{wrapper}"'
+    # Only expose the installed command. No rc files, runtime variables or profile overrides.
     os.environ["PATH"] = os.pathsep.join((str(bin_dir), os.environ["PATH"]))
     return failing_command
 

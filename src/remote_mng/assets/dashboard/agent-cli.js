@@ -108,7 +108,7 @@
     const preferred = option("default", "用作默认 Agent");
     preferred.label.hidden = Boolean(profile);
     preferred.control.checked = !profile && defaultId === "";
-    const shell = option("shell", "按本机终端启动，加载用户 Shell 配置");
+    const shell = option("shell", "加载本机 Shell 配置");
     shell.label.hidden = true;
     const cwd = input("cwd", profile?.cwd || "", "留空使用独立临时目录，或填写绝对路径");
     const mode = select(Object.entries(modeNames), profile?.mode || "interactive");
@@ -164,7 +164,7 @@
     retry.hidden = true;
     const save = button("信任并保存", saveProfile, "primary", "agent-cli-save");
     save.disabled = probe.disabled = true;
-    const caveat = el("p", "仅保存可信命令。启动时，程序将以当前用户权限运行。", "ac-caution");
+    const caveat = el("p", "仅信任熟悉的命令。程序会以当前用户权限运行并继承本机运行环境。", "ac-caution");
     body.append(field("启动命令", command), el("p", "填写平时在本机终端输入的命令，不要填密钥或口令。", "ac-hint"),
       inspected, preferred.label, extra, exposure);
     footer.append(caveat, retry, save);
@@ -181,7 +181,7 @@
       say(program, entry ? (useShell ? "当前检测到 " : "启动入口 ") + entry : "");
       const real = info.target && info.target !== entry ? "实际文件 " + info.target : "";
       say(target, real);
-      say(resolution, useShell ? "保存和启动时会加载 " + info.shell + " 配置，按终端中的命令查找程序。" : "");
+      say(resolution, useShell ? "保存和启动时会加载 " + info.shell + " 配置。" : "");
     }
     shell.control.addEventListener("change", () => {
       shellChoice = shell.control.checked;
@@ -221,10 +221,9 @@
         if (!dialog.open || !dashboard.hasToken() || request !== generation) return;
         info = result;
         name.placeholder = info.suggested_name || value;
-        const bare = /^[\w.+-]+$/.test(value);
         shell.label.hidden = !info.shell;
         const original = profile?.command === value && !profile.legacy_launch ? profile.use_shell : undefined;
-        shell.control.checked = Boolean(info.shell && (shellChoice ?? original ?? bare));
+        shell.control.checked = Boolean(info.shell && (shellChoice ?? original ?? true));
         inspected.hidden = false;
         describe();
       } catch (error) {

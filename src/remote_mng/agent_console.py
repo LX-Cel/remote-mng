@@ -9,8 +9,9 @@ import tempfile
 import time
 
 from . import agent_process
-from .agent_profiles import Profiles, confirmed_options, inspect_command, require, resolve_launch
-from .agent_runs import ACTIVE, Run, _exit_error, identifier, prepare, start_error
+from .agent_diagnostics import start_failure
+from .agent_profiles import Profiles, confirmed_options, inspect_command, require
+from .agent_runs import ACTIVE, Run, _exit_error, identifier, prepare
 from .console_http import console_result, read_console_object
 from .errors import RemoteError
 
@@ -25,7 +26,7 @@ _RUN_PARAMS = {"cancel": set(), "resize": {"cols", "rows"}, "send": set(),
                "finish": {"text"}, "input": {"data", "request_id"}}
 
 
-async def probe(params):
+async def probe(params, registry):
     info = confirmed_options(params)
     chunks = []
     size = 0
@@ -40,9 +41,9 @@ async def probe(params):
         with tempfile.TemporaryDirectory(prefix="rmg-help-") as cwd:
             async with asyncio.timeout(8):
                 work = Path(info["cwd"] or cwd)
-                base, env, _ = await resolve_launch(info, Path(cwd))
-                proc = await agent_process.spawn([*base, *info["argv"][1:], "--help"], cwd=work,
-                                                  env=env, interactive=False, on_output=collect)
+                launch = await registry.launch(info, Path(cwd))
+                proc = await agent_process.spawn(launch.with_args(["--help"]), cwd=work,
+                                                  env=launch.env, interactive=False, on_output=collect)
                 try:
                     code = await proc.wait()
                 finally:
@@ -52,7 +53,7 @@ async def probe(params):
     except TimeoutError:
         raise RemoteError("agent_probe_failed", "读取帮助超时。可先保存并测试启动。") from None
     except OSError as exc:
-        raise RemoteError("agent_probe_failed", start_error(exc)) from None
+        raise RemoteError("agent_probe_failed", start_failure(exc).summary()) from None
     except ValueError:
         raise RemoteError("agent_probe_failed", "读取帮助失败，请核对路径，或手动配置。") from None
     help_text = "".join(chunks)
@@ -95,13 +96,13 @@ def install_agent_console(app, manager):
             require(not probing, "正在读取另一个程序的帮助。")
             probing = True
             try:
-                return console_result(await probe(params))
+                return console_result(await probe(params, profiles()))
             finally:
                 probing = False
         binding = None
         if action == "save" and params.get("use_shell"):
             info = confirmed_options(params)
-            _, _, binding = await resolve_launch(info)
+            binding = (await profiles().launch(info)).binding
         return console_result(profiles().change(action, params, binding=binding))
 
     async def preview(request):

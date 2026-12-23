@@ -477,7 +477,7 @@ async def test_interactive_shell_only_command_uses_same_cwd_and_environment(api,
     info = await api("agent-cli/inspect", {"command": "codeagent"})
     assert info["shell_candidate"] and not info["available"] and info["shell"] == "/bin/bash"
     params = dict(command="codeagent", confirmed=True, fingerprint=info["fingerprint"],
-                  use_shell=True, cwd=str(work), env_names=["EXTRA"])
+                  use_shell=True, cwd=str(work))
     await api("agent-cli/save", {**params, "confirmed": False}, denied=True)
     await api("agent-cli/save", {**params, "cwd": "relative"}, denied=True)
     await api("agent-cli/save", {**params, "env_names": ["BASH_ENV"]}, denied=True)
@@ -529,7 +529,7 @@ async def test_os_denial_is_distinct_from_child_exit_status(api, tmp_path, mode)
     assert run["state"] == "failed" and "执行" in run["error"]
     # setsid returns 126. A direct execve raises EACCES with no child exit code.
     assert run["diagnosis"]["code"] == (126 if mode == "interactive" else None)
-    assert "只填 codeagent" in run["diagnosis"]["hint"]
+    assert "执行权限" in run["diagnosis"]["hint"] and "只填" not in run["diagnosis"]["hint"]
 
 
 async def test_legacy_profile_remains_direct_until_explicitly_edited(api, command, tmp_path):
@@ -543,3 +543,53 @@ async def test_legacy_profile_remains_direct_until_explicitly_edited(api, comman
     assert legacy["legacy_launch"] and legacy["available"] and not legacy["use_shell"]
     assert (await complete(api, legacy, "test"))["kind"] == "analysis"
     assert "use_shell" not in file.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Bash and POSIX PTY")
+async def test_plain_command_reuses_exported_runtime_without_manual_overrides(api, tmp_path, monkeypatch):
+    """An existing terminal-only SDK installation. No manager variables, args or cwd overrides."""
+    import subprocess
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SHELL", "/bin/bash")
+    bindir = tmp_path / ".local" / "bin"
+    bindir.mkdir(parents=True)
+    install = tmp_path / "codeagentcli"
+    install.mkdir()
+    app = install / "app"
+    source = Path(__file__).resolve().parents[1] / "scripts" / "fixtures" / "codeagent.py"
+    app.write_bytes(b"#!/usr/bin/env python3\n" + source.read_bytes())
+    app.chmod(0o700)
+    entry = bindir / "codeagent"
+    wrapper = install / "codeagent"
+    # Without the SDK runtime directory, the wrapper execs a directory. Bash
+    # really returns 126, even on Windows mounts that ignore chmod.
+    wrapper.write_text(
+        '#!/bin/bash\n'
+        '[[ -z "$RMG_HOME$OTHER_SECRET$BASH_ENV$ANTHROPIC_API_KEY$BUILD_SLOT" ]] || exit 90\n'
+        'exec "${ACME_SDK_LOCATION:-$HOME/fallback}/app" "$@"\n', encoding="utf8")
+    wrapper.chmod(0o700)
+    entry.symlink_to(wrapper)
+    (tmp_path / "fallback" / "app").mkdir(parents=True)
+    assert subprocess.run([entry, "--help"], env={"HOME": str(tmp_path)}, capture_output=True).returncode == 126
+    (tmp_path / ".bashrc").write_text(
+        '[[ -t 0 && -t 1 ]] || return\n'
+        'export PATH="$HOME/.local/bin:$PATH" ACME_SDK_LOCATION="$HOME/codeagentcli"\n'
+        'export RMG_HOME=forbidden OTHER_SECRET=forbidden ANTHROPIC_API_KEY=forbidden BUILD_SLOT=forbidden\n'
+        'export BASH_ENV="$HOME/should-not-run"\n', encoding="utf8")
+    (tmp_path / "manager" / "config.json").write_text(json.dumps({
+        "targets": {"demo": {"login_steps": [{"send_env": "BUILD_SLOT"}]}}}))
+    info = await api("agent-cli/inspect", {"command": "codeagent"})
+    params = dict(command="codeagent", confirmed=True, use_shell=True, fingerprint=info["fingerprint"])
+    profile = (await api("agent-cli/save", params))["profile"]
+    assert profile["launcher"] == str(entry) and profile["target"] == str(wrapper)
+    assert profile["env_names"] == [] and profile["cwd"] == "" and profile["args"] == ""
+    assert (await api("agent-cli/probe", params))["mode"] == "batch"
+    path, owner = await create_run(api, profile, "launch")
+    await observe(api, path, "CODEAGENT_READY")
+    await api(path + "/finish", {"owner": owner})
+    assert (await observe(api, path))["state"] == "succeeded"
+    for mode in ("interactive", "batch"):
+        assert (await complete(api, {**profile, "mode": mode}, "test"))["kind"] == "analysis"
+    assert "forbidden" not in json.dumps(await api("agent-cli"))
+    assert "ACME_SDK_LOCATION" not in (tmp_path / "manager" / "agent-clis.json").read_text("utf8")

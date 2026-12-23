@@ -757,7 +757,8 @@
     if (run.state !== "succeeded") {
       body.append(el("strong", states[run.state]), el("p", run.error || "已停止本次调用，不会自动重新发送。"));
       if (run.diagnosis) {
-        const {hint, ...details} = run.diagnosis;
+        const {hint, evidence, ...details} = run.diagnosis;
+        if (evidence) body.append(el("code", evidence, "ac-box"));
         if (hint && !run.error?.includes(hint)) body.append(el("p", hint, "ac-text"));
         const items = el("div", null, "ac-box");
         const labels = {stage:"阶段", code:"退出码", entry:"启动入口", target:"实际程序", username:"用户",

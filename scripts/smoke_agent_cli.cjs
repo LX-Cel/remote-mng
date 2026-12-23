@@ -70,14 +70,25 @@ async function check() {
     }
     // Only the sterile, dedicated temporary work directory just created by this test.
     const text=await waitOutput(run.id,/trustthisfolder|shift\+tabtocycle|foragents|forshortcuts/i);
-    if (/trustthisfolder/i.test(text) && /No,exit.*Yes,Itrustthisfolder/i.test(text)) {
+    if (/trustthisfolder/i.test(text)) {
+      // Claude versions differ in order and numbering. Check the live selection,
+      // never an old highlighted line in the raw terminal transcript.
+      const screen = () => document.querySelector("#agent-terminal .xterm-rows").textContent.replace(/\s/g,"");
+      await page.waitForFunction(() => {
+        const view = document.querySelector("#agent-terminal .xterm-rows").textContent.replace(/\s/g,"");
+        return /rmg-agent-[\w-]+[\\/]workspace/i.test(view) && /Yes,Itrustthisfolder/i.test(view) &&
+          /No,exit/i.test(view) && /❯(?:\d+\.)?(?:Yes,Itrustthisfolder|No,exit)/i.test(view);
+      });
+      // The CLI can paint its trust chooser before it enables key handling.
       await page.waitForTimeout(1200);
+      const current = await page.evaluate(screen);
       await shot(run.intent+"-trust-dialog");
       await tty.focus();
-      if (/❯No,exit/.test(text)) {
-        await page.keyboard.press("ArrowDown");
-        await waitOutput(run.id,/❯Yes,Itrustthisfolder/i);
+      if (/❯(?:\d+\.)?No,exit/i.test(current)) {
+        await page.keyboard.press(/No,exit.*Yes,Itrustthisfolder/i.test(current) ? "ArrowDown" : "ArrowUp");
       }
+      await page.waitForFunction(() => /❯(?:\d+\.)?Yes,Itrustthisfolder/i.test(
+        document.querySelector("#agent-terminal .xterm-rows").textContent.replace(/\s/g,"")));
       await page.waitForTimeout(300);
       await shot(run.intent+"-trust-selected");
       await page.keyboard.press("Enter");
@@ -105,6 +116,10 @@ async function check() {
     assert.equal(list.default_id,profile.id);
     assert.equal(profile.mode,"interactive");
     assert.equal(profile.name,"codeagent");
+    assert.deepEqual(profile.env_names,[]);
+    assert.equal(profile.cwd,"");
+    assert.equal(profile.interactive_args,"");
+    assert.equal(profile.batch_args,"");
     assert.equal(profile.use_shell,Boolean(profile.shell));
     if(profile.use_shell) {
       assert(profile.launcher.endsWith("/bin/codeagent"));
