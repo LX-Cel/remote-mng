@@ -505,7 +505,11 @@ async def open_terminal(target: dict[str, Any], command: str | None = None, *, c
             async with asyncio.timeout(float(target.get("connect_timeout", 15))):
                 reader, writer = await telnetlib3.open_connection(
                     target["host"], int(target.get("port", 23)),
+                    # Raw board consoles often never negotiate Telnet BINARY.
+                    # Use the configured text codec in both directions even then.
+                    # The capture path already decodes application bytes itself.
                     encoding=False if capture_bytes else target.get("encoding", "utf-8"), encoding_errors="replace",
+                    force_binary=not capture_bytes,
                     term=target.get("term_type", "xterm"),
                     cols=int(target.get("cols", 80)), rows=int(target.get("rows", 24)),
                     connect_minwait=0.05, connect_maxwait=0.5,

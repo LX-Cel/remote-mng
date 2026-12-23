@@ -41,6 +41,39 @@ async def test_binary_application_stream_over_real_transports(tmp_path, target):
         await sim.close()
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "gb18030"])
+async def test_text_telnet_without_binary_negotiation_preserves_configured_charset(encoding):
+    """Many embedded consoles start writing immediately, without negotiating BINARY."""
+    received = asyncio.get_running_loop().create_future()
+    banner = "板端已就绪\r\n".encode(encoding)
+    reply = "查看版本\r\n".encode(encoding)
+
+    async def peer(reader, writer):
+        try:
+            writer.write(banner[:1])
+            await writer.drain()
+            await asyncio.sleep(.02)
+            writer.write(banner[1:])
+            await writer.drain()
+            data = await reader.readline()
+            received.set_result(data)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async with await asyncio.start_server(peer, "127.0.0.1", 0) as listener:
+        config = {"protocol": "telnet", "host": "127.0.0.1", "port": listener.sockets[0].getsockname()[1],
+                  "encoding": encoding}
+        terminal = await open_terminal(config)
+        try:
+            output = await until(terminal, "\n")
+            await terminal.write("查看版本\r\n")
+            assert output == banner.decode(encoding)
+            assert await asyncio.wait_for(received, 3) == reply
+        finally:
+            await terminal.close()
+
+
 class ByteReader:
     def __init__(self, chunks):
         self.chunks = iter(chunks)
