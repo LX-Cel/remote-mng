@@ -1,6 +1,6 @@
 # 安装与手动更新
 
-**[v0.36.0 为 GitHub 公开预览版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.36.0)**，可直接下载。使用私有仓库时，需登录有访问权限的 GitHub 账号。下载后核对相应的 SHA-256，再运行或解压。
+**[v0.37.0 为 GitHub 公开预览版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.37.0)**，可直接下载。使用私有仓库时，需登录有访问权限的 GitHub 账号。下载后核对相应的 SHA-256，再运行或解压。
 
 ## 推荐：下载一个离线安装包
 
@@ -8,16 +8,16 @@
 
 | 使用环境 | 下载 | 校验文件 | 用法 |
 | --- | --- | --- | --- |
-| Windows x86_64 | **[离线安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.36.0/remote-mng-0.36.0-windows-x86_64-setup.exe)** | [SHA-256](https://github.com/LX-Cel/remote-mng/releases/download/v0.36.0/remote-mng-0.36.0-windows-x86_64-setup.exe.sha256) | 双击安装 |
-| Linux / WSL x86_64，glibc ≥ 2.39 | **[离线安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.36.0/remote-mng-0.36.0-linux-x86_64-setup.run)** | [SHA-256](https://github.com/LX-Cel/remote-mng/releases/download/v0.36.0/remote-mng-0.36.0-linux-x86_64-setup.run.sha256) | 在 Linux 或 WSL 中赋予执行权限后运行 |
-| 团队共用 Claude Code Skill | **[独立 Skill（ZIP）](https://github.com/LX-Cel/remote-mng/releases/download/v0.36.0/remote-mng-0.36.0-skill.zip)** | [SHA-256](https://github.com/LX-Cel/remote-mng/releases/download/v0.36.0/remote-mng-0.36.0-skill.zip.sha256) | 解压到项目的 [.claude/skills/](project-skill.md) |
+| Windows x86_64 | **[离线安装包（EXE）](https://github.com/LX-Cel/remote-mng/releases/download/v0.37.0/remote-mng-0.37.0-windows-x86_64-setup.exe)** | [SHA-256](https://github.com/LX-Cel/remote-mng/releases/download/v0.37.0/remote-mng-0.37.0-windows-x86_64-setup.exe.sha256) | 双击安装 |
+| Linux / WSL x86_64，glibc ≥ 2.39 | **[离线安装包（RUN）](https://github.com/LX-Cel/remote-mng/releases/download/v0.37.0/remote-mng-0.37.0-linux-x86_64-setup.run)** | [SHA-256](https://github.com/LX-Cel/remote-mng/releases/download/v0.37.0/remote-mng-0.37.0-linux-x86_64-setup.run.sha256) | 在 Linux 或 WSL 中赋予执行权限后运行 |
+| 团队共用 Claude Code Skill | **[独立 Skill（ZIP）](https://github.com/LX-Cel/remote-mng/releases/download/v0.37.0/remote-mng-0.37.0-skill.zip)** | [SHA-256](https://github.com/LX-Cel/remote-mng/releases/download/v0.37.0/remote-mng-0.37.0-skill.zip.sha256) | 解压到项目的 [.claude/skills/](project-skill.md) |
 
 Windows 可用 `Get-FileHash -Algorithm SHA256 文件路径` 查看摘要，与对应校验文件中的首个字段比较。Linux / WSL 可将安装包和同名 `.sha256` 文件放在同一目录，校验通过后再运行安装包。
 
 ```sh
-sha256sum --check remote-mng-0.36.0-linux-x86_64-setup.run.sha256 && \
-  chmod +x ./remote-mng-0.36.0-linux-x86_64-setup.run && \
-  ./remote-mng-0.36.0-linux-x86_64-setup.run
+sha256sum --check remote-mng-0.37.0-linux-x86_64-setup.run.sha256 && \
+  chmod +x ./remote-mng-0.37.0-linux-x86_64-setup.run && \
+  ./remote-mng-0.37.0-linux-x86_64-setup.run
 ```
 
 `.run` 是包含运行时的原生可执行文件，安装时无需另行下载依赖。安装器会检查内含文件，安装到个人目录，配置当前用户的命令入口并启动管理器。默认无需管理员权限，只有最终验证通过才报告成功。
@@ -48,20 +48,20 @@ v0.34.0 起，在线和离线安装器默认只安装程序，取消首次安装
 Windows PowerShell：
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.36.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.37.0/install.ps1 -OutFile install.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 Linux / WSL：
 
 ```sh
-curl -fL https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.36.0/install.sh -o install.sh
+curl -fL https://raw.githubusercontent.com/LX-Cel/remote-mng/v0.37.0/install.sh -o install.sh
 sh ./install.sh
 ```
 
 默认优先选择支持新入口的正式发布；当前预览期若尚无兼容正式版，会明确提示并选择兼容预览。`-Preview` / `--preview` 可主动包含预览，指定精确版本属于高级用法。新入口不会把 GitHub 上的新提交直接作为可安装版本。
 
-上方脚本固定来自 v0.36.0，默认不新增个人 Skill。继续使用 v0.33.0 的在线脚本时，若出现 Agent 选择提示，按回车跳过，或在 PowerShell 加 `-Agents none`，在 Linux / WSL 加 `--agents none`。
+上方脚本固定来自 v0.37.0，默认不新增个人 Skill。继续使用 v0.33.0 的在线脚本时，若出现 Agent 选择提示，按回车跳过，或在 PowerShell 加 `-Agents none`，在 Linux / WSL 加 `--agents none`。
 
 **手动更新时，重新运行已下载的同一脚本。** 发起程序更新会收尾当前管理器的活动会话。脚本识别现有安装并处理切换，保留已有任务。Agent 的通道选择随安装记录保存，见[更新指南](updates.md)。
 
