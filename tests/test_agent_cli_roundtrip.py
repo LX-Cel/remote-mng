@@ -363,6 +363,7 @@ async def test_internal_agent_discovered_by_single_path_name(api, tmp_path, monk
     monkeypatch.setenv("PATH", os.pathsep.join((str(tmp_path), os.environ["PATH"])))
     info = await api("agent-cli/inspect", {"command": "codeagent"})
     assert info["available"] and Path(info["path"]) == binary.resolve()
+    assert info["suggested_name"] == "codeagent"
     profile = (await api("agent-cli/save", {
         "name": "命令行助手", "command": "codeagent", "mode": mode,
         "fingerprint": info["fingerprint"], "confirmed": True,

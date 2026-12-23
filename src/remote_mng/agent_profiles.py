@@ -117,7 +117,10 @@ def inspect_command(command):
                 return result
             prefix = [str(node.resolve()), str(script)]
         argv = prefix + words[1:]
-        return dict(result, available=True, path=prefix[0], argv=argv, fingerprint=_identity(argv))
+        # Keep the launcher's name even when a shim resolves to node.exe.
+        label = binary.stem if binary.suffix.lower() in (".exe", ".cmd", ".com") else binary.name
+        return dict(result, available=True, path=prefix[0], argv=argv, fingerprint=_identity(argv),
+                    suggested_name=label)
     except (OSError, ValueError, RuntimeError):
         return result
 

@@ -187,7 +187,8 @@
         const info = await post("agent-cli/inspect", {command:command.value.trim()});
         if (!info.available) throw new Error("当前环境未找到程序。请检查命令，或填写完整路径。");
         fingerprint = info.fingerprint;
-        defaultName = info.path.split(/[\\/]/).pop().replace(/\.exe$/i, "");
+        defaultName = info.suggested_name;
+        name.placeholder = defaultName;
         env.textContent = info.environment + " · 将使用";
         program.textContent = [info.path, ...info.argv.slice(1)].join(" ");
         check.hidden = true;
