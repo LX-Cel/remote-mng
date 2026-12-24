@@ -1066,7 +1066,7 @@ dialog[open]::backdrop { opacity: 1; pointer-events: auto; transition-duration: 
     min-height: var(--header-inset); padding-block: calc(6px + env(safe-area-inset-top)) 6px;
     position: sticky; top: 0; z-index: 25; gap: 6px; background-color: var(--bg);
   }
-  .workspace .topbar h1 { font-size: 21px; }
+  .workspace .topbar h1 { font-size: 21px; line-height: 1.375; }
   .workspace-label { margin: 0; font-size: 12px; }
   .workspace-label:has(.online) { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
   .connection { gap: 2px; }

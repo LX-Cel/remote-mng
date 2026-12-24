@@ -67,7 +67,7 @@ async function main() {
     assert.equal(await page.locator("#session-input").inputValue(), "", "reload invented a pending draft");
     await owner.getByText("Build Agent 持有终端", {exact:true}).waitFor();
     const heading = page.locator(".session-heading");
-    assert.equal(await heading.locator("button:visible").count(), 1);
+    assert.equal(await heading.locator("#session-control button:visible").count(), 1);
     await page.locator("#session-type-hint").waitFor();
     const other = await context.newPage();
     await open(other, "--device", "shared-telnet");

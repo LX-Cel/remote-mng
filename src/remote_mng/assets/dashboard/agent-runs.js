@@ -51,6 +51,10 @@
   function titleOf(spec) { return titles[spec.intent] + (spec.label ? " · " + spec.label : ""); }
 
   function terminalScope(box, spec, update) {
+    if (spec.refs.ids) {
+      box.append(el("p", "仅引用选中的 " + spec.refs.ids.length + " 条命令及其输出，发送前可核对。", "ac-hint"));
+      return () => spec.refs;
+    }
     const selection = spec.selection || spec.refs.selection || "";
     const ranges = [[10,"最近 10 行"], [20,"最近 20 行"], [40,"最近 40 行"], [100,"最近 100 行"]];
     if (selection) ranges.unshift(["selection", "仅选中内容"]);
@@ -299,7 +303,8 @@
       body.replaceChildren(path);
       if (testing) body.append(el("p", "发送一条示例需求，检查能否收到回答。不会附带设备或项目资料。"));
       else if (!launch) body.append(el("strong", titleOf(spec)), el("p", goal, "ac-text"));
-      if (data.context || refs?.selection) {
+      const blockIds = intent === "terminal" && refs?.ids;
+      if (data.context || refs?.selection || blockIds) {
         const text = typeof data.context === "string" ? data.context : JSON.stringify(data.context, null, 2);
         const raw = el("pre", text);
         raw.tabIndex = 0;
@@ -310,7 +315,22 @@
         if (refs?.selection && (!snapshot?.selection_only || !snapshot.text)) {
           throw new Error("无法核对选中内容，请返回重选或改用最近几行。");
         }
-        if (snapshot) {
+        if (blockIds) {
+          const blocks = evidence?.blocks;
+          if (!Array.isArray(blocks) || blocks.length !== blockIds.length ||
+              blocks.some((row,index) => row.id !== blockIds[index] || !row.command)) {
+            throw new Error("无法核对所选命令，请返回重新选择。");
+          }
+          body.append(el("strong","仅发送所选的 " + blocks.length + " 条命令记录"));
+          const preview = el("pre");
+          preview.tabIndex = 0;
+          preview.dataset.agentBlocks = "";
+          preview.textContent = blocks.map(row => {
+            const marker = [window.rmgTerminalKit.status(row), (row.incomplete || row.command_truncated) && "不完整"].filter(Boolean);
+            return [row.command + "  ·  " + marker.join(" · "),row.output || "暂无可见输出"].join("\n");
+          }).join("\n\n");
+          body.append(preview);
+        } else if (snapshot) {
           const marker = [snapshot.selection_only ? "仅选中内容" : snapshot.truncated && "已截取末尾",
             snapshot.gap && "记录有缺口", snapshot.redacted && "已遮蔽敏感值"].filter(Boolean);
           const output = el("pre", snapshot.text || "暂无可见输出");

@@ -301,6 +301,12 @@ def install_console_api(app, manager):
         method = "job.storage.install" if installing else "job.storage"
         return public_console_result(await perform(method, request, params, lambda: manager.dispatch(method, params)))
 
+    async def terminal(request):
+        from .terminal_evidence import FIELDS
+        action = request.match_info["action"]
+        params = await read_console_object(request, FIELDS[action], limit=16384)
+        return public_console_result(await manager.dispatch("terminal." + action, params))
+
     async def workbench(request):
         action = request.match_info["action"]
         if action == "recent":
@@ -335,13 +341,14 @@ def install_console_api(app, manager):
 
     async def report_view(request):
         tab = controller(request)
-        data = await read_console_object(request, {"id", "revision"}, limit=1024)
-        sid = data.get("id")
-        if sid is not None:
-            sid = console_name(sid, task=True)
-            if sid not in manager.sessions:
-                sid = None
-        manager.terminal_views.report(tab, sid, data.get("revision"))
+        data = await read_console_object(request, {"id", "peer_id", "revision"}, limit=1024)
+
+        def active(field):
+            value = data.get(field)
+            sid = console_name(value, task=True) if value is not None else None
+            return sid if sid in manager.sessions else None
+
+        manager.terminal_views.report(tab, active("id"), data.get("revision"), active("peer_id"))
         return public_console_result({"ok": True})
 
     async def observe(request):
@@ -528,6 +535,13 @@ def install_console_api(app, manager):
         request_id = console_name(request.match_info["request_id"], task=True)
         return public_console_result(manager.session_step_get(id, request_id))
 
+    async def command_receipt(request):
+        if request.query:
+            raise RemoteError("invalid_params", "Command lookup does not accept query parameters")
+        sid = console_name(request.match_info["id"], task=True)
+        rid = console_name(request.match_info["request_id"], task=True)
+        return public_console_result(manager.collaboration.shell_receipt(manager.session_exec_get(sid, rid)))
+
     async def prepare_receipt(request):
         if request.query:
             raise RemoteError("invalid_params", "Preparation receipt lookup does not accept query parameters")
@@ -635,6 +649,7 @@ def install_console_api(app, manager):
                       "expected_operation_id", "expected_input_generation", "after_command", "cancel_queued"},
             "heartbeat": set(), "release": {"abandon", "next_agent", "smart", "confirmation"},
             "shell-enable": {"confirm_posix"}, "prepare": {"request_id", "tools"}, "prepare-resume": {"request_id"},
+            "exec": {"command", "request_id"},
             "write": {"data", "request_id", "pattern", "timeout", "regex", "newline", "sensitive"},
             "interrupt": {"request_id"}, "leave": set(), "close": set(), "resize": {"cols", "rows"},
         }
@@ -653,7 +668,7 @@ def install_console_api(app, manager):
         if not owner or owner[0] != identity:
             raise RemoteError("control_required", "This tab must claim the session before controlling it",
                               {"business_input": "not_sent"})
-        if "next_agent" in params and "expected_control_changed_at" not in params:
+        if (action == "exec" or "next_agent" in params) and "expected_control_changed_at" not in params:
             raise RemoteError("control_changed", "Refresh the terminal before choosing a conversation")
         if action == "release" and (type(params.get("smart", False)) is not bool or
                 ("confirmation" in params and (not params.get("smart") or not isinstance(params["confirmation"], str)))
@@ -706,6 +721,16 @@ def install_console_api(app, manager):
                 if value.get("released") and owners.get(id) == owner:
                     owners.pop(id, None)
                 return value
+            if action == "exec":
+                from .agent_intents import _sensitive
+                from .terminal_output import private_text
+                request_id = console_name(params.get("request_id"), task=True)
+                command = params.get("command")
+                if not isinstance(command, str) or not command.strip() or _sensitive(command) or private_text(command):
+                    raise RemoteError("invalid_command", "请使用普通命令。口令等内容请用受保护的输入。",
+                                      {"business_input": "not_sent"})
+                record = await manager.session_exec(id, command, token, request_id, timeout=10)
+                return manager.collaboration.shell_receipt(record)
             if action == "write":
                 request_id = console_name(params.get("request_id"), task=True)
                 if not isinstance(params.get("data"), str):
@@ -857,6 +882,7 @@ def install_console_api(app, manager):
     app.router.add_get("/ui/api/sessions", session_page)
     app.router.add_post("/ui/api/sessions/view", report_view)
     app.router.add_get("/ui/api/activities", activities)
+    app.router.add_post("/ui/api/terminal/{action:blocks|output|compare|context|timeline|mark|guide}", terminal)
     app.router.add_post("/ui/api/workbench/{action:draft|report|recent}", workbench)
     app.router.add_get("/ui/api/sessions/{id}", session_get)
     app.router.add_get("/ui/api/sessions/{id}/observe", observe)
@@ -864,8 +890,9 @@ def install_console_api(app, manager):
     app.router.add_post("/ui/api/sessions/{id}/input", direct_input)
     app.router.add_get("/ui/api/sessions/open/requests/{request_id}", open_receipt)
     app.router.add_get("/ui/api/sessions/open/receipts/{locator}", open_receipt)
+    app.router.add_get("/ui/api/sessions/{id}/commands/{request_id}", command_receipt)
     app.router.add_get("/ui/api/sessions/{id}/steps/{request_id}", input_receipt)
     app.router.add_get("/ui/api/sessions/{id}/preparations/{request_id}", prepare_receipt)
     app.router.add_post("/ui/api/sessions/open", open_session)
-    app.router.add_post("/ui/api/sessions/{id}/{action:claim|heartbeat|release|write|interrupt|leave|close|resize|shell-enable|prepare|prepare-resume}", session_action)
+    app.router.add_post("/ui/api/sessions/{id}/{action:claim|heartbeat|release|write|exec|interrupt|leave|close|resize|shell-enable|prepare|prepare-resume}", session_action)
     app.router.add_post("/ui/api/profiles/{name}/test", open_session)

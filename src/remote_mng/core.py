@@ -102,7 +102,10 @@ class Manager:
     def __init__(self, home=None):
         self.config = Config(home)
         self.store = Store(self.config.home)
+        from . import terminal_evidence
         self.collaboration = SessionCollaboration(self)
+        terminal_evidence.initialize(self.store.db)
+        self.terminal_evidence = terminal_evidence.TerminalEvidence(self)
         self.sessions: dict[str, Session] = {}
         self.tasks = set()
         self.connection_cleanups = set()
@@ -216,6 +219,8 @@ class Manager:
     async def _dispatch(self, method, params=None):
         if params is not None and not isinstance(params, dict):
             raise RemoteError("invalid_params", "Parameters must be an object")
+        if method.startswith("terminal."):
+            return await self.terminal_evidence.call(method.removeprefix("terminal."), params or {})
         if method.startswith("test."):
             return await self.testing.call(method, params or {})
         if method.startswith(("project.", "verify.")):

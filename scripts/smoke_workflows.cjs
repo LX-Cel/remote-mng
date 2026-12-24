@@ -124,6 +124,17 @@ async function main() {
 
   stage = "CLI 与人共享同一运行记录";
   const original = (await cli("list")).workflows[0];
+  await workflowAction("操作手册");
+  const handbook = page.locator("dialog.term-guide[open]");
+  await handbook.getByText("核对目录",{exact:true}).waitFor();
+  assert.equal(await handbook.locator("li").count(),2);
+  const [file] = await Promise.all([
+    page.waitForEvent("download"), handbook.getByRole("button",{name:"下载手册"}).click()
+  ]);
+  const outline = await fs.readFile(await file.path(),"utf8");
+  assert( outline.includes("核对目录") && outline.includes("生成检查记录") && !outline.includes(home) );
+  await page.keyboard.press("Escape");
+  assert.equal((await api("runs",{id:original.id})).runs.length,0,"Reading a guide triggered a run");
   await button("编辑步骤").click();
   await button("编辑依赖与条件").click();
   await button("移除这一步").click();
@@ -136,6 +147,11 @@ async function main() {
   await button("查看").click();
   await panel.getByText("确认已经查看本次交付目录。",{exact:true}).waitFor();
   await capture("03-shared-run");
+  await button("验证时间线").click();
+  await handbook.getByText("等待人工确认",{exact:true}).waitFor();
+  assert.equal(await handbook.getByRole("button",{name:"查看步骤",exact:true}).count(),2);
+  await page.keyboard.press("Escape");
+  assert.equal((await cli("status",agentRun.id)).state,"waiting");
   await button("确认并继续").click();
   await panel.locator(".wf-run > p").filter({hasText:"已完成"}).waitFor();
   assert.equal((await cli("status",agentRun.id)).state,"succeeded");

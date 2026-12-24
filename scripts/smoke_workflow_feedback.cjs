@@ -470,7 +470,9 @@ async function main() {
   await tab("运行记录").click();
   await panel.locator('[data-wf-history-record="'+completed.id+'"]').getByRole("button", {name:"查看", exact:true}).click();
   await openStepSession("screen", originalSession);
+  await page.locator("#term-list-toggle").click();
   await page.locator('[data-session-scope="disconnected"][aria-pressed="true"]').waitFor();
+  await page.locator("#term-list-toggle").click();
   await terminal.getByText("WORKFLOW SCREEN 80x24", {exact:false}).waitFor();
   assert.equal(await rows.count(), 24);
   assert.equal(writerRequests, 0, "Opening any original workflow terminal must never claim or resize its PTY");

@@ -1100,7 +1100,29 @@
     }
   });
 
-  if (typeof window !== "undefined") window.rmgDashboard = {api, readState, download, upload, notice, confirm: confirmAction, onBackdropClick, refreshOverview, chooseLog, hasToken: () => Boolean(token), isLocking: () => locking,
+  function openTerminalWindow(id) {
+    if (!token || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(id)) return false;
+    // Start with a fresh tab identity. No controller, draft or previous Agent
+    // receipt from the opener should become a capability in a copied tab.
+    const child = window.open("about:blank", "_blank", "popup,width=1180,height=800");
+    if (!child) return false;
+    try {
+      child.opener = null;
+      const storage = child.sessionStorage;
+      for (const key of Object.keys(storage)) {
+        if (/^(?:rmg\.|remote-mng\.)/.test(key)) storage.removeItem(key);
+      }
+      storage.setItem(storageKey, token);
+      storage.setItem("rmg.terminal.receipts", JSON.stringify({selected:id}));
+      storage.setItem("rmg.terminal.detached", "yes");
+      child.location.replace(location.origin + location.pathname + "?view=sessions");
+      return true;
+    } catch {
+      child.close();
+      return false;
+    }
+  }
+  if (typeof window !== "undefined") window.rmgDashboard = {api, openTerminalWindow, readState, download, upload, notice, confirm: confirmAction, onBackdropClick, refreshOverview, chooseLog, hasToken: () => Boolean(token), isLocking: () => locking,
     destination,
     setDiagnosticRenderer: (renderer) => {
       diagnosticRenderer = renderer;

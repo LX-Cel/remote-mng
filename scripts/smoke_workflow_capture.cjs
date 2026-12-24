@@ -50,7 +50,9 @@ async function main() {
   }
 
   stage = "共享终端回执";
-  await page.locator("#session-find-button").click();
+  await page.locator("#session-command-history .wb-capture").waitFor({state:"attached"});
+  await page.locator("#term-more").click();
+  await page.getByRole("button", {name:"查找 Agent 输入",exact:true}).click();
   const capture = page.locator("#session-command-history .wb-capture");
   await capture.waitFor();
   await snapshot("finder");
@@ -64,7 +66,18 @@ async function main() {
   const text = await dialog.getByLabel("手动复制起草指令").inputValue();
   assert.deepEqual(JSON.parse(text.split("\n")[1]).slice(-3), ["workflow","draft", shell.id]);
   assert(!text.includes("#token=") && !text.includes("native-framed"));
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({state:"hidden"});
+  await page.locator("#session-find-query").press("Escape");
+  stage = "小屏从命令块复用，切页不残留模态层";
+  await page.setViewportSize({width:390, height:844});
+  await page.locator("#term-blocks").click();
+  const sheet = page.locator("dialog.term-inspector-sheet:modal");
+  await sheet.getByRole("button",{name:"保存为常用任务",exact:true}).click();
   await dialog.getByText("再选其他记录").click();
+  await sheet.waitFor({state:"hidden"});
+  assert.equal(await page.locator("dialog:modal").count(),0,"Page navigation must release the mobile inspector");
+  await page.setViewportSize({width:1280,height:840});
   await page.locator(".wb-select:checked").waitFor();
   assert.equal(await page.locator(".wb-select:checked").inputValue(), shell.id);
   await page.locator("#draft-preview").click();
@@ -106,8 +119,12 @@ async function main() {
     if (request.method() === "POST" && (/\/sessions\/.+\/(?:input|write|step)$/.test(new URL(request.url()).pathname)
         || request.postData()?.includes("capture-private-example"))) writes.push("unexpected");
   });
-  const manual = page.locator("#session-save-command"), command = dialog.getByLabel("命令（单行）");
-  await manual.click();
+  const manual = async () => {
+    await page.locator("#term-more").click();
+    await page.locator(".term-pop").getByRole("button", {name:"保存命令",exact:true}).click();
+  };
+  const command = dialog.getByLabel("命令（单行）");
+  await manual();
   assert.equal(await command.inputValue(), "");
   await dialog.getByText(/没有执行回执，结果未核实/).waitFor();
   await dialog.getByText("关闭", {exact:true}).click();
@@ -124,7 +141,7 @@ async function main() {
     }
   });
   await page.mouse.dblclick(point.x, point.y);
-  await manual.click();
+  await manual();
   assert.equal(await command.inputValue(), "uname");
   await command.fill("echo ok\nwhoami");
   await dialog.getByText("保存常用任务").click();

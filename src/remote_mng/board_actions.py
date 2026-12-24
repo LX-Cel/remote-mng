@@ -12,6 +12,7 @@ import uuid
 from . import agent_actions
 from .board_project import digest, portable, recipe_path, reject
 from .errors import RemoteError
+from .runtime import management_home
 from .workflow_package import workspace_path
 
 
@@ -19,8 +20,20 @@ def project_root(project=None):
     if project is not None:
         return os.path.abspath(os.path.expanduser(project))
     current = Path.cwd()
+    home = Path.home()
+    state = management_home().expanduser().absolute()
     for directory in (current, *current.parents):
-        if (directory / ".remote-mng").is_dir() or (directory / ".git").exists():
+        marker = directory / ".remote-mng"
+        # A manager's data directory and the repository recipe directory
+        # share a name. A nested checkout may also run with an isolated HOME.
+        # Never inherit a personal state directory as an implicit project.
+        if directory == home or marker == state or (marker / "state.sqlite3").is_file():
+            if directory == current and marker.is_dir():
+                reject("project_required", "当前位置是个人状态目录的上级，请用 --project 指定项目目录。")
+            break
+        if marker.is_dir() or (directory / ".git").exists():
+            return str(directory)
+        if (directory / ".claude" / "skills" / "remote-mng" / "SKILL.md").is_file():
             return str(directory)
     return str(current)
 

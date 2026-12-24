@@ -153,6 +153,7 @@ LOCAL_API = {"testing.js": "testing/", "files.js": "files/", "workflows.js": "wo
              "workflow-environments.js": "workflows/", "task-locations.js": "workflows/"}
 FRONTEND_ACTIONS = {"act": "agent-runs/{id}/", "runUpdateAction": "update/", "mutateGroup": "admin/device_group."}
 ENCODED_SUFFIX = re.compile(r"""\s*encodeURIComponent\([^)]+\)\s*\+\s*['"](/[^'"]+)['"]""")
+ENCODED_REQUEST = re.compile(r"\s*\+\s*encodeURIComponent\((?:rid|requestId)\)\s*(?=[,)])")
 
 
 def frontend_calls():
@@ -176,6 +177,8 @@ def frontend_calls():
             if concatenated and (suffix := ENCODED_SUFFIX.match(source, match.end())):
                 segment = "{name}" if path in {"targets/", "profiles/"} else "{id}"
                 path += segment + suffix[1].split("?")[0]
+                if path.endswith("/") and ENCODED_REQUEST.match(source, suffix.end()):
+                    path += "{request_id}"
                 concatenated = False
             yield file.name, path, bool(concatenated)
 
@@ -183,7 +186,8 @@ def frontend_calls():
 def test_frontend_literals_reference_known_business_routes():
     public = {key.split(" ", 1)[1] for key in inventory()}
     calls = list(frontend_calls())
-    assert {"admin/target.save", "testing/run", "workflows/run", "agent-runs/preview", "files/transfers"} <= {
+    assert {"admin/target.save", "testing/run", "workflows/run", "agent-runs/preview", "files/transfers",
+            "sessions/{id}/commands/{request_id}", "sessions/{id}/exec", "terminal/guide"} <= {
         path for _, path, _ in calls}
     unknown = [(file, path) for file, path, partial in calls
                if path not in public and not (partial and any(p.startswith(path) for p in public))]

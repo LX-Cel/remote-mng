@@ -14,6 +14,7 @@ class SharedShell(asyncssh.SSHServerSession):
         self.prompt = prompt
         self.channel = None
         self.typed = ""
+        self.checks = 0
         self.echo = True
         self.echo_gate = echo_gate
         self.deferred_reply = None
@@ -54,7 +55,21 @@ class SharedShell(asyncssh.SSHServerSession):
         if line == enable_command(nonce):
             self.channel.write(f"{echoed_line_end}{prefix}READY:hi:0:1\x1ffixture> ")
             return True
-        for original, output in (("native-framed", "FRAMED REAL OUTPUT"), ("agent-no-echo", None),
+        if line == frame_command("ctp-check --version", nonce):
+            self.checks += 1
+            self.channel.write(f"{echoed_line_end}{prefix}BEGIN\x1f")
+            self.finish_frame(prefix, "\r\n".join((
+                "\x1b[36m设备信息\x1b[0m    CTP 验证板 A",
+                f"运行版本    build-42.{self.checks}", "加载结果    \x1b[32m完成\x1b[0m",
+                "TI 日志     /tmp/board/ti.log", "启动自检    8 / 8", "通信检查    连接正常",
+                "WARNING     温度传感器等待校准", "启动耗时    2.7 s")))
+            return True
+        if line == frame_command("ti-check", nonce):
+            self.channel.write(f"{echoed_line_end}{prefix}BEGIN\x1f")
+            self.channel.write(f"\x1b[31mERROR\x1b[0m  回读版本不匹配\r\n{prefix}END:1:hi:0:1\x1f{self.prompt}")
+            return True
+        for original, output in (("check-first", "FIRST RECEIPT"), ("check-second", "SECOND RECEIPT"),
+                                 ("native-framed", "FRAMED REAL OUTPUT"), ("agent-no-echo", None),
                                  ("synthetic-sensitive-input", "QUIET RESULT")):
             if line != frame_command(original, nonce):
                 continue
@@ -97,6 +112,9 @@ class SharedShell(asyncssh.SSHServerSession):
                 elif command == "scroll-fill":
                     history = "".join(f"SCROLL-HISTORY-{index:02d}\r\n" for index in range(70))
                     self.channel.write("\r\n" + history + "SCROLL-HISTORY-END\r\nfixture> ")
+                elif command == "log-fixture":
+                    history = "".join(f"TRACE-{index:05d}  回读模块 {index % 16:02d}  正常\r\n" for index in range(12000))
+                    self.channel.write("\r\n" + history + "TRACE-DONE\r\nfixture> ")
                 elif command == "scroll-more":
                     self.channel.write("\r\n\x1b[32mSCROLL-GREEN\x1b[0m\r\nSCROLL-PLAIN\r\nfixture> ")
                 elif command == "disable-echo":
@@ -119,7 +137,7 @@ class SharedShell(asyncssh.SSHServerSession):
 
 
 @asynccontextmanager
-async def shared_terminal(client, root, executable, *, collaboration=False):
+async def shared_terminal(client, root, executable, *, collaboration=False, workspace=False):
     received = []
     telnet_input = bytearray()
     telnet_peers = set()
@@ -130,7 +148,7 @@ async def shared_terminal(client, root, executable, *, collaboration=False):
             return False
 
         def session_requested(self):
-            return SharedShell(received, echo_gate, prompt="fixture@board:~$ " if collaboration else "fixture> ")
+            return SharedShell(received, echo_gate, prompt="fixture@board:~$ " if collaboration or workspace else "fixture> ")
 
     async def telnet_shell(reader, writer):
         telnet_peers.add(writer)
@@ -161,6 +179,16 @@ async def shared_terminal(client, root, executable, *, collaboration=False):
             "protocol": "telnet", "host": "127.0.0.1", "port": telnet.sockets[0].getsockname()[1], "shell": "unknown"}})
         def verify():
             wire = "".join(received)
+            if workspace:
+                assert wire.count("ctp-check --version") == 2
+                assert wire.count("ti-check") == 1
+                assert wire.count("check-first") == 1 and wire.count("check-second") == 1
+                assert "should-stay-local" not in wire and "example-not-a-real-secret" not in wire
+                assert wire.count("native-framed") == 1, "Lost acknowledgements must never replay a command"
+                assert wire.count("log-fixture") == 1 and "blocked-input" not in wire
+                assert "must-not-send" not in wire and "private-value" not in wire
+                assert not telnet_input, "Observing a split must not write to that session"
+                return
             if collaboration:
                 assert wire.count("中文first-input\r") == 1
                 assert "aborted-tail" not in wire and "\x03" not in wire

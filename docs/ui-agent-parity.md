@@ -113,12 +113,14 @@ Agent 开终端后用 `operation request-get` 查原请求。浏览器的开窗�
 | `GET sessions/{id}/inputs/{request_id}` | `session input-get` | `session_input_get` |
 | `GET sessions/open/requests/{request_id}` | `operation request-get` | `operation_request_get` |
 | `GET sessions/open/receipts/{locator}` | `operation get` | `operation_get` |
+| `GET sessions/{id}/commands/{request_id}` | `session exec-get` | `session_exec_get` |
 | `GET sessions/{id}/steps/{request_id}` | `session step-get` | `session_step_get` |
 | `GET sessions/{id}/preparations/{request_id}` | `session prepare-get` | `session_prepare_get` |
 | `POST sessions/open` | `session open --request-id --profile --command`<br>`session shared` | `session_open`<br>`session_shared` |
 | `POST sessions/{id}/claim` | `session claim` | `session_claim` |
 | `POST sessions/{id}/heartbeat` | — | — |
 | `POST sessions/{id}/release` | `session release` | `session_release` |
+| `POST sessions/{id}/exec` | `session exec --request-id` | `session_exec` |
 | `POST sessions/{id}/write` | `session write --request-id`<br>`session step --request-id --expect` | `session_write`<br>`session_step` |
 | `POST sessions/{id}/interrupt` | `session interrupt --request-id`<br>`session interrupt-get` | `session_interrupt`<br>`session_interrupt_get` |
 | `POST sessions/{id}/leave` | `session leave` | `session_leave` |
@@ -181,6 +183,13 @@ Agent 开终端后用 `operation request-get` 查原请求。浏览器的开窗�
 | 控制台 | CLI | MCP |
 |---|---|---|
 | `GET workflows/authoring` | — | — |
+| `POST terminal/blocks` | `terminal blocks` | `terminal_blocks` |
+| `POST terminal/compare` | `terminal compare` | `terminal_compare` |
+| `POST terminal/context` | `terminal context` | `terminal_context` |
+| `POST terminal/guide` | `terminal guide` | `terminal_guide` |
+| `POST terminal/mark` | `terminal mark` | `terminal_mark` |
+| `POST terminal/output` | `terminal output` | `terminal_output` |
+| `POST terminal/timeline` | `terminal timeline` | `terminal_timeline` |
 | `POST workbench/draft` | `workflow draft` | `workflow_draft` |
 | `POST workbench/recent` | `workflow recent` | `workflow_recent` |
 | `POST workbench/report` | `workflow report` | `workflow_report` |

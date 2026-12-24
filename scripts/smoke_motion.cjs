@@ -229,6 +229,7 @@ async function verify() {
     await page.setViewportSize({width:1360,height:860});
     // Reversing an in-flight selection must resume at its painted position.
     // Labels, focus and click targets stay still even as the highlight moves.
+    await click("#term-list-toggle");
     await find("[data-session-scope=open]").waitFor();
     const transition = await page.evaluate(async () => {
       const current = document.querySelector("[data-session-scope=open]");
@@ -273,6 +274,7 @@ async function verify() {
       assert.ok(parseFloat(stroke) >= 2, selector + " needs a visible selection when fills disappear");
     }
     await page.emulateMedia({forcedColors: "none", reducedMotion: "no-preference"});
+    await click("#term-list-toggle");
     for (const [width, height] of [[320,670], [700,384], [390,844], [820,1040], [1360,860]]) {
       await page.setViewportSize({width,height});
       await page.waitForFunction(() => {
@@ -282,6 +284,14 @@ async function verify() {
         const bottom = nav.top > 0 ? nav.top : innerHeight;
         return terminal.height > 120 && terminal.bottom <= footer.top && footer.bottom <= bottom &&
           document.documentElement.scrollWidth <= innerWidth + 1;
+      }).catch(async error => {
+        await shot("terminal-layout-" + width);
+        const metrics = await page.evaluate(() => {
+          const rect = id => document.querySelector(id).getBoundingClientRect().toJSON();
+          return {terminal:rect("#session-terminal"), footer:rect("#session-terminal-hint"), nav:rect(".sidebar"),
+            pageWidth:document.documentElement.scrollWidth};
+        });
+        throw new Error(width + "×" + height + " terminal layout " + JSON.stringify(metrics), {cause:error});
       });
     }
     assert.deepEqual(errors, []);

@@ -74,7 +74,10 @@ async function main() {
           cursor.right <= box.left + host.clientWidth + 1 && cursor.bottom <= box.top + host.clientHeight + 1;
       });
     }
-    const findButton = page.locator("#session-find-button");
+    async function findAgentInput(browserPage) {
+      await browserPage.locator("#term-more").click();
+      await browserPage.getByRole("button", {name:"查找 Agent 输入",exact:true}).click();
+    }
     const commandHistory = page.locator("#session-command-history");
     const draftMode = page.locator("#session-draft-mode");
     const runFramed = (command, requestId, ...options) => rmg(
@@ -88,7 +91,8 @@ async function main() {
     assert.ok(await viewport.evaluate(host => getComputedStyle(host).backgroundColor ===
       getComputedStyle(host.querySelector(".xterm-scrollable-element")).backgroundColor),
     "The terminal should retain its original background");
-    assert.equal(await findButton.isVisible(), true);
+    assert.equal(await page.locator("#term-blocks").isVisible(),true);
+    assert.equal(await page.locator("#session-find-button").isVisible(),false);
     assert.equal(await commandHistory.isVisible(), false);
     assert.equal(await keyboard.evaluate(field => document.activeElement === field), false);
     const nativeGrid = await rmg("session", "get", id);
@@ -117,7 +121,7 @@ async function main() {
     await rmg("session", "step", id, "agent-before", "--request-id", "before-handoff",
       "--expect", "RESULT agent-before", "--timeout", "5", "--token", session.control_token);
     await screen.getByText("RESULT agent-before", {exact: false}).waitFor();
-    await selectedRow.click();
+    await page.locator('#term-tabs [aria-selected="true"]').click();
     await metrics(650, 540, 2);
     await page.locator("#session-list-back").click();
     await viewport.waitFor({state:"hidden"});
@@ -151,6 +155,7 @@ async function main() {
         await viewport.evaluate(host => {host.scrollLeft = 0;});
         await followOutput.waitFor();
         await followOutput.click();
+        await page.locator("#term-search:focus").waitFor();
         await assertCursorVisible();
       } else {
         await page.waitForFunction(() => {
@@ -285,7 +290,7 @@ async function main() {
     const heldReply = new Promise(resolve => { releaseReply = resolve; });
     let droppedReply = false;
     await page.route("**/sessions/*/input", async route => {
-      if (droppedReply) return route.continue();
+      if (droppedReply || !route.request().postDataJSON().data.includes("\r")) return route.continue();
       const response = await route.fetch();
       assert.equal(response.status(), 200);
       await heldReply;
@@ -293,7 +298,8 @@ async function main() {
       await route.abort();
     });
     try {
-      await paste("human-receipt\r");
+      await paste("human-receipt");
+      await page.keyboard.press("Enter");
       // The delivered bytes are visible while the browser is still waiting for its receipt.
       await screen.getByText("RESULT human-receipt", {exact: false}).waitFor();
       assert.equal(await shortcut.isVisible(), true);
@@ -394,7 +400,7 @@ async function main() {
     assert.equal(sensitive.exit_code, 0);
     await screen.getByText("命令 › 敏感命令已隐藏", {exact: true}).waitFor();
     assert.ok(!(await screen.textContent()).includes("synthetic-sensitive-input"));
-    await findButton.click();
+    await findAgentInput(page);
     await commandHistory.locator('[data-command-id="' + sensitive.id + '"]').getByText("敏感命令已隐藏", {exact: true}).waitFor();
     await page.locator("#session-find-query").press("Escape");
 
@@ -444,7 +450,7 @@ async function main() {
     assert.equal(await followOutput.isVisible(), false);
     async function findInlineCommand(browserPage) {
       const primary = browserPage.locator("#session-terminal");
-      await browserPage.locator("#session-find-button").click();
+      await findAgentInput(browserPage);
       const query = browserPage.locator("#session-find-query");
       await query.fill("native-framed");
       const match = browserPage.locator('#session-command-history [data-command-id="' + framed.id + '"]');
@@ -498,9 +504,10 @@ async function main() {
     await chooser.goto(url.href);
     await chooser.locator('[data-session-id="' + telnet.id + '"]').waitFor();
     assert.equal(await chooser.locator("#session-list [aria-pressed=true]").count(), 0);
+    await chooser.locator('[data-session-id="' + id + '"]').getByText("上次查看", {exact:true}).waitFor();
     assert.equal(await chooser.locator("#session-empty-title").textContent(), "选择一个会话");
     await chooser.close();
-    await page.locator('[data-session-id="' + telnet.id + '"]').click();
+    await page.locator('[data-tab-id="' + telnet.id + '"]').click();
     await screen.getByText("TELNET-READY", {exact: false}).waitFor();
     await page.waitForFunction(() => document.querySelector("#session-terminal").dataset.grid === "fit");
     await metrics(590, 700, 2);

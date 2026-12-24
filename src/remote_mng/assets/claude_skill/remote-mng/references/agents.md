@@ -20,6 +20,8 @@ rmg --json agent profile default PROFILE_ID --confirm
 
 ## 调用与恢复
 
+分析已有命令块时，`terminal` 预览的 `--refs-file` 可传 `{"session_id":"SID","ids":["ID1","ID2"]}`，每条记录都必须属于同一会话。禁止与 `lines` 或 `selection` 混用。先用 `terminal context SID ID1 ID2` 复核范围。仅需自己分析时直接读取该回执，无需调用其他 Agent。
+
 1. `agent run preview test --profile PROFILE_ID --mode batch` 只生成预览。省略 `--profile` 使用已选默认程序。只检查启动时选 `launch`，自动采用交互终端。测试回传选 `test`。创建、调整、复用、失败分析、终端分析用 `create|edit|reuse|failure|terminal`，传入 `--goal` 和按需选取的 `--refs-file`。引用只含已有记录编号等必要选项。检查完整提示和资料，发现凭据或范围过大立即停止。
 2. 用户确认该程序、发送内容、费用及工作目录后，用 `agent run start PREVIEW_ID --request-id RID --confirm`。RID 使用预览给出的私有请求编号，勿分享或写进报告。预览 5 分钟内单次生效。保持同一调用身份，断线用 `agent run lookup RID`，追踪输出用 `agent run get RUN_ID --owner RID --after CURSOR`。首次游标为 0。MCP 的 `agent_run_get` 用 `owner` 传入 RID。`agent run list` 及未提供 RID 的 `get` 只显示状态摘要，不能据此判断回答内容。管理器重启后记录失效，禁止自动重发。
 3. 交互模式先核对程序就绪和终端内容，仅对已批准的非 launch 请求执行 `agent run send RUN_ID --owner RID`。如需调整尺寸用 `agent run resize RUN_ID COLS ROWS --owner RID`。仅按明确授权输入普通文本，使用 `agent run input RUN_ID --owner RID --input-id INPUT_ID --file - --confirm`，每次输入编号独立，16 到 96 位字母、数字、下划线或短横线。切勿代用户同意权限、授信、付款或发送凭据。输入结果不明先观察，禁止重发。

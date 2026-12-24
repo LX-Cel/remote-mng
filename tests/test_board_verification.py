@@ -325,3 +325,43 @@ async def test_native_agent_contracts(lab, monkeypatch, mode):
         recovered = await invoke("verify_resume", request_id=mode)
     assert result == recovered and result["verdict"] == "pass"
     assert manager.workflows.runner.list()["total"] == 1
+
+
+@pytest.mark.parametrize("marker", ["personal", "state_database", "configured"])
+async def test_project_init_does_not_inherit_manager_state(tmp_path, monkeypatch, marker):
+    parent = tmp_path / "user"
+    state = parent / ".remote-mng"
+    state.mkdir(parents=True)
+    if marker == "personal":
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: parent))
+    elif marker == "state_database":
+        (state / "state.sqlite3").write_bytes(b"")
+    else:
+        monkeypatch.setenv("RMG_HOME", str(state))
+    before = set(state.iterdir())
+    project = parent / "scratch" / "empty-project"
+    project.mkdir(parents=True)
+    monkeypatch.chdir(project)
+    assert board.project_root() == str(project)
+    await board.save_recipe(None, None, "smoke", definition=definition())
+    assert (project / ".remote-mng/smoke.json").is_file()
+    assert set(state.iterdir()) == before
+    nested = project / "src"
+    nested.mkdir()
+    monkeypatch.chdir(nested)
+    assert board.project_root() == str(project)
+    monkeypatch.chdir(parent)
+    with pytest.raises(RemoteError, match="--project"):
+        board.project_root()
+    assert board.project_root(project) == str(project)
+
+
+def test_project_skill_marks_a_checkout_without_git(tmp_path, monkeypatch):
+    repo = tmp_path / "tools" / "board"
+    skill = repo / ".claude/skills/remote-mng/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("fixture", encoding="utf-8")
+    (tmp_path / ".remote-mng").mkdir()
+    (repo / "driver").mkdir()
+    monkeypatch.chdir(repo / "driver")
+    assert board.project_root() == str(repo)

@@ -78,7 +78,11 @@ async function testRunSelection(page) {
 }
 
 async function testLostInput(page, [original, other]) {
-  const select = async sid => page.locator(`#session-list button[data-session-id="${sid}"]`).click();
+  const select = async sid => {
+    const tab = page.locator('#term-tabs [data-tab-id="' + sid + '"]');
+    if (await tab.isVisible()) await tab.click();
+    else await page.locator('#session-list button[data-session-id="' + sid + '"]').click();
+  };
   let sends = 0, claims = 0, lookups = 0, rid;
   page.on("request", req => {
     if (req.method() === "POST" && new URL(req.url()).pathname.endsWith("/claim")) claims++;
@@ -165,8 +169,9 @@ async function testDirectInputRecoveryOnNarrowScreen(page, [original, other]) {
     const query = page.getByRole("button", {name: "查询原输入"});
     const notice = page.getByRole("status", {name: ""}).filter({hasText: "当前会话的输入回执尚未确认。"});
     const resume = page.getByRole("button", {name: "返回当前会话"});
-    await row(original).click();
+    // Reload must restore the same detail view even on a narrow screen.
     await query.waitFor();
+    assert.equal(await row(original).getAttribute("aria-pressed"), "true");
     await back.click();
     await row(other).click();
     await notice.waitFor();

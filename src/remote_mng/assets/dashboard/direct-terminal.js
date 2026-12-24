@@ -13,13 +13,19 @@ const minimumGridFont = 11;
 
 // Only acknowledged direct input advances the queue. Stored locators contain
 // no terminal text, credentials or controller identity.
-window.rmgDirectTerminal = function ({field, api, identifier, context, feedback, confirm, refresh, stateChanged, claimed}) {
+window.rmgDirectTerminal = function ({field, api, identifier, context, feedback, confirm, refresh, stateChanged,
+  claimed, observerOnly = false, reviewPaste}) {
+  // A split observer shares rendering (including wide characters, reflow and
+  // alternate screens), never the writer's lease, transport or keyboard.
+  const positions = new Map();
+  let preference = {size: terminalFontSize, line: 1, font: "Consolas, 'DejaVu Sans Mono', monospace",
+    cursor: "block", blink: true, theme: rmgTerminalTheme, auto: true};
   let terminal, fit, observer, sessionId, authority, sending, sendTimer;
   let fitFrame, resizeTimer, nextSize, acknowledgedSize, viewerResizeTimer;
   let densityQuery, fixedFont, outerView;
   const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   function syncCursor() {
-    if (terminal) terminal.options.cursorBlink = !reducedMotion.matches;
+    if (terminal) terminal.options.cursorBlink = !observerOnly && preference.blink && !reducedMotion?.matches;
   }
   const replayLimit = 512 * 1024, pageLimit = 2048;
   const geometryGuard = globalThis.RmgTerminalText?.createGeometryGuard?.();
@@ -31,6 +37,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   let claiming, armed = false, paused = false, tabbing = false, keyEvent, composition, committed;
   let temporaryMode = null, highlightedMarker, highlightedRow;
   const commandMarkers = new Map();
+  let commandLayer;
   let terminalWrites = Promise.resolve();
   const viewChoices = new Map();
   const viewsKey = "rmg.terminal.views";
@@ -61,7 +68,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   }
   const path = id => "sessions/" + encodeURIComponent(id);
   function control(status = context()) {
-    return status.owns && Number.isFinite(status.lease) && !status.blocked ? status.lease : null;
+    return !observerOnly && status.owns && Number.isFinite(status.lease) && !status.blocked ? status.lease : null;
   }
   function idle(ctx) {
     return ctx.visible && mode === "direct" && ctx.id === sessionId && !ctx.owns && !ctx.blocked &&
@@ -91,19 +98,25 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (paused) { paused = false; feedback(""); render(); }
   }
   // Focus restored by navigation is not a request to take control.
-  window.addEventListener?.("keydown", event => {
+  if (!observerOnly) window.addEventListener?.("keydown", event => {
     tabbing = event.isTrusted && event.key === "Tab" && event.target !== terminal?.textarea;
     if (tabbing) setTimeout(() => { tabbing = false; }, 0);
   }, true);
-  window.addEventListener?.("blur", clearIntent);
+  if (!observerOnly) window.addEventListener?.("blur", clearIntent);
   const grid = field("session-terminal-grid");
   grid.addEventListener("pointerdown", event => {
-    if (event.isTrusted && event.button === 0) arm();
+    if (event.isTrusted && event.button === 0 && !event.target?.closest?.(".term-stamp")) arm();
   }, true);
   // xterm also emits onData for mouse reports and other terminal events.
   // Admit only the data generated during a real browser input event. IME
   // completion is asynchronous and is matched separately below.
   function inputEvent(event) {
+    if (event.type === "paste" && reviewPaste?.(event, event.clipboardData?.getData("text/plain") || "")) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      keyEvent = null;
+      return;
+    }
     if (event.isTrusted && !event.isComposing && /^(delete|history|insertReplacementText)/.test(event.inputType)) {
       pauseTakeover(); return;
     }
@@ -116,8 +129,10 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       setTimeout(() => { if (keyEvent === event) keyEvent = null; }, 0);
     }
   }
-  grid.addEventListener("paste", inputEvent, true);
-  grid.addEventListener("input", inputEvent, true);
+  if (!observerOnly) {
+    grid.addEventListener("paste", inputEvent, true);
+    grid.addEventListener("input", inputEvent, true);
+  }
   function pending(id) { return receipts.has(id) || (id === sessionId && Boolean(buffer)); }
   function discardUnsent(rejected = "") {
     clearTimeout(sendTimer); sendTimer = null;
@@ -127,6 +142,10 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   }
   function render() {
     const ctx = context();
+    if (observerOnly) {
+      if (ctx.visible && ctx.id && !terminal) mount();
+      return;
+    }
     const chosenMode = temporaryMode || viewChoices.get(sessionId) || "direct";
     const infoOpen = field("session-options").open;
     mode = infoOpen ? chosenMode : "direct";
@@ -219,8 +238,8 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       host.scrollLeft = host.scrollTop = 0;
       fixedFont = outerView = null;
       instance.options.letterSpacing = 0;
-      instance.options.lineHeight = 1;
-      instance.options.fontSize = terminalFontSize;
+      instance.options.lineHeight = preference.line;
+      instance.options.fontSize = preference.size;
       syncRenderer(instance);
     }
     return fitDimensions();
@@ -229,6 +248,16 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     // Always start from the same metrics, including after a DPR change.
     const screen = instance.element?.querySelector(".xterm-screen");
     if (!screen || !host.clientWidth || !host.clientHeight) return;
+    if (!preference.auto) {
+      if (instance.options.fontSize !== preference.size || instance.options.lineHeight !== preference.line) {
+        instance.options.letterSpacing = 0;
+        instance.options.fontSize = preference.size;
+        instance.options.lineHeight = preference.line;
+        syncRenderer(instance);
+      }
+      followFixedCursor(instance);
+      return;
+    }
     const key = [host.clientWidth, host.clientHeight, instance.cols, instance.rows, window.devicePixelRatio].join("/");
     if (fixedFont?.key === key && fixedFont.size === instance.options.fontSize) return;
     const {width, height} = availableSpace(host);
@@ -242,7 +271,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     let low = 4 * minimumGridFont, high = 4 * 40;
     // If the full grid would require illegibly small text, keep regular
     // terminal type and scroll to the active cell instead.
-    if (min.width > width || min.height > height) low = high = 4 * terminalFontSize;
+    if (min.width > width || min.height > height) low = high = 4 * preference.size;
     while (low < high) {
       const mid = Math.ceil((low + high) / 2);
       instance.options.fontSize = mid / 4;
@@ -425,6 +454,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     scheduleFit();
   }
   function renderFollow(nextScroll) {
+    if (observerOnly) return;
     const active = terminal?.buffer.active;
     const detached = active?.type === "normal" && (nextScroll ?? active.viewportY) < active.baseY;
     field("session-follow-output").hidden = !detached && !outerView?.detached;
@@ -446,16 +476,28 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   function mount() {
     const host = field("session-terminal");
     const ctx = context();
-    terminal = new window.Terminal({fontFamily: "Consolas, 'DejaVu Sans Mono', monospace", fontSize: terminalFontSize,
+    terminal = new window.Terminal({fontFamily: preference.font, fontSize: preference.size,
       cols: ctx.cols, rows: ctx.rows, reflowCursorLine: true,
-      scrollback: 4000, cursorBlink: !reducedMotion?.matches, screenReaderMode: Boolean(field("session-screen-reader").checked), disableStdin: true, logLevel: "off",
-      linkHandler: {activate() {}, allowNonHttpProtocols: false}, theme: rmgTerminalTheme});
+      lineHeight: preference.line, cursorStyle: preference.cursor, scrollback: 4000,
+      cursorBlink: !observerOnly && preference.blink && !reducedMotion?.matches,
+      screenReaderMode: Boolean(field("session-screen-reader").checked), disableStdin: true, logLevel: "off",
+      linkHandler: {activate() {}, allowNonHttpProtocols: false}, theme: preference.theme});
     fit = new window.FitAddon.FitAddon(); terminal.loadAddon(fit);
     terminal.open(field("session-terminal-grid"));
     reducedMotion?.addEventListener?.("change", syncCursor);
     installWideCursor(terminal);
     terminal.textarea.setAttribute("aria-label", "交互终端，Shift+Esc 移出焦点");
     const instance = terminal, textarea = instance.textarea;
+    if (observerOnly) {
+      textarea.setAttribute("aria-label", "只读终端");
+      textarea.readOnly = true;
+      terminal.attachCustomKeyEventHandler(() => false);
+      terminal.onRender(() => { if (terminal === instance) followFixedCursor(instance); });
+      observer = new ResizeObserver(scheduleViewerResize);
+      observer.observe(host);
+      watchDensity();
+      return;
+    }
     textarea.addEventListener("focus", () => { if (tabbing) arm(); });
     textarea.addEventListener("blur", clearIntent);
     textarea.addEventListener("compositionstart", event => {
@@ -492,6 +534,11 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       }
       const key = event.key.toLowerCase();
       if (key === "c" && (event.ctrlKey || event.metaKey) && terminal.hasSelection()) return false;
+      // Let the browser dispatch its trusted paste event. Sending ^V first
+      // would bypass paste review and change the remote line discipline.
+      // Alternate-buffer applications (e.g. Vim) still receive literal ^V.
+      if (key === "v" && !event.altKey && !event.shiftKey &&
+          (event.metaKey || (event.ctrlKey && terminal.buffer.active.type === "normal"))) return false;
       if (paused) return false;
       if (!context().owns || claiming) {
         if (!armed) return false;
@@ -596,7 +643,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       else if (!pending(sessionId)) scheduleFit();
     }
   }
-  field("session-direct-query").addEventListener("click", async () => {
+  if (!observerOnly) field("session-direct-query").addEventListener("click", async () => {
     const id = sessionId, rid = receipts.get(id);
     if (!rid || querying?.id === id) return;
     const query = querying = {id, rid};
@@ -611,7 +658,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     } catch (error) { if (sessionId === id) feedback(error.message, true); }
     finally { if (querying === query) { querying = null; stateChanged(); } }
   });
-  field("session-direct-dismiss").addEventListener("click", async () => {
+  if (!observerOnly) field("session-direct-dismiss").addEventListener("click", async () => {
     const id = sessionId, rid = receipts.get(id);
     if (!rid || !await confirm("结束此次查询后可以继续输入。已发送的按键可能已在远端生效。", {acceptLabel: "结束此次查询"})) return;
     if (sessionId === id && receipts.get(id) === rid) {
@@ -635,10 +682,10 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     window.rmgMotion?.reveal?.(body, "surface");
     if (value === "draft") field(context().owns ? "session-input" : "session-output").focus({preventScroll:true});
   }
-  field("session-direct-mode").addEventListener("click", () => changeMode("direct"));
-  field("session-draft-mode").addEventListener("click", () => changeMode("draft"));
-  field("session-options").addEventListener("close", render);
-  field("session-follow-output").addEventListener("click", () => {
+  if (!observerOnly) field("session-direct-mode").addEventListener("click", () => changeMode("direct"));
+  if (!observerOnly) field("session-draft-mode").addEventListener("click", () => changeMode("draft"));
+  if (!observerOnly) field("session-options").addEventListener("close", render);
+  if (!observerOnly) field("session-follow-output").addEventListener("click", () => {
     if (!terminal) return;
     clearCommandLocation();
     terminal.clearSelection();
@@ -646,9 +693,15 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     outerView = null;
     followFixedCursor(terminal);
     renderFollow();
-    field("session-find-button").focus({preventScroll: true});
+    // The trigger just disappeared. A reader stays on a visible action
+    // without arming input. The owner can continue typing at the live cursor.
+    if (control() != null && !pending(sessionId)) terminal.focus();
+    else {
+      const search = field("term-search");
+      (search && !search.hidden ? search : field("session-find-button")).focus({preventScroll:true});
+    }
   });
-  field("session-direct-ack").addEventListener("click", () => { discarded.delete(sessionId); save(); stateChanged(); });
+  if (!observerOnly) field("session-direct-ack").addEventListener("click", () => { discarded.delete(sessionId); save(); stateChanged(); });
   field("session-screen-reader").addEventListener("change", () => {
     if (terminal) terminal.options.screenReaderMode = field("session-screen-reader").checked;
   });
@@ -663,6 +716,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       highlightedRow = row;
     }
     highlightedRow?.classList.add("rmg-command-target");
+    commandLayer?.(terminal,commandMarkers);
   }
   function clearCommandLocation() {
     highlightedMarker = null;
@@ -672,6 +726,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     clearCommandLocation();
     for (const marker of commandMarkers.values()) marker.dispose();
     commandMarkers.clear();
+    commandLayer?.(terminal,commandMarkers);
   }
   function rememberCommand(instance, id) {
     if (commandMarkers.has(id)) return;
@@ -707,6 +762,12 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     });
   }
   function reset(id, draft = false) {
+    if (terminal && sessionId) {
+      const position = bookmark(terminal);
+      positions.delete(sessionId);
+      if (position) positions.set(sessionId, position);
+      if (positions.size > 48) positions.delete(positions.keys().next().value);
+    }
     discardUnsent(); resetSizing(); sending = null; authority = null; sessionId = id;
     paused = false; clearIntent();
     observer?.disconnect(); clearTimeout(viewerResizeTimer);
@@ -844,7 +905,65 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       replayChars += data.length;
     }
   }
+  function preferences(value) {
+    preference = {...preference, ...value};
+    fixedFont = null;
+    if (!terminal) return;
+    const options = terminal.options;
+    for (const [key, next] of Object.entries({fontFamily:preference.font, fontSize:preference.size,
+      lineHeight:preference.line, letterSpacing:0, cursorStyle:preference.cursor, theme:preference.theme})) {
+      if (options[key] !== next) options[key] = next;
+    }
+    syncCursor();
+    syncRenderer(terminal);
+    scheduleFit();
+  }
+  function resumePosition() {
+    const view = positions.get(sessionId);
+    if (!view || !terminal || terminal.buffer.active.type !== "normal") return;
+    positions.delete(sessionId);
+    const marker = commandMarkers.get(view.nearest?.id);
+    const row = marker && !marker.isDisposed ? marker.line + view.nearest.distance :
+      terminal.buffer.active.baseY - view.fromBottom;
+    scrollGridTo(terminal, Math.max(0, row));
+    renderFollow();
+  }
+  function lineAt(event) {
+    const screen = terminal?.element?.querySelector(".xterm-screen");
+    if (!screen) return null;
+    const box = screen.getBoundingClientRect();
+    const active = terminal.buffer.active;
+    const row = Math.floor((event.clientY - box.top) * terminal.rows / box.height);
+    const column = Math.floor((event.clientX - box.left) * terminal.cols / box.width);
+    if (row < 0 || row >= terminal.rows || column < 0 || column >= terminal.cols) return null;
+    const line = active.getLine(row + active.viewportY);
+    return line && {text: line.translateToString(true), index: line.translateToString(false, 0, column).length};
+  }
+  function inject(event, data, paste = false) {
+    const ctx = context();
+    if (!event?.isTrusted || !terminal || !data || !ctx.visible || ctx.id !== sessionId ||
+        observerOnly || pending(ctx.id) || paused || control(ctx) == null || authority !== ctx.lease) return false;
+    terminal.focus();
+    if (paste) terminal.paste(data);
+    else type(data);
+    return true;
+  }
+  function clearLocal() {
+    if (!terminal || terminal.buffer.active.type !== "normal") return false;
+    clearCommandMarkers();
+    forgetReplay();
+    hasOpening = false;
+    terminal.clearSelection();
+    terminal.clear();
+    renderFollow();
+    return true;
+  }
   return {render, reset, scheduleFit, discardUnsent, pending, focus, locateCommand, mode: () => mode,
+    preferences, resumePosition, lineAt, inject, clearLocal,
+    setCommandLayer(handler) { commandLayer = handler; renderCommandLocation(); },
+    refreshCommands:renderCommandLocation,
+    selectAll: () => terminal?.selectAll(), alternate: () => terminal?.buffer.active.type === "alternate",
+    size: () => terminal && {rows:terminal.rows, cols:terminal.cols, fontSize:terminal.options.fontSize},
     getSelection: () => terminal?.getSelection() || "",
     showDraft() { temporaryMode = "draft"; render(); },
     showActivity() { temporaryMode = "direct"; render(); },

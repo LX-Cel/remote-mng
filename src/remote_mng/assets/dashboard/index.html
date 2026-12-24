@@ -16,6 +16,7 @@
     <link rel="stylesheet" href="/ui/work-views.css">
     <link rel="stylesheet" href="/ui/workbench.css">
     <link rel="stylesheet" href="/ui/agent-cli.css">
+    <link rel="stylesheet" href="/ui/terminal-workspace.css">
     <script src="/ui/motion.js" defer></script>
     <script src="/ui/help.js" defer></script>
     <script src="/ui/terminal-text.js" defer>
@@ -37,6 +38,12 @@
     <script src="/ui/direct-terminal.js" defer></script>
     <script src="/ui/agent-cli.js" defer></script>
     <script src="/ui/agent-runs.js" defer></script>
+    <script src="/ui/terminal-kit.js" defer></script>
+    <script src="/ui/terminal-editor.js" defer></script>
+    <script src="/ui/terminal-inspector.js" defer></script>
+    <script src="/ui/terminal-panes.js" defer></script>
+    <script src="/ui/terminal-stamps.js" defer></script>
+    <script src="/ui/terminal-workspace.js" defer></script>
     <script src="/ui/console.js" defer>
     </script>
     <script src="/ui/testing.js" defer>
@@ -98,6 +105,7 @@
               <span id="connection-state">连接中…</span>
             </div>
             <button id="workspace-pending-toggle" type="button" class="quiet" hidden>待处理 <span id="workspace-pending-count"></span></button>
+            <button id="term-palette-open" class="quiet" type="button" aria-label="搜索操作、设备和任务" title="搜索操作、设备和任务" aria-haspopup="dialog" hidden></button>
             <button id="refresh-workspace" type="button" class="quiet icon-button" aria-label="刷新" title="刷新">
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path class="refresh-arrow" d="M20 10a8 8 0 1 0-.7 6M20 4v6h-6"/>
@@ -624,6 +632,11 @@
                     <button type="button" id="session-list-back" class="quiet session-list-return" aria-label="返回会话列表" title="返回会话列表">
                       <svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></svg>
                     </button>
+                    <div id="term-strip" hidden>
+                      <button id="term-list-toggle" class="quiet" type="button" aria-label="会话列表" aria-expanded="false" aria-controls="session-list"></button>
+                      <div id="term-tabs" role="tablist" aria-label="打开的终端"></div>
+                      <div id="term-tab-add"></div>
+                    </div>
                     <div class="session-heading-name">
                       <h2 id="session-title" tabindex="-1">共享终端</h2>
                       <span id="session-owner" role="status"></span>
@@ -638,6 +651,11 @@
                       <button id="session-claim" type="button" disabled hidden>接管终端</button>
                       <button id="session-release" type="button" disabled hidden>归还给 Agent</button>
                     </div>
+                    <div id="term-view-tools" hidden>
+                      <button id="term-split" class="quiet" type="button" aria-label="分屏" aria-expanded="false" aria-controls="term-peer"></button>
+                      <button id="term-focus" class="quiet" type="button" aria-label="专注模式" aria-pressed="false"></button>
+                      <button id="term-more" class="quiet" type="button" aria-label="更多终端操作" aria-expanded="false"></button>
+                    </div>
                     <p id="session-disconnect" class="small"></p>
                   </div>
                   <div class="session-empty">
@@ -646,7 +664,36 @@
                     <button id="session-quick-connect" type="button" hidden></button>
                   </div>
                   <div id="session-controls" class="editor-form" hidden>
+                    <div id="term-stage">
+                      <div id="term-panes">
+                        <div id="session-terminal" data-sensitive aria-label="交互终端"><div id="session-terminal-grid"></div></div>
+                        <div id="term-divider" role="separator" tabindex="0" aria-label="调整分屏比例" aria-orientation="vertical" aria-valuemin="20" aria-valuemax="80" aria-valuenow="50" hidden></div>
+                        <div id="term-peer" hidden>
+                          <div id="term-peer-header">
+                            <strong id="term-peer-name"></strong>
+                            <button id="term-swap" class="quiet" type="button">切到此会话</button>
+                            <button id="term-axis" class="quiet" type="button" aria-label="上下分屏"></button>
+                            <button id="term-max" class="quiet" type="button" aria-label="放大观察窗"></button>
+                            <button id="term-unsplit" class="quiet" type="button" aria-label="收起分屏"></button>
+                          </div>
+                          <div id="term-peer-host" data-sensitive aria-label="只读终端"><div id="term-peer-grid"></div></div>
+                        </div>
+                      </div>
+                      <aside id="term-inspector" aria-label="终端记录" hidden></aside>
+                      <div id="term-toast" role="status" hidden></div>
+                      <button id="session-follow-output" type="button" class="quiet" aria-controls="session-terminal" hidden>回到最新输出</button>
+                    </div>
+                    <div id="term-keys" role="group" aria-label="终端辅助键" hidden></div>
+                    <div id="term-editor" data-sensitive hidden></div>
+                    <div id="term-recovery" role="status" hidden></div>
                     <div class="session-command-toolbar">
+                      <button id="term-compose" class="quiet" type="button" aria-label="写命令" aria-expanded="false" aria-controls="term-editor" hidden></button>
+                      <button id="term-blocks" class="quiet" type="button" aria-label="命令块" aria-expanded="false" aria-controls="term-inspector" hidden></button>
+                      <button id="term-search" class="quiet" type="button" aria-label="搜索输出" aria-expanded="false" aria-controls="term-inspector" hidden></button>
+                      <div id="session-terminal-hint" class="small"><span>Shift+Esc 将焦点移出终端</span>
+                        <label class="checkbox"><input type="checkbox" id="session-screen-reader">读屏优化</label>
+                      </div>
+                      <button id="term-type" class="quiet" type="button" aria-label="终端显示设置" aria-expanded="false" hidden></button>
                       <button id="session-agent-analyze" type="button" class="quiet" hidden>让 Agent 分析</button>
                       <button id="session-save-command" type="button" class="quiet" hidden>保存命令</button>
                       <button id="session-find-button" type="button" class="quiet" aria-expanded="false" aria-controls="session-command-records">查找命令</button>
@@ -658,11 +705,6 @@
                         <ol id="session-command-history" aria-label="按命令定位终端" data-sensitive></ol>
                         <p id="session-command-navigation" class="small" role="status"></p>
                       </section>
-                    </div>
-                    <div id="session-terminal" data-sensitive aria-label="交互终端"><div id="session-terminal-grid"></div></div>
-                    <div id="session-terminal-hint" class="small"><span>Shift+Esc 将焦点移出终端</span>
-                      <label class="checkbox"><input type="checkbox" id="session-screen-reader">读屏优化</label>
-                      <button id="session-follow-output" type="button" class="quiet" aria-controls="session-terminal" hidden>回到最新输出</button>
                     </div>
                     <div id="session-direct-loss" hidden><span id="session-direct-loss-count" role="status"></span>
                       <button id="session-direct-ack" class="quiet" type="button">知道了</button>

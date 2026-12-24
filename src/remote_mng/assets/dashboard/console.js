@@ -51,6 +51,7 @@
   // Page-level work survives reselecting its current view.
   let viewRevision = 0;
   window.rmgNavigation = Object.freeze({
+    navigate,
     get view() { return currentView; },
     get pane() { return currentPane; },
     get testing() { return currentTesting; },
@@ -80,6 +81,7 @@
   let unavailableSelection = false;
   let viewRevisionNumber = 0, reportedTerminal = null;
   let sessionRecord = null;
+  let terminalWorkspace;
   let linkedSession = null;
   let sessionOffset = 0;
   let sessionBusy = false;
@@ -3830,10 +3832,12 @@
     if (!dashboard.hasToken() || !sessionLayout()) return;
     const visible = !clear && currentView === "sessions" && !document.hidden &&
       (!narrowSessionView() || sessionLayout()?.dataset.sessionScreen === "detail");
-    const id = visible && sessionRecord?.state === "open" && sessionRecord.id === activeSession ? activeSession : null;
-    if (id === reportedTerminal && !(renew && id)) return;
-    reportedTerminal = id;
-    sessionApi("sessions/view", {id, revision: ++viewRevisionNumber}, !id).catch(() => {
+    const main = sessionRecord?.state === "open" && sessionRecord.id === activeSession ? activeSession : null;
+    const [id = null, peer] = visible ? (terminalWorkspace?.viewed(main) || [main]) : [];
+    const identity = peer ? id + "|" + peer : id;
+    if (identity === reportedTerminal && !(renew && id)) return;
+    reportedTerminal = identity;
+    sessionApi("sessions/view", {id, ...(peer ? {peer_id:peer} : {}), revision: ++viewRevisionNumber}, !id).catch(() => {
       // The hint expires on its own. Never change terminal ownership on error.
     });
   }
@@ -3877,6 +3881,7 @@
   let paintedSession, paintedCursor;
   const directTerminal = window.rmgDirectTerminal?.({field: $, api: sessionApi, identifier, confirm: confirmAction,
     stateChanged: renderSession,
+    reviewPaste: (event, text) => terminalWorkspace?.reviewPaste(event, text),
     feedback: (value, bad) => sessionNotice(value, bad), refresh: () => pollSession(true),
     claimed: (lease, previous) => {
       const record = sessionRecord;
@@ -3899,9 +3904,33 @@
         fitObserver: ["ssh", "telnet"].includes(sessionRecord?.protocol) &&
           !sessionRecord.command && !Object.keys(sessionRecord.profile || {}).length,
         draftPending: pendingInputs.has(activeSession),
-        blocked: sessionBusy || pendingInputs.has(activeSession) || Boolean(pendingPreparation(activeSession))};
+        blocked: sessionBusy || terminalWorkspace?.pending(activeSession) || pendingInputs.has(activeSession) || Boolean(pendingPreparation(activeSession))};
     }});
   directTerminal?.reset(activeSession, pendingInputs.has(activeSession));
+  if (directTerminal && window.rmgTerminalWorkspace && $("term-stage")) {
+    terminalWorkspace = window.rmgTerminalWorkspace({
+      direct:directTerminal, api:sessionApi, dashboard, identifier, errorText, confirm:confirmAction,
+      current:() => ({id:activeSession, record:sessionRecord, owns:ownsSession(), view:currentView,
+        visible:currentView === "sessions" && !document.hidden && dashboard.hasToken() &&
+          (!narrowSessionView() || sessionLayout()?.dataset.sessionScreen === "detail"),
+        busy:sessionBusy || directTerminal.pending(activeSession) || pendingInputs.has(activeSession) ||
+          Boolean(pendingPreparation(activeSession))}),
+      select:async id => {
+        if (currentView !== "sessions" && !await navigate("sessions")) return false;
+        await selectSession(id, undefined, {detail:true});
+        return activeSession === id;
+      },
+      navigate, devices:() => admin?.targets || [],
+      showDevice: async name => {
+        if (!await navigate("devices")) return;
+        const item = deviceByName(name);
+        if (item) { revealDeviceCard(item); selectDevice(item, true); }
+      },
+      render:renderSession, refresh:() => pollSession(true), closeFinder:() => setCommandFinder(false),
+      hasInputs:() => sessionCommands.size > 0, showInputs:() => setCommandFinder(true),
+      report:() => reportTerminalView(), notice:sessionNotice
+    });
+  }
   function refreshSessionList(replace = false) {
     if (!dashboard.hasToken()) return;
     const query = ($("session-search")?.value || "").trim();
@@ -3941,7 +3970,9 @@
             $("session-state").value === "open" && !$("session-search").value.trim() &&
             page.active?.length === page.matched_active) {
           const live = page.active.filter(item => item.state === "open" && sharedSession(item));
-          if (live.length === 1) selectSession(live[0].id);
+          // A new tab has no explicit destination. Keep ambiguous targets in the
+          // chooser, even when another tab recently viewed one of them.
+          if (live.length === 1) selectSession(live[0].id, undefined, {detail:true});
         }
       }
       return true;
@@ -3980,6 +4011,7 @@
     const list = $("session-list");
     const filter = $("session-state")?.value || "open";
     const page = sessionPage;
+    terminalWorkspace?.sessions(page, !$("session-search").value.trim() && !sessionListError);
     const link = currentSessionLink();
     const linked = link?.scope === filter && sessionRecord?.id === link.id ? sessionRecord : null;
     const stale = Boolean(sessionListError);
@@ -4003,7 +4035,8 @@
     $("session-empty-title").textContent = sessions.length ? "选择一个会话" : stale ? "暂时无法读取会话" : empty;
     $("session-empty-guide").textContent = sessions.length || $("session-quick-connect")?.hidden === false ? "" : stale ? "点击顶部的刷新按钮重试。" :
       searching || history ? "" : "点击「新建终端」连接设备，或等 Agent 启动会话。";
-    const signature = stringify([sessions, activeSession, filter, stale, page?.offset, page?.matched_active, page?.matched_history, [...pendingInputs.keys()]]);
+    const recent = !history && !activeSession && terminalWorkspace?.last(sessions);
+    const signature = stringify([sessions, recent, activeSession, filter, stale, page?.offset, page?.matched_active, page?.matched_history, [...pendingInputs.keys()]]);
     if (signature === renderedSessions) return; renderedSessions = signature;
     updateText($("session-count"), stale ? "状态待确认" : !page ? "正在读取…" : history ? `${page.matched_history} 条历史` : `${page.matched_active} 个当前连接`);
     $("session-history-pager").hidden = !history || !page || page.matched_history <= page.limit;
@@ -4038,7 +4071,7 @@
       const detail = [lastActivity && timestamp(lastActivity), ambiguous && item.id.slice(0, 8)].filter(Boolean).join(" · ");
       const summary = status + " · " + (controlled ? "控制 · " : "创建 · ") + source;
       const pending = pendingInputs.has(item.id);
-      const rowSignature = stringify([item.target, selected, summary, detail, pending]);
+      const rowSignature = stringify([item.target, selected, summary, detail, pending, recent === item.id]);
       if (sessionRowSignatures.get(button) === rowSignature) continue;
       sessionRowSignatures.set(button, rowSignature);
       button.setAttribute("aria-pressed", String(selected));
@@ -4048,6 +4081,7 @@
         node("p", summary, "small"));
       if (detail) button.append(node("p", detail, "small"));
       if (pending) button.append(node("span", "输入待核实", "badge"));
+      else if (recent === item.id) button.append(node("span", "上次查看", "badge"));
     }
     if (next.length !== list.children.length || next.some((row, index) => row !== list.children[index])) {
       list.replaceChildren(...next);
@@ -4190,7 +4224,7 @@
     if (document.activeElement === opener || document.activeElement === document.body && !opener?.isConnected) directTerminal?.focus();
   }
   async function selectSession(id, linkedNavigation, {detail = false, opener = null, device = null} = {}) {
-    if (activeSession !== id && directTerminal?.pending(activeSession)) {
+    if (activeSession !== id && (directTerminal?.pending(activeSession) || terminalWorkspace?.sending(activeSession))) {
       const recovery = $("session-list-recovery");
       if (recovery && narrowSessionView() && sessionLayout()?.dataset.sessionScreen === "list") {
         recovery.hidden = false;
@@ -4210,6 +4244,7 @@
       });
       const draft = sessionDrafts.get(id);
       sessionDrafts.delete(id);
+      terminalWorkspace?.changing();
       closeSessionOptions(); abandonSession(); stopObservation();
       activeSession = id; sessionRecord = null; sessionOffset = 0; eventOffset = 0;
       paintedSession = paintedCursor = null;
@@ -4260,6 +4295,7 @@
   function renderSession() {
     const record = sessionRecord;
     const pendingInput = pendingInputs.get(activeSession);
+    const commandPending = terminalWorkspace?.pending(activeSession);
     const directPending = directTerminal?.pending(activeSession);
     const recovery = $("session-list-recovery");
     if (!directPending && recovery && !recovery.hidden) {
@@ -4307,28 +4343,31 @@
       moreClaim.disabled = after.disabled;
     }
     $("session-claim").classList.toggle("quiet", !after.hidden);
-    renderHandoff(record, open, owns, directPending || pendingInput);
+    renderHandoff(record, open, owns, directPending || pendingInput || commandPending);
     const pending = pendingPreparation(activeSession);
     const tools = $("session-tools");
     tools.hidden = !owns && !pending;
     if (tools.hidden) window.rmgDetailViews.setOpen(tools, false);
     const shellReady = record?.shell?.state === "ready";
     $("prepare-shell").hidden = shellReady;
-    $("prepare-shell").disabled = !open || !owns || sessionBusy || Boolean(pendingInput || directPending);
-    $("prepare-submit").disabled = !owns || !shellReady || sessionBusy || Boolean(pending || pendingInput || directPending) ||
+    $("prepare-shell").disabled = !open || !owns || sessionBusy || Boolean(pendingInput || directPending || commandPending);
+    $("prepare-submit").disabled = !owns || !shellReady || sessionBusy || Boolean(pending || pendingInput || directPending || commandPending) ||
       !($("prepare-mdbctl").checked || $("prepare-ipmitool").checked);
     $("prepare-query").hidden = !pending;
     $("prepare-resume").hidden = !mayResumePreparation();
-    $("prepare-resume").disabled = sessionBusy || Boolean(pendingInput || directPending);
+    $("prepare-resume").disabled = sessionBusy || Boolean(pendingInput || directPending || commandPending);
     $("prepare-forget").hidden = !pending;
     $("prepare-query").disabled = $("prepare-forget").disabled = sessionBusy;
     $("session-release").hidden = !owns;
-    $("session-release").disabled = !open || !owns || sessionBusy || Boolean(directPending);
+    $("session-release").disabled = !open || !owns || sessionBusy || Boolean(directPending || commandPending);
     $("session-release").textContent = record?.has_agent ?? (agentActor(record?.created_by) || observedAgentCommand)
       ? "归还给 Agent" : "释放控制权";
     $("session-end-actions").hidden = !owns;
-    for (const id of ["session-interrupt", "session-leave", "session-close", "session-send", "session-resize"]) $(id).disabled = !open || !owns || sessionBusy || Boolean(directPending) || (id === "session-send" && Boolean(pendingInput));
-    $("session-input").disabled = !open || !owns || sessionBusy;
+    for (const id of ["session-interrupt", "session-leave", "session-close", "session-send", "session-resize"]) {
+      $(id).disabled = !open || !owns || sessionBusy || Boolean(directPending) ||
+        (id === "session-send" && Boolean(pendingInput)) || (id !== "session-interrupt" && Boolean(commandPending));
+    }
+    $("session-input").disabled = !open || !owns || sessionBusy || Boolean(commandPending);
     $("session-leave").hidden = !record?.profile?.exit;
     $("session-leave").disabled ||= $("session-leave").hidden;
     $("session-leave").title = record?.profile?.exit ? "按当前前台模板退出" : "当前会话未配置前台退出命令";
@@ -4341,6 +4380,7 @@
     $("session-input").placeholder = !open ? "连接已关闭，无法发送输入。" : !owns ? "接管终端后输入命令。" : pendingInput ? "上次发送结果待确认，请先查询原请求。" : "输入命令，Ctrl+Enter 发送。Enter 换行。";
     directTerminal?.render();
     renderOpening();
+    terminalWorkspace?.render();
   }
   function sessionFeedback(text, result) {
     sessionNotice(text);
@@ -4431,7 +4471,7 @@
     const changed = panel.hidden === open;
     panel.hidden = !open;
     if (changed && open) window.rmgMotion?.reveal(panel);
-    if (changed && !open) window.rmgMotion?.reveal($("session-find-button"), "status");
+    if (changed && !open && !terminalWorkspace) window.rmgMotion?.reveal($("session-find-button"), "status");
     $("session-find-button").setAttribute("aria-expanded", String(open));
     $("session-find-button").textContent = open ? "收起查找" : "查找命令";
     $("session-command-navigation").textContent = "";
@@ -4461,7 +4501,7 @@
   });
   document.addEventListener("click", event => {
     const panel = $("session-command-records"), trigger = $("session-find-button");
-    if (!panel.hidden && event.target !== trigger && !panel.contains(event.target)) setCommandFinder(false);
+    if (!panel.hidden && event.target !== trigger && !trigger.contains?.(event.target) && !panel.contains(event.target)) setCommandFinder(false);
   });
   $("session-find-query").addEventListener("input", () => {
     $("session-command-navigation").textContent = "";
@@ -4471,7 +4511,7 @@
     if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
     event.preventDefault();
     setCommandFinder(false);
-    $("session-find-button").focus({preventScroll: true});
+    $(terminalWorkspace ? "term-more" : "session-find-button").focus({preventScroll: true});
   });
   function renderCommandChoice(choice) {
     choice.status.textContent = choice.command.status.label;
@@ -4507,7 +4547,7 @@
         return;
       }
       setCommandFinder(false);
-      $("session-find-button").focus({preventScroll: true});
+      $(terminalWorkspace ? "term-more" : "session-find-button").focus({preventScroll: true});
     });
     const list = $("session-command-history");
     list.insertBefore(row, list.firstChild);
@@ -4598,7 +4638,7 @@
       sessionRecord = record; renderSession();
       reportTerminalView();
       if (granted) {
-        sessionNotice("命令已结束。你已接管原终端。");
+        sessionNotice();
         directTerminal?.takeControl(false);
       }
       alignLinkedSession(record);
@@ -4623,6 +4663,8 @@
       await directTerminal?.write(projected.data, gap, projected.anchors);
       if (!current()) return;
       paintedSession = log.eof ? id : null; paintedCursor = sessionOffset;
+      if (log.eof) directTerminal?.resumePosition?.();
+      terminalWorkspace?.observe(record, log, events);
       directTerminal?.render();
       if (prepareRevision === prepareViewRevision && !pendingPreparation(id)) {
         const rid = record.last_prepare_request_id;
@@ -4695,6 +4737,7 @@
   }
   async function performSession(action, params = {}) {
     if (!activeSession || sessionBusy || !dashboard.hasToken() || directTerminal?.pending(activeSession)) return;
+    if (terminalWorkspace?.pending(activeSession) && !["claim","interrupt"].includes(action)) return;
     if (action !== "claim" && !ownsSession()) return;
     const origin = document.activeElement, navigation = navigationGeneration;
     const restoreFocus = ["release", "close"].includes(action) && origin === $("session-" + action);
@@ -4727,7 +4770,7 @@
           renderSession();
         }
         const claim = result.interrupt?.outcome === "sent" ? "已接管并发送 Ctrl+C。请查看输出确认程序状态。" :
-          result.interrupt?.outcome === "unknown" ? "已接管。Ctrl+C 的送达待核实，请先查看输出。" : "已接管，可以直接输入。";
+          result.interrupt?.outcome === "unknown" ? "已接管。Ctrl+C 的送达待核实，请先查看输出。" : "";
         const explanation = {claim, release: params.next_agent ? "已指定接续对话。请回该对话领取原终端。" : "",
           interrupt: "已发送 Ctrl+C，请检查输出确认程序状态。", leave: "已发送退出命令，请检查是否回到外层终端。未确认时不要重复退出。", close: "连接已关闭。远端后台进程可能仍在运行。", resize: "终端尺寸已调整。"};
         sessionFeedback(action === "shell-enable" ? (result.shell?.state === "ready" ? "已确认 POSIX Shell，可准备本会话的工具。" : "未确认 POSIX Shell，请核对终端输出。") : explanation[action] ?? "操作已记录。", result);
@@ -4800,6 +4843,7 @@
   }
   function sessionHasUnfinishedWork() {
     return Boolean(activeSession && (!sessionRecord || ownsSession() || sessionBusy || $("session-input").value ||
+      terminalWorkspace?.unfinished() ||
       pendingInputs.has(activeSession) || directTerminal?.pending(activeSession) || pendingPreparation(activeSession)));
   }
   async function openSession(retry = false, {preserveWork = false} = {}) {
@@ -4936,14 +4980,17 @@
     const params = {force, request_id: identifier()};
     if (interrupt) Object.assign(params, {interrupt: true, expected_operation_id: record.shell.active_operation,
       expected_input_generation: record.input_generation ?? 0});
-    return confirmSessionAction("claim", force && !agentActor(record?.controller_source) ?
+    // A held terminal with no writer still needs this explicit gesture.
+    // Only a live human writer can actually lose input authority.
+    return confirmSessionAction("claim", record?.controller && !agentActor(record.controller_source) ?
       "接管将使当前控制者的输入权限失效。确认接管此会话？" : null, params);
   });
   $("prepare-shell").addEventListener("click", () => confirmSessionAction("shell-enable",
     "请核对终端输出。确认当前已经进入 POSIX Shell？确认后将向当前会话发送 Shell 检查命令。", {confirm_posix: true}));
   async function prepareSession(mode) {
     const sid = activeSession;
-    if (!sid || sessionBusy || !dashboard.hasToken() || (mode !== "query" && directTerminal?.pending(sid))) return;
+    if (!sid || sessionBusy || !dashboard.hasToken() ||
+        (mode !== "query" && (directTerminal?.pending(sid) || terminalWorkspace?.pending(sid)))) return;
     let rid = pendingPreparation(sid);
     const tools = ["mdbctl", "ipmitool"].filter(name => $("prepare-" + name).checked);
     if (mode === "prepare") {
@@ -4995,7 +5042,7 @@
     let rid = pendingInputs.get(id);
     let params;
     if (!retry) {
-      if (rid || directTerminal?.pending(id)) return;
+      if (rid || directTerminal?.pending(id) || terminalWorkspace?.pending(id)) return;
       const data = $("session-input").value;
       if (!data && !$("session-newline").checked) return;
       rid = identifier();

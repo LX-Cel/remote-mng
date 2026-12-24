@@ -39,6 +39,7 @@ async function main() {
     await page.reload();
     await page.waitForFunction(() => document.querySelector("#session-source").textContent.includes("Build Agent"));
     assert.equal(takeovers, 0);
+    await page.locator("#term-list-toggle").click();
     await page.locator("#session-search").fill("agent-debug");
     await page.waitForFunction(() => document.querySelector("#session-count").textContent === "1 个当前连接");
     assert.equal(await rows.count(), 1);
@@ -128,7 +129,8 @@ async function main() {
     assert.equal(takeovers, 0);
 
     // Open device operations without leaving the selected terminal.
-    await page.locator("#session-activities").click();
+    await page.locator("#term-more").click();
+    await page.getByRole("button", {name:"查看设备执行记录",exact:true}).click();
     await page.locator("#activity-heading").waitFor();
     assert.ok(await page.locator("#activity-context-dialog[open]").isVisible());
     const binding = JSON.parse(await page.locator("#activity-target").inputValue());

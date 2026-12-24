@@ -14,7 +14,7 @@ from .workflow_definition import REFERENCE, validate_definition
 # accept a command transcript, a definition, or a server file path as evidence.
 _REFS = {
     "create": {"ids"}, "edit": {"id", "revision"}, "reuse": {"ids"},
-    "failure": {"run_id", "baseline"}, "terminal": {"session_id", "lines", "selection"},
+    "failure": {"run_id", "baseline"}, "terminal": {"session_id", "lines", "selection", "ids"},
 }
 _POLICY = (
     "你是 remote-mng 的只读助手。仅根据以下用户需求和资料作答，不使用工具，不执行命令，不读写文件，"
@@ -139,6 +139,14 @@ async def _evidence(core, intent, refs, prepared):
     """Return exactly the external evidence. Keep bindings and identity proof local."""
     if intent == "terminal":
         session_id = _identifier(refs.get("session_id"))
+        if "ids" in refs:
+            if "selection" in refs or "lines" in refs:
+                raise RemoteError("invalid_params", "请选择命令记录或一段输出。")
+            evidence = await core.dispatch("terminal.context", {"session_id": session_id, "ids": refs["ids"]})
+            # An external CLI needs just the approved excerpts and their status.
+            # Local device identity, actor, timestamps and cursors stay here.
+            fields = ("id", "command", "command_truncated", "state", "exit_code", "output", "incomplete")
+            return {"blocks": [_subset(item, fields) for item in evidence["blocks"]], "notice": evidence["notice"]}
         selected = "selection" in refs
         snapshot = await terminal_look.look(SimpleNamespace(call=core.dispatch), session_id=session_id,
                                             lines=200 if selected else refs.get("lines", 40))

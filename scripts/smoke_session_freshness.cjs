@@ -62,6 +62,8 @@ async function main() {
     // An independently stalled overview must not prevent a later list poll.
     await stalledOverview;
     hold = false;
+    await page.locator(`[data-tab-id="${id}"]`).waitFor();
+    await page.locator("#term-list-toggle").click();
     await page.locator(`[data-session-id="${id}"]`).waitFor();
     assert.equal(await count.textContent(), "1 个当前连接");
     assert.ok(!(await page.locator("#session-list-error").isVisible()));

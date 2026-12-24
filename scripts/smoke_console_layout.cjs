@@ -257,13 +257,18 @@ async function verifySessionDialogs(page) {
     assert.ok(await trigger.evaluate(element => element === document.activeElement));
     assert.deepEqual(await geometry(), before, dialogId + " backdrop dismissal must also preserve layout");
   }
-  const find = page.locator("#session-find-button"), finder = page.locator("#session-command-records");
+  const find = page.locator("#term-search"), finder = page.locator("#term-inspector");
   await find.scrollIntoViewIfNeeded();
   const before = await geometry();
   await find.click();
   await finder.waitFor();
   assert.equal(await find.getAttribute("aria-expanded"), "true");
-  assert.deepEqual(await geometry(), before, "Opening command search must keep the terminal in place");
+  // Search docks to the right on desktop. Only the width is allowed to change.
+  const open = await geometry();
+  const dock = await finder.boundingBox();
+  assert.ok(dock.width > 0 && open.terminal[2] > 0 && Math.abs(open.terminal[2] + dock.width - before.terminal[2]) < 2);
+  assert.deepEqual(open, {...before, terminal:before.terminal.map((v,i) => i === 2 ? open.terminal[2] : v)},
+    "Docking search must preserve terminal origin, height, and both scroll positions");
   await find.click();
   await finder.waitFor({state: "hidden"});
   await find.click();
@@ -467,16 +472,18 @@ async function main() {
     assert.ok(!await first.isVisible());
     for (const [width, height] of [[768, 900], [390, 844]]) {
       await page.setViewportSize({width, height});
-      const findButton = page.locator("#session-find-button");
+      const findButton = page.locator("#term-search");
       await findButton.waitFor();
       const y = (await findButton.boundingBox()).y;
       await findButton.tap();
-      await page.locator("#session-find-query:focus").waitFor();
+      await page.locator("#term-query:focus").waitFor();
+      assert.equal(await page.locator(".term-inspector-sheet:modal").count(), width <= 760 ? 1 : 0);
       assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1),
         "The fitted terminal must not leave a scrollable band behind the tab bar");
       assert.equal((await findButton.boundingBox()).y, y);
       await page.keyboard.press("Escape");
-      await page.locator("#session-command-records").waitFor({state: "hidden"});
+      await page.locator("#term-inspector").waitFor({state: "hidden"});
+      assert.ok(await findButton.evaluate(node => node === document.activeElement));
     }
     await sessionBack.click();
     assert.ok(await first.evaluate(element => element === document.activeElement));

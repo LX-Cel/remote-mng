@@ -16,6 +16,7 @@ from .workflows import WORKFLOW_ACTIONS, WorkflowAccess
 
 
 READ_METHODS = frozenset({
+    "terminal.blocks", "terminal.output", "terminal.compare", "terminal.context", "terminal.timeline",
     "activity.page", "task.page", "session.list", "session.page", "session.get", "session.read", "session.step.get",
     "session.observe", "session.step.observe", "session.exec.get", "session.prepare.get", "operation.list", "operation.get",
     "session.shared.get", "session.interrupt.get", "session.input.get", "verify.lookup",

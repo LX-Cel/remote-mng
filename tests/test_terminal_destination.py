@@ -140,7 +140,8 @@ def test_visible_tabs_expire_and_late_reports_do_not_undo_navigation(monkeypatch
     now = 10
     monkeypatch.setattr("remote_mng.terminal_views.time.monotonic", lambda: now)
     views = TerminalViews()
-    views.report("a", "first", 1)
+    views.report("a", "first", 1, "peer")
+    assert views.current() == {"ids": ["first", "peer"]}
     views.report("a", "second", 3)
     views.report("a", "first", 2)
     views.report("b", "second", 1)

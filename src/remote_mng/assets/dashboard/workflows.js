@@ -1154,6 +1154,11 @@
       detailViews.setOpen(more,false);
       openWorkflowGroups(detailViews.trigger(more));
     },"quiet wf-single-groups");
+    if (window.rmgTerminalGuide) controls.append(button("操作手册",()=>{
+      detailViews.setOpen(more,false);
+      detailViews.trigger(more)?.focus({preventScroll:true});
+      window.rmgTerminalGuide({workflow_id:rec.id});
+    }));
     controls.append(group,groups,button("导出分享",()=>exportFlow(rec)),button("让 Agent 修改",()=>agentHandoff(rec)),remove);
     const setupBody=el("div");
     if(doc.description)setupBody.append(el("p",doc.description,"muted wf-description"));
@@ -2338,7 +2343,16 @@
     current=null;selectFlowId(null);collapseDirectory();
     await showEditor(null,seed.definition,null,null,seed);
   });
+  document.addEventListener("rmg:select-workflow",async event=>{
+    const {id,revision}=event.detail || {};
+    if (!id || !dashboard.hasToken()) return;
+    if (!active && !await window.rmgNavigation?.navigate?.("operations")) return;
+    const origin=generation, openedVisit=visit;
+    if (active && await allowSelection() && live(origin) && visit===openedVisit)
+      await setup(id,false,null,null,null,false,{revision});
+  });
   document.addEventListener("rmg:select-workflow-run",async event=>{
+    if (!active && !await window.rmgNavigation?.navigate?.("operations")) return;
     const id=event.detail?.id, stepId=event.detail?.stepId, origin=generation, openedVisit=visit;
     if (active && id && await allowSelection() && live(origin) && visit===openedVisit)
       viewRun(id,null,null,stepId,event.detail.fromRecords === true);

@@ -143,7 +143,8 @@ class SessionCollaboration:
             if mode not in {"step", "shell"} or type(event.get("cursor")) is not int or not event.get("request_id"):
                 continue
             if event["kind"] == "input":
-                if event["actor"].get("kind") not in {"agent", "cli"}:
+                actor = event["actor"].get("kind")
+                if actor not in {"agent", "cli"} and not (actor == "console" and mode == "shell"):
                     continue
             elif event["kind"] != "command_update" or mode != "shell":
                 continue
@@ -181,6 +182,10 @@ class SessionCollaboration:
             if record.get("sensitive") is True or "byte_length" not in event:
                 event.pop("byte_length", None)
                 event["command_hidden"] = True
+            # The console editor and Agent share the same verified command
+            # status. Never turn a human input event into an Agent preview.
+            elif event["actor"].get("kind") == "console":
+                continue
             elif record.get("sensitive") is False and not event.get("command_hidden"):
                 value = record.get("input" if mode == "step" else "command")
                 if isinstance(value, str):
