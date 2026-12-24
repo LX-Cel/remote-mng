@@ -4232,7 +4232,12 @@
     }
     if (detail) revealSessionDetail(opener);
     reportTerminalView();
-    renderSession(); renderSessionList(); await pollSession(true);
+    renderSession(); renderSessionList();
+    // Selecting a row is complete once the detail view is open. Keeping its
+    // busy state until the read finishes would ignore Back → reopen. Linked
+    // destinations still await the read before focusing the terminal.
+    const read = pollSession(true);
+    if (!opener) await read;
   }
   const moreClaim = $("session-claim-more");
   const closeClaimChoice = () => moreClaim?.setAttribute("aria-expanded", "false");

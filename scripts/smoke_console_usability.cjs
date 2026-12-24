@@ -560,7 +560,7 @@ async function main() {
   stage = "empty state";
   await page.goto(ui.href);
   await page.locator('[data-view="sessions"][aria-current="page"]').waitFor();
-  await page.getByRole("heading", {name: "共享终端", exact: true}).waitFor();
+  await page.getByRole("heading", {name: "共享终端", level: 1, exact: true}).waitFor();
   await page.locator("#session-onboarding").getByRole("button", {name: "添加设备"}).waitFor();
   check(await page.locator('[data-view="overview"], [data-view="testing"]').count() === 0, "Redundant primary navigation buttons remain");
   let state = await api("admin");

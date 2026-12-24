@@ -480,7 +480,20 @@ async function main() {
     }
     await sessionBack.click();
     assert.ok(await first.evaluate(element => element === document.activeElement));
-    await first.click();
+    // A slow read from the first visit must not lock the row after Back.
+    let delayedRead;
+    const observeNow = /\/sessions\/[^/]+\/observe\?.*\bwait=0(?:&|$)/;
+    await page.route(observeNow, route => { delayedRead = route; }, {times: 1});
+    try {
+      await Promise.all([page.waitForRequest(observeNow, {timeout: 5000}), first.click()]);
+      await sessionBack.waitFor();
+      await sessionBack.click();
+      assert.ok(delayedRead, "The first visit should still be waiting for its terminal data");
+      await first.tap();
+      assert.ok(await sessionBack.isVisible(), "A pending terminal read must not swallow a second visit");
+    } finally {
+      await delayedRead?.abort().catch(() => {});
+    }
     await page.locator("#session-claim").click();
     const confirmation = page.locator("#action-confirm");
     if (await confirmation.isVisible()) await confirmation.click();

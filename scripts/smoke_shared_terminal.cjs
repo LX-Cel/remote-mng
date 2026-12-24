@@ -50,7 +50,9 @@ async function main() {
     });
     await page.route("**/*", route => new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort());
     await page.goto(url.href);
-    await page.getByRole("heading", {name: "共享终端", level: 2, exact: true}).first().waitFor();
+    // The secondary heading changes from a placeholder to the selected device.
+    await page.getByRole("heading", {name: "共享终端", level: 1, exact: true}).waitFor();
+    await page.getByRole("heading", {name: "shared-pty", level: 2, exact: true}).waitFor();
     const selectedRow = page.locator('[data-session-id="' + id + '"]');
     await page.waitForFunction(id => document.querySelector('[data-session-id="' + id + '"]')?.getAttribute("aria-pressed") === "true", id);
 
