@@ -1,7 +1,19 @@
 "use strict";
 
-window.rmgDeviceGroups = function ({field, node, state, mutate, refresh, edit, revealTarget, active, errorText, feedback}) {
+window.rmgDeviceGroups = function ({field, node, state, saveView, mutate, refresh, edit, revealTarget, active, errorText, feedback}) {
   const panels = new Map();
+  const foldAll = field("device-fold-groups");
+  const folded = new Set(), filteredFolds = new Set();
+  const storageKey = "rmg.devices.folded";
+  let restored = false, saving = Promise.resolve();
+  let filter = "";
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey));
+    if (Array.isArray(saved)) {
+      restored = true;
+      for (const id of saved) if (typeof id === "string") folded.add(id);
+    }
+  } catch { /* Use this page's choices if browser storage is unavailable. */ }
   const dialog = field("device-group-dialog");
   const manageButton = field("manage-device-groups");
   const submit = field("group-submit");
@@ -225,34 +237,129 @@ window.rmgDeviceGroups = function ({field, node, state, mutate, refresh, edit, r
     } finally { request.busy = false; submit.removeAttribute("aria-busy"); }
   });
 
+  function rememberFolds(ids, collapse) {
+    if (filter) return;
+    // Only opaque group identifiers belong in a browser preference.
+    try { localStorage.setItem(storageKey, JSON.stringify([...folded])); } catch { /* Memory still works. */ }
+    // A manager restart changes the loopback port. Keep a local fallback
+    // without letting an older page overwrite another group's selection.
+    if (!saveView || !Array.isArray(state()?.folded_groups)) return;
+    for (let start = 0; start < ids.length; start += 1024) {
+      const groupIds = ids.slice(start, start + 1024);
+      saving = saving.then(() => saveView(groupIds, collapse)).catch(() => {});
+    }
+  }
+  function updateFoldAll() {
+    const groups = [...panels.values()].filter(panel => panel.size > 0);
+    foldAll.hidden = Boolean(filter) || groups.length < 2;
+    const text = groups.some(panel => !panel.body.hidden) ? "全部收起" : "全部展开";
+    if (foldAll.textContent !== text) foldAll.textContent = text;
+  }
+  function setFold(panel, collapse, animate = false) {
+    const {body, button, size} = panel;
+    button.disabled = !size;
+    if (size) button.setAttribute("aria-expanded", String(!collapse));
+    else button.removeAttribute("aria-expanded");
+    if (body.hidden === collapse) return;
+    if (collapse && body.contains(document.activeElement)) button.focus({preventScroll:true});
+    body.hidden = collapse;
+    if (animate && !collapse) window.rmgMotion?.reveal(body, "content");
+  }
+  function toggleGroup(id, collapse) {
+    const panel = panels.get(id);
+    if (!panel?.size || panel.body.hidden === collapse) return;
+    const choices = filter ? filteredFolds : folded;
+    if (collapse) choices.add(id);
+    else choices.delete(id);
+    setFold(panel, collapse, true);
+    rememberFolds([id], collapse);
+    updateFoldAll();
+  }
+  function reveal(id) {
+    if (panels.get(id)?.body.hidden) toggleGroup(id, false);
+  }
+  function firstResult() {
+    const list = field("device-list");
+    list.scrollTop = 0;
+    // On phones the document scrolls behind the sticky search bar.
+    if (!window.scrollY || !window.matchMedia?.("(max-width: 760px)").matches) return;
+    const tools = list.parentElement?.querySelector(".directory-tools");
+    if (!tools) return;
+    const top = list.getBoundingClientRect().top - tools.getBoundingClientRect().bottom;
+    if (top < -1) window.scrollBy({top, behavior: "instant"});
+  }
+  foldAll.addEventListener("click", () => {
+    if (filter) return;
+    const collapse = [...panels.values()].some(p => p.size && !p.body.hidden);
+    const changed = [];
+    for (const [id, panel] of panels) {
+      if (!panel.size || panel.body.hidden === collapse) continue;
+      changed.push(id);
+      if (collapse) folded.add(id);
+      else folded.delete(id);
+      setFold(panel, collapse);
+    }
+    rememberFolds(changed, collapse);
+    updateFoldAll();
+    firstResult();
+  });
   function buildPanel(group, list) {
     const section = node("section", null, "device-group");
     section.dataset.groupId = group.id;
-    const heading = node("div", null, "device-group-bar");
-    const title = node("h3", group.name, "group-title");
+    const heading = node("h3", null, "device-group-bar");
+    const button = node("button", null, "group-toggle quiet");
+    button.type = "button";
+    const title = node("span", group.name, "group-title");
     title.title = group.name;
     title.id = "device-group-" + (group.id || "ungrouped");
     section.setAttribute("aria-labelledby", title.id);
+    heading.setAttribute("aria-labelledby", title.id);
+    button.setAttribute("aria-labelledby", title.id);
     const count = node("span", null, "group-count");
     const attention = node("span", null, "sr-only");
-    heading.append(title, count, attention);
+    count.id = title.id + "-count";
+    attention.id = title.id + "-attention";
+    button.setAttribute("aria-describedby", count.id + " " + attention.id);
+    button.append(title, count, attention);
+    heading.append(button);
     const body = node("div", null, "device-group-members");
+    body.id = title.id + "-members";
+    button.setAttribute("aria-controls", body.id);
+    button.addEventListener("click", () => toggleGroup(group.id, !body.hidden));
+    button.addEventListener("keydown", event => {
+      if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      if (!["ArrowLeft","ArrowRight"].includes(event.key)) return;
+      event.preventDefault();
+      toggleGroup(group.id, event.key === "ArrowLeft");
+    });
     section.append(heading, body);
     list.append(section);
-    const panel = {body, count, attention};
+    const panel = {body, count, attention, button};
     panels.set(group.id, panel);
     return panel;
   }
   function layout(list, matched, urgent, query, protocol, rebuild) {
     const data = snapshot(), filtered = Boolean(query || protocol !== "all");
+    if (data && !restored) {
+      restored = true;
+      for (const id of state().folded_groups || []) folded.add(id);
+    }
+    if (rebuild && data && folded.size) {
+      const ids = new Set(data.groups.map(group => group.id));
+      if (ids.size) ids.add("");
+      for (const id of folded) if (!ids.has(id)) folded.delete(id);
+    }
     manageButton.disabled = !data;
     if (draft?.mode === "manage" && draft.revision !== data?.revision) {
       const restore = field("group-list").contains(document.activeElement);
       const focus = renderManager();
       if (restore) (focus || field("group-create")).focus();
     }
+    const criteria = filtered ? JSON.stringify([query, protocol]) : "";
+    if (filter !== criteria) filteredFolds.clear();
+    filter = criteria;
     if (rebuild) panels.clear();
-    if (!data?.groups.length) return;
+    if (!data?.groups.length) { foldAll.hidden = true; return; }
     const buckets = new Map();
     for (const item of matched) {
       const id = member(item.name);
@@ -263,12 +370,16 @@ window.rmgDeviceGroups = function ({field, node, state, mutate, refresh, edit, r
       const matches = buckets.get(group.id) || [];
       if (!matches.length && (!group.id || (filtered && !(protocol === "all" && query && group.name.toLowerCase().includes(query))))) continue;
       const panel = rebuild ? buildPanel(group, list) : panels.get(group.id);
+      panel.size = matches.length;
+      setFold(panel, (filtered ? filteredFolds : folded).has(group.id));
       const alerts = matches.filter(urgent).length, count = matches.length + " 台";
       if (panel.count.textContent !== count) panel.count.textContent = count;
       const attention = alerts ? alerts + " 台需关注" : "";
       if (panel.attention.textContent !== attention) panel.attention.textContent = attention;
       panel.count.title = [count, attention].filter(Boolean).join(" · ");
     }
+    updateFoldAll();
   }
-  return {member, groupName, fillEditor, layout, panels, move: (item, trigger) => open("move", member(item.name), item, trigger)};
+  return {member, groupName, fillEditor, layout, panels, reveal, firstResult,
+    move: (item, trigger) => open("move", member(item.name), item, trigger)};
 };

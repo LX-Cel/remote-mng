@@ -40,6 +40,12 @@ class DeviceGroups:
             CREATE TABLE IF NOT EXISTS device_group_revision (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL);
             INSERT OR IGNORE INTO device_group_revision VALUES (1, 0);
+            CREATE TABLE IF NOT EXISTS console_folded_groups (group_id TEXT PRIMARY KEY);
+            CREATE TRIGGER IF NOT EXISTS console_forget_group AFTER DELETE ON device_groups
+                BEGIN
+                    DELETE FROM console_folded_groups WHERE group_id=OLD.id OR
+                        (group_id='' AND NOT EXISTS (SELECT 1 FROM device_groups));
+                END;
             CREATE TRIGGER IF NOT EXISTS device_group_retire_member
                 AFTER UPDATE OF present ON target_generations
                 WHEN OLD.present=1 AND NEW.present=0 AND EXISTS (
@@ -49,6 +55,25 @@ class DeviceGroups:
                     UPDATE device_group_revision SET revision=revision+1 WHERE singleton=1;
                 END;
         """)
+
+    def folded_groups(self):
+        """Display only, independent of membership, exports and device bindings."""
+        return [row[0] for row in self.db.execute("SELECT group_id FROM console_folded_groups ORDER BY group_id")]
+
+    def set_folded(self, ids, folded):
+        if (type(folded) is not bool or not isinstance(ids, list) or not 1 <= len(ids) <= 4096
+                or any(not isinstance(key, str) or key and not re.fullmatch(r"[0-9a-f]{32}", key) for key in ids)):
+            raise RemoteError("invalid_params", "Expected group IDs and a folded flag")
+        # Ignore stale IDs. The empty string is the ungrouped section, only
+        # present while at least one group exists. No revision or audit change.
+        with self.db:
+            if folded:
+                self.db.executemany("""INSERT OR IGNORE INTO console_folded_groups
+                    SELECT :id WHERE EXISTS(SELECT 1 FROM device_groups WHERE id=:id)
+                    OR (:id='' AND EXISTS(SELECT 1 FROM device_groups))""",
+                    ({"id": key} for key in set(ids)))
+            else:
+                self.db.executemany("DELETE FROM console_folded_groups WHERE group_id=?", ((key,) for key in set(ids)))
 
     def _revision(self):
         return self.db.execute("SELECT revision FROM device_group_revision WHERE singleton=1").fetchone()[0]

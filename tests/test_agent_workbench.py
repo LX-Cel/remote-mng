@@ -89,11 +89,32 @@ async def test_small_mcp_toolset_and_local_discovery(tmp_path, monkeypatch):
     names = {tool.name for tool in await server.list_tools()}
     assert names == {"run", "status", "transfer", "inspect_devices", "wait_return", "observe", "request_handoff",
                      "terminal_look", "terminal_show", "terminal_blocks", "terminal_output", "terminal_compare",
-                     "terminal_context", "terminal_timeline", "terminal_mark", "terminal_guide",
+                     "terminal_context", "terminal_timeline", "terminal_mark", "terminal_guide", "session_shared",
                      "project_context", "verify_preflight", "verify_run", "verify_resume",
                      "workflow_preflight", "workflow_run", "workflow_report", "workflow_list", "workflow_status"}
     response = await server.call_tool("inspect_devices", {})
     assert "private" not in str(response) and "lab" in str(response)
+
+
+@pytest.mark.parametrize("compact", [True, False])
+async def test_mcp_explicit_terminal_uses_stable_intent_and_compact_hides_lease(tmp_path, monkeypatch, compact):
+    calls = []
+
+    async def call(self, method, params):
+        assert method == "session.shared.ensure"
+        calls.append(params)
+        return {"id": "fresh", "state": "open", "target": "lab", "control_token": "fixture-private",
+                "duplicate": len(calls) > 1, "request_id": params["request_id"]}
+
+    monkeypatch.setattr(Client, "call", call)
+    server = mcp_server.create_server(tmp_path, compact=compact, client_id="workbench-a")
+    params = {"target": "lab", "request_id": "independent", "new": True}
+    for _ in range(2):
+        result = await server.call_tool("session_shared", params)
+        assert not result.is_error and "fresh" in str(result) and "independent" in str(result)
+        if compact:
+            assert "fixture-private" not in str(result)
+    assert calls == [{**params, "session_id": None}] * 2
 
 
 async def test_explicit_identity_takes_priority_and_handoff_hides_token(tmp_path, monkeypatch):

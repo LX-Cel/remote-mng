@@ -20,7 +20,10 @@ async def test_blocks_never_send_input_or_forge_evidence(workbench):
     first = await session("run", "board", "pwd", "--request-id", "first")
     second = await session("run", "board", "pwd", "--request-id", "second")
     sid, rid = first["session_id"], first["id"]
-    mgr.store.update(second["id"], created_at=first["created_at"] + 1)
+    # SQLite 3.42 parses this JSON decimal one ULP below Python's float.
+    # A page must never repeat its anchor, nor compare a block to itself.
+    mgr.store.update(rid, created_at=1798215694.5499701)
+    mgr.store.update(second["id"], created_at=1798215695.5499701)
     writes = list(connections[0].writes)
     first_page = await cli.dispatch(cli.build_parser().parse_args(["terminal", "blocks", sid, "--limit", "1"]))
     assert first_page["before"] == second["id"]
@@ -31,6 +34,9 @@ async def test_blocks_never_send_input_or_forge_evidence(workbench):
     assert item["output_range"] == first["output_range"]
     diff = await mgr.dispatch("terminal.compare", {"session_id": sid, "block": second["id"]})
     assert diff["baseline"] == rid and diff["equal"] and not diff["incomplete"]
+    with pytest.raises(RemoteError) as no_previous:
+        await mgr.dispatch("terminal.compare", {"session_id": sid, "block": rid})
+    assert no_previous.value.code == "no_baseline"
     refs = {"session_id": sid, "ids": [rid]}
     mgr.store.append(sid, "UNRELATED OUTPUT\r\n")
     prepared = await agent_intents.prepare(mgr, "terminal", "解释一下", refs)

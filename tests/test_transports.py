@@ -61,7 +61,14 @@ async def ssh_target(tmp_path):
                 process.exit(child.returncode)
             else:
                 process.stdout.write("ready> ")
-                while data := await process.stdin.read(4096):
+                while True:
+                    try:
+                        data = await process.stdin.read(4096)
+                    except asyncssh.TerminalSizeChanged:
+                        # A PTY window change is not EOF or application input.
+                        continue
+                    if not data:
+                        break
                     process.stdout.write(data)
                 process.exit(0)
         except (asyncssh.Error, OSError):

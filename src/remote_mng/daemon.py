@@ -17,6 +17,7 @@ from .client import runtime_dir
 from .config import atomic_json, home_path
 from .core import Manager
 from .errors import RemoteError
+from .runtime import ensure_windows_username
 from .session_identity import caller_scope, session_source
 
 
@@ -45,6 +46,7 @@ async def run(home=None):
     started = time.time()
     info_path = runtime / "server.json"
     try:
+        ensure_windows_username()
         manager = Manager(home)
         # The updater verifies the new daemon before accepting business work.
         if switch.exists() and os.environ.get("RMG_UPDATE_ID"):

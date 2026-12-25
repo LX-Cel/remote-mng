@@ -197,10 +197,16 @@ class Client:
     async def call(self, method, params=None):
         if method == "operation.requests":
             return await asyncio.to_thread(request_journal.list_requests, self.runtime, self.caller or cli_source(), **(params or {}))
-        if self.caller and method in request_journal.STARTS:
+        # Reuse and handoff are lookups. Only an explicit additional shell
+        # with its own ID is a recoverable start, just like session.open.
+        open_shared = (method == "session.shared.ensure" and isinstance(params, dict)
+                       and params.get("new") is True and params.get("request_id") is not None
+                       and params.get("session_id") is None)
+        if self.caller and (method in request_journal.STARTS or open_shared):
             params = dict(params or {})
             actor = session_source(params.get("source") or self.caller)
-            request_id = await asyncio.to_thread(request_journal.reserve, self.runtime, method, params, actor)
+            start = "session.open" if open_shared else method
+            request_id = await asyncio.to_thread(request_journal.reserve, self.runtime, start, params, actor)
             params["request_id"] = request_id
             try:
                 return await self._call(method, params)

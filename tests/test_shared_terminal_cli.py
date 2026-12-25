@@ -91,6 +91,43 @@ async def test_claude_default_session_reuses_connection_and_original_request(wor
     assert exc.value.code == "request_conflict"
 
 
+async def test_explicit_shared_open_stable_request_and_scoped_selection(workbench):
+    manager, cli, connections = workbench
+    main = await cli("shared", "board")
+    args = ("shared", "board", "--new", "--request-id", "parallel-shell")
+    extra = await cli(*args)
+    repeat = await cli(*args)
+    assert extra["id"] == repeat["id"] != main["id"]
+    assert repeat["duplicate"] and "control_token" not in repeat
+    assert len(connections) == 2
+    result = await cli("run", "board", "pwd", "--session", extra["id"], "--request-id", "parallel-pwd")
+    assert result["session_id"] == extra["id"] and result["exit_code"] == 0
+    assert not connections[0].writes
+    with pytest.raises(RemoteError, match="request_id"):
+        await cli("shared", "board", "--new")
+    assert len(manager.sessions) == 2
+
+    with pytest.raises(RemoteError) as ambiguous:
+        await cli("shared", "board")
+    assert ambiguous.value.code == "shared_session_ambiguous"
+    held = await manager.session_claim(main["id"], controller="developer:handoff-held-human", force=True)
+    assert (await cli(*args))["duplicate"]
+    with pytest.raises(RemoteError) as waiting:
+        await cli("shared", "board", "--new", "--request-id", "avoid-handoff")
+    assert waiting.value.code == "developer_control" and waiting.value.details["session_id"] == main["id"]
+    assert len(connections) == 2
+    await manager.session_release(main["id"], held["control_token"])
+
+
+async def test_human_new_tab_preserves_conversations_only_bound_terminal(workbench):
+    manager, cli, connections = workbench
+    original = await cli("shared", "board")
+    await manager.session_open("board", controller="developer:another-terminal", shared=True)
+    result = await cli("run", "board", "pwd", "--request-id", "same-conversation")
+    assert result["session_id"] == original["id"]
+    assert connections[0].writes and not connections[1].writes
+
+
 async def test_developer_handoff_keeps_session_and_blocks_automatic_input(workbench, monkeypatch):
     manager, cli, connections = workbench
     opened = await manager.session_open("board", controller="developer:shared-console-one", shared=True)

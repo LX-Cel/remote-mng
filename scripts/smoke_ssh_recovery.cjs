@@ -21,7 +21,8 @@ async function main() {
     await page.locator('[data-view="devices"]').click();
     const row = page.locator('#device-workspace-detail');
     await row.getByRole("heading", {name: "restart-loopback", exact: true}).waitFor();
-    await row.getByRole("button", {name: "测试连接", exact: true}).click();
+    await row.getByRole("button", {name: "更多操作", exact: true}).click();
+    await page.locator("#device-tools-layer").getByRole("button", {name: "测试连接", exact: true}).click();
     const recover = row.getByRole("button", {name: "核对 SSH 指纹", exact: true});
     await recover.waitFor();
     const buttonBox = await recover.boundingBox();

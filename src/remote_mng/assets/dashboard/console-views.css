@@ -619,6 +619,7 @@
 }
 #session-owner::before { content: ""; flex: none; inline-size: 7px; block-size: 7px; border-radius: 50%; background: currentColor; }
 #session-owner[data-mode="mine"] { color: var(--good); background: var(--good-wash); }
+#session-owner[data-mode="pending"] { color: var(--amber); background: var(--warn-wash); }
 #session-owner[data-mode="agent"] { color: var(--accent); background: var(--accent-soft); }
 .session-control { position: relative; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 #session-claim-more { padding-inline: 10px; display: inline-flex; align-items: center; margin-inline-start: -4px; }

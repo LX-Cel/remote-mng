@@ -31,6 +31,8 @@ rmg --json status TARGET show-directory --wait 20 --full
 
 首次连接会在已识别的 Shell 提示下探测 POSIX 能力。出现 `shared_session_ambiguous` 时核对设备和会话，传 `--session SESSION_ID`。遇到 `shared_session_busy` 时回原对话继续。若用户明确要求新对话接续，调用 `session shared TARGET --session SID`，在终端详情核对本次申请码，由开发者明确授权。精简 MCP 对应 `request_handoff`。不要结束原会话或绕开接管。
 
+只有明确需要另一个独立 Shell 时才使用 `session shared TARGET --new --request-id OPEN_ID`，MCP 对应 `session_shared(target, new=true, request_id=OPEN_ID)`。保留返回的 `id`，后续用 `run TARGET COMMAND --session SID --request-id COMMAND_ID`。请求编号不能在不同用途间复用。新建回执丢失时用 `status TARGET OPEN_ID`，精简 MCP 用 `status(target, request_id)`，完整 MCP 用 `operation_request_get(request_id)`。只核对原请求，不重新打开。遇到 `terminal_unresponsive` 或连接丢失，先核实原会话和原命令。写入成功不证明设备执行成功，重连不能重放旧输入。
+
 每个逻辑命令单独编号。写入前固定 `--request-id`。中断、超时或回执丢失后，保持同一管理器、对话、设备，用 `status TARGET ID --wait 20` 读原结果。`tracking=true` 表示管理器仍在原连接等待结束标记。禁止重发。遗漏自动编号时用 `status TARGET` 查近期登记。关联任务步骤时改用 `session run` 加任务参数，查询用 `session run-get TARGET ID`。
 
 短回执看 `state`、`exit_code`、`output`，有截断、缺口或需要追溯会话时用 `status TARGET ID --full` 获取 `session_id`、`output_range` 和 `observation.next_offset`。输出区间可能混有后台程序内容，业务判据由项目规定。

@@ -61,7 +61,7 @@ async function main() {
       if (response.ok) assert.equal(response.result.shared === true, shared);
       if (response.ok) {
         await page.waitForFunction(() => !document.querySelector("#session-opening").open);
-        await picker.click();
+        await picker.click({modifiers:["Shift"]});
       }
       return response;
     }
@@ -93,15 +93,22 @@ async function main() {
     await page.waitForFunction(() => !document.querySelector("#session-open-submit").disabled);
     assert.equal(await retry.isVisible(), false);
 
-    // Now drop the same definite refusal after dispatch. Only a receipt lookup may clear it.
+    // Lose the refusal and its automatic lookup. Only a read can clear it.
     await page.route("**/ui/api/sessions/open", async route => {
       await route.fetch(); await route.abort("failed");
     }, {times: 1});
+    let queries = 0;
+    await page.route("**/ui/api/sessions/open/requests/*", route => {
+      assert.equal(route.request().method(), "GET");
+      return ++queries === 1 ? route.abort() : route.continue();
+    });
     await submit.click();
     await retry.waitFor({state: "visible"});
+    assert.equal(queries, 1);
     assert.ok(await submit.isDisabled());
     await retry.click();
     await page.waitForFunction(() => !document.querySelector("#session-open-submit").disabled);
+    assert.equal(queries, 2);
     assert.equal(await retry.isVisible(), false);
   } catch (error) {
     await failure?.();

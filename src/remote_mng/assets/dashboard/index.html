@@ -35,6 +35,7 @@
     <script src="/ui/settings-draft.js" defer></script>
     <script src="/ui/xterm.js" defer></script>
     <script src="/ui/xterm-fit.js" defer></script>
+    <script src="/ui/terminal-stream.js" defer></script>
     <script src="/ui/direct-terminal.js" defer></script>
     <script src="/ui/agent-cli.js" defer></script>
     <script src="/ui/agent-runs.js" defer></script>
@@ -163,7 +164,7 @@
                     <label class="search-field" for="device-search">
                       <svg class="directory-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5" stroke-linecap="round"/></svg>
                       <span class="sr-only">搜索设备</span>
-                      <input id="device-search" type="search" autocomplete="off" placeholder="搜索名称、地址、分组或用户名">
+                      <input id="device-search" type="search" autocomplete="off" placeholder="搜索设备、地址或分组">
                     </label>
                     <div id="device-protocol-options" data-segments class="device-protocol-options" role="group" aria-label="连接协议" hidden>
                       <button id="device-filter-all" type="button" class="quiet" aria-pressed="true">全部</button>
@@ -172,6 +173,7 @@
                     </div>
                     <div class="device-list-meta">
                       <span id="device-count" class="toolbar-count" aria-live="polite"></span>
+                      <button id="device-fold-groups" type="button" class="quiet" aria-controls="device-list" hidden>全部收起</button>
                       <button id="device-clear-filters" type="button" class="quiet" hidden>清除筛选</button>
                     </div>
                   </div>
@@ -188,35 +190,27 @@
                         <p id="device-draft-status" class="small" role="status" hidden></p>
 
                       </div>
-                      <button id="close-device-editor" class="quiet">取消编辑</button>
+                      <button id="close-device-editor" class="quiet">取消</button>
                     </div>
-                    <form id="device-ssh-quick" class="editor-form" hidden>
-                      <div class="ssh-quick-heading">
-                        <label for="device-ssh-connection">SSH 命令或别名</label>
-                        <button id="device-ssh-fill" type="button" class="quiet">填入表单</button>
-                      </div>
-                      <div class="actions">
-                        <input id="device-ssh-connection" autocapitalize="none" enterkeyhint="go" required list="device-ssh-aliases" autocomplete="off" spellcheck="false" maxlength="4096" placeholder="lab 或 ssh -p 2222 dev@lab">
-                        <datalist id="device-ssh-aliases"></datalist>
-                        <button id="device-ssh-preview" type="submit">预览连接</button>
-                      </div>
-                      <p id="device-ssh-error" role="alert" class="error" hidden></p>
-                    </form>
+                    <datalist id="device-ssh-aliases"></datalist>
                     <form id="device-form" class="editor-form">
                       <fieldset>
                         <legend>
                           连接信息</legend>
                         <div class="form-grid connection-grid">
                           <label class="field-wide">设备地址 <span class="required">*</span>
-                            <input id="device-host" required placeholder="IP 或主机名，可带端口" autocomplete="off" spellcheck="false" autocapitalize="none">
+                            <input id="device-host" required maxlength="4096" placeholder="地址、SSH 别名或命令" aria-describedby="device-ssh-error device-ssh-source" autocomplete="off" spellcheck="false" autocapitalize="none">
+                            <span id="device-ssh-error" role="alert" class="error" hidden></span>
+                            <span id="device-ssh-source" role="status" class="field-hint" hidden></span>
                           </label>
                           <label>连接方式<select id="device-protocol">
                               <option value="ssh">SSH</option>
                               <option value="telnet">Telnet</option>
                             </select>
                           </label>
-                          <label class="field-wide">设备名称 <span class="required">*</span>
-                            <input id="device-name" required maxlength="80" placeholder="默认同设备地址" autocomplete="off" spellcheck="false" autocapitalize="none">
+                          <label class="field-wide">设备名称
+                            <input id="device-name" maxlength="80" placeholder="从地址自动填写" aria-describedby="device-name-error" autocomplete="off" spellcheck="false" autocapitalize="none">
+                            <span id="device-name-error" role="alert" class="error" hidden></span>
                           </label>
                           <label>端口<input id="device-port" type="number" min="1" max="65535" placeholder="默认 SSH 22 / Telnet 23">
                           </label>
@@ -378,9 +372,7 @@
                       <div class="form-footer">
 
                         <div class="actions">
-                          <button id="device-save" type="submit">预览保存</button>
-                          <button id="device-test-saved" type="button" class="quiet">预览并测试</button>
-                          <button id="device-open-saved" type="button">预览并连接</button>
+                          <button id="device-save" type="submit">添加设备</button>
                         </div>
                       </div>
                     </form>
@@ -616,12 +608,12 @@
                     <path d="M24 31h.1M31 31h.1M38 31h.1" stroke-width="3"/>
                     <path d="m33 46 10 9-10 9m19 0h18" stroke-width="3.5"/>
                   </svg>
-                  <h2 id="session-onboarding-title">连接第一台设备</h2>
+                  <h2 id="session-onboarding-title">添加第一台设备</h2>
                   <form id="first-ssh" autocomplete="off">
                     <label for="first-ssh-input">SSH 命令或别名</label>
                     <div class="first-ssh-row">
                       <input id="first-ssh-input" aria-describedby="first-ssh-error" list="device-ssh-aliases" placeholder="ssh dev@board" required spellcheck="false" autocapitalize="none" maxlength="4096" enterkeyhint="go">
-                      <button id="first-ssh-preview" type="submit">预览连接</button>
+                      <button id="first-ssh-preview" type="submit">添加 SSH 设备</button>
                     </div>
                   </form>
                   <button type="button" class="quiet manual-connect" data-add-device>手动添加设备<span>SSH / Telnet</span></button>
@@ -664,6 +656,10 @@
                     <button id="session-quick-connect" type="button" hidden></button>
                   </div>
                   <div id="session-controls" class="editor-form" hidden>
+                    <div id="term-connection" role="status" hidden>
+                      <span id="term-connection-note"></span>
+                      <button id="term-reconnect" type="button" hidden>重新连接</button>
+                    </div>
                     <div id="term-stage">
                       <div id="term-panes">
                         <div id="session-terminal" data-sensitive aria-label="交互终端"><div id="session-terminal-grid"></div></div>

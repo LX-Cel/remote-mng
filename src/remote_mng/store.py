@@ -88,7 +88,7 @@ class Store:
         with self.db:
             return self.write_record(record)
 
-    def write_record(self, record):
+    def write_record(self, record, *, db=None):
         """Write within the caller's transaction, for records sharing a state transition."""
         record = dict(record)
         if self.record_binding:
@@ -96,8 +96,9 @@ class Store:
         record.setdefault("created_at", time.time())
         record["updated_at"] = time.time()
         record["status"] = record.get("state")
-        self.db.execute("INSERT OR REPLACE INTO records VALUES (?,?,?)",
-                        (record["id"], record["kind"], json.dumps(record, ensure_ascii=False)))
+        connection = self.db if db is None else db
+        connection.execute("INSERT OR REPLACE INTO records VALUES (?,?,?)",
+                           (record["id"], record["kind"], json.dumps(record, ensure_ascii=False)))
         return record
 
     def get(self, id):

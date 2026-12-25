@@ -32,6 +32,18 @@ async def mutate(admin, action, **params):
     return await admin.call(action, {"expected_revision": revision(admin), "dry_run": False, **params})
 
 
+async def test_saving_another_target_keeps_the_current_session_binding(administration):
+    admin = administration
+    admin.config.put("board", {"host": "board.invalid"})
+    original = admin.manager.target_check_binding("board")
+    await mutate(admin, "target.save", name="spare", mode="create", config={"host": "spare.invalid"})
+    assert admin.manager.target_check_binding("board") == original
+    await mutate(admin, "target.save", name="board", mode="replace", config={"host": "changed.invalid"})
+    with pytest.raises(RemoteError) as changed:
+        admin.manager.target_check_binding("board", original["target_generation"], original["target_config_fingerprint"])
+    assert changed.value.code == "target_binding_changed"
+
+
 async def test_target_create_preview_conflict_and_no_overwrite(administration):
     admin = administration
     params = {"name": "lab", "config": {"host": "lab.invalid"}, "expected_revision": revision(admin)}

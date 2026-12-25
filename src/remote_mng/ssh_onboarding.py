@@ -157,7 +157,10 @@ def _endpoint(destination, overrides, entries, *, jump=False):
     if (username and "user" in overrides) or (not username and "@" in destination):
         raise _invalid()
     opts = {**_options(entries, alias), **overrides}
-    user = username or opts.get("user") or getpass.getuser()
+    try:
+        user = username or opts.get("user") or getpass.getuser()
+    except (ImportError, KeyError, OSError):
+        raise _invalid("未能读取本机用户名。请用 用户名@地址 指定 SSH 账号。") from None
     if not re.fullmatch(r"[\w.][\w.@\\'-]{0,127}", user):
         raise _invalid("请核对 SSH 用户名。")
     host = _host(opts.get("hostname", alias).replace("%h", alias))

@@ -99,7 +99,8 @@ async function verifyTestEntryPoints(page) {
 
   await openView(page, "devices");
   const detail = page.locator("#device-workspace-detail");
-  const launch = detail.getByRole("button", {name: "运行交互测试", exact: true});
+  const launch = page.locator("#device-tools-layer").getByRole("button", {name: "运行交互测试", exact: true});
+  const more = detail.getByRole("button", {name: "更多操作", exact: true});
   const checkRemovedActions = async () => {
     for (const name of ["配置设备测试", "查看测试记录"]) {
       assert.equal(await detail.getByRole("button", {name, exact: true, includeHidden: true}).count(), 0);
@@ -107,10 +108,13 @@ async function verifyTestEntryPoints(page) {
   };
   await page.locator('[data-device-name="sessions-loopback"] button.device-summary').click();
   await detail.waitFor();
+  await more.click();
   await checkRemovedActions();
   assert.equal(await launch.count(), 0);
+  await page.keyboard.press("Escape");
 
   await page.locator('[data-device-name="sim-ssh"] button.device-summary').click();
+  await more.click();
   await launch.waitFor();
   await checkRemovedActions();
   await launch.click();
@@ -235,7 +239,8 @@ async function verifySessionDialogs(page) {
     const dialog = page.locator("#" + dialogId);
     await trigger.scrollIntoViewIfNeeded();
     const before = await geometry();
-    await trigger.click();
+    const options = triggerId === "session-open-picker" ? {modifiers:["Shift"]} : {};
+    await trigger.click(options);
     await dialog.waitFor();
     assert.ok(await dialog.evaluate(element => element.matches(":modal") && element.contains(document.activeElement)));
     if (dialogId === "session-options") {
@@ -248,7 +253,7 @@ async function verifySessionDialogs(page) {
     await dialog.waitFor({state: "hidden"});
     assert.ok(await trigger.evaluate(element => element === document.activeElement));
     assert.deepEqual(await geometry(), before, dialogId + " must preserve layout on close");
-    await trigger.click();
+    await trigger.click(options);
     await dialog.waitFor();
     const box = await dialog.boundingBox();
     assert.ok(box.x > 0);
@@ -409,9 +414,9 @@ async function main() {
       assert.equal(await deviceDetail.locator('[data-activity-kind="' + kind + '"]').isVisible(), false);
     }
     assert.equal(await deviceDetail.getByRole("heading", {name: "设备环境", exact: true}).isVisible(), false);
-    const deviceTools = deviceDetail.getByRole("button", {name: "诊断与维护", exact: true});
+    const deviceTools = deviceDetail.getByRole("button", {name: "更多操作", exact: true});
     await deviceTools.tap();
-    const diagnostics = page.getByRole("dialog", {name: /诊断与维护/});
+    const diagnostics = page.getByRole("dialog", {name: /设备操作/});
     await diagnostics.getByRole("heading", {name: "设备环境", exact: true}).waitFor();
     assert.ok(await diagnostics.getByRole("button", {name: "完整诊断", exact: true}).isVisible());
     assert.ok(await diagnostics.getByRole("button", {name: "清理任务日志", exact: true}).isVisible());
@@ -438,7 +443,7 @@ async function main() {
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "devices"})));
       await diagnostics.waitFor({state: "hidden"});
       assert.equal(await page.locator(".device-environment-dialog[open]").count(), 0);
-      await page.locator("#device-feedback").getByText("设备配置已变更，请核对后重新打开诊断与维护。").waitFor();
+      await page.locator("#device-feedback").getByText("设备配置已变更，请核对后重新打开更多操作。").waitFor();
     } finally {
       await page.unroute("**/ui/api/admin", changedDevice);
     }

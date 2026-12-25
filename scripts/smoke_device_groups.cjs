@@ -119,7 +119,26 @@ async function main() {
     await group("样机 A").locator('[data-device-name="sample-main"]').waitFor();
     assert.match(await group("样机 A").locator(".group-count").innerText(), /2 台/);
     await bmc.waitFor();
-    assert.equal(await list.locator("select, details, [aria-expanded], [role=combobox], [role=menu]").count(), 0);
+    assert.equal(await list.locator("select, details, [role=combobox], [role=menu]").count(), 0);
+    const fold = group("样机 A").getByRole("button", {name:"样机 A", exact:true});
+    const viewWrites = [];
+    const groupView = message => new URL(message.url()).pathname.endsWith("/device-groups/view");
+    page.on("request", request => { if (groupView(request)) viewWrites.push(request.postDataJSON()); });
+    const savedView = page.waitForResponse(groupView);
+    await fold.click();
+    assert.equal(await fold.getAttribute("aria-expanded"), "false");
+    await bmc.waitFor({state:"hidden"});
+    assert.ok((await savedView).ok());
+    assert.equal(viewWrites.length,1);
+    assert.equal(viewWrites[0].folded,true);
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("rmg.devices.folded"))), viewWrites[0].groups);
+    // A new port has no existing browser preference. The local manager
+    // supplies the display choice, independent of the device config.
+    await page.evaluate(() => localStorage.removeItem("rmg.devices.folded"));
+    await page.reload();
+    await fold.waitFor();
+    assert.equal(await fold.getAttribute("aria-expanded"), "false");
+    await mainNode.waitFor({state:"hidden"});
 
     await search.fill("127.0.0.2");
     await mainNode.waitFor();
@@ -140,12 +159,37 @@ async function main() {
     await search.fill("[" + ipv6 + "]:65535");
     await longNode.waitFor();
     await search.clear();
+    await fold.waitFor();
+    assert.equal(await fold.getAttribute("aria-expanded"), "false");
+    await bmc.waitFor({state:"hidden"});
+    assert.equal(viewWrites.length,1,"Searching or changing protocol must not overwrite the saved choices");
+    await fold.press("ArrowRight");
+    assert.equal(await fold.getAttribute("aria-expanded"), "true");
+    const collapse = page.locator("#device-fold-groups");
+    await collapse.click();
+    assert.equal(await collapse.innerText(), "全部展开");
+    await mainNode.waitFor({state:"hidden"});
+    await longNode.waitFor({state:"hidden"});
+    await fold.press("End");
+    const headings = list.locator(".group-toggle:enabled");
+    assert(await headings.last().evaluate(button => button === document.activeElement));
+    await page.keyboard.press("Home");
+    assert(await headings.first().evaluate(button => button === document.activeElement));
+    await page.keyboard.press("ArrowDown");
+    assert(await headings.nth(1).evaluate(button => button === document.activeElement));
+    await page.keyboard.press("Escape");
+    assert(await search.evaluate(input => input === document.activeElement));
+    await collapse.click();
     await mainNode.waitFor();
     await bmc.waitFor();
 
     await page.setViewportSize({width: 320, height: 844});
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await checkDeviceRows(list, longAlias, ipv6, 320);
+    await fold.tap();
+    await bmc.waitFor({state:"hidden"});
+    await fold.tap();
+    await bmc.waitFor();
     await search.fill(longAlias.slice(-6));
     const longButton = longNode.getByRole("button", {name: longAlias});
     assert.ok((await longButton.ariaSnapshot()).includes("[" + ipv6 + "]:65535"));
@@ -161,7 +205,9 @@ async function main() {
     await search.clear();
 
     await bmc.getByRole("button", {name: /^sample-bmc.*(?:SSH|Telnet)/i}).tap();
-    const move = detail.getByRole("button", {name: "移动到分组", exact: true});
+    const more = detail.getByRole("button", {name: "更多操作", exact: true});
+    await more.tap();
+    const move = page.locator("#device-tools-layer").getByRole("button", {name: "移动到分组", exact: true});
     await move.tap();
     assert.equal(await dialog.locator("select, details, [role=combobox], [role=menu]").count(), 0);
     const confirmMove = dialog.getByRole("button", {name: "确认移动", exact: true});
@@ -169,7 +215,7 @@ async function main() {
     await choice("样机 B").check();
     await confirmMove.tap();
     await dialog.waitFor({state: "hidden"});
-    assert.ok(await move.evaluate(element => document.activeElement === element));
+    assert.ok(await more.evaluate(element => document.activeElement === element));
     await back.tap();
     await group("样机 B").locator('[data-device-name="sample-bmc"]').waitFor();
 
@@ -200,7 +246,7 @@ async function main() {
     await group("未分组").locator('[data-device-name="sample-bmc"]').waitFor();
     await group("未分组").locator('[data-device-name="sample-main"]').waitFor();
     assert.deepEqual(errors, []);
-    console.log("Verified flat device groups, long names/IPv6 at desktop and 320px, search, filters, keyboard, touch and group management.");
+    console.log("Verified remembered group disclosure, temporary search expansion, long names/IPv6 at desktop and 320px, filters, keyboard, touch and group management.");
   } catch (error) {
     await failure();
     throw error;

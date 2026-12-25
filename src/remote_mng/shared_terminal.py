@@ -33,6 +33,18 @@ class SharedTerminal:
             lock = self.locks[target] = asyncio.Lock()
         return lock
 
+    def guard_new(self, target, actor):
+        """Another shell must not bypass this conversation's human handoff."""
+        if actor.get("kind") != "agent" or not actor.get("id"):
+            return
+        for sid, session in self.manager.sessions.items():
+            if not session.developer_hold or self.owners.get(session) != actor["id"]:
+                continue
+            record = self.manager.store.get(sid)
+            if record["target"] == target and record["state"] == "open" and not record.get("disconnect"):
+                raise RemoteError("developer_control", "Wait for the developer to return the original terminal",
+                                  {"session_id": sid, "business_input": "not_sent"})
+
     @staticmethod
     def handoff(session):
         value = {**session.handoff, "waiting": bool(session.handoff_waiters)}
@@ -234,9 +246,22 @@ class SharedTerminal:
                 "control_changed_at": record.get("control_changed_at"), "handoff": handoff,
                 **({"handoff_summary": record["handoff_summary"]} if record.get("handoff_summary") else {})}
 
-    async def ensure(self, target, session_id=None):
+    async def ensure(self, target, session_id=None, *, new=False, request_id=None):
         actor = self.actor()
+        if type(new) is not bool or (new and (session_id is not None or not request_id)) or (not new and request_id is not None):
+            raise RemoteError("invalid_params", "Use --new with a stable request_id and no session selector",
+                              {"business_input": "not_sent"})
         async with self.locked_target(target):
+            if new:
+                manager = self.manager
+                binding = manager.target_check_binding(target)
+                opened = await manager.session_open(target, shared=True, request_id=request_id,
+                    expected_target_generation=binding["target_generation"],
+                    expected_target_config_fingerprint=binding["target_config_fingerprint"])
+                # A duplicate is a lookup, never a new claim or transfer.
+                if not opened.get("duplicate"):
+                    self.owners[manager.live_session(opened["id"])] = actor
+                return opened
             try:
                 return await self._ensure(target, session_id, actor)
             except RemoteError as exc:
@@ -251,18 +276,21 @@ class SharedTerminal:
                 raise
 
     async def open_developer(self, target, controller, lease_seconds, expected_target_generation,
-                             expected_target_config_fingerprint):
+                             expected_target_config_fingerprint, *, new=False):
         manager = self.manager
         async with self.locked_target(target):
-            binding = manager.target_check_binding(target, expected_target_generation, expected_target_config_fingerprint)
-            record = self._select(target, None, binding)
+            try:
+                binding = manager.target_check_binding(target, expected_target_generation, expected_target_config_fingerprint)
+                record = None if new else self._select(target, None, binding)
+            except RemoteError as exc:
+                raise RemoteError(exc.code, exc.message, {**exc.details, "open_outcome": "not_started"}) from exc
             if record is not None:
                 return record
             return await manager.session_open(target, controller=controller, lease_seconds=lease_seconds, shared=True,
                 expected_target_generation=binding["target_generation"],
                 expected_target_config_fingerprint=binding["target_config_fingerprint"])
 
-    def _select(self, target, session_id, binding):
+    def _select(self, target, session_id, binding, *, actor=None):
         manager = self.manager
         if session_id is not None:
             current = manager.session_get(session_id)
@@ -274,7 +302,8 @@ class SharedTerminal:
             candidates = []
             for live_id in manager.sessions:
                 record = manager.store.get(live_id)
-                if record.get("shared") is True and record["target"] == target and record["state"] == "open":
+                if (record.get("shared") is True and record["target"] == target and record["state"] == "open"
+                        and not record.get("disconnect")):
                     candidates.append(manager.session_get(live_id))
         if not candidates:
             return None
@@ -284,14 +313,21 @@ class SharedTerminal:
             raise RemoteError("session_target_changed", "Reopen the shared terminal using the current device configuration",
                               {"session_ids": [record["id"] for record in candidates], "business_input": "not_sent"})
         if len(current_candidates) > 1:
-            raise RemoteError("shared_session_ambiguous", "Choose the existing shared terminal in the console and pass its ID with --session",
+            # A human opening another tab must not redirect an Agent's work.
+            # A single prior binding to this exact conversation is unambiguous.
+            if actor:
+                owned = [record for record in current_candidates
+                         if self.owners.get(manager.sessions[record["id"]]) == actor]
+                if len(owned) == 1:
+                    return owned[0]
+            raise RemoteError("shared_session_ambiguous", "Choose a shared terminal from session_ids and pass its ID with --session",
                               {"session_ids": [record["id"] for record in current_candidates], "business_input": "not_sent"})
         return current_candidates[0]
 
     async def _ensure(self, target, session_id, actor):
         manager = self.manager
         binding = manager.target_check_binding(target)
-        record = self._select(target, session_id, binding)
+        record = self._select(target, session_id, binding, actor=actor)
         if record is None:
             record = await manager.session_open(target, shared=True,
                 expected_target_generation=binding["target_generation"],

@@ -98,7 +98,7 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     const controls = {
       terminal: button("打开终端", terminal),
       file: transfer,
-      test: button("测试连接", test),
+      test: button("重新测试连接", test),
       repair: button("处理异常", () => repair(lastReport)),
       recover: button(null, () => recoverLogin(lastLogin)),
     };
@@ -122,10 +122,12 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     const connection = node("section", null, "device-workspace-section");
     connection.setAttribute("aria-label", "设备连接");
     connection.append(warnings, owned, actions, loginResult);
-    const detailActions = buildDetails(details, {header, connection, actions, activityFacts});
+    const detailActions = buildDetails(details, {header, connection, actions, activityFacts,
+      testConnection: allowed("check") ? test : null});
     function syncActions(action, testing, checkTrust, verifiedRoute) {
       controls.terminal.hidden = !allowed("session") || action === "recover" || action === "repair";
-      controls.test.hidden = !allowed("check") || action === "recover";
+      const onlyTest = !allowed("session") && !allowed("transfer");
+      controls.test.hidden = !allowed("check") || action === "recover" || !(checkTrust || onlyTest);
       controls.repair.hidden = action !== "repair";
       controls.recover.hidden = action !== "recover";
       if (!controls.terminal.hidden) setText(controls.terminal, terminalLabel());

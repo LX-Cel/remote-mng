@@ -117,7 +117,7 @@ async function verify() {
     await find("#device-host").waitFor();
     assert.ok(await find("#device-search").isHidden());
     await find("#device-protocol").selectOption("telnet");
-    assert.ok(await find("#device-ssh-quick").isHidden());
+    assert.equal(await find("#device-host").getAttribute("list"), null);
     await find("#device-host").fill("[2001:db8::10]:8022");
     assert.equal(await find("#device-port").getAttribute("placeholder"), "沿用 8022");
     await find("#device-host").fill("127.0.0.1:2323");
@@ -191,8 +191,8 @@ async function verify() {
     await find("#device-host").fill("127.0.0.1");
     await find("#device-port").fill(port);
     await click("#device-save");
-    await click("#change-dialog[open] #change-apply");
     await find("#device-editor-panel").waitFor({state:"hidden"});
+    assert(await find("#change-dialog").isHidden());
     if (process.env.RMG_MEASURE_MOTION === "1") {
       // Keep synthetic identities out of the page that will open the real
       // loopback session. Changing a target invalidates its quick connect.
@@ -222,7 +222,8 @@ async function verify() {
     assert.equal(opens[0].shared, true);
     assert.ok(!opens[0].command && !opens[0].profile);
     assert.ok(await find("#session-opening").isHidden());
-    await page.waitForFunction(() => document.querySelector("#session-output").textContent.includes("开发板已就绪 · 中文终端"));
+    await page.waitForFunction(() => document.querySelector("#session-terminal .xterm-rows")?.textContent.includes("开发板已就绪 · 中文终端"));
+    await page.waitForFunction(() => document.activeElement?.classList.contains("xterm-helper-textarea"));
     await find("#session-terminal .xterm-rows").filter({hasText:"中文终端"}).waitFor();
     assert.ok(!await find("#session-terminal").innerText().then(text => text.includes("\uFFFD")));
     await shot("connected");

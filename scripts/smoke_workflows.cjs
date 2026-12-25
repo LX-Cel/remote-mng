@@ -399,8 +399,8 @@ async function main() {
   await page.locator("#device-protocol").selectOption("telnet");
   await page.locator("#device-host").fill("127.0.0.1");
   await page.locator("#device-port").fill("9");
-  await page.locator('#device-form button[type="submit"]:not(#device-test-saved)').click();
-  await page.locator("#change-dialog[open] #change-apply").click();
+  await page.locator('#device-save').click();
+  await page.locator("#device-editor-panel").waitFor({state:"hidden"});
   await page.locator("#device-list").getByRole("heading",{name:"workflow-loopback",exact:true}).waitFor();
   await page.locator('[data-view="operations"]').click();
   assert.equal(await panel.getByLabel("项目目录").inputValue(),receiver);

@@ -79,7 +79,7 @@ def _admin_public(value, *, group_members=None):
     return value
 
 
-def install_console_api(app, manager):
+def install_console_api(app, manager, *, streams=None, local=False):
     """Register explicit console capabilities under dashboard authentication."""
     # Opaque terminal tokens are never returned to browser scripts or persisted.
     owners = {}
@@ -128,6 +128,9 @@ def install_console_api(app, manager):
                 record["resource_id" if field == "id" else field] = value[:128] if isinstance(value, str) else value
         if error:
             record["error_code"] = error
+        if action == "session.heartbeat" and state == "succeeded" and hasattr(manager, "collaboration"):
+            manager.collaboration.typing.heartbeat(record)
+            return
         store.put(record)
 
     async def perform(action, request, params, function):
@@ -154,6 +157,8 @@ def install_console_api(app, manager):
             if request.query:
                 raise RemoteError("invalid_params", "Console state does not accept query parameters")
             value = await resolve_value(service.call("state", {}))
+            if local and hasattr(service, "administration"):
+                value["folded_groups"] = service.administration.device_groups.folded_groups()
             members = value.get("device_groups", {}).get("members")
             return console_result(_admin_public(value, group_members=members))
         action = request.match_info["action"]
@@ -170,6 +175,15 @@ def install_console_api(app, manager):
         if action in GROUP_FIELDS:
             return console_result(_admin_public(value, group_members=value.get("members")))
         return console_result(_admin_public(value))
+
+    async def group_view(request):
+        if request.query:
+            raise RemoteError("invalid_params", "Group display preferences do not accept query parameters")
+        data = await read_console_object(request, {"groups", "folded"}, limit=160 * 1024)
+        if manager.maintenance or manager.closing:
+            raise RemoteError("update_in_progress", "The manager is stopping")
+        manager.console.administration.device_groups.set_folded(data.get("groups"), data.get("folded"))
+        return console_result({"ok": True})
 
     async def monitor(request):
         target = console_name(request.match_info["name"])
@@ -380,7 +394,9 @@ def install_console_api(app, manager):
                     await asyncio.gather(task, return_exceptions=True)
         else:
             value = await observation
-        tab = request.headers.get("X-RMG-Controller")
+        return public_console_result(project_observation(id, request.headers.get("X-RMG-Controller"), value))
+
+    def project_observation(id, tab, value):
         owner = owners.get(id)
         session = manager.sessions.get(id)
         value["session"]["owned_by_requester"] = bool(owner and owner[0] == tab and session and session.token == owner[1])
@@ -392,7 +408,10 @@ def install_console_api(app, manager):
             value["session"]["queued_request"] = pending["request_id"]
         output = value["output"]
         output["command_frames"] = manager.collaboration.command_frames(id, output)
-        return public_console_result(value)
+        return value
+
+    input_fields = {"request_id", "data", "expected_control_changed_at", "grid",
+                    "claim_if_idle", "expected_cursor", "expected_input_generation"}
 
     async def direct_input(request):
         id = console_name(request.match_info["id"], task=True)
@@ -401,8 +420,10 @@ def install_console_api(app, manager):
         if request.method == "GET":
             return public_console_result(manager.collaboration.input_receipt(id, console_name(request.match_info["request_id"], task=True)))
         identity = controller(request)
-        params = await read_console_object(request, {"request_id", "data", "expected_control_changed_at",
-                                                     "claim_if_idle", "expected_cursor", "expected_input_generation"})
+        params = await read_console_object(request, input_fields)
+        return public_console_result(await deliver_input(id, identity, params))
+
+    async def deliver_input(id, identity, params, *, live=False):
         request_id = console_name(params.get("request_id"), task=True)
         owner = owners.get(id)
         auto = params.get("claim_if_idle", False)
@@ -420,11 +441,15 @@ def install_console_api(app, manager):
             raise RemoteError("control_required", "This tab must claim the terminal before typing", {"business_input": "not_sent"})
         try:
             value = await manager.collaboration.direct_input(id, None if auto else owner[1], request_id, params.get("data"),
-                                                            params.get("expected_control_changed_at"), **options)
+                                                            params.get("expected_control_changed_at"), live=live,
+                                                            grid=params.get("grid"), **options)
         except RemoteError as exc:
             # Dispatch uncertainty is a durable receipt, never a preflight rejection.
             raise RemoteError(exc.code, exc.message, {"business_input": "not_sent", **exc.details}) from exc
-        return public_console_result(value)
+        return value
+
+    if streams is not None:
+        streams.install(app, controller, project_observation, deliver_input, input_fields)
 
     async def claim(id, identity, force, **review):
         if review:
@@ -554,7 +579,10 @@ def install_console_api(app, manager):
         testing = "name" in request.match_info
         binding_fields = {"expected_target_generation", "expected_target_config_fingerprint"}
         allowed = {"target", "request_id"} | binding_fields
-        params = await read_console_object(request, allowed if testing else allowed | {"profile", "command", "shared"})
+        params = await read_console_object(request, allowed if testing else allowed | {"profile", "command", "shared", "new"})
+        if "new" in params and (type(params["new"]) is not bool or params.get("shared") is not True):
+            raise RemoteError("invalid_params", "Only shared terminals accept a new-tab flag",
+                              {"open_outcome": "not_started"})
         request_id = console_name(params.pop("request_id", None), task=True)
         console_name(params.get("target"))
         if testing:
@@ -875,6 +903,8 @@ def install_console_api(app, manager):
     app.router.add_get("/ui/api/agent-integrations", agent_connections)
     app.router.add_post("/ui/api/agent-integrations/{action:connect|disconnect|preview}", agent_connections)
     app.router.add_get("/ui/api/admin", administration)
+    if local:
+        app.router.add_post("/ui/api/device-groups/view", group_view)
     app.router.add_post("/ui/api/admin/{action}", administration)
     app.router.add_post("/ui/api/targets/{name}/helper/{action:install|cleanup}", helper)
     app.router.add_post("/ui/api/targets/{name}/helper/storage", helper_storage)

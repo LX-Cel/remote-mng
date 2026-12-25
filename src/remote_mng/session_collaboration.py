@@ -7,6 +7,7 @@ import json
 import math
 import re
 import secrets
+import sqlite3
 import time
 
 from .errors import RemoteError
@@ -14,6 +15,7 @@ from .redact import public_record
 from .session_identity import request_actor
 from .session_readiness import manual_input, reserved
 from .session_shell import MAX_COMMAND_BYTES, PROTOCOL
+from .terminal_journal import TypingJournal
 
 
 COMMAND_PREVIEW_LIMIT = 1024
@@ -62,6 +64,7 @@ class SessionCollaboration:
     def __init__(self, manager):
         self.manager = manager
         self.db = manager.store.db
+        self.typing = TypingJournal(manager.store)
         # A persisted plain hash of a keystroke could be reversed by enumeration.
         # No live terminal survives restart, so this MAC key need not be stored.
         self.input_key = secrets.token_bytes(32)
@@ -74,18 +77,22 @@ class SessionCollaboration:
                 session_id TEXT NOT NULL, request_id TEXT NOT NULL, mac BLOB NOT NULL, data TEXT NOT NULL,
                 PRIMARY KEY(session_id,request_id))""")
 
-    def event(self, session, kind, **fields):
+    def event(self, session, kind, *, db=None, **fields):
         # Expirations can be recorded during an overview refresh, which must
         # never touch terminal log files. The pump keeps the durable byte end.
         if session.output_end is not None:
             fields.setdefault("cursor", session.output_end)
         data = {"kind": kind, "actor": public_actor(session.controller_source), "at": time.time(), **fields}
-        with self.db:
-            self.db.execute("INSERT INTO terminal_events(session_id,data) VALUES (?,?)", (session.id, json.dumps(data)))
+        # Backpressure can outlast the scheduled sync of the input intent.
+        # With no pending sync left, commit the late receipt in full now.
+        if db is None or (db is self.typing.writer and session.id not in self.typing.pending):
+            db = self.db
+        with db:
+            db.execute("INSERT INTO terminal_events(session_id,data) VALUES (?,?)", (session.id, json.dumps(data)))
             if kind == "input" and fields.get("mode") == "direct" and fields.get("request_id") and fields["outcome"] == "input_sent":
                 # The timeline and original browser receipt must agree, even
                 # if the manager exits between confirming delivery and reply.
-                self.db.execute("""UPDATE terminal_input_receipts
+                db.execute("""UPDATE terminal_input_receipts
                     SET data=json_set(data,'$.outcome','input_sent','$.written',json('true'),'$.next_offset',?)
                     WHERE session_id=? AND request_id=?""", (fields["next_offset"], session.id, fields["request_id"]))
         session.changed.set()
@@ -255,7 +262,7 @@ class SessionCollaboration:
             del receipts[nonce]
         return frames
 
-    async def observe(self, id, offset=0, after_event=0, wait=0, limit=65536):
+    async def observe(self, id, offset=0, after_event=0, wait=0, limit=65536, *, combine_direct=False):
         if (type(after_event) is not int or not 0 <= after_event <= 2**53 - 1 or
                 type(offset) is not int or not 0 <= offset <= 2**53 - 1 or type(limit) is not int):
             raise RemoteError("invalid_range", "Use nonnegative integer output and event cursors and an integer limit")
@@ -269,10 +276,20 @@ class SessionCollaboration:
             output = self.manager.store.read(id, offset=offset, limit=limit)
             output.pop("data_base64")
             events = self.events(id, after_event)
+            # The local stream already sends the input receipt separately.
+            # Keep its read credit available for the echo, instead of making
+            # the browser request another page to see the first output byte.
+            # Only metadata waits (at most one frame), never output or errors.
+            defer = combine_direct and events and all(
+                event["kind"] == "input" and event.get("mode") == "direct"
+                and event.get("outcome") == "input_sent" for event in events)
+            if defer:
+                deadline = min(deadline, loop.time() + .016)
             remaining = deadline - loop.time()
             handoff = state.get("handoff")
             handoff_changed = previous_handoff is not None and handoff != previous_handoff
-            if (events or output["data"] or output["gap"] or remaining <= 0 or state["state"] != "open"
+            if ((events and not defer) or output["data"] or output["gap"] or remaining <= 0 or state["state"] != "open"
+                    or state.get("disconnect")
                     or id not in self.manager.sessions or self.manager.closing or self.manager.maintenance
                     or handoff_changed):
                 return {"session": state, "output": output, "events": events,
@@ -292,12 +309,15 @@ class SessionCollaboration:
         row = self.db.execute("SELECT data FROM terminal_input_receipts WHERE session_id=? AND request_id=?",
                               (id, request_id)).fetchone()
         if row is None:
+            if self.typing.interrupted(id, request_id):
+                return {"id": id, "request_id": request_id, "written": False,
+                        "outcome": "unknown", "reason": "interrupted"}
             raise RemoteError("not_found", "No direct input receipt with this session and request ID")
         return json.loads(row[0])
 
     def idle_claimable(self, session, record):
         manager = self.manager
-        if (not session or record.get("shared") is not True or record["state"] != "open"
+        if (not session or record.get("shared") is not True or record["state"] != "open" or record.get("disconnect")
                 or manager.maintenance or manager.closing or session.developer_hold
                 or session.controller not in {None, "agent"} or session.id in manager.testing.active):
             return False
@@ -348,7 +368,8 @@ class SessionCollaboration:
         return {**review, "changed": confirmation is not None, "confirmation": review_code()}, None
 
     async def direct_input(self, id, token, request_id, data, expected_control_changed_at, *,
-                           idle_controller=None, expected_input_generation=None, expected_cursor=None, grant=None):
+                           idle_controller=None, expected_input_generation=None, expected_cursor=None, grant=None,
+                           live=False, grid=None):
         manager = self.manager
         manager.step_record_id(id, request_id)
         try:
@@ -361,6 +382,9 @@ class SessionCollaboration:
                 or not 0 < expected_control_changed_at <= 2**53 - 1):
             raise RemoteError("invalid_params", "Supply the current control_changed_at", {"business_input": "not_sent"})
         idle = idle_controller is not None
+        if grid is not None and (idle or not isinstance(grid, list) or len(grid) != 2 or
+                                 not all(type(n) is int and 1 <= n <= 1000 for n in grid)):
+            raise RemoteError("invalid_size", "Only a writer can specify a valid terminal grid", {"business_input": "not_sent"})
         if idle and (not manager._validate_controller(idle_controller) or not callable(grant)
                      or not all(type(value) is int and 0 <= value <= 2**53 - 1
                                 for value in (expected_input_generation, expected_cursor))
@@ -379,6 +403,8 @@ class SessionCollaboration:
             if idle:
                 scope += json.dumps([idle_controller, expected_control_changed_at,
                                      expected_input_generation, expected_cursor]).encode() + b"\0"
+            if grid is not None:
+                scope = b"\0grid\0" + scope + json.dumps(grid).encode() + b"\0"
             mac = hmac.digest(self.input_key, scope + encoded, "sha256")
             previous = self.db.execute("SELECT mac,data FROM terminal_input_receipts WHERE session_id=? AND request_id=?",
                                        (id, request_id)).fetchone()
@@ -394,6 +420,15 @@ class SessionCollaboration:
                 raise RemoteError("control_changed", "Refresh terminal ownership before typing", {"business_input": "not_sent"})
             manager.lifecycle.require(current["target"], current["target_generation"])
             manager.testing.guard_session(id, "write", developer=not idle)
+            # A browser can type while its debounced resize is still in flight.
+            # Order window-change and bytes on the same SSH channel, after
+            # deduplication and all authority checks, under the same lock.
+            if grid is not None:
+                if current.get("protocol") != "ssh":
+                    raise RemoteError("unsupported", "Only SSH supports resizing", {"business_input": "not_sent"})
+                if grid != [current.get("cols"), current.get("rows")]:
+                    await manager._resize_locked(session, *grid)
+                    manager.live_session(id).authorize(token)
             if idle:
                 manager.target_check_binding(current["target"], current["target_generation"],
                                              current["target_config_fingerprint"])
@@ -410,15 +445,39 @@ class SessionCollaboration:
                        "actor": public_actor(session.controller_source), "at": time.time()}
             if idle:
                 receipt["claimed"] = True
-            with self.db:
-                self.db.execute("INSERT INTO terminal_input_receipts VALUES (?,?,?,?)",
-                                (id, request_id, mac, json.dumps(receipt)))
+
+            def record_intent(record, db):
+                with db:
+                    db.execute("INSERT INTO terminal_input_receipts VALUES (?,?,?,?)",
+                               (id, request_id, mac, json.dumps(receipt)))
+                    manager.store.write_record(record, db=db)
+                return db
+
+            def reserve(record):
+                db = self.typing.connection(id, expected_control_changed_at, request_id, data) if live and not idle else self.db
+                try:
+                    return record_intent(record, db)
+                except sqlite3.Error:
+                    if db is self.db:
+                        raise
+                    # This is still before terminal.write(). Only retry the local
+                    # transaction after a confirmed rollback, never a transport.
+                    self.typing.enabled = False
+                    if db.in_transaction or self.db.execute(
+                            "SELECT 1 FROM terminal_input_receipts WHERE session_id=? AND request_id=?",
+                            (id, request_id)).fetchone():
+                        raise
+                    return record_intent(record, self.db)
+
             try:
-                await manager._session_send(session, data, False, False, mode="direct", request_id=request_id)
+                await manager._session_send(session, data, False, False, mode="direct",
+                                            request_id=request_id, reserve=reserve)
             except Exception:
-                # Transport errors can occur after a partial write. A GET or
-                # duplicate POST returns the durable uncertainty without resending.
-                return receipt
+                # A failed preflight didn't write or reserve. A failed transport
+                # may have partially written and must keep its durable receipt.
+                if not self.db.execute("SELECT 1 FROM terminal_input_receipts WHERE session_id=? AND request_id=?",
+                                       (id, request_id)).fetchone():
+                    raise
             return self.input_receipt(id, request_id)
 
 

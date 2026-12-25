@@ -29,6 +29,8 @@ async function main() {
   const context = await browser.newContext({viewport:{width:1280, height:820}});
   context.setDefaultTimeout(10000);
   const page = await context.newPage();
+  // Exercise the HTTP compatibility path and its request/receipt failure hooks.
+  await page.route("**/sessions/*/live", route => route.abort());
   const evidence = observeFailure(page, "terminal-collaboration");
   const origin = new URL(process.env.RMG_UI_URL).origin;
   const errors = [];

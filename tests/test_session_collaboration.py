@@ -228,6 +228,31 @@ async def test_browser_open_selects_existing_shared_terminal_without_taking_cont
     assert manager.sessions[agent["id"]].token == agent["control_token"]
 
 
+async def test_explicit_new_shared_tab_is_distinct_and_repeat_safe(real_console):
+    client, manager, target = real_console
+    manager.config.put("lab", target)
+    main = await manager.session_open("lab", shared=True)
+    body = {**reviewed_open(manager, "new-tab"), "shared": True, "new": True}
+
+    async def open_tab():
+        response = await post((client, manager), "sessions/open", body)
+        assert response.status == 200
+        return (await response.json())["result"]
+
+    first, retry = await asyncio.gather(open_tab(), open_tab())
+    assert first["id"] == retry["id"] != main["id"]
+    assert first["shared"] and len(manager.sessions) == 2
+    assert manager.sessions[main["id"]].token == main["control_token"]
+    assert (await post((client, manager), "sessions/open", {**body, "new": False})).status == 400
+    ambiguous = await post((client, manager), "sessions/open",
+                           {**body, "request_id": "choose-existing", "new": False})
+    error = (await ambiguous.json())["error"]
+    assert error["code"] == "shared_session_ambiguous"
+    assert error["details"]["open_outcome"] == "not_started"
+    assert set(error["details"]["session_ids"]) == {main["id"], first["id"]}
+    assert len(manager.sessions) == 2
+
+
 @pytest.fixture
 async def command_console(shell):
     manager, _, _, _ = shell

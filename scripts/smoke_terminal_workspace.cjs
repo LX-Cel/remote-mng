@@ -19,8 +19,11 @@ async function cli(...args) {
       "--json","--client-id","terminal-workspace","--client-name","Claude Code",...args
     ],{env:process.env, windowsHide:true, timeout:18000}));
   } catch (err) { code = err.code; stdout = err.stdout; }
-  assert.equal(code,expected,"unexpected CLI status for " + args[0]);
-  try { return JSON.parse(stdout); } catch { throw Error("Missing JSON receipt for " + args[0]); }
+  let result;
+  try { result = JSON.parse(stdout); } catch { throw Error("Missing JSON receipt for " + args[0]); }
+  assert.equal(code, expected, "unexpected CLI status for " + args[0] + " " +
+    (result.error?.code || result.code || result.state || "unknown"));
+  return result;
 }
 
 let stage = "startup";
@@ -45,7 +48,10 @@ async function main() {
   });
   await page.addInitScript(() => {
     window.fixtureViolations = [];
-    document.addEventListener("securitypolicyviolation",event => window.fixtureViolations.push(event.effectiveDirective));
+    document.addEventListener("securitypolicyviolation", event => {
+      const source = event.sourceFile?.split(/[?#]/)[0].split("/").pop() || "inline";
+      window.fixtureViolations.push([event.effectiveDirective, source, event.lineNumber, event.columnNumber, event.target?.tagName]);
+    });
   });
   const field = id => page.locator("#" + id);
   const click = id => field(id).click();

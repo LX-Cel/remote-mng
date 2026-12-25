@@ -29,6 +29,7 @@ from .console_http import (
 )
 from .errors import RemoteError
 from .redact import public_record
+from .terminal_stream import TerminalStreams
 from .package_resources import CONSOLE_ASSETS
 from .runtime import command_prefix
 from .testing_console import install_testing_console
@@ -42,6 +43,8 @@ def install_dashboard(app, manager, ui_token, status_provider, *, web_console=No
     """
     if web_console is None and (not isinstance(ui_token, str) or len(ui_token) < 32):
         raise ValueError("A dedicated random dashboard token of at least 32 characters is required")
+
+    streams = TerminalStreams(manager) if web_console is None else None
 
     @web.middleware
     async def boundary(request, handler):
@@ -61,7 +64,11 @@ def install_dashboard(app, manager, ui_token, status_provider, *, web_console=No
                 web_console.require_origin(request)
             launch = web_console is not None and request.path == "/ui/api/launch" and request.method == "POST"
             if request.path.startswith("/ui/api/") and not launch:
-                if web_console is None:
+                if streams is not None and request.match_info.route.name == "terminal-live":
+                    # Only this named upgrade route accepts a one-use, session-bound
+                    # capability. The dashboard bearer never leaves authenticated HTTP.
+                    authenticated = list(request.headers.getall("Origin", ())) == [origin] and streams.consume(request)
+                elif web_console is None:
                     supplied = request.headers.get("Authorization", "")
                     authenticated = hmac.compare_digest(supplied.encode("utf-8"), ("Bearer " + ui_token).encode("utf-8"))
                 else:
@@ -77,7 +84,7 @@ def install_dashboard(app, manager, ui_token, status_provider, *, web_console=No
             # A browser can keep an idle, bounded session observation pending.
             # It is eligible during maintenance and must not postpone shutdown.
             counted &= not (request.method == "GET" and request.path.startswith("/ui/api/sessions/")
-                            and request.path.endswith("/observe"))
+                            and request.path.endswith(("/observe", "/live")))
             observing = request.method == "GET" and (request.path in {
                 "/ui/api/overview", "/ui/api/admin", "/ui/api/sessions", "/ui/api/logs", "/ui/api/activities"}
                 or request.path.startswith("/ui/api/sessions/"))
@@ -403,6 +410,6 @@ def install_dashboard(app, manager, ui_token, status_provider, *, web_console=No
     app.router.add_post("/ui/api/targets/{name}/health", health)
     app.router.add_post("/ui/api/tasks/{id}/cleanup", cleanup)
     app.router.add_get("/ui/api/logs", logs)
-    install_console_api(app, manager)
+    install_console_api(app, manager, streams=streams, local=web_console is None)
     install_testing_console(app, manager)
     install_files_console(app, manager)

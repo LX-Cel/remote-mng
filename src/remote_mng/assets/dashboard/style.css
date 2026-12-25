@@ -547,8 +547,6 @@ legend { display: flex; align-items: center; gap: 8px; padding: 0 0 16px; width:
 .device-editor .panel-heading { border-bottom: 1px solid var(--edge); margin-bottom: 23px; }
 #device-form > fieldset + fieldset { border-top: 1px solid var(--edge); padding-top: 23px; }
 #device-form > fieldset .form-grid:last-child { margin-bottom: 0; }
-#device-form #device-save { background: var(--panel); color: var(--secondary); border-color: var(--control-edge); }
-@media (hover: hover) { #device-form #device-save:where(:not(:disabled)):hover { background: var(--card); } }
 .form-footer { display: flex; justify-content: space-between; align-items: center; gap: 15px; margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--edge); }
 .form-footer p { margin: 0; }
 .subsection { border: 1px solid var(--edge); border-radius: 6px; background: var(--card); padding: 17px; margin-top: 20px; }

@@ -637,6 +637,8 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     shared = _sub(sessions, "shared", "Find or open this Agent's shared terminal for a device")
     shared.add_argument("target")
     shared.add_argument("--session", dest="session_id", help="Explicitly select this existing shared terminal")
+    shared.add_argument("--new", action="store_true", help="Open a separate shared terminal, with --request-id")
+    shared.add_argument("--request-id", help="Stable start ID for --new, reuse it to recover the original session ID")
     run = _sub(sessions, "run", "Run a command in the device's shared terminal visible in the console")
     run.add_argument("target")
     run.add_argument("command", nargs="?")
@@ -1681,7 +1683,10 @@ async def dispatch(args: argparse.Namespace) -> Any:
         return await client.call("operation." + args.action, params)
     if args.group == "session":
         if args.action == "shared":
-            return await client.call("session.shared.ensure", {"target": args.target, "session_id": args.session_id})
+            params = {"target": args.target, "session_id": args.session_id}
+            if args.new or args.request_id is not None:
+                params.update(new=args.new, request_id=args.request_id)
+            return await client.call("session.shared.ensure", params)
         if args.action == "run":
             _validate_handoff_wait(args.handoff_wait, "--handoff-wait")
             try:

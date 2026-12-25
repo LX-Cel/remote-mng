@@ -13,6 +13,7 @@ import logging
 import posixpath
 import re
 import shlex
+import socket
 import time
 import uuid
 from contextvars import ContextVar
@@ -26,6 +27,7 @@ import regex
 from .connection_routes import diagnostic, enrich, proxy_socket, validate_login
 from .credentials import resolve as resolve_credential
 from .errors import RemoteError
+from .runtime import ensure_windows_username
 from .file_transfer import local_transfer_path, transfer_scp, transfer_sftp_batch, transfer_sftp_file
 from .transport_errors import transport_error
 
@@ -33,6 +35,26 @@ from .transport_errors import transport_error
 COMMAND_OUTPUT_LIMIT = 16 * 1024 * 1024
 _CLOSE_TIMEOUT = 3
 _ABORT_TIMEOUT = 1
+# SSH asks the peer for a protocol reply, not a shell prompt. Three missed
+# replies expire at the fourth interval, including on a silent foreground TUI.
+_TERMINAL_PROBE_INTERVAL = 2
+_TERMINAL_MISSED_PROBES = 3
+
+
+def _guard_terminal_socket(sock):
+    """Bound unacknowledged data on supported kernels, without writing to the PTY."""
+    if sock is None:
+        return
+    for level, option, value in (
+        (socket.SOL_SOCKET, "SO_KEEPALIVE", 1),
+        (socket.IPPROTO_TCP, "TCP_KEEPIDLE", 3),
+        (socket.IPPROTO_TCP, "TCP_KEEPINTVL", 2),
+        (socket.IPPROTO_TCP, "TCP_KEEPCNT", 3),
+        (socket.IPPROTO_TCP, "TCP_USER_TIMEOUT", 9000),
+    ):
+        if hasattr(socket, option):
+            with contextlib.suppress(OSError, AttributeError, NotImplementedError):
+                sock.setsockopt(level, getattr(socket, option), value)
 
 
 class ConnectionTarget(dict):
@@ -204,6 +226,9 @@ async def _close_ssh_channel(process):
 
 async def connect_ssh(target: dict[str, Any], *, _route="target") -> asyncssh.SSHClientConnection:
     """Connect with explicit, strict known-hosts verification and a bounded timeout."""
+    if not ensure_windows_username():
+        raise enrich(RemoteError("local_username_unavailable", "Windows did not provide a local account name"),
+                     "configuration", route=_route)
     known_hosts = target.get("known_hosts")
     if known_hosts is None:
         known_hosts = str(Path.home() / ".ssh" / "known_hosts")
@@ -362,10 +387,13 @@ class Terminal:
                 if safe or eof:
                     return safe
         except (OSError, asyncssh.Error, UnicodeError) as exc:
+            if isinstance(exc, asyncssh.ConnectionLost) and "not responding to keepalive" in str(exc):
+                raise RemoteError("terminal_unresponsive", "SSH stopped responding. Check previous input before reconnecting.",
+                                  {"outcome": "unknown"}) from None
             raise transport_error(exc, "Terminal read", unknown=True) from None
 
     async def write(self, data: str) -> None:
-        if self._closed:
+        if self._closed or (self.conn is not None and self.conn.is_closed()):
             raise RemoteError("session_closed", "Terminal is closed")
         try:
             self.writer.write(data.encode(self.byte_encoding) if self.byte_encoding else data)
@@ -378,7 +406,10 @@ class Terminal:
             raise RemoteError("invalid_argument", "Terminal dimensions must be between 1 and 65535")
         if self.process is None:
             raise RemoteError("unsupported", "Dynamic Telnet resize is not supported; reconnect with cols/rows")
-        self.process.change_terminal_size(cols, rows)
+        try:
+            self.process.change_terminal_size(cols, rows)
+        except (OSError, asyncssh.Error) as exc:
+            raise transport_error(exc, "Terminal resize") from None
 
     def _remember_telnet_transport(self):
         # The peer can close first. telnetlib3 then clears writer.transport
@@ -501,6 +532,8 @@ async def open_terminal(target: dict[str, Any], command: str | None = None, *, c
                 )
             terminal = Terminal(process.stdout, process.stdin, conn=conn, process=process, borrowed_ssh=borrowed,
                                 byte_encoding=target.get("encoding", "utf-8") if capture_bytes else None)
+            if not borrowed:
+                conn.set_keepalive(_TERMINAL_PROBE_INTERVAL, _TERMINAL_MISSED_PROBES)
         elif target["protocol"] == "telnet":
             async with asyncio.timeout(float(target.get("connect_timeout", 15))):
                 reader, writer = await telnetlib3.open_connection(
@@ -516,6 +549,7 @@ async def open_terminal(target: dict[str, Any], command: str | None = None, *, c
                 )
             terminal = Terminal(reader, writer,
                                 byte_encoding=target.get("encoding", "utf-8") if capture_bytes else None)
+            _guard_terminal_socket(terminal._close_socket)
         else:
             raise RemoteError("invalid_config", "Protocol must be ssh or telnet")
         from .redact import target_secrets

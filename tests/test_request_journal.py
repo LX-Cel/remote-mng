@@ -103,6 +103,46 @@ async def test_missing_daemon_record_is_unknown_and_journal_never_retains_inputs
         reserve(client.runtime, "exec.start", {**params, "command": "changed"}, owner)
 
 
+async def test_lost_shared_open_is_recoverable_without_reopening(tmp_path, monkeypatch):
+    from remote_mng.agent_actions import status
+
+    client = Client(tmp_path)
+    owner = client.caller = cli_source("terminal-a")
+    params = {"target": "lab", "new": True, "request_id": "open-lab"}
+    calls = []
+    receipt = {}
+
+    async def send(method, arguments):
+        calls.append(method)
+        if method == "session.shared.ensure":
+            if not arguments.get("new"):
+                return {"id": "old"}
+            raise RemoteError("connection_lost", "The reply was lost")
+        if method == "operation.request.get" and receipt:
+            return receipt
+        raise RemoteError("not_found", "No matching receipt")
+
+    monkeypatch.setattr(client, "_call", send)
+    await client.call("session.shared.ensure", {"target": "lab"})
+    assert not (await client.call("operation.requests"))["items"]
+    with pytest.raises(RemoteError, match="reply was lost"):
+        await client.call("session.shared.ensure", params)
+    item, = (await client.call("operation.requests", {"kind": "session"}))["items"]
+    assert item["request_id"] == "open-lab"
+    calls.clear()
+    assert (await status(client, "lab", "open-lab"))["state"] == "unknown"
+    receipt.update(item, state="open", id="new-terminal", shared=True, control_token="fixture-private")
+    found = await status(client, "lab", "open-lab")
+    assert found["id"] == "new-terminal" and "control_token" not in found
+    with pytest.raises(RemoteError, match="No matching receipt"):
+        await status(client, "another", "open-lab")
+    client.caller = cli_source("terminal-b")
+    with pytest.raises(RemoteError, match="No matching receipt"):
+        await status(client, "lab", "open-lab")
+    assert set(calls) == {"session.shared.get", "operation.request.get"}
+    assert item["created_by"] == owner
+
+
 async def test_job_start_duplicate_only_reads_original_submission(tmp_path, monkeypatch):
     from remote_mng.core import Manager
 

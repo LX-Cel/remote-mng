@@ -573,6 +573,8 @@ class Manager:
             self.lifecycle.current(target)
             developer = self._validate_controller(controller)
             self.testing.guard_target(target, "session.open.developer" if developer else "session.open")
+            if shared and not developer:
+                self.shared_terminal.guard_new(target, identity)
             lease = self._control_lease(30 if lease_seconds is None else lease_seconds) if developer else None
             if not developer and lease_seconds is not None:
                 raise RemoteError("invalid_lease", "Only developer sessions use a control lease")
@@ -690,7 +692,9 @@ class Manager:
                 cause = detail.get("details", {})
                 self.store.update(session.id, reason=session.redactor.clean(str(exc)), disconnect={
                     "code": detail["code"], "message": detail["message"], "at": time.time(),
+                    "input_delivery": "unknown",
                     "error_type": cause.get("error_type", type(exc).__name__), "errno": cause.get("errno", getattr(exc, "errno", None))})
+                session.changed.set()
         finally:
             close_error = None
             try:
@@ -720,6 +724,7 @@ class Manager:
 
     def release_session_runtime(self, session):
         if not session.runtime_released:
+            self.collaboration.typing.release(session.id)
             session.token = session.controller = session.control_expires_at = None
             session.developer_hold = False
             session.deferred_claim = None
@@ -843,9 +848,9 @@ class Manager:
 
     def live_session(self, id):
         session = self.sessions.get(id)
-        if not session or self.store.get(id)["state"] != "open":
+        if not session or (record := self.store.get(id))["state"] != "open" or record.get("disconnect"):
             raise RemoteError("session_disconnected", "The original terminal is no longer connected; open a new session")
-        self.lifecycle.current(self.store.get(id)["target"])
+        self.lifecycle.current(record["target"])
         if session.expire_control():
             self._record_control(session, "expired")
         return session
@@ -887,7 +892,7 @@ class Manager:
             raise RemoteError("invalid_input", "newline and sensitive must be booleans")
 
     async def _session_send(self, session, data, newline, sensitive, shell_owned=False, *, mode="write", request_id=None,
-                            command_line=False):
+                            command_line=False, reserve=None):
         """Send under the session lock; invalidate observations before input."""
         self.testing.guard_session(session.id, "write", developer=session.controller.startswith("developer:")
                                    if isinstance(session.controller, str) else False)
@@ -900,10 +905,16 @@ class Manager:
         record = self.store.get(session.id)
         before = self.store.size(session.id)
         session.last_activity_at = time.time()
-        self.store.update(session.id, state_label="unknown",
-                          input_generation=record.get("input_generation", 0) + 1,
-                          last_input_cursor=before, last_input_source=session.controller,
-                          last_activity_at=session.last_activity_at)
+        record.update(state_label="unknown", input_generation=record.get("input_generation", 0) + 1,
+                      last_input_cursor=before, last_input_source=session.controller,
+                      last_activity_at=session.last_activity_at)
+        # Commit the delivery intent and generation together before transport
+        # I/O. Never keep a database transaction open across an await.
+        if reserve:
+            db = reserve(record)
+        else:
+            self.store.put(record)
+            db = self.store.db
         # The existing draft/sensitive input audit contract remains intact.
         # Raw keystrokes can contain invisible input and must never enter it.
         if mode != "direct":
@@ -935,7 +946,7 @@ class Manager:
                 self.collaboration.event(session, "input", **fields, next_offset=self.store.size(session.id), outcome="unknown")
                 raise
         session.input_state.sent(wire_data, framed=shell_owned)
-        self.collaboration.event(session, "input", **fields, next_offset=self.store.size(session.id), outcome="input_sent")
+        self.collaboration.event(session, "input", db=db, **fields, next_offset=self.store.size(session.id), outcome="input_sent")
         return before
 
     async def session_shell_enable(self, id, control_token, confirm_posix=False, timeout=10, *, automatic=False):
@@ -1395,7 +1406,9 @@ class Manager:
         if not (session.controller or "").startswith("developer:"):
             raise RemoteError("invalid_controller", "Only a developer lease needs a heartbeat")
         session.control_expires_at = time.time() + lease
-        self._record_control(session)
+        record = self.store.get(id)
+        record["control_expires_at"] = session.control_expires_at
+        self.collaboration.typing.heartbeat(record)
         return {"id": id, "controller": session.controller, "control_state": "owned",
                 "control_expires_at": session.control_expires_at}
 
@@ -1467,12 +1480,15 @@ class Manager:
         async with session.lock:
             self.live_session(id)
             session.authorize(control_token)
-            result = session.terminal.resize(cols, rows)
-            if inspect.isawaitable(result):
-                await result
-            self.store.update(id, cols=cols, rows=rows)
-            self.collaboration.event(session, "resize", cols=cols, rows=rows, outcome="resized")
+            await self._resize_locked(session, cols, rows)
         return {"id": id, "cols": cols, "rows": rows}
+
+    async def _resize_locked(self, session, cols, rows):
+        result = session.terminal.resize(cols, rows)
+        if inspect.isawaitable(result):
+            await result
+        self.store.update(session.id, cols=cols, rows=rows)
+        self.collaboration.event(session, "resize", cols=cols, rows=rows, outcome="resized")
 
     async def session_leave(self, id, control_token):
         session = self.live_session(id)
@@ -1892,5 +1908,6 @@ class Manager:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
         self.console.close()
+        await self.collaboration.typing.close()
         self.store.close()
         self.closed = True

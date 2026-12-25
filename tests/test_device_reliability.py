@@ -174,10 +174,10 @@ async def test_queue_is_bounded_and_records_sanitized_collector_failures(monitor
         svc.connected(name, mgr.target_check_binding(name))
     original = svc._save
 
-    def save(target, *args):
+    def save(target, *args, **kwargs):
         if target == "two":
             raise ValueError("do not publish private fixture")
-        return original(target, *args)
+        return original(target, *args, **kwargs)
 
     monkeypatch.setattr(svc, "_save", save)
     svc.next_due.clear()
@@ -198,6 +198,9 @@ async def test_queue_is_bounded_and_records_sanitized_collector_failures(monitor
         if len(calls) >= 4 and not svc.tasks:
             break
     assert len(calls) == 4 and svc.status("healthy")["summary"]["system_logins"] == 2
+    for name in ("lab", "three", "healthy"):
+        assert svc.status(name)["schedule"]["last_error"] is None
+        assert svc.status(name)["summary"]["system_logins"] == 2
     error = svc.status("two")["schedule"]["last_error"]
     assert error["code"] == "monitor_failed" and "private" not in json.dumps(error)
 

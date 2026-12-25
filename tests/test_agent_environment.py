@@ -11,6 +11,14 @@ from remote_mng.agent_profiles import Profiles, confirmed_options, inspect_comma
 from remote_mng.errors import RemoteError
 
 
+def test_program_inspection_survives_missing_local_account(monkeypatch):
+    def unavailable():
+        raise ModuleNotFoundError("pwd")
+
+    monkeypatch.setattr("getpass.getuser", unavailable)
+    assert inspect_command("fixture-agent-cli")["username"] == ""
+
+
 def test_runtime_settings_survive_without_crossing_credential_boundaries():
     ordinary = {"JAVA_HOME": "/opt/jdk", "ACME_HOME": "/opt/公司 开发", "CUSTOM_OPTION": "a=b\nc"}
     hidden = {

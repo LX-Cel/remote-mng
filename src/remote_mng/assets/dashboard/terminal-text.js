@@ -426,7 +426,14 @@
       else if (code === 0x8d) row = Math.max(first, row - 1);
       else if (code >= 0x20 && !(code >= 0x7f && code <= 0x9f)) put(character);
     }
+    let dirty = false;
     function render() {
+      dirty = true;
+      if (!options.deferHidden || !element.hidden) flush();
+    }
+    function flush() {
+      if (!dirty) return;
+      dirty = false;
       element.textContent = lines.slice(first).map(item => item.cells.slice(item.first).join("")).join("\n");
     }
     function write(raw, final = false, framedSession = false) {
@@ -438,6 +445,7 @@
     }
     function reset(initialText = "") {
       lines = [line()]; first = row = column = units = 0; saved = null;
+      if (options.deferHidden && element.hidden) element.textContent = "";
       parserReset(); shellDisplay?.reset(); write(initialText);
     }
     function breakStream(message) {
@@ -460,7 +468,7 @@
     if (options.continuation) ({state, parameters, stringKind, pendingHigh} = options.continuation);
     function continuation() { return {state, parameters, stringKind, pendingHigh, shellDisplay: shellDisplay?.continuation()}; }
     function lineHasText() { return length(lines[row]) > 0; }
-    return Object.freeze({write, reset, breakStream, continuation, lineHasText});
+    return Object.freeze({write, reset, breakStream, continuation, lineHasText, flush});
   }
   function createGeometryGuard() {
     // A read-only viewport can reflow line-oriented output. Keep parser state

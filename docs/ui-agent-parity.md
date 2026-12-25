@@ -4,7 +4,7 @@
 
 此表也是 [接口对等测试](../tests/test_ui_agent_parity.py) 的输入。新增端点时，在同一改动中补上接口、对应行和真实行为测试。门禁核对实际注册的路由、动态动作、前端调用的静态路径、命令、关键选项和工具。业务结果仍由各模块的回环与恢复测试验证。
 
-浏览器登录令牌、当前标签页焦点、开发者租约续期及复制本地编写说明仅服务于浏览器。Agent 通过自己的会话和请求号写入、恢复、观察，不能冒充用户接管或同意归还。密码和口令由用户在本机无回显输入，或由可信本地提供者直送 CLI。MCP 只使用引用和系统保护。原始敏感测试证据的导出仍限本机显式授权。
+浏览器登录令牌、当前标签页焦点、设备目录折叠显示、开发者租约续期及复制本地编写说明仅服务于浏览器。分组折叠只改变本机视图，CLI 和 MCP 仍列出所有匹配设备。Agent 通过自己的会话和请求号写入、恢复、观察，不能冒充用户接管或同意归还。密码和口令由用户在本机无回显输入，或由可信本地提供者直送 CLI。MCP 只使用引用和系统保护。原始敏感测试证据的导出仍限本机显式授权。
 
 ### 设备与配置
 
@@ -14,6 +14,7 @@
 | `POST launch` | — | — |
 | `GET admin` | `settings get`<br>`target list`<br>`credential list`<br>`vault status`<br>`profile list`<br>`template list`<br>`config backups`<br>`target group list` | `settings_get`<br>`target_list`<br>`credential_list`<br>`profile_list`<br>`template_list`<br>`config_backups`<br>`device_group_list` |
 | `POST admin/device_group.list` | `target group list` | `device_group_list` |
+| `POST device-groups/view` | — | — |
 | `POST admin/device_group.create` | `target group create --revision --target` | `device_group_create` |
 | `POST admin/device_group.rename` | `target group rename --revision` | `device_group_rename` |
 | `POST admin/device_group.move` | `target group move --revision --target --to --ungrouped` | `device_group_move` |
@@ -101,6 +102,8 @@
 
 ### 共享终端与专用前台
 
+本机浏览器的 `POST sessions/{id}/live` 仅签发供当前页面使用的一次性升级凭据。双向通道与 HTTP 共用观察游标、输入控制权与回执规则。Agent 从原生接口完成相同业务，无需申请浏览器凭据。
+
 Agent 开终端后用 `operation request-get` 查原请求。浏览器的开窗请求号属于原标签页，已知回执定位符时可用 `operation get` 只读查原记录。浏览器按键批次用 `session input-get` 查送达结果，Agent 自己的命令输入用 `session step-get` 查结果。查询不会重复输入，也不会赋予控制权。
 
 | 控制台 | CLI | MCP |
@@ -109,6 +112,8 @@ Agent 开终端后用 `operation request-get` 查原请求。浏览器的开窗�
 | `POST sessions/view` | — | — |
 | `GET sessions/{id}` | `session get` | `session_get` |
 | `GET sessions/{id}/observe` | `session observe --offset --after-event --wait` | `session_observe` |
+| `POST sessions/{id}/live` | — | — |
+| `GET sessions/{id}/live` | `session observe --offset --after-event --wait`<br>`session write --request-id`<br>`session attach` | `session_observe`<br>`session_write` |
 | `POST sessions/{id}/input` | `session write --request-id`<br>`session attach` | `session_write` |
 | `GET sessions/{id}/inputs/{request_id}` | `session input-get` | `session_input_get` |
 | `GET sessions/open/requests/{request_id}` | `operation request-get` | `operation_request_get` |
@@ -116,7 +121,7 @@ Agent 开终端后用 `operation request-get` 查原请求。浏览器的开窗�
 | `GET sessions/{id}/commands/{request_id}` | `session exec-get` | `session_exec_get` |
 | `GET sessions/{id}/steps/{request_id}` | `session step-get` | `session_step_get` |
 | `GET sessions/{id}/preparations/{request_id}` | `session prepare-get` | `session_prepare_get` |
-| `POST sessions/open` | `session open --request-id --profile --command`<br>`session shared` | `session_open`<br>`session_shared` |
+| `POST sessions/open` | `session open --request-id --profile --command`<br>`session shared --new --request-id`<br>`session shared --session` | `session_open`<br>`session_shared` |
 | `POST sessions/{id}/claim` | `session claim` | `session_claim` |
 | `POST sessions/{id}/heartbeat` | — | — |
 | `POST sessions/{id}/release` | `session release` | `session_release` |

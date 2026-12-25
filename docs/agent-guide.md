@@ -109,6 +109,10 @@ CLI 返回 JSON 时同时检查退出码和内容。`0` 可能仅表示异步提
 
 ## 4. 在共享终端执行与交接
 
+日常执行继续用 `run`。用户明确需要并行的独立 Shell 时，用 `rmg --json session shared DEVICE --new --request-id open-002`，保存返回的 `id`。后续用 `rmg --json run DEVICE pwd --session SID --request-id pwd-002` 指定这个终端。MCP 对应 `session_shared(target, new=true, request_id=...)`，精简模式下执行用 `run(session_id=...)`。连接回执丢失时用同一对话查询 `rmg --json status DEVICE open-002`。精简 MCP 用 `status(target, request_id)`，完整 MCP 用 `operation_request_get(request_id)`。仍不确定时保留原编号，不再开一个。人工接管期间仍需等待原会话归还。
+
+遇到 `disconnect.code=terminal_unresponsive`，原 SSH 链路已失去应答。沿原会话编号核对记录。写入回执只说明传输层接受过输入，不能证明远端已收到或执行。不要自动重放命令、按键或启动参数。
+
 定位某一次执行时，先用 `rmg --json terminal blocks SID` 取命令编号，再用 `terminal output SID --block BLOCK` 检查范围，或用 `terminal compare SID BLOCK` 对比同会话上次成功结果。`terminal context SID ID1 ID2` 仅取所选片段。`terminal timeline SID` 查交接和关联验证，`terminal guide --run-id RUN` 读取冻结步骤。`terminal mark SID OFFSET` 在本机记录输出位置。以上操作不会重发设备输入。请求恢复、分页、敏感数据和 MCP 对照见[共享终端操作指南](terminal-workspace.md)。
 
 用户只想查看终端、解释报错时，先用 `rmg --json look`，不要发远程探测命令。默认选择唯一在线终端，有多个时尝试选择浏览器中唯一可见的在线终端。指定设备用 `look DEVICE`，指定会话或历史记录用 `look --session SESSION_ID`。`selection_required` 只给出候选，先请用户选择。`no_active_session` 或管理器未运行时停止，不新建连接。
@@ -117,7 +121,7 @@ CLI 返回 JSON 时同时检查退出码和内容。`0` 可能仅表示异步提
 
 用户明确要求打开界面时，用 `rmg --json ui --session SESSION_ID` 打开原终端，或用 `rmg --json ui --device DEVICE` 定位设备。`browser_status=requested` 只证明已请求打开。`unavailable` 时让用户在私人终端执行回执中的命令。不要在对话中获取或发送访问地址。MCP 对应工具为 `terminal_look` 和 `terminal_show`。
 
-Claude Code 的普通命令使用 `run`。关联任务时使用 `session run`。同一管理器和设备只找到一个符合条件的共享终端时会沿用它。没有共享终端时可以创建一个；有多个候选时请先核对并明确选定。工具会尝试验证新连接中已识别的 POSIX 提示。收到 Shell 确认提示时，先核对终端确实回到 POSIX Shell，再加 `--confirm-posix`。应用交互前台继续按已配置的会话规则操作。
+关联任务时使用 `session run`。同一管理器和设备只找到一个符合条件的共享终端时会沿用它。没有共享终端时可以创建一个。有多个候选时沿用当前对话唯一已绑定的终端，仍有歧义时通过 `--session` 指定。工具会尝试验证新连接中已识别的 POSIX 提示。收到 Shell 确认提示时，先核对终端确实回到 POSIX Shell，再加 `--confirm-posix`。应用交互前台继续按已配置的会话规则操作。
 
 ```sh
 rmg --json run DEVICE pwd

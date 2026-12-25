@@ -17,6 +17,23 @@ from .package_resources import RUNTIME_RESOURCES
 CONTRACTS = {"daemon_protocol": 2, "database_schema": 1, "helper_protocol": 1, "skill_protocol": 1}
 
 
+def ensure_windows_username() -> bool:
+    """Recover a stripped process environment using the current Windows account."""
+    # AsyncSSH always asks getpass for the local account, even for user@host.
+    # On Windows there is no pwd database to fall back to. Preserve any
+    # existing login and never infer an account from a profile path or target.
+    if os.name != "nt" or any(os.environ.get(k) for k in ("LOGNAME", "USER", "LNAME", "USERNAME")):
+        return True
+    try:
+        user = os.getlogin()
+    except OSError:
+        return False
+    if not user:
+        return False
+    os.environ["USERNAME"] = user
+    return True
+
+
 def management_home(home: str | Path | None = None) -> Path:
     """Select the local state directory without resolving it or creating files."""
     return Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng")

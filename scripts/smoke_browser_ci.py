@@ -22,7 +22,8 @@ SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_brow
           "smoke_device_groups.cjs", "smoke_ssh_recovery.cjs", "smoke_shared_terminal.cjs", "smoke_ssh_onboarding.cjs",
           "smoke_workflow_verification.cjs", "smoke_workbench.cjs", "smoke_demo.cjs",
           "smoke_workflow_capture.cjs", "smoke_workflow_templates.cjs", "smoke_workflow_environments.cjs",
-          "smoke_task_home.cjs", "smoke_terminal_collaboration.cjs", "smoke_terminal_workspace.cjs", "smoke_motion.cjs")
+          "smoke_task_home.cjs", "smoke_terminal_collaboration.cjs", "smoke_terminal_workspace.cjs",
+          "smoke_terminal_reliability.cjs", "smoke_motion.cjs")
 
 
 def seed_session_history(home):
@@ -298,6 +299,9 @@ async def run_suite(name, root):
         if name == "smoke_terminal_intents.cjs":
             from smoke_terminal_intents import terminal_intents
             verify_commands = await fixtures.enter_async_context(terminal_intents(client, root, env, binary))
+        if name == "smoke_terminal_reliability.cjs":
+            from smoke_terminal_reliability import stalled_ssh
+            verify_shells = await fixtures.enter_async_context(stalled_ssh(client, root))
         if name == "smoke_file_intents.cjs":
             from smoke_file_intents import start_file_fixture
             file_server = await start_file_fixture(client, root)
@@ -338,6 +342,8 @@ async def run_suite(name, root):
             assert deliveries == [marker], "Reading sessions, activity and logs must never resend the command"
         if name == "smoke_terminal_intents.cjs":
             verify_commands()
+        if name == "smoke_terminal_reliability.cjs":
+            verify_shells()
         if name == "smoke_motion.cjs":
             assert not received, "Opening a shared terminal must never send automatic input"
         if name in ("smoke_shared_terminal.cjs", "smoke_terminal_collaboration.cjs", "smoke_terminal_workspace.cjs"):

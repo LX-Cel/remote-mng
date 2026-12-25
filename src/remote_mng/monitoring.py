@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import math
@@ -180,10 +180,11 @@ class DeviceMonitoring:
         record = json.loads(row[0]) if row else {"settings": validate_settings({}), "revision": 0, "snapshot": {}, "cursors": {}}
         return binding, record
 
-    def _save(self, target, binding, record):
-        self.db.execute("INSERT OR REPLACE INTO device_monitor VALUES (?,?,?)", (binding["target_generation"], target, _json(record)))
+    def _save(self, target, binding, record, *, db=None):
+        db = self.db if db is None else db
+        db.execute("INSERT OR REPLACE INTO device_monitor VALUES (?,?,?)", (binding["target_generation"], target, _json(record)))
         if not self.event_batch:
-            self.db.commit()
+            db.commit()
 
     def connected(self, target, binding, channel="terminal"):
         """Called only with a successful user operation's captured route binding."""
@@ -214,9 +215,10 @@ class DeviceMonitoring:
             self._prune_events(generation)
             self.db.commit()
 
-    def _prune_events(self, generation):
-        self.db.execute("DELETE FROM device_events WHERE generation=? AND id NOT IN (SELECT id FROM device_events WHERE generation=? ORDER BY id DESC LIMIT ?)", (generation, generation, MAX_EVENTS))
-        self.db.execute("DELETE FROM device_events WHERE observed<? OR id NOT IN (SELECT id FROM device_events ORDER BY id DESC LIMIT 10000)", (time.time() - 7 * 86400,))
+    def _prune_events(self, generation, *, db=None):
+        db = self.db if db is None else db
+        db.execute("DELETE FROM device_events WHERE generation=? AND id NOT IN (SELECT id FROM device_events WHERE generation=? ORDER BY id DESC LIMIT ?)", (generation, generation, MAX_EVENTS))
+        db.execute("DELETE FROM device_events WHERE observed<? OR id NOT IN (SELECT id FROM device_events ORDER BY id DESC LIMIT 10000)", (time.time() - 7 * 86400,))
 
     @contextmanager
     def _events_batch(self, generation):
@@ -226,7 +228,6 @@ class DeviceMonitoring:
         try:
             with self.db:
                 yield
-                self._prune_events(generation)
         except BaseException:
             for key in list(self.fragments):
                 if key[0] == generation:
@@ -235,6 +236,21 @@ class DeviceMonitoring:
             raise
         finally:
             self.event_batch -= 1
+
+    def _commit_sample(self, target, binding, record, login_time, routine):
+        snapshot = record["snapshot"]
+        # Any new event has already started a transaction in _events_batch.
+        # Keep events and their offsets together on that connection. A silent
+        # scheduled heartbeat may join an existing typing sync instead of
+        # blocking the manager on a disk barrier every sampling interval.
+        db = self.db
+        if routine and not db.in_transaction:
+            db = self.manager.collaboration.typing.heartbeat_connection()
+        with db if db is not self.db else nullcontext():
+            if snapshot["state"] == "online":
+                self.evidence.record(binding, snapshot["channel"], login_time or snapshot["observed_at"], db=db)
+            self._save(target, binding, record, db=db)
+            self._prune_events(binding["target_generation"], db=db)
 
     def local_session_counts(self):
         sessions = list(self.manager.sessions)
@@ -637,6 +653,11 @@ class DeviceMonitoring:
                         return self.status(target)
                     snapshot["connection_revision"] = route[2] if route else None
                 snapshot["observed_at"] = time.time()
+                previous_route = record.get("route_observations", {}).get(channel, {})
+                routine = (scheduled and snapshot["state"] == "online" and not snapshot.get("retry_metrics_at")
+                           and not record["settings"]["enabled"] and not record.get("deferred")
+                           and routes.get(channel, (None,))[0] == binding["target_config_fingerprint"]
+                           and previous_route.get("state") in (None, "online"))
                 record.pop("deferred", None)
                 with self._events_batch(generation):
                     if snapshot["state"] == "online":
@@ -647,7 +668,6 @@ class DeviceMonitoring:
                             record["last_good"] = snapshot
                         if record["snapshot"].get("state") not in ("online", None):
                             self._event(generation, "connection", "设备入口恢复连接", channel=channel)
-                        self.evidence.record(binding, channel, login_observed_at or snapshot["observed_at"])
                         record["failures"] = 0
                     else:
                         if record["snapshot"].get("state") != snapshot["state"] or record["snapshot"].get("error") != snapshot.get("error"):
@@ -657,7 +677,7 @@ class DeviceMonitoring:
                         key: snapshot[key] for key in ("binding", "channel", "started_at", "observed_at", "state", "connection_revision", "error", "metrics_unavailable")
                         if key in snapshot}
                     record["snapshot"] = snapshot
-                    self._save(target, binding, record)
+                    self._commit_sample(target, binding, record, login_observed_at, routine)
             routes = self.evidence.routes(generation)
             allowed = [name for name, route in summary(binding, record, routes, 0)["channels"].items()
                        if name in routes and route["state"] not in ("auth_required", "trust_required")]

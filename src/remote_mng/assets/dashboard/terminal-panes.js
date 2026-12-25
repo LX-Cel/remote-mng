@@ -14,11 +14,24 @@ window.rmgTerminalPanes = function (ctx) {
   observation.addEventListener("cancel", event => { event.preventDefault(); maximize(""); });
   let preferredRatio = 50;
   const valid = value => typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(value);
-  const names = new Map(), pinned = new Set(), hidden = new Set();
-  const order = [], recent = loadPreference("tabs", []);
+  const names = new Map(), pinned = new Set(), hidden = new Set(), numbers = new Map();
+  const repeatedTargets = new Set(), nextNumber = new Map(), watched = new Set();
+  // Keep display numbers stable on reload, independently of permission and
+  // selection. Only use a saved number for a session the manager returns.
+  const numberKey = "rmg.terminal.numbers", remembered = new Map();
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(numberKey));
+    if (Array.isArray(stored)) for (const row of stored.slice(-100)) {
+      if (Array.isArray(row) && valid(row[0]) && Number.isSafeInteger(row[1]) && row[1] > 0 && row[1] <= 1000000) {
+        remembered.set(row[0], row[1]);
+      }
+    }
+  } catch { /* Per-page numbering also works without browser storage. */ }
+  let numberedSession, saveNumbers = false;
+  const order = [...remembered.keys()], recent = loadPreference("tabs", []);
   if (Array.isArray(recent)) for (const row of recent.slice(0, 100)) {
-    if (!valid(row?.id) || order.includes(row.id)) continue;
-    order.push(row.id);
+    if (!valid(row?.id)) continue;
+    if (!order.includes(row.id)) order.push(row.id);
     if (row.pin) pinned.add(row.id);
     if (typeof row.name === "string" && !privateText(row.name)) names.set(row.id, row.name.slice(0, 32));
     if (row.hide) hidden.add(row.id);
@@ -42,8 +55,61 @@ window.rmgTerminalPanes = function (ctx) {
     save("tabs", ids.slice(0,100).map(id => ({id, name:names.get(id), pin:pinned.has(id), hide:hidden.has(id)})));
   }
   function sessions(page, fresh) {
-    if (page && fresh) items = (page.active || []).filter(item => valid(item.id));
+    if (page && fresh) {
+      items = (page.active || []).filter(item => valid(item.id));
+      // A connection that failed behind another tab stays visible until
+      // reviewed. Never surface another page's historical sessions here.
+      for (const item of page.history || []) {
+        if (watched.has(item.id) && item.state === "disconnected" && item.disconnect &&
+            !["user_closed", "update_shutdown"].includes(item.disconnect.code)) items.push(item);
+      }
+      if (!page.offset) {
+        const available = new Set(items.map(item => item.id));
+        for (const id of watched) if (!available.has(id)) watched.delete(id);
+      }
+      numberSessions(current().record);
+    }
     render();
+  }
+  function numberSessions(record) {
+    // A new shell can be selected before it appears in the next list page.
+    // Keep siblings' numbers stable through opens, closure and tab switches.
+    numberedSession = record?.id;
+    const live = new Set(items.map(item => item.id));
+    const rows = items.slice();
+    if (record && !live.has(record.id)) {
+      rows.push(record);
+      live.add(record.id);
+    }
+    for (const id of numbers.keys()) if (!live.has(id)) numbers.delete(id);
+    const assigned = new Map();
+    repeatedTargets.clear();
+    for (const item of rows) {
+      if (assigned.has(item.target)) repeatedTargets.add(item.target);
+      else assigned.set(item.target, new Set());
+      const number = numbers.get(item.id);
+      if (number) assigned.get(item.target).add(number);
+    }
+    // A partial refresh can return a previously hidden sibling ahead of a
+    // visible tab. Its saved number must never displace a live assignment.
+    for (const item of rows) {
+      if (numbers.has(item.id)) continue;
+      const number = remembered.get(item.id);
+      if (!number || assigned.get(item.target).has(number)) continue;
+      assigned.get(item.target).add(number);
+      numbers.set(item.id, number);
+      nextNumber.set(item.target, Math.max(number + 1, nextNumber.get(item.target) || 1));
+    }
+    for (const target of nextNumber.keys()) if (!assigned.has(target)) nextNumber.delete(target);
+    for (const item of rows.sort((a, b) => a.created_at - b.created_at)) {
+      if (numbers.has(item.id)) continue;
+      const number = nextNumber.get(item.target) || 1;
+      nextNumber.set(item.target, number + 1);
+      numbers.set(item.id, number);
+      remembered.set(item.id, number);
+      while (remembered.size > 100) remembered.delete(remembered.keys().next().value);
+      saveNumbers = true;
+    }
   }
   function visibleTabs() {
     const {id, record} = current();
@@ -51,12 +117,23 @@ window.rmgTerminalPanes = function (ctx) {
     if (id) live.unshift(record || items.find(item => item.id === id) || {id, target:"读取中…"});
     for (const item of live) if (!order.includes(item.id)) order.push(item.id);
     const rank = new Map(order.map((key,i) => [key,i]));
+    if (saveNumbers) {
+      // Save the visual order with the numbers. The manager lists the
+      // newest sessions first, which would reverse untouched tabs on reload.
+      const rows = [...remembered].sort(([a],[b]) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity));
+      try { sessionStorage.setItem(numberKey, JSON.stringify(rows)); } catch {}
+      saveNumbers = false;
+    }
     return live.sort((a,b) => Number(pinned.has(b.id))-Number(pinned.has(a.id)) || rank.get(a.id)-rank.get(b.id));
   }
-  function tabName(item) {
+  function tabNumber(item) {
+    return repeatedTargets.has(item.target) && numbers.has(item.id) ? " · " + numbers.get(item.id) : "";
+  }
+  function tabName(item, active = current().id) {
     const name = names.get(item.id);
-    return (name ? name + " · " : "") + (item.target || "终端") +
-      (items.some(row => row.id !== item.id && row.target === item.target) ? " · " + item.id.slice(-6) : "");
+    const attention = item.id === active ? "" : direct.needsReceipt?.(item.id) ? "待核实 · " :
+      item.state === "disconnected" ? "已断开 · " : "";
+    return attention + (name ? name + " · " : "") + (item.target || "终端") + tabNumber(item);
   }
   function tabChange(item, position) {
     const before = position === "left" ? -1 : 1;
@@ -90,7 +167,7 @@ window.rmgTerminalPanes = function (ctx) {
       persist(); drawTabs(true);
     });
     action("重命名标签","edit", () => rename(item, opener));
-    if (current().id !== item.id) action("在旁边观察","split", () => watch(item.id));
+    if (current().id !== item.id && item.state === "open") action("在旁边观察","split", () => watch(item.id));
     action("在新窗口打开","window", () => separate(item.id));
     if (!pinned.has(item.id) && (current().id !== item.id || visibleTabs().length > 1)) {
       action("隐藏标签，保留连接","close", () => hide(item.id));
@@ -106,6 +183,8 @@ window.rmgTerminalPanes = function (ctx) {
       if (current().id !== next) return;
     }
     if (id === peerId) watch(null);
+    watched.delete(id);
+    ctx.hidden?.(id);
     hidden.add(id); persist(); drawTabs(true);
     tabs.querySelector('[aria-selected="true"]')?.focus({preventScroll:true});
   }
@@ -115,6 +194,7 @@ window.rmgTerminalPanes = function (ctx) {
     const index = order.indexOf(to);
     order.splice(order.indexOf(from),1);
     order.splice(index,0,from);
+    saveNumbers = true;
     persist(); drawTabs(true);
   }
   async function choose(id,focusTerminal = true) {
@@ -127,14 +207,21 @@ window.rmgTerminalPanes = function (ctx) {
     }
   }
   function drawTabs(force = false) {
-    const rows = visibleTabs(), active = current().id;
-    const signature = JSON.stringify([active, rows.map(row => [row.id,tabName(row),row.state,pinned.has(row.id)])]);
+    const {id:active, record} = current();
+    if (numberedSession !== record?.id) numberSessions(record);
+    const rows = visibleTabs();
+    const signature = JSON.stringify([active, rows.map(row => [row.id,tabName(row,active),row.state,pinned.has(row.id)])]);
     if (!force && signature === tabSignature) return;
     tabSignature = signature;
     const hadFocus = tabs.contains(document.activeElement);
     const elements = rows.map(item => {
-      const name = tabName(item), selected = item.id === active;
+      const name = tabName(item,active), selected = item.id === active;
       const tab = button(name, () => choose(item.id), pinned.has(item.id) ? "pin" : "terminal", true, "quiet term-tab");
+      const number = tabNumber(item);
+      if (number) {
+        tab.lastElementChild.textContent = name.slice(0, -number.length);
+        tab.append(el("span", number, "term-tab-number"));
+      }
       tab.classList.toggle("is-archived", Boolean(item.state && item.state !== "open"));
       tab.setAttribute("role","tab");
       tab.setAttribute("aria-selected",String(selected));
@@ -178,9 +265,14 @@ window.rmgTerminalPanes = function (ctx) {
     tabs.replaceChildren(...elements);
     const chosen = tabs.querySelector('[aria-selected="true"]');
     if (chosen && hadFocus) chosen.focus({preventScroll:true});
-    if (chosen && (chosen.offsetLeft < tabs.scrollLeft || chosen.offsetLeft + chosen.offsetWidth > tabs.scrollLeft + tabs.clientWidth)) {
-      tabs.scrollLeft = Math.max(0, chosen.offsetLeft - 20);
-    }
+    revealTab(chosen);
+  }
+  function revealTab(chosen) {
+    if (!chosen || !tabs.clientWidth) return;
+    // Only scroll the strip. The terminal's output and page must stay put.
+    const left = chosen.offsetLeft, right = left + chosen.offsetWidth;
+    if (left < tabs.scrollLeft) tabs.scrollLeft = left - 1;
+    else if (right > tabs.scrollLeft + tabs.clientWidth) tabs.scrollLeft = right - tabs.clientWidth + 1;
   }
   function separate(id = current().id) {
     if (!id || !ctx.dashboard.openTerminalWindow(id)) flash("未能打开新窗口，请检查浏览器的弹窗权限。",true);
@@ -215,6 +307,8 @@ window.rmgTerminalPanes = function (ctx) {
   });
   function render() {
     const state = current(), id = state.id, live = state.view === "sessions";
+    if (id && state.owns) watched.add(id);
+    else if (id && state.record?.id === id && !state.record.unverified) watched.delete(id);
     const active = Boolean(live && id && (!mobile.matches || layout.dataset.sessionScreen === "detail"));
     if (id !== previous) {
       if (id && state.record) hidden.delete(id);
@@ -380,7 +474,7 @@ window.rmgTerminalPanes = function (ctx) {
   function splitChoice() {
     if (panes.dataset.max) { maximize(""); return; }
     if (peerId) { watch(null); return; }
-    const alternatives = items.filter(item => item.id !== current().id);
+    const alternatives = items.filter(item => item.id !== current().id && item.state === "open");
     if (alternatives.length <= 1) watch(alternatives[0]?.id || current().id);
     else {
       const menu = popup(split,"选择旁边的会话");
@@ -411,6 +505,7 @@ window.rmgTerminalPanes = function (ctx) {
   $("term-swap").addEventListener("click", () => swap());
   const resize = new ResizeObserver(() => { if (peerId) setAxis(); });
   resize.observe(panes);
+  new ResizeObserver(() => revealTab(tabs.querySelector('[aria-selected="true"]'))).observe(tabs);
   $("term-peer-header").addEventListener("dblclick", event => {
     if (!event.target.closest("button")) maximize("peer");
   });
@@ -461,6 +556,7 @@ window.rmgTerminalPanes = function (ctx) {
       return [...new Set(ids.filter(Boolean))];
     },
     preferences: value => observer.preferences(value), list:() => visibleTabs(), tabName, isFocused:() => focused,
+    showList:() => { if (focused) focus(false); setList(true); },
     hideList:() => { if (list) setList(false); },
     activeTab:() => tabs.querySelector('[aria-selected="true"]'),
     last:rows => {

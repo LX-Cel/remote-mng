@@ -157,6 +157,9 @@ async function testDirectInputRecoveryOnNarrowScreen(page, [original, other]) {
   const queryReceipt = route => {
     reads++;
     assert.equal(route.request().method(), "GET");
+    if (reads === 1) {
+      return route.fulfill({json: {ok: true, result: {id: original, request_id: rid, written: false, outcome: "unknown"}}});
+    }
     return route.fulfill({json: {ok: true, result: {id: original, request_id: rid, written: true}}});
   };
   await page.route(lookup, queryReceipt);
@@ -167,25 +170,32 @@ async function testDirectInputRecoveryOnNarrowScreen(page, [original, other]) {
     const row = id => page.locator('#session-list [data-session-id="' + id + '"]');
     const back = page.locator("#session-list-back");
     const query = page.getByRole("button", {name: "查询原输入"});
-    const notice = page.getByRole("status", {name: ""}).filter({hasText: "当前会话的输入回执尚未确认。"});
     const resume = page.getByRole("button", {name: "返回当前会话"});
     // Reload must restore the same detail view even on a narrow screen.
     await query.waitFor();
     assert.equal(await row(original).getAttribute("aria-pressed"), "true");
     await back.click();
+    // Restored receipts are uncertain, not in flight. Only the affected
+    // terminal is paused. It must stay discoverable after visiting another.
+    await row(original).getByText("输入待核实").waitFor();
     await row(other).click();
-    await notice.waitFor();
-    await resume.and(page.locator(":focus")).waitFor();
-    assert.equal(await row(other).getAttribute("aria-pressed"), "false");
+    await page.locator("#session-title", {hasText: "receipt-b"}).waitFor();
+    await query.waitFor({state: "hidden"});
+    assert.equal(await row(other).getAttribute("aria-pressed"), "true");
+    assert.equal(reads, 1, "Restored input should have one automatic read");
+    await back.click();
+    await row(original).getByText("输入待核实").waitFor();
+    await row(original).focus();
     await page.keyboard.press("Enter");
     await page.locator("#session-title:focus").waitFor();
     await query.click();
     await query.waitFor({state: "hidden"});
     await back.click();
+    await row(original).getByText("输入待核实").waitFor({state: "hidden"});
     await resume.waitFor({state: "hidden"});
     await row(other).click();
     await page.locator("#session-title", {hasText: "receipt-b"}).waitFor();
-    assert.equal(reads, 1);
+    assert.equal(reads, 2);
     assert.equal(writes, 0);
   } finally {
     page.off("request", countWrites);

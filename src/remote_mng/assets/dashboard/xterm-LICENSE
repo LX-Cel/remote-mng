@@ -4,7 +4,7 @@ Registry: https://registry.npmjs.org/
 
 @xterm/xterm@6.0.0
 npm tarball SHA-512 (base64): TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg==
-6424485cba05ae1e578aeba7f63ed94c7aa8864f6a30f3c6906f4ccf464ac487  xterm.js
+7b5143551317ddfa916b5f64c391eb7623b40b30d3e4de088f2a32bb1c315675  xterm.js
 854a7c0fb70e8b1a083c16797ab827299fb18744f5ad34f227b48337e33293c6  xterm.css
 
 Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
@@ -56,3 +56,4 @@ THE SOFTWARE.
 Local modifications to lib/xterm.js:
 1. Set nonce from the dashboard meta[name="rmg-style-nonce"] on the four generated style elements before inserting them.
 2. CoreService.triggerDataEvent ignores wasUserInput=false. Terminal output, history replay, focus reports and terminal queries may never generate writes to a shared remote connection. Keyboard, composition and paste events retain their upstream handling.
+3. Apply DOM renderer foreground and background colors via CSSStyleDeclaration.setProperty to keep true color under the console's strict style policy.

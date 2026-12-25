@@ -88,6 +88,11 @@ async def read_bounded_body(request, *, limit, chunk_size=8192):
 async def read_console_object(request, allowed, *, limit=262144):
     """Read bounded, unambiguous JSON for console routes with an explicit field set."""
     content = await read_bounded_body(request, limit=limit)
+    return parse_console_object(content, allowed)
+
+
+def parse_console_object(content, allowed):
+    """Apply the same duplicate-field and non-finite-number rules to stream frames."""
 
     def pairs(items):
         result = {}

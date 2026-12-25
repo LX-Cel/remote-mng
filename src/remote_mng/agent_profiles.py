@@ -109,7 +109,7 @@ def inspect_command(command):
         if os.name == "posix":
             import pwd
             username = pwd.getpwuid(os.geteuid()).pw_name
-    except (KeyError, OSError):
+    except (ImportError, KeyError, OSError):
         username = ""
     shell = agent_shell.shell_for(words[0])
     label = Path(words[0])

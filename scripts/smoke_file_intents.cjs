@@ -57,7 +57,7 @@ async function checkMonitorDraft(page) {
   const actions = pane.locator(".device-row-actions");
   assert.equal(await actions.getByRole("button", {name: /测试连接|打开终端|准备终端/}).count(), 0);
   assert.equal(await actions.locator(".device-primary:visible").innerText(), "传文件");
-  await pane.getByRole("button", {name: "诊断与维护", exact: true}).click();
+  await pane.getByRole("button", {name: "更多操作", exact: true}).click();
   const open = page.getByRole("button", {name:"查看监测记录"});
   await open.click();
   const status = page.locator("#monitor-dialog[open]");
@@ -100,7 +100,7 @@ async function checkMonitorDraft(page) {
   await page.keyboard.press("Escape");
   await review.waitFor({state:"hidden"});
   await page.keyboard.press("Escape");
-  await pane.getByRole("button", {name:"诊断与维护", exact:true}).and(page.locator(":focus")).waitFor();
+  await pane.getByRole("button", {name:"更多操作", exact:true}).and(page.locator(":focus")).waitFor();
 }
 
 async function checkEmptyRecords(page) {

@@ -88,17 +88,20 @@ def test_cutover_cannot_resend_paste_after_takeover_race_or_transport_loss():
 (async()=>{
  click();let reject;
  response=async()=>new Promise((resolve,no)=>{reject=no;});
- paste('SECRET'.repeat(500));tick(12);key('x');assert.equal(calls.length,1);
+ paste('SECRET'.repeat(500));await Promise.resolve();key('x');assert.equal(calls.length,1);
  reject(Object.assign(Error('changed'),{details:{business_input:'not_sent'}}));await flush();
  assert(!adapter.pending('a'));assert(!JSON.stringify([...storage]).includes('SECRET'));
  assert.equal(calls.length,1);
- click();paste('confidential');tick(12);key('y');reject(Error('network'));await flush();
- assert(adapter.pending('a'));key('z');tick(12);assert.equal(calls.length,2);
+ click();paste('confidential');await Promise.resolve();key('y');
+ response=async()=>{throw Error('still offline');};
+ reject(Error('network'));await flush();
+ assert(adapter.pending('a'));key('z');tick(12);assert.equal(calls.length,3);
  assert(!JSON.stringify([...storage]).includes('confidential'));
  const request=calls[1].params.request_id;
  response=async()=>({id:'a',request_id:request,written:true});
  await field('session-direct-query').click();tick(12);await flush();
- assert.equal(calls[2].path,'sessions/a/inputs/'+request);assert.equal(calls.length,3);
+ assert.equal(calls[2].path,'sessions/a/inputs/'+request);assert.equal(calls.length,4);
+ assert.deepEqual(calls[2],calls[3]);assert.equal(calls[2].params,undefined);
  assert(!adapter.pending('a'));
 })()
 """)
@@ -109,7 +112,7 @@ def test_reply_after_another_lease_cannot_deliver_buffered_keys():
 (async()=>{
  click();let done;
  response=async(path,p)=>new Promise(resolve=>{done=()=>resolve(receipt(p));});
- key('a');tick(12);key('b');ctx={...ctx,owns:true,lease:115};adapter.render();
+ key('a');await Promise.resolve();key('b');ctx={...ctx,owns:true,lease:115};adapter.render();
  done();await flush();tick(12);
  assert.equal(calls.length,1);assert(!adapter.pending('a'));
 })()
@@ -147,7 +150,7 @@ def test_ime_cancellation_and_focus_loss_during_claim_do_not_leak_text_to_the_ne
  box.handlers.compositionend({data:'',isTrusted:true});
  tick(12);assert.equal(calls.length,0);
  let done;response=async(path,p)=>new Promise(resolve=>{done=()=>resolve(receipt(p));});
- key('a');tick(12);key('b');
+ key('a');await Promise.resolve();key('b');
  realm.document.activeElement=null;box.handlers.blur();
  done();await flush();
  assert.equal(calls.length,1);assert(!adapter.pending('a'));assert.equal(calls[0].params.data,'a');
@@ -223,14 +226,15 @@ def test_cancel_keeps_uncertain_receipt_and_cannot_rearm_before_resolution():
 (async()=>{
  let fail;
  response=()=>new Promise((resolve,reject)=>{fail=reject;});
- click();key('e');tick(12);
+ click();key('e');await Promise.resolve();
  ctx={...ctx,owns:true,idleClaimable:false,lease:110,generation:4,cursor:154};adapter.render();
- key('x');key('c',{ctrlKey:true});click();key('\r');fail(Error('network'));await flush();
+ key('x');key('c',{ctrlKey:true});click();key('\r');
+ response=async()=>({outcome:"unknown"});fail(Error('network'));await flush();
  assert(adapter.pending('a'));assert(!field('session-input-recovery').hidden);
- click();key('\r');tick(12);assert.equal(calls.length,1);
+ click();key('\r');tick(12);assert.equal(calls.length,2);
  response=async()=>receipt(calls[0].params);
  await field('session-direct-query').click();key('\r');tick(12);await flush();
- assert.deepEqual(calls.map(c=>c.path),['sessions/a/input','sessions/a/inputs/1']);
+ assert.deepEqual(calls.map(c=>c.path),['sessions/a/input','sessions/a/inputs/1','sessions/a/inputs/1']);
  assert.match(notices.at(-1),/点击终端/);assert(!adapter.pending('a'));
 })()
 """)

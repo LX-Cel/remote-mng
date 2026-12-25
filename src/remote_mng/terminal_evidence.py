@@ -149,8 +149,11 @@ class TerminalEvidence:
         values = [session_id]
         if before is not None:
             anchor = self._record(session_id, before)
-            where = "AND (json_extract(data,'$.created_at'),id)<(?,?)"
-            values.extend([anchor["created_at"], anchor["id"]])
+            # Read both sides of the boundary with SQLite's JSON parser. Its
+            # timestamp can round differently from Python's decoded float.
+            where = """AND (json_extract(data,'$.created_at'),id) <
+                (SELECT json_extract(data,'$.created_at'),id FROM records WHERE id=?)"""
+            values.append(anchor["id"])
         records = self.db.execute(f"""SELECT data FROM records WHERE kind='session_exec'
             AND json_extract(data,'$.session_id')=? {where}
             ORDER BY json_extract(data,'$.created_at') DESC,id DESC LIMIT ?""", (*values, limit))
@@ -240,9 +243,10 @@ class TerminalEvidence:
             row = self.db.execute("""SELECT id FROM records WHERE kind='session_exec'
                 AND json_extract(data,'$.session_id')=? AND json_extract(data,'$.command')=?
                 AND json_extract(data,'$.sensitive')=0 AND json_extract(data,'$.state')='succeeded'
-                AND json_extract(data,'$.created_at') < ?
+                AND json_extract(data,'$.created_at') <
+                    (SELECT json_extract(data,'$.created_at') FROM records WHERE id=?)
                 ORDER BY json_extract(data,'$.created_at') DESC,id DESC LIMIT 1""",
-                                  (session_id, current["command"], current["created_at"])).fetchone()
+                                  (session_id, current["command"], block)).fetchone()
             if not row:
                 raise RemoteError("no_baseline", "本会话里没有更早成功的同一命令。也可选中两个输出对比。")
             baseline = row[0]

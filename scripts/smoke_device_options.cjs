@@ -16,6 +16,11 @@ const check = (value, message) => assert.ok(value, message);
 const secretsAbsent = text => check(!passwords.some(value => text.includes(value)), "A temporary password escaped its input/request");
 const api = (route, method = "GET", params = {}) => page.evaluate(({route, method, params}) => window.rmgDashboard.api(route, method, params), {route, method, params});
 const card = name => page.locator("#device-list article").filter({has: page.getByRole("heading", {name, exact: true})});
+async function deviceTools(name) {
+  await (await deviceDetails(name)).getByRole("button", {name:"更多操作", exact:true}).click();
+  return page.locator("#device-tools-layer");
+}
+
 async function deviceDetails(name) {
   const pane = page.locator("#device-workspace-detail");
   const heading = pane.getByRole("heading", {name, exact: true});
@@ -39,25 +44,23 @@ async function openGroup(id) {
   await openAdvanced();
   await page.locator("#" + id + "-tab").click();
 }
-async function preview() {
+async function save(name, reviewRoute = false) {
   if (await advanced().evaluate(dialog => dialog.open)) {
     await advanced().getByRole("button", {name: "返回", exact: true}).click();
   }
-  await page.locator('#device-form button[type="submit"]:not(#device-test-saved)').click();
-  await page.locator("#change-dialog[open], #vault-dialog[open]").waitFor();
+  await page.locator('#device-save').click();
+  await page.locator("#change-dialog[open], #vault-dialog[open], #device-editor-panel[hidden]").waitFor({state:"attached"});
   if (await page.locator("#vault-dialog").isVisible()) {
     // Hosts without a keyring ask the user to protect the disposable vault first.
     await page.locator("#vault-passphrase").fill(passwords[2]);
     await page.locator("#vault-confirm").fill(passwords[2]);
     await page.locator("#vault-submit").click();
   }
-  await page.locator("#change-dialog[open]").waitFor();
+  await page.locator("#change-dialog[open], #device-editor-panel[hidden]").waitFor({state:"attached"});
+  check(await page.locator("#change-dialog").isVisible() === reviewRoute, "Unexpected connection review state");
   for (const id of ["device-password", "device-jump-password", "device-transfer-password"]) check(await page.locator("#" + id).inputValue() === "", "Password input was not cleared after preview");
   secretsAbsent(await page.locator("#change-dialog").textContent());
-}
-async function save(name) {
-  await preview();
-  await page.locator("#change-apply").click();
+  if (reviewRoute) await page.locator("#change-apply").click();
   await page.locator("#change-dialog").waitFor({state: "hidden"});
   await card(name).waitFor();
   return (await api("admin")).targets.find(item => item.name === name).config;
@@ -119,20 +122,17 @@ async function main() {
   await openGroup("device-transfer-options"); await select("device-transfer-mode", "custom");
   await fill("device-transfer-host", "127.0.0.1"); await fill("device-transfer-port", 9); await fill("device-transfer-user", "file-user");
   await select("device-transfer-auth", "password"); await fill("device-transfer-password", passwords[1]);
-  await preview();
-  await page.locator("#change-dismiss").click();
-  check((await api("admin")).credentials.length === 0, "Cancelling a preview stored credentials");
-  await openGroup("device-route-options"); await fill("device-jump-password", passwords[0]);
-  await openGroup("device-transfer-options"); await fill("device-transfer-password", passwords[1]);
+  await advanced().getByRole("button", {name:"返回", exact:true}).click();
+  check((await api("admin")).credentials.length === 0, "The draft stored credentials before submission");
   const first = await save(name);
   check(first.host === "127.0.0.1" && first.port === 9, "A pasted endpoint must supply the host and port");
   check(first.cols === 132 && first.rows === 42 && first.connect_timeout === 25 && first.transfer_timeout === 900 && first.ssh_config.length === 0, "Structured terminal/SSH values were not saved");
   check(first.jump.username === "jump-user" && first.transfer.username === "file-user" && first.jump.password_ref && first.transfer.password_ref, "Nested endpoints/password references were not saved");
   secretsAbsent(JSON.stringify(first));
-  completed.push("form configures SSH, jump and transfer; cancelled preview stores no secrets");
+  completed.push("one submit configures SSH, jump and transfer; draft stores no secrets");
 
   stage = "round trip and temporary credential preservation";
-  await (await deviceDetails(name)).getByRole("button", {name: "编辑连接", exact: true}).click();
+  await (await deviceTools(name)).getByRole("button", {name: "编辑连接", exact: true}).click();
   await openAdvanced();
   const repeated = await save(name);
   assert.deepEqual(repeated, first, "Opening and saving the form changed existing settings");
@@ -140,10 +140,10 @@ async function main() {
   completed.push("unchanged edit preserves endpoints and password references");
 
   stage = "switch route to proxy";
-  await (await deviceDetails(name)).getByRole("button", {name: "编辑连接", exact: true}).click();
+  await (await deviceTools(name)).getByRole("button", {name: "编辑连接", exact: true}).click();
   await openGroup("device-route-options");
   await select("device-route", "socks5"); await fill("device-proxy-host", "127.0.0.1"); await fill("device-proxy-port", 1080);
-  const proxied = await save(name);
+  const proxied = await save(name, true);
   check(!proxied.jump && proxied.proxy.type === "socks5" && proxied.proxy.port === 1080 && proxied.transfer.password_ref === first.transfer.password_ref, "Proxy switch retained a stale jump or lost transfer authentication");
   completed.push("route selector replaces jump with SOCKS5 without losing transfer settings");
 
@@ -156,7 +156,7 @@ async function main() {
   await fill("device-transfer-host", "127.0.0.1"); await fill("device-transfer-port", 9); await fill("device-transfer-user", "telnet-files"); await select("device-transfer-auth", "agent");
   const telnet = await save("telnet-options");
   check(telnet.protocol === "telnet" && telnet.transfer.username === "telnet-files", "Telnet file endpoint was not saved");
-  await (await deviceDetails("telnet-options")).getByRole("button", {name: "编辑连接", exact: true}).click();
+  await (await deviceTools("telnet-options")).getByRole("button", {name: "编辑连接", exact: true}).click();
   await openGroup("device-transfer-options");
   for (const width of [390, 768, 1440]) {
     await page.setViewportSize({width, height: 1000});

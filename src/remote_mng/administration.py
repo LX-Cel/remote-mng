@@ -177,13 +177,18 @@ class Administration:
             if lifecycle:
                 candidate = lifecycle.prepare_document(before, candidate)
             after = self._document(candidate)
+            # Validate the entire document, but don't rewrite unrelated devices.
+            # Even 15 -> 15.0 changes the fingerprint of an already open terminal.
+            targets_before, targets_after = before.get("targets", {}), after.get("targets", {})
+            for key in targets_before.keys() & targets_after.keys():
+                if targets_before[key] == candidate["targets"][key] or targets_before[key] == targets_after[key]:
+                    targets_after[key] = targets_before[key]
             testing = getattr(self.manager, "testing", None)
             if testing:
                 if lifecycle:
                     lifecycle.guard_testing_configuration(before, after)
                 else:
                     testing.guard_config_change(before, after)
-            targets_before, targets_after = before.get("targets", {}), after.get("targets", {})
             for target_name in set(targets_before) | set(targets_after):
                 self.manager.lifecycle.guard_mutation(
                     target_name, targets_before.get(target_name), targets_after.get(target_name),

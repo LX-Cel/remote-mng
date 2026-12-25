@@ -17,6 +17,13 @@ def _seconds(value, limit):
     return value
 
 
+def compact_session(record):
+    """Open and recovery return the same identifiers, never a control token."""
+    return {k: v for k, v in record.items() if k in (
+        "kind", "id", "target", "state", "shared", "request_id", "duplicate", "disconnect", "error",
+        "reason", "control_state")}
+
+
 def compact(result):
     """Only project known receipts. An unknown result must never look like success."""
     if not isinstance(result, dict) or not result.get("state"):
@@ -134,9 +141,17 @@ async def status(client, target, request_id=None, *, transfer=False, wait=0, ful
                 if exc.code != "not_found" or not client.caller:
                     raise
                 result = await asyncio.to_thread(request_journal.unconfirmed, client.runtime, request_id)
-                if (not result or result["kind"] != "shell" or result["target"] != target
+                if (not result or result["kind"] not in {"shell", "session"} or result["target"] != target
                         or any(result["created_by"][key] != client.caller.get(key) for key in ("kind", "id"))):
                     raise
+                if result["kind"] == "session":
+                    # Never retry an opening to learn whether it reached the device.
+                    opened = await client.call("operation.request.get", {"request_id": request_id})
+                    owner = opened.get("created_by") or {}
+                    if (opened.get("kind") != "session" or opened.get("target") != target
+                            or any(owner.get(k) != client.caller.get(k) for k in ("kind", "id"))):
+                        raise
+                    return opened if full else compact_session(opened)
                 break
             if not (result.get("tracking") or result["state"] in {"pending", "running"}):
                 break

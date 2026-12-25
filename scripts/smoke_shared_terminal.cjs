@@ -49,6 +49,8 @@ async function main() {
       document.addEventListener("securitypolicyviolation", event => window.fixtureCspErrors.push(event.effectiveDirective));
     });
     await page.route("**/*", route => new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort());
+    // Exercise the HTTP compatibility path and its request/receipt failure hooks.
+    await page.route("**/sessions/*/live", route => route.abort());
     await page.goto(url.href);
     // The secondary heading changes from a placeholder to the selected device.
     await page.getByRole("heading", {name: "共享终端", level: 1, exact: true}).waitFor();
@@ -289,6 +291,8 @@ async function main() {
     let releaseReply;
     const heldReply = new Promise(resolve => { releaseReply = resolve; });
     let droppedReply = false;
+    const readback = page.waitForResponse(response =>
+      response.url().includes("/inputs/") && response.request().method() === "GET" && response.ok());
     await page.route("**/sessions/*/input", async route => {
       if (droppedReply || !route.request().postDataJSON().data.includes("\r")) return route.continue();
       const response = await route.fetch();
@@ -313,8 +317,9 @@ async function main() {
       }), "Shift+Esc should move focus out of xterm while input is pending");
       assert.equal(await draftMode.isDisabled(), true);
     } finally { releaseReply(); }
-    await page.locator("#session-direct-query").click();
-    await page.getByText("已核实，原输入已发送。", {exact: true}).waitFor();
+    await readback;
+    await page.waitForFunction(() => !document.querySelector("#session-draft-mode").disabled);
+    assert(await page.locator("#session-input-recovery").isHidden());
     assert.ok(droppedReply);
     await screen.getByText("RESULT human-receipt", {exact: false}).waitFor();
     await keyboard.focus();

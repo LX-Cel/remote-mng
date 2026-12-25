@@ -17,8 +17,9 @@ from remote_mng.workflows import WORKFLOW_ACTIONS
 ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = ROOT / "docs/ui-agent-parity.md"
 STATIC = {"GET /ui/", "GET /ui/{asset}", "GET /update/", "GET /update/{asset}"}
-# These four endpoints are UI mechanics. Agents have no browser tab or developer control lease.
-BROWSER = {"POST launch", "POST sessions/view", "POST sessions/{id}/heartbeat", "GET workflows/authoring"}
+# Browser-only grants are separate from the observable business actions on GET /live.
+BROWSER = {"POST launch", "POST device-groups/view", "POST sessions/view", "POST sessions/{id}/heartbeat",
+           "POST sessions/{id}/live", "GET workflows/authoring"}
 HIDDEN_INPUT = {"POST admin/credential.set"}
 REGISTRIES = {
     "POST admin/{action}": console_api._ADMIN_FIELDS,
@@ -125,6 +126,7 @@ async def test_full_mcp_has_typed_tools_and_identity_guards(tmp_path):
     missing = {(route, tool) for route, (_, names) in rows.items() for tool in names if tool not in tools}
     assert not missing, missing
     assert not {"admin_call", "console_call", "credential_set"} & tools.keys()
+    assert {"new", "session_id", "request_id"} <= tools["session_shared"]
     for name in ("credential_list", "credential_delete", "target_save", "target_password_remember", "vault_setup", "vault_unlock"):
         assert not {"value", "password", "connection_passwords", "passphrase"} & tools[name]
     for name in ("target_check", "target_inspect", "target_inspect_start", "hostkey_probe", "profile_test"):

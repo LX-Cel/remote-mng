@@ -47,11 +47,12 @@ class ConnectionEvidence:
                         and binding["target_config_fingerprint"] == fingerprint and isinstance(confirmed, (int, float))):
                     self.record(binding, "terminal", confirmed)
 
-    def record(self, binding, channel, observed_at):
+    def record(self, binding, channel, observed_at, *, db=None):
         # Replacing the row assigns a new SQLite rowid even when the wall clock
         # returns the same time. A pending probe can distinguish a later login.
-        self.db.execute("INSERT OR REPLACE INTO monitor_connections VALUES (?,?,?,?)",
-                        (binding["target_generation"], channel, binding["target_config_fingerprint"], observed_at))
+        db = self.db if db is None else db
+        db.execute("INSERT OR REPLACE INTO monitor_connections VALUES (?,?,?,?)",
+                   (binding["target_generation"], channel, binding["target_config_fingerprint"], observed_at))
 
     def routes(self, generation):
         return {channel: (fingerprint, confirmed, revision) for channel, fingerprint, confirmed, revision in self.db.execute(

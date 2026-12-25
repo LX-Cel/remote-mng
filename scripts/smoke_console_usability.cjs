@@ -88,6 +88,11 @@ function card(name) {
   return page.locator("#device-list article").filter({has: page.getByRole("heading", {name, exact: true})});
 }
 
+async function deviceTools(name) {
+  await (await deviceDetails(name)).getByRole("button", {name:"更多操作", exact:true}).click();
+  return page.locator("#device-tools-layer");
+}
+
 async function deviceDetails(name) {
   const pane = page.locator("#device-workspace-detail");
   const heading = pane.getByRole("heading", {name, exact: true});
@@ -426,14 +431,16 @@ async function assertStableHeaders() {
   completed.push("all page headers stay fully visible at 2300, 1920, 1440, 768, 390 and 320px, including short/long round trips and navigation from a scrolled terminal page");
 }
 
-async function previewDevice() {
-  await page.locator('#device-form button[type="submit"]:not(#device-test-saved)').click();
-  await page.locator('#change-dialog[open], #vault-dialog[open]').waitFor();
+async function submitDevice(reviewRoute) {
+  await page.locator('#device-save').click();
+  await page.locator('#change-dialog[open], #vault-dialog[open], #device-editor-panel[hidden]').waitFor({state:"attached"});
   if (await page.locator('#vault-dialog').isVisible()) await finishVaultDialog();
-  await page.locator("#change-dialog[open]").waitFor();
-  check(await page.locator("#device-password").inputValue() === "", "Password input was not cleared after preview");
+  await page.locator('#change-dialog[open], #device-editor-panel[hidden]').waitFor({state:"attached"});
+  check(await page.locator("#change-dialog").isVisible() === reviewRoute, "Only redirected connections require a second review");
+  check(await page.locator("#device-password").inputValue() === "", "Password input was not cleared after submission");
   const preview = await page.locator("#change-dialog").textContent();
   check(!containsPassword(preview), "A password appeared in the change preview");
+  if (reviewRoute) await applyChange();
 }
 
 async function finishVaultDialog() {
@@ -449,12 +456,12 @@ async function applyChange() {
   await page.locator("#change-dialog").waitFor({state: "hidden"});
 }
 
-async function saveDevice(name) {
+async function saveDevice(name, reviewRoute = false) {
   const sent = page.waitForRequest(request => {
     if (request.method() !== "POST" || new URL(request.url()).pathname !== "/ui/api/admin/target.save") return false;
     return request.postDataJSON().dry_run === false;
   });
-  await applyChange();
+  await submitDevice(reviewRoute);
   const request = await sent;
   await card(name).waitFor({state: "visible"});
   return request.postDataJSON();
@@ -541,7 +548,7 @@ async function main() {
         await route.fulfill({response});return;
       }
     }
-    const sessionAction=url.pathname.match(/^\/ui\/api\/sessions\/([^/]+)\/(heartbeat|release|close)$/);
+    const sessionAction=url.pathname.match(/^\/ui\/api\/sessions\/([^/]+)\/(heartbeat|release|close|live)$/);
     if (url.origin === ui.origin && request.method()==='POST' && sessionAction && simulatorSessions.has(sessionAction[1])) {await route.continue();return;}
     const remoteAction = request.method() === "POST" && (
       /^\/ui\/api\/targets\//.test(url.pathname) ||
@@ -604,7 +611,7 @@ async function main() {
     completed.push('explicit passphrase protection set up through settings');
   }
 
-  stage = "cancel password preview";
+  stage = "cancel unsaved password";
   await page.locator("#add-device").click();
   await page.locator("#device-name").fill(ssh);
   await page.locator("#device-host").fill("127.0.0.1");
@@ -612,23 +619,30 @@ async function main() {
   await page.locator("#device-username").fill("smoke-user");
   await page.locator("#device-auth").selectOption("password");
   await page.locator("#device-password").fill(passwords[0]);
-  await previewDevice();
-  await page.locator("#change-dismiss").click();
+  await page.locator("#close-device-editor").click();
+  await page.getByRole("button",{name:"放弃修改",exact:true}).click();
+  await page.locator("#device-editor-panel").waitFor({state:"hidden"});
+  check(await page.locator("#device-password").inputValue() === "", "Cancelled draft retained a password");
   state = await api("admin");
   check(state.targets.length === 0 && state.credentials.length === 0, "Cancelled preview changed devices or credentials");
   await assertSafeState(expectedHome);
-  completed.push("cancel preview stores no password");
+  completed.push("cancelled draft stores no password");
 
   stage = "save SSH password device";
   devices.push(ssh);
+  await page.locator("#add-device").click();
+  await page.locator("#device-name").fill(ssh);
+  await page.locator("#device-host").fill("127.0.0.1");
+  await page.locator("#device-port").fill(String(await unusedPort()));
+  await page.locator("#device-username").fill("smoke-user");
+  await page.locator("#device-auth").selectOption("password");
   await page.locator("#device-password").fill(passwords[0]);
-  await previewDevice();
   let sent = await saveDevice(ssh);
   check(sent.password === passwords[0], "The password save did not use the supplied password");
   state = await api("admin");
   const firstRef = state.targets.find(item => item.name === ssh).config.password_ref;
   check(firstRef?.startsWith('vault:') && state.targets.find(item => item.name === ssh).authentication.state === "ready", "Saved device credentials are not persistent and ready");
-  await (await deviceDetails(ssh)).getByRole("button", {name: "测试连接", exact: true}).waitFor();
+  await (await deviceDetails(ssh)).getByRole("button", {name: "打开终端", exact: true}).waitFor();
   await (await deviceDetails(ssh)).getByRole("button", {name: "打开终端", exact: true}).waitFor();
   await card(ssh).getByText("待首次连接", {exact: true}).waitFor();
   completed.push("direct SSH password save");
@@ -638,7 +652,7 @@ async function main() {
   for (const width of [desktop.width, 320]) {
     await page.setViewportSize({width, height: desktop.height});
     const detail = await deviceDetails(ssh);
-    const actions = await Promise.all(["测试连接", "打开终端", "传文件"].map(name =>
+    const actions = await Promise.all(["打开终端", "传文件", "更多操作"].map(name =>
       detail.getByRole("button", {name, exact: true}).boundingBox()));
     check(actions.every(box => box && Math.abs(box.y - actions[0].y) < 1 && box.x >= 0 && box.x + box.width <= width),
       "Connection actions should share one row and fit the viewport at " + width + "px");
@@ -686,10 +700,9 @@ async function main() {
   completed.push("device search");
 
   stage = "edit with blank password";
-  await (await deviceDetails(ssh)).getByRole("button", {name: "编辑连接", exact: true}).click();
+  await (await deviceTools(ssh)).getByRole("button", {name: "编辑连接", exact: true}).click();
   check(await page.locator("#device-password").inputValue() === "", "Editing exposed the saved password");
   check((await page.locator("#device-password-status").textContent()).includes("已加密保存"), "Saved password availability was not explained");
-  await previewDevice();
   sent = await saveDevice(ssh);
   check(!Object.hasOwn(sent, "password"), "Blank password editing sent a replacement password");
   state = await api("admin");
@@ -697,9 +710,8 @@ async function main() {
   completed.push("blank edit preserves password");
 
   stage = "replace password";
-  await (await deviceDetails(ssh)).getByRole("button", {name: "编辑连接", exact: true}).click();
+  await (await deviceTools(ssh)).getByRole("button", {name: "编辑连接", exact: true}).click();
   await page.locator("#device-password").fill(passwords[1]);
-  await previewDevice();
   sent = await saveDevice(ssh);
   check(sent.password === passwords[1], "The replacement password was not submitted");
   state = await api("admin");
@@ -722,9 +734,9 @@ async function main() {
   check(!await page.locator('#device-password').isVisible() && await page.locator('#device-password').isDisabled(),'Direct Telnet still asks for a password');
   check(!await page.locator('#device-username').isVisible() && await page.locator('#device-username').isDisabled(),'Direct Telnet still asks for a username');
   await page.locator('#device-host').fill('127.0.0.1');await page.locator('#device-port').fill(String(telnetSimulator.address().port));
-  await previewDevice();let directSent=await saveDevice(simulatorTarget);
+  let directSent=await saveDevice(simulatorTarget);
   check(!directSent.password && !directSent.config.username && !directSent.config.password_ref && directSent.config.login_steps.length===0,'Direct Telnet submitted unwanted login fields');
-  await (await deviceDetails(simulatorTarget)).getByRole('button', {name: '编辑连接',exact:true}).click();
+  await (await deviceTools(simulatorTarget)).getByRole('button', {name: '编辑连接',exact:true}).click();
   check(await page.locator('#telnet-login-mode').inputValue()==='none','Saved direct Telnet did not reopen in direct mode');
   await page.locator('#device-auth-advanced > .detail-view-trigger').click();
   await page.locator('#device-transfer-options-tab').click();
@@ -734,7 +746,7 @@ async function main() {
   await page.locator('#device-transfer-password').fill(passwords[2]);
   check(await page.locator('#device-transfer-remember-password').isVisible(),'Direct terminal hid independent transfer password saving');
   await page.locator('#device-auth-advanced > .detail-view-dialog').getByRole('button',{name:'返回',exact:true}).click();
-  await previewDevice();directSent=await saveDevice(simulatorTarget);
+  directSent=await saveDevice(simulatorTarget, true);
   check(!directSent.password && directSent.connection_passwords?.transfer===passwords[2] && !directSent.config.username,'Transfer credentials leaked into Telnet login');
   await page.evaluate(() => {
     window.pickerTransitions = 0;
@@ -757,7 +769,7 @@ async function main() {
   check(simulatorSessions.size===1,'The same device created a duplicate terminal');
   await navigate('devices');
   const simulatedDevice = await deviceDetails(simulatorTarget);
-  await simulatedDevice.getByRole('button',{name:'诊断与维护',exact:true}).click();
+  await simulatedDevice.getByRole('button',{name:'更多操作',exact:true}).click();
   await page.locator('.device-details-dialog[open]').getByRole('button',{name:'删除设备',exact:true}).click();
   await page.locator('#change-dialog[open]').waitFor();
   check(await page.locator('dialog[open]').count() === 2, 'Maintenance added an extra menu before the deletion review');
@@ -780,19 +792,18 @@ async function main() {
   await page.locator("#device-username").fill("telnet-user");
   await page.locator("#device-auth").selectOption("password");
   await page.locator("#device-password").fill(passwords[2]);
-  await previewDevice();
   await saveDevice(telnet);
   state = await api("admin");
   const telnetConfig = state.targets.find(item => item.name === telnet).config;
   check(telnetConfig.login_steps.length === 2, "Telnet login did not save the two simple steps");
   check(telnetConfig.login_steps[0].send === "telnet-user" && telnetConfig.login_steps[1].send_ref === telnetConfig.password_ref && !Object.hasOwn(telnetConfig.login_steps[1], "send"), "Telnet password was not represented by its saved reference");
-  await (await deviceDetails(telnet)).getByRole("button", {name: "编辑连接", exact: true}).click();
+  await (await deviceTools(telnet)).getByRole("button", {name: "编辑连接", exact: true}).click();
   check(await page.locator("#telnet-login-mode").inputValue() === "user-password", "Telnet simple login did not reopen in the simple form");
   await page.locator("#close-device-editor").click();
   completed.push("Telnet simple login configuration");
 
   stage = "quick password update and vault unlock";
-  await (await deviceDetails(ssh)).getByRole('button', {name: '更新密码',exact:true}).click();
+  await (await deviceTools(ssh)).getByRole('button', {name: '更新密码',exact:true}).click();
   await page.locator('#device-password-new').fill(passwords[0]);
   await page.locator('#device-password-save').click();
   await page.locator('#device-password-dialog').waitFor({state:'hidden'});
@@ -817,7 +828,7 @@ async function main() {
   state = await api('admin');
   await api('admin/target.save','POST',{name:legacy,mode:'create',config:{protocol:'ssh',host:'127.0.0.1',port:await unusedPort(),username:'smoke-user'},password:passwords[1],remember_password:false,dry_run:false,expected_revision:state.revision});
   await page.locator('#refresh-workspace').click();
-  await (await deviceDetails(legacy)).getByRole('button', {name: '记住 / 更新密码',exact:true}).click();
+  await (await deviceTools(legacy)).getByRole('button', {name: '记住 / 更新密码',exact:true}).click();
   check(await page.locator('#device-password-new').inputValue()==='', 'Memory migration exposed its secret');
   await page.locator('#device-password-save').click();
   await page.locator('#device-password-dialog').waitFor({state:'hidden'});
@@ -827,7 +838,7 @@ async function main() {
 
   stage = "device deletion preview and single confirmation";
   const legacyDevice = await deviceDetails(legacy);
-  await legacyDevice.getByRole('button',{name:'诊断与维护',exact:true}).click();
+  await legacyDevice.getByRole('button',{name:'更多操作',exact:true}).click();
   await page.locator('.device-details-dialog[open]').getByRole('button',{name:'删除设备',exact:true}).click();
   await page.locator('#change-dialog[open]').waitFor();
   check((await page.locator('#change-summary').textContent()).includes('历史'), 'Deletion did not explain history retention');
@@ -878,7 +889,7 @@ async function main() {
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "A console page overflows the mobile viewport");
   }
   await navigate("devices");
-  await (await deviceDetails(ssh)).getByRole("button", {name: "编辑连接", exact: true}).click();
+  await (await deviceTools(ssh)).getByRole("button", {name: "编辑连接", exact: true}).click();
   check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "The device editor overflows the mobile viewport");
   await page.locator("#close-device-editor").click();
   completed.push("mobile pages and device editor fit");

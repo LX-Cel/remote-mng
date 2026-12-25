@@ -151,23 +151,79 @@ def test_only_current_writer_sends_ordered_frames_and_interrupting_a_batch_allow
 """)
 
 
+def test_late_receipt_resolves_automatically_and_the_original_input_is_never_sent_twice():
+    run_node(r"""
+(async()=>{
+ open();const term=screens.at(-1);
+ let done=false;
+ response=async(path,params)=>{
+   if(params)throw Error('lost acknowledgement');
+   return {id:'a',request_id:calls[0].params.request_id,written:done,outcome:done?'input_sent':'unknown'};
+ };
+ term.input('x');await flush();
+ assert(term.options.disableStdin);assert.equal(calls.length,2);
+ tick(450);await flush();assert.equal(calls.length,3);assert(adapter.pending('a'));
+ done=true;tick(1800);await flush();
+ assert(!adapter.pending('a'));assert(!term.options.disableStdin);
+ assert.equal(calls.length,4);
+ assert(calls.slice(1).every(c=>c.path==='sessions/a/inputs/'+calls[0].params.request_id && c.params===undefined));
+})()
+""")
+
+
+def test_unavailable_input_lookup_stops_and_never_crosses_a_terminal_switch():
+    run_node(r"""
+(async()=>{
+ open();response=async()=>{throw Error('unavailable');};
+ screens.at(-1).input('x');await flush();
+ for(let i=0;i<5;i++){adapter.render();tick(450);await flush();tick(1800);await flush();}
+ assert.equal(calls.length,4);assert(adapter.pending('a'));
+ assert(!field('session-direct-query').disabled);
+ await field('session-direct-query').click();await flush();assert.equal(calls.length,5);
+ ctx.id='b';adapter.reset('b');adapter.render();screens.at(-1).input('b');await flush();
+ assert.equal(calls.length,7);
+ ctx.id='c';adapter.reset('c');adapter.render();tick(450);await flush();tick(1800);await flush();
+ assert.equal(calls.length,7);assert(adapter.pending('a')&&adapter.pending('b')&&!adapter.pending('c'));
+ assert.equal(calls.filter(c=>c.params!==undefined).length,2);
+})()
+""")
+
+
+def test_reconnecting_after_an_outage_only_reads_the_pending_input_id_once():
+    run_node(r"""
+(async()=>{
+ open();const term=screens.at(-1);
+ response=async()=>{throw Error('offline');};
+ term.input('x');await flush();
+ assert(adapter.pending('a'));assert.equal(calls.length,2);
+ const rid=calls[0].params.request_id;
+ response=async()=>({id:'a',request_id:rid,written:true});
+ adapter.reconnected('a');adapter.reconnected('a');await flush();
+ assert(!adapter.pending('a'));assert(!term.options.disableStdin);
+ assert.deepEqual(calls.map(c=>c.path),['sessions/a/input','sessions/a/inputs/'+rid,'sessions/a/inputs/'+rid]);
+ adapter.reconnected('a');await flush();assert.equal(calls.length,3);
+})()
+""")
+
+
 def test_dropped_input_receipt_survives_reload_without_replaying_typed_or_buffered_keys():
     run_node(r"""
 (async()=>{
  open();const term=screens.at(-1);let lose;
  response=()=>new Promise((resolve,reject)=>{lose=()=>reject(Error('dropped'));});
  term.input('private-contents');tick(12);await flush();term.input('more-private');
+ response=async()=>{throw Error("still offline");};
  lose();await flush();const original=calls[0].params.request_id;
  assert(screens.at(-1).options.disableStdin);assert(!field('session-input-recovery').hidden);
  assert(field('session-direct-loss-count').textContent.startsWith('12 '));
  assert(!JSON.stringify([...storage]).includes('private'));
- open();assert(field('session-direct-loss-count').textContent.startsWith('12 '));
- screens.at(-1).input('no-replay');tick(12);assert.equal(calls.length,1);
  response=async()=>({id:'other',request_id:original,written:true});
- await field('session-direct-query').click();assert(adapter.pending('a'));
+ open();await flush();assert(field('session-direct-loss-count').textContent.startsWith('12 '));
+ screens.at(-1).input('no-replay');tick(12);assert.equal(calls.length,3);
+ assert(adapter.pending('a'));
  response=async()=>({id:'a',request_id:original,written:true});
- await field('session-direct-query').click();assert(!adapter.pending('a'));
- assert.deepEqual(calls.map(x=>x.path),['sessions/a/input','sessions/a/inputs/'+original,'sessions/a/inputs/'+original]);
+ open();await flush();assert(!adapter.pending('a'));
+ assert.deepEqual(calls.map(x=>x.path),['sessions/a/input',...Array(3).fill('sessions/a/inputs/'+original)]);
  assert(calls.slice(1).every(call=>call.params===undefined));
 })()
 """)
@@ -273,6 +329,32 @@ def test_telnet_writer_uses_negotiated_grid_when_session_metadata_arrives():
  assert.deepEqual(terminal.writes.at(-1),{text:'远端画面\r\n',cols:132,rows:40});
  assert(!terminal.options.disableStdin);
  assert.deepEqual(calls,[],'Telnet geometry is negotiated by transport at open');
+})()
+""")
+
+
+def test_typing_before_resize_reaches_the_pty_uses_the_visible_grid():
+    run_node(r"""
+(async()=>{
+ ctx.protocol='ssh';open();tick(0);
+ const term=screens.at(-1);
+ term.input("A");await flush();
+ assert.equal(calls.length,1);
+ assert.equal(calls[0].path,'sessions/a/input');
+ assert.deepEqual([...calls[0].params.grid],[100,32]);
+ tick(80);await flush();
+ assert.equal(calls.length,1,'acknowledged size must not be sent twice');
+ term.input("B");await flush();
+ assert(!('grid' in calls.at(-1).params));
+ fitSize={cols:47,rows:25};adapter.scheduleFit();tick(0);
+ let finish;
+ response=(path,params)=>path.endsWith('/resize') ? new Promise(resolve=>finish=resolve)
+     : Promise.resolve({id:ctx.id,request_id:params.request_id,written:true});
+ tick(80);await flush();
+ term.input("C");await flush();
+ assert.equal(calls.at(-1).path,'sessions/a/input');
+ assert.deepEqual([...calls.at(-1).params.grid],[47,25]);
+ finish({});await flush();
 })()
 """)
 

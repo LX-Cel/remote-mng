@@ -25,6 +25,17 @@ def ssh_file(monkeypatch, tmp_path):
     return path
 
 
+def test_missing_local_account_keeps_explicit_ssh_username(ssh_file, monkeypatch):
+    def unavailable():
+        raise ModuleNotFoundError("pwd")
+
+    monkeypatch.setattr("getpass.getuser", unavailable)
+    assert preview_ssh("ops@board")["config"]["username"] == "ops"
+    with pytest.raises(RemoteError) as exc:
+        preview_ssh("board")
+    assert exc.value.code == "invalid_ssh_connection"
+
+
 def test_effective_port_for_alias_only_when_port_not_explicit(ssh_file, tmp_path):
     ssh_file.write_text("Host lab\n  Port 2222\nHost * !other\n  Port 2233\n", encoding="utf-8")
     config = Config(tmp_path / "mgr")
@@ -144,7 +155,7 @@ async def test_manual_file_port_applies_during_review_and_connect(real_console, 
 
 
 @pytest.mark.skipif(not NODE, reason="Node is required to exercise the console UI")
-def test_quick_preview_requires_confirmation_and_does_not_retarget_newer_drafts():
+def test_quick_preview_preserves_newer_drafts_and_submits_only_on_save():
     run_node(r"""
 (async()=>{
   const item={name:'board',config:{protocol:'ssh',host:'host.test',port:2222,username:'tester',ssh_config:[],
@@ -152,24 +163,27 @@ def test_quick_preview_requires_confirmation_and_does_not_retarget_newer_drafts(
   let done;
   customApi=(path,method,params)=>{
     if(path==='admin/target.ssh-preview')return params.connection==='slow'?new Promise(r=>{done=r}):
-      params.connection?structuredClone(item):{aliases:['board']};
+      params.connection?structuredClone(item):{aliases:['board','slow']};
   };
   load();await flush();await $('add-device').click();
-  const input=$('device-ssh-connection'), quick=$('device-ssh-quick');
+  const input=$('device-host');
   await input.fire('focus');assert.equal($('device-ssh-aliases').children[0].value,'board');
-  input.value='slow';const delayed=quick.fire('submit');await flush();
+  input.value='slow';await input.fire('input');const delayed=input.fire('change');await flush();
   input.value='board';await input.fire('input');done({...item,name:'other'});await delayed;
-  assert(!$('change-dialog').open);assert.equal($('device-name').value,'');
-  await quick.fire('submit');
+  assert(!$('change-dialog').open);assert.equal($('device-name').value,'board');
+  await input.fire('change');
+  assert.equal(input.value,'host.test');assert(!$('change-dialog').open);
+  await submit();
   assert.equal($('device-username').value,'tester');assert.equal($('device-port').value,'2222');
-  assert($('change-dialog').open);assert.equal($('change-apply').textContent,'保存并打开终端');
-  assert.match(textTree($('change-summary')), /host.test:2222/);
-  assert.match(textTree($('change-summary')), /ops@hop.test:222/);
+  assert(!$('change-dialog').open);
   const requests=calls.filter(c=>c.path==='admin/target.save');
-  assert.equal(requests.length,1);assert.equal(requests[0].params.dry_run,true);
+  assert.deepEqual(requests.map(c=>c.params.dry_run),[true,false]);
+  assert.equal(requests[1].params.config.host,'host.test');
+  assert.equal(requests[1].params.config.jump.host,'hop.test');
+  assert.equal(requests[1].params.config.jump.username,'ops');
+  assert.equal(requests[1].params.config.jump.port,222);
   assert.equal(requests[0].params.config.ssh_config.length,0);
   assert(!calls.some(c=>c.path.startsWith('sessions/')||c.path.endsWith('/connection-test')));
-  await $('change-cancel').click();
-  assert.equal($('device-name').value,'board');assert.equal(configState.targets.length,0);
+  assert.equal(configState.targets[0].name,'board');assert.equal(configState.targets.length,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)

@@ -14,26 +14,28 @@ const minimumGridFont = 11;
 // Only acknowledged direct input advances the queue. Stored locators contain
 // no terminal text, credentials or controller identity.
 window.rmgDirectTerminal = function ({field, api, identifier, context, feedback, confirm, refresh, stateChanged,
-  claimed, observerOnly = false, reviewPaste}) {
+                                     receiptChanged = stateChanged, uncertaintyChanged = () => {},
+  claimed, observerOnly = false, reviewPaste, showTranscript}) {
   // A split observer shares rendering (including wide characters, reflow and
   // alternate screens), never the writer's lease, transport or keyboard.
   const positions = new Map();
   let preference = {size: terminalFontSize, line: 1, font: "Consolas, 'DejaVu Sans Mono', monospace",
     cursor: "block", blink: true, theme: rmgTerminalTheme, auto: true};
-  let terminal, fit, observer, sessionId, authority, sending, sendTimer;
-  let fitFrame, resizeTimer, nextSize, acknowledgedSize, viewerResizeTimer;
+  let terminal, fit, observer, sessionId, authority, sending, scheduled;
+  let fitFrame, firstFrame, resizeTimer, nextSize, acknowledgedSize, viewerResizeTimer;
   let densityQuery, fixedFont, outerView;
   const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   function syncCursor() {
     if (terminal) terminal.options.cursorBlink = !observerOnly && preference.blink && !reducedMotion?.matches;
   }
   const replayLimit = 512 * 1024, pageLimit = 2048;
-  const geometryGuard = globalThis.RmgTerminalText?.createGeometryGuard?.();
+  const newGuard = () => globalThis.RmgTerminalText?.createGeometryGuard?.();
+  let geometryGuard = newGuard();
   let replayPages = [], replayChars = 0, nativeOnly = false, viewerFitted = false;
   let alternateTail = null, hasOpening = true;
   const resizesInFlight = new Map();
-  let querying;
-  let buffer = "", mode = "direct", focusPending = false;
+  const querying = new Map();
+  let buffer = "", typedKey = false, mode = "direct", focusPending = false;
   let claiming, armed = false, paused = false, tabbing = false, keyEvent, composition, committed;
   let temporaryMode = null, highlightedMarker, highlightedRow;
   const commandMarkers = new Map();
@@ -58,6 +60,8 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       if (typeof id === "string" && Number.isSafeInteger(bytes) && bytes > 0) discarded.set(id, bytes);
     }
   } catch { /* Keep locators in memory if tab storage is unavailable. */ }
+  const restored = new Map(receipts);
+  let recovery;
   function save() {
     try {
       if (receipts.size) sessionStorage.setItem(receiptsKey, JSON.stringify([...receipts]));
@@ -134,8 +138,9 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     grid.addEventListener("input", inputEvent, true);
   }
   function pending(id) { return receipts.has(id) || (id === sessionId && Boolean(buffer)); }
+  function needsReceipt(id) { return receipts.has(id) && sending?.id !== id; }
   function discardUnsent(rejected = "") {
-    clearTimeout(sendTimer); sendTimer = null;
+    scheduled = null;
     const bytes = (rejected || buffer) ? new TextEncoder().encode(rejected + buffer).length : 0;
     if (bytes && sessionId) { discarded.set(sessionId, (discarded.get(sessionId) || 0) + bytes); save(); }
     buffer = ""; claiming = null;
@@ -169,16 +174,20 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     field("session-direct-mode").disabled = Boolean(pending(ctx.id));
     field("session-input-form").hidden = mode !== "draft" || !(ctx.owns || ctx.draftPending);
     field("session-output").hidden = mode !== "draft";
+    if (mode === "draft") showTranscript?.();
     field("session-activity-panel").hidden = mode !== "direct";
     field("session-manual-size").hidden = mode !== "draft" || ctx.protocol !== "ssh";
-    const uncertain = receipts.has(ctx.id) && sending?.id !== ctx.id;
+    const uncertain = needsReceipt(ctx.id);
+    if (uncertain && ctx.visible && ctx.id === sessionId) followReceipt(ctx.id);
+    else stopRecovery();
+    const checking = querying.has(ctx.id);
     field("session-input-recovery").hidden = !uncertain;
-    if (uncertain) field("session-direct-feedback").textContent = "上次直接输入的回执待核实。请求编号：" + receipts.get(ctx.id);
-    field("session-direct-query").disabled = field("session-direct-dismiss").disabled = querying?.id === ctx.id;
-    field("session-direct-query").textContent = querying?.id === ctx.id ? "正在查询…" : "查询原输入";
+    if (uncertain) field("session-direct-feedback").textContent = checking ? "正在核对上次输入…" : "无法确认上次输入是否送达，已暂停输入。";
+    field("session-direct-query").disabled = field("session-direct-dismiss").disabled = checking;
+    field("session-direct-query").textContent = checking ? "正在查询…" : "查询原输入";
     field("session-direct-loss").hidden = !discarded.has(ctx.id);
     if (discarded.has(ctx.id)) field("session-direct-loss-count").textContent = discarded.get(ctx.id) + " 字节输入未发送，已从暂存队列移除。";
-    if (ctx.visible && ctx.id && !terminal) mount();
+    if (ctx.visible && ctx.id && !terminal && !ctx.restoring) mount();
     const canType = idle(ctx) && !paused && !uncertain && !pending(ctx.id);
     if (field("session-type-hint")) field("session-type-hint").hidden = !canType;
     if (terminal) {
@@ -417,7 +426,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   }
   function dimensions() {
     const ctx = context(), instance = terminal;
-    if (!instance || !ctx.id || !ctx.visible) return;
+    if (firstFrame || !instance || !ctx.id || !ctx.visible) return;
     if (ctx.protocol !== "ssh" || !ctx.owns) {
       queueTerminalWork(instance, () => reconcileViewer(instance, context()));
       return;
@@ -498,13 +507,15 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       watchDensity();
       return;
     }
-    textarea.addEventListener("focus", () => { if (tabbing) arm(); });
-    textarea.addEventListener("blur", clearIntent);
+    textarea.addEventListener("focus", () => { if (terminal === instance && tabbing) arm(); });
+    textarea.addEventListener("blur", () => { if (terminal === instance) clearIntent(); });
     textarea.addEventListener("compositionstart", event => {
+      if (terminal !== instance) return;
       const ctx = context();
       if (event.isTrusted && ((armed && idle(ctx)) || control(ctx) != null)) composition = {ctx};
     });
     textarea.addEventListener("compositionend", event => {
+      if (terminal !== instance) return;
       const start = composition; composition = null;
       // Chromium may report an untrusted compositionend after trusted native
       // insertCompositionText events. Accept only that exact composition.
@@ -518,16 +529,18 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       setTimeout(() => { if (committed === commit) committed = null; }, 0);
     });
     instance.onKey?.(({domEvent}) => {
-      if (!textarea.readOnly && domEvent.isTrusted && !domEvent.isComposing && !domEvent.metaKey &&
+      if (terminal === instance && !textarea.readOnly && domEvent.isTrusted && !domEvent.isComposing && !domEvent.metaKey &&
           ((!domEvent.ctrlKey && !domEvent.altKey) || domEvent.getModifierState?.("AltGraph"))) keyEvent = domEvent;
     });
     instance.onData(data => { if (terminal === instance) type(data); });
-    terminal.onScroll(renderFollow);
+    terminal.onScroll(row => { if (terminal === instance) renderFollow(row); });
     terminal.onRender(() => {
+      if (terminal !== instance) return;
       renderCommandLocation();
-      if (terminal) followFixedCursor(terminal);
+      followFixedCursor(instance);
     });
     terminal.attachCustomKeyEventHandler(event => {
+      if (terminal !== instance) return false;
       if (event.key === "Escape" && event.shiftKey) {
         if (event.type === "keydown") field("session-title").focus({preventScroll: true});
         return false;
@@ -586,15 +599,24 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     // as takeover evidence. Keep a rapid following Enter in the next frame.
     if (claiming && !sending && /[\b\x1b\x7f]/.test(data)) claiming.limit ??= buffer.length || data.length;
     const first = !pending(ctx.id);
+    // xterm emits some printable keys (notably Space and shifted letters)
+    // on keypress. The trusted onKey path has already excluded shortcuts.
+    typedKey = !buffer && !claiming && (fromIme || event?.type === "keydown" ||
+      event?.type === "keypress" || event?.inputType === "insertText");
     buffer += data;
+    // Coalesce synchronous xterm callbacks, not successive keystrokes. Input
+    // received during an in-flight write is flushed in order by its receipt.
+    if (!sending && !scheduled) {
+      const turn = scheduled = {};
+      Promise.resolve().then(() => { if (scheduled === turn) return drain(); });
+    }
     if (first) stateChanged();
-    if (!sending && !sendTimer) sendTimer = setTimeout(drain, 12);
   }
   function focused() {
     return terminal?.textarea === globalThis.document?.activeElement && (globalThis.document?.hasFocus?.() ?? true);
   }
   async function drain() {
-    sendTimer = null;
+    scheduled = null;
     const ctx = context();
     if (!buffer || sending || receipts.has(ctx.id)) return;
     if (ctx.id !== sessionId || (claiming ? !sameIdle(ctx, claiming) || !armed || !focused()
@@ -606,13 +628,34 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (marker > 0 && end - marker < 6 && buffer.startsWith("\x1b[201~", marker)) end = marker;
     if (end < buffer.length && /[\uD800-\uDBFF]/.test(buffer[end - 1])) end--;
     const data = buffer.slice(0, end); buffer = buffer.slice(end);
-    const frame = {id: ctx.id, lease: ctx.lease, rid: identifier(), claim: claiming};
+    const frame = {id: ctx.id, lease: ctx.lease, rid: identifier(typedKey), claim: claiming};
+    typedKey = false;
     sending = frame; receipts.set(frame.id, frame.rid); save();
     try {
       const proof = frame.claim ? {claim_if_idle: true, expected_input_generation: ctx.generation, expected_cursor: ctx.cursor} : {};
-      const result = await api(path(frame.id) + "/input", {request_id: frame.rid, data, expected_control_changed_at: frame.lease, ...proof});
+      // Readline uses the remote column count to position the cursor. Don't
+      // let a fast paste or Enter overtake a pending SSH window change.
+      const size = !frame.claim && ctx.protocol === "ssh" &&
+        (nextSize || resizesInFlight.get(JSON.stringify([ctx.id, ctx.lease])));
+      if (size && ownsSize(size, ctx) && size.cols === terminal?.cols && size.rows === terminal.rows) {
+        proof.grid = [size.cols, size.rows];
+      }
+      let result;
+      try {
+        result = await api(path(frame.id) + "/input", {request_id: frame.rid, data, expected_control_changed_at: frame.lease, ...proof});
+      } catch (error) {
+        if (error.details?.business_input === "not_sent") throw error;
+        // Resolve a dropped acknowledgement before thawing the queue. This is
+        // a bounded GET by original ID. Never retry the write, even over HTTP.
+        try { result = await readReceipt(frame.id, frame.rid); }
+        catch { return; }
+      }
       if (result.id === frame.id && result.written === true && result.request_id === frame.rid && receipts.get(frame.id) === frame.rid) {
         receipts.delete(frame.id);
+        if (proof.grid && ownsSize(size) && nextSize?.key === size.key && !resizesInFlight.has(size.leaseKey)) {
+          acknowledgedSize = size.key;
+          clearTimeout(resizeTimer); resizeTimer = nextSize = null;
+        }
         if (frame.claim && sending === frame && sessionId === frame.id) {
           if (!result.claimed || !Number.isFinite(result.control_changed_at) ||
               !claimed?.(result.control_changed_at, frame.claim)) {
@@ -638,31 +681,59 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
         discardUnsent();
         if (frame.claim) refresh();
       }
-      save(); stateChanged();
+      save(); receiptChanged();
+      if (needsReceipt(frame.id)) uncertaintyChanged();
       if (buffer && !sending && !receipts.has(sessionId)) drain();
-      else if (!pending(sessionId)) scheduleFit();
+      else if (nextSize && !pending(sessionId)) scheduleFit();
     }
   }
-  if (!observerOnly) field("session-direct-query").addEventListener("click", async () => {
-    const id = sessionId, rid = receipts.get(id);
-    if (!rid || querying?.id === id) return;
-    const query = querying = {id, rid};
-    stateChanged();
+  function readReceipt(id, rid) {
+    return api(path(id) + "/inputs/" + encodeURIComponent(rid));
+  }
+  function stopRecovery() {
+    if (recovery) clearTimeout(recovery.timer);
+    recovery = null;
+  }
+  function followReceipt(id) {
+    const rid = receipts.get(id);
+    if (recovery?.id === id && recovery.rid === rid) return;
+    stopRecovery();
+    // The first lookup can beat the transport write or share the outage.
+    // Bound the follow-ups to the visible terminal and this exact receipt.
+    const check = recovery = {id, rid};
+    if (restored.delete(id)) void queryReceipt(id, true);
+    function schedule(delay, next) {
+      check.timer = setTimeout(async () => {
+        if (recovery !== check || receipts.get(id) !== rid || sessionId !== id || !context().visible) return;
+        await queryReceipt(id, true);
+        if (next && recovery === check && receipts.get(id) === rid) schedule(next);
+      }, delay);
+    }
+    schedule(450, 1800);
+  }
+  async function queryReceipt(id, automatic = false) {
+    const rid = receipts.get(id);
+    if (!rid || querying.has(id)) return;
+    querying.set(id, rid);
+    if (!automatic) stateChanged();
     try {
-      const result = await api(path(id) + "/inputs/" + encodeURIComponent(rid));
-      if (result.id === id && result.request_id === rid && (result.written || result.outcome === "not_sent")) {
-        if (receipts.get(id) === rid) receipts.delete(id);
-        save(); stateChanged();
-        if (sessionId === id) feedback((result.written ? "已核实，原输入已发送。" : "已核实，原输入未发送。") + (paused ? resumeHint : ""));
-      } else if (sessionId === id) feedback("原输入结果仍待核实。", true);
-    } catch (error) { if (sessionId === id) feedback(error.message, true); }
-    finally { if (querying === query) { querying = null; stateChanged(); } }
-  });
+      const result = await readReceipt(id, rid);
+      if (receipts.get(id) !== rid) return;
+      if (result.id === id && result.request_id === rid && (result.written === true || result.outcome === "not_sent")) {
+        receipts.delete(id); save(); uncertaintyChanged();
+        if (sessionId === id && (!automatic || !result.written || paused)) {
+          feedback((result.written ? "本机已发出原输入，请核对远端结果。" : "已核实，原输入未发送。") + (paused ? resumeHint : ""));
+        }
+      } else if (sessionId === id && !automatic) feedback("原输入结果仍待核实。", true);
+    } catch (error) { if (sessionId === id && !automatic) feedback(error.message, true); }
+    finally { querying.delete(id); if (sessionId === id) stateChanged(); }
+  }
+  if (!observerOnly) field("session-direct-query").addEventListener("click", () => queryReceipt(sessionId));
   if (!observerOnly) field("session-direct-dismiss").addEventListener("click", async () => {
     const id = sessionId, rid = receipts.get(id);
     if (!rid || !await confirm("结束此次查询后可以继续输入。已发送的按键可能已在远端生效。", {acceptLabel: "结束此次查询"})) return;
     if (sessionId === id && receipts.get(id) === rid) {
-      receipts.delete(id); save(); stateChanged();
+      receipts.delete(id); save(); stateChanged(); uncertaintyChanged();
       if (paused) feedback("首批输入可能已送达。" + resumeHint, true);
     }
   });
@@ -761,7 +832,47 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       pendingWrites.add(finish); instance.write(data, finish);
     });
   }
+  // Only the detached renderer and its bounded reflow state can be reused.
+  // reset() still drops the old lease, input buffer, listeners and pending work.
+  function park() {
+    if (!terminal || observerOnly || mode !== "direct" || pending(sessionId) || pendingWrites.size ||
+        composition || claiming || paused || commandMarkers.size || terminal.hasSelection() ||
+        terminal.options.screenReaderMode || terminal.buffer.active.type !== "normal") return null;
+    const view = {sessionId, terminal, fit, geometryGuard, nativeOnly, hasOpening, replayPages, replayChars};
+    terminal.options.disableStdin = true;
+    terminal.options.cursorBlink = false;
+    terminal.blur();
+    terminal.textarea.value = "";
+    terminal.element.remove();
+    terminal = fit = null;
+    geometryGuard = newGuard();
+    return view;
+  }
+  function resume(view) {
+    if (terminal || sessionId !== view.sessionId || field("session-screen-reader").checked) return false;
+    ({terminal, fit, geometryGuard, nativeOnly, hasOpening, replayPages, replayChars} = view);
+    // xterm pauses its renderer while detached. Resizing before its first
+    // frame uses the old canvas height and can scroll new output off-screen.
+    const paint = terminal.onRender(() => {
+      paint.dispose();
+      if (firstFrame !== paint) return;
+      firstFrame = null;
+      scheduleFit();
+    });
+    firstFrame = paint;
+    grid.append(terminal.element);
+    reducedMotion?.addEventListener?.("change", syncCursor);
+    observer = new ResizeObserver(scheduleViewerResize);
+    observer.observe(field("session-terminal"));
+    watchDensity();
+    preferences({});
+    terminal.refresh(0, terminal.rows - 1);
+    return true;
+  }
   function reset(id, draft = false) {
+    firstFrame?.dispose();
+    firstFrame = null;
+    stopRecovery();
     if (terminal && sessionId) {
       const position = bookmark(terminal);
       positions.delete(sessionId);
@@ -958,7 +1069,8 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     renderFollow();
     return true;
   }
-  return {render, reset, scheduleFit, discardUnsent, pending, focus, locateCommand, mode: () => mode,
+  return {render, reset, park, resume, scheduleFit, discardUnsent, pending, needsReceipt, focus, locateCommand, mode: () => mode,
+    reconnected(id) { if (needsReceipt(id)) void queryReceipt(id, true); },
     preferences, resumePosition, lineAt, inject, clearLocal,
     setCommandLayer(handler) { commandLayer = handler; renderCommandLocation(); },
     refreshCommands:renderCommandLocation,

@@ -458,6 +458,7 @@ window.rmgTerminalWorkspace = function (ctx) {
       action("搜索输出","search",() => inspector.toggle("output"),"search");
     } else {
       action("快速访问","command",palette,"palette");
+      action("选择设备新建终端…","terminal",() => ctx.openPicker());
       action("设置标签","pin",panes.activeMenu);
       action("在新窗口打开","window",() => panes.separate());
       action(panes.peer() ? "收起分屏" : "分屏","split",panes.splitChoice,"split");
@@ -651,6 +652,6 @@ window.rmgTerminalWorkspace = function (ctx) {
     if (current().id) layout.dataset.sessionScreen = "detail";
     render();
   });
-  return {sessions:panes.sessions, last:panes.last, viewed:panes.viewed, changing, render, observe, reviewPaste:editor.reviewPaste,
+  return {sessions:panes.sessions, last:panes.last, showList:panes.showList, viewed:panes.viewed, changing, render, observe, reviewPaste:editor.reviewPaste,
     pending:editor.pending, sending:editor.sending, unfinished:editor.unfinished};
 };

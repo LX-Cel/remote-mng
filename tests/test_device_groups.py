@@ -83,6 +83,63 @@ async def test_batch_rejects_stale_generation_and_never_partially_creates_or_mov
     assert missing_destination.value.code == "invalid_argument"
 
 
+async def test_group_view_survives_a_manager_restart_without_changing_agent_visibility(tmp_path):
+    first = Manager(tmp_path)
+    try:
+        first.config.put("lab", {"host": "lab.invalid"})
+        created = await group(first, "create", name="实验室", expected_revision=0, targets=[device(first, "lab")])
+        gid = created["group_id"]
+        groups = first.console.administration.device_groups
+        groups.set_folded([gid, ""], True)
+        before = await group(first, "list")
+        assert before["revision"] == 1 and before["members"]["lab"] == gid
+    finally:
+        await first.close()
+    restarted = Manager(tmp_path)
+    try:
+        groups = restarted.console.administration.device_groups
+        assert groups.folded_groups() == ["", gid]
+        assert await group(restarted, "list") == before
+        await group(restarted, "dissolve", expected_revision=1, group_id=gid)
+        groups.set_folded([gid, ""], True)
+        assert groups.folded_groups() == []
+    finally:
+        await restarted.close()
+
+
+async def test_fold_preferences_are_local_deltas_and_do_not_change_device_authority(files_ui):  # noqa: F811
+    client, manager, calls = files_ui
+    binding = manager.target_check_binding("lab")
+    first = await group(manager, "create", name="一", expected_revision=0, targets=[device(manager, "lab")])
+    second = await group(manager, "create", name="二", expected_revision=1)
+    visible = await group(manager, "list")
+    ids = [first["group_id"], second["group_id"]]
+
+    async def display(groups, folded):
+        response = await client.post("/ui/api/device-groups/view", json={"groups": groups, "folded": folded},
+                                     headers=headers(client))
+        return await response.json()
+
+    for invalid in (None, [], ["alias"], [ids[0], 7], ["a" * 33], [[1]]):
+        assert (await display(invalid, True))["error"]["code"] == "invalid_params"
+    assert (await display(ids, 1))["error"]["code"] == "invalid_params"
+    assert (await display(ids, True))["ok"]
+    assert (await display([ids[0]], False))["ok"]
+    assert (await display([ids[0]], False))["ok"]
+    state = await client.get("/ui/api/admin", headers=headers(client))
+    result = (await state.json())["result"]
+    assert result["folded_groups"] == [ids[1]]
+    assert result["device_groups"] == visible == await group(manager, "list")
+    assert manager.target_check_binding("lab") == binding
+    assert not calls
+    manager.maintenance = True
+    try:
+        assert (await display(ids, False))["error"]["code"] == "update_in_progress"
+    finally:
+        manager.maintenance = False
+    assert manager.console.administration.device_groups.folded_groups() == [ids[1]]
+
+
 async def test_group_membership_survives_restart_and_is_retired_with_original_device(tmp_path):
     first = Manager(tmp_path)
     try:

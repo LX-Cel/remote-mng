@@ -105,7 +105,7 @@ async function openDevice(card=$('device-list').children[0]){
 }
 async function maintenanceAction(action){
  await document.emit('rmg:navigate','devices');
- await findText(devicePane(),'button','诊断与维护').click();
+ await findText(devicePane(),'button','更多操作').click();
  return findText($('device-tools-layer'),'button',action).click();
 }
 function loadDirectAdapter(){
@@ -122,7 +122,7 @@ function load(){
   vm.runInNewContext(fs.readFileSync(SCRIPT_PATH,'utf8'),context);
   $('refresh-workspace').addEventListener('click',()=>dashboard.refreshAdmin());
 }
-async function submit(test=false){const button=$(test?'device-test-saved':'device-save');await $('device-form').fire('submit',{submitter:button});}
+async function submit(){const button=$('device-save');await $('device-form').fire('submit',{submitter:button});}
 async function newDevice(){await $('add-device').click();$('device-name').value='lab';$('device-host').value='127.0.0.1';$('device-username').value='tester';}
 """
 
@@ -150,7 +150,7 @@ def test_device_maintenance_rejects_stale_cleanup_preview_and_restores_checked_d
  const result=$('device-action-result');
  const clickPane=text=>findText(devicePane(),'button',text).click();
  async function helper(){
-   await clickPane('诊断与维护');
+   await clickPane('更多操作');
    await findText($('device-tools-layer').children.at(-1),'button','清理任务日志').click();
  }
  await openDevice(row('alpha'));await clickPane('测试连接');await helper();
@@ -185,7 +185,7 @@ def test_delete_preview_will_not_rebind_to_a_same_name_replacement_after_refresh
 (async()=>{
  const old={name:'lab',config:{host:'original.test'},target_generation:'old',target_config_fingerprint:'config'};
  configState.targets=[old];load();await flush();await document.emit('rmg:navigate','devices');
- await findText(devicePane(),'button','诊断与维护').click();
+ await findText(devicePane(),'button','更多操作').click();
  const tools=$('device-tools-layer').children[0];
  configState={...configState,revision:'rev-2',targets:[{...old,config:{host:'replacement.test'},target_generation:'new'}]};
  await findText(tools,'button','删除设备').click();
@@ -227,7 +227,7 @@ def test_device_refresh_preserves_the_pressed_action_when_the_recommended_channe
  assert(terminal.classList.contains('device-primary'));
  assert.equal(connection.textContent,'测试连接');
  await publish('never_connected','test');
- assert(connection.classList.contains('device-primary'));
+ assert(connection.hidden);assert(terminal.classList.contains('device-primary'));
  assert.equal(terminal.textContent,'打开终端');
  assert.equal(document.activeElement,transfer);
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -258,7 +258,7 @@ def test_compact_rows_keep_stable_order_preserve_focus_and_separate_debug_activi
  assert(textTree(line('file-box')).includes('仅文件可用'));
  assert(textTree(await openDevice(row('file-box'))).includes('仅文件入口可连接'));
  assert(findText(await openDevice(row('working')),'button','打开终端'));
- assert(findText(await openDevice(row('new-board')),'button','测试连接'));
+ assert(findText(await openDevice(row('new-board')),'button','打开终端').classList.contains('device-primary'));
  assert.equal(row('board').children.length,1);assert(!textTree(row('board')).includes('Helper'));
  await openDevice(row('board'));
  assert.equal(devicePane().children[0],details);
@@ -316,8 +316,11 @@ def test_device_groups_keep_independent_rows_filters_and_reviewed_move_destinati
  assert.equal(document.activeElement,groupChoice('group-list','g1'));
  await $('device-group-close').click();assert.equal($('device-group-dialog').open,false);
  assert.equal(group('g1').children[1].children.length,2);
- assert(findText(group('g1'),'h3','样机 A'));
- assert(!findText(group('g1'),'button','样机 A'));
+ const toggle=group('g1').children[0].children[0];
+ assert.equal(toggle.tagName,'button');assert(findText(toggle,'span','样机 A'));
+ assert.equal(toggle.getAttribute('aria-expanded'),'true');
+ await toggle.click();assert.equal(group('g1').children[1].hidden,true);
+ assert.equal(toggle.getAttribute('aria-expanded'),'false');
  $('device-search').value='192.0.2.2';await $('device-search').fire('input');
  assert.equal(group('g1').children[1].hidden,false);assert.equal(group('g1').children[1].children.length,1);
  assert.equal(group('g1').children[1].children[0].dataset.deviceName,'bmc');
@@ -325,6 +328,9 @@ def test_device_groups_keep_independent_rows_filters_and_reviewed_move_destinati
  assert.equal(group('g1').children[1].children[0].dataset.deviceName,'main');
  $('device-search').value='';await $('device-filter-all').click();await $('device-search').fire('input');
  assert.equal(group('g1').children[1].children.length,2);
+ assert.equal(group('g1').children[1].hidden,true);
+ await group('g1').children[0].children[0].click();
+ assert.equal(group('g1').children[1].hidden,false);
  const item=group('g1').children[1].children[0];await openDevice(item);
  await findText(devicePane(),'button','移动到分组').click();
  assert.equal($('group-submit').disabled,true);
@@ -380,11 +386,11 @@ def test_saved_group_connection_reports_membership_failure_without_replaying_sav
  assert.equal($('device-group').value,'g1');
  assert(groupChoice('device-group-options','g1').checked);
  $('device-name').value='lab';$('device-host').value='192.0.2.5';$('device-username').value='tester';$('device-password').value='PRIVATE';
- await submit(true);await $('change-apply').click();
+ await submit();assert(!$('change-dialog').open);
  assert.equal($('device-editor-panel').hidden,true);assert.equal($('device-list').children[0].dataset.deviceName,'lab');
  assert.equal(calls.filter(c=>c.path==='admin/target.save'&&!c.params.dry_run).length,1);
  assert.equal(calls.filter(c=>c.path==='admin/device_group.move').length,1);
- assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,1);
+ assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,0);
  assert($('device-feedback').textContent.includes('已保存，分组未确认'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -412,13 +418,13 @@ def test_acknowledged_save_finishes_grouping_when_admin_read_fails(catalog_recov
  load();await flush();await document.emit('rmg:navigate','devices');await flush();
  await $('manage-device-groups').click();await $('group-add').click();
  $('device-name').value='lab';$('device-host').value='192.0.2.4';$('device-username').value='tester';$('device-password').value='PRIVATE';
- await submit(true);await $('change-apply').click();
+ await submit();assert(!$('change-dialog').open);
  assert($('device-editor-panel').hidden);assert(!$('change-dialog').open);
  assert.equal(calls.filter(c=>c.path==='admin/target.save'&&!c.params.dry_run).length,1);
  assert.equal(calls.filter(c=>c.path==='admin/device_group.move').length,1);
- assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,RECOVERS?1:0);
+ assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,0);
  if(RECOVERS)assert(textTree($('device-list')).includes('lab'));
- else assert($('device-feedback').textContent.includes('已保存并已加入“机架”。 请刷新设备列表后测试连接。'));
+ else assert($('device-feedback').textContent.includes('已保存并已加入“机架”。 请刷新设备列表。'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -704,24 +710,46 @@ function visibleText(node){return node.tagName==='dialog'&&!node.open?'':node.te
 """.replace("APP_PATH", json.dumps(str(SCRIPT.with_name("app.js")))))
 
 
-def test_password_preview_cancel_and_save_test_only_connect_after_confirm():
+def test_password_is_written_once_only_on_submit_without_popup_or_connection():
     run_node(r"""
 (async()=>{
  load();await flush();await newDevice();$('device-password').value='PRIVATE_PASSWORD';
- await submit(true);
- assert.equal($('change-dialog').open,true);
+ assert.equal(calls.filter(c=>c.path==='admin/target.save').length,0);
+ await submit();
+ assert(!$('change-dialog').open);
  assert.equal($('device-password').value,'');
  assert(!textTree($('change-summary')).includes('PRIVATE_PASSWORD'));
  assert(!textTree($('change-preview')).includes('PRIVATE_PASSWORD'));
  assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,0);
- assert.equal(calls.filter(c=>c.path==='admin/target.save'&&!c.params.dry_run).length,0);
- await $('change-cancel').click();
- assert.equal(configState.targets.length,0);
- $('device-password').value='PRIVATE_PASSWORD';await submit(true);await $('change-apply').click();
  const actions=calls.filter(c=>c.method==='POST');
- assert.deepEqual(actions.map(c=>c.path),['admin/target.save','admin/target.save','admin/target.save','targets/lab/connection-test']);
- assert.equal(actions[1].params.dry_run,true);assert.equal(actions[2].params.dry_run,false);
+ assert.deepEqual(actions.map(c=>c.path),['admin/target.save','admin/target.save']);
+ assert.equal(actions[0].params.dry_run,true);assert.equal(actions[1].params.dry_run,false);
  assert.equal(configState.targets[0].name,'lab');assert.equal($('device-editor-panel').hidden,true);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_new_device_rechecks_only_an_unrelated_preview_conflict_and_never_retries_a_write():
+    run_node(r"""
+(async()=>{
+ load();await flush();await newDevice();$('device-password').value='local';
+ let problem='different';
+ customApi=(path,method,params)=>{
+   if(path!=='admin/target.save')return;
+   if(problem==='write' ? params.dry_run : problem==='different' && params.expected_revision==='rev-b')return;
+   configState.revision='rev-b';
+   if(problem==='name') configState.targets=[{name:'another',config:{protocol:'ssh',host:'another.test'}}];
+   throw Object.assign(Error('stale'),{code:'config_conflict'});
+ };
+ const saves=()=>calls.filter(c=>c.path==='admin/target.save').map(c=>[c.params.dry_run,c.params.expected_revision]);
+ await submit();
+ assert.deepEqual(saves(),[[true,'rev-1'],[true,'rev-b'],[false,'rev-b']]);
+ assert(!$('change-dialog').open);
+ calls.length=0;await newDevice();$('device-name').value='another';$('device-password').value='local';
+ problem='write';await submit();
+ assert.equal(saves().filter(([dry])=>!dry).length,1);assert(!$('device-editor-panel').hidden);
+ calls.length=0;problem='name';await submit();
+ assert.equal(saves().length,1);assert(saves()[0][0]);assert(!$('device-editor-panel').hidden);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -754,14 +782,14 @@ def test_a_late_device_preview_cannot_erase_a_revised_draft():
    new Promise(resolve=>{resolvePreview=()=>resolve({revision:'rev-1',config:params.config});}):undefined;
  load();await flush();await newDevice();$('device-password').value='ORIGINAL_SECRET';
  const pending=submit();await flush();assert.equal($('device-save').textContent,'正在检查配置…');
- assert($('device-test-saved').disabled);
+ assert($('device-save').disabled);
  $('device-host').value='updated.test';await $('device-host').fire('input');
  $('device-password').value='REVISED_SECRET';await $('device-password').fire('input');
  resolvePreview();await pending;
  assert.notEqual($('change-dialog').open,true);
  assert.equal($('device-password').value,'REVISED_SECRET');
  assert.equal($('device-host').value,'updated.test');
- assert.equal($('device-test-saved').disabled,false);
+ assert.equal($('device-save').disabled,false);
  assert.equal(calls.filter(x=>x.path==='admin/target.save'&&!x.params.dry_run).length,0);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -841,16 +869,13 @@ def test_device_shortcut_exposes_refusal_and_recovers_lost_response_without_resu
  };
  load();await flush();
  await document.emit('rmg:terminal-target',target);await flush();
- assert.equal($('session-opening').open,true);
- assert(findText($('session-open-error'),'button','检查设备登录信息'));
+ assert.notEqual($('session-opening').open,true);
+ assert(findText($('session-connect-progress'),'button','检查设备登录信息'));
  assert.equal($('session-open-retry').hidden,true);
- await $('session-open-close').click();
  await document.emit('rmg:terminal-target',target);await flush();
- assert.equal($('session-opening').open,true);
- assert.equal($('session-open-retry').hidden,false);
- assert.equal($('session-open-submit').disabled,true);
- await $('session-open-retry').click();await flush();
- assert.equal($('session-opening').open,false);
+ assert.notEqual($('session-opening').open,true);
+ assert.equal($('session-open-retry').hidden,true);
+ assert.equal($('session-connect-progress').hidden,true);
  assert.equal($('session-title').textContent,'lab');
  assert.equal(opens,2);
  assert.equal(calls.filter(call=>call.path===lookup).length,1);
@@ -1205,7 +1230,7 @@ def test_direct_telnet_connection_and_inspection_from_replaced_overview_card():
 """)
 
 
-def test_save_and_test_keeps_the_committed_binding_across_list_refresh():
+def test_save_checks_the_committed_binding_across_list_refresh():
     run_node(r"""
 (async()=>{
  customApi=(path,method,params)=>{
@@ -1213,7 +1238,7 @@ def test_save_and_test_keeps_the_committed_binding_across_list_refresh():
   configState.targets=[{name:'lab',config:{protocol:'ssh',host:'replacement.test'},target_generation:'new',target_config_fingerprint:'f2'}];
   return {name:'lab',dry_run:false,revision:'rev-2',target_generation:'old',target_config_fingerprint:'f1'};
  };
- load();await flush();await newDevice();$('device-password').value='fixture';await submit(true);await $('change-apply').click();
+ load();await flush();await newDevice();$('device-password').value='fixture';await submit();assert(!$('change-dialog').open);
  assert($('device-feedback').textContent.includes('配置已变更'));
  assert(!calls.some(c=>c.path.endsWith('/connection-test')));
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -1473,7 +1498,8 @@ def test_session_open_and_input_receipts_never_resend_new_requests():
  };
  load();await flush();await document.emit('rmg:navigate','sessions');$('session-target').value='lab';
  await $('session-open-form').fire('submit');await flush();
- await $('session-open-retry').click();await flush();assert.equal($('session-open-retry').hidden,false);
+ assert.equal($('session-open-retry').hidden,false);
+ assert.equal(seenOpen,1);
  await $('session-open-retry').click();await flush();assert.equal($('session-open-retry').hidden,true);
  $('session-input').value='sensitive test input';$('session-sensitive').checked=true;
  await $('session-input-form').fire('submit');await flush();
@@ -1482,6 +1508,73 @@ def test_session_open_and_input_receipts_never_resend_new_requests():
  await $('session-retry').click();await flush();assert.equal($('session-retry').hidden,true);
  assert.equal(seenInput,2);assert.equal(seenOpen,2);
  assert.deepEqual(calls.filter(call=>call.method==='POST').map(call=>call.path),['sessions/open','sessions/s1/write']);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_ssh_channel_refusal_is_inline_without_raw_exception_or_an_extra_test():
+    run_node(r"""
+(async()=>{
+ const target={name:'lab',config:{protocol:'ssh',host:'lab.test'},target_generation:'gen',target_config_fingerprint:'fp'};
+ configState.targets=[target];
+ customApi=path=>{
+   if(path==='sessions/open')throw Object.assign(Error('Terminal connection failed (ChannelOpenError)'),{
+     code:'transport_error',details:{open_outcome:'not_started',error_type:'ChannelOpenError',diagnostic:{stage:'terminal'}}});
+ };
+ load();await flush();await document.emit('rmg:terminal-target',target);await flush();
+ assert.notEqual($('session-opening').open,true);
+ assert.match($('session-connect-progress').textContent,/lab.*SSH.*登录权限/);
+ assert.doesNotMatch($('session-connect-progress').textContent,/ChannelOpenError/);
+ assert.deepEqual(calls.filter(c=>c.method==='POST').map(c=>c.path),['sessions/open']);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_missing_early_lookup_does_not_abort_a_live_opening():
+    run_node(r"""
+(async()=>{
+ let probe,reply,openingSignal;
+ context.setTimeout=(fn,ms)=>ms===3500?(probe??=fn,0):setTimeout(fn,ms);
+ configState.targets=[{name:'lab',target_generation:'lab-gen',target_config_fingerprint:'lab-fp',config:{host:'lab.test'}}];
+ customApi=(path,method,params,headers)=>{
+   if(path==='sessions/open')return new Promise(resolve=>{reply=resolve;openingSignal=calls.at(-1).signal;});
+   if(path.startsWith('sessions/open/requests/'))throw Error('lookup unavailable');
+   if(observes(path,'s1'))return observation({id:'s1',target:'lab',state:'open',owned_by_requester:true});
+ };
+ load();await flush();await document.emit('rmg:navigate','sessions');
+ $('session-target').value='lab';await $('session-target').fire('change');
+ const submitted=$('session-open-form').fire('submit');
+ for(let n=0;!reply && n<100;n++)await flush();
+ assert(reply && probe);await probe();await flush();assert(!openingSignal.aborted);
+ reply({id:'s1'});await submitted;await flush();
+ assert(calls.some(c=>observes(c.path,'s1')));
+ assert.equal(calls.filter(c=>c.path==='sessions/open').length,1);
+ assert.equal($('session-open-retry').hidden,true);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_original_opening_command_is_retired_after_recovery_without_losing_later_edits(edited):
+    run_node(f"const edited={json.dumps(edited)};" + r"""
+(async()=>{
+ configState.targets=[{name:'lab',target_generation:'lab-gen',target_config_fingerprint:'lab-fp',config:{host:'lab.test'}}];
+ let reads=0;
+ customApi=(path,method,params,headers)=>{
+   if(path==='sessions/open')throw Error('response lost');
+   if(path.startsWith('sessions/open/requests/')){
+     if(!reads++)throw Error('offline');return {id:'s1'};
+   }
+   if(observes(path,'s1'))return observation({id:'s1',target:'lab',state:'open',owned_by_requester:true});
+ };
+ load();await flush();await document.emit('rmg:navigate','sessions');
+ $('session-target').value='lab';await $('session-target').fire('change');
+ $('session-command').value='first';await $('session-command').fire('input');
+ await $('session-open-form').fire('submit');await flush();
+ if(edited){$('session-command').value='next';await $('session-command').fire('input');}
+ await $('session-open-retry').click();await flush();
+ assert.equal($('session-command').value,edited?'next':'');
+ assert.equal(calls.filter(c=>c.path==='sessions/open').length,1);assert.equal(reads,2);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -1570,13 +1663,16 @@ def test_pending_input_receipt_survives_session_switch_refresh_and_late_response
 """)
 
 
-def test_open_receipt_after_page_reload_uses_only_a_read_only_locator():
-    run_node(r"""
+@pytest.mark.parametrize("searching", [False, True])
+def test_open_receipt_after_page_reload_uses_only_a_read_only_locator(searching):
+    run_node(f"const searching={json.dumps(searching)};" + r"""
 (async()=>{
  const stored=new Map();context.sessionStorage={getItem:k=>stored.get(k)||null,setItem:(k,v)=>stored.set(k,v),removeItem:k=>stored.delete(k)};
  configState.targets=[{name:'lab',target_generation:'lab-gen',target_config_fingerprint:'lab-fp',config:{protocol:'ssh',host:'lab.invalid'}}];
  let rid,controller,receipt,read=0;
  customApi=(path,method,params,headers)=>{
+   if(path.startsWith("sessions?"))return {active:[],history:[],matched_active:0,matched_history:0};
+   if(path.startsWith("sessions/open/requests/"))throw Error("still offline");
    if(path==='sessions/open'){
      rid=params.request_id;controller=headers['X-RMG-Controller'];
      receipt='console-open-'+require('node:crypto').createHash('sha256').update(controller+'\0'+rid).digest('hex').slice(0,40);
@@ -1592,26 +1688,71 @@ def test_open_receipt_after_page_reload_uses_only_a_read_only_locator():
  load();await flush();$('session-target').value='lab';$('session-command').value='PRIVATE_INITIAL_COMMAND';
  await $('session-open-form').fire('submit');await flush();assert(rid);
  assert(![...stored.values()].some(v=>v.includes('PRIVATE_INITIAL_COMMAND')||v.includes(controller)));
- elements.clear();document.handlers={};load();await flush();
+ elements.clear();document.handlers={};document.activeElement=document.body=new Element('body');
+ load();await flush();
+ await document.emit('rmg:navigate','sessions');await flush();
  assert.equal($('session-open-submit').disabled,true);assert.equal($('session-open-retry').hidden,false);
- await $('session-open-retry').click();await flush();assert.equal($('session-open-submit').disabled,true);
- await $('session-open-retry').click();await flush();assert.equal($('session-open-submit').disabled,false);
- assert.equal($('session-send').disabled,true);
+ assert.equal(read,1);
+ if(searching){$('session-search').value='other';$('session-search').focus();}
+ const focus=document.activeElement;
+ await dashboard.refreshSessions();await flush();assert.equal($('session-open-submit').disabled,false);
+ assert.equal(calls.some(c=>observes(c.path,'s1')),!searching);
+ if(searching)assert.equal($('session-search').value,'other');
+ else assert.equal($('session-send').disabled,true);
+ assert(document.activeElement===focus);
  assert.deepEqual(calls.filter(c=>c.method==='POST').map(c=>c.path),['sessions/open']);
  assert.equal(read,2);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
-def test_saved_device_is_visible_after_conflicting_filters_and_has_one_success_notice():
+def test_device_name_is_automatic_when_possible_and_asks_inline_only_for_a_collision():
     run_node(r"""
-(async()=>{load();await flush();$('device-search').value='old-telnet';await $('device-filter-telnet').click();await newDevice();$('device-password').value='PRIVATE';await submit();assert.equal($('change-apply').textContent,'保存设备');assert($('change-description').textContent.includes('暂不连接'));await $('change-apply').click();assert.equal($('device-search').value,'');assert.equal($('device-filter-all').getAttribute('aria-pressed'),'true');assert(textTree($('device-list')).includes('lab'));assert.equal(document.activeElement.dataset.deviceName,'lab');assert.equal(notices.filter(value=>value==='已保存设备 lab。').length,1);assert.equal($('device-feedback').textContent,'');assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,0);})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{
+ configState.targets=[{name:'192.0.2.5',config:{protocol:'ssh',host:'192.0.2.5'}}];
+ load();await flush();await $('add-device').click();
+ const name=$('device-name'),host=$('device-host');
+ host.value='192.0.2.5';await host.fire('input');
+ assert.equal(name.value,'');await submit();await flush();
+ assert(document.activeElement===name);assert.equal(name.getAttribute('aria-invalid'),'true');
+ assert(!$('device-name-error').hidden && !$('change-dialog').open);
+ assert(!calls.some(c=>c.path.endsWith('target.save')));
+ host.value='192.0.2.6';await host.fire('input');
+ assert.equal(name.value,'192.0.2.6');assert($('device-name-error').hidden);
+ name.value='';await name.fire('input');$('device-username').value='user';$('device-password').value='PRIVATE';
+ await submit();await flush();
+ assert.equal(calls.filter(c=>c.path.endsWith('target.save')&&!c.params.dry_run).length,1);
+ assert.equal(calls.find(c=>c.path.endsWith('target.save')).params.name,'192.0.2.6');
+})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
-def test_save_and_check_preview_names_connection_action_before_confirmation():
+def test_saved_device_is_visible_after_conflicting_filters_and_has_one_success_notice():
     run_node(r"""
-(async()=>{load();await flush();await newDevice();$('device-password').value='PRIVATE';await submit(true);assert.equal($('change-apply').textContent,'保存并测试连接');assert($('change-description').textContent.includes('测试此设备'));assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,0);await $('change-apply').click();assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,1);assert.equal(notices.filter(value=>value==='已保存设备 lab。').length,0);})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{load();await flush();$('device-search').value='old-telnet';await $('device-filter-telnet').click();await newDevice();$('device-password').value='PRIVATE';await submit();assert(!$('change-dialog').open);assert.equal($('device-search').value,'');assert.equal($('device-filter-all').getAttribute('aria-pressed'),'true');assert(textTree($('device-list')).includes('lab'));assert(document.activeElement===deviceButton($('device-list').children.find(card=>card.dataset.deviceName==='lab')));assert.equal(notices.filter(value=>value==='已保存设备 lab。').length,1);assert.equal($('device-feedback').textContent,'');assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,0);})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_save_only_offers_test_as_an_explicit_secondary_action():
+    run_node(r"""
+(async()=>{
+ customApi=(path,method,params)=>{
+   if(path==='admin/target.save'&&!params.dry_run){
+     const saved={name:params.name,config:params.config,target_generation:'saved',target_config_fingerprint:'config'};
+     configState.targets=[saved];return saved;
+   }
+ };
+ load();await flush();await document.emit('rmg:navigate','devices');await flush();
+ await newDevice();$('device-auth').value='agent';await submit();
+ assert(!$('change-dialog').open);
+ assert.equal(calls.filter(c=>c.path==='admin/target.save'&&!c.params.dry_run).length,1);
+ assert(!calls.some(c=>c.path.endsWith('/connection-test')||c.path==='sessions/open'));
+ const actions=findElement(devicePane(),e=>e.classList.contains('device-row-actions'));
+ assert.deepEqual(actions.children.filter(e=>!e.hidden).map(e=>e.textContent),['打开终端','传文件','更多操作']);
+ await findText(actions,'button','更多操作').click();
+ await findText($('device-tools-layer'),'button','测试连接').click();
+ assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,1);
+})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
@@ -1638,15 +1779,18 @@ def test_discard_confirmation_does_not_erase_a_newer_device_draft():
 """)
 
 
-def test_old_apply_response_cannot_close_a_new_device_preview():
+def test_old_apply_response_cannot_close_a_new_device_draft():
     run_node(r"""
 (async()=>{
- load();await flush();await newDevice();$('device-password').value='PRIVATE';await submit();
+ load();await flush();await newDevice();$('device-password').value='PRIVATE';
  let applied;customApi=(path,method,params)=>path==='admin/target.save'&&!params.dry_run?new Promise(resolve=>{applied=resolve;}):undefined;
- const first=$('change-apply').click();await flush();await $('change-dismiss').click();
- $('device-host').value='newer-device.test';$('device-password').value='NEW_PRIVATE';await submit();assert.equal($('change-dialog').open,true);
+ const first=submit();await flush();await submit();
+ assert.equal(calls.filter(c=>c.path==='admin/target.save'&&!c.params.dry_run).length,1);
+ $('device-host').value='newer-device.test';await $('device-host').fire('input');
+ $('device-password').value='NEW_PRIVATE';await $('device-password').fire('input');
  applied({name:'lab',revision:'rev-2'});await first;await flush();
- assert.equal($('change-dialog').open,true);assert.equal($('device-host').value,'newer-device.test');
+ assert(!$('change-dialog').open);assert.equal($('device-host').value,'newer-device.test');
+ assert(!$('device-editor-panel').hidden);assert.equal($('device-password').value,'NEW_PRIVATE');
  assert.equal(notices.filter(value=>value==='已保存设备 lab。').length,0);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -1856,7 +2000,7 @@ customApi=path=>{if(path.startsWith('sessions?'))return {active:[records[0]],his
  assert.equal($('session-count').textContent,'1 个当前连接');
  records[0].controller=null;records[0].control_state='developer_hold';
  await dashboard.refreshSessions();await flush();assert(textTree($('session-list')).includes('创建 · 构建验证'));
- await document.emit('rmg:select-session',{id:'s1'});assert.equal($('session-owner').textContent,'等待人工归还');
+ await document.emit('rmg:select-session',{id:'s1'});assert.equal($('session-owner').textContent,'仅观察');
  $('session-state').value='disconnected';await $('session-state').fire('change');await flush();
  assert(textTree($('session-list')).includes('因版本更新关闭'));assert.equal($('session-count').textContent,'101 条历史');
  await document.emit('rmg:select-session',{id:'s2'});assert($('session-disconnect').textContent.includes('update-1'));
@@ -1995,7 +2139,10 @@ def test_legacy_shortcuts_appear_when_restored_and_edit_preserves_run_settings()
 
 def test_escape_from_change_preview_restores_opener_without_submitting():
     run_node(r"""
-(async()=>{load();await flush();await document.emit('rmg:navigate','devices');await newDevice();
+(async()=>{
+ configState.targets=[{name:'lab',config:{host:'first.test',protocol:'ssh'}}];
+ load();await flush();await document.emit('rmg:navigate','devices');await document.emit('rmg:edit-target','lab');
+ $('device-host').value='new.test';await $('device-host').fire('input');
  $('device-password').value='PRIVATE';$('device-save').focus();await submit();
  assert.equal($('device-save').disabled,false);let prevented=false;
  await $('change-dialog').fire('cancel',{preventDefault(){prevented=true;}});
@@ -2007,12 +2154,12 @@ def test_escape_from_change_preview_restores_opener_without_submitting():
 """)
 
 
-def test_modal_blur_change_for_same_draft_does_not_invalidate_enter_submission():
+def test_blur_change_for_same_draft_does_not_invalidate_enter_submission():
     run_node(r"""
 (async()=>{load();await flush();await document.emit('rmg:navigate','devices');await newDevice();
  $('device-password').value='PRIVATE';await $('device-host').fire('input');$('device-host').focus();
- $('change-dialog').showModal=function(){this.open=true;$('device-host').fire('change');};
- await submit();assert.equal($('change-dialog').open,true);await $('change-apply').click();
+ const saving=submit();await $('device-host').fire('change');await saving;
+ assert(!$('change-dialog').open);
  assert.equal(calls.filter(call=>call.path==='admin/target.save'&&!call.params.dry_run).length,1);
  assert.equal(notices.filter(value=>value==='已保存设备 lab。').length,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -2053,7 +2200,8 @@ def test_jump_and_transfer_passwords_stay_outside_config_and_preview_and_are_cle
  }
  assert.equal($('device-jump-password').value,'');assert.equal($('device-transfer-password').value,'');
  assert.equal(request.config.transfer.password_env,null);assert.equal(request.config.transfer.client_keys,null);
- await $('change-cancel').click();assert.equal(configState.targets.length,0);
+ assert(!$('change-dialog').open);assert.equal(configState.targets.length,1);
+ assert.equal(calls.filter(c=>c.path==='admin/target.save'&&!c.params.dry_run).length,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -2082,10 +2230,11 @@ def test_proxy_fields_validate_pair_and_keep_mixed_existing_auth_without_loss():
  const proxy={type:'socks5',host:'proxy.test',port:1080,username_env:'PROXY_USER',password_ref:'memory:1234567890abcdef1234:proxy'};
  configState.targets=[{name:'lab',config:{protocol:'ssh',host:'lab.test',proxy},authentication:{references:[]}}];
  load();await flush();await document.emit('rmg:edit-target','lab');assert.equal($('device-proxy-auth').value,'keep');await submit();
- assert.deepEqual(calls.find(c=>c.path==='admin/target.save').params.config.proxy,proxy);await $('change-cancel').click();
+ assert.deepEqual(calls.find(c=>c.path==='admin/target.save').params.config.proxy,proxy);
+ assert(!$('change-dialog').open);await document.emit('rmg:edit-target','lab');
  $('device-proxy-auth').value='environment';await $('device-proxy-auth').fire('change');$('device-proxy-user').value='PROXY_USER';$('device-proxy-password').value='';
  await submit();assert($('device-error').textContent.includes('同时填写'));
- assert.equal(calls.filter(c=>c.path==='admin/target.save').length,1);
+ assert.equal(calls.filter(c=>c.path==='admin/target.save').length,2);
  $('device-proxy-password').value='PROXY_PASSWORD';await submit();
  const cfg=calls.filter(c=>c.path==='admin/target.save').at(-1).params.config;
  assert.deepEqual(cfg.proxy,{type:'socks5',host:'proxy.test',port:1080,username_env:'PROXY_USER',password_env:'PROXY_PASSWORD'});
@@ -2101,7 +2250,7 @@ def test_switching_protocol_or_route_discards_hidden_new_passwords_and_no_ssh_ro
  $('device-protocol').value='telnet';await $('device-protocol').fire('change');
  assert.equal($('device-jump-password').value,'');assert.equal($('device-route-options').hidden,true);assert.equal($('device-jump-port').disabled,true);
  await submit();const cfg=calls.find(c=>c.path==='admin/target.save').params.config;assert.equal(cfg.jump,undefined);assert.equal(cfg.proxy,undefined);
- await $('change-cancel').click();$('device-transfer-mode').value='custom';await $('device-transfer-mode').fire('change');$('device-transfer-password').value='CLEAR_TOO';
+ await document.emit('rmg:edit-target','lab');$('device-transfer-mode').value='custom';await $('device-transfer-mode').fire('change');$('device-transfer-password').value='CLEAR_TOO';
  $('device-transfer-mode').value='default';await $('device-transfer-mode').fire('change');assert.equal($('device-transfer-password').value,'');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -2131,7 +2280,7 @@ def test_unedited_empty_keys_and_null_transfer_overrides_are_preserved_but_auth_
  const after=calls.find(c=>c.path==='admin/target.save').params.config;
  assert.deepEqual(after.client_keys,[]);assert.equal(after.passphrase_env,'MAIN_KEY');
  assert.deepEqual(after.jump,cfg.jump);assert.deepEqual(after.transfer,cfg.transfer);
- await $('change-cancel').click();$('device-transfer-auth').value='inherit';await $('device-transfer-auth').fire('change');await submit();
+ await document.emit('rmg:edit-target','lab');$('device-transfer-auth').value='inherit';await $('device-transfer-auth').fire('change');await submit();
  const changed=calls.filter(c=>c.path==='admin/target.save').at(-1).params.config.transfer;
  for(const key of ['client_keys','password_ref','password_env','passphrase_ref','passphrase_env'])assert.equal(changed[key],undefined);
  assert.equal(changed.known_hosts,null);assert.deepEqual(changed.ssh_config,[]);
@@ -2150,8 +2299,9 @@ def test_new_password_defaults_to_encrypted_storage_without_preinitializing_vaul
  const preview=calls.find(c=>c.path==='admin/target.save');
  assert.equal(preview.params.remember_password,true);assert.equal(preview.params.dry_run,true);
  assert(!calls.some(c=>c.path.startsWith('admin/vault.')),'Preview must not initialize a system vault');
- assert(textTree($('change-summary')).includes('加密保存在本机'));
- await $('change-cancel').click();assert(!calls.some(c=>c.path==='admin/target.save'&&!c.params.dry_run));
+ assert(!$('change-dialog').open);
+ assert($('device-vault-hint').textContent.includes('系统密钥保护'));
+ assert(calls.some(c=>c.path==='admin/target.save'&&!c.params.dry_run&&c.params.remember_password));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -2168,7 +2318,8 @@ def test_locked_saved_password_can_be_preserved_while_editing_other_fields():
  const preview=calls.find(c=>c.path==='admin/target.save');
  assert.equal(preview.params.config.password_ref,ref);assert(!Object.hasOwn(preview.params,'password'));
  assert(!calls.some(c=>c.path.startsWith('admin/vault.')));
- assert.equal($('change-dialog').open,true);assert.notEqual($('vault-dialog').open,true);
+ assert(!$('change-dialog').open);assert.notEqual($('vault-dialog').open,true);
+ assert(calls.some(c=>c.path==='admin/target.save'&&!c.params.dry_run&&c.params.config.password_ref===ref));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -2198,7 +2349,8 @@ def test_one_vault_unlock_resumes_original_save_without_reentering_device_passwo
  $('vault-passphrase').value='SYNTHETIC_VAULT_PASSWORD';await $('vault-form').fire('submit');await saving;
  const preview=calls.find(c=>c.path==='admin/target.save');
  assert.equal(preview.params.password,'SYNTHETIC_DEVICE_PASSWORD');assert(!JSON.stringify(preview).includes('SYNTHETIC_VAULT_PASSWORD'));
- assert.equal($('change-dialog').open,true);assert.equal($('vault-dialog').open,false);
+ assert(!$('change-dialog').open);assert.equal($('vault-dialog').open,false);
+ assert.equal(calls.filter(c=>c.path==='admin/target.save'&&!c.params.dry_run).length,1);
  assert.equal($('device-password').value,'');assert.equal($('vault-passphrase').value,'');
  assert.equal(calls.filter(c=>c.path==='admin/vault.unlock').length,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -2337,14 +2489,15 @@ def test_system_protection_failure_offers_manual_setup_only_before_vault_exists(
 (async()=>{
  configState.vault={state:'unconfigured',configured:false,backend:'wsl_dpapi',automatic_unlock:true};
  customApi=(path,method,params)=>{
-  if(path==='admin/target.save'&&!params.dry_run)throw Object.assign(new Error('OS unavailable'),{code:'credential_store_unavailable'});
+  if(path==='admin/target.save'&&!params.dry_run&&!configState.vault.configured)throw Object.assign(new Error('OS unavailable'),{code:'credential_store_unavailable'});
   if(path==='admin/vault.setup'){assert.equal(params.passphrase,'MANUAL_VAULT_SECRET');configState.vault={state:'ready',configured:true,backend:'passphrase',requires_passphrase:true};return configState.vault;}
  };
- load();await flush();await newDevice();$('device-password').value='DEVICE_SECRET';await submit();await $('change-apply').click();
- const fallback=findText($('change-error'),'button','改用凭据库密码并继续');assert(fallback);
+ load();await flush();await newDevice();$('device-password').value='DEVICE_SECRET';await submit();
+ const fallback=findText($('device-error'),'button','改用凭据库密码并继续');assert(fallback);
  const switching=fallback.click();await flush();assert.equal($('vault-passphrase-field').hidden,false);
  $('vault-passphrase').value='MANUAL_VAULT_SECRET';$('vault-confirm').value='MANUAL_VAULT_SECRET';await $('vault-form').fire('submit');await switching;
- assert.equal($('change-dialog').open,true);assert.equal(calls.filter(c=>c.path==='admin/target.save'&&!c.params.dry_run).length,1);
+ assert(!$('change-dialog').open);assert.equal(calls.filter(c=>c.path==='admin/target.save'&&!c.params.dry_run).length,2);
+ assert.equal(configState.targets.length,1);
  assert.equal(calls.filter(c=>c.path==='admin/target.save'&&c.params.dry_run).length,2);assert.equal($('vault-use-passphrase').hidden,true);
  assert(!calls.filter(c=>c.path==='admin/target.save').some(c=>JSON.stringify(c).includes('MANUAL_VAULT_SECRET')));
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -2356,8 +2509,8 @@ def test_configured_system_vault_failure_never_offers_replacement_vault():
 (async()=>{
  configState.vault={state:'ready',configured:true,backend:'dpapi',automatic_unlock:true};
  customApi=(path,method,params)=>{if(path==='admin/target.save'&&!params.dry_run)throw Object.assign(new Error('OS unavailable'),{code:'credential_store_unavailable'});};
- load();await flush();await newDevice();$('device-password').value='DEVICE_SECRET';await submit();await $('change-apply').click();
- assert(!findText($('change-error'),'button','改用凭据库密码并继续'));assert.equal($('vault-use-passphrase').hidden,true);
+ load();await flush();await newDevice();$('device-password').value='DEVICE_SECRET';await submit();
+ assert(!findText($('device-error'),'button','改用凭据库密码并继续'));assert.equal($('vault-use-passphrase').hidden,true);
  assert(!calls.some(c=>c.path==='admin/vault.setup'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
