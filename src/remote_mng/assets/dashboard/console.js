@@ -1777,8 +1777,6 @@
     const passwordRef = config.password_ref;
     const savedPassword = passwordRef && credentialInfo(passwordRef);
     const directTelnet = config.protocol === "telnet" && !config.login_flow && !config.login_steps?.length;
-    const test = actionButton("测试连接", () => testDevice(item)), terminal = actionButton("打开终端", () => prepareTerminal(item));
-    actions.append(test, terminal);
     if (auth.state === "locked" || savedPassword?.locked) actions.append(actionButton("解锁密码", () => openVaultDialog("unlock")));
     if (!directTelnet && (passwordRef || auth.state === "missing" && !config.client_keys?.length)) {
       actions.append(actionButton(savedPassword?.storage === "memory" && savedPassword.available ? "记住 / 更新密码" : "更新密码", () => openPasswordEditor(item)));
@@ -1873,7 +1871,7 @@
     if (environment) advanced.append(environment.element);
     advanced.append(configActions);
     card.append(header, body, footer, advanced);
-    return {test, terminal, openTools, observe(observed) {
+    return {openTools, observe(observed) {
       launchTest.hidden = !deviceCanRunTest(item);
       if (move) move.hidden = !item.target_generation || !admin?.device_groups?.groups.length;
       const check = observed?.inspection || observed?.last_check;

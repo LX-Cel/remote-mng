@@ -196,6 +196,44 @@ def test_delete_preview_will_not_rebind_to_a_same_name_replacement_after_refresh
 """)
 
 
+def test_device_refresh_preserves_the_pressed_action_when_the_recommended_channel_changes():
+    run_node(r"""
+(async()=>{
+ const board={name:'board',config:{host:'board.test'},target_generation:'g',target_config_fingerprint:'cfg'};
+ configState.targets=[board];load();await flush();await document.emit('rmg:navigate','devices');
+ const publish=(state,primary_action)=>document.emit('rmg:overview',{targets:[
+   {...board,monitor:{summary:{state,primary_action,alerts:[]}}}],sessions:[]});
+ await publish('never_connected','test');
+ const group=findElement(devicePane(),item=>item.classList.contains('device-row-actions'));
+ const transfer=findText(group,'button','传文件'), index=group.children.indexOf(transfer);
+ const invoked=[];
+ document.addEventListener('rmg:files-target',e=>invoked.push(e.detail.target));
+ transfer.focus();
+ await transfer.fire('pointerdown');
+ await publish('file_only','file');
+ await transfer.fire('pointerup');
+ await transfer.click();await flush();
+ assert.deepEqual(invoked,['board']);
+ assert(!calls.some(call=>call.path.endsWith('/connection-test')));
+ assert.equal(document.activeElement,transfer);
+ assert(transfer.classList.contains('device-primary'));
+ const terminal=findText(group,'button','打开终端');
+ const connection=findText(group,'button','测试连接');
+ await publish('online','terminal');
+ assert.equal(group.children[index],transfer);
+ assert.equal(transfer.textContent,'传文件');
+ assert.equal(transfer.getAttribute('aria-haspopup'),'dialog');
+ assert(!transfer.classList.contains('device-primary'));
+ assert(terminal.classList.contains('device-primary'));
+ assert.equal(connection.textContent,'测试连接');
+ await publish('never_connected','test');
+ assert(connection.classList.contains('device-primary'));
+ assert.equal(terminal.textContent,'打开终端');
+ assert.equal(document.activeElement,transfer);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_compact_rows_keep_stable_order_preserve_focus_and_separate_debug_activity():
     run_node(r"""
 (async()=>{

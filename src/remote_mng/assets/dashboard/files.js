@@ -967,9 +967,7 @@
     const origin = opener, fallback = restoreFocus;
     window.rmgDetailViews.closeWithin(dialog);
     dialog.close();
-    // An observation can promote “传文件” from secondary to primary while the drawer is open.
-    const changedAction = origin?.closest?.('.device-row-actions') && !origin.getAttribute('aria-haspopup');
-    const focus = !changedAction && origin?.isConnected && !origin.disabled && !origin.hidden && !origin.closest?.('[hidden]') ?
+    const focus = origin?.isConnected && !origin.disabled && !origin.hidden && !origin.closest?.('[hidden]') ?
       origin : fallback?.();
     if (focus?.isConnected && !focus.disabled) focus.focus({preventScroll:true});
   }

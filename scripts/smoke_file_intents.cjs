@@ -53,6 +53,10 @@ async function closeTransfer(page) {
 
 async function checkMonitorDraft(page) {
   const pane = await selectDevice(page, "file-a");
+  // Neither a login probe nor an interactive session is authorized by this fixture.
+  const actions = pane.locator(".device-row-actions");
+  assert.equal(await actions.getByRole("button", {name: /测试连接|打开终端|准备终端/}).count(), 0);
+  assert.equal(await actions.locator(".device-primary:visible").innerText(), "传文件");
   await pane.getByRole("button", {name: "诊断与维护", exact: true}).click();
   const open = page.getByRole("button", {name:"查看监测记录"});
   await open.click();

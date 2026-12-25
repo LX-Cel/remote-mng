@@ -15,7 +15,7 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
   const identity = node("span", item.name, "device-row-name");
   const protocol = (item.config.protocol || "ssh").toUpperCase();
   const endpoint = window.rmgDeviceEndpoint(item.config);
-  const fileAllowed = !item.config.allowed_actions || item.config.allowed_actions.includes("transfer");
+  const allowed = action => item.config.allowed_actions?.includes(action) ?? true;
   const key = encodeURIComponent(item.name);
   const listEndpoint = node("span", null, "device-endpoint");
   listEndpoint.append(node("span", protocol + " ·", "device-row-protocol"), node("span", endpoint, "device-row-address"));
@@ -65,7 +65,7 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
   // A long directory needs one summary per device, but only a visited device
   // needs connection actions, diagnostics or a running inspection.
   function createDetail() {
-    let action = "test", lastReport, lastLogin;
+    let lastReport, lastLogin;
     const detailState = node("span", null, "device-state");
     const warnings = node("div", null, "device-warnings");
     const owned = button("查看占用测试", () => {
@@ -90,14 +90,20 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     system.append(node("span", "系统登录记录"), logins);
     activityFacts.append(system);
     const actions = node("div", null, "device-row-actions");
-    const main = button("测试连接", () => {
-      if (action === "recover") return recoverLogin(lastLogin);
-      if (action === "repair") return repair(lastReport);
-      if (action === "file") return files(main);
-      return action === "terminal" ? terminal() : test();
-    }, "device-primary");
-    const secondary = button("传文件", () => action === "file" ? test() : files(secondary), "quiet");
-    actions.append(main, secondary);
+    // An overview can arrive between pointerdown and click. Promote the
+    // recommended action by styling it, never by rebinding a focused button.
+    const transfer = button("传文件", () => files(transfer));
+    transfer.setAttribute("aria-haspopup", "dialog");
+    transfer.hidden = !allowed("transfer");
+    const controls = {
+      terminal: button("打开终端", terminal),
+      file: transfer,
+      test: button("测试连接", test),
+      repair: button("处理异常", () => repair(lastReport)),
+      recover: button(null, () => recoverLogin(lastLogin)),
+    };
+    const buttons = Object.values(controls);
+    actions.append(...buttons);
     const loginResult = node("div", null, "device-login-result");
     loginResult.setAttribute("role", "status");
     loginResult.hidden = true;
@@ -117,11 +123,22 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     connection.setAttribute("aria-label", "设备连接");
     connection.append(warnings, owned, actions, loginResult);
     const detailActions = buildDetails(details, {header, connection, actions, activityFacts});
-    function syncActions() {
-      if (!detailActions) return;
-      detailActions.test.hidden = ["test", "file", "recover"].includes(action);
-      detailActions.terminal.hidden = ["terminal", "recover", "repair"].includes(action);
-      if (!detailActions.terminal.hidden) setText(detailActions.terminal, terminalLabel());
+    function syncActions(action, testing, checkTrust, verifiedRoute) {
+      controls.terminal.hidden = !allowed("session") || action === "recover" || action === "repair";
+      controls.test.hidden = !allowed("check") || action === "recover";
+      controls.repair.hidden = action !== "repair";
+      controls.recover.hidden = action !== "recover";
+      if (!controls.terminal.hidden) setText(controls.terminal, terminalLabel());
+      setText(controls.test, testing ? "正在连接…" : checkTrust ? "重新测试连接" : "测试连接", true);
+      if (!controls.test.getAttribute("aria-busy")) controls.test.disabled = testing;
+      if (!controls.repair.hidden) setText(controls.repair, verifiedRoute ? "核对 SSH 指纹" : "处理异常");
+      if (!controls.recover.hidden) setText(controls.recover, lastLogin.actionLabel);
+      const preferred = controls[action];
+      const primary = preferred && !preferred.hidden ? preferred : buttons.find(button => !button.hidden);
+      for (const control of buttons) {
+        control.classList.toggle("device-primary", control === primary);
+        control.classList.toggle("quiet", control !== primary);
+      }
     }
     function refresh({summary, login, counts, observed, testing, latest, currentState, appearance, label}) {
       lastReport = summary;
@@ -173,27 +190,14 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
       owned.hidden = !summary?.collection_deferred?.runs?.length;
       setText(warnings, notes.join(" · "), true);
       warnings.hidden = notes.length === 0;
-      action = summary?.primary_action || "test";
+      let action = summary?.primary_action || "test";
       const verifiedRoute = currentState === "trust_required" && (summary?.channel === "file" || summary?.channels?.terminal?.error?.route);
       const checkTrust = action === "repair" && currentState === "trust_required" && !verifiedRoute;
       if (checkTrust) action = "test";
       if (latest && login.connected) action = "terminal";
       else if (latest && login.actionLabel) action = "recover";
       if (testing) action = action === "file" ? "file" : "test";
-      setText(main, action === "file" ? "传文件" : action === "repair" ? (verifiedRoute ? "核对 SSH 指纹" : "处理异常") : action === "recover" ? login.actionLabel :
-        action === "terminal" ? terminalLabel() : testing ? "正在连接…" : checkTrust ? "重新测试连接" : "测试连接", true);
-      if (!main.getAttribute("aria-busy")) main.disabled = Boolean(testing && action === "test");
-      secondary.hidden = action !== "file" && !fileAllowed;
-      setText(secondary, action === "file" ? testing ? "正在连接…" : "测试连接" : "传文件");
-      if (action === "file") {
-        main.setAttribute("aria-haspopup", "dialog");
-        secondary.removeAttribute("aria-haspopup");
-      } else {
-        main.removeAttribute("aria-haspopup");
-        if (fileAllowed) secondary.setAttribute("aria-haspopup", "dialog");
-      }
-      if (!secondary.getAttribute("aria-busy")) secondary.disabled = Boolean(testing && action === "file");
-      syncActions();
+      syncActions(action, testing, checkTrust, verifiedRoute);
       if (selected) detailActions?.observe(observed);
     }
     return {details, title, header, refresh, openTools: () => detailActions?.openTools()};
