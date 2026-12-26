@@ -56,8 +56,8 @@ async function exercise(root) {
   vscode.window.showInformationMessage=async msg=>{ notices.push(msg); };
   vscode.window.showWarningMessage=async(title,options,label)=>{
     // Explicitly whitelist simulated business actions. Never approve device identity or terminal pairing.
-    assert.ok(["上传文件","下载文件","覆盖远端文件","覆盖本地文件","开始设备中转","开始上板验证",
-      "按顺序验证 2 块板","提交本轮测试","部署并回读版本","保存任务","新建终端"].includes(label));
+    assert.ok(["上传文件","下载文件","覆盖远端文件","覆盖本地文件","开始设备中转","发送副本到 lab-sink","在 A 上加载并验证",
+      "按顺序验证 2 块板","提交本轮测试","在 C 上部署并回读版本","保存任务","新建终端"].includes(label));
     assert.ok(options.modal && options.detail);
     modal.push({title,label,detail:options.detail});
     return label;
@@ -68,6 +68,13 @@ async function exercise(root) {
     const devices=await s.targets();
     assert.ok(devices.length>=6 && devices.every(d=>d.config?.host==="127.0.0.1"));
     assert.ok(devices.every(d=>d.target_generation && d.target_config_fingerprint));
+    const {build,boardHistory}=require("../dist/views");
+    const deviceItems=await build("devices",s);
+    const current=deviceItems.find(d=>d.data.name==="lab-console")?.children;
+    check(current?.some(row=>row.data.id===info.session),"current sessions visible on their original devices");
+    const suite=(await rt.get(["project","context","--project",project,"--suite","smoke"])).suites[0];
+    const recent=await boardHistory(s,suite,suite.targets.find(t=>t.target==="A"),1);
+    check(recent[0]?.id===info.run,"latest board report matches role, generation and fingerprint");
     const stream=new EditorPipe(await rt.pipe(info.session,randomBytes(8).toString("hex")),()=>{});
     try {
       await stream.ready;
@@ -120,6 +127,10 @@ async function exercise(root) {
     const before=await rt.get(["file","list",source.name,"/文件"]);
     assert.equal(before.entries[0].path,remote);
     await sendFile(s,"upload",source,vscode.Uri.file(input));
+    const conflict=(await page()).review;
+    assert.ok(conflict && conflict.from.digest===hash(original) && conflict.to.digest!==conflict.from.digest);
+    assert.ok(conflict.options[0].title==="保留两份" && conflict.options[1].note.includes("无法撤销"));
+    await conflict.options[1].action.run();
     await transferDone();
     const after=await rt.get(["file","list",source.name,remote,"--inspect-file"]);
     check(after.sha256===hash(original) && modal.at(-1).label==="覆盖远端文件" &&
@@ -138,6 +149,20 @@ async function exercise(root) {
     const transfer=await poll(page,p=>!p.autoRefresh);
     const data=await rt.get(["file","list","lab-sink",destination,"--inspect-file"]);
     check(data.sha256===hash(original) && transfer.status==="执行完成","relay between independent SSH accounts");
+
+    vscode.window.showInputBox=async()=>"/文件";
+    await relay(s,source);
+    const waiting=await poll(page,p=>!p.autoRefresh);
+    assert.ok(waiting.review && waiting.review.to.path===remote && waiting.review.from.digest===hash(original));
+    assert.equal(waiting.review.options[0].title,"保留两份");
+    assert.ok(waiting.review.options[0].note.includes("样例 01 (2).pkg"));
+    assert.equal(waiting.review.to.size,Buffer.byteLength("safe fixture"));
+    await waiting.review.options[0].action.run();
+    const resolved=await poll(page,p=>!p.autoRefresh);
+    const existing=await rt.get(["file","list","lab-sink",remote,"--inspect-file"]);
+    const copy=await rt.get(["file","list","lab-sink","/文件/样例 01 (2).pkg","--inspect-file"]);
+    check(existing.sha256===hash(Buffer.from("safe fixture")) && copy.sha256===hash(original) &&
+      resolved.facts.some(([k,v])=>k==="远端文件"&&v==="/文件/样例 01 (2).pkg"),"relay preserves the original and reports the actual copy path");
 
     vscode.window.showQuickPick=async items=>items.find(item=>item.value?.name==="sim-prbs");
     await runTest(s,{name:"sim-ssh"});
@@ -193,7 +218,7 @@ async function exercise(root) {
     await verify(s,"verify",board);
     const review=await page();
     assert.equal(review.status,"预检就绪");
-    await action("开始上板验证");
+    await action("在 A 上加载并验证");
     const received=entries.at(-1);
     assert.equal(received.kind,"boardReport");
     assert.equal((await page()).status,"预览已使用");
@@ -207,7 +232,7 @@ async function exercise(root) {
 
     await assert.rejects(verify(s,"deploy",board),e=>e.code==="suite_required");
     await verify(s,"deploy",{suite:"load",target:"C"});
-    await action("部署并回读版本");
+    await action("在 C 上部署并回读版本");
     report(s,entries.at(-1).result,true);
     const deployment=await poll(page,view=>!view.autoRefresh);
     check(deployment.status.includes("部署完成")&&!deployment.status.includes("验证通过"),"deploy and verify have distinct outcomes");

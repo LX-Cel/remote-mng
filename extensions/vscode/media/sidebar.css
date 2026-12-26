@@ -1,0 +1,66 @@
+body { background:color-mix(in srgb,var(--vscode-sideBar-background,var(--paper)) 65%,var(--paper)); }
+main { padding:7px 10px 30px; }
+h1 { font-size:1.13em; font-weight:650; flex:1; }
+.sidebar-head,.group-heading,.filter,.pinned-title,.inspect-actions,summary { display:flex; align-items:center; gap:5px; }
+.sidebar-head { gap:2px; margin-bottom:6px; }
+.project { flex:1; text-align:left; justify-content:flex-start; padding:4px 6px; overflow:hidden; }
+.project .glyph { color:var(--accent); }
+.sidebar-head .icon-only,.group-heading .icon-only { color:var(--muted); width:27px; min-height:27px; }
+.group-heading { min-height:30px; margin-top:15px; margin-bottom:4px; padding-left:8px; }
+.group-heading h2 { font-weight:600; color:var(--muted); font-size:.95em; flex:1; }
+.source,summary {
+  display:flex; align-items:center; justify-content:flex-start; gap:10px; width:100%; min-height:33px;
+  padding:6px 9px; text-align:left; color:var(--ink); background:none; border:0; box-shadow:none;
+  font-size:1em; font-weight:450; line-height:1.36; border-radius:8px;
+}
+.source:not(.selected):hover,summary:hover { background:var(--hover); }
+.source .glyph { width:1.38em; height:1.38em; }
+.source>span:not(.sr) { min-width:0; }
+.source>small,summary small { margin-left:auto; flex-shrink:0; max-width:42%; text-align:right; font-size:.88em; }
+.dot { display:block; flex:none; height:8px; width:8px; border-radius:50%; background:var(--muted); opacity:.55; margin-left:auto; }
+.selected .dot { background:white; }
+.dot.live { opacity:1; background:#2abd58; box-shadow:0 0 0 1px #14441b24; }
+.children,.subgroup>.entry { padding-left:15px; }
+.children .source { font-size:.92em; color:var(--secondary); }
+.children .glyph { color:var(--accent); }
+.filter { position:relative; margin:9px 2px; }
+.filter .glyph { position:absolute; left:8px; color:var(--muted); pointer-events:none; }
+.filter input[type=search] { padding-left:31px; background:var(--hover); border-color:transparent; border-radius:8px; }
+.filter input[type=search]:focus { background:var(--surface); }
+.empty { margin:20px 8px; text-align:center; }
+.welcome { margin:14px 4px; display:grid; gap:10px; justify-items:start; }
+.welcome>.tile { margin-bottom:5px; font-size:1.15em; }
+.welcome h1 { font-size:1.3em; }
+.welcome button { width:100%; }
+.welcome p { margin-bottom:4px; }
+.pinned-title { padding:7px 4px; gap:10px; }
+.pinned-title strong { font-size:1.15em; }
+.pinned-title small { margin-left:auto; }
+.panel { background:var(--surface); border:1px solid var(--line); border-radius:12px; box-shadow:var(--shadow); padding:12px; margin:9px 1px 2px; }
+.panel h2 { font-weight:650; font-size:1.24em; }
+.panel h2 .badge { color:var(--ink); font-weight:inherit; }
+.panel button { width:100%; }
+.report dl { border-top:1px solid var(--line); margin:9px 0 11px; padding-top:7px; }
+.panel dl div,.flow div { display:flex; align-items:center; gap:5px; justify-content:space-between; padding:3px 0; }
+.panel dd { font-weight:550; text-align:right; max-width:63%; }
+.panel p { margin-top:7px; }
+.flow { padding-block:3px; margin-top:0; }
+.flow div { padding:8px 0; }
+.flow .badge { color:var(--ink); }
+.flow div+div { border-top:1px solid var(--line); }
+.flow small { text-align:right; font-size:.87em; }
+.inspect-actions { margin:8px 1px 10px; flex-wrap:wrap; }
+.inspect-actions button { flex:auto; }
+#status:not(:empty) { position:fixed; bottom:8px; right:10px; font-size:.92em; padding:4px 10px; background:var(--surface);
+  border:1px solid var(--line); box-shadow:var(--shadow); border-radius:20px; }
+@media(max-width:220px) {
+  main { padding-inline:6px; }
+  .source { gap:6px; }
+  .project .glyph,.source>small,.flow small { display:none; }
+  .sidebar-head { flex-wrap:wrap; }
+  .panel { padding-inline:8px; }
+  .source,.panel dl div { flex-wrap:wrap; }
+}
+@media(pointer:coarse) { summary,.source,.group-heading .icon-only,.sidebar-head .icon-only { min-height:44px; } }
+[data-area=inspect] .segments { display:flex; gap:2px; margin:4px 0 12px; }
+[data-area=inspect] .segments>* { min-width:0; padding-inline:3px; flex:1; }

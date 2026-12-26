@@ -4,7 +4,9 @@ import {mkdir, readdir, unlink, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {doc, Doc, display, errorMessage, Failure, identifier, integer, label, owner, required, rows, str, time} from "./model";
 import {binding, Scope, targetLabel} from "./scope";
-import {act, ask, choice, confirm, escape, evidence, nonce, pick} from "./ui";
+import {act, ask, choice, confirm, evidence, nonce, pick} from "./ui";
+import {boardsFor} from "./navigation";
+import {terminalHtml, localTerminalResources} from "./terminalView";
 import {EditorPipe} from "./pipe";
 
 const panels = new WeakMap<Scope,Map<string,TerminalPanel>>();
@@ -42,7 +44,8 @@ export async function terminal(s: Scope, data: Doc): Promise<void> {
             const list = await s.runtime.get(["session","page","--limit","40","--offset",str(offset),
                 ...(query ? ["--query",query] : [])]);
             const sessions = [...rows(list.active),...rows(list.history)].filter(v => !reviewed ||
-                v.target === reviewed.name && v.target_generation === reviewed.target_generation);
+                v.target === reviewed.name && v.target_generation === reviewed.target_generation &&
+                    v.target_config_fingerprint === reviewed.target_config_fingerprint);
             if (!sessions.length && !query && !offset && !integer(list.next_offset)) {
                 if (await confirm("没有可观察的终端","新建连接需要再次核对设备。","选择新连接")) await connect(s,data);
                 return;
@@ -81,7 +84,7 @@ export async function terminal(s: Scope, data: Doc): Promise<void> {
     s.disposables.push(view);
 }
 
-interface Draw {id: string; session: Doc; offset: number; event: number; gap: boolean; end: boolean}
+interface Draw {id: string; session: Doc; offset: number; event: number; gap: boolean; end: boolean; events: Doc[]}
 
 class TerminalPanel implements vscode.Disposable {
     private readonly panel: vscode.WebviewPanel;
@@ -108,6 +111,10 @@ class TerminalPanel implements vscode.Disposable {
     private sending = false;
     private permission = "";
     private inputToken = "";
+    private blockRefs = new Map<string,string>();
+    private blockRequest = 0;
+    private previousOperation?: string;
+    private handoffs: Doc[] = [];
 
     constructor(private readonly s: Scope,private readonly id: string, initial: Doc, close: () => void) {
         this.session = initial;
@@ -115,13 +122,10 @@ class TerminalPanel implements vscode.Disposable {
         this.originalDevice = {target_generation:initial.target_generation,
             target_config_fingerprint:initial.target_config_fingerprint};
         this.files = join(s.journal.directory,"input",id);
-        const root = s.extension;
-        const media = vscode.Uri.joinPath(root,"media");
-        const assets = vscode.Uri.joinPath(root,"dist","terminal");
-        this.panel = vscode.window.createWebviewPanel("remoteMng.terminal",this.name + " · " + id.slice(0,7),
+        this.panel = vscode.window.createWebviewPanel("remoteMng.terminal",this.name+" · 共享终端",
             vscode.ViewColumn.Active,{enableScripts:true,enableCommandUris:false,retainContextWhenHidden:true,
-                localResourceRoots:[media,assets]});
-        this.panel.iconPath = vscode.Uri.joinPath(media,"device.svg");
+                localResourceRoots:localTerminalResources(s)});
+        this.panel.iconPath = vscode.Uri.joinPath(s.extension,"media","device.svg");
         this.panel.onDidDispose(() => {
             this.disposed = true;
             this.seq++;
@@ -135,25 +139,7 @@ class TerminalPanel implements vscode.Disposable {
         });
         const w = this.panel.webview;
         w.onDidReceiveMessage(m => { void this.message(doc(m)).catch(e => this.note(errorMessage(e))); });
-        const uri = (folder: vscode.Uri,file: string) => w.asWebviewUri(vscode.Uri.joinPath(folder,file)).toString();
-        const key = nonce();
-        const script = (folder: vscode.Uri,file: string) => '<script nonce="' + key + '" src="' + uri(folder,file) + '"></script>';
-        w.html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
-            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; base-uri \'none\'; form-action \'none\'; ' +
-            'style-src ' + w.cspSource + ' \'nonce-' + key + '\'; script-src \'nonce-' + key + '\'">' +
-            '<meta name="rmg-style-nonce" content="' + key + '"><meta name="viewport" content="width=device-width, initial-scale=1">' +
-            '<link rel="stylesheet" href="' + uri(assets,"xterm.css") + '"><link rel="stylesheet" href="' +
-            uri(media,"terminal.css") + '"></head><body><header><div class="identity"><strong>' + escape(this.name) +
-            '</strong><span title="' + escape(id) + '">' + escape(id.slice(0,8)) + '</span><span>' +
-            escape(s.title) + '</span><span id="writer" role="status">正在读取</span></div>' +
-            '<nav aria-label="终端操作"><button id="main" data-action="pair" disabled>配对此窗口</button>' +
-            '<button data-action="more">其他操作</button><button data-action="blocks">命令记录</button>' +
-            '<button data-action="console">原控制台</button><button id="find">查找</button></nav></header>' +
-            '<div id="pairing" hidden></div><div id="note" role="status"></div>' +
-            '<div id="screen" aria-label="设备终端"></div><button id="bottom" hidden>回到最新</button>' +
-            '<footer><span id="mode"></span><span id="cursor"></span></footer>' +
-            script(assets,"xterm.js") + script(assets,"xterm-fit.js") + script(assets,"terminal-text.js") +
-            script(media,"terminal.js") + '</body></html>';
+        w.html = terminalHtml(w,s,initial);
     }
 
     reveal(): void { this.panel.reveal(); }
@@ -177,6 +163,10 @@ class TerminalPanel implements vscode.Disposable {
         this.pipe?.close(false);
         this.pipe = undefined;
         this.lost = false;
+        this.previousOperation = undefined;
+        this.handoffs = [];
+        this.blockRequest++;
+        this.blockRefs.clear();
         this.frame = this.shown = undefined;
         this.offset = this.after = 0;
         this.gap = this.following = false;
@@ -234,7 +224,7 @@ class TerminalPanel implements vscode.Disposable {
             const offset = integer(page.next_offset,-1), event = integer(result.next_event,-1);
             if (session.id !== this.id || session.target !== this.name || offset < this.offset || event < this.after ||
                 (page.offset !== this.offset && !page.gap)) throw new Failure("cursor_changed","终端输出游标不连续。");
-            this.frame = {id:nonce(),session,offset,event,gap:!!page.gap || !!page.log_truncated,end:!!page.eof};
+            this.frame = {id:nonce(),session,offset,event,gap:!!page.gap || !!page.log_truncated,end:!!page.eof,events:rows(result.events)};
             this.post({type:"output",frame:this.frame.id,page,framed:doc(session.shell).protocol === "posix-framed-v1",
                 live:session.state === "open"});
         } catch (error) { if (generation === this.seq) this.disconnect(error); }
@@ -268,6 +258,12 @@ class TerminalPanel implements vscode.Disposable {
                 " · 剩余 " + pairing.remaining + " 秒。请在原控制台顶部打开「编辑器配对」。" : "",
             mode:this.pending ? "输入待核实" : !stillOpen ? "历史记录" : mine ? "可输入" : canIdle ? "聚焦后键入可接管" :
                 paired ? "已配对 · 仅观察" : "仅观察",offset:this.offset,event:this.after,gap:this.gap,
+            protocol:str(session.protocol).toUpperCase(),sessionName:str(session.profile) || this.id.slice(0,8),
+            connection:stillOpen,paired:paired ? "已配对" : this.readOnly ? "只读" : pairing.state==="pending" ? "配对中" : "未配对",
+            hint:this.pending ? "请核对上次输入回执，未确认前暂停输入。" : !stillOpen ? "原会话已结束，当前为历史输出。" :
+                this.gap && !mine ? "历史输出有缺口，请核对原始记录。" : mine ? "输入由你控制，归还前请核对前台。" :
+                canIdle ? "终端空闲，聚焦后键入会请求接管。" : busy ? "正在执行命令，当前只读。" :
+                paired ? "当前只读，接管后可以输入。" : this.readOnly ? "仅观察此终端。" : "配对后可请求接管。配对本身不会取得输入权。",
             mine,canInput:!this.pending && (mine || canIdle),active:this.panel.active});
     }
 
@@ -282,6 +278,7 @@ class TerminalPanel implements vscode.Disposable {
             this.session = current.session;
             this.offset = current.offset;
             this.after = current.event;
+            this.history(current);
             this.publish();
             if (this.session.state === "open" && !this.session.disconnect || !current.end) void this.observe();
             return;
@@ -309,6 +306,48 @@ class TerminalPanel implements vscode.Disposable {
         } finally {
             this.busy = this.sending = false;
             this.publish();
+        }
+    }
+
+    private history(frame: Draw): void {
+        const operation = str(doc(frame.session.shell).active_operation);
+        if (operation !== this.previousOperation) {
+            this.previousOperation = operation;
+            void this.loadBlocks();
+        }
+        // Do not project keystrokes, control tokens or raw event payloads into the activity list.
+        const types = new Map([["claim","接管终端"],["release","归还输入权"],["abandon","释放控制权"],
+            ["disconnect","连接中断"],["close","关闭终端"],["leave","离开前台"],["queue","预约接管"],
+            ["cancel","取消预约"],["interrupt","发送中断"]]);
+        const changes = frame.events.filter(v=>types.has(str(v.kind))).map(v=>({
+            title:types.get(str(v.kind)),when:time(v.at),status:display(doc(v.actor).name) || label(doc(v.actor).kind),
+            appearance:["unknown","close_failed"].includes(str(v.outcome)) ? "warn" : "info"
+        }));
+        if (changes.length) {
+            this.handoffs = [...changes.reverse(),...this.handoffs].slice(0,40);
+            this.post({type:"events",items:this.handoffs});
+        }
+    }
+
+    private async loadBlocks(): Promise<void> {
+        const token = ++this.blockRequest;
+        try {
+            const result = await this.s.runtime.get(["terminal","blocks",this.id,"--limit","20"]);
+            if (this.disposed || token!==this.blockRequest) return;
+            if (result.session_id!==this.id || result.target!==this.name)
+                throw new Failure("wrong_session","命令记录不属于当前终端。");
+            this.blockRefs.clear();
+            const items = rows(result.blocks).map(row=>{
+                const key = nonce();
+                if (row.id && !row.hidden) this.blockRefs.set(key,identifier(row.id));
+                return {title:row.hidden ? "受保护命令" : display(row.command,"命令"),
+                    when:time(row.started_at),status:label(row.state),
+                    appearance:row.state==="succeeded" ? "good" : row.state==="running" ? "active" :
+                        row.state==="failed" ? "bad" : "info",key:this.blockRefs.has(key) ? key : ""};
+            });
+            this.post({type:"commands",items});
+        } catch (error) {
+            if (token===this.blockRequest) this.post({type:"commands",notice:errorMessage(error),items:[]});
         }
     }
 
@@ -384,6 +423,25 @@ class TerminalPanel implements vscode.Disposable {
         if (key === "reconnect") return this.start();
         if (key === "console") return s.console({session:this.id});
         if (key === "blocks") return this.commands();
+        if (key === "refreshBlocks") return this.loadBlocks();
+        if (key === "dock") return s.nav.observe?.(this.id);
+        if (key === "switch") {
+            const target = await s.target(undefined,"切换设备");
+            if (target) await s.nav.open("device",{name:target.name,reviewed:target});
+            return;
+        }
+        if (key.startsWith("block:")) {
+            const id = this.blockRefs.get(key.slice(6));
+            if (id) await this.search(id);
+            return;
+        }
+        if (["overview","verify","sessions","files"].includes(key)) {
+            if (!this.originalDevice.target_generation || !this.originalDevice.target_config_fingerprint)
+                throw new Failure("target_binding_changed","原终端缺少身份记录，请重新核对设备。");
+            const ref = {name:this.name,reviewed:this.originalDevice};
+            if (key==="verify") return boardsFor(s,ref);
+            return s.nav.open(key==="overview" ? "device" : key==="files" ? "filesHome" : "terminal",ref);
+        }
         if (key === "search") return this.search();
         if (key === "pair" && pipe) {
             const result = await pipe.call("pair");
@@ -460,12 +518,14 @@ class TerminalPanel implements vscode.Disposable {
         const s = this.s;
         s.pages.show("blocks:" + this.id,"终端命令 · " + this.name,async () => {
             const result = await s.runtime.get(["terminal","blocks",this.id,"--limit","40"]);
-            return {title:this.name,kicker:"终端命令  /  " + this.id,summary:"仅显示可关联的命令。回显本身不证明执行成功。",
+            if (result.session_id!==this.id || result.target!==this.name)
+                throw new Failure("wrong_session","命令记录不属于当前终端。");
+            return {title:this.name,icon:"terminal",kicker:"终端命令  /  " + this.id.slice(0,8),facts:[["会话编号",this.id]],summary:"仅显示可关联的命令。回显本身不证明执行成功。",
                 actions:[act("回到终端",() => this.reveal(),"primary"),act("搜索输出",() => this.search())],
                 sections:[{title:"命令记录",note:rows(result.blocks).length ? "" : "暂无可关联的命令。",
                     rows:rows(result.blocks).map(v => ({title:str(v.command,"受保护命令"),status:label(v.state),
                         meta:time(v.started_at),facts:[["退出码",v.exit_code],["操作编号",v.id]],
-                        actions:v.id ? [act("查看命令输出",() => this.search(identifier(v.id)))] : []}))},evidence(result)]};
+                        actions:v.id && !v.hidden ? [act("查看命令输出",() => this.search(identifier(v.id)))] : []}))},evidence(result)]};
         });
     }
     private async search(block?: string): Promise<void> {

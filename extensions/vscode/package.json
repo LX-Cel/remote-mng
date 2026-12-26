@@ -34,6 +34,13 @@
   },
   "contributes": {
     "viewsContainers": {
+      "panel": [
+        {
+          "id": "remote-mng-terminal",
+          "title": "共享终端",
+          "icon": "media/device.svg"
+        }
+      ],
       "activitybar": [
         {
           "id": "remote-mng",
@@ -43,26 +50,45 @@
       ]
     },
     "views": {
+      "remote-mng-terminal": [
+        {
+          "type": "webview",
+          "id": "remoteMng.observer",
+          "name": "共享终端",
+          "when": "remoteMng.observing"
+        }
+      ],
       "remote-mng": [
+        {
+          "type": "webview",
+          "id": "remoteMng.overview",
+          "name": "工作区",
+          "contextualTitle": "remote-mng",
+          "when": "!config.remoteMng.nativeViews"
+        },
         {
           "id": "remoteMng.devices",
           "name": "设备与终端",
-          "contextualTitle": "remote-mng"
+          "contextualTitle": "remote-mng",
+          "when": "config.remoteMng.nativeViews"
         },
         {
           "id": "remoteMng.tasks",
           "name": "常用任务",
-          "contextualTitle": "remote-mng"
+          "contextualTitle": "remote-mng",
+          "when": "config.remoteMng.nativeViews"
         },
         {
           "id": "remoteMng.boards",
           "name": "上板验证",
-          "contextualTitle": "remote-mng"
+          "contextualTitle": "remote-mng",
+          "when": "config.remoteMng.nativeViews"
         },
         {
           "id": "remoteMng.records",
           "name": "执行记录",
-          "contextualTitle": "remote-mng"
+          "contextualTitle": "remote-mng",
+          "when": "config.remoteMng.nativeViews"
         }
       ]
     },
@@ -369,6 +395,12 @@
     "configuration": {
       "title": "remote-mng",
       "properties": {
+        "remoteMng.nativeViews": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "使用 VS Code 原生树视图代替紧凑导航与侧栏检查器，保留原生列表快捷键和右键菜单。"
+        },
         "remoteMng.installRoot": {
           "type": "string",
           "default": "",

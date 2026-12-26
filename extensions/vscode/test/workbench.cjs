@@ -8,7 +8,7 @@ const crypto=require("node:crypto");
 const [profile,kind,...selected]=process.argv.slice(2);
 const hosts={windows:"Windows",wsl:"WSL",ssh:"Remote SSH"};
 const base=path.resolve(__dirname,"../../../.test-state/vscode");
-const phases=["environment","proof","terminal","files","task","verify","deploy","batch","recover","background","timing","mismatch","monitor","relay","ti","independent"];
+const phases=["environment","proof","terminal","files","task","verify","deploy","batch","recover","background","timing","mismatch","monitor","relay","conflict","ti","independent","catalog","coding","split","template","positions","maintenance","roles"];
 let stage="input";
 function requireLab(ok) { if(!ok)throw new Error("fixture mismatch"); }
 function has(text,...values){return values.every(item=>text.includes(item));}
@@ -39,21 +39,38 @@ async function smoke(){
   const p=pages[0];
   p.setDefaultTimeout(15000);
   requireLab((await p.title()).includes("工程 A"));
-  const side=p.locator(".sidebar");
+  const sidebar=()=>find("main [data-area]",()=>true,45000);
   const exact=(parent,text)=>parent.getByText(text,{exact:true}).first();
-  const open=async text=>{
-    const area=text==="lab-source"||text==="lab-console"||text.startsWith("共享终端")?"设备与终端":text==="按原编号找回"?"执行记录":undefined;
-    if(area){
-      const list=side.locator('.monaco-list[aria-label="'+area+'"]');
-      for(let i=0;i<6&&!await exact(side,text).isVisible();i++){
-        await list.hover();
-        await p.mouse.wheel(0,text==="lab-console"||text.startsWith("共享终端")?-850:850);
-        await delay(280);
-      }
+  const home=async()=>{
+    const f=await sidebar();
+    for(let n=0;n<4;n++){
+      if(await f.locator('[data-area="home"]').isVisible()) return f;
+      await f.getByRole("button",{name:/^返回/}).first().click();
+      await f.locator("main[aria-busy=false]").waitFor();
     }
-    await exact(side,text).click();
+    throw new Error("Could not return to the sidebar home");
   };
-  const shot=label=>p.screenshot({path:path.join(out,label+".png")});
+  const open=async text=>{
+    const area=text==="lab-source"||text==="lab-console"||text.startsWith("共享终端")?"全部设备与终端":
+      text==="按原编号找回"?"执行记录":text.startsWith("回环演示")?"常用任务":"上板验证";
+    const side=await home();
+    await exact(side,area).click();
+    await exact(side,text).waitFor({timeout:40000});
+    await exact(side,text).click();
+    if(["A","B","C"].includes(text)) {
+      await side.locator('[data-area="inspect"]').waitFor({timeout:45000});
+      if(text==="A") {
+        await exact(side,"查看完整报告").waitFor();
+        await shot("compact");
+      }
+      await press(side,"板卡与历史");
+    }
+  };
+  const shot=async label=>{
+    await p.mouse.move(3,3);
+    await p.waitForTimeout(200);
+    await p.screenshot({path:path.join(out,label+".png")});
+  };
   const delay=ms=>p.waitForTimeout(ms);
   const dialog=p.locator(".monaco-dialog-box");
   const quick=p.locator(".quick-input-widget");
@@ -73,8 +90,16 @@ async function smoke(){
     }
     throw new Error("webview did not match");
   };
-  const view=(...needles)=>find("main",text=>has(text,...needles));
-  const press=(f,name)=>f.getByRole("button",{name,exact:true}).first().click();
+  const view=(...needles)=>find("main:not(:has([data-area]))",text=>has(text,...needles));
+  const offer=async(f,name)=>{
+    const visible=f.getByRole("button",{name,exact:true}).first();
+    if(!await visible.isVisible()){
+      const more=f.locator("details.more").filter({has:f.getByText(name,{exact:true})}).first();
+      await more.locator("summary").first().click();
+    }
+    return visible;
+  };
+  const press=async(f,name)=>(await offer(f,name)).click();
   const header=async f=>f.locator("header").innerText();
   const close=async()=>{
     const tabs=p.locator(".tabs-container .tab");
@@ -84,16 +109,18 @@ async function smoke(){
     requireLab((await tabs.count())<count);
   };
   const fact=async(f,name)=>{
+    if(name==="本轮 TI")return (await f.locator("header .round-info span").filter({hasText:/^本轮 TI/}).innerText()).replace(/^本轮 TI · /,"").trim();
     const field=f.locator("header dl div").filter({has:f.getByText(name,{exact:true})});
-    return (await field.locator("dd").innerText()).trim();
+    // Check the exact field, including collapsed technical identifiers. Never match the JSON attachment.
+    return (await field.locator("dd").textContent()).trim();
   };
   const prove=async()=>{
     stage="find original Agent run";
     await open("A");
-    const a=await view("smoke",lab.run,"查看证据");
+    const a=await view("smoke","查看证据");
     const row=a.locator("article").filter({hasText:lab.run});
     await row.getByRole("button",{name:"查看证据",exact:true}).click();
-    const r=await view(lab.run,"A · smoke","实际回读","执行证据");
+    const r=await view("A · smoke","实际回读","执行证据");
     requireLab(has(await header(r),"验证通过",hosts[kind],"demo-v2","本轮 TI"));
     requireLab(await fact(r,"运行编号")===lab.run);
     await shot("original");
@@ -106,16 +133,30 @@ async function smoke(){
     fs.writeFileSync(path.join(out,phase+".sent"),digest,{flag:"wx",mode:0o600});
     await exact(dialog,label).click();
   };
+  const showProjectFile=async()=>{
+    await p.locator(".editor-group-container").first().click({position:{x:48,y:188}});
+    await p.keyboard.press("Control+p");
+    await quick.locator("input:visible").first().waitFor();
+    await p.keyboard.insertText(".remote-mng/smoke.json");
+    const file=quick.locator(".monaco-list-row").filter({hasText:"smoke.json"}).first();
+    await file.waitFor();
+    requireLab((await file.innerText()).includes(".remote-mng"));
+    await file.click();
+    const tab=p.locator(".tabs-container .tab.active").filter({hasText:"smoke.json"});
+    await tab.waitFor();
+    return tab;
+  };
   const actions={
     environment:async()=>{
       await p.locator('.activitybar [aria-label="remote-mng"]').first().click();
       const title="核对 "+hosts[kind];
+      const side=await sidebar();
       await side.getByText(new RegExp("^"+title)).first().click();
       const warning=await dialog.innerText();
       requireLab(has(warning,title.slice(3),"核对并使用")&&matchPath(warning,paths.join(root,"install"))&&
         matchPath(warning,paths.join(root,"state")));
       await exact(dialog,"核对并使用").click();
-      await exact(side,"B").waitFor({timeout:35000});
+      await exact(side,"上板验证").waitFor({timeout:45000});
       await shot("sidebar");
       return {installation:true};
     },
@@ -133,19 +174,39 @@ async function smoke(){
       const after=await t.locator("#cursor").textContent();
       requireLab(before&&before===after);
       await shot("observe");
+      await press(t,"在底部观察");
+      const dock=await find("body:has(.dock)",v=>has(v,"lab-console","仅观察","展开终端"));
+      await dock.locator("#screen .xterm").waitFor();
+      await dock.locator("#screen").click({position:{x:25,y:20}});
+      await p.keyboard.type("ignored");
+      await p.keyboard.press("Enter");
+      await delay(600);
+      await shot("observer");
+      await press(dock,"停止观察");
+      await delay(400);
+      requireLab(before===await t.locator("#cursor").textContent());
       await close();
       return {session:lab.session,unchanged:true};
     },
     files:async()=>{
+      const side=await home();
+      await exact(side,"文件传输").click();
+      const transfer=await view("文件传输","新建传输","近期传输");
+      await transfer.getByRole("tab",{name:"设备互传"}).click();
+      requireLab(has(await transfer.getByRole("tabpanel").innerText(),hosts[kind],"选择源设备"));
+      await shot("transfers");
+      await close();
       await open("lab-source");
       const d=await view("lab-source","浏览目录");
+      await shot("device");
       await press(d,"浏览目录");
-      await exact(quick,"文件").click();
-      await exact(quick,"样例 01.pkg").waitFor();
-      requireLab(has(await quick.innerText(),"lab-source","文件","样例 01.pkg"));
+      const files=await view("lab-source","打开根目录","文件传输");
+      await press(files,"打开根目录");
+      await files.locator("article").filter({hasText:"文件"}).getByRole("button",{name:"打开目录"}).first().click();
+      await files.locator("article").filter({hasText:"样例 01.pkg"}).first().waitFor({timeout:25000});
+      requireLab(has(await files.locator("main").innerText(),"lab-source","/文件","样例 01.pkg","下载","设备间传送"));
       await shot("sftp");
-      await p.keyboard.press("Escape");
-      await delay(300);
+      await close();
       await close();
       return {fixtureListed:true};
     },
@@ -154,14 +215,32 @@ async function smoke(){
       const t=await view("回环演示 · 构建与板端验证","生成演示包","记录包版本");
       requireLab((await header(t)).includes(hosts[kind]));
       await shot("task");
+      await press(t,"编辑任务");
+      const editor=await view("草稿 · 尚未保存","任务步骤","保存任务");
+      await editor.getByRole("tab",{name:/传输并核对文件/}).click();
+      await press(editor,"编辑步骤");
+      const inline=editor.locator(".inline-form");
+      await inline.getByLabel("源位置").waitFor();
+      const directory=inline.getByLabel("接收目录");
+      const existing=await directory.inputValue();
+      requireLab(existing.length>0);
+      await shot("editor");
+      await directory.fill("/discard-this-draft/");
+      await press(editor,"取消");
+      await inline.waitFor({state:"hidden"});
+      const detail=editor.locator('[role="tabpanel"]:visible');
+      requireLab((await detail.innerText()).includes(existing)&&!(await detail.innerText()).includes("discard-this-draft"));
       await close();
-      return {workflow:true};
+      await close();
+      return {workflow:true,cancelledDraft:true};
     },
     mismatch:async()=>{
       await open("回环演示 · 构建与板端验证");
-      const t=await view("最近运行",lab.task,"执行失败");
+      const t=await view("最近运行","执行失败");
+      requireLab(await fact(t,"任务编号")===lab.task);
       await t.locator("article").filter({hasText:"执行失败"}).getByRole("button",{name:"查看运行",exact:true}).first().click();
-      const r=await view(lab.stale,"版本不一致","预期","实际回读");
+      const r=await view("版本不一致","预期","实际回读");
+      requireLab(await fact(r,"运行编号")===lab.stale);
       requireLab(has(await header(r),"未运行")||has(await header(r),"已跳过"));
       requireLab((await fact(r,"预期版本"))!==(await fact(r,"实际回读")));
       await shot("mismatch");
@@ -180,22 +259,43 @@ async function smoke(){
       await close();
       return {scope:true};
     },
-    relay:async()=>{
+    conflict:async()=>actions.relay(true),
+    relay:async(conflict=false)=>{
       await open("lab-source");
       await press(await view("lab-source","浏览目录"),"浏览目录");
-      await exact(quick,"文件").click();
-      await exact(quick,"样例 01.pkg").click();
-      await exact(quick,"传至另一台设备").click();
+      const files=await view("lab-source","打开根目录");
+      await press(files,"打开根目录");
+      await files.locator("article").filter({hasText:"文件"}).getByRole("button",{name:"打开目录"}).first().click();
+      const row=files.locator("article").filter({hasText:"样例 01.pkg"});
+      await row.waitFor({timeout:25000});
+      const relay=row.getByRole("button",{name:"设备间传送"});
+      if(!await relay.isVisible())await row.locator("details.more summary").click();
+      await relay.click();
       await exact(quick,"lab-sink").click();
       await exact(quick,"接收目录").waitFor();
       const target=quick.locator("input:visible").first();
       requireLab(await target.inputValue()==="/");
+      if(conflict) await target.fill("/接收");
       await p.keyboard.press("Enter");
-      await confirmLab("relay","开始设备中转","lab-source","lab-sink","127.0.0.1",hosts[kind],"/文件/样例 01.pkg");
-      const r=await view("设备中转","lab-sink","执行完成","样例 01.pkg","SHA-256");
+      await confirmLab(conflict?"conflict":"relay","开始设备中转","lab-source","lab-sink","127.0.0.1",
+        hosts[kind],"/文件/样例 01.pkg",conflict?"/接收/样例 01.pkg":"/样例 01.pkg");
+      if(conflict){
+        const compare=await view("目标已有同名文件","保留两份","覆盖原文件","/接收/样例 01 (2).pkg");
+        const copy=compare.getByRole("radio",{name:/保留两份/});
+        requireLab(await copy.isChecked());
+        await compare.getByRole("radio",{name:/覆盖原文件/}).check();
+        requireLab(await compare.getByRole("button",{name:"覆盖目标文件"}).isVisible() && !await dialog.isVisible());
+        await copy.check();
+        await shot("conflict");
+        await press(compare,"发送副本到 lab-sink");
+        await confirmLab("resolve-copy","发送副本到 lab-sink","/接收/样例 01 (2).pkg",
+          ...["safe fixture","original fixture"].map(text=>crypto.createHash("sha256").update(text).digest("hex")));
+      }
+      const r=await view("设备中转","lab-sink","执行完成",conflict?"样例 01 (2).pkg":"样例 01.pkg","校验方式");
       requireLab(await fact(r,"SHA-256")===crypto.createHash("sha256").update("safe fixture").digest("hex"));
-      await shot("relay");
+      await shot(conflict?"retained":"relay");
       const id=await fact(r,"操作编号");
+      await close();
       await close();
       await close();
       return {id,verified:true};
@@ -222,13 +322,296 @@ async function smoke(){
       await close();
       return {id,current:true};
     },
+    coding:async()=>{
+      // Use the existing tester session for board A. Keep the editor and terminal independent.
+      stage="coding: observe tester";
+      const side=await home();
+      await exact(side,"全部设备与终端").click();
+      const tester=side.locator(".entry").filter({has:side.getByText("sim-ssh",{exact:true})});
+      await tester.locator(".children .source").first().click();
+      const t=await find("body:has(#main)",v=>has(v,"sim-ssh","仅观察"));
+      await t.locator("#main:not([disabled])").waitFor();
+      const id=await t.locator("header .identity button[title]").first().getAttribute("title");
+      requireLab(/^[a-f0-9]{32}$/.test(id));
+      await press(t,"在底部观察");
+      const dock=await find("body:has(.dock)",v=>has(v,"sim-ssh","仅观察","展开终端","输入方"));
+      await dock.locator("#screen .xterm").waitFor();
+      await close();
+      stage="coding: project file";
+      const tab=await showProjectFile();
+      stage="coding: side report";
+      await exact(await home(),"上板验证").click();
+      await exact(side,"A").click();
+      const report=side.locator('[data-area="inspect"] .report');
+      await report.getByText("验证通过",{exact:true}).waitFor({timeout:45000});
+      requireLab(has(await report.innerText(),"demo-v2","本轮 TI","查看完整报告"));
+      requireLab(await tab.isVisible()&&await dock.locator("#screen .xterm").isVisible());
+      await shot("coding");
+      await press(dock,"停止观察");
+      await delay(500);
+      await close();
+      await home();
+      return {editor:"smoke.json",target:"A",session:id};
+    },
+    split:async()=>{
+      stage="split: project and editor groups";
+      const tab=await showProjectFile();
+      await tab.click();
+      await p.keyboard.press("Control+2");
+      await p.locator(".editor-group-container").nth(1).waitFor();
+      const side=await home();
+      await exact(side,"上板验证").click();
+      stage="split: filter and open by keyboard";
+      const input=side.getByRole("searchbox");
+      await input.click();
+      await p.keyboard.type("smoke");
+      await exact(side,"A").waitFor();
+      await p.keyboard.press("ArrowDown");
+      const first=side.locator(".results .source:focus");
+      requireLab(has(await first.innerText(),"A","smoke"));
+      await p.keyboard.press("Enter");
+      await side.locator('[data-area="inspect"] .report').getByText("验证通过",{exact:true}).waitFor({timeout:45000});
+      const full=side.getByRole("button",{name:"查看完整报告"});
+      await full.press("Enter");
+      stage="split: preserve code and select a step";
+      const r=await view("A · smoke","实际回读","执行证据");
+      const width=await r.locator("body").evaluate(e=>innerWidth);
+      requireLab(width>=320&&width<=600&&await tab.isVisible());
+      const current=r.locator(".deck-list [aria-selected=true]");
+      await current.waitFor();
+      await shot("split");
+      await current.press("Home");
+      await p.keyboard.press("ArrowDown");
+      requireLab(has(await current.innerText(),"记录包版本"));
+      await p.keyboard.press("Enter");
+      const back=r.getByRole("button",{name:"返回步骤列表"});
+      await back.waitFor();
+      await r.getByRole("tabpanel").getByText("记录包版本",{exact:true}).first().waitFor();
+      requireLab(await back.evaluate(e=>e===document.activeElement));
+      await shot("split-detail");
+      await p.keyboard.press("Enter");
+      requireLab(await current.evaluate(e=>e===document.activeElement)&&has(await current.innerText(),"记录包版本"));
+      requireLab(await r.locator("body").evaluate(e=>e.scrollWidth<=innerWidth+1));
+      stage="split: restore filtered board list";
+      await side.getByRole("button",{name:/^返回/}).first().press("Enter");
+      await input.waitFor();
+      requireLab(await input.inputValue()==="smoke");
+      await input.fill("");
+      const details=p.locator(".tabs-container .tab.active").filter({hasText:"验证结果"});
+      await details.locator(".action-label[class*=codicon-close]").first().click();
+      await details.waitFor({state:"detached"});
+      requireLab(await tab.isVisible());
+      await tab.click();
+      await close();
+      await home();
+      return {groupWidth:width,keyboard:true,restored:true};
+    },
+    template:async()=>{
+      stage="template: new draft in disposable manager";
+      requireLab(!fs.existsSync(path.join(out,"save-template.sent")));
+      const side=await home();
+      await exact(side,"常用任务").click();
+      await side.getByRole("button",{name:"新建任务",exact:true}).click();
+      await exact(quick,"传包与人工核对").click();
+      const e=await view("传包与人工核对","草稿 · 尚未保存","核对接收目录与文件摘要");
+      await e.getByRole("tab",{name:/传包/}).first().click();
+      await press(e,"编辑步骤");
+      const form=e.locator(".inline-form");
+      await form.getByLabel("源文件或上游产物").fill("fixture package.pkg");
+      const folder=form.getByLabel("接收目录");
+      await folder.fill("/接收");
+      await folder.press("Control+Enter");
+      await form.waitFor({state:"hidden"});
+      const step=e.getByRole("tabpanel");
+      requireLab(has(await step.innerText(),"fixture package.pkg","/接收","暂停并核对","目标设备"));
+      stage="template: validate and save without execution";
+      await press(e,"检查依赖");
+      await exact(e,"结构校验通过").waitFor({timeout:30000});
+      await shot("validated");
+      await press(e,"保存任务");
+      await confirmLab("save-template","保存任务","保存新的常用任务","传包与人工核对","2 步","保存不会运行步骤或启动设备连接");
+      const saved=await view("传包与人工核对","尚未绑定","绑定设备与目录","还没有运行记录");
+      const id=await fact(saved,"任务编号");
+      requireLab(/^wf-[a-f0-9]{32}$/.test(id)&&id!==lab.task);
+      await shot("saved");
+      await close();
+      await close();
+      return {id,revision:1};
+    },
+    positions:async()=>{
+      stage="positions: temporary workspace and device";
+      const side=await home();
+      await exact(side,"常用任务").click();
+      await exact(side,"传包与人工核对").click();
+      const saved=await view("传包与人工核对","尚未绑定","绑定设备与目录","还没有运行记录");
+      requireLab(await fact(saved,"任务编号")===read("template").id);
+      await press(saved,"换设备或路径");
+      const f=await view("更换运行位置","工程目录","目标设备");
+      requireLab(matchPath(await f.getByLabel("工程目录").inputValue(),lab.project));
+      await f.getByLabel("目标设备").selectOption("lab-sink");
+      await press(f,"下一步 · 核对路径与参数");
+      stage="positions: review paths";
+      const paths=await view("核对本次路径和参数","目录与文件","预览实际步骤");
+      const to=paths.getByLabel(/传包 · 接收目录/);
+      // A different device must not inherit the previous remote directory.
+      requireLab(await to.inputValue()===""&&await paths.getByLabel(/传包 · 来源文件/).inputValue()==="fixture package.pkg");
+      await to.fill("/接收");
+      await shot("paths");
+      await press(paths,"预览实际步骤");
+      const preview=await view("已预检 · 尚未运行","实际执行步骤","确认运行");
+      const text=await preview.locator("main").textContent();
+      requireLab(has(text,"lab-sink","fixture package.pkg","/接收","仅本次设置")&&matchPath(text,lab.project));
+      await shot("preflight-task");
+      await close();
+      requireLab(has(await header(saved),"尚未绑定","传包与人工核对"));
+      await close();
+      return {preflight:true,savedBindings:false,destinationCleared:true};
+    },
+    roles:async()=>{
+      stage="roles: select a reviewed device in a multi-role run";
+      const side=await home();
+      await exact(side,"上板验证").click();
+      await exact(side,"A").click();
+      await side.getByRole("button",{name:"查看完整报告",exact:true}).click();
+      const report=await view("A · smoke","验证通过","执行证据");
+      const run=await fact(report,"运行编号");
+      await press(report,"文件");
+      await exact(quick,"sim-ssh").waitFor();
+      requireLab(has(await quick.innerText(),"demo-loader","demo-build","sim-ssh"));
+      await exact(quick,"sim-ssh").click();
+      const files=await find("header",v=>has(v,"sim-ssh","概览","终端")&&
+        (v.includes("文件传输")||v.includes("文件通道未配置")));
+      await press(files,"概览");
+      stage="roles: tester and active terminal";
+      const device=await view("sim-ssh","SSH 终端","连接与服务","活动终端");
+      const original=read("coding").session;
+      requireLab(has(await device.locator("main").innerText(),original.slice(0,8),"回环 Agent"));
+      await shot("tester");
+      await press(device,"终端");
+      const t=await find("body:has(#main)",v=>has(v,"sim-ssh",original.slice(0,8),"回环 Agent","仅观察"));
+      await t.locator("#main:not([disabled])").waitFor();
+      await t.locator(".xterm-rows").getByText(/RESULT.*PASS/).first().waitFor({timeout:15000});
+      requireLab(await t.locator("#mode").textContent()==="仅观察");
+      await t.locator("#commands .items").getByText("正在读取…").waitFor({state:"hidden"});
+      await shot("tester-terminal");
+      await t.getByRole("tab",{name:"命令记录"}).press("ArrowRight");
+      await t.locator("#events").waitFor();
+      requireLab(has(await t.locator("#events").innerText(),"接管终端","回环 Agent"));
+      await shot("handoff");
+      await p.keyboard.press("ArrowLeft");
+      await t.locator("#commands").waitFor();
+      await p.keyboard.press("Escape");
+      await t.locator("#history").waitFor({state:"hidden"});
+      requireLab(await t.locator("#toggle").evaluate(e=>e===document.activeElement));
+      await p.keyboard.press("Enter");
+      await t.locator("#history").waitFor();
+      await close();
+      await close();
+      await close();
+      requireLab(await fact(report,"运行编号")===run);
+      await close();
+      return {run,session:original,target:"sim-ssh"};
+    },
+    maintenance:async()=>{
+      stage="maintenance: installation boundary";
+      const side=await home();
+      await press(side,"管理安装与设置");
+      const settings=await view("管理安装与设置","管理器运行中","任务与环境");
+      const fields=await header(settings);
+      requireLab(matchPath(fields,paths.join(root,"state")) && matchPath(fields,paths.join(root,"install")));
+      for (const [key,title,anchor] of [
+        ["本机凭据","本机凭据","凭据引用"],
+        ["备份、导入与恢复","配置与设备包","保存过的本机配置"],
+        ["检查接入","Skill 与 MCP","此环境的接入位置"],
+        ["过期本机日志","本机过期日志","范围与保留项"],
+        ["过期文件暂存","过期文件暂存","范围与保留项"],
+        ["任务记录","Agent 任务记录","已登记的任务"]
+      ]) {
+        stage="maintenance: "+key;
+        await press(settings,key);
+        const page=await view(title,anchor);
+        requireLab((await header(page)).includes(hosts[kind]));
+        if(key.startsWith("过期"))requireLab(!(await header(page)).includes("已执行清理"));
+        await close();
+      }
+      stage="maintenance: sandbox refuses program changes";
+      await press(settings,"更新与回退");
+      const update=await find("header",v=>has(v,"更新与回退",hosts[kind])&&
+        (v.includes("隔离开发环境")||v.includes("无法核验发行清单")));
+      requireLab(!await update.getByRole("button",{name:/检查可用版本|选择回退版本|核对更新至/}).count());
+      await close();
+      await close();
+      return {settings:7,preview:true,updateDisabled:true};
+    },
+    catalog:async()=>{
+      // Only inspect settings, catalogs and draft fields. No installs, approvals, saved credentials or profile changes.
+      stage="catalog: connection methods";
+      let side=await home();
+      await press(side,"添加设备");
+      const add=await view("设备别名","终端协议","预览设备变更");
+      await add.getByLabel("终端协议").selectOption("telnet");
+      requireLab(await add.getByLabel("Telnet 登录方式").inputValue()==="direct" &&
+        !await add.getByLabel("SSH 用户",{exact:true}).isVisible() && !await add.getByLabel("Telnet 用户").isVisible());
+      await add.locator('select[name="transfer"]').selectOption("dedicated");
+      requireLab(await add.getByLabel("文件用户").isVisible());
+      await shot("add-target");
+      await press(add,"取消");
+      await delay(400);
+      stage="catalog: Helper scope";
+      await open("lab-console");
+      const device=await view("lab-console","管理 Helper");
+      await press(device,"管理 Helper");
+      const helper=await view("Helper · lab-console","检查 Helper 状态","作业存储");
+      requireLab((await header(helper)).includes("尚未检查"));
+      await shot("helper");
+      await close();
+      await close();
+      stage="catalog: settings";
+      side=await home();
+      await press(side,"管理安装与设置");
+      const settings=await view("管理安装与设置","管理器运行中","任务与环境");
+      const fields=await header(settings);
+      requireLab(matchPath(fields,paths.join(root,"state")) && matchPath(fields,paths.join(root,"install")));
+      await shot("settings");
+      await press(settings,"常规设置");
+      const form=await view("命令与日志","预览设置变更");
+      await press(form,"取消");
+      await delay(400);
+      for(const [key,title,anchor] of [["管理模板","交互前台与操作模板","添加操作模板"],
+        ["管理本机 Agent","本机 Agent","起草任务"],["测试与队列","测试与队列","判据与定义"],["任务与环境","常用任务","任务库"]]){
+        stage="catalog: "+key;
+        await press(settings,key);
+        const library=await view(title,anchor);
+        requireLab((await header(library)).includes(hosts[kind]));
+        if(key==="测试与队列")await shot("queue");
+        if(key==="任务与环境")await shot("library");
+        await close();
+      }
+      await close();
+      stage="catalog: history";
+      side=await home();
+      await exact(side,"执行记录").click();
+      await exact(side,"查找全部记录").click();
+      const records=await view("执行记录","筛选记录","按编号找回");
+      await press(records,"筛选记录");
+      const filters=await view("筛选执行记录","名称或编号","查找记录");
+      await filters.getByLabel("操作类型").selectOption("workflow");
+      await filters.getByLabel("状态",{exact:true}).selectOption("failed");
+      await press(filters,"查找记录");
+      const filtered=await find("main:not(:has([data-area]))",t=>has(t,"执行记录","执行失败","常用任务","筛选记录"));
+      requireLab(has(await header(filtered),hosts[kind],"常用任务","执行失败"));
+      await shot("history");
+      await close();
+      await close();
+      return {deviceDraft:true,helper:true,settings:true,libraries:4,history:true};
+    },
     independent:async()=>{
       await open("lab-console");
-      await press(await view("lab-console","另开终端"),"另开终端");
+      await press(await view("lab-console","观察终端"),"另开终端");
       await exact(quick,"独立共享 Shell").click();
       await confirmLab("independent","新建终端","lab-console","127.0.0.1","TELNET","不发送额外命令");
       const t=await find("body",v=>has(v,"lab-console","仅观察","仅回显"));
-      const id=await t.locator("header .identity span[title]").first().getAttribute("title");
+      const id=await t.locator("header .identity button[title]").first().getAttribute("title");
       requireLab(/^[a-f0-9]{32}$/.test(id)&&id!==lab.session);
       await shot("independent");
       await close();
@@ -244,9 +627,10 @@ async function smoke(){
       await delay(400);
       requireLab((await quick.innerText()).includes(prior.request));
       await p.keyboard.press("Enter");
-      const r=await view(prior.id,prior.request,"验证通过");
+      const r=await view("实际回读","验证通过","本轮 TI");
+      requireLab(await fact(r,"请求编号")===prior.request);
       requireLab(await fact(r,"运行编号")===prior.id);
-      const refresh=r.getByRole("button",{name:"刷新原记录",exact:true});
+      const refresh=await offer(r,"刷新原记录");
       // Observe the real Webview, without replacing its VS Code bridge or generating DOM events.
       await refresh.evaluate(button=>{
         const main=button.closest("main");
@@ -269,6 +653,7 @@ async function smoke(){
         }).observe(main,{attributes:true,attributeFilter:["aria-busy"]});
       });
       for(let i=0;i<30;i++){
+        if(!await refresh.isVisible())await offer(r,"刷新原记录");
         await refresh.click();
         await r.waitForFunction(n=>{
           const sample=window.readTimings[n];
@@ -291,7 +676,8 @@ async function smoke(){
       await delay(350);
       requireLab((await quick.innerText()).includes(prior.request));
       await p.keyboard.press("Enter");
-      const r=await view(prior.id,prior.request,"验证通过");
+      const r=await view("实际回读","验证通过","本轮 TI");
+      requireLab(await fact(r,"请求编号")===prior.request);
       requireLab(await fact(r,"运行编号")===prior.id);
       await shot("recovered");
       await close();
@@ -301,7 +687,7 @@ async function smoke(){
   for(const mode of ["verify","deploy","batch","background"]) actions[mode]=async()=>{
     const background=mode==="background";
     const batch=mode==="batch"||background,deploy=mode==="deploy",target=deploy?"C":"B";
-    const button=batch?"按顺序验证 2 块板":deploy?"部署并回读版本":"开始上板验证";
+    const button=batch?"按顺序验证 2 块板":deploy?"在 C 上部署并回读版本":"在 B 上加载并验证";
     if(batch){
       await open("多板验证");
       await exact(quick,"选择同一方案的 2–32 块板").waitFor();
@@ -329,7 +715,7 @@ async function smoke(){
     await exact(dialog,button).click();
     let record;
     if(background){
-      const early=await view("逐板结果","批次请求号");
+      const early=await view("逐板结果","多板验证");
       const request=await fact(early,"批次请求号");
       requireLab(/^vs-[a-f0-9-]{36}$/.test(request)&&read("batch").request!==request);
       const during=(await header(early)).includes("执行中");
@@ -357,21 +743,33 @@ async function smoke(){
       }
       requireLab(settled);
       await p.keyboard.press("Enter");
-      const original=await view(request,"逐板结果","执行完成");
-      requireLab((await original.locator("main").innerText()).split("验证通过").length===3);
+      const original=await view("逐板结果","执行完成");
+      requireLab(await fact(original,"批次请求号")===request);
+      requireLab(await original.locator(".batch-row[role=tab]").filter({hasText:"验证通过"}).count()===2);
       await shot("background-recovered");
       await close();
       return {request,closedWhileRunning:during,settled};
     }else if(batch){
-      const r=await find("main",t=>has(t,"逐板结果","批次请求号","执行完成")&&t.split("验证通过").length===3,75000);
-      const rows=await r.locator("section article").allInnerTexts();
-      requireLab(rows.length===2&&rows.every(row=>has(row,"回读版本","demo-v2","包 SHA-256","验证通过")));
+      const r=await find("header",t=>has(t,"多板验证","执行完成"),75000);
+      const tabs=r.locator(".batch-row[role=tab]");
+      const rows=await tabs.allInnerTexts();
+      requireLab(rows.length===2&&rows.every(row=>has(row,"demo-v2","验证通过")));
+      for(let i=0;i<2;i++){
+        await tabs.nth(i).click();
+        const selected=r.locator('[role="tabpanel"]:visible');
+        requireLab((await selected.textContent()).includes("包 SHA-256"));
+        requireLab((await selected.innerText()).includes("查看单板报告"));
+      }
       record={request:await fact(r,"批次请求号"),passed:2};
     }else{
       const verdict=deploy?"部署完成 · 未运行 TI":"验证通过";
       const r=await find("header",t=>has(t,verdict,target+" · "+(deploy?"load":"smoke"),"本轮 TI"),75000);
       requireLab(await fact(r,"预期版本")==="demo-v2"&&await fact(r,"实际回读")==="demo-v2");
       requireLab(await fact(r,"本轮 TI")===(deploy?"未运行":"通过"));
+      const inspector=await sidebar();
+      const compact=inspector.locator('[data-area="inspect"] .report');
+      await compact.getByText(verdict,{exact:true}).waitFor({timeout:22000});
+      requireLab(has(await compact.innerText(),"demo-v2","查看完整报告"));
       record={request:await fact(r,"请求编号"),id:await fact(r,"运行编号"),verdict};
       requireLab(/^[0-9a-f]{32}$/.test(record.id));
     }
@@ -382,6 +780,14 @@ async function smoke(){
     if(!batch)await close();
     return record;
   };
+  if(selected.length && selected[0]!=="environment" && !p.frames().some(f=>f.url().includes("fake.html"))){
+    // A fresh CDP client may not see webviews created before it attached. Only refresh this empty test workbench.
+    requireLab((await p.locator(".tabs-container .tab").count())===0 && !await dialog.isVisible());
+    await p.keyboard.press("Control+Shift+P");
+    await quick.locator("input:visible").first().waitFor();
+    await p.keyboard.insertText("Developer: Reload Webviews");
+    await exact(quick,"Developer: Reload Webviews").click();
+  }
   for(const phase of selected.length?selected:phases){
     stage=phase;
     if(phase!=="environment"){

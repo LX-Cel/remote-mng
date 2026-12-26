@@ -21,13 +21,16 @@ function createWebviewPanel(viewType,title,position,options) {
   const webview = {
     cspSource:origin, html:"",
     asWebviewUri(file) { return origin + "/" + path.relative(extension.fsPath,file.fsPath).replaceAll("\\","/"); },
-    onDidReceiveMessage(handler) { this.receive = handler; },
+    onDidReceiveMessage(handler) { this.receive = handler; return {dispose:()=>{ if(this.receive===handler)this.receive=undefined; }}; },
     async postMessage(m) { outbox.push(m); return true; }
   };
   const panel = {
     title,viewType,options,webview,outbox,active:true,visible:true,
     onDidDispose(handler) { closing.push(handler); },
     onDidChangeViewState(handler) { changing.push(handler); },
+    onDidChangeVisibility(handler) { changing.push(handler); return {dispose:()=>{const i=changing.indexOf(handler); if(i>=0)changing.splice(i,1);}}; },
+    show() { this.reveal(); },
+    hide() { this.active = this.visible = false; changing.forEach(f => f()); },
     reveal() { this.active = this.visible = true; changing.forEach(f => f()); },
     dispose() { this.active = this.visible = false; closing.splice(0).forEach(f => f()); }
   };
@@ -35,12 +38,13 @@ function createWebviewPanel(viewType,title,position,options) {
   return panel;
 }
 const vscode = {
+  env:{clipboard:{writeText:async()=>{}}},commands:{executeCommand:async()=>{}},
   TreeItem:class {constructor(label){this.label=label;}},
   TreeItemCollapsibleState:{Expanded:2,None:0},ThemeIcon:class {},
   extensions:{getExtension:()=>({packageJSON:require("../package.json")})},
   Uri,ProgressLocation:{Notification:1},ViewColumn:{Active:1},workspace:{isTrusted:true},
   window:{
-    createWebviewPanel,withProgress:async(_opts,work)=>work({report(){}}),showWarningMessage:async()=>undefined,showQuickPick:async()=>undefined,
+    registerWebviewViewProvider:()=>({dispose(){}}),createWebviewPanel,withProgress:async(_opts,work)=>work({report(){}}),showWarningMessage:async()=>undefined,showQuickPick:async()=>undefined,
     showErrorMessage:async message=>{ throw new Error(message); }
   }
 };

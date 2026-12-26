@@ -86,7 +86,7 @@ export async function test(s: Scope, data: Doc): Promise<void> {
         const blockers = strs(plan.blockers).map(k => blocked[k] ?? k).join("，");
         let submitted = false;
         s.pages.show("test-preview:" + randomUUID(),"测试预览 · " + id,async () => ({
-            title:id,kicker:s.title + "  /  " + name,status:submitted ? "请查原记录" :
+            layout:"preview",icon:"flask",title:id,kicker:s.title + "  /  " + name,status:submitted ? "请查原记录" :
                 !plan.allowed ? "无法提交" : queue ? "将排队" : "预检允许",
             summary:blockers || "只提交本轮测试。不会传包或加载版本。结果以本次运行的完成证据为准。",
             facts:[["测试设备",targetLabel(t)],["判据",plan.validation === "simulator" ? "回环模拟" : plan.validation],
@@ -118,7 +118,7 @@ async function logs(s: Scope, r: Doc, stream: "normalized"|"events", offset = 0,
     if (page.id !== id || page.stream !== stream) throw new Failure("wrong_receipt","日志来源不一致。");
     const next = integer(page.next_offset);
     s.pages.show("test-log:" + randomUUID(),"测试日志",async () => ({
-        title:stream === "events" ? "事件时间线" : "标准化输出",kicker:str(r.target) + "  /  " + id,
+        icon:"terminal",title:stream === "events" ? "事件时间线" : "标准化输出",kicker:str(r.target) + "  /  " + id,
         status:page.gap || page.log_incomplete ? "输出有缺口" : page.has_more ? "分段读取" : "已到当前末尾",
         facts:[["起始字节",page.offset],["结束字节",page.next_offset],["总长度",bytes(page.size)]],
         actions:[act("从头查看",() => logs(s,r,stream)),act(page.has_more ? "下一段" : "检查新内容",
@@ -184,14 +184,14 @@ export function testReport(s: Scope, ref: Doc): void {
         });
         const facts: Facts = [["运行状态",label(r.state)],["设备",r.target],["资源",r.resource_held ? "仍占用" : "未占用"],
             ["开始时间",time(r.started_at)],["结束时间",time(r.finished_at)],["运行编号",id],["请求编号",r.request_id]];
-        return {title:str(r.test),kicker:s.title + "  /  " + (r.validation === "simulator" ? "回环模拟" : "交互测试"),
+        return {icon:"flask",caption:str(r.test)+" · 测试",title:str(r.test),kicker:s.title + "  /  " + (r.validation === "simulator" ? "回环模拟" : "交互测试"),
             status:testOutcome(r),summary:[r.archive_cleaned ? "归档已清理。" : r.log_incomplete ? "日志不完整，请核实现场。" : "",
                 r.resolution_note ? "已人工释放，结果仍未知。" : "",str(r.reason)].filter(Boolean).join(" "),
             facts,actions:testActions(s,r),sections:[{title:"本轮指标",rows:metrics,
                 note:metrics.length ? undefined : "暂无解析出的指标。"},
                 {title:"本轮参数",facts:Object.entries(doc(r.parameters))},
                 {title:"执行证据",rows:rows(r.evidence).map(p => ({title:str(p.event),meta:"字节 " + str(p.start) + " – " + str(p.end),
-                    sub:"SHA-256  " + str(p.sha256)}))},evidence(r)],
+                    facts:[["SHA-256",p.sha256]]}))},evidence(r)],
             autoRefresh:["running","queued"].includes(str(r.state)) ? 2000 : undefined};
     });
 }
@@ -209,7 +209,7 @@ async function configureTests(s: Scope): Promise<void> {
     if (!plan.dry_run || !plan.changed) { await vscode.window.showInformationMessage("没有需要保存的测试设置。"); return; }
     let saved = false;
     s.pages.show("test-config:" + randomUUID(),"预览测试设置",async () => ({
-        title:"核对测试设置",kicker:s.title,status:saved ? "已保存" : "尚未保存",summary:candidate,
+        layout:"preview",icon:"settings",title:"核对测试设置",kicker:s.title,status:saved ? "已保存" : "尚未保存",summary:candidate,
         actions:saved ? [] : [act("保存测试设置",async () => {
             if (saved || !await confirm("替换当前宿主上的测试设置？",s.title + "\n" + candidate +
                 "\n将替换测试设备绑定、定义与调度设置。已存在的记录保留。不会执行测试。","保存测试设置")) return;
@@ -228,7 +228,7 @@ async function replay(s: Scope, testName: string): Promise<void> {
     if (!id) return;
     const result = await s.runtime.get(["test","replay",testName,"--file",file,"--run-id",id]);
     s.pages.show("test-replay:" + randomUUID(),"离线判据检查",async () => ({
-        title:"离线判据检查",kicker:s.title + "  /  " + testName,status:label(result.verdict),
+        icon:"flask",title:"离线判据检查",kicker:s.title + "  /  " + testName,status:label(result.verdict),
         summary:"仅说明所选文本与判据的匹配情况。不会写入设备验证历史。",sections:[evidence(result)]
     }));
 }
@@ -259,7 +259,7 @@ export function testLibrary(s: Scope, filter = "all", cursor?: string): void {
                 if (next) testLibrary(s,next);
             })];
         if (list.next_cursor) actions.push(act("下一页",() => testLibrary(s,filter,str(list.next_cursor))));
-        return {title:"测试与队列",kicker:s.title,status:devices.length + " 台设备",actions,
+        return {layout:"library",icon:"flask",title:"测试与队列",kicker:s.title,status:devices.length + " 台设备",actions,
             sections:[{title:"测试设备",note:devices.length ? undefined : "在此宿主预览项目提供的测试配置文件，核对前台、命令与判据后再保存。",
                 rows:devices.map(d => ({title:str(d.target),sub:str(d.profile),status:doc(d.control).paused ? "队列已暂停" : label(d.state),
                     actions:[act("选择测试",() => test(s,{name:d.target})),act(doc(d.control).paused ? "恢复队列" : "暂停队列",

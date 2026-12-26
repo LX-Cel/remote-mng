@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import {Doc, doc, display, errorMessage, integer, label, owner, rows, str, time} from "./model";
+import {Doc, doc, display, errorMessage, identifier, integer, label, owner, rows, str, time} from "./model";
 import {Scope, targetLabel} from "./scope";
 import {Entry, lookup, outstanding} from "./journal";
 import {contextArgs, deployment, deviceNames, matchBoard} from "./verification";
@@ -82,7 +82,8 @@ async function devices(s: Scope): Promise<Item[]> {
             items.push(new Item(str(t.name),"warning","refresh",{},"身份待核实","设备正在删除或配置已经变化，请刷新并重新核对。"));
             continue;
         }
-        const children = active.filter(row => row.target === t.name && row.target_generation === t.target_generation).map(sessionItem);
+        const children = active.filter(row => row.target === t.name && row.target_generation === t.target_generation &&
+            row.target_config_fingerprint === t.target_config_fingerprint).map(sessionItem);
         const data = {name:t.name,target_generation:t.target_generation,target_config_fingerprint:t.target_config_fingerprint,
             config:{host:config.host,port:config.port,protocol:config.protocol,username:config.username}};
         const group = byId.get(str(doc(grouping.members)[str(t.name)]));
@@ -149,18 +150,20 @@ async function boards(s: Scope): Promise<Item[]> {
     return items;
 }
 
-export async function boardHistory(s: Scope, suite: Doc, board: Doc): Promise<Doc[]> {
-    const history = await s.runtime.get(["workflow","runs","--id",str(board.workflow_id),"--limit","40"]);
+export async function boardHistory(s: Scope, suite: Doc, board: Doc, count = 6): Promise<Doc[]> {
+    const [history,targets] = await Promise.all([
+        s.runtime.get(["workflow","runs","--id",identifier(board.workflow_id),"--limit","40"]),s.targets()
+    ]);
     const results: Doc[] = [];
     for (const row of rows(history.runs)) {
         if (Object.entries(doc(board.devices)).some(([k,v]) => doc(row.bindings)[k] !== v)) continue;
         try {
-            const result = await s.runtime.get(["verify","resume",str(row.id),"--wait","0"]);
-            if (matchBoard(result,suite,board)) results.push({...result,created_at:row.created_at});
+            const result = await s.runtime.get(["verify","report",identifier(row.id)]);
+            if (result.id===row.id && matchBoard(result,suite,board,targets)) results.push({...result,created_at:row.created_at});
         } catch (error) {
             if (doc(error).code !== "not_verification") throw error;
         }
-        if (results.length >= 6) break;
+        if (results.length >= count) break;
     }
     return results;
 }

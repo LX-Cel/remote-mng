@@ -4,6 +4,7 @@ import {bytes, display, Doc, doc, Failure, identifier, label, owner, publicData,
 import {act, ask, choice, confirm, evidence, pick, Section} from "./ui";
 import {differences, form} from "./form";
 import {binding, Scope, targetLabel} from "./scope";
+import {deviceBar} from "./navigation";
 import {settle} from "./reports";
 
 export async function reviewChange(s: Scope, title: string, args: string[], data: Doc, info = ""): Promise<boolean> {
@@ -96,14 +97,14 @@ export async function editTarget(s: Scope, current?: Doc): Promise<void> {
     });
 }
 
-async function hostKey(s: Scope, t: Doc): Promise<void> {
+async function hostKey(s: Scope, t: Doc, file = false): Promise<void> {
     const cfg = doc(t.config);
     const choices = [];
     if (cfg.protocol !== "telnet") choices.push(choice("终端主机","target",str(cfg.host)));
     if (cfg.jump) choices.push(choice("终端跳板机","jump",str(doc(cfg.jump).host)));
     if (cfg.transfer) choices.push(choice("文件通道","transfer",str(doc(cfg.transfer).host)));
     if (doc(cfg.transfer).jump) choices.push(choice("文件跳板机","transfer.jump"));
-    const route = await pick("选择单独核验的 SSH 通道",choices);
+    const route = file ? (cfg.transfer ? "transfer" : "target") : await pick("选择单独核验的 SSH 通道",choices);
     if (!route) return;
     const probe = await s.runtime.get(["target","hostkey","probe",str(t.name),"--route",route,...binding(t)]);
     const mark = required(probe.fingerprint,"主机指纹");
@@ -164,7 +165,7 @@ async function remove(s: Scope, target: Doc): Promise<void> {
     const unknown = rows(preview.unknown_records);
     const sessions = rows(preview.closeable_sessions);
     s.pages.show("remove:" + str(preview.plan_id),"删除预览 · " + name,async () => ({
-        title:"删除设备 " + name,kicker:s.title,summary:"删除本机连接配置、关联凭据和工具暂存，保留必要历史。不会删除远端业务文件。不能自动撤销。",
+        layout:"preview",icon:"chip",title:"删除设备 " + name,kicker:s.title,summary:"删除本机连接配置、关联凭据和工具暂存，保留必要历史。不会删除远端业务文件。不能自动撤销。",
         status:preview.can_delete ? "待确认" : "存在占用",facts:[["可关闭会话",sessions.length],["结果待核实",unknown.length]],
         actions:preview.can_delete || sessions.length || unknown.length ? [act("永久删除此设备",async () => {
             const flags = [];
@@ -206,7 +207,7 @@ export function inspection(s: Scope, receipt: Doc, follow = true): void {
         const run = follow ? await s.runtime.get(["target","inspect-get",id]) : receipt;
         if (follow) await settle(s,run);
         const result = run.result ? doc(run.result) : run;
-        return {title:str(run.target ?? result.target,"设备连接"),kicker:s.title,
+        return {icon:"network",title:str(run.target ?? result.target,"设备连接"),kicker:s.title,
             status:label(run.state ?? result.status),summary:str(doc(run.error).message ?? result.advice),
             facts:[["检查编号",run.id],["检查时间",time(result.checked_at)],["耗时",run.elapsed_ms ? run.elapsed_ms + " ms" : ""]],
             sections:[{title:"通道与能力",rows:rows(result.checks).map(c => ({
@@ -220,39 +221,71 @@ export async function device(s: Scope, data: Doc): Promise<void> {
     const t = await s.checked(data);
     if (!t) return;
     const name = required(t.name,"设备");
-    s.pages.show("device:" + name + ":" + t.target_generation,name,async () => {
-        const [target,files,sessions,status] = await Promise.all([
-            s.target(name),s.runtime.get(["file","endpoint",name]),s.runtime.get(["session","page","--limit","100"]),
+    s.pages.show("device:" + name + ":" + t.target_generation + ":" + t.target_config_fingerprint,name,async () => {
+        const [files,sessions,status] = await Promise.all([
+            s.runtime.get(["file","endpoint",name]),s.runtime.get(["session","page","--limit","100"]),
             s.runtime.get(["monitor","status",name])]);
-        if (!target || target.target_generation !== t.target_generation || target.target_generation !== status.target_generation)
+        // Endpoint summaries have no fingerprint. Bracket all three reads with the original identity.
+        const target = await s.checked({name,reviewed:t});
+        if (!target || status.target !== name || target.target_generation !== status.target_generation ||
+            target.target_config_fingerprint !== status.target_config_fingerprint)
             throw new Failure("target_binding_changed","设备已更换，请重新核对。");
         const cfg = doc(target.config), summary = doc(status.summary);
-        const active = rows(sessions.active).filter(v => v.target === name && v.target_generation === target.target_generation);
+        const active = rows(sessions.active).filter(v => v.target === name && v.target_generation === target.target_generation &&
+            v.target_config_fingerprint === target.target_config_fingerprint);
+        const sole = active.length === 1 ? str(active[0]!.id) : "";
         const hasSSH = cfg.protocol !== "telnet" || cfg.transfer;
         const control = (key: string) => () => s.nav.open(key,{name,reviewed:target});
-        const detail = [act("编辑连接",() => editTarget(s,target)),act("更新密码",() => password(s,target)),
+        const observe = sole ? () => s.nav.open("terminal",{id:sole}) : control("terminal");
+        const protocols = doc(summary.channels), terminal = doc(protocols.terminal), file = doc(protocols.file);
+        const storage = doc(target.storage);
+        const recent = !!summary.last_confirmed_at && !status.stale;
+        const count = summary.system_logins;
+        const fileSeen = file.state === "online" && !status.stale;
+        const fileLogin = [files.username,files.host].filter(Boolean).join("@");
+        const actions = [
+            act(active.length ? "观察终端" : "新建终端",active.length ? observe : control("connect"),"primary","terminal"),
+            act("运行交互测试",control("test"),undefined,"flask"),
+            act("更新密码",() => password(s,target),undefined,"lock"),
+            ...(hasSSH ? [act("核验 SSH 身份",() => hostKey(s,target),undefined,"link")] : []),
             act("调整分组",() => group(s,target)),act("在原控制台打开",() => s.console({target:name})),
             act("预览删除",() => remove(s,target),"danger")];
-        return {title:name,kicker:s.title,status:status.stale ? "观测已过期" : str(summary.state_label,"尚未观测"),
-            summary:targetLabel(target),facts:[["最近确认",time(summary.last_confirmed_at)],["本机活动终端",active.length],
-                ["设备代次",target.target_generation]],
-            actions:[act(active.length ? "观察终端" : "新建终端",control(active.length ? "terminal" : "connect"),"primary"),
-                ...(active.length ? [act("另开终端",control("connect"))] : []),
-                act("检查登录",() => diagnostic(s,target,false)),act("诊断能力",() => diagnostic(s,target,true)),
-                ...(hasSSH ? [act("核验 SSH 身份",() => hostKey(s,target))] : [])],
+        return {layout:"device",caption:name+" · 概览",bar:deviceBar(s,target,"概览",sole),title:name,kicker:s.title,
+            status:status.stale ? summary.last_confirmed_at ? "观测已过期" : "尚未采集" : str(summary.state_label,"尚未观测"),summary:targetLabel(target),
+            facts:[["最近确认",recent ? time(summary.last_confirmed_at) : "尚无近期记录"],["本机活动终端",active.length],
+                ["设备代次",target.target_generation],["配置指纹",target.target_config_fingerprint]],actions,
             sections:[
-                ...(active.length ? [{title:"共享与独立终端",rows:active.map(session => ({
-                    title:str(session.id).slice(0,9),status:owner(session),sub:owner(session) === doc(session.created_by).name ? "" : str(doc(session.created_by).name),
-                    meta:time(session.last_activity_at),actions:[act("观察原终端",() => s.nav.open("terminal",{id:session.id}))]}))}] : []),
-                {title:"文件通道",rows:[{title:files.available ? "SSH · " + [files.username,files.host].filter(Boolean).join("@") +
-                    ":" + str(files.port) : "未配置独立的文件通道",sub:files.available ? "上传和下载采用此账号的目录权限。" :
-                    "Telnet 与文件通道使用各自的连接配置。",
-                    actions:files.available ? [act("浏览目录",control("files")),act("上传文件",control("upload")),
-                        act("下载文件",control("download")),act("传至其他设备",control("transfer"))] : [act("配置通道",() => editTarget(s,target))]}]},
-                {title:"设备运行情况",rows:[{title:"监测与 Helper",sub:"通过实际终端账号核对 Helper 的安装目录和作业。",
-                    actions:[act("查看监测",control("monitor")),act("管理 Helper",control("helper")),
-                        act("执行记录",control("history")),act("后台作业",control("jobs")),act("运行交互测试",control("test"))]}]},
-                {title:"个人连接配置",rows:[{title:"此账户的设置",actions:detail}]},
+                {title:"连接与服务",view:"services",action:act("刷新设备",()=>s.pages.refresh(),"quiet","refresh"),rows:[
+                    {title:str(cfg.protocol,"ssh").toUpperCase()+" 终端",icon:"terminal",
+                        sub:active.length === 1 ? (active[0]!.shared ? "共享终端" : "独立终端")+" · "+owner(active[0]!) :
+                            active.length ? active.length+" 个活动终端" : str(doc(terminal.error).message,"尚未打开会话"),
+                        status:active.length ? "已连接" : "未连接",
+                        actions:[act(active.length ? "另开终端" : "检查登录",active.length ? control("connect") :
+                            () => diagnostic(s,target,false),"quiet")]},
+                    {title:str(files.protocol)==="sftp" ? "SFTP 文件" : "SSH 文件",icon:"folder",sub:files.available ? fileLogin+":"+str(files.port,"22") :
+                        "传文件需要配置 SSH 文件账号。",status:!files.available ? "未配置" : fileSeen ? "可用" :
+                            file.last_confirmed_at ? "确认已过期" : "尚未确认",
+                        actions:files.available ? [act("浏览目录",control("filesHome"),"quiet"),
+                            act("核对文件身份",()=>hostKey(s,target,true)),act("上传文件",control("upload")),
+                            act("下载文件",control("download")),act("传至其他设备",control("transfer"))] :
+                            [act("配置通道",() => editTarget(s,target),"quiet")]},
+                    {title:"Helper",icon:"box",sub:str(storage.resolved_helper_dir ?? cfg.helper_dir,"终端账号的作业与日志"),
+                        status:storage.verified === true ? "就绪" : "尚未检查",
+                        actions:[act("管理 Helper",control("helper"),"quiet")]}
+                ]},
+                ...(active.length ? [{title:"活动终端",rows:active.map(session => ({
+                    key:str(session.id),title:(session.shared ? "共享终端 " : "独立终端 ")+str(session.id).slice(0,8),
+                    status:owner(session),meta:time(session.last_activity_at),
+                    actions:[act("观察原终端",() => s.nav.open("terminal",{id:session.id}),"quiet"),
+                        ...(s.nav.observe ? [act("在底部观察",()=>s.nav.observe!(identifier(session.id)),"quiet")] : [])]}))}] : []),
+                {title:"最近活动",view:"services",action:act("执行记录",control("history"),"quiet","history"),rows:[
+                    {title:"设备监测",icon:"monitor",sub:recent ? "最近确认 "+time(summary.last_confirmed_at) : "暂无近期采集",
+                        status:typeof count==="number" ? "系统登录 "+count+" 个会话" : undefined,
+                        actions:[act("查看监测",control("monitor"),"quiet")]},
+                    {title:"后台作业",icon:"job",sub:"按作业编号查看进度与日志",actions:[act("查看作业",control("jobs"),"quiet")]}]},
+                {title:"连接与诊断",rows:[{title:"设备设置",actions:[act("编辑连接",()=>editTarget(s,target),"quiet","settings"),
+                    act("诊断能力",() => diagnostic(s,target,true),"quiet","tool"),
+                    ...(active.length ? [act("检查登录",()=>diagnostic(s,target,false))] : [])]}]},
                 evidence({environment:doc(target.inspection),storage:target.storage,config:cfg},"查看当前配置与检查结果")
             ]};
     });
@@ -362,7 +395,7 @@ export async function monitor(s: Scope, data: Doc): Promise<void> {
                 await s.runtime.submit(args); s.pages.refresh(); return true;
             });
         const action = settings.enabled ? "停止周期采集" : "启动周期采集";
-        return {title:name,kicker:s.title + "  /  设备监测",status:status.stale ? "数据已过期" : str(summary.state_label,"待观测"),
+        return {icon:"monitor",caption:name+" · 监测",title:name,kicker:s.title + "  /  设备监测",status:status.stale ? "数据已过期" : str(summary.state_label,"待观测"),
             facts:[["采集时间",snapshot.observed_at ? time(snapshot.observed_at) : "尚未采集"],["来源",label(snapshot.channel ?? summary.channel)],["本机终端",status.local_sessions],
                 ["系统登录会话",str(summary.system_logins,"未取得")],["采集间隔",settings.enabled ? settings.interval + " 秒" : "未开启"]],
             summary:"共享账号下的会话数不能用于推断人数。文件变化与日志时间接近也不能证明归因。",

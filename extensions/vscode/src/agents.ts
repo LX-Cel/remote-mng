@@ -56,7 +56,7 @@ async function changeProfile(s: Scope, p: Doc, action: string): Promise<void> {
 export function agents(s: Scope): void {
     s.pages.show("agents","本机 Agent",async () => {
         const [catalog,list] = await Promise.all([s.runtime.get(["agent","profile","list"]),s.runtime.get(["agent","run","list"])]);
-        return {title:"本机 Agent",kicker:s.title,status:str(catalog.environment),
+        return {layout:"settings",icon:"agent",title:"本机 Agent",kicker:s.title,status:str(catalog.environment),
             summary:"已安装的 Agent 可以通过原会话直接调用 rmg。这里单独启动本机程序，可能将核对过的内容发到模型服务并产生费用。",
             actions:[act("起草任务",() => consult(s,{intent:"create"}),"primary"),act("添加自定义程序",() => profile(s)),
                 act("检查 Skill 和 MCP",() => s.nav.open("integrations"))],sections:[
@@ -123,7 +123,7 @@ export async function consult(s: Scope, data: Doc): Promise<void> {
     let used = false;
     const send = mode === "batch" ? "启动并发送" : "只启动交互程序";
     s.pages.show("agent-preview:" + randomUUID(),"核对 Agent 调用",async () => ({
-        title,kicker:s.title,status:used ? "请查看原调用" : "尚未调用",tone:"warn",
+        layout:"preview",icon:"agent",title,kicker:s.title,status:used ? "请查看原调用" : "尚未调用",tone:"warn",
         summary:"程序可能访问工作目录、调用外部服务并产生费用。请核对下面的程序、参数和将发送的全部内容。",
         facts:[["程序",plan.name],["可执行文件",plan.path],["工作目录",plan.cwd || "程序默认目录"],
             ["方式",modeName(mode)],["透传变量名",strs(plan.env_names).join("、") || "无"]],
@@ -193,7 +193,7 @@ export function agentReport(s: Scope, ref: Doc): void {
                     await agentAction("cancel");
             },"danger"));
         }
-        return {title:name,kicker:s.title,status:label(r.state),actions,
+        return {icon:"agent",title:name,kicker:s.title,status:label(r.state),actions,
             summary:r.status_only ? "这里只能查看状态，内容与操作权限属于原调用方。" :
                 (r.sent && !r.delivered && r.mode === "interactive" ? "尚未确认输入送达，请勿补发。" : str(doc(r.error).message ?? r.error)),
             facts:[["调用编号",id],["程序",r.name],["开始",time(r.started_at)],["方式",modeName(r.mode)],

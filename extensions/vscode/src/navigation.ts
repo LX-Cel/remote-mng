@@ -1,0 +1,64 @@
+import {Doc, doc, Failure, rows, str} from "./model";
+import {Scope} from "./scope";
+import {act, choice, DeviceBar, pick} from "./ui";
+import {contextArgs, deployment, deviceNames} from "./verification";
+
+/** Project targets are roles, not aliases. Never route a tab by matching the displayed name alone. */
+export async function boardsFor(s: Scope, data: Doc): Promise<void> {
+    const target = data.name ? await s.checked(data) : undefined;
+    if (!s.root) {
+        await s.nav.open("environment");
+        return;
+    }
+    const suites = rows((await s.runtime.get(contextArgs(s.project()))).suites);
+    const options = suites.flatMap(suite => rows(suite.targets).filter(board =>
+        !target || Object.values(doc(board.devices)).includes(target.name)).map(board => {
+        const ref = {suite:suite.suite,target:board.target,workflow_id:board.workflow_id};
+        const busy = board.reason === "board_busy";
+        return choice(str(board.target)+" · "+str(suite.suite),() => busy ?
+            (board.run_id ? s.nav.open("boardReport",{id:board.run_id}) : s.nav.open("history")) :
+            s.nav.open(board.ready ? "boardHome" : "bindings",ref),
+            busy ? "查看占用记录" : !board.ready ? "需要核对绑定" : deployment(suite) ? "仅部署" : "上板验证",
+            deviceNames(board,suite));
+    }));
+    if (options.length === 1) { await options[0]!.value(); return; }
+    const next = await pick(target ? str(target.name)+" · 选择板卡" : "项目验证",
+        [...options, choice(suites.length ? "核对项目与设备绑定" : "创建项目验证方案",
+            () => s.nav.open(suites.length ? "bindings" : "createSuite"))]);
+    if (next) await next();
+}
+
+export function deviceBar(s: Scope, device: Doc, active: DeviceBar["active"], session?: string): DeviceBar {
+    const safe = {name:device.name,target_generation:device.target_generation,
+        target_config_fingerprint:device.target_config_fingerprint};
+    const go = async (route: string) => {
+        if (!safe.name || !safe.target_generation || !safe.target_config_fingerprint)
+            throw new Failure("target_binding_changed","原记录缺少通道身份。请从设备列表重新选择。");
+        if (route === "boards") return boardsFor(s,safe);
+        await s.nav.open(route,safe);
+    };
+    const change = act("切换设备",async()=>{
+        const target = await s.target(undefined,"切换设备");
+        if (target) await s.nav.open(active==="文件" ? "filesHome" : "device",{name:target.name,reviewed:target});
+    });
+    return {name:str(device.name), active,switch:change,tabs:[
+        act("概览",() => go("device")), act("验证",() => go("boards")),
+        act("终端",() => session ? s.nav.open("terminal",{id:session}) : go("terminal")),
+        act("文件",() => go("filesHome"))
+    ]};
+}
+
+/** Reports can involve several different devices. Recheck the exact reviewed role before opening its files. */
+export function reportBar(s: Scope, title: string, nodes: Doc[], session?: string): DeviceBar | undefined {
+    const available = nodes.filter(n => n.target && n.target_generation && n.target_config_fingerprint);
+    if (!available.length) return undefined;
+    const route = async (dest: string) => {
+        const node = available.length === 1 ? available[0] : await pick("选择本次运行中的设备",
+            available.map(n => choice(str(n.target),n,str(n.label,n.key as string))));
+        if (node) await s.nav.open(dest,{name:node.target,target_generation:node.target_generation,
+            target_config_fingerprint:node.target_config_fingerprint});
+    };
+    return {name:title,active:"验证",switch:act("查看运行设备",()=>route("device")),tabs:[act("概览",()=>route("device")),act("验证",()=>undefined),
+        act("终端",()=>session ? s.nav.open("terminal",{id:session}) : route("terminal")),
+        act("文件",()=>route("filesHome"))]};
+}

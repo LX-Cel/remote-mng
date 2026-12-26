@@ -33,6 +33,12 @@ async def verify(lab: Path, profile: Path):
         check(result["digest"] == digest and result["lab"] == info["run"], "Unexpected package or proof")
         return result
 
+    phases = ("environment", "proof", "terminal", "files", "task", "verify", "deploy", "batch",
+              "recover", "background", "timing", "mismatch", "monitor", "relay", "conflict", "ti",
+              "independent", "catalog", "coding", "split", "template", "positions", "maintenance", "roles")
+    kind = proof("environment")["kind"]
+    check(kind in {"windows", "wsl", "ssh"} and all(proof(name)["kind"] == kind for name in phases),
+          "Inconsistent desktop host")
     original = proof("proof")["original"]
     single, deployed, solo = proof("verify"), proof("deploy"), proof("ti")
     check(original == info["run"] and proof("recover")["original"] == single["id"], "Wrong recovery")
@@ -40,8 +46,10 @@ async def verify(lab: Path, profile: Path):
     for item in (single, deployed):
         actual = await client.call("verify.lookup", {"request_id": item["request"]})
         check(actual["id"] == item["id"], "Single-board receipt changed")
+    batches = {}
     for phase in ("batch", "background"):
         record = await client.call("verify.lookup", {"request_id": proof(phase)["request"]})
+        batches[phase] = record
         check(record["state"] == "finished", "Batch still in progress")
         check([c["target"] for c in record["children"]] == ["A", "B"], "Unexpected batch targets")
         check(all(c["submitted"] for c in record["children"]), "Unstarted target")
@@ -60,6 +68,14 @@ async def verify(lab: Path, profile: Path):
     payload = (lab / "lab-sink/样例 01.pkg").read_bytes()
     check(payload == b"safe fixture" and relay["state"] == "succeeded" and
           relay["result"]["sha256"] == sha256(payload).hexdigest(), "Unverified relay")
+    check(proof("task").get("cancelledDraft"), "Missing canceled workflow edit")
+    retained = await client.call("file.status", {"operation_id": proof("conflict")["id"]})
+    destination = lab / "lab-sink/接收"
+    check(retained["operation_id"] != relay["operation_id"] and retained["state"] == "succeeded"
+          and retained["remote_path"] == "/接收/样例 01 (2).pkg" and retained["result"]["sha256"] == sha256(payload).hexdigest()
+          and (destination / "样例 01.pkg").read_bytes() == b"original fixture"
+          and (destination / "样例 01 (2).pkg").read_bytes() == payload
+          and len(list(destination.glob("*.pkg"))) == 2, "A file changed or a conflict was replayed")
     original_session = info["session"]
     second = proof("independent")["second"]
     check(second != original_session and proof("independent")["original"] == original_session, "Wrong session")
@@ -69,10 +85,35 @@ async def verify(lab: Path, profile: Path):
         check(session["state"] == "open" and session["target"] == "lab-console" and not session.get("controller"),
               "A terminal was closed or claimed")
         check(session["cursor"] == len("终端已连接 · 仅回显\r\nlab@board:~$ ".encode()), "Unexpected echo or input")
+    catalog = proof("catalog")
+    check(all(catalog[key] for key in ("deviceDraft", "helper", "settings", "history")) and catalog["libraries"] == 4,
+          "Missing configuration or history proof")
+    coding = proof("coding")
+    observed = await client.call("session.observe", {"id": coding["session"], "offset": 0, "after_event": 0, "wait": 0})
+    tester = observed["session"]
+    check(coding["editor"] == "smoke.json" and coding["target"] == "A" and tester["target"] == "sim-ssh"
+          and tester["controller"] == "agent" and tester["state"] == "open", "Tester was closed or claimed")
+    split = proof("split")
+    check(320 <= split["groupWidth"] <= 600 and split["keyboard"] and split["restored"], "Split view lost focus")
+    draft, positions = proof("template"), proof("positions")
+    template = await client.call("workflow.get", {"id": draft["id"]})
+    send, review = template["definition"]["steps"]
+    check(template["revision"] == draft["revision"] == 1 and template["name"] == "传包与人工核对"
+          and not template["bindings"] and send["source"] == "fixture package.pkg" and not send["overwrite"]
+          and send["destination_dir"] == "/接收" and review["needs"] == [send["id"]]
+          and positions["preflight"] and not positions["savedBindings"] and positions["destinationCleared"]
+          and not (destination / "fixture package.pkg").exists(), "Preflight changed a saved binding or sent a file")
+    maintenance = proof("maintenance")
+    check(maintenance["settings"] == 7 and maintenance["preview"] and maintenance["updateDisabled"],
+          "Missing maintenance checks")
+    roles = proof("roles")
+    check(roles["session"] == coding["session"] and roles["target"] == tester["target"]
+          and roles["run"] == batches["background"]["children"][0]["id"], "Report opened another target or session")
     metrics = proof("timing")
     check(len(metrics["samples"]) == 30, "Missing timing samples")
-    summary = {"workflows": 9, "expected_failures": 1, "tests": 8, "relay_verified": True,
-               "unclaimed_sessions": 2, "timing": metrics["timings"], "digest": digest}
+    summary = {"host": kind, "phases": len(phases), "tester_agent": True, "workflows": 9, "expected_failures": 1, "tests": 8, "relay_verified": True, "kept_both": True,
+               "unclaimed_sessions": 2, "preflight_only": True, "split_width": split["groupWidth"],
+               "timing": metrics["timings"], "digest": digest}
     (profile / "manager-audit.json").write_text(json.dumps(summary) + "\n", encoding="utf-8")
     print(json.dumps(summary))
 

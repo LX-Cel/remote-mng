@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import {randomUUID} from "node:crypto";
 import {Doc, doc, Failure, identifier, isDoc, label, publicData, required, rows, str, strs} from "./model";
-import {act, Action, choice, confirm, evidence, multi, pick, Row} from "./ui";
+import {act, Action, choice, confirm, evidence, Facts, multi, pick, Row, StepEditor} from "./ui";
 import {Field, form} from "./form";
 import {Scope} from "./scope";
 
@@ -50,20 +50,26 @@ export function stepRow(step: Doc, roles: Doc[], actions: Action[] = []): Row {
     const role = (key: unknown) => str(roles.find(r => r.key === key)?.label,str(key));
     const place = str(step.location,role(step.role));
     const from = str(step.source_location,role(step.from_role ?? step.workspace));
-    const info = [step.kind === "transfer" ? [from || "源",place].join(" → ") : place,
-        step.cwd ? "目录 " + str(step.cwd) : "",step.produces ? "产物 " + str(step.produces) : "",
-        step.capture_version ? "记录版本" : "",step.verify_version_from ? "核对 " + str(step.verify_version_from) + " 的版本" : "",
-        step.kind === "transfer" ? (step.overwrite === true ? "允许覆盖" : "同名需核对") : "",
-        step.expect ? "等待 " + str(step.expect) : "",step.timeout ? str(step.timeout) + " 秒" : "",
-        step.when === "failure" ? "前置失败时" : step.when === "settled" ? "前置结束时" : ""].filter(Boolean);
+    const transfer = step.kind === "transfer";
+    const facts: Facts = transfer ? [
+        ["来源",from || "待设置"],["源文件",step.source || "待设置"],["目标",place || "待设置"],
+        [step.destination_dir === undefined && step.destination ? "接收路径" : "目标目录",step.destination_dir || step.destination || "待设置"],
+        ["同名文件",step.overwrite === true ? "允许覆盖，原内容无法恢复" : "暂停并核对"]] :
+        [["执行位置",place],["工作目录",step.cwd],["产物",step.produces],
+            ["记录版本",step.capture_version ? "是" : ""],["核对版本",step.verify_version_from],
+            ["等待输出",step.expect],["复用终端",step.session_from],["超时",step.timeout ? str(step.timeout)+" 秒" : ""]];
     let code = str(step.action) || (step.script ? "脚本  " + str(step.script) : "");
-    if (step.kind === "transfer") code = [str(step.source,"未设源文件"),str(step.destination_dir ?? step.destination,"未设接收目录")].join(" → ");
     if (step.kind === "test") {
         const preview = doc(step.test_preview);
         code = str(preview.command_preview ?? step.test) + "\n" + JSON.stringify(publicData(preview.parameters ?? step.parameters ?? {}));
     }
     const needs = strs(step.needs);
-    return {title:str(step.label),sub:info.join(" · "),meta:str(step.id) + (needs.length ? " ← " + needs.join("、") : ""),
+    if (needs.length) facts.push(["前置步骤",needs.join("、")],["执行条件",
+        step.when==="failure" ? "前置失败时" : step.when==="settled" ? "前置均已结束" : "前置全部成功"]);
+    const icon = transfer ? "transfer" : step.kind==="test" ? "flask" : step.kind==="confirm" ? "lock" :
+        step.kind==="report" ? "file" : step.kind==="job" ? "job" : step.verify_version_from || step.capture_version ? "search" :
+            step.kind==="local" ? "tool" : "terminal";
+    return {title:str(step.label) || str(step.id),key:str(step.id),icon,meta:str(step.id),facts,
         status:steps.find(([k]) => k === step.kind)?.[1] ?? label(step.kind),actions,code};
 }
 
@@ -73,8 +79,9 @@ function showDefinition(s: Scope, value: Doc): void {
     const draft = structuredClone(definition);
     const id = randomUUID();
     let edit = 0, stored = "", saving = false, verified = -1;
+    let editor: StepEditor | undefined, added: Doc | undefined, selected = "";
     const update = (version: number, change: () => void) => {
-        if (saving || stored || version !== edit) throw new Failure("workflow_conflict","草稿已有其他修改，请从草稿页重新打开。");
+        if (saving || stored || version !== edit || editor) throw new Failure("workflow_conflict","草稿已有其他修改，请从草稿页重新打开。");
         change(); edit++; s.pages.refresh();
         return true;
     };
@@ -107,12 +114,14 @@ function showDefinition(s: Scope, value: Doc): void {
         const kind = str(step?.kind) || await pick("选择步骤类型",steps.map(([k,v]) => choice(v,k)));
         if (!kind) return;
         const current = rows(draft.steps);
-        const order = current.length+1;
+        let order = current.length+1;
+        while (current.some(v=>v.id==="step"+order)) order++;
         const suggested = current.at(-1)?.id;
         const old = step ?? basic("step" + order,kind,"","",suggested ? [str(suggested)] : []);
-        const fields: Field[] = [
+        const names: Field[] = [
             {name:"id",label:"步骤编号",initial:old.id,required:true,locked:!!step},
-            {name:"title",label:"步骤名称",initial:old.label,required:true},
+            {name:"title",label:"步骤名称",initial:old.label,required:true}];
+        const rules: Field[] = [
             {name:"needs",label:"前置步骤",initial:strs(old.needs).join(", "),help:"输入步骤编号，用逗号分隔。留空可独立运行。"},
             {name:"when",label:"执行条件",initial:old.when,options:kind === "test" ? [["success","前置全部成功"]] :
                 [["success","前置全部成功"],["failure","前置失败"],["settled","前置均已结束"]]}];
@@ -121,13 +130,15 @@ function showDefinition(s: Scope, value: Doc): void {
             .map(r => [str(r.key),str(r.label) + " · " + str(r.key)] as Option)];
         const legacy = kind === "transfer" && !!step && !step.from_role;
         const simple = kind === "confirm" || kind === "report";
-        if (!simple) fields.push({name:"role",label:kind === "transfer" ? "接收位置" : "执行位置",required:true,initial:old.role,
-            options:options(kind === "local" ? "workspace" : kind === "transfer" && !legacy ? "" : "device")});
+        const fields: Field[] = [];
+        const role: Field = {name:"role",label:kind === "transfer" ? "接收位置" : "执行位置",required:true,initial:old.role,
+            options:options(kind === "local" ? "workspace" : kind === "transfer" && !legacy ? "" : "device")};
+        if (!simple && kind!=="transfer") fields.push(role);
         if (kind === "transfer") {
             fields.push({name:"from",label:"源位置",options:options(legacy ? "workspace" : ""),required:true,initial:old.from_role ?? old.workspace},
-                {name:"source",label:"源文件或上游产物",initial:old.source,required:true,wide:true,hint:"例如 {{steps.build.output}}"},
+                {name:"source",label:"源文件或上游产物",initial:old.source,required:true,wide:true,hint:"例如 {{steps.build.output}}"},role,
                 {name:"destination",label:legacy ? "接收文件路径" : "接收目录",initial:old.destination_dir ?? old.destination,wide:true,required:true});
-            if (!legacy) fields.push({name:"overwrite",label:"同名文件",initial:old.overwrite ? "yes" : "no",
+            if (!legacy) rules.unshift({name:"overwrite",label:"同名文件",initial:old.overwrite ? "yes" : "no",
                 options:[["no","遇到冲突时停下"],["yes","允许覆盖同名文件"]]});
         } else if (kind === "test") {
             const catalog = await s.runtime.get(["test","catalog"]);
@@ -155,8 +166,16 @@ function showDefinition(s: Scope, value: Doc): void {
             }
             fields.push({name:"timeout",label:"超时（秒）",initial:old.timeout,type:"number",min:1,max:kind === "session" ? 60 : 86400});
         } else fields.push({name:"action",label:"确认事项或说明",initial:old.action,lines:3});
-        form(s,step ? "编辑步骤" : "新增步骤",str(steps.find(([k]) => k === kind)?.[1]),[{title:"步骤设置",fields}],
-            "更新草稿",async v => {
+        if (version!==edit || editor || saving || stored) throw new Failure("workflow_conflict","草稿已更新，请重新选择步骤。");
+        selected = str(old.id);
+        if (!step) added = {...old,label:"新增"+str(steps.find(([name])=>name===kind)?.[1],"步骤")};
+        const cancel = () => { editor = undefined; added = undefined; };
+        editor = {key:selected,groups:[
+            ...(!step ? [{title:"步骤信息",fields:names}] : []),
+            {title:kind==="transfer" ? "文件与位置" : "执行内容",fields},
+            {title:"执行规则",fields:rules},
+            ...(step ? [{title:"步骤名称与编号",advanced:true,fields:names}] : [])
+        ],cancel,apply:async v => {
                 const next: Doc = {...old,id:v.id,kind,role:simple ? str(old.role) : v.role,label:v.title,
                     when:v.when,needs:keys(str(v.needs))};
                 if (!/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(str(v.id)) ||
@@ -178,8 +197,13 @@ function showDefinition(s: Scope, value: Doc): void {
                     if (v.result === "record") next.capture_version = true;
                     if (v.result === "check") next.verify_version_from = v.verify;
                 }
+                if (strs(next.needs).some(id=>!current.some(v=>v.id===id)))
+                    throw new Failure("invalid_field","前置步骤包含不存在的编号。",{field:"needs"});
+                if (version!==edit) throw new Failure("workflow_conflict","草稿有变化，请重新核对。");
+                cancel(); selected = str(v.id);
                 return update(version,() => { draft.steps = step ? current.map(r => r === step ? next : r) : [...current,next]; });
-            });
+        }};
+        s.pages.refresh();
     };
 
     const remove = async (key: "steps"|"roles", item: Doc) => {
@@ -197,7 +221,7 @@ function showDefinition(s: Scope, value: Doc): void {
         return input;
     };
     const save = async () => {
-        if (stored || saving) return;
+        if (stored || saving || editor) return;
         saving = true;
         try {
             const input = await validate();
@@ -211,20 +235,37 @@ function showDefinition(s: Scope, value: Doc): void {
             await s.nav.open("task",{id:stored});
         } finally { saving = false; }
     };
+    const move = (step:Doc, delta:number, version = edit) => {
+        const list = rows(draft.steps), index = list.indexOf(step);
+        if (index < 0 || !list[index+delta]) throw new Failure("workflow_conflict","步骤顺序已变化。");
+        update(version,() => {
+            list.splice(index,1);
+            list.splice(index+delta,0,step);
+            draft.steps = list;
+            selected = str(step.id);
+        });
+    };
     s.pages.show("edit-task:" + id,"任务草稿",async () => {
-        const roles = rows(draft.roles), items = rows(draft.steps);
-        return {title:str(draft.name),kicker:s.title + "  /  " + (revision ? "修订 " + revision : "新建任务"),
-            summary:[str(draft.description),stored ? "" : "草稿仅保留在此标签页，关闭前请保存。"].filter(Boolean).join(" "),
-            status:stored ? "已保存" : verified === edit ? "结构校验通过" : "尚未保存",
+        const roles = rows(draft.roles), items = [...rows(draft.steps),...(added ? [added] : [])], version = edit;
+        return {layout:"author",caption:"编辑任务 · "+str(draft.name),editor,
+            reorder:stored || editor || items.length<2 ? undefined : (from:number,to:number) => move(items[from]!,to-from,version),
+            title:str(draft.name),kicker:s.title+"  /  常用任务  /  "+(revision ? "修订 "+revision : "新建任务"),
+            summary:str(draft.description),status:stored ? "已保存" : verified === edit ? "结构校验通过" : "草稿 · 尚未保存",
             actions:stored ? [act("查看已保存任务",() => s.nav.open("task",{id:stored}),"primary")] :
-                [act("添加步骤",() => editStep(),"primary"),act("添加角色",() => editRole()),act("任务信息",editHeading),
-                    act("检查依赖",validate),act("保存任务",save)],
-            sections:[{title:"角色",note:roles.length ? "" : "添加设备或工程目录角色，再指定步骤位置。",rows:roles.map(r => ({
-                title:str(r.label),meta:str(r.key),status:r.kind === "device" ? "设备" : "工程目录",
-                actions:stored ? [] : [act("编辑角色",() => editRole(r)),act("移除角色",() => remove("roles",r),"quiet")]}))},
-                {title:"执行步骤",sequence:true,note:items.length ? "执行顺序以各步骤的前置依赖为准。" : "添加第一个步骤。",
-                    rows:items.map(step => stepRow(step,roles,stored ? [] : [act("编辑步骤",() => editStep(step)),
-                        act("移除步骤",() => remove("steps",step),"quiet")]))},
+                [act("保存任务",save,"primary"),act("检查依赖",validate),act("任务信息",editHeading,"flat","edit")],
+            sections:[{title:"任务步骤",sequence:true,view:"editor",selected,
+                note:items.length ? "" : "从一个构建命令、传输或测试步骤开始。",
+                action:stored ? undefined : act("添加步骤",()=>editStep(),"quiet","add"),
+                rows:items.map((step,i)=>stepRow(step,roles,stored || editor ? [] : [
+                    act("编辑步骤",()=>editStep(step),"quiet","edit"),
+                    ...(i ? [act("上移",()=>move(step,-1,version),"flat","up")] : []),
+                    ...(i+1<items.length ? [act("下移",()=>move(step,1,version),"flat","down")] : []),
+                    act("移除步骤",()=>remove("steps",step),"danger")]))},
+                {title:"运行位置",action:stored ? undefined : act("添加角色",()=>editRole(),"quiet","add"),
+                    note:roles.length ? "" : "添加设备或工程目录角色，再指定步骤位置。",rows:roles.map(r => ({
+                    title:str(r.label),meta:str(r.key),icon:r.kind==="device" ? "chip" : "folder",status:r.kind === "device" ? "设备" : "工程目录",
+                    actions:stored ? [] : [act("编辑角色",() => editRole(r),"quiet"),act("移除角色",() => remove("roles",r),"danger")]}))},
+                ...(!stored ? [{title:"保存与执行",note:"草稿只保留在此标签页。保存后可预览运行位置和实际命令。调整列表顺序不会更改前置依赖。"}] : []),
                 ...(Object.keys(doc(value.bindings)).length ? [evidence(value.bindings,"原操作使用的位置 · 保存后仍需绑定")] : []),
                 evidence(draft,"检查完整定义")]};
     });

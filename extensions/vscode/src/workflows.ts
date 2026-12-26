@@ -43,16 +43,16 @@ export function taskLibrary(s: Scope, offset = 0, query = ""): void {
     s.pages.show("tasks:" + offset + ":" + query,"常用任务",async () => {
         const list = await s.runtime.get(["workflow","list","--limit","30","--offset",String(offset),
             ...(query ? ["--query",query] : [])]);
-        const actions = [act("新建任务",() => createTask(s),"primary"),act("从回执创建",() => fromHistory(s)),
+        const actions = [act("新建任务",() => createTask(s),"primary","add"),act("从回执创建",() => fromHistory(s)),
             act("搜索",async () => {
                 const next = await ask("查找常用任务","按任务、分组或设备搜索。留空显示全部。",query,undefined,true);
                 if (next !== undefined) taskLibrary(s,0,next.trim());
             }),act("管理分组",() => assignGroup(s)),act("测试与队列",() => s.nav.open("testLibrary")),act("请 Agent 起草",() => s.nav.open("consult",{intent:"create"}))];
         if (offset) actions.push(act("上一页",() => taskLibrary(s,Math.max(0,offset-30),query)));
         if (integer(list.total) > offset+30) actions.push(act("下一页",() => taskLibrary(s,offset+30,query)));
-        return {title:query || "常用任务",kicker:s.title,status:str(list.total) + " 项",actions,
+        return {layout:"library",icon:"tasks",title:query || "常用任务",kicker:s.title,status:str(list.total) + " 项",actions,
             sections:[{title:"任务库",note:rows(list.workflows).length ? "" : "暂无匹配任务。",
-                rows:rows(list.workflows).map(t => ({title:str(t.name),status:str(t.step_count) + " 步",
+                rows:rows(list.workflows).map(t => ({key:str(t.id),icon:"tasks",title:str(t.name),status:str(t.step_count) + " 步",
                     sub:str(t.description),meta:str(t.group_name,"未分组") + " · 修订 " + str(t.revision),
                     actions:[act("打开任务",() => task(s,t)),act("调整分组",() => assignGroup(s,t))]}))}]};
     });
@@ -101,7 +101,7 @@ async function reviewEnvironment(s: Scope, t: Doc, env: Doc): Promise<void> {
     const info = await s.runtime.get(["workflow","environment","resolve",...taskArgs(t),identifier(env.id),"--review-only"]);
     const settings = doc(info.run_settings);
     s.pages.show("saved-env:" + randomUUID(),"核对环境",async () => ({
-        title:str(env.name),kicker:s.title + "  /  " + str(t.name),status:info.stale || !info.can_reuse ? "需重新核对" : "可核对运行",
+        layout:"settings",icon:"network",title:str(env.name),kicker:s.title + "  /  " + str(t.name),status:info.stale || !info.can_reuse ? "需重新核对" : "可核对运行",
         facts:[["保存时修订",info.saved_revision],["任务修订",info.revision],...roleFacts(t,doc(settings.bindings))],
         actions:[...(info.can_reuse && !info.stale ? [act("核对运行",() => previewTask(s,t,{environment:env}),"primary")] : []),
             act("重新选择位置",() => chooseRoles(s,t,false,settings))],sections:[evidence(settings,"查看保存的路径与参数")]
@@ -236,7 +236,7 @@ export async function previewTask(s: Scope, t: Doc, selected: Selection = {}): P
     const scopeName = str(selected.environment?.name,selected.settings ? "仅本次设置" : "任务绑定");
     let submitted = false;
     s.pages.show("run-preview:" + randomUUID(),"核对运行 · " + str(t.name),async () => ({
-        title:str(t.name),kicker:s.title + "  /  " + scopeName,status:submitted ? "已提交或待核实" :
+        layout:"preview",icon:"run",title:str(t.name),kicker:s.title + "  /  " + scopeName,status:submitted ? "已提交或待核实" :
             pending.length ? "资源已占用" : "已预检 · 尚未运行",
         summary:[pending.length ? "请先核对占用中的测试 " + pending.join("、") : "",
             risk.length ? "以下步骤允许覆盖同名文件，覆盖后无法自动恢复。 " + risk.map(step => step.label).join("、") : ""]
@@ -269,7 +269,7 @@ function environmentRows(s: Scope, t: Doc, list: Doc): Row[] {
         if (!env.stale) actions.unshift(act("预览运行",() => previewTask(s,t,{environment:env})));
         if (!env.stale || isDefault) actions.push(act(isDefault ? "清除默认" : "设为默认",() => changeEnvironment(s,t,list,env,"default")));
         actions.push(act("删除环境",() => changeEnvironment(s,t,list,env,"delete"),"danger"));
-        return {title:str(env.name),meta:"修订 " + str(env.revision),status:env.stale ? "已过期" : isDefault ? "默认" : "已保存",actions};
+        return {key:str(env.id),icon:"network",title:str(env.name),meta:"修订 " + str(env.revision),status:env.stale ? "已过期" : isDefault ? "默认" : "已保存",actions};
     });
 }
 
@@ -289,19 +289,20 @@ export async function task(s: Scope, data: Doc): Promise<void> {
         if (saved?.stale) actions.push(act("检查已过期的环境",() => reviewEnvironment(s,t,saved),"primary"));
         else if (incomplete) actions.push(act("绑定设备与目录",() => chooseRoles(s,t,true),"primary"));
         else actions.push(act("核对运行",() => previewTask(s,t,{environment:saved}),"primary"));
+        actions.push(act("编辑任务",()=>editTask(s,t),undefined,"edit"));
         if (roles.length) actions.push(act("换设备或路径",() => chooseRoles(s,t,false)));
         if (!incomplete && roles.length) actions.push(act("修改绑定",() => chooseRoles(s,t,true)));
-        actions.push(act("编辑任务",() => editTask(s,t)),act("导出任务",() => exportTask(s,t)));
+        actions.push(act("导出任务",() => exportTask(s,t)));
         const recent: Row[] = rows(runs.runs).map(r => ({title:time(r.created_at),meta:"修订 " + str(r.revision),
             status:label(r.state),sub:str(doc(r.issue).message),actions:[act("查看运行",() => s.nav.open("activity",
                 {kind:"workflow",id:r.id}))]}));
-        return {title:str(t.name),kicker:s.title + "  /  " + str(t.group_name,"常用任务"),summary:str(definition.description),
+        return {layout:"task",caption:str(t.name),title:str(t.name),kicker:s.title + "  /  " + str(t.group_name,"常用任务"),summary:str(definition.description),
             status:saved?.stale ? "默认环境已过期" : incomplete ? "尚未绑定" : "修订 " + str(t.revision),
             facts:[["运行时使用",saved?.name ?? "任务绑定"],["步骤",rows(definition.steps).length],["任务编号",id]],actions,
-            sections:[{title:"任务绑定",facts:roleFacts(t,bindings),note:saved ? "默认环境会覆盖以下绑定，运行前展示实际位置。" : ""},
+            sections:[{title:"任务步骤",view:"editor",rows:rows(definition.steps).map(step => stepRow(step,roles))},
+                {title:"任务绑定",facts:roleFacts(t,bindings),note:saved ? "默认环境会覆盖以下绑定，运行前展示实际位置。" : ""},
                 {title:"运行环境",rows:environmentRows(s,t,env),note:rows(env.environments).length ? "" : "可在运行预览中另存当前设备和路径。"},
                 {title:"最近运行",rows:recent,note:recent.length ? "" : "还没有运行记录。"},
-                {title:"任务定义",sequence:true,rows:rows(definition.steps).map(step => stepRow(step,roles))},
                 {title:"任务管理",rows:[{title:"此宿主的任务库",actions:[
                     act("调整分组",() => assignGroup(s,t)),
                     act("请 Agent 修改",() => s.nav.open("consult",{intent:"edit",refs:{id,revision:t.revision}})),act("新建副本",() => editTask(s,{definition:{...definition,name:str(t.name) + " 副本"}})),

@@ -29,7 +29,7 @@ export function planSections(plan: Doc, prefix = ""): Section[] {
             const source = str(step.source_location) || str(step.from_role);
             const destination = str(step.location) || str(step.role);
             return {
-                title:str(step.label) || str(step.id),status:label(step.kind),meta:[source,destination].filter(Boolean).join(" → "),
+                key:str(step.id),title:str(step.label) || str(step.id),status:label(step.kind),meta:[source,destination].filter(Boolean).join(" → "),
                 code: str(step.action ?? step.command ?? test.command_preview),
                 facts:[["来源",step.source],["产物",step.produces],["写入目录",step.destination_dir],
                     ["写入路径",step.destination],["工作目录",step.cwd],["执行方式",step.command_mode],
@@ -44,11 +44,20 @@ export function planSections(plan: Doc, prefix = ""): Section[] {
 export function contextArgs(root: string, suite?: string): string[] {
     return ["project","context","--project",root,...(suite ? ["--suite",suite] : [])];
 }
-export function matchBoard(result: Doc, suite: Doc, board: Doc): boolean {
+/** A recipe shares its workflow id across bindings. An old alias alone cannot identify a replacement board. */
+export function matchBoard(result: Doc, suite: Doc, board: Doc, targets: Doc[]): boolean {
     const v = doc(result.verification);
-    return v.source === "project" && v.suite === suite.suite && v.target === board.target &&
-        v.recipe_sha256 === suite.sha256 && result.workflow_id === board.workflow_id &&
-        Object.entries(doc(board.devices)).every(([role,name]) => doc(result.devices)[role] === name);
+    const roles = Object.entries(doc(board.devices)), nodes = rows(result.nodes).filter(n=>n.target);
+    if (v.source !== "project" || v.suite !== suite.suite || v.target !== board.target ||
+        v.recipe_sha256 !== suite.sha256 || result.workflow_id !== board.workflow_id ||
+        !roles.length || nodes.length!==roles.length) return false;
+    return roles.every(([role,name])=>{
+        const actual = targets.find(t=>t.name===name);
+        const recorded = nodes.find(n=>n.key===role && n.target===name);
+        return actual?.target_generation && actual.target_config_fingerprint && doc(result.devices)[role]===name &&
+            actual.target_generation===recorded?.target_generation &&
+            actual.target_config_fingerprint===recorded?.target_config_fingerprint;
+    });
 }
 export function deviceNames(board: Doc, suite: Doc): string {
     const roles = rows(suite.roles);
@@ -144,7 +153,7 @@ export async function bindProject(s: Scope, data: Doc): Promise<void> {
     const token = required(plan.review_token,"绑定预览");
     let used = false;
     s.pages.show("bind:" + randomUUID(),"预览绑定 · " + target,async () => ({
-        title:target,kicker:s.title + "  /  " + str(suite.suite),status:used ? "请刷新绑定" : "尚未保存",
+        layout:"preview",icon:"link",title:target,kicker:s.title + "  /  " + str(suite.suite),status:used ? "请刷新绑定" : "尚未保存",
         summary:plan.replaces ? "保存后替换此板的本机绑定。旧运行仍保留原设备记录。" : "保存到此账户，不运行任何步骤。",
         facts:[["原绑定",deviceNames({devices:plan.replaces},suite)],["默认目标",preference ? target : plan.previous_default]],
         actions:used ? [act("重新绑定",() => bindProject(s,{suite:suite.suite,target}))] : [
@@ -207,12 +216,12 @@ export async function verify(s: Scope, mode: "batch" | "deploy" | "verify", data
         p.target !== names[i] || p.recipe_sha256 !== suite.sha256 || (selected && !Object.values(doc(p.artifacts)).includes(digest)))) {
         throw new Failure("plan_changed","预检的板卡、项目规则或输入包与所选对象不同，请重新核对。");
     }
-    const action = batch ? "按顺序验证 " + names.length + " 块板" : deploy ? "部署并回读版本" : "开始上板验证";
+    const action = batch ? "按顺序验证 " + names.length + " 块板" : "在 "+title+(deploy ? " 上部署并回读版本" : " 上加载并验证");
     const consequence = deploy ? "只执行部署与回读，不运行 TI。" : "按项目规则执行，可能覆盖文件、加载版本并运行 TI。";
     const dispatch = batch ? batchArgs : deploy ? ["deploy"] : ["verify","run"];
     let used = false;
     s.pages.show("preview:" + randomUUID(),"预检 · " + title,async (): Promise<Page> => ({
-        title,kicker:s.title + "  /  " + suiteName,status:used ? "预览已使用" : "预检就绪",
+        layout:"preview",icon:batch ? "layers" : deploy ? "box" : "flask",title,kicker:s.title + "  /  " + suiteName,status:used ? "预览已使用" : "预检就绪",
         summary:consequence,facts:[["工程",s.project()],["本次输入包",selected],["SHA-256",digest]],
         actions:[...(!used ? [act(action,async () => {
             if (!await confirm(action + "？",s.title + "\n" + title + "\n" + consequence +
@@ -220,6 +229,8 @@ export async function verify(s: Scope, mode: "batch" | "deploy" | "verify", data
             used = true;
             const receipt = await s.write(batch ? "batch" : "board",suiteName + " · " + title,
                 [...dispatch,...params,"--review-token",token,"--wait","0"],names[0],{timeout:120000});
+            s.active();
+            if (!batch) s.nav.followBoard?.(s,receipt);
             await s.nav.open(batch ? "batchReport" : "boardReport",receipt);
         },"primary")] : []),act("重新预检",() => verify(s,mode,{...data,suite:suiteName},uri))],
         sections:[...previews.flatMap(p => planSections(p,batch ? str(p.target) + " · " : "")),evidence(plan)]

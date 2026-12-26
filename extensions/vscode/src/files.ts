@@ -1,10 +1,12 @@
 import * as path from "node:path";
+import {randomUUID} from "node:crypto";
 import {lstat} from "node:fs/promises";
 import * as vscode from "vscode";
 import {bytes, doc, Doc, Failure, identifier, label, required, rows, str, time} from "./model";
 import {binding, Scope} from "./scope";
-import {act, Action, ask, choice, confirm, evidence, pick, Row} from "./ui";
+import {act, Action, ask, choice, confirm, evidence, FileReview, pick, Row} from "./ui";
 import {fileHash} from "./verification";
+import {deviceBar} from "./navigation";
 import {settle} from "./reports";
 
 function remotePath(value: string): string | undefined {
@@ -24,6 +26,83 @@ async function endpoint(s: Scope, target: Doc): Promise<string> {
         throw new Failure("target_binding_changed","文件通道已变化，请刷新。");
     }
     return name + " · " + [file.username,file.host].filter(Boolean).join("@") + ":" + str(file.port,"22");
+}
+
+/** Listing a directory contacts the device. Never reissue it on a panel refresh, focus change or theme change. */
+export async function filesHome(s: Scope, data: Doc): Promise<void> {
+    const target = await s.checked(data);
+    if (!target) return;
+    const name = required(target.name,"设备"), ref = {name,reviewed:target};
+    let snapshot: {directory:string; entries:Doc[]; truncated:boolean; at:string} | undefined;
+    let filter = "", start = 0;
+    const size = 48;
+    const directory = async (dir:string) => {
+        const seen = await s.checked(ref);
+        if (!seen || remotePath(dir)) throw new Failure("unsafe_path","请选择可访问的绝对目录。");
+        const result = await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:"读取 "+name+" · "+dir},
+            () => s.runtime.get(["file","list",name,dir,...binding(target)],{timeout:45000}));
+        if (!Array.isArray(result.entries) || result.target_generation !== target.target_generation ||
+            result.target_config_fingerprint !== target.target_config_fingerprint)
+            throw new Failure("target_binding_changed","无法核实目录所属的设备，请重新核对。");
+        snapshot = {directory:dir,entries:rows(result.entries),truncated:!!result.truncated,at:new Date().toLocaleTimeString("zh-CN",{hour12:false})};
+        start = 0; filter = "";
+    };
+    s.pages.show("browser:"+name+":"+target.target_generation+":"+target.target_config_fingerprint,name+" · 文件",async () => {
+        const connection = await s.runtime.get(["file","endpoint",name]);
+        await s.checked(ref);
+        const bar = deviceBar(s,target,"文件");
+        if (!connection.available) return {layout:"files",bar,title:"文件通道未配置",kicker:s.title,
+            summary:"请先在设备概览中配置 SSH 文件账号，再浏览或传送文件。",
+            actions:[act("设备概览",()=>s.nav.open("device",ref),"primary")],sections:[]};
+        const login = [connection.username,connection.host].filter(Boolean).join("@")+":"+str(connection.port,"22");
+        const current = snapshot, dir = current?.directory || "/";
+        const route = (cmd:string,remote?:unknown) => () => s.nav.open(cmd,{...ref,directory:dir,remote});
+        const jump = act("转到目录",async () => {
+            const path = await ask("远端目录",login,dir,remotePath);
+            if (path) await directory(path);
+        },undefined,"folder");
+        const refresh = act("重新读取目录",()=>directory(dir),undefined,"refresh");
+        const upload = act("上传至此目录",route("upload"),"primary","upload");
+        const content = (current?.entries ?? []).filter(f=>str(f.name).toLocaleLowerCase().includes(filter.toLocaleLowerCase()));
+        const list: Row[] = [];
+        if (current && dir !== "/") list.push({title:"上一级",sub:path.posix.dirname(dir),icon:"back",
+            actions:[act("返回上级",()=>directory(path.posix.dirname(dir)),"quiet")]});
+        for (const item of content.slice(start,start+size)) {
+            const file = required(item.path,"路径");
+            const folder = item.kind === "directory", ordinary = item.kind === "file";
+            list.push({key:file,title:str(item.name),icon:folder ? "folder" : "file",
+                meta:ordinary ? bytes(item.size) : folder ? "目录" : "仅展示 · "+str(item.kind),
+                sub:item.modified ? time(item.modified) : "",actions:folder ?
+                    [act("打开目录",()=>directory(file),"quiet","right")] : !ordinary ? [] :
+                    [act("下载",route("download",file),"quiet","save"),act("设备间传送",route("transfer",file),"quiet","transfer"),
+                        act("核对 SHA-256",async () => {
+                            const checked = await inspect(s,target,file);
+                            await vscode.window.showInformationMessage(str(checked.sha256,"文件已不存在"),{modal:true,detail:file});
+                        })]});
+        }
+        const search = act(filter ? "筛选 · "+filter : "筛选文件",async () => {
+            const value = await ask("筛选已读取的文件和目录","清空关键词可显示全部。",filter,undefined,true);
+            if (value !== undefined) { filter = value; start = 0; }
+        },"quiet","search");
+        const history = act("传输记录",()=>fileHistory(s),undefined,"history");
+        const next = [];
+        if (start) next.push(act("上一页",()=>{start -= size;}));
+        if (start+size<content.length) next.push(act("下一页",()=>{start += size;}));
+        return {layout:"files",bar,kicker:s.title+"  /  "+login,title:current ? dir : "文件传输",
+            actions:current ? [upload,jump,refresh,history,act("快速浏览",()=>browse(s,{...ref,directory:dir}))] : [history],
+            sections:[current ? {title:"目录 · "+current.at+" 读取 · "+content.length+" 项",view:"list",action:search,
+                note:current.truncated ? "仅显示前 500 项。可指定文件的完整路径下载。" :
+                    !content.length ? filter ? "没有符合条件的文件。" : "目录为空。" : "",rows:list} :
+                {title:"远端目录",view:"list",rows:[{title:"浏览设备文件",icon:"folder",sub:login,
+                    actions:[act("打开根目录",()=>directory("/"),"primary"),jump]}]},
+                ...(next.length ? [{title:"目录分页",rows:[{title:(start+1)+" – "+Math.min(start+size,content.length)+" / "+content.length,
+                    actions:next}]}] : []),
+                {title:"按路径传输",view:"services",rows:[
+                    ...(!current ? [{title:"上传文件",icon:"upload" as const,sub:s.runtime.install.host.title+" → "+name,
+                        actions:[act("选择源文件",route("upload"),"quiet")]}] : []),
+                    {title:"下载文件",icon:"save",sub:name+" → "+s.runtime.install.host.title,actions:[act("指定文件",route("download"),"quiet")]},
+                    {title:"设备间传送",icon:"transfer",sub:"从 "+name+" 经管理器中转",actions:[act("指定源文件",route("transfer"),"quiet")]}]}]};
+    });
 }
 
 export async function browse(s: Scope, data: Doc): Promise<void> {
@@ -121,15 +200,49 @@ export async function sendFile(s: Scope, direction: "upload"|"download", data: D
         await vscode.window.showInformationMessage("目标文件已存在，SHA-256 完全相同。未传输。",{modal:true,detail:to + "\n" + digest});
         return;
     }
-    const replace = !!destination.exists;
-    const action = replace ? (upload ? "覆盖远端文件" : "覆盖本地文件") : upload ? "上传文件" : "下载文件";
-    if (!await confirm(action + "？",from + "\n↓\n" + to + "\n\n" + bytes(source.bytes) + " · SHA-256\n" + digest +
-        (replace ? "\n\n原文件 " + bytes(destination.bytes) + "\n" + destination.sha256 + "\n原内容将被替换，无法自动恢复。" :
-            "\n同名文件出现时会停止。") + "\n只传文件，不部署。",action)) return;
-    const args = ["file",direction,name,...(upload ? [client,remote] : [remote,client]),...binding(target),"--source-sha256",digest];
-    if (replace) args.push("--overwrite","--destination-sha256",required(destination.sha256,"旧文件摘要"));
-    const result = await s.write("transfer",action + " · " + name,args,name);
-    await s.nav.open("operation",result);
+    const key = "direct:"+randomUUID();
+    const submit = async (clientPath:string, remotePath:string, replace:boolean) => {
+        const action = replace ? (upload ? "覆盖远端文件" : "覆盖本地文件") : upload ? "上传文件" : "下载文件";
+        const dest = (upload ? login : s.runtime.install.host.title)+"\n"+(upload ? remotePath : clientPath);
+        if (!await confirm(action + "？",from + "\n↓\n" + dest + "\n\n" + bytes(source.bytes) + " · SHA-256\n" + digest +
+            (replace ? "\n\n原文件 " + bytes(destination.bytes) + "\n" + destination.sha256 + "\n原内容将被替换，无法自动恢复。" :
+                "\n同名文件出现时会停止。") + "\n只传文件，不部署。",action)) return;
+        const args = ["file",direction,name,...(upload ? [clientPath,remotePath] : [remotePath,clientPath]),
+            ...binding(target),"--source-sha256",digest];
+        if (replace) args.push("--overwrite","--destination-sha256",required(destination.sha256,"旧文件摘要"));
+        // Retire this review even if the response is lost. Recovery goes through the request journal.
+        s.pages.close(key);
+        const result = await s.write("transfer",action + " · " + name,args,name);
+        await s.nav.open("operation",result);
+    };
+    if (!destination.exists) return submit(client,remote,false);
+    const copy = async () => {
+        let next: string;
+        if (upload) {
+            const choice = await ask("另存到远端",login,remote,value=>remotePath(value) ||
+                (value.endsWith("/") || value === remote ? "请输入新的文件名。" : undefined));
+            if (!choice) return;
+            next = choice;
+        } else {
+            const file = await vscode.window.showSaveDialog({title:"选择新的副本路径",defaultUri:vscode.Uri.file(client)});
+            if (!file) return;
+            next = s.file(file);
+        }
+        const dest = upload ? await inspect(s,target,next) : await local(next);
+        if (dest.exists) throw new Failure("already_exists","副本位置已有文件，请另选名称。");
+        await submit(upload ? client : next,upload ? next : remote,false);
+    };
+    const host = s.runtime.install.host.title;
+    s.pages.show(key,"同名文件 · "+path.posix.basename(remote),async () => ({
+        layout:"files",title:"目标已有同名文件",kicker:s.title+"  /  "+(upload ? "上传文件" : "下载文件"),
+        status:"内容不同",tone:"warn",actions:[act("传输记录",()=>fileHistory(s),"flat","history")],sections:[],
+        review:{from:{host:upload ? host : login,path:upload ? client : remote,size:source.bytes,digest},
+            to:{host:upload ? login : host,path:upload ? remote : client,size:destination.bytes,digest:str(destination.sha256)},
+            cancel:act("取消",()=>s.pages.close(key)),hint:"只传输文件，不执行部署。",
+            options:[{title:"保留两份",note:"选择一个新的文件名，保留目标原件。",action:act("选择副本路径",copy,"primary")},
+                {title:"覆盖原文件",note:(upload ? name : host)+" 上的原文件将被替换，无法撤销。",
+                    action:act(upload ? "覆盖远端文件" : "覆盖本地文件",()=>submit(client,remote,true),"danger")}]}
+    }));
 }
 
 export async function relay(s: Scope, data: Doc): Promise<void> {
@@ -168,16 +281,28 @@ export function fileReport(s: Scope, ref: Doc): void {
         await settle(s,f);
         const result = doc(f.result), conflict = doc(f.conflict);
         const actions: Action[] = [];
-        if (f.state === "waiting" && conflict.id) {
-            for (const decision of ["keep","overwrite"]) {
-                const title = decision === "overwrite" ? "覆盖目标文件" : "保留两份";
-                actions.push(act(title,async () => {
-                    if (await confirm(title + "？",str(f.target) + "\n" + str(f.remote_path) + "\n原摘要 " +
-                        str(conflict.destination_sha256) + (decision === "overwrite" ?
-                            "\n原文件被替换后不能自动恢复。" : "\n将使用新的文件名。"),title))
-                        await s.runtime.submit(["file","resolve",id,decision,"--conflict-id",identifier(conflict.id)]);
-                },decision === "overwrite" ? "danger" : "primary"));
-            }
+        let review: FileReview | undefined;
+        if (f.state === "waiting" && f.direction === "relay" && conflict.id) {
+            const original = required(conflict.destination_path,"目标路径");
+            const candidate = str(conflict.copy_candidate);
+            const consequence = str(f.target)+" 上的 "+path.posix.basename(original)+" 将被替换，无法撤销。";
+            const copy = candidate ? "优先使用 "+candidate+"，如已占用则顺延编号。" : "管理器将为副本选择可用的新文件名。";
+            const decide = (overwrite:boolean) => {
+                const title = overwrite ? "覆盖目标文件" : "发送副本到 "+str(f.target);
+                return act(title,async () => {
+                    if (await confirm(title + "？",str(f.source_target)+" · "+str(f.source_remote_path)+
+                        "\n"+str(conflict.source_sha256)+"\n↓\n"+str(f.target)+" · "+original+"\n原摘要 "+
+                        str(conflict.destination_sha256)+"\n"+(overwrite ? consequence : copy),title))
+                        await s.runtime.submit(["file","resolve",id,overwrite ? "overwrite" : "keep",
+                            "--conflict-id",identifier(conflict.id)]);
+                },overwrite ? "danger" : "primary");
+            };
+            review = {from:{host:str(f.source_target),path:str(f.source_remote_path),size:conflict.source_bytes ?? f.size,
+                    digest:str(conflict.source_sha256)},
+                to:{host:str(f.target),path:original,size:conflict.destination_bytes,digest:str(conflict.destination_sha256)},
+                hint:"只传输文件，不执行部署。",cancel:act("稍后处理",()=>s.pages.close("file:"+id)),
+                options:[{title:"保留两份",note:copy,action:decide(false)},
+                    {title:"覆盖原文件",note:consequence,action:decide(true)}]};
         }
         if (f.direction === "relay" && (["running","waiting"].includes(str(f.state)) || f.retryable)) actions.push(act("取消传输",async () => {
             if (await confirm("取消此传输？",id + "\n已经完成的写入不会撤回。","取消传输"))
@@ -194,11 +319,18 @@ export function fileReport(s: Scope, ref: Doc): void {
             if (await confirm("保存已校验的暂存文件？",str(f.remote_path) + "\n" + file,"保存文件"))
                 await s.runtime.submit(["file","save",id,file]);
         }));
-        actions.push(act("查询原回执",() => s.pages.refresh()));
-        return {title:label(f.direction) + " · " + str(f.target),status:label(f.state),kicker:s.title,
-            summary:str(doc(f.error).message) || "仅记录文件传输。部署和业务验证须单独核对。",
-            facts:[["操作编号",id],["源设备",f.source_target],["源文件",f.source_remote_path],
-                ["接收文件",f.remote_path],["传输量",bytes(result.bytes ?? doc(f.progress).bytes)],
+        actions.unshift(act("传输记录",()=>fileHistory(s),"flat","history"),act("查询原回执",() => s.pages.refresh(),undefined,"refresh"));
+        const progress = doc(f.progress);
+        const phase = new Map([["reading","读取源文件"],["sending","发送文件"],["verifying","核对摘要"]]).get(str(progress.phase));
+        const filename = path.posix.basename(str(f.remote_path));
+        if (review) return {layout:"files",title:"目标已有同名文件",caption:"同名文件 · "+filename,
+            status:"需要决定",tone:"warn",kicker:s.title+"  /  设备间传送",actions,review,sections:[evidence(f)]};
+        return {layout:"files",icon:"transfer",caption:"传输 · "+filename,title:filename || label(f.direction),
+            status:label(f.state),kicker:s.title+"  /  "+label(f.direction),
+            summary:str(doc(f.error).message) || (f.state === "running" ? phase : "只传输文件，不执行部署。"),
+            facts:[["操作编号",id],["源设备",f.source_target],["源文件",f.source_remote_path],["接收设备",f.target],
+                ["远端文件",f.remote_path],["传输量",bytes(result.bytes ?? progress.bytes_transferred)+
+                    (f.state==="running" && progress.total_bytes ? " / "+bytes(progress.total_bytes) : "")],
                 ["SHA-256",result.sha256],["校验方式",result.verification ?? "待核实"]],
             actions,sections:[evidence(f)],autoRefresh:f.state === "running" ? 1800 : undefined};
     });
@@ -214,13 +346,19 @@ export function fileHistory(s: Scope): void {
             const id = str(f.operation_id ?? f.id);
             if (!id || seen.has(id)) continue;
             seen.add(id);
-            list.push({title:label(f.direction) + " · " + str(f.target),sub:str(f.remote_path ?? f.label),
+            list.push({key:id,icon:f.direction==="relay" ? "transfer" : f.direction==="download" ? "save" : "upload",title:label(f.direction) + " · " + str(f.target),sub:str(f.remote_path ?? f.label),
                 status:label(f.state),meta:time(f.created_at),actions:[act("查看传输",() => f.operation_id ?
                     fileReport(s,f) : s.nav.open("operation",f))]});
         }
-        return {title:"文件传输",kicker:s.title,actions:[act("上传文件",() => s.nav.open("upload"),"primary"),
-            act("下载文件",() => s.nav.open("download")),act("设备间传送",() => relay(s,{})),
-            act("浏览目录",() => browse(s,{}))],
-            sections:[{title:"近期传输",note:list.length ? "" : "此环境暂无传输记录。",rows:list}]};
+        return {layout:"files",icon:"transfer",title:"文件传输",kicker:s.title,
+            actions:[act("浏览目录",() => filesHome(s,{}),"primary","folder"),act("快速浏览",() => browse(s,{}),"quiet","search")],
+            sections:[{title:"新建传输",view:"directions",rows:[
+                {key:"upload",title:"上传",icon:"upload",sub:s.runtime.install.host.title+" → 设备",meta:"核对本端文件、接收设备与远端路径。",
+                    actions:[act("上传文件",()=>s.nav.open("upload"),"primary")]},
+                {key:"download",title:"下载",icon:"save",sub:"设备 → "+s.runtime.install.host.title,meta:"核对设备上的文件与本端保存位置。",
+                    actions:[act("下载文件",()=>s.nav.open("download"),"primary")]},
+                {key:"relay",title:"设备互传",icon:"transfer",sub:"源设备 → 接收设备",meta:"经 "+s.runtime.install.host.title+" 中转，同名文件按内容比较。",
+                    actions:[act("选择源设备",()=>relay(s,{}),"primary")]}]},
+                {title:"近期传输",note:list.length ? "" : "此环境暂无传输记录。",rows:list}]};
     });
 }

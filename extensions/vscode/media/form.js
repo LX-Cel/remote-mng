@@ -15,6 +15,12 @@
     const section = event.target.closest("details");
     if (section) section.open = true;
   },true);
+  form.addEventListener("keydown",event=>{
+    if (event.key==="Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
   form.addEventListener("submit",e => {
     e.preventDefault();
     if (!e.isTrusted || review.disabled) return;
@@ -26,7 +32,12 @@
   window.addEventListener("message",({data}) => {
     notice.textContent = data.notice || "";
     review.disabled = false;
-    review.focus({preventScroll:true});
+    const control = data.field && form.elements.namedItem(data.field);
+    if (control) {
+      const section = control.closest("details");
+      if (section) section.open = true;
+      control.focus();
+    } else review.focus({preventScroll:true});
   });
   visible();
 })();

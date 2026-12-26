@@ -525,3 +525,23 @@ test("a repeated page action is refused while the refreshed receipt is still loa
   await webview.receive(command);
   assert.equal(writes,1);
 });
+
+test("board shortcuts require every recorded role to match the current generation and configuration",async()=>{
+  const {boardHistory}=require("../dist/views");
+  const {matchBoard}=require("../dist/verification");
+  const suite={suite:"smoke",sha256:"recipe"}, board={workflow_id:"wf-shared",target:"A",devices:{loader:"lab",tester:"lab2"}};
+  const targets=["lab","lab2"].map(name=>({name,target_generation:name+"-2",target_config_fingerprint:name+"-config"}));
+  const run={workflow_id:board.workflow_id,verification:{source:"project",suite:"smoke",target:"A",recipe_sha256:suite.sha256},
+    devices:board.devices,nodes:targets.map((d,i)=>({...d,key:i?"tester":"loader",target:d.name}))};
+  const old={...run,nodes:[run.nodes[0],{...run.nodes[1],target_generation:"old"}]};
+  const changed={...run,nodes:[{...run.nodes[0],target_config_fingerprint:"old"},run.nodes[1]]};
+  for (const other of [old,changed,{...run,nodes:[]},{...run,workflow_id:"other"}])
+    assert.equal(matchBoard(other,suite,board,targets),false);
+  const reports={old,changed,ok:run};
+  const s={targets:async()=>targets,runtime:{get:async args=>{
+    if(args[0]==="workflow")return {runs:Object.keys(reports).map(id=>({id,bindings:board.devices}))};
+    assert.equal(args[1],"report");
+    return {...reports[args[2]],id:args[2]};
+  }}};
+  assert.deepEqual((await boardHistory(s,suite,board,1)).map(r=>r.id),["ok"]);
+});

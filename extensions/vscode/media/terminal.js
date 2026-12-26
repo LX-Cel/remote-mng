@@ -139,7 +139,68 @@
   });
   $("bottom").onclick = () => { term.scrollToBottom(); term.focus(); };
   $("find").onclick = e => { if (e.isTrusted) post("action",{action:"search"}); };
-  document.querySelector("nav").addEventListener("click",e => {
+  term.onSelectionChange(()=>{ $("copy").disabled = !term.hasSelection(); });
+  $("copy").onclick = async e=>{
+    if (!e.isTrusted || !term.hasSelection()) return;
+    try {
+      await navigator.clipboard.writeText(term.getSelection());
+      $("copy").title = "已复制";
+      setTimeout(()=>{ $("copy").title = "复制所选输出"; },1800);
+    } catch { tell("无法访问剪贴板，请使用系统复制快捷键。"); }
+  };
+  const narrow = matchMedia("(max-width:730px)");
+  function showHistory(open) {
+    $("history").hidden = !open;
+    $("toggle").setAttribute("aria-expanded",String(open));
+    if (open && narrow.matches) $("history").querySelector('[aria-selected="true"]').focus();
+    resize();
+  }
+  function showTab(id) {
+    for (const name of ["commands","events"]) {
+      const button = $(name+"-tab");
+      button.setAttribute("aria-selected",String(name===id));
+      button.tabIndex = name===id ? 0 : -1;
+      $(name).hidden = name!==id;
+    }
+    $(id+"-tab").focus();
+  }
+  for (const id of ["commands","events"]) {
+    $(id+"-tab").onclick = ()=>showTab(id);
+    $(id+"-tab").onkeydown = e=>{
+      if (["ArrowRight","ArrowLeft","Home","End"].includes(e.key)) {
+        e.preventDefault();
+        showTab(e.key==="Home" ? "commands" : e.key==="End" ? "events" : id==="commands" ? "events" : "commands");
+      }
+    };
+  }
+  showHistory(!narrow.matches);
+  narrow.addEventListener("change",e=>showHistory(!e.matches));
+  $("toggle").onclick = ()=>showHistory($("history").hidden);
+  $("history").onkeydown = e=>{
+    if (e.key==="Escape") { showHistory(false); $("toggle").focus(); }
+  };
+  function renderHistory(m) {
+    const list = $(m.type).querySelector(".items");
+    const content = document.createDocumentFragment();
+    if (!m.items.length) {
+      const p = document.createElement("p");
+      p.textContent = m.notice || (m.type==="commands" ? "暂无可关联的命令。" : "暂无交接记录。");
+      content.append(p);
+    }
+    for (const item of m.items) {
+      const button = document.createElement(item.key ? "button" : "div");
+      button.className = "flat "+item.appearance;
+      if (item.key) button.dataset.action = "block:"+item.key;
+      const title = document.createElement("span"), detail = document.createElement("small");
+      title.textContent = item.title;
+      button.title = item.title;
+      detail.textContent = [item.when,item.status].filter(Boolean).join(" · ");
+      button.append(title,detail);
+      content.append(button);
+    }
+    list.replaceChildren(content);
+  }
+  document.addEventListener("click",e => {
     const action = e.target.closest("button")?.dataset.action;
     if (action && e.isTrusted) post("action",{action});
   });
@@ -151,7 +212,10 @@
   });
   window.addEventListener("message",({data:m}) => {
     if (!m || !m.type) return;
+    if (m.type === "commands" || m.type === "events") return renderHistory(m);
     if (m.type === "reset") {
+      renderHistory({type:"commands",items:[],notice:"正在读取…"});
+      renderHistory({type:"events",items:[]});
       state = {};
       reported = inFlight = claiming = focusIntent = visible = false;
       drop(); display.reset(); term.reset(); tell("");
@@ -173,6 +237,11 @@
       primary.disabled = false;
       primary.textContent = m.title;
       primary.dataset.action = m.action;
+      $("connection").classList.toggle("live",!!m.connection);
+      $("protocol").textContent = m.protocol || "";
+      $("paired").textContent = m.paired || "";
+      $("guidance").textContent = m.hint || m.mode;
+      if (m.sessionName) $("session-name").textContent = m.sessionName;
       $("mode").textContent = m.mode + (m.gap ? " · 历史有缺口" : "");
       $("cursor").textContent = m.offset + " B · 事件 " + m.event;
       if ($("writer").textContent !== m.writer) $("writer").textContent = m.writer;
@@ -188,6 +257,9 @@
       active = false; visible = false; inFlight = false; updateMode();
       $("pairing").hidden = true;
       $("writer").textContent = "已断开";
+      $("connection").classList.remove("live");
+      $("paired").textContent = "未配对";
+      $("guidance").textContent = "连接中断，原输入不会自动重放。";
       $("mode").textContent = "输入已停止";
       primary.disabled = false;
       primary.textContent = "重新观察原终端";

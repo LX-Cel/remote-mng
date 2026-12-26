@@ -70,8 +70,8 @@ async def desktop(root: Path, code: Path, cli: Path, automated: bool):
         flags["startupinfo"] = startup
     editor = await asyncio.create_subprocess_exec(str(code), *args, str(project), cwd=root, env=env, **flags)
     print(f"Preview profile: {root.name}    Project: {project}", flush=True)
-    if await editor.wait():
-        raise RuntimeError("Preview window exited unexpectedly")
+    if (status := await editor.wait()):
+        raise RuntimeError(f"Preview window exited unexpectedly ({status})")
 
 
 async def run(args):

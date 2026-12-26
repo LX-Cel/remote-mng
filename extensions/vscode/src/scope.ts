@@ -3,11 +3,14 @@ import {isAbsolute} from "node:path";
 import {Doc, doc, display, Failure, identifier, required, rows, str} from "./model";
 import {CallOptions, hash, inside, Runtime} from "./runtime";
 import {Entry, Journal, Kind, lookup} from "./journal";
-import {choice, confirm, Pages, pick} from "./ui";
+import {choice, confirm, Page, Pages, pick} from "./ui";
 
 export interface Location { root?: vscode.WorkspaceFolder; runtime: Runtime; journal: Journal; secrets: vscode.SecretStorage; }
 export interface Navigation {
     refresh(): void;
+    inspect?(page: Page, reveal: boolean): void;
+    observe?(id: string): Promise<void>;
+    followBoard?(scope: Scope, receipt: Doc): void;
     open(kind: string, data?: Doc, uri?: vscode.Uri): Promise<void>;
     entry(entry: Entry, result: Doc): Promise<void>;
 }
@@ -34,7 +37,7 @@ export class Scope {
         this.root = value.root;
         this.journal = value.journal;
         this.title = this.runtime.install.host.title + "  /  " + (this.root?.name ?? "独立设备管理");
-        this.pages = new Pages(extension);
+        this.pages = new Pages(extension,page => nav.inspect?.(page,false));
     }
     dispose(): void {
         this.pages.dispose();

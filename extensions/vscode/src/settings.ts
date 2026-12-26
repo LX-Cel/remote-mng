@@ -60,7 +60,7 @@ async function restore(s: Scope, name?: string): Promise<void> {
     if (!plan.dry_run || plan.revision !== revision) throw new Failure("config_conflict","无法确认原配置修订。");
     let applied = false;
     s.pages.show("restore:" + randomUUID(),"预览配置变更",async () => ({
-        title:name ? "从备份恢复配置" : "导入整份配置",kicker:s.title,status:applied ? "已保存" : "等待核对",
+        layout:"preview",icon:"history",title:name ? "从备份恢复配置" : "导入整份配置",kicker:s.title,status:applied ? "已保存" : "等待核对",
         facts:[["来源",source],["目标",s.runtime.install.home],["当前修订",revision]],
         actions:applied || !rows(plan.diff).length ? [] : [act("替换当前配置",async () => {
             if (applied || !await confirm("替换当前配置？",[source,s.runtime.install.home,
@@ -88,7 +88,7 @@ async function deviceImport(s: Scope, source?: string, flags: string[]=[]): Prom
     const available = records.filter(r => r.state === "new");
     const conflicts = records.filter(r => r.state === "conflict");
     s.pages.show("devices-import:" + id,"核对设备包",async () => ({
-        title:"导入设备",kicker:s.title,status:result ? label(result.state) : attempted ? "请核实导入记录" : available.length + " 台可新增",
+        layout:"preview",icon:"chip",title:"导入设备",kicker:s.title,status:result ? label(result.state) : attempted ? "请核实导入记录" : available.length + " 台可新增",
         summary:"不会覆盖同名设备。设备包不自动建立连接，导入后需要重新核实主机身份和登录方式。",
         facts:[["来源",path],["同名冲突",conflicts.length],["重复项",integer(doc(plan.counts).duplicate)],["请求编号",id]],
         actions:attempted ? [] : [
@@ -119,7 +119,7 @@ async function deviceImport(s: Scope, source?: string, flags: string[]=[]): Prom
 function backups(s: Scope): void {
     s.pages.show("backups","配置与设备包",async () => {
         const r = await s.runtime.get(["config","backups"]);
-        return {title:"配置与设备包",kicker:s.title,summary:s.runtime.install.home,actions:[
+        return {layout:"settings",icon:"box",title:"配置与设备包",kicker:s.title,summary:s.runtime.install.home,actions:[
             act("导出设备包",() => saveExport(s,"target"),"primary"),act("预览设备包",() => deviceImport(s)),
             act("导出本机配置",() => saveExport(s,"config")),act("预览导入配置",() => restore(s))],
             sections:[{title:"保存过的本机配置",note:rows(r.backups).length ? "" : "此宿主尚无配置备份。",
@@ -160,7 +160,7 @@ function vault(s: Scope): void {
             if (value && await confirm("设置临时凭据？",s.title + "\n" + name + "\n替换同名临时值，管理器退出后失效。","保存临时凭据"))
                 await s.runtime.submit(["credential","set",name,"--stdin"],{input:value+"\n"});
         }));
-        return {title:"本机凭据",kicker:s.title,status:label(info.state),actions,
+        return {layout:"settings",icon:"lock",title:"本机凭据",kicker:s.title,status:label(info.state),actions,
             facts:[["系统保护",info.backend],["自动解锁",info.automatic_unlock ? "支持" : "不可用"],["保存数量",info.entry_count]],
             sections:[{title:"凭据引用",note:"只显示引用与使用位置。设备密码可在对应设备页更新。",rows:credentials.map(c => ({
                 title:str(c.name),status:c.storage === "memory" ? "管理器退出后失效" : "本机保护",
@@ -230,7 +230,7 @@ async function runTemplate(s: Scope, item: Doc): Promise<void> {
         throw new Failure("config_conflict","模板预览与所选设备不符。");
     let submitted = false, receipt: Doc | undefined;
     s.pages.show("template-run:" + id,"预览模板操作",async () => ({
-        title:str(item.name),kicker:s.title,status:receipt ? label(receipt.state) : submitted ? "待核实" : "尚未发送",
+        layout:"preview",icon:"terminal",title:str(item.name),kicker:s.title,status:receipt ? label(receipt.state) : submitted ? "待核实" : "尚未发送",
         facts:[["目标",targetLabel(target)],["方式",preview.method === "job.start" ? "后台作业" : "独立非交互命令"],
             ["目录",preview.cwd],["请求编号",id],["任务编号",receipt?.task_id]],
         actions:!submitted ? [act("确认执行",async () => {
@@ -253,7 +253,7 @@ function presets(s: Scope): void {
     s.pages.show("presets","交互前台与操作模板",async () => {
         const [profiles,templates,settings] = await Promise.all([s.runtime.get(["profile","list"]),
             s.runtime.get(["template","list"]),s.runtime.get(["settings","get"])]);
-        return {title:"交互前台与操作模板",kicker:s.title,actions:[
+        return {layout:"settings",icon:"terminal",title:"交互前台与操作模板",kicker:s.title,actions:[
             act("添加交互前台",() => editPreset(s,"profile"),"primary"),act("添加操作模板",() => editPreset(s,"template"))],
             sections:[{title:"交互前台",rows:Object.entries(profiles).map(([name,config]) => {
                 const item = {name,config,revision:settings.revision};
@@ -274,25 +274,28 @@ export function manage(s: Scope): void {
         const [info,status] = await Promise.all([s.runtime.get(["settings","get"]),s.runtime.get(["server","status"])]);
         const i = s.runtime.install;
         const open = (name: string) => () => s.nav.open(name);
-        return {title:"管理安装与设置",kicker:s.title,status:status.running ? "管理器运行中" : "管理器未运行",
+        return {layout:"settings",icon:"settings",title:"管理安装与设置",kicker:s.title,status:status.running ? "管理器运行中" : "管理器未运行",
             facts:[["账户",i.host.account],["管理器版本",status.version],["安装目录",i.root],["状态目录",i.home],
                 ["当前工程",s.root?.uri.fsPath || "独立设备管理"],["进程",status.pid]],
             actions:[act("常规设置",() => settings(s,info),"primary"),act("切换工程或安装",open("environment")),
                 act("诊断本机环境",async () => {
                     const result = await s.runtime.get(["doctor"],{timeout:60000});
-                    s.pages.show("doctor:" + randomUUID(),"环境诊断",async () => ({title:"本机环境",kicker:s.title,
+                    s.pages.show("doctor:" + randomUUID(),"环境诊断",async () => ({icon:"network",title:"本机环境",kicker:s.title,
                         status:label(result.state),sections:[evidence(result,"诊断结果")]}));
                 })],
             sections:[
-                {title:"工作配置",rows:[{title:"设备与凭据",actions:[act("管理设备分组",() => group(s)),
-                    act("本机凭据",() => vault(s)),act("备份、导入与恢复",() => backups(s))]},
-                {title:"任务与测试",actions:[act("交互前台与操作模板",() => presets(s)),act("测试与队列",open("testLibrary")),
-                    act("任务与环境",open("taskLibrary"))]}]},
-                {title:"Agent",rows:[{title:"当前宿主的程序与接入",actions:[act("本机 Agent",open("agents")),
-                    act("Skill 与 MCP",open("integrations"))]}]},
-                {title:"维护",rows:[{title:"程序版本",actions:[act("更新与回退",open("maintenance"))]},
-                    {title:"查看清理范围",actions:[act("过期本机日志",() => cleanup(s,"storage")),
-                        act("过期文件暂存",() => cleanup(s,"file")),act("远端作业日志",open("jobs")),
+                {title:"工作配置",view:"services",rows:[
+                    {title:"设备与凭据",icon:"lock",actions:[act("本机凭据",()=>vault(s),"quiet"),act("管理设备分组",()=>group(s))]},
+                    {title:"配置与设备包",icon:"box",actions:[act("备份、导入与恢复",()=>backups(s),"quiet")]},
+                    {title:"任务与测试",icon:"tasks",actions:[act("任务与环境",open("taskLibrary"),"quiet"),act("测试与队列",open("testLibrary"))]},
+                    {title:"交互前台与操作模板",icon:"terminal",actions:[act("管理模板",()=>presets(s),"quiet")]}]},
+                {title:"Agent",view:"services",rows:[
+                    {title:"本机 Agent",icon:"agent",actions:[act("管理本机 Agent",open("agents"),"quiet")]},
+                    {title:"Skill 与 MCP",icon:"link",actions:[act("检查接入",open("integrations"),"quiet")]}]},
+                {title:"维护",rows:[
+                    {title:"程序版本",icon:"tool",meta:str(status.version),actions:[act("更新与回退",open("maintenance"),"quiet")]},
+                    {title:"查看清理范围",icon:"history",actions:[act("过期本机日志",()=>cleanup(s,"storage"),"quiet"),
+                        act("过期文件暂存",()=>cleanup(s,"file"),"quiet"),act("远端作业日志",open("jobs")),
                         act("任务记录",open("taskBook")),act("测试记录",open("testLibrary"))]}]},evidence(info,"常规设置详情")]};
     });
 }

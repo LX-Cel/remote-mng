@@ -8,7 +8,7 @@ from zipfile import ZipFile
 def verify(package, root):
     with ZipFile(package) as vsix:
         files = vsix.namelist()
-        media = {"detail.css", "detail.js", "device.svg", "form.js", "terminal.css", "terminal.js"}
+        media = {"base.css", "sidebar.css", "sidebar.js", "detail.css", "detail.js", "device.svg", "form.js", "terminal.css", "terminal.js", "observer.js"}
         terminal = {"xterm.js", "xterm-fit.js", "terminal-text.js", "xterm.css", "xterm-LICENSE"}
         expected = {"extension.vsixmanifest", "[Content_Types].xml", "extension/package.json",
                     "extension/LICENSE.txt", "extension/readme.md"}
@@ -18,6 +18,11 @@ def verify(package, root):
         if set(files) != expected or len(files) != len(expected):
             raise ValueError(f"Check VSIX contents for missing, extra or duplicate files: {set(files) ^ expected}")
         manifest = json.loads(vsix.read("extension/package.json"))
+        # The host registers commands, views and settings from the packaged manifest before activation.
+        if manifest != json.loads((root / "package.json").read_text(encoding="utf-8")):
+            raise ValueError("Stale extension metadata or contribution points")
+        if vsix.read("extension/readme.md").splitlines() != (root / "README.md").read_bytes().splitlines():
+            raise ValueError("Stale extension instructions")
         if manifest["extensionKind"] != ["workspace"] or manifest.get("dependencies"):
             raise ValueError("Unexpected execution location or production dependency")
         if "extension/" + manifest["main"].removeprefix("./") not in files:

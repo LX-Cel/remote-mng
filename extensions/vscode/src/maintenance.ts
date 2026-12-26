@@ -35,7 +35,7 @@ export function integrations(s: Scope): void {
     s.pages.show("integrations","Skill 与 MCP",async () => {
         const info = await s.runtime.get(["agent","status",...installation(s,true)]);
         const ins = await s.runtime.get(["agent","instructions","--install-dir",installation(s)[1]!]);
-        return {title:"Skill 与 MCP",kicker:s.title,status:str(info.environment),summary:str(info.home),
+        return {layout:"settings",icon:"link",title:"Skill 与 MCP",kicker:s.title,status:str(info.environment),summary:str(info.home),
             actions:[act("选择自定义 Skill 目录",async () => {
                 const directory = (await vscode.window.showOpenDialog({title:"选择 Skill 父目录",canSelectFolders:true,
                     canSelectFiles:false,canSelectMany:false,defaultUri:s.root?.uri}))?.[0];
@@ -87,7 +87,7 @@ function updateRecord(s: Scope, id: string): void {
         }
         if (r.id !== id) throw new Failure("wrong_receipt","更新编号与记录不匹配。");
         const done = ["succeeded","failed","interrupted","rolled_back","blocked","cancelled","needs_attention"].includes(str(r.state));
-        return {title:"更新记录",kicker:s.title,status:label(r.state),summary:str(r.advice),
+        return {icon:"history",title:"更新记录",kicker:s.title,status:label(r.state),summary:str(r.advice),
             facts:[["更新编号",id],["原版本",r.current_version],["目标版本",r.target_version ?? doc(r.plan).target_version]],
             actions:!s.runtime.install.test && ["failed","interrupted","needs_attention"].includes(str(r.state)) ?
                 [act("恢复此更新",() => changeVersion(s,"recover",r),"danger")] : [],
@@ -102,7 +102,7 @@ export function maintenance(s: Scope): void {
             status = await s.runtime.get(["update","status",...installation(s)]);
         } catch (error) {
             if (!(error instanceof Failure) || !["invalid_release","invalid_manifest","install_conflict","invalid_install"].includes(error.code)) throw error;
-            return {title:"更新与回退",kicker:s.title,status:"无法核验发行清单",tone:"warn",
+            return {layout:"settings",icon:"tool",title:"更新与回退",kicker:s.title,status:"无法核验发行清单",tone:"warn",
                 summary:"此目录可能是开发环境或安装不完整。更新和回退已停用。请核对受管安装，已有会话保持不变。",
                 facts:[["安装目录",s.runtime.install.root],["状态目录",s.runtime.install.home],
                     ["版本指针",s.runtime.install.version],["诊断编号",error.code]],
@@ -128,7 +128,7 @@ export function maintenance(s: Scope): void {
         }));
         const pending = doc(status.pending_recovery);
         if (pending.id) actions.push(act("查询中断的更新",() => updateRecord(s,identifier(pending.id))));
-        return {title:"更新与回退",kicker:s.title,status:test ? "隔离开发环境" : offline ? "离线安装" : "按需检查",
+        return {layout:"settings",icon:"tool",title:"更新与回退",kicker:s.title,status:test ? "隔离开发环境" : offline ? "离线安装" : "按需检查",
             summary:test ? "回环开发配置只显示诊断信息，不会切换日常安装。" :
                 offline ? "请在此宿主使用已核验的对应平台完整离线安装包。VSIX 通过 VS Code 的“从 VSIX 安装”单独更新。" :
                     "更新只针对这里列出的安装。扩展通过 VS Code 单独更新。远端 Helper 需在各设备核对。",

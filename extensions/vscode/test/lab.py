@@ -62,6 +62,10 @@ async def files(root, name):
     public = directory / "文件"
     public.mkdir(mode=0o700)
     (public / "样例 01.pkg").write_bytes(b"safe fixture")
+    if name == "lab-sink":
+        incoming = directory / "接收"
+        incoming.mkdir(mode=0o700)
+        (incoming / "样例 01.pkg").write_bytes(b"original fixture")
     host = asyncssh.generate_private_key("ssh-ed25519")
     client = asyncssh.generate_private_key("ssh-ed25519")
     private = root / (name + ".key")

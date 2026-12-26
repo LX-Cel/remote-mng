@@ -41,13 +41,15 @@ export function history(s: Scope, data: Doc, offset = 0): void {
         if (args.length > 6) actions.push(act("清除筛选",() => history(s,{})));
         if (offset > 0) actions.push(act("上一页",() => history(s,filter,Math.max(0,offset-pageSize))));
         if (integer(list.next_offset)>offset) actions.push(act("下一页",() => history(s,filter,integer(list.next_offset))));
-        return {title:"执行记录",kicker:s.title,status:integer(list.total) + " 条",actions,
+        return {layout:"library",icon:"history",title:"执行记录",kicker:s.title,status:integer(list.total) + " 条",actions,
             summary:[filter.query,filter.name,filter.generation,filter.kind ? label(filter.kind) : "",
                 filter.state ? label(filter.state) : "",filter.source,filter.days ? "最近 " + filter.days + " 天" : ""].filter(Boolean).join(" · "),
             sections:[{title:items.length ? (offset+1) + " – " + (offset+items.length) + " 条" : "无匹配记录",
                 rows:items.map(item => ({
+                    key:str(item.id),icon:item.kind==="session" ? "terminal" : item.kind==="transfer" ? "transfer" :
+                        item.kind==="test" ? "flask" : item.kind==="workflow" ? "tasks" : "history",
                     title:str(item.label) || label(item.kind) + " · " + (str(item.target) || rows(item.targets).map(t => str(t.target)).join("、") || str(item.id)),
-                    status:label(item.verdict || item.state),sub:str(item.id),meta:[time(item.updated_at),str(doc(item.source).name)].join(" · "),
+                    status:label(item.verdict || item.state),facts:[["记录编号",item.id]],meta:[time(item.updated_at),str(doc(item.source).name)].join(" · "),
                     actions:[act("查看记录",() => s.nav.open("activity",item)),...(item.workflow_run_id && item.kind !== "workflow" ?
                         [act("所属运行",() => s.nav.open("activity",{kind:"workflow",id:item.workflow_run_id}))] : [])]
                 }))}]};
@@ -93,7 +95,7 @@ export function operation(s: Scope, data: Doc): void {
                 act("请 Agent 起草",() => s.nav.open("consult",{intent:"reuse",refs:{ids:[id]}})));
         actions.push(act("保存脱敏回执",() => exportLocal(s,id,r)));
         const title = transfer ? label(r.direction) : label(r.kind);
-        return {title:title + " · " + str(r.target),kicker:s.title,status:label(r.state),actions,
+        return {icon:r.kind==="transfer" ? "transfer" : "terminal",title:title + " · " + str(r.target),kicker:s.title,status:label(r.state),actions,
             summary:str(err.message) || (r.state === "unknown" ? "未确认最终结果。请核对原记录，不要重复派发。" :
                 transfer ? "这里只报告文件传输结果，加载、版本回读和测试各有独立证据。" : ""),
             facts:[["发起方",doc(r.created_by).name],["开始",time(r.created_at)],["结束",time(r.finished_at)],
@@ -113,7 +115,7 @@ export function taskBook(s: Scope, offset = 0): void {
         const actions = [act("全部执行记录",() => history(s,{}))];
         if (offset) actions.push(act("上一页",() => taskBook(s,Math.max(0,offset-25))));
         if (integer(list.next_offset) > offset) actions.push(act("下一页",() => taskBook(s,integer(list.next_offset))));
-        return {title:"Agent 任务记录",kicker:s.title,status:integer(list.total) + " 项",actions,
+        return {layout:"library",icon:"agent",title:"Agent 任务记录",kicker:s.title,status:integer(list.total) + " 项",actions,
             sections:[{title:"已登记的任务",note:integer(list.total) ? "" : "此宿主暂无 Agent 任务记录。",
                 rows:rows(list.items).map(r => ({title:str(r.title,r.id as string),status:label(r.state),
                     meta:time(r.updated_at),sub:str(r.target),actions:[act("查看步骤",() => trackedTask(s,r))]}))}]};
@@ -154,7 +156,7 @@ export async function cleanup(s: Scope, kind: "storage"|"file"|"task", id?: stri
         kind === "file" ? "保留活动或近期文件暂存，不删除源文件和目标文件。" : "保留活动操作、未过期日志和任务回执。";
     let result: Doc | undefined;
     s.pages.show("cleanup:" + randomUUID(),"清理预览",async () => ({
-        title,kicker:s.title,status:result ? "已执行清理" : available ? "预览" : "暂无可清理内容",summary:retained,
+        layout:"preview",icon:"history",title,kicker:s.title,status:result ? "已执行清理" : available ? "预览" : "暂无可清理内容",summary:retained,
         facts:[["日志保留天数",plan.keep_days],["预计释放",plan.eligible_bytes === undefined ? "未提供估算" : bytes(plan.eligible_bytes)],
             ["涉及数量",plan.eligible_streams ?? plan.eligible_count ?? jobs.length],["任务号",id],["设备",plan.target]],
         actions:available && !result ? [act("永久清理" + title,async () => {

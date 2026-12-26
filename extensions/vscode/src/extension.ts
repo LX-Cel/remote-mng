@@ -1,18 +1,22 @@
 import * as vscode from "vscode";
 import * as path from "node:path";
-import {Doc, doc, display, errorMessage, Failure, identifier, rows, str, label, time} from "./model";
+import {Doc, doc, display, errorMessage, Failure, identifier, rows, str, time, verdict} from "./model";
 import {defaultRoot, discover, hash, identify, Installation, Runtime} from "./runtime";
 import {Entry, Journal} from "./journal";
 import {Navigation, Scope} from "./scope";
 import {build, Item, Tree, View, views, boardHistory} from "./views";
-import {act, choice, confirm, guard, pick} from "./ui";
+import {Observer} from "./observer";
+import {Sidebar} from "./sidebar";
+import {act, choice, confirm, guard, Page, pick} from "./ui";
 import {batchReport, recover, report} from "./reports";
 import {bindProject, contextArgs, createSuite, deployment, deviceNames, verify} from "./verification";
 import {connect, terminal} from "./terminal";
-import {browse, fileHistory, fileReport, relay, sendFile} from "./files";
+import {browse, fileHistory, fileReport, filesHome, relay, sendFile} from "./files";
 import {route} from "./routes";
 
 class Workbench implements vscode.Disposable, Navigation {
+    private readonly sidebar: Sidebar;
+    private readonly observer = new Observer();
     private readonly trees = new Map<View,Tree>();
     private readonly status = vscode.window.createStatusBarItem("remoteMng.host",vscode.StatusBarAlignment.Left,21);
     private scope?: Scope;
@@ -30,7 +34,18 @@ class Workbench implements vscode.Disposable, Navigation {
         const c = context.subscriptions;
         this.status.name = "remote-mng";
         this.status.command = "remoteMng.environment";
-        c.push(this.status);
+        this.sidebar = new Sidebar(context.extensionUri,{
+            scope:()=>this.scope,read:name=>this.trees.get(name)?.items ?? [],open:(kind,data)=>this.open(kind,data),
+            reveal:()=>{
+                if (this.welcome) this.sidebar.reset(this.welcome);
+                if (!this.initialized) void this.init(false);
+                else if (this.scope && !this.current) this.refresh();
+            }
+        });
+        c.push(this.observer,vscode.window.registerWebviewViewProvider("remoteMng.observer",this.observer,
+            {webviewOptions:{retainContextWhenHidden:true}}));
+        c.push(this.status,this.sidebar,vscode.window.registerWebviewViewProvider("remoteMng.overview",this.sidebar,
+            {webviewOptions:{retainContextWhenHidden:true}}));
         for (const name of views) {
             const tree = new Tree(name,() => {
                 if (this.welcome) this.showWelcome();
@@ -55,8 +70,8 @@ class Workbench implements vscode.Disposable, Navigation {
             if (item instanceof Item && this.valid(item)) await this.open(item.action,item.data);
         })));
         c.push(vscode.workspace.onDidChangeWorkspaceFolders(() => this.reset()),
-            vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration("remoteMng")) this.reset(); }));
-        if ([...this.trees.values()].some(t => t.visible)) void this.init(false);
+            vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration("remoteMng.installRoot") || e.affectsConfiguration("remoteMng.stateHome")) this.reset(); }));
+        if (this.sidebar.visible || [...this.trees.values()].some(t => t.visible)) void this.init(false);
     }
     private valid(item: Item): boolean {
         const contains = (v: Item): boolean => v === item || !!v.children?.some(contains);
@@ -76,7 +91,7 @@ class Workbench implements vscode.Disposable, Navigation {
         this.initialized = false;
         this.current = undefined;
         this.placeholder("环境已变化，请重新选择","environment");
-        if ([...this.trees.values()].some(t => t.visible)) void this.init(false);
+        if (this.sidebar.visible || [...this.trees.values()].some(t => t.visible)) void this.init(false);
     }
     private showWelcome(): void {
         const trees = [...this.trees.values()];
@@ -87,6 +102,7 @@ class Workbench implements vscode.Disposable, Navigation {
         this.welcome = new Item(title,action === "start" ? "play" :
             action === "environment" ? "server-environment" : "settings-gear",action,{},"",help);
         this.showWelcome();
+        this.sidebar.reset(this.welcome);
         this.status.text = "$(server-environment) " + (this.install?.host.title ?? "remote-mng");
         this.status.tooltip = help || title;
         this.status.command = "remoteMng." + action;
@@ -220,6 +236,7 @@ class Workbench implements vscode.Disposable, Navigation {
             if (this.scope !== s || epoch !== this.viewRevision) return;
             this.trees.get(name)?.show(items,name === "boards" ? s.root?.name : undefined);
             if (name === "records") setStatus(items);
+            if (recordsOnly || name === "devices") this.sidebar.update();
         }));
         if (this.scope !== s || epoch !== this.viewRevision || this.disposed) return;
         const live = tracked();
@@ -227,7 +244,8 @@ class Workbench implements vscode.Disposable, Navigation {
             // A board may have just become available. Refresh bindings even when its report is closed.
             return this.load();
         }
-        const visible = [...this.trees.values()].some(t => t.visible);
+        this.sidebar.update();
+        const visible = this.sidebar.visible || [...this.trees.values()].some(t => t.visible);
         if (live.length || visible) {
             const follow = !!live.length && visible;
             this.timer = setTimeout(() => void this.load(follow),follow ? 2500 : 30000);
@@ -237,6 +255,22 @@ class Workbench implements vscode.Disposable, Navigation {
         this.viewRevision++;
         clearTimeout(this.timer);
         this.timer = setTimeout(() => void this.load(),250);
+    }
+
+    async observe(id:string):Promise<void> {
+        if (this.scope) await this.observer.open(this.scope,id);
+    }
+
+    followBoard(scope: Scope, receipt: Doc): void {
+        if (scope===this.scope) this.sidebar.followBoard(scope,receipt);
+    }
+
+    inspect(page: Page, reveal: boolean): void {
+        if (this.config().get<boolean>("nativeViews")) {
+            if (reveal) void vscode.window.showInformationMessage("要固定报告，请在设置中关闭 remoteMng.nativeViews。");
+            return;
+        }
+        this.sidebar.inspect(page,reveal);
     }
 
     async entry(entry: Entry, result: Doc): Promise<void> {
@@ -300,9 +334,11 @@ class Workbench implements vscode.Disposable, Navigation {
             if (entry) await s.recover(entry);
             return;
         }
+        if (action === "device" && data.name) this.sidebar.select(str(data.name));
         if (action === "terminal") return terminal(s,data);
         if (action === "connect") return connect(s,data);
         if (action === "upload" || action === "download") return sendFile(s,action,data,uri);
+        if (action === "filesHome") return filesHome(s,data);
         if (action === "files") return browse(s,data);
         if (action === "fileHistory") return fileHistory(s);
         if (action === "fileReport") return fileReport(s,data);
@@ -343,7 +379,7 @@ function boardHome(s: Scope, data: Doc): void {
         const history = await boardHistory(s,suite,board);
         const deploy = deployment(suite);
         const artifact = str(doc(board.artifact).name);
-        return {title:str(board.target),kicker:s.title + "  /  " + str(suite.suite),summary:deviceNames(board,suite),
+        return {layout:"library",icon:"chip",title:str(board.target),kicker:s.title + "  /  " + str(suite.suite),summary:deviceNames(board,suite),
             status:board.ready ? "就绪" : "待核对",facts:[["方案",suite.name],["执行范围",deploy ? "仅部署并回读版本" : "上板验证 · 含 TI"],
                 ["可替换的输入包",artifact],["规则 SHA-256",suite.sha256]],
             actions:[...(board.ready ? [act(deploy ? "预检部署" : "预检上板验证",() => verify(s,deploy ? "deploy" : "verify",data),"primary"),
@@ -351,7 +387,8 @@ function boardHome(s: Scope, data: Doc): void {
                 act("核对绑定",() => bindProject(s,data)),...(!deploy && rows(suite.targets).filter(t => t.ready).length>1 ?
                     [act("多板验证",() => verify(s,"batch",data))] : [])],
             sections:[{title:"当前方案与设备的近期运行",note:history.length ? "" : "没有匹配的历史记录。",
-                rows:history.map(v => ({title:str(v.id),status:label(v.verdict),meta:time(v.created_at),
+                rows:history.map(v => ({key:str(v.id),icon:"history",title:time(v.created_at),status:verdict(v),
+                    facts:[["运行编号",v.id]],
                     sub:str(doc(v.issue).reason),actions:[act("查看证据",() => report(s,v,true))]}))}]};
     });
 }

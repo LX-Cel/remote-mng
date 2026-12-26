@@ -1,29 +1,54 @@
+import {Group, validateFields, Values} from "./fields";
+import {clipboardJobs, render} from "./presentation";
+import {escape, Glyph, Tone} from "./visual";
+export {escape, tone, Tone} from "./visual";
 import {randomBytes} from "node:crypto";
 import * as vscode from "vscode";
 import {display, doc, errorMessage, Failure, publicData, readable, str} from "./model";
 
 export type Job = () => unknown | Promise<unknown>;
 export interface Choice<T> extends vscode.QuickPickItem { value: T }
-export interface Action { label: string; run: Job; style?: "primary" | "danger" | "quiet"; }
-export const act = (label: string, run: Job, style?: Action["style"]): Action => ({label,run,style});
+export interface Action {
+    label: string; run: Job; style?: "primary" | "danger" | "quiet" | "flat"; icon?: Glyph;
+}
+export const act = (label: string, run: Job, style?: Action["style"], icon?: Glyph): Action => ({label,run,style,icon});
 export type Facts = [string,unknown][];
-export type Tone = "good" | "bad" | "warn" | "info";
 export interface Row {
     title: string; sub?: string; status?: string; tone?: Tone; facts?: Facts; code?: string;
-    actions?: Action[]; meta?: string;
+    actions?: Action[]; meta?: string; key?: string; icon?: Glyph; duration?: string;
+    evidence?: boolean; highlight?: string; short?: string; detail?: string; progress?: {title:string; status:string}[];
 }
-export interface Section { title: string; rows?: Row[]; facts?: Facts; code?: string; note?: string; collapsed?: boolean; sequence?: boolean; }
+export interface Section {
+    title: string; rows?: Row[]; facts?: Facts; code?: string; note?: string;
+    collapsed?: boolean; sequence?: boolean; selected?: string;
+    view?: "steps" | "editor" | "batch" | "services" | "list" | "directions";
+    action?: Action;
+}
+export interface DeviceBar {
+    name: string;
+    active: "概览" | "验证" | "终端" | "文件";
+    tabs: Action[]; switch?: Action;
+}
+export interface FileSide {
+    host: string; path: string; size?: unknown; digest?: string;
+}
+export interface FileReview {
+    from: FileSide; to: FileSide;
+    options: {title:string; note:string; action:Action}[];
+    cancel: Action; hint: string;
+}
+export interface StepEditor {
+    key: string; groups: Group[]; apply: (input: Values) => Promise<boolean>; cancel: Job;
+}
 export interface Page {
     title: string; kicker: string; summary?: string; status?: string; tone?: Tone; facts?: Facts;
     actions?: Action[]; sections: Section[]; autoRefresh?: number;
-}
-
-export function tone(state: unknown): Tone {
-    const name = str(state);
-    if (/fail|mismatch|失败|不一致|未通过/.test(name)) return "bad";
-    if (/unknown|inconclusive|waiting|pending|attention|expired|未知|未确认|待核实|不足|等待|中断|保护/.test(name)) return "warn";
-    if (/pass|succeeded|ready|^open$|通过|完成|就绪|已连接/.test(name)) return "good";
-    return "info";
+    layout?: "report" | "batch" | "device" | "task" | "author" | "preview" | "files" | "library" | "settings";
+    bar?: DeviceBar; icon?: Glyph; caption?: string;
+    review?: FileReview; editor?: StepEditor;
+    reorder?: (from: number, to: number) => void;
+    /** Preserve the record locator for subsequent reads. Never sent to the webview as a command. */
+    inspector?: {id:string; board:boolean; suite?:string; target?:string; session?:string; device?:string};
 }
 export function choice<T>(label: string, value: T, description?: string, detail?: string): Choice<T> {
     return {label:display(label), value, description:display(description), detail:display(detail)};
@@ -58,48 +83,16 @@ export async function guard(job: Job): Promise<void> {
 export function evidence(data: unknown, title = "查看脱敏回执"): Section {
     return {title,collapsed:true,code:JSON.stringify(publicData(data),null,2).slice(0,128*1024)};
 }
-export function escape(value: unknown): string {
-    return readable(value).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")
-        .replaceAll('"',"&quot;").replaceAll("'","&#39;");
-}
 export const nonce = () => randomBytes(20).toString("hex");
-
-function render(page: Page, jobs: Job[]): string {
-    const actions = (items?: Action[]) => items?.length ? '<div class="actions">' + items.map(a =>
-        '<button type="button" class="' + (a.style ?? "") + '" data-action="' + (jobs.push(a.run)-1) +
-        '">' + escape(a.label) + '</button>').join("") + '</div>' : "";
-    const facts = (fields?: Facts) => {
-        const wide = (v: unknown) => str(v).length > 48 ? ' class="wide-value"' : "";
-        const visible = fields?.filter(([,v]) => str(v) !== "");
-        return visible?.length ? '<dl>' + visible.map(([k,v]) => '<div' + wide(v) + '><dt>' + escape(k) +
-            '</dt><dd>' + escape(v) + '</dd></div>').join("") + '</dl>' : "";
-    };
-    const tag = (r: Row | Page) => r.status ? '<span class="badge ' + (r.tone ?? tone(r.status)) + '">' +
-        escape(r.status) + '</span>' : "";
-    const pre = (s?: string) => s ? '<pre tabindex="0">' + escape(s) + '</pre>' : "";
-    const rows = (s: Section) => (s.rows ?? []).map((row,i) =>
-        '<article>' + (s.sequence ? '<span class="step" aria-hidden="true">' + (i+1) + '</span>' : "") +
-        '<div class="body"><div class="line"><h3>' + escape(row.title) + '</h3>' + tag(row) +
-        (row.meta ? '<small>' + escape(row.meta) + '</small>' : "") +
-        '</div>' + (row.sub ? '<p>' + escape(row.sub) + '</p>' : "") + facts(row.facts) + pre(row.code) +
-        actions(row.actions) + '</div></article>').join("");
-    return '<header><div class="eyebrow">' + escape(page.kicker) + '</div><div class="line"><h1>' +
-        escape(page.title) + '</h1>' + tag(page) + '</div>' +
-        (page.summary ? '<p>' + escape(page.summary) + '</p>' : "") + facts(page.facts) + actions(page.actions) +
-        '</header>' + page.sections.filter(s => s.note || s.code || s.facts?.length || s.rows?.length).map(s => {
-            const content = (s.note ? '<p>' + escape(s.note) + '</p>' : "") + facts(s.facts) + rows(s) + pre(s.code);
-            return s.collapsed ? '<details><summary>' + escape(s.title) + '</summary>' + content + '</details>' :
-                '<section><h2>' + escape(s.title) + '</h2>' + content + '</section>';
-        }).join("");
-}
 
 export class Pages implements vscode.Disposable {
     private readonly open = new Map<string,{panel:vscode.WebviewPanel; refresh: () => Promise<void>}>();
-    constructor(readonly extension: vscode.Uri) {}
+    constructor(readonly extension: vscode.Uri, private readonly inspected?: (page: Page) => void) {}
     dispose(): void {
         for (const view of this.open.values()) view.panel.dispose();
         this.open.clear();
     }
+    close(key: string): void { this.open.get(key)?.panel.dispose(); }
     refresh(): void {
         for (const view of this.open.values()) if (view.panel.visible) void view.refresh();
     }
@@ -114,6 +107,8 @@ export class Pages implements vscode.Disposable {
         const token = nonce();
         let jobs: Job[] = [], frame = "", disposed = false, busy = false, serial = 0;
         let timer: NodeJS.Timeout | undefined;
+        let editor: StepEditor | undefined, reorder: Page["reorder"], count = 0;
+        let interval = 0;
         const refresh = async (complete = false): Promise<void> => {
             if (disposed || !panel.visible || (busy && !complete)) return;
             clearTimeout(timer);
@@ -127,11 +122,17 @@ export class Pages implements vscode.Disposable {
             if (disposed || (busy && !complete) || call !== serial) return;
             const next: Job[] = [];
             const content = render(page,next);
+            if (page.caption) panel.title = display(page.caption);
+            if (page.inspector && panel.active) this.inspected?.(page);
             frame = nonce();
+            editor = page.editor;
+            reorder = page.reorder;
+            count = reorder ? (page.sections.find(section=>section.view==="editor")?.rows?.length ?? 0) : 0;
             jobs = next;
             if (complete) busy = false;
             await w.postMessage({type:"page",frame,content,complete});
-            if (page.autoRefresh && !disposed && panel.visible) timer = setTimeout(refresh,Math.max(1500,page.autoRefresh));
+            interval = page.autoRefresh ? Math.max(1500,page.autoRefresh) : 0;
+            if (interval && !disposed && panel.visible) timer = setTimeout(refresh,interval);
         };
         this.open.set(key,{panel,refresh});
         panel.onDidDispose(() => { disposed = true; clearTimeout(timer); jobs = []; this.open.delete(key); });
@@ -140,20 +141,53 @@ export class Pages implements vscode.Disposable {
             const m = doc(message);
             if (disposed || busy) return;
             if (m.type === "ready") { await refresh(); return; }
-            if (m.type !== "action" || m.frame !== frame || typeof m.index !== "number" ||
-                !Number.isSafeInteger(m.index) || !panel.active || !panel.visible || !jobs[m.index]) {
+            const editing = editor && (m.type === "apply" || m.type === "cancel") ? editor : undefined;
+            const inList = (n:unknown):n is number => typeof n==="number" && Number.isSafeInteger(n) && n>=0 && n<count;
+            const {from,to} = m;
+            const move = reorder;
+            const job = m.type === "reorder" && move && inList(from) && inList(to) && from!==to
+                ? () => move(from,to)
+                : m.type === "action" && typeof m.index === "number" && Number.isSafeInteger(m.index) ? jobs[m.index] : undefined;
+            if (m.frame !== frame || !panel.active || !panel.visible || !vscode.workspace.isTrusted ||
+                (!editing && (editor || !job))) {
                 await w.postMessage({type:"idle"});
                 if (panel.visible) await refresh();
                 return;
             }
-            const job = jobs[m.index]!;
+            if (job && clipboardJobs.has(job)) {
+                busy = true;
+                clearTimeout(timer);
+                const nextFrame = frame = nonce();
+                let copied = false;
+                try { await job(); copied = true; }
+                catch { /* No clipboard content or platform error details leave the extension. */ }
+                finally {
+                    busy = false;
+                    if (!disposed) await w.postMessage({type:"copied",frame:nextFrame,copied});
+                    if (interval && !disposed && panel.visible) timer = setTimeout(refresh,interval);
+                }
+                return;
+            }
             // Retire the old action list immediately, including while the refreshed receipt is in flight.
             busy = true;
             serial++;
             frame = "";
             jobs = [];
             clearTimeout(timer);
-            try { await guard(job); }
+            if (editing) {
+                try {
+                    if (m.type === "cancel") await editing.cancel();
+                    else await editing.apply(validateFields(editing.groups.flatMap(g=>g.fields),doc(m.values)));
+                } catch (error) {
+                    busy = false;
+                    frame = nonce();
+                    if (!disposed) await w.postMessage({type:"invalid",frame,notice:errorMessage(error),
+                        field:error instanceof Failure ? str(error.details.field) : ""});
+                    return;
+                }
+                editor = undefined;
+            }
+            try { if (job) await guard(job); }
             finally {
                 if (!disposed && panel.visible) await refresh(true);
                 else if (!disposed) {
@@ -165,8 +199,8 @@ export class Pages implements vscode.Disposable {
         w.html = '<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8">' +
             '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; base-uri \'none\'; form-action \'none\'; style-src ' +
             w.cspSource + '; script-src \'nonce-' + token + '\'"><meta name="viewport" content="width=device-width, initial-scale=1">' +
-            '<link rel="stylesheet" href="' + res("detail.css") + '"><title>' + escape(title) + '</title></head>' +
-            '<body><main aria-busy="true">正在读取…</main><div role="status" id="status"></div>' +
+            '<link rel="stylesheet" href="' + res("base.css") + '"><link rel="stylesheet" href="' + res("detail.css") + '"><title>' + escape(title) + '</title></head>' +
+            '<body><main aria-busy="true"><div class="loading">正在读取…</div></main><div role="status" id="status"></div>' +
             '<script nonce="' + token + '" src="' + res("detail.js") + '"></script></body></html>';
     }
 }

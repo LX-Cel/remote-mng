@@ -56,7 +56,7 @@ async function storage(s: Scope, t: Doc, custom = false): Promise<void> {
                     resultPage(s,name,response);
                 },temporary ? "danger" : "primary")] : []};
         });
-        return {title:"选择安装目录",kicker:s.title + "  /  " + name,status:expired ? "需重新检查" : "目录检查完成",
+        return {layout:"preview",icon:"folder",title:"选择安装目录",kicker:s.title + "  /  " + name,status:expired ? "需重新检查" : "目录检查完成",
             summary:strs(relocation.blockers).join("\n"),facts:[["终端账号",account(plan)],["实际 HOME",doc(plan.execution).home],
                 ["当前目录",plan.configured_directory],["有效期至",time(plan.expires_at)]],
             actions:[act("重新检查",() => storage(s,t)),act("其他目录",() => storage(s,t,true))],
@@ -67,7 +67,7 @@ async function storage(s: Scope, t: Doc, custom = false): Promise<void> {
 function resultPage(s: Scope, name: string, response: Doc): void {
     const result = response.result ? doc(response.result) : response;
     s.pages.show("helper-receipt:" + randomUUID(),"Helper · " + name,async () => ({
-        title:"Helper · " + name,kicker:s.title,status:result.verified === true ? "已核验" : label(result.state),
+        icon:"box",title:"Helper · " + name,kicker:s.title,status:result.verified === true ? "已核验" : label(result.state),
         facts:[["终端账号",account(result)],["实际目录",result.resolved_helper_dir ?? result.helper_dir],
             ["运行方式",result.runtime_mode],["可用空间",bytes(result.free_bytes)]],
         actions:[act("返回设备",() => s.nav.open("device",{name}))],sections:[evidence(response)]
@@ -83,7 +83,7 @@ export async function helper(s: Scope, data: Doc): Promise<void> {
         const t = await s.checked({name,reviewed:initial});
         if (!t) throw new Failure("no_target","设备已移除。");
         const available = !!health.helper_dir;
-        return {title:"Helper · " + name,kicker:s.title,status:available ?
+        return {icon:"box",title:"Helper · " + name,kicker:s.title,status:available ?
             (health.space_ready === false ? "空间不足" : "已响应") : "尚未检查",summary:targetLabel(t),
             facts:[["配置目录",doc(t.config).helper_dir ?? "终端账号默认目录"],["最近账号",available ? account(health) : "待检查"],
                 ["最近可用空间",available ? bytes(health.free_bytes) : "待检查"]],
@@ -133,9 +133,9 @@ export function jobReport(s: Scope, t: Doc, value: Doc): void {
         if (info.job_id !== id) throw new Failure("wrong_receipt","远端作业号与所选记录不符。");
         const done = ["succeeded","failed","cancelled","canceled"].includes(str(info.state));
         if (done && value.request_id) await settle(s,{...info,request_id:value.request_id});
-        return {title:"作业 " + id,kicker:s.title + "  /  " + name,status:label(info.state),
+        return {icon:"job",title:"后台作业",caption:"作业 · "+id.slice(0,8),kicker:s.title + "  /  " + name,status:label(info.state),
             summary:done ? "退出状态仅代表远端进程的结果。" : "按原作业号检查远端状态。关闭此页不会结束进程。",
-            facts:[["退出码",info.exit_code],["结束时间",time(info.finished_at)],["请求编号",value.request_id]],
+            facts:[["作业编号",id],["退出码",info.exit_code],["结束时间",time(info.finished_at)],["请求编号",value.request_id]],
             actions:[act("标准输出",() => jobLog(s,t,id,"stdout"),"primary"),
                 act("标准错误",() => jobLog(s,t,id,"stderr")),
                 ...(done ? [act("预览清理日志",() => cleanup(s,t,id),"danger")] :
@@ -168,7 +168,7 @@ export async function jobs(s: Scope, data: Doc): Promise<void> {
     const name = str(t.name);
     s.pages.show("jobs:" + t.target_generation,"后台作业 · " + name,async () => {
         const results = rows(await s.runtime.read(["job","list",name,...binding(t)]));
-        return {title:"后台作业",kicker:s.title + "  /  " + name,status:results.length + " 项",
+        return {icon:"job",layout:"library",title:"后台作业",kicker:s.title + "  /  " + name,status:results.length + " 项",
             actions:[act("新建作业",() => createJob(s,t),"primary"),act("按作业号查询",async () => {
                 const id = await ask("输入作业号",name);
                 if (id) jobReport(s,t,{job_id:id});
