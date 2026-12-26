@@ -79,7 +79,7 @@ def _admin_public(value, *, group_members=None):
     return value
 
 
-def install_console_api(app, manager, *, streams=None, local=False):
+def install_console_api(app, manager, *, streams=None, local=False, editor_token=None):
     """Register explicit console capabilities under dashboard authentication."""
     # Opaque terminal tokens are never returned to browser scripts or persisted.
     owners = {}
@@ -118,7 +118,7 @@ def install_console_api(app, manager, *, streams=None, local=False):
         if not store or not hasattr(store, "put"):
             return
         record = {"id": "console-" + uuid.uuid4().hex, "kind": "console_audit",
-                  "action": action, "source": "developer_console", "state": state,
+                  "action": action, "source": "developer_console" if request is not None else "editor", "state": state,
                   "observed_at": time.time()}
         # Deliberately record intent and identifiers, never arbitrary form input.
         for field in ("name", "target", "id", "request_id", "dry_run", "apply", "abandon"):
@@ -668,22 +668,26 @@ def install_console_api(app, manager, *, streams=None, local=False):
                               {**params, "request_id": request_id}, opening)
         return public_console_result(value)
 
+    session_fields = {
+        "claim": {"force", "request_id", "expected_control_changed_at", "interrupt",
+                  "expected_operation_id", "expected_input_generation", "after_command", "cancel_queued"},
+        "heartbeat": set(), "release": {"abandon", "next_agent", "smart", "confirmation"},
+        "shell-enable": {"confirm_posix"}, "prepare": {"request_id", "tools"}, "prepare-resume": {"request_id"},
+        "exec": {"command", "request_id"},
+        "write": {"data", "request_id", "pattern", "timeout", "regex", "newline", "sensitive"},
+        "interrupt": {"request_id"}, "leave": set(), "close": set(), "resize": {"cols", "rows"},
+    }
+
     async def session_action(request):
         identity = controller(request)
         id = console_name(request.match_info["id"], task=True)
         action = request.match_info["action"]
-        fields = {
-            "claim": {"force", "request_id", "expected_control_changed_at", "interrupt",
-                      "expected_operation_id", "expected_input_generation", "after_command", "cancel_queued"},
-            "heartbeat": set(), "release": {"abandon", "next_agent", "smart", "confirmation"},
-            "shell-enable": {"confirm_posix"}, "prepare": {"request_id", "tools"}, "prepare-resume": {"request_id"},
-            "exec": {"command", "request_id"},
-            "write": {"data", "request_id", "pattern", "timeout", "regex", "newline", "sensitive"},
-            "interrupt": {"request_id"}, "leave": set(), "close": set(), "resize": {"cols", "rows"},
-        }
-        allowed = fields[action] if action == "claim" else fields[action] | {"expected_control_changed_at"}
+        allowed = session_fields[action] if action == "claim" else session_fields[action] | {"expected_control_changed_at"}
         params = await read_console_object(request, allowed)
-        params["id"] = id
+        return public_console_result(await control_session(id, identity, action, params, request))
+
+    async def control_session(id, identity, action, params, request=None):
+        params = {**params, "id": id}
         if action == "claim":
             if not isinstance(params.get("force", False), bool):
                 raise RemoteError("invalid_params", "force must be a boolean")
@@ -691,7 +695,7 @@ def install_console_api(app, manager, *, streams=None, local=False):
                 value = await perform("session.claim", request, params, lambda: reviewed_claim(id, identity, params))
             else:
                 value = await perform("session.claim", request, params, lambda: claim(id, identity, params.get("force", False)))
-            return public_console_result(value)
+            return value
         owner = owners.get(id)
         if not owner or owner[0] != identity:
             raise RemoteError("control_required", "This tab must claim the session before controlling it",
@@ -811,8 +815,27 @@ def install_console_api(app, manager, *, streams=None, local=False):
                 owners.pop(id, None)
             return value
 
-        value = await perform("session." + action, request, params, execute)
-        return public_console_result(value)
+        return await perform("session." + action, request, params, execute)
+
+    if local:
+        from .editor_channel import EditorChannels
+
+        def detach(id, identity):
+            session = manager.sessions.get(id)
+            pending = getattr(session, "deferred_claim", None)
+            if pending and pending["controller"] == "developer:" + identity:
+                session.deferred_claim = None
+                session.changed.set()
+            owner = owners.get(id)
+            if owner and owner[0] == identity:
+                # Stop renewing. The normal lease protects the developer's
+                # unsubmitted input. Closing a window must never return it.
+                owners.pop(id, None)
+            for key in [key for key in claim_requests if key[:2] == (id, identity)]:
+                claim_requests.pop(key, None)
+
+        EditorChannels(manager, project_observation, deliver_input, input_fields, control_session,
+                       session_fields, detach, audit).install(app, editor_token)
 
     async def workflow(request):
         from .workflows import WORKFLOW_ACTIONS

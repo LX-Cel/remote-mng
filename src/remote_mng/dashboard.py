@@ -35,7 +35,7 @@ from .runtime import command_prefix
 from .testing_console import install_testing_console
 
 
-def install_dashboard(app, manager, ui_token, status_provider, *, web_console=None):
+def install_dashboard(app, manager, ui_token, status_provider, *, web_console=None, editor_token=None):
     """Install a bounded UI API. The token must differ from the daemon's RPC token.
 
     status_provider may be synchronous or asynchronous. It returns server status;
@@ -410,6 +410,6 @@ def install_dashboard(app, manager, ui_token, status_provider, *, web_console=No
     app.router.add_post("/ui/api/targets/{name}/health", health)
     app.router.add_post("/ui/api/tasks/{id}/cleanup", cleanup)
     app.router.add_get("/ui/api/logs", logs)
-    install_console_api(app, manager, streams=streams, local=web_console is None)
+    install_console_api(app, manager, streams=streams, local=web_console is None, editor_token=editor_token)
     install_testing_console(app, manager)
     install_files_console(app, manager)

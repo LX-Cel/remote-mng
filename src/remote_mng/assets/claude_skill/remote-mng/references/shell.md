@@ -4,6 +4,9 @@
 
 ## 查看与打开
 
+- VS Code 可在同一管理器中按原会话编号观察。用户在本机控制台核对并批准指定窗口后，还须亲自接管。切勿代为批准、捕获配对凭据或索取链接。关闭编辑器不代表用户已归还，仍按原交接记录等待。
+- 仅当用户明确要另开一个供人操作的连接时，用 `session open TARGET --unclaimed --expected-generation GEN --expected-fingerprint FP --request-id RID`。无启动命令的普通终端可共享，返回编号和游标，不授予输入权。命名交互配置还要带 `--profile NAME --revision REV`，由用户先核对进入前台的动作。回执丢失先查 `operation request-get RID`。
+
 - 只看终端用 `rmg --json look`。它选择唯一在线会话，或在有多个会话时选唯一可见的在线终端。指定别名用 `look TARGET`，指定编号用 `look --session SID`。默认读取最近 40 行，可加 `--lines 80`，最多 200 行、16 KiB。显式选择的历史记录不能继续输入。
 - `selection_required` 只返回候选，请用户选择。`no_active_session` 表示没有匹配的在线会话。没有管理器、程序不支持此命令或读取失败时也不要尝试探测设备。用 `session observe` 查已知会话的增量时保留原游标。日志有缺口、截断或仍有新输出时说明范围。不要根据屏幕推断退出码。
 - 用户明确要求打开界面时，`rmg --json ui --session SID` 打开原终端，`rmg --json ui --device TARGET` 定位设备。它们不会新建连接。`browser_status=requested` 表示已请求浏览器打开。`unavailable` 时告诉用户在管理器所在环境的私人终端使用回执中的命令。不要让用户发送地址。

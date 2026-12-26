@@ -575,7 +575,9 @@ class Manager:
     @track_remote("session.open", "mutation")
     async def session_open(self, target, command=None, profile=None, controller="agent", lease_seconds=None, request_id=None, source=None,
                            expected_target_generation=None, expected_target_config_fingerprint=None, shared=False,
-                           expected_revision=None):
+                           expected_revision=None, unclaimed=False):
+        if type(unclaimed) is not bool or (unclaimed and (controller != "agent" or command is not None)):
+            raise RemoteError("invalid_params", "An unclaimed terminal cannot run a startup command or grant control")
         if type(shared) is not bool or (shared and (command is not None or profile is not None)):
             raise RemoteError("invalid_params", "Shared terminals open a plain shell without an initial command or profile",
                               {"open_outcome": "not_started"})
@@ -587,6 +589,8 @@ class Manager:
             parameters.extend([expected_target_generation, expected_target_config_fingerprint])
         if shared:
             parameters.append({"shared": True})
+        if unclaimed:
+            parameters.append({"unclaimed": True})
         intent, previous = start_intent(self, "session", target, request_id, parameters, actor=identity)
         if previous is not None:
             return previous
@@ -688,6 +692,11 @@ class Manager:
                     result["profile_observation"] = observed
                     if not observed["matched"]:
                         self.store.update(id, state_label="unknown")
+            if unclaimed:
+                await self.session_release(id, session.token)
+                result.pop("control_token", None)
+                if shared:
+                    result["handoff"] = self.shared_terminal.handoff(session)
             result.update(self.store.get(id))
             result["cursor"] = 0  # caller can read all retained opening output
             return result

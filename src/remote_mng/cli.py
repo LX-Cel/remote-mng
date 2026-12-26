@@ -272,6 +272,11 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     from .workflow_cli import commands as workflow_commands
     workflow_commands(groups, _sub)
 
+    editor = _sub(groups, "editor", "Observe a session through an isolated editor pipe. Pair in the local console.",
+                  track_task=False)
+    editor.add_argument("--session", required=True)
+    editor.add_argument("--window", required=True)
+    editor.add_argument("--environment", required=True, choices=("windows", "wsl", "ssh", "linux"))
     _sub(groups, "schema", "Describe available CLI commands and machine-result conventions without connecting")
     _sub(groups, "runtime-info", "Read installed runtime, resources and protocol compatibility without starting services")
     setup = _sub(groups, "setup", "Verify the local installation. Skills are installed separately by default.")
@@ -697,6 +702,8 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     opened.add_argument("--expected-generation", help="Reviewed target_generation; use with --expected-fingerprint")
     opened.add_argument("--expected-fingerprint", help="Reviewed target_config_fingerprint; use with --expected-generation")
     opened.add_argument("--request-id", help="Stable start ID for read-only recovery after a lost response")
+    opened.add_argument("--unclaimed", action="store_true", help="Leave input unclaimed and return no input token")
+    opened.add_argument("--revision", help="Require the configuration revision reviewed for the selected profile")
     opened.add_argument("--command", help="Optional program to start in the remote terminal")
     opened.add_argument("--profile-file", help="JSON interaction profile, or '-' for stdin")
     opened.add_argument("--profile", help="Named interactive profile from profile list")
@@ -1295,6 +1302,11 @@ async def dispatch(args: argparse.Namespace) -> Any:
         raise RemoteError("agent_child_restricted", "本机助手只能通过 agent submit 交回本次结果。")
     if args.group == "schema":
         return command_schema()
+    if args.group == "editor":
+        if not args.json:
+            raise RemoteError("invalid_arguments", "The editor pipe requires --json")
+        from .editor_stdio import serve
+        return await serve(args.home, args.session, args.window, args.environment)
     if args.group == "look":
         from .runtime import management_home
         from .terminal_look import look
@@ -1762,6 +1774,10 @@ async def dispatch(args: argparse.Namespace) -> Any:
                 params["profile"] = args.profile
             elif args.profile_file:
                 params["profile"] = _read_json(args.profile_file)
+            if args.unclaimed:
+                params.update(unclaimed=True, shared="profile" not in params)
+            if args.revision is not None:
+                params["expected_revision"] = args.revision
             return await client.call("session.open", params)
         if args.action == "step-get":
             return await client.call("session.step.get", {"id": args.id, "request_id": args.request_id})

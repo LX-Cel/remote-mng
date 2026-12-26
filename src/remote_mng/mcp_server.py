@@ -614,10 +614,12 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
                            profile: dict[str, Any] | str | None = None, request_id: str | None = None,
                            client_id: str | None = None, client_name: str | None = None,
                            expected_target_generation: str | None = None,
-                           expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
+                           expected_target_config_fingerprint: str | None = None,
+                           unclaimed: bool = False, expected_revision: str | None = None) -> dict[str, Any]:
         """Open a persistent SSH/Telnet terminal. Returns a session ID, output cursor and
         exclusive control_token. Use a saved profile name, profile object or command for a frontend.
         Pass both reviewed target identifiers to reject a changed device. Keep the token for writes.
+        For a human handoff use unclaimed=True without a command. Returns no control token.
         """
         params: dict[str, Any] = {"target": target, "source": {"kind": "agent",
             "id": client_id or source_id, "name": client_name or os.environ.get("RMG_CLIENT_NAME") or "MCP Agent"}}
@@ -630,6 +632,10 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
             params["command"] = command
         if profile is not None:
             params["profile"] = profile
+        if unclaimed:
+            params.update(unclaimed=True, shared=profile is None)
+        if expected_revision is not None:
+            params["expected_revision"] = expected_revision
         return await rpc("session.open", params)
 
     @server.tool(annotations=mutate)
