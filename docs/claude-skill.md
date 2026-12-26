@@ -59,16 +59,16 @@ Skill 入口只封装本地启动，不另建一套远程连接。CLI、本地�
 <details>
 <summary>展开：只适合明确选择源码或 Python 环境维护的开发者</summary>
 
-准备 Python 3.11+、Git 和 uv。以下以 v0.40.0 为例，先安装工具并启动本地管理器。
+准备 Python 3.11+、Git 和 uv。以下以 v0.41.0 为例，先安装工具并启动本地管理器。
 
 ```sh
-git clone --branch v0.40.0 https://github.com/LX-Cel/remote-mng.git
+git clone --branch v0.41.0 https://github.com/LX-Cel/remote-mng.git
 cd remote-mng
 uv tool install .
 rmg setup --start-daemon
 ```
 
-v0.40.0 的 `rmg setup` 默认跳过个人接入，即使设置了 `CLAUDE_CONFIG_DIR` 也不会写入该目录。显式指定 `rmg setup --claude-dir /path/to/claude-config` 才会安装或刷新个人 Skill。普通 uv 环境会绑定持久工具路径，一次性临时环境不适合作为安装位置。若工具目录不在 PATH，按 uv 提示运行 `uv tool update-shell` 并重开终端。
+v0.41.0 的 `rmg setup` 默认跳过个人接入，即使设置了 `CLAUDE_CONFIG_DIR` 也不会写入该目录。显式指定 `rmg setup --claude-dir /path/to/claude-config` 才会安装或刷新个人 Skill。普通 uv 环境会绑定持久工具路径，一次性临时环境不适合作为安装位置。若工具目录不在 PATH，按 uv 提示运行 `uv tool update-shell` 并重开终端。
 
 手工升级源码安装时，先让 Agent 核对活动前台、操作和原 job ID；在源码仓库中选择已核验的 tag 或提交，处理本地修改，不能用 reset 覆盖。确认普通前台可以断开后，在实际安装环境中停止管理器，再重装：
 
