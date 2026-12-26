@@ -261,6 +261,10 @@ async def test_unknown_keeps_reservation_and_recovers_only_original_ti(lab):
     with pytest.raises(RemoteError) as blocked:
         manager.testing.guard_target("demo-loader", "exec.start")
     assert blocked.value.code == "board_busy"
+    context = await call("project.context", {"project": project})
+    held = context["suites"][0]["targets"][0]
+    assert not held["ready"] and held["reason"] == "board_busy" and held["run_id"] == pending["id"]
+    assert context["next"] == held["next"] == "verify resume"
     assert (await board.observe(call, request_id="lost"))["id"] == pending["id"]
     await asyncio.sleep(.3)
     await call("test.reconcile", {"id": tid})

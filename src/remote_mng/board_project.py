@@ -189,15 +189,24 @@ class BoardProjects:
                                             "workspace": checked["bindings"][input_workspace(step)]}
                     item["ready"] = True
                 except RemoteError as exc:
-                    item.update(reason=exc.code, next="project bind")
+                    # Resource contention is transient. Rebinding cannot release a run.
+                    if exc.code == "board_busy" and (exc.details or {}).get("run_id"):
+                        item.update(reason=exc.code, next="verify resume", run_id=exc.details["run_id"])
+                    else:
+                        item.update(reason=exc.code, next="project bind")
                 targets.append(item)
             tests = [s["test"] for s in definition["steps"] if s["kind"] == "test"]
             suites.append({"suite": name, "name": definition["name"], "roles": definition["roles"],
                            "sha256": digest(definition), "targets": targets,
                            "mode": "verify" if tests else "deploy", "tests": tests})
         modes = {s["mode"] for s in suites if any(t["ready"] for t in s["targets"])}
-        next_action = "verify run" if "verify" in modes else "deploy" if "deploy" in modes else (
-            "project bind" if suites else "project init")
+        busy = any(t.get("reason") == "board_busy" for s in suites for t in s["targets"])
+        if modes:
+            next_action = "verify run" if "verify" in modes else "deploy"
+        elif busy:
+            next_action = "verify resume"
+        else:
+            next_action = "project bind" if suites else "project init"
         return {"suites": suites, "next": next_action}
 
     async def _prepare(self, project, suite, target, definition, settings):

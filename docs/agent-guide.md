@@ -38,6 +38,8 @@ rmg target inspect lab --directory /opt/test-app --json
 
 项目的 `project context` 与 MCP `project_context` 返回方案 `mode`。使用 `verify` 做上板验证，使用 `deploy` 只部署并回读版本。仅有一个可替换工程输入包时，就绪板卡的 `artifact.name` 和 `artifact.workspace` 会注明包名与绑定目录。仍需对具体文件重新预检并按原确认标识提交。
 
+当板卡的 `reason` 为 `board_busy` 时，资源仍被原运行占用。用返回的 `run_id` 调用 `verify resume` 或 MCP `verify_resume` 核对原记录，不要重新绑定或重复提交。
+
 只核对登录时用 `target check`。完整诊断可同步获取最终报告，也可执行 `rmg --json target inspect-start lab --request-id diag-1`，保留返回的 `id`，用 `rmg --json target inspect-get ID` 读取各阶段状态和 `elapsed_ms`。首次响应丢失时，保持原目标、目录和请求 ID 重取；管理器中断后先查原记录。诊断完成后依据 `result.checks` 判断任务需要的能力。
 
 `schema` 提供机器可读参数结构；不确定时查看具体命令 `--help`。每次调用保持相同的绝对 `--home` 或 `RMG_HOME`，Windows 原生与 WSL 使用各自环境。`doctor` 不指定目标时不启动管理进程或远端连接。目标诊断只读，不安装 helper、传包或创建目录；根据本次需要的能力判断检查结果。
