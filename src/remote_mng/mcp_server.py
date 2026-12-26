@@ -418,9 +418,9 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
     admin_mcp.register(server, rpc, client.caller, read_only, mutate)
 
     @server.tool(annotations=read_only)
-    async def target_list() -> dict[str, Any]:
-        """List remote target configurations with secret values omitted."""
-        return {"targets": await rpc("target.list", {})}
+    async def target_list(with_identity: bool = False) -> dict[str, Any]:
+        """List targets without secrets. Request identity for generation-bound interactive selection."""
+        return {"targets": await rpc("target.list", {"with_identity": True} if with_identity else {})}
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True,
                                             openWorldHint=False))

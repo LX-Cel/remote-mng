@@ -339,6 +339,11 @@ async def test_deploy_and_token_prevent_local_input_switch(lab):
     await board.save_recipe(call, project, "deploy", definition=doc)
     settings = {k: v for k, v in BINDINGS.items() if k != "tester"}
     await bind(manager, project, "deploy", bindings=settings)
+    context = await call("project.context", {"project": project})
+    assert context["next"] == "deploy"
+    [suite] = context["suites"]
+    assert suite["mode"] == "deploy"
+    assert suite["targets"][0]["artifact"] == {"name": "board.pkg", "workspace": str(Path(project))}
     deploy = board.selection(project, artifact="board.pkg", mode="deploy")
     token = (await call("verify.preflight", {"selection": deploy}))["review_token"]
     package.write_bytes(b"changed")

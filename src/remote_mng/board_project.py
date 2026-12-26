@@ -54,6 +54,16 @@ def recipe_path(project, suite):
     return workspace_path(project) / ".remote-mng" / (suite + ".json")
 
 
+def input_workspace(step):
+    return step.get("from_role") or step.get("workspace")
+
+
+def package_inputs(definition, attachments):
+    local = {role["key"] for role in definition["roles"] if role["kind"] == "workspace"}
+    return [step for step in definition["steps"] if step["kind"] == "transfer"
+            and input_workspace(step) in local and "{{" not in step["source"] and step["source"] not in attachments]
+
+
 def validate_chain(definition, mode):
     steps = definition["steps"]
     tests = [s for s in steps if s["kind"] == "test"]
@@ -171,16 +181,24 @@ class BoardProjects:
                 item = {"target": target, "default": row["default"], "workflow_id": row["id"],
                         "devices": row["devices"], "ready": False}
                 try:
-                    await self._check(project, name, definition, row)
+                    checked = await self._check(project, name, definition, row)
+                    inputs = package_inputs(checked["definition"], {})
+                    if len(inputs) == 1:
+                        step = inputs[0]
+                        item["artifact"] = {"name": Path(step["source"]).name,
+                                            "workspace": checked["bindings"][input_workspace(step)]}
                     item["ready"] = True
                 except RemoteError as exc:
                     item.update(reason=exc.code, next="project bind")
                 targets.append(item)
+            tests = [s["test"] for s in definition["steps"] if s["kind"] == "test"]
             suites.append({"suite": name, "name": definition["name"], "roles": definition["roles"],
                            "sha256": digest(definition), "targets": targets,
-                           "tests": [s["test"] for s in definition["steps"] if s["kind"] == "test"]})
-        return {"suites": suites, "next": ("verify run" if any(
-            t["ready"] for s in suites for t in s["targets"]) else "project bind" if suites else "project init")}
+                           "mode": "verify" if tests else "deploy", "tests": tests})
+        modes = {s["mode"] for s in suites if any(t["ready"] for t in s["targets"])}
+        next_action = "verify run" if "verify" in modes else "deploy" if "deploy" in modes else (
+            "project bind" if suites else "project init")
+        return {"suites": suites, "next": next_action}
 
     async def _prepare(self, project, suite, target, definition, settings):
         mode = "verify" if any(step["kind"] == "test" for step in definition["steps"]) else "deploy"

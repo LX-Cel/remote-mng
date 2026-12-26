@@ -292,8 +292,17 @@ class Manager:
             raise RemoteError("unknown_method", f"Unknown method: {method}")
         return await call_handler(method, methods[method], params or {})
 
-    def target_list(self):
-        return [{"name": name, "config": config} for name, config in self.config.read().get("targets", {}).items()]
+    def target_list(self, with_identity=False):
+        if type(with_identity) is not bool:
+            raise RemoteError("invalid_params", "with_identity must be a boolean")
+        with self.config.lock:
+            targets = self.config.read().get("targets", {})
+            if not with_identity:
+                return [{"name": name, "config": config} for name, config in targets.items()]
+            generations = self.lifecycle.generations_for(targets, reconcile=False)
+            return [{"name": name, "config": config,
+                     **(checked_binding(config, generations[name]) if name in generations else
+                        {"binding_state": "unavailable"})} for name, config in targets.items()]
 
     def target_environment(self, target):
         from .target_environment import get_environment

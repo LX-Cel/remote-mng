@@ -49,7 +49,11 @@ def commands(parent, sub):
     start.add_argument("--request-id", required=True, help="Private request ID from preview, or - to read JSON with request_id from stdin")
     start.add_argument("--confirm", required=True, action="store_true", help="Confirm this specific invocation")
     add(runs, "list", "List recent local invocation statuses without prompts or output")
-    add(runs, "lookup", "Recover by the original private request ID").add_argument("request_id", help="Original private ID, or - for a JSON request_id from stdin")
+    lookup = add(runs, "lookup", "Recover by the original private request ID")
+    source = lookup.add_mutually_exclusive_group(required=True)
+    source.add_argument("request_id", nargs="?", help="Original private ID, or - for a JSON request_id from stdin")
+    source.add_argument("--request-id-stdin", action="store_true",
+                        help="Read a JSON request_id when the launcher cannot pass a bare hyphen")
     get = add(runs, "get", "Read status or use --owner for output, diagnosis and validated result")
     get.add_argument("id")
     get.add_argument("--owner", help="Private request ID, or - for a JSON owner from stdin")
@@ -92,7 +96,7 @@ async def dispatch(client, args, read_text, read_json):
         params.update(context)
     if args.action == "run":
         private = "request_id" if args.verb in {"start", "lookup"} else "owner"
-        if params.get(private) == "-":
+        if params.get(private) == "-" or getattr(args, "request_id_stdin", False):
             fields = {private}
             if getattr(args, "file", None) == "-":
                 fields.add("data" if args.verb == "input" else "text")

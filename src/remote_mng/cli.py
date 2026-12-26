@@ -480,7 +480,9 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     targets = target.add_subparsers(dest="action", required=True)
     ssh_preview = _sub(targets, "ssh-preview", "Preview an SSH alias or connection command locally without connecting")
     ssh_preview.add_argument("connection", nargs="?")
-    _sub(targets, "list", "List configured targets (credential values are not returned)")
+    listing = _sub(targets, "list", "List configured targets (credential values are not returned)")
+    listing.add_argument("--with-identity", action="store_true",
+                         help="Include device generations and configuration fingerprints for reviewed selections")
     export_devices = _sub(targets, "export", "Export selected targets into a portable device package")
     export_devices.add_argument("names", nargs="+", metavar="TARGET")
     export_devices.add_argument("--output", help="Write the JSON package to a new file")
@@ -1643,7 +1645,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return await client.call("target.patch", {"name": args.target, "patch": _read_json(args.file),
                 "expected_revision": args.revision, "dry_run": not args.apply})
         if args.action == "list":
-            return await client.call("target.list", {})
+            return await client.call("target.list", {"with_identity": True} if args.with_identity else {})
         if args.action == "add":
             config = _read_json(args.file) if args.file else {}
             for key in ("host", "protocol", "port", "username", "password_env", "known_hosts", "shell", "encoding"):

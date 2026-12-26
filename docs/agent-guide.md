@@ -25,6 +25,7 @@ rmg schema --json
 rmg doctor --json
 rmg server status --json
 rmg target list --json
+rmg target list --with-identity --json
 rmg monitor status lab --json
 rmg target check lab --json
 rmg target environment lab --json
@@ -32,6 +33,10 @@ rmg target inspect lab --directory /opt/test-app --json
 ```
 
 查询设备状态和调试占用时先读 `monitor status` 的 `summary`。成功连接过的设备由管理器持续监测，文件入口和终端入口分别记录。`last_confirmed_at` 是最近一次确认时间，`local_sessions` 和 `system_logins` 分别表示本工具终端数和系统登录记录数。[设备监测](device-monitoring.md)
+
+从设备列表选择并在稍后提交时，使用 `target list --with-identity` 或 MCP 的 `target_list(with_identity=true)`。保留同一快照中的设备代次和配置指纹。若返回 `binding_state=unavailable`，等待设备身份可核对后重新选择。原命令不加参数时保留现有输出。
+
+项目的 `project context` 与 MCP `project_context` 返回方案 `mode`。使用 `verify` 做上板验证，使用 `deploy` 只部署并回读版本。仅有一个可替换工程输入包时，就绪板卡的 `artifact.name` 和 `artifact.workspace` 会注明包名与绑定目录。仍需对具体文件重新预检并按原确认标识提交。
 
 只核对登录时用 `target check`。完整诊断可同步获取最终报告，也可执行 `rmg --json target inspect-start lab --request-id diag-1`，保留返回的 `id`，用 `rmg --json target inspect-get ID` 读取各阶段状态和 `elapsed_ms`。首次响应丢失时，保持原目标、目录和请求 ID 重取；管理器中断后先查原记录。诊断完成后依据 `result.checks` 判断任务需要的能力。
 

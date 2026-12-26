@@ -26,6 +26,21 @@ async def manager(tmp_path):
     await instance.close()
 
 
+async def test_reviewed_selection_is_one_read_only_snapshot(manager):
+    flat = manager.target_list()
+    bound = await manager.dispatch("target.list", {"with_identity": True})
+    assert bound == [{**row, **manager.target_check_binding(row["name"])} for row in flat]
+    manager.lifecycle.deleting.add("lab")
+    try:
+        row = next(r for r in manager.target_list(with_identity=True) if r["name"] == "lab")
+        assert row["binding_state"] == "unavailable" and "target_generation" not in row
+        assert manager.target_list() == flat
+    finally:
+        manager.lifecycle.deleting.remove("lab")
+    with pytest.raises(RemoteError, match="boolean"):
+        manager.target_list(with_identity=1)
+
+
 async def test_create_rename_move_and_dissolve_share_one_snapshot(manager):
     assert await group(manager, "list") == {"revision": 0, "groups": [], "members": {}}
     flat = manager.target_list()

@@ -7,7 +7,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from .board_project import BoardProjects, digest, reject, script_hashes, validate_chain
+from .board_project import (BoardProjects, digest, input_workspace, package_inputs, reject,
+                            script_hashes, validate_chain)
 from .errors import RemoteError
 from .rpc_dispatch import call_handler
 from .workflow_files import local_environment_path
@@ -171,20 +172,14 @@ class BoardVerification:
         mode = options.get("mode", "verify")
         validate_chain(record["definition"], mode)
         meta["mode"] = mode
-        local = {r["key"] for r in record["definition"]["roles"] if r["kind"] == "workspace"}
-
-        def workspace(step):
-            return step.get("from_role") or step.get("workspace")
-
-        inputs = [s for s in record["definition"]["steps"] if s["kind"] == "transfer"
-                  and workspace(s) in local and "{{" not in s["source"] and s["source"] not in attachments]
+        inputs = package_inputs(record["definition"], attachments)
         if "artifact" in options:
             if len(inputs) != 1:
                 reject("artifact_selection_required", "只有明确声明单一本地输入包的方案可以替换包。")
             step = inputs[0]
-            if workspace(step) not in record["bindings"]:
+            if input_workspace(step) not in record["bindings"]:
                 reject("workflow_binding_required", "请先核对输入包所在的项目目录。", next="project bind")
-            root = Path(record["bindings"][workspace(step)])
+            root = Path(record["bindings"][input_workspace(step)])
             source = local_environment_path(root, options["artifact"])
             if source.name != Path(step["source"]).name or not source.is_relative_to(root):
                 reject("artifact_mismatch", "包名必须匹配加载步骤，且文件须位于已绑定项目内。")
@@ -201,7 +196,7 @@ class BoardVerification:
         guard_handoff(self.manager, {"devices": record["binding_generations"], "bindings": record["bindings"]})
         meta["artifacts"] = {}
         for step in inputs:
-            root = Path(record["bindings"][workspace(step)])
+            root = Path(record["bindings"][input_workspace(step)])
             meta["artifacts"][step["id"]] = await asyncio.to_thread(_artifact, root, step["source"])
         meta["review_token"] = digest([meta, preview["review_token"]])
         return record, meta, preview, attachments
