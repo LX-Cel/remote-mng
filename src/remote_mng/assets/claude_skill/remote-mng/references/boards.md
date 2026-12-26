@@ -21,6 +21,6 @@
 
 ## 取证和恢复
 
-- `verify resume RUN_ID` 或 `verify resume --request-id RID` 只观察原任务。`--wait 0` 立即返回。等待超时不取消任务。保留 unknown，按原会话、操作、作业或 TI 编号追踪。人工接管期间不要切换到其他通道执行。
+- `verify resume RUN_ID` 或 `verify resume --request-id RID` 只观察原任务。`--wait 0` 立即返回。步骤有实际计时时，`evidence` 中提供 `started_at` 和 `finished_at`，缺失时不要推测耗时。等待超时不取消任务。保留 unknown，按原会话、操作、作业或 TI 编号追踪。人工接管期间不要切换到其他通道执行。
 - `verify diagnose RUN_ID` 定位异常及原日志，`verify report RUN_ID` 展示时间线与上次成功的差异，`verify compare RUN_ID --baseline OTHER_ID` 指定基准。`verify export RUN_ID --output report.json` 导出结构化证据，未含原始日志。
 - 人工确认、文件选择、覆盖冲突或迟到的测试结论按 [工作流恢复](workflows.md) 使用原运行 ID。只有得到明确人工核实，确认远端工作已结束后，才能 `verify release RUN_ID --confirmed-request-id RID` 解除待核实占用。此操作不会改变结论或解除 TI 自身的资源保护。

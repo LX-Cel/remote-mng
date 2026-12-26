@@ -113,7 +113,7 @@ def summarize(receipt, *, full=False):
     result = {k: receipt[k] for k in ("id", "request_id", "state", "workflow_id", "verification",
               "test_verdict", "tests_skipped", "baseline", "wait_timed_out") if k in receipt}
     result["verdict"] = verdict
-    fields = ("id", "kind", "role", "state", "exit_code", "operation_id", "upload_operation_id",
+    fields = ("id", "kind", "role", "state", "started_at", "finished_at", "exit_code", "operation_id", "upload_operation_id",
               "download_operation_id", "test_run_id", "job_id", "session_id", "sha256", "verification",
               "bytes", "version_id", "expected_version", "version_matched", "test", "verdict",
               "log_incomplete", "definition_version", "decision", "late_verdict", "retries")

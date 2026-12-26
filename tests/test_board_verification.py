@@ -205,6 +205,9 @@ async def test_busy_board_and_explicit_batch(lab):
     result = await board.batch(call, project, "regression", ["board-a", "board-b"], request_id="pair")
     assert result["state"] == "succeeded", result
     assert result["runs"][1]["baseline"] == result["runs"][0]["id"]
+    for child in result["runs"]:
+        assert all(row["started_at"] <= row["finished_at"] for row in child["evidence"]
+                   if row["state"] == "succeeded")
     assert (await board.batch(call, project, "regression", ["board-a", "board-b"], request_id="pair")) == result
     assert (await board.observe(call, request_id="pair")) == result
     with pytest.raises(RemoteError) as conflict:

@@ -194,6 +194,9 @@ class ConsoleFiles:
                 "id": conflict["id"], "destination_sha256": conflict["destination_sha256"],
                 "destination_path": self.clean_public(conflict["destination_path"], local_path),
             }
+            for field in ("source_sha256", "source_bytes", "destination_bytes", "copy_candidate"):
+                if field in conflict:
+                    result["conflict"][field] = self.clean_public(conflict[field], local_path)
         return result
 
     def history(self, limit=100, cursor=None, query="", state=None):

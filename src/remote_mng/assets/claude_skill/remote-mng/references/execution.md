@@ -69,7 +69,7 @@ rmg --json file status OPERATION_ID
 
 - 若用户已核对具体设备，或根据先前的目录结果决定传输，分别取两端原 `file list` 回执中的 `target_generation` 和 `target_config_fingerprint`。提交时同时追加 `--source-generation SG --source-fingerprint SF --target-generation TG --target-fingerprint TF`。MCP 对应 `expected_source_generation`、`expected_source_config_fingerprint`、`expected_target_generation`、`expected_target_config_fingerprint`。这四项一起提供，不能用刷新后的值替换之前确认的身份。
 - 两端 `config_revision` 一致时还可传 `--revision REV`。同名同配置重建设备可能保留相同配置摘要。遇到 `target_binding_changed` 或 `config_conflict` 请停止，重新核对两端，禁止自动改用新设备。
-- 同名同内容自动跳过。`waiting` 时核对目的路径和摘要，用 `file resolve OPERATION_ID keep --conflict-id ID --wait` 保留两份。只有用户明确同意替换该内容才用 `overwrite`，ID 取本次 `conflict.id`。冲突已变化则重新核对。
+- 同名同内容自动跳过。`waiting` 时核对 `conflict` 中的目的路径、两边摘要及已提供的字节数，`copy_candidate` 仅是首个候选路径，最终路径以回执为准，用 `file resolve OPERATION_ID keep --conflict-id ID --wait` 保留两份。只有用户明确同意替换该内容才用 `overwrite`，ID 取本次 `conflict.id`。冲突已变化则重新核对。
 - 仅当有 `retryable.attempt` 时用 `file retry OPERATION_ID --attempt N --wait` 续传。`file cancel OPERATION_ID --wait` 停止中转。取消、超时或 `unknown` 不能证明目标未写入，只查原记录。
 - `file cleanup --expired-only` 预览清理。省略该筛选会涉及所有非活动暂存，包括可另存的下载和可重试的中转。用户确认后才追加 `--apply --expected-plan PLAN_ID`，保留原筛选。
 
