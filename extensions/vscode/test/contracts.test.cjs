@@ -1,0 +1,527 @@
+"use strict";
+const assert = require("node:assert/strict");
+const {test} = require("node:test");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const {EventEmitter} = require("node:events");
+const {PassThrough} = require("node:stream");
+const {extension,fixture,vscode} = require("./host.cjs");
+const {wire,Failure,verdict,publicData,display,identifier} = require("../dist/model");
+const {hostKind,hash,discover,inside,Runtime} = require("../dist/runtime");
+const {Journal,lookup,outstanding} = require("../dist/journal");
+const {Scope} = require("../dist/scope");
+const {EditorPipe} = require("../dist/pipe");
+const {resultPage} = require("../dist/reports");
+const {testOutcome,parameterFields,parameterValues} = require("../dist/testing");
+const {escape} = require("../dist/ui");
+
+async function directory(t) {
+  const parent = path.resolve(__dirname,"../../../.test-state/vscode/tests");
+  await fs.mkdir(parent,{recursive:true});
+  const root = await fs.mkdtemp(path.join(parent,"case-"));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  return root;
+}
+const fails = code=>e=>e instanceof Failure && e.code===code;
+const host = {kind:"ssh",title:"测试开发机",account:"user",authority:"ssh-remote+lab"};
+const install = {host,home:"A",root:"tool",version:"0.0.1"};
+const pending = e=>!e.state;
+const rootUri = file=>new vscode.Uri(file,"vscode-remote",host.authority);
+
+test("Windows, WSL and Remote SSH use the workspace process and reject unresolved combinations",()=>{
+  assert.equal(hostKind(undefined,"win32",false),"windows");
+  assert.equal(hostKind("wsl","linux",true),"wsl");
+  assert.equal(hostKind("ssh-remote","linux",false),"ssh");
+  assert.equal(hostKind("ssh-remote","linux",true),"ssh");
+  for (const args of [["wsl","win32",false],["wsl","linux",false],["ssh-remote","win32",true],
+    ["dev-container","linux",false],[undefined,"darwin",false]]) {
+    assert.throws(()=>hostKind(...args),fails("unsupported_host"));
+  }
+});
+test("only the registered machine-side launcher can reach the process boundary",async t=>{
+  const root = path.join(await directory(t),"安装 A ' 1");
+  const dir = path.join(root,"versions","1.2.3");
+  const home = path.join(root,"state");
+  await fs.mkdir(dir,{recursive:true});
+  await fs.mkdir(path.join(root,"bin"));
+  await fs.mkdir(home);
+  const write = (p,v)=>fs.writeFile(path.join(root,p),v);
+  const win = process.platform==="win32";
+  const name = win?"rmg.ps1":"rmg";
+  const binary = path.join(dir,win?"rmg.exe":"rmg");
+  await write(".remote-mng-install.json",JSON.stringify({managed_by:"remote-mng.distribution",format:1,home}));
+  await write("current-version","1.2.3\r\n");
+  await write(".remote-mng-launchers.json",JSON.stringify({[name]:hash("fixture")}));
+  await write("bin/"+name,"fixture");
+  await fs.writeFile(binary,"fixture");
+  const resolved = await discover(host,root,"");
+  assert.equal(resolved.home,home);
+  assert.equal(resolved.prefix.at(-1),path.join(root,"bin",name));
+  assert.equal(resolved.prefix.includes("-ExecutionPolicy"),false);
+  const runtime = new Runtime(resolved);
+  await assert.rejects(runtime.submit(["verify","run"]),fails("incompatible"));
+  await assert.rejects(runtime.read(["target","list"]),fails("incompatible"));
+  await write("bin/"+name,"changed");
+  await assert.rejects(runtime.inspect(),fails("unsafe_install"));
+  await write("current-version","../../outside");
+  await assert.rejects(discover(host,root,""),fails("invalid_install"));
+  await assert.rejects(discover(host,"./relative",""),fails("invalid_path"));
+  runtime.dispose();
+  await assert.rejects(runtime.inspect(),fails("context_changed"));
+});
+
+test("workspace trust, remote authority and folder boundary precede file actions",async t=>{
+  const folder = await directory(t);
+  const s = new Scope(extension,{...fixture(),runtime:{install,assertLive(){}},root:{name:"A",uri:rootUri(folder)}},{});
+  assert.equal(s.file(rootUri(path.join(folder,"包 1")),true),path.join(folder,"包 1"));
+  assert.equal(inside(folder,folder+"-old"),false);
+  assert.throws(()=>s.file(rootUri(folder+"-old"),true),fails("wrong_file"));
+  assert.throws(()=>s.file(new vscode.Uri(folder,"vscode-remote","ssh-remote+wrong")),fails("wrong_file"));
+  assert.throws(()=>s.file(vscode.Uri.file(folder)),fails("wrong_file"));
+  vscode.workspace.isTrusted=false;
+  try { assert.throws(()=>s.file(rootUri(folder)),fails("untrusted")); }
+  finally { vscode.workspace.isTrusted=true; }
+});
+test("wire rejects incomplete or contradictory replies, preserving negative and timed-out results",()=>{
+  assert.deepEqual(wire('\ufeff{"state":"failed","verdict":"fail"}',1),{state:"failed",verdict:"fail"});
+  assert.equal(wire('{"wait_timed_out":true}',124).wait_timed_out,true);
+  assert.throws(()=>wire('{"error":{"code":"changed","message":"token=ABC"}}',2),e=>fails("changed")(e)&&!e.message.includes("ABC"));
+  for(const [out,code] of [["{}",2],["not JSON",0],['{"state":"succeeded"}',null],["[]",9],["true",0]]) {
+    assert.throws(()=>wire(out,code),fails("invalid_response"));
+  }
+  for(const bad of ["../1","--flag","a b","\n","x".repeat(129)]) assert.throws(()=>identifier(bad),Failure);
+});
+test("receipts and command previews escape markup, secrets, console links and codicons",()=>{
+  const data = publicData({review_token:"omit",password:"omit",private_key:"omit",env:{secret:"omit"},
+    section:[{client_keys:["omit"],access_url:"omit",message:"authorization: Bearer omit",link:"http://localhost:9999/#omit"}]});
+  assert.doesNotMatch(JSON.stringify(data),/omit|localhost/);
+  assert.equal(escape('$(date) && <b>"hi"</b>'),'$(date) &amp;&amp; &lt;b&gt;&quot;hi&quot;&lt;/b&gt;');
+  assert.ok(!display("$(check) passed").includes("$("));
+  assert.ok(!display("right\u202eleft").includes("\u202e"));
+});
+test("a version mismatch, a missing TI record or a deployment can never be mistaken for a verified pass",()=>{
+  const base = {state:"succeeded",verdict:"pass"};
+  assert.equal(verdict(base),"验证通过");
+  assert.equal(verdict({...base,timeline:[{version_matched:false}]}),"版本不一致");
+  assert.equal(verdict({...base,verification:{mode:"deploy"}}),"部署完成 · 未运行 TI");
+  assert.equal(verdict({...base,test_verdict:"inconclusive"}),"证据不足");
+  assert.equal(verdict({...base,state:"unknown"}),"结果未知");
+  assert.equal(testOutcome({state:"completed",verdict:"pass"}),"证据不足");
+  assert.equal(testOutcome({state:"completed",verdict:"pass",written:true,log_incomplete:true}),"证据不足");
+  assert.equal(testOutcome({state:"completed",verdict:"pass",written:true}),"本轮 TI 通过");
+  for (const [state,expected] of [["running","执行中"],["unknown","结果未知"],["pending","待执行"]]) {
+    const p = resultPage(fixture(),{id:"run1",state:"running",test_verdict:"unknown",timeline:[{kind:"test",state}]},true);
+    assert.equal(p.facts.find(([k])=>k==="本轮 TI")[1],expected);
+    assert.ok(p.autoRefresh);
+  }
+});
+test("TI parameter form keeps typed, false, zero and default values distinct",()=>{
+  const spec = {parameters:{fast:{type:"boolean",default:true},level:{type:"integer",minimum:0,maximum:9},
+    length:{type:"number"},name:{type:"string",default:"local"}}};
+  const fields = parameterFields(spec);
+  assert.equal(fields[1].min,0);
+  assert.equal(fields[2].decimal,true);
+  assert.deepEqual({...parameterValues(spec,{v0:"false",v1:"0",v2:"1.5"})},{fast:false,level:0,length:1.5});
+  for (const bad of ["","1.2","NaN","Infinity","9007199254740992"]) {
+    assert.throws(()=>parameterValues(spec,{v1:bad,v2:"1"}),fails("invalid_field"));
+  }
+});
+
+test("atomic intent locks across windows, private recovery state and 30 lost replies",async t=>{
+  const storage = await directory(t);
+  const first = new Journal(storage,install,"project A");
+  const second = new Journal(storage,install,"project A");
+  const intent = ["file","upload","private-path","never-persist-this"];
+  const attempts = await Promise.allSettled(Array.from({length:10},(_,i)=>
+    (i%2?first:second).begin("transfer","上传文件",intent,"dev")));
+  assert.equal(attempts.filter(a=>a.status==="fulfilled").length,1);
+  for (const a of attempts.filter(a=>a.status==="rejected")) assert.equal(a.reason.code,"unresolved");
+  const [entry] = await first.list();
+  const raw = await fs.readFile(path.join(first.directory,entry.key+".pending"),"utf8");
+  assert.doesNotMatch(raw,/never-persist-this|private-path/);
+  await first.settle(entry,{state:"unknown"});
+  assert.equal((await second.list()).filter(pending).length,1);
+  await Promise.all([first,second].map(j=>j.settle(entry,{id:"op1",state:"succeeded"})));
+  assert.equal((await first.list()).filter(pending).length,0);
+  assert.equal((await second.list())[0].resource,"op1");
+  assert.notEqual(new Journal(storage,install,"project B").directory,first.directory);
+  assert.notEqual(new Journal(storage,{...install,home:"B"},"project A").directory,first.directory);
+  assert.notEqual(new Journal(storage,{...install,host:{...host,account:"other"}},"project A").directory,first.directory);
+  let writes=0, reads=0, opened=0;
+  const runs = new Map();
+  const runtime = {
+    install,assertLive(){},
+    async submit(args) {
+      const id = args.at(-1);
+      assert.equal(args.at(-2),"--request-id");
+      runs.set(id,"run-"+(++writes));
+      throw new Failure("timeout","lost reply");
+    },
+    async get(args) {
+      assert.deepEqual(args.slice(0,3),["verify","resume","--request-id"]);
+      assert.deepEqual(args.slice(-2),["--wait","0"]);
+      const request_id = args[3];
+      reads++;
+      return {request_id,id:runs.get(request_id),state:"succeeded",verdict:"pass"};
+    }
+  };
+  const scope = ()=>new Scope(extension,{runtime,journal:new Journal(storage,install,"project A")},{
+    refresh(){},entry:async(e,r)=>{assert.equal(r.id,runs.get(e.id));opened++;}
+  });
+  for(let i=0;i<30;i++){
+    const submit = ()=>scope().write("board","验证 A",["verify","run","A"],"A");
+    await assert.rejects(submit(),fails("timeout"));
+    await assert.rejects(submit(),fails("unresolved"));
+    const outstanding = (await second.list()).filter(pending);
+    assert.equal(outstanding.length,1);
+    await scope().recover(outstanding[0]);
+  }
+  assert.deepEqual([writes,reads,opened],[30,30,30]);
+  assert.equal((await first.list()).filter(pending).length,0);
+});
+test("rejected writes and stale identity never trigger silent retries",async t=>{
+  const journal = new Journal(await directory(t),install,"A");
+  const runtime = {install,assertLive(){},get:async()=>({name:"board",target_generation:"2",target_config_fingerprint:"F"}),
+    submit:async()=>{throw new Failure("target_binding_changed","stale");}};
+  const scope = new Scope(extension,{runtime,journal},{refresh(){}});
+  await assert.rejects(scope.checked({name:"board",reviewed:{target_generation:"1"}}),fails("target_binding_changed"));
+  await assert.rejects(scope.checked({name:"board",target_config_fingerprint:"old"}),fails("target_binding_changed"));
+  await assert.rejects(scope.write("job","任务",["job","start"]),fails("target_binding_changed"));
+  assert.equal((await journal.list())[0].state,"rejected");
+  const e = await journal.begin("board","板 A",["verify","run"],"A");
+  runtime.get=async()=>({id:"r",state:"succeeded",request_id:"other"});
+  await assert.rejects(scope.recover(e),fails("wrong_receipt"));
+  assert.deepEqual((await journal.list()).filter(pending),[e]);
+  assert.equal(outstanding({state:"succeeded",wait_timed_out:true}),true);
+  assert.equal(outstanding({state:"running"}),true);
+  assert.equal(outstanding({state:"failed"}),false);
+  assert.deepEqual(lookup({kind:"relay",id:"vs-abc"}),["file","request-get","vs-abc"]);
+  assert.deepEqual(lookup({kind:"draft",id:"vs-abc",target:"A"}),["workflow","change-get","--request-id","vs-abc","--scope","A"]);
+});
+test("editor responses are correlated out of order, duplicate frames fail closed and nothing is replayed",async()=>{
+  const p = Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),exitCode:null,kill(){}});
+  const sent = [];
+  p.stdin.on("data",chunk=>sent.push(JSON.parse(chunk)));
+  let lost=0;
+  const pipe = new EditorPipe(p,()=>lost++);
+  const reply = data=>p.stdout.write(JSON.stringify(data)+"\n");
+  reply({ready:1,pairing:{state:"unpaired"}});
+  await pipe.ready;
+  const a = pipe.call("observe"), b = pipe.call("pair");
+  await new Promise(resolve=>setImmediate(resolve));
+  reply({seq:2,result:{state:"pending"},pairing:{state:"pending"}});
+  reply({seq:1,result:{id:"lab"},pairing:{state:"unpaired"}});
+  assert.equal((await a).id,"lab");
+  assert.equal((await b).state,"pending");
+  assert.equal(pipe.pairing.state,"pending");
+  const next = pipe.call("observe");
+  await new Promise(resolve=>setImmediate(resolve));
+  reply({seq:1,result:{id:"old"}});
+  await assert.rejects(next,fails("editor_unavailable"));
+  await assert.rejects(pipe.call("input"),fails("editor_unavailable"));
+  assert.equal(lost,1);
+  assert.deepEqual(sent.map(m=>m.action),["observe","pair","observe"]);
+  p.emit("close",0);
+});
+
+test("PowerShell startup never receives an ambiguous bare stdin flag",()=>{
+  const {launcherArgs}=require("../dist/runtime");
+  for(const name of ["--owner","--file","--script","--request-id","--params-file","--settings"]) {
+    assert.deepEqual(launcherArgs(["input",name,"-","--after","0"]),["input",name+"=-","--after","0"]);
+  }
+  assert.deepEqual(lookup({kind:"agent",id:"vs-a"}),["agent","run","lookup","--request-id-stdin"]);
+  assert.deepEqual(launcherArgs(["--owner","-","--file","-"]),["--owner=-","--file=-"]);
+});
+test("monitor separates connection times, failed probes, user sessions and unavailable metrics",()=>{
+  const {monitorSections}=require("../dist/devices");
+  const status = {snapshot:{observed_at:20,error:{message:"本次采集失败"}},
+    system_sample:{observed_at:10,metrics:{cpu_percent:0,memory_percent:10,root_free_bytes:2048,uptime_seconds:7200},
+      sessions:{rows:[{username:"root",source:"source",terminal:"pts/2",monitor_connection:true}]}},
+    summary:{channels:{terminal:{state:"online",last_confirmed_at:10},file:{error:{message:"目录不可用"}}}}};
+  const panes=monitorSections(status,{events:[{kind:"environment",title:"文件变化",observed_at:12}]});
+  assert.equal(panes[0].note,"本次采集失败");
+  assert.equal(panes[0].facts[1][1],"目录不可用");
+  assert.deepEqual(panes[1].facts.map(i=>i[1]),["0.0%","10.0%","2.0 KiB","2.0 小时"]);
+  assert.equal(panes[2].rows[0].status,"本次监测连接");
+  assert.equal(panes[2].rows[0].facts[0][1],"source");
+  assert.equal(panes[4].rows[0].title,"文件变化");
+  assert.equal(monitorSections({},{} )[1].facts.length,0);
+});
+
+async function waitFor(read) {
+  const end=Date.now()+3500;
+  for (;;) {
+    const value=read();
+    if(value)return value;
+    if(Date.now()>end)throw new Error("expected editor event did not arrive");
+    await new Promise(resolve=>setTimeout(resolve,5));
+  }
+}
+
+test("terminal requires the drawn cursor and active panel, keeps only a locator if a write loses its receipt",async t=>{
+  const {terminal}=require("../dist/terminal");
+  const {panels}=require("./host.cjs");
+  const calls=[];
+  const dir=await directory(t), files=path.join(dir,"input","lab");
+  const scope=fixture();
+  scope.journal.directory=dir;
+  scope.runtime.editor=true;
+  const pipes=[];
+  const inputRequests=[];
+  let cursor=0,lease=1,claimed=false,receipts=0;
+  scope.runtime.pipe=async()=>{
+    const p=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),exitCode:null,kill(){}});
+    pipes.push(p);
+    const send=m=>p.stdout.write(JSON.stringify(m)+"\n");
+    p.stdin.on("data",chunk=>{
+      const {action,seq,params}=JSON.parse(chunk);
+      calls.push(action);
+      if(action==="observe"&&params.wait===0) {
+        send({seq,result:{session:{id:"lab",state:"open",target:"模拟终端",cursor,control_changed_at:lease,
+          owned_by_requester:claimed,idle_claimable:!claimed,input_generation:0},output:{offset:0,next_offset:cursor,eof:true},next_event:1}});
+      }
+      if(action==="input"){
+        inputRequests.push(params.request_id);
+        if(!claimed) {
+          assert.equal(params.expected_cursor,cursor);
+          assert.equal(params.claim_if_idle,true);
+          claimed=true;
+          lease++;
+          send({seq,result:{outcome:"input_sent",claimed:true,control_changed_at:lease,request_id:params.request_id}});
+        } else {
+          cursor++;
+          p.exitCode=1; p.emit("close",1);
+        }
+      }
+      if(action==="input-get"){
+        assert.equal(params.request_id,inputRequests.at(-1));
+        receipts++;
+        send({seq,result:{request_id:params.request_id,outcome:"input_sent"}});
+      }
+    });
+    // Model the post-pairing state. No real daemon, user decision or console credentials.
+    send({ready:1,pairing:{state:"paired"}});
+    return p;
+  };
+  await terminal(scope,{id:"lab"});
+  const panel=panels.at(-1);
+  const emit=m=>panel.webview.receive(m);
+  const last=type=>panel.outbox.filter(e=>e.type===type).at(-1);
+  const enter=(token,data)=>emit({type:"input",inputToken:token,data});
+  t.after(()=>{panel.dispose();for(const p of pipes)p.emit("close",0);});
+  emit({type:"ready"});
+  const first=await waitFor(()=>last("output"));
+  enter("unknown","not drawn");
+  assert.equal(last("ack").ok,false);
+  emit({type:"drawn",frame:first.frame});
+  const idle=await waitFor(()=>last("state"));
+  panel.active=false;
+  enter(idle.inputToken,"background");
+  panel.active=true;
+  assert.equal(inputRequests.length,0);
+  enter(idle.inputToken,"ok");
+  await waitFor(()=>last("ack")?.ok);
+  const owned=last("state");
+  assert.notEqual(idle.inputToken,owned.inputToken);
+  assert.deepEqual(await fs.readdir(files),[]);
+  enter(idle.inputToken,"replayed");
+  assert.equal(last("ack").ok,false);
+  enter(owned.inputToken,"secret-test-only");
+  await waitFor(()=>last("lost"));
+  assert.equal(inputRequests.length,2);
+  const [pendingFile]=await fs.readdir(files);
+  const data=await fs.readFile(path.join(files,pendingFile),"utf8");
+  assert.deepEqual(JSON.parse(data),{id:inputRequests[1],session:"lab"});
+  emit({type:"action",action:"reconnect",frame:owned.frame});
+  const second=await waitFor(()=>last("output")?.frame!==first.frame&&last("output"));
+  emit({type:"drawn",frame:second.frame});
+  assert.equal(last("state").canInput,false);
+  assert.equal(last("state").action,"receipt");
+  emit({type:"action",action:"receipt",frame:second.frame});
+  await waitFor(()=>last("state").canInput);
+  assert.equal(receipts,1);
+  assert.equal(inputRequests.length,2);
+  panel.dispose();
+  assert.ok(!calls.includes("release"));
+  assert.deepEqual(await fs.readdir(files),[]);
+});
+
+test("open another from session history is pinned to the original device",async t=>{
+  const {terminal}=require("../dist/terminal");
+  const {panels}=require("./host.cjs");
+  const journal=new Journal(await directory(t),install,"A");
+  const calls=[];
+  const runtime={install,assertLive(){},editor:false,async get(args){
+    calls.push(args.join(" "));
+    if(args[0]==="target")return {name:"board",target_generation:"new",target_config_fingerprint:"F"};
+    if(args[1]==="get")return {id:"lab",state:"closed",target:"board",target_generation:"old",target_config_fingerprint:"F"};
+    if(args[0]==="session")return {session:{id:"lab",state:"closed",target:"board"},
+      output:{offset:0,next_offset:0,eof:true},next_event:1};
+    throw Error("unexpected call");
+  }};
+  const scope=new Scope(extension,{runtime,journal},{});
+  t.mock.method(vscode.window,"showQuickPick",async choices=>choices.find(c=>c.value==="new"));
+  await terminal(scope,{id:"lab"});
+  const panel=panels.at(-1);
+  t.after(()=>panel.dispose());
+  panel.webview.receive({type:"ready"});
+  const out=await waitFor(()=>panel.outbox.find(e=>e.type==="output"));
+  panel.webview.receive({type:"drawn",frame:out.frame});
+  panel.webview.receive({type:"action",action:"more",frame:out.frame});
+  const note=await waitFor(()=>panel.outbox.find(e=>e.type==="note"));
+  assert.match(note.message,/target_binding_changed/);
+  assert.equal(calls.at(-1),"target get board");
+  assert.equal((await journal.list()).length,0);
+});
+
+test("older CLI or manager cannot dispatch work, and a stopped manager is not started by a read",async()=>{
+  const calls=[];
+  let version="0.0.1",ready=false,enabled=true,advertise=true;
+  const rt=new Runtime(install);
+  rt.get=async args=>{
+    calls.push(args.join(" "));
+    if(args[0]==="schema")return {schema_version:1,tool_version:version,
+      cli:{arguments:advertise?[{name:"no_autostart"}]:[]}};
+    assert.deepEqual(args,["server","status"]);
+    return {home:"A",running:ready,protocol_version:2,version,
+      editor:{protocol:1,pairing:true,pinned_transfer:true,batch_preview:true,file_inspect:true,
+        pinned_jobs:true,workflow_changes:true,target_identity:enabled}};
+  };
+  await assert.rejects(rt.inspect(),fails("daemon_not_running"));
+  assert.deepEqual(calls,["schema","server status"]);
+  ready=true;
+  enabled=false;
+  await rt.inspect();
+  assert.equal(rt.editor,false);
+  await assert.rejects(rt.submit(["verify","run"]),fails("incompatible"));
+  enabled=true;
+  await rt.inspect();
+  assert.equal(rt.editor,true);
+  version="0.0.2";
+  await assert.rejects(rt.inspect(),fails("wrong_manager"));
+  assert.equal(rt.editor,false);
+  version="0.0.1";
+  advertise=false;
+  const old=new Runtime(install);
+  old.get=rt.get;
+  await old.inspect();
+  assert.equal(old.editor,false);
+  await assert.rejects(old.submit(["session","open"]),fails("incompatible"));
+});
+
+test("switching project while automatic tree refresh runs keeps the user's explicit root",async t=>{
+  const dir=await directory(t),changes=[];
+  const roots=["工程 A","工程 B"].map((name,index)=>({index,name,uri:rootUri(path.join(dir,name))}));
+  const subscriptions=[],saved=new Map();
+  const noop={dispose(){}};
+  const patch=(obj,props)=>{
+    for(const [name,value] of Object.entries(props)){
+      const old=Object.getOwnPropertyDescriptor(obj,name);
+      obj[name]=value;
+      t.after(()=>{if(old)Object.defineProperty(obj,name,old);else delete obj[name];});
+    }
+  };
+  patch(vscode,{
+    StatusBarAlignment:{Left:1},
+    EventEmitter:class {fire(){}dispose(){}},commands:{registerCommand(){return noop;}},
+  });
+  patch(vscode.workspace,{workspaceFolders:roots,onDidChangeWorkspaceFolders(){return noop;},
+    onDidChangeConfiguration(){return noop;}});
+  let choose;
+  patch(vscode.window,{createStatusBarItem:()=>({...noop,show(){}}),
+    createTreeView:()=>({...noop,visible:false,onDidChangeVisibility(){}}),
+    showWorkspaceFolderPick:()=>new Promise(resolve=>{choose=resolve;})});
+  const {activate}=require("../dist/extension");
+  activate({subscriptions,extensionUri:extension,extension:{packageJSON:require("../package.json")},
+    globalStorageUri:vscode.Uri.file(dir),workspaceState:{get:k=>saved.get(k),update:(k,v)=>saved.set(k,v)}});
+  const wb=subscriptions.at(-1);
+  t.after(()=>subscriptions.reverse().forEach(item=>item.dispose()));
+  t.mock.method(Runtime.prototype,"inspect",async function(){this.editor=true;return {};});
+  t.mock.method(Runtime.prototype,"read",async args=>args[0]==="target"&&args[1]==="list"?[]:{});
+  wb.resolve=async root=>{changes.push(root.name);return {...install,test:true};};
+  await wb.init(false);
+  assert.equal(wb.scope,undefined);
+  assert.equal(changes.length,0);
+  const first=wb.init(true);
+  choose(roots[0]);
+  await first;
+  const a=wb.scope;
+  assert.equal(a.root,roots[0]);
+  const switchRoot=wb.init(true);
+  await wb.load();
+  choose(roots[1]);
+  await switchRoot;
+  assert.equal(wb.scope.root,roots[1]);
+  assert.deepEqual(changes,["工程 A","工程 B"]);
+  assert.notEqual(wb.scope.journal.directory,a.journal.directory);
+  assert.throws(()=>a.active(),fails("context_changed"));
+  const cancel=wb.init(true);
+  choose(undefined);
+  await cancel;
+  assert.equal(wb.scope.root,roots[1]);
+  assert.equal(saved.get("remoteMng.root"),roots[1].uri.toString());
+});
+
+test("a closed batch tab settles from the original request and busy boards open the blocking run",async t=>{
+  const {build}=require("../dist/views");
+  const root={name:"工程 A",uri:rootUri(await directory(t))};
+  const journal=new Journal(await directory(t),install,"A");
+  const entry=await journal.begin("batch","两块板",["request"],"A");
+  const calls=[];
+  let response={request_id:entry.id,state:"running",runs:[{state:"succeeded"}]};
+  const runtime={install,assertLive(){},async get(args){
+    calls.push(args);
+    if(args[0]==="activity")return {items:[]};
+    if(args[0]==="project")return {suites:[{suite:"one",targets:[{target:"A",ready:false,
+      reason:"board_busy",run_id:"original"}]}]};
+    assert.deepEqual(args,["verify","resume","--request-id",entry.id,"--wait","0"]);
+    return response;
+  }};
+  const s=new Scope(extension,{runtime,journal,root},{});
+  const boards=await build("boards",s);
+  assert.equal(boards[0].action,"boardReport");
+  assert.equal(boards[0].data.id,"original");
+  assert.match(boards[0].description,/资源占用/);
+  const rows=()=>build("records",s);
+  const active=(await rows())[0];
+  assert.equal(active.data.tracking,true);
+  assert.equal(active.description,"执行中");
+  response={request_id:"not-this-one",state:"succeeded",runs:[]};
+  assert.equal((await rows())[0].description,"待核实");
+  response={request_id:entry.id,state:"unknown",runs:[]};
+  assert.equal((await rows())[0].description,"结果未知");
+  await assert.rejects(journal.begin("batch","两块板",["request"],"A"),fails("unresolved"));
+  response={request_id:entry.id,state:"succeeded",runs:[{target:"A"},{target:"B"}]};
+  assert.equal((await rows()).some(v=>v.action==="receipt"),false);
+  assert.equal((await journal.list(true)).length,0);
+  assert.equal((await journal.list())[0].state,"succeeded");
+  assert.equal(calls.filter(args=>args[0]==="verify").length,4);
+  const next=await journal.begin("batch","两块板",["request"],"A");
+  assert.notEqual(next.id,entry.id);
+});
+
+test("a repeated page action is refused while the refreshed receipt is still loading",async t=>{
+  const {Pages,act}=require("../dist/ui");
+  const {panels}=require("./host.cjs");
+  const pages=new Pages(extension);
+  t.after(()=>pages.dispose());
+  let builds=0,writes=0,resolve;
+  pages.show("demo","test",async()=>{
+    if(++builds===2)await new Promise(release=>{resolve=release;});
+    return {title:"test",kicker:"test",sections:[],actions:[act("提交",()=>{writes++;})]};
+  });
+  const {webview,outbox}=panels.at(-1);
+  await webview.receive({type:"ready"});
+  const command={type:"action",frame:outbox.at(-1).frame,index:0};
+  const first=webview.receive(command);
+  await waitFor(()=>resolve);
+  await webview.receive(command);
+  assert.equal(writes,1);
+  assert.equal(outbox.length,1);
+  resolve();
+  await first;
+  assert.notEqual(outbox.at(-1).frame,command.frame);
+  assert.equal(outbox.at(-1).complete,true);
+  await webview.receive(command);
+  assert.equal(writes,1);
+});

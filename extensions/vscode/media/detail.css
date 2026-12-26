@@ -1,0 +1,82 @@
+:root {
+  color-scheme: light dark;
+  --line: var(--vscode-panel-border,var(--vscode-widget-border));
+  --muted: var(--vscode-descriptionForeground);
+  --accent: var(--vscode-textLink-foreground);
+  --good: var(--vscode-testing-iconPassed,var(--vscode-charts-green));
+  --bad: var(--vscode-errorForeground);
+  --warn: var(--vscode-editorWarning-foreground);
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); font: var(--vscode-font-size)/1.55 var(--vscode-font-family); }
+main { margin: 0 auto; max-width: 970px; padding: clamp(15px,3vw,32px) clamp(15px,3vw,36px) 56px; overflow-wrap: anywhere; }
+header { padding: 0 0 23px; }
+.eyebrow, dt, small { color: var(--muted); font-size: .92em; font-weight: 400; }
+.eyebrow { margin-bottom: 8px; }
+.line,.actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 12px; }
+.line small { margin-left: auto; font-variant-numeric: tabular-nums; }
+h1,h2,h3,p { margin: 0; }
+h1,h2,h3,summary { font-weight: 600; line-height: 1.4; }
+h1 { font-size: 1.85em; }
+h2 { font-size: 1.12em; margin-bottom: 9px; }
+h3 { font-size: 1em; }
+p { margin-top: 6px; color: var(--muted); white-space: pre-line; }
+header p { max-width: 70em; color: var(--vscode-foreground); }
+dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,268px),1fr)); margin: 12px 0 0; gap: 10px 22px; }
+dl div { min-width:0; }
+dl .wide-value { grid-column: 1/-1; }
+dl .wide-value dd { font-family:var(--vscode-editor-font-family); font-size:.96em; word-break:break-word; }
+details[open] summary { margin-bottom:8px; }
+section:has(>article .step) article { position:relative; }
+section article:not(:last-child) > .step::after {
+  content:""; display:block; position:absolute; width:1px; top:42px; bottom:5px;
+  background:var(--line); margin-left:10px; pointer-events:none;
+}
+@media(max-width:450px) { section article:not(:last-child) > .step::after { top:37px; margin-left:8px; } }
+dd { margin: 2px 0 0; white-space: pre-wrap; font-variant-numeric: tabular-nums; user-select:text; }
+.actions { margin-top: 12px; gap: 7px; }
+header .actions { margin-top:18px; }
+button { cursor:pointer; font: inherit; font-size:.97em; padding: 4px 12px; color:var(--vscode-button-secondaryForeground); background:var(--vscode-button-secondaryBackground); border-radius:3px; border:1px solid var(--vscode-button-border,transparent); min-height:28px; }
+button:hover { background:var(--vscode-button-secondaryHoverBackground); }
+button.primary { color:var(--vscode-button-foreground); background:var(--vscode-button-background); }
+button.primary:hover { background:var(--vscode-button-hoverBackground); }
+button.danger,button.quiet { color:var(--bad); border-color:currentColor; background:transparent; }
+button.quiet { color:var(--accent); border-color:transparent; }
+button.danger:hover,button.quiet:hover { background:var(--vscode-toolbar-hoverBackground); }
+button[aria-disabled="true"] { opacity:.6; cursor:progress; }
+:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 3px; }
+section,details { border-top: 1px solid var(--line); padding: 16px 0; }
+section + section { margin-top:4px; }
+summary { padding:3px; cursor:pointer; }
+article { padding: 13px 0; display:flex; gap:12px; }
+article + article { border-top: 1px solid color-mix(in srgb,var(--line) 62%,transparent); }
+article:last-child { padding-bottom: 2px; }
+article .body { min-width:0; flex:1; }
+article dl { margin-top:7px; }
+article .actions { margin-top:8px; }
+.step { border:1px solid var(--line); border-radius: 50%; font-variant-numeric:tabular-nums; line-height: 22px; height:24px; width:24px; text-align:center; color:var(--muted); }
+.badge { display:inline-flex; align-items:center; gap:6px; font-weight:500; color:var(--vscode-foreground); }
+.badge::before { content:""; flex:none; width:7px; height:7px; border-radius:100%; background:var(--accent); }
+.badge.good::before { background:var(--good); }
+.badge.warn::before { background:var(--warn); border-radius:1px; transform:rotate(45deg); }
+.badge.bad { color:var(--bad); }
+.badge.bad::before { background:currentColor; border-radius:0; }
+pre { margin:9px 0 0; padding:10px 13px; border-left:2px solid var(--line); background: var(--vscode-textCodeBlock-background); white-space: pre-wrap; overflow:auto; max-height: 42vh; font:var(--vscode-editor-font-size)/1.5 var(--vscode-editor-font-family); }
+#status:not(:empty) { position:fixed; bottom:10px; right:12px; padding:4px 12px; color:var(--vscode-notifications-foreground); background:var(--vscode-notifications-background); border:1px solid var(--line); }
+@media(max-width:450px) { .actions { gap:5px; } button { padding:5px 9px; } h1 { font-size:1.45em; } .step { height:19px; width:19px; line-height:17px; } article { gap:8px; } }
+@media(forced-colors:active) { button,.badge,pre { border:1px solid; } }
+
+main.form { max-width:800px; padding-bottom:0; }
+.fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:22px; row-gap:16px; margin-top:14px; }
+.full { grid-column:1/-1; }
+.field label { display:block; font-weight:500; margin-bottom:5px; }
+.field small { display:block; margin-top:5px; }
+.field input,.field select,.field textarea { width:100%; background:var(--vscode-input-background); color:var(--vscode-input-foreground); border:1px solid var(--vscode-input-border,transparent); border-radius:3px; padding:6px 8px; font:inherit; }
+.field select { background:var(--vscode-dropdown-background); color:var(--vscode-dropdown-foreground); }
+.field textarea { font-family:var(--vscode-editor-font-family); resize:vertical; }
+.field input:read-only { color:var(--muted); }
+.field [required]+span { color:var(--bad); }
+.form footer { position:sticky; bottom:0; background:var(--vscode-editor-background); border-top:1px solid var(--line); padding:12px 0 20px; }
+.form footer .actions { margin-top:0; }
+.form [role="alert"]:not(:empty) { margin-bottom:10px; color:var(--bad); }
+@media(max-width:540px) { .fields { grid-template-columns:1fr; } }

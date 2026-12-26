@@ -1,0 +1,406 @@
+{
+  "name": "remote-mng",
+  "displayName": "remote-mng · 上板与共享终端",
+  "description": "从工作区侧连接设备，观察或接管 Agent 终端，传包并核对版本与本轮测试证据。",
+  "publisher": "remote-mng",
+  "version": "0.1.0-dev.1",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LX-Cel/remote-mng.git",
+    "directory": "extensions/vscode"
+  },
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "Other",
+    "Testing"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "设备操作需要受信任的工作区。"
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "需要在工程所在的机器上读写文件和启动受管程序。"
+    }
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "remote-mng",
+          "title": "remote-mng",
+          "icon": "media/device.svg"
+        }
+      ]
+    },
+    "views": {
+      "remote-mng": [
+        {
+          "id": "remoteMng.devices",
+          "name": "设备与终端",
+          "contextualTitle": "remote-mng"
+        },
+        {
+          "id": "remoteMng.tasks",
+          "name": "常用任务",
+          "contextualTitle": "remote-mng"
+        },
+        {
+          "id": "remoteMng.boards",
+          "name": "上板验证",
+          "contextualTitle": "remote-mng"
+        },
+        {
+          "id": "remoteMng.records",
+          "name": "执行记录",
+          "contextualTitle": "remote-mng"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "remoteMng.environment",
+        "title": "选择工程与运行环境…",
+        "category": "remote-mng",
+        "icon": "$(server-environment)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.refresh",
+        "title": "刷新设备与任务",
+        "category": "remote-mng",
+        "icon": "$(refresh)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.start",
+        "title": "启动此环境的管理器",
+        "category": "remote-mng",
+        "icon": "$(play)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.manage",
+        "title": "管理安装与设置…",
+        "category": "remote-mng",
+        "icon": "$(gear)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.addTarget",
+        "title": "添加设备…",
+        "category": "remote-mng",
+        "icon": "$(add)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.device",
+        "title": "查看设备…",
+        "category": "remote-mng",
+        "icon": "$(device-desktop)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.terminal",
+        "title": "观察已有终端…",
+        "category": "remote-mng",
+        "icon": "$(terminal)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.connect",
+        "title": "新建独立终端…",
+        "category": "remote-mng",
+        "icon": "$(add)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.files",
+        "title": "浏览设备文件…",
+        "category": "remote-mng",
+        "icon": "$(folder-opened)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.upload",
+        "title": "上传到设备…",
+        "category": "remote-mng",
+        "icon": "$(cloud-upload)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.download",
+        "title": "从设备下载…",
+        "category": "remote-mng",
+        "icon": "$(cloud-download)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.transfer",
+        "title": "设备间传文件…",
+        "category": "remote-mng",
+        "icon": "$(arrow-swap)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.monitor",
+        "title": "查看设备监测…",
+        "category": "remote-mng",
+        "icon": "$(pulse)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.helper",
+        "title": "管理设备 Helper…",
+        "category": "remote-mng",
+        "icon": "$(tools)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.task",
+        "title": "选择常用任务…",
+        "category": "remote-mng",
+        "icon": "$(list-tree)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.createTask",
+        "title": "新建常用任务…",
+        "category": "remote-mng",
+        "icon": "$(add)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.verify",
+        "title": "上板验证…",
+        "category": "remote-mng",
+        "icon": "$(beaker)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.verifyPackage",
+        "title": "用此包验证…",
+        "category": "remote-mng",
+        "icon": "$(package)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.deployPackage",
+        "title": "只部署此包并回读版本…",
+        "category": "remote-mng",
+        "icon": "$(package)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.batch",
+        "title": "多板验证…",
+        "category": "remote-mng",
+        "icon": "$(layers)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.deploy",
+        "title": "只部署并回读版本…",
+        "category": "remote-mng",
+        "icon": "$(package)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.test",
+        "title": "独立运行交互测试…",
+        "category": "remote-mng",
+        "icon": "$(run-all)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.bindings",
+        "title": "绑定项目与设备…",
+        "category": "remote-mng",
+        "icon": "$(link)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.history",
+        "title": "查找执行记录…",
+        "category": "remote-mng",
+        "icon": "$(history)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.recover",
+        "title": "按原编号找回…",
+        "category": "remote-mng",
+        "icon": "$(search)",
+        "enablement": "isWorkspaceTrusted"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "remoteMng.environment",
+          "when": "view == remoteMng.devices",
+          "group": "navigation@1"
+        },
+        {
+          "command": "remoteMng.addTarget",
+          "when": "view == remoteMng.devices",
+          "group": "navigation@2"
+        },
+        {
+          "command": "remoteMng.refresh",
+          "when": "view == remoteMng.devices",
+          "group": "navigation@3"
+        },
+        {
+          "command": "remoteMng.manage",
+          "when": "view == remoteMng.devices",
+          "group": "admin@4"
+        },
+        {
+          "command": "remoteMng.createTask",
+          "when": "view == remoteMng.tasks",
+          "group": "navigation@5"
+        },
+        {
+          "command": "remoteMng.refresh",
+          "when": "view == remoteMng.tasks",
+          "group": "navigation@6"
+        },
+        {
+          "command": "remoteMng.verify",
+          "when": "view == remoteMng.boards",
+          "group": "navigation@7"
+        },
+        {
+          "command": "remoteMng.batch",
+          "when": "view == remoteMng.boards",
+          "group": "boards@8"
+        },
+        {
+          "command": "remoteMng.bindings",
+          "when": "view == remoteMng.boards",
+          "group": "boards@9"
+        },
+        {
+          "command": "remoteMng.refresh",
+          "when": "view == remoteMng.boards",
+          "group": "navigation@10"
+        },
+        {
+          "command": "remoteMng.recover",
+          "when": "view == remoteMng.records",
+          "group": "navigation@11"
+        },
+        {
+          "command": "remoteMng.refresh",
+          "when": "view == remoteMng.records",
+          "group": "navigation@12"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "remoteMng.connect",
+          "when": "viewItem == remoteMng.device",
+          "group": "inline@0"
+        },
+        {
+          "command": "remoteMng.files",
+          "when": "viewItem == remoteMng.device",
+          "group": "inline@1"
+        },
+        {
+          "command": "remoteMng.upload",
+          "when": "viewItem == remoteMng.device",
+          "group": "files@2"
+        },
+        {
+          "command": "remoteMng.download",
+          "when": "viewItem == remoteMng.device",
+          "group": "files@3"
+        },
+        {
+          "command": "remoteMng.monitor",
+          "when": "viewItem == remoteMng.device",
+          "group": "device@4"
+        },
+        {
+          "command": "remoteMng.helper",
+          "when": "viewItem == remoteMng.device",
+          "group": "device@5"
+        },
+        {
+          "command": "remoteMng.verify",
+          "when": "viewItem == remoteMng.board",
+          "group": "inline@6"
+        },
+        {
+          "command": "remoteMng.deploy",
+          "when": "viewItem == remoteMng.deployment",
+          "group": "inline@7"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "remoteMng.upload",
+          "when": "!explorerResourceIsFolder && (resourceScheme == file || resourceScheme == vscode-remote) && isWorkspaceTrusted",
+          "group": "remoteMng@0"
+        },
+        {
+          "command": "remoteMng.verifyPackage",
+          "when": "!explorerResourceIsFolder && (resourceScheme == file || resourceScheme == vscode-remote) && isWorkspaceTrusted",
+          "group": "remoteMng@1"
+        },
+        {
+          "command": "remoteMng.deployPackage",
+          "when": "!explorerResourceIsFolder && (resourceScheme == file || resourceScheme == vscode-remote) && isWorkspaceTrusted",
+          "group": "remoteMng@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "remote-mng",
+      "properties": {
+        "remoteMng.installRoot": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "当前扩展宿主上的受管安装根目录。留空使用此账号的默认目录。更改后须重新核对。"
+        },
+        "remoteMng.stateHome": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "此宿主上的独立状态目录绝对路径。留空沿用安装标记。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p . && node scripts/assets.cjs",
+    "check": "tsc -p . --noEmit",
+    "test": "npm run build && node --test test/contracts.test.cjs",
+    "test:webview": "npm run build && node --test test/webview.cjs",
+    "vscode:prepublish": "npm run build",
+    "package": "node -e \"require('node:fs').mkdirSync('../../.test-state/vscode',{recursive:true})\" && vsce package --no-dependencies --allow-missing-repository --out ../../.test-state/vscode/remote-mng-dev.vsix"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "11.0.27"
+    }
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "@types/vscode": "1.100.0",
+    "@vscode/vsce": "4.1.1",
+    "typescript": "6.0.3"
+  }
+}

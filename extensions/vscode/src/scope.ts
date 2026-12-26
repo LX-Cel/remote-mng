@@ -1,0 +1,157 @@
+import * as vscode from "vscode";
+import {isAbsolute} from "node:path";
+import {Doc, doc, display, Failure, identifier, required, rows, str} from "./model";
+import {CallOptions, hash, inside, Runtime} from "./runtime";
+import {Entry, Journal, Kind, lookup} from "./journal";
+import {choice, confirm, Pages, pick} from "./ui";
+
+export interface Location { root?: vscode.WorkspaceFolder; runtime: Runtime; journal: Journal; secrets: vscode.SecretStorage; }
+export interface Navigation {
+    refresh(): void;
+    open(kind: string, data?: Doc, uri?: vscode.Uri): Promise<void>;
+    entry(entry: Entry, result: Doc): Promise<void>;
+}
+
+export function targetLabel(t: Doc): string {
+    const c = doc(t.config);
+    return [str(c.protocol,"ssh").toUpperCase(),str(c.username),str(c.host),str(c.port)].filter(Boolean).join(" · ");
+}
+
+export const binding = (t: Doc): string[] => ["--expected-generation",required(t.target_generation,"设备代次"),
+    "--expected-fingerprint",required(t.target_config_fingerprint,"设备配置指纹")];
+
+export class Scope {
+    readonly pages: Pages;
+    readonly runtime: Runtime;
+    readonly root?: vscode.WorkspaceFolder;
+    readonly journal: Journal;
+    readonly title: string;
+    readonly secrets: vscode.SecretStorage;
+    readonly disposables: vscode.Disposable[] = [];
+    constructor(readonly extension: vscode.Uri, value: Location, readonly nav: Navigation) {
+        this.runtime = value.runtime;
+        this.secrets = value.secrets;
+        this.root = value.root;
+        this.journal = value.journal;
+        this.title = this.runtime.install.host.title + "  /  " + (this.root?.name ?? "独立设备管理");
+        this.pages = new Pages(extension);
+    }
+    dispose(): void {
+        this.pages.dispose();
+        for (const d of this.disposables.splice(0)) d.dispose();
+        this.runtime.dispose();
+    }
+    active(): void {
+        if (!vscode.workspace.isTrusted) throw new Failure("untrusted","请先核对工作区信任状态。");
+        this.runtime.assertLive();
+    }
+    project(): string {
+        if (!this.root) throw new Failure("no_project","请先通过环境选择器指定一个工作区工程。");
+        return this.root.uri.fsPath;
+    }
+    file(uri: vscode.Uri, project = false): string {
+        this.active();
+        if (!(uri instanceof vscode.Uri) || !["file","vscode-remote"].includes(uri.scheme) ||
+            (this.root && (uri.scheme !== this.root.uri.scheme || uri.authority !== this.root.uri.authority)) ||
+            !isAbsolute(uri.fsPath) || (project && !inside(this.project(),uri.fsPath))) {
+            throw new Failure("wrong_file","请选择当前工作区宿主上的文件，或切换到它所属的工程。");
+        }
+        return uri.fsPath;
+    }
+    async chooseFile(title: string, supplied?: vscode.Uri, project = false): Promise<string | undefined> {
+        const uri = supplied ?? (await vscode.window.showOpenDialog({title,canSelectMany:false,canSelectFiles:true,
+            canSelectFolders:false,defaultUri:this.root?.uri}))?.[0];
+        if (uri) return this.file(uri, project);
+        return undefined;
+    }
+
+    async targets(): Promise<Doc[]> {
+        this.active();
+        const list = await this.runtime.read(["target","list","--with-identity"]);
+        if (!Array.isArray(list)) throw new Failure("incompatible","无法读取设备清单。");
+        return rows(list).map(t => ({...t,binding_state:t.target_generation && t.target_config_fingerprint ? "available" : "unavailable"}));
+    }
+    async target(name?: unknown, title = "选择设备"): Promise<Doc | undefined> {
+        const available = str(name) ? [] : (await this.targets()).filter(t => t.binding_state === "available");
+        const selected = str(name) || await pick(title,available.map(t =>
+            choice(str(t.name),str(t.name),targetLabel(t))));
+        if (!selected) return;
+        this.active();
+        const t = await this.runtime.get(["target","get",selected]);
+        if (t.name !== selected) throw new Failure("wrong_target","设备名称与所选对象不符，请刷新。");
+        const listed = available.find(v => v.name === selected);
+        if (listed && (t.target_generation !== listed.target_generation ||
+            t.target_config_fingerprint !== listed.target_config_fingerprint))
+            throw new Failure("target_binding_changed","选择期间设备发生了变化。");
+        return t;
+    }
+    async checked(data: Doc, title = "选择设备"): Promise<Doc | undefined> {
+        const t = await this.target(data.name,title);
+        if (!t) return;
+        const previous = doc(data.reviewed);
+        const incompatible = (v: Doc) => ["target_generation","target_config_fingerprint"].some(key =>
+            !!v[key] && t[key] !== v[key]);
+        if (previous.binding_state === "unavailable" || data.binding_state === "unavailable" ||
+            incompatible(previous) || incompatible(data) ||
+            data.config && targetLabel(t) !== targetLabel(data)) {
+            throw new Failure("target_binding_changed","连接设置或设备已更换。请刷新设备并重新核对身份。");
+        }
+        return t;
+    }
+    ownerKey(id: string): string {
+        return "agent.owner.v1." + hash(this.journal.directory + "/" + identifier(id));
+    }
+    async recover(e: Entry): Promise<void> {
+        this.active();
+        const auth = e.kind === "agent" ? await this.secrets.get(this.ownerKey(e.id)) : undefined;
+        if (e.kind === "agent" && !auth) throw new Failure("owner_missing","本窗口没有原调用的授权，请只查看状态。");
+        const result = await this.runtime.get(lookup(e),auth ? {input:JSON.stringify({request_id:auth})} : {});
+        if (str(result.request_id) && result.request_id !== e.id) {
+            throw new Failure("wrong_receipt","返回的请求号不匹配，已停止。");
+        }
+        if (auth) await this.secrets.store(this.ownerKey("map-" + identifier(result.id)),e.id);
+        await this.journal.settle(e,result);
+        await this.nav.entry(e,result);
+        this.nav.refresh();
+    }
+    async write(kind: Kind, label: string, args: string[], target?: string, opts: CallOptions = {}): Promise<Doc> {
+        this.active();
+        const e = await this.journal.begin(kind,label,[...args,opts.input ?? ""],target);
+        try {
+            this.active();
+            const result = await this.runtime.submit([...args,"--request-id",e.id],opts);
+            if (str(result.request_id) && result.request_id !== e.id) {
+                throw new Failure("wrong_receipt","返回的请求号与本次提交不同。");
+            }
+            await this.journal.settle(e,result);
+            return {...result, request_id:e.id};
+        } catch (error) {
+            const failure = error instanceof Failure ? error : new Failure("unknown","请按原请求号查询。");
+            if (failure.details.business_input === "not_sent" || failure.details.open_outcome === "not_started" ||
+                ["workflow_review_changed","target_binding_changed","workflow_conflict","config_conflict",
+                    "invalid_arguments","invalid_params","incompatible","test_interface_required","workflow_name_conflict",
+                    "invalid_workflow","workflow_in_use","workflow_environment_stale","workflow_group_conflict",
+                    "workflow_digest_mismatch","test_not_allowed","invalid_test_parameters"].includes(failure.code)) {
+                await this.journal.settle(e,{state:"rejected"});
+            }
+            throw new Failure(failure.code, failure.message + "  请求号 " + e.id, {...failure.details,request_id:e.id});
+        } finally { this.nav.refresh(); }
+    }
+
+    async console(destination: {target: string} | {session: string}): Promise<void> {
+        this.active();
+        const bySession = "session" in destination;
+        const name = bySession ? identifier(destination.session) : required(destination.target,"设备");
+        if (this.runtime.install.host.kind === "ssh") {
+            await vscode.window.showInformationMessage("请在开发机的私人终端运行 rmg ui 并按项目指南建立私有端口转发。" +
+                " 核对此环境和" + (bySession ? "终端 " : "设备 ") + display(name) + "。请勿分享访问链接。",{modal:true});
+            return;
+        }
+        if (!await confirm("在此环境打开控制台？",this.title + "\n" + (bySession ? "终端 " : "设备 ") + name +
+            "\n仅在你的私人浏览器中打开。", "打开控制台")) return;
+        const result = await this.runtime.get(["ui",bySession ? "--session" : "--device",name]);
+        if (result.browser_opened !== true || (bySession ? result.session_id !== name : result.target !== name && result.device !== name)) {
+            throw new Failure("browser_unavailable","请在当前宿主的私人终端通过 rmg ui 打开控制台。");
+        }
+    }
+}

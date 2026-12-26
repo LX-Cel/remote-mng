@@ -1,0 +1,13 @@
+**/*
+!package.json
+!README.md
+!LICENSE
+!media/**
+!dist/**
+!**/*.js
+!**/*.css
+node_modules/**
+src/**
+test/**
+scripts/**
+**/*.map

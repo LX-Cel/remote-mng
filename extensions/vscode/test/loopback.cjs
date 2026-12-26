@@ -1,0 +1,228 @@
+"use strict";
+// Only called by lab.py in a newly-created private, loopback-only lab.
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const fs = require("node:fs/promises");
+const {randomBytes} = require("node:crypto");
+const {setTimeout:delay} = require("node:timers/promises");
+const {extension,panels,vscode} = require("./host.cjs");
+const {Runtime,identify,discover,inside,hash} = require("../dist/runtime");
+const {Journal} = require("../dist/journal");
+const {Scope} = require("../dist/scope");
+const {EditorPipe} = require("../dist/pipe");
+const {sendFile,relay} = require("../dist/files");
+const {verify} = require("../dist/verification");
+const {report} = require("../dist/reports");
+const {test:runTest} = require("../dist/testing");
+
+function check(ok,item) {
+  assert.ok(ok,item);
+  console.log("PASS "+item);
+}
+async function poll(read,test) {
+  const end=Date.now()+45000;
+  do {
+    const item=await read();
+    if(test(item))return item;
+    await delay(250);
+  } while(Date.now()<end);
+  throw new Error("Timed out waiting for receipt");
+}
+async function exercise(root) {
+  assert.ok(path.isAbsolute(root) && root.split(path.sep).includes(".test-state"));
+  const info=JSON.parse(await fs.readFile(path.join(root,"ready.json"),"utf8"));
+  const project=info.project;
+  assert.ok(inside(root,project));
+  const install=await discover(identify(undefined,""),path.join(root,"install"),"");
+  assert.equal(install.home,path.join(root,"state"));
+  const rt=new Runtime(install);
+  const entries=[];
+  const journal=new Journal(path.join(root,"index"),install,project);
+  const s=new Scope(extension,{runtime:rt,journal,root:{uri:vscode.Uri.file(project),name:"工程 A"}},{
+    refresh(){},async open(kind,result) { entries.push({kind,result}); },
+    async entry(e,result) { entries.push({kind:e.kind,result}); }
+  });
+  const history=[];
+  s.pages.show=(key,title,build)=>history.push({key,title,build});
+  const page=()=>history.at(-1).build();
+  const action=async(label)=>{
+    const view=await page();
+    const button=view.actions?.find(a=>a.label===label);
+    assert.ok(button,label+" missing in "+view.title);
+    return button.run();
+  };
+  const notices=[];
+  const modal=[];
+  vscode.window.showInformationMessage=async msg=>{ notices.push(msg); };
+  vscode.window.showWarningMessage=async(title,options,label)=>{
+    // Explicitly whitelist simulated business actions. Never approve device identity or terminal pairing.
+    assert.ok(["上传文件","下载文件","覆盖远端文件","覆盖本地文件","开始设备中转","开始上板验证",
+      "按顺序验证 2 块板","提交本轮测试","部署并回读版本","保存任务","新建终端"].includes(label));
+    assert.ok(options.modal && options.detail);
+    modal.push({title,label,detail:options.detail});
+    return label;
+  };
+  try {
+    await rt.inspect();
+    check(rt.editor && rt.online && rt.pid>0,"managed launcher and editor handshake");
+    const devices=await s.targets();
+    assert.ok(devices.length>=6 && devices.every(d=>d.config?.host==="127.0.0.1"));
+    assert.ok(devices.every(d=>d.target_generation && d.target_config_fingerprint));
+    const stream=new EditorPipe(await rt.pipe(info.session,randomBytes(8).toString("hex")),()=>{});
+    try {
+      await stream.ready;
+      const first=await stream.call("observe",{offset:0,after_event:0,wait:0});
+      assert.equal(first.session.id,info.session);
+      assert.equal(first.session.owned_by_requester,false);
+      await assert.rejects(stream.call("input",{data:"rejected",request_id:"lab-denied"}),e=>e.code==="editor_unpaired");
+      const second=await stream.call("observe",{offset:0,after_event:0,wait:0});
+      check(second.session.cursor===first.session.cursor && !second.session.owned_by_requester,"unpaired editor cannot write");
+    } finally { stream.close(false); }
+
+    const {terminal,connect}=require("../dist/terminal");
+    await terminal(s,{id:info.session});
+    const originalPanel=panels.at(-1);
+    vscode.window.showQuickPick=async items=>items.find(v=>v.value==="plain");
+    await connect(s,{name:"lab-console"});
+    const newPanel=panels.at(-1);
+    assert.notEqual(newPanel,originalPanel);
+    const locator=(await journal.list()).find(e=>e.kind==="session");
+    assert.ok(locator?.resource && locator.resource!==info.session);
+    const second=await rt.get(["session","get",locator.resource]);
+    assert.equal(second.shared,true);
+    assert.ok(!second.controlled);
+    const panelCount=panels.length;
+    await terminal(s,{id:info.session});
+    assert.equal(panels.length,panelCount);
+    newPanel.dispose();
+    const reopened=new Scope(extension,{runtime:rt,journal:new Journal(path.join(root,"index"),install,project)},
+      {refresh(){},async entry(e,r){assert.equal(e.id,locator.id);assert.equal(r.id,second.id);}});
+    await reopened.recover(locator);
+    const retained=await rt.get(["session","get",info.session]);
+    check(retained.state==="open"&&!retained.controlled&&originalPanel.visible,"second terminal independent, original session survives panel disposal");
+
+    report(s,{id:info.run},true);
+    const proof=await page();
+    check(proof.status==="验证通过" && proof.facts.some(([k,v])=>k==="实际回读"&&v==="demo-v2"),"existing Agent board proof");
+    report(s,{id:info.stale},false);
+    check((await page()).status==="版本不一致","mismatched running version is not a pass");
+
+    const remote="/文件/样例 01.pkg";
+    const dest=path.join(project,"下载 01.pkg");
+    const input=path.join(project,"fixture package.pkg");
+    const source={name:"lab-source",remote};
+    const transferDone=async()=>{
+      require("../dist/operations").operation(s,entries.at(-1).result);
+      const proof=await poll(page,p=>!p.autoRefresh);
+      assert.equal(proof.status,"执行完成");
+    };
+    const original=await fs.readFile(input);
+    const before=await rt.get(["file","list",source.name,"/文件"]);
+    assert.equal(before.entries[0].path,remote);
+    await sendFile(s,"upload",source,vscode.Uri.file(input));
+    await transferDone();
+    const after=await rt.get(["file","list",source.name,remote,"--inspect-file"]);
+    check(after.sha256===hash(original) && modal.at(-1).label==="覆盖远端文件" &&
+      modal.at(-1).detail.includes(after.sha256),"pinned overwrite with old and new digests");
+    const count=entries.length;
+    await sendFile(s,"upload",source,vscode.Uri.file(input));
+    check(entries.length===count && notices.at(-1)?.includes("完全相同"),"identical upload skipped");
+    vscode.window.showSaveDialog=async()=>vscode.Uri.file(dest);
+    await sendFile(s,"download",source);
+    await transferDone();
+    check((await fs.readFile(dest)).equals(original),"download to a path with spaces and Unicode");
+    vscode.window.showQuickPick=async items=>items.find(item=>item.value==="lab-sink");
+    const destination="/样例 01.pkg";
+    vscode.window.showInputBox=async()=>"/";
+    await relay(s,source);
+    const transfer=await poll(page,p=>!p.autoRefresh);
+    const data=await rt.get(["file","list","lab-sink",destination,"--inspect-file"]);
+    check(data.sha256===hash(original) && transfer.status==="执行完成","relay between independent SSH accounts");
+
+    vscode.window.showQuickPick=async items=>items.find(item=>item.value?.name==="sim-prbs");
+    await runTest(s,{name:"sim-ssh"});
+    const form=panels.at(-1);
+    assert.equal(form.viewType,"remoteMng.form");
+    const id=form.webview.html.match(/<script nonce="(\w+)"/)[1];
+    const catalog=await rt.get(["test","catalog"]);
+    const rules=catalog.tests.find(v=>v.name==="sim-prbs").parameters;
+    const values=Object.fromEntries(Object.entries(rules).map(([k,spec],i)=>
+      ["v"+i,String(({mode:"async",outcome:"pass",duration:0.15})[k]??spec.default??"")]));
+    await form.webview.receive({id,type:"review",values});
+    assert.ok(!form.outbox.at(-1)?.notice,form.outbox.at(-1)?.notice || "test form rejected");
+    await action("提交本轮测试");
+    const test=await poll(page,view=>!view.autoRefresh);
+    check(test.status==="本轮 TI 通过","TI procedure, current round only");
+
+    const {route}=require("../dist/routes");
+    const rendered=[];
+    for (const [command,data] of [["taskLibrary",{}],["task",{id:info.task}],["history",{}],["taskBook",{}],
+      ["testLibrary",{}],["device",{name:"lab-source"}],["monitor",{name:"lab-console"}],
+      ["helper",{name:"lab-console"}],["manage",{}],["agents",{}],["integrations",{}],["maintenance",{}]]) {
+      const start=history.length;
+      // Force the Skill probes to use the private lab's Claude and Codex roots.
+      install.test=["integrations","maintenance"].includes(command);
+      await route(s,command,data);
+      assert.ok(history.length>start,command+" did not open a page");
+      const view=await page();
+      assert.ok(view.title && view.kicker && Array.isArray(view.sections),command);
+      if(command==="maintenance") {
+        assert.equal(view.status,"无法核验发行清单");
+        assert.ok(view.actions.every(a=>!a.label.includes("更新") && !a.label.includes("回退")));
+      }
+      rendered.push(command);
+      install.test=false;
+    }
+    check(rendered.length===12,"device, monitor, Helper, activity, task, test, settings and integrations views");
+    await route(s,"task",{id:info.task});
+    await action("核对运行");
+    const preview=await page();
+    check(preview.status==="已预检 · 尚未运行" && preview.actions.some(a=>a.label==="确认运行"),"ordinary task preflight");
+    const {editTask}=require("../dist/author");
+    const originalFlow=await rt.get(["workflow","get",info.task]);
+    const draft={...originalFlow.definition,name:"本机副本 · "+randomBytes(4).toString("hex")};
+    editTask(s,{definition:draft});
+    await action("检查依赖");
+    assert.equal((await page()).status,"结构校验通过");
+    await action("保存任务");
+    const saved=entries.at(-1);
+    assert.equal(saved.kind,"task");
+    const stored=await rt.get(["workflow","get",saved.result.id]);
+    check(stored.id!==info.task && stored.definition.name===draft.name,"workflow edit and save without execution");
+    const board={suite:"smoke",target:"A"};
+    await verify(s,"verify",board);
+    const review=await page();
+    assert.equal(review.status,"预检就绪");
+    await action("开始上板验证");
+    const received=entries.at(-1);
+    assert.equal(received.kind,"boardReport");
+    assert.equal((await page()).status,"预览已使用");
+    report(s,received.result,true);
+    const verified=await poll(page,view=>!view.autoRefresh);
+    assert.equal(verified.status,"验证通过");
+    const e=(await journal.list()).find(e=>e.id===received.result.request_id);
+    assert.ok(e && e.resource===received.result.id);
+    await s.recover(e);
+    check(entries.at(-1).result.id===e.resource,"recovered original run without replay");
+
+    await assert.rejects(verify(s,"deploy",board),e=>e.code==="suite_required");
+    await verify(s,"deploy",{suite:"load",target:"C"});
+    await action("部署并回读版本");
+    report(s,entries.at(-1).result,true);
+    const deployment=await poll(page,view=>!view.autoRefresh);
+    check(deployment.status.includes("部署完成")&&!deployment.status.includes("验证通过"),"deploy and verify have distinct outcomes");
+    vscode.window.showQuickPick=async items=>items;
+    await verify(s,"batch",{suite:"smoke"});
+    await action("按顺序验证 2 块板");
+    const batch=entries.at(-1);
+    assert.equal(batch.kind,"batchReport");
+    require("../dist/reports").batchReport(s,batch.result);
+    const comparison=await poll(page,view=>!view.autoRefresh);
+    const results=comparison.sections.find(v=>v.title==="逐板结果").rows;
+    check(results.length===2 && results.every(r=>r.status==="验证通过"),"two independently verified boards");
+  } finally { s.dispose(); }
+}
+exercise(process.argv[2]).catch(e=>{
+  console.error(e.name,e.code||"failed",e.message.slice(0,160),e.stack.split("\n").filter(v=>v.includes("loopback.cjs")).slice(0,2));
+  process.exitCode=1;
+});

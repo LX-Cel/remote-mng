@@ -1,0 +1,22 @@
+* { box-sizing:border-box; }
+html,body { height:100%; }
+body { display:flex; flex-direction:column; margin:0; padding:0; color:var(--vscode-foreground); background:var(--vscode-terminal-background,var(--vscode-editor-background)); font:var(--vscode-font-size)/1.5 var(--vscode-font-family); }
+header,footer { padding:8px 14px; background:var(--vscode-editor-background); display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px 14px; }
+header { border-bottom:1px solid var(--vscode-panel-border); }
+footer { color:var(--vscode-descriptionForeground); font-size:.93em; border-top:1px solid var(--vscode-panel-border); font-variant-numeric:tabular-nums; padding-block:4px; }
+.identity,nav { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+.identity { gap:6px 12px; overflow-wrap:anywhere; }
+.identity span { color:var(--vscode-descriptionForeground); }
+#writer { color:var(--vscode-textLink-foreground); }
+button { font:inherit; color:var(--vscode-foreground); background:transparent; border:1px solid var(--vscode-button-border,transparent); border-radius:3px; cursor:pointer; padding:4px 8px; }
+button:hover { background:var(--vscode-toolbar-hoverBackground); }
+button:focus-visible { outline:2px solid var(--vscode-focusBorder); outline-offset:2px; }
+button:disabled { opacity:.65; cursor:default; }
+#main,#bottom { background:var(--vscode-button-background); color:var(--vscode-button-foreground); padding-inline:12px; }
+#main:hover,#bottom:hover { background:var(--vscode-button-hoverBackground); }
+#note:not(:empty),#pairing { padding:8px 14px; background:var(--vscode-inputValidation-infoBackground); overflow-wrap:anywhere; }
+#pairing { border-bottom:1px solid var(--vscode-focusBorder); font-weight:600; font-variant-numeric:tabular-nums; }
+#screen { flex:1; min-height:0; padding:9px 5px 3px 12px; overflow:hidden; }
+#screen:focus-within { box-shadow:inset 0 0 0 1px var(--vscode-focusBorder); }
+#bottom { position:fixed; bottom:40px; right:22px; z-index:10; }
+@media(max-height:360px) { header,footer { padding-block:3px; } .identity span:nth-child(3) { display:none; } }
