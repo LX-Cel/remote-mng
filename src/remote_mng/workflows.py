@@ -155,7 +155,12 @@ class Workflows:
             if action == "run-config":
                 return config
             self._check_run_config(config)
-            return self.runner.preflight(record)
+            scripts = None
+            if record["definition"]["requires"]:
+                from .board_project import script_hashes
+                attachments = await asyncio.to_thread(self.library.attachments, record["id"], record["revision"])
+                scripts = await asyncio.to_thread(script_hashes, record["definition"], record["bindings"], attachments)
+            return self.runner.preflight(record, scripts)
         if action == "bind":
             return await self._bind(**params)
         methods = {

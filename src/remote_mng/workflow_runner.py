@@ -45,11 +45,13 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
 
 
-def _review_token(workflow_id, revision, context):
+def _review_token(workflow_id, revision, context, scripts=None):
     inputs = [workflow_id, revision, context["definition"], context["bindings"], context["devices"], context["workspaces"]]
     if context.get("tests"):
         inputs.append({name: {key: value for key, value in preview.items() if key != "blocked_by"}
                        for name, preview in context["tests"].items()})
+    if scripts:
+        inputs.append({"script_sha256": scripts})
     return hashlib.sha256(_json(inputs).encode("utf-8")).hexdigest()
 
 
@@ -564,7 +566,7 @@ class WorkflowRunner:
                                   {"step_id": step["id"], "role": key, "reason": endpoint["reason"],
                                    "field": "from_role" if key == step.get("from_role") else "role"})
 
-    def preflight(self, record):
+    def preflight(self, record, scripts=None):
         definition = record["definition"]
         context = self._context(definition, record["bindings"], record["binding_generations"], reconcile=False)
         bindings = context["bindings"]
@@ -583,7 +585,8 @@ class WorkflowRunner:
         return {
             "id": record["id"], "revision": record["revision"], "steps": steps,
             "run_settings": settings_snapshot(definition, bindings, context["devices"]),
-            "review_token": _review_token(record["id"], record["revision"], context),
+            "review_token": _review_token(record["id"], record["revision"], context, scripts),
+            **({"script_sha256": scripts} if scripts else {}),
         }
 
     async def start(
@@ -619,7 +622,10 @@ class WorkflowRunner:
             context = self._context(definition, bindings, target_generations)
             if context.get("tests") and require_library_revision and not review_token:
                 raise RemoteError("workflow_review_required", "请先预检测试设备、命令与参数，再使用预检标识运行。")
-            if review_token is not None and review_token != _review_token(workflow_id, revision, context):
+            # Board verification already pins its scripts separately. For an ordinary
+            # task compare the actual bytes staged for execution with the reviewed ones.
+            reviewed_scripts = bool(review_token and not verification and definition["requires"])
+            if review_token is not None and not reviewed_scripts and review_token != _review_token(workflow_id, revision, context):
                 raise RemoteError("workflow_review_changed", "运行配置已变更，请重新核对本次运行。")
             # The saved workflow and run_settings retain their editable options. Only the
             # execution snapshot stores the final command, so even older runners replay it exactly.
@@ -633,6 +639,11 @@ class WorkflowRunner:
                 context["scripts"] = await asyncio.to_thread(
                     _stage_scripts, directory, definition, context["bindings"], attachments
                 )
+                if reviewed_scripts and review_token != _review_token(
+                    workflow_id, revision, {**context, "definition": definition}, context["scripts"]
+                ):
+                    raise RemoteError("workflow_review_changed", "项目脚本或运行设置已变化，请重新核对。",
+                                      {"business_input": "not_sent"})
                 if verification and context["scripts"] != verification["scripts"]:
                     raise RemoteError("workflow_review_changed", "项目脚本已变化，请重新核对。",
                                       {"business_input": "not_sent"})

@@ -22,7 +22,7 @@ rmg --json workflow run FLOW_ID --revision N --review-token REVIEW --request-id 
 rmg --json workflow report RUN_ID --wait --wait-timeout 120
 ```
 
-用预检实际返回的 review_token。临时设置要逐项沿用。运行已返回完整报告时不需要第三条命令。响应丢失用 `workflow request-get FLOW_ID --request-id INTENT` 先找回运行。等待超时不取消任务。遇到 waiting 时，在原运行核实指令、文件候选或覆盖差异，等授权后继续。不得自动确认。
+有脚本时，预检返回 `script_sha256`。核对来源与摘要后使用同一预检标识，实际暂存的脚本变化会阻止启动，需先复核。用预检实际返回的 review_token。临时设置要逐项沿用。运行已返回完整报告时不需要第三条命令。响应丢失用 `workflow request-get FLOW_ID --request-id INTENT` 先找回运行。等待超时不取消任务。遇到 waiting 时，在原运行核实指令、文件候选或覆盖差异，等授权后继续。不得自动确认。
 
 报告对比上次成功运行，可用 `--baseline RUN_ID` 指定同一工作流的记录。先看 `state`、`test_verdict` 和 `tests_skipped`。按 `timeline` 回查版本、文件摘要、日志和原始测试编号。环境为历史快照。项目 HEAD 不含未提交修改。比较有权限读取的项目源代码和日志，给出证据与待验证的解释，不把时间先后当作根因。排查请求不授权重跑。
 
