@@ -5120,13 +5120,16 @@
       if (projected.data) display.write(projected.data);
       sessionOffset = log.next_offset ?? sessionOffset;
       const events = page.events || [];
-      appendSessionEvents(events); eventOffset = page.next_event ?? eventOffset;
+      // A refresh can replace this read while xterm paints. Deliver receipts
+      // to both views in the same turn that advances the event cursor.
+      appendSessionEvents(events);
+      terminalWorkspace?.observe(record, log, events);
+      eventOffset = page.next_event ?? eventOffset;
       if (nearEnd) output.scrollTop = output.scrollHeight;
       await writing;
       if (!current()) return;
       paintedSession = log.eof ? id : null; paintedCursor = sessionOffset;
       if (log.eof) directTerminal?.resumePosition?.();
-      terminalWorkspace?.observe(record, log, events);
       if (!typing) directTerminal?.render();
       if (prepareRevision === prepareViewRevision && !pendingPreparation(id)) {
         const rid = record.last_prepare_request_id;

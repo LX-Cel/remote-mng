@@ -158,6 +158,45 @@ def test_ime_cancellation_and_focus_loss_during_claim_do_not_leak_text_to_the_ne
 """)
 
 
+def test_command_refresh_during_xterm_write_delivers_each_receipt_once():
+    console(r"""
+(async()=>{
+ let refresh,finishWrite;
+ const received=[],cursors=[];
+ context.window.rmgDirectTerminal=()=>({
+   reset(){},render(){},pending(){return false;},focus(){},scheduleFit(){},discardUnsent(){},
+   write(data){if(data==='final output')return new Promise(done=>{finishWrite=done;});}
+ });
+ context.window.rmgTerminalWorkspace=options=>{
+   refresh=options.refresh;
+   return {sessions(){},last(){},viewed(id){return [id];},changing(){},render(){},pending(){},sending(){},
+     observe(record,log,events){
+       for(const event of events)received.push([record.id,event.sequence,event.command_receipt.state]);
+     }};
+ };
+ const record={id:'shared',target:'lab',state:'open',owned_by_requester:true,control_changed_at:31};
+ customApi=path=>{
+   if(!observes(path,record.id))return;
+   const query=new URLSearchParams(path.split('?')[1]), after=Number(query.get('after_event'));
+   cursors.push([after,Number(query.get('offset'))]);
+   const log=after===1?{data:'final output',next_offset:12}:{next_offset:after===2?12:0};
+   const page=observation(record,log);
+   if(after<2)page.events.push({sequence:after+1,kind:after?'command_update':'input',mode:'shell',
+     actor:{kind:'console'},command_receipt:{id:'op',state:after?'succeeded':'running'}});
+   page.next_event=Math.min(2,after+1);
+   return page;
+ };
+ load();await flush();await document.emit('rmg:select-session',{id:record.id});
+ const inProgress=refresh();await flush();
+ assert.equal(typeof finishWrite,'function');
+ // An /exec response starts a new read before xterm completes the previous page.
+ const replacement=refresh();finishWrite();await Promise.all([inProgress,replacement]);
+ assert.deepEqual(cursors,[[0,0],[1,0],[2,12]]);
+ assert.deepEqual(received,[['shared',1,'running'],['shared',2,'succeeded']]);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_idle_takeover_requires_the_painted_cursor_and_cannot_overwrite_a_newer_observation():
     console(r"""
 (async()=>{
