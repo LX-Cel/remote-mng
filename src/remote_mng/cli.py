@@ -1370,7 +1370,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return await asyncio.to_thread(agent_integrations.preview, args.home, args.skill_dir)
         if args.action in {"profile", "run"}:
             from .agent_runtime_cli import dispatch as dispatch_agent_runtime
-            client = Client(home=args.home)
+            client = Client(home=args.home, autostart=not args.no_autostart)
             client.caller = cli_source(args.client_id, args.client_name)
             client.short_lived = True
             return await dispatch_agent_runtime(client, args, _read_text, _read_json)
@@ -1451,7 +1451,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
         from .diagnostics import local_doctor
         result = await local_doctor(args.home, args.claude_dir)
         if args.target:
-            client = Client(args.home)
+            client = Client(args.home, autostart=not args.no_autostart)
             result["target"] = await client.call("target.inspect", {"target": args.target, "directory": args.directory})
             result["remote_checked"] = True
             if result["target"]["state"] != "ready":

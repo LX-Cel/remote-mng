@@ -454,6 +454,26 @@ async def test_mcp_target_remove_forwards_only_explicit_deletion_options(fake_cl
     assert result.structured_content == {"history_preserved": True}
 
 
+@pytest.mark.parametrize("args,packet,method", [
+    (["preview", "create", "--context-stdin"], {"goal": "写草稿", "refs": {}}, "preview"),
+    (["start", "p", "--request-id", "-", "--confirm"], {"request_id": "private-example"}, "start"),
+    (["lookup", "-"], {"request_id": "private-example"}, "lookup"),
+    (["get", "r", "--owner", "-"], {"owner": "private-example"}, "get"),
+    (["input", "r", "--owner", "-", "--file", "-", "--input-id", "input-example-001", "--confirm"],
+     {"owner": "private-example", "data": "已确认"}, "input"),
+])
+def test_private_agent_inputs_use_stdin_and_never_start_manager(args, packet, method, fake_client, monkeypatch, capsys):
+    import io
+    import sys
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(packet, ensure_ascii=False)))
+    assert cli.main(["--json", "--no-autostart", "agent", "run", *args]) == 0
+    assert fake_client.instances[0]["autostart"] is False
+    [(action, params)] = fake_client.calls
+    assert action == "agent.run." + method
+    assert all(params[k] == value for k, value in packet.items())
+    assert "private-example" not in capsys.readouterr().out
+
+
 def test_job_cli_pins_both_reviewed_device_fields(fake_client):
     assert cli.main(["--json", "job", "cancel", "board", "job1",
                      "--expected-generation", "g", "--expected-fingerprint", "f"]) == 0

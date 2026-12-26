@@ -1,5 +1,7 @@
 # 调用本机 Agent
 
+需要隐藏本机命令行中的内容时，`agent run preview --context-stdin` 可从标准输入读取含 `goal` 和 `refs` 的 JSON 对象。启动时使用 `--request-id -`，找回时使用 `lookup -`，从标准输入读取仅含 `request_id` 的对象。其他动作使用 `--owner -` 读取含 `owner` 的对象。如还指定了 `--file -`，在同一对象内提供 `data`（输入）或 `text`（结束回传）。只在本地私密存储保留调用凭据，不将其写入普通日志或对话。
+
 在已有对话里可以直接执行 `rmg --json agent profile list` 查看可用程序。命令行、完整 MCP 和本地控制台共用同一份配置、预览和调用记录。正常上板验证用当前对话直接完成，无需另外启动模型。
 
 ## 从 CLI 或 MCP 调用
