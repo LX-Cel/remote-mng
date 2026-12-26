@@ -4,7 +4,7 @@
 
 ## 独立无人值守命令
 
-需将传输绑定到核对过的设备时，上传与下载同时传入 `--expected-generation` 和 `--expected-fingerprint`。单文件 SFTP 上传还可用 `--source-sha256` 固定已核对的本地文件，覆盖前用 `--destination-sha256` 固定远端文件。核对失败后重新预览，不要移除保护重试。
+需将传输绑定到核对过的设备时，上传与下载同时传入 `--expected-generation` 和 `--expected-fingerprint`。`file list TARGET /完整路径 --inspect-file` 可读取远端单文件并核对 SHA-256。单文件 SFTP 上传或下载用 `--source-sha256` 固定已核对的源文件，覆盖前用 `--destination-sha256` 固定旧目标文件。核对失败后重新预览，不要移除保护重试。
 
 普通远程短命令走[共享 Shell](shell.md)。仅当用户或项目明确要求独立无人值守运行时，选择 `exec`。直接启动 `exec`、`file upload/download` 或 `session open` 前，为本次意图选定唯一的 `--request-id`。首个响应丢失时，先用 `operation request-get REQUEST_ID --json` 查询。相同参数和编号只会返回已有记录。查询打开终端的收据可找回会话 ID，取得输入控制权仍需显式接管。记录不存在只代表查询当时还没有本地记录，继续使用原编号。
 

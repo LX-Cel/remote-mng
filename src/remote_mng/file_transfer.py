@@ -239,13 +239,16 @@ async def transfer_sftp_file(sftp: Any, local: Path, remote: str, direction: str
                     _progress(progress, size, attrs.size, "transferring", remote)
         expected = digest.hexdigest()
         _progress(progress, size, attrs.size, "verifying", remote)
+        if expected_source_sha256 is not None and expected_source_sha256 != expected:
+            raise RemoteError("source_changed", "远端源文件已改变，未发布下载文件。")
         if await asyncio.to_thread(_hash_local, temporary_local) != expected:
             raise RemoteError("verification_failed", "Downloaded file SHA-256 differs")
         actual, _ = await _remote_digest_size(sftp, remote, max_bytes, expected_size=size)
         if actual != expected:
             raise RemoteError("verification_failed", "Remote file changed during download")
         size = temporary_local.stat().st_size
-        await asyncio.to_thread(publish_local, temporary_local, local, overwrite)
+        await asyncio.to_thread(publish_local, temporary_local, local, overwrite,
+                                expected_destination_sha256=expected_destination_sha256)
         _progress(progress, size, attrs.size, "completed", remote)
         return {"bytes": size, "sha256": expected}
     finally:

@@ -107,8 +107,25 @@ async def test_editor_pinned_file_transfer(lab, monkeypatch):
     package.write_bytes(b"firmware")
     sent = await cli.dispatch(parser.parse_args([*args, "send"]))
     assert sent["state"] == "succeeded"
+    probe = ["file", "list", "demo-loader", "/in/board.pkg", "--inspect-file", *args[5:9]]
+    check = await cli.dispatch(parser.parse_args(probe))
+    assert check["exists"] and check["sha256"] == digest and check["bytes"] == 8
     saved = Path(project) / "original.bin"
-    result = await mcp_server.create_server(manager.config.home).call_tool("file_download", {
+    saved.write_bytes(b"updated")
+    download = ["file", "download", "demo-loader", "/in/board.pkg", str(saved), *args[5:9],
+                "--overwrite", "--wait", "--destination-sha256"]
+    old = hashlib.sha256(b"earlier").hexdigest()
+    current = hashlib.sha256(saved.read_bytes()).hexdigest()
+    for index, (dest, source) in enumerate(((old, digest), (current, old))):
+        refused = await cli.dispatch(parser.parse_args([
+            *download, dest, "--source-sha256", source, "--request-id", "changed-download-" + str(index)]))
+        assert refused["state"] != "succeeded" and saved.read_bytes() == b"updated"
+    server = mcp_server.create_server(manager.config.home)
+    remote = await server.call_tool("file_list", {"target": "demo-loader", "path": "/in/board.pkg",
+                                                  "inspect_file": True})
+    assert json.loads(remote.content[0].text) == check
+    result = await server.call_tool("file_download", {
+        "overwrite": True, "expected_source_sha256": digest, "expected_destination_sha256": current,
         "target": "demo-loader", "local_path": str(saved), "remote_path": "/in/board.pkg",
         "expected_target_generation": binding["target_generation"],
         "expected_target_config_fingerprint": binding["target_config_fingerprint"], "request_id": "get"})

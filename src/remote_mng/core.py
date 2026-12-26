@@ -485,13 +485,17 @@ class Manager:
         return transports.file_endpoint(self.config.target(target))
 
     @track_remote("file.list")
-    async def file_list(self, target, path="/"):
+    async def file_list(self, target, path="/", inspect_file=False, expected_target_generation=None,
+                        expected_target_config_fingerprint=None):
+        if type(inspect_file) is not bool:
+            raise RemoteError("invalid_params", "inspect_file must be a boolean")
         with self.config.lock:
             revision = self.config._revision(self.config.read())
-            binding = self.target_check_binding(target)
+            binding = self.target_check_binding(target, expected_target_generation, expected_target_config_fingerprint)
             cfg = self.connection_target(target, "transfer", binding)
         try:
-            return {**await transports.list_remote_files(cfg, path), "config_revision": revision, **binding}
+            options = {"inspect_file": True} if inspect_file else {}
+            return {**await transports.list_remote_files(cfg, path, **options), "config_revision": revision, **binding}
         except RemoteError as exc:
             error = Redactor(target_secrets(cfg)).structured(exc.as_dict())
             raise RemoteError(error["code"], error["message"], error["details"]) from None
@@ -548,7 +552,7 @@ class Manager:
 
             try:
                 if pinned:
-                    if expected_source_sha256 is not None:
+                    if direction == "upload" and expected_source_sha256 is not None:
                         from .workflow_package import open_project_file
 
                         def check_source():

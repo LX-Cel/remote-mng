@@ -786,6 +786,9 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     file_list = _sub(files, "list", "List a remote directory over SFTP (at most 500 entries)")
     file_list.add_argument("target")
     file_list.add_argument("path", nargs="?", default="/")
+    file_list.add_argument("--inspect-file", action="store_true", help="Check one regular file and its SHA-256 instead")
+    file_list.add_argument("--expected-generation")
+    file_list.add_argument("--expected-fingerprint")
     from .file_cli import commands as file_commands
     file_commands(files, _sub, _wait_option)
     for direction in ("upload", "download"):
@@ -799,9 +802,8 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
         item.add_argument("--request-id", help="Stable transfer start ID for read-only recovery")
         item.add_argument("--expected-generation", help="Device incarnation reviewed before choosing paths")
         item.add_argument("--expected-fingerprint", help="Device configuration reviewed before choosing paths")
-        if direction == "upload":
-            item.add_argument("--source-sha256", help="Require this reviewed single-file SFTP source digest")
-            item.add_argument("--destination-sha256", help="Replace only this reviewed SFTP destination digest")
+        item.add_argument("--source-sha256", help="Require this reviewed single-file SFTP source digest")
+        item.add_argument("--destination-sha256", help="Replace only this reviewed SFTP destination digest")
         item.add_argument("--recursive", action="store_true")
         item.add_argument("--concurrency", type=int, default=1)
         item.add_argument("--conflict", choices=("error", "overwrite", "skip-identical"))
@@ -1827,7 +1829,10 @@ async def dispatch(args: argparse.Namespace) -> Any:
         if args.action == "endpoint":
             return await client.call("file.endpoint", {"target": args.target})
         if args.action == "list":
-            return await client.call("file.list", {"target": args.target, "path": args.path})
+            from .admin_client import target_params
+            return await client.call("file.list", {
+                **target_params(args.target, args.expected_generation, args.expected_fingerprint), "path": args.path,
+                **({"inspect_file": True} if args.inspect_file else {})})
         if args.action not in {"upload", "download"}:
             from .file_cli import dispatch as dispatch_file
             return await dispatch_file(client, args, _wait_result)
@@ -1837,9 +1842,9 @@ async def dispatch(args: argparse.Namespace) -> Any:
         upload = args.action == "upload"
         result = await client.call("transfer.start", {
             **target_params(args.target, args.expected_generation, args.expected_fingerprint),
-            **({"expected_source_sha256": args.source_sha256} if upload and args.source_sha256 is not None else {}),
+            **({"expected_source_sha256": args.source_sha256} if args.source_sha256 is not None else {}),
             **({"expected_destination_sha256": args.destination_sha256}
-               if upload and args.destination_sha256 is not None else {}),
+               if args.destination_sha256 is not None else {}),
             "direction": args.action,
             "local_path": str(Path(args.source if upload else args.destination).expanduser().absolute()),
             **({"request_id": args.request_id} if args.request_id is not None else {}),

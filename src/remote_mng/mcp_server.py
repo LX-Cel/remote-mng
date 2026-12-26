@@ -857,13 +857,19 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
         return await rpc("file.endpoint", {"target": target})
 
     @server.tool(annotations=read_only)
-    async def file_list(target: str, path: str = "/") -> dict[str, Any]:
+    async def file_list(target: str, path: str = "/", inspect_file: bool = False,
+                        expected_target_generation: str | None = None,
+                        expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Read one remote directory via the configured SSH/SFTP file endpoint.
         path must be absolute. Results are bounded to 500 entries and report truncation.
+        Set inspect_file to read and hash exactly one regular file, or confirm absence.
         Symlinks are listed as links, not implicitly downloaded or traversed.
         This opens a remote connection; it does not modify files or require a helper.
         """
-        return await rpc("file.list", {"target": target, "path": path})
+        from .admin_client import target_params
+        return await rpc("file.list", {
+            **target_params(target, expected_target_generation, expected_target_config_fingerprint), "path": path,
+            **({"inspect_file": True} if inspect_file else {})})
 
     @server.tool(annotations=mutate)
     async def file_upload(target: str, local_path: str, remote_path: str,
@@ -895,7 +901,9 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
                             recursive: bool = False, concurrency: int = 1,
                             conflict: str | None = None, resume: bool = False, request_id: str | None = None,
                             expected_target_generation: str | None = None,
-                            expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
+                            expected_target_config_fingerprint: str | None = None,
+                            expected_source_sha256: str | None = None,
+                            expected_destination_sha256: str | None = None) -> dict[str, Any]:
         """Download remote files to an absolute local path and return a transfer operation
         ID. protocol is sftp or legacy scp. Existing local files require overwrite=true.
         Query operation_get to inspect actual completion and integrity evidence.
@@ -903,6 +911,9 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
         from .admin_client import target_params
         return await rpc("transfer.start", {
             **target_params(target, expected_target_generation, expected_target_config_fingerprint),
+            **({"expected_source_sha256": expected_source_sha256} if expected_source_sha256 is not None else {}),
+            **({"expected_destination_sha256": expected_destination_sha256}
+               if expected_destination_sha256 is not None else {}),
             "local_path": local_path, "remote_path": remote_path, "direction": "download", "protocol": protocol,
             "overwrite": overwrite, "recursive": recursive, "concurrency": concurrency,
             "conflict": conflict, "resume": resume, **({"request_id": request_id} if request_id is not None else {})})

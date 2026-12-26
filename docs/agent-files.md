@@ -8,7 +8,7 @@ rmg --json file request-get build-27-transfer
 rmg --json file history --query board --limit 20
 ```
 
-从目录或设备预览开始的直接上传与下载，保留同次读取的 `--expected-generation` 和 `--expected-fingerprint`，提交给 `file upload` 或 `file download`。单文件 SFTP 上传可用 `--source-sha256` 固定原输入包。明确批准覆盖后，配合 `--overwrite` 和 `--destination-sha256` 复核旧文件。MCP 对应 `expected_target_generation`、`expected_target_config_fingerprint`、`expected_source_sha256` 和 `expected_destination_sha256`。不匹配就重新预览，不能放弃核对参数重试。
+从目录或设备预览开始的直接上传与下载，保留同次读取的 `--expected-generation` 和 `--expected-fingerprint`，提交给 `file upload` 或 `file download`。用 `file list TARGET /完整路径 --inspect-file` 仅读取该文件并返回是否存在、大小与 SHA-256，可同时传入两项设备绑定。单文件 SFTP 上传或下载可用 `--source-sha256` 固定原输入包。明确批准覆盖后，配合 `--overwrite` 和 `--destination-sha256` 复核旧文件。MCP 对应 `expected_target_generation`、`expected_target_config_fingerprint`、`expected_source_sha256` 和 `expected_destination_sha256`。不匹配就重新预览，不能放弃核对参数重试。
 
 目的路径可以是完整的同名文件路径，也可以是以斜杠结尾的目录。CLI 省略请求编号时会在本地预先登记，可用 `operation requests --kind transfer` 找回。
 
