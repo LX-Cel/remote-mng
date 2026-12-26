@@ -114,7 +114,12 @@ def commands(groups, sub):
     get = sub(actions, "get", "Read a definition, its local bindings and current revision")
     get.add_argument("id")
     save = sub(actions, "save", "Save a new or edited workflow from a definition JSON file")
-    save.add_argument("--file", required=True)
+    validate = sub(actions, "validate", "Validate a task definition without saving, connecting or running")
+    for command in (save, validate):
+        command.add_argument("--file", required=True, help="Definition JSON or '-' to read UTF-8 from stdin")
+    change = sub(actions, "change-get", "Read the receipt of a library, group or environment mutation")
+    change.add_argument("--request-id", required=True)
+    change.add_argument("--scope", choices=("library", "environment", "group"), default="library")
     save.add_argument("--id", help="Existing workflow to edit")
     save.add_argument("--revision", type=int, help="Required when editing an existing workflow")
     save.add_argument("--request-id", required=True)
@@ -204,12 +209,7 @@ def _run_settings(args):
         if args.settings is None:
             return {}
         try:
-            if args.settings == "-":
-                raw = getattr(sys.stdin, "buffer", sys.stdin).read(MAX_DEFINITION + 1)
-                if isinstance(raw, str):
-                    raw = raw.encode("utf-8")
-            else:
-                raw = _file(args.settings, MAX_DEFINITION)
+            raw = _file(args.settings, MAX_DEFINITION, stdin=True)
         except (OSError, ValueError) as exc:
             raise RemoteError("invalid_arguments", "无法读取运行配置，请指定 UTF-8 JSON 文件或标准输入。") from exc
         settings = parse_workflow_json(raw)
@@ -230,9 +230,14 @@ def _run_settings(args):
     ) if value}
 
 
-def _file(path, limit):
-    with Path(path).expanduser().open("rb") as stream:
-        raw = stream.read(limit + 1)
+def _file(path, limit, *, stdin=False):
+    if stdin and path == "-":
+        raw = getattr(sys.stdin, "buffer", sys.stdin).read(limit + 1)
+        if isinstance(raw, str):
+            raw = raw.encode("utf-8")
+    else:
+        with Path(path).expanduser().open("rb") as stream:
+            raw = stream.read(limit + 1)
     if len(raw) > limit:
         raise RemoteError("workflow_file_too_large", "工作流文件超过大小限制。")
     return raw
@@ -299,10 +304,12 @@ async def dispatch(client, args):
         if operation in {"create", "move"} and args.workflow_id is not None:
             params["workflow_id"] = args.workflow_id
         return await client.call("workflow.group-" + operation, params)
-    elif action == "save":
-        if bool(args.id) != bool(args.revision):
+    elif action == "change-get":
+        params["scope"] = args.scope
+    elif action in {"save", "validate"}:
+        if action == "save" and bool(args.id) != bool(args.revision):
             raise RemoteError("invalid_arguments", "修改工作流时同时提供 --id 和 --revision。")
-        params["definition"] = parse_definition_json(_file(args.file, MAX_DEFINITION))
+        params["definition"] = parse_definition_json(_file(args.file, MAX_DEFINITION, stdin=True))
     elif action == "bind":
         params["bindings"] = _role_values(args.binding)
         if args.expected_generation:

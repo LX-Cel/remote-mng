@@ -214,6 +214,8 @@ Agent 开终端后用 `operation request-get` 查原请求。浏览器的开窗�
 | `POST workflows/environment-save` | `workflow environment save --environment-revision --request-id` | `workflow_environment_save` |
 | `POST workflows/environment-default` | `workflow environment default --environment-revision --request-id` | `workflow_environment_default` |
 | `POST workflows/environment-delete` | `workflow environment delete --environment-revision --request-id` | `workflow_environment_delete` |
+| `POST workflows/validate` | `workflow validate --file` | `workflow_validate` |
+| `POST workflows/change-get` | `workflow change-get --request-id` | `workflow_change_get` |
 | `POST workflows/save` | `workflow save --file --request-id` | `workflow_save` |
 | `POST workflows/bind` | `workflow bind --binding --revision --expected-generation --request-id` | `workflow_bind` |
 | `POST workflows/delete` | `workflow delete --revision --request-id` | `workflow_delete` |

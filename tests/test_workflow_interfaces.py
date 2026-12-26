@@ -321,7 +321,7 @@ async def test_workflow_mcp_annotations_distinguish_reads_from_mutations(tmp_pat
     tools = {tool.name: tool.annotations for tool in await server.list_tools() if tool.name.startswith("workflow_")}
     assert {name for name, hints in tools.items() if hints.read_only_hint} == {
         "workflow_list", "workflow_get", "workflow_export", "workflow_import_preview", "workflow_preflight",
-        "workflow_request_get", "workflow_runs", "workflow_status", "workflow_run_config", "workflow_groups",
+        "workflow_change_get", "workflow_validate", "workflow_request_get", "workflow_runs", "workflow_status", "workflow_run_config", "workflow_groups",
         "workflow_draft", "workflow_report", "workflow_recent", "workflow_environments", "workflow_environment_resolve",
     }
     assert {name for name, hints in tools.items() if hints.destructive_hint} == {
@@ -330,6 +330,39 @@ async def test_workflow_mcp_annotations_distinguish_reads_from_mutations(tmp_pat
         "workflow_group_create", "workflow_group_rename", "workflow_group_move", "workflow_group_dissolve",
         "workflow_environment_save", "workflow_environment_default", "workflow_environment_delete",
     }
+
+
+async def test_review_definition_and_find_original_change_without_replaying(tmp_path, monkeypatch):
+    import io
+    from remote_mng.workflow_cli import dispatch
+
+    manager = Manager(tmp_path)
+    definition = {"version": 2, "format": "remote-mng.workflow", "name": "验证记录", "description": "",
+                  "requires": [], "roles": [], "steps": [{"id": "report", "kind": "report",
+                  "role": "", "label": "生成报告", "needs": [], "when": "success"}]}
+
+    class Local:
+        call = manager.dispatch
+
+    async def cli_action(*argv):
+        args = cli.build_parser().parse_args(["workflow", *argv])
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(definition, ensure_ascii=False)))
+        return await dispatch(Local(), args)
+
+    try:
+        assert (await cli_action("validate", "--file", "-"))["valid"]
+        assert (await manager.dispatch("workflow.list"))["total"] == 0
+        result = await cli_action("save", "--file", "-", "--request-id", "install")
+        await manager.dispatch("workflow.delete", {"id": result["id"], "revision": 1, "request_id": "delete"})
+        assert (await cli_action("change-get", "--request-id", "install")) == {
+            "state": "recorded", "scope": "library", "request_id": "install",
+            "workflow_id": result["id"], "revision": 1}
+        with pytest.raises(RemoteError) as rejected:
+            await cli_action("change-get", "--scope", "group", "--request-id", "install")
+        assert rejected.value.code == "workflow_change_not_found"
+        assert (await manager.dispatch("workflow.list"))["total"] == 0
+    finally:
+        await manager.close()
 
 
 async def test_workflow_maintenance_only_allows_library_and_receipt_reads(tmp_path):

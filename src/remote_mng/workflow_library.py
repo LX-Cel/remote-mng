@@ -176,6 +176,22 @@ class WorkflowLibrary:
                            (request_id, digest, id, result["revision"]))
             return result
 
+    def change_get(self, request_id, scope="library"):
+        """Read an original change receipt even if the affected object has since disappeared."""
+        self._check_request_id(request_id)
+        queries = {
+            "library": "SELECT workflow_id, revision FROM workflow_library_requests WHERE request_id=?",
+            "environment": "SELECT environment_id FROM workflow_environment_requests WHERE request_id=?",
+            "group": "SELECT group_id FROM workflow_group_requests WHERE request_id=?",
+        }
+        if not isinstance(scope, str) or scope not in queries:
+            raise RemoteError("invalid_params", "请选择任务库、运行环境或分组。")
+        with self._connection() as db:
+            row = db.execute(queries[scope], (request_id,)).fetchone()
+        if row is None:
+            raise RemoteError("workflow_change_not_found", "未找到这次变更的回执。请核对请求编号和范围，不要自动重发。")
+        return {"request_id": request_id, "scope": scope, "state": "recorded", **dict(row)}
+
     def list(self, offset=0, limit=100, summary=False, query=""):
         if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 500:
             raise RemoteError("invalid_params", "工作流列表分页范围无效。")

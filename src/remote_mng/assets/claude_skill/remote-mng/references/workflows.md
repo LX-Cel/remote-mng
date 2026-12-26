@@ -1,5 +1,7 @@
 # 编写、分享和接续工作流
 
+`workflow validate --file -` 从标准输入接收 UTF-8 定义，先校验结构和依赖。保存使用同一份定义及稳定请求号，保存不会运行。任务库变更丢回执时，先用 `workflow change-get --request-id INTENT --scope library` 查询原修订。环境和分组改用 `environment`、`group`。MCP 对应 `workflow_validate`、`workflow_change_get`。未找到记录时保留未知状态，不能自动重放。
+
 从正常对话发起时，通过 SKILL.md 指定的 CLI 入口调用 CLI。从控制台复制的委托带有管理器所在系统、CLI 参数和 `--home` 时，在该系统使用给定入口和目录。每次调用都使用同一个管理器，控制台即可看到同一份定义和运行记录。
 
 ## 从记录起草与切换环境
