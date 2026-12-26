@@ -74,7 +74,7 @@ rmg target import devices.json --rename qa=qa-lab --apply --plan-id PLAN_ID --re
 ```sh
 rmg task create trial-001 --title "部署并验证" --target lab --artifact-file ./build/package.tar.gz --json
 rmg file upload lab ./build/package.tar.gz /tmp/package.tar.gz --task trial-001 --step-id upload --label "上传产物" --wait --json
-rmg job start lab --script ./scripts/deploy-and-check.sh --job-id trial-001-deploy --task trial-001 --step-id deploy --json
+rmg job start lab --script ./scripts/deploy-and-check.sh --expected-generation GENERATION --expected-fingerprint CONFIG_FINGERPRINT --job-id trial-001-deploy --task trial-001 --step-id deploy --json
 rmg task get trial-001 --refresh --json
 ```
 

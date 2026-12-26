@@ -1020,24 +1020,30 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
 
     @server.tool(annotations=mutate)
     async def helper_cleanup(target: str, job_ids: list[str], apply: bool = False,
-                             expected_plan: str | None = None) -> dict[str, Any]:
+                             expected_plan: str | None = None,
+                             expected_target_generation: str | None = None,
+                             expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Preview cleanup of explicitly selected finished jobs' logs. apply=true requires
         the unchanged preview plan ID. Active/unknown jobs are rejected; original job IDs,
         request identity and exit evidence remain. Deleted output is marked as missing.
         """
-        return await rpc("job.cleanup", {"target": target, "job_ids": job_ids, "apply": apply,
-                                         "expected_plan": expected_plan})
+        params = target_params(target, expected_target_generation, expected_target_config_fingerprint)
+        params.update(job_ids=job_ids, apply=apply, expected_plan=expected_plan)
+        return await rpc("job.cleanup", params)
 
     @server.tool(annotations=mutate)
     async def job_start(target: str, command: str, cwd: str | None = None,
                         env: dict[str, str] | None = None, job_id: str | None = None,
-                        request_id: str | None = None) -> dict[str, Any]:
+                        request_id: str | None = None,
+                        expected_target_generation: str | None = None,
+                        expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Start a durable remote job with persistent status and logs. The helper must be
         installed first. Retain the returned job_id, or supply a stable ID before starting
         so an interrupted response can be reconciled with job_status. Do not silently
         replay commands under a new ID. Job completion is separate from business success.
         """
-        params: dict[str, Any] = {"target": target, "command": command}
+        params = target_params(target, expected_target_generation, expected_target_config_fingerprint)
+        params["command"] = command
         if cwd is not None:
             params["cwd"] = cwd
         if env is not None:
@@ -1049,35 +1055,47 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
         return await rpc("job.start", params)
 
     @server.tool(annotations=read_only)
-    async def job_status(target: str, job_id: str) -> dict[str, Any]:
+    async def job_status(target: str, job_id: str,
+                         expected_target_generation: str | None = None,
+                         expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Query persistent remote job state through a fresh connection. Works after a
         client/daemon restart when the remote helper and its records remain available.
         A network error or unknown state does not establish job failure or termination.
         """
-        return await rpc("job.status", {"target": target, "job_id": job_id})
+        params = target_params(target, expected_target_generation, expected_target_config_fingerprint)
+        return await rpc("job.status", {**params, "job_id": job_id})
 
     @server.tool(annotations=read_only)
-    async def job_list(target: str) -> dict[str, Any]:
+    async def job_list(target: str,
+                       expected_target_generation: str | None = None,
+                       expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """List durable jobs recorded by the helper on the explicit target."""
-        return {"jobs": await rpc("job.list", {"target": target})}
+        params = target_params(target, expected_target_generation, expected_target_config_fingerprint)
+        return {"jobs": await rpc("job.list", params)}
 
     @server.tool(annotations=read_only)
     async def job_logs(target: str, job_id: str, stream: str = "stdout", offset: int = 0,
-                       limit: int = 65536) -> dict[str, Any]:
+                       limit: int = 65536,
+                       expected_target_generation: str | None = None,
+                       expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Read persistent remote job output (stdout or stderr) by bounded byte cursor.
         Continue using next_offset; logs remain queryable after the original connection
         ends. Check job_status separately for exit and completion evidence.
         """
-        return await rpc("job.logs", {"target": target, "job_id": job_id, "stream": stream,
-                                              "offset": offset, "limit": limit})
+        params = target_params(target, expected_target_generation, expected_target_config_fingerprint)
+        params.update(job_id=job_id, stream=stream, offset=offset, limit=limit)
+        return await rpc("job.logs", params)
 
     @server.tool(annotations=mutate)
-    async def job_cancel(target: str, job_id: str) -> dict[str, Any]:
+    async def job_cancel(target: str, job_id: str,
+                         expected_target_generation: str | None = None,
+                         expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Request cancellation of a helper-managed job using its stable ID. Cancellation
         requested and actual termination are different states; query job_status afterwards.
         This affects the remote job, unlike stopping a local wait or MCP invocation.
         """
-        return await rpc("job.cancel", {"target": target, "job_id": job_id})
+        params = target_params(target, expected_target_generation, expected_target_config_fingerprint)
+        return await rpc("job.cancel", {**params, "job_id": job_id})
 
     from .workflow_mcp import register as register_workflows
     register_workflows(server, rpc, read_only, mutate, client, guarded)

@@ -1798,14 +1798,22 @@ class Manager:
         self.store.put({"id": key, "kind": "storage_health", **result})
         return result
 
+    def _check_job_target(self, target, generation, fingerprint):
+        if generation is not None or fingerprint is not None:
+            self.target_check_binding(target, generation, fingerprint)
+
     @track_remote("job.cleanup", "mutation")
-    async def job_cleanup(self, target, job_ids, apply=False, expected_plan=None):
+    async def job_cleanup(self, target, job_ids, apply=False, expected_plan=None,
+            *, expected_target_generation=None, expected_target_config_fingerprint=None):
+        self._check_job_target(target, expected_target_generation, expected_target_config_fingerprint)
         for job_id in job_ids:
             self.lifecycle.require_job(target, job_id)
         return {"target": target, **await self.jobs(target).cleanup(job_ids, apply, expected_plan)}
 
     @track_remote("job.start", "mutation")
-    async def job_start(self, target, command, cwd=None, env=None, job_id=None, request_id=None):
+    async def job_start(self, target, command, cwd=None, env=None, job_id=None, request_id=None,
+            *, expected_target_generation=None, expected_target_config_fingerprint=None):
+        self._check_job_target(target, expected_target_generation, expected_target_config_fingerprint)
         intent, previous = start_intent(self, "job_reference", target, request_id, [command, cwd, env or {}, job_id])
         if previous is not None:
             return {**previous.get("result", {}), "target": target, "job_id": previous["job_id"],
@@ -1833,7 +1841,9 @@ class Manager:
                 **({"request_id": request_id} if request_id is not None else {})}
 
     @track_remote("job.status")
-    async def job_status(self, target, job_id):
+    async def job_status(self, target, job_id,
+            *, expected_target_generation=None, expected_target_config_fingerprint=None):
+        self._check_job_target(target, expected_target_generation, expected_target_config_fingerprint)
         generation = self.lifecycle.require_job(target, job_id)
         result = {"target": target, **await self.jobs(target).status(job_id)}
         references = self.store.job_references(target, job_id, generation)
@@ -1856,11 +1866,15 @@ class Manager:
         return result
 
     @track_remote("job.list")
-    async def job_list(self, target):
+    async def job_list(self, target,
+            *, expected_target_generation=None, expected_target_config_fingerprint=None):
+        self._check_job_target(target, expected_target_generation, expected_target_config_fingerprint)
         return await self.jobs(target).list()
 
     @track_remote("job.logs")
-    async def job_logs(self, target, job_id, stream="stdout", offset=0, limit=65536):
+    async def job_logs(self, target, job_id, stream="stdout", offset=0, limit=65536,
+            *, expected_target_generation=None, expected_target_config_fingerprint=None):
+        self._check_job_target(target, expected_target_generation, expected_target_config_fingerprint)
         self.lifecycle.require_job(target, job_id)
         cfg = self.config.target(target, "job")
         client = self.jobs(target)
@@ -1922,7 +1936,9 @@ class Manager:
                 "gap": first.get("gap", False) or offset > requested}
 
     @track_remote("job.cancel", "mutation")
-    async def job_cancel(self, target, job_id):
+    async def job_cancel(self, target, job_id,
+            *, expected_target_generation=None, expected_target_config_fingerprint=None):
+        self._check_job_target(target, expected_target_generation, expected_target_config_fingerprint)
         self.lifecycle.require_job(target, job_id)
         return await self.jobs(target).cancel(job_id)
 

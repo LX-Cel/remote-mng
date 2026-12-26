@@ -454,6 +454,22 @@ async def test_mcp_target_remove_forwards_only_explicit_deletion_options(fake_cl
     assert result.structured_content == {"history_preserved": True}
 
 
+def test_job_cli_pins_both_reviewed_device_fields(fake_client):
+    assert cli.main(["--json", "job", "cancel", "board", "job1",
+                     "--expected-generation", "g", "--expected-fingerprint", "f"]) == 0
+    assert fake_client.calls == [("job.cancel", {"target": "board", "job_id": "job1",
+        "expected_target_generation": "g", "expected_target_config_fingerprint": "f"})]
+
+
+async def test_mcp_pinned_job_read_is_forwarded(fake_client):
+    server = mcp_server.create_server()
+    params = {"target": "board", "job_id": "job1",
+              "expected_target_generation": "g", "expected_target_config_fingerprint": "f"}
+    result = await server.call_tool("job_status", params)
+    assert not result.is_error
+    assert fake_client.calls == [("job.status", params)]
+
+
 async def test_mcp_job_start_and_output_are_structured(fake_client):
     fake_client.responses = [{"job_id": "job-one", "state": "running"}]
     server = mcp_server.create_server()

@@ -838,6 +838,12 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     job = _sub(groups, "job", "Run and inspect durable jobs after disconnects or local restarts")
     jobs = job.add_subparsers(dest="action", required=True)
     start_job = _sub(jobs, "start", "Start a durable remote job (install the helper first)")
+    def reviewed_device(item):
+        item.add_argument("--expected-generation", help="Reviewed target_generation from target get")
+        item.add_argument("--expected-fingerprint", help="Reviewed target_config_fingerprint from target get")
+
+    reviewed_device(cleanup)
+    reviewed_device(start_job)
     start_job.add_argument("target")
     start_job.add_argument("command", nargs="?", help="Remote command, quoted as one argument")
     start_job.add_argument("--script", help="Read command from local UTF-8 file; '-' reads stdin")
@@ -853,6 +859,7 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
             "cancel": "Request cancellation; inspect status to verify termination",
         }[action])
         item.add_argument("target")
+        reviewed_device(item)
         if action != "list":
             item.add_argument("job_id")
         if action == "logs":
@@ -861,6 +868,14 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     mcp = _sub(groups, "mcp", "Serve the official MCP protocol over stdio (stdout is protocol-only)")
     mcp.add_argument("--compact", action="store_true", help="Expose the small daily development tool set")
     return parser
+
+
+def _job_target(args):
+    params = {"target": args.target}
+    if args.expected_generation is not None or args.expected_fingerprint is not None:
+        params.update(expected_target_generation=args.expected_generation,
+                      expected_target_config_fingerprint=args.expected_fingerprint)
+    return params
 
 
 def _read_text(path: str) -> str:
@@ -1869,10 +1884,10 @@ async def dispatch(args: argparse.Namespace) -> Any:
                 "plan_id": args.plan_id, "expected_revision": args.revision,
                 "expected_target_generation": args.generation, "confirmed": args.confirm})
         if args.action == "cleanup":
-            return await client.call("job.cleanup", {"target": args.target, "job_ids": args.job_ids,
+            return await client.call("job.cleanup", {**_job_target(args), "job_ids": args.job_ids,
                 "apply": args.apply, "expected_plan": args.plan_id})
     if args.group == "job":
-        params = {"target": args.target}
+        params = _job_target(args)
         if args.action == "start":
             if args.wait_timeout < 0:
                 raise ValueError("--wait-timeout must be non-negative")
