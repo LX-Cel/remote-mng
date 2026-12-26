@@ -8,6 +8,8 @@ rmg --json file request-get build-27-transfer
 rmg --json file history --query board --limit 20
 ```
 
+从目录或设备预览开始的直接上传与下载，保留同次读取的 `--expected-generation` 和 `--expected-fingerprint`，提交给 `file upload` 或 `file download`。单文件 SFTP 上传可用 `--source-sha256` 固定原输入包。明确批准覆盖后，配合 `--overwrite` 和 `--destination-sha256` 复核旧文件。MCP 对应 `expected_target_generation`、`expected_target_config_fingerprint`、`expected_source_sha256` 和 `expected_destination_sha256`。不匹配就重新预览，不能放弃核对参数重试。
+
 目的路径可以是完整的同名文件路径，也可以是以斜杠结尾的目录。CLI 省略请求编号时会在本地预先登记，可用 `operation requests --kind transfer` 找回。
 
 默认在提交时自动绑定两端身份。如果传输基于已核对的目录或设备，保留构建机和板卡各自的 `file list` 回执。分别将其中的 `target_generation`、`target_config_fingerprint` 作为前后两组参数传入。四个字段必须一起提供。两端 `config_revision` 相同时还可加上 `--revision REV`。单独使用配置摘要无法识别同名同配置重建的设备。

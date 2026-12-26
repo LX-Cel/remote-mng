@@ -135,7 +135,7 @@ class BoardVerification:
         handler = {
             "project.context": self.projects.context, "project.bind": self.projects.bind,
             "verify.preflight": self.preflight, "verify.start": self.submit, "verify.lookup": self.lookup,
-            "verify.batch": self.batches.start,
+            "verify.batch": self.batches.start, "verify.batch.preview": self.batches.preview,
             "verify.recipe": self.recipe, "verify.release": self.release,
         }.get(method)
         if handler is None:

@@ -498,18 +498,30 @@ class Manager:
 
     async def transfer_start(self, target, local_path, remote_path, direction="upload", protocol="sftp", overwrite=False, recursive=False,
                              concurrency=1, conflict=None, resume=False, max_bytes=None, request_id=None,
-                             expected_destination_sha256=None, expected_source_sha256=None):
+                             expected_destination_sha256=None, expected_source_sha256=None,
+                             expected_target_generation=None, expected_target_config_fingerprint=None):
         parameters = [local_path, remote_path, direction, protocol, overwrite, recursive,
                       concurrency, conflict, resume, max_bytes]
         if expected_destination_sha256 is not None:
             parameters.append(expected_destination_sha256)
+        pinned = expected_target_generation is not None or expected_target_config_fingerprint is not None
         if expected_source_sha256 is not None:
             if expected_destination_sha256 is None:
-                raise RemoteError("invalid_argument", "源文件校验需要与本次确认的目标文件一起提供。")
+                if not pinned:
+                    raise RemoteError("invalid_argument", "核对源文件时还须提供设备代次和配置指纹。")
+                parameters.append(None)
             parameters.append(expected_source_sha256)
+        if pinned:
+            parameters.append({"generation": expected_target_generation, "fingerprint": expected_target_config_fingerprint})
         intent, previous = start_intent(self, "transfer", target, request_id, parameters)
         if previous is not None:
             return previous
+
+        def check_target():
+            return self.target_check_binding(target, expected_target_generation, expected_target_config_fingerprint)
+
+        if pinned:
+            check_target()
         local_transfer_path(local_path)
         if direction == "upload":
             self.testing.guard_target(target, "transfer.start")
@@ -535,6 +547,17 @@ class Manager:
                 next_report = now + 0.1
 
             try:
+                if pinned:
+                    if expected_source_sha256 is not None:
+                        from .workflow_package import open_project_file
+
+                        def check_source():
+                            with open_project_file(local_path, portable=False) as stream:
+                                return hashlib.file_digest(stream, "sha256").hexdigest()
+
+                        if await asyncio.to_thread(check_source) != expected_source_sha256:
+                            raise RemoteError("source_changed", "源文件与预览不同，请重新核对。", {"business_input": "not_sent"})
+                    check_target()
                 return await transports.transfer(
                     cfg, local_path, remote_path, direction=direction, protocol=protocol,
                     overwrite=overwrite, recursive=recursive, concurrency=concurrency, conflict=conflict, resume=resume,

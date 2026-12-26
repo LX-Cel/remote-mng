@@ -863,14 +863,23 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
     async def file_upload(target: str, local_path: str, remote_path: str,
                           protocol: str = "sftp", overwrite: bool = False,
                           recursive: bool = False, concurrency: int = 1,
-                          conflict: str | None = None, resume: bool = False, request_id: str | None = None) -> dict[str, Any]:
+                          conflict: str | None = None, resume: bool = False, request_id: str | None = None,
+                          expected_target_generation: str | None = None,
+                          expected_target_config_fingerprint: str | None = None,
+                          expected_source_sha256: str | None = None,
+                          expected_destination_sha256: str | None = None) -> dict[str, Any]:
         """Upload files via SSH and return a transfer operation ID. Use an absolute local
         path. protocol is sftp or scp (legacy SCP). An SSH file endpoint is required even
         when the terminal uses Telnet. Overwriting is opt-in. Upload success is not deployment
         success; inspect operation_get for verification evidence and protocol limitations.
         """
-        return await rpc("transfer.start", {"target": target, "local_path": local_path,
-            "remote_path": remote_path, "direction": "upload", "protocol": protocol,
+        from .admin_client import target_params
+        return await rpc("transfer.start", {
+            **target_params(target, expected_target_generation, expected_target_config_fingerprint),
+            **({"expected_source_sha256": expected_source_sha256} if expected_source_sha256 is not None else {}),
+            **({"expected_destination_sha256": expected_destination_sha256}
+               if expected_destination_sha256 is not None else {}),
+            "local_path": local_path, "remote_path": remote_path, "direction": "upload", "protocol": protocol,
             "overwrite": overwrite, "recursive": recursive, "concurrency": concurrency,
             "conflict": conflict, "resume": resume, **({"request_id": request_id} if request_id is not None else {})})
 
@@ -878,13 +887,17 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
     async def file_download(target: str, remote_path: str, local_path: str,
                             protocol: str = "sftp", overwrite: bool = False,
                             recursive: bool = False, concurrency: int = 1,
-                            conflict: str | None = None, resume: bool = False, request_id: str | None = None) -> dict[str, Any]:
+                            conflict: str | None = None, resume: bool = False, request_id: str | None = None,
+                            expected_target_generation: str | None = None,
+                            expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Download remote files to an absolute local path and return a transfer operation
         ID. protocol is sftp or legacy scp. Existing local files require overwrite=true.
         Query operation_get to inspect actual completion and integrity evidence.
         """
-        return await rpc("transfer.start", {"target": target, "local_path": local_path,
-            "remote_path": remote_path, "direction": "download", "protocol": protocol,
+        from .admin_client import target_params
+        return await rpc("transfer.start", {
+            **target_params(target, expected_target_generation, expected_target_config_fingerprint),
+            "local_path": local_path, "remote_path": remote_path, "direction": "download", "protocol": protocol,
             "overwrite": overwrite, "recursive": recursive, "concurrency": concurrency,
             "conflict": conflict, "resume": resume, **({"request_id": request_id} if request_id is not None else {})})
 

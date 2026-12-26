@@ -179,7 +179,8 @@ async def execute(call, options, request_id=None, wait=60, review_token=None):
         raise RemoteError(exc.code, exc.message, details) from exc
 
 
-async def batch(call, project, suite, targets, *, artifact=None, request_id=None, wait=60):
+async def batch(call, project, suite, targets, *, artifact=None, request_id=None, wait=60,
+                review_token=None, preview=False):
     """The manager owns the batch, including after a short-lived Agent exits."""
     agent_actions._seconds(wait, 86400)
     if (not isinstance(targets, list) or not 2 <= len(targets) <= 32 or not all(isinstance(t, str) for t in targets)
@@ -188,7 +189,10 @@ async def batch(call, project, suite, targets, *, artifact=None, request_id=None
     request_id = uuid.uuid4().hex if request_id is None else request_id
     selections = [selection(project, suite, target, artifact) for target in targets]
     try:
-        receipt = await call("verify.batch", {"selections": selections, "request_id": request_id})
+        if preview:
+            return await call("verify.batch.preview", {"selections": selections})
+        receipt = await call("verify.batch", {"selections": selections, "request_id": request_id,
+                                              **({"review_token": review_token} if review_token is not None else {})})
         return await _batch_report(call, receipt, wait)
     except RemoteError as exc:
         raise RemoteError(exc.code, exc.message, {"request_id": request_id, **exc.details}) from exc

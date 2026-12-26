@@ -251,6 +251,7 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
         ),
     )
     _common(parser)
+    parser.add_argument("--no-autostart", action="store_true", help="Fail if the selected manager is not running")
     parser.set_defaults(home=None, json=False, task=None, step_id=None, label=None, client_id=None, client_name=None)
     parser.add_argument("--version", action="version", version=f"remote-mng {__version__}")
     groups = parser.add_subparsers(prog=parser.prog, dest="group", required=True, title="commands", metavar="COMMAND")
@@ -789,6 +790,11 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
                           help="Explicit transfer protocol; scp selects legacy SCP")
         item.add_argument("--overwrite", action="store_true")
         item.add_argument("--request-id", help="Stable transfer start ID for read-only recovery")
+        item.add_argument("--expected-generation", help="Device incarnation reviewed before choosing paths")
+        item.add_argument("--expected-fingerprint", help="Device configuration reviewed before choosing paths")
+        if direction == "upload":
+            item.add_argument("--source-sha256", help="Require this reviewed single-file SFTP source digest")
+            item.add_argument("--destination-sha256", help="Replace only this reviewed SFTP destination digest")
         item.add_argument("--recursive", action="store_true")
         item.add_argument("--concurrency", type=int, default=1)
         item.add_argument("--conflict", choices=("error", "overwrite", "skip-identical"))
@@ -1435,7 +1441,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
         from .daemon import run
         await run(args.home)
         return None
-    no_start = ((args.group == "server" and args.action in {"status", "stop"}) or
+    no_start = (args.no_autostart or (args.group == "server" and args.action in {"status", "stop"}) or
                 (args.group == "session" and args.action == "wait-return"))
     client = Client(home=args.home, autostart=not no_start)
     client.caller = cli_source(args.client_id, args.client_name)
@@ -1811,9 +1817,14 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return await dispatch_file(client, args, _wait_result)
         if args.wait_timeout < 0:
             raise ValueError("--wait-timeout must be non-negative")
+        from .admin_client import target_params
         upload = args.action == "upload"
         result = await client.call("transfer.start", {
-            "target": args.target, "direction": args.action,
+            **target_params(args.target, args.expected_generation, args.expected_fingerprint),
+            **({"expected_source_sha256": args.source_sha256} if upload and args.source_sha256 is not None else {}),
+            **({"expected_destination_sha256": args.destination_sha256}
+               if upload and args.destination_sha256 is not None else {}),
+            "direction": args.action,
             "local_path": str(Path(args.source if upload else args.destination).expanduser().absolute()),
             **({"request_id": args.request_id} if args.request_id is not None else {}),
             "remote_path": args.destination if upload else args.source,

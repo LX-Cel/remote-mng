@@ -52,6 +52,71 @@ async def bind(manager, project, suite, name="board-a", bindings=BINDINGS):
     return await call("project.bind", {**params, "review_token": preview["review_token"]})
 
 
+async def test_editor_previews_batch_and_rejects_changed_order_before_first_dispatch(lab, monkeypatch):
+    manager, project = lab
+    await board.save_recipe(manager.dispatch, project, "smoke", definition=definition())
+    await bind(manager, project, "smoke")
+    await bind(manager, project, "smoke", "board-b", {**BINDINGS, "tester": "sim-telnet"})
+
+    async def call(client, method, params):
+        return await manager.dispatch(method, params)
+
+    monkeypatch.setattr(Client, "call", call)
+    parser = cli.build_parser()
+    base = ["verify", "batch", "--project", project, "--suite", "smoke"]
+    targets = ["--target", "board-a", "--target", "board-b"]
+    plan = await cli.dispatch(parser.parse_args(base + targets + ["--preview"]))
+    assert [r["target"] for r in plan["boards"]] == ["board-a", "board-b"]
+    assert manager.workflows.runner.list()["total"] == 0
+    server = mcp_server.create_server(manager.config.home)
+    args = {"project": project, "suite": "smoke", "targets": targets[1::2]}
+    result = await server.call_tool("verify_batch_preview", args)
+    assert not result.is_error and json.loads(result.content[0].text) == plan
+    run = ["--review-token", plan["review_token"], "--request-id", "editor-1"]
+    with pytest.raises(RemoteError) as exc:
+        await cli.dispatch(parser.parse_args(base + targets[2:] + targets[:2] + run))
+    assert exc.value.code == "workflow_review_changed"
+    assert manager.workflows.runner.list()["total"] == 0
+    receipt = await cli.dispatch(parser.parse_args(base + targets + run))
+    assert receipt["state"] == "succeeded"
+    assert (await board.observe(manager.dispatch, None, request_id="editor-1")) == receipt
+    assert manager.workflows.runner.list()["total"] == 2
+
+
+async def test_editor_pinned_file_transfer(lab, monkeypatch):
+    manager, project = lab
+    package = Path(project) / "firmware.bin"
+    package.write_bytes(b"firmware")
+    digest = hashlib.sha256(package.read_bytes()).hexdigest()
+    binding = manager.target_check_binding("demo-loader")
+
+    async def call(client, method, params):
+        return await manager.dispatch(method, params)
+
+    monkeypatch.setattr(Client, "call", call)
+    args = ["file", "upload", "demo-loader", str(package), "/in/board.pkg", "--expected-generation",
+            binding["target_generation"], "--expected-fingerprint", binding["target_config_fingerprint"],
+            "--source-sha256", digest, "--wait", "--request-id"]
+    parser = cli.build_parser()
+    with pytest.raises(RemoteError) as exc:
+        await cli.dispatch(parser.parse_args([*args[:6], "replaced", *args[7:], "stale"]))
+    assert exc.value.code == "target_binding_changed"
+    package.write_bytes(b"replaced")
+    drift = await cli.dispatch(parser.parse_args([*args, "changed"]))
+    assert drift["state"] == "failed" and drift["error"]["code"] == "source_changed"
+    package.write_bytes(b"firmware")
+    sent = await cli.dispatch(parser.parse_args([*args, "send"]))
+    assert sent["state"] == "succeeded"
+    saved = Path(project) / "original.bin"
+    result = await mcp_server.create_server(manager.config.home).call_tool("file_download", {
+        "target": "demo-loader", "local_path": str(saved), "remote_path": "/in/board.pkg",
+        "expected_target_generation": binding["target_generation"],
+        "expected_target_config_fingerprint": binding["target_config_fingerprint"], "request_id": "get"})
+    assert not result.is_error
+    await manager.operation_wait(json.loads(result.content[0].text)["id"])
+    assert saved.read_bytes() == b"firmware"
+
+
 async def test_complete_run_and_drift(lab):
     manager, project = lab
     call = manager.dispatch

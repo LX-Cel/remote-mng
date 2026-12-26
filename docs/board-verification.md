@@ -10,6 +10,8 @@
 rmg --json verify run --request-id check-041
 ```
 
+多板运行可先用 `verify batch --preview`，传入同一方案及有序的多个 `--target`。确认各板影响后，将返回的 `review_token` 通过 `--review-token` 连同原参数与稳定请求编号提交。MCP 使用 `verify_batch_preview` 与 `verify_batch`。提交前整批复核，顺序或输入变化后须重新确认，运行后仍按父编号查询。与现有管理器协作时可在命令前设置全局 `--no-autostart`，未运行时返回 `daemon_not_running`。
+
 一个请求号对应一次验证。每次新验证用新号。指定目标加 `--target board-a`，指定方案加 `--suite regression`。单一本地包输入可加 `--artifact build/board.pkg`，文件必须在该工作目录内，包名与加载步骤一致。默认等 60 秒，`--wait 0` 提交即返回。超时后观察原编号，禁止重放写操作。
 
 | 观察到的结果 | 下一步 |

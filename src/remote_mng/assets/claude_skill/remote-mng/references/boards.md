@@ -7,7 +7,7 @@
 - 已有授权且板卡已绑定，直接 `verify run --request-id RID`。按用户指定补充 `--suite regression --target board-a`。本机单一输入包方案可用 `--artifact build/board.pkg`，同名包必须在项目内。需要核对操作时先 `verify preflight`，执行时带回 `--review-token TOKEN`。
 - 项目只部署时用 `deploy --suite deploy --target board-a --request-id RID`，预检用 `verify preflight --deploy`。部署回读一致仅得到 `deployed`。不能裁掉已有验证方案的测试。
 - 已有本机工作流可用 `verify preflight --workflow ID`，经授权再用 `verify run --workflow ID --review-token TOKEN --request-id RID`。默认取控制台同一个默认环境，显式 `--environment ID` 优先。旧的 `workflow run` 仍只按原绑定或显式指定执行。
-- `verify batch --suite regression --target board-a --target board-b --request-id RID` 先预检所有板，再按顺序执行。分别保留子请求号和结果。遇到未知、等待或中断先查原子任务，禁止换编号重发。
+- `verify batch --suite regression --target board-a --target board-b --request-id RID` 先预检所有板，再按顺序执行。需要先核对目标时，先加 `--preview`，确认顺序、路径、产物及版本要求后交回 `--review-token`，派发前变动须重新核对。分别保留子请求号和结果。遇到未知、等待或中断先查原子任务，禁止换编号重发。
 - 只有本次 `verdict=pass` 证明验证通过。检查 evidence 中传输 SHA-256、加载退出状态、expected_version 与 version_id、test_run_id 和 test_verdict。板端旧版本、跳过、缺失、部分完成或输出不全都不能报告通过。
 
 ## 首次配置

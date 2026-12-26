@@ -16,7 +16,11 @@ def _start(parser, *, batch=False, preflight=False):
     parser.add_argument("--target", action="append" if batch else "store", required=batch,
                         help="Bound board name. Repeat for a batch" if batch else "Bound board name")
     parser.add_argument("--artifact", help="Reviewed input file relative to the bound workspace")
-    if not batch:
+    if batch:
+        choice = parser.add_mutually_exclusive_group()
+        choice.add_argument("--preview", action="store_true", help="Check every target without starting any board")
+        choice.add_argument("--review-token", help="Require the exact order, devices, scripts and artifacts reviewed")
+    else:
         parser.add_argument("--workflow", metavar="ID", help="Use a saved workflow with its local default environment")
         parser.add_argument("--environment", metavar="ID", help="Override that workflow's default for this run")
         if preflight:
@@ -88,7 +92,8 @@ async def dispatch(client, args):
         return await board.execute(call, options, args.request_id, args.wait, args.review_token)
     if action == "batch":
         return await board.batch(call, args.project, args.suite, args.target, artifact=args.artifact,
-                                 request_id=args.request_id, wait=args.wait)
+                                 request_id=args.request_id, wait=args.wait, preview=args.preview,
+                                 review_token=args.review_token)
     if action == "learn":
         return await board.save_recipe(call, args.project, args.suite, run_id=args.run_id)
     if action == "export":

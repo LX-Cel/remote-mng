@@ -41,7 +41,27 @@ class BoardBatches:
             self.db.execute("UPDATE board_batches SET state=?,receipt=? WHERE request_id=?",
                             (state, json.dumps(receipt), receipt["request_id"]))
 
-    async def start(self, selections, request_id):
+    async def preview(self, selections):
+        """Review the exact ordered set without reserving resources or launching a board."""
+        if not isinstance(selections, list) or not 2 <= len(selections) <= 32:
+            reject("invalid_params", "请指定 2 到 32 个板卡。")
+        endpoints, targets, previews = set(), set(), []
+        for options in selections:
+            if (not isinstance(options, dict) or options.get("mode") != "verify"
+                    or not isinstance(options.get("target"), str) or "workflow" in options
+                    or {k: v for k, v in options.items() if k != "target"} !=
+                    {k: v for k, v in selections[0].items() if k != "target"}):
+                reject("invalid_params", "请选择同一个项目和验证方案中的板卡。")
+            preview = await self.service.preflight(options)
+            if options["target"] in targets or endpoints.intersection(preview["test_endpoints"]):
+                reject("duplicate_board", "板卡重复或指向同一测试端点，请核对后再运行。", target=options["target"])
+            targets.add(options["target"])
+            endpoints.update(preview["test_endpoints"])
+            previews.append(preview)
+        return {"state": "ready", "boards": previews,
+                "review_token": digest([selections, [item["review_token"] for item in previews]])}
+
+    async def start(self, selections, request_id, review_token=None):
         service = self.service
         service.flows.library._check_request_id(request_id)
         if not isinstance(selections, list) or not 2 <= len(selections) <= 32:
@@ -53,16 +73,12 @@ class BoardBatches:
                 return existing
             if service.submission(request_id):
                 reject("request_conflict", "该编号已用于单板验证。")
-            endpoints, children, plans = set(), [], []
-            for index, options in enumerate(selections):
-                if (not isinstance(options, dict) or options.get("mode") != "verify" or "target" not in options
-                        or "workflow" in options or {k: v for k, v in options.items() if k != "target"} !=
-                        {k: v for k, v in selections[0].items() if k != "target"}):
-                    reject("invalid_params", "请选择同一个项目和验证方案中的板卡。")
-                preview = await service.preflight(options)
-                if endpoints.intersection(preview["test_endpoints"]):
-                    reject("duplicate_board", "两个板卡绑定指向同一测试端点，请核对后再运行。", target=options["target"])
-                endpoints.update(preview["test_endpoints"])
+            reviewed = await self.preview(selections)
+            if review_token is not None and review_token != reviewed["review_token"]:
+                reject("workflow_review_changed", "批次顺序、设备、方案、脚本或包已变化，请重新核对。",
+                       business_input="not_sent")
+            children, plans = [], []
+            for index, (options, preview) in enumerate(zip(selections, reviewed["boards"], strict=True)):
                 plans.append((options, preview["review_token"]))
                 children.append({"request_id": "batch-" + digest([request_id, index, intent]),
                                  "review_token": preview["review_token"],
