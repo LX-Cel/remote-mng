@@ -222,8 +222,21 @@ async function main() {
     await button(field("term-inspector"),"时间线").click();
     await page.locator(".term-event").first().waitFor();
     await button(field("term-inspector"),"关闭终端记录").click();
+    // The DOM changes before the manager receives the visible-pane hint.
+    // Wait for that exact report, without retrying look or accepting another pane.
+    const showPanes = async (action,main,other=undefined) => {
+      const [ack] = await Promise.all([
+        page.waitForResponse(response => {
+          if (new URL(response.url()).pathname !== "/ui/api/sessions/view" || response.request().method() !== "POST") return false;
+          const view = response.request().postDataJSON();
+          return view.id === main && view.peer_id === other;
+        }),
+        action()
+      ]);
+      assert.ok(ack.ok(),"The manager must acknowledge the visible terminal selection");
+    };
     stage = "split";
-    await click("term-split");
+    await showPanes(() => click("term-split"),id,peer);
     await page.locator("#term-peer .xterm-rows").getByText("TELNET-READY",{exact:false}).waitFor();
     const views = await cli(2,"look");
     assert.equal(views.state,"selection_required","a split view must not suggest the wrong device");
@@ -280,7 +293,7 @@ async function main() {
     await field("term-divider").press("Enter");
     await click("term-axis");
     assert.equal(await field("term-divider").getAttribute("aria-orientation"),"horizontal");
-    await field("term-peer-name").dblclick();
+    await showPanes(() => field("term-peer-name").dblclick(),peer);
     assert.ok(await field("session-terminal").isHidden());
     await page.locator(".term-observation:modal #term-peer-host").waitFor();
     assert.equal((await cli("look")).session_id,peer);
@@ -298,7 +311,7 @@ async function main() {
     await frame();
     assert.equal((await paneSizes())[1],16);
     await page.keyboard.type("blocked-input");
-    await page.keyboard.press("Escape");
+    await showPanes(() => page.keyboard.press("Escape"),id,peer);
     await field("session-terminal").waitFor();
     assert.deepEqual(await paneSizes(),[18,16]);
     assert.equal(await field("term-max").evaluate(el => document.activeElement === el),true);
@@ -312,7 +325,7 @@ async function main() {
     await screen.getByText("TELNET-READY",{exact:false}).waitFor();
     await click("term-swap");
     await screen.getByText(/回读版本不匹配/).waitFor();
-    await click("term-unsplit");
+    await showPanes(() => click("term-unsplit"),id);
     assert.equal((await cli("look")).session_id,id);
     await tab.click({button:"right"});
     await button(page.locator(".term-pop"),"固定标签").click();
@@ -439,11 +452,15 @@ async function main() {
     stage = "repeat editor";
     await click("term-compose");
     const edit = field("term-command");
+    const dispatched = () => writes.filter(action => action === "exec" || action === "input" || action === "write").length;
+    const beforeReview = dispatched();
     await edit.fill("rm should-stay-local");
+    await page.locator("#term-run:enabled").waitFor();
     await edit.press("Control+Enter");
     await field("action-title").filter({hasText:"执行这条命令"}).waitFor();
     await page.keyboard.press("Escape");
     assert.equal(await edit.inputValue(),"rm should-stay-local");
+    assert.equal(dispatched(),beforeReview,"Cancelling a risky command must not send any input");
     await edit.fill("check-first");
     await edit.press("Control+Enter");
     await screen.getByText("FIRST RECEIPT",{exact:false}).waitFor();

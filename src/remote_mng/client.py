@@ -13,7 +13,7 @@ from .errors import RemoteError
 from . import request_journal
 from .session_identity import cli_source, session_source
 from . import __version__
-from .runtime import command_prefix, home_path, subprocess_environment, process_context
+from .runtime import command_prefix, home_path, subprocess_environment, process_context, wait_process_exit
 
 
 def runtime_dir(home: Path) -> Path:
@@ -120,30 +120,59 @@ class Client:
                     if response.status != 200:
                         raise RemoteError("daemon_rejected", f"Local daemon returned HTTP {response.status}")
                     return await response.json()
+        except TimeoutError:
+            # Some aiohttp timeout types also derive from ClientError.
+            raise
         except aiohttp.ClientError as exc:
             raise OSError("Local RPC transport failed") from exc
 
-    async def healthy(self, info):
-        if not info:
-            return False
+    async def _probe(self, info):
         try:
             await self.request(info, "server.ping", timeout=2)
-            return True
         except RemoteError as exc:
             # Older releases dispatch ping through the maintenance gate before
             # method lookup. Their authenticated status RPC works during rollback.
-            if exc.code in {"unknown_method", "update_in_progress"}:
-                try:
-                    await self.request(info, "server.status", timeout=2)
-                    return True
-                except RemoteError:
-                    pass
+            if exc.code not in {"unknown_method", "update_in_progress"}:
+                raise
+            await self.request(info, "server.status", timeout=2)
+
+    async def healthy(self, info, *, confirm_timeout=False):
+        if not info:
             return False
+        try:
+            await self._probe(info)
+            return True
+        except RemoteError as exc:
+            if not (confirm_timeout and exc.code == "daemon_unreachable" and isinstance(exc.__cause__, TimeoutError)):
+                return False
+
+        # Slow dispatch probes are distinct from a refused connection. Only the
+        # read-only probe may be repeated, never the requested business RPC.
+        unavailable = RemoteError("daemon_unreachable", "The original manager did not respond in time",
+                                  {"stage": "health_check", "advice": "Check the original manager and request ID."})
+        # A closed loopback port on Windows can hit the deadline before
+        # reporting refusal. A dead owner must not block normal startup.
+        pid = info.get("pid")
+        exited = (os.name == "nt" and type(pid) is int and 0 < pid <= 0xFFFFFFFF
+                  and await wait_process_exit(pid, timeout=0))
+        self._check_update_gate()
+        if self.info() != info:
+            raise unavailable
+        if exited:
+            return False
+        try:
+            await self._probe(info)
+        except RemoteError as exc:
+            raise unavailable from exc
+        self._check_update_gate()
+        if self.info() != info:
+            raise unavailable
+        return True
 
     async def ensure(self):
         self._check_update_gate()
         info = self.info()
-        if await self.healthy(info):
+        if await self.healthy(info, confirm_timeout=True):
             return info
         if not self.autostart:
             raise RemoteError("daemon_not_running", "Local daemon is not running")
@@ -153,7 +182,7 @@ class Client:
         try:
             self._check_update_gate()
             info = self.info()
-            if await self.healthy(info):
+            if await self.healthy(info, confirm_timeout=True):
                 return info
             args = [*command_prefix(), "--home", str(self.home), "server", "run"]
             kwargs = {"stdin": subprocess.DEVNULL, "close_fds": True, "cwd": str(self.home),

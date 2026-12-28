@@ -6,7 +6,7 @@ const path = require("node:path");
 const {EventEmitter} = require("node:events");
 const {PassThrough} = require("node:stream");
 const {extension,fixture,vscode} = require("./host.cjs");
-const {wire,Failure,verdict,publicData,display,identifier} = require("../dist/model");
+const {wire,Failure,errorMessage,verdict,publicData,display,identifier} = require("../dist/model");
 const {hostKind,hash,discover,inside,Runtime} = require("../dist/runtime");
 const {Journal,lookup,outstanding} = require("../dist/journal");
 const {Scope} = require("../dist/scope");
@@ -27,6 +27,14 @@ const host = {kind:"ssh",title:"测试开发机",account:"user",authority:"ssh-r
 const install = {host,home:"A",root:"tool",version:"0.0.1"};
 const pending = e=>!e.state;
 const rootUri = file=>new vscode.Uri(file,"vscode-remote",host.authority);
+
+test("a slow manager is not a request to start another one",()=>{
+  const error = new Failure("daemon_unreachable","raw detail",{stage:"health_check"});
+  assert.match(errorMessage(error),/暂时未响应/);
+  assert.doesNotMatch(errorMessage(error),/启动|未运行|raw detail/);
+  assert.match(errorMessage(new Failure("daemon_not_running","unavailable")),/启动/);
+  assert.match(errorMessage(new Failure("daemon_unreachable","lost reply")),/原编号/);
+});
 
 test("Windows, WSL and Remote SSH use the workspace process and reject unresolved combinations",()=>{
   assert.equal(hostKind(undefined,"win32",false),"windows");

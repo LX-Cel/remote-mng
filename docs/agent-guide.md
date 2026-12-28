@@ -102,6 +102,8 @@ rmg task get trial-001 --refresh --json
 | 一次交互输入 | session `id` + `request_id` | `session step-get`，必要时原请求继续观察 |
 | 整体任务 | task `id` | `task get`；需要远端新证据时加 `--refresh` |
 
+提交操作前，若健康检查超时，工具只会向身份未变的原管理器补查一次。收到 `daemon_unreachable` 且 `details.stage=health_check` 时，保留当前任务和请求编号。此时无法确认管理器是否可用，不要据此重启。恢复后按原编号查结果，不要重发输入或部署。
+
 若返回 `dispatch_error` 且 `details.outcome=unknown`，处理器已开始执行。保留原请求，优先用返回的 `operation_id`、`job_id` 或任务步骤查询。参数绑定失败会返回 `invalid_params` 和 `business_input=not_sent`，此时可以更正参数。
 
 长任务详情返回 `step_count` 和 `next_offset`。用 `task get TASK_ID --offset N` 读取下一页，用 `task get TASK_ID --from-step STEP_ID` 直接查看 `decisive_step_id` 指向的异常步骤。控制台与 MCP 的 `task_get` 采用同一分页和脱敏规则。

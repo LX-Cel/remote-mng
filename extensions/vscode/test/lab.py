@@ -30,6 +30,9 @@ async def echo(reader, writer):
         while data := await reader.read(1024):
             writer.write(data.replace(b"\r", b"\r\nlab@board:~$ "))
             await writer.drain()
+    except (ConnectionResetError, BrokenPipeError):
+        # The disposable observer can disconnect while this echo peer is reading.
+        pass
     finally:
         writer.close()
 
