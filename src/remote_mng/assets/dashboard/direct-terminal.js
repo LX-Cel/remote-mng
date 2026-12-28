@@ -9,6 +9,7 @@ const rmgTerminalTheme = Object.freeze({
   brightBlue: "#afcdff", brightMagenta: "#e0c9ff", brightCyan: "#a7e7eb", brightWhite: "#f7faff",
 });
 const terminalFontSize = 14;
+const rmgTerminalZoom = Object.freeze({min:10, max:32, defaultSize:16});
 const minimumGridFont = 11;
 
 // Only acknowledged direct input advances the queue. Stored locators contain
@@ -22,8 +23,8 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   let preference = {size: terminalFontSize, line: 1, font: "Consolas, 'DejaVu Sans Mono', monospace",
     cursor: "block", blink: true, theme: rmgTerminalTheme, auto: true};
   let terminal, fit, observer, sessionId, authority, sending, scheduled;
-  let fitFrame, firstFrame, resizeTimer, nextSize, acknowledgedSize, viewerResizeTimer;
-  let densityQuery, fixedFont, outerView;
+  let fitFrame, firstFrame, resizeTimer, nextSize, acknowledgedSize;
+  let densityQuery, fixedMetrics, outerView, fontListener, measuredColumns;
   const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   function syncCursor() {
     if (terminal) terminal.options.cursorBlink = !observerOnly && preference.blink && !reducedMotion?.matches;
@@ -233,77 +234,70 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (!dim || !Number.isFinite(dim.cols) || !Number.isFinite(dim.rows) || dim.cols < 2 || dim.rows < 1) return null;
     return {cols: Math.min(1000, dim.cols), rows: Math.min(1000, dim.rows)};
   }
-  function availableSpace(host) {
+  function availableSpace(host, includeScrollbars = false) {
     const style = window.getComputedStyle(host);
+    // When fitting, measure the borderless viewport before scrollbar gutters.
+    // A previously zoomed grid must not reserve space in the new layout.
+    const width = includeScrollbars ? host.offsetWidth - 2 * host.clientLeft : host.clientWidth;
+    const height = includeScrollbars ? host.offsetHeight - 2 * host.clientTop : host.clientHeight;
     return {
-      width: host.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
-      height: host.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
+      width: width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+      height: height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
     };
+  }
+  function applyFontSize(instance, size, measured = false) {
+    const changed = instance.options.fontSize !== size;
+    if (changed) instance.options.fontSize = size;
+    if (changed || measured) syncRenderer(instance);
+    fontListener?.(size);
   }
   function fitShell(instance) {
     const host = field("session-terminal");
     if (host.dataset.grid !== "fit") {
       host.dataset.grid = "fit";
       host.scrollLeft = host.scrollTop = 0;
-      fixedFont = outerView = null;
-      instance.options.letterSpacing = 0;
-      instance.options.lineHeight = preference.line;
-      instance.options.fontSize = preference.size;
-      syncRenderer(instance);
+      outerView = null;
     }
-    return fitDimensions();
+    applyFontSize(instance, preference.size);
+    const size = fitDimensions();
+    measuredColumns = size?.cols;
+    return size;
   }
   function fitFixedFont(instance, host) {
-    // Always start from the same metrics, including after a DPR change.
-    const screen = instance.element?.querySelector(".xterm-screen");
-    if (!screen || !host.clientWidth || !host.clientHeight) return;
+    if (!host.clientWidth || !host.clientHeight) return;
     if (!preference.auto) {
-      if (instance.options.fontSize !== preference.size || instance.options.lineHeight !== preference.line) {
-        instance.options.letterSpacing = 0;
-        instance.options.fontSize = preference.size;
-        instance.options.lineHeight = preference.line;
-        syncRenderer(instance);
-      }
+      applyFontSize(instance, preference.size);
       followFixedCursor(instance);
       return;
     }
-    const key = [host.clientWidth, host.clientHeight, instance.cols, instance.rows, window.devicePixelRatio].join("/");
-    if (fixedFont?.key === key && fixedFont.size === instance.options.fontSize) return;
-    const {width, height} = availableSpace(host);
-    instance.options.letterSpacing = 0;
-    instance.options.lineHeight = 1;
-    instance.options.fontSize = minimumGridFont;
-    const min = screen.getBoundingClientRect();
-    if (!min.width || !min.height) return;
-    // Row heights are rounded to physical pixels. Find the largest quarter
-    // pixel font that fits both edges instead of stretching the grid.
-    let low = 4 * minimumGridFont, high = 4 * 40;
-    // If the full grid would require illegibly small text, keep regular
-    // terminal type and scroll to the active cell instead.
-    if (min.width > width || min.height > height) low = high = 4 * preference.size;
+    const screen = instance.element?.querySelector(".xterm-screen");
+    if (!screen) return;
+    const {width, height} = availableSpace(host, true);
+    // Use the same whole pixels, line spacing and cell metrics as manual zoom.
+    // Cache the renderer's actual rounded grid sizes across window drags.
+    const key = [instance.cols, instance.rows, window.devicePixelRatio, preference.font, preference.line].join("/");
+    if (fixedMetrics?.key !== key) fixedMetrics = {key, sizes:new Map()};
+    const sizes = fixedMetrics.sizes;
+    const count = sizes.size;
+    function fits(size) {
+      if (!sizes.has(size)) {
+        instance.options.fontSize = size;
+        const box = screen.getBoundingClientRect();
+        if (box.width && box.height) sizes.set(size, {width:box.width, height:box.height});
+      }
+      const box = sizes.get(size);
+      return box && box.width <= width - 1 && box.height <= height;
+    }
+    // If even the smallest readable grid won't fit, scroll to the cursor
+    // at the user's preferred size instead of shrinking the text further.
+    let low = minimumGridFont, high = rmgTerminalZoom.max;
+    if (!fits(low)) low = high = preference.size;
     while (low < high) {
       const mid = Math.ceil((low + high) / 2);
-      instance.options.fontSize = mid / 4;
-      const bounds = screen.getBoundingClientRect();
-      if (bounds.width <= width - 1 && bounds.height <= height) low = mid;
+      if (fits(mid)) low = mid;
       else high = mid - 1;
     }
-    instance.options.fontSize = low / 4;
-    // Let xterm space the cells itself so selection, caret and IME all use
-    // the same coordinates. Never stretch the DOM with CSS transforms.
-    const base = screen.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    const extra = Math.min(instance.options.fontSize / 8, (width - base.width - 1) / instance.cols);
-    if (extra > 0) {
-      instance.options.letterSpacing = Math.floor(extra * dpr);
-      if (screen.getBoundingClientRect().width > width) instance.options.letterSpacing = 0;
-    }
-    if (height > base.height) {
-      instance.options.lineHeight = Math.min(1.3, height / base.height);
-      if (screen.getBoundingClientRect().height > height) instance.options.lineHeight = 1;
-    }
-    fixedFont = {key, size:instance.options.fontSize};
-    syncRenderer(instance);
+    applyFontSize(instance, low, sizes.size !== count);
     followFixedCursor(instance);
   }
   function followFixedCursor(instance) {
@@ -318,19 +312,72 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     const right = (col + 1) * cellWidth, top = active.cursorY * cellHeight;
     const bottom = top + cellHeight;
     const {width, height} = availableSpace(host);
-    if (outerView?.detached && (width < bounds.width || height < bounds.height)) return;
+    // A manually panned full-screen application has no scrollback marker.
+    // Keep its top-left cell in view even when the new glyphs are taller.
+    if (outerView?.anchor && (width < bounds.width || height < bounds.height)) {
+      if (cellWidth !== outerView.cellWidth || cellHeight !== outerView.cellHeight) {
+        const {column, row} = outerView.anchor;
+        host.scrollLeft = column * cellWidth;
+        host.scrollTop = row * cellHeight;
+        Object.assign(outerView.anchor, {x:host.scrollLeft, y:host.scrollTop});
+      }
+      Object.assign(outerView, {cellWidth, cellHeight, width:host.clientWidth, height:host.clientHeight});
+      return;
+    }
     host.scrollLeft = Math.max(0, right - width);
     host.scrollTop = Math.max(bottom - height, Math.min(host.scrollTop, top));
-    outerView = {x:host.scrollLeft, y:host.scrollTop, width:host.clientWidth, height:host.clientHeight};
+    outerView = {x:host.scrollLeft, y:host.scrollTop, width:host.clientWidth, height:host.clientHeight, cellWidth, cellHeight};
     renderFollow();
   }
   field("session-terminal").addEventListener("scroll", () => {
     const host = field("session-terminal");
     if (!outerView || host.dataset.grid !== "fixed" || host.clientWidth !== outerView.width ||
         host.clientHeight !== outerView.height) return;
-    outerView.detached = Math.abs(host.scrollLeft - outerView.x) > 1 || Math.abs(host.scrollTop - outerView.y) > 1;
+    const x = host.scrollLeft, y = host.scrollTop;
+    if (outerView.anchor?.x === x && outerView.anchor.y === y) return;
+    outerView.anchor = Math.abs(x - outerView.x) > 1 || Math.abs(y - outerView.y) > 1 ?
+      {x, y, column:x / outerView.cellWidth, row:y / outerView.cellHeight} : null;
     renderFollow();
   });
+  // The bundled DOM renderer clears glyph widths on every font change.
+  // Its per-glyph textContent + offsetWidth pair forces layout between rows.
+  // Keep xterm's cache and rounding, measuring the same 32 copies off-screen.
+  function installWidthMeasurement(instance) {
+    const cache = instance._core?._renderService?._renderer?.value?._widthCache;
+    const doc = cache?._container?.ownerDocument;
+    if (!doc || !cache._measureElements || typeof cache._measure !== "function") return;
+    let ctx;
+    try {
+      ctx = doc.createElement("canvas").getContext("2d");
+      if (!ctx || !("fontKerning" in ctx)) return;
+      ctx.fontKerning = "none";
+    } catch { return; } // Canvas may be disabled by a browser privacy setting.
+    const original = cache._measure;
+    const width = text => Math.round(ctx.measureText(text.repeat(32)).width) / 32;
+    const checks = new Map();
+    let lastFont;
+    cache._measure = function (text, flags) {
+      const element = this._measureElements[flags];
+      const {fontSize, fontFamily} = this._container.style;
+      if (!element || !fontSize || !fontFamily) return original.call(this, text, flags);
+      const style = element.style;
+      const font = [style.fontStyle || "normal", style.fontWeight, fontSize, fontFamily].join(" ");
+      try {
+        if (font !== lastFont) {
+          lastFont = font;
+          ctx.font = font;
+          // Calibrate each weight and style once per size, even on colorful rows.
+          if (checks.get(flags)?.font !== font) {
+            checks.set(flags,{font, compatible:width("W") === original.call(this, "W", flags)});
+          }
+        }
+        if (checks.get(flags)?.compatible) return width(text);
+      } catch {
+        this._measure = original;
+      }
+      return original.call(this, text, flags);
+    };
+  }
   // xterm's DOM renderer skips the second cell of a wide glyph. With wrap
   // pending it clamps the cursor to that cell and gives the IME zero width.
   // Map only display coordinates. The next byte must still wrap normally.
@@ -364,7 +411,18 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     instance._core?._syncTextArea?.();
     instance._core?._viewport?.queueSync?.();
   }
+  // A smaller font can expose the last row, clamping a reader's position
+  // to the bottom. Keep one marker until zooming back, scrolling or writing.
+  let clippedTop;
+  function forgetClippedTop() {
+    clippedTop?.dispose();
+    clippedTop = null;
+  }
+  field("session-terminal").addEventListener("wheel", event => {
+    if (!event.ctrlKey && !event.metaKey) forgetClippedTop();
+  }, {passive:true});
   function scrollGridTo(instance, row) {
+    forgetClippedTop();
     // xterm.scrollToLine applies a relative pixel delta. After a resize the
     // old pixel offset and the new buffer row can disagree by several rows.
     const core = instance._core;
@@ -413,13 +471,16 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   function resizeGrid(instance, cols, rows) {
     const active = instance.buffer.active;
     const detached = active.type === "normal" && active.viewportY < active.baseY;
-    const top = detached && instance.registerMarker(active.viewportY - active.baseY - active.cursorY);
+    if (detached || active.type !== "normal") forgetClippedTop();
+    const top = detached ? instance.registerMarker(active.viewportY - active.baseY - active.cursorY) : clippedTop;
+    clippedTop = null;
     const restore = cols !== instance.cols && cursorAnchor(instance);
     instance.resize(cols, rows);
     if (restore) restore();
     if (top && !top.isDisposed) {
       scrollGridTo(instance, top.line);
-      top.dispose();
+      if (top.line >= active.baseY) clippedTop = top;
+      else top.dispose();
     } else if (!detached && active.viewportY < active.baseY) scrollGridTo(instance, active.baseY);
     syncRenderer(instance);
     renderFollow();
@@ -451,11 +512,6 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (!terminal || fitFrame != null) return;
     fitFrame = window.requestAnimationFrame(() => { fitFrame = null; dimensions(); });
   }
-  function scheduleViewerResize() {
-    if (control() != null) { scheduleFit(); return; }
-    clearTimeout(viewerResizeTimer);
-    viewerResizeTimer = setTimeout(scheduleFit, 100);
-  }
   function watchDensity() {
     densityQuery?.removeEventListener("change", watchDensity);
     densityQuery = window.matchMedia?.("(resolution: " + window.devicePixelRatio + "dppx)");
@@ -466,7 +522,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (observerOnly) return;
     const active = terminal?.buffer.active;
     const detached = active?.type === "normal" && (nextScroll ?? active.viewportY) < active.baseY;
-    field("session-follow-output").hidden = !detached && !outerView?.detached;
+    field("session-follow-output").hidden = !detached && !outerView?.anchor;
   }
   function selectionAnchor(instance) {
     const active = instance.buffer.active;
@@ -494,6 +550,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     fit = new window.FitAddon.FitAddon(); terminal.loadAddon(fit);
     terminal.open(field("session-terminal-grid"));
     reducedMotion?.addEventListener?.("change", syncCursor);
+    installWidthMeasurement(terminal);
     installWideCursor(terminal);
     terminal.textarea.setAttribute("aria-label", "交互终端，Shift+Esc 移出焦点");
     const instance = terminal, textarea = instance.textarea;
@@ -502,7 +559,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       textarea.readOnly = true;
       terminal.attachCustomKeyEventHandler(() => false);
       terminal.onRender(() => { if (terminal === instance) followFixedCursor(instance); });
-      observer = new ResizeObserver(scheduleViewerResize);
+      observer = new ResizeObserver(scheduleFit);
       observer.observe(host);
       watchDensity();
       return;
@@ -570,7 +627,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       }
       return true;
     });
-    observer = new ResizeObserver(scheduleViewerResize);
+    observer = new ResizeObserver(scheduleFit);
     observer.observe(host);
     watchDensity();
   }
@@ -821,6 +878,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     return true;
   }
   function writeChunk(instance, data) {
+    forgetClippedTop();
     const anchor = selectionAnchor(instance);
     return new Promise(resolve => {
       const finish = () => {
@@ -838,7 +896,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (!terminal || observerOnly || mode !== "direct" || pending(sessionId) || pendingWrites.size ||
         composition || claiming || paused || commandMarkers.size || terminal.hasSelection() ||
         terminal.options.screenReaderMode || terminal.buffer.active.type !== "normal") return null;
-    const view = {sessionId, terminal, fit, geometryGuard, nativeOnly, hasOpening, replayPages, replayChars};
+    const view = {sessionId, terminal, fit, geometryGuard, nativeOnly, viewerFitted, hasOpening, replayPages, replayChars};
     terminal.options.disableStdin = true;
     terminal.options.cursorBlink = false;
     terminal.blur();
@@ -850,7 +908,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   }
   function resume(view) {
     if (terminal || sessionId !== view.sessionId || field("session-screen-reader").checked) return false;
-    ({terminal, fit, geometryGuard, nativeOnly, hasOpening, replayPages, replayChars} = view);
+    ({terminal, fit, geometryGuard, nativeOnly, viewerFitted, hasOpening, replayPages, replayChars} = view);
     // xterm pauses its renderer while detached. Resizing before its first
     // frame uses the old canvas height and can scroll new output off-screen.
     const paint = terminal.onRender(() => {
@@ -862,7 +920,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     firstFrame = paint;
     grid.append(terminal.element);
     reducedMotion?.addEventListener?.("change", syncCursor);
-    observer = new ResizeObserver(scheduleViewerResize);
+    observer = new ResizeObserver(scheduleFit);
     observer.observe(field("session-terminal"));
     watchDensity();
     preferences({});
@@ -870,6 +928,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     return true;
   }
   function reset(id, draft = false) {
+    forgetClippedTop();
     firstFrame?.dispose();
     firstFrame = null;
     stopRecovery();
@@ -881,9 +940,9 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     }
     discardUnsent(); resetSizing(); sending = null; authority = null; sessionId = id;
     paused = false; clearIntent();
-    observer?.disconnect(); clearTimeout(viewerResizeTimer);
+    observer?.disconnect();
     densityQuery?.removeEventListener("change", watchDensity);
-    densityQuery = fixedFont = outerView = null;
+    densityQuery = fixedMetrics = outerView = measuredColumns = null;
     reducedMotion?.removeEventListener?.("change", syncCursor);
     clearCommandMarkers();
     geometryGuard?.reset();
@@ -943,15 +1002,22 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     renderFollow();
   }
   function forgetReplay() { replayPages = []; replayChars = 0; }
-  async function reconcileViewer(instance, ctx) {
+  async function reconcileViewer(instance, ctx, fromOutput = false) {
     if (terminal !== instance || (ctx.protocol === "ssh" && ctx.owns)) return;
     const host = field("session-terminal");
-    let fitLocal = ctx.fitObserver && !nativeOnly && Boolean(geometryGuard);
+    let fitLocal = Boolean(ctx.fitObserver && !nativeOnly && geometryGuard);
     let size;
+    // A cleared prompt can impose a minimum width. More output can only
+    // increase it, so retry a failed fit on layout changes, not on every byte.
+    if (fitLocal && fromOutput && measuredColumns && measuredColumns < geometryGuard.minimumColumns()) fitLocal = false;
     if (fitLocal) {
+      const view = outerView;
       size = fitShell(instance);
       if (!size) return;
       fitLocal = size.cols >= geometryGuard.minimumColumns();
+      // The temporary fit reset the host's scroll position. Reapply the
+      // reader's cell anchor even if the final glyph dimensions did not change.
+      if (!fitLocal && view?.anchor) outerView = {...view, cellWidth:0};
     }
     if (!fitLocal) {
       host.dataset.grid = "fixed";
@@ -960,13 +1026,15 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     if (!size || size.cols < 1 || size.rows < 1) return;
     const {cols, rows} = size;
     const changed = cols !== instance.cols || rows !== instance.rows;
-    if (changed && replayPages.length && (fitLocal || viewerFitted)) await rebuildViewer(instance, cols, rows);
+    // Only crossing the native grid boundary can change the meaning of
+    // earlier row edits. Ordinary zoom reflows the live buffer in place.
+    if (changed && replayPages.length && fitLocal !== viewerFitted) await rebuildViewer(instance, cols, rows);
     else if (changed) resizeGrid(instance, cols, rows);
     const current = context();
     const ssh = current.protocol === "ssh";
     if (terminal !== instance || (ssh && current.owns)) return;
     viewerFitted = fitLocal;
-    if (fitLocal) fixedFont = outerView = null;
+    if (fitLocal) outerView = null;
     if (!fitLocal && current.visible) fitFixedFont(instance, host);
     if (nativeOnly && !viewerFitted) forgetReplay();
   }
@@ -990,7 +1058,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       nativeOnly = true;
       if (geometryGuard?.alternate?.()) alternateTail = "";
     }
-    if (ctx.protocol !== "ssh" || !ctx.owns) await reconcileViewer(instance, ctx);
+    if (ctx.protocol !== "ssh" || !ctx.owns) await reconcileViewer(instance, ctx, true);
     else if (nativeOnly) forgetReplay();
     if (terminal !== instance) return;
     await paintOutput(instance, data, anchors);
@@ -1017,16 +1085,26 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     }
   }
   function preferences(value) {
+    const previous = preference;
     preference = {...preference, ...value};
-    fixedFont = null;
     if (!terminal) return;
-    const options = terminal.options;
-    for (const [key, next] of Object.entries({fontFamily:preference.font, fontSize:preference.size,
-      lineHeight:preference.line, letterSpacing:0, cursorStyle:preference.cursor, theme:preference.theme})) {
-      if (options[key] !== next) options[key] = next;
+    // Rapid gestures update the requested size immediately. Only measure and
+    // resize the renderer once per frame, without disturbing the cursor blink.
+    if (previous.font !== preference.font || previous.line !== preference.line || firstFrame) {
+      terminal.options.fontFamily = preference.font;
+      terminal.options.lineHeight = preference.line;
+      fixedMetrics = null;
+      syncRenderer(terminal);
     }
-    syncCursor();
-    syncRenderer(terminal);
+    if (previous.theme !== preference.theme || firstFrame) terminal.options.theme = preference.theme;
+    if (previous.cursor !== preference.cursor || firstFrame) terminal.options.cursorStyle = preference.cursor;
+    if (previous.blink !== preference.blink || firstFrame) syncCursor();
+    // Reset establishes the base for any steps arriving before the next frame.
+    if (!firstFrame && !previous.auto && preference.auto) {
+      const host = field("session-terminal");
+      if (host.dataset.grid === "fixed") fitFixedFont(terminal,host);
+      else applyFontSize(terminal,preference.size);
+    }
     scheduleFit();
   }
   function resumePosition() {
@@ -1061,6 +1139,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   }
   function clearLocal() {
     if (!terminal || terminal.buffer.active.type !== "normal") return false;
+    forgetClippedTop();
     clearCommandMarkers();
     forgetReplay();
     hasOpening = false;
@@ -1072,6 +1151,8 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   return {render, reset, park, resume, scheduleFit, discardUnsent, pending, needsReceipt, focus, locateCommand, mode: () => mode,
     reconnected(id) { if (needsReceipt(id)) void queryReceipt(id, true); },
     preferences, resumePosition, lineAt, inject, clearLocal,
+    setFontListener(handler) { fontListener = handler; },
+    zoomSize: () => preference.auto && terminal ? terminal.options.fontSize : preference.size,
     setCommandLayer(handler) { commandLayer = handler; renderCommandLocation(); },
     refreshCommands:renderCommandLocation,
     selectAll: () => terminal?.selectAll(), alternate: () => terminal?.buffer.active.type === "alternate",

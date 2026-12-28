@@ -140,6 +140,80 @@ async function main() {
     assert.equal(await screen.locator(":scope > div").count(), nativeGrid.rows);
     assert.equal(await screen.getByText("RESULT agent-before", {exact: false}).count(), 0);
     const followOutput = page.getByRole("button", {name: "回到最新输出"});
+    const geometry = () => viewport.evaluate(host => {
+      const text = host.querySelector(".xterm-rows");
+      const {x, y, width, height} = host.getBoundingClientRect();
+      return {frame:[x,y,width,height], color:getComputedStyle(host).backgroundColor,
+        size:parseFloat(getComputedStyle(text).fontSize), label:Number(document.getElementById("term-type").textContent),
+        rows:text.childElementCount, scale:devicePixelRatio};
+    });
+    const settle = () => page.evaluate(() =>
+      new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await settle();
+    const initial = await geometry();
+    assert.equal(initial.color, "rgb(16, 26, 41)", "The background belongs to the full viewport, not the text grid");
+    assert.equal(initial.size, initial.label, "Show the fitted size before the first zoom");
+    assert(initial.size > 16 && initial.size < 32);
+    const expectZoom = async (size, base = initial) => {
+      await settle();
+      assert.deepEqual(await geometry(), {...base,size,label:size}, "Only the text should zoom");
+      await assertCursorVisible();
+    };
+    await keyboard.focus();
+    await viewport.hover();
+    await page.keyboard.down("Control");
+    await page.mouse.wheel(0,-120);
+    await page.keyboard.up("Control");
+    await expectZoom(initial.size + 1);
+    await page.keyboard.press("Control+-");
+    await expectZoom(initial.size);
+    await page.keyboard.press("Control+-");
+    await expectZoom(initial.size - 1);
+    await page.keyboard.press("Control+0");
+    await expectZoom(initial.size);
+    // Trackpad micro-deltas add up, but a rapid reversal starts immediately.
+    await viewport.evaluate(host => {
+      for (const deltaY of [-2,-2,-2,-2,120,-120,120]) {
+        const event = new WheelEvent("wheel",{ctrlKey:true,deltaY,cancelable:true});
+        host.dispatchEvent(event);
+        if (!event.defaultPrevented) throw new Error("Zoom escaped into the browser");
+      }
+    });
+    await expectZoom(initial.size);
+    await page.locator("#term-type").click();
+    await page.locator("#term-smaller").click();
+    await expectZoom(initial.size - 1);
+    await page.locator("#term-larger").click();
+    await expectZoom(initial.size);
+    await page.locator("#term-size-value").click();
+    const palette = page.getByLabel("配色",{exact:true});
+    for (const [theme,color] of [["paper","rgb(248, 249, 251)"],["graphite","rgb(27, 28, 31)"],["midnight",initial.color]]) {
+      await palette.selectOption(theme);
+      await settle();
+      assert.deepEqual(await geometry(),{...initial,color});
+    }
+    await page.keyboard.press("Escape");
+    await expectZoom(initial.size);
+    // Coarse-pointer targets reserve more toolbar space before the pinch.
+    await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:2});
+    await page.waitForFunction(() => matchMedia("(pointer:coarse)").matches);
+    await settle();
+    const touchBase = await geometry(), box = await viewport.boundingBox();
+    const pinched = Math.round(touchBase.size * .75);
+    const touch = (type, spread) => cdp.send("Input.dispatchTouchEvent",{type,touchPoints:spread ?
+      [-1,1].map((sign,id) => ({id:id+1,x:box.x+box.width/2+sign*spread,y:box.y+box.height/2})) : []});
+    await touch("touchStart",100);
+    await touch("touchMove",75);
+    await touch("touchCancel");
+    await expectZoom(pinched,touchBase);
+    await touch("touchStart",75);
+    await touch("touchMove",100);
+    await touch("touchEnd");
+    await expectZoom(Math.round(pinched * 4/3),touchBase);
+    await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:false});
+    await page.waitForFunction(() => !matchMedia("(pointer:coarse)").matches);
+    await keyboard.press("Control+0");
+    await expectZoom(initial.size);
     for (const [width, height, dpr] of [[1920,800,1], [840,1140,1], [390,740,2], [1440,940,1]]) {
       await metrics(width, height, dpr);
       await page.waitForFunction(() => {
@@ -147,7 +221,8 @@ async function main() {
         const screen = host.querySelector(".xterm-screen").getBoundingClientRect();
         const frame = host.querySelector("#session-terminal-grid").getBoundingClientRect();
         const available = host.getBoundingClientRect();
-        return getComputedStyle(host).backgroundColor === "rgba(0, 0, 0, 0)" &&
+        return getComputedStyle(host).backgroundColor === "rgb(16, 26, 41)" &&
+          Number(document.getElementById("term-type").textContent) === parseFloat(getComputedStyle(host.querySelector(".xterm-rows")).fontSize) &&
           Math.abs(screen.width - frame.width) <= 1 && Math.abs(screen.height - frame.height) <= 1 &&
           (screen.width > available.width || Math.abs(frame.left + frame.right - available.left - available.right) <= 18);
       });
