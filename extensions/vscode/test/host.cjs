@@ -56,6 +56,7 @@ Module._load = function(id,...args) {
 function fixture() {
   return {extension,disposables:[],title:"回环 / 工程 A",active(){},
     journal:{directory:path.resolve(__dirname,"../../../.test-state/vscode/browser")},
-    runtime:{get:async()=>({id:"lab",target:"模拟终端",state:"open"})}};
+    workflowPath:require("../dist/scope").Scope.prototype.workflowPath,
+    runtime:{install:{host:{title:"回环"}},get:async()=>({id:"lab",target:"模拟终端",state:"open"})}};
 }
 module.exports = {panels,fixture,extension,origin,vscode};

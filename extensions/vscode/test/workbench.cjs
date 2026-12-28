@@ -6,7 +6,7 @@ const path=require("node:path");
 const crypto=require("node:crypto");
 
 const [profile,kind,...selected]=process.argv.slice(2);
-const hosts={windows:"Windows",wsl:"WSL",ssh:"Remote SSH"};
+const hosts={windows:"Windows",wsl:"WSL",ssh:"Remote SSH",bridge:"Windows → WSL"};
 const base=path.resolve(__dirname,"../../../.test-state/vscode");
 const phases=["environment","proof","terminal","files","task","verify","deploy","batch","recover","background","timing","mismatch","monitor","relay","conflict","ti","independent","catalog","coding","split","template","positions","maintenance","roles"];
 let stage="input";
@@ -20,7 +20,13 @@ async function smoke(){
   requireLab(fs.realpathSync(out)===out);
   const lab=JSON.parse(fs.readFileSync(path.join(out,"lab.json"),"utf8"));
   const paths=kind==="windows"?path.win32:path.posix;
-  const root=paths.dirname(lab.project);
+  const bridge=kind==="bridge" ? lab.bridge : undefined;
+  const root=bridge ? bridge.root : paths.dirname(lab.project);
+  if(kind==="bridge") {
+    requireLab(/^bridge-[a-f0-9]{12}$/.test(profile) && bridge && /^wf-[a-f0-9]{32}$/.test(bridge.webTask));
+    requireLab(root==="/home/"+bridge.user+"/.test-state/remote-mng-vscode/"+profile);
+    requireLab(paths.dirname(lab.project).endsWith("/.test-state/vscode/"+profile));
+  }
   requireLab(paths.isAbsolute(root)&&root.split(paths.sep).includes(".test-state")&&paths.basename(lab.project)==="工程 A");
   requireLab(/^wf-[a-f0-9]{32}$/.test(lab.task));
   for(const id of [lab.run,lab.session]) requireLab(/^[a-f0-9]{32}$/.test(id));
@@ -151,14 +157,43 @@ async function smoke(){
       await p.locator('.activitybar [aria-label="remote-mng"]').first().click();
       const title="核对 "+hosts[kind];
       const side=await sidebar();
-      await side.getByText(new RegExp("^"+title)).first().click();
+      if(bridge) {
+        stage="select WSL in a local window";
+        await exact(side,"选择管理器").click();
+        await exact(quick,"指定 WSL 账户与目录…").waitFor();
+        requireLab(has(await quick.innerText(),"Windows 本机","WSL · "+bridge.distribution,"Remote SSH"));
+        await exact(quick,"指定 WSL 账户与目录…").click();
+        await exact(quick,bridge.distribution).click();
+        for(const [field,value] of [["Linux 账户",bridge.user],["WSL 安装根目录",root+"/install"],["WSL 状态目录",""]]) {
+          stage="WSL custom "+field;
+          await quick.getByText(new RegExp(field)).first().waitFor();
+          const input=quick.locator("input:visible").first();
+          await input.fill(value);
+          await input.press("Enter");
+        }
+        stage="WSL verify mapped project";
+        await dialog.waitFor();
+        requireLab(has(await dialog.innerText(),bridge.distribution,bridge.user,lab.project,profile));
+      } else await side.getByText(new RegExp("^"+title)).first().click();
       const warning=await dialog.innerText();
       requireLab(has(warning,title.slice(3),"核对并使用")&&matchPath(warning,paths.join(root,"install"))&&
         matchPath(warning,paths.join(root,"state")));
+      if(bridge) await shot("connection");
       await exact(dialog,"核对并使用").click();
       await exact(side,"上板验证").waitFor({timeout:45000});
       await shot("sidebar");
-      return {installation:true};
+      if(bridge) {
+        stage="same task as the dashboard";
+        requireLab(has(await side.locator("main").innerText(),bridge.distribution,bridge.user));
+        await exact(side,"常用任务").click();
+        await exact(side,"来自网页的任务").click();
+        const web=await view("来自网页的任务","尚未绑定","任务步骤");
+        requireLab(await fact(web,"任务编号")===bridge.webTask);
+        await shot("shared-task");
+        await close();
+        await home();
+      }
+      return {installation:true,webTask:bridge?.webTask};
     },
     proof:async()=>{await prove();return {original:lab.run};},
     terminal:async()=>{
@@ -448,6 +483,7 @@ async function smoke(){
       await press(saved,"换设备或路径");
       const f=await view("更换运行位置","工程目录","目标设备");
       requireLab(matchPath(await f.getByLabel("工程目录").inputValue(),lab.project));
+      if(bridge)await f.getByLabel("工程目录").fill(path.join(out,"工程 A"));
       await f.getByLabel("目标设备").selectOption("lab-sink");
       await press(f,"下一步 · 核对路径与参数");
       stage="positions: review paths";

@@ -32,9 +32,9 @@ async function saveExport(s: Scope, scope: "config"|"target"): Promise<void> {
     if (!uri) return;
     const path = s.file(uri);
     if (await confirm("导出" + item + "？",[s.title,...chosen,path,
-        "仅保存到此宿主的新文件。内容可包含地址、账号、路径、命令与凭据引用，不含凭据库内的值。请妥善保管。"].join("\n"),
+        "仅保存到"+s.fileHost+"的新文件。内容可包含地址、账号、路径、命令与凭据引用，不含凭据库内的值。请妥善保管。"].join("\n"),
         "保存" + item)) {
-        await s.runtime.get([scope,"export",...chosen,"--output",path]);
+        await s.runtime.get([scope,"export",...chosen,"--output",await s.runtime.managerPath(path,"output")]);
         await vscode.window.showInformationMessage(item + "已导出。");
     }
 }
@@ -79,7 +79,7 @@ async function restore(s: Scope, name?: string): Promise<void> {
 async function deviceImport(s: Scope, source?: string, flags: string[]=[]): Promise<void> {
     const path = source || await s.chooseFile("选择设备包");
     if (!path) return;
-    const args = ["target","import",path,...flags];
+    const args = ["target","import",await s.runtime.managerPath(path,"input"),...flags];
     const plan = await s.runtime.get(args);
     const records = rows(plan.rows);
     const planId = identifier(plan.plan_id);
@@ -276,8 +276,9 @@ export function manage(s: Scope): void {
         const open = (name: string) => () => s.nav.open(name);
         return {layout:"settings",icon:"settings",title:"管理安装与设置",kicker:s.title,status:status.running ? "管理器运行中" : "管理器未运行",
             facts:[["账户",i.host.account],["管理器版本",status.version],["安装目录",i.root],["状态目录",i.home],
-                ["当前工程",s.root?.uri.fsPath || "独立设备管理"],["进程",status.pid]],
+                ["当前工程",s.root?.uri.fsPath || "独立设备管理"],["WSL 工程",i.bridge && s.root ? s.project() : ""],["进程",status.pid]],
             actions:[act("常规设置",() => settings(s,info),"primary"),act("切换工程或安装",open("environment")),
+                act("选择管理器",open("connection")),
                 act("诊断本机环境",async () => {
                     const result = await s.runtime.get(["doctor"],{timeout:60000});
                     s.pages.show("doctor:" + randomUUID(),"环境诊断",async () => ({icon:"network",title:"本机环境",kicker:s.title,

@@ -567,7 +567,7 @@ test("a fresh accepted run follows the currently selected board without stealing
   s.root={name:"CTP-Firmware"};
   s.project=()=>"test";
   s.targets=async()=>[];
-  s.runtime={get:async args=>args[0]==="project" ? {suites:[{suite:"smoke",targets:[ref],sha256:"recipe"}]}:{runs:[]}};
+  s.runtime={...s.runtime,get:async args=>args[0]==="project" ? {suites:[{suite:"smoke",targets:[ref],sha256:"recipe"}]}:{runs:[]}};
   const sidebar=new Sidebar(extension,{
     scope:()=>s,read:area=>area==="boards" ? [item] : [],reveal:()=>{},open:async (key,data)=>opened.push([key,data])
   });
@@ -670,4 +670,37 @@ test("terminal history and keyboard tabs keep the original receipt and cannot se
   await p.keyboard.press("Escape");
   assert.equal(await p.evaluate(()=>document.activeElement.id),"toggle");
   assert.deepEqual(await sent(p),[]);
+});
+
+test("connection picker stays available without Windows rmg and discloses the active WSL account at narrow widths",async t=>{
+  const {Sidebar}=require("../dist/sidebar"),{Item}=require("../dist/views");
+  const panel=vscode.window.createWebviewPanel(),s=sessionScope(),opened=[];
+  const distro="Ubuntu-24.04-开发环境";
+  s.root={name:"本地工程和几个非常长的目录 · 子模块"};
+  s.runtime.install={bridge:{choice:{distribution:distro}},host:{title:"Windows → WSL",account:"editor"}};
+  const sidebar=new Sidebar(extension,{scope:()=>s,read:()=>[],reveal(){},open:async key=>opened.push(key)});
+  t.after(()=>sidebar.dispose());
+  sidebar.reset(new Item("选择管理器","network","connection",{},"","未找到 Windows 受管安装。"));
+  sidebar.resolveWebviewView(panel);
+  const {p,flush}=await mount(t,panel);
+  await size(p,184);
+  await button(p,"选择管理器").click();
+  await flush();
+  assert.deepEqual(opened,["connection"]);
+  sidebar.reset(new Item("重新核对版本","network","environment",{reason:"editor_incompatible"},"",
+    "已找到 Ubuntu 的管理器 0.40.0，当前版本缺少完整的编辑器协议。"));
+  await flush();
+  assert.ok(await p.getByText("需要配套版本").isVisible());
+  assert.match(await p.locator("main").innerText(),/0\.40\.0/);
+  assert.equal(await button(p,"启动此环境的管理器").count(),0);
+  sidebar.update();
+  await new Promise(r=>setTimeout(r,90));
+  await flush();
+  for(const [width,theme] of [[180,"light"],[220,"high-contrast"],[255,"dark"],[320,"light"]])await size(p,width,theme);
+  const manager=p.getByRole("button",{name:/选择管理器 · WSL · Ubuntu-24\.04-开发环境 .*editor/});
+  await manager.focus();
+  await manager.press("Enter");
+  await flush();
+  assert.deepEqual(opened,["connection","connection"]);
+  assert.ok(await p.getByRole("button",{name:/选择工程与运行环境 · 本地工程/}).isVisible());
 });

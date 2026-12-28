@@ -207,6 +207,10 @@ const builders = {devices,tasks,boards,records};
 export async function build(name: View, s: Scope): Promise<Item[]> {
     try { return await builders[name](s); }
     catch (err) {
+        if (s.runtime.install.bridge && ["wsl_stopped","wsl_unavailable","wsl_identity","unsafe_install","daemon_not_running"]
+            .includes(str(doc(err).code))) {
+            return [new Item("重新连接管理器","warning","connection",{},"连接中断",errorMessage(err))];
+        }
         return [new Item("重新读取","warning","refresh",{},"读取失败",errorMessage(err)),
             new Item("查看环境","server-environment","manage")];
     }

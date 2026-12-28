@@ -94,6 +94,13 @@
     },
     "commands": [
       {
+        "command": "remoteMng.connection",
+        "title": "选择管理器…",
+        "category": "remote-mng",
+        "icon": "$(plug)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
         "command": "remoteMng.environment",
         "title": "选择工程与运行环境…",
         "category": "remote-mng",
@@ -272,6 +279,11 @@
     "menus": {
       "view/title": [
         {
+          "command": "remoteMng.connection",
+          "when": "view == remoteMng.devices",
+          "group": "admin@1"
+        },
+        {
           "command": "remoteMng.environment",
           "when": "view == remoteMng.devices",
           "group": "navigation@1"
@@ -419,7 +431,7 @@
   "scripts": {
     "build": "tsc -p . && node scripts/assets.cjs",
     "check": "tsc -p . --noEmit",
-    "test": "npm run build && node --test test/contracts.test.cjs",
+    "test": "npm run build && node --test test/contracts.test.cjs test/wsl.test.cjs",
     "test:webview": "npm run build && node --test test/webview.cjs",
     "vscode:prepublish": "npm run build",
     "package": "node -e \"require('node:fs').mkdirSync('../../.test-state/vscode',{recursive:true})\" && vsce package --no-dependencies --allow-missing-repository --out ../../.test-state/vscode/remote-mng-dev.vsix"

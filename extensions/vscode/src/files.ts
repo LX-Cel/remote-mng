@@ -98,9 +98,9 @@ export async function filesHome(s: Scope, data: Doc): Promise<void> {
                 ...(next.length ? [{title:"目录分页",rows:[{title:(start+1)+" – "+Math.min(start+size,content.length)+" / "+content.length,
                     actions:next}]}] : []),
                 {title:"按路径传输",view:"services",rows:[
-                    ...(!current ? [{title:"上传文件",icon:"upload" as const,sub:s.runtime.install.host.title+" → "+name,
+                    ...(!current ? [{title:"上传文件",icon:"upload" as const,sub:s.fileHost+" → "+name,
                         actions:[act("选择源文件",route("upload"),"quiet")]}] : []),
-                    {title:"下载文件",icon:"save",sub:name+" → "+s.runtime.install.host.title,actions:[act("指定文件",route("download"),"quiet")]},
+                    {title:"下载文件",icon:"save",sub:name+" → "+s.fileHost,actions:[act("指定文件",route("download"),"quiet")]},
                     {title:"设备间传送",icon:"transfer",sub:"从 "+name+" 经管理器中转",actions:[act("指定源文件",route("transfer"),"quiet")]}]}]};
     });
 }
@@ -133,7 +133,7 @@ export async function browse(s: Scope, data: Doc): Promise<void> {
         if (item.command === "jump") { directory = await prompt() ?? directory; continue; }
         if (item.kind === "directory") { directory = required(item.path,"目录"); continue; }
         const action = item.command === "upload" ? "upload" : item.kind === "file" ?
-            await pick(str(item.name),[choice("下载到 " + s.runtime.install.host.title,"download"),
+            await pick(str(item.name),[choice("下载到 " + s.fileHost,"download"),
                 choice("传至另一台设备","transfer"),choice("核对 SHA-256","digest")]) : undefined;
         if (action === "digest") {
             const checked = await inspect(s,target,required(item.path,"文件路径"));
@@ -184,17 +184,18 @@ export async function sendFile(s: Scope, direction: "upload"|"download", data: D
     if (!remote) return;
     if (!upload) {
         const basename = path.posix.basename(remote).replace(/[\\:*?"<>|]/g,"_");
-        const chosen = await vscode.window.showSaveDialog({title:"下载到 " + s.runtime.install.host.title,
+        const chosen = await vscode.window.showSaveDialog({title:"下载到 " + s.fileHost,
             defaultUri:s.root && vscode.Uri.joinPath(s.root.uri,basename)});
         if (!chosen) return;
         client = s.file(chosen);
     }
+    const mapped = await s.runtime.managerPath(client,upload ? "input" : "output");
     const [here,there] = await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,
         title:"核对源文件与目标文件 · " + name},() => Promise.all([local(client),inspect(s,target,remote)]));
     const source = upload ? here : there, destination = upload ? there : here;
     if (!source.exists) throw new Failure("not_found","源文件不存在。");
-    const from = (upload ? s.runtime.install.host.title : login) + "\n" + (upload ? client : remote);
-    const to = (upload ? login : s.runtime.install.host.title) + "\n" + (upload ? remote : client);
+    const from = (upload ? s.fileHost : login) + "\n" + (upload ? client : remote);
+    const to = (upload ? login : s.fileHost) + "\n" + (upload ? remote : client);
     const digest = required(source.sha256,"源文件摘要");
     if (destination.exists && destination.sha256 === digest) {
         await vscode.window.showInformationMessage("目标文件已存在，SHA-256 完全相同。未传输。",{modal:true,detail:to + "\n" + digest});
@@ -203,11 +204,13 @@ export async function sendFile(s: Scope, direction: "upload"|"download", data: D
     const key = "direct:"+randomUUID();
     const submit = async (clientPath:string, remotePath:string, replace:boolean) => {
         const action = replace ? (upload ? "覆盖远端文件" : "覆盖本地文件") : upload ? "上传文件" : "下载文件";
-        const dest = (upload ? login : s.runtime.install.host.title)+"\n"+(upload ? remotePath : clientPath);
-        if (!await confirm(action + "？",from + "\n↓\n" + dest + "\n\n" + bytes(source.bytes) + " · SHA-256\n" + digest +
+        const managerPath = clientPath === client ? mapped : await s.runtime.managerPath(clientPath,"output");
+        const via = s.runtime.install.bridge ? "\n经 "+s.runtime.install.bridge.choice.distribution+" · "+managerPath : "";
+        const dest = (upload ? login : s.fileHost)+"\n"+(upload ? remotePath : clientPath);
+        if (!await confirm(action + "？",from + "\n↓\n" + dest + via + "\n\n" + bytes(source.bytes) + " · SHA-256\n" + digest +
             (replace ? "\n\n原文件 " + bytes(destination.bytes) + "\n" + destination.sha256 + "\n原内容将被替换，无法自动恢复。" :
                 "\n同名文件出现时会停止。") + "\n只传文件，不部署。",action)) return;
-        const args = ["file",direction,name,...(upload ? [clientPath,remotePath] : [remotePath,clientPath]),
+        const args = ["file",direction,name,...(upload ? [managerPath,remotePath] : [remotePath,managerPath]),
             ...binding(target),"--source-sha256",digest];
         if (replace) args.push("--overwrite","--destination-sha256",required(destination.sha256,"旧文件摘要"));
         // Retire this review even if the response is lost. Recovery goes through the request journal.
@@ -232,7 +235,7 @@ export async function sendFile(s: Scope, direction: "upload"|"download", data: D
         if (dest.exists) throw new Failure("already_exists","副本位置已有文件，请另选名称。");
         await submit(upload ? client : next,upload ? next : remote,false);
     };
-    const host = s.runtime.install.host.title;
+    const host = s.fileHost;
     s.pages.show(key,"同名文件 · "+path.posix.basename(remote),async () => ({
         layout:"files",title:"目标已有同名文件",kicker:s.title+"  /  "+(upload ? "上传文件" : "下载文件"),
         status:"内容不同",tone:"warn",actions:[act("传输记录",()=>fileHistory(s),"flat","history")],sections:[],
@@ -313,11 +316,11 @@ export function fileReport(s: Scope, ref: Doc): void {
                 await s.runtime.submit(["file","retry",id,"--attempt",str(doc(f.retryable).attempt)]);
         }));
         if (f.can_download) actions.push(act("保存暂存副本",async () => {
-            const uri = await vscode.window.showSaveDialog({title:"保存到 " + s.runtime.install.host.title});
+            const uri = await vscode.window.showSaveDialog({title:"保存到 " + s.fileHost});
             if (!uri) return;
             const file = s.file(uri);
             if (await confirm("保存已校验的暂存文件？",str(f.remote_path) + "\n" + file,"保存文件"))
-                await s.runtime.submit(["file","save",id,file]);
+                await s.runtime.submit(["file","save",id,await s.runtime.managerPath(file,"output")]);
         }));
         actions.unshift(act("传输记录",()=>fileHistory(s),"flat","history"),act("查询原回执",() => s.pages.refresh(),undefined,"refresh"));
         const progress = doc(f.progress);
@@ -353,9 +356,9 @@ export function fileHistory(s: Scope): void {
         return {layout:"files",icon:"transfer",title:"文件传输",kicker:s.title,
             actions:[act("浏览目录",() => filesHome(s,{}),"primary","folder"),act("快速浏览",() => browse(s,{}),"quiet","search")],
             sections:[{title:"新建传输",view:"directions",rows:[
-                {key:"upload",title:"上传",icon:"upload",sub:s.runtime.install.host.title+" → 设备",meta:"核对本端文件、接收设备与远端路径。",
+                {key:"upload",title:"上传",icon:"upload",sub:s.fileHost+" → 设备",meta:"核对本端文件、接收设备与远端路径。",
                     actions:[act("上传文件",()=>s.nav.open("upload"),"primary")]},
-                {key:"download",title:"下载",icon:"save",sub:"设备 → "+s.runtime.install.host.title,meta:"核对设备上的文件与本端保存位置。",
+                {key:"download",title:"下载",icon:"save",sub:"设备 → "+s.fileHost,meta:"核对设备上的文件与本端保存位置。",
                     actions:[act("下载文件",()=>s.nav.open("download"),"primary")]},
                 {key:"relay",title:"设备互传",icon:"transfer",sub:"源设备 → 接收设备",meta:"经 "+s.runtime.install.host.title+" 中转，同名文件按内容比较。",
                     actions:[act("选择源设备",()=>relay(s,{}),"primary")]}]},

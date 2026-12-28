@@ -197,6 +197,10 @@ function showDefinition(s: Scope, value: Doc): void {
                     if (v.result === "record") next.capture_version = true;
                     if (v.result === "check") next.verify_version_from = v.verify;
                 }
+                for (const field of ["source","destination","destination_dir","cwd","produces"]) {
+                    const value = str(next[field]);
+                    if (value) next[field] = await s.workflowPath(roles,field === "source" ? v.from : v.role,field,value);
+                }
                 if (strs(next.needs).some(id=>!current.some(v=>v.id===id)))
                     throw new Failure("invalid_field","前置步骤包含不存在的编号。",{field:"needs"});
                 if (version!==edit) throw new Failure("workflow_conflict","草稿有变化，请重新核对。");
@@ -301,7 +305,8 @@ export async function fromHistory(s: Scope, ids?: string[]): Promise<void> {
 async function importTask(s: Scope): Promise<void> {
     const file = await s.chooseFile("选择 .rmg-flow.json 或 .rmg-flow.zip");
     if (!file) return;
-    const preview = await s.runtime.get(["workflow","import",file]);
+    const source = await s.runtime.managerPath(file,"input");
+    const preview = await s.runtime.get(["workflow","import",source]);
     const digest = required(preview.sha256,"导入文件摘要");
     const definition = doc(preview.definition), scripts = rows(preview.scripts);
     let stored = "";
@@ -313,7 +318,7 @@ async function importTask(s: Scope): Promise<void> {
             if (stored || !await confirm("导入任务和附带脚本？",[file,str(preview.name),digest,scripts.length + " 个脚本",
                 "写入当前宿主的个人任务库。不会绑定设备、执行脚本或替换同名任务。"].join("\n"),"导入到任务库")) return;
             const result = await s.write("draft","导入任务 · " + str(preview.name),
-                ["workflow","import",file,"--sha256",digest,"--apply"],"library");
+                ["workflow","import",source,"--sha256",digest,"--apply"],"library");
             stored = identifier(result.id);
             await s.nav.open("task",{id:stored});
         },"primary")],
@@ -334,7 +339,7 @@ export async function exportTask(s: Scope, task: Doc): Promise<void> {
         defaultUri:s.root && vscode.Uri.joinPath(s.root.uri,"task.rmg-flow." + suffix)});
     if (!output) return;
     const path = s.file(output);
-    const args = ["workflow","export",identifier(task.id),"--revision",required(task.revision,"任务修订"),"--output",path];
+    const args = ["workflow","export",identifier(task.id),"--revision",required(task.revision,"任务修订"),"--output",await s.runtime.managerPath(path,"output")];
     if (include.length) {
         const projects = rows(definition.roles).filter(r => r.kind === "workspace");
         if (projects.length > 1) {
@@ -345,7 +350,7 @@ export async function exportTask(s: Scope, task: Doc): Promise<void> {
         }
         for (const script of include) args.push("--script",script);
     }
-    if (!await confirm("导出任务到当前宿主？",[path,str(task.name),...include,
+    if (!await confirm("导出任务到"+s.fileHost+"？",[path,str(task.name),...include,
         "定义、命令与所选脚本可能含有私人路径或内部信息。请核对后保存到私人目录。"].join("\n"),"导出到文件")) return;
     const result = await s.runtime.get(args);
     await vscode.window.showInformationMessage("任务已导出 · SHA-256 " + str(result.sha256));

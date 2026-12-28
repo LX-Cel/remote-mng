@@ -92,12 +92,14 @@ async def files(root, name):
         private.unlink(missing_ok=True)
 
 
-async def start(root, lifetime, check=False):
+async def start(root, lifetime, check=False, *, project_root=None):
     if ".test-state" not in root.resolve().parts:
         raise ValueError("Use a new directory under .test-state")
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
     home = root / "state"
-    project = root / "工程 A"
+    if project_root is not None and ".test-state" not in project_root.resolve().parts:
+        raise ValueError("Expected a disposable project")
+    project = (project_root or root) / "工程 A"
     project.mkdir()
     (project / "fixture package.pkg").write_bytes(b"VS Code loopback")
     home.mkdir(mode=0o700)

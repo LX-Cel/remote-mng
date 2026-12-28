@@ -1,5 +1,4 @@
 import * as vscode from "vscode";
-import * as path from "node:path";
 import {Doc, doc, Failure, identifier, label, required, rows, str, strs, time} from "./model";
 import {act, Action, confirm, evidence, pick, choice} from "./ui";
 import {Scope} from "./scope";
@@ -7,6 +6,7 @@ import {Scope} from "./scope";
 function installation(s: Scope, agent = false): string[] {
     const i = s.runtime.install;
     if (!i.test) return ["--install-dir",i.root];
+    const path = s.runtime.paths;
     const root = path.dirname(i.home);
     return ["--install-dir",path.join(root,"install"),"--claude-dir",path.join(root,"claude"),
         ...(agent ? ["--codex-dir",path.join(root,"codex")] : [])];
@@ -40,7 +40,7 @@ export function integrations(s: Scope): void {
                 const directory = (await vscode.window.showOpenDialog({title:"选择 Skill 父目录",canSelectFolders:true,
                     canSelectFiles:false,canSelectMany:false,defaultUri:s.root?.uri}))?.[0];
                 if (!directory) return;
-                const checked = await s.runtime.get(["agent","preview","--skill-dir",s.file(directory)]);
+                const checked = await s.runtime.get(["agent","preview","--skill-dir",await s.runtime.managerPath(s.file(directory),"directory")]);
                 await changeConnection(s,{...checked,id:"custom",label:"自定义目录",state:"not_connected"},true);
             },"primary"),act("本机 Agent",() => s.nav.open("agents"))],
             sections:[{title:"此环境的接入位置",rows:rows(info.hosts).map(host => ({

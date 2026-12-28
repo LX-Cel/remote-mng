@@ -1,6 +1,5 @@
 import * as vscode from "vscode";
 import {randomUUID} from "node:crypto";
-import {isAbsolute} from "node:path";
 import {Doc, doc, Failure, identifier, integer, label, required, rows, str, strs, time} from "./model";
 import {act, Action, ask, choice, confirm, evidence, Facts, pick, Row} from "./ui";
 import {Field, form} from "./form";
@@ -121,7 +120,8 @@ async function chooseRoles(s: Scope, t: Doc, save: boolean, seed?: Doc): Promise
         const initial = isDevice && !devices.some(v => v.name === stored) ? "" : stored;
         return {name:"role" + index,label:str(r.label),initial:initial || (!isDevice && s.root ? s.project() : ""),
             required:true,wide:true,options:isDevice ? choices : undefined,
-            help:isDevice ? "后续会核对设备身份和对应路径。" : "填写此宿主上的工程绝对目录。"};
+            help:isDevice ? "后续会核对设备身份和对应路径。" : s.runtime.install.bridge ?
+                "可填 Windows 盘符目录或 WSL 绝对目录。命令在 WSL 中执行。" : "填写此宿主上的工程绝对目录。"};
     });
     form(s,save ? "绑定设备与目录" : "更换运行位置",taskName(t),
         [{title:"角色与位置",fields}],save ? "预览绑定变更" : "下一步 · 核对路径与参数",async v => {
@@ -131,7 +131,8 @@ async function chooseRoles(s: Scope, t: Doc, save: boolean, seed?: Doc): Promise
             const summary: string[] = [];
             for (const [i,role] of roles.entries()) {
                 const key = required(role.key,"角色编号");
-                const name = required(v["role" + i],"位置");
+                const raw = required(v["role" + i],"位置");
+                const name = role.kind === "device" ? raw : await s.workspaceBinding(raw);
                 bind[key] = name;
                 args.push("--binding",key + "=" + name);
                 if (role.kind === "device") {
@@ -147,7 +148,6 @@ async function chooseRoles(s: Scope, t: Doc, save: boolean, seed?: Doc): Promise
                     args.push("--expected-generation",key + "=" + newId);
                     summary.push(str(role.label) + " · " + name + " · " + targetLabel(checked));
                 } else {
-                    if (!isAbsolute(name)) throw new Failure("invalid_field","请选择当前宿主的绝对目录。");
                     summary.push(str(role.label) + " · " + name);
                 }
             }
@@ -201,7 +201,9 @@ async function configure(s: Scope, t: Doc, settings: Doc): Promise<void> {
             for (const [i,row] of paths.entries()) {
                 if (row.linked_to) continue;
                 const key = required(row.step_id,"步骤编号");
-                (pathsByStep[key] ??= Object.create(null))[required(row.field,"路径字段")] = required(input["path"+i],"执行路径");
+                const field = required(row.field,"路径字段");
+                (pathsByStep[key] ??= Object.create(null))[field] = await s.workflowPath(rolesOf(t),row.role,field,
+                    required(input["path"+i],"执行路径"));
             }
             for (const [i,node] of args.entries()) selectedArgs[str(node.id)] = input["arg"+i];
             for (const {index,definition,fields} of testFields) {

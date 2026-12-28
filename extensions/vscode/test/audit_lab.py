@@ -23,7 +23,11 @@ async def verify(lab: Path, profile: Path):
     lab, profile = lab.resolve(strict=True), profile.resolve(strict=True)
     check(all(".test-state" in path.parts for path in (lab, profile)), "Expected a test directory")
     info = read(lab / "ready.json")
-    check(read(profile / "lab.json") == info and Path(info["project"]) == lab / "工程 A", "Wrong lab")
+    desktop = read(profile / "lab.json")
+    bridge = desktop.pop("bridge", None)
+    check(desktop == info and Path(info["project"]) == (profile if bridge else lab) / "工程 A", "Wrong lab")
+    if bridge:
+        check(bridge["root"] == str(lab) and profile.name == lab.name, "Wrong WSL manager")
     check((lab / "lab-source/文件/样例 01.pkg").read_bytes() == b"safe fixture", "Wrong SFTP lab")
     client = Client(home=lab / "state", autostart=False)
     digest = sha256((profile.parent / "remote-mng-dev.vsix").read_bytes()).hexdigest()
@@ -37,8 +41,11 @@ async def verify(lab: Path, profile: Path):
               "recover", "background", "timing", "mismatch", "monitor", "relay", "conflict", "ti",
               "independent", "catalog", "coding", "split", "template", "positions", "maintenance", "roles")
     kind = proof("environment")["kind"]
-    check(kind in {"windows", "wsl", "ssh"} and all(proof(name)["kind"] == kind for name in phases),
+    check((kind == "bridge" if bridge else kind in {"windows", "wsl", "ssh"}) and
+          all(proof(name)["kind"] == kind for name in phases),
           "Inconsistent desktop host")
+    if bridge:
+        check(proof("environment")["webTask"] == bridge["webTask"], "The desktop opened a different dashboard task")
     original = proof("proof")["original"]
     single, deployed, solo = proof("verify"), proof("deploy"), proof("ti")
     check(original == info["run"] and proof("recover")["original"] == single["id"], "Wrong recovery")

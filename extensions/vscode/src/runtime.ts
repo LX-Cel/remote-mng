@@ -4,12 +4,13 @@ import {lstat, readFile, realpath} from "node:fs/promises";
 import {homedir, hostname, release, userInfo} from "node:os";
 import * as path from "node:path";
 import {Doc, doc, isDoc, Failure, required, str, wire} from "./model";
+import {Bridge, mapWsl, PathUse, requireRunning, wslEnv, wslError, wslSystem} from "./wsl";
 
 export type HostKind = "windows" | "wsl" | "ssh" | "linux";
 export interface Host { kind: HostKind; title: string; account: string; authority: string; }
 export interface Installation {
     host: Host; root: string; home: string; version: string; executable: string; prefix: string[];
-    identity: string; test?: boolean;
+    identity: string; test?: boolean; bridge?: Bridge;
 }
 export function hash(value: string | Buffer): string {
     return createHash("sha256").update(value).digest("hex");
@@ -42,9 +43,9 @@ export function samePath(a: string, b: string): boolean {
     return path.relative(path.resolve(a), path.resolve(b)) === "";
 }
 
-export function inside(root: string, candidate: string): boolean {
-    const relative = path.relative(root, candidate);
-    return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+export function inside(root: string, candidate: string, paths: typeof path.posix = path): boolean {
+    const relative = paths.relative(root, candidate);
+    return relative !== ".." && !relative.startsWith(".." + paths.sep) && !paths.isAbsolute(relative);
 }
 
 async function validate(file: string, directory: boolean): Promise<void> {
@@ -150,10 +151,21 @@ export class Runtime {
         if (!this.live) throw new Failure("context_changed", "运行环境已更换，请从当前视图重新选择。");
     }
 
+    get paths(): typeof path.posix { return this.install.bridge ? path.posix : path; }
+
+    async managerPath(value: string, use: PathUse): Promise<string> {
+        this.assertLive();
+        const mapped = this.install.bridge ? await mapWsl(this.install.bridge,value,use) : value;
+        this.assertLive();
+        return mapped;
+    }
+
     private async launch(args: string[], start = false): Promise<ChildProcessWithoutNullStreams> {
         const i = this.install;
         this.assertLive();
-        if (!i.test && (await discover(i.host, i.root, i.home)).identity !== i.identity) {
+        // A bridged launch revalidates its pinned installation inside the same wsl.exe process.
+        if (i.bridge) await requireRunning(i.bridge);
+        if (!i.bridge && !i.test && (await discover(i.host, i.root, i.home)).identity !== i.identity) {
             throw new Failure("install_changed", "安装或启动器已变化。请重新选择环境。");
         }
         this.assertLive();
@@ -170,7 +182,7 @@ export class Runtime {
         for (const key of ["RMG_CLIENT_ID","RMG_CLIENT_NAME","CLAUDE_CODE_SESSION_ID","CODEX_THREAD_ID",
             "PYTHONPATH","PYTHONHOME","NODE_OPTIONS","ELECTRON_RUN_AS_NODE"]) delete (env as NodeJS.ProcessEnv)[key];
         const child = spawn(i.executable, [...i.prefix,"--home",i.home,"--json",...flags,...launcherArgs(args)], {
-            cwd:i.root, shell:false, windowsHide:true, env, stdio:["pipe","pipe","pipe"]
+            cwd:i.bridge ? wslSystem().cwd : i.root, shell:false, windowsHide:true, env:i.bridge ? wslEnv() : env, stdio:["pipe","pipe","pipe"]
         });
         this.children.add(child);
         child.once("close", () => this.children.delete(child));
@@ -209,6 +221,7 @@ export class Runtime {
                     clearTimeout(timeout);
                     try {
                         this.assertLive();
+                        if (this.install.bridge && !size && code !== 0) throw wslError(code,this.install.bridge.choice.distribution);
                         resolve(wire(Buffer.concat(parts).toString("utf8"),code));
                     } catch (error) { reject(error); }
                 });
@@ -260,7 +273,8 @@ export class Runtime {
         if (start) await this.get(["server","start"], {start:true,timeout:45000});
         const status = await this.get(["server","status"]);
         if (!status.running) throw new Failure("daemon_not_running","管理器未启动。");
-        if (!samePath(required(status.home,"管理器状态目录"),this.install.home) || status.protocol_version !== 2 ||
+        const home = required(status.home,"管理器状态目录");
+        if ((this.install.bridge ? home !== this.install.home : !samePath(home,this.install.home)) || status.protocol_version !== 2 ||
             (!this.install.test && str(status.version) !== this.install.version)) {
             throw new Failure("wrong_manager","正在运行的管理器与所选环境不一致，原会话已保留。");
         }

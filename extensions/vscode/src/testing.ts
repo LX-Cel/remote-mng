@@ -226,7 +226,7 @@ async function replay(s: Scope, testName: string): Promise<void> {
     if (!file) return;
     const id = await ask("原运行编号","只在本机解析文本，不连接设备或重发命令。","replay");
     if (!id) return;
-    const result = await s.runtime.get(["test","replay",testName,"--file",file,"--run-id",id]);
+    const result = await s.runtime.get(["test","replay",testName,"--file",await s.runtime.managerPath(file,"input"),"--run-id",id]);
     s.pages.show("test-replay:" + randomUUID(),"离线判据检查",async () => ({
         icon:"flask",title:"离线判据检查",kicker:s.title + "  /  " + testName,status:label(result.verdict),
         summary:"仅说明所选文本与判据的匹配情况。不会写入设备验证历史。",sections:[evidence(result)]

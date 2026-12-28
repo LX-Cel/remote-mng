@@ -77,7 +77,7 @@ async function suiteFor(s: Scope, data: Doc, mode?: string, file?: string): Prom
     const candidates = all.filter(v => (!data.suite || v.suite === data.suite) &&
         (!mode || deployment(v) === (mode === "deploy")) &&
         (mode !== "batch" || rows(v.targets).filter(b => b.ready).length > 1) &&
-        (!file || rows(v.targets).some(b => b.ready && acceptsFile(b,file))));
+        (!file || rows(v.targets).some(b => b.ready && acceptsFile(b,file,s.runtime.paths))));
     if (!candidates.length) {
         const detail = file ? "当前方案没有可替换的同名工程输入包。请核对包名、绑定目录和加载步骤。" :
             mode === "batch" ? "请先在同一含 TI 的方案中绑定至少两块就绪板卡。" :
@@ -89,10 +89,10 @@ async function suiteFor(s: Scope, data: Doc, mode?: string, file?: string): Prom
         candidates.map(v => choice(str(v.suite),v,str(v.name),deployment(v) ? "只部署并回读版本" : strs(v.tests).join(" · "))));
 }
 
-function acceptsFile(board: Doc, file: string): boolean {
+function acceptsFile(board: Doc, file: string, paths: typeof path.posix): boolean {
     const a = doc(board.artifact);
-    return typeof a.workspace === "string" && path.isAbsolute(a.workspace) && inside(a.workspace,file) &&
-        path.basename(file) === a.name;
+    return typeof a.workspace === "string" && paths.isAbsolute(a.workspace) && inside(a.workspace,file,paths) &&
+        paths.basename(file) === a.name;
 }
 
 export async function createSuite(s: Scope, fromRun?: string): Promise<void> {
@@ -112,7 +112,7 @@ export async function createSuite(s: Scope, fromRun?: string): Promise<void> {
         } else {
             const file = await s.chooseFile("选择工作流 JSON");
             if (!file) return;
-            args.push("--file",file);
+            args.push("--file",await s.runtime.managerPath(file,"input"));
         }
     }
     const name = await ask("方案名称","1–64 位英文字母、数字、短横线或下划线。","smoke",
@@ -172,10 +172,11 @@ export async function verify(s: Scope, mode: "batch" | "deploy" | "verify", data
     const selected = uri ? s.file(uri,true) : "";
     if (selected && (!(await lstat(selected)).isFile() || !samePath(selected,await realpath(selected))))
         throw new Failure("unsafe_path","请选择工程目录中的普通文件，不能通过链接替换输入包。");
-    const suite = await suiteFor(s,data,mode,selected);
+    const input = selected ? await s.runtime.managerPath(selected,"input") : "";
+    const suite = await suiteFor(s,data,mode,input);
     if (!suite) return;
     const boards = rows(suite.targets);
-    const ready = boards.filter(b => b.ready === true && (!selected || acceptsFile(b,selected)));
+    const ready = boards.filter(b => b.ready === true && (!input || acceptsFile(b,input,s.runtime.paths)));
     if (data.workflow_id && !boards.some(v => v.target === data.target && v.workflow_id === data.workflow_id))
         throw new Failure("target_binding_changed","原板卡绑定已替换。请从当前板卡列表重新选择。");
     const batch = mode === "batch";
@@ -204,7 +205,7 @@ export async function verify(s: Scope, mode: "batch" | "deploy" | "verify", data
     if (selected) {
         const board = ready.find(b => b.target === names[0]);
         const folder = required(doc(board?.artifact).workspace,"输入包绑定目录");
-        params.push("--artifact",path.relative(folder,selected).split(path.sep).join("/"));
+        params.push("--artifact",s.runtime.paths.relative(folder,input).split(s.runtime.paths.sep).join("/"));
     }
     const review = batch ? [...batchArgs,...params,"--preview"] :
         ["verify","preflight",...params,...(deploy ? ["--deploy"] : [])];
@@ -222,7 +223,7 @@ export async function verify(s: Scope, mode: "batch" | "deploy" | "verify", data
     let used = false;
     s.pages.show("preview:" + randomUUID(),"预检 · " + title,async (): Promise<Page> => ({
         layout:"preview",icon:batch ? "layers" : deploy ? "box" : "flask",title,kicker:s.title + "  /  " + suiteName,status:used ? "预览已使用" : "预检就绪",
-        summary:consequence,facts:[["工程",s.project()],["本次输入包",selected],["SHA-256",digest]],
+        summary:consequence,facts:[["工程",s.project()],["本次输入包",selected],["WSL 输入包",input !== selected ? input : ""],["SHA-256",digest]],
         actions:[...(!used ? [act(action,async () => {
             if (!await confirm(action + "？",s.title + "\n" + title + "\n" + consequence +
                 " 已派发的操作无法通过关闭窗口撤回。",action)) return;

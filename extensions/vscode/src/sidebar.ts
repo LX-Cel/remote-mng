@@ -11,7 +11,7 @@ import {badge, chip, escape as e, Glyph, icon, tile, tone} from "./visual";
 type Area = "home" | "inspect" | View;
 const areas: Record<View,string> = {devices:"设备与终端",tasks:"常用任务",boards:"上板验证",records:"执行记录"};
 const glyphFor: Record<string,Glyph> = {device:"chip",terminal:"terminal",addTarget:"add",task:"tasks",createTask:"add",
-    environment:"network",fileHistory:"transfer",taskLibrary:"settings",boardHome:"chip",boardReport:"lock",test:"flask",
+    environment:"network",connection:"network",fileHistory:"transfer",taskLibrary:"settings",boardHome:"chip",boardReport:"lock",test:"flask",
     batch:"layers",bindings:"link",createSuite:"add",recover:"search",history:"history",manage:"settings",refresh:"refresh",
     receipt:"monitor",start:"run"};
 
@@ -200,11 +200,17 @@ export class Sidebar implements vscode.WebviewViewProvider, vscode.Disposable {
             const w = this.welcome;
             if (!w) return '<div class="loading">正在核对…</div>';
             const name = str(w.label);
-            return container('<div class="welcome">'+tile("network")+'<h1>连接工作区</h1><p>'+
-                e(str(w.tooltip).split("\n").slice(1).join("\n") || "选择当前工程所在的运行环境。")+'</p>'+
+            const help = str(w.tooltip).split("\n").slice(1).join("\n");
+            const upgrade = w.data.reason === "editor_incompatible";
+            return container('<div class="welcome">'+tile(upgrade ? "tool" : "network")+
+                '<h1>'+(upgrade ? "需要配套版本" : "连接管理器")+'</h1><p>'+
+                e(help || "选择管理器所在的位置。")+'</p>'+
                 (name.includes("正在") ? '<div class="loading">'+e(name)+'</div>' :
                     ui.button(act(name,run(w.action),"primary")))+
-                (w.action !== "manage" ? ui.button(act("检查安装位置",run("manage"),"quiet")) : "")+'</div>');
+                (w.action !== "connection" && !name.includes("正在") ?
+                    ui.button(act("选择管理器",run("connection"),"quiet")) : "")+
+                (w.action !== "manage" && !name.includes("正在") ?
+                    ui.button(act("检查安装位置",run("manage"),"flat")) : "")+'</div>');
         }
         const itemMarkup = (item: Item): string => {
             const name = str(item.label), device = item.action === "device";
@@ -228,8 +234,16 @@ export class Sidebar implements vscode.WebviewViewProvider, vscode.Disposable {
             const devices = this.source.read("devices");
             const hardware = devices.filter(i=>!["environment","fileHistory","terminal"].includes(i.action));
             const pending = this.source.read("records").filter(r=>r.action==="receipt");
-            const head = '<div class="sidebar-head">'+ui.button(act(s.root?.name ?? s.runtime.install.host.title,
-                run("environment"),"flat","network"),false,"project")+utilities+'</div>';
+            const {host,bridge} = s.runtime.install;
+            const workspaceName = s.root?.name ?? "独立设备管理";
+            const location = [bridge ? "WSL · "+bridge.choice.distribution : host.title,host.account].filter(Boolean).join(" / ");
+            const selector = (action:string,kind:string,text:string,label:string) =>
+                '<button type="button" class="flat '+kind+'" data-action="'+(ui.jobs.push(run(action))-1)+'" title="'+
+                e(label+" · "+text)+'" aria-label="'+e(label+" · "+text)+'"><span>'+e(text)+'</span>'+
+                (kind==="manager-link" ? icon("down") : "")+'</button>';
+            const head = '<div class="sidebar-head workspace-head">'+tile(s.root ? "folder" : "network")+
+                '<div class="where">'+selector("environment","project",workspaceName,"选择工程与运行环境")+
+                selector("connection","manager-link",location,"选择管理器")+'</div>'+utilities+'</div>';
             const workspace = nav("上板验证","boards","flask")+ui.button(act("文件传输",run("fileHistory"),undefined,"transfer"),false,"source")+
                 nav("常用任务","tasks","tasks")+nav("执行记录","records","history");
             const moreDevices = hardware.length > 6 || devices.some(t => t.action === "terminal");

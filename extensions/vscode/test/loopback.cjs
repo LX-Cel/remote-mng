@@ -31,14 +31,24 @@ async function poll(read,test) {
 async function exercise(root) {
   assert.ok(path.isAbsolute(root) && root.split(path.sep).includes(".test-state"));
   const info=JSON.parse(await fs.readFile(path.join(root,"ready.json"),"utf8"));
-  const project=info.project;
+  const bridge=info.bridge;
+  const project=bridge ? path.join(root,"工程 A") : info.project;
   assert.ok(inside(root,project));
-  const install=await discover(identify(undefined,""),path.join(root,"install"),"");
-  assert.equal(install.home,path.join(root,"state"));
+  const {discoverWsl}=require("../dist/wsl");
+  if(bridge) {
+    assert.ok(process.platform==="win32" && /^bridge-[a-f0-9]{12}$/.test(path.basename(root)));
+    assert.equal(bridge.root,"/home/"+bridge.user+"/.test-state/remote-mng-vscode/"+path.basename(root));
+    assert.equal(bridge.distribution,process.argv[3]);
+  }
+  const install=bridge ? await discoverWsl(identify(undefined,""),{distribution:bridge.distribution,
+    user:bridge.user,installRoot:bridge.root+"/install"}) : await discover(identify(undefined,""),path.join(root,"install"),"");
+  assert.equal(install.home,bridge ? bridge.root+"/state" : path.join(root,"state"));
   const rt=new Runtime(install);
   const entries=[];
   const journal=new Journal(path.join(root,"index"),install,project);
-  const s=new Scope(extension,{runtime:rt,journal,root:{uri:vscode.Uri.file(project),name:"工程 A"}},{
+  const managerRoot=await rt.managerPath(project,"directory");
+  assert.equal(managerRoot,info.project);
+  const s=new Scope(extension,{runtime:rt,journal,managerRoot,root:{uri:vscode.Uri.file(project),name:"工程 A"}},{
     refresh(){},async open(kind,result) { entries.push({kind,result}); },
     async entry(e,result) { entries.push({kind:e.kind,result}); }
   });
@@ -57,7 +67,8 @@ async function exercise(root) {
   vscode.window.showWarningMessage=async(title,options,label)=>{
     // Explicitly whitelist simulated business actions. Never approve device identity or terminal pairing.
     assert.ok(["上传文件","下载文件","覆盖远端文件","覆盖本地文件","开始设备中转","发送副本到 lab-sink","在 A 上加载并验证",
-      "按顺序验证 2 块板","提交本轮测试","在 C 上部署并回读版本","保存任务","新建终端"].includes(label));
+      "按顺序验证 2 块板","提交本轮测试","在 C 上部署并回读版本","保存任务","新建终端",
+      ...(bridge?["导出到文件","保存设备包","保存本机配置","在 D 上部署并回读版本"]:[])].includes(label));
     assert.ok(options.modal && options.detail);
     modal.push({title,label,detail:options.detail});
     return label;
@@ -65,6 +76,31 @@ async function exercise(root) {
   try {
     await rt.inspect();
     check(rt.editor && rt.online && rt.pid>0,"managed launcher and editor handshake");
+    if(bridge) {
+      const fromWeb=await rt.get(["workflow","get",bridge.webTask]);
+      check(fromWeb.name==="来自网页的任务" && fromWeb.id===bridge.webTask,"web dashboard to Windows extension");
+      assert.equal(await s.workspaceBinding(project),info.project);
+      assert.equal(await s.workspaceBinding(info.project),info.project);
+      await assert.rejects(discoverWsl(identify(undefined,""),{...install.bridge.choice,
+        installRoot:bridge.root+"/redirect"}),e=>e.code==="unsafe_install");
+      const selected=path.join(project,"本轮 包","board.pkg");
+      await verify(s,"deploy",{suite:"local",target:"D"},vscode.Uri.file(selected));
+      const localPlan=await page();
+      const facts=Object.fromEntries(localPlan.facts);
+      assert.equal(facts["本次输入包"],selected);
+      assert.equal(facts["WSL 输入包"],info.project+"/本轮 包/board.pkg");
+      assert.equal(facts["SHA-256"],hash(await fs.readFile(selected)));
+      const before=(await rt.get(["workflow","runs","--limit","30"])).total;
+      await fs.writeFile(selected,"changed by the lab");
+      await assert.rejects(action("在 D 上部署并回读版本"),e=>e.code==="workflow_review_changed");
+      check((await rt.get(["workflow","runs","--limit","30"])).total===before,
+        "Windows artifact preview pins the local SHA and rejects a changed input without deployment");
+      const filename="工程 ' A & $(echo wrong) #.pkg";
+      const special=path.join(project,filename);
+      await fs.writeFile(special,"round trip",{flag:"wx"});
+      check(await rt.managerPath(special,"input")===info.project+"/"+filename,"WSL treats file names as literal arguments");
+      await assert.rejects(rt.managerPath(path.join(project,"missing","output.json"),"output"),e=>e.code==="wsl_path");
+    }
     const devices=await s.targets();
     assert.ok(devices.length>=6 && devices.every(d=>d.config?.host==="127.0.0.1"));
     assert.ok(devices.every(d=>d.target_generation && d.target_config_fingerprint));
@@ -72,7 +108,7 @@ async function exercise(root) {
     const deviceItems=await build("devices",s);
     const current=deviceItems.find(d=>d.data.name==="lab-console")?.children;
     check(current?.some(row=>row.data.id===info.session),"current sessions visible on their original devices");
-    const suite=(await rt.get(["project","context","--project",project,"--suite","smoke"])).suites[0];
+    const suite=(await rt.get(["project","context","--project",s.project(),"--suite","smoke"])).suites[0];
     const recent=await boardHistory(s,suite,suite.targets.find(t=>t.target==="A"),1);
     check(recent[0]?.id===info.run,"latest board report matches role, generation and fingerprint");
     const stream=new EditorPipe(await rt.pipe(info.session,randomBytes(8).toString("hex")),()=>{});
@@ -86,6 +122,14 @@ async function exercise(root) {
       check(second.session.cursor===first.session.cursor && !second.session.owned_by_requester,"unpaired editor cannot write");
     } finally { stream.close(false); }
 
+    if(bridge) {
+      const resumed=new EditorPipe(await rt.pipe(info.session,randomBytes(8).toString("hex")),()=>{});
+      try {
+        const recent=await resumed.call("observe",{offset:0,after_event:0,wait:0});
+        check(recent.session.id===info.session && !recent.session.owned_by_requester &&
+          recent.session.cursor===Buffer.byteLength("终端已连接 · 仅回显\r\nlab@board:~$ "),"reconnect observes the original session without sending input");
+      } finally { resumed.close(false); }
+    }
     const {terminal,connect}=require("../dist/terminal");
     await terminal(s,{id:info.session});
     const originalPanel=panels.at(-1);
@@ -214,6 +258,39 @@ async function exercise(root) {
     assert.equal(saved.kind,"task");
     const stored=await rt.get(["workflow","get",saved.result.id]);
     check(stored.id!==info.task && stored.definition.name===draft.name,"workflow edit and save without execution");
+    if(bridge) {
+      await fs.writeFile(path.join(root,"extension-task.json"),JSON.stringify({id:stored.id,name:draft.name}),{flag:"wx"});
+      const {createTask,exportTask}=require("../dist/author");
+      const select=name=>{
+        const file=vscode.Uri.file(path.join(project,name));
+        vscode.window.showOpenDialog=async()=>[file];
+        vscode.window.showSaveDialog=async()=>file;
+        return file.fsPath;
+      };
+      const exported=select("任务 副本.rmg-flow.json");
+      await exportTask(s,stored);
+      vscode.window.showQuickPick=async items=>items.find(i=>i.value==="import");
+      await createTask(s);
+      const transfer=await page();
+      check(transfer.title===draft.name && Object.fromEntries(transfer.facts)["SHA-256"]===hash(await fs.readFile(exported)),
+        "workflow export to Windows and import preview in WSL match by digest");
+      await route(s,"manage",{});
+      const backup=(await page()).sections.flatMap(x=>x.rows||[]).find(x=>x.title==="配置与设备包");
+      assert.ok(backup);
+      await backup.actions[0].run();
+      const config=await page();
+      const run=label=>config.actions.find(a=>a.label===label).run();
+      vscode.window.showQuickPick=async items=>items.filter(i=>i.value==="lab-console");
+      const targets=select("设备 清单.rmg.json");
+      await run("导出设备包");
+      await run("预览设备包");
+      assert.equal(Object.fromEntries((await page()).facts)["来源"],targets);
+      const configFile=select("个人设置 01.json");
+      await run("导出本机配置");
+      await run("预览导入配置");
+      check(Object.fromEntries((await page()).facts)["来源"]===configFile,
+        "device and configuration exports round trip without applying changes");
+    }
     const board={suite:"smoke",target:"A"};
     await verify(s,"verify",board);
     const review=await page();

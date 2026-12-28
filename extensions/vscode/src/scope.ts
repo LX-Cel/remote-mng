@@ -1,11 +1,12 @@
 import * as vscode from "vscode";
-import {isAbsolute} from "node:path";
+import {isAbsolute, posix, win32} from "node:path";
+import {linuxPath} from "./wsl";
 import {Doc, doc, display, Failure, identifier, required, rows, str} from "./model";
 import {CallOptions, hash, inside, Runtime} from "./runtime";
 import {Entry, Journal, Kind, lookup} from "./journal";
 import {choice, confirm, Page, Pages, pick} from "./ui";
 
-export interface Location { root?: vscode.WorkspaceFolder; runtime: Runtime; journal: Journal; secrets: vscode.SecretStorage; }
+export interface Location { root?: vscode.WorkspaceFolder; managerRoot?: string; runtime: Runtime; journal: Journal; secrets: vscode.SecretStorage; }
 export interface Navigation {
     refresh(): void;
     inspect?(page: Page, reveal: boolean): void;
@@ -28,6 +29,7 @@ export class Scope {
     readonly runtime: Runtime;
     readonly root?: vscode.WorkspaceFolder;
     readonly journal: Journal;
+    private readonly managerRoot?: string;
     readonly title: string;
     readonly secrets: vscode.SecretStorage;
     readonly disposables: vscode.Disposable[] = [];
@@ -35,6 +37,7 @@ export class Scope {
         this.runtime = value.runtime;
         this.secrets = value.secrets;
         this.root = value.root;
+        this.managerRoot = value.managerRoot;
         this.journal = value.journal;
         this.title = this.runtime.install.host.title + "  /  " + (this.root?.name ?? "独立设备管理");
         this.pages = new Pages(extension,page => nav.inspect?.(page,false));
@@ -50,13 +53,37 @@ export class Scope {
     }
     project(): string {
         if (!this.root) throw new Failure("no_project","请先通过环境选择器指定一个工作区工程。");
-        return this.root.uri.fsPath;
+        if (this.runtime.install.bridge && !this.managerRoot) throw new Failure("wsl_path","请重新核对 WSL 工程目录。");
+        return this.managerRoot ?? this.root.uri.fsPath;
+    }
+    get fileHost(): string {
+        return this.runtime.install.bridge ? "Windows 本机" : this.runtime.install.host.title;
+    }
+    async workspaceBinding(value: string): Promise<string> {
+        if (this.runtime.install.bridge) return value.startsWith("/") && !value.startsWith("//")
+            ? linuxPath(value) : this.runtime.managerPath(value,"directory");
+        if (!isAbsolute(value)) throw new Failure("invalid_field","请选择当前宿主的绝对目录。");
+        return value;
+    }
+    /** Only fields owned by workspace roles may cross the filesystem boundary. */
+    async workflowPath(roles: Doc[], role: unknown, field: string, value: string): Promise<string> {
+        if (!this.runtime.install.bridge || !roles.some(r => r.key === role && r.kind === "workspace") ||
+            !/^(?:[a-z]:|[\\/]{2})/i.test(value)) return value;
+        if (field === "produces") {
+            const pattern = win32.basename(value);
+            if (!pattern || /[\\/]$/.test(value) || pattern === "." || pattern === "..")
+                throw new Failure("invalid_field","请填写产物文件名。");
+            return posix.join(await this.runtime.managerPath(win32.dirname(value),"directory"),pattern);
+        }
+        return this.runtime.managerPath(value,field === "source" ? "input" :
+            field === "destination" ? "output" : "directory");
     }
     file(uri: vscode.Uri, project = false): string {
         this.active();
         if (!(uri instanceof vscode.Uri) || !["file","vscode-remote"].includes(uri.scheme) ||
             (this.root && (uri.scheme !== this.root.uri.scheme || uri.authority !== this.root.uri.authority)) ||
-            !isAbsolute(uri.fsPath) || (project && !inside(this.project(),uri.fsPath))) {
+            (this.runtime.install.bridge && (uri.scheme !== "file" || uri.authority)) ||
+            !isAbsolute(uri.fsPath) || (project && (!this.root || !inside(this.root.uri.fsPath,uri.fsPath)))) {
             throw new Failure("wrong_file","请选择当前工作区宿主上的文件，或切换到它所属的工程。");
         }
         return uri.fsPath;
@@ -154,7 +181,9 @@ export class Scope {
             "\n仅在你的私人浏览器中打开。", "打开控制台")) return;
         const result = await this.runtime.get(["ui",bySession ? "--session" : "--device",name]);
         if (result.browser_opened !== true || (bySession ? result.session_id !== name : result.target !== name && result.device !== name)) {
-            throw new Failure("browser_unavailable","请在当前宿主的私人终端通过 rmg ui 打开控制台。");
+            throw new Failure("browser_unavailable",this.runtime.install.bridge ?
+                "请在 "+this.runtime.install.bridge.choice.distribution+" 的私人终端使用同一账户和状态目录运行 rmg ui。" :
+                "请在当前宿主的私人终端通过 rmg ui 打开控制台。");
         }
     }
 }

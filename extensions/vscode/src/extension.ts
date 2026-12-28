@@ -2,6 +2,8 @@ import * as vscode from "vscode";
 import * as path from "node:path";
 import {Doc, doc, display, errorMessage, Failure, identifier, rows, str, time, verdict} from "./model";
 import {defaultRoot, discover, hash, identify, Installation, Runtime} from "./runtime";
+import {discoverWsl, mapWsl, WslChoice} from "./wsl";
+import {chooseManager, confirmDistribution, connectionKey, customWsl, remember, remembered, Selection} from "./connections";
 import {Entry, Journal} from "./journal";
 import {Navigation, Scope} from "./scope";
 import {build, Item, Tree, View, views, boardHistory} from "./views";
@@ -70,7 +72,10 @@ class Workbench implements vscode.Disposable, Navigation {
             if (item instanceof Item && this.valid(item)) await this.open(item.action,item.data);
         })));
         c.push(vscode.workspace.onDidChangeWorkspaceFolders(() => this.reset()),
-            vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration("remoteMng.installRoot") || e.affectsConfiguration("remoteMng.stateHome")) this.reset(); }));
+            vscode.workspace.onDidChangeConfiguration(e => {
+                if (!this.install?.bridge && (e.affectsConfiguration("remoteMng.installRoot") ||
+                    e.affectsConfiguration("remoteMng.stateHome"))) this.reset();
+            }));
         if (this.sidebar.visible || [...this.trees.values()].some(t => t.visible)) void this.init(false);
     }
     private valid(item: Item): boolean {
@@ -98,22 +103,23 @@ class Workbench implements vscode.Disposable, Navigation {
         const first = trees.find(t => t.visible) ?? trees[0];
         for (const tree of trees) tree.show(tree === first && this.welcome ? [this.welcome] : []);
     }
-    private placeholder(title: string, action: string, help = ""): void {
+    private placeholder(title: string, action: string, help = "", reason = ""): void {
         this.welcome = new Item(title,action === "start" ? "play" :
-            action === "environment" ? "server-environment" : "settings-gear",action,{},"",help);
+            ["environment","connection"].includes(action) ? "server-environment" : "settings-gear",action,{reason},"",help);
         this.showWelcome();
         this.sidebar.reset(this.welcome);
-        this.status.text = "$(server-environment) " + (this.install?.host.title ?? "remote-mng");
+        this.status.text = "$(server-environment) " + display(this.install?.host.title,"remote-mng");
         this.status.tooltip = help || title;
         this.status.command = "remoteMng." + action;
         this.status.show();
     }
     private config(): vscode.WorkspaceConfiguration { return vscode.workspace.getConfiguration("remoteMng"); }
 
-    private async resolve(selected?: vscode.WorkspaceFolder): Promise<Installation> {
+    private async resolve(selected?: vscode.WorkspaceFolder, wsl?: WslChoice): Promise<Installation> {
         if (!vscode.workspace.isTrusted || (vscode.workspace.workspaceFolders ?? []).some(f =>
             !["file","vscode-remote"].includes(f.uri.scheme))) throw new Failure("unsupported_host","请选择受信任的本机或远程工程。");
         const host = identify(vscode.env.remoteName,selected?.uri.authority ?? "");
+        if (wsl) return discoverWsl(host,wsl);
         // A test instance uses a separate VS Code profile and a fixed checkout
         // interpreter. Production never accepts an executable from the environment.
         const fixture = process.env.RMG_VSCODE_LAB;
@@ -129,7 +135,17 @@ class Workbench implements vscode.Disposable, Navigation {
         return discover(host,root,home);
     }
 
+    private async connection(custom?: WslChoice): Promise<void> {
+        const epoch = this.generation;
+        const selection = custom ? await customWsl(custom.distribution,custom) :
+            await chooseManager(this.context.workspaceState);
+        if (!selection || this.disposed || this.generation !== epoch) return;
+        await this.init(true,false,selection);
+    }
+
     private async configure(): Promise<void> {
+        const previous = remembered(this.context.workspaceState,identify(vscode.env.remoteName,""));
+        if (previous) return this.connection(previous);
         const cfg = this.config();
         const root = await vscode.window.showInputBox({title:"受管安装根目录",value:cfg.inspect<string>("installRoot")?.globalValue ?? "",
             placeHolder:defaultRoot(),prompt:"在当前宿主上读取安装标记和启动器摘要。留空使用默认目录。",ignoreFocusOut:true});
@@ -146,61 +162,88 @@ class Workbench implements vscode.Disposable, Navigation {
         await this.init(true);
     }
 
-    private init(interactive: boolean, start = false): Promise<void> {
+    private init(interactive: boolean, start = false, selection?: Selection): Promise<void> {
         if (this.current) return this.current;
         const id = ++this.generation;
         this.initialized = true;
-        const work = this.prepare(id,interactive,start).catch(error => {
+        const work = this.prepare(id,interactive,start,selection).catch(error => {
             if (this.generation !== id || this.disposed) return;
             const message = errorMessage(error);
-            const stopped = error instanceof Failure && error.code === "daemon_not_running";
-            this.placeholder(stopped ? "启动此环境的管理器" : "检查受管安装",stopped ? "start" : "manage",message);
-            if (!stopped && interactive) void vscode.window.showErrorMessage(message);
+            if (this.scope) {
+                if (interactive) void vscode.window.showErrorMessage(message + "  已保留原连接。");
+                return;
+            }
+            const code = error instanceof Failure ? error.code : "";
+            if (code === "daemon_not_running") this.placeholder("启动此环境的管理器","start",message);
+            else if (code === "wsl_stopped") this.placeholder("连接已选的 WSL","environment",message);
+            else if (error instanceof Failure && code === "editor_incompatible")
+                this.placeholder("重新核对版本","environment",error.message,code);
+            else if (code === "install_missing" && !selection && !vscode.env.remoteName &&
+                process.platform === "win32" && !this.context.workspaceState.get(connectionKey))
+                this.placeholder("选择管理器","connection","未找到 Windows 受管安装。管理器在 WSL 中时，直接选择对应的发行版。");
+            else this.placeholder("选择管理器","connection",message);
+            if (code !== "daemon_not_running" && interactive && !(this.sidebar.visible && code === "editor_incompatible"))
+                void vscode.window.showErrorMessage(message);
         }).finally(() => { if (this.current === work) this.current = undefined; });
         this.current = work;
         return work;
     }
-    private async prepare(id: number, interactive: boolean, start: boolean): Promise<void> {
+    private async prepare(id: number, interactive: boolean, start: boolean, selection?: Selection): Promise<void> {
         const folders = vscode.workspace.workspaceFolders ?? [];
         const key = "remoteMng.root";
         const previous = this.context.workspaceState.get<string>(key);
         let selected = folders.find(f => f.uri.toString() === previous) ?? (folders.length === 1 ? folders[0] : undefined);
-        if (interactive && folders.length > 1 && !start) {
+        if (interactive && folders.length > 1 && !start && (!selection || !selected)) {
             selected = await vscode.window.showWorkspaceFolderPick({placeHolder:"选择工程。仅使用该工程的验证规则。"});
             if (!selected) return;
         }
         if (folders.length > 1 && !selected) { this.placeholder("选择工作区工程","environment"); return; }
         if (id !== this.generation || this.disposed) return;
-        const installed = await this.resolve(selected);
+        const local = identify(vscode.env.remoteName,selected?.uri.authority ?? "");
+        const wsl = selection ? selection.wsl : remembered(this.context.workspaceState,local);
+        if (wsl && !await confirmDistribution(wsl.distribution,interactive)) return;
         if (id !== this.generation || this.disposed) return;
-        this.install = installed;
+        const installed = await this.resolve(selected,wsl);
+        if (start && installed.identity !== this.install?.identity)
+            throw new Failure("install_changed","请先核对所选安装和状态目录，再启动管理器。");
+        const managerRoot = installed.bridge && selected ? await mapWsl(installed.bridge,selected.uri.fsPath,"directory") :
+            selected?.uri.fsPath;
+        if (id !== this.generation || this.disposed) return;
+        if (!this.scope && !selection) this.install = installed;
         const consent = "approved." + installed.identity;
-        if (!installed.test && !this.context.globalState.get<boolean>(consent)) {
+        if (!installed.test && (selection || !this.context.globalState.get<boolean>(consent))) {
             if (!interactive) { this.placeholder("核对 " + installed.host.title,"environment",installed.root); return; }
             const warn = installed.host.kind === "wsl" && /^\/mnt\/[a-z]\//i.test(installed.home)
                 ? "\n此路径可能无法满足凭据存储所需的 Linux 私有权限，建议使用 WSL 原生目录。" : "";
+            const project = installed.bridge && selected ? "\n\nWindows 工程\n" + selected.uri.fsPath + "\nWSL 工程\n" + managerRoot : "";
+            const switchHint = selection ? "\n\n仅此工作区记住选择。"+(this.scope ?
+                "将关闭插件面板并停止续租，未保存的草稿会丢失。原会话和任务保留。" : "") : "";
             if (!await confirm("使用此环境的 remote-mng？",installed.host.title + " · " + installed.host.account +
-                "\n安装 " + installed.root + " · " + installed.version + "\n状态 " + installed.home +
-                "\n先读取本机能力和运行状态。不会自动启动管理器或连接设备。" + warn,"核对并使用")) return;
+                " · "+installed.version+"\n\n安装目录\n" + installed.root + "\n状态目录\n" + installed.home + project + switchHint +
+                "\n只核对版本和运行状态，不会启动管理器或连接设备。" + warn,"核对并使用")) return;
+            if (id !== this.generation || this.disposed) return;
             await this.context.globalState.update(consent,true);
         }
         if (id !== this.generation || this.disposed) return;
+        if (selection) await remember(this.context.workspaceState,local,installed.bridge?.choice);
         if (selected) await this.context.workspaceState.update(key,selected.uri.toString());
         if (id !== this.generation || this.disposed) return;
         clearTimeout(this.timer);
         this.scope?.dispose();
         this.scope = undefined;
         this.root = selected;
+        this.install = installed;
         this.placeholder("正在核对运行环境…","environment");
         const runtime = new Runtime(installed);
         try {
             const status = await runtime.inspect(start);
             if (id !== this.generation || this.disposed) { runtime.dispose(); return; }
-            if (!runtime.editor) throw new Failure("incompatible","管理器 " + str(status.version) +
-                " 不支持完整编辑器协议，请使用同分支配套安装。原会话已保留。");
+            if (!runtime.editor) throw new Failure("editor_incompatible",
+                "已找到 "+installed.host.title+" 的管理器 "+str(status.version)+"，当前版本缺少完整的编辑器协议。"+
+                "请在"+(installed.bridge ? "此发行版" : "该环境")+"使用本分支的配套 CLI 和管理器。原会话已保留。");
         } catch (e) { runtime.dispose(); throw e; }
-        this.scope = new Scope(this.context.extensionUri,{runtime,root:selected,secrets:this.context.secrets,
-            journal:new Journal(this.context.globalStorageUri.fsPath,installed,selected?.uri.fsPath)},this);
+        this.scope = new Scope(this.context.extensionUri,{runtime,root:selected,managerRoot,secrets:this.context.secrets,
+            journal:new Journal(this.context.globalStorageUri.fsPath,installed,managerRoot)},this);
         await this.load();
     }
 
@@ -294,15 +337,18 @@ class Workbench implements vscode.Disposable, Navigation {
     async open(action: string, data: Doc = {}, uri?: vscode.Uri): Promise<void> {
         if (this.disposed || !vscode.workspace.isTrusted) return;
         if (this.current) await this.current;
+        if (action === "connection") return this.connection();
         if (action === "environment" && this.scope) {
             const current = this.scope;
             const i = current.runtime.install;
             const selected = await pick("当前环境 · " + current.title,[
+                choice("选择管理器","connection",i.host.title,i.host.account + " · " + i.home),
                 choice("管理器与工具设置","manage",i.host.account + " · " + i.version,i.home),
                 choice("重新选择工作区工程","project",current.root?.name),
-                choice("指定此宿主的安装与状态目录","configure",i.root),
+                choice(i.bridge ? "指定 WSL 账户与目录" : "指定此宿主的安装与状态目录","configure",i.root),
                 choice("重新核对运行环境","reload","重新连接需要重新配对")]);
             if (!selected) return;
+            if (selected === "connection") return this.connection();
             if (selected === "configure") return this.configure();
             if (selected === "manage") return route(current,"manage",{});
             if (!await confirm("切换或重新核对环境？","将关闭当前插件面板并停止续租。原终端和已提交的任务会保留。","重新核对")) return;
@@ -310,16 +356,24 @@ class Workbench implements vscode.Disposable, Navigation {
         }
         if (action === "manage" && !this.scope) {
             const choiceId = await pick("配置当前环境",[
+                choice("选择管理器","connection"),
                 choice("核对受管安装","environment",this.install?.root ?? defaultRoot()),
                 choice("指定安装根目录与状态目录","configure"),
                 choice("打开 VS Code 用户设置","settings")]);
+            if (choiceId === "connection") return this.connection();
             if (choiceId === "configure") return this.configure();
             if (choiceId === "settings") { await vscode.commands.executeCommand("workbench.action.openSettings","@ext:remote-mng.remote-mng"); return; }
             if (!choiceId) return;
         }
         if (action === "start") {
             if (this.scope) { await vscode.window.showInformationMessage("管理器已运行。"); return; }
-            if (!await confirm("启动此环境的管理器？",this.install?.home ?? "仅启动所选安装。","启动管理器")) return;
+            if (!this.install) {
+                await this.init(true);
+                if (this.scope || !this.install || this.welcome?.action !== "start") return;
+            }
+            const approved: Installation = this.install;
+            if (!await confirm("启动此环境的管理器？",approved.host.title + " · " + approved.host.account +
+                "\n"+approved.home,"启动管理器") || this.install !== approved) return;
             return this.init(true,true);
         }
         if (!this.scope) {
