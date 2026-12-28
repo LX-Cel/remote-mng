@@ -16,13 +16,34 @@ def publisher(monkeypatch):
 
 @pytest.mark.parametrize(("platform", "installer_suffix", "shared"), [
     ("windows", "exe", []),
-    ("linux", "run", ["remote_mng-1.2.3-py3-none-any.whl", "remote-mng-1.2.3-skill.zip"]),
+    ("linux", "run", ["remote_mng-1.2.3-py3-none-any.whl", "remote-mng-1.2.3-skill.zip", "remote-mng-1.2.3-vscode.vsix"]),
 ])
 def test_publisher_keeps_existing_platform_asset_names(publisher, platform, installer_suffix, shared):
     prefix = f"remote-mng-1.2.3-{platform}-x86_64"
     assert publisher.packages("1.2.3", platform) == [
         prefix + ".zip", prefix + f"-setup.{installer_suffix}", prefix + ".release.json", *shared,
     ]
+
+
+def test_vscode_publication_requires_a_complete_pair_starting_with_042(publisher, remote_release, tmp_path):
+    for tag in ("v0.41.3", "v0.42.0"):
+        names = {name for _, group in publisher.directories(tmp_path, tag) for name in group}
+        vsix = f"remote-mng-{tag[1:]}-vscode.vsix"
+        assert (vsix in names) == (tag == "v0.42.0")
+        record = {"size": 4, "digest": "sha256:" + "a" * 64}
+        assets = {item: record for name in names for item in (name, name + ".sha256")}
+        receipt = {"tag": tag, "commit": remote_release["commit"], "assets": assets}
+        remote_release["release"] = {
+            "databaseId": 11, "tagName": tag, "targetCommitish": "main", "isDraft": False,
+            "assets": [{"name": name, "state": "uploaded", **record} for name in assets],
+        }
+        assert publisher.verify_publication(receipt)["status"] == "published"
+        if tag == "v0.42.0":
+            for item in (vsix, vsix + ".sha256"):
+                assets.pop(item)
+                with pytest.raises(ValueError, match="Invalid release input"):
+                    publisher.verify_publication(receipt)
+    assert remote_release["writes"] == []
 
 
 @pytest.mark.parametrize("tag", ["v0.33.0", "v0.33.1"])
@@ -168,6 +189,7 @@ def test_publish_handoff_clears_only_its_verified_staging(
     result = publisher.publish_handoff(tmp_path, "v1.2.3", remote_release["commit"], archives, seals,
                                        cleanup_preview=preview)
     assert result["publication"]["status"] == "published"
+    assert {"remote-mng-1.2.3-vscode.vsix", "remote-mng-1.2.3-vscode.vsix.sha256"} <= set(result["publication"]["assets"])
     assert {"remote-mng-1.2.3-skill.zip", "remote-mng-1.2.3-skill.zip.sha256"} <= set(result["publication"]["assets"])
     cleanup = result["cleanup"]
     assert cleanup["state"] == ("preview" if preview else "cleaned")

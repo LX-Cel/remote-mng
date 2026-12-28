@@ -332,20 +332,36 @@ export function batchReport(s: Scope, ref: Doc): void {
 }
 
 export async function recover(s: Scope): Promise<void> {
-    const entries = (await s.journal.list()).slice(0,40);
+    const all = await s.journal.list();
+    const entries = [...all.filter(e=>!e.state),...all.filter(e=>e.state).slice(0,40)];
     const type = await pick("找回原执行",[
         ...entries.map(e => choice(e.label,() => s.recover(e),e.state ? label(e.state) : "待核实",time(e.created) + " · " + e.id)),
-        ...["验证请求号或批次号","验证运行编号","常用任务运行编号","操作请求号","操作编号","交互测试编号","终端编号","设备中转请求号"].map((name,i) =>
+        ...["验证请求号或批次号","验证运行编号","常用任务运行编号","操作请求号","操作编号","交互测试编号","终端编号","设备中转请求号",
+            "常用任务请求号","交互测试请求号"].map((name,i) =>
             choice(name,async () => {
                 const raw = await ask(name,"只读查询，不会重新派发。");
                 if (!raw) return;
                 const id = identifier(raw.trim());
-                if (i === 0) {
+                s.active();
+                if (i === 8 || i === 9) {
+                    const test = i===9;
+                    const parent = await ask(test ? "原测试设备" : "原任务编号",
+                        test ? "填写提交时的设备别名，包括已从本机移除的设备。" : "填写提交时的任务编号。");
+                    if (!parent) return;
+                    const args = test ? ["test","request-get","--target",parent.trim()] :
+                        ["workflow","request-get",identifier(parent.trim())];
+                    const r = await s.runtime.get([...args,"--request-id",id]);
+                    if (r.request_id!==id || (test ? r.target!==parent.trim() : r.workflow_id!==parent.trim()))
+                        throw new Failure("wrong_receipt","返回结果与原请求不符，已停止。");
+                    await s.nav.open(test ? "testReport" : "taskReport",r);
+                } else if (i === 0) {
                     const r = await s.runtime.get(["verify","resume","--request-id",id,"--wait","0"]);
+                    if (r.request_id!==id) throw new Failure("wrong_receipt","请核对原验证请求号。");
                     if (Array.isArray(r.runs)) batchReport(s,r); else report(s,r,true);
                 } else if (i === 1 || i === 2) report(s,{id},i === 1);
                 else if (i === 3 || i === 7) {
                     const r = await s.runtime.get([i === 3 ? "operation" : "file","request-get",id]);
+                    if (r.request_id!==id) throw new Failure("wrong_receipt","请核对原操作请求号。");
                     await s.nav.open(i === 7 ? "fileReport" : r.kind === "session" ? "terminal" : "operation",r);
                 } else await s.nav.open(i === 4 ? "operation" : i === 5 ? "testReport" : "terminal",{id});
             }))

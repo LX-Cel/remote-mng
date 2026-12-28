@@ -12,6 +12,7 @@ import time
 
 from .errors import RemoteError
 from .redact import public_record
+from .session_access import check_channel
 from .session_identity import request_actor
 from .session_readiness import manual_input, reserved
 from .session_shell import MAX_COMMAND_BYTES, PROTOCOL
@@ -394,7 +395,9 @@ class SessionCollaboration:
         async with session.lock:
             if manager.live_session(id) is not session:
                 raise RemoteError("session_disconnected", "The original terminal is no longer connected")
-            if not idle:
+            if idle:
+                check_channel(id)
+            else:
                 session.authorize(token)
             current = manager.session_get(id)
             if manager.maintenance or manager.closing:

@@ -330,15 +330,27 @@ class WorkflowRunner:
         total = self.db.execute("SELECT count(*) FROM workflow_runs" + where, args).fetchone()[0]
         # Only the selected page is expanded. Full command output and raw histories
         # stay in the run record until callers open the individual run.
-        query = ("SELECT " + ",".join(fields) + ",json_extract(r.record,'$.bindings')," + _RUN_HISTORY_DETAILS
+        # Return only identity fields needed to find the right board. Never
+        # load full reports, script bodies, workspace paths or logs for a list.
+        board_fields = """CASE WHEN json_extract(r.context,'$.verification.source')='project' THEN
+            json_extract(r.context,'$.verification.suite','$.verification.target',
+                         '$.verification.recipe_sha256','$.devices') END"""
+        query = ("SELECT " + ",".join(fields) + ",json_extract(r.record,'$.bindings')," + board_fields + "," + _RUN_HISTORY_DETAILS
                  + " FROM workflow_runs r" + where + " ORDER BY created_at DESC,id LIMIT ? OFFSET ?")
         rows = self.db.execute(query,
             (*args, limit, offset),
         )
         items = []
-        for *columns, raw_bindings, workflow_deleted, raw_issue, raw_conflict in rows:
+        for *columns, raw_bindings, board, workflow_deleted, raw_issue, raw_conflict in rows:
             item = dict(zip(fields, columns, strict=True), workflow_deleted=bool(workflow_deleted),
                         bindings=json.loads(raw_bindings) if raw_bindings else {})
+            if board:
+                suite, target, digest, devices = json.loads(board)
+                item["project_board"] = {
+                    "suite": suite, "target": target, "recipe_sha256": digest,
+                    "devices": {role: {k: device.get(k) for k in ("target_generation", "target_config_fingerprint")}
+                                for role, device in (devices or {}).items()},
+                }
             if raw_conflict:
                 item["conflict"] = json.loads(raw_conflict)
             if raw_issue:

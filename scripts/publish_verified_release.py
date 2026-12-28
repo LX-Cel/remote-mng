@@ -42,6 +42,9 @@ def packages(version, platform):
              _ASSETS.standalone_metadata_name(version, target)]
     if platform == "linux":
         names.extend((_ASSETS.source_wheel_name(version), _ASSETS.project_skill_archive_name(version)))
+        # Earlier tags have no editor package in their publication receipts.
+        if tuple(map(int, version.split("."))) >= (0, 42, 0):
+            names.append(_ASSETS.vscode_extension_name(version))
     return names
 
 

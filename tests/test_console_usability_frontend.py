@@ -1902,7 +1902,7 @@ def test_deleted_device_has_local_success_and_returns_focus_to_add_device():
     run_node(r"""
 configState.targets=[{name:'remove-me',config:{protocol:'ssh',host:'example.test'}}];
 customApi=(path,method,params)=>{if(path==='admin/target.delete'){
- const result={revision:'rev-2',diff:[{field:'targets.remove-me',before:{host:'example.test'},after:null}]};
+ const result={can_delete:true,plan_id:'delete-test',revision:'rev-2',diff:[{field:'targets.remove-me',before:{host:'example.test'},after:null}]};
  if(!params.dry_run)configState={...configState,revision:'rev-2',targets:[]};return result;
 }};
 (async()=>{load();await flush();await document.emit('rmg:navigate','devices');await flush();
@@ -1926,7 +1926,7 @@ customApi=(path,method,params)=>{
  if(path==='admin'&&committed)return new Promise(resolve=>{finishRefresh=resolve;});
  if(path==='admin/target.delete'){
   if(!params.dry_run){committed=true;configState={...configState,revision:'rev-2',targets:configState.targets.slice(1)};}
-  return {revision:'rev-2',diff:[]};
+  return {revision:'rev-2',diff:[],plan_id:'delete-test',can_delete:true};
  }
 };
 (async()=>{load();await flush();await document.emit('rmg:navigate','devices');await flush();
@@ -2412,7 +2412,7 @@ def test_device_delete_carries_preview_plan_and_explicit_session_close_in_one_co
  configState.targets=[{name:'lab',config:{protocol:'ssh',host:'localhost'}}];
  customApi=(path,method,params)=>{if(path==='admin/target.delete'){
   if(!params.dry_run){assert.equal(params.plan_id,'plan-123');assert.equal(params.close_sessions,true);configState.targets=[];}
-  return {revision:'rev-1',plan_id:'plan-123',history_counts:{jobs:2,tasks:1},closeable_sessions:[{id:'session-1'},{id:'session-2'}],blockers:[],diff:[]};
+  return {revision:'rev-1',can_delete:true,plan_id:'plan-123',history_counts:{jobs:2,tasks:1},closeable_sessions:[{id:'session-1'},{id:'session-2'}],blockers:[],diff:[]};
  }};
  load();await flush();await openDevice();await maintenanceAction('删除设备');
  assert.equal($('change-apply').textContent,'关闭 2 个终端并删除');assert.equal($('change-apply').disabled,false);
@@ -2444,10 +2444,15 @@ def test_unknown_operation_delete_is_explicitly_acknowledged_without_extra_clean
  configState.targets=[{name:'lab',config:{protocol:'ssh',host:'localhost'}}];
  customApi=(path,method,params)=>{if(path==='admin/target.delete'){
   if(!params.dry_run){assert.equal(params.acknowledge_unknown,true);assert.equal(params.plan_id,'unknown-plan');configState.targets=[];}
-  return {revision:'rev-1',plan_id:'unknown-plan',history_counts:{operations:1},unknown_records:[{kind:'exec',id:'old-exec',view:'tasks'}],blockers:[]};
+  return {revision:'rev-1',can_delete:true,plan_id:'unknown-plan',history_counts:{operations:1},unknown_records:[{kind:'exec',id:'old-exec',view:'tasks'}],blockers:[]};
  }};
  load();await flush();await openDevice();await maintenanceAction('删除设备');
- assert(textTree($('change-summary')).includes('不会停止远端程序'));assert.equal($('change-apply').disabled,false);
+ assert(textTree($('change-summary')).includes('不会停止远端程序'));assert.equal($('change-apply').disabled,true);
+ await $('change-apply').click();assert.equal(calls.filter(c=>c.path==='admin/target.delete'&&!c.params.dry_run).length,0);
+ const ack=findElement($('change-summary'),v=>v.type==='checkbox');
+ ack.checked=true;await ack.fire('change');assert.equal($('change-apply').disabled,false);
+ ack.checked=false;await ack.fire('change');assert.equal($('change-apply').disabled,true);
+ ack.checked=true;await ack.fire('change');
  await $('change-apply').click();assert.equal(calls.filter(c=>c.path==='admin/target.delete'&&!c.params.dry_run).length,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -2459,7 +2464,7 @@ def test_changed_delete_plan_refreshes_same_dialog_without_reapplying():
  configState.targets=[{name:'lab',config:{protocol:'ssh',host:'localhost'}}];let checked=0;
  customApi=(path,method,params)=>{if(path==='admin/target.delete'){
   if(!params.dry_run)throw Object.assign(new Error('changed'),{code:'target_delete_plan_changed'});
-  return {revision:'rev-1',plan_id:'plan-'+(++checked),blockers:checked>1?[{kind:'task',id:'new-task',view:'tasks'}]:[]};
+  return {revision:'rev-1',plan_id:'plan-'+(++checked),can_delete:checked===1,blockers:checked>1?[{kind:'task',id:'new-task',view:'tasks'}]:[]};
  }};
  load();await flush();await openDevice();await maintenanceAction('删除设备');await $('change-apply').click();
  assert.equal(checked,2);assert.equal($('change-dialog').open,true);assert.equal($('change-apply').disabled,true);
@@ -2624,7 +2629,7 @@ def test_delete_preview_explains_local_cleanup_and_retained_shared_resources():
     run_node(r"""
 (async()=>{
  configState.targets=[{name:'lab',config:{protocol:'ssh',host:'localhost'}}];
- customApi=path=>path==='admin/target.delete'?{revision:'rev-1',plan_id:'p',blockers:[],closeable_sessions:[{id:'s'}],cleanup_preview:{connections:[{id:'s'}],files:{eligible_count:3,eligible_bytes:2048},retained:[{kind:'history',message:'历史结果和去重记录保留，防止重复执行。'},{kind:'config_backups',message:'配置备份及其凭据、主机指纹保留，供恢复配置和共享设备使用。'},{kind:'remote_services',message:'远端业务与 Helper 文件保留，不停止共享服务。'}]}}:undefined;
+ customApi=path=>path==='admin/target.delete'?{revision:'rev-1',can_delete:true,plan_id:'p',blockers:[],closeable_sessions:[{id:'s'}],cleanup_preview:{connections:[{id:'s'}],files:{eligible_count:3,eligible_bytes:2048},retained:[{kind:'history',message:'历史结果和去重记录保留，防止重复执行。'},{kind:'config_backups',message:'配置备份及其凭据、主机指纹保留，供恢复配置和共享设备使用。'},{kind:'remote_services',message:'远端业务与 Helper 文件保留，不停止共享服务。'}]}}:undefined;
  load();await flush();await openDevice();await maintenanceAction('删除设备');
  const text=textTree($('change-summary'));assert(text.includes('关闭 1 个本地连接'));assert(text.includes('清理 3 个'));assert(text.includes('2.0 KiB'));
  assert(text.includes('去重'));assert(text.includes('配置备份及其凭据'));assert(text.includes('远端业务与 Helper'));
@@ -2640,7 +2645,7 @@ def test_partial_cleanup_keeps_device_and_offers_same_dialog_retry_without_false
  customApi=(path,method,params)=>{if(path==='admin/target.delete'){
   if(!params.dry_run && ++applied===1)throw Object.assign(new Error('cleanup incomplete'),{code:'target_cleanup_incomplete',details:{removed:false,cleanup:{local_complete:false,closed_connections:[{id:'s'}],files:{deleted_count:2}},errors:[{kind:'file',message:'临时文件仍被占用，请关闭后重试。'}]}});
   if(!params.dry_run){configState.targets=[];return {removed:true,cleanup:{local_complete:true},unknown_records:[{id:'old'}]};}
-  return {revision:'rev-1',plan_id:'p',blockers:[],closeable_sessions:[]};
+  return {revision:'rev-1',can_delete:true,plan_id:'p',blockers:[],closeable_sessions:[]};
  }};
  load();await flush();await openDevice();await maintenanceAction('删除设备');await $('change-apply').click();
  assert.equal(configState.targets.length,1);assert.equal($('change-dialog').open,true);assert.equal($('change-apply').disabled,true);

@@ -17,25 +17,16 @@
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open($("screen"));
-  const resize = ()=>{
-    const dim = fit.proposeDimensions();
-    if (dim && dim.cols>=2 && dim.rows>=1) fit.fit();
-  };
-  new ResizeObserver(resize).observe($("screen"));
   new MutationObserver(()=>{
     term.options.theme = colors();
     term.options.screenReaderMode = document.body.classList.contains("vscode-using-screen-reader");
   }).observe(document.body,{attributes:true,attributeFilter:["class","data-vscode-theme-id"]});
-  term.onScroll(()=>{ $("bottom").hidden = term.buffer.active.viewportY>=term.buffer.active.baseY; });
-  $("bottom").onclick = ()=>term.scrollToBottom();
   document.querySelector("header").onclick = e=>{
     const action = e.target.closest("button")?.dataset.action;
     if (e.isTrusted && (action==="open" || action==="stop")) post(action);
   };
   let gap = false;
-  window.addEventListener("message",({data:m})=>{
-    if (m.type==="lost") { $("mode").textContent = m.message; $("writer").textContent = "已停止"; return; }
-    if (m.type!=="output") return;
+  const viewport = terminalViewport(term,fit,api,m=>{
     gap ||= !!m.page.gap || !!m.page.log_truncated;
     $("mode").textContent = [gap ? "历史有缺口" : "", m.live ? "" : "会话已结束"].filter(Boolean).join(" · ");
     $("writer").textContent = "输入方 "+m.writer;
@@ -44,7 +35,11 @@
     const ack = ()=>post("drawn",m.frame);
     if (text) term.write(text,ack);
     else ack();
+  },()=>{});
+  window.addEventListener("message",({data:m})=>{
+    if (m.type==="lost") { $("mode").textContent = m.message; $("writer").textContent = "已停止"; return; }
+    if (m.type==="output") viewport.accept(m);
   });
-  resize();
+  viewport.resize();
   post("ready");
 })();

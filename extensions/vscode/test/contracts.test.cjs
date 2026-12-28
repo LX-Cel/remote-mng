@@ -137,7 +137,7 @@ test("atomic intent locks across windows, private recovery state and 30 lost rep
   assert.equal(attempts.filter(a=>a.status==="fulfilled").length,1);
   for (const a of attempts.filter(a=>a.status==="rejected")) assert.equal(a.reason.code,"unresolved");
   const [entry] = await first.list();
-  const raw = await fs.readFile(path.join(first.directory,entry.key+".pending"),"utf8");
+  const raw = await fs.readFile(path.join(first.directory,entry.key+".pending",entry.id+".json"),"utf8");
   assert.doesNotMatch(raw,/never-persist-this|private-path/);
   await first.settle(entry,{state:"unknown"});
   assert.equal((await second.list()).filter(pending).length,1);
@@ -296,7 +296,8 @@ test("terminal requires the drawn cursor and active panel, keeps only a locator 
       if(action==="input-get"){
         assert.equal(params.request_id,inputRequests.at(-1));
         receipts++;
-        send({seq,result:{request_id:params.request_id,outcome:"input_sent"}});
+        fs.unlink(path.join(files,params.request_id+".pending")).then(()=>
+          send({seq,result:{request_id:params.request_id,outcome:"input_sent"}}));
       }
     });
     // Model the post-pairing state. No real daemon, user decision or console credentials.
@@ -335,9 +336,6 @@ test("terminal requires the drawn cursor and active panel, keeps only a locator 
   emit({type:"action",action:"reconnect",frame:owned.frame});
   const second=await waitFor(()=>last("output")?.frame!==first.frame&&last("output"));
   emit({type:"drawn",frame:second.frame});
-  assert.equal(last("state").canInput,false);
-  assert.equal(last("state").action,"receipt");
-  emit({type:"action",action:"receipt",frame:second.frame});
   await waitFor(()=>last("state").canInput);
   assert.equal(receipts,1);
   assert.equal(inputRequests.length,2);
@@ -448,9 +446,12 @@ test("switching project while automatic tree refresh runs keeps the user's expli
   const a=wb.scope;
   assert.equal(a.root,roots[0]);
   const switchRoot=wb.init(true);
+  const staleClick=wb.open("terminal",{id:"same-id-in-both-environments"});
   await wb.load();
   choose(roots[1]);
   await switchRoot;
+  await staleClick;
+  await a.nav.open("terminal",{id:"late-receipt"});
   assert.equal(wb.scope.root,roots[1]);
   assert.deepEqual(changes,["工程 A","工程 B"]);
   assert.notEqual(wb.scope.journal.directory,a.journal.directory);
@@ -589,4 +590,226 @@ test("board shortcuts require every recorded role to match the current generatio
     return {...reports[args[2]],id:args[2]};
   }}};
   assert.deepEqual((await boardHistory(s,suite,board,1)).map(r=>r.id),["ok"]);
+});
+
+
+for (const protocol of ["telnet","ssh"]) test(protocol+" writer keeps the grid and typing independent",async t=>{
+  const {terminal}=require("../dist/terminal");
+  const {panels}=require("./host.cjs");
+  const scope=fixture(), inputs=[], resized=[];
+  scope.journal.directory=await directory(t);
+  scope.runtime.editor=true;
+  const p=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),exitCode:null,kill(){}});
+  const send=m=>p.stdout.write(JSON.stringify(m)+"\n");
+  scope.runtime.pipe=async()=>{send({ready:1,pairing:{state:"paired"}});return p;};
+  p.stdin.on("data",chunk=>{
+    const {action,seq,params}=JSON.parse(chunk);
+    if(action==="observe"&&!params.wait)send({seq,result:{session:{id:"lab",state:"open",target:"模拟终端",
+      protocol,cursor:0,cols:80,rows:24,control_changed_at:1,owned_by_requester:true,input_generation:0},
+      output:{offset:0,next_offset:0,eof:true},next_event:1}});
+    if(action==="input"){
+      inputs.push(params);
+      send({seq,result:{outcome:"input_sent",request_id:params.request_id}});
+    }
+    if(action==="resize"){resized.push(params);send({seq,result:{id:"lab",...params}});}
+  });
+  await terminal(scope,{id:"lab"});
+  const panel=panels.at(-1);
+  t.after(()=>{panel.dispose();p.emit("close",0);});
+  const emit=m=>panel.webview.receive(m);
+  const last=type=>panel.outbox.filter(e=>e.type===type).at(-1);
+  emit({type:"ready"});
+  const {frame}=await waitFor(()=>last("output"));
+  emit({type:"drawn",frame});
+  const {inputToken}=await waitFor(()=>last("state"));
+  const resize=(cols,token=inputToken)=>emit({type:"resize",frame,inputToken:token,cols,rows:26});
+  resize(85,"stale");
+  resize(92); resize(103); resize(113);
+  if(protocol==="ssh")await waitFor(()=>resized.length);
+  else await new Promise(r=>setTimeout(r,155));
+  assert.deepEqual(resized,protocol==="ssh"?[{cols:113,rows:26,expected_control_changed_at:1}]:[]);
+  t.mock.method(vscode.window,"showWarningMessage",async(_t,_o,yes)=>yes);
+  for(const data of ["a","b","粘贴"]){
+    const ack=last("ack");
+    emit({type:"input",frame,inputToken,data,paste:data==="粘贴",cols:data==="a"?113:124,rows:26});
+    await waitFor(()=>last("ack")!==ack);
+    assert.ok(last("ack").ok);
+  }
+  assert.deepEqual(inputs.map(v=>v.data),["a","b","粘贴"]);
+  assert.deepEqual(inputs.map(v=>v.grid),[undefined,protocol==="ssh"?[124,26]:undefined,undefined]);
+  assert.match(inputs[0].request_id,/^key-[0-9a-f]{32}-00$/);
+  assert.notEqual(inputs[0].request_id,inputs[1].request_id);
+  assert.deepEqual(await fs.readdir(path.join(scope.journal.directory,"input","lab")),[]);
+});
+
+
+test("terminal search, block output and older pages use the recorded session and structured line contract",async t=>{
+  const {terminal}=require("../dist/terminal");
+  const {panels}=require("./host.cjs");
+  const scope=fixture();
+  scope.journal.directory=await directory(t);
+  const get=scope.runtime.get;
+  let page,wrong=false;
+  scope.pages={show(_key,_title,build){page=build;}};
+  scope.runtime.get=async args=>{
+    if(args[0]==="session" && args[1]==="observe")
+      return {session:{id:"lab",target:"模拟终端",state:"closed"},output:{offset:0,next_offset:0,eof:true},next_event:1};
+    if(args[0]!=="terminal")return get(args);
+    assert.equal(args[2],"lab");
+    if(args[1]==="blocks"){
+      const earlier=args.includes("--before");
+      if(earlier)assert.equal(args.at(-1),"first");
+      return {target:"模拟终端",session_id:"lab",blocks:[{command:"echo ok",id:earlier?"older":"first"}],
+        before:earlier?null:"first"};
+    }
+    const block=args.includes("--block")?args[4]:null;
+    if(!block)assert.ok(args.includes("--query=-hit"));
+    const second=args.includes("--offset");
+    if(second)assert.equal(args.at(-1),"123");
+    return {session_id:wrong?"other":"lab",block,lines:[{text:block?"ok":second?"-hit 二":"-hit 一"}],
+      matches:1,has_more:!second,next_offset:123,gap:true,clipped:true};
+  };
+  vscode.window.showInputBox=async()=>"-hit";
+  t.after(()=>{delete vscode.window.showInputBox;});
+  await terminal(scope,{id:"lab"});
+  const panel=panels.at(-1),send=m=>panel.webview.receive(m);
+  t.after(()=>panel.dispose());
+  send({type:"ready"});
+  const {frame}=await waitFor(()=>panel.outbox.find(m=>m.type==="output"));
+  send({type:"drawn",frame});
+  send({type:"action",frame,action:"search"});
+  await waitFor(()=>page);
+  const first=await page();
+  assert.equal(first.sections[0].code,"-hit 一");
+  assert.match(first.sections[0].note,/缺口.*截短/);
+  first.actions.find(a=>a.label==="下一页").run();
+  const next=await page();
+  assert.equal(next.sections[0].code,"-hit 二");
+  assert.ok(!next.actions.some(a=>a.label==="下一页"));
+  next.actions.find(a=>a.label==="上一页").run();
+  assert.equal((await page()).sections[0].code,"-hit 一");
+  page=undefined;
+  send({type:"action",frame,action:"blocks"});
+  await waitFor(()=>page);
+  (await page()).actions.find(a=>a.label==="更早命令").run();
+  await (await page()).sections[0].rows[0].actions[0].run();
+  const actual=await page();
+  assert.equal(actual.sections[0].code,"ok");
+  assert.equal(actual.facts[0][1],"older");
+  wrong=true;
+  await assert.rejects(page(),fails("wrong_session"));
+});
+
+
+test("a blocked removal has no submit path and an unknown operation needs explicit review of this plan",async t=>{
+  const {previewRemoval}=require("../dist/devices");
+  const scope=fixture(), target={name:"board",revision:"rev",config:{host:"fixture"}};
+  let page,allowed=false,detail="";
+  const calls=[];
+  scope.pages={show(_key,_title,build){page=build;}};
+  scope.nav={refresh(){}};
+  scope.runtime.get=async()=>({name:"board",revision:"rev",plan_id:"plan",can_delete:allowed,
+    blockers:allowed?[]:[{title:"仍在运行"}],closeable_sessions:[{id:"sessionA"}],
+    unknown_records:[{id:"operationB"}],testing_effects:{device_binding:true,
+      definitions:[{name:"tiA",action:"remove_definition"},{name:"tiB",action:"retain_other_targets"}]}});
+  scope.runtime.submit=async args=>calls.push(args);
+  t.mock.method(vscode.window,"showWarningMessage",async(_title,options,yes)=>{detail=options.detail;return yes;});
+  await previewRemoval(scope,target);
+  assert.deepEqual((await page()).actions,[]);
+  allowed=true;
+  await previewRemoval(scope,target);
+  assert.equal((await page()).actions.length,1);
+  (await page()).actions[0].run();
+  const reviewed=await page();
+  assert.equal(calls.length,0);
+  reviewed.actions[0].run();
+  await reviewed.actions[1].run();
+  assert.equal(calls.length,0);
+  (await page()).actions[0].run();
+  await (await page()).actions[1].run();
+  assert.match(detail,/sessionA.*永久删除专属测试定义 tiA.*关联 tiB.*operationB/s);
+  assert.deepEqual(calls,[["target","remove","board","--revision","rev","--plan-id","plan","--close-sessions","--acknowledge-unknown"]]);
+  assert.equal((await page()).actions.length,0);
+});
+
+
+test("board history finds the exact older identity without opening reports for the other 100 boards",async()=>{
+  const {boardPage}=require("../dist/views");
+  const suite={suite:"smoke",sha256:"recipe"}, board={workflow_id:"wf",target:"A",devices:{tester:"lab"}};
+  const match={target_generation:"current",target_config_fingerprint:"fp"};
+  const archived={suite:"smoke",target:"A",recipe_sha256:"recipe",devices:{tester:match}};
+  const row={id:"first",workflow_id:"wf",bindings:board.devices,project_board:archived};
+  const reports=[], pages=[];
+  const s={targets:async()=>[{name:"lab",...match}],runtime:{get:async args=>{
+    if(args[0]==="workflow"){
+      const offset=Number(args.at(-1));
+      pages.push(offset);
+      const runs=offset===0?Array.from({length:100},(_,i)=>({...row,id:"old"+i,
+        project_board:{...archived,devices:{tester:{...match,target_generation:"replaced"}}}})):
+        offset===100?[row,{...row,id:"second"}]:[{...row,id:"second"}];
+      return {total:102,runs};
+    }
+    reports.push(args[2]);
+    return {id:args[2],workflow_id:"wf",verification:{...archived,source:"project"},
+      devices:board.devices,nodes:[{...match,key:"tester",target:"lab"}]};
+  }}};
+  const first=await boardPage(s,suite,board,1);
+  assert.equal(first.items[0].id,"first");
+  assert.equal(first.next,101);
+  const last=await boardPage(s,suite,board,1,first.next);
+  assert.equal(last.items[0].id,"second");
+  assert.equal(last.next,undefined);
+  assert.deepEqual(pages,[0,100,101]);
+  assert.deepEqual(reports,["first","second"]);
+});
+
+
+test("an interrupted journal commit recovers by exact ID without unlocking a new submission",async t=>{
+  const journal=new Journal(await directory(t),install,"A");
+  const begin=()=>journal.begin("board","board",["verify","run","board"],"board");
+  const first=await begin();
+  await fs.writeFile(path.join(journal.directory,first.id+".json"),JSON.stringify({...first,state:"succeeded"}));
+  assert.deepEqual(await journal.list(),[first]);
+  await assert.rejects(begin(),fails("unresolved"));
+  await Promise.all([journal.settle(first,{state:"succeeded"}),journal.settle(first,{state:"succeeded"})]);
+  assert.deepEqual(await journal.list(true),[]);
+  const current=await begin();
+  await journal.settle(first,{state:"succeeded"});
+  assert.deepEqual(await journal.list(true),[current]);
+  await journal.settle(current,{state:"succeeded"});
+  // A pending flat locator left by a preview build remains recoverable.
+  const old={...first,id:"vs-01234567-0123-0123-0123-0123456789ab"};
+  await fs.writeFile(path.join(journal.directory,old.key+".pending"),JSON.stringify(old));
+  assert.deepEqual(await journal.list(true),[old]);
+  await journal.settle(old,{state:"completed"});
+  assert.deepEqual(await journal.list(true),[]);
+});
+
+test("another terminal on a live, identified device needs no picker and never borrows its profile or control",async t=>{
+  const {openAnother}=require("../dist/terminal");
+  const s=fixture(), calls=[];
+  const session={target:"模拟终端",id:"original",state:"open",profile:"interactive",target_generation:"g",
+    target_config_fingerprint:"f"};
+  const device={name:session.target,target_generation:"g",target_config_fingerprint:"f",revision:"r"};
+  s.checked=Scope.prototype.checked;
+  s.target=async name=>{assert.equal(name,device.name);return device;};
+  s.write=async(kind,label,args,name)=>{
+    assert.equal(kind,"session");
+    assert.equal(name,session.target);
+    calls.push(args);
+    return {id:"lab"};
+  };
+  s.runtime.get=async args=>{
+    assert.deepEqual(args,["session","get","lab"]);
+    return {...session,id:"lab"};
+  };
+  t.after(()=>s.disposables.forEach(d=>d.dispose()));
+  await openAnother(s,session);
+  assert.deepEqual(calls,[["session","open",session.target,"--unclaimed","--expected-generation","g",
+    "--expected-fingerprint","f","--revision","r"]]);
+  for (const change of [{target_generation:"next"},{target_config_fingerprint:"other"},{state:"closed"},
+      {target_generation:""},{disconnect:{reason:"reset"}},{binding_state:"unavailable"}]) {
+    await assert.rejects(openAnother(s,{...session,...change}),fails("target_binding_changed"));
+  }
+  assert.equal(calls.length,1);
 });

@@ -1,11 +1,12 @@
 import * as vscode from "vscode";
 import {randomUUID} from "node:crypto";
-import {bytes, display, Doc, doc, Failure, identifier, label, owner, publicData, required, rows, str, strs, time} from "./model";
+import {bytes, display, Doc, doc, Failure, identifier, label, owner, required, rows, str, strs, time} from "./model";
 import {act, ask, choice, confirm, evidence, pick, Section} from "./ui";
 import {differences, form} from "./form";
 import {binding, Scope, targetLabel} from "./scope";
 import {deviceBar} from "./navigation";
 import {settle} from "./reports";
+import {openAnother} from "./terminal";
 
 export async function reviewChange(s: Scope, title: string, args: string[], data: Doc, info = ""): Promise<boolean> {
     const input = JSON.stringify(data);
@@ -158,28 +159,49 @@ async function password(s: Scope, target: Doc): Promise<void> {
     s.nav.refresh();
 }
 
-async function remove(s: Scope, target: Doc): Promise<void> {
+export async function previewRemoval(s: Scope, target: Doc): Promise<void> {
     const name = required(target.name,"设备");
     const preview = await s.runtime.get(["target","remove",name,"--preview"]);
-    if (preview.revision !== target.revision) throw new Failure("config_conflict","请先核对当前设备。");
-    const unknown = rows(preview.unknown_records);
-    const sessions = rows(preview.closeable_sessions);
-    s.pages.show("remove:" + str(preview.plan_id),"删除预览 · " + name,async () => ({
-        layout:"preview",icon:"chip",title:"删除设备 " + name,kicker:s.title,summary:"删除本机连接配置、关联凭据和工具暂存，保留必要历史。不会删除远端业务文件。不能自动撤销。",
-        status:preview.can_delete ? "待确认" : "存在占用",facts:[["可关闭会话",sessions.length],["结果待核实",unknown.length]],
-        actions:preview.can_delete || sessions.length || unknown.length ? [act("永久删除此设备",async () => {
-            const flags = [];
-            if (sessions.length) flags.push("--close-sessions");
-            if (unknown.length) flags.push("--acknowledge-unknown");
-            if (!await confirm("永久删除 " + name + "？",targetLabel(target) + "\n将删除本机配置、工具暂存和关联凭据。保留必要历史。" +
-                "\n关闭 " + sessions.length + " 个终端。仍有 " + unknown.length +
-                " 条记录结果未知，远程进程可能继续运行。此操作无法撤销。","永久删除此设备")) return;
-            await s.runtime.submit(["target","remove",name,"--revision",str(preview.revision),
-                "--plan-id",identifier(preview.plan_id),...flags]);
-            s.nav.refresh();
-            await vscode.window.showInformationMessage("已删除本机设备 " + name + "。");
-        },"danger")] : [],sections:[{title:"占用与影响",code:JSON.stringify(publicData({
-            blockers:preview.blockers,closeable_sessions:sessions,unknown_records:unknown,cleanup_preview:preview.cleanup_preview}),null,2)},
+    if (preview.revision !== target.revision || preview.name !== name)
+        throw new Failure("config_conflict","设备已变化，请先核对当前连接。");
+    const plan = identifier(preview.plan_id);
+    const unknown = rows(preview.unknown_records), sessions = rows(preview.closeable_sessions);
+    const blockers = rows(preview.blockers), effects = doc(preview.testing_effects);
+    const allowed = preview.can_delete === true && !blockers.length;
+    const impact = [
+        ...sessions.map(v=>"关闭终端 "+display(v.id)+"，前台程序可能随连接结束"),
+        ...(effects.device_binding ? ["移除设备测试绑定"] : []),
+        ...rows(effects.definitions).map(v=>(v.action==="remove_definition" ?
+            "永久删除专属测试定义 " : "移除此设备与共享测试的关联 ")+display(v.name)),
+        ...unknown.map(v=>"结果未确认 "+display(v.title || v.kind)+" · "+display(v.id))
+    ];
+    const description = "永久删除本机连接配置、专属暂存和关联凭据，无法撤销。保留历史记录和远端业务文件。";
+    let reviewed = false, removed = false;
+    const confirmation = act("永久删除此设备",async () => {
+        if (!allowed || removed || (unknown.length && !reviewed)) return;
+        s.active();
+        if (!await confirm("永久删除 " + name + "？",[targetLabel(target),description,...impact,
+            ...(unknown.length ? ["未决记录会保留，远端程序可能继续运行。"] : [])].join("\n"),"永久删除此设备")) return;
+        s.active();
+        await s.runtime.submit(["target","remove",name,"--revision",required(preview.revision,"配置修订"),
+            "--plan-id",plan,...(sessions.length ? ["--close-sessions"] : []),
+            ...(unknown.length && reviewed ? ["--acknowledge-unknown"] : [])]);
+        removed = true;
+        s.nav.refresh();
+    },"danger");
+    s.pages.show("remove:" + plan,"删除预览 · " + name,async () => ({
+        layout:"preview",icon:"chip",title:(removed ? "已移除 " : "删除设备 ") + name,kicker:s.title,
+        summary:removed ? "本机设备配置已移除，历史记录已保留。" : description,
+        status:removed ? "已完成" : !allowed ? "存在占用" : unknown.length && !reviewed ? "待核实" : "待确认",
+        facts:[["可关闭终端",sessions.length],["结果未确认",unknown.length]],
+        actions:!allowed || removed ? [] : [
+            ...(unknown.length ? [act(reviewed ? "取消核对" : "已核对未决记录，了解远端程序可能继续运行",
+                ()=>{ reviewed = !reviewed; })] : []),
+            ...(!unknown.length || reviewed ? [confirmation] : [])],
+        sections:[
+            ...(blockers.length ? [{title:"需先处理",rows:blockers.map(v=>({
+                title:display(v.title || v.message,"设备仍在使用中"),meta:display(v.id),status:label(v.state)}))}] : []),
+            ...(impact.length ? [{title:"本次影响",rows:impact.map(title=>({title}))}] : []),
             evidence(preview)]
     }));
 }
@@ -234,6 +256,7 @@ export async function device(s: Scope, data: Doc): Promise<void> {
         const active = rows(sessions.active).filter(v => v.target === name && v.target_generation === target.target_generation &&
             v.target_config_fingerprint === target.target_config_fingerprint);
         const sole = active.length === 1 ? str(active[0]!.id) : "";
+        const connected = active.find(v => v.state === "open" && !v.disconnect);
         const hasSSH = cfg.protocol !== "telnet" || cfg.transfer;
         const control = (key: string) => () => s.nav.open(key,{name,reviewed:target});
         const observe = sole ? () => s.nav.open("terminal",{id:sole}) : control("terminal");
@@ -249,7 +272,7 @@ export async function device(s: Scope, data: Doc): Promise<void> {
             act("更新密码",() => password(s,target),undefined,"lock"),
             ...(hasSSH ? [act("核验 SSH 身份",() => hostKey(s,target),undefined,"link")] : []),
             act("调整分组",() => group(s,target)),act("在原控制台打开",() => s.console({target:name})),
-            act("预览删除",() => remove(s,target),"danger")];
+            act("预览删除",() => previewRemoval(s,target),"danger")];
         return {layout:"device",caption:name+" · 概览",bar:deviceBar(s,target,"概览",sole),title:name,kicker:s.title,
             status:status.stale ? summary.last_confirmed_at ? "观测已过期" : "尚未采集" : str(summary.state_label,"尚未观测"),summary:targetLabel(target),
             facts:[["最近确认",recent ? time(summary.last_confirmed_at) : "尚无近期记录"],["本机活动终端",active.length],
@@ -260,8 +283,8 @@ export async function device(s: Scope, data: Doc): Promise<void> {
                         sub:active.length === 1 ? (active[0]!.shared ? "共享终端" : "独立终端")+" · "+owner(active[0]!) :
                             active.length ? active.length+" 个活动终端" : str(doc(terminal.error).message,"尚未打开会话"),
                         status:active.length ? "已连接" : "未连接",
-                        actions:[act(active.length ? "另开终端" : "检查登录",active.length ? control("connect") :
-                            () => diagnostic(s,target,false),"quiet")]},
+                        actions:[act(active.length ? "另开终端" : "检查登录",connected ? () => openAnother(s,connected) :
+                            active.length ? control("connect") : () => diagnostic(s,target,false),"quiet")]},
                     {title:str(files.protocol)==="sftp" ? "SFTP 文件" : "SSH 文件",icon:"folder",sub:files.available ? fileLogin+":"+str(files.port,"22") :
                         "传文件需要配置 SSH 文件账号。",status:!files.available ? "未配置" : fileSeen ? "可用" :
                             file.last_confirmed_at ? "确认已过期" : "尚未确认",

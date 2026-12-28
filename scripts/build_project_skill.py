@@ -7,7 +7,8 @@ from pathlib import Path
 import stat
 import zipfile
 
-from release_handoff import ROOT, checksum, source_version
+from release_handoff import ROOT, source_version
+from release_pair import asset_pair
 from remote_mng import skill_install
 from remote_mng.release_assets import project_skill_archive_name
 
@@ -49,29 +50,7 @@ def build(output: Path, *, verify=False):
     version = source_version()
     name = project_skill_archive_name(version)
     data = archive_bytes(version)
-    digest = hashlib.sha256(data).hexdigest()
-    output = output.absolute()
-    skill_install._safe_chain(output, directory=True)
-    pending = {}
-    for filename, payload in ((name, data), (name + ".sha256", checksum(digest, name))):
-        path = output / filename
-        skill_install._safe_chain(path)
-        try:
-            info = path.lstat()
-        except FileNotFoundError:
-            if verify:
-                raise ValueError(f"Missing project Skill asset: {filename}") from None
-            pending[path] = payload
-            continue
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                or info.st_size != len(payload) or path.read_bytes() != payload):
-            raise ValueError(f"Unexpected project Skill asset: {filename}")
-    if pending:
-        output.mkdir(parents=True, exist_ok=True)
-        for path, payload in pending.items():
-            with path.open("xb") as handle:
-                handle.write(payload)
-    return {"version": version, "asset": name, "bytes": len(data), "sha256": digest}
+    return asset_pair(output, version, name, data, verify=verify)
 
 
 def main():

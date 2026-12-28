@@ -24,3 +24,7 @@ def source_wheel_name(version: str) -> str:
 
 def project_skill_archive_name(version: str) -> str:
     return f"remote-mng-{version}-skill.zip"
+
+
+def vscode_extension_name(version: str) -> str:
+    return f"remote-mng-{version}-vscode.vsix"

@@ -481,6 +481,9 @@ def install_console_api(app, manager, *, streams=None, local=False, editor_token
         arguments = (force, reviewed, after, cancel)
 
         async def apply():
+            from .session_access import check_channel
+
+            check_channel(id)
             if not after:
                 return await claim(id, identity, force, **reviewed)
 
@@ -817,6 +820,7 @@ def install_console_api(app, manager, *, streams=None, local=False, editor_token
 
         return await perform("session." + action, request, params, execute)
 
+    editor_channels = None
     if local:
         from .editor_channel import EditorChannels
 
@@ -834,8 +838,9 @@ def install_console_api(app, manager, *, streams=None, local=False, editor_token
             for key in [key for key in claim_requests if key[:2] == (id, identity)]:
                 claim_requests.pop(key, None)
 
-        EditorChannels(manager, project_observation, deliver_input, input_fields, control_session,
-                       session_fields, detach, audit).install(app, editor_token)
+        editor_channels = EditorChannels(manager, project_observation, deliver_input, input_fields, control_session,
+                                         session_fields, detach, audit)
+        editor_channels.install(app, editor_token)
 
     async def workflow(request):
         from .workflows import WORKFLOW_ACTIONS
@@ -949,3 +954,4 @@ def install_console_api(app, manager, *, streams=None, local=False, editor_token
     app.router.add_post("/ui/api/sessions/open", open_session)
     app.router.add_post("/ui/api/sessions/{id}/{action:claim|heartbeat|release|write|exec|interrupt|leave|close|resize|shell-enable|prepare|prepare-resume}", session_action)
     app.router.add_post("/ui/api/profiles/{name}/test", open_session)
+    return editor_channels

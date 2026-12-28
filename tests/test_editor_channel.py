@@ -201,3 +201,115 @@ async def test_reconfigured_device_blocks_paired_input(lab, console):
     assert (await pipe("input", first(state)))["error"]["code"] == "target_binding_changed"
     assert len(lab[1].writes) == 1
     await pipe.close()
+
+
+@pytest.mark.parametrize("action", ["first", "input", "claim", "interrupt", "release", "resize"])
+async def test_revocation_blocks_mutations_waiting_for_terminal_lock(lab, console, action):
+    manager, terminal, sid, _ = lab
+    pipe = await editor(lab, console)
+    ticket = (await pipe("pair"))["result"]
+    assert (await decide(console, ticket))["ok"]
+    current = (await pipe("observe"))["result"]["session"]
+    terminal.resize = AsyncMock()
+    if action == "first":
+        operation = pipe("input", first(current))
+    elif action in {"claim", "interrupt"}:
+        operation = pipe("claim", {**queue_args(current), "after_command": False, "interrupt": action == "interrupt"})
+    else:
+        sent = (await pipe("input", first(current)))["result"]
+        if action == "input":
+            operation = pipe("input", ordinary(sent, "key2", "x"))
+        elif action == "resize":
+            operation = pipe("resize", {"expected_control_changed_at": sent["control_changed_at"], "cols": 92, "rows": 25})
+        else:
+            review = (await pipe("release", handback(sent)))["result"]["review"]
+            operation = pipe("release", handback(sent, confirmation=review["confirmation"]))
+    session = manager.live_session(sid)
+    writes = terminal.writes.copy()
+    held = session.developer_hold
+    async with session.lock:
+        pending = asyncio.create_task(operation)
+        # Confirm the original operation has reached the lock before revoking.
+        async with asyncio.timeout(2):
+            while not session.lock._waiters:
+                await asyncio.sleep(.001)
+        assert (await decide(console, ticket, "revoke"))["ok"]
+    response = await pending
+    assert response["error"]["code"] == "editor_unpaired"
+    assert response["error"]["details"]["business_input"] == "not_sent"
+    assert session.developer_hold is held
+    assert terminal.writes == writes
+    terminal.resize.assert_not_awaited()
+    assert not (await pipe("observe"))["result"]["session"]["owned_by_requester"]
+    await pipe.close()
+
+
+async def test_revocation_during_resize_prevents_following_input(lab, console):
+    manager, terminal, sid, _ = lab
+    pipe = await editor(lab, console)
+    ticket = (await pipe("pair"))["result"]
+    assert (await decide(console, ticket))["ok"]
+    sent = (await pipe("input", first((await pipe("observe"))["result"]["session"])))["result"]
+
+    async def resize(*_):
+        assert (await decide(console, ticket, "revoke"))["ok"]
+
+    terminal.resize = resize
+    response = await pipe("input", {**ordinary(sent, "key2", "x"), "grid": [112, 28]})
+    assert response["error"]["code"] == "editor_unpaired"
+    assert manager.live_session(sid).developer_hold
+    assert terminal.writes[1:] == ["手动输入"]
+    await pipe.close()
+
+
+@pytest.mark.parametrize("failure", [False, True])
+async def test_profile_opener_cannot_release_or_close_a_new_owner(lab, monkeypatch, failure):
+    manager, _, _, _ = lab
+    terminal = Terminal()
+    monkeypatch.setattr("remote_mng.transports.open_terminal", AsyncMock(return_value=terminal))
+    monkeypatch.setattr(manager.config, "profile", lambda _: {"enter": "enter", "prompt": "ready>"})
+    taken = {}
+
+    async def observe(id, *args, **kwargs):
+        taken.update(await manager.session_claim(id, force=True, controller="developer:" + "a" * 32))
+        if failure:
+            raise RuntimeError("profile observation stopped")
+        return {"matched": True}
+
+    monkeypatch.setattr(manager, "session_wait", observe)
+    opening = manager.session_open("board", profile="application", unclaimed=True)
+    if failure:
+        with pytest.raises(RuntimeError, match="observation stopped"):
+            await opening
+    else:
+        result = await opening
+        assert "control_token" not in result
+        assert result["control_state"] == "owned"
+    current = manager.live_session(taken["id"])
+    assert current.developer_hold and current.token == taken["control_token"]
+    assert terminal.writes == ["enter\n"]
+
+
+async def test_workspace_shows_only_counts_until_review_and_filters_expiry(lab, console, monkeypatch):
+    pipe = await editor(lab, console)
+
+    async def summary():
+        response = await console.get("/ui/api/overview?scope=workspace", headers=headers(console))
+        result = (await response.json())["result"]["editor_access"]
+        assert set(result) == {"pending", "paired", "revision"}
+        return result
+
+    assert not (await summary())["pending"]
+    ticket = (await pipe("pair"))["result"]
+    waiting = await summary()
+    assert waiting["pending"] == 1 and not waiting["paired"]
+    assert (await decide(console, ticket))["ok"]
+    active = await summary()
+    assert active["paired"] == 1 and not active["pending"] and active["revision"] > waiting["revision"]
+    assert (await decide(console, ticket, "revoke"))["ok"]
+    assert not (await summary())["paired"]
+    monkeypatch.setattr("remote_mng.editor_channel.PAIR_SECONDS", -1)
+    assert (await pipe("pair"))["result"]["state"] == "expired"
+    index = await (await console.get(ROUTE, headers=headers(console))).json()
+    assert not index["result"]["channels"]
+    await pipe.close()

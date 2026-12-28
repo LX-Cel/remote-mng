@@ -43,7 +43,7 @@ jobs:
       - name: Use the locked virtual environment directly for release checks
         run: uv run --frozen --group bundle python -c "import os, sys; from pathlib import Path; print(Path(sys.executable).parent, file=open(os.environ['GITHUB_PATH'], 'a', encoding='utf-8'))"
       - name: Test packaging, installer and release checks
-        run: python scripts/run_ci_checks.py tests/test_distribution.py tests/test_releases.py tests/test_installer.py tests/test_offline_setup.py tests/test_offline_updates.py tests/test_updates.py tests/test_update_receipts.py tests/test_source_updates.py tests/test_smoke_release.py tests/test_smoke_source_update.py tests/test_smoke_hosted_worker.py tests/test_smoke_published_windows_worker.py tests/test_publish_verified_release.py tests/test_release_handoff.py tests/test_skill_archive.py tests/test_skill_update.py tests/test_skill_files.py tests/test_skill_release.py tests/test_skill_prepare.py tests/test_project_skill.py
+        run: python scripts/run_ci_checks.py tests/test_distribution.py tests/test_releases.py tests/test_installer.py tests/test_offline_setup.py tests/test_offline_updates.py tests/test_updates.py tests/test_update_receipts.py tests/test_source_updates.py tests/test_smoke_release.py tests/test_smoke_source_update.py tests/test_smoke_hosted_worker.py tests/test_smoke_published_windows_worker.py tests/test_publish_verified_release.py tests/test_release_handoff.py tests/test_skill_archive.py tests/test_skill_update.py tests/test_skill_files.py tests/test_skill_release.py tests/test_skill_prepare.py tests/test_project_skill.py tests/test_release_guide.py
       - name: Use foreground managers for bundled checks on hosted Windows
         if: runner.os == 'Windows'
         run: '"RMG_SMOKE_FOREGROUND=1" >> $env:GITHUB_ENV'
@@ -117,6 +117,17 @@ jobs:
       - name: Build the portable Claude Code project Skill
         if: runner.os == 'Linux'
         run: python scripts/build_project_skill.py --output dist/release
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        if: runner.os == 'Linux'
+        with:
+          node-version: '24'
+      - name: Build and validate the universal VS Code extension
+        if: runner.os == 'Linux'
+        run: |
+          npm ci --ignore-scripts --prefix extensions/vscode
+          npm test --prefix extensions/vscode
+          npm run package --prefix extensions/vscode
+          python extensions/vscode/test/verify_vsix.py --output dist/release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && inputs.retain_artifacts && steps.build_bundle.outcome == 'success'
         with:
@@ -144,7 +155,7 @@ jobs:
             dist/release/command-release-smoke-result.json
             dist/release/workflow-release-smoke-result.json
             dist/release/monitor-release-smoke-result.json
-      - name: Retain one canonical universal Python package
+      - name: Retain universal Python and VS Code packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && inputs.retain_artifacts && steps.build_bundle.outcome == 'success' && runner.os == 'Linux'
         with:
@@ -153,6 +164,8 @@ jobs:
           path: |
             dist/release/*.whl
             dist/release/*.whl.sha256
+            dist/release/*.vsix
+            dist/release/*.vsix.sha256
 
       - name: Record build inputs and installed dependencies
         if: always() && steps.build_bundle.outcome == 'success'
@@ -174,6 +187,9 @@ jobs:
         if: runner.os == 'Linux'
         with:
           directory: dist/release
+      - name: Verify the VSIX and checksum against source
+        if: runner.os == 'Linux'
+        run: python extensions/vscode/test/verify_vsix.py --output dist/release --verify
       - name: Seal exactly the validated release files
         id: seal
         run: python scripts/release_handoff.py pack --platform ${{ runner.os == 'Windows' && 'windows' || 'linux' }}

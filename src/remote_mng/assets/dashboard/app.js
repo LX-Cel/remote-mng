@@ -162,15 +162,31 @@
   if (!webIDE && $("editor-access") && $("editor-access-dialog")) {
     const dialog = $("editor-access-dialog"), list = $("editor-access-list"), note = $("editor-access-note");
     const launchPairing = $("editor-access");
-    launchPairing.hidden = false;
-    let revision = 0;
+    let revision = 0, renderedRevision = -1, deciding = false;
+    function updateAccess(pending, paired) {
+      launchPairing.hidden = !pending && !paired;
+      launchPairing.classList.toggle("waiting", pending > 0);
+      const caption = pending ? "编辑器配对，" + pending + " 个待核对申请" : "编辑器配对，已配对 " + paired + " 个窗口";
+      launchPairing.title = caption;
+      launchPairing.setAttribute("aria-label", caption);
+      $("editor-access-label").textContent = pending ? "编辑器配对" : "已配对";
+    }
+    document.addEventListener("rmg:overview", event => {
+      const access = event.detail?.editor_access;
+      if (!access || deciding || access.revision < renderedRevision) return;
+      updateAccess(access.pending, access.paired);
+      if (dialog.open && access.revision !== renderedRevision) void showChannels();
+    });
     async function showChannels(feedback = "") {
       const current = ++revision;
       list.replaceChildren();
       note.textContent = "正在读取本机申请…";
       try {
-        const {channels} = await api("editor-channels");
+        const {channels,revision: version} = await api("editor-channels");
         if (!dialog.open || current !== revision) return;
+        renderedRevision = version;
+        const pending = channels.filter(c => c.state === "pending").length;
+        updateAccess(pending, channels.length - pending);
         note.textContent = feedback || (channels.length ? "请与原窗口核对标识。仅允许你本人刚发起的申请。" : "没有待处理申请或已配对窗口。");
         for (const item of channels) {
           const row = el("section"), actions = el("div", undefined, "actions");
@@ -178,16 +194,21 @@
           row.append(el("h3", item.target + " · " + (item.state === "paired" ? "已配对" : "核对 " + item.code)),
             el("p", address), el("p", "终端 " + item.session));
           async function decide(action, label) {
-            if (action === "approve" && !await confirmAction(
-              address + "\n核对标识 " + item.code + "\n此窗口将能接管、输入、中断和断开 " + item.target + " 的终端 " + item.session + "。仅本次连接有效，可在此撤销。",
-              {title: "允许此窗口操作终端？", acceptLabel: label})) return;
-            if (current !== revision || !dialog.open) return;
+            if (deciding || current !== revision || !dialog.open) return;
+            deciding = true;
             try {
+              if (action === "approve" && !await confirmAction(
+                address + "\n核对标识 " + item.code + "\n此窗口将能接管、输入、中断和断开 " + item.target + " 的终端 " + item.session + "。仅本次连接有效，可在此撤销。",
+                {title: "允许此窗口操作终端？", acceptLabel: label})) return;
+              if (current !== revision || !dialog.open) return;
               await api("editor-channels", "POST", {id: item.id, action});
               await showChannels(action === "approve" ? "已配对。请在编辑器中接管。" :
                 action === "revoke" ? "已撤销。终端不会自动归还给 Agent。" : "已拒绝。");
               $("editor-access-reload").focus();
-            } catch (error) { note.textContent = error.message; }
+            } catch (error) {
+              if (error.code === "editor_expired") await showChannels("申请已过期，请在编辑器重新申请。");
+              else note.textContent = error.message;
+            } finally { deciding = false; }
           }
           const control = (key, label, style) => button(label, () => decide(key, label), style);
           if (item.state === "paired") actions.append(control("revoke", "撤销配对"));
@@ -200,7 +221,12 @@
     launchPairing.addEventListener("click", () => { dialog.showModal(); void showChannels(); });
     $("editor-access-close")?.addEventListener("click", () => dialog.close());
     $("editor-access-reload")?.addEventListener("click", () => void showChannels());
-    dialog.addEventListener("close", () => { revision++; list.replaceChildren(); launchPairing.focus(); });
+    dialog.addEventListener("close", () => {
+      revision++;
+      list.replaceChildren();
+      (launchPairing.hidden ? $("refresh-workspace") : launchPairing).focus({preventScroll:true});
+    });
+    onBackdropClick(dialog, () => dialog.close());
   }
 
   async function request(path, options) {

@@ -381,16 +381,33 @@ async function main() {
     const idleFooter = await footerGeometry();
     let releaseReply;
     const heldReply = new Promise(resolve => { releaseReply = resolve; });
-    let droppedReply = false;
+    let confirmAbort;
+    const aborted = new Promise(resolve => { confirmAbort = resolve; });
+    let droppedReply = false, posts = 0, heldRequest, releaseLookup;
+    // Either the POST reply or the independent receipt lookup can restore
+    // input. Hold both until the focus and pending-state assertions finish.
+    const heldLookup = new Promise(resolve => { releaseLookup = resolve; });
+    await page.route("**/sessions/*/inputs/*", async route => {
+      if (!heldRequest || droppedReply) return route.continue();
+      const reply = await route.fetch();
+      const value = (await reply.json()).result;
+      assert(value && value.request_id === heldRequest && value.id === id && value.written === true);
+      await heldLookup;
+      await route.fulfill({response:reply});
+    });
     const readback = page.waitForResponse(response =>
       response.url().includes("/inputs/") && response.request().method() === "GET" && response.ok());
     await page.route("**/sessions/*/input", async route => {
-      if (droppedReply || !route.request().postDataJSON().data.includes("\r")) return route.continue();
+      const body = route.request().postDataJSON();
+      if (droppedReply || !body.data.includes("\r")) return route.continue();
+      heldRequest = body.request_id;
+      posts++;
       const response = await route.fetch();
       assert.equal(response.status(), 200);
       await heldReply;
       droppedReply = true;
       await route.abort();
+      confirmAbort();
     });
     try {
       await paste("human-receipt");
@@ -407,8 +424,13 @@ async function main() {
         return focus instanceof HTMLElement && focus.id && !terminal.contains(focus);
       }), "Shift+Esc should move focus out of xterm while input is pending");
       assert.equal(await draftMode.isDisabled(), true);
-    } finally { releaseReply(); }
-    await readback;
+      releaseLookup();
+      await readback;
+      await page.waitForFunction(() => !document.querySelector("#session-draft-mode").disabled);
+      assert.equal(posts, 1);
+      assert.equal(droppedReply, false);
+    } finally { releaseLookup(); releaseReply(); }
+    await aborted;
     await page.waitForFunction(() => !document.querySelector("#session-draft-mode").disabled);
     assert(await page.locator("#session-input-recovery").isHidden());
     assert.ok(droppedReply);

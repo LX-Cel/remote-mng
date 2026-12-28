@@ -5,7 +5,7 @@ import {resultPage} from "./reports";
 import {Scope} from "./scope";
 import {act, guard, Job, nonce, Page} from "./ui";
 import {contextArgs, deployment, deviceNames} from "./verification";
-import {boardHistory, Item, View} from "./views";
+import {boardPage, Item, View} from "./views";
 import {badge, chip, escape as e, Glyph, icon, tile, tone} from "./visual";
 
 type Area = "home" | "inspect" | View;
@@ -177,13 +177,13 @@ export class Sidebar implements vscode.WebviewViewProvider, vscode.Disposable {
         const suite = rows(ctx.suites).find(r=>r.suite===ref.suite);
         const target = rows(suite?.targets).find(t=>t.target===ref.target && t.workflow_id===ref.workflow_id);
         if (!target || !suite) throw new Failure("target_binding_changed","原绑定已变化，请重新选择。");
-        const history = await boardHistory(s,suite,target,1);
+        const {items:history,next} = await boardPage(s,suite,target,1);
         const page = history[0] ? resultPage(s,history[0],true) : undefined;
         if (epoch !== this.epoch || this.source.scope() !== s) return;
         this.previous = "boards";
         this.area = "inspect";
         this.pinned = page;
-        this.board = {...ref,sha256:suite.sha256,mode:deployment(suite) ? "deploy" : "verify",summary:deviceNames(target,suite)};
+        this.board = {...ref,more:!!next,sha256:suite.sha256,mode:deployment(suite) ? "deploy" : "verify",summary:deviceNames(target,suite)};
     }
 
     private navigate(to: Area): void {
@@ -194,7 +194,7 @@ export class Sidebar implements vscode.WebviewViewProvider, vscode.Disposable {
     private render(ui: Markup, targets: [string,Doc][]): string {
         const s = this.source.scope();
         const nav = (label: string, to: Area, symbol: Glyph) => ui.button(act(label,()=>this.navigate(to),undefined,symbol),false,"source");
-        const run = (key: string, data?: Doc) => () => this.source.open(key,data);
+        const run = (key: string, data?: Doc) => () => s===this.source.scope() ? this.source.open(key,data) : undefined;
         const tools = (label: string, symbol: Glyph, job: Job) => ui.button(act(label,job,"flat",symbol),true);
         const container = (body: string) => '<div data-area="'+this.area+'">'+body+'</div>';
         const utilities = tools("刷新设备与任务","refresh",run("refresh"))+tools("管理安装与设置","settings",run("manage"));
@@ -217,7 +217,7 @@ export class Sidebar implements vscode.WebviewViewProvider, vscode.Disposable {
         const itemMarkup = (item: Item): string => {
             const name = str(item.label), device = item.action === "device";
             const children = item.children?.map(itemMarkup).join("") ?? "";
-            if (!item.action) return '<details class="subgroup"><summary>'+icon("right")+icon("folder")+e(name)+
+            if (!item.action) return '<details class="subgroup" data-group="'+e(name)+'"><summary>'+icon("right")+icon("folder")+e(name)+
                 '<small>'+e(item.description)+'</small></summary>'+children+'</details>';
             targets.push([item.action,item.data]);
             const chosen = device && name === this.current;
@@ -286,7 +286,7 @@ export class Sidebar implements vscode.WebviewViewProvider, vscode.Disposable {
                 '</strong><small>'+e(id?.suite ?? ref?.suite)+'</small></div>'+tabs+
                 (p ? '<section class="panel report"><h2>'+badge(p.status,p.tone)+'</h2><dl>'+
                     ["预期版本","实际回读","本轮 TI"].map(metric).join("")+'</dl>'+open+'</section>' :
-                    '<section class="panel"><h2>暂无匹配记录</h2><p>'+e(ref?.summary)+'</p></section>')+
+                    '<section class="panel"><h2>'+(ref?.more ? "近期没有匹配记录，可查更早历史" : "暂无匹配记录")+'</h2><p>'+e(ref?.summary)+'</p></section>')+
                 (steps?.length ? '<div class="group-heading"><h2>执行步骤</h2></div><section class="panel flow">'+steps.map(r =>
                     '<div>'+badge(r.title,r.tone ?? tone(r.status))+'<small>'+e(r.duration || r.status)+'</small></div>').join("")+'</section>' : "")+
                 '<section class="inspect-actions">'+primary+

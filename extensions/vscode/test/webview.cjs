@@ -704,3 +704,97 @@ test("connection picker stays available without Windows rmg and discloses the ac
   assert.deepEqual(opened,["connection","connection"]);
   assert.ok(await p.getByRole("button",{name:/选择工程与运行环境 · 本地工程/}).isVisible());
 });
+
+
+test("zoom stays inside the terminal and only a paired SSH writer can propose a new grid",async t=>{
+  const {p,state,focus}=await setup(t);
+  const sizes=()=>p.evaluate(()=>window.messages.filter(m=>m.type==="resize"));
+  const size=async()=>Number(await p.locator("#font-size").innerText());
+  const initial=await size();
+  const rect=await p.locator("#screen").boundingBox();
+  await p.keyboard.press("Control+=");
+  assert.equal(await size(),initial+1);
+  await p.mouse.wheel(0,50);
+  assert.deepEqual(await sizes(),[]);
+  await deliver(p,{...state,protocol:"TELNET",mine:true});
+  await p.locator("#font-down").click();
+  assert.equal(await size(),initial);
+  assert.deepEqual(await sizes(),[]);
+  await deliver(p,{...state,protocol:"SSH",inputToken:"second",mine:true});
+  await focus();
+  await p.keyboard.down("Control");
+  await p.mouse.wheel(0,-120);
+  await p.keyboard.up("Control");
+  await p.waitForFunction(n=>Number(document.querySelector("#font-size").textContent)>n,initial);
+  await p.keyboard.press("Control+0");
+  assert.equal(await size(),initial);
+  assert.ok((await sizes()).every(m=>m.inputToken==="second"&&m.cols>1&&m.rows>0));
+  assert.ok((await sizes()).length>1);
+  assert.deepEqual(await sent(p),[]);
+  assert.deepEqual(await p.locator("#screen").boundingBox(),rect);
+});
+
+test("reading history holds exactly one page until back at the live edge",async t=>{
+  const {p}=await setup(t);
+  const send=(data,frame)=>deliver(p,{type:"output",page:{offset:12,data},frame,live:true});
+  await send("read this\r\n".repeat(180),"history");
+  const drawn=frame=>p.waitForFunction(f=>window.messages.some(m=>m.type==="drawn"&&m.frame===f),frame);
+  await drawn("history");
+  await p.mouse.wheel(0,-900);
+  await p.locator("#bottom").waitFor({state:"visible"});
+  await send("queued-output\r\n","waiting");
+  assert.equal(await p.locator("#bottom").innerText(),"查看新输出");
+  assert.equal(await p.evaluate(()=>window.messages.some(m=>m.type==="drawn"&&m.frame==="waiting")),false);
+  await p.locator("#bottom").click();
+  await drawn("waiting");
+  assert.deepEqual(await sent(p),[]);
+});
+
+
+test("a full terminal ID reveals only that session and its parents, then restores group state",async t=>{
+  const {Sidebar}=require("../dist/sidebar"), {Item,sessionItem}=require("../dist/views");
+  const panel=vscode.window.createWebviewPanel(), s=sessionScope(), actions=[];
+  const sessions=["session-number-a","session-number-b"].map(id=>sessionItem({id,target:"mock",shared:true}));
+  const device=new Item("远端板","chip","device",{name:"mock"},"SSH","",sessions);
+  const group=new Item("机架一","folder","",{},"1","",[device]);
+  const sidebar=new Sidebar(extension,{
+    scope:()=>s,read:area=>area==="devices" ? [group] : [],reveal:()=>{},
+    open:async (key,data)=>actions.push([key,data])
+  });
+  t.after(()=>sidebar.dispose());
+  sidebar.resolveWebviewView(panel);
+  const {p,flush}=await mount(t,panel);
+  await button(p,"查找设备与终端").click();
+  await flush();
+  const search=p.getByRole("searchbox");
+  const details=p.locator(".subgroup");
+  await search.fill("session-number-b");
+  assert.equal(await details.evaluate(e=>e.open),true);
+  assert.equal(await p.locator(".children button:visible").count(),1);
+  assert.ok(!await p.getByText("没有匹配项").isVisible());
+  await p.locator(".children button:visible").click();
+  await flush();
+  assert.deepEqual(actions,[["terminal",{id:"session-number-b"}]]);
+  await search.fill("");
+  assert.equal(await details.evaluate(e=>e.open),false);
+  await details.locator("summary").click();
+  await button(p,"返回工作区").click();
+  await flush();
+  await button(p,"查找设备与终端").click();
+  await flush();
+  assert.equal(await details.evaluate(e=>e.open),true);
+});
+
+test("read-only feedback never displaces the output or triggers a remote resize",async t=>{
+  const {p,state,focus}=await setup(t);
+  await deliver(p,{...state,canInput:false,inputToken:"",action:"pair",hint:"仅观察。"});
+  await focus();
+  const box=await p.locator("#screen").boundingBox();
+  await p.keyboard.press("a");
+  await p.locator("#note").getByText(/仅观察/).waitFor({timeout:3000});
+  assert.deepEqual(await p.locator("#screen").boundingBox(),box);
+  assert.deepEqual(await sent(p),[]);
+  await deliver(p,{...state,paired:"已配对",hint:"聚焦后输入"});
+  assert.equal(await p.locator("#note").innerText(),"");
+  assert.ok(await p.locator("#guidance").isVisible());
+});

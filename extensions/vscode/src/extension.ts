@@ -6,7 +6,7 @@ import {discoverWsl, mapWsl, WslChoice} from "./wsl";
 import {chooseManager, confirmDistribution, connectionKey, customWsl, remember, remembered, Selection} from "./connections";
 import {Entry, Journal} from "./journal";
 import {Navigation, Scope} from "./scope";
-import {build, Item, Tree, View, views, boardHistory} from "./views";
+import {build, Item, Tree, View, views, boardPage} from "./views";
 import {Observer} from "./observer";
 import {Sidebar} from "./sidebar";
 import {act, choice, confirm, guard, Page, pick} from "./ui";
@@ -240,10 +240,21 @@ class Workbench implements vscode.Disposable, Navigation {
             if (id !== this.generation || this.disposed) { runtime.dispose(); return; }
             if (!runtime.editor) throw new Failure("editor_incompatible",
                 "已找到 "+installed.host.title+" 的管理器 "+str(status.version)+"，当前版本缺少完整的编辑器协议。"+
-                "请在"+(installed.bridge ? "此发行版" : "该环境")+"使用本分支的配套 CLI 和管理器。原会话已保留。");
+                "请在"+(installed.bridge ? "此发行版" : "该环境")+"更新 remote-mng 到 v0.42.0 或兼容版本。原会话已保留。");
         } catch (e) { runtime.dispose(); throw e; }
-        this.scope = new Scope(this.context.extensionUri,{runtime,root:selected,managerRoot,secrets:this.context.secrets,
-            journal:new Journal(this.context.globalStorageUri.fsPath,installed,managerRoot)},this);
+        // Objects and callbacks belong to one manager and project. A late
+        // click or receipt must never resolve its old ID in a new scope.
+        const live = (): boolean => this.scope===origin && !this.disposed;
+        const origin: Scope = new Scope(this.context.extensionUri,{runtime,root:selected,managerRoot,secrets:this.context.secrets,
+            journal:new Journal(this.context.globalStorageUri.fsPath,installed,managerRoot)},{
+            open:async (action,data,uri)=>{ if (live()) await this.open(action,data,uri); },
+            entry:async (entry,result)=>{ if (live()) await this.entry(entry,result); },
+            inspect:(page,reveal)=>{ if (live()) this.inspect(page,reveal); },
+            observe:async sid=>{ if (live()) await this.observe(sid); },
+            followBoard:(scope,receipt)=>{ if (live()) this.followBoard(scope,receipt); },
+            refresh:()=>{ if (live()) this.refresh(); }
+        });
+        this.scope = origin;
         await this.load();
     }
 
@@ -336,7 +347,9 @@ class Workbench implements vscode.Disposable, Navigation {
 
     async open(action: string, data: Doc = {}, uri?: vscode.Uri): Promise<void> {
         if (this.disposed || !vscode.workspace.isTrusted) return;
+        const origin = this.scope;
         if (this.current) await this.current;
+        if (this.disposed || !vscode.workspace.isTrusted || (origin && origin!==this.scope)) return;
         if (action === "connection") return this.connection();
         if (action === "environment" && this.scope) {
             const current = this.scope;
@@ -347,7 +360,7 @@ class Workbench implements vscode.Disposable, Navigation {
                 choice("重新选择工作区工程","project",current.root?.name),
                 choice(i.bridge ? "指定 WSL 账户与目录" : "指定此宿主的安装与状态目录","configure",i.root),
                 choice("重新核对运行环境","reload","重新连接需要重新配对")]);
-            if (!selected) return;
+            if (!selected || current!==this.scope) return;
             if (selected === "connection") return this.connection();
             if (selected === "configure") return this.configure();
             if (selected === "manage") return route(current,"manage",{});
@@ -425,12 +438,13 @@ class Workbench implements vscode.Disposable, Navigation {
 }
 
 function boardHome(s: Scope, data: Doc): void {
+    const pages: number[] = [0];
     s.pages.show("board:" + data.workflow_id + ":" + data.target,str(data.target) + " · " + str(data.suite),async () => {
         const ctx = await s.runtime.get(contextArgs(s.project(),str(data.suite)));
         const suite = rows(ctx.suites)[0] ?? {};
         const board = rows(suite.targets).find(t => t.target === data.target && t.workflow_id === data.workflow_id);
         if (!board) throw new Failure("target_binding_changed","原绑定已失效。");
-        const history = await boardHistory(s,suite,board);
+        const {items:history,next} = await boardPage(s,suite,board,6,pages.at(-1));
         const deploy = deployment(suite);
         const artifact = str(doc(board.artifact).name);
         return {layout:"library",icon:"chip",title:str(board.target),kicker:s.title + "  /  " + str(suite.suite),summary:deviceNames(board,suite),
@@ -438,9 +452,12 @@ function boardHome(s: Scope, data: Doc): void {
                 ["可替换的输入包",artifact],["规则 SHA-256",suite.sha256]],
             actions:[...(board.ready ? [act(deploy ? "预检部署" : "预检上板验证",() => verify(s,deploy ? "deploy" : "verify",data),"primary"),
                 ...(artifact ? [act("选择输入包",() => s.nav.open(deploy ? "deployPackage" : "verifyPackage",data))] : [])] : []),
+                ...(pages.length>1 ? [act("上一页",()=>{ pages.pop(); })] : []),
                 act("核对绑定",() => bindProject(s,data)),...(!deploy && rows(suite.targets).filter(t => t.ready).length>1 ?
                     [act("多板验证",() => verify(s,"batch",data))] : [])],
-            sections:[{title:"当前方案与设备的近期运行",note:history.length ? "" : "没有匹配的历史记录。",
+            sections:[{title:"当前方案与设备的近期运行",
+                note:history.length ? "" : next ? "此段没有匹配的运行，可继续查找。" : "此段没有匹配的历史记录。",
+                action:next ? act("更早记录",()=>{ pages.push(next); }) : undefined,
                 rows:history.map(v => ({key:str(v.id),icon:"history",title:time(v.created_at),status:verdict(v),
                     facts:[["运行编号",v.id]],
                     sub:str(doc(v.issue).reason),actions:[act("查看证据",() => report(s,v,true))]}))}]};

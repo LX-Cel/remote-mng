@@ -150,22 +150,61 @@ async function boards(s: Scope): Promise<Item[]> {
     return items;
 }
 
-export async function boardHistory(s: Scope, suite: Doc, board: Doc, count = 6): Promise<Doc[]> {
-    const [history,targets] = await Promise.all([
-        s.runtime.get(["workflow","runs","--id",identifier(board.workflow_id),"--limit","40"]),s.targets()
-    ]);
+function candidate(row: Doc, suite: Doc, board: Doc, targets: Doc[]): boolean {
+    if (Object.entries(doc(board.devices)).some(([key,value])=>doc(row.bindings)[key]!==value)) return false;
+    // Older managers only return role names. Those rows still require a
+    // full report before they can be shown. Do not trust a matching alias.
+    if (!row.project_board) return true;
+    const ref = doc(row.project_board);
+    const nodes = Object.entries(doc(ref.devices)).map(([key,value])=>({
+        ...doc(value), key, target:doc(row.bindings)[key]
+    }));
+    return matchBoard({nodes,workflow_id:row.workflow_id,devices:row.bindings,
+        verification:{...ref,source:"project"}},suite,board,targets);
+}
+
+export async function boardPage(s: Scope, suite: Doc, board: Doc, count = 6, start = 0):
+    Promise<{items:Doc[]; next?:number}> {
+    if (count<=0) return {items:[]};
     const results: Doc[] = [];
-    for (const row of rows(history.runs)) {
-        if (Object.entries(doc(board.devices)).some(([k,v]) => doc(row.bindings)[k] !== v)) continue;
-        try {
-            const result = await s.runtime.get(["verify","report",identifier(row.id)]);
-            if (result.id===row.id && matchBoard(result,suite,board,targets)) results.push({...result,created_at:row.created_at});
-        } catch (error) {
-            if (doc(error).code !== "not_verification") throw error;
+    const list = (offset:number) => s.runtime.get(["workflow","runs","--id",identifier(board.workflow_id),
+        "--limit","100","--offset",String(offset)]);
+    let [history,targets] = await Promise.all([list(start),s.targets()]);
+    let offset = start, inspected = 0;
+    // Bound work even for an old manager with thousands of archived runs.
+    // Only two report processes may run together. Preserve chronological order.
+    for (let page=0; ;page++) {
+        const records = rows(history.runs);
+        const total = integer(history.total,offset+records.length);
+        const possible = records.map((row,index)=>({row,next:offset+index+1}))
+            .filter(v=>candidate(v.row,suite,board,targets));
+        for (let i=0; i<possible.length;) {
+            const batch = possible.slice(i,i+Math.min(2,count-results.length,8-inspected));
+            const reports = await Promise.all(batch.map(async ({row})=>{
+                try {
+                    const result = await s.runtime.get(["verify","report",identifier(row.id)]);
+                    if (result.id===row.id && matchBoard(result,suite,board,targets))
+                        return {...result,created_at:row.created_at};
+                } catch (error) {
+                    if (doc(error).code !== "not_verification") throw error;
+                }
+                return undefined;
+            }));
+            for (const result of reports) if (result) results.push(result);
+            i += batch.length;
+            inspected += batch.length;
+            const next = batch.at(-1)!.next;
+            if (results.length>=count || inspected>=8) return {items:results,next:next<total ? next : undefined};
         }
-        if (results.length >= count) break;
+        offset += records.length;
+        if (!records.length || offset>=total) return {items:results};
+        if (page>=2) return {items:results,next:offset};
+        history = await list(offset);
     }
-    return results;
+}
+
+export async function boardHistory(s: Scope, suite: Doc, board: Doc, count = 6): Promise<Doc[]> {
+    return (await boardPage(s,suite,board,count)).items;
 }
 
 // Only ask for the original manager receipt. Never reissue a submission or

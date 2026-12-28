@@ -1135,3 +1135,17 @@ dialog[open]::backdrop { opacity: 1; pointer-events: auto; transition-duration: 
     font-size: max(16px,1em); min-height: 44px;
   }
 }
+
+/* The editor appears only while a local pairing is pending or active. */
+.connection #editor-access { width:auto; border-radius:12px; padding-inline:9px; gap:5px; position:relative; white-space:nowrap; }
+.connection #editor-access.waiting { color:var(--blue); background:var(--hover); }
+#editor-access-list section { padding-block:14px; border-top:1px solid var(--edge); overflow-wrap:anywhere; }
+#editor-access-list h3 { margin:0 0 6px; }
+#editor-access-list p { margin:4px 0; color:var(--muted); font-size:13px; }
+#editor-access-list .actions { margin-top:10px; }
+@media (max-width:900px) {
+  #editor-access-label { display:none; }
+  .connection #editor-access { padding:0; width:34px; }
+  #editor-access.waiting::after { content:""; position:absolute; right:1px; top:2px; width:7px; height:7px;
+    border-radius:50%; background:var(--blue); }
+}

@@ -15,7 +15,7 @@ function has(text,...values){return values.every(item=>text.includes(item));}
 
 async function smoke(){
   requireLab(/^[a-z][a-z0-9-]{1,50}$/.test(profile)&&Object.hasOwn(hosts,kind));
-  requireLab(selected.every(name=>phases.includes(name)));
+  requireLab(selected.every(name=>phases.includes(name)||name==="handoff"));
   const out=path.join(base,profile);
   requireLab(fs.realpathSync(out)===out);
   const lab=JSON.parse(fs.readFileSync(path.join(out,"lab.json"),"utf8"));
@@ -196,6 +196,12 @@ async function smoke(){
       return {installation:true,webTask:bridge?.webTask};
     },
     proof:async()=>{await prove();return {original:lab.run};},
+    handoff:async()=>{
+      // Explicit opt-in, only for the freshly provisioned echo-only fixture.
+      const exercise=require("./handoff.cjs");
+      return exercise({p,kind,lab,profile,root,bridge,out,open,find,press,shot,dialog,exact,close,
+        stage:name=>{stage="handoff "+name;}});
+    },
     terminal:async()=>{
       await open("共享终端 "+lab.session.slice(0,7));
       const t=await find("body",text=>has(text,"lab-console","仅观察",lab.session.slice(0,8)));
@@ -209,6 +215,16 @@ async function smoke(){
       const after=await t.locator("#cursor").textContent();
       requireLab(before&&before===after);
       await shot("observe");
+      const screen=t.locator("#screen"),size=t.locator("#font-size");
+      const box=await screen.boundingBox(),initial=Number(await size.textContent());
+      for (const [key,want] of [["up",initial+1],["down",initial],["down",initial-1],["size",initial]]) {
+        await t.locator("#font-"+key).click();
+        const updated=await screen.boundingBox();
+        requireLab(Number(await size.textContent())===want && box && updated &&
+          ["x","y","width","height"].every(k=>Math.abs(box[k]-updated[k])<1));
+        if(key==="up")await shot("zoomed");
+      }
+      requireLab(before===await t.locator("#cursor").textContent());
       await press(t,"在底部观察");
       const dock=await find("body:has(.dock)",v=>has(v,"lab-console","仅观察","展开终端"));
       await dock.locator("#screen .xterm").waitFor();
@@ -643,9 +659,11 @@ async function smoke(){
     },
     independent:async()=>{
       await open("lab-console");
-      await press(await view("lab-console","观察终端"),"另开终端");
-      await exact(quick,"独立共享 Shell").click();
-      await confirmLab("independent","新建终端","lab-console","127.0.0.1","TELNET","不发送额外命令");
+      const device=await view("lab-console","观察终端");
+      requireLab(has(await device.locator("body").innerText(),"127.0.0.1","TELNET",lab.session.slice(0,8)));
+      fs.writeFileSync(path.join(out,"independent.sent"),digest,{flag:"wx",mode:0o600});
+      await press(device,"另开终端");
+      requireLab(!await dialog.isVisible() && !await quick.isVisible());
       const t=await find("body",v=>has(v,"lab-console","仅观察","仅回显"));
       const id=await t.locator("header .identity button[title]").first().getAttribute("title");
       requireLab(/^[a-f0-9]{32}$/.test(id)&&id!==lab.session);

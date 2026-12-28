@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from .errors import RemoteError
-from .terminal_evidence import FIELDS
 
 
 def commands(groups, sub):
@@ -47,6 +46,8 @@ def commands(groups, sub):
 
 
 async def dispatch(client, args):
+    from .terminal_evidence import FIELDS
+
     if args.task or args.step_id or args.label:
         raise RemoteError("invalid_arguments", "查看终端记录无需创建远程任务步骤。")
     params = {key: getattr(args, key) for key in FIELDS[args.action] if getattr(args, key, None) is not None}

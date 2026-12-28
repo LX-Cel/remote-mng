@@ -25,6 +25,7 @@ from .rpc_dispatch import call_handler, remember_operation
 from .session_collaboration import SessionCollaboration, command_preview, next_control_change
 from .session_readiness import InputState
 from .start_requests import get_start_request, start_intent
+from .session_access import check_channel
 from .session_identity import REQUEST_SOURCE, request_actor, session_source
 from .store import Store
 from .target_lifecycle import TargetLifecycle, checked_binding, track_remote
@@ -81,6 +82,7 @@ class Session:
         return False
 
     def authorize(self, token):
+        check_channel(self.id)
         if self.expire_control():
             raise RemoteError("control_expired", "Developer control expired; explicitly reclaim and hand back the session")
         if not token or not self.token or not secrets.compare_digest(str(token), self.token):
@@ -693,20 +695,28 @@ class Manager:
             session.input_state.output(initial)
             session.output_end = self.store.append(id, session.redactor.feed(initial))
         session.pump = self.launch(self.pump_session(session))
-        result = {**self.store.get(id), "control_token": session.token, "cursor": self.store.size(id)}
+        # Opening may await a prompt while another window takes over. Never
+        # borrow the new owner's token to finish, release or undo this open.
+        opening_token = session.token
+        result = {**self.store.get(id), "control_token": opening_token, "cursor": self.store.size(id)}
         if shared:
             result["handoff"] = self.shared_terminal.handoff(session)
         try:
             if spec.get("enter"):
-                sent = await self._write_session_input(id, spec["enter"], session.token, newline=True)
+                sent = await self._write_session_input(id, spec["enter"], opening_token, newline=True)
                 if spec.get("prompt"):
                     observed = await self.session_wait(id, spec["prompt"], offset=sent["cursor"],
                                                        timeout=spec.get("timeout", 15), regex=True)
                     result["profile_observation"] = observed
-                    if not observed["matched"]:
+                    if not observed["matched"] and session.token == opening_token:
                         self.store.update(id, state_label="unknown")
-            if unclaimed:
-                await self.session_release(id, session.token)
+            if unclaimed and session.token == opening_token:
+                try:
+                    await self.session_release(id, opening_token)
+                except RemoteError as exc:
+                    if exc.code not in {"control_required", "control_expired"} or session.token == opening_token:
+                        raise
+            if unclaimed or session.token != opening_token:
                 result.pop("control_token", None)
                 if shared:
                     result["handoff"] = self.shared_terminal.handoff(session)
@@ -714,7 +724,12 @@ class Manager:
             result["cursor"] = 0  # caller can read all retained opening output
             return result
         except Exception:
-            await self.session_close(id, session.token)
+            if session.token == opening_token:
+                try:
+                    await self.session_close(id, opening_token)
+                except RemoteError as exc:
+                    if exc.code not in {"control_required", "control_expired"}:
+                        raise
             raise
 
     async def pump_session(self, session):
@@ -1373,6 +1388,7 @@ class Manager:
         session = self.live_session(id)
 
         def require_reviewed_state():
+            check_channel(id)
             current = self.store.get(id)
             if self.maintenance or self.closing:
                 raise RemoteError("update_in_progress", "The manager is ending its sessions for an update",
@@ -1422,6 +1438,8 @@ class Manager:
                 if expected_operation_id and await self.shell_commands.foreground_completed(session, expected_operation_id):
                     raise RemoteError("foreground_changed", "The reviewed command has already completed; refresh the terminal",
                                       {"business_input": "not_sent"})
+                # Checking the foreground above may have yielded to a revocation.
+                require_reviewed_state()
             if expected_epoch is not None and developer and force:
                 self.testing.handoff(id)
             self._grant_control(session, controller, identity, lease)

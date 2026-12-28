@@ -19,9 +19,13 @@
   const fit = new FitAddon.FitAddon();
   const display = RmgTerminalText.createShellDisplay();
   let state = {},inFlight = false,composition = null,keyEvent = null,claiming = false,buffer = "",scheduled = 0;
-  let active = false,atBottom = true,visible = false,reported = false,focusIntent = false;
+  let active = false,atBottom = true,visible = false,focusIntent = false;
   const post = (type, extra={}) => api.postMessage({type,frame:state.frame,inputToken:state.inputToken,...extra});
-  function tell(message) { feedback.textContent = message || ""; resize(); }
+  let readOnlyHint = false;
+  function tell(message, readOnly = false) {
+    readOnlyHint = readOnly;
+    if (feedback.textContent !== (message || "")) feedback.textContent = message || "";
+  }
   const allowed = () => active && state.canInput && visible && focusIntent && document.hasFocus() && atBottom;
   function updateMode() {
     const permitted = allowed();
@@ -31,7 +35,7 @@
   }
   function drop() {
     if (scheduled) clearTimeout(scheduled);
-    if (buffer) feedback.textContent = "输入环境已变化，未发送的按键已丢弃。";
+    if (buffer) tell("输入环境已变化，未发送的按键已丢弃。");
     scheduled = 0;
     buffer = "";
   }
@@ -73,7 +77,7 @@
       if (composition && e.inputType === "insertCompositionText") composition.text = e.data;
       if (!composition && !e.isComposing && e.inputType === "insertText" && e.data) keyEvent = e;
       if (event === "keydown" && !allowed() && !e.ctrlKey && !e.altKey && !e.metaKey && e.key !== "Tab")
-        tell("当前仅观察。请先配对、接管或回到最新输出。按键不会保留。");
+        tell(atBottom ? "当前仅观察。配对并接管后才能输入。" : "当前仅观察。回到最新输出后再输入。",true);
     },true);
   }
   screen.addEventListener("paste",e => {
@@ -120,24 +124,25 @@
     if (!allowed() || !data) return;
     if (buffer.length + data.length > 16000) { drop(); tell("输入过快，请核对回显后继续。"); return; }
     buffer += data;
-    if (!scheduled && !inFlight && !composition) scheduled = setTimeout(send,state.mine ? 10 : 0);
+    if (!scheduled && !inFlight && !composition) scheduled = setTimeout(send,0);
   }
-  function resize() {
-    if (!screen.clientWidth || !screen.clientHeight) return;
-    const dimensions = fit.proposeDimensions();
-    if (dimensions && dimensions.cols >= 2 && dimensions.rows >= 1) fit.fit();
+  function announceSize() {
+    if (active && state.mine && state.protocol==="SSH" && state.inputToken && !document.hidden)
+      post("resize",{cols:term.cols,rows:term.rows});
   }
-  new ResizeObserver(resize).observe(screen);
+  const viewport = terminalViewport(term,fit,api,m=>{
+    if (m.page.gap) { display.reset(); term.reset(); term.writeln("[… 缺失部分历史输出 …]"); }
+    const text = display.projectPage(m.page,!m.live && m.page.eof,m.framed).data;
+    const ack = () => { visible = true; post("drawn",{frame:m.frame}); };
+    if (text) term.write(text,ack);
+    else ack();
+  },following => { atBottom = following; updateMode(); });
+  const resize = viewport.resize;
+  term.onResize(announceSize);
   new MutationObserver(() => {
     term.options.theme = colors();
     term.options.screenReaderMode = document.body.classList.contains("vscode-using-screen-reader");
   }).observe(document.body,{attributes:true,attributeFilter:["class","data-vscode-theme-id"]});
-  term.onScroll(() => {
-    atBottom = term.buffer.active.viewportY >= term.buffer.active.baseY;
-    $("bottom").hidden = atBottom;
-    updateMode();
-  });
-  $("bottom").onclick = () => { term.scrollToBottom(); term.focus(); };
   $("find").onclick = e => { if (e.isTrusted) post("action",{action:"search"}); };
   term.onSelectionChange(()=>{ $("copy").disabled = !term.hasSelection(); });
   $("copy").onclick = async e=>{
@@ -208,7 +213,7 @@
   window.addEventListener("focus",updateMode);
   document.addEventListener("visibilitychange",() => {
     if (document.hidden) { focusIntent = false; updateMode(); }
-    else resize();
+    else { resize(); announceSize(); }
   });
   window.addEventListener("message",({data:m}) => {
     if (!m || !m.type) return;
@@ -217,22 +222,21 @@
       renderHistory({type:"commands",items:[],notice:"正在读取…"});
       renderHistory({type:"events",items:[]});
       state = {};
-      reported = inFlight = claiming = focusIntent = visible = false;
+      inFlight = claiming = focusIntent = visible = false;
+      viewport.reset(); atBottom = true;
       drop(); display.reset(); term.reset(); tell("");
       $("pairing").hidden = true;
       primary.disabled = true;
       $("writer").textContent = "正在核对原终端";
       updateMode();
     } else if (m.type === "output") {
-      if (m.page.gap) { display.reset(); term.reset(); term.writeln("[… 缺失部分历史输出 …]"); }
-      const text = display.projectPage(m.page,!m.live && m.page.eof,m.framed).data;
-      const ack = () => { visible = true; post("drawn",{frame:m.frame}); };
-      if (text) term.write(text,ack);
-      else ack();
+      viewport.accept(m);
     } else if (m.type === "state") {
       if (state.inputToken && state.inputToken !== m.inputToken && !(inFlight && claiming && m.mine)) {
         focusIntent = false; composition = keyEvent = null; drop();
       }
+      const newlyOwned = m.mine && (!state.mine || state.inputToken!==m.inputToken || !active);
+      if (readOnlyHint && (state.action !== m.action || state.canInput !== m.canInput)) tell("");
       state = m; active = m.active;
       primary.disabled = false;
       primary.textContent = m.title;
@@ -247,8 +251,7 @@
       if ($("writer").textContent !== m.writer) $("writer").textContent = m.writer;
       $("pairing").textContent = m.pairing || "";
       $("pairing").hidden = !m.pairing;
-      if (m.mine && !reported) { tell("当前由你输入。聚焦终端后键入。"); reported = true; }
-      if (!m.mine) reported = false;
+      if (newlyOwned) { tell(""); announceSize(); }
       updateMode();
     } else if (m.type === "ack") {
       inFlight = claiming = false;
@@ -266,7 +269,7 @@
       primary.dataset.action = "reconnect";
       tell(m.message);
     } else if (m.type === "note") tell(m.message);
-    else if (m.type === "focus") { active = m.active; if (!active) focusIntent = false; updateMode(); }
+    else if (m.type === "focus") { active = m.active; if (!active) focusIntent = false; else announceSize(); updateMode(); }
   });
   resize();
   post("ready");

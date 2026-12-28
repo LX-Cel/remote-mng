@@ -18,6 +18,7 @@ from aiohttp import WSMsgType, web
 from .console_http import console_name, parse_console_object, public_console_result, read_console_object
 from .errors import RemoteError
 from .redact import public_record
+from .session_access import restrict_channel
 from .session_collaboration import observed_state
 
 ENVIRONMENTS = ("windows", "wsl", "ssh", "linux")
@@ -36,11 +37,21 @@ class EditorChannels:
         self.detach = detach
         self.audit = audit
         self.channels = set()
+        self.revision = 0
+
+    def summary(self):
+        # The dashboard poll only needs counts. Window IDs, sessions and
+        # short codes stay inside the authenticated review dialog.
+        for channel in self.channels:
+            channel.expire()
+        return {"pending": sum(c.state == "pending" for c in self.channels),
+                "paired": sum(c.state == "paired" for c in self.channels), "revision": self.revision}
 
     def install(self, app, token):
         async def index(request):
-            return public_console_result({"channels": [c.describe() for c in self.channels
-                                                      if c.state in {"pending", "paired"}]})
+            channels = [c.describe() for c in self.channels]
+            return public_console_result({"revision": self.revision,
+                                          "channels": [c for c in channels if c["state"] in {"pending", "paired"}]})
 
         async def decide(request):
             data = await read_console_object(request, {"id", "action"}, limit=1024)
@@ -104,14 +115,19 @@ class Channel:
         self.request_id = self.code = None
         self.expires = 0
 
-    def describe(self):
+    def expire(self):
         if self.state == "pending" and time.monotonic() >= self.expires:
             self.invalidate("expired")
+
+    def describe(self):
+        self.expire()
         return {"id": self.request_id, "code": self.code, "state": self.state, "window": self.window,
                 "host_kind": self.environment, "host": socket.gethostname(), "session": self.sid,
                 "target": self.target, "remaining": max(0, round(self.expires - time.monotonic()))}
 
     def invalidate(self, state):
+        if self.state in {"pending", "paired"}:
+            self.broker.revision += 1
         self.state = state
         self.expires = 0
         self.broker.detach(self.sid, self.controller)
@@ -131,9 +147,11 @@ class Channel:
         self.describe()
         self.check()
         if self.state in {"observing", "expired", "rejected", "revoked"}:
+            self.controller = secrets.token_urlsafe(32)
             self.request_id = secrets.token_hex(16)
             self.code = secrets.token_hex(4).upper()
             self.state = "pending"
+            self.broker.revision += 1
             self.expires = time.monotonic() + PAIR_SECONDS
             self.record("request")
         return self.describe()
@@ -147,6 +165,7 @@ class Channel:
         if self.state == "pending" and action == "approve":
             self.check()
             self.state = "paired"
+            self.broker.revision += 1
             self.expires = 0
         elif self.state == "pending" and action == "reject":
             self.invalidate("rejected")
@@ -159,7 +178,7 @@ class Channel:
 
     async def handle(self, action, params):
         if action == "observe" and not set(params) - {"offset", "after_event", "wait"}:
-            value = await self.manager.collaboration.observe(self.sid, limit=65536, **params)
+            value = await self.manager.collaboration.observe(self.sid, limit=65536, combine_direct=True, **params)
             return self.broker.project(self.sid, self.controller, value)
         if action == "input-get" and set(params) == {"request_id"}:
             return self.manager.collaboration.input_receipt(self.sid, console_name(params["request_id"], task=True))
@@ -170,8 +189,31 @@ class Channel:
         if self.state != "paired":
             raise RemoteError("editor_unpaired", "请先在已认证的控制台核对当前窗口。", {"business_input": "not_sent"})
         self.check()
+        ticket = self.request_id
+
+        def still_paired(sid):
+            if self.ws.closed or sid != self.sid or self.state != "paired" or self.request_id != ticket:
+                raise RemoteError("editor_unpaired", "此窗口授权已失效，本次操作未发送。", {"business_input": "not_sent"})
+            if self.manager.maintenance or self.manager.closing:
+                raise RemoteError("editor_unavailable", "正在更新，请核对原终端。", {"business_input": "not_sent"})
+
+        task = asyncio.current_task()
+        self.manager.active_requests += 1
+        self.manager.request_tasks.add(task)
+        try:
+            with restrict_channel(still_paired):
+                return await self.mutate(action, params)
+        finally:
+            self.manager.active_requests -= 1
+            self.manager.request_tasks.discard(task)
+            if self.state != "paired":
+                # An interrupt already delivered before revocation may have
+                # completed its receipt and published a late owner entry.
+                self.broker.detach(self.sid, self.controller)
+
+    async def mutate(self, action, params):
         if action == "input" and not set(params) - self.broker.input_fields:
-            return await self.broker.deliver(self.sid, self.controller, params)
+            return await self.broker.deliver(self.sid, self.controller, params, live=True)
         if action in {"claim", "heartbeat", "resize", "release", "close", "interrupt", "shell-enable"}:
             if ("expected_control_changed_at" not in params
                     or set(params) - self.broker.fields[action] - {"expected_control_changed_at"}

@@ -10,7 +10,6 @@ from . import terminal_output as transcript
 from . import workbench
 from .errors import RemoteError
 from .rpc_dispatch import call_handler
-from .session_collaboration import public_actor
 from .terminal_output import identifier, integer, invalid
 
 
@@ -38,6 +37,8 @@ def initialize(db):
 
 
 def _actor(source):
+    from .session_collaboration import public_actor
+
     actor = public_actor(source)
     return {"kind": actor.get("kind", "unknown"), "name": actor.get("name")}
 

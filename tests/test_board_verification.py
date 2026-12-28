@@ -3,6 +3,8 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
@@ -20,6 +22,19 @@ from remote_mng.workflow_definition import validate_definition
 
 
 BINDINGS = {"buildhost": "demo-build", "loader": "demo-loader", "tester": "sim-ssh"}
+
+
+def test_report_cli_does_not_load_device_transports():
+    # Exercise a cold CLI, outside this module's manager and simulator imports.
+    probe = """
+import sys
+from remote_mng.cli import build_parser
+args = build_parser().parse_args(["--no-autostart", "--json", "verify", "report", "a" * 32])
+assert args.group == "verify" and args.action == "report"
+print(",".join(sorted({"asyncssh", "telnetlib3", "remote_mng.workflow_execution"} & set(sys.modules))))
+"""
+    result = subprocess.run([sys.executable, "-I", "-c", probe], check=True, capture_output=True, text=True, timeout=20)
+    assert result.stdout.strip() == ""
 
 
 @pytest.fixture
@@ -146,6 +161,15 @@ async def test_complete_run_and_drift(lab):
     result = await board.observe(call, request_id="first", wait=35)
     assert pending["id"] == result["id"] and result["verdict"] == "pass", result
     assert result["test_verdict"] == "pass" and result["devices"] == BINDINGS
+    page = await call("workflow.runs", {"id": result["workflow_id"], "limit": 1})
+    archived = page["runs"][0]["project_board"]
+    assert set(archived) == {"suite", "target", "recipe_sha256", "devices"}
+    assert archived["suite"] == "smoke" and archived["target"] == result["verification"]["target"]
+    assert archived["recipe_sha256"] == result["verification"]["recipe_sha256"]
+    assert set(archived["devices"]) == set(BINDINGS)
+    for key, name in BINDINGS.items():
+        actual = manager.target_check_binding(name)
+        assert archived["devices"][key] == {k: actual[k] for k in ("target_generation", "target_config_fingerprint")}
     steps = {s["id"]: s for s in result["evidence"]}
     assert steps["build"]["sha256"] == steps["send"]["sha256"] and steps["send"]["verification"] == "sha256"
     assert steps["verify"]["version_matched"] and steps["test"]["test_run_id"]

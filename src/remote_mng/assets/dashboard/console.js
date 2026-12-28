@@ -1030,7 +1030,6 @@
     if (action === "target.delete") {
       if (preview.plan_id) applyParams.plan_id = preview.plan_id;
       if (preview.closeable_sessions?.length) applyParams.close_sessions = true;
-      if (preview.unknown_records?.length) applyParams.acknowledge_unknown = true;
     }
     const change = {action, params: applyParams, onApplied, isCurrent, validatePreview, opener};
     const ordinaryDevice = action === "target.save" && (params.mode === "create"
@@ -1042,12 +1041,25 @@
     pendingChange = change;
     $("change-title").textContent = title;
     const saveDescription = "仅保存配置，暂不连接设备。";
-    $("change-description").textContent = action === "target.delete" ? "从设备列表移除此连接。保留本地历史记录，不删除远端业务文件。" : action === "template.run" ? "确认后执行以下命令，进度见任务列表。" : action === "target.save" ? saveDescription : "";
+    $("change-description").textContent = action === "target.delete" ? "永久删除本机设备配置和对应暂存，无法撤销。保留历史记录和远端业务文件。" : action === "template.run" ? "确认后执行以下命令，进度见任务列表。" : action === "target.save" ? saveDescription : "";
     $("change-description").hidden = !$("change-description").textContent;
     $("change-preview").textContent = stringify(preview);
     renderChangeSummary(action, params, preview);
     message("change-error");
-    $("change-apply").disabled = Boolean(preview.blockers?.length);
+    const blocked = Boolean(preview.blockers?.length) || (action === "target.delete" &&
+      (preview.can_delete !== true || !preview.plan_id || (preview.name !== undefined && params.name !== preview.name)));
+    $("change-apply").disabled = blocked;
+    if (action === "target.delete" && !blocked && preview.unknown_records?.length) {
+      const label = node("label", null, "check"), acknowledge = node("input");
+      acknowledge.type = "checkbox";
+      change.acknowledge = acknowledge;
+      $("change-apply").disabled = true;
+      acknowledge.addEventListener("change", () => {
+        if (change === pendingChange && !acknowledge.disabled) $("change-apply").disabled = !acknowledge.checked;
+      });
+      label.append(acknowledge, node("span", "我已核对以上未决记录，了解远端程序可能继续运行"));
+      $("change-summary").append(label);
+    }
     $("change-apply").textContent = action === "target.delete" && preview.closeable_sessions?.length ? `关闭 ${preview.closeable_sessions.length} 个终端并删除` : applyLabel || (action === "template.run" ? "执行命令" : action.endsWith(".delete") ? "确认删除" : "确认保存");
     if (!$("change-dialog").open) $("change-dialog").showModal();
   }
@@ -1059,7 +1071,12 @@
       const counts = preview.history_counts || {};
       const total = Object.values(counts).filter((value) => typeof value === "number").reduce((sum, value) => sum + value, 0);
       summary.append(node("p", total ? `保留 ${total} 条本地历史记录。历史结果仍可查看，旧记录不会向以后同名的新设备发送操作。` : "已有历史结果会保留，删除不会清理设备上的安装包或日志。", "small"));
-      if (preview.closeable_sessions?.length) summary.append(node("p", `当前有 ${preview.closeable_sessions.length} 个普通终端。确认后将关闭这些连接；其中的前台程序可能随连接结束。`, "advice"));
+      if (preview.closeable_sessions?.length) {
+        summary.append(node("p", `将关闭 ${preview.closeable_sessions.length} 个终端，前台程序可能随连接结束。`, "advice"));
+        const list = node("ul");
+        for (const session of preview.closeable_sessions) list.append(node("li", session.id, "monospace"));
+        summary.append(list);
+      }
       const cleanup = preview.cleanup_preview;
       if (cleanup) {
         const files = cleanup.files || {};
@@ -1082,7 +1099,7 @@
       if (effects) {
         const list = node("ul");
         if (effects.device_binding) list.append(node("li", "移除此设备的测试绑定"));
-        for (const item of effects.definitions || []) list.append(node("li", item.action === "remove_definition" ? `移除仅用于此设备的测试定义：${item.name}` : `测试 ${item.name} 将保留其他设备，移除当前设备的关联`));
+        for (const item of effects.definitions || []) list.append(node("li", item.action === "remove_definition" ? `永久删除仅用于此设备的测试定义：${item.name}` : `测试 ${item.name} 将保留其他设备，移除当前设备的关联`));
         if (list.children.length) summary.append(node("p", "同时处理以下本地配置：", "small"), list);
       }
       for (const blocker of preview.blockers || []) {
@@ -1183,6 +1200,11 @@
   $("change-apply").addEventListener("click", async () => {
     if (!pendingChange || $("change-apply").disabled) return;
     if (!pendingChange.isCurrent() || (pendingChange.validatePreview && !pendingChange.validatePreview())) { closeChange(); return; }
+    if (pendingChange.acknowledge) {
+      if (!pendingChange.acknowledge.checked) return;
+      pendingChange.acknowledge.disabled = true;
+      pendingChange.params.acknowledge_unknown = true;
+    }
     $("change-apply").disabled = true;
     return applyChange(pendingChange, changeGeneration, true);
   });

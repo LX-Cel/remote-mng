@@ -19,20 +19,33 @@ export async function connect(s: Scope, data: Doc): Promise<void> {
     const profiles = await s.runtime.get(["profile","list"]);
     if (data.profile && (data.revision !== t.revision || !Object.hasOwn(profiles,str(data.profile))))
         throw new Failure("config_conflict","所选前台或设备已变化，请重新核对。");
-    const selected = data.profile ? "profile:" + str(data.profile) : await pick("新建终端 · " + name,[choice("独立共享 Shell","plain","保留其他终端"),
+    const selected = data.profile ? "profile:" + str(data.profile) : !Object.keys(profiles).length ? "plain" :
+        await pick("新建终端 · " + name,[choice("独立共享 Shell","plain","保留其他终端"),
         ...Object.keys(profiles).map(k => choice("交互前台 · " + k,"profile:" + k,display(doc(profiles[k]).enter)))]);
     if (!selected) return;
-    const args = ["session","open",name,"--unclaimed",...binding(t),"--revision",required(t.revision,"配置修订")];
-    let startup = "不发送额外命令。";
-    if (selected !== "plain") {
-        const profile = selected.slice(8);
-        args.push("--profile",profile);
-        startup = "将应用 " + display(profile) + "，进入命令 " + display(doc(profiles[profile]).enter,"无");
-    }
+    const profile = selected === "plain" ? undefined : selected.slice(8);
+    const startup = profile ? "将应用 " + display(profile) + "，进入命令 " + display(doc(profiles[profile]).enter,"无") :
+        "不发送额外命令。";
     if (!await confirm("连接 " + name + " 并新建终端？",s.title + "\n" + targetLabel(t) + "\n" + startup +
         "\n新连接先观察，输入需要配对并接管。","新建终端")) return;
+    await openSession(s,t,profile);
+}
+
+// Only internal actions on a displayed, open session take this path. Command
+// arguments and saved profiles never select it. No foreground command is sent.
+export async function openAnother(s: Scope, source: Doc): Promise<void> {
+    if (source.state !== "open" || source.disconnect || !source.target_generation || !source.target_config_fingerprint)
+        throw new Failure("target_binding_changed","原连接状态已变化，请回到设备页核对。");
+    const t = await s.checked({name:required(source.target,"终端设备"),reviewed:source});
+    if (t) await openSession(s,t);
+}
+
+async function openSession(s: Scope, t: Doc, profile?: string): Promise<void> {
+    const name = required(t.name,"设备");
+    const args = ["session","open",name,"--unclaimed",...binding(t),"--revision",required(t.revision,"配置修订")];
+    if (profile) args.push("--profile",profile);
     const result = await s.write("session","新建终端 · " + name,args,name,{timeout:90000});
-    await terminal(s,{id:result.id});
+    await terminal(s,{id:identifier(result.id)});
 }
 
 export async function terminal(s: Scope, data: Doc): Promise<void> {
@@ -47,7 +60,7 @@ export async function terminal(s: Scope, data: Doc): Promise<void> {
                 v.target === reviewed.name && v.target_generation === reviewed.target_generation &&
                     v.target_config_fingerprint === reviewed.target_config_fingerprint);
             if (!sessions.length && !query && !offset && !integer(list.next_offset)) {
-                if (await confirm("没有可观察的终端","新建连接需要再次核对设备。","选择新连接")) await connect(s,data);
+                await connect(s,data);
                 return;
             }
             const choices = sessions.map(v => choice(str(v.target) + " · " + str(v.id).slice(0,8),
@@ -109,6 +122,10 @@ class TerminalPanel implements vscode.Disposable {
     private lastRenewal = 0;
     private renewing?: Promise<Doc>;
     private sending = false;
+    private keyPrefix = "";
+    private keyIndex = 0;
+    private gridTimer?: NodeJS.Timeout;
+    private sentGrid = "";
     private permission = "";
     private inputToken = "";
     private blockRefs = new Map<string,string>();
@@ -130,6 +147,7 @@ class TerminalPanel implements vscode.Disposable {
             this.disposed = true;
             this.seq++;
             clearInterval(this.interval);
+            clearTimeout(this.gridTimer);
             this.pipe?.close(false);
             close();
         });
@@ -149,6 +167,7 @@ class TerminalPanel implements vscode.Disposable {
     private disconnect(error?: unknown): void {
         if (this.disposed) return;
         this.lost = true;
+        clearTimeout(this.gridTimer);
         this.permission = this.inputToken = "";
         this.seq++;
         this.pipe?.close(false);
@@ -163,6 +182,7 @@ class TerminalPanel implements vscode.Disposable {
         this.pipe?.close(false);
         this.pipe = undefined;
         this.lost = false;
+        this.permission = this.inputToken = this.sentGrid = "";
         this.previousOperation = undefined;
         this.handoffs = [];
         this.blockRequest++;
@@ -184,7 +204,13 @@ class TerminalPanel implements vscode.Disposable {
                 if (generation !== this.seq) return;
                 this.interval = setInterval(() => void this.renew(),5000);
             }
-            if (this.pending) this.note("有一批输入尚待核实。请查询原回执。");
+            if (this.pending) {
+                // A lost acknowledgment may already have a definitive receipt.
+                // Inspect once on reconnect. Never resend or silently hand back.
+                try { await this.receipt(); }
+                catch (error) { if (generation===this.seq) this.note(errorMessage(error)); }
+                if (generation!==this.seq) return;
+            }
             await this.observe();
         } catch (error) { this.disconnect(error); }
     }
@@ -192,7 +218,7 @@ class TerminalPanel implements vscode.Disposable {
     private async loadPending(): Promise<void> {
         try {
             const files = await readdir(this.files);
-            this.pending = files.find(v => /^input-[0-9a-f-]{36}\.pending$/.test(v))?.slice(0,-8) ?? "";
+            this.pending = files.find(v => /^(?:input-[0-9a-f-]{36}|key-[0-9a-f]{32}-[0-9a-f]{2,8})\.pending$/.test(v))?.slice(0,-8) ?? "";
         } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
             this.pending = "";
@@ -201,13 +227,28 @@ class TerminalPanel implements vscode.Disposable {
 
     private async renew(): Promise<void> {
         const pipe = this.pipe;
-        if (!pipe || this.busy || this.renewing || pipe.pairing.state !== "paired" || !this.session.owned_by_requester ||
-            Date.now() - this.lastRenewal < 9000) return;
+        if (!pipe || this.busy || this.renewing) return;
+        const paired = pipe.pairing.state === "paired";
+        if (!paired || !this.session.owned_by_requester) {
+            // Output can be paused while reading history. Expiry or revocation
+            // must still take effect without consuming the pending output page.
+            if (this.frame && this.panel.visible && (paired || pipe.pairing.state === "pending")) {
+                try { await pipe.call("status"); if (pipe === this.pipe) this.publish(); }
+                catch (error) { if (this.pipe === pipe) this.disconnect(error); }
+            }
+            return;
+        }
+        if (Date.now() - this.lastRenewal < 9000) return;
         const work = this.renewing = pipe.call("heartbeat",{expected_control_changed_at:this.session.control_changed_at});
         try {
             await work;
             this.lastRenewal = Date.now();
-        } catch (error) { if (this.pipe === pipe) this.disconnect(error); }
+        } catch (error) {
+            if (pipe !== this.pipe) return;
+            if (error instanceof Failure && error.code === "editor_unpaired" && pipe.pairing.state !== "paired") {
+                this.publish();
+            } else this.disconnect(error);
+        }
         finally { if (this.renewing === work) this.renewing = undefined; }
     }
     private async observe(): Promise<void> {
@@ -250,6 +291,9 @@ class TerminalPanel implements vscode.Disposable {
         const permission = this.pending || (!mine && !canIdle) ? "" : JSON.stringify([this.seq,mine,
             session.control_changed_at,...(mine ? [] : [session.cursor,session.input_generation])]);
         if (permission !== this.permission) {
+            clearTimeout(this.gridTimer);
+            this.sentGrid = mine ? session.cols + "x" + session.rows : "";
+            this.keyPrefix = "";
             this.permission = permission;
             this.inputToken = permission ? nonce() : "";
         }
@@ -263,13 +307,51 @@ class TerminalPanel implements vscode.Disposable {
             hint:this.pending ? "请核对上次输入回执，未确认前暂停输入。" : !stillOpen ? "原会话已结束，当前为历史输出。" :
                 this.gap && !mine ? "历史输出有缺口，请核对原始记录。" : mine ? "输入由你控制，归还前请核对前台。" :
                 canIdle ? "终端空闲，聚焦后键入会请求接管。" : busy ? "正在执行命令，当前只读。" :
-                paired ? "当前只读，接管后可以输入。" : this.readOnly ? "仅观察此终端。" : "配对后可请求接管。配对本身不会取得输入权。",
+                paired ? "当前只读，接管后可以输入。" :
+                pairing.state === "revoked" ? "已撤销配对，仍可观察。重新配对后才能接管。" :
+                pairing.state === "rejected" ? "申请已拒绝，仍可观察。" :
+                pairing.state === "expired" ? "配对申请已过期，可重新申请。" : this.readOnly ? "仅观察此终端。" : "配对后可请求接管。配对本身不会取得输入权。",
             mine,canInput:!this.pending && (mine || canIdle),active:this.panel.active});
+    }
+
+    private grid(m: Doc): [number,number] | undefined {
+        const cols = integer(m.cols), rows = integer(m.rows);
+        if (this.session.protocol !== "ssh" || !this.session.owned_by_requester ||
+            cols < 2 || rows < 1 || cols > 1000 || rows > 1000 || this.sentGrid === cols+"x"+rows) return;
+        return [cols,rows];
+    }
+
+    private scheduleGrid(m: Doc): void {
+        if (!this.inputToken || m.inputToken !== this.inputToken || !this.panel.active || !this.panel.visible) return;
+        clearTimeout(this.gridTimer);
+        if (this.grid(m)) this.gridTimer = setTimeout(() => void this.syncGrid(m),65);
+    }
+
+    private async syncGrid(m: Doc): Promise<void> {
+        const pipe = this.pipe, size = this.grid(m);
+        if (!size || this.disposed || this.lost || !pipe || pipe.pairing.state !== "paired" ||
+            !this.panel.active || !this.panel.visible || !this.inputToken || m.inputToken !== this.inputToken) return;
+        // Serialize with renewals and input. Keys take priority and can carry
+        // the latest SSH dimensions under the same manager lock.
+        if (this.busy || this.renewing) { this.scheduleGrid(m); return; }
+        if (this.pending) return;
+        const [cols,rows] = size;
+        const work = this.renewing = pipe.call("resize",{cols,rows,expected_control_changed_at:this.session.control_changed_at});
+        try {
+            await work;
+            if (pipe===this.pipe && m.inputToken===this.inputToken) {
+                this.sentGrid = cols+"x"+rows;
+                this.lastRenewal = Date.now();
+            }
+        } catch (error) {
+            if (pipe===this.pipe && !this.lost && m.inputToken===this.inputToken) this.note(errorMessage(error));
+        } finally { if (this.renewing === work) this.renewing = undefined; }
     }
 
     private async message(m: Doc): Promise<void> {
         if (this.disposed) return;
         if (m.type === "ready" && !this.seq) return this.start();
+        if (m.type === "resize") return this.scheduleGrid(m);
         if (m.type === "drawn" && this.frame && m.frame === this.frame.id) {
             const current = this.frame;
             this.frame = undefined;
@@ -353,17 +435,30 @@ class TerminalPanel implements vscode.Disposable {
 
     private async finishInput(id: string): Promise<void> {
         // Acknowledged keystrokes need no local history. The manager owns their receipts.
-        await unlink(join(this.files,id + ".pending"));
+        try { await unlink(join(this.files,id + ".pending")); }
+        catch (error) {
+            // Another window may already have verified the same receipt.
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
         if (this.pending === id) await this.loadPending();
     }
     private async receipt(): Promise<void> {
         const id = this.pending;
         if (!id) return;
-        const result = this.pipe ? await this.pipe.call("input-get",{request_id:id}) :
-            await this.s.runtime.get(["session","input-get",this.id,id]);
-        if (result.outcome === "input_sent" && result.request_id === id) {
+        let result: Doc;
+        try {
+            result = this.pipe ? await this.pipe.call("input-get",{request_id:id}) :
+                await this.s.runtime.get(["session","input-get",this.id,id]);
+        } catch (error) {
+            if (!(error instanceof Failure) || error.code !== "not_found") throw error;
+            this.note("尚未查到原输入回执。请稍后再查，勿重发。");
+            return;
+        }
+        if (result.request_id !== id || (result.id !== undefined && result.id !== this.id))
+            throw new Failure("wrong_receipt","回执与原终端或输入编号不符。");
+        if (result.outcome === "input_sent" || result.outcome === "not_sent") {
             await this.finishInput(id);
-            this.note("管理器已送出这批输入。请核对回显后继续。");
+            this.note(result.outcome === "input_sent" ? "管理器已送出这批输入。请核对回显后继续。" : "已确认这批输入没有发送。");
         } else this.note("输入结果仍未知。请在原控制台核对，勿重发。");
     }
     private async input(m: Doc): Promise<void> {
@@ -375,15 +470,25 @@ class TerminalPanel implements vscode.Disposable {
             (auto && (!current.idle_claimable || this.gap || current.cursor !== this.offset || !this.shown.end))) {
             throw new Failure("not_ready","目前只读或画面不完整，本次按键未发送。");
         }
-        if ((m.paste === true || data.length > 64 || data.includes("\x03")) &&
+        const plain = data.replace(/^\x1b\[200~([\s\S]*)\x1b\[201~$/,"$1");
+        const lines = plain.split(/\r\n?|\n/).length;
+        const reviewPaste = m.paste === true && (lines>1 || /[\x00-\x1f\x7f-\x9f]/.test(plain));
+        if ((reviewPaste || plain.length > 64 || data.includes("\x03")) &&
             !await confirm(data.includes("\x03") ? "向原终端发送中断？" : "将内容粘贴到原终端？",
                 this.name + " · " + this.id + "\n" + (data.includes("\x03") ? "当前程序可能中断。已执行操作不会撤销。" :
-                    str([...data].length) + " 个字符，换行可能立即执行命令。") +
+                    lines + " 行，" + str([...plain].length) + " 个字符。换行或控制字符可能立即执行命令。") +
                 (auto ? "\n空闲时将同时接管。" : ""),data.includes("\x03") ? "发送中断" : "确认粘贴")) {
             this.post({type:"ack",ok:false,message:"已取消，本次输入未发送。"});
             return;
         }
-        const id = "input-" + randomUUID();
+        // Use the manager's durable typing window for single printable keys.
+        // A fresh prefix on each lease prevents reuse across panes or restarts.
+        const printable = !auto && !m.paste && data.length === 1 && data >= " " && data !== "\x7f";
+        if (printable && (!this.keyPrefix || this.keyIndex > 0xffffffff)) {
+            this.keyPrefix = "key-" + randomBytes(16).toString("hex") + "-";
+            this.keyIndex = 0;
+        }
+        const id = printable ? this.keyPrefix + (this.keyIndex++).toString(16).padStart(2,"0") : "input-" + randomUUID();
         const path = join(this.files,id + ".pending");
         await mkdir(this.files,{recursive:true,mode:0o700});
         await writeFile(path,JSON.stringify({id,session:this.id}),{flag:"wx",mode:0o600,flush:true});
@@ -397,11 +502,13 @@ class TerminalPanel implements vscode.Disposable {
             const params: Doc = {request_id:id,data,expected_control_changed_at:current.control_changed_at};
             if (auto) Object.assign(params,{claim_if_idle:true,expected_cursor:current.cursor,
                 expected_input_generation:current.input_generation});
-            else if (integer(m.cols) && integer(m.rows)) params.grid = [m.cols,m.rows];
+            const size = auto ? undefined : this.grid(m);
+            if (size) params.grid = size;
             const result = await pipe.call("input",params);
             if (result.outcome !== "input_sent" || result.request_id !== id) {
                 throw new Failure("unknown","未能确认输入。请先核对原回执。");
             }
+            if (size && m.inputToken===this.inputToken) this.sentGrid = size.join("x");
             await this.finishInput(id);
             if (result.claimed) {
                 this.session = {...this.session,owned_by_requester:true,control_changed_at:result.control_changed_at};
@@ -445,7 +552,7 @@ class TerminalPanel implements vscode.Disposable {
         if (key === "search") return this.search();
         if (key === "pair" && pipe) {
             const result = await pipe.call("pair");
-            if (result.state === "pending") this.note("请在已认证的原控制台核对标识。配对不会取得输入权。");
+            if (result.state === "pending") this.note("");
             return;
         }
         if (key === "more") {
@@ -468,6 +575,9 @@ class TerminalPanel implements vscode.Disposable {
             if (action === "new") {
                 if (!this.originalDevice.target_generation || !this.originalDevice.target_config_fingerprint)
                     throw new Failure("target_binding_changed","原终端没有完整的身份记录，请在设备列表重新核对。");
+                if (session.state === "open" && !session.disconnect) {
+                    return openAnother(s,{...this.originalDevice,target:this.name,state:session.state});
+                }
                 return connect(s,{name:this.name,reviewed:this.originalDevice});
             }
             if (action) return this.action(action);
@@ -515,13 +625,17 @@ class TerminalPanel implements vscode.Disposable {
     }
 
     private commands(): void {
-        const s = this.s;
+        const s = this.s, pages: string[] = [];
         s.pages.show("blocks:" + this.id,"终端命令 · " + this.name,async () => {
-            const result = await s.runtime.get(["terminal","blocks",this.id,"--limit","40"]);
+            const before = pages.at(-1);
+            const result = await s.runtime.get(["terminal","blocks",this.id,"--limit","40",
+                ...(before ? ["--before",before] : [])]);
             if (result.session_id!==this.id || result.target!==this.name)
                 throw new Failure("wrong_session","命令记录不属于当前终端。");
             return {title:this.name,icon:"terminal",kicker:"终端命令  /  " + this.id.slice(0,8),facts:[["会话编号",this.id]],summary:"仅显示可关联的命令。回显本身不证明执行成功。",
-                actions:[act("回到终端",() => this.reveal(),"primary"),act("搜索输出",() => this.search())],
+                actions:[act("回到终端",() => this.reveal(),"primary"),act("搜索输出",() => this.search()),
+                    ...(before ? [act("上一页",()=>{ pages.pop(); })] : []),
+                    ...(result.before && result.before !== before ? [act("更早命令",()=>{ pages.push(identifier(result.before)); })] : [])],
                 sections:[{title:"命令记录",note:rows(result.blocks).length ? "" : "暂无可关联的命令。",
                     rows:rows(result.blocks).map(v => ({title:str(v.command,"受保护命令"),status:label(v.state),
                         meta:time(v.started_at),facts:[["退出码",v.exit_code],["操作编号",v.id]],
@@ -531,13 +645,28 @@ class TerminalPanel implements vscode.Disposable {
     private async search(block?: string): Promise<void> {
         const query = block ? "" : await ask("搜索终端输出","仅在原日志内查找，输入内容不会发送到设备。");
         if (!block && !query) return;
+        const offsets: number[] = [];
         this.s.pages.show("output:" + nonce(),"查找 · " + this.name,async () => {
-            const a = ["terminal","output",this.id,...(block ? ["--block",block] : ["--query",query!])];
-            const value = await this.s.runtime.get(a);
+            const offset = offsets.at(-1);
+            const args = ["terminal","output",this.id,...(block ? ["--block",block] : ["--query="+query]),
+                ...(offset===undefined ? [] : ["--offset",String(offset)])];
+            const result = await this.s.runtime.get(args);
+            if (result.session_id!==this.id || (result.block ?? undefined)!==block)
+                throw new Failure("wrong_session","输出与原终端或所选命令不匹配。");
+            const lines = rows(result.lines), next = integer(result.next_offset,-1);
+            const more = result.has_more && next > (offset ?? 0);
+            const messages = [result.gap ? "历史有缺口" : "",result.clipped ? "长行已截短" : "",
+                result.masked ? "敏感内容已隐藏" : "",result.has_more && !more ? "无法继续读取，请核对原始日志" : ""];
+            if (!lines.length) messages.unshift(more ? "此段未命中，可继续查找" :
+                block ? "此段没有可显示的输出" : "此段没有匹配的文字");
             return {title:block ? "命令输出" : "搜索结果",kicker:this.name + "  /  " + this.id,
-                actions:[act("返回终端",() => this.reveal())],
-                sections:[{title:"原始记录",code:str(value.text ?? value.data) ||
-                    rows(value.matches).map(v => display(v.text)).join("\n") || "没有匹配的文字。"},evidence(value)]};
+                facts:[[block ? "命令编号" : "搜索内容",block || query],["页码",offsets.length+1],
+                    [block ? "行数" : "本页命中",block ? lines.length : integer(result.matches)]],
+                actions:[act("返回终端",() => this.reveal()),
+                    ...(offsets.length ? [act("上一页",()=>{ offsets.pop(); })] : []),
+                    ...(more ? [act("下一页",()=>{ offsets.push(next); },"primary")] : [])],
+                sections:[{title:"原始记录",code:lines.map(v=>str(v.text)).join("\n"),
+                    note:messages.filter(Boolean).join(" · ")},evidence(result)]};
         });
     }
 }

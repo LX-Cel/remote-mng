@@ -99,7 +99,7 @@ def test_verify_is_read_only_and_rebuild_never_overwrites_different_files(builde
 
     changed = b"another archive"
     (output / ASSET).write_bytes(changed)
-    sidecar.write_bytes(builder.checksum(hashlib.sha256(changed).hexdigest(), ASSET))
+    sidecar.write_bytes(f"{hashlib.sha256(changed).hexdigest()}  {ASSET}\n".encode("ascii"))
     for verify in (True, False):
         with pytest.raises(ValueError, match="Unexpected"):
             builder.build(output, verify=verify)

@@ -1,5 +1,5 @@
 import {randomUUID} from "node:crypto";
-import {mkdir, open, readFile, readdir, rename} from "node:fs/promises";
+import {mkdir, open, readFile, readdir, rename, rmdir, unlink} from "node:fs/promises";
 import * as path from "node:path";
 import {Doc, doc, Failure, identifier, str} from "./model";
 import {hash, Installation} from "./runtime";
@@ -58,14 +58,44 @@ export class Journal {
         } catch { /* A corrupt record is never an instruction to retry. */ }
         return undefined;
     }
+    private async pending(lock: string): Promise<{entry:Entry; file:string} | undefined> {
+        let file = lock;
+        try {
+            const names = await readdir(path.join(this.directory,lock));
+            if (names.length!==1 || !/^vs-[0-9a-f-]{36}\.json$/.test(names[0]!)) return;
+            file = path.join(lock,names[0]!);
+        } catch (error) {
+            // Development versions stored a single flat locator.
+            if ((error as NodeJS.ErrnoException).code!=="ENOTDIR") return;
+        }
+        const entry = await this.read(file);
+        if (entry && lock===entry.key+".pending" && (file===lock || file===path.join(lock,entry.id+".json")))
+            return {entry,file};
+        return;
+    }
     async begin(kind: Kind, label: string, intent: string[], target?: string): Promise<Entry> {
         const key = hash(JSON.stringify([kind,...intent]));
         const entry = {id:"vs-" + randomUUID(), kind, label, created:Date.now()/1000, key, target};
+        const lock = key+".pending", destination = path.join(this.directory,lock);
+        const staging = entry.id+".preparing", source = path.join(this.directory,staging);
+        const file = path.join(staging,entry.id+".json");
+        let created = false;
         try {
             await mkdir(this.directory,{recursive:true,mode:0o700});
-            await this.write(key + ".pending", entry);
+            await mkdir(source,{mode:0o700});
+            created = true;
+            await this.write(file,entry);
+            // Publish an already populated directory. Rename cannot replace
+            // another non-empty directory. An empty one is an interrupted
+            // cleanup after a final receipt, never a new submission.
+            await rmdir(destination).catch(()=>{});
+            await rename(source,destination);
         } catch {
-            const prior = await this.read(key + ".pending");
+            if (created) {
+                await unlink(path.join(this.directory,file)).catch(()=>{});
+                await rmdir(source).catch(()=>{});
+            }
+            const prior = (await this.pending(lock))?.entry;
             throw new Failure("unresolved", prior ? "该操作尚待核实。请按原请求号找回 " + prior.id :
                 "无法安全保存请求号，未提交。请检查扩展存储目录。", {request_id:prior?.id});
         }
@@ -74,28 +104,44 @@ export class Journal {
     async settle(entry: Entry, result: Doc): Promise<void> {
         if (outstanding(result)) return;
         const lock = entry.key + ".pending";
-        const prior = await this.read(lock);
-        if (!prior || prior.id !== entry.id) return;
-        // The exclusive final receipt makes the transition single-writer.
-        const receipt = {...prior, resource:str(result.id ?? result.run_id ?? result.operation_id),
-            state:str(result.state, "recorded")};
-        try { await this.write(entry.id + ".json", receipt); }
-        catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "EEXIST") return;
-            throw error;
+        const prior = await this.pending(lock);
+        if (!prior || prior.entry.id !== entry.id) return;
+        const final = entry.id + ".json";
+        const existing = await this.read(final);
+        if (existing && (existing.id!==entry.id || existing.key!==entry.key || !existing.state))
+            throw new Failure("wrong_receipt","本机记录与原请求号不符。");
+        if (!existing) {
+            const receipt = {...prior.entry, resource:str(result.id ?? result.run_id ?? result.operation_id),
+                state:str(result.state) || "recorded"};
+            const temporary = entry.id+"."+randomUUID()+".partial";
+            await this.write(temporary,receipt);
+            try { await rename(path.join(this.directory,temporary),path.join(this.directory,final)); }
+            catch (error) {
+                const other = await this.read(final);
+                if (other?.id!==entry.id || other.key!==entry.key || !other.state) throw error;
+                await unlink(path.join(this.directory,temporary));
+            }
         }
-        await rename(path.join(this.directory,lock),path.join(this.directory,entry.id + ".submitted"));
+        // Also finish an interrupted settlement. The filename contains the
+        // request ID, so a late second window cannot erase a newer request.
+        try { await unlink(path.join(this.directory,prior.file)); }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException).code!=="ENOENT" &&
+                (await this.pending(lock))?.entry.id===entry.id) throw error;
+        }
+        if (prior.file!==lock) await rmdir(path.join(this.directory,lock)).catch(()=>{});
     }
     async list(pendingOnly = false): Promise<Entry[]> {
         let files: string[];
         try { files = await readdir(this.directory); } catch { return []; }
-        const found: Entry[] = [];
-        for (const f of files) {
-            if (pendingOnly && !f.endsWith(".pending")) continue;
-            if (!/^([a-f0-9]{64}\.pending|vs-[0-9a-f-]{36}\.json)$/.test(f)) continue;
-            const entry = await this.read(f);
-            if (entry) found.push(entry);
+        const found = new Map<string,Entry>();
+        const names = files.filter(f=>/^[a-f0-9]{64}\.pending$/.test(f) ||
+            (!pendingOnly && /^vs-[0-9a-f-]{36}\.json$/.test(f)));
+        for (let i=0;i<names.length;i+=16) {
+            const rows = await Promise.all(names.slice(i,i+16).map(async f=>f.endsWith(".pending") ?
+                (await this.pending(f))?.entry : this.read(f)));
+            for (const entry of rows) if (entry && (!found.has(entry.id) || !entry.state)) found.set(entry.id,entry);
         }
-        return found.sort((a,b) => b.created - a.created);
+        return [...found.values()].sort((a,b) => b.created - a.created);
     }
 }

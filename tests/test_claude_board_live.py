@@ -1,4 +1,4 @@
-"""Opt-in real Claude Code acceptance. No browser, account files or real devices.
+"""Test the project launcher on loopback. Real Claude Code is an additional opt-in.
 
 Run scripts/run_tests.py -s -q tests/test_claude_board_live.py with
 RMG_LIVE_CLAUDE=1 and a working provider environment for 'claude -p'.
@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 
 import pytest
 from aiohttp import web
@@ -23,7 +24,43 @@ from remote_mng.demo import definition
 from remote_mng.demo_devices import devices
 from remote_mng.testing_simulator import CTPSimulator
 
-pytestmark = pytest.mark.skipif(os.environ.get("RMG_LIVE_CLAUDE") != "1", reason="requires explicit live Claude opt-in")
+async def _project_launcher(project, home, profile):
+    """Exercise the very same no-dashboard fixture on CI without a model or account."""
+    env = {**os.environ, "RMG_HOME": str(home), "CLAUDE_CONFIG_DIR": str(profile),
+           "RMG_CLI": str(Path(sys.executable).parent / "rmg"), "RMG_SKILL_HOME": str(profile / "skill-cache")}
+
+    async def call(*args, expected_exit=0):
+        proc = await asyncio.create_subprocess_exec(
+            "bash", ".claude/skills/remote-mng/scripts/rmg.sh", "--json", "--no-autostart", *args,
+            cwd=project, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            stdout, _ = await asyncio.wait_for(proc.communicate(), 90)
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+        assert proc.returncode == expected_exit, f"Unexpected exit for {args[0]} {args[1]}"
+        return json.loads(stdout)
+
+    bind = ["project", "bind", "--suite", "smoke", "--target", "board-a", "--binding", "buildhost=demo-build",
+            "--binding", "loader=demo-loader", "--binding", "tester=sim-ssh"]
+    preview = await call(*bind)
+    assert preview["state"] == "preview" and preview["target"] == "board-a" and not preview["replaces"]
+    assert preview["devices"] == {"buildhost": "demo-build", "loader": "demo-loader", "tester": "sim-ssh"}
+    assert (await call(*bind, "--review-token", preview["review_token"]))["state"] == "bound"
+    receipts = []
+    for suite in ("smoke", "stale"):
+        rid = "project-skill-" + suite
+        code = 0 if suite == "smoke" else 1
+        result = await call("verify", "run", "--suite", suite, "--target", "board-a", "--request-id", rid,
+                            "--wait", "60", expected_exit=code)
+        recovered = await call("verify", "resume", "--request-id", rid, "--wait", "0", expected_exit=code)
+        report = await call("verify", "report", result["id"], expected_exit=code)
+        assert result["verdict"] == recovered["verdict"] == report["verdict"] == ("pass" if code == 0 else "fail")
+        assert result["id"] == recovered["id"] == report["id"]
+        assert result["evidence"] == recovered["evidence"] == report["evidence"]
+        receipts.append(report)
+    return json.dumps(receipts)
 
 
 async def _claude(project, home, profile):
@@ -80,7 +117,13 @@ async def _claude(project, home, profile):
     return result["result"]
 
 
-async def test_claude_board_without_console(tmp_path, monkeypatch):
+@pytest.mark.parametrize("agent", [
+    pytest.param(_project_launcher, id="project-skill",
+                 marks=pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="POSIX Skill launcher")),
+    pytest.param(_claude, id="claude-code", marks=pytest.mark.skipif(
+        os.environ.get("RMG_LIVE_CLAUDE") != "1", reason="requires explicit live Claude opt-in")),
+])
+async def test_claude_board_without_console(tmp_path, monkeypatch, agent):
     home, project, profile = (tmp_path / name for name in ("state", "sample", "profile"))
     for directory in (home, project, profile):
         directory.mkdir(mode=0o700)
@@ -102,7 +145,7 @@ async def test_claude_board_without_console(tmp_path, monkeypatch):
         return await handler(request)
 
     # Keep the normal RPC server, deliberately omit the entire dashboard.
-    monkeypatch.setattr(dashboard, "install_dashboard", lambda app, *_: app.middlewares.append(audit))
+    monkeypatch.setattr(dashboard, "install_dashboard", lambda app, *_, **_options: app.middlewares.append(audit))
     simulator = CTPSimulator(tmp_path / "testing")
     async with devices(tmp_path / "devices") as targets:
         await simulator.start()
@@ -127,7 +170,7 @@ async def test_claude_board_without_console(tmp_path, monkeypatch):
                 await client.call("project.bind", {**params, "review_token": preview["review_token"]})
             assert (await client.call("workflow.runs", {}))["total"] == 0
             methods.clear()
-            response = await _claude(project, home, profile)
+            response = await agent(project, home, profile)
             print(json.dumps({"ui_requests": len(ui), "binding_calls": methods.count("project.bind"),
                               "starts": methods.count("verify.start"),
                               "reports": methods.count("workbench.report")}))

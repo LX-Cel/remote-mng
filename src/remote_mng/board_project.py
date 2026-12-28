@@ -11,7 +11,6 @@ from pathlib import Path
 
 from .errors import RemoteError
 from .workflow_definition import MAX_DEFINITION
-from .workflow_execution import directory_identity
 from .workflow_package import (open_project_file, parse_definition_json, read_project_script,
                                script_workspace, workspace_path)
 from .workflow_run_config import edited_definition, normalize_settings
@@ -140,6 +139,13 @@ def _check_target(target):
         reject("invalid_params", "请指定本机板卡名称。")
 
 
+def _binding_pin(project, review_token):
+    # Keep the workflow executor and device transports on the manager side.
+    from .workflow_execution import directory_identity
+
+    return digest([directory_identity(Path(project)), review_token])
+
+
 class BoardProjects:
     """Only a reviewed binding can enter the normal workflow runner."""
 
@@ -210,6 +216,8 @@ class BoardProjects:
         return {"suites": suites, "next": next_action}
 
     async def _prepare(self, project, suite, target, definition, settings):
+        from .workflow_execution import directory_identity
+
         mode = "verify" if any(step["kind"] == "test" for step in definition["steps"]) else "deploy"
         validate_chain(definition, mode)
         _check_target(target)
@@ -283,7 +291,7 @@ class BoardProjects:
             flow = await self._library_copy(local, rows, digest(definition), key)
             row = {"id": flow["id"], "revision": flow["revision"], "settings": settings or {},
                    "devices": devices, "sha256": digest(definition), "scripts": scripts,
-                   "pin": digest([directory_identity(Path(project)), preview["review_token"]])}
+                   "pin": _binding_pin(project, preview["review_token"])}
             preferred = default or current == target
             with self.db:
                 if default:
@@ -323,7 +331,7 @@ class BoardProjects:
         if digest(definition) != row["sha256"]:
             reject("suite_changed", "项目验证方案有变更，请重新预览后绑定。", next="project bind")
         record, preview, scripts, _ = await self._prepare(project, suite, row["target"], definition, row["settings"])
-        if (digest([directory_identity(Path(project)), preview["review_token"]]) != row["pin"]
+        if (_binding_pin(project, preview["review_token"]) != row["pin"]
                 or row["scripts"] != scripts):
             reject("project_binding_changed", "设备、目录、测试配置或脚本已变化，请核对后重新绑定。",
                    next="project bind")
