@@ -3,13 +3,43 @@
 from contextlib import closing
 import json
 import sqlite3
+from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 
+from remote_mng import workflow_library
 from remote_mng.core import Manager
 from remote_mng.errors import RemoteError
-from test_workflow_runner import definition, step, wait_run
+from test_workflow_runner import DEVICE, definition, step, wait_run
 from test_workflow_runner import manager  # noqa: F401
+
+
+def test_updates_in_one_clock_tick_keep_commit_order_across_pages(tmp_path, monkeypatch):
+    # Some Windows clocks can report the same instant for several transactions.
+    ids = iter([UUID(int=1), UUID(int=2)])
+    monkeypatch.setattr(workflow_library, "time", SimpleNamespace(time=lambda: 1_800_000_000.0))
+    monkeypatch.setattr(workflow_library, "uuid", SimpleNamespace(uuid4=lambda: next(ids)))
+    library = workflow_library.WorkflowLibrary(tmp_path)
+    other = workflow_library.WorkflowLibrary(tmp_path)
+    doc = definition(step("note", "report", "done"), roles=[DEVICE])
+
+    def assert_order(*expected):
+        for summary in (False, True):
+            pages = [other.list(offset=i, limit=1, summary=summary, query="task") for i in range(2)]
+            assert [page["workflows"][0]["id"] for page in pages] == list(expected)
+
+    first = library.save({**doc, "name": "Task A"})["id"]
+    second = other.save({**doc, "name": "Task B"})["id"]
+    assert_order(second, first)
+    library.save({**doc, "name": "Task A2"}, first, 1)
+    assert_order(first, second)
+    other.bind(second, {"board": "lab"}, 1, request_id="bind")
+    assert_order(second, first)
+    library.save({**doc, "name": "Task A3"}, first, 2)
+    assert other.bind(second, {"board": "lab"}, 1, request_id="bind")["duplicate"]
+    assert other.bind(second, {"board": "lab"}, 2)["revision"] == 2
+    assert_order(first, second)
 
 
 async def test_workflow_group_lifecycle_and_search(manager):  # noqa: F811

@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 from contextlib import closing, contextmanager
 import json
+import math
 from pathlib import Path
 import re
 import sqlite3
@@ -27,6 +28,14 @@ _GROUPS_JOIN = """
 
 def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _next_updated(db):
+    # The caller holds BEGIN IMMEDIATE. Use the indexed maximum so two saves
+    # on the same clock tick still sort in commit order across connections.
+    latest = db.execute("SELECT max(updated) FROM workflow_library").fetchone()[0]
+    now = time.time()
+    return now if latest is None or now > latest else math.nextafter(latest, math.inf)
 
 
 def _attachments(scripts):
@@ -395,7 +404,7 @@ class WorkflowLibrary:
     def _insert(db, definition, scripts):
         id = "wf-" + uuid.uuid4().hex
         db.execute("INSERT INTO workflow_library VALUES (?,?,1,?,'{}','{}',?,?)",
-                   (id, definition["name"], _json(definition), _json(scripts), time.time()))
+                   (id, definition["name"], _json(definition), _json(scripts), _next_updated(db)))
         return id
 
     def save(self, definition, id=None, revision=None, request_id=None):
@@ -417,7 +426,7 @@ class WorkflowLibrary:
             db.execute("""UPDATE workflow_library SET name=?,definition=?,bindings=?,generations=?,scripts=?,
                           revision=revision+1,updated=? WHERE id=?""",
                        (definition["name"], _json(definition), _json(bindings), _json(generations), _json(scripts),
-                        time.time(), id))
+                        _next_updated(db), id))
             return id
 
         return self._mutate(request_id, ["save", id, revision, definition], update)
@@ -448,7 +457,7 @@ class WorkflowLibrary:
                 raise RemoteError("invalid_workflow_binding", "设备身份与选定位置不匹配。")
             if checked != json.loads(row["bindings"]) or generations != json.loads(row["generations"]):
                 db.execute("""UPDATE workflow_library SET bindings=?, generations=?, revision=revision+1,updated=?
-                              WHERE id=?""", (_json(checked), _json(generations), time.time(), id))
+                              WHERE id=?""", (_json(checked), _json(generations), _next_updated(db), id))
             return id
 
         return self._mutate(request_id, ["bind", id, revision, bindings, target_generations or {}], update)
