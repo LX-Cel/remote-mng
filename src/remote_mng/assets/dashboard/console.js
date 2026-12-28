@@ -2270,8 +2270,9 @@
           if (!radio.checked) return;
           $(inputId).value = value;
           changed();
+          row.scrollIntoView({block: "nearest"});
         });
-        const caption = node("span");
+        const caption = node("span", null, "terminal-open-caption");
         caption.append(node("strong", label));
         if (detail) caption.append(node("small", detail, "small"));
         row.append(radio, caption);
@@ -2283,6 +2284,15 @@
     }
     for (const row of list.children) row.firstChild.checked = row.firstChild.value === selected;
   }
+  function revealTerminalChoice(reset = true) {
+    const list = $($("session-opening-devices").hidden ? "session-profile-choices" : "session-device-choices");
+    const selected = Array.from(list.children).find(row => row.firstChild.checked);
+    if (selected) selected.scrollIntoView({block: "nearest"});
+    else if (reset) list.scrollTop = 0;
+  }
+  window.addEventListener("resize", () => {
+    if ($("session-opening").open) revealTerminalChoice(false);
+  });
   function renderTerminalDevices(devices = terminalDevices()) {
     if (!$("session-opening").open) return;
     const query = $("session-target-search").value.trim().toLowerCase();
@@ -2296,7 +2306,6 @@
     });
     $("session-opening-search").hidden = Boolean(admin && devices.length <= 1 && !query &&
       document.activeElement !== $("session-target-search"));
-    $("session-open-settings").hidden = !devices.length;
     message("session-target-note", !admin ? "正在读取设备…" :
       !devices.length ? (admin.targets.length ? "暂无启用终端连接的设备。" : "还没有设备。") :
       !entries.length ? "没有匹配的设备。" : "");
@@ -2304,8 +2313,8 @@
   }
   function renderTerminalProfiles() {
     if (!$("session-opening").open) return;
-    const entries = [{value: "", label: "普通终端"}, ...(admin?.profiles || []).map(profile =>
-      ({value: profile.name, label: profile.name}))];
+    const entries = (admin?.profiles || []).map(profile => ({value: profile.name, label: profile.name}));
+    if (entries.length) entries.unshift({value: "", label: "普通终端"});
     renderTerminalChoices("session-profile-choices", "session-profile", "profile", entries, editTerminalDraft);
   }
   function refreshTerminalTargets() {
@@ -2331,12 +2340,19 @@
     renderTerminalProfiles();
     renderOpening();
   }
+  function openingTarget() {
+    // A search can hide the previous selection without discarding its draft.
+    // The settings page and form submission must honor the same filter.
+    const query = $("session-target-search").value.trim().toLowerCase();
+    return terminalTarget && deviceSearchMatches(terminalTarget, query, "") ? terminalTarget : null;
+  }
   function showTerminalPicker({settings = false, focus} = {}) {
     if (!dashboard.hasToken()) return false;
     message("session-connect-progress");
     const dialog = $("session-opening");
     if (!dialog.open) {
       $("session-target-search").value = "";
+      $("session-opening-devices").style.height = "";
       dialog.showModal();
       terminalOpeningRevision++;
     }
@@ -2346,6 +2362,7 @@
       !$("session-opening-search").hidden ? "session-target-search" :
       $("session-open-submit").disabled ? "session-open-close" : "session-open-submit";
     $(focus || initial).focus({preventScroll: true});
+    revealTerminalChoice();
     return true;
   }
   function closeTerminalPicker(restore = true) {
@@ -2415,7 +2432,16 @@
   $("session-open-close").addEventListener("click", closeTerminalPicker);
   $("session-opening").addEventListener("cancel", event => { event.preventDefault(); closeTerminalPicker(); });
   dashboard.onBackdropClick?.($("session-opening"), closeTerminalPicker);
-  $("session-target-search").addEventListener("input", () => { renderTerminalDevices(); renderOpening(); });
+  $("session-target-search").addEventListener("input", event => {
+    // Keep the search field and actions still while the result count changes.
+    const page = $("session-opening-devices");
+    if (!event.target.value.trim()) page.style.height = "";
+    else if (!page.style.height) page.style.height = page.getBoundingClientRect().height + "px";
+    renderTerminalDevices();
+    renderOpening();
+    if (!page.style.height) revealTerminalChoice();
+    else $("session-device-choices").scrollTop = 0;
+  });
   $("session-target-search").addEventListener("keydown", event => {
     if (event.isComposing || event.defaultPrevented) return;
     if (event.key === "Enter") {
@@ -2432,14 +2458,17 @@
   });
   $("session-target").addEventListener("change", terminalDeviceChanged);
   $("session-open-settings").addEventListener("click", () => {
+    if (!openingTarget()) return;
     terminalPickerPage(true);
     renderOpening();
     $("session-open-settings-title").focus({preventScroll: true});
+    revealTerminalChoice();
   });
   $("session-open-settings-back").addEventListener("click", () => {
     terminalPickerPage(false);
     renderOpening();
     $("session-open-settings").focus({preventScroll: true});
+    revealTerminalChoice();
   });
   $("session-command").addEventListener("input", editTerminalDraft);
   document.addEventListener("rmg:before-view-change", event => {
@@ -5294,14 +5323,13 @@
     renderConnectionStart();
     const submit = $("session-open-submit");
     const busy = submit.getAttribute("aria-busy") === "true";
-    const query = $("session-target-search").value.trim().toLowerCase();
-    const filtered = terminalTarget && !$("session-opening-devices").hidden && query &&
-      !deviceSearchMatches(terminalTarget, query, "");
-    submit.disabled = busy || !terminalTarget || Boolean(filtered || pendingOpen || blockingInput());
+    const target = openingTarget();
+    submit.disabled = busy || !target || Boolean(pendingOpen || blockingInput());
     if ($("term-reconnect")) $("term-reconnect").disabled = busy || sessionRecord?.state !== "disconnected";
     const action = $("session-command").value ? "打开并执行初始命令" :
       $("session-profile").value ? "打开并启动模板" : "打开终端";
     updateText(submit, busy ? (pendingOpen?.request_id ? "正在连接…" : "正在处理…") : action);
+    $("session-open-settings").hidden = !target || Boolean(pendingOpen) || !$("session-opening-advanced").hidden;
     submit.hidden = !busy && Boolean(pendingOpen || admin && !terminalDevices().length);
     $("session-add-device").hidden = !admin || Boolean(admin.targets.length || pendingOpen);
     const onboarding = Boolean(admin && !admin.targets.length && !pendingOpen);
@@ -5317,7 +5345,7 @@
     picker.setAttribute("aria-label", picker.title);
     picker.setAttribute("aria-haspopup", shortcut ? "false" : "dialog");
     picker.setAttribute("aria-busy", String(Boolean(busy || waiting)));
-    $("session-open-selected-target").textContent = terminalTarget?.name || "";
+    $("session-open-selected-target").textContent = target?.name || "";
     $("session-open-settings").textContent = $("session-command").value || $("session-profile").value ? "启动设置 · 已配置" : "启动设置";
     for (const id of ["session-open-retry", "session-open-forget"]) {
       $(id).hidden = !pendingOpen;
@@ -5380,7 +5408,8 @@
         || (!retry && blockingInput())) return;
     const selected = activeSession, navigation = navigationGeneration, screen = sessionScreenRevision;
     const opening = terminalOpeningRevision, origin = document.activeElement;
-    const reviewed = retry ? pendingOpen.reviewed : terminalTarget;
+    const reviewed = retry ? pendingOpen.reviewed : openingTarget();
+    if (!retry && !reviewed) return;
     const sameTarget = () => reviewed?.name === terminalTarget?.name && helperIdentityMatches(reviewed, terminalTarget);
     const current = () => dashboard.hasToken() && navigation === navigationGeneration &&
       opening === terminalOpeningRevision && screen === sessionScreenRevision && selected === activeSession;
@@ -5416,7 +5445,7 @@
         const key = new TextEncoder().encode(controllerId + "\0" + params.request_id);
         const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", key));
         if (!dashboard.hasToken() || navigation !== navigationGeneration || opening !== terminalOpeningRevision || target !== $("session-target").value
-            || !helperIdentityMatches(reviewed, terminalTarget) || (params.profile || "") !== $("session-profile").value
+            || !helperIdentityMatches(reviewed, openingTarget()) || (params.profile || "") !== $("session-profile").value
             || (params.command || "") !== $("session-command").value) return;
         const locator = "console-open-" + Array.from(hash.slice(0, 20), byte => byte.toString(16).padStart(2, "0")).join("");
         pendingOpen = {request_id: params.request_id, locator, reviewed,

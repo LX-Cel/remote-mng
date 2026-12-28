@@ -112,6 +112,10 @@ class SharedShell(asyncssh.SSHServerSession):
                 elif command == "scroll-fill":
                     history = "".join(f"SCROLL-HISTORY-{index:02d}\r\n" for index in range(70))
                     self.channel.write("\r\n" + history + "SCROLL-HISTORY-END\r\nfixture> ")
+                elif command == "scroll-native":
+                    # Cursor addressing requires a fixed grid without discarding scrollback.
+                    history = "".join(f"NATIVE-ROW-{index:03d}\r\n" for index in range(200))
+                    self.channel.write("\x1b[5;7H\r\n" + history + "NATIVE-END\r\nfixture> ")
                 elif command == "log-fixture":
                     history = "".join(f"TRACE-{index:05d}  回读模块 {index % 16:02d}  正常\r\n" for index in range(12000))
                     self.channel.write("\r\n" + history + "TRACE-DONE\r\nfixture> ")

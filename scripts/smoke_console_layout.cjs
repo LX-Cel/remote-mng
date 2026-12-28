@@ -467,6 +467,14 @@ async function main() {
     const pickerBox = await picker.boundingBox();
     assert.ok(await openSubmit.isEnabled() && pickerBox && pickerBox.x >= 0 &&
       pickerBox.x + pickerBox.width <= 390 && pickerBox.y >= 0 && pickerBox.y + pickerBox.height <= 844);
+    await picker.locator("#session-open-settings").tap();
+    const ordinary = picker.getByRole("radio", {name:"普通终端", exact:true});
+    assert.ok(await ordinary.isChecked());
+    await picker.getByRole("radio", {name:"sim-ctp", exact:true}).check();
+    assert.equal(await openSubmit.textContent(), "打开并启动模板");
+    await ordinary.check();
+    assert.equal(await openSubmit.textContent(), "打开终端");
+    await picker.locator("#session-open-settings-back").tap();
     await page.keyboard.press("Escape");
     await picker.waitFor({state: "hidden"});
     assert.ok(await openTerminal.evaluate(element => element === document.activeElement));
@@ -516,6 +524,10 @@ async function main() {
     const draftMode = page.locator("#session-draft-mode");
     // The remembered pane can already be the draft after the desktop visit.
     await page.locator("#session-direct-mode").click();
+    // Measure the mode switch after the dialog's own six-pixel entrance.
+    // A fast click can land before the first transition frame.
+    await page.locator("#session-options").evaluate(dialog =>
+      Promise.all(dialog.getAnimations().map(animation => animation.finished)));
     const beforeModeChange = await draftMode.boundingBox();
     const identifier = page.locator("#session-identifier");
     assert.ok(await identifier.isHidden());

@@ -112,6 +112,17 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   grid.addEventListener("pointerdown", event => {
     if (event.isTrusted && event.button === 0 && !event.target?.closest?.(".term-stamp")) arm();
   }, true);
+  // The unused part of a native grid is still part of this pane. Focus
+  // locally without synthesizing a click (or a mouse report) in xterm.
+  const surface = field("session-terminal");
+  surface.addEventListener("click", event => {
+    if (!terminal || !event.isTrusted || event.button !== 0 || event.target !== surface) return;
+    const bounds = surface.getBoundingClientRect();
+    if (event.clientX - bounds.left >= surface.clientLeft + surface.clientWidth ||
+        event.clientY - bounds.top >= surface.clientTop + surface.clientHeight) return;
+    terminal.textarea.focus({preventScroll:true});
+    if (!observerOnly && focused()) arm();
+  });
   // xterm also emits onData for mouse reports and other terminal events.
   // Admit only the data generated during a real browser input event. IME
   // completion is asynchronous and is matched separately below.
@@ -228,9 +239,21 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       if (nextSize?.leaseKey === size.leaseKey && resizeTimer == null) syncSize();
     }
   }
-  function fitDimensions() {
+  function fitDimensions(instance) {
     const host = field("session-terminal");
-    const dim = !host.hidden && host.clientWidth && host.clientHeight && fit.proposeDimensions();
+    if (host.hidden || !host.clientWidth || !host.clientHeight || !grid.clientWidth || !grid.clientHeight) return null;
+    const cell = instance._core?._renderService?.dimensions?.device?.cell;
+    const dpr = window.devicePixelRatio;
+    let dim;
+    if (cell?.width > 0 && cell.height > 0 && dpr > 0) {
+      // The DOM renderer rounds the whole canvas to CSS pixels. Dividing
+      // that width by the old column count can change the result by one
+      // column on a round trip. Fit using the unrounded device cell instead.
+      const count = (space, size) => Math.ceil((space + 0.5) * dpr / size) - 1;
+      const gutter = instance.options.scrollback ? instance.options.overviewRuler?.width || 14 : 0;
+      dim = {cols: Math.max(2, count(grid.clientWidth - gutter, cell.width)),
+        rows: Math.max(1, count(grid.clientHeight, cell.height))};
+    } else dim = fit.proposeDimensions();
     if (!dim || !Number.isFinite(dim.cols) || !Number.isFinite(dim.rows) || dim.cols < 2 || dim.rows < 1) return null;
     return {cols: Math.min(1000, dim.cols), rows: Math.min(1000, dim.rows)};
   }
@@ -259,7 +282,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       outerView = null;
     }
     applyFontSize(instance, preference.size);
-    const size = fitDimensions();
+    const size = fitDimensions(instance);
     measuredColumns = size?.cols;
     return size;
   }
@@ -288,10 +311,9 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
       const box = sizes.get(size);
       return box && box.width <= width - 1 && box.height <= height;
     }
-    // If even the smallest readable grid won't fit, scroll to the cursor
-    // at the user's preferred size instead of shrinking the text further.
+    // At the readable floor switch to scrolling. A narrower pane must
+    // never enlarge the text just because the last column stopped fitting.
     let low = minimumGridFont, high = rmgTerminalZoom.max;
-    if (!fits(low)) low = high = preference.size;
     while (low < high) {
       const mid = Math.ceil((low + high) / 2);
       if (fits(mid)) low = mid;
@@ -406,23 +428,35 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     };
   }
   function syncRenderer(instance) {
-    // The bundled xterm only moves the IME textarea on cursor events, and
-    // only syncs the scroll track on row/column changes, not a font change.
     instance._core?._syncTextArea?.();
-    instance._core?._viewport?.queueSync?.();
+    const viewport = instance._core?._viewport;
+    const active = instance.buffer.active;
+    if (active.baseY && viewport?.scrollToLine) {
+      // xterm's queued sync can reuse the last row's pixel offset even
+      // though its height changed. Update the range before positioning the
+      // thumb, including when zoom did not change the number of rows.
+      viewport._sync?.();
+      viewport.scrollToLine(active.viewportY, true);
+    } else viewport?.queueSync?.();
   }
-  // A smaller font can expose the last row, clamping a reader's position
-  // to the bottom. Keep one marker until zooming back, scrolling or writing.
-  let clippedTop;
-  function forgetClippedTop() {
-    clippedTop?.dispose();
-    clippedTop = null;
+  // Remember the original cell if reflow puts it mid-row or the last
+  // line becomes visible. An explicit scroll or new output ends the gesture.
+  let readingPosition;
+  function forgetReadingPosition() {
+    readingPosition?.anchor.dispose();
+    readingPosition = null;
   }
-  field("session-terminal").addEventListener("wheel", event => {
-    if (!event.ctrlKey && !event.metaKey) forgetClippedTop();
-  }, {passive:true});
+  surface.addEventListener("wheel", event => {
+    if (event.ctrlKey || event.metaKey || !event.deltaY || event.defaultPrevented) return;
+    forgetReadingPosition();
+    if (event.target !== surface || !terminal?.buffer.active.baseY || surface.scrollHeight > surface.clientHeight) return;
+    // Use xterm's local scroll handling on the unused part of the pane.
+    // Never dispatch a mouse event into a remote application. An oversized
+    // screen still pans normally in its outer viewport.
+    terminal._core?._viewport?._scrollableElement?.delegateScrollFromMouseWheelEvent?.(event);
+  }, {capture:true, passive:false});
   function scrollGridTo(instance, row) {
-    forgetClippedTop();
+    forgetReadingPosition();
     // xterm.scrollToLine applies a relative pixel delta. After a resize the
     // old pixel offset and the new buffer row can disagree by several rows.
     const core = instance._core;
@@ -442,47 +476,55 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     return last?.getWidth() === 1 && !last.getCode() &&
       active.getLine(index + 1)?.getCell(0)?.getWidth() === 2 ? cols - 1 : cols;
   }
-  function cursorAnchor(instance) {
+  function reflowAnchor(instance, row, offset = 0) {
     const active = instance.buffer.active;
-    if (active.type !== "normal" || !active.getLine || !instance._core?.buffer) return;
-    const row = active.baseY + active.cursorY;
-    let start = row, offset = active.cursorX;
-    while (start && active.getLine(start)?.isWrapped) offset += wrapWidth(active, --start, instance.cols);
-    const marker = instance.registerMarker(start - row);
-    return () => {
-      if (!marker || marker.isDisposed) return;
-      let index = marker.line;
-      marker.dispose();
-      while (active.getLine(index + 1)?.isWrapped) {
+    // A continuation row can disappear entirely when a long line is
+    // rewrapped. Its first row survives, and the offset is in terminal cells.
+    let start = row;
+    while (start && active.getLine?.(start)?.isWrapped) offset += wrapWidth(active, --start, instance.cols);
+    const marker = instance.registerMarker(start - active.baseY - active.cursorY);
+    if (!marker) return;
+    function locate() {
+      if (marker.isDisposed) return;
+      let index = marker.line, column = offset;
+      while (active.getLine?.(index + 1)?.isWrapped) {
         const width = wrapWidth(active, index, instance.cols);
-        if (offset < width) break;
-        offset -= width;
+        if (column < width) break;
+        column -= width;
         index++;
       }
-      const y = index - active.baseY;
-      if (y < 0 || y >= instance.rows) return;
-      // reflowCursorLine rewraps text but xterm clamps X to the new right
-      // edge. Its public cursor is read-only. Restore the local buffer only,
-      // without sending keys or injecting CSI into a partial output sequence.
-      instance._core.buffer.x = Math.min(instance.cols, offset);
-      instance._core.buffer.y = y;
-    };
+      return {row:index, column};
+    }
+    return {locate, dispose:() => marker.dispose()};
+  }
+  function restoreCursor(instance, anchor) {
+    const point = anchor.locate();
+    anchor.dispose();
+    if (!point) return;
+    const y = point.row - instance.buffer.active.baseY;
+    if (y < 0 || y >= instance.rows) return;
+    // reflowCursorLine rewraps text but xterm clamps X to the new right
+    // edge. Restore the local buffer without injecting CSI into the stream.
+    instance._core.buffer.x = Math.min(instance.cols, point.column);
+    instance._core.buffer.y = y;
   }
   function resizeGrid(instance, cols, rows) {
     const active = instance.buffer.active;
     const detached = active.type === "normal" && active.viewportY < active.baseY;
-    if (detached || active.type !== "normal") forgetClippedTop();
-    const top = detached ? instance.registerMarker(active.viewportY - active.baseY - active.cursorY) : clippedTop;
-    clippedTop = null;
-    const restore = cols !== instance.cols && cursorAnchor(instance);
+    if (readingPosition && (active.type !== "normal" || readingPosition.row !== active.viewportY)) forgetReadingPosition();
+    const top = readingPosition?.anchor ?? (detached ? reflowAnchor(instance, active.viewportY) : null);
+    readingPosition = null;
+    const cursor = cols !== instance.cols && active.type === "normal" && instance._core?.buffer &&
+      reflowAnchor(instance, active.baseY + active.cursorY, active.cursorX);
     instance.resize(cols, rows);
-    if (restore) restore();
-    if (top && !top.isDisposed) {
-      scrollGridTo(instance, top.line);
-      if (top.line >= active.baseY) clippedTop = top;
+    if (cursor) restoreCursor(instance, cursor);
+    syncRenderer(instance);
+    const point = top?.locate();
+    if (point) {
+      scrollGridTo(instance, point.row);
+      if (point.column || point.row >= active.baseY) readingPosition = {anchor:top, row:active.viewportY};
       else top.dispose();
     } else if (!detached && active.viewportY < active.baseY) scrollGridTo(instance, active.baseY);
-    syncRenderer(instance);
     renderFollow();
   }
   function dimensions() {
@@ -878,7 +920,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     return true;
   }
   function writeChunk(instance, data) {
-    forgetClippedTop();
+    forgetReadingPosition();
     const anchor = selectionAnchor(instance);
     return new Promise(resolve => {
       const finish = () => {
@@ -928,7 +970,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
     return true;
   }
   function reset(id, draft = false) {
-    forgetClippedTop();
+    forgetReadingPosition();
     firstFrame?.dispose();
     firstFrame = null;
     stopRecovery();
@@ -1139,7 +1181,7 @@ window.rmgDirectTerminal = function ({field, api, identifier, context, feedback,
   }
   function clearLocal() {
     if (!terminal || terminal.buffer.active.type !== "normal") return false;
-    forgetClippedTop();
+    forgetReadingPosition();
     clearCommandMarkers();
     forgetReplay();
     hasOpening = false;

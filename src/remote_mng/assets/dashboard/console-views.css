@@ -664,12 +664,22 @@
   width: min(560px, calc(100vw - 24px));
   max-height: min(740px, calc(100dvh - 28px));
 }
+#session-opening[open], #session-open-form, #session-opening-devices, #session-opening-advanced {
+  display: flex;
+  flex-direction: column;
+}
 #session-open-picker { white-space: nowrap; }
-#session-open-form { display: grid; gap: 12px; margin-top: 14px; }
-#session-opening-devices, #session-opening-advanced { display: grid; gap: 10px; }
+#session-open-form { gap: 12px; margin-top: 14px; min-height: 0; }
+#session-opening-devices, #session-opening-advanced {
+  gap: 10px;
+  min-height: 0;
+  overflow: auto;
+  /* Leave room for focus rings inside the scrolling part of a short dialog. */
+  margin: -4px;
+  padding: 4px;
+}
 #session-opening-search input, #session-command { width: 100%; }
-#session-opening-search label, #session-opening-advanced label[for="session-command"] { display: block; margin-bottom: 5px; }
-#session-opening-advanced { grid-template-columns: minmax(0, 1fr); }
+#session-opening-search label { margin-bottom: 5px; }
 .terminal-open-settings-heading {
   display: flex;
   align-items: center;
@@ -677,23 +687,33 @@
   gap: 10px;
 }
 .terminal-open-settings-heading h3, #session-open-selected-target { margin: 0; }
+#session-open-selected-target { overflow-wrap: anywhere; }
 .terminal-open-choices {
   display: grid;
-  gap: 4px;
+  /* The list scrolls. Never squeeze a device name and address into
+     a fraction of the remaining height, even for a long address. */
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  align-content: start;
+  gap: 6px;
   min-width: 0;
-  max-height: min(250px, 34dvh);
+  min-height: 50px;
+  max-height: min(360px, 50dvh);
   overflow: auto;
   padding: 3px;
+  scroll-padding-block: 3px;
   overscroll-behavior: contain;
 }
 .terminal-open-choices:empty { display: none; }
 .terminal-open-choice {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 10px;
+  grid-template-columns: auto minmax(0, 1fr) fit-content(40%);
+  gap: 3px 10px;
   align-items: center;
-  min-height: 42px;
+  min-height: 44px;
   padding: 8px 10px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
   border: 1px solid var(--edge);
   border-radius: 7px;
   background: var(--panel);
@@ -708,12 +728,27 @@
 .terminal-open-choice:has(:focus-visible) { outline: 2px solid var(--blue); outline-offset: 1px; }
 .terminal-open-choice:has(:disabled) { cursor: default; opacity: .72; }
 .terminal-open-choice input { min-width: auto; margin: 0; accent-color: var(--blue); }
-.terminal-open-choice > span:first-of-type { display: grid; min-width: 0; overflow-wrap: anywhere; }
-.terminal-open-choice .small { overflow-wrap: anywhere; }
-.terminal-open-choice > .device-state { white-space: nowrap; text-align: end; }
-#session-open-settings { justify-self: start; }
+.terminal-open-caption { display: grid; gap: 2px; min-width: 0; }
+.terminal-open-caption strong { font-size: 14px; color: var(--ink); }
+.terminal-open-caption .small { margin: 0; }
+.terminal-open-choice > .device-state { font-size: 12px; }
+#session-open-settings { margin-inline-end: auto; }
 #session-open-error, #session-device-read-error, #session-target-note { margin: 0; }
 .terminal-open-footer { justify-content: flex-end; border-top: 1px solid var(--edge); padding-top: 12px; }
+@media (max-width: 460px) {
+  .terminal-open-choice { grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; }
+  .terminal-open-choice > .device-state { grid-column: 2; }
+}
+@media (max-height: 450px) {
+  #session-opening { padding: 10px 14px; max-height: calc(100dvh - 12px); }
+  #session-open-form { margin-top: 8px; gap: 8px; }
+  #session-opening-devices, #session-opening-advanced { gap: 6px; }
+  #session-opening-search { display: flex; gap: 10px; align-items: center; }
+  #session-opening-search label { flex: none; margin: 0; }
+  #session-opening-search input { min-width: 0; }
+  .terminal-open-choice { padding: 6px 8px; line-height: 1.3; }
+  .terminal-open-footer { padding-top: 8px; }
+}
 #session-terminal { background: #101a29; border: 1px solid #27394e; border-radius: 8px; padding: 8px; width: 100%; height: 0; min-height: 210px; flex: 1 0 0; min-width: 0; overflow: auto; }
 .session-command-toolbar { display: flex; justify-content: flex-end; gap: 4px; flex-wrap: wrap; margin-bottom: 6px; position: relative; }
 .session-command-toolbar > button.quiet {
@@ -953,10 +988,9 @@
 }
 
 @media (max-width: 560px) {
-  #session-opening { padding: 14px; }
+  #session-opening { padding: min(14px, 3dvh) 14px; }
   #session-opening .dialog-heading { gap: 10px; }
-  #session-opening button, .terminal-open-choice { min-height: 44px; }
-  .terminal-open-choice { gap: 7px; }
+  #session-opening button { min-height: 44px; }
   .session-heading .session-control { max-width: 136px; }
   .session-heading .session-control button { padding-inline: 8px; font-size: 13px; }
   #session-claim-more:not([hidden]) + #session-claim { min-width: max-content; }

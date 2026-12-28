@@ -133,6 +133,11 @@ async function main() {
     await metrics(1440, 940, 1);
     await page.waitForFunction(rows => document.querySelector(".xterm-rows").children.length > rows, nativeGrid.rows);
     assert.equal((await rmg("session", "get", id)).cols, nativeGrid.cols);
+    const shellOrigin = await viewport.evaluate(host => {
+      const cell = host.querySelector(".xterm-screen").getBoundingClientRect();
+      const box = host.getBoundingClientRect();
+      return [cell.left - box.left, cell.top - box.top];
+    });
     await rmg("session", "step", id, "screen", "--request-id", "watch-alternate-enter",
       "--expect", "FULL-SCREEN", "--timeout", "5", "--token", session.control_token);
     await screen.getByText("FULL-SCREEN", {exact: false}).waitFor();
@@ -143,7 +148,9 @@ async function main() {
     const geometry = () => viewport.evaluate(host => {
       const text = host.querySelector(".xterm-rows");
       const {x, y, width, height} = host.getBoundingClientRect();
+      const grid = host.querySelector(".xterm-screen").getBoundingClientRect();
       return {frame:[x,y,width,height], color:getComputedStyle(host).backgroundColor,
+        origin:[grid.left - x + host.scrollLeft, grid.top - y + host.scrollTop],
         size:parseFloat(getComputedStyle(text).fontSize), label:Number(document.getElementById("term-type").textContent),
         rows:text.childElementCount, scale:devicePixelRatio};
     });
@@ -151,6 +158,7 @@ async function main() {
       new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await settle();
     const initial = await geometry();
+    assert.deepEqual(initial.origin, shellOrigin, "Entering a native application must preserve the shell origin");
     assert.equal(initial.color, "rgb(16, 26, 41)", "The background belongs to the full viewport, not the text grid");
     assert.equal(initial.size, initial.label, "Show the fitted size before the first zoom");
     assert(initial.size > 16 && initial.size < 32);
@@ -169,6 +177,12 @@ async function main() {
     await expectZoom(initial.size);
     await page.keyboard.press("Control+-");
     await expectZoom(initial.size - 1);
+    // After shrinking, the unused bottom right still belongs to this terminal.
+    const pane = await viewport.boundingBox();
+    await page.mouse.click(pane.x + pane.width - 24, pane.y + pane.height - 24);
+    assert(await keyboard.evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Control+-");
+    await expectZoom(initial.size - 2);
     await page.keyboard.press("Control+0");
     await expectZoom(initial.size);
     // Trackpad micro-deltas add up, but a rapid reversal starts immediately.
@@ -221,10 +235,12 @@ async function main() {
         const screen = host.querySelector(".xterm-screen").getBoundingClientRect();
         const frame = host.querySelector("#session-terminal-grid").getBoundingClientRect();
         const available = host.getBoundingClientRect();
+        const style = getComputedStyle(host);
         return getComputedStyle(host).backgroundColor === "rgb(16, 26, 41)" &&
           Number(document.getElementById("term-type").textContent) === parseFloat(getComputedStyle(host.querySelector(".xterm-rows")).fontSize) &&
           Math.abs(screen.width - frame.width) <= 1 && Math.abs(screen.height - frame.height) <= 1 &&
-          (screen.width > available.width || Math.abs(frame.left + frame.right - available.left - available.right) <= 18);
+          Math.abs(screen.left + host.scrollLeft - available.left - host.clientLeft - parseFloat(style.paddingLeft)) <= 1 &&
+          Math.abs(screen.top + host.scrollTop - available.top - host.clientTop - parseFloat(style.paddingTop)) <= 1;
       });
       await assertCursorVisible();
       assert.equal(await screen.locator(":scope > div").count(), nativeGrid.rows);
@@ -494,6 +510,29 @@ async function main() {
     await page.waitForFunction(() => !document.querySelector(".xterm-rows").textContent.includes("SCROLL-HISTORY-END"));
     const olderRows = await screen.locator(":scope > div").allTextContents();
     assert.ok(olderRows.some(row => row.includes("SCROLL-HISTORY-")));
+    // A smaller font exposes the bottom even though a reader scrolled up.
+    // Restore their exact row, then check the first wheel tick after following
+    // again, when the buffer and scrollbar can disagree without a visible jump.
+    const zoomThroughBottom = async () => {
+      for (let i = 0; i < 4; i++) {
+        await keyboard.press("Control+-");
+        await settle();
+      }
+      await screen.getByText("SCROLL-HISTORY-END", {exact:true}).waitFor();
+      await keyboard.press("Control+=");
+      await settle();
+      await keyboard.press("Control+0");
+      await settle();
+    };
+    await zoomThroughBottom();
+    assert.deepEqual(await screen.locator(":scope > div").allTextContents(), olderRows, "Restore the same history after zoom");
+    await followOutput.click();
+    await zoomThroughBottom();
+    await viewport.locator(".xterm-screen").hover();
+    await page.mouse.wheel(0, -360);
+    await followOutput.waitFor();
+    await settle();
+    assert.deepEqual(await screen.locator(":scope > div").allTextContents(), olderRows, "The next wheel tick must start at the live tail");
     await metrics(590, 590, 1.75);
     await page.waitForFunction(() => {
       const host = document.querySelector("#session-terminal");
@@ -553,6 +592,44 @@ async function main() {
     await findInlineCommand(replay);
     await replay.close();
     await page.bringToFront();
+
+    // Cursor-addressed output can keep a scrollback buffer even when the
+    // screen size is fixed. Zoom changes the pixel track but not the row count.
+    await followOutput.click();
+    await rmg("session", "step", id, "scroll-native", "--request-id", "scroll-native",
+      "--expect", "NATIVE-END", "--timeout", "5", "--token", restored.control_token);
+    await screen.getByText("NATIVE-END", {exact:true}).waitFor();
+    assert.equal(await viewport.getAttribute("data-grid"), "fixed");
+    const firstRow = screen.locator(":scope > div").first();
+    const readRow = async () => Number(/^NATIVE-ROW-(\d+)/.exec(await firstRow.textContent())?.[1]);
+    const liveRow = await readRow();
+    assert.ok(Number.isFinite(liveRow));
+    await viewport.locator(".xterm-screen").hover();
+    await page.mouse.wheel(0, -180);
+    await followOutput.waitFor();
+    await settle();
+    const beforeZoom = await readRow();
+    for (const key of ["-", "-", "-", "-", "0"]) {
+      await keyboard.press("Control+" + key);
+      await settle();
+      assert.equal(await readRow(), beforeZoom, "Keep the first visible row in a native grid");
+    }
+    const textBeforeWheel = await firstRow.textContent();
+    await page.mouse.wheel(0, -180);
+    await page.waitForFunction(text => document.querySelector(".xterm-rows > div").textContent !== text, textBeforeWheel);
+    const moved = beforeZoom - await readRow();
+    assert.ok(moved > 0 && Math.abs(moved - (liveRow - beforeZoom)) <= 1,
+      "One wheel tick skipped " + moved + " native rows after zoom");
+    await followOutput.click();
+    await screen.getByText("NATIVE-END", {exact:true}).waitFor();
+    // The panel padding is outside xterm. A wheel tick there should still
+    // scroll local history with the same sensitivity as a tick over the text.
+    await viewport.hover({position:{x:4, y:80}});
+    await page.mouse.wheel(0, -180);
+    await followOutput.waitFor();
+    await settle();
+    assert.equal(await readRow(), beforeZoom, "The entire pane should scroll as one terminal");
+    await followOutput.click();
 
     await claim.click();
     await owner.getByText("你正在操作", {exact: true}).waitFor();

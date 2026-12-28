@@ -511,6 +511,14 @@ window.rmgTerminalPanes = function (ctx) {
   set("term-max","focus",() => maximize("peer"));
   label($("term-swap"),"切到此会话","swap",true);
   $("term-swap").addEventListener("click", () => swap());
+  // Shift+Escape leaves either terminal without closing the maximized
+  // observer, transferring control, or reaching the hidden primary pane.
+  $("term-peer-host").addEventListener("keydown", event => {
+    if (event.shiftKey && event.key === "Escape" && !event.isComposing) {
+      event.preventDefault();
+      $("term-max").focus({preventScroll:true});
+    }
+  }, true);
   const resize = new ResizeObserver(() => { if (peerId) setAxis(); });
   resize.observe(panes);
   new ResizeObserver(() => revealTab(tabs.querySelector('[aria-selected="true"]'))).observe(tabs);

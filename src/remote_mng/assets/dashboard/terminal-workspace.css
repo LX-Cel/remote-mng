@@ -208,12 +208,11 @@ dialog.term-observation #term-peer { width: 100%; height: 100%; }
 #term-peer-host .xterm-scrollable-element > .scrollbar.vertical { max-height: 100%; overflow: hidden; }
 #term-peer-host .xterm > .xterm-viewport { visibility: hidden; }
 #term-peer-host[data-grid] .xterm-rows > div { overflow: visible !important; }
-/* The viewport owns the background even while the native grid is being
-   measured. Auto margins collapse on each axis that needs scrolling. */
-:is(#session-terminal,#term-peer-host)[data-grid="fixed"] { display: flex; flex-direction: column; }
-#term-stage :is(#session-terminal,#term-peer-host)[data-grid="fixed"] { padding-inline: 2px; }
+/* The viewport paints the whole pane. Native grids share the shell's
+   origin; spare cells belong at the right and bottom, even during zoom. */
+:is(#session-terminal,#term-peer-host)[data-grid="fixed"] { overflow-anchor: none; }
 #term-stage [data-grid="fixed"] :is(#session-terminal-grid,#term-peer-grid) {
-  flex: none; width: max-content; height: auto; margin: auto;
+  width: max-content; height: auto;
 }
 #term-stage :is(#session-terminal,#term-peer-host)[data-grid="fixed"] .xterm { height: auto; }
 [data-term-theme="paper"] #session-terminal .xterm-rows > .rmg-command-target { background-color: #c6e2ff; }

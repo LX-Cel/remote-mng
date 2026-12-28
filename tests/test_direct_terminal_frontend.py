@@ -286,6 +286,27 @@ def test_density_only_changes_remeasure_ssh_and_remove_the_old_listener_on_switc
 """)
 
 
+def test_shell_zoom_rounds_the_full_grid_independently_of_the_previous_column_count():
+    run_node(r"""
+(async()=>{
+ ctx.protocol='ssh';ctx.owns=false;ctx.fitObserver=true;window.devicePixelRatio=1.25;open();
+ const term=screens.at(-1),grid=field('session-terminal-grid');
+ const cell={width:8.796875*1.25,height:26};
+ term._core={_renderService:{dimensions:{device:{cell}}}};
+ grid.clientWidth=1307;grid.clientHeight=686;
+ for(const cols of [130,156,235]){
+   term.cols=cols;
+   adapter.scheduleFit();tick(0);await flush();
+   assert.deepEqual([term.cols,term.rows],[147,33]);
+ }
+ grid.clientWidth--;grid.clientHeight--;
+ adapter.scheduleFit();tick(0);await flush();
+ assert.deepEqual([term.cols,term.rows],[146,32]);
+ assert.deepEqual(calls,[]);
+})()
+""")
+
+
 def test_fixed_grid_scales_with_both_axes_and_respects_manual_scrolling():
     run_node(r"""
 (async()=>{
@@ -296,10 +317,13 @@ def test_fixed_grid_scales_with_both_axes_and_respects_manual_scrolling():
  const fitted=term.options.fontSize;
  assert.equal(fitted,16,'short viewport, not the available width, limits font size');
  for(let i=0;i<3;i++){
-   host.clientWidth=400;host.clientHeight=235;
+   host.clientWidth=505;host.clientHeight=480;
    term.buffer.active.cursorX=75;
    adapter.scheduleFit();tick(0);await flush();
-   assert.equal(term.options.fontSize,14);
+   assert.equal(term.options.fontSize,11,'the native grid still fits at its readable floor');
+   host.clientWidth=400;host.clientHeight=235;
+   adapter.scheduleFit();tick(0);await flush();
+   assert.equal(term.options.fontSize,11,'crossing the fit boundary must not enlarge the text');
    assert(host.scrollTop>0 && host.scrollLeft>0);
    host.scrollTop=0;host.handlers.scroll();term.onRenderHandler();
    assert.equal(host.scrollTop,0,'manual scroll stays detached');
@@ -774,6 +798,38 @@ def test_zoom_round_trip_keeps_history_even_when_all_remaining_rows_fit():
  await adapter.write('new output\r\n',false);
  await resize(32,101);
  assert.equal(active.viewportY,101,'new output at the visible bottom ends the zoom gesture');
+ assert.deepEqual(calls,[]);
+})()
+""")
+
+
+def test_zoom_keeps_the_same_part_of_a_wrapped_log_when_its_last_row_disappears():
+    run_node(r"""
+(async()=>{
+ ctx.owns=false;ctx.protocol='ssh';ctx.fitObserver=true;open();tick(0);await flush();
+ const term=screens.at(-1),active=term.buffer.active;
+ Object.assign(active,{baseY:100,viewportY:42,cursorY:20});
+ // A wide glyph wraps before the last column. The third row starts at
+ // offset 199, which temporarily fits in the first row at 200 columns.
+ active.getLine=row=>({
+   isWrapped:row>40 && row<40+Math.ceil(240/term.cols),
+   getCell:col=>({getWidth:()=>row===41 && col===0 ? 2 : 1,
+                  getCode:()=>term.cols===100 && row===40 && col===99 ? 0 : 65})
+ });
+ const resize=async (cols,expected)=>{
+   term.afterResize=()=>{
+     active.viewportY=active.baseY;
+     if(term.anchor?.line===42 && cols>120)term.anchor.dispose();
+   };
+   fitSize={cols,rows:32};adapter.scheduleFit();tick(0);await flush();
+   assert.equal(active.viewportY,expected);
+ };
+ await resize(150,41);
+ await resize(200,40);
+ await resize(100,42);
+ await resize(150,41);
+ term.scrollToLine(27);
+ await resize(100,27);
  assert.deepEqual(calls,[]);
 })()
 """)

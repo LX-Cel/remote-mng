@@ -284,6 +284,13 @@ async function main() {
     assert.ok(await field("session-terminal").isHidden());
     await page.locator(".term-observation:modal #term-peer-host").waitFor();
     assert.equal((await cli("look")).session_id,peer);
+    // Clicking the gutter in a maximized observer must not leak the keyboard
+    // into the covered main pane, or turn the shortcut into browser zoom.
+    await field("term-peer-host").click({position:{x:4,y:4}});
+    assert(await field("term-peer-host").locator("textarea").evaluate(el => el === document.activeElement && el.readOnly));
+    await page.keyboard.press("Shift+Escape");
+    await page.locator(".term-observation:modal #term-max:focus").waitFor();
+    await field("term-peer-host").click({position:{x:4,y:4}});
     await page.keyboard.press("Control+=");
     await frame();
     assert.equal((await paneSizes())[1],20);

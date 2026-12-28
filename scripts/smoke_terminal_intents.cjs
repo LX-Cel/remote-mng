@@ -30,13 +30,67 @@ async function main() {
     await page.locator("#session-target-search:focus").waitFor();
     assert.equal(await device.inputValue(), "");
     assert.ok(await submit.isDisabled());
+    const viewport = page.viewportSize();
+    const selectedVisible = () => page.waitForFunction(() => {
+      const list = document.getElementById("session-device-choices");
+      const item = list.querySelector("input:checked")?.closest("label")?.getBoundingClientRect();
+      const frame = list.getBoundingClientRect();
+      return item && item.top >= frame.top - 1 && item.bottom <= frame.bottom + 1;
+    });
+    for (const [width, height] of [[1440,900], [320,568], [320,290], [690,360]]) {
+      await page.setViewportSize({width,height});
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const fits = await choices.evaluate(list => {
+        const box = el => el.getBoundingClientRect();
+        const modal = list.closest("dialog");
+        const footer = box(document.getElementById("session-open-submit"));
+        if (list.scrollWidth > list.clientWidth || modal.scrollWidth > modal.clientWidth ||
+            list.parentElement.scrollHeight > list.parentElement.clientHeight + 1 ||
+            footer.bottom > box(modal).bottom || list.scrollHeight <= list.clientHeight) return false;
+        return [...list.children].every(label => {
+          const row = box(label), name = box(label.querySelector("strong")), address = box(label.querySelector("small"));
+          const badge = box(label.querySelector(".device-state"));
+          return name.bottom < address.top && [name,address,badge].every(rect =>
+            rect.top >= row.top && rect.bottom <= row.bottom && rect.left >= row.left && rect.right <= row.right) &&
+            (badge.left >= Math.max(name.right,address.right) || badge.top >= address.bottom);
+        });
+      });
+      assert(fits, "Device names, addresses, status and primary action must fit at " + width + "×" + height);
+    }
+    await page.setViewportSize(viewport);
+    const searchY = (await search.boundingBox()).y;
     await search.fill("no terminal matches");
     await page.getByText("没有匹配的设备。").waitFor();
+    assert(Math.abs((await search.boundingBox()).y - searchY) < 1, "Filtering must not move the search input");
     await search.press("Enter");
     assert.equal(await choices.getByRole("radio").count(), 0);
     assert.ok(await submit.isDisabled());
+    await search.fill("rack-");
+    await choices.getByRole("radio").last().check();
+    await search.fill("");
+    await selectedVisible();
+    await page.setViewportSize({width:320,height:568});
+    await selectedVisible();
+    await page.locator("#session-open-settings").click();
+    assert(await dialog.evaluate(el => el.scrollWidth === el.clientWidth));
+    await page.setViewportSize({width:320, height:360});
+    assert.equal(await advanced.getByRole("radio").count(), 0, "No template means no mode choice");
+    await page.waitForFunction(() => {
+      const field = document.getElementById("session-command").getBoundingClientRect();
+      const area = document.getElementById("session-opening-advanced").getBoundingClientRect();
+      return field.top >= area.top && field.bottom <= area.bottom;
+    });
+    await page.locator("#session-open-settings-back").click();
+    await selectedVisible();
+    await page.setViewportSize(viewport);
     await search.fill("board-a");
     assert.equal(await choices.getByRole("radio").count(), 1);
+    assert.ok(await submit.isDisabled(), "A filtered-out selection cannot launch a session");
+    assert.ok(await page.locator("#session-open-settings").isHidden(), "Settings must not restore a hidden device");
+    assert.equal(await dialog.locator("form").evaluate(form => {
+      form.requestSubmit();
+      return form.querySelector("[type=submit]").getAttribute("aria-busy");
+    }), null, "An implicit submit must not start an open request for the previous device");
     await page.keyboard.down("Enter");
     await page.keyboard.down("Enter");
     await page.keyboard.up("Enter");
@@ -50,7 +104,7 @@ async function main() {
     assert.equal(await search.inputValue(), "");
     async function initialCommand(text) {
       if (!await advanced.isVisible()) await page.locator("#session-open-settings").click();
-      assert.ok(await advanced.getByRole("radio", {name:"普通终端", exact:true}).isChecked());
+      assert.equal(await advanced.locator("#session-profile").inputValue(), "");
       await command.fill(text);
     }
     async function open() {
