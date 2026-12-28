@@ -393,9 +393,11 @@ async function main() {
     "The terminal surface must use its panel's available width and height: " + JSON.stringify(size));
   await rows.last().filter({hasText:"#"}).waitFor();
   assert.equal((await rows.last().textContent()).indexOf("#"), 79, "Fixed renderer must retain the last native cell");
-  await terminal.locator(".xterm-helper-textarea").focus();
+  const keyboard = terminal.locator(".xterm-helper-textarea");
+  await keyboard.focus();
   await terminal.locator(".xterm-cursor").waitFor();
-  async function checkNativeCanvas() {
+  async function checkNativeCanvas(expectWidthLimit = false) {
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     const canvas = await terminal.evaluate(host => {
       const style = getComputedStyle(host), box = host.getBoundingClientRect();
       const grid = host.querySelector(".xterm-screen").getBoundingClientRect();
@@ -406,7 +408,8 @@ async function main() {
       const mark = range.getBoundingClientRect();
       const inside = rect => rect.width > 0 && rect.height > 0 && rect.left >= box.left &&
         rect.top >= box.top && rect.bottom <= box.top + host.clientHeight + 1 && rect.right <= box.left + host.clientWidth + 1;
-      return {width:grid.width, height:grid.height,
+      return {width:grid.width, height:grid.height, font:parseFloat(getComputedStyle(last).fontSize),
+        background:getComputedStyle(host).backgroundColor,
         spareX: host.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - grid.width,
         spareY: host.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - grid.height,
         complete: inside(cursor) && inside(mark) && last.textContent.indexOf("#") === 79,
@@ -415,18 +418,26 @@ async function main() {
     // Grow uniformly until the first limiting edge. Physical row heights round to whole pixels.
     assert(canvas.spareX >= -1 && canvas.spareY >= -1 && !canvas.scroll && canvas.complete,
       "80×24 grid, cursor and final glyph must fit without scrolling: " + JSON.stringify(canvas));
-    assert(canvas.spareX <= 2 * canvas.width / 80 + 1 || canvas.spareY <= 1.5 * canvas.height / 24 + 1,
-      "Native grid must fill the available width or height: " + JSON.stringify(canvas));
+    assert.equal(canvas.background,"rgb(16, 26, 41)");
+    // A narrower but taller window can fit a larger font on Windows. Check
+    // the next actual size against the original space, before scrollbars.
+    if (canvas.font < 32) {
+      const waitForFont = size => page.waitForFunction(expected =>
+        parseFloat(getComputedStyle(document.querySelector("#session-terminal .xterm-rows")).fontSize) === expected, size);
+      await keyboard.press("Control+=");
+      await waitForFont(canvas.font + 1);
+      const next = await terminal.locator(".xterm-screen").boundingBox();
+      const wider = next.width > canvas.width + canvas.spareX - 1;
+      assert(wider || next.height > canvas.height + canvas.spareY, "Automatic fit must choose the largest readable size");
+      if (expectWidthLimit) assert(wider, "The next size must exceed the width of a tall panel");
+      await keyboard.press("Control+0");
+      await waitForFont(canvas.font);
+    }
     return canvas;
   }
   const nativeCanvas = await checkNativeCanvas();
-  // Leave enough room for the minimum 80-column DejaVu Sans Mono grid on Linux.
   await page.setViewportSize({width:1400, height:1140});
-  await page.waitForFunction(width =>
-    document.querySelector("#session-terminal .xterm-screen").getBoundingClientRect().width < width,
-  nativeCanvas.width);
-  const taller = await checkNativeCanvas();
-  assert(taller.spareX <= 2 * taller.width / 80 + 1, "A tall viewport should still fill the width");
+  await checkNativeCanvas(true);
   await page.setViewportSize({width:390, height:844});
   assert(await terminal.evaluate(host =>
     host.scrollWidth > host.clientWidth && document.documentElement.scrollWidth <= innerWidth + 1),

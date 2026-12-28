@@ -111,6 +111,17 @@ async function main() {
     await page.waitForFunction(n => document.querySelector("#session-terminal .xterm-rows").childElementCount < n,original);
     assert.match(await field("term-type").textContent(),/18/);
     await click("term-type");
+    // The settings popover is mounted under document.body. Its focused
+    // zoom controls must not hand the keyboard back to browser page zoom.
+    await field("term-larger").press("Control+=");
+    await frame();
+    assert.equal(await field("term-size-value").textContent(),"19 px");
+    await field("term-larger").hover();
+    await page.keyboard.down("Control");
+    await page.mouse.wheel(0,120);
+    await page.keyboard.up("Control");
+    await field("term-size-value").filter({hasText:"18 px"}).waitFor();
+    assert.equal(await field("term-size-value").textContent(),"18 px");
     await page.getByLabel("行距",{exact:true}).selectOption("1.15");
     await page.getByLabel("光标",{exact:true}).selectOption("bar");
     await page.getByLabel("配色",{exact:true}).selectOption("paper");
@@ -218,6 +229,22 @@ async function main() {
     assert.equal(views.state,"selection_required","a split view must not suggest the wrong device");
     assert.equal(views.output,undefined);
     assert.equal((await cli("look","--session",id)).session_id,id);
+    const paneSizes = () => page.evaluate(() => ["session-terminal","term-peer-host"].map(id =>
+      parseFloat(getComputedStyle(document.querySelector("#"+id+" .xterm-rows")).fontSize)));
+    const paneFonts = await paneSizes();
+    assert.deepEqual(paneFonts,[18,18]);
+    await field("term-peer-host").hover();
+    await page.keyboard.down("Control");
+    await page.mouse.wheel(0,-120);
+    await page.keyboard.up("Control");
+    await frame();
+    assert.deepEqual(await paneSizes(),[18,19], "Zooming a read-only pane must leave the main grid alone");
+    await key.press("Control+-");
+    await frame();
+    assert.deepEqual(await paneSizes(),[17,19]);
+    await key.press("Control+=");
+    await frame();
+    assert.deepEqual(await paneSizes(),[18,19]);
     const sep = await field("term-divider").boundingBox();
     await page.mouse.move(sep.x+3,sep.y+18); await page.mouse.down();
     await page.mouse.move(sep.x+145,sep.y+18,{steps:14}); await page.mouse.up();
@@ -257,9 +284,27 @@ async function main() {
     assert.ok(await field("session-terminal").isHidden());
     await page.locator(".term-observation:modal #term-peer-host").waitFor();
     assert.equal((await cli("look")).session_id,peer);
+    // Clicking the gutter in a maximized observer must not leak the keyboard
+    // into the covered main pane, or turn the shortcut into browser zoom.
+    await field("term-peer-host").click({position:{x:4,y:4}});
+    assert(await field("term-peer-host").locator("textarea").evaluate(el => el === document.activeElement && el.readOnly));
+    await page.keyboard.press("Shift+Escape");
+    await page.locator(".term-observation:modal #term-max:focus").waitFor();
+    await field("term-peer-host").click({position:{x:4,y:4}});
+    await page.keyboard.press("Control+=");
+    await frame();
+    assert.equal((await paneSizes())[1],20);
+    await page.keyboard.press("Control+0");
+    await frame();
+    assert.equal((await paneSizes())[1],16);
     await page.keyboard.type("blocked-input");
     await page.keyboard.press("Escape");
     await field("session-terminal").waitFor();
+    assert.deepEqual(await paneSizes(),[18,16]);
+    assert.equal(await field("term-max").evaluate(el => document.activeElement === el),true);
+    await page.keyboard.press("Control+=");
+    await frame();
+    assert.deepEqual(await paneSizes(),[18,17],"After restoring, zoom must stay on the observer");
     assert.equal((await cli(2,"look")).state,"selection_required");
     await click("term-max");
     await click("term-max");
@@ -311,6 +356,15 @@ async function main() {
     await screen.getByText(/回读版本不匹配/).waitFor();
     await click("term-compose");
     assert.equal(await field("term-command").inputValue(),"ctp-check --version");
+    await field("term-command").fill("first\nsecond\nthird");
+    await frame();
+    const draftArea = await size();
+    await field("term-command").press("Control+=");
+    await frame();
+    assert.deepEqual(await size(),draftArea,"Zoom must not grow a multi-line draft or shrink the terminal");
+    await field("term-command").press("Control+-");
+    await frame();
+    assert.equal(await field("term-command").inputValue(),"first\nsecond\nthird");
     await field("term-command").fill("");
     assert.equal(await warnsBeforeClose(),false,"Clearing the restored draft must remove its warning");
     await field("term-command").press("Escape");

@@ -33,6 +33,13 @@ async def terminal_intents(client, root, env, binary):
                              "port": server.sockets[0].getsockname()[1], "allowed_actions": ["check", "session"]}
             await client.call("target.put", {"name": name, "config": devices[name]})
         await client.call("target.put", {"name": "changing-board", "config": devices["board-a"]})
+        # Display-only loopback entries force both a scrolling list and a
+        # wrapping endpoint. Only board-a and board-b receive commands.
+        for index in range(6):
+            await client.call("target.put", {
+                "name": f"rack-{'a' * 44}-{index}",
+                "config": {**devices["board-b"], "host": "0000:0000:0000:0000:0000:0000:0000:0001"},
+            })
         env["RMG_REPLACEMENT_CONFIG"] = json.dumps(devices["board-b"])
         env["RMG_SMOKE_CLI"] = str(binary)
 

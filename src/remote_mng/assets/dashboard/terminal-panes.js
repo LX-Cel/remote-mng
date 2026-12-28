@@ -40,6 +40,7 @@ window.rmgTerminalPanes = function (ctx) {
   let detached = false, focused = false, screenOwned = false;
   try { detached = sessionStorage.getItem("rmg.terminal.detached") === "yes"; } catch {}
   let peerId = null, reversed = false, side = loadPreference("axis", "side") !== "stack";
+  let appearance;
   let running, timer, offset = 0, after = 0, peerRecord, cached, activePane;
   const display = globalThis.RmgTerminalText.createShellDisplay();
   const observer = window.rmgDirectTerminal({
@@ -426,6 +427,9 @@ window.rmgTerminalPanes = function (ctx) {
     } else if (peer.parentElement === observation) {
       observation.close();
       panes.append(peer);
+      // Reparenting the dialog contents drops focus onto the document. Keep
+      // keyboard zoom on the observer when returning to the split view.
+      if (!max) $("term-max").focus({preventScroll:true});
     }
     ctx.report();
     direct.scheduleFit();
@@ -441,6 +445,7 @@ window.rmgTerminalPanes = function (ctx) {
     reversed = flip;
     display.reset();
     observer.reset(id);
+    if (id && appearance) observer.preferences(appearance);
     panes.dataset.max = "";
     panes.classList.toggle("term-split",Boolean(id));
     panes.classList.toggle("term-reversed",Boolean(reversed));
@@ -499,10 +504,21 @@ window.rmgTerminalPanes = function (ctx) {
   set("term-focus","focus",() => focus(!focused));
   set("term-split","split",splitChoice);
   set("term-axis","stack",() => { side = !side; save("axis",side ? "side" : "stack"); setAxis(); });
-  set("term-unsplit","close",() => watch(null));
+  set("term-unsplit","close",() => {
+    watch(null);
+    split.focus({preventScroll:true});
+  });
   set("term-max","focus",() => maximize("peer"));
   label($("term-swap"),"切到此会话","swap",true);
   $("term-swap").addEventListener("click", () => swap());
+  // Shift+Escape leaves either terminal without closing the maximized
+  // observer, transferring control, or reaching the hidden primary pane.
+  $("term-peer-host").addEventListener("keydown", event => {
+    if (event.shiftKey && event.key === "Escape" && !event.isComposing) {
+      event.preventDefault();
+      $("term-max").focus({preventScroll:true});
+    }
+  }, true);
   const resize = new ResizeObserver(() => { if (peerId) setAxis(); });
   resize.observe(panes);
   new ResizeObserver(() => revealTab(tabs.querySelector('[aria-selected="true"]'))).observe(tabs);
@@ -555,7 +571,14 @@ window.rmgTerminalPanes = function (ctx) {
       const ids = panes.dataset.max === "peer" ? [second] : panes.dataset.max === "main" ? [main] : [main,second];
       return [...new Set(ids.filter(Boolean))];
     },
-    preferences: value => observer.preferences(value), list:() => visibleTabs(), tabName, isFocused:() => focused,
+    preferences(value) {
+      appearance = {...appearance,...value};
+      // A new split inherits the main font. Once open, each pane zooms locally.
+      const {size,auto,...shared} = value;
+      if (peerId && Object.keys(shared).length) observer.preferences(shared);
+    },
+    peerZoomSize: observer.zoomSize, zoomPeer: value => observer.preferences(value),
+    list:() => visibleTabs(), tabName, isFocused:() => focused,
     showList:() => { if (focused) focus(false); setList(true); },
     hideList:() => { if (list) setList(false); },
     activeTab:() => tabs.querySelector('[aria-selected="true"]'),

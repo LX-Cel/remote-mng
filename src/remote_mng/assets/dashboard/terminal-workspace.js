@@ -4,7 +4,8 @@ window.rmgTerminalWorkspace = function (ctx) {
   const {$, el, icon, label, button, input, setting, options, check, loadPreference, save, modal, copy, privateText, status} = window.rmgTerminalKit;
   const {direct, api, current, dashboard} = ctx;
   const layout = document.querySelector(".session-layout");
-  const defaultSize = 16;
+  const {min, max, defaultSize} = rmgTerminalZoom;
+  const clampSize = size => Math.max(min, Math.min(max, Math.round(size)));
   const prefs = {size:defaultSize, line:1.15, stamps:true, font:"consolas", theme:"midnight", cursor:"block", blink:true,
     auto:true, autoCopy:false, notify:false, shortcuts:{}, ...loadPreference("appearance",{})};
   const fonts = {
@@ -26,7 +27,7 @@ window.rmgTerminalWorkspace = function (ctx) {
   const coarse = matchMedia("(pointer:coarse), (max-width:700px)");
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
   const mainKey = isMac ? "⌘" : "Ctrl";
-  let popupElement, popupOpener, reposition, toastTimer, wheelTime = 0, dragging = false;
+  let popupElement, popupOpener, reposition, toastTimer, dragging = false;
   let lastOp, seenAt = 0, lastEvent = 0;
   const float = $("term-toast");
   function flash(message, bad = false) {
@@ -106,11 +107,14 @@ window.rmgTerminalWorkspace = function (ctx) {
   const inspector = ctx.inspector = window.rmgTerminalInspector(ctx);
   const stamps = window.rmgTerminalStamps(ctx);
   const styleButton = $("term-type");
+  const sizeLabel = el("span");
+  styleButton.replaceChildren(icon("type"),sizeLabel);
+  direct.setFontListener(showSize);
   const reader = $("session-screen-reader").closest("label");
   reader.classList.add("term-reader");
   reader.hidden = true;
   function apply(write = true) {
-    prefs.size = Math.max(10,Math.min(32,Math.round(Number(prefs.size) || defaultSize)));
+    prefs.size = clampSize(Number(prefs.size) || defaultSize);
     if (![1,1.15,1.3,1.5].includes(Number(prefs.line))) prefs.line = 1;
     if (!Object.hasOwn(fonts,prefs.font)) prefs.font = "consolas";
     if (!["block","bar","underline"].includes(prefs.cursor)) prefs.cursor = "block";
@@ -125,37 +129,56 @@ window.rmgTerminalWorkspace = function (ctx) {
     layout.style.setProperty("--term-bg", value.theme.background);
     layout.style.setProperty("--term-fg", value.theme.foreground);
     layout.style.setProperty("--term-font", value.font);
-    layout.style.setProperty("--term-size", value.size + "px");
-    layout.style.setProperty("--term-leading", String(Math.max(1.4, value.line)));
-    styleButton.replaceChildren(icon("type"),el("span",String(prefs.size)));
-    styleButton.title = "终端显示设置 · " + prefs.size + " px";
-    styleButton.setAttribute("aria-label",styleButton.title);
-    const number = $("term-size-value");
-    if (number) {
-      number.textContent = prefs.size + " px";
-      number.setAttribute("aria-label","还原字号，当前 " + prefs.size + " px");
-      // Keep the keyboard in the settings panel when it reaches a limit.
-      $("term-smaller").setAttribute("aria-disabled",String(prefs.size <= 10));
-      $("term-larger").setAttribute("aria-disabled",String(prefs.size >= 32));
-    }
+    showSize(direct.zoomSize());
     if (write && !save("appearance",prefs)) flash("设置仅在当前窗口生效。");
   }
-  function zoom(amount, report = true) {
-    prefs.size = amount === 0 ? defaultSize : Number(prefs.size) + amount;
-    prefs.auto = amount === 0;
-    apply();
-    if (report) flash(prefs.size + " px");
+  function showSize(size) {
+    const text = String(size);
+    if (sizeLabel.textContent !== text) {
+      sizeLabel.textContent = text;
+      styleButton.title = "终端显示设置 · " + text + " px";
+      styleButton.setAttribute("aria-label",styleButton.title);
+    }
+    if (popupOpener !== styleButton) return;
+    const number = $("term-size-value");
+    if (number && number.textContent !== text + " px") {
+      number.textContent = text + " px";
+      number.setAttribute("aria-label","还原字号，当前 " + text + " px");
+      // Keep the keyboard in the settings panel when it reaches a limit.
+      $("term-smaller").setAttribute("aria-disabled",String(size <= min));
+      $("term-larger").setAttribute("aria-disabled",String(size >= max));
+    }
+  }
+  function zoomSize(peer) {
+    return peer ? panes.peerZoomSize() : direct.zoomSize();
+  }
+  function zoom(amount, peer = false) {
+    const before = zoomSize(peer);
+    const size = amount === 0 ? defaultSize : clampSize(before + amount);
+    if (amount && size === before) return;
+    const value = {size,auto:amount === 0};
+    if (peer) return panes.zoomPeer(value);
+    Object.assign(prefs,value);
+    direct.preferences(value);
+    panes.preferences(value);
+    if (amount) showSize(size);
+    save("appearance",prefs);
   }
   function typography() {
     const menu = popup(styleButton,"终端显示设置");
     if (!menu) return;
     menu.classList.add("term-style");
+    bindWheel(menu);
     const adjust = amount => event => {
-      if (event.currentTarget.getAttribute("aria-disabled") !== "true") zoom(amount,false);
+      if (event.currentTarget.getAttribute("aria-disabled") !== "true") zoom(amount);
     };
     const number = button("还原字号",adjust(0)), smaller = button("减小字号",adjust(-1),"minus");
     const larger = button("增大字号",adjust(1),"plus");
     smaller.id = "term-smaller"; larger.id = "term-larger"; number.id = "term-size-value";
+    for (const [control,key] of [[smaller,"-"],[number,"0"],[larger,"="]]) {
+      control.title += " · " + mainKey + "+" + key;
+      control.setAttribute("aria-keyshortcuts",(isMac ? "Meta" : "Control") + "+" + key);
+    }
     const group = el("div",null,"term-zoom");
     group.append(smaller,number,larger);
     const sizeRow = el("div",null,"term-setting");
@@ -164,7 +187,6 @@ window.rmgTerminalWorkspace = function (ctx) {
     sizeRow.append(el("span","字号"),group);
     function set(key,value) {
       prefs[key] = value;
-      if (key === "line") prefs.auto = false;
       apply();
     }
     reader.hidden = false;
@@ -184,7 +206,7 @@ window.rmgTerminalWorkspace = function (ctx) {
         menu.querySelector('[aria-label="后台完成提醒"]').checked = false;
         flash("未获得通知权限。",true);
       }),button("键盘快捷键", () => { closePopup(); shortcuts(); },"keyboard",true));
-    apply(false);
+    showSize(direct.zoomSize());
   }
   function notify(record, text) {
     if (!prefs.notify || !document.hidden || !("Notification" in window) || Notification.permission !== "granted") return;
@@ -226,7 +248,8 @@ window.rmgTerminalWorkspace = function (ctx) {
       save("appearance",prefs);
       message.textContent = "";
     }
-    dialog.append(info,message);
+    dialog.append(el("p", "字号　" + mainKey + " + 滚轮　·　放大 " + mainKey + "+=　缩小 " + mainKey +
+      "+-　还原 " + mainKey + "+0","small"),info,message);
     for (const [id,[title]] of Object.entries(shortcutMap)) {
       const box = input(title);
       box.readOnly = true;
@@ -360,7 +383,19 @@ window.rmgTerminalWorkspace = function (ctx) {
   document.addEventListener("keydown", event => {
     if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || !dashboard.hasToken()) return;
     if (popupElement && event.key === "Escape") { take(event); closePopup(true); return; }
-    if (document.querySelector("dialog[open]")) return;
+    const dialog = document.querySelector("dialog[open]");
+    const inObserver = $("term-peer").contains(event.target);
+    if (dialog && !(inObserver && dialog.classList.contains("term-observation"))) return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && ["+","=","-","0"].includes(event.key)) {
+      const state = current();
+      const settings = popupOpener === styleButton && popupElement?.contains(event.target);
+      if (state.visible && state.id && (settings || layout.contains(event.target) || event.target === document.body)) {
+        take(event);
+        zoom(event.key === "0" ? 0 : event.key === "-" ? -1 : 1, inObserver);
+      }
+      return;
+    }
+    if (dialog) return;
     const key = combo(event);
     if (key && key === shortcut("palette")) { take(event); if (!event.repeat) palette(); return; }
     const state = current();
@@ -371,9 +406,6 @@ window.rmgTerminalWorkspace = function (ctx) {
       if (inspector.isOpen()) { take(event); inspector.close(); }
       else if (panes.isFocused() && !document.fullscreenElement) { take(event); panes.focus(false); }
       return;
-    }
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && ["+","=","-","0"].includes(event.key)) {
-      take(event); zoom(event.key === "0" ? 0 : event.key === "-" ? -1 : 1); return;
     }
     if (!key || editing) return;
     if (key === "Shift+C") {
@@ -490,26 +522,45 @@ window.rmgTerminalWorkspace = function (ctx) {
     if (text && prefs.autoCopy && !privateText(text)) copyText(text,false);
   });
   window.addEventListener("pointercancel",() => { dragging = false; });
-  const surface = $("term-stage");
-  surface.addEventListener("wheel",event => {
-    if (!(event.ctrlKey || event.metaKey) || !event.deltaY || $("term-inspector").contains(event.target)) return;
-    take(event);
-    if (performance.now() - wheelTime < 42) return;
-    wheelTime = performance.now();
-    zoom(event.deltaY < 0 ? 1 : -1);
-  },{capture:true,passive:false});
-  let pinch;
-  const distance = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
-  host.addEventListener("touchstart",event => {
-    if (event.touches.length === 2) pinch = {d:distance(event.touches),size:prefs.size};
-  },{passive:true});
-  host.addEventListener("touchmove",event => {
-    if (!pinch || !pinch.d || event.touches.length !== 2 || !event.cancelable) return;
-    take(event);
-    const next = Math.min(32,Math.max(10,Math.round(pinch.size * distance(event.touches) / pinch.d)));
-    if (next !== prefs.size) zoom(next - prefs.size);
-  },{capture:true,passive:false});
-  host.addEventListener("touchend",() => { pinch = null; });
+  function bindWheel(surface, peer = false) {
+    let pixels = 0, lastWheel = 0;
+    surface.addEventListener("wheel",event => {
+      if (!(event.ctrlKey || event.metaKey) || !event.deltaY) return;
+      take(event);
+      // Preserve discrete wheel ticks. Accumulate the small fractional events
+      // from a precision trackpad without dropping a quick change of direction.
+      const delta = event.deltaY;
+      if (event.timeStamp - lastWheel > 160 || pixels * delta < 0) pixels = 0;
+      lastWheel = event.timeStamp;
+      if (!event.deltaMode && Math.abs(delta) < 8) {
+        pixels += delta;
+        if (Math.abs(pixels) < 8) return;
+      }
+      pixels = 0;
+      zoom(delta < 0 ? 1 : -1, peer);
+    },{capture:true,passive:false});
+  }
+  function bindZoom(surface, peer) {
+    bindWheel(surface,peer);
+    let pinch;
+    const distance = ([a,b]) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    surface.addEventListener("touchstart",event => {
+      const touches = event.touches;
+      pinch = touches.length === 2 && [...touches].every(t => surface.contains(t.target))
+        ? {distance:distance(touches),size:zoomSize(peer)} : null;
+    },{passive:true});
+    surface.addEventListener("touchmove",event => {
+      if (!pinch?.distance || event.touches.length !== 2) return;
+      take(event);
+      const next = clampSize(pinch.size * distance(event.touches) / pinch.distance);
+      const amount = next - zoomSize(peer);
+      if (amount) zoom(amount,peer);
+    },{capture:true,passive:false});
+    for (const name of ["touchend","touchcancel"]) surface.addEventListener(name,() => { pinch = null; });
+  }
+  bindZoom(host,false);
+  bindZoom($("term-peer-host"),true);
+  bindWheel(styleButton);
 
   const keys = $("term-keys");
   let ctrl = false;

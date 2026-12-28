@@ -159,11 +159,15 @@ html:has(body.term-active) { scrollbar-gutter: auto; }
   grid-template: minmax(0,1fr) / minmax(0,1fr); --term-ratio: 50%;
 }
 #term-stage :is(#session-terminal,#term-peer-host) {
-  min-width: 0; min-height: 0; height: 100%; width: 100%; padding: 10px 10px 8px 13px;
-  border: 0; border-radius: 0; background: var(--term-bg); color: var(--term-fg);
-  max-height: 100%; overscroll-behavior: contain;
+  /* A reserved edge cannot be covered by an overflowing xterm screen. */
+  min-width: 0; min-height: 0; height: 100%; width: 100%; padding: 8px 8px 6px 11px;
+  border: 2px solid var(--term-bg); border-radius: 0; background: var(--term-bg); color: var(--term-fg);
+  max-height: 100%; overscroll-behavior: contain; color-scheme: dark; touch-action: pan-x pan-y;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb,var(--term-fg) 42%,var(--term-bg)) var(--term-bg);
 }
-#term-stage #session-terminal:focus-within { outline: 2px solid var(--focus); outline-offset: -2px; }
+[data-term-theme="paper"] #term-stage :is(#session-terminal,#term-peer-host) { color-scheme: light; }
+#term-stage :is(#session-terminal,#term-peer-host):focus-within { outline: none; border-color: var(--focus); }
 #term-panes.term-split[data-axis="side"] { grid-template-columns: calc(var(--term-ratio) - 3px) 6px minmax(0,1fr); }
 #term-panes.term-split[data-axis="stack"] { grid-template-rows: calc(var(--term-ratio) - 3px) 6px minmax(0,1fr); }
 #term-panes.term-reversed #term-peer { order: -2; }
@@ -200,22 +204,17 @@ dialog.term-observation #term-peer { width: 100%; height: 100%; }
 #term-peer-host { overflow: auto; }
 #term-peer-grid,#term-peer-grid .xterm { height: 100%; min-width: 0; }
 #term-peer-host[data-grid="fit"] { overflow: clip; }
-#term-peer-host[data-grid="fixed"] { display: flex; flex-direction: column; }
 #term-peer-host .xterm-helper-textarea { max-width: none; min-height: 0; margin: 0; }
 #term-peer-host .xterm-scrollable-element > .scrollbar.vertical { max-height: 100%; overflow: hidden; }
 #term-peer-host .xterm > .xterm-viewport { visibility: hidden; }
 #term-peer-host[data-grid] .xterm-rows > div { overflow: visible !important; }
-/* A fixed 80-column grid may grow in 80-pixel increments on hinted Linux
-   fonts. Let auto-centering provide the margin and spend available width on
-   the native cells, keeping enough space for the focus ring. */
-#term-stage :is(#session-terminal,#term-peer-host)[data-grid="fixed"] {
-  background: transparent; padding-inline: 4px;
-}
+/* The viewport paints the whole pane. Native grids share the shell's
+   origin; spare cells belong at the right and bottom, even during zoom. */
+:is(#session-terminal,#term-peer-host)[data-grid="fixed"] { overflow-anchor: none; }
 #term-stage [data-grid="fixed"] :is(#session-terminal-grid,#term-peer-grid) {
-  flex: none; width: max-content; height: auto; margin: auto; background: var(--term-bg);
-  box-shadow: 0 0 0 8px var(--term-bg); border-radius: 1px;
+  width: max-content; height: auto;
 }
-#term-peer-host[data-grid="fixed"] .xterm { height: auto; }
+#term-stage :is(#session-terminal,#term-peer-host)[data-grid="fixed"] .xterm { height: auto; }
 [data-term-theme="paper"] #session-terminal .xterm-rows > .rmg-command-target { background-color: #c6e2ff; }
 #term-toast,#term-stage #session-follow-output {
   position: absolute; bottom: 12px; z-index: 3; padding: 7px 12px; border: 1px solid var(--edge);
@@ -319,7 +318,8 @@ dialog.term-shortcuts .term-setting input { width: 45%; text-align: center; }
 .term-code { position: relative; margin: 7px 9px 0; min-width: 0; }
 #term-editor .term-code :is(pre,textarea) {
   display: block; padding: 9px 12px; margin: 0; width: 100%; max-width: 100%; min-height: 0;
-  font-family: var(--term-font); font-size: clamp(14px,var(--term-size),22px); line-height: 1.45;
+  /* Keep a multi-line draft from resizing the viewport during terminal zoom. */
+  font-family: var(--term-font); font-size: 1rem; line-height: 1.45;
   tab-size: 4; letter-spacing: normal; font-variant-ligatures: none; border-radius: 9px;
   border: 1px solid transparent; box-sizing: border-box; white-space: pre; overflow-wrap: normal;
 }
@@ -423,7 +423,7 @@ dialog.term-inspector-sheet #term-toast { inset: auto 12px max(12px,env(safe-are
 .term-output-row { display: grid; grid-template-columns: 26px minmax(0,1fr); align-items: start; gap: 3px; border-radius: 4px; }
 .term-output-row code {
   display: block; white-space: pre-wrap; tab-size: 4; word-break: break-word; padding: 4px 2px;
-  font: clamp(12px,var(--term-size),19px)/1.45 var(--term-font); color: var(--text); background: transparent;
+  font: 1rem/1.45 var(--term-font); color: var(--text); background: transparent;
 }
 .term-output-row.term-match { background: var(--panel); }
 .term-output-row.term-current { box-shadow: inset 0 0 0 1px var(--blue); }
@@ -481,7 +481,7 @@ dialog.term-diff,dialog.term-guide { width: min(720px,100vw - 24px); }
   .term-active .session-command-toolbar > button.quiet { padding-inline: 6px; gap: 3px; font-size: 12px; }
   .term-active .session-command-toolbar > :is(#term-search,#term-compose,#session-agent-analyze) span { display: none; }
   .term-active #session-terminal-hint { margin: 0 auto 0 0; }
-  .term-active #term-stage :is(#session-terminal,#term-peer-host) { padding: 6px 4px 6px 7px; }
+  .term-active #term-stage :is(#session-terminal,#term-peer-host) { padding: 4px 2px 4px 5px; }
   #term-inspector { border-inline-start: none; }
   #term-inspector .term-line { flex-wrap: wrap; }
   #term-inspector input[type="search"],#term-editor .term-code :is(pre,textarea),.term-palette input { font-size: 16px; }

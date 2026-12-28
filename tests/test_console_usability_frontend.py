@@ -19,6 +19,7 @@ const fs = require('node:fs');
 const {webcrypto} = require('node:crypto');
 class Element {
   constructor(tag, id='') {
+    this.style={};
     this.tagName=tag; this.id=id; this.dataset={}; this.children=[]; this.handlers={}; this.hidden=false; this.disabled=false; this.textContent=''; this._value=''; this.type=''; this.className='';
     const classes=()=>this.className.split(/\s+/).filter(Boolean);
     this.classList={
