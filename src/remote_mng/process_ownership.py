@@ -6,6 +6,7 @@ from pathlib import Path
 import signal
 import subprocess
 
+from . import linux_pidfd
 from .errors import RemoteError
 from .runtime import external_environment
 from .update_ownership import process_stamp
@@ -52,19 +53,14 @@ def signal_process(identity, *, force=False):
         return
     # pidfds address a process instance even if the numeric PID is reused.
     try:
-        descriptor = os.pidfd_open(pid)
+        with linux_pidfd.pinned_process(pid) as send:
+            if process_stamp(pid) != identity["started"]:
+                raise RemoteError("update_manager_identity", "The selected manager process has changed")
+            send(signal.SIGKILL if force else signal.SIGTERM)
     except ProcessLookupError:
         return
-    except (AttributeError, OSError):
+    except OSError:
         raise RemoteError("update_manager_identity", "This system cannot securely address the selected manager process") from None
-    try:
-        if process_stamp(pid) != identity["started"]:
-            raise RemoteError("update_manager_identity", "The selected manager process has changed")
-        signal.pidfd_send_signal(descriptor, signal.SIGKILL if force else signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    finally:
-        os.close(descriptor)
 
 
 def process_identity(pid):

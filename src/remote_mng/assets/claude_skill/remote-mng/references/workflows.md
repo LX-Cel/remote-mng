@@ -1,5 +1,7 @@
 # 编写、分享和接续工作流
 
+`workflow validate --file -` 从标准输入接收 UTF-8 定义，先校验结构和依赖。保存使用同一份定义及稳定请求号，保存不会运行。任务库变更丢回执时，先用 `workflow change-get --request-id INTENT --scope library` 查询原修订。环境和分组改用 `environment`、`group`。MCP 对应 `workflow_validate`、`workflow_change_get`。未找到记录时保留未知状态，不能自动重放。
+
 从正常对话发起时，通过 SKILL.md 指定的 CLI 入口调用 CLI。从控制台复制的委托带有管理器所在系统、CLI 参数和 `--home` 时，在该系统使用给定入口和目录。每次调用都使用同一个管理器，控制台即可看到同一份定义和运行记录。
 
 ## 从记录起草与切换环境
@@ -20,7 +22,7 @@ rmg --json workflow run FLOW_ID --revision N --review-token REVIEW --request-id 
 rmg --json workflow report RUN_ID --wait --wait-timeout 120
 ```
 
-用预检实际返回的 review_token。临时设置要逐项沿用。运行已返回完整报告时不需要第三条命令。响应丢失用 `workflow request-get FLOW_ID --request-id INTENT` 先找回运行。等待超时不取消任务。遇到 waiting 时，在原运行核实指令、文件候选或覆盖差异，等授权后继续。不得自动确认。
+有脚本时，预检返回 `script_sha256`。核对来源与摘要后使用同一预检标识，实际暂存的脚本变化会阻止启动，需先复核。用预检实际返回的 review_token。临时设置要逐项沿用。运行已返回完整报告时不需要第三条命令。响应丢失用 `workflow request-get FLOW_ID --request-id INTENT` 先找回运行。等待超时不取消任务。遇到 waiting 时，在原运行核实指令、文件候选或覆盖差异，等授权后继续。不得自动确认。
 
 报告对比上次成功运行，可用 `--baseline RUN_ID` 指定同一工作流的记录。先看 `state`、`test_verdict` 和 `tests_skipped`。按 `timeline` 回查版本、文件摘要、日志和原始测试编号。环境为历史快照。项目 HEAD 不含未提交修改。比较有权限读取的项目源代码和日志，给出证据与待验证的解释，不把时间先后当作根因。排查请求不授权重跑。
 

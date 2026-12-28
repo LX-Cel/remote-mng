@@ -820,7 +820,7 @@ def _transfer_target(target: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
-async def list_remote_files(target: dict[str, Any], path: str = "/") -> dict[str, Any]:
+async def list_remote_files(target: dict[str, Any], path: str = "/", *, inspect_file=False) -> dict[str, Any]:
     """Read one bounded SFTP directory without executing commands or following entries."""
     if (not isinstance(path, str) or not path.startswith("/") or len(path) > 4096
             or any(ord(char) < 32 or ord(char) == 127 for char in path)):
@@ -836,6 +836,16 @@ async def list_remote_files(target: dict[str, Any], path: str = "/") -> dict[str
                 raise transport_error(exc, "Directory listing", stage="sftp") from None
             try:
                 report_connected(target, "file")
+                if inspect_file:
+                    from .file_transfer import _remote_digest_size
+                    try:
+                        attrs = await sftp.lstat(path)
+                    except (asyncssh.SFTPNoSuchFile, asyncssh.SFTPNoSuchPath):
+                        return {"path": path, "exists": False}
+                    if attrs.type != asyncssh.FILEXFER_TYPE_REGULAR:
+                        raise RemoteError("unsafe_path", "请选择普通文件，不能读取链接、目录或特殊文件。")
+                    digest, size = await _remote_digest_size(sftp, path, expected_size=attrs.size)
+                    return {"path": path, "exists": True, "sha256": digest, "bytes": size, "modified": attrs.mtime}
                 attrs = await sftp.lstat(path)
                 if attrs.type != asyncssh.FILEXFER_TYPE_DIRECTORY:
                     raise RemoteError("unsafe_path", "Select a directory, not a symlink or special file")
@@ -899,14 +909,14 @@ async def transfer(target: dict[str, Any], local_path: str, remote_path: str,
     conflict = conflict or ("overwrite" if overwrite else "error")
     if expected_destination_sha256 is not None and (
         not isinstance(expected_destination_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_destination_sha256)
-        or direction != "upload" or protocol != "sftp" or recursive or resume or concurrency != 1 or conflict != "overwrite"
+        or protocol != "sftp" or recursive or resume or concurrency != 1 or conflict != "overwrite"
     ):
-        raise RemoteError("invalid_argument", "确认覆盖需要单文件 SFTP 上传和有效的目标 SHA-256。")
+        raise RemoteError("invalid_argument", "确认覆盖需要单文件 SFTP 传输和有效的目标 SHA-256。")
     if expected_source_sha256 is not None and (
         not isinstance(expected_source_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_source_sha256)
-        or direction != "upload" or protocol != "sftp" or recursive or resume or concurrency != 1
+        or protocol != "sftp" or recursive or resume or concurrency != 1
     ):
-        raise RemoteError("invalid_argument", "源文件校验需要单文件 SFTP 上传和有效的 SHA-256。")
+        raise RemoteError("invalid_argument", "源文件校验需要单文件 SFTP 传输和有效的 SHA-256。")
     if max_bytes is not None:
         if type(max_bytes) is not int or max_bytes <= 0:
             raise RemoteError("invalid_argument", "max_bytes must be a positive integer")
@@ -938,7 +948,9 @@ async def transfer(target: dict[str, Any], local_path: str, remote_path: str,
                     report_connected(target, "file")
                     if max_bytes is not None:
                         result = await transfer_sftp_file(sftp, local, remote_path, direction, conflict == "overwrite",
-                                                          progress, max_bytes=max_bytes)
+                                                          progress, max_bytes=max_bytes,
+                                                          expected_destination_sha256=expected_destination_sha256,
+                                                          expected_source_sha256=expected_source_sha256)
                     else:
                         result = await transfer_sftp_batch(
                             sftp, local, remote_path, direction, recursive, conflict, resume, concurrency, progress, conn,

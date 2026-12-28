@@ -43,6 +43,28 @@ def helper(monkeypatch):
 
 
 @pytest.mark.usefixtures("helper")
+async def test_stale_review_blocks_job_reads_and_writes_before_connect(tmp_path):
+    async with server(tmp_path, "reviewed") as endpoint:
+        manager = Manager(tmp_path / "manager")
+        try:
+            manager.config.put("board", endpoint.config)
+            binding = {"expected_" + k: v for k, v in manager.target_check_binding("board").items()}
+            manager.config.put("board", {**endpoint.config, "helper_dir": "/changed"})
+            for method, args in [
+                (manager.job_list, ()), (manager.job_status, ("one",)), (manager.job_logs, ("one",)),
+                (manager.job_cancel, ("one",)), (manager.job_start, ("true",)), (manager.job_cleanup, (["one"],)),
+            ]:
+                with pytest.raises(RemoteError) as error:
+                    await method("board", *args, **binding)
+                assert error.value.code == "target_binding_changed"
+            assert not endpoint.users
+            current = {"expected_" + k: v for k, v in manager.target_check_binding("board").items()}
+            assert (await manager.job_list("board", **current))[0]["job_id"] == "single"
+        finally:
+            await manager.close()
+
+
+@pytest.mark.usefixtures("helper")
 async def test_one_login_per_read_fresh_identity_per_request(tmp_path):
     async with server(tmp_path, "fixture") as endpoint:
         manager = Manager(tmp_path / "manager")

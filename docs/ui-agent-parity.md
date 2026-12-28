@@ -102,6 +102,8 @@
 
 ### 共享终端与专用前台
 
+`editor-channels` 仅供已认证的本机控制台核准、拒绝和撤销指定窗口的一条人工通道。`rmg --json editor` 可以观察和发起申请。受理决定后仍需单独接管，Agent 用原会话接口观察和等候归还。
+
 本机浏览器的 `POST sessions/{id}/live` 仅签发供当前页面使用的一次性升级凭据。双向通道与 HTTP 共用观察游标、输入控制权与回执规则。Agent 从原生接口完成相同业务，无需申请浏览器凭据。
 
 Agent 开终端后用 `operation request-get` 查原请求。浏览器的开窗请求号属于原标签页，已知回执定位符时可用 `operation get` 只读查原记录。浏览器按键批次用 `session input-get` 查送达结果，Agent 自己的命令输入用 `session step-get` 查结果。查询不会重复输入，也不会赋予控制权。
@@ -110,6 +112,8 @@ Agent 开终端后用 `operation request-get` 查原请求。浏览器的开窗�
 |---|---|---|
 | `GET sessions` | `session page --query --offset --limit` | `session_page` |
 | `POST sessions/view` | — | — |
+| `GET editor-channels` | — | — |
+| `POST editor-channels` | — | — |
 | `GET sessions/{id}` | `session get` | `session_get` |
 | `GET sessions/{id}/observe` | `session observe --offset --after-event --wait` | `session_observe` |
 | `POST sessions/{id}/live` | — | — |
@@ -210,6 +214,8 @@ Agent 开终端后用 `operation request-get` 查原请求。浏览器的开窗�
 | `POST workflows/environment-save` | `workflow environment save --environment-revision --request-id` | `workflow_environment_save` |
 | `POST workflows/environment-default` | `workflow environment default --environment-revision --request-id` | `workflow_environment_default` |
 | `POST workflows/environment-delete` | `workflow environment delete --environment-revision --request-id` | `workflow_environment_delete` |
+| `POST workflows/validate` | `workflow validate --file` | `workflow_validate` |
+| `POST workflows/change-get` | `workflow change-get --request-id` | `workflow_change_get` |
 | `POST workflows/save` | `workflow save --file --request-id` | `workflow_save` |
 | `POST workflows/bind` | `workflow bind --binding --revision --expected-generation --request-id` | `workflow_bind` |
 | `POST workflows/delete` | `workflow delete --revision --request-id` | `workflow_delete` |

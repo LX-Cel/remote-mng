@@ -41,16 +41,22 @@ def commands(parent, sub):
     plan.add_argument("--profile", dest="profile_id", help="Use a specific profile instead of the selected default")
     plan.add_argument("--mode", choices=("interactive", "batch"))
     plan.add_argument("--goal")
+    plan.add_argument("--context-stdin", action="store_true",
+                       help="Read a JSON object with goal and refs from stdin instead of command arguments")
     plan.add_argument("--refs-file", help="JSON object of selected references, or - for stdin")
     start = add(runs, "start", "Launch only the reviewed preview. The program may send data and incur charges")
     start.add_argument("preview_id")
-    start.add_argument("--request-id", required=True, help="Private request ID from preview for recovery and control")
+    start.add_argument("--request-id", required=True, help="Private request ID from preview, or - to read JSON with request_id from stdin")
     start.add_argument("--confirm", required=True, action="store_true", help="Confirm this specific invocation")
     add(runs, "list", "List recent local invocation statuses without prompts or output")
-    add(runs, "lookup", "Recover by the original private request ID").add_argument("request_id")
+    lookup = add(runs, "lookup", "Recover by the original private request ID")
+    source = lookup.add_mutually_exclusive_group(required=True)
+    source.add_argument("request_id", nargs="?", help="Original private ID, or - for a JSON request_id from stdin")
+    source.add_argument("--request-id-stdin", action="store_true",
+                        help="Read a JSON request_id when the launcher cannot pass a bare hyphen")
     get = add(runs, "get", "Read status or use --owner for output, diagnosis and validated result")
     get.add_argument("id")
-    get.add_argument("--owner", help="Private request ID from this caller's original invocation")
+    get.add_argument("--owner", help="Private request ID, or - for a JSON owner from stdin")
     get.add_argument("--after", type=int, default=0, help="Output cursor for use with --owner")
     for verb, help_text in (
         ("send", "Send the approved prompt once when the CLI is ready"),
@@ -61,7 +67,7 @@ def commands(parent, sub):
     ):
         item = add(runs, verb, help_text)
         item.add_argument("id")
-        item.add_argument("--owner", required=True, help="Private request ID used to start the invocation")
+        item.add_argument("--owner", required=True, help="Private request ID or - to read JSON with owner and optional data/text from stdin")
         if verb in {"finish", "input"}:
             item.add_argument("--confirm", required=True, action="store_true")
             item.add_argument("--file", required=verb == "input", help="UTF-8 text file, or - for stdin")
@@ -81,6 +87,25 @@ async def dispatch(client, args, read_text, read_json):
         params["use_shell"] = False
     if getattr(args, "confirm", False):
         params["confirmed"] = True
+    if getattr(args, "context_stdin", False):
+        if "goal" in params or getattr(args, "refs_file", None):
+            raise ValueError("Do not combine --context-stdin with --goal or --refs-file")
+        context = read_json("-")
+        if context.keys() - {"goal", "refs"}:
+            raise ValueError("Provide only goal and refs via stdin")
+        params.update(context)
+    if args.action == "run":
+        private = "request_id" if args.verb in {"start", "lookup"} else "owner"
+        if params.get(private) == "-" or getattr(args, "request_id_stdin", False):
+            fields = {private}
+            if getattr(args, "file", None) == "-":
+                fields.add("data" if args.verb == "input" else "text")
+            packet = read_json("-")
+            if packet.keys() != fields or not all(isinstance(v, str) for v in packet.values()):
+                raise ValueError("Invalid private input. Check the required fields for this action.")
+            params.update(packet)
+            if getattr(args, "file", None) == "-":
+                return await client.call(f"agent.run.{args.verb}", params)
     if getattr(args, "refs_file", None):
         params["refs"] = read_json(args.refs_file)
     if getattr(args, "file", None):

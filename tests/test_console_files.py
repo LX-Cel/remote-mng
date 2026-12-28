@@ -199,7 +199,7 @@ async def test_relay_uses_pinned_cache_and_explicit_conflict_resolution(files_ui
             Path(local).write_bytes(b"Original")
         elif len(calls) == 2:
             raise RemoteError("content_conflict", "Name already exists", {"manifest": [
-                {"error": {"details": {"destination_sha256": other}}}
+                {"error": {"details": {"destination_sha256": other, "destination_bytes": 5}}}
             ]})
         elif action == "keep" and len(calls) == 3:
             assert path == "/in/package (2).tar.gz"
@@ -215,7 +215,11 @@ async def test_relay_uses_pinned_cache_and_explicit_conflict_resolution(files_ui
     assert waiting["state"] == "waiting"
     response = await post(files_ui, "cleanup")
     assert (await response.json())["result"]["removed_files"] == 0
-    assert waiting["conflict"]["destination_sha256"] == other
+    assert waiting["conflict"] == {
+        "id": waiting["conflict"]["id"], "destination_sha256": other, "destination_bytes": 5,
+        "destination_path": "/in/package.tar.gz", "source_sha256": digest, "source_bytes": 8,
+        "copy_candidate": "/in/package (2).tar.gz",
+    }
     resolver = "transfers/" + operation_id + "/resolve"
     invalid = await post(files_ui, resolver, {"conflict_id": "0" * 32, "action": action})
     assert invalid.status == 400

@@ -11,6 +11,8 @@ import termios
 import threading
 import time
 
+from . import linux_pidfd
+
 
 class Child:
     def __init__(self, argv, cwd, env, interactive, cols, rows):
@@ -122,7 +124,7 @@ class Child:
         # Job-control CLIs may have put workers into separate foreground groups.
         # The unreaped leader still reserves our unique session ID. Check that
         # ID again on a pinned process before touching anything outside killpg.
-        if not hasattr(os, "pidfd_open"):
+        if not linux_pidfd.available():
             return
         for row in Path("/proc").iterdir():
             if not row.name.isdigit():
@@ -131,12 +133,9 @@ class Child:
             try:
                 if pid == self._proc.pid or os.getsid(pid) != self._proc.pid:
                     continue
-                fd = os.pidfd_open(pid)
-                try:
+                with linux_pidfd.pinned_process(pid) as send:
                     if os.getsid(pid) == self._proc.pid:
-                        signal.pidfd_send_signal(fd, signal.SIGKILL)
-                finally:
-                    os.close(fd)
+                        send(signal.SIGKILL)
             except ProcessLookupError:
                 pass
 

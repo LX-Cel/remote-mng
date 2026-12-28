@@ -454,6 +454,57 @@ async def test_mcp_target_remove_forwards_only_explicit_deletion_options(fake_cl
     assert result.structured_content == {"history_preserved": True}
 
 
+@pytest.mark.parametrize("args,packet,method", [
+    (["preview", "create", "--context-stdin"], {"goal": "写草稿", "refs": {}}, "preview"),
+    (["start", "p", "--request-id", "-", "--confirm"], {"request_id": "private-example"}, "start"),
+    (["lookup", "-"], {"request_id": "private-example"}, "lookup"),
+    (["lookup", "--request-id-stdin"], {"request_id": "private-example"}, "lookup"),
+    (["get", "r", "--owner=-"], {"owner": "private-example"}, "get"),
+    (["get", "r", "--owner", "-"], {"owner": "private-example"}, "get"),
+    (["input", "r", "--owner", "-", "--file", "-", "--input-id", "input-example-001", "--confirm"],
+     {"owner": "private-example", "data": "已确认"}, "input"),
+])
+def test_private_agent_inputs_use_stdin_and_never_start_manager(args, packet, method, fake_client, monkeypatch, capsys):
+    import io
+    import sys
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(packet, ensure_ascii=False)))
+    assert cli.main(["--json", "--no-autostart", "agent", "run", *args]) == 0
+    assert fake_client.instances[0]["autostart"] is False
+    [(action, params)] = fake_client.calls
+    assert action == "agent.run." + method
+    assert all(params[k] == value for k, value in packet.items())
+    assert "private-example" not in capsys.readouterr().out
+
+
+def test_device_list_identity_opt_in_cli(fake_client):
+    assert cli.main(["--json", "target", "list"]) == 0
+    assert cli.main(["--json", "target", "list", "--with-identity"]) == 0
+    assert fake_client.calls == [("target.list", {}), ("target.list", {"with_identity": True})]
+
+
+async def test_device_list_identity_opt_in_mcp(fake_client):
+    server = mcp_server.create_server()
+    result = await server.call_tool("target_list", {"with_identity": True})
+    assert not result.is_error
+    assert fake_client.calls == [("target.list", {"with_identity": True})]
+
+
+def test_job_cli_pins_both_reviewed_device_fields(fake_client):
+    assert cli.main(["--json", "job", "cancel", "board", "job1",
+                     "--expected-generation", "g", "--expected-fingerprint", "f"]) == 0
+    assert fake_client.calls == [("job.cancel", {"target": "board", "job_id": "job1",
+        "expected_target_generation": "g", "expected_target_config_fingerprint": "f"})]
+
+
+async def test_mcp_pinned_job_read_is_forwarded(fake_client):
+    server = mcp_server.create_server()
+    params = {"target": "board", "job_id": "job1",
+              "expected_target_generation": "g", "expected_target_config_fingerprint": "f"}
+    result = await server.call_tool("job_status", params)
+    assert not result.is_error
+    assert fake_client.calls == [("job.status", params)]
+
+
 async def test_mcp_job_start_and_output_are_structured(fake_client):
     fake_client.responses = [{"job_id": "job-one", "state": "running"}]
     server = mcp_server.create_server()

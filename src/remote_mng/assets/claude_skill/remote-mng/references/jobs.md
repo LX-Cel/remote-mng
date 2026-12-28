@@ -1,5 +1,7 @@
 # 持久作业、重连查询与取消
 
+提交或查询前用 `target get TARGET --json` 核对终端账号、设备代次和配置指纹。对 `job` 各子命令和 `helper cleanup` 同时传入 `--expected-generation` 与 `--expected-fingerprint`，沿用核对时的值。MCP 对应字段为 `expected_target_generation` 与 `expected_target_config_fingerprint`。设备变化时停止操作，按原请求号查询本机回执，不能把旧作业号直接用于新设备。
+
 使用场景：非交互的远端构建、部署脚本、测试或其他长任务，需要在 CLI、Agent 会话或本地管理进程退出后继续查询。以下 `rmg` 表示 SKILL.md 指定的 CLI 入口。`TARGET`、路径及 `JOB_ID` 换成实际值。
 
 已进入 CTP 前台的 TI 使用 [交互测试任务](testing.md)。它由本地管理器持有会话，不安装 helper；其断线恢复范围与这里的远端持久作业不同。不能用 `job start` 包装 TI 前台输入来声称获得相同的持久保证。

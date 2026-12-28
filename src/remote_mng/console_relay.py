@@ -209,7 +209,11 @@ class ConsoleRelay:
             details = (manifest[0].get("error") or {}).get("details") or details
         digest = details.get("destination_sha256")
         if isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest):
-            return digest
+            observed = {"destination_sha256": digest}
+            size = details.get("destination_bytes")
+            if type(size) is int and size >= 0:
+                observed["destination_bytes"] = size
+            return observed
         return None
 
     async def _run(self, request, configs, limit, decision):
@@ -244,11 +248,14 @@ class ConsoleRelay:
             raise
         except RemoteError as error:
             error.details.setdefault("target", request["target" if writing else "source_target"])
-            digest = self._observed_conflict(error) if writing else None
-            if digest:
+            observed = self._observed_conflict(error) if writing else None
+            if observed:
                 current = self.files.operation(operation_id)
                 self.store.update(operation_id, state="waiting", conflict={
-                    "id": uuid.uuid4().hex, "destination_sha256": digest, "destination_path": current["remote_path"]
+                    "id": uuid.uuid4().hex, **observed, "destination_path": current["remote_path"],
+                    "source_sha256": cache["sha256"], "source_bytes": cache["size"],
+                    # Only a preview. Delivery checks availability again for every candidate.
+                    "copy_candidate": self._renamed(request["remote_path"], 2),
                 })
                 keep_cache = True
             else:

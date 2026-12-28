@@ -4,6 +4,8 @@
 
 团队可以把[上板验证方案](docs/board-verification.md)和代码一起管理。每人在本机核对并绑定设备后，直接对 Agent 说「验证刚改的版本」。只有一套方案和一块已绑定的板卡时，Agent 调用一次 `rmg --json verify run --request-id RID` 即可。
 
+**[VS Code 插件开发预览](docs/vscode/06-开发与验收记录.md)**　支持 Windows、WSL 和 Remote SSH 工作区，也可从 [Windows 本地窗口直连 WSL 管理器](docs/vscode/08-Windows本地连接WSL管理器.md)。请在隔离环境中试用与插件配套的 CLI 和管理器。已发布的 v0.41.3 安装包尚无编辑器协议。
+
 ## 下载与安装
 
 **[v0.41.3 是 GitHub 公开预览版](https://github.com/LX-Cel/remote-mng/releases/tag/v0.41.3)**，可直接下载。使用私有仓库时，请先登录有访问权限的 GitHub 账号。下载后核对对应的 SHA-256，再运行或解压。

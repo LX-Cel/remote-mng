@@ -19,7 +19,7 @@ INVENTORY = ROOT / "docs/ui-agent-parity.md"
 STATIC = {"GET /ui/", "GET /ui/{asset}", "GET /update/", "GET /update/{asset}"}
 # Browser-only grants are separate from the observable business actions on GET /live.
 BROWSER = {"POST launch", "POST device-groups/view", "POST sessions/view", "POST sessions/{id}/heartbeat",
-           "POST sessions/{id}/live", "GET workflows/authoring"}
+           "POST sessions/{id}/live", "GET workflows/authoring", "GET editor-channels", "POST editor-channels"}
 HIDDEN_INPUT = {"POST admin/credential.set"}
 REGISTRIES = {
     "POST admin/{action}": console_api._ADMIN_FIELDS,

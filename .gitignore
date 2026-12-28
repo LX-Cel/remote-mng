@@ -9,6 +9,8 @@ dist/
 .rmg/
 .test-state/
 scripts/browser/node_modules/
+extensions/vscode/node_modules/
+extensions/vscode/*.vsix
 .coverage
 htmlcov/
 .env

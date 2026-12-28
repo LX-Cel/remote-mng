@@ -418,9 +418,9 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
     admin_mcp.register(server, rpc, client.caller, read_only, mutate)
 
     @server.tool(annotations=read_only)
-    async def target_list() -> dict[str, Any]:
-        """List remote target configurations with secret values omitted."""
-        return {"targets": await rpc("target.list", {})}
+    async def target_list(with_identity: bool = False) -> dict[str, Any]:
+        """List targets without secrets. Request identity for generation-bound interactive selection."""
+        return {"targets": await rpc("target.list", {"with_identity": True} if with_identity else {})}
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True,
                                             openWorldHint=False))
@@ -614,10 +614,12 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
                            profile: dict[str, Any] | str | None = None, request_id: str | None = None,
                            client_id: str | None = None, client_name: str | None = None,
                            expected_target_generation: str | None = None,
-                           expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
+                           expected_target_config_fingerprint: str | None = None,
+                           unclaimed: bool = False, expected_revision: str | None = None) -> dict[str, Any]:
         """Open a persistent SSH/Telnet terminal. Returns a session ID, output cursor and
         exclusive control_token. Use a saved profile name, profile object or command for a frontend.
         Pass both reviewed target identifiers to reject a changed device. Keep the token for writes.
+        For a human handoff use unclaimed=True without a command. Returns no control token.
         """
         params: dict[str, Any] = {"target": target, "source": {"kind": "agent",
             "id": client_id or source_id, "name": client_name or os.environ.get("RMG_CLIENT_NAME") or "MCP Agent"}}
@@ -630,6 +632,10 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
             params["command"] = command
         if profile is not None:
             params["profile"] = profile
+        if unclaimed:
+            params.update(unclaimed=True, shared=profile is None)
+        if expected_revision is not None:
+            params["expected_revision"] = expected_revision
         return await rpc("session.open", params)
 
     @server.tool(annotations=mutate)
@@ -851,26 +857,41 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
         return await rpc("file.endpoint", {"target": target})
 
     @server.tool(annotations=read_only)
-    async def file_list(target: str, path: str = "/") -> dict[str, Any]:
+    async def file_list(target: str, path: str = "/", inspect_file: bool = False,
+                        expected_target_generation: str | None = None,
+                        expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Read one remote directory via the configured SSH/SFTP file endpoint.
         path must be absolute. Results are bounded to 500 entries and report truncation.
+        Set inspect_file to read and hash exactly one regular file, or confirm absence.
         Symlinks are listed as links, not implicitly downloaded or traversed.
         This opens a remote connection; it does not modify files or require a helper.
         """
-        return await rpc("file.list", {"target": target, "path": path})
+        from .admin_client import target_params
+        return await rpc("file.list", {
+            **target_params(target, expected_target_generation, expected_target_config_fingerprint), "path": path,
+            **({"inspect_file": True} if inspect_file else {})})
 
     @server.tool(annotations=mutate)
     async def file_upload(target: str, local_path: str, remote_path: str,
                           protocol: str = "sftp", overwrite: bool = False,
                           recursive: bool = False, concurrency: int = 1,
-                          conflict: str | None = None, resume: bool = False, request_id: str | None = None) -> dict[str, Any]:
+                          conflict: str | None = None, resume: bool = False, request_id: str | None = None,
+                          expected_target_generation: str | None = None,
+                          expected_target_config_fingerprint: str | None = None,
+                          expected_source_sha256: str | None = None,
+                          expected_destination_sha256: str | None = None) -> dict[str, Any]:
         """Upload files via SSH and return a transfer operation ID. Use an absolute local
         path. protocol is sftp or scp (legacy SCP). An SSH file endpoint is required even
         when the terminal uses Telnet. Overwriting is opt-in. Upload success is not deployment
         success; inspect operation_get for verification evidence and protocol limitations.
         """
-        return await rpc("transfer.start", {"target": target, "local_path": local_path,
-            "remote_path": remote_path, "direction": "upload", "protocol": protocol,
+        from .admin_client import target_params
+        return await rpc("transfer.start", {
+            **target_params(target, expected_target_generation, expected_target_config_fingerprint),
+            **({"expected_source_sha256": expected_source_sha256} if expected_source_sha256 is not None else {}),
+            **({"expected_destination_sha256": expected_destination_sha256}
+               if expected_destination_sha256 is not None else {}),
+            "local_path": local_path, "remote_path": remote_path, "direction": "upload", "protocol": protocol,
             "overwrite": overwrite, "recursive": recursive, "concurrency": concurrency,
             "conflict": conflict, "resume": resume, **({"request_id": request_id} if request_id is not None else {})})
 
@@ -878,13 +899,22 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
     async def file_download(target: str, remote_path: str, local_path: str,
                             protocol: str = "sftp", overwrite: bool = False,
                             recursive: bool = False, concurrency: int = 1,
-                            conflict: str | None = None, resume: bool = False, request_id: str | None = None) -> dict[str, Any]:
+                            conflict: str | None = None, resume: bool = False, request_id: str | None = None,
+                            expected_target_generation: str | None = None,
+                            expected_target_config_fingerprint: str | None = None,
+                            expected_source_sha256: str | None = None,
+                            expected_destination_sha256: str | None = None) -> dict[str, Any]:
         """Download remote files to an absolute local path and return a transfer operation
         ID. protocol is sftp or legacy scp. Existing local files require overwrite=true.
         Query operation_get to inspect actual completion and integrity evidence.
         """
-        return await rpc("transfer.start", {"target": target, "local_path": local_path,
-            "remote_path": remote_path, "direction": "download", "protocol": protocol,
+        from .admin_client import target_params
+        return await rpc("transfer.start", {
+            **target_params(target, expected_target_generation, expected_target_config_fingerprint),
+            **({"expected_source_sha256": expected_source_sha256} if expected_source_sha256 is not None else {}),
+            **({"expected_destination_sha256": expected_destination_sha256}
+               if expected_destination_sha256 is not None else {}),
+            "local_path": local_path, "remote_path": remote_path, "direction": "download", "protocol": protocol,
             "overwrite": overwrite, "recursive": recursive, "concurrency": concurrency,
             "conflict": conflict, "resume": resume, **({"request_id": request_id} if request_id is not None else {})})
 
@@ -990,24 +1020,30 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
 
     @server.tool(annotations=mutate)
     async def helper_cleanup(target: str, job_ids: list[str], apply: bool = False,
-                             expected_plan: str | None = None) -> dict[str, Any]:
+                             expected_plan: str | None = None,
+                             expected_target_generation: str | None = None,
+                             expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Preview cleanup of explicitly selected finished jobs' logs. apply=true requires
         the unchanged preview plan ID. Active/unknown jobs are rejected; original job IDs,
         request identity and exit evidence remain. Deleted output is marked as missing.
         """
-        return await rpc("job.cleanup", {"target": target, "job_ids": job_ids, "apply": apply,
-                                         "expected_plan": expected_plan})
+        params = target_params(target, expected_target_generation, expected_target_config_fingerprint)
+        params.update(job_ids=job_ids, apply=apply, expected_plan=expected_plan)
+        return await rpc("job.cleanup", params)
 
     @server.tool(annotations=mutate)
     async def job_start(target: str, command: str, cwd: str | None = None,
                         env: dict[str, str] | None = None, job_id: str | None = None,
-                        request_id: str | None = None) -> dict[str, Any]:
+                        request_id: str | None = None,
+                        expected_target_generation: str | None = None,
+                        expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Start a durable remote job with persistent status and logs. The helper must be
         installed first. Retain the returned job_id, or supply a stable ID before starting
         so an interrupted response can be reconciled with job_status. Do not silently
         replay commands under a new ID. Job completion is separate from business success.
         """
-        params: dict[str, Any] = {"target": target, "command": command}
+        params = target_params(target, expected_target_generation, expected_target_config_fingerprint)
+        params["command"] = command
         if cwd is not None:
             params["cwd"] = cwd
         if env is not None:
@@ -1019,35 +1055,47 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
         return await rpc("job.start", params)
 
     @server.tool(annotations=read_only)
-    async def job_status(target: str, job_id: str) -> dict[str, Any]:
+    async def job_status(target: str, job_id: str,
+                         expected_target_generation: str | None = None,
+                         expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Query persistent remote job state through a fresh connection. Works after a
         client/daemon restart when the remote helper and its records remain available.
         A network error or unknown state does not establish job failure or termination.
         """
-        return await rpc("job.status", {"target": target, "job_id": job_id})
+        params = target_params(target, expected_target_generation, expected_target_config_fingerprint)
+        return await rpc("job.status", {**params, "job_id": job_id})
 
     @server.tool(annotations=read_only)
-    async def job_list(target: str) -> dict[str, Any]:
+    async def job_list(target: str,
+                       expected_target_generation: str | None = None,
+                       expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """List durable jobs recorded by the helper on the explicit target."""
-        return {"jobs": await rpc("job.list", {"target": target})}
+        params = target_params(target, expected_target_generation, expected_target_config_fingerprint)
+        return {"jobs": await rpc("job.list", params)}
 
     @server.tool(annotations=read_only)
     async def job_logs(target: str, job_id: str, stream: str = "stdout", offset: int = 0,
-                       limit: int = 65536) -> dict[str, Any]:
+                       limit: int = 65536,
+                       expected_target_generation: str | None = None,
+                       expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Read persistent remote job output (stdout or stderr) by bounded byte cursor.
         Continue using next_offset; logs remain queryable after the original connection
         ends. Check job_status separately for exit and completion evidence.
         """
-        return await rpc("job.logs", {"target": target, "job_id": job_id, "stream": stream,
-                                              "offset": offset, "limit": limit})
+        params = target_params(target, expected_target_generation, expected_target_config_fingerprint)
+        params.update(job_id=job_id, stream=stream, offset=offset, limit=limit)
+        return await rpc("job.logs", params)
 
     @server.tool(annotations=mutate)
-    async def job_cancel(target: str, job_id: str) -> dict[str, Any]:
+    async def job_cancel(target: str, job_id: str,
+                         expected_target_generation: str | None = None,
+                         expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Request cancellation of a helper-managed job using its stable ID. Cancellation
         requested and actual termination are different states; query job_status afterwards.
         This affects the remote job, unlike stopping a local wait or MCP invocation.
         """
-        return await rpc("job.cancel", {"target": target, "job_id": job_id})
+        params = target_params(target, expected_target_generation, expected_target_config_fingerprint)
+        return await rpc("job.cancel", {**params, "job_id": job_id})
 
     from .workflow_mcp import register as register_workflows
     register_workflows(server, rpc, read_only, mutate, client, guarded)

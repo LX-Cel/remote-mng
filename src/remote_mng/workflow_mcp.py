@@ -37,6 +37,16 @@ def register(server, rpc, read_only, mutate, client, guarded):
         """After explicit consent delete this exact workflow and bindings. Keeps run history."""
         return await rpc("workflow.delete", {"id": id, "revision": revision, "request_id": request_id})
 
+    @tool("change-get")
+    async def workflow_change_get(request_id: str, scope: Literal["library", "environment", "group"] = "library") -> dict[str, Any]:
+        """Find the recorded revision or affected ID after a lost mutation receipt. Never resubmit implicitly."""
+        return await rpc("workflow.change-get", {"request_id": request_id, "scope": scope})
+
+    @tool("validate")
+    async def workflow_validate(definition: dict[str, Any]) -> dict[str, Any]:
+        """Validate a definition and its dependencies without saving, binding or running any steps."""
+        return await rpc("workflow.validate", {"definition": definition})
+
     @tool("list")
     async def workflow_list(limit: int = 100, offset: int = 0, query: str = "") -> dict[str, Any]:
         """Find workflows by name, group or device and read their IDs and revisions."""

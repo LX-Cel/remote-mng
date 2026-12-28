@@ -8,6 +8,7 @@ import hashlib
 import json
 
 from .errors import RemoteError
+from .workflow_definition import validate_definition
 from .workflow_environments import WorkflowEnvironments
 from .workflow_run_config import edited_definition, normalize_settings
 
@@ -44,6 +45,8 @@ WORKFLOW_ACTIONS = {
                                        ("make_default",)),
     "environment-default": WorkflowAction(("id", "revision", "environment_revision", "environment_id", "request_id")),
     "environment-delete": WorkflowAction(("id", "revision", "environment_revision", "environment_id", "request_id")),
+    "change-get": WorkflowAction(("request_id",), ("scope",), WorkflowAccess.READ_DURING_UPDATE),
+    "validate": WorkflowAction(("definition",), access=WorkflowAccess.READ),
     "save": WorkflowAction(("definition",), ("id", "revision", "request_id")),
     "bind": WorkflowAction(("id", "bindings", "revision"), ("request_id", "expected_target_generations")),
     "delete": WorkflowAction(("id", "revision", "request_id")),
@@ -119,6 +122,10 @@ class Workflows:
             return await self.environments.resolve(**params)
         if action in {"environment-save", "environment-default", "environment-delete"}:
             return await self.environments.mutate(action, params)
+        if action == "validate":
+            definition = validate_definition(params["definition"])
+            return {"valid": True, "name": definition["name"], "step_count": len(definition["steps"]),
+                    "role_count": len(definition["roles"]), "requires": definition["requires"]}
         if action == "status":
             return self.runner.get(params["run_id"])
         if action == "request-get":
@@ -148,10 +155,16 @@ class Workflows:
             if action == "run-config":
                 return config
             self._check_run_config(config)
-            return self.runner.preflight(record)
+            scripts = None
+            if record["definition"]["requires"]:
+                from .board_project import script_hashes
+                attachments = await asyncio.to_thread(self.library.attachments, record["id"], record["revision"])
+                scripts = await asyncio.to_thread(script_hashes, record["definition"], record["bindings"], attachments)
+            return self.runner.preflight(record, scripts)
         if action == "bind":
             return await self._bind(**params)
         methods = {
+            "change-get": self.library.change_get,
             "list": self.library.list, "get": self.library.get, "save": self.library.save,
             "groups": self.library.groups, "group-create": self.library.group_create,
             "group-rename": self.library.group_rename, "group-move": self.library.group_move,

@@ -292,8 +292,17 @@ class Manager:
             raise RemoteError("unknown_method", f"Unknown method: {method}")
         return await call_handler(method, methods[method], params or {})
 
-    def target_list(self):
-        return [{"name": name, "config": config} for name, config in self.config.read().get("targets", {}).items()]
+    def target_list(self, with_identity=False):
+        if type(with_identity) is not bool:
+            raise RemoteError("invalid_params", "with_identity must be a boolean")
+        with self.config.lock:
+            targets = self.config.read().get("targets", {})
+            if not with_identity:
+                return [{"name": name, "config": config} for name, config in targets.items()]
+            generations = self.lifecycle.generations_for(targets, reconcile=False)
+            return [{"name": name, "config": config,
+                     **(checked_binding(config, generations[name]) if name in generations else
+                        {"binding_state": "unavailable"})} for name, config in targets.items()]
 
     def target_environment(self, target):
         from .target_environment import get_environment
@@ -485,31 +494,47 @@ class Manager:
         return transports.file_endpoint(self.config.target(target))
 
     @track_remote("file.list")
-    async def file_list(self, target, path="/"):
+    async def file_list(self, target, path="/", inspect_file=False, expected_target_generation=None,
+                        expected_target_config_fingerprint=None):
+        if type(inspect_file) is not bool:
+            raise RemoteError("invalid_params", "inspect_file must be a boolean")
         with self.config.lock:
             revision = self.config._revision(self.config.read())
-            binding = self.target_check_binding(target)
+            binding = self.target_check_binding(target, expected_target_generation, expected_target_config_fingerprint)
             cfg = self.connection_target(target, "transfer", binding)
         try:
-            return {**await transports.list_remote_files(cfg, path), "config_revision": revision, **binding}
+            options = {"inspect_file": True} if inspect_file else {}
+            return {**await transports.list_remote_files(cfg, path, **options), "config_revision": revision, **binding}
         except RemoteError as exc:
             error = Redactor(target_secrets(cfg)).structured(exc.as_dict())
             raise RemoteError(error["code"], error["message"], error["details"]) from None
 
     async def transfer_start(self, target, local_path, remote_path, direction="upload", protocol="sftp", overwrite=False, recursive=False,
                              concurrency=1, conflict=None, resume=False, max_bytes=None, request_id=None,
-                             expected_destination_sha256=None, expected_source_sha256=None):
+                             expected_destination_sha256=None, expected_source_sha256=None,
+                             expected_target_generation=None, expected_target_config_fingerprint=None):
         parameters = [local_path, remote_path, direction, protocol, overwrite, recursive,
                       concurrency, conflict, resume, max_bytes]
         if expected_destination_sha256 is not None:
             parameters.append(expected_destination_sha256)
+        pinned = expected_target_generation is not None or expected_target_config_fingerprint is not None
         if expected_source_sha256 is not None:
             if expected_destination_sha256 is None:
-                raise RemoteError("invalid_argument", "源文件校验需要与本次确认的目标文件一起提供。")
+                if not pinned:
+                    raise RemoteError("invalid_argument", "核对源文件时还须提供设备代次和配置指纹。")
+                parameters.append(None)
             parameters.append(expected_source_sha256)
+        if pinned:
+            parameters.append({"generation": expected_target_generation, "fingerprint": expected_target_config_fingerprint})
         intent, previous = start_intent(self, "transfer", target, request_id, parameters)
         if previous is not None:
             return previous
+
+        def check_target():
+            return self.target_check_binding(target, expected_target_generation, expected_target_config_fingerprint)
+
+        if pinned:
+            check_target()
         local_transfer_path(local_path)
         if direction == "upload":
             self.testing.guard_target(target, "transfer.start")
@@ -535,6 +560,17 @@ class Manager:
                 next_report = now + 0.1
 
             try:
+                if pinned:
+                    if direction == "upload" and expected_source_sha256 is not None:
+                        from .workflow_package import open_project_file
+
+                        def check_source():
+                            with open_project_file(local_path, portable=False) as stream:
+                                return hashlib.file_digest(stream, "sha256").hexdigest()
+
+                        if await asyncio.to_thread(check_source) != expected_source_sha256:
+                            raise RemoteError("source_changed", "源文件与预览不同，请重新核对。", {"business_input": "not_sent"})
+                    check_target()
                 return await transports.transfer(
                     cfg, local_path, remote_path, direction=direction, protocol=protocol,
                     overwrite=overwrite, recursive=recursive, concurrency=concurrency, conflict=conflict, resume=resume,
@@ -552,7 +588,9 @@ class Manager:
     @track_remote("session.open", "mutation")
     async def session_open(self, target, command=None, profile=None, controller="agent", lease_seconds=None, request_id=None, source=None,
                            expected_target_generation=None, expected_target_config_fingerprint=None, shared=False,
-                           expected_revision=None):
+                           expected_revision=None, unclaimed=False):
+        if type(unclaimed) is not bool or (unclaimed and (controller != "agent" or command is not None)):
+            raise RemoteError("invalid_params", "An unclaimed terminal cannot run a startup command or grant control")
         if type(shared) is not bool or (shared and (command is not None or profile is not None)):
             raise RemoteError("invalid_params", "Shared terminals open a plain shell without an initial command or profile",
                               {"open_outcome": "not_started"})
@@ -564,6 +602,8 @@ class Manager:
             parameters.extend([expected_target_generation, expected_target_config_fingerprint])
         if shared:
             parameters.append({"shared": True})
+        if unclaimed:
+            parameters.append({"unclaimed": True})
         intent, previous = start_intent(self, "session", target, request_id, parameters, actor=identity)
         if previous is not None:
             return previous
@@ -665,6 +705,11 @@ class Manager:
                     result["profile_observation"] = observed
                     if not observed["matched"]:
                         self.store.update(id, state_label="unknown")
+            if unclaimed:
+                await self.session_release(id, session.token)
+                result.pop("control_token", None)
+                if shared:
+                    result["handoff"] = self.shared_terminal.handoff(session)
             result.update(self.store.get(id))
             result["cursor"] = 0  # caller can read all retained opening output
             return result
@@ -1762,14 +1807,22 @@ class Manager:
         self.store.put({"id": key, "kind": "storage_health", **result})
         return result
 
+    def _check_job_target(self, target, generation, fingerprint):
+        if generation is not None or fingerprint is not None:
+            self.target_check_binding(target, generation, fingerprint)
+
     @track_remote("job.cleanup", "mutation")
-    async def job_cleanup(self, target, job_ids, apply=False, expected_plan=None):
+    async def job_cleanup(self, target, job_ids, apply=False, expected_plan=None,
+            *, expected_target_generation=None, expected_target_config_fingerprint=None):
+        self._check_job_target(target, expected_target_generation, expected_target_config_fingerprint)
         for job_id in job_ids:
             self.lifecycle.require_job(target, job_id)
         return {"target": target, **await self.jobs(target).cleanup(job_ids, apply, expected_plan)}
 
     @track_remote("job.start", "mutation")
-    async def job_start(self, target, command, cwd=None, env=None, job_id=None, request_id=None):
+    async def job_start(self, target, command, cwd=None, env=None, job_id=None, request_id=None,
+            *, expected_target_generation=None, expected_target_config_fingerprint=None):
+        self._check_job_target(target, expected_target_generation, expected_target_config_fingerprint)
         intent, previous = start_intent(self, "job_reference", target, request_id, [command, cwd, env or {}, job_id])
         if previous is not None:
             return {**previous.get("result", {}), "target": target, "job_id": previous["job_id"],
@@ -1797,7 +1850,9 @@ class Manager:
                 **({"request_id": request_id} if request_id is not None else {})}
 
     @track_remote("job.status")
-    async def job_status(self, target, job_id):
+    async def job_status(self, target, job_id,
+            *, expected_target_generation=None, expected_target_config_fingerprint=None):
+        self._check_job_target(target, expected_target_generation, expected_target_config_fingerprint)
         generation = self.lifecycle.require_job(target, job_id)
         result = {"target": target, **await self.jobs(target).status(job_id)}
         references = self.store.job_references(target, job_id, generation)
@@ -1820,11 +1875,15 @@ class Manager:
         return result
 
     @track_remote("job.list")
-    async def job_list(self, target):
+    async def job_list(self, target,
+            *, expected_target_generation=None, expected_target_config_fingerprint=None):
+        self._check_job_target(target, expected_target_generation, expected_target_config_fingerprint)
         return await self.jobs(target).list()
 
     @track_remote("job.logs")
-    async def job_logs(self, target, job_id, stream="stdout", offset=0, limit=65536):
+    async def job_logs(self, target, job_id, stream="stdout", offset=0, limit=65536,
+            *, expected_target_generation=None, expected_target_config_fingerprint=None):
+        self._check_job_target(target, expected_target_generation, expected_target_config_fingerprint)
         self.lifecycle.require_job(target, job_id)
         cfg = self.config.target(target, "job")
         client = self.jobs(target)
@@ -1886,7 +1945,9 @@ class Manager:
                 "gap": first.get("gap", False) or offset > requested}
 
     @track_remote("job.cancel", "mutation")
-    async def job_cancel(self, target, job_id):
+    async def job_cancel(self, target, job_id,
+            *, expected_target_generation=None, expected_target_config_fingerprint=None):
+        self._check_job_target(target, expected_target_generation, expected_target_config_fingerprint)
         self.lifecycle.require_job(target, job_id)
         return await self.jobs(target).cancel(job_id)
 

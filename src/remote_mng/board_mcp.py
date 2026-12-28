@@ -59,12 +59,19 @@ def register(server, client, rpc, guarded, read_only, mutate, compact):
         options = board.selection(project, suite, target, artifact, workflow, environment, "deploy")
         return await guarded(board.execute(client.call, options, request_id, wait, review_token))
 
+    @server.tool(annotations=read_only)
+    async def verify_batch_preview(targets: list[str], project: str | None = None, suite: str | None = None,
+                                   artifact: str | None = None) -> dict[str, Any]:
+        """Review an ordered batch without starting it. Pass review_token to verify_batch."""
+        return await guarded(board.batch(client.call, project, suite, targets, artifact=artifact, preview=True))
+
     @server.tool(annotations=mutate)
     async def verify_batch(targets: list[str], project: str | None = None, suite: str | None = None,
-                           artifact: str | None = None, request_id: str | None = None, wait: float = 60) -> dict[str, Any]:
+                           artifact: str | None = None, request_id: str | None = None, wait: float = 60,
+                           review_token: str | None = None) -> dict[str, Any]:
         """Preflight every named board, then compare individual run IDs, package hashes, versions and verdicts."""
         return await guarded(board.batch(client.call, project, suite, targets, artifact=artifact,
-                                         request_id=request_id, wait=wait))
+                                         request_id=request_id, wait=wait, review_token=review_token))
 
     @server.tool(annotations=read_only)
     async def verify_report(run_id: str, baseline: str | None = None) -> dict[str, Any]:

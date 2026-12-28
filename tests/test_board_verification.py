@@ -52,6 +52,88 @@ async def bind(manager, project, suite, name="board-a", bindings=BINDINGS):
     return await call("project.bind", {**params, "review_token": preview["review_token"]})
 
 
+async def test_editor_previews_batch_and_rejects_changed_order_before_first_dispatch(lab, monkeypatch):
+    manager, project = lab
+    await board.save_recipe(manager.dispatch, project, "smoke", definition=definition())
+    await bind(manager, project, "smoke")
+    await bind(manager, project, "smoke", "board-b", {**BINDINGS, "tester": "sim-telnet"})
+
+    async def call(client, method, params):
+        return await manager.dispatch(method, params)
+
+    monkeypatch.setattr(Client, "call", call)
+    parser = cli.build_parser()
+    base = ["verify", "batch", "--project", project, "--suite", "smoke"]
+    targets = ["--target", "board-a", "--target", "board-b"]
+    plan = await cli.dispatch(parser.parse_args(base + targets + ["--preview"]))
+    assert [r["target"] for r in plan["boards"]] == ["board-a", "board-b"]
+    assert manager.workflows.runner.list()["total"] == 0
+    server = mcp_server.create_server(manager.config.home)
+    args = {"project": project, "suite": "smoke", "targets": targets[1::2]}
+    result = await server.call_tool("verify_batch_preview", args)
+    assert not result.is_error and json.loads(result.content[0].text) == plan
+    run = ["--review-token", plan["review_token"], "--request-id", "editor-1"]
+    with pytest.raises(RemoteError) as exc:
+        await cli.dispatch(parser.parse_args(base + targets[2:] + targets[:2] + run))
+    assert exc.value.code == "workflow_review_changed"
+    assert manager.workflows.runner.list()["total"] == 0
+    receipt = await cli.dispatch(parser.parse_args(base + targets + run))
+    assert receipt["state"] == "succeeded"
+    assert (await board.observe(manager.dispatch, None, request_id="editor-1")) == receipt
+    assert manager.workflows.runner.list()["total"] == 2
+
+
+async def test_editor_pinned_file_transfer(lab, monkeypatch):
+    manager, project = lab
+    package = Path(project) / "firmware.bin"
+    package.write_bytes(b"firmware")
+    digest = hashlib.sha256(package.read_bytes()).hexdigest()
+    binding = manager.target_check_binding("demo-loader")
+
+    async def call(client, method, params):
+        return await manager.dispatch(method, params)
+
+    monkeypatch.setattr(Client, "call", call)
+    args = ["file", "upload", "demo-loader", str(package), "/in/board.pkg", "--expected-generation",
+            binding["target_generation"], "--expected-fingerprint", binding["target_config_fingerprint"],
+            "--source-sha256", digest, "--wait", "--request-id"]
+    parser = cli.build_parser()
+    with pytest.raises(RemoteError) as exc:
+        await cli.dispatch(parser.parse_args([*args[:6], "replaced", *args[7:], "stale"]))
+    assert exc.value.code == "target_binding_changed"
+    package.write_bytes(b"replaced")
+    drift = await cli.dispatch(parser.parse_args([*args, "changed"]))
+    assert drift["state"] == "failed" and drift["error"]["code"] == "source_changed"
+    package.write_bytes(b"firmware")
+    sent = await cli.dispatch(parser.parse_args([*args, "send"]))
+    assert sent["state"] == "succeeded"
+    probe = ["file", "list", "demo-loader", "/in/board.pkg", "--inspect-file", *args[5:9]]
+    check = await cli.dispatch(parser.parse_args(probe))
+    assert check["exists"] and check["sha256"] == digest and check["bytes"] == 8
+    saved = Path(project) / "original.bin"
+    saved.write_bytes(b"updated")
+    download = ["file", "download", "demo-loader", "/in/board.pkg", str(saved), *args[5:9],
+                "--overwrite", "--wait", "--destination-sha256"]
+    old = hashlib.sha256(b"earlier").hexdigest()
+    current = hashlib.sha256(saved.read_bytes()).hexdigest()
+    for index, (dest, source) in enumerate(((old, digest), (current, old))):
+        refused = await cli.dispatch(parser.parse_args([
+            *download, dest, "--source-sha256", source, "--request-id", "changed-download-" + str(index)]))
+        assert refused["state"] != "succeeded" and saved.read_bytes() == b"updated"
+    server = mcp_server.create_server(manager.config.home)
+    remote = await server.call_tool("file_list", {"target": "demo-loader", "path": "/in/board.pkg",
+                                                  "inspect_file": True})
+    assert json.loads(remote.content[0].text) == check
+    result = await server.call_tool("file_download", {
+        "overwrite": True, "expected_source_sha256": digest, "expected_destination_sha256": current,
+        "target": "demo-loader", "local_path": str(saved), "remote_path": "/in/board.pkg",
+        "expected_target_generation": binding["target_generation"],
+        "expected_target_config_fingerprint": binding["target_config_fingerprint"], "request_id": "get"})
+    assert not result.is_error
+    await manager.operation_wait(json.loads(result.content[0].text)["id"])
+    assert saved.read_bytes() == b"firmware"
+
+
 async def test_complete_run_and_drift(lab):
     manager, project = lab
     call = manager.dispatch
@@ -123,6 +205,9 @@ async def test_busy_board_and_explicit_batch(lab):
     result = await board.batch(call, project, "regression", ["board-a", "board-b"], request_id="pair")
     assert result["state"] == "succeeded", result
     assert result["runs"][1]["baseline"] == result["runs"][0]["id"]
+    for child in result["runs"]:
+        assert all(row["started_at"] <= row["finished_at"] for row in child["evidence"]
+                   if row["state"] == "succeeded")
     assert (await board.batch(call, project, "regression", ["board-a", "board-b"], request_id="pair")) == result
     assert (await board.observe(call, request_id="pair")) == result
     with pytest.raises(RemoteError) as conflict:
@@ -179,6 +264,10 @@ async def test_unknown_keeps_reservation_and_recovers_only_original_ti(lab):
     with pytest.raises(RemoteError) as blocked:
         manager.testing.guard_target("demo-loader", "exec.start")
     assert blocked.value.code == "board_busy"
+    context = await call("project.context", {"project": project})
+    held = context["suites"][0]["targets"][0]
+    assert not held["ready"] and held["reason"] == "board_busy" and held["run_id"] == pending["id"]
+    assert context["next"] == held["next"] == "verify resume"
     assert (await board.observe(call, request_id="lost"))["id"] == pending["id"]
     await asyncio.sleep(.3)
     await call("test.reconcile", {"id": tid})
@@ -257,6 +346,11 @@ async def test_deploy_and_token_prevent_local_input_switch(lab):
     await board.save_recipe(call, project, "deploy", definition=doc)
     settings = {k: v for k, v in BINDINGS.items() if k != "tester"}
     await bind(manager, project, "deploy", bindings=settings)
+    context = await call("project.context", {"project": project})
+    assert context["next"] == "deploy"
+    [suite] = context["suites"]
+    assert suite["mode"] == "deploy"
+    assert suite["targets"][0]["artifact"] == {"name": "board.pkg", "workspace": str(Path(project))}
     deploy = board.selection(project, artifact="board.pkg", mode="deploy")
     token = (await call("verify.preflight", {"selection": deploy}))["review_token"]
     package.write_bytes(b"changed")

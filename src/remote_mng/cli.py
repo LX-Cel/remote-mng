@@ -251,6 +251,7 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
         ),
     )
     _common(parser)
+    parser.add_argument("--no-autostart", action="store_true", help="Fail if the selected manager is not running")
     parser.set_defaults(home=None, json=False, task=None, step_id=None, label=None, client_id=None, client_name=None)
     parser.add_argument("--version", action="version", version=f"remote-mng {__version__}")
     groups = parser.add_subparsers(prog=parser.prog, dest="group", required=True, title="commands", metavar="COMMAND")
@@ -271,6 +272,11 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     from .workflow_cli import commands as workflow_commands
     workflow_commands(groups, _sub)
 
+    editor = _sub(groups, "editor", "Observe a session through an isolated editor pipe. Pair in the local console.",
+                  track_task=False)
+    editor.add_argument("--session", required=True)
+    editor.add_argument("--window", required=True)
+    editor.add_argument("--environment", required=True, choices=("windows", "wsl", "ssh", "linux"))
     _sub(groups, "schema", "Describe available CLI commands and machine-result conventions without connecting")
     _sub(groups, "runtime-info", "Read installed runtime, resources and protocol compatibility without starting services")
     setup = _sub(groups, "setup", "Verify the local installation. Skills are installed separately by default.")
@@ -474,7 +480,9 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     targets = target.add_subparsers(dest="action", required=True)
     ssh_preview = _sub(targets, "ssh-preview", "Preview an SSH alias or connection command locally without connecting")
     ssh_preview.add_argument("connection", nargs="?")
-    _sub(targets, "list", "List configured targets (credential values are not returned)")
+    listing = _sub(targets, "list", "List configured targets (credential values are not returned)")
+    listing.add_argument("--with-identity", action="store_true",
+                         help="Include device generations and configuration fingerprints for reviewed selections")
     export_devices = _sub(targets, "export", "Export selected targets into a portable device package")
     export_devices.add_argument("names", nargs="+", metavar="TARGET")
     export_devices.add_argument("--output", help="Write the JSON package to a new file")
@@ -696,6 +704,8 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     opened.add_argument("--expected-generation", help="Reviewed target_generation; use with --expected-fingerprint")
     opened.add_argument("--expected-fingerprint", help="Reviewed target_config_fingerprint; use with --expected-generation")
     opened.add_argument("--request-id", help="Stable start ID for read-only recovery after a lost response")
+    opened.add_argument("--unclaimed", action="store_true", help="Leave input unclaimed and return no input token")
+    opened.add_argument("--revision", help="Require the configuration revision reviewed for the selected profile")
     opened.add_argument("--command", help="Optional program to start in the remote terminal")
     opened.add_argument("--profile-file", help="JSON interaction profile, or '-' for stdin")
     opened.add_argument("--profile", help="Named interactive profile from profile list")
@@ -778,6 +788,9 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     file_list = _sub(files, "list", "List a remote directory over SFTP (at most 500 entries)")
     file_list.add_argument("target")
     file_list.add_argument("path", nargs="?", default="/")
+    file_list.add_argument("--inspect-file", action="store_true", help="Check one regular file and its SHA-256 instead")
+    file_list.add_argument("--expected-generation")
+    file_list.add_argument("--expected-fingerprint")
     from .file_cli import commands as file_commands
     file_commands(files, _sub, _wait_option)
     for direction in ("upload", "download"):
@@ -789,6 +802,10 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
                           help="Explicit transfer protocol; scp selects legacy SCP")
         item.add_argument("--overwrite", action="store_true")
         item.add_argument("--request-id", help="Stable transfer start ID for read-only recovery")
+        item.add_argument("--expected-generation", help="Device incarnation reviewed before choosing paths")
+        item.add_argument("--expected-fingerprint", help="Device configuration reviewed before choosing paths")
+        item.add_argument("--source-sha256", help="Require this reviewed single-file SFTP source digest")
+        item.add_argument("--destination-sha256", help="Replace only this reviewed SFTP destination digest")
         item.add_argument("--recursive", action="store_true")
         item.add_argument("--concurrency", type=int, default=1)
         item.add_argument("--conflict", choices=("error", "overwrite", "skip-identical"))
@@ -823,6 +840,12 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     job = _sub(groups, "job", "Run and inspect durable jobs after disconnects or local restarts")
     jobs = job.add_subparsers(dest="action", required=True)
     start_job = _sub(jobs, "start", "Start a durable remote job (install the helper first)")
+    def reviewed_device(item):
+        item.add_argument("--expected-generation", help="Reviewed target_generation from target get")
+        item.add_argument("--expected-fingerprint", help="Reviewed target_config_fingerprint from target get")
+
+    reviewed_device(cleanup)
+    reviewed_device(start_job)
     start_job.add_argument("target")
     start_job.add_argument("command", nargs="?", help="Remote command, quoted as one argument")
     start_job.add_argument("--script", help="Read command from local UTF-8 file; '-' reads stdin")
@@ -838,6 +861,7 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
             "cancel": "Request cancellation; inspect status to verify termination",
         }[action])
         item.add_argument("target")
+        reviewed_device(item)
         if action != "list":
             item.add_argument("job_id")
         if action == "logs":
@@ -846,6 +870,14 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     mcp = _sub(groups, "mcp", "Serve the official MCP protocol over stdio (stdout is protocol-only)")
     mcp.add_argument("--compact", action="store_true", help="Expose the small daily development tool set")
     return parser
+
+
+def _job_target(args):
+    params = {"target": args.target}
+    if args.expected_generation is not None or args.expected_fingerprint is not None:
+        params.update(expected_target_generation=args.expected_generation,
+                      expected_target_config_fingerprint=args.expected_fingerprint)
+    return params
 
 
 def _read_text(path: str) -> str:
@@ -1289,6 +1321,11 @@ async def dispatch(args: argparse.Namespace) -> Any:
         raise RemoteError("agent_child_restricted", "本机助手只能通过 agent submit 交回本次结果。")
     if args.group == "schema":
         return command_schema()
+    if args.group == "editor":
+        if not args.json:
+            raise RemoteError("invalid_arguments", "The editor pipe requires --json")
+        from .editor_stdio import serve
+        return await serve(args.home, args.session, args.window, args.environment)
     if args.group == "look":
         from .runtime import management_home
         from .terminal_look import look
@@ -1335,7 +1372,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return await asyncio.to_thread(agent_integrations.preview, args.home, args.skill_dir)
         if args.action in {"profile", "run"}:
             from .agent_runtime_cli import dispatch as dispatch_agent_runtime
-            client = Client(home=args.home)
+            client = Client(home=args.home, autostart=not args.no_autostart)
             client.caller = cli_source(args.client_id, args.client_name)
             client.short_lived = True
             return await dispatch_agent_runtime(client, args, _read_text, _read_json)
@@ -1416,7 +1453,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
         from .diagnostics import local_doctor
         result = await local_doctor(args.home, args.claude_dir)
         if args.target:
-            client = Client(args.home)
+            client = Client(args.home, autostart=not args.no_autostart)
             result["target"] = await client.call("target.inspect", {"target": args.target, "directory": args.directory})
             result["remote_checked"] = True
             if result["target"]["state"] != "ready":
@@ -1435,7 +1472,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
         from .daemon import run
         await run(args.home)
         return None
-    no_start = ((args.group == "server" and args.action in {"status", "stop"}) or
+    no_start = (args.no_autostart or (args.group == "server" and args.action in {"status", "stop"}) or
                 (args.group == "session" and args.action == "wait-return"))
     client = Client(home=args.home, autostart=not no_start)
     client.caller = cli_source(args.client_id, args.client_name)
@@ -1608,7 +1645,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return await client.call("target.patch", {"name": args.target, "patch": _read_json(args.file),
                 "expected_revision": args.revision, "dry_run": not args.apply})
         if args.action == "list":
-            return await client.call("target.list", {})
+            return await client.call("target.list", {"with_identity": True} if args.with_identity else {})
         if args.action == "add":
             config = _read_json(args.file) if args.file else {}
             for key in ("host", "protocol", "port", "username", "password_env", "known_hosts", "shell", "encoding"):
@@ -1756,6 +1793,10 @@ async def dispatch(args: argparse.Namespace) -> Any:
                 params["profile"] = args.profile
             elif args.profile_file:
                 params["profile"] = _read_json(args.profile_file)
+            if args.unclaimed:
+                params.update(unclaimed=True, shared="profile" not in params)
+            if args.revision is not None:
+                params["expected_revision"] = args.revision
             return await client.call("session.open", params)
         if args.action == "step-get":
             return await client.call("session.step.get", {"id": args.id, "request_id": args.request_id})
@@ -1805,15 +1846,23 @@ async def dispatch(args: argparse.Namespace) -> Any:
         if args.action == "endpoint":
             return await client.call("file.endpoint", {"target": args.target})
         if args.action == "list":
-            return await client.call("file.list", {"target": args.target, "path": args.path})
+            from .admin_client import target_params
+            return await client.call("file.list", {
+                **target_params(args.target, args.expected_generation, args.expected_fingerprint), "path": args.path,
+                **({"inspect_file": True} if args.inspect_file else {})})
         if args.action not in {"upload", "download"}:
             from .file_cli import dispatch as dispatch_file
             return await dispatch_file(client, args, _wait_result)
         if args.wait_timeout < 0:
             raise ValueError("--wait-timeout must be non-negative")
+        from .admin_client import target_params
         upload = args.action == "upload"
         result = await client.call("transfer.start", {
-            "target": args.target, "direction": args.action,
+            **target_params(args.target, args.expected_generation, args.expected_fingerprint),
+            **({"expected_source_sha256": args.source_sha256} if args.source_sha256 is not None else {}),
+            **({"expected_destination_sha256": args.destination_sha256}
+               if args.destination_sha256 is not None else {}),
+            "direction": args.action,
             "local_path": str(Path(args.source if upload else args.destination).expanduser().absolute()),
             **({"request_id": args.request_id} if args.request_id is not None else {}),
             "remote_path": args.destination if upload else args.source,
@@ -1837,10 +1886,10 @@ async def dispatch(args: argparse.Namespace) -> Any:
                 "plan_id": args.plan_id, "expected_revision": args.revision,
                 "expected_target_generation": args.generation, "confirmed": args.confirm})
         if args.action == "cleanup":
-            return await client.call("job.cleanup", {"target": args.target, "job_ids": args.job_ids,
+            return await client.call("job.cleanup", {**_job_target(args), "job_ids": args.job_ids,
                 "apply": args.apply, "expected_plan": args.plan_id})
     if args.group == "job":
-        params = {"target": args.target}
+        params = _job_target(args)
         if args.action == "start":
             if args.wait_timeout < 0:
                 raise ValueError("--wait-timeout must be non-negative")

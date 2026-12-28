@@ -57,7 +57,10 @@ async def run(home=None):
 
         def server_status():
             return {**overview_status(), "protocol_version": 2, "home": str(home),
-                    "sessions": len(manager.sessions), "update": manager.update_readiness()}
+                    "sessions": len(manager.sessions), "update": manager.update_readiness(),
+                    "editor": {"protocol": 1, "pairing": True, "pinned_transfer": True, "batch_preview": True,
+                               "file_inspect": True, "pinned_jobs": True, "workflow_changes": True,
+                               "target_identity": True}}
 
         async def wait_for_observation(request, method, params):
             # Only the disconnected caller's read task is cancelled. Commands,
@@ -150,7 +153,7 @@ async def run(home=None):
         app.router.add_post("/rpc", rpc)
         from .dashboard import install_dashboard
         from .web_console import WebConsole
-        install_dashboard(app, manager, ui_token, overview_status)
+        install_dashboard(app, manager, ui_token, overview_status, editor_token=token)
         web_console = WebConsole(manager, overview_status)
         runner = web.AppRunner(app, access_log=None, shutdown_timeout=5)
         await runner.setup()

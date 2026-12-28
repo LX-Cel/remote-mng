@@ -159,6 +159,50 @@
     dialog.addEventListener("close", () => { if (!dialog.open) pressed = false; });
   }
 
+  if (!webIDE && $("editor-access") && $("editor-access-dialog")) {
+    const dialog = $("editor-access-dialog"), list = $("editor-access-list"), note = $("editor-access-note");
+    const launchPairing = $("editor-access");
+    launchPairing.hidden = false;
+    let revision = 0;
+    async function showChannels(feedback = "") {
+      const current = ++revision;
+      list.replaceChildren();
+      note.textContent = "正在读取本机申请…";
+      try {
+        const {channels} = await api("editor-channels");
+        if (!dialog.open || current !== revision) return;
+        note.textContent = feedback || (channels.length ? "请与原窗口核对标识。仅允许你本人刚发起的申请。" : "没有待处理申请或已配对窗口。");
+        for (const item of channels) {
+          const row = el("section"), actions = el("div", undefined, "actions");
+          const address = item.host_kind.toUpperCase() + " · " + item.host + " · 窗口 " + item.window;
+          row.append(el("h3", item.target + " · " + (item.state === "paired" ? "已配对" : "核对 " + item.code)),
+            el("p", address), el("p", "终端 " + item.session));
+          async function decide(action, label) {
+            if (action === "approve" && !await confirmAction(
+              address + "\n核对标识 " + item.code + "\n此窗口将能接管、输入、中断和断开 " + item.target + " 的终端 " + item.session + "。仅本次连接有效，可在此撤销。",
+              {title: "允许此窗口操作终端？", acceptLabel: label})) return;
+            if (current !== revision || !dialog.open) return;
+            try {
+              await api("editor-channels", "POST", {id: item.id, action});
+              await showChannels(action === "approve" ? "已配对。请在编辑器中接管。" :
+                action === "revoke" ? "已撤销。终端不会自动归还给 Agent。" : "已拒绝。");
+              $("editor-access-reload").focus();
+            } catch (error) { note.textContent = error.message; }
+          }
+          const control = (key, label, style) => button(label, () => decide(key, label), style);
+          if (item.state === "paired") actions.append(control("revoke", "撤销配对"));
+          else actions.append(control("reject", "拒绝申请"), control("approve", "允许此窗口", ""));
+          row.append(actions);
+          list.append(row);
+        }
+      } catch (error) { note.textContent = error.message; }
+    }
+    launchPairing.addEventListener("click", () => { dialog.showModal(); void showChannels(); });
+    $("editor-access-close")?.addEventListener("click", () => dialog.close());
+    $("editor-access-reload")?.addEventListener("click", () => void showChannels());
+    dialog.addEventListener("close", () => { revision++; list.replaceChildren(); launchPairing.focus(); });
+  }
+
   async function request(path, options) {
     try { return await fetch(path, options); }
     catch (cause) {

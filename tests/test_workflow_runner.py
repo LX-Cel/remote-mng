@@ -137,6 +137,35 @@ async def test_build_upload_in_empty_or_unrelated_project(manager, tmp_path, ssh
     assert err.value.code == "request_conflict"
 
 
+async def test_task_review_pins_the_project_script_actually_staged(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    script = project / "run.py"
+    script.write_text("print('reviewed')", encoding="utf-8")
+    manager = Manager(tmp_path / "state")
+    try:
+        spec = definition(step("ok", "confirm"), step("build", "local", needs=["ok"], script="run.py"),
+                          roles=[WORK], requires=["run.py"])
+        task = await manager.dispatch("workflow.save", {"definition": spec, "request_id": "save"})
+        task = await manager.dispatch("workflow.bind", {"id": task["id"], "revision": task["revision"],
+                                                      "bindings": {"project": str(project)}, "request_id": "bind"})
+        fields = {"id": task["id"], "revision": task["revision"]}
+        preview = await manager.dispatch("workflow.preflight", fields)
+        assert preview["script_sha256"] == {"run.py": hashlib.sha256(script.read_bytes()).hexdigest()}
+        script.write_text("print('changed')", encoding="utf-8")
+        params = {**fields, "request_id": "run-once", "review_token": preview["review_token"]}
+        with pytest.raises(RemoteError) as rejected:
+            await manager.dispatch("workflow.run", params)
+        assert rejected.value.code == "workflow_review_changed"
+        assert rejected.value.details["business_input"] == "not_sent"
+        assert (await manager.dispatch("workflow.runs", {"id": task["id"]}))["total"] == 0
+        updated = await manager.dispatch("workflow.preflight", fields)
+        started = await manager.dispatch("workflow.run", {**params, "review_token": updated["review_token"]})
+        assert started["script_sha256"] == updated["script_sha256"]
+    finally:
+        await manager.close()
+
+
 async def test_waiting_survives_restart_and_keeps_script_snapshot(tmp_path):
     root = tmp_path / "project"
     root.mkdir()
