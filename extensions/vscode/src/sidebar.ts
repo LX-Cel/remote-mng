@@ -27,6 +27,7 @@ interface Source {
 export class Sidebar implements vscode.WebviewViewProvider, vscode.Disposable {
     private view?: vscode.WebviewView;
     private frame = "";
+    private lastList?: {scope: Scope; content: string; targets: string};
     private jobs: Job[] = [];
     private area: Area = "home";
     private previous: Area = "home";
@@ -47,6 +48,7 @@ export class Sidebar implements vscode.WebviewViewProvider, vscode.Disposable {
         clearTimeout(this.redraw);
         this.epoch++;
         this.view = undefined;
+        this.lastList = undefined;
         this.jobs = [];
         this.pinned = this.board = undefined;
     }
@@ -106,7 +108,7 @@ export class Sidebar implements vscode.WebviewViewProvider, vscode.Disposable {
         const res = (file: string) => w.asWebviewUri(vscode.Uri.joinPath(media,file)).toString();
         const token = nonce();
         w.options = {enableScripts:true, enableCommandUris:false,localResourceRoots:[media]};
-        view.onDidDispose(()=>{ if (this.view === view) { this.view = undefined; this.jobs = []; clearTimeout(this.timer); } });
+        view.onDidDispose(()=>{ if (this.view === view) { this.view = undefined; this.lastList = undefined; this.jobs = []; clearTimeout(this.timer); } });
         view.onDidChangeVisibility(()=>{
             if (view.visible) { this.source.reveal(); this.paint(); this.schedule(true); }
             else clearTimeout(this.timer);
@@ -189,7 +191,7 @@ export class Sidebar implements vscode.WebviewViewProvider, vscode.Disposable {
         this.area = to;
     }
 
-    private render(ui: Markup): string {
+    private render(ui: Markup, targets: [string,Doc][]): string {
         const s = this.source.scope();
         const nav = (label: string, to: Area, symbol: Glyph) => ui.button(act(label,()=>this.navigate(to),undefined,symbol),false,"source");
         const run = (key: string, data?: Doc) => () => this.source.open(key,data);
@@ -217,6 +219,7 @@ export class Sidebar implements vscode.WebviewViewProvider, vscode.Disposable {
             const children = item.children?.map(itemMarkup).join("") ?? "";
             if (!item.action) return '<details class="subgroup"><summary>'+icon("right")+icon("folder")+e(name)+
                 '<small>'+e(item.description)+'</small></summary>'+children+'</details>';
+            targets.push([item.action,item.data]);
             const chosen = device && name === this.current;
             const detail = str(item.description);
             const job = item.action === "boardHome" ? () => this.chooseBoard(item.data) : run(item.action,item.data);
@@ -307,9 +310,18 @@ export class Sidebar implements vscode.WebviewViewProvider, vscode.Disposable {
     private paint(complete = false): void {
         if (!this.view || (this.busy && !complete)) return;
         const ui = new Markup([]);
-        const content = this.render(ui);
+        const targets: [string,Doc][] = [];
+        const content = this.render(ui,targets);
+        const scope = this.source.scope();
+        const list = scope && !this.welcome && this.area !== "inspect" ?
+            {scope,content,targets:JSON.stringify(targets)} : undefined;
+        // Background polls can cross a click in transit. Keep the frame only for an
+        // identical list, including hidden action arguments and the owning manager.
+        const prior = this.lastList;
+        if (complete || !this.frame || !list || prior?.scope !== list.scope ||
+            prior.content !== content || prior.targets !== list.targets) this.frame = nonce();
+        this.lastList = list;
         this.jobs = ui.jobs;
-        this.frame = nonce();
         void this.view.webview.postMessage({type:"page",frame:this.frame,content,complete});
     }
 }

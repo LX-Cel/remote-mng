@@ -500,6 +500,51 @@ test("a closed batch tab settles from the original request and busy boards open 
   assert.notEqual(next.id,entry.id);
 });
 
+test("a background list refresh preserves clicks in transit only for identical actions in the same scope",async t=>{
+  const {Sidebar}=require("../dist/sidebar"), {Item}=require("../dist/views");
+  const view=vscode.window.createWebviewPanel(), opened=[];
+  let scope=fixture(), generation=1;
+  const sidebar=new Sidebar(extension,{
+    scope:()=>scope, reveal(){}, open:async(key,data)=>opened.push([key,data]),
+    read:area=>area==="records" ? [new Item("查找全部记录","history","history"),
+      new Item("同名记录","history","activity",{id:"same-label",generation})] : []
+  });
+  t.after(()=>{sidebar.dispose();view.dispose();});
+  sidebar.resolveWebviewView(view);
+  const last=()=>view.outbox.at(-1);
+  const click=label=>{
+    const {frame,content}=last();
+    const button=content.match(/<button\b.*?<\/button>/gs).find(part=>part.includes(">"+label+"<"));
+    return {type:"action",frame,index:Number(button.match(/data-action="(\d+)"/)[1])};
+  };
+  const refresh=async()=>{
+    const count=view.outbox.length;
+    sidebar.update();
+    await waitFor(()=>view.outbox.length>count);
+  };
+  await view.webview.receive({type:"ready"});
+  await view.webview.receive(click("执行记录"));
+  const pending=click("查找全部记录");
+  await refresh();
+  await view.webview.receive(pending);
+  assert.deepEqual(opened,[["history",{}]]);
+  await view.webview.receive(pending);
+  assert.equal(opened.length,1,"an already consumed action must not run twice");
+  const old=click("同名记录"), visible=last().content;
+  generation++;
+  await refresh();
+  assert.equal(last().content,visible);
+  await view.webview.receive(old);
+  assert.equal(opened.length,1,"the hidden target changed");
+  const original=click("同名记录");
+  scope=fixture();
+  await refresh();
+  await view.webview.receive(original);
+  assert.equal(opened.length,1,"a new manager must invalidate old clicks");
+  await view.webview.receive(click("同名记录"));
+  assert.deepEqual(opened.at(-1),["activity",{id:"same-label",generation:2}]);
+});
+
 test("a repeated page action is refused while the refreshed receipt is still loading",async t=>{
   const {Pages,act}=require("../dist/ui");
   const {panels}=require("./host.cjs");
