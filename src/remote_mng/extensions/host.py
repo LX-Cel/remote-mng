@@ -8,10 +8,10 @@ from ..errors import RemoteError
 from ..rpc_dispatch import call_handler
 from . import API_VERSION
 from .access import Access, bind, execute
-from .contract import DIGEST, arguments, encode, label, require, valid_id
+from .contract import DIGEST, arguments, encode, label, require, valid_id, workflow_requirements
 from .journal import Journal, signature
 from .registry import Registry
-from .worker import Workers
+from .worker import Workers, runtime_program
 
 
 def split_id(name):
@@ -33,6 +33,7 @@ def resolve(registry, action, expected=None, *, contribution=None, metadata_only
         if cap["id"] == verb:
             if contribution and contribution not in cap["contributions"]:
                 raise RemoteError("extension_permission", "This action is not registered for that use")
+            runtime_program(package.spec["runtime"])
             return package, cap, spec.get("settings", {})
     raise RemoteError("extension_missing", "Unknown extension action")
 
@@ -70,12 +71,16 @@ class ExtensionHost:
             overview.update(name=spec["name"], version=spec["version"], permissions=package.permissions)
             if not entry["enabled"]:
                 continue
+            try:
+                runtime_program(spec["runtime"])
+            except RemoteError as error:
+                overview["error"] = error.as_dict()
+                continue
             for cap in spec["capabilities"]:
                 if contribution is not None and contribution not in cap["contributions"]:
                     continue
                 if "workflow.steps" in cap["contributions"]:
-                    from .workflow import requirements
-                    cap = {**cap, "workflow": requirements(cap["permissions"])}
+                    cap = {**cap, "workflow": workflow_requirements(cap["permissions"])}
                 actions.append({**cap, "action": key + "." + cap["id"], "extension": spec["name"],
                                 "sha256": package.digest, "version": spec["version"]})
         return {"apiVersion": API_VERSION, "extensions": extensions, "actions": actions}

@@ -114,7 +114,7 @@ capabilities:
 
 ## 进程与权限
 
-进程扩展通过换行分隔的 UTF-8 JSON-RPC 2.0 通信。将标准输出留给协议。入口放在 `runtime.entry`，SDK 等附属文件放在 `files`。Python 使用随程序运行的解释器，若入口需要额外模块，请显式验证打包环境。Node.js 需要管理器能找到本机 Node.js。其他语言可用当前系统的原生可执行文件并显式设置 `language: native`。
+进程扩展通过换行分隔的 UTF-8 JSON-RPC 2.0 通信。将标准输出留给协议。入口放在 `runtime.entry`，SDK 等附属文件放在 `files`。Python 使用随程序运行的解释器，若入口需要额外模块，请显式验证打包环境。Node.js 扩展使用管理器启动环境中绝对路径目录下的 Node.js。缺少运行环境时，扩展列表会标出原因，工作流在派发前停止。宿主不会自动安装解释器。其他语言可用当前系统的原生可执行文件并显式设置 `language: native`。
 
 1. 宿主按需启动进程，发送 `action.invoke`，包含唯一的消息编号以及 `action`、`input`、`context` 和可选事件 `event`。
 2. SDK 的 `ctx.progress(百分比, 消息)` 发送进度。`ctx.read("权限")` 请求本次操作范围内的只读数据，Node.js 端要使用 `await`。两者都必须绑定宿主分配的请求消息编号。

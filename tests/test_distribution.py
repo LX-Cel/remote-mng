@@ -860,3 +860,20 @@ def test_windows_deep_cache_starts_with_an_explicit_long_application_and_safe_cw
         assert runtime.windows_launch(image, root + folder) == {
             "executable": extended + folder + r"\rmg.exe", "cwd": r"C:\Windows\System32"}
         assert runtime.windows_launch(image, r"C:\state") == {"executable": extended + folder + r"\rmg.exe"}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="PyWin32's optional MFC loader is Windows-only")
+def test_frozen_deep_path_skips_only_the_unsafe_optional_mfc_import(monkeypatch):
+    import runpy
+
+    entry = Path(__file__).resolve().parents[1] / "packaging/frozen_entry.py"
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, "win32ui", None)
+        del sys.modules["win32ui"]
+        patch.setattr(sys, "_MEIPASS", r"C:\rmg\_internal", raising=False)
+        runpy.run_path(str(entry))
+        assert "win32ui" not in sys.modules
+        patch.setattr(sys, "_MEIPASS", "C:\\" + "x" * 145 + "\\" + "路径" * 54 + "\\_internal")
+        runpy.run_path(str(entry))
+        assert sys.modules["win32ui"] is None
+        assert sys.modules.get("win32file", True) is not None

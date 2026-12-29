@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import runpy
 import secrets
-import shutil
 import sys
 import tempfile
 
@@ -29,35 +28,56 @@ def frozen_worker():
     return 0
 
 
+def runtime_program(runtime):
+    """Check prerequisites without starting a worker or consulting relative PATH entries."""
+    if runtime["type"] == "declarative":
+        return None
+    sandbox = runtime.get("isolation") == "sandbox"
+    if sandbox and (not sys.platform.startswith("linux") or not os.access("/usr/bin/bwrap", os.X_OK)):
+        raise RemoteError("extension_sandbox_missing", "Sandbox mode requires Linux bubblewrap")
+    if runtime["language"] == "node":
+        name = "node.exe" if os.name == "nt" else "node"
+        for folder in (["/usr/bin"] if sandbox else os.get_exec_path()):
+            path = Path(folder) / name
+            if not path.is_absolute() or os.name == "nt" and str(path).startswith("\\\\"):
+                continue
+            if path.is_file() and os.access(path, os.X_OK):
+                return str(path)
+        raise RemoteError("extension_runtime_missing", "The manager cannot find Node.js on its executable path")
+    if runtime["language"] == "python":
+        if sandbox and not os.access("/usr/bin/python3", os.X_OK):
+            raise RemoteError("extension_runtime_missing", "Sandbox mode requires /usr/bin/python3")
+        return "/usr/bin/python3" if sandbox else sys.executable
+    return None
+
+
 def command(root, runtime):
     env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "SystemRoot") if key in os.environ}
     env.update(HOME=str(root), USERPROFILE=str(root), TEMP=str(root), TMP=str(root),
                TMPDIR=str(root), PATH=os.defpath, RMG_EXTENSION_API="1")
     entry = runtime["entry"]
+    program = runtime_program(runtime)
     language = runtime["language"]
     sandbox = runtime.get("isolation") == "sandbox"
     if language == "python":
         if getattr(sys, "frozen", False) and not sandbox:
             env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-            argv = [sys.executable, "_extension_worker", entry]
+            if os.name == "nt":
+                from ..runtime import windows_launch
+                program = windows_launch(program, root).get("executable", program)
+            argv = [program, "_extension_worker", entry]
         else:
-            exe = "/usr/bin/python3" if sandbox else sys.executable
-            argv = [exe, "-I", "-B", "-u", "-X", "utf8", "-c",
+            argv = [program, "-I", "-B", "-u", "-X", "utf8", "-c",
                     "import runpy,sys; sys.path.insert(0,'.'); runpy.run_path(sys.argv[1],run_name='__main__')",
                     entry]
     elif language == "node":
-        node = "/usr/bin/node" if sandbox else shutil.which("node")
-        if not node or not Path(node).is_absolute() or not Path(node).is_file():
-            raise RemoteError("extension_runtime_missing", "Install Node.js to run this extension")
-        argv = [node, "./" + entry]
+        argv = [program, "./" + entry]
     else:
         argv = [str(root / entry)]
     if sandbox:
         # No host home, sockets, external network, installed state or inherited services.
         # Fail closed when the requested OS boundary is not available.
         bwrap = Path("/usr/bin/bwrap")
-        if not sys.platform.startswith("linux") or not bwrap.is_file():
-            raise RemoteError("extension_sandbox_missing", "Sandbox mode requires Linux bubblewrap")
         if language == "native":
             argv = ["/app/" + entry]
         env.update(HOME="/tmp", TMP="/tmp", TEMP="/tmp", TMPDIR="/tmp", USERPROFILE="/tmp")

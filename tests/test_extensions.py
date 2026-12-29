@@ -595,3 +595,27 @@ async def test_action_requires_the_digest_reviewed_during_discovery(tmp_path):
         assert result["state"] == "succeeded"
     finally:
         await manager.close()
+
+
+async def test_missing_node_is_reported_before_dispatch_without_using_the_working_directory(tmp_path, monkeypatch):
+    import os
+    from remote_mng.extensions.workflow import preview
+
+    seed(tmp_path, runtime="node")
+    manager = Manager(tmp_path / "home")
+    try:
+        fake = tmp_path / ("node.exe" if os.name == "nt" else "node")
+        fake.write_bytes(b"not a real interpreter")
+        fake.chmod(0o755)
+        with monkeypatch.context() as patch:
+            patch.chdir(tmp_path)
+            patch.setenv("PATH", ".")
+            catalog = await manager.dispatch("extension.list")
+            assert not catalog["actions"]
+            assert catalog["extensions"][0]["error"]["code"] == "extension_runtime_missing"
+            with pytest.raises(RemoteError) as missing:
+                preview(manager, {"capability": "notes.echo"})
+            assert missing.value.code == "extension_runtime_missing"
+            assert not (await manager.dispatch("extension.history"))["runs"]
+    finally:
+        await manager.close()

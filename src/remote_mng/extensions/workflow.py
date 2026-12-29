@@ -2,28 +2,13 @@
 import asyncio
 
 from ..errors import RemoteError
-from .contract import arguments, encode, require
+from .contract import arguments, encode, require, workflow_requirements
 from .host import resolve
 from .packages import sha
 
 
-def requirements(permissions):
-    """The editors and the planner share a single list of eligible evidence sources."""
-    session = "session.output.read" in permissions
-    transfer = "file.metadata.read" in permissions
-    sources = []
-    if session:
-        sources = ["session"]
-    elif transfer:
-        sources = ["transfer"]
-    elif "evidence.read" in permissions:
-        sources = ["remote", "job", "session", "local", "transfer"]
-    return {"available": "task.read" not in permissions and not (session and transfer),
-            "sources": sources}
-
-
 def _plan(spec, permissions, context):
-    rules = requirements(permissions)
+    rules = workflow_requirements(permissions)
     role = spec.get("role", "")
     source = spec.get("evidence_from")
     require(rules["available"], "The requested evidence is unavailable in a workflow step")

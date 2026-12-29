@@ -24,6 +24,21 @@ def valid_id(value):
     return value
 
 
+def workflow_requirements(permissions):
+    """The editors and the planner share a single list of eligible evidence sources."""
+    session = "session.output.read" in permissions
+    transfer = "file.metadata.read" in permissions
+    sources = []
+    if session:
+        sources = ["session"]
+    elif transfer:
+        sources = ["transfer"]
+    elif "evidence.read" in permissions:
+        sources = ["remote", "job", "session", "local", "transfer"]
+    return {"available": "task.read" not in permissions and not (session and transfer),
+            "sources": sources}
+
+
 def route_binding(value):
     return (isinstance(value, dict) and set(value) == {"action", "sha256"}
             and isinstance(value["action"], str) and value["action"].count(".") == 1
