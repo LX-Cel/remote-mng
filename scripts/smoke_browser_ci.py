@@ -146,6 +146,14 @@ async def run_suite(name, root):
                         "    ctx.progress(50)\n    import time\n    time.sleep(1.2)"), encoding="utf-8")
                 payload = build(directory)
                 Registry(home).install(payload["path"], payload["sha256"], [])
+            directory = root / "sample-receipt"
+            init(directory, "declarative")
+            manifest = directory / "extension.yaml"
+            manifest.write_text(manifest.read_text(encoding="utf-8").replace("title: Echo", "title: Transfer info")
+                                .replace("[workspace.actions, agent.tools, workflow.steps]",
+                                         "[workflow.steps]\n    permissions: [file.metadata.read]"), encoding="utf-8")
+            payload = build(directory)
+            Registry(home).install(payload["path"], payload["sha256"], ["file.metadata.read"])
         if name == "smoke_workflows.cjs":
             env["RMG_SMOKE_CLI"] = str(binary)
         if name in {"smoke_workflow_feedback.cjs", "smoke_workbench.cjs", "smoke_workflow_templates.cjs",

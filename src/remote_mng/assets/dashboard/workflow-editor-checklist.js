@@ -4,7 +4,7 @@
   const ui = window.rmgWorkflowEditor;
   const {el, button, input, select, field, choiceGroup, editorLayout, kinds, detailedEditor} = ui;
   const quickKinds = {local: "运行命令", remote: "运行命令", transfer: "传文件"};
-  const quickTitle = step => step.capture_version?"记录版本":step.verify_version_from?"核验版本":quickKinds[step.kind] || kinds[step.kind];
+  const quickTitle = step => step.kind==="extension"?"扩展":step.capture_version?"记录版本":step.verify_version_from?"核验版本":quickKinds[step.kind] || kinds[step.kind];
   const noteKinds = new Set(["confirm", "report"]);
 
   function fitsChecklist(doc) {
@@ -18,6 +18,7 @@
   }
 
   function stepContent(step) {
+    if (step.kind === "extension") return step.capability;
     if (step.kind === "test") return step.test || "";
     if (step.kind === "transfer") return [step.source, step.destination_dir || step.destination].filter(Boolean).join(" → ");
     return step.script || step.action || "";
@@ -70,7 +71,7 @@
       return id;
     }
 
-    function addStep(kind) {
+    function addStep(kind, extension) {
       edits.clear();
       const previous = doc.steps.at(-1);
       let place = [...doc.steps].reverse().find(step => step.role)?.role;
@@ -96,6 +97,10 @@
         if (kind === "local" || kind === "remote") Object.assign(step,{command_mode:"checked",timeout:3600});
       }
       if (kind === "transfer" || kind === "local" || kind === "remote") doc.version=2;
+      if (extension) {
+        ui.extensionDefaults(doc,step,extension,()=>locations.first("device"));
+        custom.add(step.id);
+      }
       doc.steps.push(step); opened = step.id; dirty = true;
       render(kind === "transfer" ? "source" : kind === "test" ? "test" : "action");
     }
@@ -228,7 +233,7 @@
 
     function fileOutput(step) {return step.kind==="transfer" || Boolean(step.produces || step.artifact);}
     function references(step, id) {
-      return step.verify_version_from===id || [step.action,step.source,step.destination,step.cwd].some(value=>
+      return step.evidence_from===id || step.verify_version_from===id || [step.action,step.source,step.destination,step.cwd].some(value=>
         [...(value || "").matchAll(/\{\{\s*steps\.([\w-]+)\.output\s*\}\}/g)].some(match=>match[1]===id));
     }
     function previousFiles(step, role) {
@@ -337,7 +342,12 @@
       name.maxLength = 120;
       if (!custom.has(step.id)) name.value = "";
       body.append(field("这一步做什么", name));
-      if (step.kind === "transfer") {
+      if (step.kind === "extension") {
+        ui.extensionFields(body,doc,step,()=>doc.steps.slice(0,doc.steps.indexOf(step)),
+          ()=>locations.picker("运行设备",step.role,key=>{
+            step.role=key;dirty=true;render();return true;
+          },["device"]),()=>{dirty=true;});
+      } else if (step.kind === "transfer") {
         transferFields(step,body);
       } else if (step.kind === "test") {
         const target=locations.binding(doc).bindings[step.role];
@@ -452,6 +462,7 @@
     }
 
     function render(focusKey) {
+      ui.addExtensionButtons(doc,add,action=>addStep("extension",action),add.querySelector(".wf-advanced-editor"));
       list.replaceChildren(); list.hidden = !doc.steps.length;
       inspector.replaceChildren();
       for (const [i, step] of doc.steps.entries()) {
@@ -522,7 +533,7 @@
       if (!doc.steps.length) { handlers.error("先选一个操作添加到清单。"); add.firstChild.focus(); return; }
       for (const [i, s] of doc.steps.entries()) {
         const required = s.kind === "transfer" ? ["source",s.from_role?"destination_dir":"destination"] : Object.hasOwn(s,"script") ? ["script"] :
-          s.kind === "session" ? ["action","expect"] : s.kind==="test" ? ["test"] : noteKinds.has(s.kind) ? [] : ["action"];
+          s.kind === "session" ? ["action","expect"] : s.kind==="test" ? ["test"] : noteKinds.has(s.kind) || s.kind === "extension" ? [] : ["action"];
         const key = required.find(k => !s[k]?.trim());
         if (key) {
           const labels = {source:"源文件",destination_dir:"接收目录",destination:"设备上的目标文件",script:"项目脚本的路径",action:"命令",expect:"等待的输出",test:"交互测试"};

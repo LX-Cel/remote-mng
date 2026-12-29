@@ -7,32 +7,77 @@ from .host import resolve
 from .packages import sha
 
 
-def preview(manager, spec):
+def requirements(permissions):
+    """The editors and the planner share a single list of eligible evidence sources."""
+    session = "session.output.read" in permissions
+    transfer = "file.metadata.read" in permissions
+    sources = []
+    if session:
+        sources = ["session"]
+    elif transfer:
+        sources = ["transfer"]
+    elif "evidence.read" in permissions:
+        sources = ["remote", "job", "session", "local", "transfer"]
+    return {"available": "task.read" not in permissions and not (session and transfer),
+            "sources": sources}
+
+
+def _plan(spec, permissions, context):
+    rules = requirements(permissions)
+    role = spec.get("role", "")
+    source = spec.get("evidence_from")
+    require(rules["available"], "The requested evidence is unavailable in a workflow step")
+    plan = {}
+    if rules["sources"]:
+        # The workflow validator has already checked the full ancestor graph,
+        # including intermediate report or confirmation steps.
+        require(source and context, "Choose a preceding step supplying evidence")
+        prior = next((s for s in context["definition"]["steps"] if s["id"] == source), None)
+        require(prior and prior["kind"] in rules["sources"], "Choose a compatible evidence source")
+        devices = context["devices"]
+        origin, destination = prior.get("from_role"), prior["role"]
+        operation = "operation_id"
+        if prior["kind"] == "transfer" and origin:
+            # The destination receipt describes delivery. A remote source can also
+            # be selected explicitly to inspect the download part of a relay.
+            role = role or (destination if destination in devices else origin)
+            require(role in devices and role in (origin, destination), "Select a transfer endpoint")
+            operation = "upload_operation_id" if role == destination else "download_operation_id"
+        elif destination in devices:
+            require(not role or role == destination, "The evidence belongs to another device")
+            role = destination
+        if "file.metadata.read" in permissions or "evidence.read" in permissions:
+            plan["operation_id"] = operation
+        if "session.output.read" in permissions:
+            plan["session_id"] = "session_id"
+    else:
+        require(not source, "This action does not accept an evidence source")
+    if "target.read" in permissions:
+        require(role, "Choose a device role for this step")
+    return {"role": role, "resources": plan}
+
+
+def preview(manager, spec, context=None):
     package, action, settings = resolve(manager.extensions.registry, spec["capability"],
                                         contribution="workflow.steps", metadata_only=True)
     arguments(spec.get("input", {}), action["input"])
     arguments(settings, package.spec.get("settings", {"type": "object"}))
-    if "session.output.read" in action["permissions"]:
-        require(spec.get("evidence_from"), "Choose a previous terminal step to supply output")
-    if "target.read" in action["permissions"]:
-        require(spec.get("role"), "Choose a device role for this step")
     return {"action": spec["capability"], "version": package.spec["version"], "sha256": package.digest,
-            "permissions": action["permissions"], "settings_sha256": sha(encode(settings))}
+            "permissions": action["permissions"], "settings_sha256": sha(encode(settings)),
+            **_plan(spec, action["permissions"], context)}
 
 
 async def execute(executor, spec, record):
     context = executor.context
-    role = spec["role"]
+    approved = context["extensions"][spec["id"]]
+    role = approved["role"]
     scope = {"target": executor._target(role), **context["devices"][role]} if role else {}
     if source := spec.get("evidence_from"):
         previous = next(step for step in executor.run["steps"] if step["id"] == source)
         resource = previous.get("resource", {})
-        for field in ("session_id", "operation_id"):
-            if resource.get(field):
-                scope[field] = resource[field]
-        if not ({"session_id", "operation_id"} & scope.keys()):
-            raise RemoteError("invalid_extension", "The selected step has no available evidence")
-    approved = context["extensions"][spec["id"]]
+        for field, key in approved["resources"].items():
+            require(resource.get(key), "The selected step has no available evidence")
+            scope[field] = resource[key]
     request = "step-" + record["resource"]["request_id"]
     host = executor.manager.extensions
     evidence = {"extension_request_id": request, "extension_sha256": approved["sha256"],
@@ -56,5 +101,6 @@ async def execute(executor, spec, record):
     # override the version, artifact or TI proof owned by the core.
     output = encode(receipt["output"])
     evidence["output_sha256"] = sha(output)
-    return {"state": "succeeded", "output": output.decode() if len(output) <= 4096 else request,
+    evidence["output_truncated"] = len(output) > 4096
+    return {"state": "succeeded", "output": "" if evidence["output_truncated"] else output.decode(),
             "evidence": evidence}

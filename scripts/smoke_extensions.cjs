@@ -79,8 +79,36 @@ async function exercise(page) {
   cli("disable", "sample-adapter");
   await page.locator("[data-rmg-actions='device.adapters'] button").waitFor({state:"detached",timeout:15000});
   assert.equal(await host.inputValue(), "127.0.0.1");
+  await page.goto("about:blank");
+  await page.setViewportSize({width:1280,height:820});
+  await page.goto(process.env.RMG_UI_URL);
+  await page.waitForFunction(() => window.rmgExtensions?.actions("workflow.steps").length === 2);
+  await page.locator("button[data-view=operations]").first().click();
+  const editor = page.locator("#workflow-space");
+  const click = name => editor.getByRole("button", {name,exact:true}).click();
+  await click("添加任务");
+  await click("手动创建");
+  await editor.getByLabel("工作流名称").fill("扩展回执");
+  const receipt = editor.getByRole("button",{name:"Transfer info",exact:true});
+  assert.equal(await receipt.count(), 0);
+  await click("传文件");
+  await receipt.click();
+  const source = editor.getByLabel("证据来源", {exact:true});
+  assert.equal(await source.inputValue(), await editor.locator("[data-wf-step]").first().getAttribute("data-wf-step"));
+  assert.equal(await editor.getByLabel("命令",{exact:true}).count(), 0);
+  await click("移除这一步");
+  await click("移除这一步");
+  await click("Echo");
+  const entry = editor.getByLabel("Text",{exact:true});
+  await entry.fill("可复用");
+  await click("保存工作流");
+  await click("编辑步骤");
+  assert.equal(await entry.inputValue(), "可复用");
+  await click("编辑依赖与条件");
+  assert.equal(await entry.inputValue(), "可复用");
+  assert.equal(await editor.getByLabel("命令",{exact:true}).count(), 0);
   assert.deepEqual(errors, []);
-  console.log("OK extensions: discovery, recovery, CLI receipt, cancel, text, device draft, narrow window, disable");
+  console.log("OK extensions: discovery, recovery, CLI receipt, cancel, text, device draft, narrow window, disable, workflow create and reopen");
 }
 
 (async()=>{

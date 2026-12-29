@@ -191,6 +191,8 @@ class Client:
             kwargs = {"stdin": subprocess.DEVNULL, "close_fds": True, "cwd": str(self.home),
                       "env": subprocess_environment(independent=True)}
             if os.name == "nt":
+                from .runtime import windows_launch
+                kwargs.update(windows_launch(args[0], self.home))
                 kwargs["creationflags"] = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP |
                                            subprocess.CREATE_NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB)
             else:

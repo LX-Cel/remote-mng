@@ -847,3 +847,16 @@ async def test_invalid_http_during_probe_cleanup_cannot_leak_child(tmp_path, own
     assert error.value.code == "candidate_health_failed"
     assert state["terminated"] and process.returncode == -15
     assert state["waits"] == [10, 5]
+
+
+def test_windows_deep_cache_starts_with_an_explicit_long_application_and_safe_cwd(monkeypatch):
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    assert not runtime.windows_launch(r"C:\rmg.exe", r"C:\state")
+    for root, extended in [(r"D:\cache", r"\\?\D:\cache"),
+                           (r"\\host\share", r"\\?\UNC\host\share"),
+                           (r"\\?\D:\cache", r"\\?\D:\cache")]:
+        folder = "\\" + "x" * 150 + "\\" + "y" * 130
+        image = root + folder + r"\rmg.exe"
+        assert runtime.windows_launch(image, root + folder) == {
+            "executable": extended + folder + r"\rmg.exe", "cwd": r"C:\Windows\System32"}
+        assert runtime.windows_launch(image, r"C:\state") == {"executable": extended + folder + r"\rmg.exe"}

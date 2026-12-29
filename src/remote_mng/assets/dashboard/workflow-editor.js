@@ -316,6 +316,80 @@
     return box;
   }
 
+  function workflowActions() {
+    return window.rmgExtensions?.actions("workflow.steps").filter(row => row.workflow?.available) || [];
+  }
+
+  function eligible(doc, action, steps) {
+    const device = key => doc.roles.some(r => r.key === key && r.kind === "device");
+    return steps.filter(s => action.workflow.sources.includes(s.kind) &&
+      (s.kind !== "transfer" || device(s.role) || device(s.from_role)));
+  }
+
+  function addExtensionButtons(doc, add, append, before = null) {
+    for (const item of add.querySelectorAll("[data-wf-extension]")) item.remove();
+    for (const action of workflowActions()) {
+      if (action.workflow.sources.length && !eligible(doc,action,doc.steps).length) continue;
+      const item = button(action.title, () => append(action));
+      item.setAttribute("aria-label",action.title);
+      item.dataset.wfExtension = action.action;
+      add.insertBefore(item,before);
+    }
+  }
+
+  function extensionDefaults(doc, step, action, device) {
+    doc.version = 2;
+    Object.assign(step,{capability:action.action,label:action.title,input:{},role:""});
+    const options = eligible(doc,action,doc.steps);
+    const prior = options.length === 1 || options.at(-1) === doc.steps.at(-1) ? options.at(-1) : null;
+    if (prior) step.evidence_from = prior.id;
+    if (action.permissions.includes("target.read") && (!action.workflow.sources.length || prior?.kind === "local"))
+      step.role = device();
+  }
+
+  function ancestors(doc, step) {
+    const parents = new Set(step.needs);
+    for (const key of parents) for (const id of doc.steps.find(s=>s.id===key)?.needs || []) parents.add(id);
+    return doc.steps.filter(s => parents.has(s.id));
+  }
+
+  function extensionFields(fields, doc, step, parents, roleField, changed) {
+    const action = workflowActions().find(row => row.action === step.capability);
+    fields.append(el("small", action ? action.title + " · " + action.version : step.capability + " · 当前不可用"));
+    if (!action) return;
+    const context = el("div",null,"wf-inputs");
+    fields.append(context);
+    const refresh = () => {
+      context.replaceChildren();
+      const options = eligible(doc,action,parents());
+      const selected = options.find(s => s.id === step.evidence_from);
+      if (action.workflow.sources.length) {
+        const source = select([["","选择上游步骤"], ...options.map(s=>[s.id,s.label])],selected?.id || "");
+        source.dataset.wfField = "evidence_from";
+        source.required = true;
+        source.addEventListener("change", () => {
+          if (source.value) step.evidence_from = source.value; else delete step.evidence_from;
+          step.role = "";
+          changed();
+          refresh();
+          context.querySelector("select").focus();
+        });
+        context.append(field("证据来源", source));
+      }
+      if (selected?.kind === "transfer" && selected.from_role && selected.role !== selected.from_role &&
+          [selected.from_role,selected.role].every(key=>doc.roles.some(r=>r.key===key && r.kind==="device"))) {
+        const endpoint = select([["","上传到目标设备"],[selected.from_role,"从来源设备下载"]],
+          step.role === selected.from_role ? step.role : "");
+        endpoint.addEventListener("change", () => {step.role = endpoint.value;changed();});
+        context.append(field("传输回执",endpoint));
+      } else if (step.role || action.permissions.includes("target.read") &&
+          (!action.workflow.sources.length || selected?.kind === "local")) context.append(roleField());
+    };
+    refresh();
+    window.rmgExtensions.formFields(fields,action.input,step.input || {},input => {step.input = input;changed();});
+    return refresh;
+  }
+
   function detailedEditor(host, definition, {save, cancel, error, confirm, initialIssue, initialStepId, places, fromHistory}, expandedStep = null) {
     const doc = JSON.parse(JSON.stringify(definition));
     const createdRoles = new Set();
@@ -358,10 +432,9 @@
       const step = {id: unique("step", doc.steps.map(s => s.id)), label: kinds[kind], kind,
         role: "", action: "", when: "success", needs: doc.steps.length ? [doc.steps.at(-1).id] : []};
       if (extension) {
-        step.capability = extension.action;
-        step.label = extension.title;
-        step.input = {};
-        if (extension.permissions.includes("target.read")) step.role = addRole("device");
+        extensionDefaults(doc,step,extension,()=>doc.roles.find(r=>r.kind==="device")?.key || addRole("device"));
+        if (step.evidence_from && !ancestors(doc,step).some(row => row.id === step.evidence_from))
+          step.needs.push(step.evidence_from);
       } else if(kind==="test"){
         step.role=doc.steps.find(other=>other.kind==="test")?.role||addRole("device");
       }else defaultRole(step);
@@ -439,6 +512,7 @@
       for (const s of doc.steps) {
         const refs = Object.values(s).filter(v => typeof v === "string").flatMap(v => Array.from(v.matchAll(/\{\{steps\.([\w-]+)\.output\}\}/g), m => m[1]));
         if (s.session_from) refs.push(s.session_from);
+        if (s.evidence_from) refs.push(s.evidence_from);
         if (s.verify_version_from) refs.push(s.verify_version_from);
         if (refs.some(id => !seen.has(id))) {
           doc.steps = before; error("这一步引用了前面的输出或会话，请先调整引用。"); return;
@@ -482,17 +556,8 @@
       if (step.kind === "local") fields.append(roleField(step, "role", "workspace", "项目目录"));
       if (deviceKinds.has(step.kind) && !step.from_role) fields.append(roleField(step, "role", "device", "运行设备"));
       if (step.kind === "extension") {
-        const action = window.rmgExtensions?.actions("workflow.steps").find(row => row.action === step.capability);
-        fields.append(el("small", action ? action.title + " · " + action.version : step.capability + " · 当前不可用"));
-        if (action) {
-          if (step.role || action.permissions.includes("target.read")) fields.append(roleField(step, "role", "device", "运行设备"));
-          window.rmgExtensions.formFields(fields, action.input, step.input || {}, input => changeField(step, "input", input));
-          if (action.permissions.some(key => ["session.output.read","evidence.read","file.metadata.read"].includes(key))) {
-            const source = select([["", "选择上游步骤"], ...doc.steps.filter(s=>step.needs.includes(s.id)).map(s=>[s.id,s.label])], step.evidence_from || "");
-            source.addEventListener("change", () => changeField(step, "evidence_from", source.value));
-            fields.append(field("证据来源", source));
-          }
-        }
+        refreshSources = extensionFields(fields,doc,step,()=>ancestors(doc,step),
+          ()=>roleField(step,"role","device","运行设备"),()=>{dirty=true;});
       } else if(step.kind==="test"){
         fields.append(testFields(step,places?.bindings?.[step.role],()=>{dirty=true;}));
       }else if(step.kind==="transfer" && step.from_role){
@@ -531,9 +596,7 @@
               const version=el("div");
               sourceBox.append(version);
               refreshSources=()=>{
-                const parents=new Set(step.needs);
-                for(const key of parents)for(const id of doc.steps.find(s=>s.id===key)?.needs||[])parents.add(id);
-                version.replaceChildren(versionField(doc,step,doc.steps.filter(s=>parents.has(s.id)),error,()=>{
+                version.replaceChildren(versionField(doc,step,ancestors(doc,step),error,()=>{
                   dirty=true;renderSteps();inspector.querySelector('[data-wf-field="verify_version_from"]')?.focus();
                 }));
               };
@@ -574,6 +637,7 @@
     }
 
     function renderSteps() {
+      addExtensionButtons(doc,add,action=>appendStep("extension",action));
       list.replaceChildren(); inspector.replaceChildren();
       for (const [i,step] of doc.steps.entries()) {
         const item = el("li",null,"wf-checklist-row");
@@ -590,7 +654,7 @@
           const name = key => window.rmgWorkflowEditor.locationName(doc,key,places?.bindings || {});
           caption.append(el("small",step.from_role ? name(step.from_role) + " → " + name(step.role) : name(step.role),"wf-checklist-place"));
         }
-        toggle.append(el("span",String(i+1),"wf-checklist-number"),caption,el("span",kinds[step.kind],"wf-checklist-kind"));
+        toggle.append(el("span",String(i+1),"wf-checklist-number"),caption,el("span",step.kind === "extension" ? "扩展" : kinds[step.kind],"wf-checklist-kind"));
         item.append(toggle);
         if (expanded === step.id) inspector.append(el("h3","配置第 " + (i+1) + " 步"), stepForm(step,i));
         list.append(item);
@@ -606,9 +670,6 @@
     buttons.append(submit, button("取消编辑", cancel));
     const add = el("div",null,"actions wf-checklist-add");
     for (const [key,label] of Object.entries(kinds)) add.append(button(label,()=>appendStep(key)));
-    for (const action of window.rmgExtensions?.actions("workflow.steps") || []) {
-      add.append(button(action.title, () => appendStep("extension", action)));
-    }
     const meta = el("div",null,"wf-editor-meta");
     meta.append(field("工作流名称",title),field("用途（可选）",description));
     form.append(meta,editorLayout(list,add,inspector),
@@ -647,5 +708,5 @@
     else title.focus();
     return {dirty:()=>dirty,showIssue};
   }
-  window.rmgWorkflowEditor = {el,button,input,select,details,field,choiceGroup,editorLayout,stepEdits,kinds,conditions,blank,detailedEditor,outputField,focusField,testFields,testParameter,usableTest,versionField};
+  window.rmgWorkflowEditor = {addExtensionButtons,extensionDefaults,extensionFields,el,button,input,select,details,field,choiceGroup,editorLayout,stepEdits,kinds,conditions,blank,detailedEditor,outputField,focusField,testFields,testParameter,usableTest,versionField};
 })();

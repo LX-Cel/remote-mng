@@ -210,12 +210,13 @@ if ($mode -eq 'unpack') {
     $archive = [IO.Compression.ZipArchive]::new($item.OpenRead())
     try {
         if ($archive.Entries.Count -gt 512) { throw 'zip' }
+        $prefix = 'remote-mng/'
         foreach ($entry in $archive.Entries) {
-            if (!$entry.FullName.StartsWith('remote-mng/', [StringComparison]::Ordinal) -or
+            if (!$entry.FullName.StartsWith($prefix, [StringComparison]::Ordinal) -or
                 ($entry.ExternalAttributes -band 0x450) -or
                 (($entry.ExternalAttributes -shr 16) -band 0xf000) -notin 0,0x8000) { throw 'entry' }
             $stream = $entry.Open()
-            try { Add-SkillFile $entry.FullName.Substring(11) $entry.Length $stream } finally { $stream.Dispose() }
+            try { Add-SkillFile $entry.FullName.Substring($prefix.Length) $entry.Length $stream } finally { $stream.Dispose() }
         }
     } finally { $archive.Dispose() }
 } else {

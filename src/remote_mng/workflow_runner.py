@@ -561,7 +561,7 @@ class WorkflowRunner:
         action = {"remote": "exec", "job": "job", "session": "session"}.get(step["kind"])
         if step["kind"] == "extension":
             from .extensions.workflow import preview
-            context.setdefault("extensions", {})[step["id"]] = preview(self.manager, step)
+            context.setdefault("extensions", {})[step["id"]] = preview(self.manager, step, context)
             return
         if step["kind"] == "test":
             context["tests"][step["id"]] = preview_test(self.manager, bindings[role], step)

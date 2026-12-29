@@ -87,8 +87,13 @@ class Access:
         if permission in {"file.metadata.read", "evidence.read"} and "operation_id" in ctx:
             operation = manager.store.get(ctx["operation_id"])
             self._same_target(operation)
+            result = operation.get("result")
+            if isinstance(result, dict):
+                operation = {**operation, **select(result, "sha256", "bytes", "size", "protocol", "exit_code")}
             if permission == "file.metadata.read":
                 require(operation["kind"] == "transfer", "Select a file transfer receipt")
+                if operation.get("state") == "succeeded" and "bytes" in operation:
+                    operation.setdefault("size", operation["bytes"])
                 return select(operation, "id", "direction", "state", "size", "bytes", "sha256", "protocol")
             return select(operation, "id", "kind", "state", "target", "exit_code", "created_at",
                           "started_at", "finished_at", "sha256", "bytes")

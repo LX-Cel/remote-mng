@@ -13,6 +13,17 @@ const keys = (value: string) => value.split(/[,，\s]+/).filter(Boolean);
 const basic = (id: string, kind: string, title: string, role: string, needs: string[] = []): Doc =>
     ({id,kind,label:title,role,needs,when:"success"});
 
+export function workflowSources(action:Doc, steps:Doc[], roles:Doc[]):Doc[] {
+    const rules = doc(action.workflow), types = strs(rules.sources);
+    const devices = new Set(roles.filter(role => role.kind === "device").map(role => role.key));
+    return rules.available === false ? [] : steps.filter(step => types.includes(str(step.kind)) &&
+        (step.kind !== "transfer" || devices.has(step.role) || devices.has(step.from_role)));
+}
+
+export function withSource(needs:string[], source:string):string[] {
+    return source && !needs.includes(source) ? [...needs, source] : needs;
+}
+
 export function parseObject(text: string, field: string): Doc {
     try { const data: unknown = JSON.parse(text || "{}"); if (isDoc(data)) return data; }
     catch { /* Report the field, never include potentially private input. */ }
@@ -117,7 +128,13 @@ function showDefinition(s: Scope, value: Doc): void {
     };
     const editStep = async (step?: Doc) => {
         const version = edit;
-        const extras = await contributions(s,"workflow.steps");
+        const current = rows(draft.steps), roles = rows(draft.roles);
+        const earlier = step ? current.slice(0,current.indexOf(step)) : current;
+        const extras = (await contributions(s,"workflow.steps")).filter(action => {
+            const rules = doc(action.workflow);
+            return rules.available !== false && (step || !strs(rules.sources).length ||
+                workflowSources(action,earlier,roles).length);
+        });
         const selectedKind = (step?.kind === "extension" ? str(step.capability) : str(step?.kind)) ||
             await pick("选择步骤类型",[...steps.map(([k,v])=>choice(v,k)),
                 ...extras.map(item=>choice(str(item.title),str(item.action),str(item.extension)))]);
@@ -125,7 +142,6 @@ function showDefinition(s: Scope, value: Doc): void {
         const extension = extras.find(row => row.action === selectedKind);
         if (!extension && step?.kind === "extension") throw new Failure("extension_missing","原扩展不可用，保留现有步骤。");
         const kind = extension ? "extension" : selectedKind;
-        const current = rows(draft.steps);
         let order = current.length+1;
         while (current.some(v=>v.id==="step"+order)) order++;
         const suggested = current.at(-1)?.id;
@@ -137,7 +153,6 @@ function showDefinition(s: Scope, value: Doc): void {
             {name:"needs",label:"前置步骤",initial:strs(old.needs).join(", "),help:"输入步骤编号，用逗号分隔。留空可独立运行。"},
             {name:"when",label:"执行条件",initial:old.when,options:kind === "test" ? [["success","前置全部成功"]] :
                 [["success","前置全部成功"],["failure","前置失败"],["settled","前置均已结束"]]}];
-        const roles = rows(draft.roles);
         const options = (type = ""): Option[] => [["","请选择"],...roles.filter(r => !type || r.kind === type)
             .map(r => [str(r.key),str(r.label) + " · " + str(r.key)] as Option)];
         const legacy = kind === "transfer" && !!step && !step.from_role;
@@ -147,12 +162,20 @@ function showDefinition(s: Scope, value: Doc): void {
             options:options(kind === "local" ? "workspace" : kind === "transfer" && !legacy ? "" : "device")};
         if (!simple && kind!=="transfer" && !extension) fields.push(role);
         if (extension) {
-            const permissions = strs(extension.permissions);
-            if (permissions.includes("target.read") || old.role) fields.push(role);
-            if (permissions.some(p=>["session.output.read","evidence.read","file.metadata.read"].includes(p))) {
-                fields.push({name:"sourceStep",label:"证据来源",required:true,initial:old.evidence_from,
-                    options:[["","选择上游步骤"],...current.filter(item=>item!==step).map(item=>[str(item.id),str(item.label)] as Option)]});
+            const sources = workflowSources(extension,earlier,roles);
+            const evidence = strs(doc(extension.workflow).sources).length > 0;
+            const selected = old.evidence_from || (sources.length === 1 ? sources[0]?.id :
+                sources.find(row => row.id === suggested)?.id);
+            if (evidence) {
+                fields.push({name:"sourceStep",label:"证据来源",required:true,initial:selected,
+                    options:[["","选择上游步骤"],...sources.map(item=>[str(item.id),str(item.label)] as Option)]});
             }
+            const device = strs(extension.permissions).includes("target.read");
+            const relay = sources.some(row => row.kind === "transfer" && row.from_role &&
+                ["role","from_role"].every(key=>roles.some(r=>r.key === row[key] && r.kind === "device")));
+            if (old.role || device && !evidence) fields.push(role);
+            else if (relay || device && sources.some(row=>row.kind === "local"))
+                fields.push({...role,required:false,options:[["","跟随来源"],...options("device").slice(1)]});
             for (const field of actionFields(extension)) fields.push({...field,name:"ext_"+field.name,
                 initial:doc(old.input)[field.name] ?? field.initial});
         } else if (kind === "transfer") {
@@ -211,7 +234,10 @@ function showDefinition(s: Scope, value: Doc): void {
                     const values = Object.fromEntries(Object.entries(v).filter(([k])=>k.startsWith("ext_"))
                         .map(([key, value])=>[key.slice(4),value]));
                     Object.assign(next,{capability:extension.action,input:actionInput(extension,values),role:v.role || ""});
-                    if (v.sourceStep) next.evidence_from=v.sourceStep; else delete next.evidence_from;
+                    if (v.sourceStep) {
+                        next.evidence_from=v.sourceStep;
+                        next.needs=withSource(strs(next.needs),str(v.sourceStep));
+                    } else delete next.evidence_from;
                 }
                 if (kind === "test") Object.assign(next,{test:v.test,parameters:parseObject(str(v.parameters),"测试参数")});
                 for (const prop of ["action","cwd","script","expect","session_from","timeout"]) {

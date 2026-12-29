@@ -73,6 +73,9 @@ class ExtensionHost:
             for cap in spec["capabilities"]:
                 if contribution is not None and contribution not in cap["contributions"]:
                     continue
+                if "workflow.steps" in cap["contributions"]:
+                    from .workflow import requirements
+                    cap = {**cap, "workflow": requirements(cap["permissions"])}
                 actions.append({**cap, "action": key + "." + cap["id"], "extension": spec["name"],
                                 "sha256": package.digest, "version": spec["version"]})
         return {"apiVersion": API_VERSION, "extensions": extensions, "actions": actions}

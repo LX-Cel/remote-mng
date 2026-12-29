@@ -6,12 +6,6 @@ from . import shell
 from .source import invalid
 
 
-def _substitute(source, marker, replacement):
-    if marker not in source:
-        raise invalid("This upstream companion template needs a compatible distribution builder")
-    return source.replace(marker, replacement)
-
-
 def instructions(payload, profile):
     name = "remote-mng-" + profile["id"]
     text = payload.decode().replace("skills/remote-mng/", "skills/" + name + "/")
@@ -35,7 +29,7 @@ def personalize(payloads, profile, digests=None):
         text = value.decode().replace("skills/remote-mng/", f"skills/{name}/")
         text = text.replace("LX-Cel/remote-mng", name)
         if key == "SKILL.md":
-            text = _substitute(text, "name: remote-mng\n", "name: " + name + "\n")
+            text = shell.substitute(text, "name: remote-mng\n", "name: " + name + "\n")
         if key == "references/skill-updates.md":
             note = ("此发行只支持本机备份和已核验的离线 Skill ZIP。" if offline else
                     "从当前发行源检查更新。离线更新只使用经核验的 Skill ZIP 和摘要。")
@@ -47,12 +41,17 @@ def personalize(payloads, profile, digests=None):
             text = "\n".join(note if "GitHub CLI" in line else line for line in text.splitlines()) + "\n"
         payloads[key] = text.encode()
     scripts = {Path(k).stem: v.decode().replace("\r\n", "\n") for k, v in payloads.items() if k.endswith(".sh")}
+    required = {"rmg", "prepare", "skill-files", "skill-release", "skill-update"}
+    if scripts.keys() != required:
+        raise invalid("This upstream companion needs a compatible distribution builder")
     for key in ("rmg", "skill-update"):
-        scripts[key] = (scripts[key].replace("skills/remote-mng", "skills/" + name)
-                        .replace("remote-mng-skill", name + "-skill")
-                        .replace(".remote-mng-project.lock", "." + name + "-project.lock")
-                        .replace("runtimes/$platform", "runtimes/" + stem + "/$platform")
-                        .replace("state/$platform", "state/" + stem + "/$platform"))
+        scripts[key] = shell.substitute(scripts[key], "skills/remote-mng", "skills/" + name)
+        scripts[key] = shell.substitute(scripts[key], "remote-mng-skill", name + "-skill")
+    scripts["skill-update"] = shell.substitute(scripts["skill-update"], ".remote-mng-project.lock",
+                                              "." + name + "-project.lock")
+    for directory in ("runtimes", "state"):
+        scripts["rmg"] = shell.substitute(scripts["rmg"], directory + "/$platform",
+                                         directory + "/" + stem + "/$platform")
     main = shell.region(scripts["rmg"], 'if [[ ! -v RMG_CLI ]] && ! $cached; then', '[[ -n $cli ]] || missing',
                    'if [[ ! -v RMG_CLI ]] && ! $cached; then\n'
                    '    cli="$HOME/.local/share/' + name + '/bin/rmg"\n'
@@ -74,14 +73,12 @@ fi
     scripts["rmg"] = shell.region(main, "if $cached; then\n", 'exec "$cli" "$@"\n', checks)
     scripts["prepare"] = shell.prepare(scripts["prepare"], profile, digests)
     scripts["skill-release"] = shell.skill_release(scripts["skill-release"], profile)
-    scripts["skill-files"] = (scripts["skill-files"].replace("remote-mng/", name + "/")
-                              .replace(".Substring(11)", f".Substring({len(name) + 1})"))
+    scripts["skill-files"] = shell.substitute(scripts["skill-files"], "remote-mng/", name + "/")
     scripts["skill-update"] = shell.region(scripts["skill-update"], '        if [[ -n ${RMG_SKILL_MIRROR-} ]]',
                                       '        if [[ $version == "$current" ]]',
                                       "        printf 'source=distribution\\n'\n")
-    scripts["rmg"] = (scripts["rmg"]
+    scripts["rmg"] = (shell.substitute(scripts["rmg"], "unset PYTHONPATH", "unset PYTHONPATH RMG_HOME")
                       .replace(" 或更高版本", "，且须来自同一发行源")
-                      .replace("commands/rmg.sh", "commands/rmg-" + stem + ".sh")
-                      .replace("unset PYTHONPATH", "unset PYTHONPATH RMG_HOME"))
+                      .replace("commands/rmg.sh", "commands/rmg-" + stem + ".sh"))
     for key, text in scripts.items():
         payloads[f"scripts/{key}.sh"] = text.encode()

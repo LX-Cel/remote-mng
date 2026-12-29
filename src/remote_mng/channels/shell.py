@@ -11,6 +11,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from .metadata import directory_path, invalid, source_type
 
 
+def substitute(source, marker, replacement):
+    if marker not in source:
+        raise invalid("This upstream companion template needs a compatible distribution builder")
+    return source.replace(marker, replacement)
+
+
 def region(source, start, end, replacement):
     begin = source.find(start)
     finish = source.find(end, begin + len(start))
@@ -79,7 +85,7 @@ def skill_release(script, profile):
     /usr/bin/mv -- payload signature
 ''' + indent(_verify(profile), "    ") + '''    /usr/bin/mv -- record payload
 ''')
-    return script.replace('"$stage/payload" "$stage/records"',
+    return substitute(script, '"$stage/payload" "$stage/records"',
                           '"$stage/payload" "$stage/records" "$stage/record" "$stage/signature" "$stage/release.pem"')
 
 
@@ -134,7 +140,7 @@ request "$asset.sha256.sig" < /dev/null 2> /dev/null | /usr/bin/head -c 1024 > s
     if digests:
         cases = "\n".join(f"    {platform}) pinned={digest} ;;" for platform, digest in sorted(digests.items()))
         select = "case $platform in\n" + cases + "\n    *) fail '此发行没有提供当前平台。' ;;\nesac\n"
-        script = script.replace("hash() {", select + '''if [[ -n $expected && ${expected,,} != "$pinned" ]]; then fail '摘要与指定版本不同。'; fi
+        script = substitute(script, "hash() {", select + '''if [[ -n $expected && ${expected,,} != "$pinned" ]]; then fail '摘要与指定版本不同。'; fi
 expected=$pinned
 hash() {''')
     return script

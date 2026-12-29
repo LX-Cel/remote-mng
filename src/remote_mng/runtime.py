@@ -72,6 +72,26 @@ def command_prefix():
     return [executable] if getattr(sys, "frozen", False) else [executable, "-P", "-m", "remote_mng"]
 
 
+def windows_launch(executable, cwd):
+    """Pass a qualified application name when a cached runtime is near MAX_PATH.
+
+    Windows also limits the launch directory. The manager receives the actual
+    state directory separately as an absolute --home, even for long paths.
+    """
+    from pathlib import PureWindowsPath
+
+    options = {}
+    image = str(PureWindowsPath(executable))
+    # Leave room for PyInstaller's adjacent _internal interpreter and libraries.
+    if len(image.encode("utf-16-le")) >= 2 * 224:
+        if not image.startswith("\\\\?\\"):
+            image = "\\\\?\\UNC\\" + image[2:] if image.startswith("\\\\") else "\\\\?\\" + image
+        options["executable"] = image
+    if len(str(cwd).encode("utf-16-le")) >= 2 * 256:
+        options["cwd"] = str(PureWindowsPath(os.environ["SystemRoot"]) / "System32")
+    return options
+
+
 def subprocess_environment(*, independent=False):
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)

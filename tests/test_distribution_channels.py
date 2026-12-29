@@ -537,3 +537,26 @@ def test_first_release_version_does_not_disable_core_bootstrap(tmp_path, capsys)
                                 "platform": platform_tag(), "sha256": archive["sha256"]}))
     _, meta, _ = builder.prepare(plan, tmp_path / "output", "distribution/new-tools", False)
     assert meta["version"] == "0.1.0"
+
+
+@pytest.mark.parametrize(("script", "marker"), [
+    ("rmg", "runtimes/$platform"), ("rmg", "state/$platform"), ("rmg", "unset PYTHONPATH"),
+    ("skill-update", ".remote-mng-project.lock"), ("skill-files", "remote-mng/"),
+    ("skill-release", '"$stage/payload" "$stage/records"'),
+])
+def test_template_drift_refuses_unbound_companions(script, marker):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from remote_mng.channels.skill_templates import personalize
+    from remote_mng.channels.source import public_key
+    from remote_mng.errors import RemoteError
+    from remote_mng.skill_install import _source_files
+
+    files = _source_files()
+    path = f"scripts/{script}.sh"
+    assert marker.encode() in files[path]
+    files[path] = files[path].replace(marker.encode(), b"new structure")
+    profile = {"id": "sample", "version": "1.2.3", "source": "https://example.invalid",
+               "publicKey": public_key(Ed25519PrivateKey.generate())}
+    with pytest.raises(RemoteError) as issue:
+        personalize(files, profile)
+    assert issue.value.code == "invalid_distribution"

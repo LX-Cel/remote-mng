@@ -839,3 +839,15 @@ test("extension actions use typed forms, fixed arguments and original request re
   assert.deepEqual(lookup({kind:"extension",id:"vs-12345"}),["extension","get","vs-12345"]);
   assert.equal(resultSections(spec,{summary:[{line:"hello"}]})[0].rows[0].title,"hello");
 });
+
+test("extension workflow steps only offer eligible receipts and retain the selected dependency",()=>{
+  const {workflowSources,withSource}=require("../dist/author");
+  const steps=[{id:"a",kind:"report"},{id:"b",kind:"transfer",role:"workspace",from_role:"build"},
+    {id:"c",kind:"local"},{id:"d",kind:"transfer",role:"workspace",from_role:"workspace"}];
+  const files={workflow:{available:true,sources:["transfer"]}};
+  const roles=[{key:"build",kind:"device"},{key:"workspace",kind:"workspace"}];
+  assert.deepEqual(workflowSources(files,steps,roles),[steps[1]]);
+  assert.deepEqual(workflowSources({...files,workflow:{available:false}},steps,roles),[]);
+  assert.deepEqual(withSource(["a"],"b"),["a","b"]);
+  assert.deepEqual(withSource(["b"],"b"),["b"]);
+});
