@@ -184,7 +184,7 @@ window.rmgExtensions = (() => {
     heading.append(title, button("关闭", leave));
     const summary = element("p", [scope.target, row.extension + " " + row.version].filter(Boolean).join(" · "));
     const form = element("form"), fields = element("fieldset");
-    const collect = formFields(fields, row.input);
+    let collect = formFields(fields, row.input);
     const message = element("div", "", "extension-status");
     message.setAttribute("role", "status");
     const progress = element("progress");
@@ -228,8 +228,32 @@ window.rmgExtensions = (() => {
       finally { if (id === request) stop.disabled = false; }
     });
     const check = button("查看原结果", () => observe());
-    stop.hidden = check.hidden = true;
-    buttons.append(check, stop, reset, submit);
+    // A durable unknown outcome can never become a successful retry. Only an explicit
+    // new intent may detach this view from that receipt. Preserve the manager's journal.
+    const separate = button("另开请求", () => uncertain(true));
+    const back = button("返回原记录", () => uncertain(false));
+    const fresh = button("保留原记录，另开新请求", () => {
+      if (busy || !dialog.open || ongoing.get(key) !== request) return;
+      ongoing.delete(key);
+      savePending();
+      request = null;
+      back.hidden = fresh.hidden = true;
+      fields.replaceChildren();
+      collect = formFields(fields, row.input);
+      fields.disabled = fields.hidden = submit.hidden = false;
+      submit.textContent = verb;
+      message.textContent = "";
+      (fields.querySelector("input, select") || submit).focus();
+    });
+    function uncertain(confirm) {
+      fields.disabled = true;
+      check.hidden = separate.hidden = confirm;
+      back.hidden = fresh.hidden = !confirm;
+      message.textContent = (confirm ? "上次操作可能已生效。请先核实，另开请求不会重发原操作。原请求编号 " :
+        "结果待核实 · ") + request;
+    }
+    stop.hidden = check.hidden = back.hidden = fresh.hidden = separate.hidden = true;
+    buttons.append(check, separate, back, fresh, stop, reset, submit);
     form.append(fields, message, progress, output, buttons);
     dialog.append(heading, summary, form);
     dialog.addEventListener("close", () => {
@@ -243,7 +267,7 @@ window.rmgExtensions = (() => {
     function running(text) {
       fields.disabled = busy = submit.hidden = true;
       stop.hidden = progress.hidden = false;
-      check.hidden = true;
+      check.hidden = separate.hidden = true;
       message.textContent = text;
     }
     function finish(id, receipt) {
@@ -271,7 +295,7 @@ window.rmgExtensions = (() => {
         message.textContent = fields.hidden ? "已找回原结果" : "已完成";
         present(output, row, receipt);
         submit.textContent = "再次运行";
-      } else if (unknown) message.textContent = "结果待核实 · " + request;
+      } else if (unknown) uncertain(false);
       else message.textContent = receipt.state === "cancelled" ? "已停止" : "未完成 · " + (receipt.error?.message || "请检查输入");
     }
     async function observe() {

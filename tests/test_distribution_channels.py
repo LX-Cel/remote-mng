@@ -520,7 +520,11 @@ def test_native_build_rejects_dirty_source_before_loading_build_scripts(tmp_path
     project = tmp_path / "sample"
     cli(capsys, tmp_path, "init", project)
     cli(capsys, tmp_path, "sync", project, "--core", core_archive(tmp_path, revision=git("rev-parse", "HEAD")))
+    from remote_mng.errors import RemoteError
+    assert builder.reviewed_revision(repo) == git("rev-parse", "HEAD")
     script.write_text("raise ValueError('unreviewed script was loaded')\n")
+    with pytest.raises(RemoteError, match="clean"):
+        builder.reviewed_revision(repo)
     monkeypatch.setattr(builder, "__file__", str(repo / "src/remote_mng/channels/build.py"))
     error = cli(capsys, tmp_path, "build", project, "--installer", status=1)["error"]
     assert error["code"] == "invalid_distribution"
@@ -657,3 +661,57 @@ def test_compatible_editor_keeps_original_entry_point_and_isolated_namespace(tmp
         for key in old.namelist():
             if key.startswith("extension/dist/"):
                 assert old.read(key) == result.read(key)
+
+
+@pytest.mark.parametrize("empty", [None, "", "  ", False, []])
+def test_lock_rejects_empty_editor_references_before_publishing(tmp_path, capsys, empty):
+    project, *_ = prepare(capsys, tmp_path)
+    config, lock = project / "distribution.yaml", project / "distribution.lock"
+    before = lock.read_bytes()
+    settings = json.loads(config.read_bytes())
+    settings.update(version="1.0.1", vscode=empty)
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    assert cli(capsys, tmp_path, "lock", project, status=1)["error"]["code"] == "invalid_distribution"
+    assert lock.read_bytes() == before
+    del settings["vscode"]
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    assert "vscode" not in cli(capsys, tmp_path, "lock", project)
+
+
+def test_editor_stamping_includes_shared_assets_and_package_files(tmp_path):
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required by the editor build")
+    editor = tmp_path / "extensions/vscode"
+    source = Path(__file__).resolve().parents[1] / "extensions/vscode"
+    shutil.copytree(source / "scripts", editor / "scripts")
+    (editor / "dist").mkdir()
+    dashboard = tmp_path / "src/remote_mng/assets/dashboard"
+    dashboard.mkdir(parents=True)
+    inputs = [dashboard / name for name in ("terminal-text.js", "xterm.js", "xterm-fit.js", "xterm.css", "xterm-LICENSE")]
+    inputs += [editor / "README.md", editor / "LICENSE"]
+    for file in inputs:
+        file.write_bytes(b"reviewed")
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path).decode().strip()
+
+    git("init", "-q")
+    git("add", ".")
+    git("-c", "user.name=Example", "-c", "user.email=example@example.invalid",
+        "commit", "-q", "--no-gpg-sign", "-m", "Reviewed sources")
+
+    def stamp():
+        return subprocess.run([node, "scripts/revision.cjs"], cwd=editor, capture_output=True, timeout=15)
+
+    assert stamp().returncode == 0
+    marker = editor / "dist/rmg-build.json"
+    assert json.loads(marker.read_bytes())["revision"] == git("rev-parse", "HEAD")
+    for file in inputs:
+        file.write_bytes(b"edited")
+        assert stamp().returncode != 0, file.name
+        file.write_bytes(b"reviewed")
+    assert stamp().returncode == 0

@@ -876,3 +876,34 @@ test("extension workflow steps only offer eligible receipts and retain the selec
   assert.deepEqual(withSource(["b"],"c",previous),["b","c"]);
   assert.deepEqual(withSource(["b"],"d",[{id:"b",needs:["b"]}]),["b","d"]);
 });
+
+
+test("an unknown extension receipt can be preserved explicitly without resubmitting or unlocking a newer intent",async t=>{
+  const {extensionReport}=require("../dist/contributions");
+  const scope=fixture(), journal=new Journal(await directory(t),install,"example");
+  const begin=()=>journal.begin("extension","检查",["same-input"]);
+  const entry=await begin(), receipt={request_id:entry.id,action:"tools.review",state:"unknown"};
+  let page;
+  scope.pages={show(_key,_title,build){page=build;}};
+  scope.nav={refresh(){}};
+  scope.journal=journal;
+  scope.runtime.get=async args=>{
+    assert.deepEqual(args,["extension","get",entry.id]);
+    return receipt;
+  };
+  scope.runtime.submit=async()=>assert.fail("must not resubmit");
+  extensionReport(scope,receipt);
+  const button=async label=>(await page()).actions.find(a=>a.label===label).run();
+  await button("另开请求");
+  await button("返回原记录");
+  await assert.rejects(begin(),fails("unresolved"));
+  await button("另开请求");
+  const confirm=(await page()).actions.find(a=>a.label==="保留原记录，允许新请求");
+  await confirm.run();
+  assert.equal((await journal.list()).find(r=>r.id===entry.id).state,"unknown");
+  const fresh=await begin();
+  assert.notEqual(entry.id,fresh.id);
+  await confirm.run();
+  assert.deepEqual((await journal.list(true)).map(r=>r.id),[fresh.id]);
+  assert.deepEqual((await page()).actions,[]);
+});

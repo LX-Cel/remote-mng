@@ -339,7 +339,14 @@
 
   function extensionDefaults(doc, step, action, device) {
     doc.version = 2;
-    Object.assign(step,{capability:action.action,label:action.title,input:{},role:""});
+    // An untouched required checkbox is already an explicit UI choice. Leave
+    // enumerations unselected until the author chooses an option.
+    const input = {};
+    for (const key of action.input.required || []) {
+      const field = action.input.properties[key];
+      if (field.type === "boolean" && !field.enum) input[key] = field.default ?? false;
+    }
+    Object.assign(step,{capability:action.action,label:action.title,input,role:""});
     const options = eligible(doc,action,doc.steps);
     const prior = options.length === 1 || options.at(-1) === doc.steps.at(-1) ? options.at(-1) : null;
     if (prior) step.evidence_from = prior.id;

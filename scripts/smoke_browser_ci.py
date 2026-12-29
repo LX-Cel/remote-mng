@@ -143,7 +143,8 @@ async def run_suite(name, root):
                 if template == "action":
                     entry = directory / "main.py"
                     entry.write_text(entry.read_text().replace("    ctx.progress(50)",
-                        "    ctx.progress(50)\n    import time\n    time.sleep(1.2)"), encoding="utf-8")
+                        "    ctx.progress(50)\n    import os, time\n"
+                        "    if data['text'] == 'no-reply':\n        os._exit(17)\n    time.sleep(1.2)"), encoding="utf-8")
                 payload = build(directory)
                 Registry(home).install(payload["path"], payload["sha256"], [])
             directory = root / "sample-receipt"
@@ -163,6 +164,17 @@ async def run_suite(name, root):
                                 .replace("      properties:", "      required: [mode]\n      properties:\n"
                                          "        mode: {type: string, title: Mode, enum: [short, long]}", 1),
                                 encoding="utf-8")
+            payload = build(directory)
+            Registry(home).install(payload["path"], payload["sha256"], [])
+            directory = root / "sample-flag"
+            init(directory, "declarative")
+            manifest = directory / "extension.yaml"
+            manifest.write_text(manifest.read_text(encoding="utf-8").replace("title: Echo", "title: Remember flag")
+                                .replace("[workspace.actions, agent.tools, workflow.steps]", "[workflow.steps]")
+                                .replace("      properties:", "      required: [flag]\n      properties:", 1)
+                                .replace("text: {type: string, title: Text, default: Hello}",
+                                         "flag: {type: boolean, title: Flag}")
+                                .replace('"$input.text"', '"OK"'), encoding="utf-8")
             payload = build(directory)
             Registry(home).install(payload["path"], payload["sha256"], [])
         if name == "smoke_workflows.cjs":

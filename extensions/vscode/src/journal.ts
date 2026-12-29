@@ -103,10 +103,20 @@ export class Journal {
         return entry;
     }
     async settle(entry: Entry, result: Doc): Promise<void> {
-        if (outstanding(result)) return;
+        if (!outstanding(result)) await this.record(entry,result);
+    }
+    // Only the extension review page can acknowledge a final unknown outcome.
+    // Preserve the real state, never release an unrelated task or a replacement request.
+    async preserveUnknownExtension(entry: Entry, result: Doc): Promise<void> {
+        if (entry.kind !== "extension" || result.state !== "unknown" || result.request_id !== entry.id) {
+            throw new Failure("wrong_receipt","无法核对扩展的原请求。");
+        }
+        await this.record(entry,result);
+    }
+    private async record(entry: Entry, result: Doc): Promise<void> {
         const lock = entry.key + ".pending";
         const prior = await this.pending(lock);
-        if (!prior || prior.entry.id !== entry.id) return;
+        if (!prior || prior.entry.id !== entry.id || prior.entry.kind !== entry.kind) return;
         const final = entry.id + ".json";
         const existing = await this.read(final);
         if (existing && (existing.id!==entry.id || existing.key!==entry.key || !existing.state))

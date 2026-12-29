@@ -84,6 +84,7 @@ export function resultSections(action:Doc, output:Doc):Section[] {
 export function extensionReport(s:Scope, initial:Doc, spec?:Doc):void {
     const id = identifier(initial.request_id);
     const title = str(spec?.title,str(initial.action));
+    let reviewing = false;
     s.pages.show("extension:" + id,title,async () => {
         const result = await s.runtime.get(["extension","get",id]);
         if (result.request_id !== id || (spec && (result.action !== spec.action || result.sha256 !== spec.sha256))) {
@@ -93,6 +94,21 @@ export function extensionReport(s:Scope, initial:Doc, spec?:Doc):void {
         const running = result.state === "running";
         const sections = result.state === "succeeded" && spec ? resultSections(spec,doc(result.output)) : [];
         const actions:Action[] = [];
+        let summary = running ? str(result.message) + " " + str(result.progress) + "%" : str(doc(result.error).message);
+        if (result.state === "unknown") {
+            const pending = (await s.journal.list(true)).find(e => e.kind === "extension" && e.id === id);
+            summary = "上次操作可能已生效。请先核实，原记录会保留，不会自动重发。";
+            if (pending && !reviewing) actions.push(act("另开请求",() => { reviewing = true; }));
+            if (pending && reviewing) {
+                actions.push(act("返回原记录",() => { reviewing = false; }));
+                actions.push(act("保留原记录，允许新请求",async () => {
+                    s.active();
+                    await s.journal.preserveUnknownExtension(pending,result);
+                    reviewing = false;
+                    s.nav.refresh();
+                }));
+            }
+        }
         if (running) actions.push(act("停止",async () => {
             await s.runtime.submit(["extension","cancel",id]);
         }));
@@ -100,7 +116,7 @@ export function extensionReport(s:Scope, initial:Doc, spec?:Doc):void {
             actions.push(act("填入新增设备",()=>s.nav.open("addTarget",{proposal:doc(result.output)}),"primary"));
         }
         return {title,kicker:s.title + "  /  " + str(result.action),status:label(result.state),actions,
-            summary:running ? str(result.message) + " " + str(result.progress) + "%" : str(doc(result.error).message),
+            summary,
             autoRefresh:running ? 1500 : undefined, facts:[["版本",result.version],["请求编号",id]],
             sections:[...sections,evidence(result)]};
     });

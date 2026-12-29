@@ -885,8 +885,17 @@ def _job_target(args):
     return params
 
 
+def _read_utf8_stdin() -> str:
+    binary = getattr(sys.stdin, "buffer", None)
+    return binary.read().decode("utf-8-sig") if binary is not None else sys.stdin.read()
+
+
 def _read_text(path: str) -> str:
-    return sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8-sig")
+    if path != "-":
+        return Path(path).read_text(encoding="utf-8-sig")
+    # Keep the same UTF-8 and universal-newline semantics for files and pipes,
+    # regardless of the launcher's Windows locale.
+    return _read_utf8_stdin().replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _read_json(path: str) -> dict[str, Any]:
@@ -1087,8 +1096,7 @@ def _installer_agent_options(args):
 def _read_test_transcript(path: str) -> str:
     # Universal newline conversion would change CR-overwrite terminal evidence.
     if path == "-":
-        binary = getattr(sys.stdin, "buffer", None)
-        return binary.read().decode("utf-8-sig") if binary is not None else sys.stdin.read()
+        return _read_utf8_stdin()
     return Path(path).read_bytes().decode("utf-8-sig")
 
 

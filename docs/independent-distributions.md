@@ -6,7 +6,7 @@ Windows 的深层缓存仍可使用显式密钥和 Windows OpenSSH Agent。若 P
 
 ## 首次构建
 
-下面以 `lab-tools` 为例。在一个新目录旁准备已核验来源的构建输入。运行 `rmg distribution identity` 可以区分当前程序版本、发行版本和扩展 API。构建需要带有 `extension_api`、`revision` 和完整文件清单的上游独立 ZIP。早期未提供这些字段的安装包不能直接重组。
+下面以 `lab-tools` 为例。在一个新目录旁准备已核验来源的构建输入。运行 `rmg distribution identity` 可以区分当前程序版本、发行版本和扩展 API。从源码打包时，先提交核心、构建脚本、依赖清单和配套插件的修改。VSIX 使用的共享终端脚本、样式和许可证也参与来源检查。构建需要带有 `extension_api`、`revision` 和完整文件清单的上游独立 ZIP。早期未提供这些字段的安装包不能直接重组。
 
 ```sh
 rmg distribution init lab-tools --source offline

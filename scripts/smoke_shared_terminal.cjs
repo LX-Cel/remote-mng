@@ -667,7 +667,16 @@ async function main() {
     await page.getByRole("button", {name: "交给对话 " + code, exact: true}).click();
     await page.locator("#action-confirm").click();
     await page.locator("#action-title", {hasText: "核对终端状态"}).waitFor();
-    await page.locator("#action-confirm", {hasText: "仍要交给接续对话"}).click();
+    const approve = page.locator("#action-confirm", {hasText: "仍要交给接续对话"});
+    await approve.click();
+    // Late output or a PTY repaint invalidates a handoff review. Only accept
+    // another prompt when the manager explicitly reports that change.
+    await page.waitForFunction(() => document.querySelector("#session-release").hidden ||
+      document.querySelector("#action-dialog").open);
+    if (await page.locator("#action-dialog").evaluate(dialog => dialog.open)) {
+      assert.match(await page.locator("#action-description").innerText(), /上次确认后终端已有变化/);
+      await approve.click();
+    }
     await page.locator("#session-options-close").click();
     await page.locator("#session-release").waitFor({state: "hidden"});
     const successor = await invoke("new-conversation", 0, ...destination);

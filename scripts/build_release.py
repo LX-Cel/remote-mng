@@ -11,6 +11,7 @@ import subprocess
 import sys
 import zipfile
 
+from remote_mng.channels.build import reviewed_revision
 from remote_mng.channels.metadata import VSCODE_API
 from remote_mng.distribution import MANIFEST
 from remote_mng.release_assets import source_wheel_name, standalone_archive_name, standalone_metadata_name
@@ -41,6 +42,7 @@ def build(output, *, prerelease=False):
     root = Path(__file__).resolve().parents[1]
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
+    revision = reviewed_revision(root)
     source = runtime_manifest()
     wheel = build_wheel(root, output, source["version"])
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
@@ -59,9 +61,9 @@ def build(output, *, prerelease=False):
         if item.is_file() and item.name != MANIFEST:
             # ZIP entries are materialized regular files; no unsafe archive links.
             files[item.relative_to(bundled).as_posix()] = hashlib.sha256(item.read_bytes()).hexdigest()
-    revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True)
+    reviewed_revision(root, revision)
     manifest = {"format": 1, "product": "remote-mng", "version": source["version"],
-                "extension_api": source["extension_api"], "vscode_api": VSCODE_API, "revision": revision.stdout.strip(),
+                "extension_api": source["extension_api"], "vscode_api": VSCODE_API, "revision": revision,
                 "platform": source["platform"], "executable": executable, "contracts": source["contracts"],
                 "files": files, "build_python": sys.version.split()[0],
                 "runtime_requirements": {"glibc": platform.libc_ver()[1]} if sys.platform == "linux" else {"windows": "10-or-later"}}

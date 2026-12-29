@@ -659,3 +659,34 @@ async def test_concurrent_package_failure_recovers_already_accepted_receipt(tmp_
         resume.set()
         await asyncio.gather(first, return_exceptions=True)
         await manager.close()
+
+
+def test_piped_utf8_input_independent_of_windows_codepage(monkeypatch):
+    import io
+    from remote_mng.extensions.cli import _json
+    from remote_mng.cli import _read_text
+
+    data = {"expected": "样机-123", "actual": "样机-124"}
+    raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+
+    def pipe(content):
+        monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(content), encoding="gbk"))
+
+    pipe(raw)
+    assert _json("-") == data
+    pipe(raw)
+    assert _read_text("-") == raw.decode("utf-8")
+
+
+@pytest.mark.parametrize("from_file", [True, False])
+def test_oversized_extension_input_rejected_before_json_decoding(from_file, tmp_path, monkeypatch):
+    import io
+    from remote_mng.extensions.cli import _json
+    from remote_mng.extensions.protocol import MAX_MESSAGE
+
+    raw = b"{}" + b" " * MAX_MESSAGE
+    path = tmp_path / "args.json"
+    path.write_bytes(raw)
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(raw)))
+    with pytest.raises(RemoteError, match="size limit"):
+        _json("@" + str(path) if from_file else "-")

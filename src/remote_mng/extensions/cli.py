@@ -60,11 +60,18 @@ def commands(groups, sub):
 def _json(value):
     import sys
     from pathlib import Path
-    from .contract import decode, require
+    from .contract import MAX_MESSAGE, decode, require
     if value is None:
         return {}
-    raw = (sys.stdin.read() if value == "-" else Path(value[1:]).read_bytes()
-           if value.startswith("@") else value)
+    if value == "-":
+        # The editor writes UTF-8. A frozen Windows program can inherit a different code page.
+        raw = getattr(sys.stdin, "buffer", sys.stdin).read(MAX_MESSAGE + 1)
+    elif value.startswith("@"):
+        with Path(value[1:]).open("rb") as stream:
+            raw = stream.read(MAX_MESSAGE + 1)
+    else:
+        raw = value
+    require(len(raw) <= MAX_MESSAGE, "Extension data exceeds its size limit")
     data = decode(raw)
     require(isinstance(data, dict), "Use a JSON object")
     return data

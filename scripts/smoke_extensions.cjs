@@ -109,6 +109,29 @@ async function exercise(page) {
   await page.keyboard.press("Escape");
   await start();
   assert(await panel.getByLabel("Text").isVisible());
+  // This process exits after accepting a request. Never retry it in the background.
+  await panel.getByLabel("Text").fill("no-reply");
+  await panel.getByRole("button", {name:"Echo",exact:true}).click();
+  await panel.getByText(/结果待核实/).waitFor();
+  const uncertain = cli("history").runs.find(run => run.state === "unknown");
+  assert(uncertain);
+  await page.keyboard.press("Escape");
+  await start();
+  await panel.getByText(new RegExp(uncertain.request_id)).waitFor();
+  const choose = name => panel.getByRole("button", {name,exact:true}).click();
+  await choose("另开请求");
+  await choose("返回原记录");
+  await panel.getByText(/结果待核实/).waitFor();
+  await choose("另开请求");
+  await choose("保留原记录，另开新请求");
+  assert.equal(await panel.getByLabel("Text").inputValue(), "Hello");
+  assert.equal(cli("history").runs.length, 4);
+  await panel.getByLabel("Text").fill("新的输入");
+  await choose("Echo");
+  await panel.getByText("已完成").waitFor();
+  const history = cli("history").runs;
+  assert.equal(history.length, 5);
+  assert.equal(history.find(run => run.request_id === uncertain.request_id).state, "unknown");
   await page.keyboard.press("Escape");
   await page.locator("button[data-view=devices]").first().click();
   await page.setViewportSize({width:375,height:700});
@@ -133,7 +156,10 @@ async function exercise(page) {
   await page.goto("about:blank");
   await page.setViewportSize({width:1280,height:820});
   await page.goto(process.env.RMG_UI_URL);
-  await page.waitForFunction(() => window.rmgExtensions?.actions("workflow.steps").length === 3);
+  await page.waitForFunction(() => window.rmgExtensions?.actions("workflow.steps").length > 0);
+  const steps = await page.evaluate(() => window.rmgExtensions.actions("workflow.steps").map(row => row.action).sort());
+  assert.deepEqual(steps,
+    ["sample-action.echo","sample-choice.echo","sample-flag.echo","sample-receipt.echo"]);
   await page.locator("button[data-view=operations]").first().click();
   const editor = page.locator("#workflow-space");
   const click = name => editor.getByRole("button", {name,exact:true}).click();
@@ -166,13 +192,15 @@ async function exercise(page) {
   assert.equal(await mode.inputValue(), "");
   assert.equal(await entry.inputValue(), "固定参数");
   await mode.selectOption({label:"long"});
+  await click("Remember flag");
+  assert.equal(await editor.getByRole("checkbox", {name:"Flag"}).isChecked(), false);
   await click("保存工作流");
   await click("核对运行");
   const plan = editor.locator(".wf-command-list:visible");
   await plan.getByText(/sample-choice\.echo/).waitFor();
   const review = await plan.innerText();
   if (process.env.RMG_EXTENSION_SHOTS) await plan.screenshot({path:process.env.RMG_EXTENSION_SHOTS + "/plan.png"});
-  for (const expected of ["sample-action.echo", "1.0.0", "可复用", "固定参数", "long"])
+  for (const expected of ["sample-action.echo", "1.0.0", "可复用", "固定参数", "long", "flag = false"])
     assert(review.includes(expected));
   await click("取消运行");
   await click("编辑步骤");
@@ -188,7 +216,7 @@ async function exercise(page) {
   assert.equal(await entry.inputValue(), "详细配置");
   assert.equal(await editor.getByLabel("命令",{exact:true}).count(), 0);
   assert.deepEqual(errors, []);
-  console.log("OK extensions: discovery, recovery, CLI receipt, cancel, text, device draft, narrow window, disable, workflow create and reopen");
+  console.log("OK extensions: discovery, recovery, explicit new request, CLI receipt, cancel, text, device draft, narrow window, disable, workflow create and reopen");
 }
 
 (async()=>{

@@ -69,18 +69,20 @@ def _asset(path):
     return {"asset": path.name, "bytes": path.stat().st_size, "sha256": digest}
 
 
-def _reviewed_checkout(root, expected):
+def reviewed_revision(root, expected=None):
+    """Both the initial core build and each native installer must match their stated source."""
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=root, timeout=10, stderr=subprocess.DEVNULL)
 
     try:
         revision = git("rev-parse", "HEAD").decode("ascii").strip()
         changes = git("status", "--porcelain=v1", "--untracked-files=all", "--",
-                      "scripts", "packaging", "src", "pyproject.toml", "uv.lock")
+                      "scripts", "packaging", "src", "pyproject.toml", "uv.lock", "README.md", "LICENSE")
     except (OSError, subprocess.SubprocessError, ValueError):
-        raise invalid("Use the reviewed Git checkout to build an offline installer") from None
-    check(revision == expected, "Build installers from the same revision as the locked core")
-    check(not changes, "Use a clean checkout for the installer source, scripts and dependencies")
+        raise invalid("Use the reviewed Git checkout for native builds") from None
+    check(expected is None or revision == expected, "Use the same source revision throughout the build")
+    check(not changes, "Use a clean checkout for the source, scripts and dependencies")
+    return revision
 
 
 def _installer(directory, work, profile, artifacts):
@@ -89,7 +91,7 @@ def _installer(directory, work, profile, artifacts):
     target = platform_tag()
     check(not getattr(sys, "frozen", False) and script.is_file() and target in artifacts,
           "Build a native installer from the matching source checkout and platform archive")
-    _reviewed_checkout(script.parents[1], profile["core"]["revision"])
+    reviewed_revision(script.parents[1], profile["core"]["revision"])
     spec = importlib.util.spec_from_file_location("rmg_offline_builder", script)
     builder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(builder)
@@ -104,7 +106,7 @@ def _installer(directory, work, profile, artifacts):
     except (ValueError, subprocess.SubprocessError) as error:
         raise invalid("The native offline installer could not be built on this host") from error
     dest = directory / result["asset"]
-    _reviewed_checkout(script.parents[1], profile["core"]["revision"])
+    reviewed_revision(script.parents[1], profile["core"]["revision"])
     shutil.copy2(result["installer"], dest)
     return _asset(dest)
 

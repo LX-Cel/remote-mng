@@ -59,6 +59,9 @@ def configured(project):
 def _validate_config(config):
     required = {"id", "name", "version", "apiVersion", "source", "publicKey", "core", "extensions", "channel"}
     keys(config, required | {"vscode"}, required)
+    if "vscode" in config:
+        check(isinstance(config["vscode"], str) and config["vscode"].strip(),
+              "Supply a VSIX path or remove the vscode key")
     valid_id(config["id"])
     check(config["id"] != "remote-mng", "Choose an ID distinct from the standalone runtime")
     label(config["name"])
@@ -153,7 +156,7 @@ def pin(root, config):
         ids.add(key)
         result["extensions"].append({"id": key, "version": package.spec["version"],
                                      "permissions": package.permissions, "sha256": package.digest})
-    if config.get("vscode"):
+    if "vscode" in config:
         from .companions import verify_vsix
         path = local(root, config["vscode"])
         verify_vsix(path, result["core"], editor_apis)
