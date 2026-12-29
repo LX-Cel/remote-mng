@@ -1,6 +1,6 @@
 """Opt-in extension host. Importing this package never executes installed code."""
 
-API_VERSION = 1
+from .protocol import API_VERSION as API_VERSION
 
 
 def revision(home):

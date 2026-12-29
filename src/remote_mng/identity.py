@@ -3,30 +3,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import re
 import sys
 
 from .errors import RemoteError
-
-
-def profile_of(manifest):
-    info = manifest.get("distribution")
-    if info is None:
-        return None
-    try:
-        if (not isinstance(info, dict) or info["format"] != 1 or info["apiVersion"] != 1
-                or info["id"] == "remote-mng"
-                or info["version"] != manifest["version"]
-                or not re.fullmatch("[a-z][a-z0-9-]{0,47}", info["id"])
-                or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", info["version"])
-                or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", info["core"]["version"])
-                or not re.fullmatch("[a-f0-9]{40}", info["core"]["revision"])
-                or not isinstance(info["source"], str) or not isinstance(info["publicKey"], str)
-                or not isinstance(info["extensions"], list)):
-            raise ValueError
-    except (KeyError, ValueError, TypeError):
-        raise RemoteError("invalid_distribution", "Invalid distribution identity") from None
-    return info
+from .channels.metadata import profile_of
 
 
 def selected():

@@ -52,7 +52,7 @@ rmg extension disable notes
 rmg extension enable notes
 ```
 
-有权限的包需要为每一项权限重复传入 `--grant`，集合必须与审阅结果完全相同。配置用 `extension configure ID --file 文件` 提交声明过的非秘密值，个人设置只留在所选状态目录。升级仍使用 `install` 并核对新摘要。`extension rollback ID` 恢复上次批准的独立版本。随发行内置的包在该发行的版本间整体切换，不能用独立安装覆盖。详见[独立发行](independent-distributions.md)。
+有权限的包需要为每一项权限重复传入 `--grant`，集合必须与审阅结果完全相同。配置用 `extension configure ID --file 文件` 提交声明过的非秘密值，个人设置只留在所选状态目录。升级仍使用 `install` 并核对新摘要。`extension rollback ID` 恢复上次批准的独立版本。随发行内置的包在该发行的版本间整体切换，不能用独立安装覆盖。发行新增了与本机同名的扩展时，优先使用内置版本，原包及其设置保留。禁用状态按扩展 ID 记住，回退也不会重新启用。详见[独立发行](independent-distributions.md)。
 
 ## 清单和表单
 

@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from ..identity import DISTRIBUTION
-
+from ..install_files import safe_install_path
 from ..errors import RemoteError
 from .contract import DIGEST, EVENTS, PERMISSIONS, arguments, decode, encode, names, require, valid_id
 from .packages import Package, atomic_bytes, safe_file
@@ -25,13 +25,16 @@ class Registry:
                 key = valid_id(ref["id"])
                 local = entries.get(key, {})
                 active = {"sha256": ref["sha256"], "permissions": ref["permissions"]}
-                if local.get("bundled") and local.get("active", {}).get("settings"):
-                    active["settings"] = local["active"]["settings"]
+                settings = (local["active"].get("settings") if local.get("bundled")
+                            else local.get("bundled_settings"))
+                if settings:
+                    active["settings"] = settings
                 entries[key] = {"active": active, "enabled": local.get("enabled", True), "bundled": True}
         return {k: v for k, v in entries.items() if not v.get("bundled") or
                 DISTRIBUTION and any(row["id"] == k for row in DISTRIBUTION["extensions"])}
 
     def _local(self):
+        safe_install_path(self.index)
         if not self.index.exists():
             return {}
         data = decode(safe_file(self.root, self.index.name))
@@ -40,7 +43,9 @@ class Registry:
         entries = data["entries"]
         for key, entry in entries.items():
             valid_id(key)
-            require(isinstance(entry, dict) and type(entry.get("enabled")) is bool)
+            require(isinstance(entry, dict) and type(entry.get("enabled")) is bool
+                    and isinstance(entry.get("active"), dict) and type(entry.get("bundled", False)) is bool
+                    and isinstance(entry.get("bundled_settings", {}), dict))
             for version in (entry.get("active"), entry.get("previous")):
                 if version is None:
                     continue
@@ -54,7 +59,11 @@ class Registry:
         for key, entry in entries.items():
             if entry.get("bundled"):
                 if not local.get(key, {}).get("bundled") and key in local:
-                    continue  # A previously local package is never overwritten by bundled defaults.
+                    # Keep the local package and its configuration intact when a release
+                    # adds the same ID. A disable must also survive a program rollback.
+                    local[key]["enabled"] = entry["enabled"]
+                    local[key]["bundled_settings"] = entry["active"].get("settings", {})
+                    continue
                 active = {"sha256": entry["active"]["sha256"], "permissions": entry["active"]["permissions"]}
                 if "settings" in entry["active"]:
                     active["settings"] = entry["active"]["settings"]
@@ -76,6 +85,7 @@ class Registry:
         return package
 
     def lock(self):
+        safe_install_path(self.root / "active.lock")
         self.root.mkdir(exist_ok=True, parents=True, mode=0o700)
         return FileLock(self.root / "active.lock", timeout=5)
 
@@ -95,9 +105,11 @@ class Registry:
             if settings := old.get("active", {}).get("settings"):
                 arguments(settings, package.spec.get("settings", {"type": "object"}))
                 active["settings"] = settings
-            atomic_bytes(self.root / f"packages/{digest}.rmgx", data)
+            destination = self.root / f"packages/{digest}.rmgx"
+            safe_install_path(destination)
+            atomic_bytes(destination, data)
             if old.get("active") != active:
-                entries[key] = {"enabled": old.get("enabled", True), "active": active,
+                entries[key] = {**old, "enabled": old.get("enabled", True), "active": active,
                                 "previous": old.get("active")}
                 self._save(entries)
             return {**package.describe(), "enabled": entries[key]["enabled"]}

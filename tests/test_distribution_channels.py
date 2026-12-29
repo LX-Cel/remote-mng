@@ -264,3 +264,139 @@ async def test_first_preparation_records_owner_before_running_the_candidate(tmp_
         with pytest.raises(RemoteError) as error:
             await dist.prepare_artifact(archive, "f" * 64, install_dir=root)
         assert error.value.code == "distribution_mismatch"
+
+
+def test_release_identity_requires_consistent_core_inventory_and_grants(tmp_path, capsys):
+    from copy import deepcopy
+    from remote_mng.identity import profile_of
+    from remote_mng.errors import RemoteError
+
+    root, *_ = prepare(capsys, tmp_path)
+    build_info = cli(capsys, tmp_path, "build", root)
+    with zipfile.ZipFile(build_info["artifacts"][platform_tag()]["path"]) as archive:
+        manifest = json.loads(archive.read(MANIFEST))
+    assert profile_of(manifest)["id"] == root.name
+    for change in (
+        {"format": True}, {"apiVersion": True}, {"name": None}, {"name": "\t"},
+        {"id": "con"}, {"publicKey": "bad-key"}, {"source": "ftp://example.invalid"},
+        {"channel": "unknown"}, {"extensions": [None]}, {"extensions": manifest["distribution"]["extensions"] * 2},
+    ):
+        data = deepcopy(manifest)
+        data["distribution"].update(change)
+        with pytest.raises(RemoteError, match="identity"):
+            profile_of(data)
+    for change in ({"id": "bad.id"}, {"sha256": "a" * 64}, {"permissions": ["target.write"]}, {"version": True}):
+        data = deepcopy(manifest)
+        data["distribution"]["extensions"][0].update(change)
+        with pytest.raises(RemoteError, match="identity"):
+            profile_of(data)
+    for change in ({"revision": "f" * 40}, {"extension_api": 77}, {"distribution": None}):
+        with pytest.raises(RemoteError, match="identity"):
+            profile_of({**manifest, **change})
+    with pytest.raises(RemoteError, match="identity"):
+        profile_of({k: v for k, v in manifest.items() if k != "distribution"})
+
+
+def test_first_local_extension_claims_an_independent_state_before_writing(tmp_path, capsys, monkeypatch):
+    from remote_mng import runtime
+    from remote_mng.errors import RemoteError
+    from remote_mng.identity import check_home
+
+    _, package, _, info = prepare(capsys, tmp_path)
+    monkeypatch.setattr(runtime, "DISTRIBUTION", info)
+    home = tmp_path / "dedicated"
+    assert main(["--json", "--home", str(home), "extension", "install", package["path"],
+                 "--sha256", package["sha256"]]) == 0
+    capsys.readouterr()
+    check_home(home, info)
+    with pytest.raises(RemoteError):
+        check_home(home, None)
+
+
+def test_offline_skill_describes_only_its_supported_source(tmp_path, capsys):
+    project, *_ = prepare(capsys, tmp_path)
+    info = cli(capsys, tmp_path, "build", project)
+    with zipfile.ZipFile(info["skill"]["path"]) as package:
+        def read(name):
+            return package.read("remote-mng-lab-tools/" + name).decode()
+
+        guide = read("SKILL.md")
+        assert "--prepare --offline" in guide and "下载本机平台" not in guide
+        assert "bash \"$entry\" check\n" not in read("references/skill-updates.md")
+        assert "GitHub CLI" not in read("references/updates.md")
+
+
+def test_launcher_can_prepare_a_pinned_version_beside_another_install(tmp_path, capsys):
+    import subprocess
+    from test_skill_install import bash_executable, isolated_shell_system
+    from remote_mng.identity import stamp
+
+    project, _, _, pin = prepare(capsys, tmp_path)
+    built = cli(capsys, tmp_path, "build", project)
+    with zipfile.ZipFile(built["skill"]["path"]) as package:
+        package.extractall(tmp_path / "skills")
+    entry = tmp_path / "skills/remote-mng-lab-tools/scripts/rmg.sh"
+    profile = tmp_path / "profile"
+    env = isolated_shell_system(profile)
+    def shell_path(path):
+        data = path.as_posix()
+        return "/" + data[0].lower() + data[2:] if data[1:3] == ":/" else data
+
+    env["LOCALAPPDATA"] = env["HOME"] = shell_path(profile)
+    env["RMG_SKILL_HOME"] = shell_path(tmp_path / "cache")
+    for directory in (profile / ".local/share", profile):
+        path = directory / "remote-mng-lab-tools/bin/rmg"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'remote-mng 1.0.2'; "
+                          f"else echo '\"{stamp(pin)}\"'; fi\n").encode())
+        path.chmod(0o700)
+    cmd = [bash_executable(), "--noprofile", "--norc", entry.as_posix(), "--version"]
+    proc = subprocess.run(cmd, env=env, capture_output=True, timeout=20)
+    assert proc.returncode == 2 and b"RMG_SKILL_NEEDS_CLI" in proc.stderr
+    env["RMG_CLI"] = shell_path(path)
+    proc = subprocess.run(cmd, env=env, capture_output=True, timeout=20)
+    assert proc.returncode == 2 and b"RMG_SKILL_NEEDS_CLI" not in proc.stderr
+
+
+def test_publish_gate_checks_exact_locked_assets_without_a_private_key(capsys, tmp_path):
+    project, *_ = prepare(capsys, tmp_path)
+    release = cli(capsys, tmp_path, "build", project)
+    folder = project / "dist"
+    args = ["verify", project, "--artifacts", folder]
+    (tmp_path / "state/signing/lab-tools.key").rename(tmp_path / "saved.key")
+    info = cli(capsys, tmp_path, *args)
+    assert info["state"] == "verified" and info["installers"] == []
+    assert set(info["assets"]) == {release["skill"]["asset"], release["artifacts"][platform_tag()]["asset"]}
+    assert cli(capsys, tmp_path, *args, "--require-installers", status=1)["error"]["code"] == "distribution_integrity"
+    for name in (release["skill"]["asset"], release["skill"]["asset"] + ".sha256.sig", "latest.json",
+                 "1.0.0.json.sig", Path(release["index"]).name, release["artifacts"][platform_tag()]["asset"]):
+        path = folder / name
+        original = path.read_bytes()
+        path.write_bytes(original + b"x")
+        error = cli(capsys, tmp_path, *args, status=1)["error"]
+        assert error["code"] == "distribution_integrity"
+        path.write_bytes(original)
+
+
+def test_publish_gate_requires_signed_native_installers_for_all_platforms(tmp_path, capsys, monkeypatch):
+    from remote_mng.channels import build as builder
+    from remote_mng.release_assets import offline_installer_name
+
+    project, *_ = prepare(capsys, tmp_path)
+    folder = project / "dist"
+
+    def make_native(directory, work, profile, artifacts):
+        path = directory / offline_installer_name(profile["version"], platform_tag())
+        path.write_bytes(b"stand-in for the native build process")
+        return builder._asset(path)
+
+    monkeypatch.setattr(builder, "_installer", make_native)
+    result = cli(capsys, tmp_path, "build", project, "--installer")
+    setup = Path(result["installer"]["path"])
+    args = ["verify", project, "--artifacts", folder, "--require-installers"]
+    verified = cli(capsys, tmp_path, *args)
+    assert verified["installers"] == [platform_tag()]
+    assert verified["assets"][setup.name]["sha256"] == result["installer"]["sha256"]
+    setup.write_bytes(b"replaced installer")
+    (folder / (setup.name + ".sha256")).write_text(hashlib.sha256(setup.read_bytes()).hexdigest() + "  " + setup.name + "\n")
+    assert cli(capsys, tmp_path, *args, status=1)["error"]["code"] == "distribution_integrity"

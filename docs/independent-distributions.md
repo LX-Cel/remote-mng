@@ -32,6 +32,14 @@ uv sync --frozen --group bundle
 uv run --frozen --group bundle rmg distribution build "$RELEASE_PROJECT" --installer --out "$OUTPUT"
 ```
 
+合并两个原生构建机的输出时，先逐字节比对通用文件，再放入各自的安装器、摘要和签名。以当前锁文件核对准备发布的目录，验证过程不需要私钥，也不运行候选程序。
+
+```sh
+rmg --json distribution verify lab-tools --artifacts "$OUTPUT" --require-installers
+```
+
+每个平台都应出现一套已签名的安装器。只提供程序 ZIP 时可以省略 `--require-installers`。检查会比对发行身份、锁定输入、版本索引、程序、Skill、可选 VSIX 和目录中该版本的安装器。安装器只能从锁定的核心提交构建。缺包、混入不同版本的当前索引或修改摘要都会阻止验收。核对清单后仍需在各目标平台实装验证。
+
 1. 核对首次取得的离线安装器、独立 Skill 和 VSIX 的发布者及摘要。安装器支持原有的 `--home`、`--install-dir` 及 `--agent claude-code` 等参数。普通使用者也可以单独选择项目 Skill。
 2. 示例发行默认使用 `rmg-lab-tools` 与 `remote-mng-lab-tools` 两个命令名、独立安装目录和独立状态目录。执行 `rmg-lab-tools --json distribution identity` 检查运行身份。不要让不同发行共用状态目录。原有 `rmg` 仍指向原程序。
 3. 项目 Skill 解压到项目的 `.claude/skills/` 下，目录名为 `remote-mng-lab-tools`。Agent 应按 Skill 内给出的入口调用，先确认身份和版本。缺少程序时，经授权后由 `scripts/rmg.sh --prepare` 按固定摘要准备对应版本。完全离线时用 `--prepare --offline ZIP绝对路径 SHA256`。程序与 Skill 各自拥有独立缓存。维护 Skill 使用包内的 `scripts/skill-update.sh` 和更新指引。

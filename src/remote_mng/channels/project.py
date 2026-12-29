@@ -15,7 +15,8 @@ from ..extensions import API_VERSION
 from ..extensions.contract import DIGEST, MAX_MESSAGE, VERSION, decode, document, encode, keys, label, valid_id
 from ..extensions.packages import Package, atomic_bytes, safe_file, sha
 from ..runtime import CONTRACTS
-from .source import invalid, key_for, public_key, source_type
+from .metadata import invalid, source_type, valid_publisher
+from .source import key_for, public_key
 
 CONFIG = "distribution.yaml"
 LOCK = "distribution.lock"
@@ -65,7 +66,7 @@ def configured(project):
           "The distribution requires a different extension API")
     check(isinstance(config["core"], list) and len(config["core"]) <= 4
           and isinstance(config["extensions"], list) and len(config["extensions"]) <= 64
-          and isinstance(config["publicKey"], str), "Invalid distribution inputs")
+          and valid_publisher(config["publicKey"]), "Invalid distribution inputs")
     return config
 
 
@@ -153,6 +154,11 @@ def pin(root, config):
         verify_vsix(path, result["core"]["version"])
         result["vscode"] = {"sha256": _digest(path), "bytes": path.stat().st_size}
     return result
+
+
+def profile_from(saved):
+    return {k: saved[k] for k in ("format", "id", "name", "version", "apiVersion", "channel",
+                                  "source", "publicKey", "core", "extensions")}
 
 
 def _saved(root):

@@ -243,11 +243,12 @@ def _quick_invocation(argv):
 
 
 def build_parser(*, quick=False) -> argparse.ArgumentParser:
+    from .identity import COMMAND_NAME
     parser = ArgumentErrorParser(
-        prog="rmg", usage="%(prog)s [options] COMMAND ...",
+        prog=COMMAND_NAME, usage="%(prog)s [options] COMMAND ...",
         description=(
-            "Open the console with rmg ui, or try rmg demo with local simulators. "
-            "Use rmg COMMAND --help for details and --json for structured results."
+            f"Open the console with {COMMAND_NAME} ui, or try {COMMAND_NAME} demo with local simulators. "
+            f"Use {COMMAND_NAME} COMMAND --help for details and --json for structured results."
         ),
     )
     _common(parser)

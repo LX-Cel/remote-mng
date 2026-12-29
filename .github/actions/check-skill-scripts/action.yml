@@ -29,3 +29,5 @@ runs:
         done
         shellcheck ./*.sh
         shfmt -i 4 -ci -sr -d ./*.sh
+        cd "$GITHUB_WORKSPACE"
+        uv run --frozen --no-sync python scripts/check_distribution_skills.py

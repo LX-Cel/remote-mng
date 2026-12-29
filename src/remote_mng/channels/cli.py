@@ -26,7 +26,9 @@ def commands(actions, sub):
     sync.add_argument("--vscode", help="Matching upstream VSIX")
     sync.add_argument("--version", help="New distribution version")
     project("lock", "Refresh the lock after reviewing distribution.yaml")
-    project("verify", "Check all locked inputs without executing them or signing")
+    verify = project("verify", "Check locked inputs and optionally a staged release without running it")
+    verify.add_argument("--artifacts", help="Verify all assets and signed indexes in this release directory")
+    verify.add_argument("--require-installers", action="store_true", help="Require a signed installer for every platform")
     build = project("build", "Build release archives, companions and signed offline indexes")
     build.add_argument("--out")
     build.add_argument("--signing-key")
@@ -59,7 +61,11 @@ def dispatch(args):
     if args.action == "lock":
         return project.sync(root, refresh=True)
     if args.action == "verify":
-        return project.locked(root)[1]
+        saved = project.locked(root)[1]
+        if args.artifacts or args.require_installers:
+            from .verify import verify_assets
+            return verify_assets(args.artifacts or root / "dist", saved, require_installers=args.require_installers)
+        return saved
     from .build import build
     return build(root, management_home(args.home), output=args.out, signing_key=args.signing_key,
                  installer=args.installer)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import shlex
+from textwrap import indent
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
@@ -27,7 +28,7 @@ def _verify(profile):
 if [[ $OSTYPE == @(msys|cygwin)* && ! -x $openssl ]]; then openssl=/mingw64/bin/openssl; fi
 need "$openssl" 'OpenSSL 3'
 unset OPENSSL_CONF OPENSSL_MODULES OPENSSL_ENGINES
-printf '%s\\n' ''' + shlex.quote(key.decode("ascii").strip()) + ''' > release.pem
+printf '%s\\n' ''' + " ".join(shlex.quote(line) for line in key.decode("ascii").splitlines()) + ''' > release.pem
 "$openssl" pkeyutl -verify -rawin -pubin -inkey release.pem -in record -sigfile signature \\
     > /dev/null 2>&1 || fail '发行签名不匹配，请保留当前版本并重新核对来源。'
 '''
@@ -76,7 +77,7 @@ def skill_release(script, profile):
     /usr/bin/mv -- payload record
     download "$wanted.json.sig"
     /usr/bin/mv -- payload signature
-''' + _verify(profile) + '''    /usr/bin/mv -- record payload
+''' + indent(_verify(profile), "    ") + '''    /usr/bin/mv -- record payload
 ''')
     return script.replace('"$stage/payload" "$stage/records"',
                           '"$stage/payload" "$stage/records" "$stage/record" "$stage/signature" "$stage/release.pem"')
@@ -89,10 +90,12 @@ def prepare(script, profile, digests):
     if kind == "offline":
         download = "    fail '此发行只接受已核验的离线 ZIP。'\n"
     else:
-        download = _network(source) + '''wanted=$version
-limit=2147483648
-request() {
-''' + _request(source) + '}\n'
+        download = ""
+        if kind != "directory":
+            download = _network(source) + "limit=2147483648\n"
+        if kind == "github":
+            download += "wanted=$version\n"
+        download += "request() {\n" + _request(source) + "}\n"
         if kind != "directory":
             download += '''case $method in
     curl)
@@ -122,9 +125,11 @@ request "$asset.sha256.sig" < /dev/null 2> /dev/null | /usr/bin/head -c 1024 > s
 ''' + _verify(profile) + '''read -r expected filename < record || fail '校验记录不完整。'
 [[ $filename == "$asset" ]] || fail '校验值与平台或版本不符。'
 '''
-        download += '''request "$asset" < /dev/null 2> /dev/null | /usr/bin/head -c 2147483649 > "$asset" ||
+        download += '''request "$asset" < /dev/null 2> /dev/null | /usr/bin/head -c 2147483649 > incoming ||
     fail '无法读取指定发行源。'
+/usr/bin/mv -- incoming "$asset"
 '''
+        download = indent(download, "    ")
     script = region(script, "    case ${RMG_SKILL_DOWNLOAD:-curl} in", "fi\nhash() {", download)
     if digests:
         cases = "\n".join(f"    {platform}) pinned={digest} ;;" for platform, digest in sorted(digests.items()))

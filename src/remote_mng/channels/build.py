@@ -21,7 +21,7 @@ from ..extensions.contract import decode
 from ..install_files import safe_install_path
 from ..runtime import platform_tag
 from . import companions
-from .project import check, local, locked, pretty
+from .project import check, local, locked, pretty, profile_from
 from .source import authenticate, index_name, invalid, key_for, public_key, signed
 
 
@@ -74,6 +74,12 @@ def _installer(directory, work, profile, artifacts):
     target = platform_tag()
     check(not getattr(sys, "frozen", False) and script.is_file() and target in artifacts,
           "Build a native installer from the matching source checkout and platform archive")
+    try:
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=script.parents[1],
+                                           timeout=10, stderr=subprocess.DEVNULL).decode("ascii").strip()
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise invalid("Use the reviewed Git checkout to build an offline installer") from None
+    check(revision == profile["core"]["revision"], "Build installers from the same revision as the locked core")
     spec = importlib.util.spec_from_file_location("rmg_offline_builder", script)
     builder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(builder)
@@ -93,8 +99,7 @@ def _installer(directory, work, profile, artifacts):
 
 
 def _generate(root, config, saved, work, stage, key, installer):
-    profile = {k: saved[k] for k in ("format", "id", "name", "version", "apiVersion", "channel",
-                                     "source", "publicKey", "core", "extensions")}
+    profile = profile_from(saved)
     version = profile["version"]
     packages = {row["sha256"]: _snapshot(root, ref, work, {row["sha256"]})
                 for ref, row in zip(config["extensions"], saved["extensions"], strict=True)}
@@ -125,11 +130,11 @@ def _generate(root, config, saved, work, stage, key, installer):
     (stage / (version + ".json")).write_bytes(record)
     if profile["channel"] == "stable":
         (stage / "latest.json").write_bytes(record)
+    if installer:
+        data["installer"] = _installer(stage, work, profile, artifacts)
     for digest_file in [*stage.glob("*.sha256"), stage / (version + ".json"), stage / "latest.json"]:
         if digest_file.exists():
             digest_file.with_name(digest_file.name + ".sig").write_bytes(key.sign(digest_file.read_bytes()))
-    if installer:
-        data["installer"] = _installer(stage, work, profile, artifacts)
     return data
 
 

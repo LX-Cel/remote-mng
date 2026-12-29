@@ -88,7 +88,7 @@ async def remote(args, client):
 
 
 async def local(args):
-    from ..runtime import management_home
+    from ..runtime import home_path
     from .packages import Package, build
     from .registry import Registry
     if args.action == "init":
@@ -103,7 +103,7 @@ async def local(args):
         return build(args.directory, args.out)
     if args.action == "inspect":
         return Package.from_path(args.package).describe()
-    registry = Registry(management_home(args.home).expanduser().resolve())
+    registry = Registry(home_path(args.home))
     if args.action == "configure":
         return registry.configure(args.id, _json("-" if args.file == "-" else "@" + args.file))
     if args.action == "install":

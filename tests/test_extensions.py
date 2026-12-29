@@ -477,3 +477,30 @@ async def test_seal_event_keeps_actual_task_outcome_and_is_not_replayed(tmp_path
         assert runs[0]["event"] == {"type": "task.sealed", "id": "example", "state": "needs_attention"}
     finally:
         await manager.close()
+
+
+def test_bundled_package_does_not_hide_local_disable_or_overwrite_local_data(tmp_path, monkeypatch):
+    from remote_mng.extensions import registry
+    from remote_mng.extensions.packages import build
+
+    original = seed(tmp_path, runtime="declarative")
+    folder = tmp_path / "notes"
+    spec = folder / "extension.yaml"
+    spec.write_text(spec.read_text().replace("1.0.0", "1.2.0"))
+    newer = build(folder)
+    installed = registry.Registry(tmp_path / "home")
+    from shutil import copyfile
+    import sys
+    image = tmp_path / "runtime"
+    packages = image / "extensions/packages"
+    packages.mkdir(parents=True)
+    copyfile(newer["path"], packages / (newer["sha256"] + ".rmgx"))
+    with monkeypatch.context() as bundle:
+        bundle.setattr(sys, "executable", str(image / "rmg"))
+        bundle.setattr(registry, "DISTRIBUTION", {"extensions": [newer]})
+        assert installed.entries()["notes"]["active"]["sha256"] == newer["sha256"]
+        installed.change("notes", "disable")
+        assert installed.entries()["notes"]["enabled"] is False
+    assert installed.entries()["notes"]["active"]["sha256"] == original["sha256"]
+    assert installed.entries()["notes"]["enabled"] is False
+    assert installed.change("notes", "enable")["version"] == original["version"]

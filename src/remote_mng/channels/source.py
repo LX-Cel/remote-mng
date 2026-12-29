@@ -6,7 +6,6 @@ from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
-import re
 import ssl
 import urllib.error
 import urllib.parse
@@ -17,36 +16,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from ..errors import RemoteError
 from ..extensions.contract import DIGEST, VERSION, decode, encode, filename, valid_id
+from .metadata import invalid, source_type
 
 MAX_INDEX = 256 * 1024
-
-
-def invalid(message):
-    return RemoteError("invalid_distribution", message)
-
-
-def source_type(source):
-    if source == "offline":
-        return "offline"
-    if not isinstance(source, str) or len(source) > 2048 or not source.isprintable():
-        raise invalid("Use offline, github:owner/repo, an HTTPS base URL or an absolute file URI")
-    if re.fullmatch(r"github:[a-zA-Z0-9_-]+/[a-zA-Z0-9_][a-zA-Z0-9_.-]*", source):
-        return "github"
-    try:
-        parsed = urllib.parse.urlsplit(source)
-        if (parsed.query or parsed.fragment or parsed.username is not None or parsed.password is not None
-                or "\\" in source or not parsed.path.startswith("/") and not parsed.hostname):
-            raise ValueError
-        if parsed.scheme == "file" and not parsed.netloc and Path(urllib.request.url2pathname(parsed.path)).is_absolute():
-            return "directory"
-        if (parsed.hostname and not any(c.isspace() for c in source)
-                and (parsed.scheme == "https" or (parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "::1")))):
-            if parsed.port is not None and not 1 <= parsed.port <= 65535:
-                raise ValueError
-            return "static"
-    except (ValueError, OSError):
-        pass
-    raise invalid("Use an absolute file URI, github:owner/repo or credential-free HTTPS base URL")
 
 
 def public_key(key):

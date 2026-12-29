@@ -48,6 +48,8 @@ flowchart LR
 | `session_shell.py` / `shared_terminal.py` | POSIX Shell 确认、命令退出证据、共享会话选择与原请求恢复 |
 | `connection_routes.py` / `file_transfer.py` | 跳板/代理/菜单阶段诊断、并发 SFTP 清单与文件级恢复 |
 | `taskbook.py` / `dashboard.py` | 持久任务步骤与只向本机开放的观察、清理 API |
+| `extensions/` | 扩展清单、程序包、按需执行、受限读取、事件订阅和可恢复回执，见[扩展开发](extensions.md) |
+| `identity.py` / `channels/` | 发行身份、输入锁、签名验证、Skill 与 VSIX 生成，见[独立发行](independent-distributions.md) |
 | `runtime.py` / `distribution.py` / `skill_install.py` | 独立运行时契约、版本安装切换、绑定入口与 Skill 完整性 |
 | `assets/job-storage-v1.sh` | 安装时并入单个 helper 的 FIFO 排空、分块轮转、清理协议 |
 
