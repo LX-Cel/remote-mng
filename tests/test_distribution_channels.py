@@ -242,3 +242,25 @@ def test_invalid_lock_cannot_replace_reviewed_assets(tmp_path, capsys):
     result = cli(capsys, tmp_path, "verify", project, status=1)
     assert result["error"]["code"] == "distribution_integrity"
     assert not (project / "dist").exists()
+
+
+@pytest.mark.asyncio
+async def test_first_preparation_records_owner_before_running_the_candidate(tmp_path, monkeypatch):
+    from remote_mng import distribution as dist
+    from remote_mng.errors import RemoteError
+
+    # A checksum failure leaves an empty, owned root which can be reused only by this publisher.
+    root = tmp_path / "new"
+    archive = tmp_path / "candidate.zip"
+    archive.write_bytes(b"incomplete")
+    monkeypatch.setattr(dist, "DISTRIBUTION_STAMP", "2" * 64)
+    for _ in range(2):
+        with pytest.raises(RemoteError) as error:
+            await dist.prepare_artifact(archive, "f" * 64, install_dir=root)
+        assert error.value.code == "artifact_checksum_mismatch"
+        assert dist.installation_status(root)["installed"] is False
+    for other in ("", "3" * 64):
+        monkeypatch.setattr(dist, "DISTRIBUTION_STAMP", other)
+        with pytest.raises(RemoteError) as error:
+            await dist.prepare_artifact(archive, "f" * 64, install_dir=root)
+        assert error.value.code == "distribution_mismatch"

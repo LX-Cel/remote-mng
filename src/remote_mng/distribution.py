@@ -246,6 +246,13 @@ def _legacy_skill_check(status, *, binding=None, allow_absent=False):
     return requested is None or (existing is not None and existing.resolve() == requested.resolve())
 
 
+def _ownership():
+    record = {"format": 1, "managed_by": OWNER, "contracts": CONTRACTS}
+    if DISTRIBUTION_STAMP:
+        record["distribution_stamp"] = DISTRIBUTION_STAMP
+    return record
+
+
 def _prepare(root):
     _safe_path(root)
     if root.exists() and any(root.iterdir()) and not (root / INSTALL_MARKER).exists():
@@ -255,7 +262,7 @@ def _prepare(root):
     (root / "versions").mkdir(exist_ok=True, mode=0o700)
     marker = root / INSTALL_MARKER
     if not marker.exists():
-        _json(marker, {"format": 1, "managed_by": OWNER, "contracts": CONTRACTS, "previous_version": None})
+        _json(marker, {**_ownership(), "previous_version": None})
     installation_status(root)
     lock_path = root / "install.lock"
     _safe_path(lock_path)
@@ -640,8 +647,7 @@ async def _activate(root, directory, manifest, home, claude_dir, health, source=
                 if result.get("state") != "ready":
                     _fail("candidate_health_failed", "Installed candidate doctor did not pass")
                 skill = result["skill"]
-        _json(root / INSTALL_MARKER, {"format": 1, "managed_by": OWNER, "contracts": CONTRACTS,
-            **({"distribution_stamp": DISTRIBUTION_STAMP} if DISTRIBUTION_STAMP else {}),
+        _json(root / INSTALL_MARKER, {**_ownership(),
             "previous_version": old_pointer if old_pointer != manifest["version"] else before["previous_version"],
             "updated_at": time.time(), "home": str(home), "claude_dir": str(claude_dir) if claude_dir is not None else None,
             "source": source})
