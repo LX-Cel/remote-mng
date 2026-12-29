@@ -8,7 +8,7 @@ from remote_mng.errors import RemoteError
 from remote_mng.extensions.packages import build
 from remote_mng.extensions.registry import Registry
 from test_workflow_places import DEV, LAB, place
-from test_workflow_runner import definition, manager, step, wait_run  # noqa: F401
+from test_workflow_runner import WORK, definition, manager, step, wait_run  # noqa: F401
 
 
 def install(mgr, tmp_path, permissions, result=None, fields=None):
@@ -109,3 +109,65 @@ async def test_large_output_cannot_be_silently_passed_as_the_receipt_id(manager,
     assert second["state"] == "failed"
     receipt = await manager.dispatch("extension.get", {"request_id": first["evidence"]["extension_request_id"]})
     assert receipt["output"]["message"] == text
+
+
+@pytest.mark.parametrize("local", [False, True])
+async def test_frozen_build_receipt_is_reused_for_transfer_source(manager, tmp_path, local):  # noqa: F811
+    fields = {"id": "string", "direction": "string", "sha256": "string"}
+    install(manager, tmp_path, ["file.metadata.read"],
+            {key: "$read[file.metadata.read]." + key for key in fields}, fields)
+    dev, lab, project = (tmp_path / name for name in ("compile", "lab", "project"))
+    data = b"verified artifact"
+
+    def produce(_):
+        (dev / "opt/new.pkg").write_bytes(data)
+        return 0
+
+    destination = project if local else lab
+    async with place(manager, "compile", dev, produce), place(manager, "target", lab, lambda _: 0):
+        (dev / "opt").mkdir()
+        (destination / "drop").mkdir(parents=True)
+        doc = workflow(
+            step("build", "remote", "build", role="dev", produces="/opt/*.pkg"),
+            step("send", "transfer", role="project" if local else "lab", needs=["build"],
+                 from_role="dev", source="{{steps.build.output}}", destination_dir="drop" if local else "/drop"),
+            observe(needs=["send"], evidence_from="send", role="" if local else "dev"),
+            roles=[DEV, WORK if local else LAB])
+        bindings = {"project": str(project)} if local else {"lab": "target"}
+        runner = manager.workflows.runner
+        job = await runner.start("deploy", doc, {"dev": "compile", **bindings}, {}, "build-flow", 1)
+        result = await wait_run(runner, job["id"])
+        compiled, sent, inspection = result["steps"]
+        assert (destination / "drop/new.pkg").read_bytes() == data
+        assert result["state"] == "succeeded", [(s["state"], s.get("error")) for s in result["steps"]]
+        assert json.loads(inspection["output"]) == {
+            "id": compiled["resource"]["download_operation_id"], "direction": "download",
+            "sha256": hashlib.sha256(data).hexdigest()}
+        assert "download_operation_id" not in sent["resource"]
+        directions = sorted(op["direction"] for op in manager.store.list("transfer"))
+        assert directions == (["download"] if local else ["download", "upload"])
+
+
+@pytest.mark.parametrize("kind", ["remote", "upload", "download"])
+async def test_preflight_checks_relay_before_any_earlier_command(manager, tmp_path, kind):  # noqa: F811
+    async with place(manager, "compile", tmp_path / "compile", lambda _: 0) as commands, \
+            place(manager, "target", tmp_path / "target", lambda _: 0) as delivered:
+        endpoint = manager.config.target("target")
+        endpoint["transport"] = {"action": "relay.connect", "sha256": "7" * 64}
+        manager.config.put("target", endpoint)
+        if kind == "remote":
+            later = step("send", "remote", "load", role="lab", needs=["build"])
+        else:
+            src, dst = ("dev", "lab") if kind == "upload" else ("lab", "dev")
+            later = step("send", "transfer", role=dst, needs=["build"], from_role=src,
+                         source="/stage/new.pkg", destination_dir="/drop")
+        doc = workflow(step("build", "remote", "build", role="dev"), later, roles=[DEV, LAB])
+        runner = manager.workflows.runner
+        with pytest.raises(RemoteError) as failed:
+            await runner.start("deploy", doc, {"dev": "compile", "lab": "target"}, {}, "relay-flow", 1)
+        assert failed.value.code == "extension_disabled"
+        assert failed.value.details["business_input"] == "not_sent"
+        assert failed.value.details["step_id"] == "send"
+        assert failed.value.details["role"] == "lab"
+        assert failed.value.details["field"] == ("from_role" if kind == "download" else "role")
+        assert not commands and not delivered

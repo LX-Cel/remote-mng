@@ -542,6 +542,8 @@ def test_first_release_version_does_not_disable_core_bootstrap(tmp_path, capsys)
 @pytest.mark.parametrize(("script", "marker"), [
     ("rmg", "runtimes/$platform"), ("rmg", "state/$platform"), ("rmg", "unset PYTHONPATH"),
     ("skill-update", ".remote-mng-project.lock"), ("skill-files", "remote-mng/"),
+    ("skill-files", "$entry.FullName.Substring($prefix.Length)"), ("skill-files", "$prefix = 'remote-mng/'"),
+    ("skill-files", "$entry.FullName.StartsWith($prefix, [StringComparison]::Ordinal)"),
     ("skill-release", '"$stage/payload" "$stage/records"'),
 ])
 def test_template_drift_refuses_unbound_companions(script, marker):
@@ -560,3 +562,24 @@ def test_template_drift_refuses_unbound_companions(script, marker):
     with pytest.raises(RemoteError) as issue:
         personalize(files, profile)
     assert issue.value.code == "invalid_distribution"
+
+
+def test_personalize_handles_previous_skill_archive_layout():
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from remote_mng.channels.skill_templates import personalize
+    from remote_mng.channels.source import public_key
+    from remote_mng.skill_install import _source_files
+
+    profile = {"id": "sample-tools", "version": "1.2.3", "source": "offline",
+               "publicKey": public_key(Ed25519PrivateKey.generate())}
+    key = "scripts/skill-files.sh"
+    current = _source_files()
+    legacy = current.copy()
+    legacy[key] = (current[key].replace(b"\r\n", b"\n").replace(b"        $prefix = 'remote-mng/'\n", b"")
+                   .replace(b"StartsWith($prefix,", b"StartsWith('remote-mng/',")
+                   .replace(b"Substring($prefix.Length)", b"Substring(11)"))
+    assert b"Substring(11)" in legacy[key]
+    personalize(current, profile)
+    personalize(legacy, profile)
+    assert b"$prefix = 'remote-mng-sample-tools/'" in current[key]
+    assert current[key] == legacy[key]

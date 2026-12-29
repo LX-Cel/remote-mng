@@ -10,12 +10,15 @@ from .registry import Registry
 from .worker import Worker
 
 
+def resolve_route(registry, binding, *, metadata_only=False):
+    return resolve(registry, binding["action"], binding["sha256"],
+                   contribution="transport.routes", metadata_only=metadata_only)
+
+
 async def open_route(home, target):
     if not home:
         raise RemoteError("extension_context", "An extension route requires the owning manager")
-    binding = target["transport"]
-    package, action, _ = await asyncio.to_thread(resolve, Registry(home), binding["action"],
-                                                binding["sha256"], contribution="transport.routes")
+    package, action, _ = await asyncio.to_thread(resolve_route, Registry(home), target["transport"])
     return await _connect(package, action, target)
 
 

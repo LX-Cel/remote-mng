@@ -54,10 +54,42 @@ async function exercise(page) {
   assert.equal(cli("get", journal[0].request_id).output.message, text);
   assert.equal(await panel.getByLabel("Text").isVisible(), false);
   await panel.getByRole("button", {name:"重新填写"}).click();
+  // Keep the cancelled action's last long poll in flight while a new action starts.
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  await page.route("**/ui/api/extensions/get", async route => {
+    const response = await route.fetch();
+    await hold;
+    await route.fulfill({response});
+  }, {times:1});
+  const oldLookup = page.waitForRequest(request => request.url().endsWith("/extensions/get"));
   await panel.getByRole("button", {name:"Echo",exact:true}).click();
+  await oldLookup;
   await panel.getByRole("button", {name:"停止"}).click();
   await panel.getByText("已停止").waitFor();
   assert.equal(cli("history").runs[0].state, "cancelled");
+  // A runtime may disappear after discovery. A definitive refusal has no journal entry.
+  let lookups = 0;
+  page.on("request", request => { if (request.url().endsWith("/extensions/get")) lookups++; });
+  await page.route("**/ui/api/extensions/run", route => route.fulfill({
+    status: 400, json: {ok:false, error:{code:"extension_runtime_missing",
+      message:"缺少扩展运行环境", details:{business_input:"not_sent"}}},
+  }), {times:1});
+  await panel.getByLabel("Text").fill("保持输入");
+  await panel.getByRole("button", {name:"Echo",exact:true}).click();
+  await panel.getByText("未完成 · 缺少扩展运行环境").waitFor();
+  assert.equal(lookups, 0);
+  assert.equal(await panel.getByLabel("Text").inputValue(), "保持输入");
+  assert(await panel.getByRole("button", {name:"Echo",exact:true}).isEnabled());
+  const currentLookup = page.waitForRequest(request => request.url().endsWith("/extensions/get"));
+  await panel.getByRole("button", {name:"Echo",exact:true}).click();
+  try { await currentLookup; } finally { release(); }
+  await panel.getByText("已完成").waitFor();
+  await panel.getByText("保持输入", {exact:true}).waitFor();
+  assert.equal(cli("history").runs.length, 3);
+  await page.keyboard.press("Escape");
+  await start();
+  await panel.getByLabel("Text").waitFor();
   await page.keyboard.press("Escape");
   await page.locator("button[data-view=devices]").first().click();
   await page.setViewportSize({width:375,height:700});

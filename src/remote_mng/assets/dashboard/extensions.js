@@ -197,7 +197,7 @@ window.rmgExtensions = (() => {
     const submit = element("button", verb, "primary");
     submit.type = "submit";
     const key = JSON.stringify([row.action, row.sha256, scope]);
-    let request = ongoing.get(key), observing = false, busy = false, stopping = false;
+    let request = ongoing.get(key), observing = null, busy = false, stopping = false;
     const recovered = Boolean(request && fields.childElementCount);
     fields.hidden = recovered;
     const reset = button("重新填写", () => {
@@ -211,10 +211,11 @@ window.rmgExtensions = (() => {
     });
     reset.hidden = true;
     const stop = button("停止", async () => {
+      const id = request;
       stop.disabled = stopping = true;
-      try { finish(await call("cancel", {request_id: request})); }
-      catch { message.textContent = "正在核对停止结果"; }
-      finally { stop.disabled = false; }
+      try { finish(id, await call("cancel", {request_id: id})); }
+      catch { if (id === request && busy) message.textContent = "正在核对停止结果"; }
+      finally { if (id === request) stop.disabled = false; }
     });
     const check = button("查看原结果", () => observe());
     stop.hidden = check.hidden = true;
@@ -235,8 +236,8 @@ window.rmgExtensions = (() => {
       check.hidden = true;
       message.textContent = text;
     }
-    function finish(receipt) {
-      if (!dialog.open || !busy) return;
+    function finish(id, receipt) {
+      if (id !== request || !dialog.open || !busy) return;
       if (receipt.request_id !== request || (receipt.sha256 && receipt.sha256 !== row.sha256) ||
           (receipt.action && receipt.action !== row.action)) throw new Error("扩展回执与请求不匹配");
       if (receipt.state === "running") {
@@ -264,43 +265,49 @@ window.rmgExtensions = (() => {
       else message.textContent = receipt.state === "cancelled" ? "已停止" : "未完成 · " + (receipt.error?.message || "请检查输入");
     }
     async function observe() {
-      if (observing || !dialog.open) return;
-      observing = true;
+      const id = request;
+      if (observing === id || !dialog.open) return;
+      observing = id;
       running("正在读取原结果");
       try {
-        while (busy && dialog.open) {
-          finish(await call("get", {request_id: request, wait: 5}));
+        while (id === request && busy && dialog.open) {
+          finish(id, await call("get", {request_id: id, wait: 5}));
         }
       } catch {
-        if (dialog.open && busy) {
+        if (id === request && dialog.open && busy) {
           progress.hidden = stop.hidden = true;
           check.hidden = false;
           message.textContent = "结果待核实 · " + request;
         }
-      } finally { observing = false; }
+      } finally { if (observing === id) observing = null; }
     }
     form.addEventListener("submit", async event => {
       event.preventDefault();
       if (busy || !dialog.open || submit.hidden) return;
       const input = collect();
-      request = crypto.randomUUID();
+      const id = crypto.randomUUID();
+      request = id;
       ongoing.set(key, request);
       savePending();
       output.replaceChildren();
-      stopping = false;
+      stop.disabled = stopping = false;
       progress.removeAttribute("value");
       running("正在运行");
+      let receipt;
       try {
-        const receipt = await call("run", {action: row.action, sha256: row.sha256, request_id: request, context: scope, input});
-        if (stopping && receipt.state === "running" && busy) finish(await call("cancel", {request_id: request}));
-        else finish(receipt);
-        if (busy) await observe();
+        receipt = await call("run", {action: row.action, sha256: row.sha256, request_id: id, context: scope, input});
+        if (id !== request || !busy || !dialog.open) return;
+        if (stopping && receipt.state === "running") finish(id, await call("cancel", {request_id: id}));
+        else finish(id, receipt);
       } catch (error) {
-        if (["extension_context","extension_disabled","extension_changed","extension_busy","target_binding_changed",
-             "invalid_extension","invalid_extension_data"].includes(error.code)) {
-          finish({request_id: request, state: "failed", error});
-        } else await observe();
+        if (id !== request || !busy || !dialog.open) return;
+        if (!receipt && (error.details?.business_input === "not_sent" ||
+            ["extension_context","extension_disabled","extension_changed","extension_busy","target_binding_changed",
+             "invalid_extension","invalid_extension_data"].includes(error.code))) {
+          finish(id, {request_id: id, state: "failed", error});
+        }
       }
+      if (id === request && busy) await observe();
     });
     if (request) observe();
     else if (!fields.childElementCount) form.requestSubmit();

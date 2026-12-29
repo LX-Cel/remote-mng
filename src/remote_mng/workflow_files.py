@@ -334,6 +334,11 @@ class WorkflowFiles:
             # verified bytes directly instead of making a second package-sized copy.
             if await asyncio.to_thread(_hash_local, frozen) != expected:
                 raise file_error("本次运行保留的文件已改变，未写入目标环境。")
+            if not self._local(src) and owned:
+                # Retain the actual download, without counting it as another transfer.
+                download = parent.get("resource", {}).get("download_operation_id")
+                if download:
+                    executor._mark(record, snapshot_download_operation_id=download)
             staged = frozen
             digest = {"sha256": expected, "bytes": proof["bytes"]}
         elif self._local(src):

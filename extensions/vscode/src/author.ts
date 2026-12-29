@@ -20,8 +20,16 @@ export function workflowSources(action:Doc, steps:Doc[], roles:Doc[]):Doc[] {
         (step.kind !== "transfer" || devices.has(step.role) || devices.has(step.from_role)));
 }
 
-export function withSource(needs:string[], source:string):string[] {
-    return source && !needs.includes(source) ? [...needs, source] : needs;
+export function withSource(needs:string[], source:string, previous:Doc[]=[]):string[] {
+    if (!source) return needs;
+    // Only direct dependencies participate in the step's success/settled condition.
+    const parents = new Map(previous.map(step => [str(step.id), strs(step.needs)]));
+    const ancestors = new Set(needs);
+    for (const id of ancestors) {
+        if (id === source) return needs;
+        for (const parent of parents.get(id) || []) ancestors.add(parent);
+    }
+    return [...needs, source];
 }
 
 export function parseObject(text: string, field: string): Doc {
@@ -236,7 +244,7 @@ function showDefinition(s: Scope, value: Doc): void {
                     Object.assign(next,{capability:extension.action,input:actionInput(extension,values),role:v.role || ""});
                     if (v.sourceStep) {
                         next.evidence_from=v.sourceStep;
-                        next.needs=withSource(strs(next.needs),str(v.sourceStep));
+                        next.needs=withSource(strs(next.needs),str(v.sourceStep),earlier);
                     } else delete next.evidence_from;
                 }
                 if (kind === "test") Object.assign(next,{test:v.test,parameters:parseObject(str(v.parameters),"测试参数")});

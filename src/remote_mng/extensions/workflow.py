@@ -61,8 +61,11 @@ async def execute(executor, spec, record):
         previous = next(step for step in executor.run["steps"] if step["id"] == source)
         resource = previous.get("resource", {})
         for field, key in approved["resources"].items():
-            require(resource.get(key), "The selected step has no available evidence")
-            scope[field] = resource[key]
+            value = resource.get(key)
+            if key == "download_operation_id" and not value:
+                value = resource.get("snapshot_download_operation_id")
+            require(value, "The selected step has no available evidence")
+            scope[field] = value
     request = "step-" + record["resource"]["request_id"]
     host = executor.manager.extensions
     evidence = {"extension_request_id": request, "extension_sha256": approved["sha256"],

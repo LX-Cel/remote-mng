@@ -514,6 +514,7 @@ class WorkflowRunner:
         context = self.locations(definition, bindings, generations, reconcile=reconcile)
         if any(s["kind"] == "test" for s in definition["steps"]):
             context["tests"] = {}
+        checked_routes = set()
         for number, step in enumerate(definition["steps"], 1):
             if step["kind"] == "transfer" and "from_role" not in step and not all(
                 step.get(k) for k in ("workspace", "source", "destination")
@@ -521,14 +522,16 @@ class WorkflowRunner:
                 raise invalid("请在传输步骤设置本地项目、来源文件和远端目标。")
             if step["kind"] == "session" and "{{" in step["action"]:
                 raise invalid("前台会话输入须为已核对的固定单行命令。")
-            if definition["version"] == 2:
-                try:
+            try:
+                if definition["version"] == 2:
                     self._check_channels(step, context)
-                except RemoteError as exc:
-                    raise RemoteError(exc.code, exc.message, {
-                        "step_id": step["id"], "step_number": number, "role": step["role"],
-                        "field": "role", "business_input": "not_sent", **exc.details,
-                    }) from exc
+                self._check_routes(step, context, checked_routes)
+            except RemoteError as exc:
+                raise RemoteError(exc.code, exc.message, {
+                    "step_id": step["id"], "step_number": number, "role": step["role"],
+                    "field": "role", "business_input": "not_sent", **exc.details,
+                }) from exc
+            if definition["version"] == 2:
                 locations = [(step["role"], field) for field in ("cwd", "produces", "destination_dir")]
                 if "from_role" in step:
                     locations.append((step["from_role"], "source"))
@@ -553,6 +556,23 @@ class WorkflowRunner:
                                 "step_number": number, "field": field, "role": role, "path": value,
                             }) from exc
         return context
+
+    def _check_routes(self, step, context, checked):
+        """Check each used endpoint once without opening a socket or starting a worker."""
+        if step["kind"] not in {"remote", "job", "session", "test", "transfer"}:
+            return
+        for field in ("from_role", "role"):
+            role = step.get(field)
+            if role not in context["devices"] or role in checked:
+                continue
+            binding = self.manager.config.target(context["bindings"][role]).get("transport")
+            if binding:
+                from .extensions.transport import resolve_route
+                try:
+                    resolve_route(self.manager.extensions.registry, binding, metadata_only=True)
+                except RemoteError as exc:
+                    raise RemoteError(exc.code, exc.message, {**exc.details, "role": role, "field": field}) from exc
+            checked.add(role)
 
     def _check_channels(self, step, context):
         """Fail before dispatch when a route or permission is missing from the saved configuration."""

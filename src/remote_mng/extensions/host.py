@@ -104,10 +104,25 @@ class ExtensionHost:
         stamp = signature(action, data, context, digest, event, contribution)
         if old := self.journal.lookup(request_id, stamp):
             return old
-        package, cap, settings = await asyncio.to_thread(
-            resolve, self.registry, action, digest, contribution=contribution)
-        if old := self.journal.lookup(request_id, stamp):
-            return old
+        try:
+            package, cap, settings = await asyncio.to_thread(
+                resolve, self.registry, action, digest, contribution=contribution)
+            if old := self.journal.lookup(request_id, stamp):
+                return old
+            data, scope, access = self._prepare(package, cap, settings, data, context, event, settings_hash)
+        except RemoteError as exc:
+            # Another caller may have committed this ID while the package was being read.
+            # Never describe an accepted request or lost response as safe to resubmit.
+            if old := self.journal.lookup(request_id, stamp):
+                return old
+            raise RemoteError(exc.code, exc.message, {**exc.details, "business_input": "not_sent"}) from exc
+        receipt = self.journal.start(request_id, stamp, package, action, scope, event)
+        task = self.manager.launch(self._perform(receipt, package, cap, data, access, event))
+        self.active[request_id] = (task, receipt)
+        task.add_done_callback(lambda _: self._settle(request_id))
+        return deepcopy(receipt)
+
+    def _prepare(self, package, cap, settings, data, context, event, settings_hash):
         if self.manager.closing or self.manager.maintenance:
             raise RemoteError("update_in_progress", "The manager is closing")
         if len(self.active) >= 12:
@@ -135,11 +150,7 @@ class ExtensionHost:
                 raise RemoteError("extension_changed", "The active extension or its settings changed during this run")
 
         access = Access(self.manager, cap, scope, settings, approval=check_approval)
-        receipt = self.journal.start(request_id, stamp, package, action, scope, event)
-        task = self.manager.launch(self._perform(receipt, package, cap, data, access, event))
-        self.active[request_id] = (task, receipt)
-        task.add_done_callback(lambda _: self._settle(request_id))
-        return deepcopy(receipt)
+        return data, scope, access
 
     def _settle(self, request_id):
         item = self.active.pop(request_id, None)

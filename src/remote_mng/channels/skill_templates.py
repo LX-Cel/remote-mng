@@ -18,6 +18,23 @@ def instructions(payload, profile):
     return text.encode()
 
 
+def _archive_paths(script, name):
+    # A pinned older core may still use the original fixed-width Windows ZIP prefix.
+    # Accept exactly the two reviewed layouts. Keep the check and slice in sync.
+    prefix = "        $prefix = 'remote-mng/'"
+    entries = "        foreach ($entry in $archive.Entries) {"
+    check = "$entry.FullName.StartsWith($prefix, [StringComparison]::Ordinal)"
+    strip = "$entry.FullName.Substring($prefix.Length)"
+    old_strip = "$entry.FullName.Substring(11)"
+    if old_strip in script:
+        script = shell.substitute(script, entries, prefix + "\n" + entries)
+        script = shell.substitute(script, check.replace("$prefix", "'remote-mng/'"), check)
+        script = shell.substitute(script, old_strip, strip)
+    if any(script.count(marker) != 1 for marker in (prefix, entries, check, strip)):
+        raise invalid("Unrecognized Skill archive layout")
+    return shell.substitute(script, "remote-mng/", name + "/")
+
+
 def personalize(payloads, profile, digests=None):
     """Route all generated paths and fetches. Do not interpolate YAML in executable shell text."""
     stem = profile["id"]
@@ -73,7 +90,7 @@ fi
     scripts["rmg"] = shell.region(main, "if $cached; then\n", 'exec "$cli" "$@"\n', checks)
     scripts["prepare"] = shell.prepare(scripts["prepare"], profile, digests)
     scripts["skill-release"] = shell.skill_release(scripts["skill-release"], profile)
-    scripts["skill-files"] = shell.substitute(scripts["skill-files"], "remote-mng/", name + "/")
+    scripts["skill-files"] = _archive_paths(scripts["skill-files"], name)
     scripts["skill-update"] = shell.region(scripts["skill-update"], '        if [[ -n ${RMG_SKILL_MIRROR-} ]]',
                                       '        if [[ $version == "$current" ]]',
                                       "        printf 'source=distribution\\n'\n")

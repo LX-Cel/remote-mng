@@ -93,6 +93,7 @@ async def test_discover_execute_recover_and_disable_same_manager(tmp_path, runti
         with pytest.raises(RemoteError) as exc:
             await invoke_action(manager, input={"text": "changed"})
         assert exc.value.code == "request_conflict"
+        assert "business_input" not in exc.value.details
     finally:
         await manager.close()
     restored = Manager(tmp_path / "home")
@@ -540,6 +541,7 @@ async def test_discovery_reuses_metadata_but_execution_checks_bytes_again(tmp_pa
         with pytest.raises(RemoteError) as changed:
             await invoke_action(manager, request="after-tamper")
         assert changed.value.code == "extension_integrity"
+        assert changed.value.details["business_input"] == "not_sent"
     finally:
         await manager.close()
 
@@ -616,6 +618,42 @@ async def test_missing_node_is_reported_before_dispatch_without_using_the_workin
             with pytest.raises(RemoteError) as missing:
                 preview(manager, {"capability": "notes.echo"})
             assert missing.value.code == "extension_runtime_missing"
+            with pytest.raises(RemoteError) as rejected:
+                await invoke_action(manager, "unavailable")
+            assert rejected.value.code == "extension_runtime_missing"
+            assert rejected.value.details["business_input"] == "not_sent"
             assert not (await manager.dispatch("extension.history"))["runs"]
     finally:
+        await manager.close()
+
+
+async def test_concurrent_package_failure_recovers_already_accepted_receipt(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    from remote_mng.extensions import host
+
+    seed(tmp_path, runtime="declarative")
+    manager = Manager(tmp_path / "home")
+    resolve = host.resolve
+    busy, resume = threading.Event(), threading.Event()
+
+    def blocked(*args, **kwargs):
+        if busy.is_set():
+            return resolve(*args, **kwargs)
+        busy.set()
+        assert resume.wait(10)
+        raise RemoteError("extension_integrity", "Package changed during review")
+
+    monkeypatch.setattr(host, "resolve", blocked)
+    first = asyncio.create_task(invoke_action(manager))
+    try:
+        assert await asyncio.to_thread(busy.wait, 5)
+        accepted = await invoke_action(manager)
+        resume.set()
+        assert accepted["state"] == "succeeded"
+        assert await first == accepted
+        assert len((await manager.dispatch("extension.history"))["runs"]) == 1
+    finally:
+        resume.set()
+        await asyncio.gather(first, return_exceptions=True)
         await manager.close()

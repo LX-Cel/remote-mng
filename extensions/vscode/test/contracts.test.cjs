@@ -191,6 +191,26 @@ test("atomic intent locks across windows, private recovery state and 30 lost rep
   assert.deepEqual([writes,reads,opened],[30,30,30]);
   assert.equal((await first.list()).filter(pending).length,0);
 });
+test("definitive extension refusals clear the pending lock but lost replies retain it",async t=>{
+  const journal = new Journal(await directory(t),install,"A");
+  let attempts = 0;
+  const runtime = {install,assertLive(){},submit:async()=>{
+    attempts++;
+    if (attempts === 1) return wire(JSON.stringify({error:{code:"extension_runtime_missing",message:"unavailable",
+      details:{business_input:"not_sent"}}}),1);
+    throw new Failure("timeout","reply lost");
+  }};
+  const scope = new Scope(extension,{runtime,journal},{refresh(){}});
+  const submit = ()=>scope.write("extension","读取",["extension","run","sample.read"]);
+  await assert.rejects(submit(),fails("extension_runtime_missing"));
+  assert.equal((await journal.list())[0].state,"rejected");
+  await assert.rejects(submit(),fails("timeout"));
+  await assert.rejects(submit(),fails("unresolved"));
+  const outstanding=(await journal.list()).filter(pending);
+  assert.equal(attempts,2);
+  assert.equal(outstanding.length,1);
+  assert.deepEqual(lookup(outstanding[0]),["extension","get",outstanding[0].id]);
+});
 test("rejected writes and stale identity never trigger silent retries",async t=>{
   const journal = new Journal(await directory(t),install,"A");
   const runtime = {install,assertLive(){},get:async()=>({name:"board",target_generation:"2",target_config_fingerprint:"F"}),
@@ -850,4 +870,9 @@ test("extension workflow steps only offer eligible receipts and retain the selec
   assert.deepEqual(workflowSources({...files,workflow:{available:false}},steps,roles),[]);
   assert.deepEqual(withSource(["a"],"b"),["a","b"]);
   assert.deepEqual(withSource(["b"],"b"),["b"]);
+  const previous=[{id:"a"},{id:"b",when:"settled",needs:["a"]},{id:"c",needs:["b"]}];
+  assert.deepEqual(withSource(["b"],"a",previous),["b"]);
+  assert.deepEqual(withSource(["c"],"a",previous),["c"]);
+  assert.deepEqual(withSource(["b"],"c",previous),["b","c"]);
+  assert.deepEqual(withSource(["b"],"d",[{id:"b",needs:["b"]}]),["b","d"]);
 });
