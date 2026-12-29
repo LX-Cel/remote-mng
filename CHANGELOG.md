@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.42.1
+
+- 打开共享终端或切回设备页时，侧栏和标题栏保持原位。需要更大画面时可进入专注模式。
+- 修复管理器响应较慢时 VS Code 可能误报「未运行」的问题。CLI 和 Agent 只向原管理器补查一次健康状态，保留原请求编号，不重发终端输入或部署。
+- 同步发布 Windows、Linux / WSL 离线安装包、独立 Claude Code Skill 和 VSIX，各带 SHA-256。详见[发布说明](docs/releases/v0.42.1.md)。
+
 ## 0.42.0
 
 - 首次随 GitHub Release 提供 VS Code 插件。可从 Windows 本地窗口直连 WSL 管理器，按原编号查看 Agent 的上板证据、共享终端和任务。
