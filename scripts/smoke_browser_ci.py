@@ -198,16 +198,20 @@ async def run_suite(name, root):
             monitor = await updates._monitor(home, record)
             fixtures.push_async_callback(monitor.cleanup)
             env["RMG_LAYOUT_MONITOR"] = updates._read(directory / f"monitor-{record['id']}.json")["url"]
-        if name == "smoke_browser_recovery.cjs":
+        if name in ("smoke_browser_recovery.cjs", "smoke_extensions.cjs"):
             listener = await asyncio.start_server(terminal, "127.0.0.1", 0)
             config = {"protocol": "telnet", "shell": "unknown", "host": "127.0.0.1",
                       "port": listener.sockets[0].getsockname()[1], "allowed_actions": ["session", "check"]}
             sessions = []
-            for target in ("receipt-a", "receipt-b"):
+            test_targets = ("palette",) if name == "smoke_extensions.cjs" else ("receipt-a", "receipt-b")
+            for target in test_targets:
                 await client.call("target.put", {"name": target, "config": config})
                 sessions.append((await client.call("session.open", {"target": target}))["id"])
             env["RMG_SMOKE_SESSIONS"] = json.dumps(sessions)
-            seed_readonly_history(home)
+            if name == "smoke_extensions.cjs":
+                initial_targets = await client.call("target.list")
+            else:
+                seed_readonly_history(home)
         if name in ("smoke_shared_terminal.cjs", "smoke_workflow_capture.cjs",
                     "smoke_terminal_collaboration.cjs", "smoke_terminal_workspace.cjs"):
             from smoke_shared_terminal import shared_terminal
@@ -328,7 +332,7 @@ async def run_suite(name, root):
         if proc.returncode:
             raise RuntimeError(f"{name} exited with status {proc.returncode}")
         if name == "smoke_extensions.cjs":
-            assert await client.call("target.list") == [], "Adapter proposals cannot create targets"
+            assert await client.call("target.list") == initial_targets, "Adapter proposals cannot change targets"
         if name == "smoke_console_layout.cjs":
             assert len(simulator.starts) == 1, "Viewing the historic test must not submit it again"
         if name == "smoke_workflow_verification.cjs":

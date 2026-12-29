@@ -937,3 +937,18 @@ test("many actions keep direct access bounded and distinguish duplicate titles w
   await shortcuts[0].run();
   assert.deepEqual(submitted,["many-adapters.profile-31"]);
 });
+
+test("connection routes with the same title and version identify their action",async()=>{
+  const {editTarget}=require("../dist/devices");
+  const {panels}=require("./host.cjs");
+  const scope=fixture(), actions=["first-route","second-route"].map(name=>({
+    title:"SSH route",version:"1.0.0",action:name+".connect",extension:name,sha256:"a".repeat(64),
+    contributions:["transport.routes"]
+  }));
+  Object.assign(scope.runtime,{extensionRevision:"routes",online:true,editor:true,get:async()=>({actions,revision:"one"})});
+  await editTarget(scope);
+  const panel=panels.at(-1);
+  try {
+    for (const item of actions) assert(panel.webview.html.includes(">SSH route · "+item.action+" · 1.0.0</option>"));
+  } finally { panel.dispose(); }
+});

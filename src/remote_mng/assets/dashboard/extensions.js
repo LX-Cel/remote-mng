@@ -72,10 +72,27 @@ window.rmgExtensions = (() => {
     document.querySelectorAll("[data-rmg-actions]").forEach(renderSlot);
   });
 
-  // A large catalog must not displace the primary operation. Keep the full set searchable by ID.
-  function shortcuts(place, run, rows = actions(place)) {
+  function titleCounts(rows) {
     const counts = new Map();
     for (const row of rows) counts.set(row.title, (counts.get(row.title) || 0) + 1);
+    return counts;
+  }
+
+  function paletteActions(terminal) {
+    const workspace = actions("workspace.actions");
+    const sessions = terminal ? actions("terminal.actions") : [];
+    const counts = titleCounts([...workspace, ...sessions]);
+    const option = (row, scope) => ({
+      name:row.title, key:row.action, glyph:scope.session_id ? "terminal" : "right",
+      hint:counts.get(row.title) > 1 ? (scope.session_id ? "终端" : "工作区") + " · " + row.action : row.extension,
+      fn:() => open(row, scope),
+    });
+    return [...workspace.map(row => option(row, {})), ...sessions.map(row => option(row, {session_id:terminal}))];
+  }
+
+  // A large catalog must not displace the primary operation. Keep the full set searchable by ID.
+  function shortcuts(place, run, rows = actions(place)) {
+    const counts = titleCounts(rows);
     const limit = place === "device.adapters" ? 1 : 3;
     const direct = rows.slice(0,rows.length > limit ? limit - 1 : limit).map(row => ({
       title:counts.get(row.title) > 1 ? row.title + " · " + row.action : row.title,
@@ -209,7 +226,11 @@ window.rmgExtensions = (() => {
     title.id = "extension-heading";
     const leave = () => dialog.close();
     heading.append(title, button("关闭", leave));
-    const summary = element("p", [scope.target, row.extension + " " + row.version].filter(Boolean).join(" · "));
+    const sharedTitle = catalog.some(item => item !== row && item.title === row.title);
+    const dual = row.contributions.includes("terminal.actions") && row.contributions.includes("workspace.actions");
+    const place = scope.target || (scope.session_id ? "当前终端" : dual && !scope.task_id ? "工作区" : "");
+    const origin = sharedTitle || dual ? row.action : row.extension;
+    const summary = element("p", [place, origin + " " + row.version].filter(Boolean).join(" · "));
     const form = element("form"), fields = element("fieldset");
     let collect = formFields(fields, row.input);
     const message = element("div", "", "extension-status");
@@ -388,13 +409,15 @@ window.rmgExtensions = (() => {
       select.append(option);
       return option.value;
     }
+    const counts = titleCounts(rows);
     let selected;
     for (const item of rows) {
-      const value = add({action: item.action, sha256: item.sha256}, item.title + " · " + item.version);
+      const title = counts.get(item.title) > 1 ? item.title + " · " + item.action : item.title;
+      const value = add({action: item.action, sha256: item.sha256}, title + " · " + item.version);
       if (item.action === saved?.action && item.sha256 === saved.sha256) selected = value;
     }
     if (saved) select.value = selected || add(saved, saved.action + " · 原版本不可用");
   }
 
-  return {actions, shortcuts, open, slot, formFields, routes, setAdapter: fn => { adapter = fn; }};
+  return {actions, shortcuts, paletteActions, open, slot, formFields, routes, setAdapter: fn => { adapter = fn; }};
 })();

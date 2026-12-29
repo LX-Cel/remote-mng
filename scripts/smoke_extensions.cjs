@@ -11,6 +11,72 @@ function cli(...args) {
   return JSON.parse(execFileSync(env.RMG_SMOKE_CLI, ["--json", "extension", ...args], {env, encoding:"utf8"}));
 }
 
+async function keyboardContext(page, panel) {
+  // Hold the real workflow reply until the user has selected the terminal variant of the same action.
+  const sid = JSON.parse(process.env.RMG_SMOKE_SESSIONS)[0];
+  await page.locator("button[data-view=sessions]").first().click();
+  const tab = page.locator('#term-tabs [data-tab-id="' + sid + '"]');
+  if (await tab.isVisible()) await tab.click();
+  else await page.locator('#session-list button[data-session-id="' + sid + '"]').click();
+  const id = "sample-palette.inspect";
+  let resume;
+  const hold = new Promise(resolve => { resume = resolve; });
+  const intercept = async route => {
+    if (route.request().postDataJSON().query !== id) return route.continue();
+    const response = await route.fetch();
+    const json = await response.json();
+    json.result.workflows.push({id:"task-late", name:"延迟匹配的任务"});
+    await hold;
+    await route.fulfill({response, json});
+  };
+  await page.route("**/ui/api/workflows/list", intercept);
+  await page.locator("#term-palette-open").click();
+  const query = page.locator(".term-palette input");
+  const rows = page.locator("#term-palette-results [role=option]");
+  await query.fill("同名操作");
+  assert.equal(await rows.count(), 3);
+  const list = page.waitForRequest(request => request.url().endsWith("/workflows/list") &&
+    request.postDataJSON().query === id);
+  await query.fill(id);
+  await list;
+  const previous = await rows.nth(1).elementHandle();
+  try {
+    assert.equal(await rows.count(), 2);
+    await query.press("ArrowDown");
+    assert.equal(await rows.nth(1).getAttribute("aria-selected"), "true");
+  } finally { resume(); }
+  await rows.getByText("延迟匹配的任务").waitFor();
+  await page.unroute("**/ui/api/workflows/list", intercept);
+  assert.equal(await rows.nth(1).getAttribute("aria-selected"), "true", "Late task results changed the selected context");
+  assert.equal(await query.getAttribute("aria-activedescendant"), await rows.nth(1).getAttribute("id"));
+  assert(await previous.evaluate(el => el.isConnected), "Appending tasks must not move keyboard or pointer focus");
+  const hints = (await rows.locator("small").allTextContents()).slice(0, 2);
+  assert(hints[0].includes("工作区") && hints[1].includes("终端") && hints.every(hint => hint.includes(id)));
+  for (const [mode, width] of [["light",1280],["dark",320]]) {
+    await page.emulateMedia({colorScheme:mode});
+    await page.setViewportSize({width,height:800});
+    const colors = await rows.evaluateAll(async items => {
+      await Promise.allSettled(items.flatMap(el => el.getAnimations().map(a => a.finished)));
+      return items.map(el => getComputedStyle(el).backgroundColor);
+    });
+    assert.notEqual(colors[0], colors[1], "The current keyboard selection must be visible");
+    assert(await rows.nth(1).evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    if (process.env.RMG_EXTENSION_SHOTS) await page.locator(".term-palette").screenshot({
+      path:process.env.RMG_EXTENSION_SHOTS + "/scope-" + mode + ".png",
+    });
+  }
+  await page.emulateMedia({colorScheme:"light"});
+  await page.setViewportSize({width:1280,height:800});
+  await query.press("Enter");
+  assert((await panel.locator("p").first().innerText()).includes(id));
+  await panel.getByRole("button", {name:"同名操作",exact:true}).click();
+  await panel.getByText("已完成").waitFor();
+  const receipt = cli("history").runs[0];
+  assert.equal(receipt.action, id);
+  assert.equal(receipt.context.session_id, sid);
+  await page.keyboard.press("Escape");
+}
+
 async function exercise(page) {
   const errors = [];
   page.on("pageerror", error => errors.push(error.name));
@@ -133,10 +199,15 @@ async function exercise(page) {
   assert.equal(history.length, 5);
   assert.equal(history.find(run => run.request_id === uncertain.request_id).state, "unknown");
   await page.keyboard.press("Escape");
+  await keyboardContext(page, panel);
   await page.locator("button[data-view=devices]").first().click();
   await page.setViewportSize({width:375,height:700});
   assert.equal(await page.getByRole("button", {name:"Device profile"}).count(), 0);
   await page.locator("#add-device").click();
+  const routes = await page.locator("#device-route [data-transport]").allTextContents();
+  assert.equal(routes.length, 2);
+  assert(routes.some(title => title.includes("first-route.connect")) && routes.some(title => title.includes("second-route.connect")),
+         "Connection routes need distinct names even for the same title and version");
   await page.getByRole("button", {name:"Device profile"}).click();
   await panel.getByLabel("Address").fill("127.0.0.1");
   const apply = panel.getByRole("button", {name:"填入新增设备"});
@@ -255,7 +326,7 @@ async function exercise(page) {
   assert.equal(await entry.inputValue(), "详细配置");
   assert.equal(await editor.getByLabel("命令",{exact:true}).count(), 0);
   assert.deepEqual(errors, []);
-  console.log("OK extensions: discovery, recovery, explicit new request, CLI receipt, cancel, text, 96 templates, keyboard paging, device draft, narrow window, disable, workflow create and reopen");
+  console.log("OK extensions: discovery, recovery, explicit new request, CLI receipt, cancel, text, delayed keyboard selection, 96 templates, keyboard paging, device draft, narrow window, disable, workflow create and reopen");
 }
 
 (async()=>{

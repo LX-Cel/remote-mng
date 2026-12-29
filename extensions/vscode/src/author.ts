@@ -1,4 +1,4 @@
-import {contributions, actionFields, actionInput} from "./contributions";
+import {contributions, actionFields, actionInput, actionTitles} from "./contributions";
 import * as vscode from "vscode";
 import {randomUUID} from "node:crypto";
 import {Doc, doc, Failure, identifier, isDoc, label, publicData, required, rows, str, strs} from "./model";
@@ -143,9 +143,10 @@ function showDefinition(s: Scope, value: Doc): void {
             return rules.available !== false && (step || !strs(rules.sources).length ||
                 workflowSources(action,earlier,roles).length);
         });
+        const stepTitle = actionTitles(extras);
         const selectedKind = (step?.kind === "extension" ? str(step.capability) : str(step?.kind)) ||
             await pick("选择步骤类型",[...steps.map(([k,v])=>choice(v,k)),
-                ...extras.map(item=>choice(str(item.title),str(item.action),str(item.extension)))]);
+                ...extras.map(item=>choice(str(item.title),str(item.action),str(item.action)))]);
         if (!selectedKind) return;
         const extension = extras.find(row => row.action === selectedKind);
         if (!extension && step?.kind === "extension") throw new Failure("extension_missing","原扩展不可用，保留现有步骤。");
@@ -224,7 +225,7 @@ function showDefinition(s: Scope, value: Doc): void {
         const cancel = () => { editor = undefined; added = undefined; };
         editor = {key:selected,groups:[
             ...(!step ? [{title:"步骤信息",fields:names}] : []),
-            {title:kind==="transfer" ? "文件与位置" : "执行内容",fields},
+            {title:extension ? stepTitle(extension) : kind==="transfer" ? "文件与位置" : "执行内容",fields},
             {title:"执行规则",fields:rules},
             ...(step ? [{title:"步骤名称与编号",advanced:true,fields:names}] : [])
         ],cancel,apply:async v => {

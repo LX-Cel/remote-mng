@@ -32,6 +32,20 @@ def extension_fixtures(home, root):
                      "    if data['text'] == 'no-reply':\n        os._exit(17)\n    time.sleep(1.2)"), encoding="utf-8")
     install(directory)
 
+    directory = root / "sample-palette"
+    spec = manifest_for(directory)
+    sample = spec["capabilities"][0]
+    spec["capabilities"] = [
+        {**sample, "title": "同名操作", "id": "show", "contributions": ["workspace.actions"]},
+        {**sample, "title": "同名操作", "id": "inspect", "contributions": ["workspace.actions", "terminal.actions"]},
+    ]
+    publish(directory, spec)
+
+    for name in ("first-route", "second-route"):
+        directory = root / name
+        init(directory, "python", template="transport")
+        install(directory, ["transport.open"])
+
     directory = root / "sample-adapter"
     init(directory, "declarative", template="adapter")
     install(directory)

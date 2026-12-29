@@ -131,15 +131,17 @@ window.rmgTerminalKit = (() => {
       rows[selected].scrollIntoView({block:"nearest"});
       box.setAttribute("aria-activedescendant",rows[selected].id);
     }
-    function draw(preserve = false) {
+    function draw(append = false) {
       const term = box.value.toLowerCase().trim();
       const choices = [...items.filter(row =>
         !term || [row.name, row.hint, row.key].join(" ").toLowerCase().includes(term)), ...extra];
-      const chosen = preserve && results.children[selected]?.textContent;
+      // A query has exactly one remote reply and it only appends to the local matches.
+      // Keep existing options (including page controls) and the active descendant in place.
+      const start = append ? results.childElementCount : 0;
       const page = choices.slice(offset,offset + pageSize);
       if (offset > 0) page.unshift({name:"上一页",page:offset - pageSize});
       if (choices.length > offset + pageSize) page.push({name:"下一页",page:offset + pageSize});
-      const entries = page.map((row,index) => {
+      const entries = page.slice(start).map((row,index) => {
         const entry = button(row.name,() => {
           if (row.page != null) {
             offset = row.page;
@@ -150,7 +152,8 @@ window.rmgTerminalKit = (() => {
           dialog.close();
           if (dashboard.hasToken()) row.fn();
         }, row.glyph, true);
-        entry.id = results.id + "-" + index;
+        entry.id = results.id + "-" + (start + index);
+        if (row.key) entry.classList.add("term-extension-option");
         entry.tabIndex = -1;
         entry.setAttribute("role","option");
         entry.setAttribute("aria-selected","false");
@@ -160,9 +163,13 @@ window.rmgTerminalKit = (() => {
         }
         return entry;
       });
+      if (start) {
+        results.append(...entries);
+        return;
+      }
       results.replaceChildren(...entries);
       results.classList.toggle("is-empty", !entries.length);
-      move(chosen ? Math.max(0,entries.findIndex(entry => entry.textContent === chosen)) : offset ? 1 : 0);
+      move(offset ? 1 : 0);
     }
     function filter() {
       const id = ++revision, query = box.value.trim();

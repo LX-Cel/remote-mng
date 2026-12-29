@@ -122,17 +122,21 @@ export function extensionReport(s:Scope, initial:Doc, spec?:Doc):void {
     });
 }
 
-export async function contributedActions(s:Scope, place:string, context:Doc):Promise<Action[]> {
-    const rows = await contributions(s,place);
+export function actionTitles(rows:Doc[]) {
     const counts = new Map<string,number>();
     for (const row of rows) {
         const name = str(row.title);
         counts.set(name,(counts.get(name) ?? 0)+1);
     }
-    const titleOf = (row:Doc) => (counts.get(str(row.title)) ?? 0) > 1 ?
+    return (row:Doc) => (counts.get(str(row.title)) ?? 0) > 1 ?
         str(row.title) + " · " + str(row.action) : str(row.title);
+}
+
+export async function contributedActions(s:Scope, place:string, context:Doc):Promise<Action[]> {
+    const rows = await contributions(s,place);
+    const titleOf = actionTitles(rows);
     const items = rows.map(action => act(titleOf(action),async () => {
-        const title = str(action.title);
+        const title = titleOf(action);
         const fields = actionFields(action);
         const propose = strs(action.contributions).includes("device.adapters");
         const run = async (values:Values) => {

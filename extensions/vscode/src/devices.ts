@@ -1,4 +1,4 @@
-import {contributedActions, contributions} from "./contributions";
+import {actionTitles, contributedActions, contributions} from "./contributions";
 import * as vscode from "vscode";
 import {randomUUID} from "node:crypto";
 import {bytes, display, Doc, doc, Failure, identifier, label, owner, required, rows, str, strs, time} from "./model";
@@ -28,7 +28,8 @@ export async function editTarget(s: Scope, current?: Doc, proposal?: unknown): P
     const routes = await contributions(s,"transport.routes");
     const selected = doc(old.transport);
     const selectedKey = selected.action ? str(selected.action) + ":" + str(selected.sha256) : "";
-    const choices:[string,string][] = routes.map(item => [str(item.action)+":"+str(item.sha256),str(item.title)+" · "+str(item.version)]);
+    const routeTitle = actionTitles(routes);
+    const choices:[string,string][] = routes.map(item => [str(item.action)+":"+str(item.sha256),routeTitle(item)+" · "+str(item.version)]);
     if (selectedKey && !choices.some(([key])=>key === selectedKey)) choices.push([selectedKey,"原版本不可用"]);
     const transport:import("./form").Field[] = choices.length ? [{name:"transport",label:"连接方式",initial:selectedKey,
         when:["protocol","ssh"],options:[["","直接连接"],...choices]}] : [];

@@ -278,7 +278,7 @@ window.rmgTerminalWorkspace = function (ctx) {
     closePopup();
     if (document.querySelector("dialog[open]")) return;
     const general = [];
-    const add = (name,fn,glyph,hint = "",key = "") => general.push({name, fn, glyph, hint, key});
+    const add = (name,fn,glyph,hint = "") => general.push({name, fn, glyph, hint});
     const terminal = current().visible && current().id;
     if (terminal) {
       const connected = current().record?.state === "open";
@@ -295,12 +295,7 @@ window.rmgTerminalWorkspace = function (ctx) {
       if (!$("session-agent-analyze").hidden) add("让 Agent 分析",() => $("session-agent-analyze").click(),"agent");
       if (!$("session-save-command").hidden) add("保存命令",() => $("session-save-command").click(),"mark");
     }
-    for (const row of window.rmgExtensions?.actions("workspace.actions") || []) {
-      add(row.title, () => window.rmgExtensions.open(row, {}), "right", row.extension, row.action);
-    }
-    if (terminal) for (const row of window.rmgExtensions?.actions("terminal.actions") || []) {
-      add(row.title, () => window.rmgExtensions.open(row, {session_id:terminal}), "terminal", row.extension, row.action);
-    }
+    if (window.rmgExtensions) general.push(...window.rmgExtensions.paletteActions(terminal));
     add("键盘快捷键",shortcuts,"keyboard");
     add("新建终端",async () => {
       if (current().view === "sessions" || await ctx.navigate("sessions")) $("session-open-picker").click();
