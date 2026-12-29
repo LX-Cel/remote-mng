@@ -1,6 +1,9 @@
 """An atomic, home-scoped index of explicitly approved extension versions."""
 from __future__ import annotations
 
+from copy import deepcopy
+from functools import lru_cache
+
 from filelock import FileLock
 from pathlib import Path
 import sys
@@ -9,7 +12,23 @@ from ..identity import DISTRIBUTION
 from ..install_files import safe_install_path
 from ..errors import RemoteError
 from .contract import DIGEST, EVENTS, PERMISSIONS, arguments, decode, encode, names, require, valid_id
-from .packages import Package, atomic_bytes, safe_file
+from .packages import Description, Package, atomic_bytes, safe_file
+
+
+@lru_cache(maxsize=32)
+def _description(root, name, digest, revision):
+    # Cache only the reviewed contract, never executable bytes, grants or settings.
+    package = Package.read(safe_file(root, name), digest)
+    return Description(package.spec, digest)
+
+
+def _metadata(root, name, digest):
+    try:
+        s = (root / name).stat(follow_symlinks=False)
+    except OSError:
+        raise RemoteError("invalid_extension", "Cannot read the installed package") from None
+    revision = (s.st_dev, s.st_ino, s.st_mode, s.st_size, s.st_ctime_ns, s.st_mtime_ns)
+    return deepcopy(_description(root, name, digest, revision))
 
 
 class Registry:
@@ -72,14 +91,18 @@ class Registry:
                 local[key] = entry
         atomic_bytes(self.index, encode({"schema": 1, "entries": local}))
 
-    def package(self, key, version):
+    def package(self, key, version, *, metadata_only=False):
         require(isinstance(version, dict), "Extension has no installed version")
         digest = version["sha256"]
         require(isinstance(digest, str) and DIGEST.fullmatch(digest))
-        bundled = DISTRIBUTION and any(ref["id"] == key and ref["sha256"] == digest
-                                       for ref in DISTRIBUTION["extensions"])
+        bundled = DISTRIBUTION and next((ref for ref in DISTRIBUTION["extensions"] if ref["id"] == key), None)
         root = Path(sys.executable).parent / "extensions" if bundled else self.root
-        package = Package.read(safe_file(root, f"packages/{digest}.rmgx"), digest)
+        name = f"packages/{digest}.rmgx"
+        package = (_metadata(root, name, digest) if metadata_only else
+                   Package.read(safe_file(root, name), digest))
+        if bundled:
+            require(bundled["sha256"] == digest and bundled["version"] == package.spec["version"],
+                    "Package does not match the installed release")
         require(key == package.spec["id"] and package.permissions == version["permissions"],
                 "Reinstall the extension with the reviewed permissions")
         return package

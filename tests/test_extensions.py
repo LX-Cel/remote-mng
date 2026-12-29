@@ -504,3 +504,39 @@ def test_bundled_package_does_not_hide_local_disable_or_overwrite_local_data(tmp
     assert installed.entries()["notes"]["active"]["sha256"] == original["sha256"]
     assert installed.entries()["notes"]["enabled"] is False
     assert installed.change("notes", "enable")["version"] == original["version"]
+
+
+async def test_discovery_reuses_metadata_but_execution_checks_bytes_again(tmp_path, monkeypatch):
+    from remote_mng.extensions.workflow import preview
+
+    spec = seed(tmp_path, runtime="declarative")
+    manager = Manager(tmp_path / "home")
+    path = tmp_path / "home/extensions/packages" / (spec["sha256"] + ".rmgx")
+    try:
+        catalog = await manager.dispatch("extension.list")
+        catalog["actions"][0]["input"]["type"] = "changed"
+        original = Path.open
+        reads = []
+
+        def opened(file, *args, **kwargs):
+            if file == path:
+                reads.append(file)
+            return original(file, *args, **kwargs)
+
+        with monkeypatch.context() as context:
+            context.setattr(Path, "open", opened)
+            actual = await manager.dispatch("extension.list")
+            assert actual["actions"][0]["input"]["type"] == "object"
+            assert preview(manager, {"capability": "notes.echo"})["sha256"] == spec["sha256"]
+            assert not reads
+            assert (await invoke_action(manager))["state"] == "succeeded"
+            assert reads
+        path.write_bytes(b"damaged")
+        failed = await manager.dispatch("extension.list")
+        assert not failed["actions"]
+        assert failed["extensions"][0]["error"]["code"] == "extension_integrity"
+        with pytest.raises(RemoteError) as changed:
+            await invoke_action(manager, request="after-tamper")
+        assert changed.value.code == "extension_integrity"
+    finally:
+        await manager.close()

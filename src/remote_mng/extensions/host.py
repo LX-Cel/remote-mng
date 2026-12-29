@@ -20,7 +20,7 @@ def split_id(name):
     return tuple(map(valid_id, name.split(".")))
 
 
-def resolve(registry, action, expected=None, *, contribution=None):
+def resolve(registry, action, expected=None, *, contribution=None, metadata_only=False):
     key, verb = split_id(action)
     entry = registry.entries().get(key)
     if not entry or not entry["enabled"]:
@@ -28,7 +28,7 @@ def resolve(registry, action, expected=None, *, contribution=None):
     spec = entry["active"]
     if expected is not None and expected != spec["sha256"]:
         raise RemoteError("extension_changed", "The installed version changed. Review the action again.")
-    package = registry.package(key, spec)
+    package = registry.package(key, spec, metadata_only=metadata_only)
     for cap in package.spec["capabilities"]:
         if cap["id"] == verb:
             if contribution and contribution not in cap["contributions"]:
@@ -62,7 +62,7 @@ class ExtensionHost:
             overview = {"id": key, "enabled": entry["enabled"], "sha256": entry["active"]["sha256"]}
             extensions.append(overview)
             try:
-                package = self.registry.package(key, entry["active"])
+                package = self.registry.package(key, entry["active"], metadata_only=True)
             except RemoteError as error:
                 overview["error"] = error.as_dict()
                 continue
@@ -81,7 +81,7 @@ class ExtensionHost:
         entry = self.registry.entries().get(valid_id(id))
         if not entry:
             raise RemoteError("extension_missing", "Extension is not installed")
-        package = await asyncio.to_thread(self.registry.package, id, entry["active"])
+        package = await asyncio.to_thread(self.registry.package, id, entry["active"], metadata_only=True)
         return {**package.describe(), "enabled": entry["enabled"]}
 
     async def run(self, action, request_id, input=None, context=None, sha256=None):
@@ -120,7 +120,8 @@ class ExtensionHost:
             if not entry or not entry["enabled"]:
                 raise RemoteError("extension_disabled", "The extension was disabled during this run")
             active = entry["active"]
-            if active["sha256"] != package.digest or encode(active.get("settings", {})) != approved_settings:
+            if (active["sha256"] != package.digest or active["permissions"] != package.permissions
+                    or encode(active.get("settings", {})) != approved_settings):
                 raise RemoteError("extension_changed", "The active extension or its settings changed during this run")
 
         access = Access(self.manager, cap, scope, settings, approval=check_approval)

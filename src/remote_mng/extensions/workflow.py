@@ -9,7 +9,7 @@ from .packages import sha
 
 def preview(manager, spec):
     package, action, settings = resolve(manager.extensions.registry, spec["capability"],
-                                        contribution="workflow.steps")
+                                        contribution="workflow.steps", metadata_only=True)
     arguments(spec.get("input", {}), action["input"])
     arguments(settings, package.spec.get("settings", {"type": "object"}))
     if "session.output.read" in action["permissions"]:

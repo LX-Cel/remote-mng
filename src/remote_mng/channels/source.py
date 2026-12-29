@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from ..errors import RemoteError
 from ..extensions.contract import DIGEST, VERSION, decode, encode, filename, valid_id
-from .metadata import invalid, source_type
+from .metadata import directory_path, invalid, source_type
 
 MAX_INDEX = 256 * 1024
 
@@ -74,7 +74,9 @@ def resource(source, name, version=None):
     if "/" in filename(name):
         raise invalid("Expected an asset filename")
     if kind == "directory":
-        folder = Path(urllib.request.url2pathname(urllib.parse.urlsplit(source).path))
+        folder = Path(directory_path(source))
+        if not folder.is_absolute():
+            raise RemoteError("distribution_asset_missing", "This directory belongs to a different platform")
         path = folder / name
         if path.is_symlink() or not path.is_file() or path.resolve().parent != folder.resolve():
             raise RemoteError("distribution_asset_missing", "The selected source does not contain this asset")

@@ -2,9 +2,8 @@
 from __future__ import annotations
 
 import base64
-from pathlib import Path
 import re
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from ..errors import RemoteError
 from ..extensions.protocol import API_VERSION, DIGEST, EVENTS, ID, PERMISSIONS, RESERVED, VERSION
@@ -12,6 +11,15 @@ from ..extensions.protocol import API_VERSION, DIGEST, EVENTS, ID, PERMISSIONS, 
 
 def invalid(message):
     return RemoteError("invalid_distribution", message)
+
+
+def directory_path(source):
+    """Canonical local path for a target, independent of the host building the Skill."""
+    path = unquote(urlsplit(source).path, errors="strict")
+    if (not path.isprintable() or not path.startswith("/") or path.startswith("//")
+            or "\\" in path or ".." in path.split("/")):
+        raise invalid("Use an absolute, local directory URI")
+    return path[1:] if re.match(r"^/[a-zA-Z]:/", path) else path
 
 
 def source_type(source):
@@ -27,9 +35,8 @@ def source_type(source):
                 or "\\" in source or not parsed.path.startswith("/") and not parsed.hostname):
             raise ValueError
         if parsed.scheme == "file" and not parsed.netloc:
-            from urllib.request import url2pathname
-            if Path(url2pathname(parsed.path)).is_absolute():
-                return "directory"
+            directory_path(source)
+            return "directory"
         if (parsed.hostname and not any(c.isspace() for c in source)
                 and (parsed.scheme == "https" or (parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "::1")))):
             if parsed.port is not None and not 1 <= parsed.port <= 65535:

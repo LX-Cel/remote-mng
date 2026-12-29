@@ -88,23 +88,9 @@ def unpack(data, limit=MAX_PACKAGE, count=256):
 
 
 @dataclass(frozen=True)
-class Package:
+class Description:
     spec: dict
     digest: str
-    files: dict[str, bytes]
-
-    @classmethod
-    def read(cls, data, digest=None):
-        if digest is not None:
-            verify(data, digest)
-        files = unpack(data)
-        require("extension.yaml" in files, "Missing extension.yaml")
-        return cls(manifest(files), sha(data), files)
-
-    @classmethod
-    def from_path(cls, path, digest=None):
-        path = Path(path).resolve()
-        return cls.read(safe_file(path.parent, path.name), digest)
 
     @property
     def permissions(self):
@@ -114,6 +100,24 @@ class Package:
 
     def describe(self):
         return {**self.spec, "sha256": self.digest, "permissions": self.permissions}
+
+
+@dataclass(frozen=True)
+class Package(Description):
+    files: dict[str, bytes]
+
+    @classmethod
+    def read(cls, data, digest=None):
+        if digest is not None:
+            verify(data, digest)
+        files = unpack(data)
+        require("extension.yaml" in files, "Missing extension.yaml")
+        return cls(manifest(files), digest or sha(data), files)
+
+    @classmethod
+    def from_path(cls, path, digest=None):
+        path = Path(path).resolve()
+        return cls.read(safe_file(path.parent, path.name), digest)
 
     def materialize(self, root):
         """Only temporary working copies are ever executed. A restart reloads the verified package."""

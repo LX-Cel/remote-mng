@@ -4,13 +4,11 @@ from __future__ import annotations
 import base64
 import shlex
 from textwrap import indent
-from urllib.parse import urlsplit
-from urllib.request import url2pathname
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from .source import invalid, source_type
+from .metadata import directory_path, invalid, source_type
 
 
 def region(source, start, end, replacement):
@@ -37,8 +35,10 @@ printf '%s\\n' ''' + " ".join(shlex.quote(line) for line in key.decode("ascii").
 def _request(source):
     kind = source_type(source)
     if kind == "directory":
-        path = shlex.quote(url2pathname(urlsplit(source).path))
-        return '    /usr/bin/cat -- ' + path + '/"$1"\n'
+        path = directory_path(source)
+        operator = "!=" if path.startswith("/") else "=="
+        return ("    [[ $OSTYPE " + operator + " @(msys|cygwin)* ]] || return 1\n"
+                '    /usr/bin/cat -- ' + shlex.quote(path) + '/"$1"\n')
     if kind == "github":
         return '    local repository=' + shlex.quote(source[7:]) + '''
     local route=latest/download

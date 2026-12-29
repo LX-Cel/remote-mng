@@ -12,15 +12,26 @@ from .channels.metadata import profile_of
 def selected():
     if not getattr(sys, "frozen", False):
         return None
-    path = Path(sys.executable).parent / "rmg-release.json"
-    if not path.is_file():
-        return None
+    from .install_files import INSTALL_MARKER, read_install_marker
+    image = Path(sys.executable).parent
+    root = image.parent.parent
+    manifest = image / "rmg-release.json"
     try:
-        if path.stat().st_size > 8 * 1024 * 1024:
+        installed = image.parent.name == "versions" and (root / INSTALL_MARKER).is_file()
+        bundled = (image / "extensions/packages").exists()
+        if not manifest.exists():
+            if installed or bundled or (image / ".rmg-ready").exists() or manifest.is_symlink():
+                raise ValueError
+            return None  # Unassembled builds and the self-contained setup launcher.
+        if manifest.is_symlink() or manifest.stat().st_size > 8 * 1024 * 1024:
             raise ValueError
-        metadata = json.loads(path.read_text(encoding="utf-8"))
-        return profile_of(metadata)
-    except (ValueError, OSError, AttributeError):
+        profile = profile_of(json.loads(manifest.read_text(encoding="utf-8")))
+        if bundled and not profile:
+            raise ValueError
+        if installed and read_install_marker(root).get("distribution_stamp", "") != stamp(profile):
+            raise ValueError
+        return profile
+    except (ValueError, OSError, AttributeError, RecursionError):
         raise RemoteError("invalid_distribution", "The release metadata does not match this runtime") from None
 
 

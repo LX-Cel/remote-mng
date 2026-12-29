@@ -400,3 +400,63 @@ def test_publish_gate_requires_signed_native_installers_for_all_platforms(tmp_pa
     setup.write_bytes(b"replaced installer")
     (folder / (setup.name + ".sha256")).write_text(hashlib.sha256(setup.read_bytes()).hexdigest() + "  " + setup.name + "\n")
     assert cli(capsys, tmp_path, *args, status=1)["error"]["code"] == "distribution_integrity"
+
+
+@pytest.mark.parametrize("marker", [".rmg-ready", "extensions/packages", "installed"])
+def test_missing_release_manifest_never_switches_a_managed_binary_to_default(tmp_path, monkeypatch, marker):
+    import sys
+
+    from remote_mng.errors import RemoteError
+    from remote_mng.identity import selected
+
+    root = tmp_path / "app"
+    folder = root / "versions/1.2.3" if marker == "installed" else root
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(folder / "rmg"))
+    if marker == "installed":
+        (root / ".remote-mng-install.json").write_text('{"distribution_stamp":"other"}')
+    elif marker == ".rmg-ready":
+        (folder / marker).touch()
+    else:
+        (folder / marker).mkdir(parents=True)
+    with pytest.raises(RemoteError, match="release") as exc:
+        selected()
+    assert exc.value.code == "invalid_distribution"
+
+
+def test_release_inventory_cannot_silently_drop_distribution_identity(tmp_path, monkeypatch):
+    import sys
+
+    from remote_mng.errors import RemoteError
+    from remote_mng.identity import selected
+
+    image = tmp_path / "versions/1.2.3"
+    image.mkdir(parents=True)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(image / "rmg.exe"))
+    (image / MANIFEST).write_text('{"version":"1.2.3","files":{}}')
+    (tmp_path / ".remote-mng-install.json").write_text('{"distribution_stamp":"other"}')
+    with pytest.raises(RemoteError) as exc:
+        selected()
+    assert exc.value.code == "invalid_distribution"
+
+
+@pytest.mark.parametrize(("uri", "expected"), [
+    ("file:///D:/team%20tools/feed", "D:/team tools/feed"),
+    ("file:///srv/team%20tools/feed", "/srv/team tools/feed"),
+])
+def test_skill_directory_source_is_independent_of_the_build_machine(tmp_path, capsys, uri, expected):
+    project, *_ = prepare(capsys, tmp_path, uri)
+    info = cli(capsys, tmp_path, "build", project)
+    with zipfile.ZipFile(info["skill"]["path"]) as package:
+        for script in ("prepare", "skill-release"):
+            contents = package.read("remote-mng-lab-tools/scripts/" + script + ".sh").decode()
+            assert f"cat -- '{expected}'/" in contents
+
+
+@pytest.mark.parametrize("uri", ["file:////host/path", "file:///%5C%5Chost", "file:///dir%00", "file:///dir%0A"])
+def test_invalid_directory_source_rejected_before_creating_files(tmp_path, capsys, uri):
+    result = cli(capsys, tmp_path, "init", tmp_path / "sample", "--source", uri, status=1)
+    assert result["error"]["code"] == "invalid_distribution"
+    assert not (tmp_path / "sample").exists()

@@ -120,6 +120,7 @@ async def render(mapping, data, access):
 
 async def execute(workers, package, action, data, access, progress, event=None):
     data = arguments(data, action["input"])
+    await access.guard()
     if package.spec["runtime"]["type"] == "declarative":
         result = await render(action["result"], data, access)
     else:

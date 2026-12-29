@@ -13,7 +13,7 @@ from remote_mng.skill_install import _project_files, _source_files
 def main():
     key = public_key(Ed25519PrivateKey.generate())
     sources = {"local": "file:///var/tmp/release%20files", "static": "https://example.invalid/releases",
-               "github": "github:example/sample", "offline": "offline"}
+               "windows": "file:///D:/release%20files", "github": "github:example/sample", "offline": "offline"}
     with tempfile.TemporaryDirectory() as workspace:
         for kind, source in sources.items():
             for pinned in (False, True):
