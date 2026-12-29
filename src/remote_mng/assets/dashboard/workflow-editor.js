@@ -382,8 +382,7 @@
   function extensionFields(fields, doc, step, parents, roleField, changed) {
     const available = workflowActions();
     const action = available.find(row => row.action === step.capability);
-    const label = action && !available.some(item => item !== action && item.title === action.title)
-      ? action.title : step.capability;
+    const label = action ? window.rmgExtensions.actionLabels(available).title(action) : step.capability;
     fields.append(el("small", label + " · " + (action?.version || "当前不可用")));
     if (!action) return;
     const context = el("div",null,"wf-inputs");

@@ -274,8 +274,7 @@ export function manage(s: Scope): void {
     s.pages.show("manage","管理安装与设置",async () => {
         const [info,status] = await Promise.all([s.runtime.get(["settings","get"]),s.runtime.get(["server","status"])]);
         const i = s.runtime.install;
-        const extra = [...await contributedActions(s,"workspace.actions",{}),
-                       ...await contributedActions(s,"device.adapters",{})];
+        const extra = await contributedActions(s,["workspace.actions","device.adapters"],{});
         const open = (name: string) => () => s.nav.open(name);
         return {layout:"settings",icon:"settings",title:"管理安装与设置",kicker:s.title,status:status.running ? "管理器运行中" : "管理器未运行",
             facts:[["账户",i.host.account],["管理器版本",status.version],["安装目录",i.root],["状态目录",i.home],

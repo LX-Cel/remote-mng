@@ -90,6 +90,13 @@ async function exercise(page) {
     await panel.waitFor();
   };
   await page.locator("[data-rmg-actions='device.adapters'] button").waitFor({state:"attached"});
+  // Generated menu labels and titles with collapsed whitespace can coincide in plain HTML.
+  assert.deepEqual(await page.evaluate(() => {
+    const rows = ["更多任务操作", "查看  结果", "常用功能", "查看 结果"].map((title, i) => ({
+      action:"example.item-" + i, extension:"example", title,
+    }));
+    return window.rmgExtensions.shortcuts("task.actions", () => {}, rows).map(item => item.title);
+  }), ["更多任务操作 · example.item-0","查看 结果 · example.item-1","更多任务操作"]);
   await start();
   const text = "中文回执 <strong>内容</strong>";
   let submissions = 0;

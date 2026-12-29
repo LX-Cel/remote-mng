@@ -952,3 +952,41 @@ test("connection routes with the same title and version identify their action",a
     for (const item of actions) assert(panel.webview.html.includes(">SSH route · "+item.action+" · 1.0.0</option>"));
   } finally { panel.dispose(); }
 });
+
+test("the combined settings actions identify workspace commands and adapters before dispatch",async()=>{
+  const {manage}=require("../dist/settings");
+  const scope=fixture(), actions=["workspace.actions","device.adapters"].map((place,index)=>({
+    title:"同名操作",action:"tools."+(index?"add":"check"),extension:"工具",sha256:"a".repeat(64),
+    contributions:[place],input:{type:"object",properties:{}}
+  }));
+  let page;
+  const submitted=[];
+  scope.pages={show(_key,_title,build){page=build;}};
+  Object.assign(scope.runtime,{extensionRevision:"one",editor:true,online:true,
+    get:async args=>args[0]==="extension"?{actions}:{}});
+  scope.write=async(kind,title,args)=>{
+    submitted.push([title,args[2]]);
+    return {state:"succeeded",request_id:"vs-demo",action:args[2],sha256:"a".repeat(64),output:{host:"127.0.0.1"}};
+  };
+  scope.journal={list:async()=>[]};
+  const opened=[];
+  scope.nav={open(name){opened.push(name);}};
+  const items=async()=>{
+    manage(scope);
+    const available=(await page()).sections.find(section=>section.title==="可用操作");
+    return available.rows.map(row=>row.actions[0]);
+  };
+  const both=await items();
+  assert.deepEqual(both.map(a=>a.label),["同名操作 · tools.check","同名操作 · tools.add"]);
+  assert.deepEqual(submitted,[]);
+  await both[1].run();
+  assert.deepEqual(submitted,[["同名操作 · tools.add","tools.add"]]);
+  assert.deepEqual(opened,["addTarget"]);
+  actions[1].contributions.push("workspace.actions");
+  scope.runtime.extensionRevision="two";
+  assert.deepEqual((await items()).map(a=>a.label),both.map(a=>a.label));
+  actions[0].title="选择模板";
+  actions.push({...actions[1],action:"tools.more"});
+  scope.runtime.extensionRevision="three";
+  assert.deepEqual((await items()).map(a=>a.label),["选择模板 · tools.check","选择模板"]);
+});

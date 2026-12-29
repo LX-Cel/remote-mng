@@ -7,7 +7,7 @@ import {settle} from "./reports";
 
 const cache = new WeakMap<Scope,{revision:string; actions:Promise<Doc[]>}>();
 
-export async function contributions(s:Scope, place:string):Promise<Doc[]> {
+async function catalog(s:Scope):Promise<Doc[]> {
     const revision = s.runtime.extensionRevision;
     if (!revision || !s.runtime.editor || !s.runtime.online) return [];
     let entry = cache.get(s);
@@ -18,7 +18,11 @@ export async function contributions(s:Scope, place:string):Promise<Doc[]> {
         })};
         cache.set(s,entry);
     }
-    return (await entry.actions).filter(item => strs(item.contributions).includes(place));
+    return entry.actions;
+}
+
+export async function contributions(s:Scope, place:string):Promise<Doc[]> {
+    return (await catalog(s)).filter(item => strs(item.contributions).includes(place));
 }
 
 export function actionFields(action:Doc):Field[] {
@@ -122,19 +126,43 @@ export function extensionReport(s:Scope, initial:Doc, spec?:Doc):void {
     });
 }
 
-export function actionTitles(rows:Doc[]) {
-    const counts = new Map<string,number>();
+const visibleTitle = (row:Doc) => str(row.title).trim().replace(/\s+/g," ").normalize();
+
+export function actionTitles(rows:Doc[], reserved:string[] = []) {
+    const seen = new Set(reserved), duplicates = new Set<string>();
     for (const row of rows) {
-        const name = str(row.title);
-        counts.set(name,(counts.get(name) ?? 0)+1);
+        const name = visibleTitle(row);
+        if (seen.has(name)) duplicates.add(name);
+        seen.add(name);
     }
-    return (row:Doc) => (counts.get(str(row.title)) ?? 0) > 1 ?
-        str(row.title) + " · " + str(row.action) : str(row.title);
+    return (row:Doc) => {
+        const name = visibleTitle(row);
+        return duplicates.has(name) ? name + " · " + str(row.action) : name;
+    };
 }
 
-export async function contributedActions(s:Scope, place:string, context:Doc):Promise<Action[]> {
-    const rows = await contributions(s,place);
-    const titleOf = actionTitles(rows);
+const moreTitles:Record<string,string> = {"device.actions":"更多设备操作","device.adapters":"选择模板",
+    "terminal.actions":"更多终端操作","task.actions":"更多任务操作","workspace.actions":"更多工作区操作"};
+
+export async function contributedActions(s:Scope, place:string | string[], context:Doc):Promise<Action[]> {
+    // All actions shown together share one catalog snapshot and naming scope. More specific
+    // placements come last so a template also registered in the workspace appears only once.
+    const places = typeof place === "string" ? [place] : place;
+    const groups = places.map(name => ({
+        name, rows:[] as Doc[], label:moreTitles[name] || "更多扩展操作", limit:name === "device.adapters" ? 1 : 3,
+    }));
+    const priority = groups.slice().reverse();
+    for (const item of await catalog(s)) {
+        const memberships = strs(item.contributions);
+        priority.find(group => memberships.includes(group.name))?.rows.push(item);
+    }
+    const menus = groups.filter(g => g.rows.length > g.limit).map(g => g.label);
+    const titleOf = actionTitles(groups.flatMap(g => g.rows),menus);
+    return groups.flatMap(group => shortcuts(s,group,context,titleOf));
+}
+
+function shortcuts(s:Scope, {rows,limit,label}:{rows:Doc[]; limit:number; label:string},
+                   context:Doc, titleOf:(row:Doc)=>string):Action[] {
     const items = rows.map(action => act(titleOf(action),async () => {
         const title = titleOf(action);
         const fields = actionFields(action);
@@ -163,11 +191,7 @@ export async function contributedActions(s:Scope, place:string, context:Doc):Pro
             propose ? "填入新增设备" : title,run);
         else await run({});
     },"quiet"));
-    const limit = place === "device.adapters" ? 1 : 3;
     if (items.length <= limit) return items;
-    const more:Record<string,string> = {"device.actions":"更多设备操作","device.adapters":"选择模板",
-        "terminal.actions":"更多终端操作","task.actions":"更多任务操作","workspace.actions":"更多工作区操作"};
-    const label = more[place] || "更多扩展操作";
     return [...items.slice(0,limit-1),act(label,async () => {
         const chosen = await pick(label, rows.map((row,i) =>
             choice(str(row.title),items[i],str(row.action),str(row.description))),"搜索名称或操作编号");

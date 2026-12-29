@@ -72,19 +72,28 @@ window.rmgExtensions = (() => {
     document.querySelectorAll("[data-rmg-actions]").forEach(renderSlot);
   });
 
-  function titleCounts(rows) {
-    const counts = new Map();
-    for (const row of rows) counts.set(row.title, (counts.get(row.title) || 0) + 1);
-    return counts;
+  const visibleTitle = row => row.title.trim().replace(/\s+/g, " ").normalize();
+  function actionLabels(rows, reserved = []) {
+    const seen = new Set(reserved), duplicates = new Set();
+    for (const row of rows) {
+      const name = visibleTitle(row);
+      if (seen.has(name)) duplicates.add(name);
+      seen.add(name);
+    }
+    const ambiguous = row => duplicates.has(visibleTitle(row));
+    return {
+      title: row => ambiguous(row) ? visibleTitle(row) + " · " + row.action : visibleTitle(row),
+      hint: (row, place = "") => ambiguous(row) ? place + row.action : row.extension,
+    };
   }
 
   function paletteActions(terminal) {
     const workspace = actions("workspace.actions");
     const sessions = terminal ? actions("terminal.actions") : [];
-    const counts = titleCounts([...workspace, ...sessions]);
+    const labels = actionLabels([...workspace, ...sessions]);
     const option = (row, scope) => ({
-      name:row.title, key:row.action, glyph:scope.session_id ? "terminal" : "right",
-      hint:counts.get(row.title) > 1 ? (scope.session_id ? "终端" : "工作区") + " · " + row.action : row.extension,
+      name:visibleTitle(row), key:row.action, glyph:scope.session_id ? "terminal" : "right",
+      hint:labels.hint(row, scope.session_id ? "终端 · " : "工作区 · "),
       fn:() => open(row, scope),
     });
     return [...workspace.map(row => option(row, {})), ...sessions.map(row => option(row, {session_id:terminal}))];
@@ -92,19 +101,18 @@ window.rmgExtensions = (() => {
 
   // A large catalog must not displace the primary operation. Keep the full set searchable by ID.
   function shortcuts(place, run, rows = actions(place)) {
-    const counts = titleCounts(rows);
     const limit = place === "device.adapters" ? 1 : 3;
-    const direct = rows.slice(0,rows.length > limit ? limit - 1 : limit).map(row => ({
-      title:counts.get(row.title) > 1 ? row.title + " · " + row.action : row.title,
-      id:row.action, run:() => run(row),
+    const title = rows.length > limit ? moreTitles[place] : "";
+    const labels = actionLabels(rows, title ? [title] : []);
+    const direct = rows.slice(0,title ? limit - 1 : limit).map(row => ({
+      title:labels.title(row), id:row.action, run:() => run(row),
     }));
-    if (rows.length > limit) {
-      const title = moreTitles[place];
+    if (title) {
       direct.push({title, id:"more", run:() => {
         if (!hasToken()) return;
         chooser?.close();
         const dialog = window.rmgTerminalKit.picker(title,"搜索名称或操作编号",rows.map(row => ({
-          name:row.title, hint:counts.get(row.title) > 1 ? row.action : row.extension,
+          name:visibleTitle(row), hint:labels.hint(row),
           key:row.action, glyph:"right", fn:() => run(row),
         })));
         chooser = dialog;
@@ -226,7 +234,7 @@ window.rmgExtensions = (() => {
     title.id = "extension-heading";
     const leave = () => dialog.close();
     heading.append(title, button("关闭", leave));
-    const sharedTitle = catalog.some(item => item !== row && item.title === row.title);
+    const sharedTitle = catalog.some(item => item.action !== row.action && visibleTitle(item) === visibleTitle(row));
     const dual = row.contributions.includes("terminal.actions") && row.contributions.includes("workspace.actions");
     const place = scope.target || (scope.session_id ? "当前终端" : dual && !scope.task_id ? "工作区" : "");
     const origin = sharedTitle || dual ? row.action : row.extension;
@@ -409,15 +417,14 @@ window.rmgExtensions = (() => {
       select.append(option);
       return option.value;
     }
-    const counts = titleCounts(rows);
+    const labels = actionLabels(rows);
     let selected;
     for (const item of rows) {
-      const title = counts.get(item.title) > 1 ? item.title + " · " + item.action : item.title;
-      const value = add({action: item.action, sha256: item.sha256}, title + " · " + item.version);
+      const value = add({action: item.action, sha256: item.sha256}, labels.title(item) + " · " + item.version);
       if (item.action === saved?.action && item.sha256 === saved.sha256) selected = value;
     }
     if (saved) select.value = selected || add(saved, saved.action + " · 原版本不可用");
   }
 
-  return {actions, shortcuts, paletteActions, open, slot, formFields, routes, setAdapter: fn => { adapter = fn; }};
+  return {actions, actionLabels, shortcuts, paletteActions, open, slot, formFields, routes, setAdapter: fn => { adapter = fn; }};
 })();
