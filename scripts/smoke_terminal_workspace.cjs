@@ -95,7 +95,11 @@ async function main() {
     assert.ok(!new URL(page.url()).hash);
     assert.equal(await tab.getAttribute("aria-selected"),"true");
     const firstSize = await size();
-    assert.ok(firstSize.width * firstSize.height >= 1440*900*.74, "desktop terminal area");
+    // Normal mode shares the sidebar with every other page. Only focus
+    // mode (below) can claim the full browser viewport.
+    const workspace = await page.locator(".workspace").boundingBox();
+    assert.ok(firstSize.width >= workspace.width * .94, "terminal fills the available desktop width");
+    assert.ok(firstSize.height >= workspace.height * .80, "terminal keeps the desktop rows visible");
     const inline = page.locator('[data-receipt-id="' + b.id + '"]');
     await inline.waitFor();
     assert.equal(await page.locator(".term-stamp").count(),3);
