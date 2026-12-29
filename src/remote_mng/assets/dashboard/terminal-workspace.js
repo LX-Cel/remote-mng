@@ -277,17 +277,8 @@ window.rmgTerminalWorkspace = function (ctx) {
   function palette() {
     closePopup();
     if (document.querySelector("dialog[open]")) return;
-    const dialog = modal("快速访问","term-palette");
-    const box = input("搜索操作、设备和任务","search");
-    box.placeholder = "搜索操作、设备、标签和常用任务";
-    const results = el("div",null,"term-results");
-    box.setAttribute("role","combobox");
-    box.setAttribute("aria-expanded","true");
-    box.setAttribute("aria-controls","term-palette-results");
-    results.id = "term-palette-results";
-    results.setAttribute("role","listbox");
     const general = [];
-    const add = (name,fn,glyph,hint = "") => general.push({name, fn, glyph, hint});
+    const add = (name,fn,glyph,hint = "",key = "") => general.push({name, fn, glyph, hint, key});
     const terminal = current().visible && current().id;
     if (terminal) {
       const connected = current().record?.state === "open";
@@ -305,10 +296,10 @@ window.rmgTerminalWorkspace = function (ctx) {
       if (!$("session-save-command").hidden) add("保存命令",() => $("session-save-command").click(),"mark");
     }
     for (const row of window.rmgExtensions?.actions("workspace.actions") || []) {
-      add(row.title, () => window.rmgExtensions.open(row, {}), "right", row.extension);
+      add(row.title, () => window.rmgExtensions.open(row, {}), "right", row.extension, row.action);
     }
     if (terminal) for (const row of window.rmgExtensions?.actions("terminal.actions") || []) {
-      add(row.title, () => window.rmgExtensions.open(row, {session_id:terminal}), "terminal", row.extension);
+      add(row.title, () => window.rmgExtensions.open(row, {session_id:terminal}), "terminal", row.extension, row.action);
     }
     add("键盘快捷键",shortcuts,"keyboard");
     add("新建终端",async () => {
@@ -319,61 +310,11 @@ window.rmgTerminalWorkspace = function (ctx) {
     }
     for (const row of panes.list()) add(panes.tabName(row),() => panes.choose(row.id),"terminal","会话");
     for (const device of ctx.devices()) add(device.name,() => ctx.showDevice(device.name),"settings","设备");
-    let flows = [], selected = 0, revision = 0, wait;
-    function move(index) {
-      const rows = results.children;
-      if (!rows.length) { box.removeAttribute("aria-activedescendant"); return; }
-      rows[selected]?.setAttribute("aria-selected","false");
-      selected = (index + rows.length) % rows.length;
-      rows[selected].setAttribute("aria-selected","true");
-      rows[selected].scrollIntoView({block:"nearest"});
-      box.setAttribute("aria-activedescendant",rows[selected].id);
-    }
-    function draw() {
-      const term = box.value.toLowerCase().trim();
-      const choices = [...general.filter(row => (row.name + " " + row.hint).toLowerCase().includes(term)), ...flows];
-      const chosen = results.children[selected]?.textContent;
-      const entries = choices.slice(0,80).map((row,index) => {
-        const entry = button(row.name,() => {
-          dialog.close();
-          if (dashboard.hasToken()) row.fn();
-        }, row.glyph, true);
-        entry.id = "term-option-" + index;
-        entry.tabIndex = -1;
-        entry.setAttribute("role","option");
-        entry.setAttribute("aria-selected","false");
-        if (row.hint) entry.append(el("small",row.hint));
-        return entry;
-      });
-      results.replaceChildren(...entries);
-      results.classList.toggle("is-empty", !entries.length);
-      move(Math.max(0,entries.findIndex(entry => entry.textContent === chosen)));
-    }
-    function filter() {
-      const id = ++revision, query = box.value.trim();
-      clearTimeout(wait); selected = 0; flows = []; draw();
-      wait = setTimeout(async () => {
-        if (!dialog.open || !dashboard.hasToken()) return;
-        try {
-          const result = await api("workflows/list",{summary:true,offset:0,limit:16,query});
-          if (!dialog.open || id !== revision) return;
-          flows = (result.workflows || []).map(row => ({name:row.name,glyph:"guide",hint:"常用任务",
-            fn:() => window.rmgTerminalGuide({workflow_id:row.id})}));
-          draw();
-        } catch { /* Action and device search remain available offline. */ }
-      },120);
-    }
-    box.addEventListener("input",filter);
-    box.addEventListener("keydown",event => {
-      if (event.isComposing) return;
-      if (event.key === "Escape") { event.preventDefault(); dialog.close(); return; }
-      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-        event.preventDefault(); move(selected + (event.key === "ArrowUp" ? -1 : 1));
-      } else if (event.key === "Enter") { event.preventDefault(); results.children[selected]?.click(); }
+    window.rmgTerminalKit.picker("快速访问", "搜索操作、设备、标签和常用任务", general, async query => {
+      const result = await api("workflows/list",{summary:true,offset:0,limit:16,query});
+      return (result.workflows || []).map(row => ({name:row.name,glyph:"guide",hint:"常用任务",
+        fn:() => window.rmgTerminalGuide({workflow_id:row.id})}));
     });
-    dialog.append(box,results);
-    dialog.showModal();
-    filter(); box.focus();
   }
   function combo(event) {
     if (!(isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) ||
@@ -497,8 +438,10 @@ window.rmgTerminalWorkspace = function (ctx) {
     } else {
       action("快速访问","command",palette,"palette");
       const activeSession = current().id;
-      if (activeSession) for (const row of window.rmgExtensions?.actions("terminal.actions") || []) {
-        action(row.title, "terminal", () => window.rmgExtensions.open(row, {session_id:activeSession}));
+      if (activeSession && window.rmgExtensions) {
+        const items = window.rmgExtensions.shortcuts("terminal.actions", row =>
+          window.rmgExtensions.open(row, {session_id:activeSession}));
+        for (const item of items) action(item.title, "terminal", item.run);
       }
       action("选择设备新建终端…","terminal",() => ctx.openPicker());
       action("设置标签","pin",panes.activeMenu);

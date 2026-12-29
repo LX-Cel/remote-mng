@@ -133,50 +133,9 @@ async def run_suite(name, root):
         if name == "smoke_console_usability.cjs":
             env["RMG_UI_URL"] = await asyncio.to_thread(launcher_fallback, root, home, env, binary, env["RMG_UI_URL"])
         if name == "smoke_extensions.cjs":
-            from remote_mng.extensions.packages import build
-            from remote_mng.extensions.registry import Registry
-            from remote_mng.extensions.scaffold import init
+            from smoke_extension_fixtures import extension_fixtures
             env["RMG_SMOKE_CLI"] = str(binary)
-            for template in ("action", "adapter"):
-                directory = root / ("sample-" + template)
-                init(directory, "python", template=template)
-                if template == "action":
-                    entry = directory / "main.py"
-                    entry.write_text(entry.read_text().replace("    ctx.progress(50)",
-                        "    ctx.progress(50)\n    import os, time\n"
-                        "    if data['text'] == 'no-reply':\n        os._exit(17)\n    time.sleep(1.2)"), encoding="utf-8")
-                payload = build(directory)
-                Registry(home).install(payload["path"], payload["sha256"], [])
-            directory = root / "sample-receipt"
-            init(directory, "declarative")
-            manifest = directory / "extension.yaml"
-            manifest.write_text(manifest.read_text(encoding="utf-8").replace("title: Echo", "title: Transfer info")
-                                .replace("[workspace.actions, agent.tools, workflow.steps]",
-                                         "[workflow.steps]\n    permissions: [file.metadata.read]"), encoding="utf-8")
-            payload = build(directory)
-            Registry(home).install(payload["path"], payload["sha256"], ["file.metadata.read"])
-            directory = root / "sample-choice"
-            init(directory, "declarative")
-            manifest = directory / "extension.yaml"
-            original = manifest.read_text(encoding="utf-8")
-            manifest.write_text(original.replace("title: Echo", "title: Choose format")
-                                .replace("[workspace.actions, agent.tools, workflow.steps]", "[workflow.steps]")
-                                .replace("      properties:", "      required: [mode]\n      properties:\n"
-                                         "        mode: {type: string, title: Mode, enum: [short, long]}", 1),
-                                encoding="utf-8")
-            payload = build(directory)
-            Registry(home).install(payload["path"], payload["sha256"], [])
-            directory = root / "sample-flag"
-            init(directory, "declarative")
-            manifest = directory / "extension.yaml"
-            manifest.write_text(manifest.read_text(encoding="utf-8").replace("title: Echo", "title: Remember flag")
-                                .replace("[workspace.actions, agent.tools, workflow.steps]", "[workflow.steps]")
-                                .replace("      properties:", "      required: [flag]\n      properties:", 1)
-                                .replace("text: {type: string, title: Text, default: Hello}",
-                                         "flag: {type: boolean, title: Flag}")
-                                .replace('"$input.text"', '"OK"'), encoding="utf-8")
-            payload = build(directory)
-            Registry(home).install(payload["path"], payload["sha256"], [])
+            extension_fixtures(home, root)
         if name == "smoke_workflows.cjs":
             env["RMG_SMOKE_CLI"] = str(binary)
         if name in {"smoke_workflow_feedback.cjs", "smoke_workbench.cjs", "smoke_workflow_templates.cjs",

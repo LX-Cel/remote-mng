@@ -5,6 +5,9 @@ window.rmgExtensions = (() => {
   const {api, hasToken} = window.rmgDashboard;
   const call = (action, data = {}) => api("extensions/" + action, "POST", data);
   const actions = place => catalog.filter(row => row.contributions.includes(place));
+  const moreTitles = {"device.actions":"更多设备操作", "device.adapters":"选择模板",
+    "terminal.actions":"更多终端操作", "task.actions":"更多任务操作", "workflow.steps":"更多扩展步骤"};
+  let chooser;
   // Keep only operation locators, never a form value, result or control token.
   const pendingKey = "rmg.extension.receipts";
   const ongoing = new Map();
@@ -63,21 +66,45 @@ window.rmgExtensions = (() => {
     revision = loading = "";
     catalog = [];
     current?.close();
+    chooser?.close();
     ongoing.clear();
     savePending();
     document.querySelectorAll("[data-rmg-actions]").forEach(renderSlot);
   });
 
+  // A large catalog must not displace the primary operation. Keep the full set searchable by ID.
+  function shortcuts(place, run, rows = actions(place)) {
+    const counts = new Map();
+    for (const row of rows) counts.set(row.title, (counts.get(row.title) || 0) + 1);
+    const limit = place === "device.adapters" ? 1 : 3;
+    const direct = rows.slice(0,rows.length > limit ? limit - 1 : limit).map(row => ({
+      title:counts.get(row.title) > 1 ? row.title + " · " + row.action : row.title,
+      id:row.action, run:() => run(row),
+    }));
+    if (rows.length > limit) {
+      const title = moreTitles[place];
+      direct.push({title, id:"more", run:() => {
+        if (!hasToken()) return;
+        chooser?.close();
+        const dialog = window.rmgTerminalKit.picker(title,"搜索名称或操作编号",rows.map(row => ({
+          name:row.title, hint:counts.get(row.title) > 1 ? row.action : row.extension,
+          key:row.action, glyph:"right", fn:() => run(row),
+        })));
+        chooser = dialog;
+        dialog.addEventListener("close", () => { if (chooser === dialog) chooser = null; }, {once:true});
+      }});
+    }
+    return direct;
+  }
+
   function renderSlot(slot) {
     slot.replaceChildren();
-    const rows = actions(slot.dataset.rmgActions);
-    slot.hidden = !rows.length;
-    for (const row of rows) {
-      slot.append(button(row.title, () => {
-        const scope = slot.context();
-        if (scope) open(row, scope);
-      }));
-    }
+    const items = shortcuts(slot.dataset.rmgActions, row => {
+      const scope = slot.context();
+      if (scope) open(row, scope);
+    });
+    slot.hidden = !items.length;
+    for (const item of items) slot.append(button(item.title,item.run));
   }
 
   function slot(place, context) {
@@ -369,5 +396,5 @@ window.rmgExtensions = (() => {
     if (saved) select.value = selected || add(saved, saved.action + " · 原版本不可用");
   }
 
-  return {actions, open, slot, formFields, routes, setAdapter: fn => { adapter = fn; }};
+  return {actions, shortcuts, open, slot, formFields, routes, setAdapter: fn => { adapter = fn; }};
 })();

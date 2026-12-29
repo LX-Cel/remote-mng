@@ -108,6 +108,93 @@ window.rmgTerminalKit = (() => {
     window.rmgDashboard.onBackdropClick?.(dialog, () => dialog.close());
     return dialog;
   }
+  // Fast local search stays available while optional remote results are loading.
+  function picker(title, placeholder, items, more = null) {
+    const dashboard = window.rmgDashboard;
+    const dialog = modal(title,"term-palette");
+    const box = input(more ? "搜索操作、设备和任务" : placeholder,"search");
+    box.placeholder = placeholder;
+    const results = el("div",null,"term-results");
+    results.id = more ? "term-palette-results" : "extension-picker-results";
+    box.setAttribute("role","combobox");
+    box.setAttribute("aria-expanded","true");
+    box.setAttribute("aria-controls",results.id);
+    results.setAttribute("role","listbox");
+    const pageSize = 80;
+    let offset = 0, extra = [], selected = 0, revision = 0, wait;
+    function move(index) {
+      const rows = results.children;
+      if (!rows.length) { box.removeAttribute("aria-activedescendant"); return; }
+      rows[selected]?.setAttribute("aria-selected","false");
+      selected = (index + rows.length) % rows.length;
+      rows[selected].setAttribute("aria-selected","true");
+      rows[selected].scrollIntoView({block:"nearest"});
+      box.setAttribute("aria-activedescendant",rows[selected].id);
+    }
+    function draw(preserve = false) {
+      const term = box.value.toLowerCase().trim();
+      const choices = [...items.filter(row =>
+        !term || [row.name, row.hint, row.key].join(" ").toLowerCase().includes(term)), ...extra];
+      const chosen = preserve && results.children[selected]?.textContent;
+      const page = choices.slice(offset,offset + pageSize);
+      if (offset > 0) page.unshift({name:"上一页",page:offset - pageSize});
+      if (choices.length > offset + pageSize) page.push({name:"下一页",page:offset + pageSize});
+      const entries = page.map((row,index) => {
+        const entry = button(row.name,() => {
+          if (row.page != null) {
+            offset = row.page;
+            draw();
+            box.focus();
+            return;
+          }
+          dialog.close();
+          if (dashboard.hasToken()) row.fn();
+        }, row.glyph, true);
+        entry.id = results.id + "-" + index;
+        entry.tabIndex = -1;
+        entry.setAttribute("role","option");
+        entry.setAttribute("aria-selected","false");
+        if (row.hint) {
+          entry.append(el("small",row.hint));
+          entry.setAttribute("aria-description",row.hint);
+        }
+        return entry;
+      });
+      results.replaceChildren(...entries);
+      results.classList.toggle("is-empty", !entries.length);
+      move(chosen ? Math.max(0,entries.findIndex(entry => entry.textContent === chosen)) : offset ? 1 : 0);
+    }
+    function filter() {
+      const id = ++revision, query = box.value.trim();
+      clearTimeout(wait);
+      offset = selected = 0;
+      extra = [];
+      draw();
+      if (!more) return;
+      wait = setTimeout(async () => {
+        if (!dialog.open || !dashboard.hasToken()) return;
+        try {
+          const rows = await more(query);
+          if (!dialog.open || id !== revision) return;
+          extra = rows;
+          draw(true);
+        } catch { /* Local actions and device search remain available offline. */ }
+      },120);
+    }
+    box.addEventListener("input",filter);
+    box.addEventListener("keydown",event => {
+      if (event.isComposing) return;
+      if (event.key === "Escape") { event.preventDefault(); dialog.close(); return; }
+      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        event.preventDefault(); move(selected + (event.key === "ArrowUp" ? -1 : 1));
+      } else if (event.key === "Enter") { event.preventDefault(); results.children[selected]?.click(); }
+    });
+    dialog.append(box,results);
+    dialog.showModal();
+    filter();
+    box.focus();
+    return dialog;
+  }
   async function copy(value) {
     if (!value) return false;
     try { await navigator.clipboard.writeText(value); return true; }
@@ -128,6 +215,6 @@ window.rmgTerminalKit = (() => {
     const ms = Math.max(0,Math.round((item.finished_at - item.started_at) * 1000));
     return ms < 1000 ? ms + " ms" : ms < 60000 ? (ms / 1000).toFixed(1) + " s" : Math.floor(ms / 60000) + " 分 " + Math.round(ms / 1000 % 60) + " 秒";
   }
-  return Object.freeze({$, el, icon, label, button, options, check, input, setting, modal, copy, loadPreference, save,
+  return Object.freeze({$, el, icon, label, button, options, check, input, setting, modal, picker, copy, loadPreference, save,
     privateText, status, clock, duration});
 })();

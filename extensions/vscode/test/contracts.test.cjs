@@ -907,3 +907,33 @@ test("an unknown extension receipt can be preserved explicitly without resubmitt
   assert.deepEqual((await journal.list(true)).map(r=>r.id),[fresh.id]);
   assert.deepEqual((await page()).actions,[]);
 });
+
+
+test("many actions keep direct access bounded and distinguish duplicate titles without dispatching on cancel",async t=>{
+  const {contributedActions}=require("../dist/contributions");
+  const scope=fixture(), actions=Array.from({length:32},(_,i)=>({
+    title:i<30?"入口 "+i:"备用入口",action:"many-adapters.profile-"+i,extension:"示例",sha256:"a".repeat(64),
+    contributions:["device.adapters"],input:{type:"object",properties:{}}
+  }));
+  Object.assign(scope.runtime,{extensionRevision:"many",online:true,editor:true,get:async()=>({actions})});
+  const submitted=[];
+  scope.write=async(kind,label,args)=>{
+    submitted.push(args[2]);
+    return {state:"succeeded",request_id:"vs-demo",action:args[2],sha256:"a".repeat(64)};
+  };
+  scope.nav={open(){}};
+  scope.journal={list:async()=>[]};
+  let choice;
+  t.mock.method(vscode.window,"showQuickPick",async items=>{
+    assert.equal(items.length,32);
+    assert.notDeepEqual(items[30].description,items[31].description);
+    return items[choice];
+  });
+  const shortcuts=await contributedActions(scope,"device.adapters",{});
+  assert.deepEqual(shortcuts.map(a=>a.label),["选择模板"]);
+  await shortcuts[0].run();
+  assert.deepEqual(submitted,[]);
+  choice=31;
+  await shortcuts[0].run();
+  assert.deepEqual(submitted,["many-adapters.profile-31"]);
+});

@@ -1,6 +1,6 @@
 /** Installed action data can populate fields, never a command line, URI or HTML fragment. */
 import {Doc, doc, Failure, identifier, label, required, rows, str, strs} from "./model";
-import {act, Action, evidence, Section} from "./ui";
+import {act, Action, choice, evidence, pick, Section} from "./ui";
 import {Field, form, Values} from "./form";
 import {Scope} from "./scope";
 import {settle} from "./reports";
@@ -123,7 +123,15 @@ export function extensionReport(s:Scope, initial:Doc, spec?:Doc):void {
 }
 
 export async function contributedActions(s:Scope, place:string, context:Doc):Promise<Action[]> {
-    return (await contributions(s,place)).map(action => act(str(action.title),async () => {
+    const rows = await contributions(s,place);
+    const counts = new Map<string,number>();
+    for (const row of rows) {
+        const name = str(row.title);
+        counts.set(name,(counts.get(name) ?? 0)+1);
+    }
+    const titleOf = (row:Doc) => (counts.get(str(row.title)) ?? 0) > 1 ?
+        str(row.title) + " · " + str(row.action) : str(row.title);
+    const items = rows.map(action => act(titleOf(action),async () => {
         const title = str(action.title);
         const fields = actionFields(action);
         const propose = strs(action.contributions).includes("device.adapters");
@@ -151,4 +159,14 @@ export async function contributedActions(s:Scope, place:string, context:Doc):Pro
             propose ? "填入新增设备" : title,run);
         else await run({});
     },"quiet"));
+    const limit = place === "device.adapters" ? 1 : 3;
+    if (items.length <= limit) return items;
+    const more:Record<string,string> = {"device.actions":"更多设备操作","device.adapters":"选择模板",
+        "terminal.actions":"更多终端操作","task.actions":"更多任务操作","workspace.actions":"更多工作区操作"};
+    const label = more[place] || "更多扩展操作";
+    return [...items.slice(0,limit-1),act(label,async () => {
+        const chosen = await pick(label, rows.map((row,i) =>
+            choice(str(row.title),items[i],str(row.action),str(row.description))),"搜索名称或操作编号");
+        if (chosen) await chosen.run();
+    },"quiet")];
 }

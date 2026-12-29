@@ -298,6 +298,12 @@ dialog.term-dialog::backdrop { background: var(--scrim); }
 /* Keep the filter stationary and scroll only the list in short landscape windows. */
 dialog.term-palette[open] { display: flex; flex-direction: column; margin-block: min(11dvh,96px) auto; }
 .term-palette > :not(.term-results) { flex: none; }
+.term-palette .term-results > button small {
+  max-width: 48%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+#extension-picker-results > button small, #extension-picker-results > button span {
+  overflow-wrap: anywhere; white-space: normal;
+}
 .term-palette .term-results { min-height: 0; margin-top: 8px; max-height: min(52dvh,460px); overflow: auto; }
 .term-results.is-empty::after { content: "没有找到匹配项"; display: block; color: var(--muted); text-align: center; padding: 24px; }
 .term-results > button[aria-selected="true"],.term-results button.is-current { color: var(--accent); background: var(--accent-soft); }

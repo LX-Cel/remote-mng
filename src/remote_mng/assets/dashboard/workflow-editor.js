@@ -328,11 +328,13 @@
 
   function addExtensionButtons(doc, add, append, before = null) {
     for (const item of add.querySelectorAll("[data-wf-extension]")) item.remove();
-    for (const action of workflowActions()) {
-      if (action.workflow.sources.length && !eligible(doc,action,doc.steps).length) continue;
-      const item = button(action.title, () => append(action));
+    if (!window.rmgExtensions) return;
+    const rows = workflowActions().filter(action =>
+      !action.workflow.sources.length || eligible(doc,action,doc.steps).length);
+    for (const action of window.rmgExtensions.shortcuts("workflow.steps",append,rows)) {
+      const item = button(action.title,action.run);
       item.setAttribute("aria-label",action.title);
-      item.dataset.wfExtension = action.action;
+      item.dataset.wfExtension = action.id;
       add.insertBefore(item,before);
     }
   }

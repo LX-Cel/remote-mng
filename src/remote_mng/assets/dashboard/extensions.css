@@ -1,5 +1,11 @@
 #device-adapters:not([hidden]):has(.extension-actions:not([hidden])) { margin-left: auto; min-width: 0; }
 #device-adapters:has(.extension-actions[hidden]) { display: none; }
+#device-editor-panel .panel-heading:has(#device-adapters:not([hidden]) .extension-actions:not([hidden])) > div:first-child {
+  flex: 1 0 auto;
+}
+#device-adapters button {
+  max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .extension-actions:not([hidden]) {
   display: flex;
   align-items: center;

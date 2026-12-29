@@ -154,6 +154,42 @@ async function exercise(page) {
   await page.locator("[data-rmg-actions='device.adapters'] button").waitFor({state:"detached",timeout:15000});
   assert.equal(await host.inputValue(), "127.0.0.1");
   await page.goto("about:blank");
+  for (let i = 0; i < 3; i++) cli("enable", "adapters-" + i);
+  await page.setViewportSize({width:320,height:700});
+  await page.goto(process.env.RMG_UI_URL);
+  await page.locator("button[data-view=devices]").first().click();
+  await page.locator("#add-device").click();
+  await page.waitForFunction(() => window.rmgExtensions?.actions("device.adapters").length === 96);
+  const adapters = page.locator("[data-rmg-actions='device.adapters']");
+  const heading = page.locator("#device-editor-title");
+  const aligned = () => heading.evaluate(el => el.getBoundingClientRect().height < parseFloat(getComputedStyle(el).fontSize) * 2);
+  assert(await aligned(), "The editor title must still fit on one line with many templates");
+  assert.equal(await adapters.getByRole("button").count(), 1);
+  if (process.env.RMG_EXTENSION_SHOTS) await page.screenshot({path:process.env.RMG_EXTENSION_SHOTS + "/add.png"});
+  const more = adapters.getByRole("button", {name:"选择模板"});
+  await more.click();
+  const chooser = page.getByRole("dialog", {name:"选择模板"});
+  const search = chooser.getByRole("combobox");
+  await chooser.getByRole("option", {name:"下一页"}).click();
+  assert.equal(await chooser.getByRole("option", {name:"上一页"}).count(), 1);
+  assert.equal(await chooser.getByRole("option", {name:"备用入口"}).count(), 2);
+  assert(await search.evaluate(el => document.activeElement === el));
+  await search.fill("备用入口");
+  assert.equal(await chooser.getByRole("option").count(), 2);
+  await chooser.evaluate(el => Promise.allSettled(el.getAnimations().map(a => a.finished)));
+  assert(await chooser.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  if (process.env.RMG_EXTENSION_SHOTS) await page.screenshot({path:process.env.RMG_EXTENSION_SHOTS + "/choices.png"});
+  await search.press("Escape");
+  assert(await more.evaluate(el => document.activeElement === el));
+  await more.click();
+  await search.fill("adapters-2.profile-95");
+  await search.press("Enter");
+  await panel.getByLabel("Address").fill("127.0.0.2");
+  await panel.getByRole("button", {name:"填入新增设备"}).click();
+  await panel.waitFor({state:"detached"});
+  assert.equal(await host.inputValue(), "127.0.0.2");
+  assert.equal(cli("history").runs[0].action, "adapters-2.profile-95");
+  await page.goto("about:blank");
   await page.setViewportSize({width:1280,height:820});
   await page.goto(process.env.RMG_UI_URL);
   await page.waitForFunction(() => window.rmgExtensions?.actions("workflow.steps").length > 0);
@@ -169,7 +205,10 @@ async function exercise(page) {
   const receipt = editor.getByRole("button",{name:"Transfer info",exact:true});
   assert.equal(await receipt.count(), 0);
   await click("传文件");
-  await receipt.click();
+  assert.equal(await editor.locator("[data-wf-extension]").count(),3);
+  await click("更多扩展步骤");
+  const sourcePicker = page.getByRole("dialog", {name:"更多扩展步骤"});
+  await sourcePicker.getByRole("option", {name:"Transfer info"}).click();
   const source = editor.getByLabel("证据来源", {exact:true});
   assert.equal(await source.inputValue(), await editor.locator("[data-wf-step]").first().getAttribute("data-wf-step"));
   assert.equal(await editor.getByLabel("命令",{exact:true}).count(), 0);
@@ -216,7 +255,7 @@ async function exercise(page) {
   assert.equal(await entry.inputValue(), "详细配置");
   assert.equal(await editor.getByLabel("命令",{exact:true}).count(), 0);
   assert.deepEqual(errors, []);
-  console.log("OK extensions: discovery, recovery, explicit new request, CLI receipt, cancel, text, device draft, narrow window, disable, workflow create and reopen");
+  console.log("OK extensions: discovery, recovery, explicit new request, CLI receipt, cancel, text, 96 templates, keyboard paging, device draft, narrow window, disable, workflow create and reopen");
 }
 
 (async()=>{
