@@ -147,8 +147,10 @@ export class Scope {
     async write(kind: Kind, label: string, args: string[], target?: string, opts: CallOptions = {}): Promise<Doc> {
         this.active();
         const e = await this.journal.begin(kind,label,[...args,opts.input ?? ""],target);
+        let submitted = false;
         try {
             this.active();
+            submitted = true;
             const result = await this.runtime.submit([...args,"--request-id",e.id],opts);
             if (str(result.request_id) && result.request_id !== e.id) {
                 throw new Failure("wrong_receipt","返回的请求号与本次提交不同。");
@@ -157,7 +159,7 @@ export class Scope {
             return {...result, request_id:e.id};
         } catch (error) {
             const failure = error instanceof Failure ? error : new Failure("unknown","请按原请求号查询。");
-            if (failure.details.business_input === "not_sent" || failure.details.open_outcome === "not_started" ||
+            if (!submitted || failure.details.business_input === "not_sent" || failure.details.open_outcome === "not_started" ||
                 ["workflow_review_changed","target_binding_changed","workflow_conflict","config_conflict",
                     "invalid_arguments","invalid_params","incompatible","test_interface_required","workflow_name_conflict",
                     "invalid_workflow","workflow_in_use","workflow_environment_stale","workflow_group_conflict",

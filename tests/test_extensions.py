@@ -709,3 +709,15 @@ def test_waiting_after_acceptance_never_reports_the_original_action_as_unsent(tm
     assert "business_input" not in error["details"]
     assert error["details"]["request_id"] == "accepted" and error["details"]["outcome"] == "unknown"
     assert calls == ["extension.run", "extension.get"]
+
+
+def test_editor_submission_after_manager_exit_is_provably_unsent(tmp_path, capsys):
+    home = tmp_path / "editor"
+    rc = main(["--home", str(home), "--json", "--no-autostart", "extension", "run", "sample.read",
+               "--sha256", "a" * 64, "--no-wait", "--request-id", "editor-after-exit"])
+    captured = capsys.readouterr()
+    error = json.loads(captured.out or captured.err)["error"]
+    assert rc and error["code"] == "daemon_not_running"
+    assert error["details"]["business_input"] == "not_sent"
+    assert error["details"]["request_id"] == "editor-after-exit"
+    assert not (home / "runtime" / "server.json").exists()

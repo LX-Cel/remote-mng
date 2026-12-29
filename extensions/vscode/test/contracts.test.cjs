@@ -41,6 +41,11 @@ test("a slow manager is not a request to start another one",()=>{
   assert.match(errorMessage(pending),/原编号/);
   assert.doesNotMatch(errorMessage(pending),/未发送/);
   assert.match(errorMessage(new Failure("daemon_unreachable","checking",{stage:"health_check",outcome:"unknown"})),/原编号/);
+  const unsent={stage:"health_check",business_input:"not_sent"};
+  assert.match(errorMessage(new Failure("daemon_not_running","stopped",unsent)),/未发送/);
+  const unavailable=errorMessage(new Failure("daemon_unreachable","slow",unsent));
+  assert.match(unavailable,/未发送/);
+  assert.doesNotMatch(unavailable,/刷新当前记录|原编号/);
   assert.match(errorMessage(new Failure("daemon_unreachable","lost reply")),/原编号/);
 });
 
@@ -218,6 +223,67 @@ test("definitive extension refusals clear the pending lock but lost replies reta
   assert.equal(attempts,2);
   assert.equal(outstanding.length,1);
   assert.deepEqual(lookup(outstanding[0]),["extension","get",outstanding[0].id]);
+});
+test("an unavailable CLI or changed environment does not strand a new extension request",async t=>{
+  const journal=new Journal(await directory(t),install,"A");
+  const runtime=new Runtime({...install,test:true});
+  runtime.online=runtime.editor=true;
+  const scope=new Scope(extension,{runtime,journal},{refresh(){}});
+  const submit=()=>scope.write("extension","读取",["extension","run","sample.read"]);
+  let attempts=0;
+  runtime.launch=async()=>{
+    attempts++;
+    throw new Failure("install_changed","new launcher");
+  };
+  await assert.rejects(submit(),fails("install_changed"));
+  assert.equal((await journal.list()).filter(pending).length,0);
+  const begin=journal.begin.bind(journal);
+  journal.begin=async(...args)=>{
+    const request=await begin(...args);
+    runtime.dispose();
+    return request;
+  };
+  await assert.rejects(submit(),fails("context_changed"));
+  assert.equal((await journal.list()).filter(pending).length,0);
+  assert.equal(attempts,1);
+});
+test("a missing extension launcher is distinct from a child that ran and lost its response",async t=>{
+  const root=await directory(t);
+  const journal=new Journal(root,install,"A");
+  const runtime=new Runtime({...install,root,test:true,prefix:[],executable:path.join(root,"missing-launcher")});
+  runtime.cliSupportsNoStart=runtime.online=runtime.editor=true;
+  t.after(()=>runtime.dispose());
+  const scope=new Scope(extension,{runtime,journal},{refresh(){}});
+  const submit=()=>scope.write("extension","读取",["extension","run","sample.read"]);
+  await assert.rejects(submit(),fails("start_failed"));
+  assert.equal((await journal.list()).filter(pending).length,0);
+  runtime.install.executable=process.execPath;
+  runtime.install.prefix=["-e","process.exit(1)","--"];
+  await assert.rejects(submit(),fails("invalid_response"));
+  await assert.rejects(submit(),fails("unresolved"));
+  assert.equal((await journal.list()).filter(pending).length,1);
+});
+test("the same request is allowed after an unsent extension attempt, never after lost delivery",async t=>{
+  const journal=new Journal(await directory(t),install,"A");
+  const responses=[
+    ["daemon_not_running",{business_input:"not_sent"}],
+    ["daemon_unreachable",{stage:"health_check",business_input:"not_sent"}],
+    ["daemon_version_mismatch",{business_input:"not_sent"}],
+    ["daemon_unreachable",{outcome:"unknown"}],
+  ];
+  let attempts=0;
+  const runtime={install,assertLive(){},async submit(args){
+    const [code,details]=responses[attempts++];
+    return wire(JSON.stringify({error:{code,message:"unavailable",details:{...details,request_id:args.at(-1)}}}),1);
+  }};
+  const scope=new Scope(extension,{runtime,journal},{refresh(){}});
+  const submit=()=>scope.write("extension","读取",["extension","run","sample.read"]);
+  for(const [code,details] of responses){
+    await assert.rejects(submit(),fails(code));
+    assert.equal((await journal.list()).filter(pending).length,details.outcome==="unknown"?1:0);
+  }
+  await assert.rejects(submit(),fails("unresolved"));
+  assert.equal(attempts,responses.length);
 });
 test("rejected writes and stale identity never trigger silent retries",async t=>{
   const journal = new Journal(await directory(t),install,"A");

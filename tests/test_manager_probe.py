@@ -231,3 +231,43 @@ async def test_contended_startup_returns_a_typed_error_instead_of_a_filelock_tim
     with pytest.raises(RemoteError) as read_error:
         await client.call("extension.get", {"request_id": "existing"})
     assert "business_input" not in read_error.value.details
+
+
+@pytest.mark.parametrize("condition", ["absent", "stalled", "maintenance", "wrong_version", "wrong_distribution", "post"])
+async def test_extension_preflight_is_distinct_from_a_lost_submission(local_client, monkeypatch, condition):
+    calls = []
+    request = {"request_id": "editor-1"}
+
+    async def send(info, body, timeout):
+        calls.append(body["method"])
+        if condition == "stalled" or body["method"] == "extension.run":
+            raise TimeoutError
+        return {"ok": True, "result": {}}
+
+    intercept(local_client, monkeypatch, send)
+    if condition == "absent":
+        local_client.info_path.unlink()
+    elif condition == "maintenance":
+        monkeypatch.delenv("RMG_UPDATE_ID", raising=False)
+        atomic_json(local_client.runtime / "update-switch.json", {"id": "test-update"})
+    elif condition == "wrong_version":
+        atomic_json(local_client.info_path, {**local_client.info(), "version": "another-version"})
+    elif condition == "wrong_distribution":
+        atomic_json(local_client.info_path, {**local_client.info(), "distribution_stamp": "unrelated"})
+
+    with pytest.raises(RemoteError) as err:
+        await local_client.call("extension.run", request)
+    code = {"absent": "daemon_not_running", "stalled": "daemon_unreachable",
+            "maintenance": "update_in_progress", "wrong_version": "daemon_version_mismatch",
+            "wrong_distribution": "distribution_mismatch", "post": "daemon_unreachable"}
+    assert err.value.code == code[condition]
+    assert err.value.details["request_id"] == request["request_id"]
+    if condition == "post":
+        assert "business_input" not in err.value.details
+        assert err.value.details["outcome"] == "unknown"
+        assert calls == ["server.ping", "extension.run"]
+    else:
+        assert err.value.details["business_input"] == "not_sent"
+        assert "extension.run" not in calls
+        if condition == "stalled":
+            assert calls == ["server.ping", "server.ping"]

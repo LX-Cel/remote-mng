@@ -289,20 +289,26 @@ class Client:
                     return record
             raise
 
-    async def _call(self, method, params):
-        try:
-            info = await self.ensure()
-        except RemoteError as exc:
-            # A readiness failure proves only that this submission was not sent.
-            # Subsequent receipt lookups must never reclassify an earlier dispatch.
-            if method == "extension.run" and exc.details.get("stage") == "startup":
-                raise RemoteError(exc.code, exc.message,
-                                  {**exc.details, "business_input": "not_sent",
-                                   "request_id": (params or {}).get("request_id")}) from exc
-            raise
+    async def _ready(self, method):
+        info = await self.ensure()
         if method not in {"server.status", "server.stop"} and info.get("version") and info["version"] != __version__:
             raise RemoteError("daemon_version_mismatch", "The running daemon and installed CLI use different versions",
                               {"daemon_version": info["version"], "cli_version": __version__,
                                "advice": "Review active sessions before stopping and restarting the daemon. Remote durable jobs continue; ordinary terminals disconnect."})
-        # A failed POST may have reached the daemon. Never retry it automatically.
-        return await self.request(info, method, params)
+        return info
+
+    async def _call(self, method, params):
+        info = None
+        try:
+            info = await self._ready(method)
+            # A failed POST may have reached the daemon. Never retry automatically.
+            return await self.request(info, method, params)
+        except RemoteError as exc:
+            if method != "extension.run" or not isinstance(params, dict):
+                raise
+            # Only failing before the POST proves this attempt was never sent.
+            # A failed lookup says nothing about an earlier submission.
+            details = {**exc.details, "request_id": params.get("request_id")}
+            if info is None:
+                details["business_input"] = "not_sent"
+            raise RemoteError(exc.code, exc.message, details) from exc

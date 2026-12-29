@@ -201,8 +201,11 @@ export class Runtime {
     private async execute(args: string[], opts: CallOptions): Promise<unknown> {
         if (this.concurrent >= 4) await new Promise<void>(resolve => this.waiters.push(resolve));
         this.concurrent++;
+        let launched = false;
         try {
             const child = await this.launch(args,opts.start);
+            // spawn may return a child without a PID, then emit a launch error.
+            launched = child.pid !== undefined;
             return await new Promise<unknown>((resolve,reject) => {
                 const parts: Buffer[] = [];
                 let size = 0;
@@ -229,6 +232,12 @@ export class Runtime {
                 });
                 child.stdin.end(opts.input ?? "");
             });
+        } catch (error) {
+            // After a successful launch even a context change can hide a completed write.
+            if (!launched && args[0] === "extension" && args[1] === "run" && error instanceof Failure) {
+                throw new Failure(error.code,error.message,{...error.details,business_input:"not_sent"});
+            }
+            throw error;
         } finally {
             this.concurrent--;
             this.waiters.shift()?.();
