@@ -47,4 +47,4 @@ uv run pytest tests/test_transport_v03.py tests/test_transports.py tests/test_co
 
 这是确定性协议测试，不是 Agent 成功率实验。没有调用 Claude Code 模型，没有测量 Agent 首次完成率、人工介入率、token、恢复耗时或与 sshmng 的同条件差值。也没有做广域网吞吐量基准。
 
-已验证 loopback 直连和一层标准跳板、无认证及认证成功 HTTP/SOCKS5、HTTP 认证拒绝、受控菜单分支、文件级恢复；尚未现场验证企业堡垒机、OTP、真实 CTP 前台及目标设备的 SFTP 并发容量。SCP 不新增摘要恢复能力。真实使用时仍需独立核实目标身份与业务成功标准。
+已验证 loopback 直连和一层标准跳板、无认证及认证成功 HTTP/SOCKS5、HTTP 认证拒绝、受控菜单分支、文件级恢复；尚未现场验证受管堡垒机、OTP、真实 CTP 前台及目标设备的 SFTP 并发容量。SCP 不新增摘要恢复能力。真实使用时仍需独立核实目标身份与业务成功标准。
