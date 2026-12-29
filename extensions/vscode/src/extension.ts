@@ -1,3 +1,4 @@
+import {extensionId, namespace, prefix, title as productTitle} from "./release";
 import * as vscode from "vscode";
 import * as path from "node:path";
 import {Doc, doc, display, errorMessage, Failure, identifier, rows, str, time, verdict} from "./model";
@@ -20,7 +21,7 @@ class Workbench implements vscode.Disposable, Navigation {
     private readonly sidebar: Sidebar;
     private readonly observer = new Observer();
     private readonly trees = new Map<View,Tree>();
-    private readonly status = vscode.window.createStatusBarItem("remoteMng.host",vscode.StatusBarAlignment.Left,21);
+    private readonly status = vscode.window.createStatusBarItem(prefix + "host",vscode.StatusBarAlignment.Left,21);
     private scope?: Scope;
     private generation = 0;
     private viewRevision = 0;
@@ -34,8 +35,8 @@ class Workbench implements vscode.Disposable, Navigation {
 
     constructor(private readonly context: vscode.ExtensionContext) {
         const c = context.subscriptions;
-        this.status.name = "remote-mng";
-        this.status.command = "remoteMng.environment";
+        this.status.name = productTitle;
+        this.status.command = prefix + "environment";
         this.sidebar = new Sidebar(context.extensionUri,{
             scope:()=>this.scope,read:name=>this.trees.get(name)?.items ?? [],open:(kind,data)=>this.open(kind,data),
             reveal:()=>{
@@ -44,9 +45,9 @@ class Workbench implements vscode.Disposable, Navigation {
                 else if (this.scope && !this.current) this.refresh();
             }
         });
-        c.push(this.observer,vscode.window.registerWebviewViewProvider("remoteMng.observer",this.observer,
+        c.push(this.observer,vscode.window.registerWebviewViewProvider(prefix + "observer",this.observer,
             {webviewOptions:{retainContextWhenHidden:true}}));
-        c.push(this.status,this.sidebar,vscode.window.registerWebviewViewProvider("remoteMng.overview",this.sidebar,
+        c.push(this.status,this.sidebar,vscode.window.registerWebviewViewProvider(prefix + "overview",this.sidebar,
             {webviewOptions:{retainContextWhenHidden:true}}));
         for (const name of views) {
             const tree = new Tree(name,() => {
@@ -60,7 +61,7 @@ class Workbench implements vscode.Disposable, Navigation {
         this.placeholder("选择运行环境","environment");
         const commands = context.extension.packageJSON.contributes.commands as {command:string}[];
         for (const item of commands) {
-            const id = item.command.slice("remoteMng.".length);
+            const id = item.command.slice(prefix.length);
             c.push(vscode.commands.registerCommand(item.command,(arg?: unknown) => guard(async () => {
                 if (arg instanceof Item && !this.valid(arg)) throw new Failure("selection_expired","列表已刷新，请重新选择原对象。");
                 const data = arg instanceof Item ? arg.data : {};
@@ -68,13 +69,13 @@ class Workbench implements vscode.Disposable, Navigation {
                 await this.open(id,data,uri);
             })));
         }
-        c.push(vscode.commands.registerCommand("remoteMng._open",(item: unknown) => guard(async () => {
+        c.push(vscode.commands.registerCommand(prefix + "_open",(item: unknown) => guard(async () => {
             if (item instanceof Item && this.valid(item)) await this.open(item.action,item.data);
         })));
         c.push(vscode.workspace.onDidChangeWorkspaceFolders(() => this.reset()),
             vscode.workspace.onDidChangeConfiguration(e => {
-                if (!this.install?.bridge && (e.affectsConfiguration("remoteMng.installRoot") ||
-                    e.affectsConfiguration("remoteMng.stateHome"))) this.reset();
+                if (!this.install?.bridge && (e.affectsConfiguration(prefix + "installRoot") ||
+                    e.affectsConfiguration(prefix + "stateHome"))) this.reset();
             }));
         if (this.sidebar.visible || [...this.trees.values()].some(t => t.visible)) void this.init(false);
     }
@@ -108,12 +109,12 @@ class Workbench implements vscode.Disposable, Navigation {
             ["environment","connection"].includes(action) ? "server-environment" : "settings-gear",action,{reason},"",help);
         this.showWelcome();
         this.sidebar.reset(this.welcome);
-        this.status.text = "$(server-environment) " + display(this.install?.host.title,"remote-mng");
+        this.status.text = "$(server-environment) " + display(this.install?.host.title,productTitle);
         this.status.tooltip = help || title;
-        this.status.command = "remoteMng." + action;
+        this.status.command = prefix + action;
         this.status.show();
     }
-    private config(): vscode.WorkspaceConfiguration { return vscode.workspace.getConfiguration("remoteMng"); }
+    private config(): vscode.WorkspaceConfiguration { return vscode.workspace.getConfiguration(namespace); }
 
     private async resolve(selected?: vscode.WorkspaceFolder, wsl?: WslChoice): Promise<Installation> {
         if (!vscode.workspace.isTrusted || (vscode.workspace.workspaceFolders ?? []).some(f =>
@@ -190,7 +191,7 @@ class Workbench implements vscode.Disposable, Navigation {
     }
     private async prepare(id: number, interactive: boolean, start: boolean, selection?: Selection): Promise<void> {
         const folders = vscode.workspace.workspaceFolders ?? [];
-        const key = "remoteMng.root";
+        const key = prefix + "root";
         const previous = this.context.workspaceState.get<string>(key);
         let selected = folders.find(f => f.uri.toString() === previous) ?? (folders.length === 1 ? folders[0] : undefined);
         if (interactive && folders.length > 1 && !start && (!selection || !selected)) {
@@ -274,13 +275,13 @@ class Workbench implements vscode.Disposable, Navigation {
                 ["running","unknown","waiting","needs_attention"].includes(str(item.data.state)));
             if (attention) {
                 this.status.text = "$(pulse) " + display(attention.label) + " · " + display(attention.description);
-                this.status.command = {command:"remoteMng._open",title:"查看原记录",arguments:[attention]};
+                this.status.command = {command:prefix + "_open",title:"查看原记录",arguments:[attention]};
                 this.status.tooltip = display(attention.tooltip);
                 this.status.show();
                 return;
             }
             this.status.text = "$(circuit-board) " + display(host.title);
-            this.status.command = "remoteMng.environment";
+            this.status.command = prefix + "environment";
             this.status.tooltip = s.title + "\n" + s.runtime.install.home;
             this.status.show();
         };
@@ -321,7 +322,7 @@ class Workbench implements vscode.Disposable, Navigation {
 
     inspect(page: Page, reveal: boolean): void {
         if (this.config().get<boolean>("nativeViews")) {
-            if (reveal) void vscode.window.showInformationMessage("要固定报告，请在设置中关闭 remoteMng.nativeViews。");
+            if (reveal) void vscode.window.showInformationMessage("要固定报告，请在设置中关闭 " + prefix + "nativeViews。");
             return;
         }
         this.sidebar.inspect(page,reveal);
@@ -330,6 +331,7 @@ class Workbench implements vscode.Disposable, Navigation {
     async entry(entry: Entry, result: Doc): Promise<void> {
         if (entry.kind === "board") return this.open("boardReport",result);
         if (entry.kind === "batch") return this.open("batchReport",result);
+        if (entry.kind === "extension") return this.open("extensionReport",result);
         if (entry.kind === "workflow") return this.open("taskReport",result);
         if (entry.kind === "session") return this.open("terminal",result);
         if (entry.kind === "test") return this.open("testReport",result);
@@ -375,7 +377,7 @@ class Workbench implements vscode.Disposable, Navigation {
                 choice("打开 VS Code 用户设置","settings")]);
             if (choiceId === "connection") return this.connection();
             if (choiceId === "configure") return this.configure();
-            if (choiceId === "settings") { await vscode.commands.executeCommand("workbench.action.openSettings","@ext:remote-mng.remote-mng"); return; }
+            if (choiceId === "settings") { await vscode.commands.executeCommand("workbench.action.openSettings","@ext:" + extensionId); return; }
             if (!choiceId) return;
         }
         if (action === "start") {
@@ -395,7 +397,13 @@ class Workbench implements vscode.Disposable, Navigation {
         }
         const s: Scope = this.scope;
         s.active();
-        if (action === "refresh") { s.pages.refresh(); await this.load(); return; }
+        if (action === "refresh") {
+            if (s.runtime.online) await s.runtime.get(["server","status"]);
+            s.active();
+            s.pages.refresh();
+            await this.load();
+            return;
+        }
         if (action === "receipt") {
             const entry = (await s.journal.list()).find(e => e.id === data.id);
             if (entry) await s.recover(entry);

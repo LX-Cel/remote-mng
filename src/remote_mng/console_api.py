@@ -321,6 +321,19 @@ def install_console_api(app, manager, *, streams=None, local=False, editor_token
         params = await read_console_object(request, FIELDS[action], limit=16384)
         return public_console_result(await manager.dispatch("terminal." + action, params))
 
+    async def extensions(request):
+        action = request.match_info["action"]
+        allowed = {"list": set(), "run": {"action", "input", "context", "request_id", "sha256"},
+                   "get": {"request_id", "wait"}, "cancel": {"request_id"}, "history": {"limit"}}
+        params = await read_console_object(request, allowed[action], limit=256 * 1024)
+        method = "extension." + action
+        if action == "run" and not params.get("sha256"):
+            raise RemoteError("invalid_params", "Select the reviewed extension version")
+        if action in {"run", "cancel"}:
+            return public_console_result(await perform(
+                method, request, params, lambda: manager.dispatch(method, params)))
+        return public_console_result(await manager.dispatch(method, params))
+
     async def workbench(request):
         action = request.match_info["action"]
         if action == "recent":
@@ -941,6 +954,7 @@ def install_console_api(app, manager, *, streams=None, local=False, editor_token
     app.router.add_post("/ui/api/sessions/view", report_view)
     app.router.add_get("/ui/api/activities", activities)
     app.router.add_post("/ui/api/terminal/{action:blocks|output|compare|context|timeline|mark|guide}", terminal)
+    app.router.add_post("/ui/api/extensions/{action:list|run|get|cancel|history}", extensions)
     app.router.add_post("/ui/api/workbench/{action:draft|report|recent}", workbench)
     app.router.add_get("/ui/api/sessions/{id}", session_get)
     app.router.add_get("/ui/api/sessions/{id}/observe", observe)

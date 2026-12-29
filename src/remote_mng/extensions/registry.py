@@ -1,0 +1,141 @@
+"""An atomic, home-scoped index of explicitly approved extension versions."""
+from __future__ import annotations
+
+from filelock import FileLock
+from pathlib import Path
+import sys
+
+from ..identity import DISTRIBUTION
+
+from ..errors import RemoteError
+from .contract import DIGEST, EVENTS, PERMISSIONS, arguments, decode, encode, names, require, valid_id
+from .packages import Package, atomic_bytes, safe_file
+
+
+class Registry:
+    def __init__(self, home):
+        self.home = Path(home)
+        self.root = self.home / "extensions"
+        self.index = self.root / "active.json"
+
+    def entries(self):
+        entries = self._local()
+        if DISTRIBUTION:
+            for ref in DISTRIBUTION["extensions"]:
+                key = valid_id(ref["id"])
+                local = entries.get(key, {})
+                active = {"sha256": ref["sha256"], "permissions": ref["permissions"]}
+                if local.get("bundled") and local.get("active", {}).get("settings"):
+                    active["settings"] = local["active"]["settings"]
+                entries[key] = {"active": active, "enabled": local.get("enabled", True), "bundled": True}
+        return {k: v for k, v in entries.items() if not v.get("bundled") or
+                DISTRIBUTION and any(row["id"] == k for row in DISTRIBUTION["extensions"])}
+
+    def _local(self):
+        if not self.index.exists():
+            return {}
+        data = decode(safe_file(self.root, self.index.name))
+        require(isinstance(data, dict) and data.get("schema") == 1 and isinstance(data.get("entries"), dict),
+                "Invalid extension registry")
+        entries = data["entries"]
+        for key, entry in entries.items():
+            valid_id(key)
+            require(isinstance(entry, dict) and type(entry.get("enabled")) is bool)
+            for version in (entry.get("active"), entry.get("previous")):
+                if version is None:
+                    continue
+                require(isinstance(version, dict) and isinstance(version.get("sha256"), str)
+                        and DIGEST.fullmatch(version["sha256"]))
+                names(version.get("permissions"), PERMISSIONS | {"event." + key for key in EVENTS})
+        return entries
+
+    def _save(self, entries):
+        local = self._local()
+        for key, entry in entries.items():
+            if entry.get("bundled"):
+                if not local.get(key, {}).get("bundled") and key in local:
+                    continue  # A previously local package is never overwritten by bundled defaults.
+                active = {"sha256": entry["active"]["sha256"], "permissions": entry["active"]["permissions"]}
+                if "settings" in entry["active"]:
+                    active["settings"] = entry["active"]["settings"]
+                local[key] = {"enabled": entry["enabled"], "active": active, "bundled": True}
+            else:
+                local[key] = entry
+        atomic_bytes(self.index, encode({"schema": 1, "entries": local}))
+
+    def package(self, key, version):
+        require(isinstance(version, dict), "Extension has no installed version")
+        digest = version["sha256"]
+        require(isinstance(digest, str) and DIGEST.fullmatch(digest))
+        bundled = DISTRIBUTION and any(ref["id"] == key and ref["sha256"] == digest
+                                       for ref in DISTRIBUTION["extensions"])
+        root = Path(sys.executable).parent / "extensions" if bundled else self.root
+        package = Package.read(safe_file(root, f"packages/{digest}.rmgx"), digest)
+        require(key == package.spec["id"] and package.permissions == version["permissions"],
+                "Reinstall the extension with the reviewed permissions")
+        return package
+
+    def lock(self):
+        self.root.mkdir(exist_ok=True, parents=True, mode=0o700)
+        return FileLock(self.root / "active.lock", timeout=5)
+
+    def install(self, path, digest, permissions):
+        data = safe_file(Path(path).resolve().parent, Path(path).resolve().name)
+        package = Package.read(data, digest)
+        if sorted(permissions) != package.permissions:
+            raise RemoteError("extension_permission", "Grant exactly the permissions you reviewed",
+                              {"required": package.permissions})
+        key = package.spec["id"]
+        with self.lock():
+            entries = self.entries()
+            old = entries.get(key, {})
+            if old.get("bundled"):
+                raise RemoteError("distribution_managed", "This extension follows its distribution version")
+            active = {"sha256": digest, "permissions": package.permissions}
+            if settings := old.get("active", {}).get("settings"):
+                arguments(settings, package.spec.get("settings", {"type": "object"}))
+                active["settings"] = settings
+            atomic_bytes(self.root / f"packages/{digest}.rmgx", data)
+            if old.get("active") != active:
+                entries[key] = {"enabled": old.get("enabled", True), "active": active,
+                                "previous": old.get("active")}
+                self._save(entries)
+            return {**package.describe(), "enabled": entries[key]["enabled"]}
+
+    def configure(self, key, settings):
+        with self.lock():
+            entries = self.entries()
+            if valid_id(key) not in entries:
+                raise RemoteError("extension_missing", "Extension is not installed")
+            active = entries[key]["active"]
+            package = self.package(key, active)
+            arguments(settings, package.spec.get("settings", {"type": "object"}))
+            if settings:
+                active["settings"] = settings
+            else:
+                active.pop("settings", None)
+            self._save(entries)
+            return {"id": key, "sha256": active["sha256"], "configured": sorted(settings)}
+
+    def change(self, key, action):
+        with self.lock():
+            entries = self.entries()
+            if valid_id(key) not in entries:
+                raise RemoteError("extension_missing", "Extension is not installed")
+            entry = entries[key]
+            if action == "rollback":
+                if entry.get("bundled"):
+                    raise RemoteError("distribution_managed", "Roll back this distribution as a unit")
+                if not entry.get("previous"):
+                    raise RemoteError("extension_no_rollback", "No earlier approved package is available")
+                entry["active"], entry["previous"] = entry["previous"], entry["active"]
+            elif action in ("enable", "disable"):
+                entry["enabled"] = action == "enable"
+            else:
+                raise RemoteError("invalid_extension", "Unknown extension action")
+            if action == "disable":
+                result = {"id": key, "sha256": entry["active"]["sha256"]}
+            else:
+                result = self.package(key, entry["active"]).describe()
+            self._save(entries)
+            return {**result, "enabled": entry["enabled"]}

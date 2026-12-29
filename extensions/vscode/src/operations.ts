@@ -1,3 +1,4 @@
+import {contributedActions} from "./contributions";
 import {randomUUID} from "node:crypto";
 import {bytes, Doc, doc, Failure, identifier, integer, label, publicData, rows, str, time} from "./model";
 import {act, Action, confirm, evidence, Row} from "./ui";
@@ -133,7 +134,7 @@ export function trackedTask(s: Scope, ref: Doc): void {
         });
         return {title:str(current.title,id),kicker:s.title + "  /  " + id,status:label(current.state),
             facts:[["设备",current.target],["上次变更",time(current.updated_at)]],
-            actions:[act("查询原远端作业",async () => {
+            actions:[...await contributedActions(s,"task.actions",{task_id:id}), act("查询原远端作业",async () => {
                 if (await confirm("重新查询设备上的作业状态？",id + "\n只读取已登记作业的当前状态。","查询远端作业"))
                     await s.runtime.get(["task","get",id,"--refresh"]);
             }),act("预览清理作业日志",() => cleanup(s,"task",id)),

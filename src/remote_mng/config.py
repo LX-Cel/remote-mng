@@ -43,6 +43,7 @@ class Target(BaseModel):
     transfer_timeout: float = Field(default=3600, gt=0, le=86400)
     login_steps: list[dict] = Field(default_factory=list)
     login_flow: dict | None = None
+    transport: dict | None = None
     jump: dict | None = None
     proxy: dict | None = None
     transfer: dict | None = None
@@ -98,6 +99,13 @@ class Target(BaseModel):
 
     def _validate_routes(self):
         jump, proxy = self.jump, self.proxy
+        if (jump and "transport" in jump) or (self.transfer and "transport" in self.transfer):
+            raise ValueError("Only a primary SSH endpoint may own a transport")
+        if self.transport is not None:
+            from .extensions.contract import route_binding
+            if (not route_binding(self.transport) or self.protocol != "ssh" or jump or proxy
+                    or self.ssh_config or self.transfer):
+                raise ValueError("Choose one pinned transport for a direct SSH endpoint")
         if jump and proxy:
             raise ValueError("Configure the proxy on the jump endpoint when using a jump")
         if (jump or proxy) and self.protocol != "ssh":

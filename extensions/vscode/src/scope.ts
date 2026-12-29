@@ -161,7 +161,9 @@ export class Scope {
                 ["workflow_review_changed","target_binding_changed","workflow_conflict","config_conflict",
                     "invalid_arguments","invalid_params","incompatible","test_interface_required","workflow_name_conflict",
                     "invalid_workflow","workflow_in_use","workflow_environment_stale","workflow_group_conflict",
-                    "workflow_digest_mismatch","test_not_allowed","invalid_test_parameters"].includes(failure.code)) {
+                    "workflow_digest_mismatch","test_not_allowed","invalid_test_parameters",
+                    "extension_changed","extension_disabled","extension_missing","extension_busy","extension_context",
+                    "extension_permission","invalid_extension","invalid_extension_data"].includes(failure.code)) {
                 await this.journal.settle(e,{state:"rejected"});
             }
             throw new Failure(failure.code, failure.message + "  请求号 " + e.id, {...failure.details,request_id:e.id});

@@ -6,6 +6,18 @@
 
 浏览器登录令牌、当前标签页焦点、设备目录折叠显示、开发者租约续期及复制本地编写说明仅服务于浏览器。分组折叠只改变本机视图，CLI 和 MCP 仍列出所有匹配设备。Agent 通过自己的会话和请求号写入、恢复、观察，不能冒充用户接管或同意归还。密码和口令由用户在本机无回显输入，或由可信本地提供者直送 CLI。MCP 只使用引用和系统保护。原始敏感测试证据的导出仍限本机显式授权。
 
+### 扩展
+
+安装和权限授予仅在本机显式进行。网页和编辑器都使用管理器已核准的动作。设备适配只生成待填写的配置，保存、身份核验和接管仍使用原有入口。
+
+| 控制台 | CLI | MCP |
+|---|---|---|
+| `POST extensions/list` | `extension list` | `extension_list` |
+| `POST extensions/run` | `extension run` | `extension_run` |
+| `POST extensions/get` | `extension get` | `extension_get` |
+| `POST extensions/cancel` | `extension cancel` | `extension_cancel` |
+| `POST extensions/history` | `extension history` | `extension_history` |
+
 ### 设备与配置
 
 | 控制台 | CLI | MCP |

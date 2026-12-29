@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import inspect
 import base64
 import hashlib
@@ -125,7 +126,8 @@ class Manager:
         from .terminal_views import TerminalViews
         self.terminal_views = TerminalViews()
         from .taskbook import TaskBook
-        self.taskbook = TaskBook(self)
+        self.taskbook = TaskBook(self, on_sealed=lambda key, state:
+                                  self.extension_event("task.sealed", key, state, task_id=key))
         self.lifecycle = TargetLifecycle(self)
         self.step_tasks = {}
         self.control_observers = {}
@@ -147,6 +149,22 @@ class Manager:
         self.workflows = Workflows(self)
         from .board_verification import BoardVerification
         self.boards = BoardVerification(self)
+
+    @property
+    def extensions(self):
+        if not hasattr(self, "_extensions"):
+            from .extensions.host import ExtensionHost
+            self._extensions = ExtensionHost(self)
+        return self._extensions
+
+    def extension_event(self, kind, identifier, state, **context):
+        from .extensions import revision
+        if not (self.maintenance or self.closing) and revision(self.config.home):
+            try:
+                self.extensions.publish(kind, identifier, state, context)
+            except (OSError, RuntimeError, RemoteError, sqlite3.Error):
+                # Optional consumers must not interrupt a terminal close or resource release.
+                logging.getLogger(__name__).warning("Could not queue extension event %s", kind)
 
     def launch(self, coro):
         task = asyncio.create_task(coro)
@@ -221,6 +239,8 @@ class Manager:
     async def _dispatch(self, method, params=None):
         if params is not None and not isinstance(params, dict):
             raise RemoteError("invalid_params", "Parameters must be an object")
+        if method.startswith("extension."):
+            return await self.extensions.call(method[10:], params or {})
         if method.startswith("terminal."):
             return await self.terminal_evidence.call(method.removeprefix("terminal."), params or {})
         if method.startswith("test."):
@@ -848,6 +868,7 @@ class Manager:
             self.sessions.pop(session.id, None)
             self.store.update(session.id, state="closed", finished_at=time.time(), last_activity_at=session.last_activity_at)
             self.collaboration.event(session, action, outcome="closed")
+            self.extension_event("session.closed", session.id, "closed", session_id=session.id)
             counts = self.release_session_runtime(session)
             return {"id": session.id, "forced": bool((closed or {}).get("forced")), "runtime_released": counts}
         finally:
@@ -1618,7 +1639,8 @@ class Manager:
             if channel is None:
                 channel = {"transfer": "transfer", "check": "both", "job": "both"}.get(action, "terminal")
             self.console.administration.device_packages.guard_connection(binding["target_generation"], cfg, channel=channel)
-        return transports.ConnectionTarget(cfg, lambda channel: self.monitoring.connected(target, binding, channel))
+        return transports.ConnectionTarget(cfg, lambda channel: self.monitoring.connected(target, binding, channel),
+                                           home=self.config.home)
 
     def target_check_binding(self, target, expected_generation=None, expected_fingerprint=None, *, reconcile=True):
         """Bind observations to this device incarnation and the configuration checked."""
@@ -1979,6 +2001,8 @@ class Manager:
             session.changed.set()
         await asyncio.sleep(0)
         await self.workflows.close()
+        if hasattr(self, "_extensions"):
+            await self.extensions.close()
         await self.monitoring.close()
         await self.testing.close()
         for session in list(self.sessions.values()):

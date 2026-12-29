@@ -15,6 +15,7 @@ import sys
 from filelock import FileLock, Timeout
 
 from . import __version__, skill_install
+from .identity import DISTRIBUTION, INSTALL_NAME
 from .errors import RemoteError
 from .install_files import STABLE_SHELL_LAUNCHER, read_install_marker, safe_install_path, write_install_json
 from .runtime import command_prefix, management_home
@@ -77,7 +78,7 @@ def _context(home, install_dir):
     except (OSError, ValueError) as exc:
         raise RemoteError("agent_installation_unknown", "Cannot verify the installation that owns this Agent connection",
                           {"install_dir": str(root), "reason": str(exc)}) from exc
-    selected = management_home(home or os.environ.get("RMG_HOME") or marker.get("home")).expanduser().resolve()
+    selected = management_home(home or (None if DISTRIBUTION else os.environ.get("RMG_HOME")) or marker.get("home")).expanduser().resolve()
     shell = _validate_launcher(root, STABLE_SHELL_LAUNCHER)
     if os.name == "nt":
         powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -112,7 +113,7 @@ def discover(home=None, *, install_dir=None, claude_dir=None, codex_dir=None):
             marker = read_install_marker(Path(install_dir).expanduser().absolute())
         except FileNotFoundError:
             pass
-    current = home or os.environ.get("RMG_HOME") or marker.get("home")
+    current = home or (None if DISTRIBUTION else os.environ.get("RMG_HOME")) or marker.get("home")
     records = _registry(current)
     selected_claude = claude_dir if claude_dir is not None else marker.get("claude_dir")
     native = _profiles(selected_claude, codex_dir)
@@ -219,7 +220,7 @@ def _legacy(context, host, manifest):
             command, [str(context.install_dir / STABLE_SHELL_LAUNCHER)])
     # The legacy source Skill did not record --home. Its direct wrapper is
     # verifiable only for the default manager of the same source runtime.
-    return context.home == (Path.home() / ".remote-mng").resolve() and _same_command(command, context.command)
+    return context.home == (Path.home() / ("." + INSTALL_NAME)).resolve() and _same_command(command, context.command)
 
 
 def _inspect(context, host, skills):
@@ -328,7 +329,7 @@ def _change(home, host, action, *, install_dir=None, claude_dir=None, codex_dir=
 def preview(home, skill_dir):
     """Validate the parent, without installing a Skill or running the Agent."""
     parent = validate_skill_dir(skill_dir, home=home)
-    return {"skills_dir": str(parent), "skill_file": str(parent / "remote-mng" / "SKILL.md")}
+    return {"skills_dir": str(parent), "skill_file": str(parent / skill_install.SKILL_NAME / "SKILL.md")}
 
 
 def connect(home, host, *, install_dir=None, claude_dir=None, codex_dir=None, skill_dir=None):
@@ -401,7 +402,7 @@ def instructions(home=None, *, install_dir=None):
     compact = {**mcp, "args": [*mcp["args"], "--compact"]}
     argv = json.dumps(command, ensure_ascii=False)
     prompt = (
-        f"请在 {environment} 中使用已安装的 remote-mng 完成我的任务。"
+        f"请在 {environment} 中使用已安装的 {INSTALL_NAME} 完成我的任务。"
         f"每次调用沿用下面的 JSON 参数数组。\n{argv}\n"
         "目标明确时直接追加 --json run 设备名 命令。未指定设备时用 --json target list 查找。"
         "当前对话沿用同一个 --client-id。执行结果待核实时按原请求查询。"
@@ -409,5 +410,5 @@ def instructions(home=None, *, install_dir=None):
         "提交成功不代表业务成功，证据不足时报告待核实，不重放可能已生效的操作。"
     )
     return {"home": str(context.home), "environment": environment, "command": command, "prompt": prompt,
-            "compact_mcp_config": json.dumps({"mcpServers": {"remote-mng": compact}}, ensure_ascii=False, indent=2),
-            "mcp": mcp, "mcp_config": json.dumps({"mcpServers": {"remote-mng": mcp}}, ensure_ascii=False, indent=2)}
+            "compact_mcp_config": json.dumps({"mcpServers": {skill_install.SKILL_NAME: compact}}, ensure_ascii=False, indent=2),
+            "mcp": mcp, "mcp_config": json.dumps({"mcpServers": {skill_install.SKILL_NAME: mcp}}, ensure_ascii=False, indent=2)}

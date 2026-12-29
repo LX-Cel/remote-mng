@@ -71,7 +71,7 @@ def _proxy(config):
 def _schema(config, route="target"):
     if not isinstance(config, dict):
         raise _error("A device connection or route must be a JSON object")
-    children = {"jump", "proxy", "transfer"} if route == "target" else {"jump", "proxy"} if route == "transfer" else {"proxy"}
+    children = {"jump", "proxy", "transfer", "transport"} if route == "target" else {"jump", "proxy"} if route == "transfer" else {"proxy"}
     if set(config) - (_SCALAR_FIELDS | _EMPTY_SSH_ARRAYS.keys() | children):
         raise _error("A device has a field outside the portable connection format")
     for name, value in config.items():
@@ -100,6 +100,10 @@ def _schema(config, route="target"):
             if (not isinstance(value, list) or len(value) > 128
                     or any(not isinstance(item, str) or not _ACTION.fullmatch(item) for item in value)):
                 raise _error("A device has invalid action restrictions")
+        elif name == "transport":
+            from .extensions.contract import route_binding
+            if not route_binding(value):
+                raise _error("Invalid transport binding")
         elif name == "proxy":
             _proxy(value)
         elif name == "transfer":
@@ -130,6 +134,8 @@ def _export_endpoint(config, route, required):
         if config.get(name) == []:
             result[name] = []
     _requirements(config, route, required)
+    if config.get("transport"):
+        result["transport"] = config["transport"]
     if proxy := config.get("proxy"):
         result["proxy"] = {name: proxy[name] for name in sorted(_PROXY_FIELDS)}
         if any(proxy.get(key) for key in ("username_env", "username_ref", "password_env", "password_ref")):

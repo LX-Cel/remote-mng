@@ -337,7 +337,9 @@ def main(argv=None, *, bundle=None):
                 print("Command setup: " + integration.get("message", "The user PATH could not be updated."))
                 print("Open the console with: " + integration.get("fallback", ""))
             else:
-                print("Open a new terminal and run: rmg ui (or remote-mng ui).")
+                command = integration.get("command", "rmg ui")
+                alias = integration.get("alias", "remote-mng ui")
+                print(f"Open a new terminal and run: {command} (or {alias}).")
                 print("Already-open terminals and IDEs may need to be fully restarted to reload PATH.")
             for row in result.get("agent_connections", []):
                 label = row.get("label", row.get("id", "Agent"))

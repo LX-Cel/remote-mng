@@ -4,7 +4,7 @@ import * as path from "node:path";
 import {Doc, doc, Failure, identifier, str} from "./model";
 import {hash, Installation} from "./runtime";
 
-export const kinds = ["board","batch","workflow","session","transfer","relay","test","draft","exec","inspect","agent","job"] as const;
+export const kinds = ["board","batch","workflow","session","transfer","relay","test","draft","exec","inspect","agent","job","extension"] as const;
 export type Kind = typeof kinds[number];
 export interface Entry {
     id: string; kind: Kind; label: string; created: number; key: string;
@@ -19,6 +19,7 @@ export function lookup(e: Pick<Entry,"kind"|"id"|"target">): string[] {
         case "test": return ["test","request-get","--target",e.target ?? "","--request-id",id];
         case "relay": return ["file","request-get",id];
         case "inspect": return ["target","inspect-request",e.target ?? "",id];
+        case "extension": return ["extension","get",id];
         case "agent": return ["agent","run","lookup","--request-id-stdin"];
         case "draft": return ["workflow","change-get","--request-id",id,"--scope",e.target || "library"];
         default: return ["operation","request-get",id];

@@ -1,3 +1,4 @@
+import {prefix} from "./release";
 import * as vscode from "vscode";
 import {Doc, doc, Failure, identifier, rows, str} from "./model";
 import {Markup, field, versionDiff} from "./presentation";
@@ -95,7 +96,7 @@ export class Sidebar implements vscode.WebviewViewProvider, vscode.Disposable {
             this.area = "inspect";
             this.board = undefined;
             if (this.view) this.view.show?.(true);
-            else void vscode.commands.executeCommand("remoteMng.overview.focus");
+            else void vscode.commands.executeCommand(prefix + "overview.focus");
         }
         this.paint();
         this.schedule();

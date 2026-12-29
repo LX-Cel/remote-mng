@@ -1,3 +1,5 @@
+import {prefix} from "./release";
+import {contributedActions} from "./contributions";
 import * as vscode from "vscode";
 import {randomBytes, randomUUID} from "node:crypto";
 import {mkdir, readdir, unlink, writeFile} from "node:fs/promises";
@@ -139,7 +141,7 @@ class TerminalPanel implements vscode.Disposable {
         this.originalDevice = {target_generation:initial.target_generation,
             target_config_fingerprint:initial.target_config_fingerprint};
         this.files = join(s.journal.directory,"input",id);
-        this.panel = vscode.window.createWebviewPanel("remoteMng.terminal",this.name+" · 共享终端",
+        this.panel = vscode.window.createWebviewPanel(prefix + "terminal",this.name+" · 共享终端",
             vscode.ViewColumn.Active,{enableScripts:true,enableCommandUris:false,retainContextWhenHidden:true,
                 localResourceRoots:localTerminalResources(s)});
         this.panel.iconPath = vscode.Uri.joinPath(s.extension,"media","device.svg");
@@ -634,6 +636,7 @@ class TerminalPanel implements vscode.Disposable {
                 throw new Failure("wrong_session","命令记录不属于当前终端。");
             return {title:this.name,icon:"terminal",kicker:"终端命令  /  " + this.id.slice(0,8),facts:[["会话编号",this.id]],summary:"仅显示可关联的命令。回显本身不证明执行成功。",
                 actions:[act("回到终端",() => this.reveal(),"primary"),act("搜索输出",() => this.search()),
+                    ...await contributedActions(s,"terminal.actions",{session_id:this.id}),
                     ...(before ? [act("上一页",()=>{ pages.pop(); })] : []),
                     ...(result.before && result.before !== before ? [act("更早命令",()=>{ pages.push(identifier(result.before)); })] : [])],
                 sections:[{title:"命令记录",note:rows(result.blocks).length ? "" : "暂无可关联的命令。",

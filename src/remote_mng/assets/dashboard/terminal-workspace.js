@@ -304,6 +304,12 @@ window.rmgTerminalWorkspace = function (ctx) {
       if (!$("session-agent-analyze").hidden) add("让 Agent 分析",() => $("session-agent-analyze").click(),"agent");
       if (!$("session-save-command").hidden) add("保存命令",() => $("session-save-command").click(),"mark");
     }
+    for (const row of window.rmgExtensions?.actions("workspace.actions") || []) {
+      add(row.title, () => window.rmgExtensions.open(row, {}), "right", row.extension);
+    }
+    if (terminal) for (const row of window.rmgExtensions?.actions("terminal.actions") || []) {
+      add(row.title, () => window.rmgExtensions.open(row, {session_id:terminal}), "terminal", row.extension);
+    }
     add("键盘快捷键",shortcuts,"keyboard");
     add("新建终端",async () => {
       if (current().view === "sessions" || await ctx.navigate("sessions")) $("session-open-picker").click();
@@ -490,6 +496,10 @@ window.rmgTerminalWorkspace = function (ctx) {
       action("搜索输出","search",() => inspector.toggle("output"),"search");
     } else {
       action("快速访问","command",palette,"palette");
+      const activeSession = current().id;
+      if (activeSession) for (const row of window.rmgExtensions?.actions("terminal.actions") || []) {
+        action(row.title, "terminal", () => window.rmgExtensions.open(row, {session_id:activeSession}));
+      }
       action("选择设备新建终端…","terminal",() => ctx.openPicker());
       action("设置标签","pin",panes.activeMenu);
       action("在新窗口打开","window",() => panes.separate());

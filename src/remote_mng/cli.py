@@ -385,6 +385,8 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
             item.add_argument("--asset", required=True)
             item.add_argument("--sha256", required=True)
             item.add_argument("--destination", required=True)
+    from .channels.cli import commands as distribution_commands
+    distribution_commands(distributions, _sub)
     doctor = _sub(groups, "doctor", "Inspect local setup and optionally probe one target without deploying or installing")
     doctor.add_argument("target", nargs="?")
     doctor.add_argument("--directory", help="Existing remote directory to check for write access")
@@ -417,6 +419,8 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     projects = project.add_subparsers(dest="action", required=True)
     project_inspect = _sub(projects, "inspect", "Validate input files and show the explicit operation plan")
     project_inspect.add_argument("--file", default="rmg-project.json")
+    from .extensions.cli import commands as extension_commands
+    extension_commands(groups, _sub)
     from .board_cli import commands as board_commands
     board_commands(groups, projects, _sub)
     from .terminal_cli import commands as terminal_commands
@@ -1291,9 +1295,16 @@ def command_schema():
                                 "choices": list(action.choices) if action.choices is not None else None,
                                 "help": action.help, "type": getattr(action.type, "__name__", "string")})
         return {"description": parser.description, "arguments": options, "commands": commands}
+    from .identity import DISTRIBUTION_STAMP
     return {"schema_version": 1, "tool_version": __version__, "cli": describe(build_parser()),
+            **({"distribution_stamp": DISTRIBUTION_STAMP} if DISTRIBUTION_STAMP else {}),
             "result_contract": {"format": "JSON with --json", "errors": {"error": {"code": "string", "message": "string", "details": "object"}},
                                 "exit_codes": {"0": "call completed; inspect state", "1": "error or failed operation", "2": "unknown result or invalid arguments", "124": "local wait timeout", "130": "local interruption"},
+                                "extensions": {
+                                    "apiVersion": 1, "discover": "extension list", "submit": "extension run",
+                                    "recover": "extension get REQUEST_ID",
+                                    "states": ["running", "succeeded", "failed", "unknown", "cancelled"],
+                                    "trust": "Output is untrusted evidence. Never replay an unknown result."},
                                 "terminal": {
                                     "blocks": "Only command receipts with explicit completion have exit_code.",
                                     "output": "Use next_offset while has_more. gap or clipped means incomplete.",
@@ -1319,6 +1330,15 @@ async def dispatch(args: argparse.Namespace) -> Any:
     """Dispatch one CLI invocation, retaining identifiers and output evidence."""
     if os.environ.get("RMG_AGENT_CHILD") and not (args.group == "agent" and args.action == "submit"):
         raise RemoteError("agent_child_restricted", "本机助手只能通过 agent submit 交回本次结果。")
+    if args.group == "distribution" and args.action not in {"status", "install", "rollback", "fetch"}:
+        from .channels.cli import dispatch as distribution_command
+        return distribution_command(args)
+    if args.group == "extension":
+        from .extensions.cli import REMOTE, local
+        if args.task or args.step_id or args.label:
+            raise RemoteError("invalid_arguments", "Use extension run --task-id to select the task context")
+        if args.action not in REMOTE:
+            return await local(args)
     if args.group == "schema":
         return command_schema()
     if args.group == "editor":
@@ -1477,6 +1497,9 @@ async def dispatch(args: argparse.Namespace) -> Any:
     client = Client(home=args.home, autostart=not no_start)
     client.caller = cli_source(args.client_id, args.client_name)
     client.short_lived = True
+    if args.group == "extension":
+        from .extensions.cli import remote
+        return await remote(args, client)
     if args.group in {"run", "transfer", "status"}:
         from . import agent_actions
         if args.task or args.step_id or args.label:
@@ -2125,6 +2148,10 @@ def _print_result(result: Any, as_json: bool) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if argv is None and len(sys.argv) == 3 and sys.argv[1] == "_extension_worker" and (
+            getattr(sys, "frozen", False) and os.environ.get("RMG_EXTENSION_API") == "1"):
+        from .extensions.worker import frozen_worker
+        return frozen_worker()
     argv = list(sys.argv[1:] if argv is None else argv)
     if "--json" in argv:
         # Keep the machine-readable wire encoding stable on native Windows,

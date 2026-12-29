@@ -1,3 +1,4 @@
+import {prefix} from "./release";
 import * as vscode from "vscode";
 import {Failure} from "./model";
 import {choice, confirm, pick} from "./ui";
@@ -5,7 +6,7 @@ import {Host, identify} from "./runtime";
 import {listWsl, wslChoice, WslChoice} from "./wsl";
 
 export interface Selection { wsl?: WslChoice; }
-export const connectionKey = "remoteMng.wslConnection.v1";
+export const connectionKey = prefix + "wslConnection.v1";
 
 // This is a window/workspace preference. Source-controlled settings cannot choose a distro or an account.
 export function remembered(state: vscode.Memento, host: Host): WslChoice | undefined {

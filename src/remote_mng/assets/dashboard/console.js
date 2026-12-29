@@ -164,6 +164,8 @@
   function updateDraftStatus() {
     const status = $("device-draft-status"); if (!status) return;
     status.textContent = isDirty("设备配置") ? "未保存" : ""; status.hidden = !status.textContent;
+    const adapters = $("device-adapters");
+    if (adapters) adapters.hidden = Boolean(editingDevice || !status.hidden || $("device-host").value);
   }
   async function discardDraft(name) {
     const draft = drafts.get(name), baseline = draft.baseline, value = draftValue(draft);
@@ -1889,6 +1891,17 @@
       return startInspection(item);
     });
     deviceTools.append(health);
+    if (window.rmgExtensions) {
+      deviceTools.append(window.rmgExtensions.slot("device.actions", () => {
+        if (!reviewedDevice(item)) return null;
+        const scope = {target: item.name};
+        if (item.target_generation && item.target_config_fingerprint) {
+          scope.target_generation = item.target_generation;
+          scope.target_config_fingerprint = item.target_config_fingerprint;
+        }
+        return scope;
+      }));
+    }
     const environment = window.rmgEnvironment?.devicePanel(item.name);
     const launchTest = actionButton("运行交互测试", () => {
       if (reviewedDevice(item) && deviceCanRunTest(item)) {
@@ -2839,6 +2852,7 @@
     $("device-passphrase-mode").value = config.passphrase_ref ? "memory" : config.passphrase_env ? "environment" : "none";
     $("device-passphrase").value = config.passphrase_ref || config.passphrase_env || "";
     $("device-route").value = config.jump ? "jump" : config.proxy?.type || "direct";
+    window.rmgExtensions?.routes($("device-route"), config.transport);
     loadEndpoint("jump", config.jump || {}); loadEndpoint("transfer", config.transfer || {});
     $("device-transfer-mode").value = config.transfer ? "custom" : "default";
     $("device-proxy-host").value = config.proxy?.host || ""; $("device-proxy-port").value = config.proxy?.port || "";
@@ -2893,6 +2907,7 @@
     return result;
   }
   function collectDeviceOptions(config, passwords) {
+    delete config.transport;
     config.term_type = $("device-term-type").value.trim() || "xterm";
     for (const [id, field, label, fallback, max, integer, min] of [["device-cols", "cols", "终端列数", 80, 1000, true, 0], ["device-rows", "rows", "终端行数", 24, 1000, true, 0], ["device-transfer-timeout", "transfer_timeout", "传包超时", 3600, 86400, false, 0], ["device-helper-log", "helper_max_log_bytes", "日志上限", 16777216, 1073741824, true, 4095], ["device-helper-free", "helper_min_free_bytes", "保留空间", 8388608, 1099511627776, true, 0]]) config[field] = formNumber(id, label, fallback, max, integer, min);
     for (const key of ["known_hosts", "ssh_config", "passphrase_ref", "passphrase_env"]) delete config[key];
@@ -2903,6 +2918,14 @@
       const passphrase = $("device-passphrase-mode").value;
       if (passphrase !== "none") { if (!$("device-passphrase").value.trim()) throw new Error("请填写私钥口令引用或环境变量名。"); config[passphrase === "memory" ? "passphrase_ref" : "passphrase_env"] = $("device-passphrase").value.trim(); }
       const route = $("device-route").value;
+      if (route.startsWith("ext-")) {
+        const selected = $("device-route").selectedOptions[0]?.dataset.transport;
+        if (!selected) throw new Error("请重新选择连接方式。");
+        config.transport = JSON.parse(selected);
+        config.ssh_config = [];
+        delete config.jump;
+        delete config.proxy;
+      }
       if (route === "jump") config.jump = collectEndpoint("jump", passwords);
       if (["http", "socks5"].includes(route)) {
         const proxy = {type: route, host: $("device-proxy-host").value.trim(), port: formNumber("device-proxy-port", "代理端口", NaN, 65535, true)};
@@ -3101,6 +3124,27 @@
     closeDeviceEditor();
   });
   $("add-device").addEventListener("click", () => editDevice());
+  if (window.rmgExtensions) {
+    const adapters = $("device-adapters");
+    const available = () => !$("device-editor-panel").hidden && !editingDevice &&
+      !isDirty("设备配置") && !$("device-host").value;
+    adapters.append(window.rmgExtensions.slot("device.adapters", () => available() ? {} : null));
+    window.rmgExtensions.setAdapter(config => {
+      // An adapter supplies public endpoint fields only. Never replace an edited draft.
+      if (!available()) return;
+      $("device-protocol").value = config.protocol;
+      $("device-protocol").dispatchEvent(new Event("change"));
+      $("device-host").value = config.host;
+      $("device-port").value = config.port ?? "";
+      if (config.encoding) $("device-encoding").value = config.encoding;
+      if (config.shell) $("device-shell").value = config.shell;
+      resolvedAddress = config.host;
+      suggestNameFromHost();
+      updatePortHint();
+      updateDraftStatus();
+      $("device-name").focus();
+    });
+  }
   $("close-device-editor").addEventListener("click", closeDeviceEditor);
   $("device-auth").addEventListener("change", () => { $("device-password").value = ""; updateAuthFields(); });
   $("device-shell").addEventListener("change", () => { deviceShellSelected = true; });

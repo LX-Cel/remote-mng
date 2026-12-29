@@ -199,6 +199,10 @@ def install_dashboard(app, manager, ui_token, status_provider, *, web_console=No
             "targets": visible_targets,
             "counts": {"attention": device_attention + pending_count + decision_count},
         }
+        if workspace:
+            from .extensions import revision
+            if stamp := revision(manager.config.home):
+                value["extension_revision"] = stamp
         if workspace and editor_channels is not None and editor_token:
             value["editor_access"] = editor_channels.summary()
         if not workspace:

@@ -23,7 +23,7 @@ SUITES = ("smoke_console_usability.cjs", "smoke_device_options.cjs", "smoke_brow
           "smoke_workflow_verification.cjs", "smoke_workbench.cjs", "smoke_demo.cjs",
           "smoke_workflow_capture.cjs", "smoke_workflow_templates.cjs", "smoke_workflow_environments.cjs",
           "smoke_task_home.cjs", "smoke_terminal_collaboration.cjs", "smoke_terminal_workspace.cjs",
-          "smoke_terminal_reliability.cjs", "smoke_motion.cjs")
+          "smoke_terminal_reliability.cjs", "smoke_motion.cjs", "smoke_extensions.cjs")
 
 
 def seed_session_history(home):
@@ -132,6 +132,20 @@ async def run_suite(name, root):
             env["RMG_MOTION_LOOPBACK_PORT"] = str(listener.sockets[0].getsockname()[1])
         if name == "smoke_console_usability.cjs":
             env["RMG_UI_URL"] = await asyncio.to_thread(launcher_fallback, root, home, env, binary, env["RMG_UI_URL"])
+        if name == "smoke_extensions.cjs":
+            from remote_mng.extensions.packages import build
+            from remote_mng.extensions.registry import Registry
+            from remote_mng.extensions.scaffold import init
+            env["RMG_SMOKE_CLI"] = str(binary)
+            for template in ("action", "adapter"):
+                directory = root / ("sample-" + template)
+                init(directory, "python", template=template)
+                if template == "action":
+                    entry = directory / "main.py"
+                    entry.write_text(entry.read_text().replace("    ctx.progress(50)",
+                        "    ctx.progress(50)\n    import time\n    time.sleep(1.2)"), encoding="utf-8")
+                payload = build(directory)
+                Registry(home).install(payload["path"], payload["sha256"], [])
         if name == "smoke_workflows.cjs":
             env["RMG_SMOKE_CLI"] = str(binary)
         if name in {"smoke_workflow_feedback.cjs", "smoke_workbench.cjs", "smoke_workflow_templates.cjs",
@@ -323,6 +337,8 @@ async def run_suite(name, root):
                 await proc.wait()
         if proc.returncode:
             raise RuntimeError(f"{name} exited with status {proc.returncode}")
+        if name == "smoke_extensions.cjs":
+            assert await client.call("target.list") == [], "Adapter proposals cannot create targets"
         if name == "smoke_console_layout.cjs":
             assert len(simulator.starts) == 1, "Viewing the historic test must not submit it again"
         if name == "smoke_workflow_verification.cjs":

@@ -321,6 +321,7 @@ v0.34.0 是首个支持自更新的独立 Skill 版本。v0.33.0 及以前没有
 | 操作交互前台和同一 Shell | [Agent 操作约定](docs/agent-guide.md) · [Shell 命令](docs/shell-v03.md) |
 | 管理远端长任务、日志和空间 | [helper 存储与维护](docs/helper-storage-v03.md) |
 | 查看更新状态、回退和失败恢复 | [更新指南](docs/updates.md) |
+| 独立开发能力、跟随上游版本 | [扩展开发与运行](docs/extensions.md) · [独立发行与同步](docs/independent-distributions.md) |
 | 在网页配置、管理和接管 | [开发者控制台指南](docs/console.md) |
 | 了解当前版本和验证边界 | [0.42.1 发布说明](docs/releases/v0.42.1.md) · [0.10.0 密码管理](docs/releases/v0.10.0.md) · [0.9.4 标题栏修复](docs/releases/v0.9.4.md) |
 | 了解原理和历史演示 | [当前工作原理与实现框架](#工作原理与实现框架) · [交互原理演示](docs/explainer-v02.html) · [0.5 历史记录](docs/v05-validation.md) |

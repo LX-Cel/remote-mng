@@ -1,3 +1,4 @@
+import {prefix} from "./release";
 import {Group, validateFields, Values} from "./fields";
 import {clipboardJobs, render} from "./presentation";
 import {escape, Glyph, Tone} from "./visual";
@@ -100,7 +101,7 @@ export class Pages implements vscode.Disposable {
         const previous = this.open.get(key);
         if (previous) { previous.panel.reveal(); void previous.refresh(); return; }
         const media = vscode.Uri.joinPath(this.extension,"media");
-        const panel = vscode.window.createWebviewPanel("remoteMng.detail",title,{viewColumn:vscode.ViewColumn.Active,
+        const panel = vscode.window.createWebviewPanel(prefix + "detail",title,{viewColumn:vscode.ViewColumn.Active,
             preserveFocus:false},{enableScripts:true,enableCommandUris:false,localResourceRoots:[media],retainContextWhenHidden:true});
         const w = panel.webview;
         const res = (file: string) => w.asWebviewUri(vscode.Uri.joinPath(media,file)).toString();

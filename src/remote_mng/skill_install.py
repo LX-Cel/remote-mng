@@ -22,11 +22,12 @@ import uuid
 from filelock import FileLock, SoftFileLock, Timeout
 
 from . import __version__
+from .identity import DISTRIBUTION, INSTALL_NAME
 from .errors import RemoteError
 from .package_resources import RUNTIME_RESOURCES
 from .runtime import command_prefix, management_home
 
-SKILL_NAME = "remote-mng"
+SKILL_NAME = INSTALL_NAME
 MANIFEST_NAME = ".remote-mng-install.json"
 _FORMAT = 2
 _OWNER = "remote-mng.skill-install"
@@ -331,7 +332,7 @@ def project_skill(action, project, *, home=None):
 
 def _extension_status(root):
     """Describe user-owned instructions separately; never read or manage their bytes."""
-    path = root / "remote-mng" / "USER.md"
+    path = root / SKILL_NAME / "USER.md"
     result = {"path": str(path), "exists": False, "state": "absent", "managed": False}
     try:
         _safe_chain(path)
@@ -351,7 +352,7 @@ def _require_owned(result):
 
 
 def _source_files():
-    source = resources.files("remote_mng").joinpath("assets", "claude_skill", SKILL_NAME)
+    source = resources.files("remote_mng").joinpath("assets", "claude_skill", "remote-mng")
     payloads = {}
 
     def walk(node, prefix=""):
@@ -373,6 +374,9 @@ def _source_files():
             raise ValueError("Package lacks required skill files")
         if len({name.casefold() for name in payloads}) != len(payloads):
             raise ValueError("Package has case-colliding paths")
+        if DISTRIBUTION:
+            from .channels.skill_templates import personalize
+            personalize(payloads, DISTRIBUTION)
         return payloads
     except (OSError, ValueError) as exc:
         raise RemoteError("skill_source_invalid", "The installed package has no valid Claude skill resources", {"reason": str(exc)}) from exc
@@ -386,9 +390,9 @@ def _validate_binding(binding):
     return binding
 
 
-def _build_manifest(payloads, metadata):
+def _build_manifest(payloads, metadata, *, version=None):
     files = {name: hashlib.sha256(data).hexdigest() for name, data in sorted(payloads.items())}
-    manifest = {**metadata, "package_version": __version__, "files": files}
+    manifest = {**metadata, "package_version": version or __version__, "files": files}
     payloads[MANIFEST_NAME] = _manifest_bytes(manifest)
     return payloads, manifest
 
@@ -399,18 +403,20 @@ def _entry(payloads, usage, notes):
     ).replace(b"{{RMG_ENTRY_NOTES}}", notes.encode("utf-8"))
 
 
-def _project_files():
+def _project_files(*, templates=None, package_version=None, profile=DISTRIBUTION):
+    package_version = package_version or __version__
     # Editable installations can contain personal notes beside the package assets.
     # Only the resources from the release inventory are eligible for sharing.
-    prefix = f"claude_skill/{SKILL_NAME}/"
+    prefix = "claude_skill/remote-mng/"
     allowed = {path.removeprefix(prefix) for path in RUNTIME_RESOURCES if path.startswith(prefix)}
-    payloads = {name: data.replace(b"\r\n", b"\n") for name, data in _source_files().items() if name in allowed}
+    templates = _source_files() if templates is None else templates
+    payloads = {name: data.replace(b"\r\n", b"\n") for name, data in templates.items() if name in allowed}
     version = b"{{RMG_MINIMUM_VERSION}}"
-    if (payloads.keys() != allowed or not _VERSION.fullmatch(__version__)
+    if (payloads.keys() != allowed or not _VERSION.fullmatch(package_version)
             or version not in payloads["scripts/rmg.sh"]
             or not all(key in payloads["SKILL.md"] for key in (b"{{RMG_COMMAND_JSON}}", b"{{RMG_ENTRY_NOTES}}"))):
         raise RemoteError("skill_source_invalid", "The installed package lacks required project skill resources")
-    payloads["scripts/rmg.sh"] = payloads["scripts/rmg.sh"].replace(version, __version__.encode("ascii"))
+    payloads["scripts/rmg.sh"] = payloads["scripts/rmg.sh"].replace(version, package_version.encode("ascii"))
     # Check the verifier itself before executing it, even on the first status call.
     for helper in ("files", "release"):
         digest = hashlib.sha256(payloads[f"scripts/skill-{helper}.sh"]).hexdigest().encode("ascii")
@@ -421,18 +427,21 @@ def _project_files():
            "用户要求检查、更新或回退 Skill 时，先读 [Skill 更新与回退](references/skill-updates.md)，"
            "直接用本目录的 `scripts/skill-update.sh`。跳过下面的程序准备，不运行 `rmg update`，"
            "不要求预装 remote-mng。明确要求使用独立项目 Skill 时，以该项目副本为准。\n\n"
-           f"### 首次使用项目 Skill（remote-mng {__version__}）\n\n"
+           f"### 首次使用项目 Skill（remote-mng {package_version}）\n\n"
            "1. 先用上面的入口运行 `--version`。已有兼容版本就继续。只有出现 `RMG_SKILL_NEEDS_CLI` 才准备程序。\n"
-           f"2. 告知用户将从 GitHub 的 LX-Cel/remote-mng 发行标签 v{__version__} 下载本机平台的 ZIP，"
+           f"2. 告知用户将从 GitHub 的 LX-Cel/remote-mng 发行标签 v{package_version} 下载本机平台的 ZIP，"
            "校验后写入用户目录，不改 PATH、项目或个人安装。已有下载与安装授权时直接执行，否则先获得授权。"
            "单独调用同一入口加 `--prepare`。离线时改用 `--prepare --offline ZIP绝对路径 SHA256`，"
            "摘要须来自可信发行记录。不要附带业务参数。\n"
-           f"3. 准备成功后用同一入口复查 `--version`，应为 {__version__}。首次配置设备先与用户核对目标。"
+           f"3. 准备成功后用同一入口复查 `--version`，应为 {package_version}。首次配置设备先与用户核对目标。"
            "缓存的程序使用独立状态目录，日常操作也通过该入口执行。准备失败、入口冲突或校验异常时停止并说明原因，"
            "不要猜测入口、降级、重放指令或把个人路径、配置和凭据写进项目。")
     # A Windows checkout with core.autocrlf must preserve both Bash and the individual digests.
     payloads[".gitattributes"] = b"* text eol=lf\n"
-    return _build_manifest(payloads, {"format": 1, "managed_by": _PROJECT_OWNER})
+    if profile:
+        from .channels.skill_templates import instructions
+        payloads["SKILL.md"] = instructions(payloads["SKILL.md"], profile)
+    return _build_manifest(payloads, {"format": 1, "managed_by": _PROJECT_OWNER}, version=package_version)
 
 
 def _desired_files(binding=None, *, extension_root, owner=None):
@@ -440,7 +449,7 @@ def _desired_files(binding=None, *, extension_root, owner=None):
     for script in ("prepare", "skill-update", "skill-files", "skill-release"):
         payloads.pop(f"scripts/{script}.sh", None)
     # A JSON string is documentation data, never a shell expression or command.
-    extension_path = json.dumps((extension_root / "remote-mng" / "USER.md").as_posix(), ensure_ascii=False)
+    extension_path = json.dumps((extension_root / SKILL_NAME / "USER.md").as_posix(), ensure_ascii=False)
     # Do not resolve(): resolving a Linux virtualenv's python symlink discards
     # the virtualenv and can make the installed remote_mng package unavailable.
     try:
@@ -474,7 +483,7 @@ def _prepare_lock(skills, *, project=False):
     _safe_chain(skills, directory=True)
     skills.mkdir(parents=True, exist_ok=True, mode=0o700)
     _safe_chain(skills, directory=True)
-    lock = skills / (".remote-mng-project.lock" if project else ".remote-mng-install.lock")
+    lock = skills / (f".{SKILL_NAME}-project.lock" if project else f".{SKILL_NAME}-install.lock")
     _safe_chain(lock)
     if lock.exists() and (not lock.is_file() or lock.stat().st_nlink != 1):
         raise RemoteError("unsafe_skill_path", "The skill install lock must be an ordinary unlinked file", {"path": str(lock)})

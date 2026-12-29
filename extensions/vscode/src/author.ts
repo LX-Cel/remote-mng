@@ -1,3 +1,4 @@
+import {contributions, actionFields, actionInput} from "./contributions";
 import * as vscode from "vscode";
 import {randomUUID} from "node:crypto";
 import {Doc, doc, Failure, identifier, isDoc, label, publicData, required, rows, str, strs} from "./model";
@@ -59,6 +60,11 @@ export function stepRow(step: Doc, roles: Doc[], actions: Action[] = []): Row {
             ["记录版本",step.capture_version ? "是" : ""],["核对版本",step.verify_version_from],
             ["等待输出",step.expect],["复用终端",step.session_from],["超时",step.timeout ? str(step.timeout)+" 秒" : ""]];
     let code = str(step.action) || (step.script ? "脚本  " + str(step.script) : "");
+    if (step.kind === "extension") {
+        const info = doc(step.extension);
+        facts.push(["扩展操作",info.action ?? step.capability],["版本",info.version],["证据来源",step.evidence_from]);
+        code = JSON.stringify(publicData(step.input ?? {}));
+    }
     if (step.kind === "test") {
         const preview = doc(step.test_preview);
         code = str(preview.command_preview ?? step.test) + "\n" + JSON.stringify(publicData(preview.parameters ?? step.parameters ?? {}));
@@ -70,7 +76,7 @@ export function stepRow(step: Doc, roles: Doc[], actions: Action[] = []): Row {
         step.kind==="report" ? "file" : step.kind==="job" ? "job" : step.verify_version_from || step.capture_version ? "search" :
             step.kind==="local" ? "tool" : "terminal";
     return {title:str(step.label) || str(step.id),key:str(step.id),icon,meta:str(step.id),facts,
-        status:steps.find(([k]) => k === step.kind)?.[1] ?? label(step.kind),actions,code};
+        status:step.kind === "extension" ? "扩展操作" : steps.find(([k]) => k === step.kind)?.[1] ?? label(step.kind),actions,code};
 }
 
 function showDefinition(s: Scope, value: Doc): void {
@@ -111,13 +117,19 @@ function showDefinition(s: Scope, value: Doc): void {
     };
     const editStep = async (step?: Doc) => {
         const version = edit;
-        const kind = str(step?.kind) || await pick("选择步骤类型",steps.map(([k,v]) => choice(v,k)));
-        if (!kind) return;
+        const extras = await contributions(s,"workflow.steps");
+        const selectedKind = (step?.kind === "extension" ? str(step.capability) : str(step?.kind)) ||
+            await pick("选择步骤类型",[...steps.map(([k,v])=>choice(v,k)),
+                ...extras.map(item=>choice(str(item.title),str(item.action),str(item.extension)))]);
+        if (!selectedKind) return;
+        const extension = extras.find(row => row.action === selectedKind);
+        if (!extension && step?.kind === "extension") throw new Failure("extension_missing","原扩展不可用，保留现有步骤。");
+        const kind = extension ? "extension" : selectedKind;
         const current = rows(draft.steps);
         let order = current.length+1;
         while (current.some(v=>v.id==="step"+order)) order++;
         const suggested = current.at(-1)?.id;
-        const old = step ?? basic("step" + order,kind,"","",suggested ? [str(suggested)] : []);
+        const old = step ?? basic("step" + order,kind,str(extension?.title),"",suggested ? [str(suggested)] : []);
         const names: Field[] = [
             {name:"id",label:"步骤编号",initial:old.id,required:true,locked:!!step},
             {name:"title",label:"步骤名称",initial:old.label,required:true}];
@@ -133,8 +145,17 @@ function showDefinition(s: Scope, value: Doc): void {
         const fields: Field[] = [];
         const role: Field = {name:"role",label:kind === "transfer" ? "接收位置" : "执行位置",required:true,initial:old.role,
             options:options(kind === "local" ? "workspace" : kind === "transfer" && !legacy ? "" : "device")};
-        if (!simple && kind!=="transfer") fields.push(role);
-        if (kind === "transfer") {
+        if (!simple && kind!=="transfer" && !extension) fields.push(role);
+        if (extension) {
+            const permissions = strs(extension.permissions);
+            if (permissions.includes("target.read") || old.role) fields.push(role);
+            if (permissions.some(p=>["session.output.read","evidence.read","file.metadata.read"].includes(p))) {
+                fields.push({name:"sourceStep",label:"证据来源",required:true,initial:old.evidence_from,
+                    options:[["","选择上游步骤"],...current.filter(item=>item!==step).map(item=>[str(item.id),str(item.label)] as Option)]});
+            }
+            for (const field of actionFields(extension)) fields.push({...field,name:"ext_"+field.name,
+                initial:doc(old.input)[field.name] ?? field.initial});
+        } else if (kind === "transfer") {
             fields.push({name:"from",label:"源位置",options:options(legacy ? "workspace" : ""),required:true,initial:old.from_role ?? old.workspace},
                 {name:"source",label:"源文件或上游产物",initial:old.source,required:true,wide:true,hint:"例如 {{steps.build.output}}"},role,
                 {name:"destination",label:legacy ? "接收文件路径" : "接收目录",initial:old.destination_dir ?? old.destination,wide:true,required:true});
@@ -186,6 +207,12 @@ function showDefinition(s: Scope, value: Doc): void {
                     if (legacy) Object.assign(next,{workspace:v.from,destination:v.destination});
                     else Object.assign(next,{from_role:v.from,destination_dir:v.destination,overwrite:v.overwrite === "yes"});
                 }
+                if (extension) {
+                    const values = Object.fromEntries(Object.entries(v).filter(([k])=>k.startsWith("ext_"))
+                        .map(([key, value])=>[key.slice(4),value]));
+                    Object.assign(next,{capability:extension.action,input:actionInput(extension,values),role:v.role || ""});
+                    if (v.sourceStep) next.evidence_from=v.sourceStep; else delete next.evidence_from;
+                }
                 if (kind === "test") Object.assign(next,{test:v.test,parameters:parseObject(str(v.parameters),"测试参数")});
                 for (const prop of ["action","cwd","script","expect","session_from","timeout"]) {
                     if (!(prop in v)) continue;
@@ -205,7 +232,7 @@ function showDefinition(s: Scope, value: Doc): void {
                     throw new Failure("invalid_field","前置步骤包含不存在的编号。",{field:"needs"});
                 if (version!==edit) throw new Failure("workflow_conflict","草稿有变化，请重新核对。");
                 cancel(); selected = str(v.id);
-                return update(version,() => { draft.steps = step ? current.map(r => r === step ? next : r) : [...current,next]; });
+                return update(version,() => { if (extension) draft.version=2; draft.steps = step ? current.map(r => r === step ? next : r) : [...current,next]; });
         }};
         s.pages.refresh();
     };

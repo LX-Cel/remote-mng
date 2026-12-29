@@ -64,6 +64,10 @@ test("only the registered machine-side launcher can reach the process boundary",
   await fs.writeFile(binary,"fixture");
   const resolved = await discover(host,root,"");
   assert.equal(resolved.home,home);
+  await write(".remote-mng-install.json",JSON.stringify({
+    managed_by:"remote-mng.distribution",format:1,home,distribution_stamp:"f".repeat(64)}));
+  await assert.rejects(discover(host,root,""),fails("invalid_install"));
+  await write(".remote-mng-install.json",JSON.stringify({managed_by:"remote-mng.distribution",format:1,home}));
   assert.equal(resolved.prefix.at(-1),path.join(root,"bin",name));
   assert.equal(resolved.prefix.includes("-ExecutionPolicy"),false);
   const runtime = new Runtime(resolved);
@@ -820,4 +824,18 @@ test("another terminal on a live, identified device needs no picker and never bo
     await assert.rejects(openAnother(s,{...session,...change}),fails("target_binding_changed"));
   }
   assert.equal(calls.length,1);
+});
+
+
+test("extension actions use typed forms, fixed arguments and original request recovery",async()=>{
+  const {actionFields,actionInput,actionArgs,resultSections}=require("../dist/contributions");
+  const spec={action:"measure.sample",sha256:"7".repeat(64),input:{type:"object",properties:{
+    count:{type:"integer",title:"条数",default:3},enabled:{type:"boolean"},format:{type:"string",enum:["plain","json"]}
+  },required:["count"]},view:[{kind:"table",field:"summary",columns:["line"],title:"结果"}]};
+  assert.deepEqual(actionFields(spec).map(f=>f.name),["count","enabled","format"]);
+  assert.deepEqual(actionInput(spec,{count:"1",enabled:"false",format:"plain"}),{count:1,enabled:false,format:"plain"});
+  assert.deepEqual(actionArgs(spec,{session_id:"shell"}),["extension","run","measure.sample","--sha256",spec.sha256,
+    "--no-wait","--input","-","--session","shell"]);
+  assert.deepEqual(lookup({kind:"extension",id:"vs-12345"}),["extension","get","vs-12345"]);
+  assert.equal(resultSections(spec,{summary:[{line:"hello"}]})[0].rows[0].title,"hello");
 });

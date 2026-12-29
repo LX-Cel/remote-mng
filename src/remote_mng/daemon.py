@@ -12,6 +12,7 @@ from aiohttp import web
 from filelock import FileLock, Timeout
 
 from . import __version__
+from .identity import DISTRIBUTION_STAMP
 from .browser_site import start_browser_site
 from .client import runtime_dir
 from .config import atomic_json, home_path
@@ -53,10 +54,13 @@ async def run(home=None):
             manager.maintenance = True
 
         def overview_status():
-            return {"running": True, "pid": os.getpid(), "version": __version__, "started_at": started}
+            return {"running": True, "pid": os.getpid(), "version": __version__, "started_at": started,
+                    **({"distribution_stamp": DISTRIBUTION_STAMP} if DISTRIBUTION_STAMP else {})}
 
         def server_status():
-            return {**overview_status(), "protocol_version": 2, "home": str(home),
+            from .extensions import revision
+            stamp = revision(home)
+            return {**({"extension_revision": stamp} if stamp else {}), **overview_status(), "protocol_version": 2, "home": str(home),
                     "sessions": len(manager.sessions), "update": manager.update_readiness(),
                     "editor": {"protocol": 1, "pairing": True, "pinned_transfer": True, "batch_preview": True,
                                "file_inspect": True, "pinned_jobs": True, "workflow_changes": True,
@@ -161,7 +165,8 @@ async def run(home=None):
         manager.monitoring.start()
         manager.workflows.resume_file_selections()
         port = runner.addresses[0][1]
-        atomic_json(info_path, {"port": port, "token": token, "pid": os.getpid(), "version": __version__})
+        atomic_json(info_path, {"port": port, "token": token, "pid": os.getpid(), "version": __version__,
+                                **({"distribution_stamp": DISTRIBUTION_STAMP} if DISTRIBUTION_STAMP else {})})
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:

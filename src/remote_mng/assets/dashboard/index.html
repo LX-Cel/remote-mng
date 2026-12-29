@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/ui/style.css">
     <link rel="stylesheet" href="/ui/xterm.css">
     <link rel="stylesheet" href="/ui/console-views.css">
+    <link rel="stylesheet" href="/ui/extensions.css">
     <link rel="stylesheet" href="/ui/workflow-checklist.css">
     <link rel="stylesheet" href="/ui/workflow-templates.css">
     <link rel="stylesheet" href="/ui/workflow-environments.css">
@@ -24,6 +25,7 @@
     <script src="/ui/log-page.js" defer></script>
     <script src="/ui/app.js" defer>
     </script>
+    <script src="/ui/extensions.js" defer></script>
     <script src="/ui/monitor.js" defer></script>
     <script src="/ui/environment.js" defer></script>
     <script src="/ui/inspections.js" defer></script>
@@ -195,6 +197,7 @@
                         <p id="device-draft-status" class="small" role="status" hidden></p>
 
                       </div>
+                      <div id="device-adapters" hidden></div>
                       <button id="close-device-editor" class="quiet">取消</button>
                     </div>
                     <datalist id="device-ssh-aliases"></datalist>

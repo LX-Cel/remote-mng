@@ -1,3 +1,4 @@
+import {prefix} from "./release";
 import * as vscode from "vscode";
 import {randomBytes} from "node:crypto";
 import {doc, Doc, errorMessage, Failure, identifier, integer, owner, str} from "./model";
@@ -23,10 +24,10 @@ export class Observer implements vscode.WebviewViewProvider, vscode.Disposable {
         if (session.id!==id || !session.target) throw new Failure("wrong_session","终端记录已变化。");
         const source = this.source = {scope,session,id};
         scope.disposables.push({dispose:()=>{ if (this.source===source) this.stop(); }});
-        await vscode.commands.executeCommand("setContext","remoteMng.observing",true);
+        await vscode.commands.executeCommand("setContext",prefix + "observing",true);
         if (source!==this.source) return;
         if (this.view) { this.render(this.view,source); this.view.show(true); }
-        else await vscode.commands.executeCommand("remoteMng.observer.focus");
+        else await vscode.commands.executeCommand(prefix + "observer.focus");
     }
     dispose():void { this.stop(); }
     private stop():void {
@@ -35,7 +36,7 @@ export class Observer implements vscode.WebviewViewProvider, vscode.Disposable {
         this.reader?.dispose();
         this.reader = undefined;
         if (this.view) this.view.webview.html = "";
-        void vscode.commands.executeCommand("setContext","remoteMng.observing",false);
+        void vscode.commands.executeCommand("setContext",prefix + "observing",false);
     }
     resolveWebviewView(view:vscode.WebviewView):void {
         this.view = view;

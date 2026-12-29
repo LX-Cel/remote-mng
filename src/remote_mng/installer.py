@@ -15,6 +15,7 @@ import uuid
 from filelock import FileLock, Timeout
 
 from . import __version__, agent_integrations
+from .identity import COMMAND_NAME, INSTALL_NAME
 from . import distribution as dist, skill_install, updates
 from .errors import RemoteError
 from .install_files import INSTALL_MARKER, bound_shell_launcher
@@ -50,18 +51,18 @@ def _response(result, root, version, action, claude):
         command = install_command(root)
     skill = result.get("skill") or dist.legacy_skill_status(claude)
     connections = result.get("agent_connections") or []
-    steps = ["Open a new terminal and run: rmg ui (or remote-mng ui)."]
+    steps = [f"Open a new terminal and run: {COMMAND_NAME} ui (or {INSTALL_NAME} ui)."]
     if any(item.get("state") == "configured" for item in connections):
         steps.append("Open a new Agent conversation to load the installed Skill.")
     elif skill.get("integrity") == "verified" and skill.get("package_version") == version:
         steps.append("Open a new Claude Code session to load its updated Skill.")
     else:
-        steps.append("The project Skill is separate. If missing, run 'rmg skill install --project .' in the project root.")
-        steps.append("Upgrades maintain existing managed Skills. Manage personal connections with 'rmg ui --agents'.")
+        steps.append(f"The project Skill is separate. If missing, run '{COMMAND_NAME} skill install --project .' in the project root.")
+        steps.append(f"Upgrades maintain existing managed Skills. Manage personal connections with '{COMMAND_NAME} ui --agents'.")
     if command and command["state"] != "ready":
         steps.insert(0, "CLI PATH setup needs attention; open the console with: " + command["fallback"])
     return {**result, "state": state, "action": action, "version": version, "skill": skill,
-            "install_dir": str(root), "message": (result.get("message") or "remote-mng is ready. Open a new terminal and run: rmg ui."
+            "install_dir": str(root), "message": (result.get("message") or f"{INSTALL_NAME} is ready. Open a new terminal and run: {COMMAND_NAME} ui."
                 if state == "succeeded" else result.get("error", {}).get("message", "Resolve the reported installation blocker and run this installer again.")),
             "command_integration": command, "next_steps": steps,
             "advice": steps[0] if command else result.get("advice", steps[-1])}
@@ -97,7 +98,7 @@ def _configure_agents(selected, home, root, claude, version, *, source_command=N
                 "code": "agent_installation_failed", "message": str(exc)}
             result = {"id": host, "label": agent_integrations.HOSTS.get(host, "Custom Skill directory"),
                       "state": "needs_attention", "error": error,
-                      "skill_dir": str(path / "remote-mng") if path is not None else None}
+                      "skill_dir": str(path / INSTALL_NAME) if path is not None else None}
         outcomes.append(result)
     return outcomes
 
@@ -141,6 +142,10 @@ async def _finish(home, root, claude, record, version, no_start):
 async def install(archive, sha256, *, home=None, install_dir=None, claude_dir=None,
                   repository, tag, preview=False, no_start=False, offline=False, agents=(), skill_dirs=()):
     """Install or update the selected verified package without manual sequencing."""
+    from .identity import DISTRIBUTION
+    if DISTRIBUTION:
+        repository = "distribution/" + DISTRIBUTION["id"]
+        offline = DISTRIBUTION["source"] == "offline"
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository or "") or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag or ""):
         raise RemoteError("invalid_release_source", "Select an exact release from a GitHub owner/repository")
     if not isinstance(sha256, str) or not dist._HASH.fullmatch(sha256):
@@ -187,6 +192,8 @@ async def install(archive, sha256, *, home=None, install_dir=None, claude_dir=No
         candidate = work / "updater"
         candidate.mkdir(mode=0o700)
         manifest = await asyncio.to_thread(dist._extract, cached, sha256, candidate)
+        from .identity import ensure_same, profile_of
+        ensure_same(DISTRIBUTION, profile_of(manifest))
         version = manifest["version"]
         if tag != "v" + version:
             raise RemoteError("invalid_release_source", "The package version differs from the selected release")
@@ -199,7 +206,7 @@ async def install(archive, sha256, *, home=None, install_dir=None, claude_dir=No
         source_binding = (not installed.get("installed") and skill.get("integrity") == "verified" and
                           len(binding) == 4 and binding[1:] == ["-P", "-m", "remote_mng"])
         if source_binding:
-            if offline:
+            if offline or DISTRIBUTION:
                 raise RemoteError("offline_source_installation_unsupported",
                                   "This offline package cannot replace an existing Python/uv installation. Its program, Skill and manager were preserved; use a supported standalone installation for offline updates.",
                                   {"source_mutation_attempted": False, "installation_changed": False,

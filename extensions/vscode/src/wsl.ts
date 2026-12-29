@@ -1,3 +1,4 @@
+import {installName, matchesRelease} from "./release";
 import {execFile} from "node:child_process";
 import {createHash} from "node:crypto";
 import {lstat, realpath} from "node:fs/promises";
@@ -129,7 +130,7 @@ if [ "$mode" = map ]; then
     exit 0
 fi
 root=$1
-if [ -z "$root" ]; then root="$HOME/.local/share/remote-mng"; fi
+if [ -z "$root" ]; then root="$HOME/.local/share/${installName}"; fi
 shift
 [ -d "$root" ] || exit 82
 directory "$root" || exit 83
@@ -192,7 +193,7 @@ export async function discoverWsl(local: Host, request: WslChoice): Promise<Inst
     let info;
     try {
         info = doc(JSON.parse(marker));
-        if (info.managed_by !== "remote-mng.distribution" || info.format !== 1 || doc(JSON.parse(record)).rmg !== sha)
+        if (info.managed_by !== "remote-mng.distribution" || info.format !== 1 || !matchesRelease(info) || doc(JSON.parse(record)).rmg !== sha)
             throw wslError(83);
     } catch { throw wslError(83); }
     const home = linuxPath(choice.stateHome || required(info.home,"WSL 状态目录"));

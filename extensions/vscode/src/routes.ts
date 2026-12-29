@@ -1,4 +1,5 @@
 import {Doc, Failure} from "./model";
+import {extensionReport} from "./contributions";
 import {Scope} from "./scope";
 import {device, editTarget, inspection, monitor} from "./devices";
 import {helper, jobs} from "./jobs";
@@ -14,7 +15,8 @@ export async function route(s: Scope, name: string, data: Doc): Promise<void> {
     s.active();
     switch (name) {
         case "device": return device(s,data);
-        case "addTarget": return editTarget(s);
+        case "extensionReport": return extensionReport(s,data);
+        case "addTarget": return editTarget(s,undefined,data.proposal);
         case "helper": return helper(s,data);
         case "jobs": return jobs(s,data);
         case "monitor": return monitor(s,data);

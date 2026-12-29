@@ -1,3 +1,4 @@
+import {installName, matchesRelease} from "./release";
 import {spawn, ChildProcessWithoutNullStreams} from "node:child_process";
 import {createHash} from "node:crypto";
 import {lstat, readFile, realpath} from "node:fs/promises";
@@ -69,8 +70,8 @@ async function metadata(file: string): Promise<Buffer> {
 }
 
 export function defaultRoot(): string {
-    return process.platform === "win32" ? path.join(process.env.LOCALAPPDATA ?? path.join(homedir(),"AppData","Local"),"remote-mng") :
-        path.join(homedir(),".local","share","remote-mng");
+    return process.platform === "win32" ? path.join(process.env.LOCALAPPDATA ?? path.join(homedir(),"AppData","Local"),installName) :
+        path.join(homedir(),".local","share",installName);
 }
 
 export async function discover(host: Host, selected: string, stateHome: string): Promise<Installation> {
@@ -78,7 +79,7 @@ export async function discover(host: Host, selected: string, stateHome: string):
     const windows = process.platform === "win32";
     try {
         const marker = doc(JSON.parse((await metadata(path.join(root, ".remote-mng-install.json"))).toString("utf8")));
-        if (marker.managed_by !== "remote-mng.distribution" || marker.format !== 1) {
+        if (marker.managed_by !== "remote-mng.distribution" || marker.format !== 1 || !matchesRelease(marker)) {
             throw new Failure("invalid_install", "未能识别受管安装记录，请核对安装根目录。");
         }
         const home = absolute(stateHome || required(marker.home, "状态目录"));
@@ -107,7 +108,7 @@ export async function discover(host: Host, selected: string, stateHome: string):
 // powershell.exe -File rejects a bare '-' before the verified launcher sees it.
 // argparse's joined option syntax retains stdin semantics without a shell command.
 export function launcherArgs(args: string[]): string[] {
-    const stdin = new Set(["--file","--script","--params-file","--settings","--request-id","--owner"]);
+    const stdin = new Set(["--file","--input","--script","--params-file","--settings","--request-id","--owner"]);
     const result: string[] = [];
     for (let i=0;i<args.length;i++) {
         const item = args[i]!;
@@ -131,6 +132,7 @@ export class Runtime {
     private readonly waiters: Array<() => void> = [];
     online = false;
     editor = false;
+    extensionRevision = "";
     pid = 0;
 
     constructor(readonly install: Installation) {}
@@ -246,6 +248,9 @@ export class Runtime {
     async get(args: string[], opts: CallOptions = {}): Promise<Doc> {
         const data = await this.read(args,opts);
         if (!isDoc(data)) throw new Failure("invalid_response","管理器没有返回预期的对象。");
+        if (args[0] === "server" && args[1] === "status" && matchesRelease(data)) {
+            this.extensionRevision = str(data.extension_revision);
+        }
         return data;
     }
 
@@ -264,7 +269,7 @@ export class Runtime {
             const cli = doc(schema.cli);
             this.cliSupportsNoStart = Array.isArray(cli.arguments) &&
                 cli.arguments.some(arg => doc(arg).name === "no_autostart");
-            if (schema.schema_version !== 1 || (!this.install.test && schema.tool_version !== this.install.version)) {
+            if (schema.schema_version !== 1 || !matchesRelease(schema) || (!this.install.test && schema.tool_version !== this.install.version)) {
                 throw new Failure("incompatible","CLI 版本与所选安装不符，请检查当前环境。");
             }
             this.checked = true;
@@ -274,7 +279,7 @@ export class Runtime {
         const status = await this.get(["server","status"]);
         if (!status.running) throw new Failure("daemon_not_running","管理器未启动。");
         const home = required(status.home,"管理器状态目录");
-        if ((this.install.bridge ? home !== this.install.home : !samePath(home,this.install.home)) || status.protocol_version !== 2 ||
+        if ((this.install.bridge ? home !== this.install.home : !samePath(home,this.install.home)) || status.protocol_version !== 2 || !matchesRelease(status) ||
             (!this.install.test && str(status.version) !== this.install.version)) {
             throw new Failure("wrong_manager","正在运行的管理器与所选环境不一致，原会话已保留。");
         }

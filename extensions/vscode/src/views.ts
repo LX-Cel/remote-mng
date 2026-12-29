@@ -1,3 +1,4 @@
+import {prefix} from "./release";
 import * as vscode from "vscode";
 import {Doc, doc, display, errorMessage, identifier, integer, label, owner, rows, str, time} from "./model";
 import {Scope, targetLabel} from "./scope";
@@ -15,8 +16,8 @@ export class Item extends vscode.TreeItem {
         this.iconPath = new vscode.ThemeIcon(icon);
         this.description = display(detail);
         this.tooltip = [display(title),display(detail),display(help)].filter(Boolean).join("\n");
-        if (kind) this.contextValue = "remoteMng." + kind;
-        if (action) this.command = {title:"打开",command:"remoteMng._open",arguments:[this]};
+        if (kind) this.contextValue = prefix + kind;
+        if (action) this.command = {title:"打开",command:prefix + "_open",arguments:[this]};
         this.accessibilityInformation = {label:[display(title), display(detail)].filter(Boolean).join("，")};
     }
 }
@@ -27,7 +28,7 @@ export class Tree implements vscode.TreeDataProvider<Item>, vscode.Disposable {
     items: Item[] = [];
     private readonly view: vscode.TreeView<Item>;
     constructor(readonly name: View, reveal: () => void) {
-        this.view = vscode.window.createTreeView("remoteMng." + name,{treeDataProvider:this,showCollapseAll:false});
+        this.view = vscode.window.createTreeView(prefix + name,{treeDataProvider:this,showCollapseAll:false});
         this.view.onDidChangeVisibility(() => { if (this.view.visible) reveal(); });
     }
     get visible(): boolean { return this.view.visible; }

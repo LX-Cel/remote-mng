@@ -1,3 +1,4 @@
+import {prefix} from "./release";
 import * as vscode from "vscode";
 import {Doc, doc, errorMessage, Failure, publicData, str} from "./model";
 import {Scope} from "./scope";
@@ -9,7 +10,7 @@ export type {Field, Values} from "./fields";
 export function form(s: Scope, title: string, description: string, groups: Group[], button: string,
     submit: (values: Values) => Promise<boolean | undefined>): void {
     const media = vscode.Uri.joinPath(s.extension,"media");
-    const panel = vscode.window.createWebviewPanel("remoteMng.form",title,vscode.ViewColumn.Active,
+    const panel = vscode.window.createWebviewPanel(prefix + "form",title,vscode.ViewColumn.Active,
         {enableScripts:true,enableCommandUris:false,localResourceRoots:[media],retainContextWhenHidden:true});
     s.disposables.push(panel);
     const w = panel.webview;

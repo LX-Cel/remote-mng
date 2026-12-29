@@ -10,6 +10,7 @@ import tempfile
 import uuid
 
 from . import agent_actions
+from .identity import INSTALL_NAME
 from .board_project import digest, portable, recipe_path, reject
 from .errors import RemoteError
 from .runtime import management_home
@@ -33,7 +34,7 @@ def project_root(project=None):
             break
         if marker.is_dir() or (directory / ".git").exists():
             return str(directory)
-        if (directory / ".claude" / "skills" / "remote-mng" / "SKILL.md").is_file():
+        if (directory / ".claude" / "skills" / INSTALL_NAME / "SKILL.md").is_file():
             return str(directory)
     return str(current)
 

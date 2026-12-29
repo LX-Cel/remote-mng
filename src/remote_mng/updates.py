@@ -318,10 +318,13 @@ async def check_update(home=None, install_dir=None, claude_dir=None, repository=
     home, root, claude = _context(home, install_dir, claude_dir)
     current = await update_status(home, root, claude)
     installation = current["installation"]
+    from .identity import DISTRIBUTION
+    if DISTRIBUTION and repository and repository != "distribution/" + DISTRIBUTION["id"]:
+        raise RemoteError("distribution_mismatch", "Check updates only from the configured release source")
     selected_channel = channel or update_channel(home)
     if selected_channel not in {"stable", "preview"}:
         raise RemoteError("invalid_update_channel", "Select stable or preview")
-    if update_delivery(home) == "offline":
+    if update_delivery(home) == "offline" or (DISTRIBUTION and DISTRIBUTION["source"] == "offline"):
         plan_id = uuid.uuid4().hex
         plan = {"id": plan_id, "plan_id": plan_id, "state": "blocked", "action": "update", "created_at": time.time(),
                 "expires_at": time.time() + PLAN_LIFETIME, "current_version": installation["current_version"],
@@ -334,7 +337,10 @@ async def check_update(home=None, install_dir=None, claude_dir=None, repository=
         dist._json(directory / f"plan-{plan_id}.json", plan)
         dist._json(directory / "latest-plan.json", plan)
         return plan
-    if selected_channel == "stable":
+    if DISTRIBUTION:
+        from .channels.source import release_for
+        release = await asyncio.to_thread(release_for, DISTRIBUTION, dist.platform_tag(), tag, selected_channel)
+    elif selected_channel == "stable":
         release = await asyncio.to_thread(_release, repository or installation["repository"], tag)
     else:
         release = await asyncio.to_thread(_release, repository or installation["repository"], tag, selected_channel)
@@ -442,7 +448,9 @@ async def start_update(home=None, install_dir=None, claude_dir=None, plan_id=Non
         if not selected or selected not in current["versions"] or selected == current["current_version"]:
             raise RemoteError("rollback_unavailable", "Select a different retained compatible installed version")
         from .config import ensure_config_compatible
-        ensure_config_compatible(home, selected)
+        from .identity import DISTRIBUTION
+        compatibility = dist._manifest(root / "versions" / selected)["distribution"]["core"]["version"] if DISTRIBUTION else selected
+        ensure_config_compatible(home, compatibility)
         plan = {"id": uuid.uuid4().hex, "action": "rollback", "state": "ready", "created_at": time.time(),
                 "current_version": current["current_version"], "target_version": selected,
                 "home": str(home), "install_dir": str(root), "claude_dir": str(claude) if claude is not None else None, "installation": current}
@@ -802,7 +810,12 @@ async def _execute(home, record):
             if record.get("offline") or plan.get("offline"):
                 raise RemoteError("offline_artifact_missing", "The cached offline package is missing. Copy the complete installer package again; no download was attempted.",
                                   {"network_checked": False, "installation_changed": False})
-            await asyncio.to_thread(dist.download_release, release["repository"], release["tag"], release["asset"], release["sha256"], archive)
+            from .identity import DISTRIBUTION
+            if DISTRIBUTION:
+                from .channels.source import download
+                await asyncio.to_thread(download, DISTRIBUTION, release, archive)
+            else:
+                await asyncio.to_thread(dist.download_release, release["repository"], release["tag"], release["asset"], release["sha256"], archive)
         _progress(home, record, "preparing")
         source = {key: release[key] for key in ("repository", "tag", "asset", "sha256")}
         prepared = await dist.prepare_artifact(archive, release["sha256"], source=source, **options)

@@ -12,11 +12,12 @@ from pathlib import Path
 import shlex
 import tempfile
 
+from .identity import COMMAND_NAME, INSTALL_NAME
 from .errors import RemoteError
 from .install_files import STABLE_SHELL_LAUNCHER, read_install_marker, safe_install_path, write_install_json
 
-_BEGIN = "# >>> remote-mng command >>>"
-_END = "# <<< remote-mng command <<<"
+_BEGIN = f"# >>> {INSTALL_NAME} command >>>"
+_END = f"# <<< {INSTALL_NAME} command <<<"
 
 
 def _digest(value):
@@ -97,7 +98,7 @@ def _posix_path(directory, profile, recorded):
     zhome = Path(os.environ.get("ZDOTDIR", profile)).expanduser().absolute()
     if zhome != profile:
         files += [zhome / ".zprofile", zhome / ".zshrc"]
-    fish = Path(os.environ.get("XDG_CONFIG_HOME", profile / ".config")) / "fish/conf.d/remote-mng.fish"
+    fish = Path(os.environ.get("XDG_CONFIG_HOME", profile / ".config")) / f"fish/conf.d/{INSTALL_NAME}.fish"
     # Fish quoting is deliberately separate from POSIX shell quoting.
     fq = "'" + str(directory).replace("\\", "\\\\").replace("'", "\\'") + "'"
     fish_block = (f"{_BEGIN}\nif not contains -- {fq} $PATH\n    set -gx PATH {fq} $PATH\nend\n{_END}").encode()
@@ -143,7 +144,7 @@ def install_command(root):
     root = Path(root).absolute()
     directory = root / "commands"
     record_path = root / ".remote-mng-command.json"
-    result = {"command": "rmg ui", "alias": "remote-mng ui", "directory": str(directory),
+    result = {"command": COMMAND_NAME + " ui", "alias": INSTALL_NAME + " ui", "directory": str(directory),
               "restart_terminal": True,
               "fallback": str(root / "bin" / ("Open remote-mng.cmd" if os.name == "nt" else "open-console.sh"))}
     try:
@@ -173,16 +174,16 @@ def install_command(root):
                 'echo Invalid remote-mng release pointer 1>&2\r\nset "RMG_EXIT=2"\r\n:finished\r\n'
                 'if defined RMG_CODEPAGE "%SystemRoot%\\System32\\chcp.com" %RMG_CODEPAGE% >nul\r\n'
                 'exit /b %RMG_EXIT%\r\n').encode("utf-8")
-            payloads = {name + ".cmd": payload for name in ("rmg", "remote-mng")}
+            payloads = {name + ".cmd": payload for name in (COMMAND_NAME, INSTALL_NAME)}
             # Keep the selected management home without passing untrusted shell arguments
             # through cmd.exe a second time when the project skill runs under Git Bash.
             launcher = shlex.quote((root / STABLE_SHELL_LAUNCHER).as_posix())
-            payloads["rmg.sh"] = ("#!/bin/sh\nset -eu\nexport MSYS2_ARG_CONV_EXCL='*'\n"
+            payloads[COMMAND_NAME + ".sh"] = ("#!/bin/sh\nset -eu\nexport MSYS2_ARG_CONV_EXCL='*'\n"
                                   f"exec /bin/sh {launcher} --home {shlex.quote(home)} \"$@\"\n").encode()
         else:
             payload = ("#!/bin/sh\nset -eu\n"
                        f"exec /bin/sh {shlex.quote(str(root / STABLE_SHELL_LAUNCHER))} --home {shlex.quote(home)} \"$@\"\n").encode()
-            payloads = {name: payload for name in ("rmg", "remote-mng")}
+            payloads = {name: payload for name in (COMMAND_NAME, INSTALL_NAME)}
         for name, payload in payloads.items():
             path = directory / name
             safe_install_path(path)

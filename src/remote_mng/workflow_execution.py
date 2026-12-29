@@ -400,6 +400,9 @@ class StepExecutor:
                 if spec.get("produces"):
                     return await self.files.produce(spec, record, lambda: self._local(spec, record, self._workspace(spec["role"])))
                 return await self._local(spec, record, self._workspace(spec["role"]))
+        if kind == "extension":
+            from .extensions.workflow import execute
+            return await execute(self, spec, record)
         if kind == "report":
             counts = {s["id"]: s["state"] for s in self.run["steps"] if s["id"] in spec["needs"]}
             return _result(output=self._text(spec.get("action", "")), predecessors=counts)

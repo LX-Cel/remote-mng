@@ -47,6 +47,8 @@ def _json(value):
 
 def _review_token(workflow_id, revision, context, scripts=None):
     inputs = [workflow_id, revision, context["definition"], context["bindings"], context["devices"], context["workspaces"]]
+    if context.get("extensions"):
+        inputs.append({"extensions": context["extensions"]})
     if context.get("tests"):
         inputs.append({name: {key: value for key, value in preview.items() if key != "blocked_by"}
                        for name, preview in context["tests"].items()})
@@ -557,6 +559,10 @@ class WorkflowRunner:
         role = step["role"]
         devices, bindings = context["devices"], context["bindings"]
         action = {"remote": "exec", "job": "job", "session": "session"}.get(step["kind"])
+        if step["kind"] == "extension":
+            from .extensions.workflow import preview
+            context.setdefault("extensions", {})[step["id"]] = preview(self.manager, step)
+            return
         if step["kind"] == "test":
             context["tests"][step["id"]] = preview_test(self.manager, bindings[role], step)
             return
@@ -588,6 +594,9 @@ class WorkflowRunner:
                                                "cwd", "produces", "artifact", "source", "destination",
                                                "destination_dir", "capture_version", "verify_version_from") if key in spec}
             row["location"] = bindings.get(spec["role"])
+            if spec["kind"] == "extension":
+                row.update(extension=context["extensions"][spec["id"]], input=spec.get("input", {}),
+                           evidence_from=spec.get("evidence_from"))
             if spec["kind"] == "test":
                 row["test_preview"] = context["tests"][spec["id"]]
             if spec["kind"] == "transfer":
@@ -632,6 +641,8 @@ class WorkflowRunner:
                     raise RemoteError("request_conflict", "这个请求编号已用于其他工作流参数或版本。")
                 return json.loads(row[1])
             context = self._context(definition, bindings, target_generations)
+            if context.get("extensions") and require_library_revision and not review_token:
+                raise RemoteError("workflow_review_required", "请先核对扩展操作和版本。")
             if context.get("tests") and require_library_revision and not review_token:
                 raise RemoteError("workflow_review_required", "请先预检测试设备、命令与参数，再使用预检标识运行。")
             # Board verification already pins its scripts separately. For an ordinary
@@ -1075,6 +1086,7 @@ class WorkflowRunner:
                 await executor.release_sessions()
             self._save(run)
             if run["state"] != "waiting":
+                self.manager.extension_event("workflow.finished", run_id, run["state"])
                 self.active.pop(run_id, None)
                 self.children.pop(run_id, None)
                 if run["state"] != "unknown":

@@ -1,0 +1,244 @@
+"""Independent products assembled from verified, immutable upstream payloads."""
+import hashlib
+import json
+from pathlib import Path
+import zipfile
+
+import pytest
+
+from remote_mng import __version__
+from remote_mng.cli import main
+from remote_mng.distribution import MANIFEST
+from remote_mng.extensions.packages import build
+from remote_mng.extensions.scaffold import init
+from remote_mng.runtime import CONTRACTS, platform_tag
+
+
+def cli(capsys, root, *args, status=0):
+    code = main(["--home", str(root / "state"), "--json", "distribution", *map(str, args)])
+    result = capsys.readouterr()
+    assert code == status, result
+    return json.loads(result.out)
+
+
+def core_archive(root, version=__version__, revision="1" * 40, api=1, platform=None):
+    platform = platform or platform_tag()
+    exe = "rmg.exe" if platform.startswith("windows") else "rmg"
+    files = {exe: b"test-v1"}
+    source = Path(__file__).resolve().parents[1] / "src/remote_mng/assets/claude_skill/remote-mng"
+    for path in source.rglob("*"):
+        if path.is_file():
+            files["_internal/remote_mng/assets/claude_skill/remote-mng/" + path.relative_to(source).as_posix()] = path.read_bytes()
+    meta = {"format": 1, "product": "remote-mng", "version": version, "contracts": CONTRACTS,
+            "platform": platform, "executable": exe, "extension_api": api, "revision": revision,
+            "files": {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}}
+    archive = root / f"core-{platform}-{revision[:7]}.zip"
+    with zipfile.ZipFile(archive, "w") as out:
+        out.writestr(MANIFEST, json.dumps(meta))
+        for key, data in files.items():
+            out.writestr(key, data)
+    return archive
+
+
+def prepare(capsys, root, source="offline"):
+    channel = root / "lab-tools"
+    cli(capsys, root, "init", channel, "--source", source)
+    init(root / "notes", "declarative")
+    addon = build(root / "notes")
+    core = core_archive(root)
+    receipt = cli(capsys, root, "sync", channel, "--core", core, "--extension", addon["path"])
+    return channel, addon, core, receipt
+
+
+def test_build_from_locked_inputs_and_reject_changed_package(tmp_path, capsys):
+    project, addon, core, receipt = prepare(capsys, tmp_path)
+    assert receipt["core"]["version"] == __version__ and receipt["version"] == "1.0.0"
+    assert receipt["core"]["revision"] == "1" * 40
+    assert receipt["extensions"][0]["sha256"] == addon["sha256"]
+    lock = project / "distribution.lock"
+    assert str(tmp_path) not in lock.read_text()
+    original = core.read_bytes()
+    result = cli(capsys, tmp_path, "build", project)
+    assert core.read_bytes() == original
+    platform = platform_tag()
+    payload = result["artifacts"][platform]
+    archive = Path(payload["path"])
+    assert archive.is_file()
+    with zipfile.ZipFile(archive) as data:
+        meta = json.loads(data.read(MANIFEST))
+        assert meta["version"] == "1.0.0"
+        assert meta["distribution"]["core"]["version"] == __version__
+        assert meta["distribution"]["id"] == "lab-tools"
+        assert meta["distribution"]["source"] == "offline"
+        assert data.read(meta["executable"]) == b"test-v1"
+        for name, digest in meta["files"].items():
+            assert hashlib.sha256(data.read(name)).hexdigest() == digest
+    with zipfile.ZipFile(result["skill"]["path"]) as skill:
+        assert "remote-mng-lab-tools/SKILL.md" in skill.namelist()
+        assert not any(b"LX-Cel/remote-mng" in skill.read(item) for item in skill.namelist())
+    assert cli(capsys, tmp_path, "build", project)["artifacts"] == result["artifacts"]
+    Path(addon["path"]).write_bytes(b"interrupted")
+    error = cli(capsys, tmp_path, "build", project, status=1)
+    assert error["error"]["code"] == "distribution_integrity"
+    assert hashlib.sha256(archive.read_bytes()).hexdigest() == payload["sha256"]
+
+
+def test_sync_requires_compatible_core_and_keeps_both_repositories_unchanged(tmp_path, capsys):
+    project, addon, core, _ = prepare(capsys, tmp_path)
+    before = {p: p.read_bytes() for p in project.glob("distribution.*")}
+    broken = core_archive(tmp_path, "1.0.0", "2" * 40, api=2)
+    problem = cli(capsys, tmp_path, "sync", project, "--core", broken, "--version", "1.0.1", status=1)
+    assert problem["error"]["code"] == "extension_incompatible"
+    assert all(p.read_bytes() == data for p, data in before.items())
+    updated = core_archive(tmp_path, "0.51.0", "3" * 40)
+    receipt = cli(capsys, tmp_path, "sync", project, "--core", updated, "--version", "1.0.1")
+    assert receipt["core"]["revision"] == "3" * 40
+    assert receipt["extensions"][0]["sha256"] == addon["sha256"]
+    assert core.exists()
+
+
+def test_verify_update_sources_and_reject_substitution(capsys, tmp_path):
+    from remote_mng.channels.source import download, release_for
+    from remote_mng.errors import RemoteError
+    channel, _, _, _ = prepare(capsys, tmp_path, (tmp_path / "lab-tools/dist").as_uri())
+    result = cli(capsys, tmp_path, "build", channel)
+    selection = release_for(result, platform_tag())
+    assert selection == release_for(result, platform_tag(), "v1.0.0")
+    archive = tmp_path / "download.zip"
+    download(result, selection, archive)
+    assert hashlib.sha256(archive.read_bytes()).hexdigest() == selection["sha256"]
+    Path(result["artifacts"][platform_tag()]["path"]).write_bytes(b"wrong zip")
+    with pytest.raises(RemoteError, match="Download"):
+        download(result, selection, tmp_path / "unexpected.zip")
+    assert not (tmp_path / "unexpected.zip").exists()
+
+    index = Path(result["index"])
+    metadata = json.loads(index.read_bytes())
+    metadata["release"]["version"] = "1.0.1"
+    index.write_text(json.dumps(metadata))
+    with pytest.raises(RemoteError, match="signature"):
+        release_for(result, platform_tag())
+
+
+def test_source_limits_and_reserved_id(capsys, tmp_path):
+    from remote_mng.channels.source import source_type
+    from remote_mng.errors import RemoteError
+    for value in ("http://example.test", "https://host/?q=x", "https://host/path#fragment",
+                  "file://server/share", "/local/path", "https://reader@host", "github:unbound"):
+        with pytest.raises(RemoteError):
+            source_type(value)
+    assert source_type("https://example.test/path") == "static"
+    assert source_type("github:example/tools") == "github"
+    result = cli(capsys, tmp_path, "init", tmp_path / "remote-mng", status=1)
+    assert result["error"]["code"] == "invalid_distribution"
+    assert not (tmp_path / "remote-mng/distribution.yaml").exists()
+
+
+def test_side_by_side_installation_does_not_override_shared_commands(tmp_path, capsys):
+    import os
+    import subprocess
+    import sys
+    project, *_ = prepare(capsys, tmp_path)
+    result = cli(capsys, tmp_path, "build", project)
+    folder = tmp_path / "owned"
+    folder.mkdir()
+    binary = folder / ("rmg.exe" if os.name == "nt" else "rmg")
+    with zipfile.ZipFile(result["artifacts"][platform_tag()]["path"]) as data:
+        data.extract(MANIFEST, folder)
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    prior = "# >>> remote-mng command >>>\nexport PATH=personal\n# <<< remote-mng command <<<\n"
+    (profile / ".bashrc").write_text(prior)
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / ".remote-mng-install.json").write_text(json.dumps({"home": str(tmp_path / "state")}))
+    env = dict(os.environ, HOME=str(profile), USERPROFILE=str(profile), XDG_CONFIG_HOME=str(profile / ".config"),
+               ZDOTDIR=str(profile), RMG_HOME=str(tmp_path / "original-home"))
+    body = """import json,sys
+sys.frozen=True
+sys.executable=sys.argv[1]
+from remote_mng.command_install import install_command
+from remote_mng.runtime import management_home
+from remote_mng.skill_install import SKILL_NAME
+print(json.dumps([install_command(sys.argv[2]), str(management_home()), SKILL_NAME]))
+"""
+    output = subprocess.check_output([sys.executable, "-I", "-c", body, str(binary), str(app)], env=env)
+    state, home, name = json.loads(output)
+    assert state["command"] == "rmg-lab-tools ui"
+    assert name == "remote-mng-lab-tools" and Path(home) == profile / ".remote-mng-lab-tools"
+    commands = {p.stem for p in (app / "commands").iterdir()}
+    assert commands == {"rmg-lab-tools", "remote-mng-lab-tools"}
+    assert (profile / ".bashrc").read_text().startswith(prior)
+    if os.name != "nt":
+        assert state["state"] == "ready"
+        assert "remote-mng-lab-tools command" in (profile / ".bashrc").read_text()
+
+
+def test_homes_for_different_signers_cannot_be_reused(capsys, tmp_path):
+    from remote_mng.errors import RemoteError
+    from remote_mng.identity import check_home, stamp
+    project, _, _, first = prepare(capsys, tmp_path)
+    home = tmp_path / "selected"
+    home.mkdir()
+    check_home(home, first, claim=True)
+    assert stamp(first) == stamp({**first, "version": "2.0.1"})
+    check_home(home, {**first, "version": "2.0.1"})
+    for other in (None, {**first, "id": "another"}, {**first, "source": "github:example/tools"},
+                  {**first, "publicKey": "unknown"}):
+        with pytest.raises(RemoteError, match="state directory"):
+            check_home(home, other)
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    (legacy / "config.json").write_text("{}")
+    with pytest.raises(RemoteError, match="state directory"):
+        check_home(legacy, first, claim=True)
+    assert len(list(legacy.iterdir())) == 1
+    assert cli(capsys, tmp_path, "verify", project) == first
+
+
+def test_standalone_skill_verifies_release_before_a_runtime_exists(capsys, tmp_path):
+    import subprocess
+    from test_skill_install import bash_executable, isolated_shell_system
+    project, *_ = prepare(capsys, tmp_path, (tmp_path / "lab-tools/dist").as_uri())
+    built = cli(capsys, tmp_path, "build", project)
+    with zipfile.ZipFile(built["skill"]["path"]) as package:
+        package.extractall(tmp_path / "skills")
+    script = tmp_path / "skills/remote-mng-lab-tools/scripts/skill-release.sh"
+    env = isolated_shell_system(tmp_path)
+    env["RMG_SKILL_MIRROR"] = "https://unused.invalid"
+    command = [bash_executable(), "--noprofile", "--norc", script.as_posix(), "check", "latest"]
+    result = subprocess.run(command, env=env, capture_output=True, timeout=20)
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    assert result.stdout.decode().split() == ["1.0.0", built["skill"]["sha256"], str(built["skill"]["bytes"])]
+    published = project / "dist/latest.json"
+    published.write_bytes(published.read_bytes().replace(b"1.0.0", b"1.1.0"))
+    result = subprocess.run(command, env=env, capture_output=True, timeout=20)
+    assert result.returncode == 2 and not result.stdout
+    assert "签名" in result.stderr.decode("utf-8", "replace")
+
+
+def test_incremental_sync_keeps_other_pins_and_requires_explicit_removal(tmp_path, capsys):
+    project, first, _, original = prepare(capsys, tmp_path)
+    folder = tmp_path / "sample"
+    init(folder, "declarative")
+    second = build(folder)
+    updated = cli(capsys, tmp_path, "sync", project, "--version", "1.0.1", "--extension", second["path"])
+    assert updated["archives"] == original["archives"]
+    assert [x["sha256"] for x in updated["extensions"]] == [first["sha256"], second["sha256"]]
+    manifest = folder / "extension.yaml"
+    manifest.write_text(manifest.read_text().replace("1.0.0", "1.1.0"))
+    next_pkg = build(folder)
+    updated = cli(capsys, tmp_path, "sync", project, "--version", "1.1.0", "--extension", next_pkg["path"])
+    assert updated["extensions"][0] == original["extensions"][0]
+    assert updated["extensions"][1]["sha256"] == next_pkg["sha256"]
+    removed = cli(capsys, tmp_path, "sync", project, "--version", "1.2.0", "--remove-extension", "sample")
+    assert removed["extensions"] == original["extensions"]
+
+
+def test_invalid_lock_cannot_replace_reviewed_assets(tmp_path, capsys):
+    project, *_ = prepare(capsys, tmp_path)
+    lock = project / "distribution.lock"
+    lock.write_text("[]")
+    result = cli(capsys, tmp_path, "verify", project, status=1)
+    assert result["error"]["code"] == "distribution_integrity"
+    assert not (project / "dist").exists()

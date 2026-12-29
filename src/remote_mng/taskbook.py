@@ -60,8 +60,9 @@ _TASK_STATES = """WITH states AS (
 
 
 class TaskBook:
-    def __init__(self, manager):
+    def __init__(self, manager, *, on_sealed=None):
         self.manager = manager
+        self.on_sealed = on_sealed
         self.db = manager.store.db
         self.db.execute("CREATE TABLE IF NOT EXISTS taskbook_tasks (id TEXT PRIMARY KEY, data TEXT NOT NULL)")
         self.db.execute("""CREATE TABLE IF NOT EXISTS taskbook_steps (
@@ -503,10 +504,14 @@ class TaskBook:
 
     def seal(self, id):
         task = self._task(id)
-        if not task["sealed"]:
-            task.update(sealed=True, updated_at=time.time())
-            self._save_task(task)
-        return self._view(id)
+        if task["sealed"]:
+            return self._view(id)
+        task.update(sealed=True, updated_at=time.time())
+        self._save_task(task)
+        result = self._view(id)
+        if self.on_sealed:
+            self.on_sealed(id, result["state"])
+        return result
 
     @staticmethod
     def _result_state(method, result):

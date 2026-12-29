@@ -1,3 +1,4 @@
+import {extensionId} from "./release";
 import * as vscode from "vscode";
 import {Doc, doc, Failure, identifier, label, required, rows, str, strs, time} from "./model";
 import {act, Action, confirm, evidence, pick, choice} from "./ui";
@@ -133,7 +134,7 @@ export function maintenance(s: Scope): void {
                 offline ? "请在此宿主使用已核验的对应平台完整离线安装包。VSIX 通过 VS Code 的“从 VSIX 安装”单独更新。" :
                     "更新只针对这里列出的安装。扩展通过 VS Code 单独更新。远端 Helper 需在各设备核对。",
             facts:[["安装目录",s.runtime.install.root],["CLI",doc(version.cli).version],["管理器",doc(version.daemon).version],
-                ["受管 Skill",doc(version.skill).version],["扩展",vscode.extensions.getExtension("remote-mng.remote-mng")?.packageJSON.version],
+                ["受管 Skill",doc(version.skill).version],["扩展",vscode.extensions.getExtension(extensionId)?.packageJSON.version],
                 ["上次检查目标",last.target_version],["保留版本",archived.join("、")],["更新渠道",status.channel]],
             actions,sections:[{title:"活动与阻碍",rows:rows(status.activity).concat(rows(status.blockers)).map(r =>
                 ({title:str(r.message ?? r.code ?? r.kind),sub:str(r.target ?? r.id)}))},

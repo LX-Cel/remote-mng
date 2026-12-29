@@ -41,6 +41,8 @@ def _connection_identity(value, include_transfer=True):
     result["protocol"] = value.get("protocol", "ssh")
     result["port"] = value.get("port") or (22 if result["protocol"] == "ssh" else 23)
     result["helper_dir"] = value.get("helper_dir", "~/.local/share/remote-mng")
+    if value.get("transport"):
+        result["transport"] = value["transport"]
     if value.get("jump"):
         result["jump"] = _connection_identity(value["jump"], False)
     if include_transfer:

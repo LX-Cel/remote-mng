@@ -10,6 +10,7 @@ import sys
 import time
 
 from . import __version__
+from .identity import DISTRIBUTION, INSTALL_NAME
 from .package_resources import RUNTIME_RESOURCES
 
 # Increment a contract only when its persisted/wire representation changes.
@@ -34,15 +35,35 @@ def ensure_windows_username() -> bool:
     return True
 
 
-def management_home(home: str | Path | None = None) -> Path:
+def _select_home(home: str | Path | None = None) -> Path:
     """Select the local state directory without resolving it or creating files."""
+    if DISTRIBUTION and not home:
+        binary = Path(sys.executable).absolute()
+        if (binary.parent / ".rmg-ready").is_file() and os.environ.get("RMG_HOME"):
+            return Path(os.environ["RMG_HOME"])
+        if binary.parent.parent.name == "versions":
+            from .install_files import INSTALL_MARKER, read_install_marker
+            root = binary.parent.parent.parent
+            if (root / INSTALL_MARKER).is_file():
+                return Path(read_install_marker(root)["home"])
+        return Path.home() / ("." + INSTALL_NAME)
     return Path(home or os.environ.get("RMG_HOME") or Path.home() / ".remote-mng")
+
+
+def management_home(home: str | Path | None = None) -> Path:
+    from .identity import check_home
+    path = _select_home(home)
+    check_home(path.expanduser(), DISTRIBUTION)
+    return path
 
 
 def home_path(home: str | Path | None = None) -> Path:
     """Resolve the shared state root without importing the target validation stack."""
     path = management_home(home).expanduser().resolve()
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if DISTRIBUTION:
+        from .identity import check_home
+        check_home(path, DISTRIBUTION, claim=True)
     return path
 
 
@@ -145,7 +166,11 @@ def runtime_manifest():
     key.public_key().verify(signature, b"remote-mng runtime check")
     base = resources.files("remote_mng").joinpath("assets")
     available = {name: bool(base.joinpath(*name.split("/")).read_bytes()) for name in RUNTIME_RESOURCES}
-    return {"version": __version__, "platform": platform_tag(), "frozen": bool(getattr(sys, "frozen", False)),
+    from .extensions import API_VERSION
+    from .identity import describe
+    return {"core_version": DISTRIBUTION["core"]["version"] if DISTRIBUTION else __version__, "extension_api": API_VERSION,
+            "distribution": describe(DISTRIBUTION),
+            "version": __version__, "platform": platform_tag(), "frozen": bool(getattr(sys, "frozen", False)),
             "process_context": process_context(),
             "command": command_prefix(), "contracts": dict(CONTRACTS), "resources": available,
             "crypto": "verified", "dependencies": {"asyncssh": asyncssh.__version__,

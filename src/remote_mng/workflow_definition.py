@@ -28,6 +28,7 @@ EXTRA = {
     "job": {"script", "workspace", "cwd", "timeout"},
     "session": {"expect", "session_from", "timeout"},
     "test": {"test", "parameters"},
+    "extension": {"capability", "input", "evidence_from"},
     "transfer": {"workspace", "source", "destination"},
     "confirm": set(), "report": set(),
 }
@@ -143,6 +144,16 @@ def _step(step, roles, requires, version):
         if not isinstance(script, str) or script not in requires or action.strip():
             invalid("选择脚本时请引用已声明的文件，并留空命令。", "script")
         relative_file(script, field="script")
+    elif kind == "extension":
+        from .extensions.contract import encode
+        from .extensions.host import split_id
+        params = step.get("input", {})
+        if (version != 2 or action.strip() or not isinstance(params, dict)
+                or any(type(value) not in (int, float, str, bool) for value in params.values())
+                or "evidence_from" in step and not identifier(step["evidence_from"])):
+            invalid("扩展步骤需要版本 2 和固定的公开参数。", "input")
+        split_id(step.get("capability"))
+        encode(params)
     elif kind == "test":
         if version != 2 or action.strip() or not text(step.get("test"), 80) or not re.fullmatch(r"[\w.-]+", step["test"]):
             invalid("请在版本 2 的工作流中选择交互测试，不能直接填写命令。", "test")
@@ -166,6 +177,8 @@ def _step(step, roles, requires, version):
     if (not isinstance(role, str) or (role and role not in roles)
             or (expected and not relay and roles.get(role) != expected) or (relay and role not in roles)):
         invalid("步骤需要绑定匹配的设备或项目目录。", "role")
+    if kind == "extension" and role and roles.get(role) != "device":
+        invalid("扩展步骤只能绑定设备角色。", "role")
     needs = step["needs"]
     if (not isinstance(needs, list) or len(needs) > 96 or not all(identifier(k) for k in needs)
             or len(set(needs)) != len(needs)):
@@ -295,6 +308,8 @@ def validate_definition(doc):
 
     for number, (key, step) in enumerate(steps.items(), 1):
         parents = visit(key)
+        if "evidence_from" in step and step["evidence_from"] not in parents:
+            invalid("请从上游步骤中选择证据来源。", "evidence_from", step_id=key, step_number=number)
         if "verify_version_from" in step:
             source = step["verify_version_from"]
             if source not in parents or not steps[source].get("capture_version"):

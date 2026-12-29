@@ -542,6 +542,8 @@ class DeviceMonitoring:
         return result
 
     async def _presence(self, cfg, channel):
+        if cfg.get("transport"):
+            cfg = transports.ConnectionTarget(cfg, lambda _: None, home=self.manager.config.home)
         if channel == "file":
             async with transports.ssh_connection(transports._transfer_target(cfg), file_channel=True):
                 return
@@ -599,7 +601,7 @@ class DeviceMonitoring:
                 async with asyncio.timeout(12):
                     if collect:
                         nonce = secrets.token_hex(16)
-                        probe_cfg = transports.ConnectionTarget(cfg, observed)
+                        probe_cfg = transports.ConnectionTarget(cfg, observed, home=self.manager.config.home)
                         response = await transports.run_command(probe_cfg, build_probe(settings, record["cursors"], nonce), timeout=8)
                         login_observed_at = time.time()
                         if response.get("exit_code") != 0:

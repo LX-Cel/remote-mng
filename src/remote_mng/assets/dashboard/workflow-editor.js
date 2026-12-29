@@ -351,13 +351,18 @@
       if (step.kind === "transfer") step.workspace = doc.roles.find(r => r.kind === "workspace")?.key || addRole("workspace");
     }
 
-    function appendStep(kind) {
+    function appendStep(kind, extension) {
       if (busy) return;
       edits.clear();
-      if (kind === "test") doc.version=2;
+      if (kind === "test" || extension) doc.version=2;
       const step = {id: unique("step", doc.steps.map(s => s.id)), label: kinds[kind], kind,
         role: "", action: "", when: "success", needs: doc.steps.length ? [doc.steps.at(-1).id] : []};
-      if(kind==="test"){
+      if (extension) {
+        step.capability = extension.action;
+        step.label = extension.title;
+        step.input = {};
+        if (extension.permissions.includes("target.read")) step.role = addRole("device");
+      } else if(kind==="test"){
         step.role=doc.steps.find(other=>other.kind==="test")?.role||addRole("device");
       }else defaultRole(step);
       doc.steps.push(step); expanded = step.id; dirty = true;
@@ -423,7 +428,7 @@
     function sequence() { doc.steps.forEach((s,i) => { s.needs = i ? [doc.steps[i-1].id] : []; }); }
 
     function stepReference(id) {
-      return doc.steps.some(s => s.verify_version_from===id || s.session_from === id || Object.values(s).some(v => typeof v === "string" && v.includes("{{steps." + id + ".")));
+      return doc.steps.some(s => s.verify_version_from===id || s.session_from === id || s.evidence_from === id || Object.values(s).some(v => typeof v === "string" && v.includes("{{steps." + id + ".")));
     }
 
     function move(i, delta) {
@@ -476,7 +481,19 @@
       fields.append(stepField(step,"label","这一步做什么"));
       if (step.kind === "local") fields.append(roleField(step, "role", "workspace", "项目目录"));
       if (deviceKinds.has(step.kind) && !step.from_role) fields.append(roleField(step, "role", "device", "运行设备"));
-      if(step.kind==="test"){
+      if (step.kind === "extension") {
+        const action = window.rmgExtensions?.actions("workflow.steps").find(row => row.action === step.capability);
+        fields.append(el("small", action ? action.title + " · " + action.version : step.capability + " · 当前不可用"));
+        if (action) {
+          if (step.role || action.permissions.includes("target.read")) fields.append(roleField(step, "role", "device", "运行设备"));
+          window.rmgExtensions.formFields(fields, action.input, step.input || {}, input => changeField(step, "input", input));
+          if (action.permissions.some(key => ["session.output.read","evidence.read","file.metadata.read"].includes(key))) {
+            const source = select([["", "选择上游步骤"], ...doc.steps.filter(s=>step.needs.includes(s.id)).map(s=>[s.id,s.label])], step.evidence_from || "");
+            source.addEventListener("change", () => changeField(step, "evidence_from", source.value));
+            fields.append(field("证据来源", source));
+          }
+        }
+      } else if(step.kind==="test"){
         fields.append(testFields(step,places?.bindings?.[step.role],()=>{dirty=true;}));
       }else if(step.kind==="transfer" && step.from_role){
         fields.append(roleField(step,"from_role",null,"从哪里取"),stepField(step,"source","源文件"),
@@ -589,6 +606,9 @@
     buttons.append(submit, button("取消编辑", cancel));
     const add = el("div",null,"actions wf-checklist-add");
     for (const [key,label] of Object.entries(kinds)) add.append(button(label,()=>appendStep(key)));
+    for (const action of window.rmgExtensions?.actions("workflow.steps") || []) {
+      add.append(button(action.title, () => appendStep("extension", action)));
+    }
     const meta = el("div",null,"wf-editor-meta");
     meta.append(field("工作流名称",title),field("用途（可选）",description));
     form.append(meta,editorLayout(list,add,inspector),

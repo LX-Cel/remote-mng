@@ -26,6 +26,7 @@ import zipfile
 
 from filelock import FileLock, Timeout
 
+from .identity import DISTRIBUTION_STAMP
 from .client import Client, runtime_dir
 from .errors import RemoteError
 from .install_files import INSTALL_MARKER, STABLE_SHELL_LAUNCHER, bound_shell_launcher, read_install_marker
@@ -48,8 +49,9 @@ def _fail(code, message, **details):
 
 
 def _root(install_dir=None):
-    default = (Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "remote-mng"
-               if os.name == "nt" else Path.home() / ".local/share/remote-mng")
+    from .identity import INSTALL_NAME
+    default = (Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / INSTALL_NAME
+               if os.name == "nt" else Path.home() / ".local/share" / INSTALL_NAME)
     root = Path(os.path.abspath(Path(install_dir or default).expanduser()))
     _safe_path(root)
     return root
@@ -104,6 +106,8 @@ def _manifest(directory):
         if data.get("format") != 1 or data.get("product") != "remote-mng":
             raise ValueError("unknown manifest")
         _version(data.get("version"))
+        from .identity import profile_of
+        profile_of(data)
         expected_executable = "rmg.exe" if data.get("platform", "").startswith("windows-") else "rmg"
         if data.get("executable") != expected_executable or data.get("contracts") != CONTRACTS:
             raise ValueError("unsupported runtime or data contracts; no migration will be attempted")
@@ -194,11 +198,15 @@ def installation_status(install_dir=None):
         data = read_install_marker(root)
         if data.get("managed_by") != OWNER or data.get("format") != 1:
             raise ValueError("unrecognized installation owner")
+        if data.get("distribution_stamp", "") != DISTRIBUTION_STAMP:
+            _fail("distribution_mismatch", "Choose an installation owned by the selected release")
         pointer = root / "current-version"
         _safe_path(pointer)
         current = _version(pointer.read_text(encoding="ascii").strip()) if pointer.exists() else None
         if current:
-            _manifest(root / "versions" / current)
+            from .identity import DISTRIBUTION
+            from .identity import ensure_same, profile_of
+            ensure_same(DISTRIBUTION, profile_of(_manifest(root / "versions" / current)))
         versions = sorted(p.name for p in (root / "versions").iterdir() if p.is_dir() and _VERSION.fullmatch(p.name))
         return {**result, "installed": current is not None, "current_version": current,
                 "previous_version": data.get("previous_version"), "versions": versions,
@@ -595,7 +603,8 @@ def _integrate_bound_command(home, binding):
 
 async def _activate(root, directory, manifest, home, claude_dir, health, source=None):
     from .config import ensure_config_compatible
-    ensure_config_compatible(home, manifest["version"])
+    profile = manifest.get("distribution")
+    ensure_config_compatible(home, profile["core"]["version"] if profile else manifest["version"])
     before = installation_status(root)
     binding = _launchers(root, home)
     if os.name == "nt":
@@ -632,6 +641,7 @@ async def _activate(root, directory, manifest, home, claude_dir, health, source=
                     _fail("candidate_health_failed", "Installed candidate doctor did not pass")
                 skill = result["skill"]
         _json(root / INSTALL_MARKER, {"format": 1, "managed_by": OWNER, "contracts": CONTRACTS,
+            **({"distribution_stamp": DISTRIBUTION_STAMP} if DISTRIBUTION_STAMP else {}),
             "previous_version": old_pointer if old_pointer != manifest["version"] else before["previous_version"],
             "updated_at": time.time(), "home": str(home), "claude_dir": str(claude_dir) if claude_dir is not None else None,
             "source": source})
@@ -776,6 +786,9 @@ async def _prepare_archive_locked(root, archive, sha256, source):
     stage.mkdir(mode=0o700)
     try:
         manifest = await asyncio.to_thread(_extract, archive, sha256, stage)
+        from .identity import DISTRIBUTION
+        from .identity import ensure_same, profile_of
+        ensure_same(DISTRIBUTION, profile_of(manifest))
         source = _release_source(source, manifest["version"], sha256)
         final = root / "versions" / manifest["version"]
         _safe_path(final)
@@ -815,14 +828,17 @@ async def _prepare_rollback_locked(root, home, version):
     from .config import ensure_config_compatible
     status = installation_status(root)
     selected = _version(version or status["previous_version"])
-    ensure_config_compatible(home, selected)
     directory = root / "versions" / selected
     manifest = _manifest(directory)
+    ensure_config_compatible(home, manifest.get("distribution", {}).get("core", {}).get("version", selected))
     expected_platform = platform_tag()
     if manifest["version"] != selected or manifest["platform"] != expected_platform:
         _fail("platform_mismatch", "Rollback candidate does not match the selected version and platform",
               expected_version=selected, actual_version=manifest["version"],
               expected_platform=expected_platform, actual_platform=manifest["platform"])
+    from .identity import DISTRIBUTION
+    from .identity import ensure_same, profile_of
+    ensure_same(DISTRIBUTION, profile_of(manifest))
     _verify(directory, manifest)
     health = await _health(directory, manifest)
     # Retain this installed version's existing source, including legacy packages

@@ -67,10 +67,11 @@ class Process:
     """A single, exclusively owned process tree. wait() includes the final output."""
 
     def __init__(self, child: Child, pool: ThreadPoolExecutor, interactive: bool,
-                 on_output: Callable[[str, str], None], stdin: bytes):
+                 on_output: Callable[[str, str], None], stdin: bytes, *, duplex=False):
         self._child = child
         self._pool = pool
         self._interactive = interactive
+        self._duplex = duplex
         self._callback = on_output
         self._loop = asyncio.get_running_loop()
         self._closed = threading.Event()
@@ -118,7 +119,7 @@ class Process:
     async def _run(self, stdin: bytes):
         readers = [asyncio.create_task(self._read(name, fd))
                    for name, fd in self._child.outputs.items()]
-        feed = None if self._interactive else self._call(self._feed, stdin)
+        feed = None if self._interactive or self._duplex else self._call(self._feed, stdin)
         try:
             status = await self._call(self._child.wait)
             self._closed.set()
@@ -135,9 +136,7 @@ class Process:
                 self._child.close()
             self._pool.shutdown(wait=False)
 
-    async def _terminal(self, fn, *args):
-        if not self._interactive:
-            raise ValueError("This Agent is not interactive")
+    async def _send(self, fn, *args):
         async with self._writes:
             if self._closed.is_set() or self._stopping:
                 raise BrokenPipeError("The Agent terminal is closed")
@@ -158,11 +157,18 @@ class Process:
         data = text.encode("utf-8")
         if len(data) > 1024 * 1024:
             raise ValueError("Agent input too large")
-        await self._terminal(self._write, data)
+        if self._duplex:
+            await self._send(self._child.write, data)
+        elif self._interactive:
+            await self._send(self._write, data)
+        else:
+            raise ValueError("This Agent is not interactive")
 
     async def resize(self, cols: int, rows: int):
         _check_size(cols, rows)
-        await self._terminal(self._child.resize, cols, rows)
+        if not self._interactive:
+            raise ValueError("This Agent is not interactive")
+        await self._send(self._child.resize, cols, rows)
 
     async def wait(self) -> int:
         return await asyncio.shield(self._completion)
@@ -187,11 +193,13 @@ class Process:
 
 async def spawn(argv: list[str], *, cwd: Path, env: dict[str, str], interactive: bool,
                 on_output: Callable[[str, str], None], stdin: str | None = None,
-                cols: int = 100, rows: int = 28) -> Process:
+                cols: int = 100, rows: int = 28, duplex: bool = False) -> Process:
     """Start a resolved executable without shell expansion or implicit terminal input."""
     _check_size(cols, rows)
     if not argv or not Path(argv[0]).is_absolute() or any("\0" in arg for arg in argv):
         raise ValueError("Expected an absolute Agent executable and valid arguments")
+    if duplex and (interactive or stdin is not None):
+        raise ValueError("Duplex pipes require explicit input and no PTY")
     if interactive and stdin is not None:
         raise ValueError("Interactive input needs explicit confirmation")
     data = (stdin or "").encode("utf-8")
@@ -213,6 +221,6 @@ async def spawn(argv: list[str], *, cwd: Path, env: dict[str, str], interactive:
             process = Process(child, pool, interactive, lambda *_: None, b"")
             await process.close()
             raise
-        process = Process(child, pool, interactive, on_output, data)
+        process = Process(child, pool, interactive, on_output, data, duplex=duplex)
         stack.pop_all()
         return process

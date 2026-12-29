@@ -1,3 +1,4 @@
+import {contributedActions, contributions} from "./contributions";
 import * as vscode from "vscode";
 import {randomUUID} from "node:crypto";
 import {bytes, display, Doc, doc, Failure, identifier, label, owner, required, rows, str, strs, time} from "./model";
@@ -22,8 +23,15 @@ export async function reviewChange(s: Scope, title: string, args: string[], data
     return true;
 }
 
-export async function editTarget(s: Scope, current?: Doc): Promise<void> {
-    const old = doc(current?.config);
+export async function editTarget(s: Scope, current?: Doc, proposal?: unknown): Promise<void> {
+    const old = doc(current?.config ?? proposal);
+    const routes = await contributions(s,"transport.routes");
+    const selected = doc(old.transport);
+    const selectedKey = selected.action ? str(selected.action) + ":" + str(selected.sha256) : "";
+    const choices:[string,string][] = routes.map(item => [str(item.action)+":"+str(item.sha256),str(item.title)+" · "+str(item.version)]);
+    if (selectedKey && !choices.some(([key])=>key === selectedKey)) choices.push([selectedKey,"原版本不可用"]);
+    const transport:import("./form").Field[] = choices.length ? [{name:"transport",label:"连接方式",initial:selectedKey,
+        when:["protocol","ssh"],options:[["","直接连接"],...choices]}] : [];
     const revision = required(current?.revision ?? (await s.runtime.get(["settings","get"])).revision,"配置修订");
     const files = doc(old.transfer);
     const title = current ? "编辑设备 · " + str(current.name) : "添加设备";
@@ -35,6 +43,7 @@ export async function editTarget(s: Scope, current?: Doc): Promise<void> {
             {name:"host",label:"主机地址",initial:old.host,required:true,hint:"主机名或 IP 地址"},
             {name:"port",label:"终端端口",type:"number",min:1,max:65535,initial:old.port,
                 help:"留空采用协议默认值。SSH 22，Telnet 23。"},
+            ...transport,
             {name:"username",label:"SSH 用户",initial:old.username,when:["protocol","ssh"]},
             {name:"shell",label:"终端入口",initial:old.shell ?? "auto",options:[
                 ["auto","自动识别"],["posix","已核对的 POSIX Shell"],["unknown","受限入口或专用前台"]]},
@@ -68,7 +77,12 @@ export async function editTarget(s: Scope, current?: Doc): Promise<void> {
         if (ssh && v.keys?.includes("PRIVATE KEY")) throw new Failure("invalid_key","仅能填写密钥文件的路径。");
         const changes: Doc = {host:v.host,protocol:v.protocol,port:Number(v.port || (ssh ? 22 : 23)),
             shell:v.shell,encoding:v.encoding || "utf-8"};
+        if (old.transport && (!ssh || !v.transport)) changes.transport = null;
         if (ssh) {
+            if (v.transport) {
+                const [action,sha256] = v.transport.split(":");
+                changes.transport = {action,sha256};
+            }
             if (v.username) changes.username = v.username;
             if (v.keys) changes.client_keys = [v.keys];
             if (v.jump) changes.jump = {host:v.jump,username:v.jumpUser || v.username,port:Number(v.jumpPort || 22)};
@@ -306,7 +320,9 @@ export async function device(s: Scope, data: Doc): Promise<void> {
                         status:typeof count==="number" ? "系统登录 "+count+" 个会话" : undefined,
                         actions:[act("查看监测",control("monitor"),"quiet")]},
                     {title:"后台作业",icon:"job",sub:"按作业编号查看进度与日志",actions:[act("查看作业",control("jobs"),"quiet")]}]},
-                {title:"连接与诊断",rows:[{title:"设备设置",actions:[act("编辑连接",()=>editTarget(s,target),"quiet","settings"),
+                {title:"连接与诊断",rows:[{title:"设备设置",actions:[
+                    ...await contributedActions(s,"device.actions",{target:name,target_generation:t.target_generation,
+                        target_config_fingerprint:t.target_config_fingerprint}),act("编辑连接",()=>editTarget(s,target),"quiet","settings"),
                     act("诊断能力",() => diagnostic(s,target,true),"quiet","tool"),
                     ...(active.length ? [act("检查登录",()=>diagnostic(s,target,false))] : [])]}]},
                 evidence({environment:doc(target.inspection),storage:target.storage,config:cfg},"查看当前配置与检查结果")

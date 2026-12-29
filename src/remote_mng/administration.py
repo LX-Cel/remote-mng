@@ -643,13 +643,17 @@ class Administration:
             cfg = self._endpoint(name, route)
             channel = "transfer" if route.startswith("transfer") else "terminal"
             self.device_packages.guard_connection(binding["target_generation"], self.config.target(name), channel=channel)
-        jump = sock = None
+        jump = sock = provider = None
         try:
             options = {"config": []}
             async with asyncio.timeout(float(cfg.get("connect_timeout", 15))):
                 if cfg.get("jump"):
                     jump = await connect_ssh(cfg["jump"], _route="jump")
                     options["tunnel"] = jump
+                if cfg.get("transport"):
+                    from .extensions.transport import open_route
+                    sock, provider = await open_route(self.config.home, cfg)
+                    options["sock"] = sock
                 if cfg.get("proxy"):
                     sock = await proxy_socket(cfg["proxy"], cfg["host"], cfg.get("port", 22), cfg.get("connect_timeout", 15))
                     options["sock"] = sock
@@ -690,6 +694,8 @@ class Administration:
         finally:
             if sock:
                 sock.close()
+            if provider:
+                await provider.close()
             if jump:
                 await _close_ssh(jump)
 

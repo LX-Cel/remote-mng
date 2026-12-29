@@ -3,7 +3,7 @@
 CONSOLE_ASSETS = {
     "index.html": "text/html",
     **{name: "application/javascript" for name in (
-        "app.js", "help.js", "motion.js", "settings-draft.js", "console.js", "terminal-text.js", "log-page.js",
+        "app.js", "extensions.js", "help.js", "motion.js", "settings-draft.js", "console.js", "terminal-text.js", "log-page.js",
         "terminal-kit.js", "terminal-editor.js", "terminal-inspector.js", "terminal-panes.js", "terminal-stamps.js",
         "terminal-workspace.js",
         "agent-cli.js", "agent-runs.js", "xterm.js", "xterm-fit.js", "terminal-stream.js", "direct-terminal.js",
@@ -14,7 +14,7 @@ CONSOLE_ASSETS = {
         "device-groups.js", "device-packages.js", "device-activities.js", "work-views.js", "workbench.js",
     )},
     **{name: "text/css" for name in (
-        "agent-cli.css", "style.css", "xterm.css", "console-views.css", "workflow-checklist.css",
+        "extensions.css", "agent-cli.css", "style.css", "xterm.css", "console-views.css", "workflow-checklist.css",
         "workflow-templates.css", "workflow-environments.css", "task-home.css",
         "device-workspace.css", "work-views.css", "workbench.css", "terminal-workspace.css",
     )},

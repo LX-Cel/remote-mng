@@ -65,7 +65,8 @@ class ConnectionTarget(dict):
     A derived jump/transfer config therefore never inherits a terminal observer.
     """
 
-    def __init__(self, config, on_connected):
+    def __init__(self, config, on_connected, *, home=None):
+        self.route_home = home or getattr(config, "route_home", None)
         super().__init__(config)
         self.on_connected = on_connected
 
@@ -209,6 +210,10 @@ async def _close_ssh(conn: asyncssh.SSHClientConnection):
     try:
         result = await _await_connection_closed(conn.wait_closed, conn.abort, "ssh")
     finally:
+        provider = getattr(conn, "_rmg_provider", None)
+        if provider is not None:
+            await provider.close()
+            conn._rmg_provider = None
         jump = getattr(conn, "_rmg_jump", None)
         if jump is not None:
             jump_result = await _close_ssh(jump)
@@ -258,7 +263,7 @@ async def connect_ssh(target: dict[str, Any], *, _route="target") -> asyncssh.SS
             options[dest] = value
     if target.get("ssh_config") is not None:
         options["config"] = [str(Path(p).expanduser()) for p in target["ssh_config"]]
-    elif target.get("jump") or target.get("proxy"):
+    elif target.get("jump") or target.get("proxy") or target.get("transport"):
         options["config"] = []
     trace = [{"stage": "tcp", "state": "started", "observed_at": time.time()}]
     stage = "tcp"
@@ -274,12 +279,22 @@ async def connect_ssh(target: dict[str, Any], *, _route="target") -> asyncssh.SS
         def auth_completed(self):
             trace.append({"stage": "authentication", "state": "pass", "observed_at": time.time()})
     options["client_factory"] = Observer
-    jump = sock = None
+    jump = sock = provider = None
     try:
         async with asyncio.timeout(options["connect_timeout"]):
             if target.get("jump"):
                 jump = await connect_ssh(target["jump"], _route="jump")
                 options["tunnel"] = jump
+            if target.get("transport"):
+                from .extensions.transport import open_route
+                stage = "extension"
+                sock, provider = await open_route(getattr(target, "route_home", None), target)
+                options["sock"] = sock
+                # The TCP peer is the local relay. It must never match localhost trust entries.
+                known = asyncssh.read_known_hosts(known_hosts)
+                options["known_hosts"] = lambda _host, _addr, _port: known.match(
+                    target["host"], "", int(target.get("port", 22)))
+                stage = "tcp"
             if target.get("proxy"):
                 stage = "proxy"
                 sock = await proxy_socket(target["proxy"], target["host"], int(target.get("port", 22)), options["connect_timeout"])
@@ -288,6 +303,7 @@ async def connect_ssh(target: dict[str, Any], *, _route="target") -> asyncssh.SS
                 stage = "tcp"
             conn = await asyncssh.connect(target["host"], int(target.get("port", 22)), **options)
             conn._rmg_jump = jump
+            conn._rmg_provider = provider
             conn._rmg_diagnostic = diagnostic("authentication", route=_route, trace=trace)
             return conn
     except RemoteError as exc:
@@ -298,6 +314,8 @@ async def connect_ssh(target: dict[str, Any], *, _route="target") -> asyncssh.SS
         if "conn" not in locals():
             if sock is not None:
                 sock.close()
+            if provider is not None:
+                await provider.close()
             if jump is not None:
                 await _close_ssh(jump)
 
@@ -817,6 +835,8 @@ def _transfer_target(target: dict[str, Any]) -> dict[str, Any]:
     merged["protocol"] = "ssh"
     if target.get("transfer"):
         merged.setdefault("shell", "unknown" if merged.get("login_steps") or merged.get("login_flow") else "posix")
+    if merged.get("transport") and isinstance(target, ConnectionTarget):
+        return ConnectionTarget(merged, lambda _: None, home=target.route_home)
     return merged
 
 

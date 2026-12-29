@@ -13,6 +13,7 @@ from .errors import RemoteError
 from . import request_journal
 from .session_identity import cli_source, session_source
 from . import __version__
+from .identity import DISTRIBUTION_STAMP
 from .runtime import command_prefix, home_path, subprocess_environment, process_context, wait_process_exit
 
 
@@ -50,6 +51,8 @@ class Client:
             data = json.loads(self.info_path.read_text(encoding="utf-8"))
             if not isinstance(data["port"], int) or not 0 < data["port"] < 65536 or not data["token"]:
                 return None
+            if data.get("distribution_stamp", "") != DISTRIBUTION_STAMP:
+                raise RemoteError("distribution_mismatch", "Select a manager owned by this distribution")
             return data
         except (OSError, ValueError, KeyError, TypeError):
             return None

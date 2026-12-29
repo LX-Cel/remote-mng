@@ -744,6 +744,7 @@
     addFact(facts, "产物", task.artifact);
     addFact(facts, "记录更新", stamp(task.updated_at));
     container.append(facts);
+    if (window.rmgExtensions) container.append(window.rmgExtensions.slot("task.actions", () => ({task_id: task.id})));
     const metadataFacts = el("dl", null, "facts");
     addFact(metadataFacts, "任务编号", task.id);
     addFact(metadataFacts, "提交来源", sourceName(task.source));
