@@ -18,6 +18,7 @@ import sys
 import tempfile
 import zipfile
 
+from remote_mng.channels.metadata import core_version, profile_of
 from remote_mng.release_assets import offline_installer_name, standalone_archive_name
 
 
@@ -38,11 +39,10 @@ def prepare(build_result, output, repository, prerelease):
     build = json.loads(build_result.read_text(encoding="utf-8"))
     version, target = build.get("version"), build.get("platform")
     if (not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
-            or tuple(map(int, version.split("."))) < (0, 6, 0)
             or target != launcher.platform_tag() or target not in {"windows-x86_64", "linux-x86_64", "windows-arm64", "linux-arm64"}
             or not isinstance(build.get("sha256"), str) or not launcher._HASH.fullmatch(build["sha256"])
             or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)):
-        raise ValueError("Build metadata must identify an exact native release >= 0.6.0 with the offline bootstrap protocol")
+        raise ValueError("Build metadata must identify an exact native release")
     archive = Path(build["artifact"]).expanduser().resolve()
     if archive.name != standalone_archive_name(version, target) or launcher.digest(archive) != build["sha256"].lower():
         raise ValueError("The original release ZIP differs from its pinned build metadata")
@@ -51,6 +51,11 @@ def prepare(build_result, output, repository, prerelease):
             raise ValueError("The release manifest exceeds its size limit")
         manifest_raw = source.read(launcher.MANIFEST)
         manifest = launcher._json(manifest_raw.decode("utf-8"))
+    profile = profile_of(manifest)
+    if profile and (profile["version"] != version or repository != "distribution/" + profile["id"]):
+        raise ValueError("The selected publisher and package do not match")
+    if tuple(map(int, core_version(manifest, version).split("."))) < (0, 6, 0):
+        raise ValueError("Select a core >= 0.6.0 with the offline bootstrap protocol")
     selected = {"format": 1, "product": "remote-mng", "repository": repository,
                 "tag": "v" + version, "version": version, "platform": target,
                 "archive": archive.name, "sha256": build["sha256"].lower(), "prerelease": bool(prerelease),

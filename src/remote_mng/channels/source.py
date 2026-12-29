@@ -15,6 +15,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from ..errors import RemoteError
+from ..release_assets import standalone_archive_name
 from ..extensions.contract import DIGEST, VERSION, decode, encode, filename, valid_id
 from .metadata import directory_path, invalid, source_type
 
@@ -46,6 +47,13 @@ def key_for(home, identifier, path=None, *, create=False):
 
 def signed(data, key):
     return {"release": data, "signature": base64.b64encode(key.sign(encode(data))).decode("ascii")}
+
+
+def installer_record(profile, index, platform, asset):
+    """Bind a native output to the signed cross-platform release it installs."""
+    return {"id": profile["id"], "source": profile["source"], "version": profile["version"],
+            "apiVersion": profile["apiVersion"], "platform": platform, "installer": asset,
+            "index_sha256": hashlib.sha256(index).hexdigest()}
 
 
 def authenticate(envelope, profile):
@@ -123,7 +131,7 @@ def release_for(profile, platform, tag=None, channel="stable"):
             raise ValueError
         release = authenticate(decode(raw), profile)
         asset = release["artifacts"][platform]
-        expected = f"remote-mng-{release['version']}-{platform}.zip"
+        expected = standalone_archive_name(release["version"], platform)
         if (version and version != release["version"] or asset.get("asset") != expected
                 or not DIGEST.fullmatch(asset["sha256"]) or type(asset["bytes"]) is not int
                 or not 0 < asset["bytes"] <= 2 * 1024**3 or release["channel"] not in {"stable", "preview"}

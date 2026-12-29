@@ -78,6 +78,12 @@ def _packages(rows):
     return packages
 
 
+def core_version(manifest, fallback):
+    """Select protocol features from a checked core, independent of publisher numbering."""
+    profile = manifest.get("distribution")
+    return profile["core"]["version"] if profile else fallback
+
+
 def profile_of(manifest):
     """Cross-check the executable's identity and every bundled package against its inventory."""
     try:
@@ -97,6 +103,7 @@ def profile_of(manifest):
                 or not VERSION.fullmatch(info["core"]["version"])
                 or not re.fullmatch("[a-f0-9]{40}", info["core"]["revision"])
                 or info["core"]["revision"] != manifest["revision"]
+                or ("lock_sha256" in info and not DIGEST.fullmatch(info["lock_sha256"]))
                 or not valid_publisher(info["publicKey"]) or _packages(info["extensions"]) != packages):
             raise ValueError
         source_type(info["source"])

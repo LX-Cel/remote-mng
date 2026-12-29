@@ -19,10 +19,11 @@ from ..distribution import MANIFEST, _digest
 from ..errors import RemoteError
 from ..extensions.contract import decode
 from ..install_files import safe_install_path
+from ..release_assets import project_skill_archive_name, standalone_archive_name, vscode_extension_name
 from ..runtime import platform_tag
 from . import companions
 from .project import check, local, locked, pretty, profile_from
-from .source import authenticate, index_name, invalid, key_for, public_key, signed
+from .source import authenticate, index_name, installer_record, invalid, key_for, public_key, signed
 
 
 def _snapshot(root, ref, work, accepted):
@@ -68,18 +69,27 @@ def _asset(path):
     return {"asset": path.name, "bytes": path.stat().st_size, "sha256": digest}
 
 
+def _reviewed_checkout(root, expected):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, timeout=10, stderr=subprocess.DEVNULL)
+
+    try:
+        revision = git("rev-parse", "HEAD").decode("ascii").strip()
+        changes = git("status", "--porcelain=v1", "--untracked-files=all", "--",
+                      "scripts", "packaging", "src", "pyproject.toml", "uv.lock")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise invalid("Use the reviewed Git checkout to build an offline installer") from None
+    check(revision == expected, "Build installers from the same revision as the locked core")
+    check(not changes, "Use a clean checkout for the installer source, scripts and dependencies")
+
+
 def _installer(directory, work, profile, artifacts):
     # PyInstaller requires its own native, non-frozen Python build environment.
     script = Path(__file__).resolve().parents[3] / "scripts" / "build_offline_installer.py"
     target = platform_tag()
     check(not getattr(sys, "frozen", False) and script.is_file() and target in artifacts,
           "Build a native installer from the matching source checkout and platform archive")
-    try:
-        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=script.parents[1],
-                                           timeout=10, stderr=subprocess.DEVNULL).decode("ascii").strip()
-    except (OSError, subprocess.SubprocessError, ValueError):
-        raise invalid("Use the reviewed Git checkout to build an offline installer") from None
-    check(revision == profile["core"]["revision"], "Build installers from the same revision as the locked core")
+    _reviewed_checkout(script.parents[1], profile["core"]["revision"])
     spec = importlib.util.spec_from_file_location("rmg_offline_builder", script)
     builder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(builder)
@@ -94,6 +104,7 @@ def _installer(directory, work, profile, artifacts):
     except (ValueError, subprocess.SubprocessError) as error:
         raise invalid("The native offline installer could not be built on this host") from error
     dest = directory / result["asset"]
+    _reviewed_checkout(script.parents[1], profile["core"]["revision"])
     shutil.copy2(result["installer"], dest)
     return _asset(dest)
 
@@ -109,17 +120,17 @@ def _generate(root, config, saved, work, stage, key, installer):
     for ref in config["core"]:
         core = _snapshot(root, ref, work, platforms)
         target = platforms.pop(core.name)
-        destination = stage / f"remote-mng-{version}-{target}.zip"
+        destination = stage / standalone_archive_name(version, target)
         _compose(core, destination, profile, packages)
         artifacts[target] = _asset(destination)
         if templates is None or target < templates[0]:
             templates = target, core
-    skill = stage / f"remote-mng-{version}-skill.zip"
+    skill = stage / project_skill_archive_name(version)
     skill.write_bytes(companions.skill(templates[1], profile, {k: v["sha256"] for k, v in artifacts.items()}))
     data = {**profile, "artifacts": artifacts, "skill": _asset(skill)}
     if "vscode" in config:
         editor = _snapshot(root, config["vscode"], work, {saved["vscode"]["sha256"]})
-        vsix = stage / f"remote-mng-{profile['id']}-{version}.vsix"
+        vsix = stage / vscode_extension_name(version, distribution=profile["id"])
         vsix.write_bytes(companions.editor(editor, profile))
         data["vscode"] = _asset(vsix)
     release = pretty(signed(data, key))
@@ -131,7 +142,9 @@ def _generate(root, config, saved, work, stage, key, installer):
     if profile["channel"] == "stable":
         (stage / "latest.json").write_bytes(record)
     if installer:
-        data["installer"] = _installer(stage, work, profile, artifacts)
+        native = data["installer"] = _installer(stage, work, profile, artifacts)
+        binding = installer_record(profile, release, platform_tag(), native)
+        (stage / (native["asset"] + ".json")).write_bytes(pretty(signed(binding, key)))
     for digest_file in [*stage.glob("*.sha256"), stage / (version + ".json"), stage / "latest.json"]:
         if digest_file.exists():
             digest_file.with_name(digest_file.name + ".sig").write_bytes(key.sign(digest_file.read_bytes()))

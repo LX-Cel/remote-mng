@@ -58,7 +58,9 @@ def seed(tmp_path, name="notes", runtime="python", edit=None, grants=()):
 
 
 async def invoke_action(manager, request="run-01", name="notes.echo", **extra):
-    receipt = await manager.dispatch("extension.run", {"action": name, "request_id": request, **extra})
+    digest = manager.extensions.registry.entries()[name.split(".")[0]]["active"]["sha256"]
+    receipt = await manager.dispatch("extension.run", {"action": name, "request_id": request,
+                                                       "sha256": digest, **extra})
     while receipt["state"] == "running":
         receipt = await manager.dispatch("extension.get", {"request_id": request, "wait": 3})
     return receipt
@@ -179,7 +181,7 @@ async def test_agent_actions_use_exactly_the_same_receipt(tmp_path, monkeypatch,
         receipt = await cli.dispatch(args)
         assert receipt["state"] == "succeeded"
         assert await invoke_mcp("extension_get", request_id="demo") == receipt
-        run = await invoke_mcp("extension_run", request_id="mcp", action=spec["action"], input={})
+        run = await invoke_mcp("extension_run", request_id="mcp", action=spec["action"], input={}, sha256=spec["sha256"])
         assert run["request_id"] == "mcp"
         assert (await invoke_mcp("extension_get", request_id="mcp", wait=3))["output"]["message"] == "Hello"
     finally:
@@ -290,7 +292,7 @@ def run(action, data, ctx):
 
 async def test_observe_progress_cancel_and_shutdown(tmp_path):
     import asyncio
-    seed(tmp_path, edit=_program('''import time
+    spec = seed(tmp_path, edit=_program('''import time
 def run(action, data, ctx):
     ctx.progress(42, "working")
     time.sleep(30)
@@ -298,7 +300,7 @@ def run(action, data, ctx):
     manager = Manager(tmp_path / "home")
     try:
         for request in ("cancel", "shutdown"):
-            params = {"action": "notes.echo", "request_id": request}
+            params = {"action": "notes.echo", "request_id": request, "sha256": spec["sha256"]}
             await manager.dispatch("extension.run", params)
             async with asyncio.timeout(4):
                 while True:
@@ -443,7 +445,7 @@ serve(inspect)
     manager = Manager(home)
     try:
         request = {"request_id": "slow-operation"}
-        await manager.dispatch("extension.run", {"action": "slow-note.echo", **request})
+        await manager.dispatch("extension.run", {"action": "slow-note.echo", "sha256": package["sha256"], **request})
         async with asyncio.timeout(10):
             while (await manager.dispatch("extension.get", request))["progress"] != 42:
                 await asyncio.sleep(0.01)
@@ -538,5 +540,58 @@ async def test_discovery_reuses_metadata_but_execution_checks_bytes_again(tmp_pa
         with pytest.raises(RemoteError) as changed:
             await invoke_action(manager, request="after-tamper")
         assert changed.value.code == "extension_integrity"
+    finally:
+        await manager.close()
+
+
+def test_retired_builtin_remembers_local_disable_and_settings_across_standalone_install(tmp_path, monkeypatch):
+    import sys
+    from shutil import copyfile
+    from remote_mng.extensions import registry
+    from remote_mng.extensions.packages import build
+    from remote_mng.extensions.scaffold import init
+
+    path = tmp_path / "notes"
+    init(path, "declarative")
+    manifest = path / "extension.yaml"
+    manifest.write_text(manifest.read_text().replace(
+        "capabilities:", "settings:\n  type: object\n  properties:\n    tag: {type: string}\ncapabilities:"))
+    bundled = build(path)
+    packages = tmp_path / "image/extensions/packages"
+    packages.mkdir(parents=True)
+    copyfile(bundled["path"], packages / (bundled["sha256"] + ".rmgx"))
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "image/rmg"))
+    monkeypatch.setattr(registry, "DISTRIBUTION", {"extensions": [bundled]})
+    reg = registry.Registry(tmp_path / "home")
+    reg.configure("notes", {"tag": "kept"})
+    reg.change("notes", "disable")
+    with monkeypatch.context() as retired:
+        retired.setattr(registry, "DISTRIBUTION", {"extensions": []})
+        assert reg.entries() == {}
+        manifest.write_text(manifest.read_text().replace("1.0.0", "2.0.0"))
+        local = build(path)
+        assert not reg.install(local["path"], local["sha256"], [])["enabled"]
+        reg.configure("notes", {"tag": "local"})
+        assert reg.entries()["notes"]["active"]["settings"] == {"tag": "local"}
+    restored = reg.entries()["notes"]
+    assert restored["bundled"] and not restored["enabled"]
+    assert restored["active"]["settings"] == {"tag": "kept"}
+
+
+async def test_action_requires_the_digest_reviewed_during_discovery(tmp_path):
+    original = seed(tmp_path, runtime="declarative")
+    manager = Manager(tmp_path / "home")
+    try:
+        request = {"request_id": "reviewed", "action": "notes.echo"}
+        with pytest.raises(RemoteError) as missing:
+            await manager.dispatch("extension.run", request)
+        assert missing.value.code == "invalid_params"
+        with pytest.raises(RemoteError) as stale:
+            await manager.dispatch("extension.run", {**request, "sha256": "0" * 64})
+        assert stale.value.code == "extension_changed"
+        assert not (await manager.dispatch("extension.history"))["runs"]
+        await manager.dispatch("extension.run", {**request, "sha256": original["sha256"]})
+        result = await manager.dispatch("extension.get", {"request_id": "reviewed", "wait": 3})
+        assert result["state"] == "succeeded"
     finally:
         await manager.close()

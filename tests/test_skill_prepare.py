@@ -211,3 +211,16 @@ fi
     result = invoke(*artifact(tmp_path), script=script, download=method)
     assert result.returncode == 0 and cache.exists(), result.stderr
     assert not result.stderr and probe.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Git Bash can supply extended Win32 paths")
+def test_windows_deep_cache_preserves_verified_nested_files(isolated, tmp_path):
+    invoke, _, _ = isolated
+    cache = tmp_path / "member's 离线目录"
+    while len(str(cache)) < 235:
+        cache /= "long project"
+    cache /= VERSION
+    archive, digest_value = artifact(tmp_path)
+    result = invoke(archive, digest_value, target=cache)
+    assert result.returncode == 0, result.stderr
+    assert (cache / "_internal/runtime.txt").read_bytes() == b"module"

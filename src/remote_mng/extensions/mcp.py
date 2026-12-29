@@ -16,8 +16,8 @@ def register(server, rpc, read_only, mutate):
         return await rpc("extension.show", {"id": id})
 
     @server.tool(annotations=mutate)
-    async def extension_run(action: str, request_id: str, input: dict[str, Any] | None = None,
-                            context: dict[str, str] | None = None, sha256: str | None = None) -> dict[str, Any]:
+    async def extension_run(action: str, request_id: str, sha256: str, input: dict[str, Any] | None = None,
+                            context: dict[str, str] | None = None) -> dict[str, Any]:
         """Run an approved action. Pin sha256 from extension_list. Context keys target/session_id/task_id/operation_id.
         Use extension_get on this ID after disconnects. Never pass credentials. Output cannot establish TI success."""
         return await rpc("extension.run", {"action": action, "request_id": request_id, "input": input,

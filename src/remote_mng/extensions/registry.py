@@ -124,6 +124,13 @@ class Registry:
             old = entries.get(key, {})
             if old.get("bundled"):
                 raise RemoteError("distribution_managed", "This extension follows its distribution version")
+            if not old:
+                retired = self._local().get(key)
+                if retired and retired.get("bundled"):
+                    # A release may temporarily drop a built-in. Don't transfer its settings
+                    # to standalone code, or forget a local disable when it comes back.
+                    old = {"enabled": retired["enabled"],
+                           "bundled_settings": retired["active"].get("settings", {})}
             active = {"sha256": digest, "permissions": package.permissions}
             if settings := old.get("active", {}).get("settings"):
                 arguments(settings, package.spec.get("settings", {"type": "object"}))

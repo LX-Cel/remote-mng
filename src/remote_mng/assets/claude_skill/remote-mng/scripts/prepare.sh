@@ -145,7 +145,8 @@ foreach ($entry in $zip.Entries) {
     if ($kind -notin 0,0x8000 -or ($entry.ExternalAttributes -band 0x400) -or $total -gt 2147483648 -or
         $name -match "[\\:\x00-\x1f*?<>|\x22]|(^|/)(/|$)|[. ](/|$)|(^|/)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])([./]|$)" -or
         $name -eq ".rmg-ready" -or ($name -eq "rmg-release.json" -and $entry.Length -gt 8388608)) { throw "entry" }
-    $path = [IO.Path]::Combine($root, $name)
+    # Extended Win32 paths do not normalize forward slashes. Translate only after validation.
+    $path = [IO.Path]::Combine($root, $name.Replace("/", "\"))
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
     $output = [IO.File]::Open($path, "CreateNew", "Write")
     $stream = $entry.Open()
@@ -175,7 +176,11 @@ if ($actual.Count) { throw "inventory" }
 PS
         local zip
         zip=$(/usr/bin/cygpath -aw "$asset") || fail '无法确定离线包路径。'
-        RMG_ZIP=$zip RMG_VERSION=$version "$ps" -NoLogo -NoProfile -NonInteractive -Command "$code"
+        # Git Bash cannot start a native process from a long Win32 working directory.
+        (
+            cd -- / || exit 2
+            RMG_ZIP=$zip RMG_VERSION=$version "$ps" -NoLogo -NoProfile -NonInteractive -Command "$code"
+        )
     else
         /usr/bin/python3 -I -B - "$asset" "$version" << 'PY'
 import hashlib, json, pathlib, re, stat, sys, zipfile
@@ -217,7 +222,7 @@ PY
 unpack < /dev/null > /dev/null 2>&1 || fail '发行包格式、平台、版本或文件校验不符。'
 /usr/bin/chmod 700 "files/$exe"
 digest=$(hash "files/$exe")
-reported=$("./files/$exe" --version < /dev/null 2> /dev/null) || fail '无法运行发行包的版本检查。'
+reported=$(cd -- / && "$stage/files/$exe" --version < /dev/null 2> /dev/null) || fail '无法运行发行包的版本检查。'
 [[ ${reported%$'\r'} == "remote-mng $version" ]] || fail 'CLI 报告的版本与要求不一致。'
 printf '%s\n' "$digest" > files/.rmg-ready
 check_cache

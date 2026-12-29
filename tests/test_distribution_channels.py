@@ -460,3 +460,80 @@ def test_invalid_directory_source_rejected_before_creating_files(tmp_path, capsy
     result = cli(capsys, tmp_path, "init", tmp_path / "sample", "--source", uri, status=1)
     assert result["error"]["code"] == "invalid_distribution"
     assert not (tmp_path / "sample").exists()
+
+
+def test_two_builds_with_the_same_release_identity_are_not_interchangeable(tmp_path, capsys, monkeypatch):
+    from remote_mng.channels import build as builder
+    from remote_mng.release_assets import offline_installer_name
+
+    def native(folder, work, profile, artifacts):
+        path = folder / offline_installer_name(profile["version"], platform_tag())
+        path.write_text(artifacts[platform_tag()]["sha256"])
+        return builder._asset(path)
+
+    monkeypatch.setattr(builder, "_installer", native)
+    project, _, core, _ = prepare(capsys, tmp_path)
+    one = tmp_path / "first"
+    first = cli(capsys, tmp_path, "build", project, "--out", one, "--installer")
+    assert cli(capsys, tmp_path, "verify", project, "--artifacts", one,
+               "--require-installers")["state"] == "verified"
+    # Another build of the same revision. Even a change in the upstream ZIP alone matters.
+    with zipfile.ZipFile(core, "a") as archive:
+        archive.comment = b"second build"
+    second_project = tmp_path / "second"
+    second_project.mkdir()
+    (second_project / "distribution.yaml").write_bytes((project / "distribution.yaml").read_bytes())
+    cli(capsys, tmp_path, "lock", second_project)
+    two = tmp_path / "new"
+    second = cli(capsys, tmp_path, "build", second_project, "--out", two, "--installer")
+    assert first["version"] == second["version"] and first["core"] == second["core"]
+
+    def verify(root, folder, status):
+        return cli(capsys, tmp_path, "verify", root, "--artifacts", folder, "--require-installers", status=status)
+
+    assert verify(second_project, two, 0)["state"] == "verified"
+    assert verify(second_project, one, 1)["error"]["code"] == "distribution_integrity"
+    for asset in one.glob(first["installer"]["asset"] + "*"):
+        (two / asset.name).write_bytes(asset.read_bytes())
+    assert verify(second_project, two, 1)["error"]["code"] == "distribution_integrity"
+
+
+def test_native_build_rejects_dirty_source_before_loading_build_scripts(tmp_path, monkeypatch, capsys):
+    import subprocess
+    from remote_mng.channels import build as builder
+
+    repo = tmp_path / "upstream"
+    scripts = repo / "scripts"
+    scripts.mkdir(parents=True)
+    script = scripts / "build_offline_installer.py"
+    script.write_text("# original\n")
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo).decode().strip()
+
+    git("init", "-q")
+    git("add", "scripts")
+    git("-c", "user.name=Example", "-c", "user.email=example@example.invalid",
+        "commit", "-q", "-m", "Reviewed source")
+    project = tmp_path / "sample"
+    cli(capsys, tmp_path, "init", project)
+    cli(capsys, tmp_path, "sync", project, "--core", core_archive(tmp_path, revision=git("rev-parse", "HEAD")))
+    script.write_text("raise ValueError('unreviewed script was loaded')\n")
+    monkeypatch.setattr(builder, "__file__", str(repo / "src/remote_mng/channels/build.py"))
+    error = cli(capsys, tmp_path, "build", project, "--installer", status=1)["error"]
+    assert error["code"] == "invalid_distribution"
+    assert "clean" in error["message"]
+
+
+def test_first_release_version_does_not_disable_core_bootstrap(tmp_path, capsys):
+    from test_offline_setup import builder
+    project = tmp_path / "new-tools"
+    cli(capsys, tmp_path, "init", project)
+    cli(capsys, tmp_path, "sync", project, "--core", core_archive(tmp_path), "--version", "0.1.0")
+    result = cli(capsys, tmp_path, "build", project)
+    archive = result["artifacts"][platform_tag()]
+    plan = tmp_path / "build.json"
+    plan.write_text(json.dumps({"version": "0.1.0", "artifact": archive["path"],
+                                "platform": platform_tag(), "sha256": archive["sha256"]}))
+    _, meta, _ = builder.prepare(plan, tmp_path / "output", "distribution/new-tools", False)
+    assert meta["version"] == "0.1.0"

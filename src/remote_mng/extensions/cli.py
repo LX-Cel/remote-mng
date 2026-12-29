@@ -34,7 +34,7 @@ def commands(groups, sub):
     run.add_argument("--task-id")
     run.add_argument("--operation-id")
     run.add_argument("--request-id", required=True)
-    run.add_argument("--sha256", help="Reject changes since discovery")
+    run.add_argument("--sha256", required=True, help="Use the digest returned by extension list or show")
     run.add_argument("--no-wait", action="store_true")
     get = command("get", "Read a previous receipt without replay")
     get.add_argument("request_id")

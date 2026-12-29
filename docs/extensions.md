@@ -12,7 +12,7 @@ rmg --json extension list --contribution terminal.actions
 rmg --json extension show notes
 ```
 
-用清单返回的 `action`、`sha256` 和 `input` 定位具体动作。提交前生成稳定的请求编号，建议从标准输入传入公开的 JSON 对象。
+网页和编辑器自动带上所选版本。Agent 调用时要使用发现结果中的 `action` 和 `sha256`，根据 `input` 构造参数。升级后摘要不匹配时重新检查能力和权限。提交前生成稳定的请求编号，建议从标准输入传入公开的 JSON 对象。
 
 ```sh
 printf '%s' '{"text":"ready"}' | rmg --json extension run notes.echo \

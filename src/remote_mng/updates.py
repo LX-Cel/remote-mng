@@ -26,6 +26,7 @@ from filelock import FileLock, Timeout
 from . import __version__, distribution as dist, skill_install
 from .browser_site import start_browser_site
 from .client import Client, runtime_dir
+from .channels.metadata import core_version
 from .errors import RemoteError
 from .update_ownership import observe_worker, process_stamp
 from .package_resources import UPDATE_ASSETS, UPDATE_DOCUMENT
@@ -448,9 +449,11 @@ async def start_update(home=None, install_dir=None, claude_dir=None, plan_id=Non
         if not selected or selected not in current["versions"] or selected == current["current_version"]:
             raise RemoteError("rollback_unavailable", "Select a different retained compatible installed version")
         from .config import ensure_config_compatible
-        from .identity import DISTRIBUTION
-        compatibility = dist._manifest(root / "versions" / selected)["distribution"]["core"]["version"] if DISTRIBUTION else selected
-        ensure_config_compatible(home, compatibility)
+        from .identity import DISTRIBUTION, ensure_same, profile_of
+        candidate = dist._manifest(root / "versions" / selected) if DISTRIBUTION else {}
+        if DISTRIBUTION:
+            ensure_same(DISTRIBUTION, profile_of(candidate))
+        ensure_config_compatible(home, core_version(candidate, selected))
         plan = {"id": uuid.uuid4().hex, "action": "rollback", "state": "ready", "created_at": time.time(),
                 "current_version": current["current_version"], "target_version": selected,
                 "home": str(home), "install_dir": str(root), "claude_dir": str(claude) if claude is not None else None, "installation": current}
@@ -864,7 +867,8 @@ async def _execute(home, record):
         clear_gate = True
         from .command_install import install_command
         command = await asyncio.to_thread(install_command, root)
-        bindings = await asyncio.to_thread(_refresh_agent_skills, home, plan["target_version"],
+        compatibility = core_version(prepared["manifest"], plan["target_version"])
+        bindings = await asyncio.to_thread(_refresh_agent_skills, home, compatibility,
                                            [str(Path(prepared["directory"]) / prepared["manifest"]["executable"])],
                                            install_dir=root)
         _progress(home, record, "rolled_back" if plan["action"] == "rollback" else "succeeded",

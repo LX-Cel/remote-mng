@@ -26,6 +26,7 @@ import zipfile
 
 from filelock import FileLock, Timeout
 
+from .channels.metadata import core_version
 from .identity import DISTRIBUTION_STAMP
 from .client import Client, runtime_dir
 from .errors import RemoteError
@@ -836,7 +837,7 @@ async def _prepare_rollback_locked(root, home, version):
     selected = _version(version or status["previous_version"])
     directory = root / "versions" / selected
     manifest = _manifest(directory)
-    ensure_config_compatible(home, manifest.get("distribution", {}).get("core", {}).get("version", selected))
+    ensure_config_compatible(home, core_version(manifest, selected))
     expected_platform = platform_tag()
     if manifest["version"] != selected or manifest["platform"] != expected_platform:
         _fail("platform_mismatch", "Rollback candidate does not match the selected version and platform",

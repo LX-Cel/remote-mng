@@ -157,8 +157,10 @@ def pin(root, config):
 
 
 def profile_from(saved):
-    return {k: saved[k] for k in ("format", "id", "name", "version", "apiVersion", "channel",
-                                  "source", "publicKey", "core", "extensions")}
+    profile = {k: saved[k] for k in ("format", "id", "name", "version", "apiVersion", "channel",
+                                     "source", "publicKey", "core", "extensions")}
+    # Includes original core/VSIX digests, never local paths or signing material.
+    return {**profile, "lock_sha256": sha(encode(saved))}
 
 
 def _saved(root):

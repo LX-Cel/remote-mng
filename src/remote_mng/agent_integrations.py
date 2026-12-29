@@ -15,7 +15,7 @@ import sys
 from filelock import FileLock, Timeout
 
 from . import __version__, skill_install
-from .identity import DISTRIBUTION, INSTALL_NAME
+from .identity import DISTRIBUTION, DISTRIBUTION_STAMP, INSTALL_NAME
 from .errors import RemoteError
 from .install_files import STABLE_SHELL_LAUNCHER, read_install_marker, safe_install_path, write_install_json
 from .runtime import command_prefix, management_home
@@ -59,6 +59,13 @@ def _validate_launcher(root, relative):
     return str(launcher)
 
 
+def _owned_marker(root):
+    marker = read_install_marker(root)
+    if marker.get("distribution_stamp", "") != DISTRIBUTION_STAMP:
+        raise RemoteError("distribution_mismatch", "Select an installation owned by this distribution")
+    return marker
+
+
 def _context(home, install_dir):
     # The installed manager is already running from the exact installation
     # this browser represents. Source processes keep their own interpreter.
@@ -72,7 +79,7 @@ def _context(home, install_dir):
     if root is None:
         return _Context(management_home(home).expanduser().resolve(), isolated, isolated, {}, None)
     try:
-        marker = read_install_marker(root)
+        marker = _owned_marker(root)
         if marker.get("format") != 1 or marker.get("managed_by") != "remote-mng.distribution":
             raise ValueError("Installation marker has unknown ownership")
     except (OSError, ValueError) as exc:
@@ -110,7 +117,7 @@ def discover(home=None, *, install_dir=None, claude_dir=None, codex_dir=None):
     marker = {}
     if install_dir is not None:
         try:
-            marker = read_install_marker(Path(install_dir).expanduser().absolute())
+            marker = _owned_marker(Path(install_dir).expanduser().absolute())
         except FileNotFoundError:
             pass
     current = home or (None if DISTRIBUTION else os.environ.get("RMG_HOME")) or marker.get("home")
@@ -350,7 +357,7 @@ def has_refreshable_bindings(home, *, install_dir=None):
     profiles = _profiles()
     if install_dir is not None:
         try:
-            marker = read_install_marker(Path(install_dir).expanduser().absolute())
+            marker = _owned_marker(Path(install_dir).expanduser().absolute())
             profiles = _profiles(marker.get("claude_dir"))
         except (OSError, ValueError, RemoteError):
             pass

@@ -36,7 +36,8 @@ async def test_relay_keeps_host_identity_files_and_control(tmp_path, ssh_target)
         assert exc.value.code == "extension_disabled"
         registry.change("tunnel", "enable")
         with pytest.raises(RemoteError) as exc:
-            await manager.dispatch("extension.run", {"action": "tunnel.connect", "request_id": "bypass"})
+            await manager.dispatch("extension.run", {"action": "tunnel.connect", "request_id": "bypass",
+                                                      "sha256": info["sha256"]})
         assert exc.value.code == "extension_permission"
         # A key trusted only for localhost must not authorize a different hostname over a relay.
         entry = folder / "main.py"

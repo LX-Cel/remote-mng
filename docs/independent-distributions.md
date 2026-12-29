@@ -38,7 +38,7 @@ uv run --frozen --group bundle rmg distribution build "$RELEASE_PROJECT" --insta
 rmg --json distribution verify lab-tools --artifacts "$OUTPUT" --require-installers
 ```
 
-每个平台都应出现一套已签名的安装器。只提供程序 ZIP 时可以省略 `--require-installers`。检查会比对发行身份、锁定输入、版本索引、程序、Skill、可选 VSIX 和目录中该版本的安装器。安装器只能从锁定的核心提交构建。缺包、混入不同版本的当前索引或修改摘要都会阻止验收。核对清单后仍需在各目标平台实装验证。
+每个平台都应出现一套已签名的安装器。只提供程序 ZIP 时可以省略 `--require-installers`。检查会比对发行身份、锁定输入、版本索引、程序、Skill、可选 VSIX 和目录中该版本的安装器。签名索引中的 `lock_sha256` 固定整份锁文件。每个安装器须同时提供 `.sha256`、`.sha256.sig` 和 `.json`，后者把安装器绑定到本次签名索引。安装器只能从锁定的核心提交构建，构建脚本、源码及依赖清单必须保持干净。缺包、混入不同版本的当前索引或修改摘要都会阻止验收。核对清单后仍需在各目标平台实装验证。
 
 1. 核对首次取得的离线安装器、独立 Skill 和 VSIX 的发布者及摘要。安装器支持原有的 `--home`、`--install-dir` 及 `--agent claude-code` 等参数。普通使用者也可以单独选择项目 Skill。
 2. 示例发行默认使用 `rmg-lab-tools` 与 `remote-mng-lab-tools` 两个命令名、独立安装目录和独立状态目录。执行 `rmg-lab-tools --json distribution identity` 检查运行身份。不要让不同发行共用状态目录。原有 `rmg` 仍指向原程序。

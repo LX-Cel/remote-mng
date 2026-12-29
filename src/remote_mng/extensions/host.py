@@ -8,7 +8,7 @@ from ..errors import RemoteError
 from ..rpc_dispatch import call_handler
 from . import API_VERSION
 from .access import Access, bind, execute
-from .contract import arguments, encode, label, require, valid_id
+from .contract import DIGEST, arguments, encode, label, require, valid_id
 from .journal import Journal, signature
 from .registry import Registry
 from .worker import Workers
@@ -84,7 +84,9 @@ class ExtensionHost:
         package = await asyncio.to_thread(self.registry.package, id, entry["active"], metadata_only=True)
         return {**package.describe(), "enabled": entry["enabled"]}
 
-    async def run(self, action, request_id, input=None, context=None, sha256=None):
+    async def run(self, action, request_id, sha256, input=None, context=None):
+        if not isinstance(sha256, str) or not DIGEST.fullmatch(sha256):
+            raise RemoteError("invalid_params", "Use the SHA-256 returned by extension list or show")
         return await self.start(action, request_id, input, context, sha256)
 
     async def start(self, action, request_id, data=None, context=None, digest=None, *, event=None,

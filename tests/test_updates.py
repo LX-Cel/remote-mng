@@ -429,3 +429,26 @@ async def test_older_manager_health_during_rollback_uses_status(tmp_path, monkey
     monkeypatch.setattr(client, "request", request)
     assert await client.healthy({"pid": 123})
     assert calls == ["server.ping", "server.status"]
+
+
+async def test_young_distribution_refreshes_skill_with_capable_core(journey, monkeypatch):
+    from remote_mng import agent_integrations
+
+    home, root, _, _ = journey
+    record = await checked_record(journey)
+
+    async def candidate(*args, **kwargs):
+        return {"version": "0.4.0", "directory": str(root / "versions/0.4.0"),
+                "manifest": {"executable": "rmg", "distribution": {"core": {"version": "0.42.0"}}}}
+
+    monkeypatch.setattr(upd.dist, "prepare_artifact", candidate)
+    monkeypatch.setattr(agent_integrations, "has_refreshable_bindings", lambda *args, **kwargs: True)
+    invocations = []
+
+    def refresh(command, *, cwd):
+        invocations.append(command)
+        return {"agent_connections": [{"id": "custom", "state": "configured"}]}
+
+    monkeypatch.setattr(upd.dist, "_process", refresh)
+    await upd._execute(home, record)
+    assert invocations == [[str(root / "versions/0.4.0/rmg"), "--json", "--home", str(home), "agent", "_refresh"]]

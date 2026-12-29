@@ -274,3 +274,20 @@ def test_invalid_custom_paths_are_rejected_before_writes(tmp_path):
         with pytest.raises(RemoteError, match="directory"):
             agents.connect(home, "custom", skill_dir=invalid)
     assert not home.exists()
+
+
+@pytest.mark.parametrize("action", ["instructions", "discover", "connect"])
+def test_explicit_agent_installation_must_belong_to_this_release(agent_paths, tmp_path, action):
+    root = tmp_path / "foreign"
+    root.mkdir()
+    home = agent_paths["home"]
+    write_install_json(root / INSTALL_MARKER, {
+        "format": 1, "managed_by": "remote-mng.distribution", "home": str(home),
+        "distribution_stamp": "d" * 64,
+    })
+    _launchers(root, home)
+    options = {"host": "claude-code", "claude_dir": agent_paths["claude_dir"]} if action == "connect" else {}
+    with pytest.raises(RemoteError) as error:
+        getattr(agents, action)(home, install_dir=root, **options)
+    assert error.value.code == "distribution_mismatch"
+    assert not (agent_paths["claude_dir"] / "skills").exists()

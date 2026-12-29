@@ -26,5 +26,7 @@ def project_skill_archive_name(version: str) -> str:
     return f"remote-mng-{version}-skill.zip"
 
 
-def vscode_extension_name(version: str) -> str:
+def vscode_extension_name(version: str, *, distribution: str | None = None) -> str:
+    if distribution:
+        return f"remote-mng-{distribution}-{version}.vsix"
     return f"remote-mng-{version}-vscode.vsix"

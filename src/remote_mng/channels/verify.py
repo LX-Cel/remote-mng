@@ -9,9 +9,11 @@ from ..distribution import _digest
 from ..errors import RemoteError
 from ..extensions.contract import decode
 from ..install_files import safe_install_path
-from ..release_assets import offline_installer_name, project_skill_archive_name, standalone_archive_name
+from ..release_assets import (
+    offline_installer_name, project_skill_archive_name, standalone_archive_name, vscode_extension_name,
+)
 from .project import profile_from
-from .source import MAX_INDEX, authenticate, index_name
+from .source import MAX_INDEX, authenticate, index_name, installer_record
 
 
 def _check(condition):
@@ -55,11 +57,13 @@ def _inspect(folder, saved, require_installers):
         assets[name] = _asset(folder, name, key)
         _check(assets[name] == release["artifacts"][platform])
         installer = offline_installer_name(version, platform)
-        if require_installers or any((folder / (installer + suffix)).exists() for suffix in ("", ".sha256", ".sha256.sig")):
+        if require_installers or any((folder / (installer + suffix)).exists() for suffix in ("", ".sha256", ".sha256.sig", ".json")):
             assets[installer] = _asset(folder, installer, key)
+            record = decode(_file(folder, installer + ".json", MAX_INDEX).read_bytes())
+            _check(authenticate(record, profile) == installer_record(profile, raw, platform, assets[installer]))
             installers.append(platform)
     if "vscode" in saved:
-        name = f"remote-mng-{saved['id']}-{version}.vsix"
+        name = vscode_extension_name(version, distribution=saved["id"])
         assets[name] = _asset(folder, name, key)
         _check(assets[name] == release["vscode"])
     skill = project_skill_archive_name(version)
