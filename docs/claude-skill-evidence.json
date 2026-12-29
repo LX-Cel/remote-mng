@@ -328,7 +328,7 @@
   "limitations": [
     "This experiment queried a job which had already succeeded before the local daemon was stopped; it does not prove survival of an interruption while running.",
     "The previous claude-code-evidence.json records the separate running-job daemon-restart experiment.",
-    "Controlled lab evidence is not verification against a company deployment target.",
+    "Controlled lab evidence is not verification against a production deployment target.",
     "Zero tool_result errors does not imply all observations matched; workflow has two matched=false waits and a shell quit error."
   ],
   "privacy": "Whitelist fields only; no raw prompts, model reasoning, credentials, control tokens, full local user paths, or raw complete tool outputs.",

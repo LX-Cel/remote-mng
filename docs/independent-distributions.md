@@ -48,7 +48,7 @@ rmg --json distribution verify lab-tools --artifacts "$OUTPUT" --require-install
 | `--source` 取值 | 更新方式 |
 |---|---|
 | `offline` | 默认。只读取已提供的本地包，不查询在线版本 |
-| `file:///绝对目录` | 直接从固定发布目录读取。该目录必须能从目标环境访问 |
+| `file:///绝对目录` | 读取目标系统的本地绝对目录，例如 `file:///D:/tools` 或 `file:///srv/tools`。跨平台分发可改用 HTTPS 或完整离线安装器 |
 | `https://example.org/releases/tools` | 只访问指定的静态目录，不允许 URL 内嵌凭据。HTTP 仅允许本机回环测试 |
 | `github:owner/repository` | 按 GitHub Release 标签 `vX.Y.Z` 和最新稳定发布读取资产。要求程序可以直接访问发布资产 |
 

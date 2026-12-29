@@ -20,7 +20,7 @@ def test_program_inspection_survives_missing_local_account(monkeypatch):
 
 
 def test_runtime_settings_survive_without_crossing_credential_boundaries():
-    ordinary = {"JAVA_HOME": "/opt/jdk", "ACME_HOME": "/opt/公司 开发", "CUSTOM_OPTION": "a=b\nc"}
+    ordinary = {"JAVA_HOME": "/opt/jdk", "ACME_HOME": "/opt/本地 开发", "CUSTOM_OPTION": "a=b\nc"}
     hidden = {
         "RMG_HOME", "RMG_AGENT_SUBMIT_ARGV", "REMOTE_MNG_TOKEN", "_PYI_APPLICATION_HOME_DIR",
         "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_BASE_URL",

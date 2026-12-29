@@ -42,6 +42,8 @@ flowchart LR
 | 诊断与观测 | `diagnostics`、`inspection_runs`、`monitoring`、`monitor_evidence`、`target_environment` | 探测负责阶段和计时，运行记录负责保存与恢复。独立监测连接保留观测来源、时间和代际。 |
 | 工作流 | `workflows`、`workflow_definition`、`workflow_library`、`workflow_runner`、`workflow_execution` | `Workflows` 提供公开动作和生命周期接口。定义、绑定、运行快照、步进与重试分别由专属模块管理。 |
 | 交互测试 | `testing`、`testing_models`、`testing_evidence` | 测试引擎排队并锁定实际资源，证据规则判定结果。测试表记录权威历史，`records` 保留旧版本访问用的兼容投影。 |
+| 扩展 | `extensions/` | 管理器统一校验能力、权限与上下文，按请求编号持久化回执。编辑器、网页和 Agent 使用同一份契约。 |
+| 独立发行 | `channels/`、`identity` | 锁定上游核心和扩展输入。发行来源、程序身份与状态目录一致，签名校验失败时保留当前安装。 |
 | 发行与安装 | `release_assets`、`releases`、`distribution`、`runtime`、`package_resources`、`updates` | 资产名有统一来源，构建和运行时核对资源清单。独立离线安装器核验包，更新 worker 管理进程与收尾回执。 |
 | 开发验收 | `pyproject.toml`、`uv.lock`、`tests`、`scripts/smoke_*.py` 和 `scripts/smoke_*.cjs`、`.github/workflows` | 普通 CI 运行 Ruff、pytest、包构建和 Chromium。最终标签检查冻结包、离线安装、前一版升级、回退及发行资产。 |
 

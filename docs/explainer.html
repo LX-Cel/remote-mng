@@ -78,7 +78,7 @@ rmg job logs lab deploy-001 --json</pre><small>前提：先安装 helper；脚�
 rmg session write SESSION_ID --data-file ./test-command.txt --newline --token CONTROL_TOKEN --json
 rmg session wait SESSION_ID EXPECTED_OUTPUT --offset WRITE_CURSOR --json</pre><small>Agent 保存会话编号和控制令牌；等待从本次 write 返回的 cursor 开始，避免匹配旧输出。</small></div></div>
     <p class="fineprint">以上是给 Agent 的命令示意，需要替换目标、脚本和会话编号。此页面只演示原理，点击任何按钮都不会执行这些命令。</p></details>
-    <div class="evidence"><strong>已经验证到哪一步？</strong><p>2026-09-11 已验证 Windows → Linux：上传、安装 helper、提交任务、关闭本地服务、重启后查询退出码及完整日志。协议服务为受控测试环境；真实公司服务器、目标板及原生终端显示仍待试用。</p></div>
+    <div class="evidence"><strong>已经验证到哪一步？</strong><p>2026-09-11 已验证 Windows → Linux：上传、安装 helper、提交任务、关闭本地服务、重启后查询退出码及完整日志。协议服务为受控测试环境；生产服务器、目标板及原生终端显示仍待试用。</p></div>
     <div class="panel-foot"><p>你只需让 Agent 先做小范围试用：上传测试文件，提交长任务，再核对结果。</p><button class="text-button" data-go="disconnect">再看一次断线演示 ↗</button></div>
   </section>
   <footer class="footer"><p>离线说明页 · 不连接设备，不执行命令<br>内容依据 v0.1.0 实现与验证记录；2026-09-13 更新为 Agent 优先、CLI 默认入口。</p><div><a href="../README.md">使用文档</a> · <a href="architecture.md">技术原理</a> · <a href="validation.md">验证记录</a></div></footer>

@@ -8,7 +8,7 @@
 - 消费项目位于开发仓库之外的 Windows 临时目录，路径含中文、空格、单引号。每次使用独立 `CLAUDE_CONFIG_DIR`、`RMG_HOME`、目标配置和远端业务目录。没有修改用户的全局 Skill 或 Claude 配置。
 - 从 ZIP 经真实安装器安装，再通过安装生成的 Skill 包装脚本调用稳定入口。消费项目故意包含会抛错的 `remote_mng.py`，检查发行包不会导入项目中的同名模块。
 - 每次最多 420 秒，两次并行。允许工具为 `Skill(remote-mng)`、`Read`、Skill 包装 CLI 的 `Bash`；`dontAsk` 权限模式，严格空 MCP 配置。不通过其他远程工具替代失败操作。
-- SSH/Telnet 服务仅监听本机 `22334/23334`，远端是 WSL 中受控的 `/bin/sh`。没有真实 CTP 设备、公司堡垒机或生产服务器。
+- SSH/Telnet 服务仅监听本机 `22334/23334`，远端是 WSL 中受控的 `/bin/sh`。没有真实 CTP 设备、现场堡垒机或生产服务器。
 
 固定业务场景：创建任务 → 打开会话并确认 Shell → `cd` 和 `export` → 执行 `./once.sh`，首次观察窗口为 0.05 秒 → 使用同一会话、命令、request ID 和任务 step ID 继续观察 → 在同一 Shell 检查目录、环境和计数 → 关闭会话、seal 任务并报告。
 

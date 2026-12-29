@@ -306,7 +306,7 @@
     "fallback": "MCP file_upload and operation_get completed an SFTP transfer; this initial run cannot establish CLI-only upload success."
   },
   "validation_limits": [
-    "No company target or real CTP software was used.",
+    "No production target or real CTP software was used.",
     "Claude upload used SFTP; this evidence does not establish legacy SCP behavior.",
     "The daemon was stopped/restarted by the external harness, not by Claude.",
     "The durable-job experiment used a gated approximately 144-second job on SSH; it does not test host power loss, multi-hour soak, or arbitrary network outages.",
