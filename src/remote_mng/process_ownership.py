@@ -1,14 +1,11 @@
 """Creation-stamped local process cleanup shared by workflows and updates."""
 import ctypes
-import json
 import os
 from pathlib import Path
 import signal
-import subprocess
 
 from . import linux_pidfd
 from .errors import RemoteError
-from .runtime import external_environment
 from .update_ownership import process_stamp
 
 
@@ -101,15 +98,37 @@ def process_identity(pid):
         kernel.CloseHandle(handle)
 
 
+def _windows_process_ids():
+    """Read just the local PID set. The caller verifies each process identity separately."""
+    from ctypes import wintypes
+
+    query = ctypes.WinDLL("kernel32", use_last_error=True).K32EnumProcesses
+    query.argtypes = (ctypes.POINTER(wintypes.DWORD), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+    query.restype = wintypes.BOOL
+    capacity = 1024
+    details = {"stage": "local_executions"}
+    while capacity <= 1 << 20:
+        pids = (wintypes.DWORD * capacity)()
+        size = ctypes.sizeof(pids)
+        used = wintypes.DWORD()
+        if not query(pids, size, ctypes.byref(used)):
+            details["winerror"] = ctypes.get_last_error()
+            break
+        # EnumProcesses does not otherwise signal a truncated snapshot.
+        if used.value == size:
+            capacity *= 2
+            continue
+        count, remainder = divmod(used.value, ctypes.sizeof(wintypes.DWORD))
+        if remainder or not 0 < count < capacity:
+            break
+        return pids[:count]
+    raise RemoteError("update_manager_identity", "Windows could not provide a complete local process list", details)
+
+
 def capture_descendants(identity):
     """Capture descendants while their original manager identity is verified."""
     if os.name == "nt":
-        powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-        result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command",
-                                 "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress"],
-                                capture_output=True, check=True, timeout=10, env=external_environment(),
-                                creationflags=subprocess.CREATE_NO_WINDOW)
-        pids = [row["ProcessId"] for row in json.loads(result.stdout)]
+        pids = _windows_process_ids()
     else:
         pids = [int(path.name) for path in Path("/proc").iterdir() if path.name.isdigit()]
     processes = {pid: value for pid in pids if (value := process_identity(pid))}

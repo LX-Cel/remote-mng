@@ -44,6 +44,17 @@ async def test_update_closes_active_real_manager_and_attributes_sessions(tmp_pat
                 "current_version": __version__, "target_version": __version__, "install_dir": str(tmp_path / "install")}}
             identity = await asyncio.to_thread(update_manager.capture_manager, home, info, record)
             assert identity["pid"] == info["pid"] and identity["started"] == process_stamp(info["pid"])
+            if os.name == "nt":
+                original_run = subprocess.run
+
+                def slow_inventory(args, *extra, **options):
+                    # Preserve the per-manager command-line verification. An unrelated
+                    # system-wide PowerShell query must not gate a verified upgrade.
+                    if isinstance(args, list) and "Get-CimInstance Win32_Process |" in str(args[-1]):
+                        raise subprocess.TimeoutExpired("process inventory", timeout=10)
+                    return original_run(args, *extra, **options)
+
+                monkeypatch.setattr(subprocess, "run", slow_inventory)
             if legacy:
                 request = Client.request
                 async def old_request(self, info, method, params=None, timeout=90):
@@ -296,12 +307,16 @@ async def test_local_cleanup_waits_for_real_venv_process_tree_exit():
                                  creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         for _ in range(5):
-            process = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(120)"],
+            program = "import os,time;print(os.getpid(),flush=True);time.sleep(120)"
+            process = subprocess.Popen([sys.executable, "-c", program], stdout=subprocess.PIPE,
                                        creationflags=subprocess.CREATE_NO_WINDOW)
             identity = {"pid": process.pid, "started": process_stamp(process.pid)}
             try:
+                # The native snapshot may finish before the venv starts its interpreter.
+                # Wait for the exact child under test, not an arbitrary scheduling delay.
+                child_pid = int(await asyncio.wait_for(asyncio.to_thread(process.stdout.readline), timeout=10))
                 children = await asyncio.to_thread(update_manager._child_processes, identity)
-                assert children, "The venv redirector did not create its base interpreter"
+                assert {"pid": child_pid, "started": process_stamp(child_pid)} in children
                 # The redirector owns a kill-on-close Job. Ending it can leave
                 # the base interpreter in asynchronous termination while its
                 # already captured creation identity still matches.
@@ -313,6 +328,46 @@ async def test_local_cleanup_waits_for_real_venv_process_tree_exit():
                 if process.poll() is None:
                     process.terminate()
                 await asyncio.to_thread(process.wait, 5)
+                process.stdout.close()
     finally:
         unrelated.terminate()
         await asyncio.to_thread(unrelated.wait, 5)
+
+
+@pytest.mark.parametrize("mode", ["grow", "failed", "misaligned", "empty", "always_full"])
+def test_windows_manager_inventory_never_uses_a_partial_snapshot(monkeypatch, mode):
+    import ctypes
+    from ctypes import wintypes
+    from types import SimpleNamespace
+    from remote_mng import process_ownership
+
+    sizes = []
+
+    def snapshot(buffer, size, written):
+        sizes.append(size)
+        assert len(sizes) < 16
+        result = ctypes.cast(written, ctypes.POINTER(wintypes.DWORD))
+        if mode == "failed":
+            return 0
+        if mode == "misaligned":
+            result[0] = 3
+        elif mode == "empty":
+            result[0] = 0
+        elif mode == "always_full" or len(sizes) == 1:
+            result[0] = size
+        else:
+            buffer[0], buffer[1] = 10, 20
+            result[0] = 2 * ctypes.sizeof(wintypes.DWORD)
+        return 1
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_a, **_kw: SimpleNamespace(K32EnumProcesses=snapshot),
+                        raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    if mode == "grow":
+        assert process_ownership._windows_process_ids() == [10, 20]
+        assert len(sizes) == 2 and sizes[1] > sizes[0]
+    else:
+        with pytest.raises(RemoteError) as failure:
+            process_ownership._windows_process_ids()
+        assert failure.value.code == "update_manager_identity"
+        assert failure.value.details["stage"] == "local_executions"
