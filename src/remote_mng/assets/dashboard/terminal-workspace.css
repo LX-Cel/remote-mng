@@ -95,9 +95,13 @@ html:has(body.term-focused) { scrollbar-gutter: auto; }
 }
 .term-active #session-owner::before { width: 6px; height: 6px; }
 .term-active #session-type-hint { font-size: 12px; }
-.term-active .session-control { gap: 5px; min-width: 0; }
+/* Reserve the ownership row while the first control report is in flight. */
+.term-active .session-control { gap: 5px; min-width: 0; min-height: 32px; }
 .term-active .session-control > button {
   font-size: 13px; padding: 5px 10px; min-height: 32px; font-weight: 500;
+}
+@media (pointer: coarse) {
+  .term-active .session-control { min-height: 44px; }
 }
 #term-strip,#term-view-tools,#term-tab-add,#term-tabs,.term-line,.term-search-line,.term-head,#term-peer-header,
 .term-block-head,.term-block-actions,#term-recovery,.term-guide-footer {

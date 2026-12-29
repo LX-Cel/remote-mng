@@ -224,6 +224,29 @@ async function verifyMotionAndThemes(page) {
   await page.setViewportSize({width: 390, height: 844});
 }
 
+async function verifyControlGeometry(page, width) {
+  const controls = page.locator("#session-control");
+  await controls.locator("button:visible").first().waitFor();
+  const {ready, waiting, touchHeight} = await controls.evaluate(group => {
+    const bounds = () => {
+      const {x, y, width, height} = document.getElementById("session-terminal").getBoundingClientRect();
+      return [x, y, width, height];
+    };
+    // Model the interval before the first ownership report in a single frame.
+    const shown = Array.from(group.children).filter(node => !node.hidden);
+    const ready = bounds();
+    const touchHeight = Math.max(...shown.filter(node => node.matches("button")).map(node => node.offsetHeight));
+    try {
+      for (const node of shown) node.hidden = true;
+      return {ready, waiting:bounds(), touchHeight};
+    } finally {
+      for (const node of shown) node.hidden = false;
+    }
+  });
+  assert.ok(touchHeight >= 44, "Control must remain a touch target at " + width);
+  assert.deepEqual(waiting, ready, "The first control update must not move or resize the terminal at " + width);
+}
+
 async function verifyTerminalNavigation(page) {
   // Selecting a live session used to replace the navigation after the page loaded.
   const frame = () => page.evaluate(() => {
@@ -243,6 +266,7 @@ async function verifyTerminalNavigation(page) {
     if (await session.isVisible()) await session.click();
     await page.locator("body.term-active #session-terminal .xterm-rows").waitFor();
     assert.deepEqual(await frame(), initial, "Opening a terminal must preserve navigation at " + width);
+    await verifyControlGeometry(page, width);
   }
   const normal = await frame();
   await page.locator("#term-focus").click();
