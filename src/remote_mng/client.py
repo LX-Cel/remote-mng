@@ -17,6 +17,16 @@ from .identity import DISTRIBUTION_STAMP
 from .runtime import command_prefix, home_path, subprocess_environment, process_context, wait_process_exit
 
 
+# Normal readiness is detected immediately. Leave room for a slow cold start
+# and a final authenticated probe inside the editor's 45-second start budget.
+STARTUP_TIMEOUT = 40
+
+
+def _startup_pending():
+    return RemoteError("daemon_unreachable", "Manager startup is not yet confirmed. Check server status.",
+                       {"stage": "startup"})
+
+
 def runtime_dir(home: Path) -> Path:
     path = home / "runtime"
     first = not path.exists()
@@ -172,6 +182,20 @@ class Client:
             raise unavailable
         return True
 
+    async def wait_for_start(self, process, *, deadline=None):
+        """Only probe readiness. The caller owns the startup lock and the business request."""
+        loop = asyncio.get_running_loop()
+        if deadline is None:
+            deadline = loop.time() + STARTUP_TIMEOUT
+        while True:
+            # Check registration first, including after a long pause in process scheduling.
+            info = self.info()
+            if info and await self.healthy(info):
+                return info
+            if process.poll() is not None or loop.time() >= deadline:
+                return None
+            await asyncio.sleep(0.1)
+
     async def ensure(self):
         self._check_update_gate()
         info = self.info()
@@ -179,14 +203,24 @@ class Client:
             return info
         if not self.autostart:
             raise RemoteError("daemon_not_running", "Local daemon is not running")
-        from filelock import FileLock
+        from filelock import FileLock, Timeout
         lock = FileLock(str(self.runtime / "startup.lock"), thread_local=False)
-        await asyncio.to_thread(lock.acquire, timeout=20)
+        deadline = asyncio.get_running_loop().time() + STARTUP_TIMEOUT
+        try:
+            await asyncio.to_thread(lock.acquire, timeout=STARTUP_TIMEOUT)
+        except Timeout:
+            self._check_update_gate()
+            info = self.info()
+            if info and await self.healthy(info):
+                return info
+            raise _startup_pending() from None
         try:
             self._check_update_gate()
             info = self.info()
             if await self.healthy(info, confirm_timeout=True):
                 return info
+            if asyncio.get_running_loop().time() >= deadline:
+                raise _startup_pending()
             args = [*command_prefix(), "--home", str(self.home), "server", "run"]
             kwargs = {"stdin": subprocess.DEVNULL, "close_fds": True, "cwd": str(self.home),
                       "env": subprocess_environment(independent=True)}
@@ -202,18 +236,17 @@ class Client:
                     process = subprocess.Popen(args, stdout=log, stderr=log, **kwargs)
                 except OSError as exc:
                     raise RemoteError("daemon_start_failed", "The independent daemon could not be created. Inspect the process error; when the host restricts independent processes, use a normal terminal.",
-                                      {"reason": "process_creation_failed", "winerror": getattr(exc, "winerror", None),
+                                      {"reason": "process_creation_failed", "stage": "startup",
+                                       "winerror": getattr(exc, "winerror", None),
                                        "errno": exc.errno, "process_context": process_context()}) from exc
-            deadline = asyncio.get_running_loop().time() + 20
-            while asyncio.get_running_loop().time() < deadline:
-                info = self.info()
-                if await self.healthy(info):
-                    return info
-                if process.poll() is not None:
-                    break
-                await asyncio.sleep(0.1)
-            raise RemoteError("daemon_start_failed", "Local daemon did not start; inspect runtime/daemon.log",
-                              {"log": str(self.runtime / "daemon.log")})
+            info = await self.wait_for_start(process, deadline=deadline)
+            if info:
+                return info
+            if (exit_code := process.poll()) is None:
+                raise _startup_pending()
+            raise RemoteError("daemon_start_failed", "Local daemon exited before becoming ready",
+                              {"exit_code": exit_code, "stage": "startup",
+                               "log": str(self.runtime / "daemon.log")})
         finally:
             lock.release()
 
@@ -257,7 +290,16 @@ class Client:
             raise
 
     async def _call(self, method, params):
-        info = await self.ensure()
+        try:
+            info = await self.ensure()
+        except RemoteError as exc:
+            # A readiness failure proves only that this submission was not sent.
+            # Subsequent receipt lookups must never reclassify an earlier dispatch.
+            if method == "extension.run" and exc.details.get("stage") == "startup":
+                raise RemoteError(exc.code, exc.message,
+                                  {**exc.details, "business_input": "not_sent",
+                                   "request_id": (params or {}).get("request_id")}) from exc
+            raise
         if method not in {"server.status", "server.stop"} and info.get("version") and info["version"] != __version__:
             raise RemoteError("daemon_version_mismatch", "The running daemon and installed CLI use different versions",
                               {"daemon_version": info["version"], "cli_version": __version__,

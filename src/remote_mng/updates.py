@@ -711,17 +711,13 @@ async def _start_daemon(home, root, record, version):
     process = _spawn([str(executable), "--home", str(home), "server", "run"], home, record["id"],
                      log_name=f"daemon-{record['id']}.log", purpose="daemon")
     client = Client(home, autostart=False)
-    for _ in range(200):
-        info = client.info()
-        if info and await client.healthy(info):
-            status = await client.request(info, "server.status", timeout=3)
-            if status.get("version") != version:
-                raise RemoteError("update_daemon_mismatch", "The restarted manager is not the selected version")
-            return status
-        if process.poll() is not None:
-            break
-        await asyncio.sleep(0.1)
-    raise RemoteError("update_restart_failed", "The selected manager could not be started; inspect the update's daemon log")
+    info = await client.wait_for_start(process)
+    if not info:
+        raise RemoteError("update_restart_failed", "The selected manager did not confirm startup; inspect the update's daemon log")
+    status = await client.request(info, "server.status", timeout=3)
+    if status.get("version") != version:
+        raise RemoteError("update_daemon_mismatch", "The restarted manager is not the selected version")
+    return status
 
 
 async def _verify_live(home, root, claude, version, restart):

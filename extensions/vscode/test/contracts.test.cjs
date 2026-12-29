@@ -33,6 +33,14 @@ test("a slow manager is not a request to start another one",()=>{
   assert.match(errorMessage(error),/暂时未响应/);
   assert.doesNotMatch(errorMessage(error),/启动|未运行|raw detail/);
   assert.match(errorMessage(new Failure("daemon_not_running","unavailable")),/启动/);
+  const starting=new Failure("daemon_unreachable","starting",{stage:"startup",business_input:"not_sent"});
+  assert.match(errorMessage(starting),/未发送/);
+  assert.doesNotMatch(errorMessage(starting),/原编号|重新启动/);
+  assert.match(errorMessage(new Failure("daemon_unreachable","starting",{stage:"startup"})),/尚未就绪/);
+  const pending=new Failure("daemon_unreachable","pending",{stage:"startup",outcome:"unknown"});
+  assert.match(errorMessage(pending),/原编号/);
+  assert.doesNotMatch(errorMessage(pending),/未发送/);
+  assert.match(errorMessage(new Failure("daemon_unreachable","checking",{stage:"health_check",outcome:"unknown"})),/原编号/);
   assert.match(errorMessage(new Failure("daemon_unreachable","lost reply")),/原编号/);
 });
 

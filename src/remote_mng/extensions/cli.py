@@ -78,6 +78,7 @@ def _json(value):
 
 
 async def remote(args, client):
+    from ..errors import RemoteError
     action = args.action
     if action == "run":
         params = {"action": args.capability, "request_id": args.request_id, "sha256": args.sha256,
@@ -87,7 +88,13 @@ async def remote(args, client):
                               if getattr(args, k) is not None}}
         receipt = await client.call("extension.run", params)
         while not args.no_wait and receipt["state"] == "running":
-            receipt = await client.call("extension.get", {"request_id": args.request_id, "wait": 10})
+            try:
+                receipt = await client.call("extension.get", {"request_id": args.request_id, "wait": 10})
+            except RemoteError as exc:
+                details = {**exc.details, "request_id": args.request_id, "outcome": "unknown",
+                           "advice": "Use extension get with the original request ID."}
+                details.pop("business_input", None)
+                raise RemoteError(exc.code, exc.message, details) from exc
         return receipt
     fields = {"list": ["contribution"], "show": ["id"], "get": ["request_id", "wait"],
               "cancel": ["request_id"], "history": ["limit"]}

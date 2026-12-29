@@ -118,12 +118,23 @@ export function verdict(result: Doc): string {
     return label(result.state ?? result.verdict);
 }
 
+function managerUnavailable(details: Doc): string {
+    if (details.outcome !== "unknown") {
+        if (details.stage === "health_check") return "管理器暂时未响应。请稍后刷新当前记录。";
+        if (details.stage === "startup") {
+            return details.business_input === "not_sent" ?
+                "管理器尚未就绪，本次操作未发送。请稍后查看管理器状态。" :
+                "管理器尚未就绪。请稍后查看管理器状态。";
+        }
+    }
+    return "未收到管理器的回执。请按原编号查询，避免重复提交。";
+}
+
 export function errorMessage(err: unknown): string {
     if (!(err instanceof Failure)) return "操作未完成。请检查当前环境和原记录。";
     const guidance: Record<string, string> = {
         daemon_not_running: "此环境的管理器未运行。请在设备视图选择启动。",
-        daemon_unreachable: err.details.stage === "health_check" ? "管理器暂时未响应。请稍后刷新当前记录。" :
-            "未收到管理器的回执。请按原编号查询，避免重复提交。",
+        daemon_unreachable: managerUnavailable(err.details),
         workflow_review_changed: "预览内容已变化，请重新预览后决定是否执行。",
         target_binding_changed: "设备配置或身份已变。请重新核对终端和文件通道。",
         config_conflict: "设置已被另一窗口修改。请刷新并核对差异。",

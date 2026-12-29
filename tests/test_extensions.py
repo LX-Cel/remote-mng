@@ -690,3 +690,22 @@ def test_oversized_extension_input_rejected_before_json_decoding(from_file, tmp_
     monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(raw)))
     with pytest.raises(RemoteError, match="size limit"):
         _json("@" + str(path) if from_file else "-")
+
+
+def test_waiting_after_acceptance_never_reports_the_original_action_as_unsent(tmp_path, monkeypatch, capsys):
+    calls = []
+
+    async def call(self, method, params):
+        calls.append(method)
+        if method == "extension.run":
+            return {"state": "running", "request_id": params["request_id"]}
+        raise RemoteError("daemon_unreachable", "Read unavailable", {"stage": "startup", "business_input": "not_sent"})
+
+    monkeypatch.setattr("remote_mng.client.Client.call", call)
+    result = invoke(capsys, tmp_path, "run", "notes.echo", "--request-id", "accepted",
+                    "--sha256", "a" * 64, status=1)
+    error = result["error"]
+    assert error["code"] == "daemon_unreachable"
+    assert "business_input" not in error["details"]
+    assert error["details"]["request_id"] == "accepted" and error["details"]["outcome"] == "unknown"
+    assert calls == ["extension.run", "extension.get"]

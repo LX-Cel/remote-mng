@@ -17,7 +17,7 @@ Windows 原生、WSL 和 Linux 分别使用其自身的用户目录、SSH 配置
 
 需要跨窗口或在预览后沿用用户的设备选择时，用 `target list --with-identity`，MCP 使用 `target_list(with_identity=true)`。保留同一快照中的 `target_generation` 和 `target_config_fingerprint`，提交前核对并按操作契约传入。若 `binding_state` 为 `unavailable`，停止选择并重新核实，勿仅凭设备名重试。
 
-`target list` 等常规调用可按需启动管理进程，`server status` 本身不启动它。若宿主限制独立子进程，出现 `daemon_start_failed`，让开发者在独立终端用同一 CLI 入口运行 `server start` 预启动，再继续任务。不要为普通远端错误反复重启管理进程，重启会断开共享的交互会话；受管作业仍保留远端记录。
+`target list` 等常规调用可按需启动管理进程，`server status` 本身不启动它。若返回 `daemon_unreachable`、`stage: startup` 和 `business_input: not_sent`，本次业务尚未派发。先用 `server status` 核对原管理器是否就绪，不要并行启动。若宿主限制独立子进程，出现 `daemon_start_failed`，让开发者在独立终端用同一 CLI 入口运行 `server start` 预启动，再继续任务。不要为普通远端错误反复重启管理进程，重启会断开共享的交互会话；受管作业仍保留远端记录。
 
 **如果 `error.details.reason = process_breakaway_not_permitted`，立即停止本轮启动尝试。** 这是 Windows 宿主的进程限制，不是远端连接故障。不得循环 `server start`，不得换成后台 `server run`，也不得尝试 `cmd /c start`、计划任务、WMI 或关闭沙箱来绕过限制。报告本地管理进程需要从宿主外的独立安装/启动入口预启动；在用户或已授权的独立安装流程完成此前置步骤后，用同一 `RMG_HOME` 的 `server status` 验证，再继续任务。预启动尚未完成时，远端业务未派发；保留现状，不捏造业务失败，也不要把自己的排障命令当作任务完成。
 

@@ -133,3 +133,101 @@ async def test_dead_owner_registration_does_not_block_startup(tmp_path, monkeypa
         await client.ensure()
     assert exc.value.code == "daemon_not_running"
     assert calls == ["server.ping"]
+
+
+@pytest.mark.parametrize("command", ["agent", "cli", "update"])
+async def test_cold_start_waits_for_registration_and_sends_business_input_once(tmp_path, monkeypatch, command):
+    """A cold native manager can publish its first registration after the old 20 s deadline."""
+    from types import SimpleNamespace
+    from remote_mng import updates
+
+    client = Client(tmp_path)
+    client.short_lived = command == "cli"
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    elapsed = 0
+    calls = []
+    launches = []
+
+    def spawn(*args, **kwargs):
+        launches.append(True)
+        return SimpleNamespace(poll=lambda: None)
+
+    async def tick(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+        if elapsed >= 25 and not client.info_path.exists():
+            atomic_json(client.info_path, {"port": 12345, "token": "synthetic", "pid": os.getpid()})
+
+    async def send(info, body, timeout):
+        calls.append(body["method"])
+        return {"ok": True, "result": {"version": "1.0.0"}}
+
+    monkeypatch.setattr(loop, "time", lambda: started + elapsed)
+    monkeypatch.setattr(asyncio, "sleep", tick)
+    if command == "update":
+        monkeypatch.setattr(updates.dist, "_manifest", lambda *_: {"executable": "trial"})
+        monkeypatch.setattr(updates, "_spawn", spawn)
+        monkeypatch.setattr(updates, "Client", lambda *_, **kwargs: client)
+        intercept(client, monkeypatch, send)
+        result = await updates._start_daemon(tmp_path, tmp_path, {"id": "unit"}, "1.0.0")
+        assert calls == ["server.ping", "server.status"]
+    else:
+        monkeypatch.setattr("remote_mng.client.subprocess.Popen", spawn)
+        intercept(client, monkeypatch, send)
+        result = await client.call("extension.run", {"request_id": "one-submission"})
+        assert calls == ["server.ping", "extension.run"]
+    assert result["version"] == "1.0.0" and len(launches) == 1
+    assert 25 <= elapsed < 26
+
+
+@pytest.mark.parametrize("exit_code", [None, 17])
+async def test_cold_start_distinguishes_exit_from_a_live_process_without_dispatch(tmp_path, monkeypatch, exit_code):
+    from types import SimpleNamespace
+
+    client = Client(tmp_path)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    elapsed = 0
+
+    async def tick(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+        assert elapsed < 45, "Startup must stay within the editor deadline"
+
+    monkeypatch.setattr(loop, "time", lambda: started + elapsed)
+    monkeypatch.setattr(asyncio, "sleep", tick)
+    monkeypatch.setattr("remote_mng.client.subprocess.Popen",
+                        lambda *a, **k: SimpleNamespace(poll=lambda: exit_code))
+    intercept(client, monkeypatch, lambda *_: pytest.fail("The operation was never ready to dispatch"))
+    with pytest.raises(RemoteError) as err:
+        await client.call("extension.run", {"request_id": "not-started"})
+    assert err.value.details["business_input"] == "not_sent"
+    assert err.value.details["request_id"] == "not-started"
+    if exit_code is None:
+        assert 25 < elapsed < 45
+        assert err.value.code == "daemon_unreachable" and err.value.details["stage"] == "startup"
+    else:
+        assert elapsed == 0
+        assert err.value.code == "daemon_start_failed" and err.value.details["exit_code"] == exit_code
+
+
+async def test_contended_startup_returns_a_typed_error_instead_of_a_filelock_timeout(tmp_path, monkeypatch):
+    import filelock
+
+    client = Client(tmp_path)
+    monkeypatch.setattr("remote_mng.client.subprocess.Popen", lambda *a, **k: pytest.fail("Duplicate start"))
+
+    def contended(*args, **kwargs):
+        raise filelock.Timeout("synthetic")
+
+    monkeypatch.setattr(filelock.FileLock, "acquire", contended)
+    with pytest.raises(RemoteError) as err:
+        await client.ensure()
+    assert err.value.code == "daemon_unreachable"
+    assert err.value.details["stage"] == "startup"
+
+    # Failing to restart to *read* an earlier receipt says nothing about the original dispatch.
+    with pytest.raises(RemoteError) as read_error:
+        await client.call("extension.get", {"request_id": "existing"})
+    assert "business_input" not in read_error.value.details
