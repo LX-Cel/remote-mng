@@ -224,6 +224,34 @@ async function verifyMotionAndThemes(page) {
   await page.setViewportSize({width: 390, height: 844});
 }
 
+async function verifyTerminalNavigation(page) {
+  // Selecting a live session used to replace the navigation after the page loaded.
+  const frame = () => page.evaluate(() => {
+    const selectors = "#workspace-navigation, .sidebar .brand-name, .workspace-nav button, " +
+      ".workspace-nav .nav-icon, .workspace > .topbar, .topbar .intro, #term-palette-open";
+    return [...document.querySelectorAll(selectors)].map(node => {
+      const {x, y, width, height} = node.getBoundingClientRect();
+      return [x, y, width, height];
+    });
+  });
+  for (const width of [390, 820, 1024, 2560, 1440]) {
+    await page.setViewportSize({width, height: 900});
+    await openView(page, "devices");
+    const initial = await frame();
+    await openView(page, "sessions");
+    const session = page.locator("#session-list [data-session-id]").first();
+    if (await session.isVisible()) await session.click();
+    await page.locator("body.term-active #session-terminal .xterm-rows").waitFor();
+    assert.deepEqual(await frame(), initial, "Opening a terminal must preserve navigation at " + width);
+  }
+  const normal = await frame();
+  await page.locator("#term-focus").click();
+  await page.locator("#workspace-navigation").waitFor({state: "hidden"});
+  await page.locator("#term-focus").click();
+  await page.locator("#workspace-navigation").waitFor();
+  assert.deepEqual(await frame(), normal, "Leaving focus mode restores navigation");
+}
+
 async function verifySessionDialogs(page) {
   const geometry = () => page.evaluate(() => {
     const terminal = document.getElementById("session-terminal").getBoundingClientRect();
@@ -373,10 +401,7 @@ async function main() {
     await page.locator("#session-list [data-session-id]").first().waitFor();
     assert.ok(await page.locator("#page-heading").evaluate(n => n !== document.activeElement));
     await verifyWorkspaceLayout(page);
-    await openView(page, "sessions");
-    await page.setViewportSize({width: 1440, height: 900});
-    await page.locator("#session-list [data-session-id]").first().click();
-    await page.locator("#session-terminal .xterm-rows").waitFor();
+    await verifyTerminalNavigation(page);
     await verifySessionDialogs(page);
     const sessions = page.locator('[data-view="sessions"]');
     const devices = page.locator('[data-view="devices"]');
