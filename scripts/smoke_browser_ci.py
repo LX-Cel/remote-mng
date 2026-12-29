@@ -154,6 +154,17 @@ async def run_suite(name, root):
                                          "[workflow.steps]\n    permissions: [file.metadata.read]"), encoding="utf-8")
             payload = build(directory)
             Registry(home).install(payload["path"], payload["sha256"], ["file.metadata.read"])
+            directory = root / "sample-choice"
+            init(directory, "declarative")
+            manifest = directory / "extension.yaml"
+            original = manifest.read_text(encoding="utf-8")
+            manifest.write_text(original.replace("title: Echo", "title: Choose format")
+                                .replace("[workspace.actions, agent.tools, workflow.steps]", "[workflow.steps]")
+                                .replace("      properties:", "      required: [mode]\n      properties:\n"
+                                         "        mode: {type: string, title: Mode, enum: [short, long]}", 1),
+                                encoding="utf-8")
+            payload = build(directory)
+            Registry(home).install(payload["path"], payload["sha256"], [])
         if name == "smoke_workflows.cjs":
             env["RMG_SMOKE_CLI"] = str(binary)
         if name in {"smoke_workflow_feedback.cjs", "smoke_workbench.cjs", "smoke_workflow_templates.cjs",

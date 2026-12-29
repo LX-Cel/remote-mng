@@ -531,6 +531,8 @@
         handlers.error(message); ui.focusField(title,message); return;
       }
       if (!doc.steps.length) { handlers.error("先选一个操作添加到清单。"); add.firstChild.focus(); return; }
+      const missing = ui.extensionIssue(doc);
+      if (missing) { showIssue(missing, missing.message); return; }
       for (const [i, s] of doc.steps.entries()) {
         const required = s.kind === "transfer" ? ["source",s.from_role?"destination_dir":"destination"] : Object.hasOwn(s,"script") ? ["script"] :
           s.kind === "session" ? ["action","expect"] : s.kind==="test" ? ["test"] : noteKinds.has(s.kind) || s.kind === "extension" ? [] : ["action"];

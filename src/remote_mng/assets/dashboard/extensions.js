@@ -95,6 +95,7 @@ window.rmgExtensions = (() => {
       const initial = values[key] ?? field.default;
       const label = element("label", field.title || key);
       input.name = key;
+      input.dataset.wfField = "input." + key;
       input.required = (schema.required || []).includes(key);
       if (field.enum) {
         if (initial == null) input.append(new Option("请选择", ""));
@@ -122,7 +123,7 @@ window.rmgExtensions = (() => {
       parent.append(label);
       controls.push(() => {
         if (input.type === "checkbox") return [key, input.checked];
-        if (input.value === "" && !input.required) return null;
+        if (input.value === "" && (!input.required || field.enum || input.type === "number")) return null;
         if (field.enum) return [key, field.enum[Number(input.value)]];
         return [key, input.type === "number" ? input.valueAsNumber : input.value];
       });
@@ -174,7 +175,7 @@ window.rmgExtensions = (() => {
   function open(row, scope) {
     if (!hasToken()) return;
     current?.close();
-    const dialog = current = element("dialog", null, "extension-sheet");
+    const dialog = element("dialog", null, "extension-sheet");
     dialog.setAttribute("aria-labelledby", "extension-heading");
     const heading = element("header", null, "dialog-heading");
     const title = element("h2", row.title);
@@ -198,6 +199,15 @@ window.rmgExtensions = (() => {
     submit.type = "submit";
     const key = JSON.stringify([row.action, row.sha256, scope]);
     let request = ongoing.get(key), observing = null, busy = false, stopping = false;
+    const view = {
+      close: leave,
+      refused(id, error) {
+        if (id !== request || !dialog.open || !busy) return;
+        fields.hidden = false;
+        finish(id, {request_id: id, state: "failed", error});
+      },
+    };
+    current = view;
     const recovered = Boolean(request && fields.childElementCount);
     fields.hidden = recovered;
     const reset = button("重新填写", () => {
@@ -224,7 +234,7 @@ window.rmgExtensions = (() => {
     dialog.append(heading, summary, form);
     dialog.addEventListener("close", () => {
       dialog.remove();
-      if (current === dialog) current = null;
+      if (current === view) current = null;
     }, {once: true});
     document.body.append(dialog);
     dialog.showModal();
@@ -251,7 +261,7 @@ window.rmgExtensions = (() => {
       submit.hidden = unknown || fields.hidden;
       reset.hidden = unknown || !fields.hidden;
       check.hidden = !unknown;
-      if (!unknown) { ongoing.delete(key); savePending(); }
+      if (!unknown && ongoing.get(key) === id) { ongoing.delete(key); savePending(); }
       if (receipt.state === "succeeded") {
         if (propose) {
           leave();
@@ -300,11 +310,15 @@ window.rmgExtensions = (() => {
         if (stopping && receipt.state === "running") finish(id, await call("cancel", {request_id: id}));
         else finish(id, receipt);
       } catch (error) {
-        if (id !== request || !busy || !dialog.open) return;
-        if (!receipt && (error.details?.business_input === "not_sent" ||
+        // The original view may already be gone. Only remove this exact request,
+        // and wake a reopened view if it was waiting for the same receipt.
+        if (!receipt && ongoing.get(key) === id && (error.details?.business_input === "not_sent" ||
             ["extension_context","extension_disabled","extension_changed","extension_busy","target_binding_changed",
              "invalid_extension","invalid_extension_data"].includes(error.code))) {
-          finish(id, {request_id: id, state: "failed", error});
+          ongoing.delete(key);
+          savePending();
+          current?.refused(id, error);
+          return;
         }
       }
       if (id === request && busy) await observe();

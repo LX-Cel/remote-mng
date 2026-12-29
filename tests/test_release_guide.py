@@ -38,3 +38,16 @@ def test_vsix_requires_the_same_editor_identity_and_version_as_the_manager(monke
                     xml.replace("Identity ", "Other ")):
         with pytest.raises(ValueError, match="identity"):
             check_versions(root, manifest, altered)
+
+
+def test_vsix_revision_marker_is_bound_to_the_source_checkout(monkeypatch):
+    root = Path(__file__).resolve().parents[1] / "extensions/vscode"
+    monkeypatch.syspath_prepend(str(root / "test"))
+    import verify_vsix
+
+    monkeypatch.setattr(verify_vsix.subprocess, "check_output", lambda *a, **k: "1" * 40 + "\n")
+    marker = {"apiVersion": 1, "revision": "1" * 40}
+    verify_vsix.check_revision(json.dumps(marker), root)
+    for change in ({"revision": "2" * 40}, {"apiVersion": True}, {"apiVersion": 2}):
+        with pytest.raises(ValueError, match="revision"):
+            verify_vsix.check_revision(json.dumps({**marker, **change}), root)

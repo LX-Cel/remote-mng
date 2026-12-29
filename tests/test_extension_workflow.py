@@ -72,7 +72,12 @@ async def test_transfer_pins_the_matching_leg(manager, tmp_path, role, stage, ta
                             source="/stage/test.pkg", destination_dir="/drop"),
                        observe(needs=["send"], evidence_from="send", role=role), roles=[DEV, LAB])
         runner = manager.workflows.runner
-        job = await runner.start("deploy", doc, {"dev": "compile", "lab": "target"}, {}, "test-flow", 1)
+        bindings = {"dev": "compile", "lab": "target"}
+        plan = runner.preflight({"id": "deploy", "definition": doc, "bindings": bindings,
+                                 "revision": 1, "binding_generations": None})
+        preview = plan["steps"][1]
+        assert preview["location"] == target and preview["evidence_from"] == "send"
+        job = await runner.start("deploy", doc, bindings, {}, "test-flow", 1)
         result = await wait_run(runner, job["id"])
         send, inspect = result["steps"]
         assert result["state"] == "succeeded", [(s["state"], s.get("error")) for s in result["steps"]]

@@ -90,6 +90,25 @@ async function exercise(page) {
   await page.keyboard.press("Escape");
   await start();
   await panel.getByLabel("Text").waitFor();
+  // A rejection may arrive after closing the dialog, even after it is reopened.
+  let releaseRejection;
+  const queued = new Promise(resolve => { releaseRejection = resolve; });
+  await page.route("**/ui/api/extensions/run", async route => {
+    await queued;
+    await route.fulfill({status:400,json:{ok:false,error:{code:"extension_runtime_missing",
+      message:"运行环境已变化",details:{business_input:"not_sent"}}}});
+  }, {times:1});
+  const submitted = page.waitForRequest(request => request.url().endsWith("/extensions/run"));
+  await panel.getByRole("button", {name:"Echo",exact:true}).click();
+  await submitted;
+  await page.keyboard.press("Escape");
+  await start();
+  releaseRejection();
+  await panel.getByText("未完成 · 运行环境已变化").waitFor();
+  assert(await panel.getByLabel("Text").isEnabled());
+  await page.keyboard.press("Escape");
+  await start();
+  assert(await panel.getByLabel("Text").isVisible());
   await page.keyboard.press("Escape");
   await page.locator("button[data-view=devices]").first().click();
   await page.setViewportSize({width:375,height:700});
@@ -114,7 +133,7 @@ async function exercise(page) {
   await page.goto("about:blank");
   await page.setViewportSize({width:1280,height:820});
   await page.goto(process.env.RMG_UI_URL);
-  await page.waitForFunction(() => window.rmgExtensions?.actions("workflow.steps").length === 2);
+  await page.waitForFunction(() => window.rmgExtensions?.actions("workflow.steps").length === 3);
   await page.locator("button[data-view=operations]").first().click();
   const editor = page.locator("#workflow-space");
   const click = name => editor.getByRole("button", {name,exact:true}).click();
@@ -133,11 +152,40 @@ async function exercise(page) {
   await click("Echo");
   const entry = editor.getByLabel("Text",{exact:true});
   await entry.fill("可复用");
+  await click("Choose format");
+  await entry.fill("固定参数");
+  const mode = editor.getByRole("combobox", {name:/Mode/});
+  const toggle = index => editor.locator("[data-wf-step]").nth(index).click();
+  await toggle(0);
+  await toggle(1);
+  if (process.env.RMG_EXTENSION_SHOTS) await editor.screenshot({path:process.env.RMG_EXTENSION_SHOTS + "/choice.png"});
+  assert.equal(await mode.inputValue(), "");
+  await toggle(0);
   await click("保存工作流");
+  await mode.waitFor();
+  assert.equal(await mode.inputValue(), "");
+  assert.equal(await entry.inputValue(), "固定参数");
+  await mode.selectOption({label:"long"});
+  await click("保存工作流");
+  await click("核对运行");
+  const plan = editor.locator(".wf-command-list:visible");
+  await plan.getByText(/sample-choice\.echo/).waitFor();
+  const review = await plan.innerText();
+  if (process.env.RMG_EXTENSION_SHOTS) await plan.screenshot({path:process.env.RMG_EXTENSION_SHOTS + "/plan.png"});
+  for (const expected of ["sample-action.echo", "1.0.0", "可复用", "固定参数", "long"])
+    assert(review.includes(expected));
+  await click("取消运行");
   await click("编辑步骤");
   assert.equal(await entry.inputValue(), "可复用");
   await click("编辑依赖与条件");
   assert.equal(await entry.inputValue(), "可复用");
+  await click("Choose format");
+  await entry.fill("详细配置");
+  await toggle(0);
+  await click("保存工作流");
+  await mode.waitFor();
+  assert.equal(await mode.inputValue(), "");
+  assert.equal(await entry.inputValue(), "详细配置");
   assert.equal(await editor.getByLabel("命令",{exact:true}).count(), 0);
   assert.deepEqual(errors, []);
   console.log("OK extensions: discovery, recovery, CLI receipt, cancel, text, device draft, narrow window, disable, workflow create and reopen");

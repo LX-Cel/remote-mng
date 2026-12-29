@@ -615,8 +615,9 @@ class WorkflowRunner:
                                                "destination_dir", "capture_version", "verify_version_from") if key in spec}
             row["location"] = bindings.get(spec["role"])
             if spec["kind"] == "extension":
-                row.update(extension=context["extensions"][spec["id"]], input=spec.get("input", {}),
-                           evidence_from=spec.get("evidence_from"))
+                extension = context["extensions"][spec["id"]].copy()
+                row.update(input=extension.pop("input"), extension=extension, role=extension["role"],
+                           location=bindings.get(extension["role"]), evidence_from=spec.get("evidence_from"))
             if spec["kind"] == "test":
                 row["test_preview"] = context["tests"][spec["id"]]
             if spec["kind"] == "transfer":

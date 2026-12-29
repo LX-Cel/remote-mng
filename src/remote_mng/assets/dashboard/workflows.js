@@ -321,12 +321,22 @@
       step.location||(step.role?place(step.role):"");
   }
   function stepKind(kind) {
-    return {local:"运行命令",remote:"运行命令",transfer:"传文件"}[kind] || ui.kinds[kind];
+    return {local:"运行命令",remote:"运行命令",transfer:"传文件",extension:"扩展"}[kind] || ui.kinds[kind];
   }
   function effectiveStepLabel(saved, actual) {
     const route=step=>Array.from([step.source,step.destination_dir||step.destination].filter(Boolean)
       .join(" → ").trim().split(/\r?\n/,1)[0]||"传文件").slice(0,120).join("");
     return saved.kind==="transfer"&&saved.label===route(saved)?route(actual):actual.label;
+  }
+  function extensionSummary(doc, step) {
+    const info = step.extension || {};
+    const source = doc.steps.findIndex(item => item.id === step.evidence_from);
+    const values = Object.entries(step.input || {});
+    return [
+      [info.action || step.capability, info.version].filter(Boolean).join(" · "),
+      source >= 0 ? "证据来自第 " + (source+1) + " 步 · " + doc.steps[source].label : "",
+      ...values.map(([key, value]) => key + " = " + JSON.stringify(value)),
+    ].filter(Boolean).join("\n");
   }
   function commandList(doc, visible = false, bindings = {}, plan = null, priorRun = null, stepId = null) {
     const list=el("ol",null,stepId?"wf-command-list wf-command-single":"wf-command-list");
@@ -344,7 +354,8 @@
       const multiline=step.action?.includes("\n")&&["local","remote"].includes(step.kind);
       const context=[action,location,...(multiline?[step.command_mode==="checked"?"逐行检查":"整段 Shell 脚本"]:[])].filter(Boolean).join(" · ");
       const content=[
-        step.script?"项目脚本："+step.script:ui.readable(doc,step.action),
+        step.kind==="extension" ? extensionSummary(doc,step) :
+          step.script?"项目脚本："+step.script:ui.readable(doc,step.action),
         step.capture_version?"记录本次公开版本号":step.verify_version_from?
           "核验运行版本，须与第 "+(doc.steps.findIndex(s=>s.id===step.verify_version_from)+1)+" 步记录的版本一致":"",
         step.kind==="test" ? [step.test, JSON.stringify(step.test_preview?.parameters||step.parameters||{}),
@@ -423,7 +434,7 @@
         const description=ui.readable(doc,selected.action);
         if(description&&description!==title)inspector.append(el("p",description));
       }else{
-        const label=selected.kind==="transfer"?"查看传输路径":"查看命令和路径";
+        const label=selected.kind==="extension"?"查看扩展和参数":selected.kind==="transfer"?"查看传输路径":"查看命令和路径";
         inspector.append(details(label,commandList(doc,true,bindings,null,priorRun,selected.id)));
       }
       inspector.append(button("编辑这一步",()=>showEditor(rec,rec.definition,null,priorRun)));

@@ -9,6 +9,7 @@ import zipfile
 
 from ..errors import RemoteError
 from ..identity import stamp
+from .metadata import VSCODE_API
 from .skill_templates import personalize
 from .source import invalid
 
@@ -38,7 +39,27 @@ def skill(archive, profile, digests):
     return _zip({"remote-mng-" + profile["id"] + "/" + name: content for name, content in files.items()})
 
 
-def verify_vsix(path, version):
+def _editor_protocol(archive, core, editor_apis):
+    for module in ("extension", "release", "contributions", "runtime"):
+        if not archive.getinfo(f"extension/dist/{module}.js").file_size:
+            raise ValueError
+    marker = "extension/dist/rmg-build.json"
+    if all(api is None for api in editor_apis) and marker not in archive.namelist():
+        # The first independent builds predate revision markers. The ordinary editor
+        # from the same release lacks these modules and uses fixed command IDs.
+        return
+    if any(type(api) is not int or api != VSCODE_API for api in editor_apis):
+        raise ValueError
+    if archive.getinfo(marker).file_size > 1024:
+        raise ValueError
+    build = json.loads(archive.read(marker))
+    if (type(build["apiVersion"]) is not int or build["apiVersion"] != VSCODE_API
+            or build["revision"] != core["revision"]):
+        raise ValueError
+
+
+def verify_vsix(path, core, editor_apis):
+    version = core["version"]
     try:
         with zipfile.ZipFile(path) as archive:
             entries = archive.infolist()
@@ -52,13 +73,18 @@ def verify_vsix(path, version):
                     raise ValueError
             package = json.loads(archive.read("extension/package.json"))
             xml = ElementTree.fromstring(archive.read("extension.vsixmanifest"))
-            header = xml.find("./{*}Metadata/{*}Identity")
-            if (header is None or header.get("Version") != version or package["version"] != version
+            header, = xml.findall("./{*}Metadata/{*}Identity")
+            if (header.get("Version") != version or package["version"] != version
+                    or "rmgRelease" in package or package["main"] != "./dist/extension.js"
+                    or package["extensionKind"] != ["workspace"]
                     or package["name"] != "remote-mng" or package["publisher"] != "remote-mng"
                     or header.get("Publisher") != package["publisher"] or header.get("Id") != package["name"]):
                 raise ValueError
-    except (zipfile.BadZipFile, KeyError, AttributeError, TypeError, OSError, ValueError, ElementTree.ParseError):
-        raise RemoteError("distribution_incompatible", "Use the matching VSIX for the selected core") from None
+            _editor_protocol(archive, core, editor_apis)
+    except (zipfile.BadZipFile, KeyError, AttributeError, TypeError, OSError, ValueError, ElementTree.ParseError,
+            RuntimeError, RecursionError):
+        raise RemoteError("distribution_incompatible",
+                          "Use the independent-release capable VSIX built from the same core revision") from None
 
 
 def editor(path, profile):

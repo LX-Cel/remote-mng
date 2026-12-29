@@ -530,7 +530,9 @@ async def test_discovery_reuses_metadata_but_execution_checks_bytes_again(tmp_pa
             context.setattr(Path, "open", opened)
             actual = await manager.dispatch("extension.list")
             assert actual["actions"][0]["input"]["type"] == "object"
-            assert preview(manager, {"capability": "notes.echo"})["sha256"] == spec["sha256"]
+            planned = preview(manager, {"capability": "notes.echo"})
+            assert planned["sha256"] == spec["sha256"]
+            assert planned["input"] == {"text": "Hello"}
             assert not reads
             assert (await invoke_action(manager))["state"] == "succeeded"
             assert reads

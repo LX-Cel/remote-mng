@@ -15,7 +15,7 @@ from ..extensions import API_VERSION
 from ..extensions.contract import DIGEST, MAX_MESSAGE, VERSION, decode, document, encode, keys, label, valid_id
 from ..extensions.packages import Package, atomic_bytes, safe_file, sha
 from ..runtime import CONTRACTS
-from .metadata import invalid, source_type, valid_publisher
+from .metadata import MAX_EXTENSIONS, invalid, source_type, valid_publisher
 from .source import key_for, public_key
 
 CONFIG = "distribution.yaml"
@@ -53,7 +53,10 @@ def init(project, home, *, identifier=None, name=None, source="offline", signing
 
 
 def configured(project):
-    config = document(safe_file(project, CONFIG, MAX_MESSAGE))
+    return _validate_config(document(safe_file(project, CONFIG, MAX_MESSAGE)))
+
+
+def _validate_config(config):
     required = {"id", "name", "version", "apiVersion", "source", "publicKey", "core", "extensions", "channel"}
     keys(config, required | {"vscode"}, required)
     valid_id(config["id"])
@@ -65,7 +68,7 @@ def configured(project):
     check(type(config["apiVersion"]) is int and config["apiVersion"] == API_VERSION,
           "The distribution requires a different extension API")
     check(isinstance(config["core"], list) and len(config["core"]) <= 4
-          and isinstance(config["extensions"], list) and len(config["extensions"]) <= 64
+          and isinstance(config["extensions"], list) and len(config["extensions"]) <= MAX_EXTENSIONS
           and valid_publisher(config["publicKey"]), "Invalid distribution inputs")
     return config
 
@@ -131,9 +134,11 @@ def pin(root, config):
     result = {k: config[k] for k in ("id", "name", "version", "apiVersion", "channel", "source", "publicKey")}
     result.update(format=1, config_sha256=sha(encode(config)), extensions=[])
     archives = {}
+    editor_apis = []
     for ref in config["core"]:
         path = local(root, ref)
         meta = validated_archive(path)
+        editor_apis.append(meta.get("vscode_api"))
         current = {key: meta[key] for key in ("version", "revision")}
         check(result.setdefault("core", current) == current, "All platforms must use one core revision")
         platform = meta["platform"]
@@ -151,7 +156,7 @@ def pin(root, config):
     if config.get("vscode"):
         from .companions import verify_vsix
         path = local(root, config["vscode"])
-        verify_vsix(path, result["core"]["version"])
+        verify_vsix(path, result["core"], editor_apis)
         result["vscode"] = {"sha256": _digest(path), "bytes": path.stat().st_size}
     return result
 
@@ -233,7 +238,7 @@ def sync(project, *, core=None, extensions=None, remove=None, vscode=None, versi
         if version is not None:
             check(VERSION.fullmatch(version), "Use version x.y.z")
             config["version"] = version
-        resolved = pin(root, config)
+        resolved = pin(root, _validate_config(config))
         if prior:
             if not refresh:
                 _unchanged(prior, resolved, core, selected, vscode)
@@ -242,12 +247,15 @@ def sync(project, *, core=None, extensions=None, remove=None, vscode=None, versi
             if prior != resolved:
                 check(tuple(map(int, prior["version"].split("."))) < tuple(map(int, config["version"].split("."))),
                       "Increment the distribution version before changing pinned inputs")
+        # Both serialized documents must be readable by the next sync before either is published.
+        settings, pins = pretty(config), pretty(resolved)
+        check(max(len(settings), len(pins)) <= MAX_MESSAGE, "Distribution documents exceed the size limit")
         before = (root / CONFIG).read_bytes()
         changed = any(item is not None for item in (core, extensions, remove, vscode, version))
         if changed:
-            atomic_bytes(root / CONFIG, pretty(config))
+            atomic_bytes(root / CONFIG, settings)
         try:
-            atomic_bytes(root / LOCK, pretty(resolved))
+            atomic_bytes(root / LOCK, pins)
         except OSError:
             if changed:
                 atomic_bytes(root / CONFIG, before)

@@ -45,11 +45,11 @@ def _plan(spec, permissions, context):
 def preview(manager, spec, context=None):
     package, action, settings = resolve(manager.extensions.registry, spec["capability"],
                                         contribution="workflow.steps", metadata_only=True)
-    arguments(spec.get("input", {}), action["input"])
+    values = arguments(spec.get("input", {}), action["input"])
     arguments(settings, package.spec.get("settings", {"type": "object"}))
     return {"action": spec["capability"], "version": package.spec["version"], "sha256": package.digest,
             "permissions": action["permissions"], "settings_sha256": sha(encode(settings)),
-            **_plan(spec, action["permissions"], context)}
+            "input": values, **_plan(spec, action["permissions"], context)}
 
 
 async def execute(executor, spec, record):

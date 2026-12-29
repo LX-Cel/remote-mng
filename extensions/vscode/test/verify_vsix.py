@@ -4,6 +4,7 @@ from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tomllib
 from xml.etree import ElementTree
@@ -18,6 +19,7 @@ def verify(package, root):
         terminal = {"xterm.js", "xterm-fit.js", "terminal-text.js", "xterm.css", "xterm-LICENSE"}
         expected = {"extension.vsixmanifest", "[Content_Types].xml", "extension/package.json",
                     "extension/LICENSE.txt", "extension/readme.md"}
+        expected.add("extension/dist/rmg-build.json")
         expected.update("extension/dist/" + p.stem + ".js" for p in (root / "src").glob("*.ts"))
         expected.update("extension/media/" + name for name in media)
         expected.update("extension/dist/terminal/" + name for name in terminal)
@@ -28,6 +30,7 @@ def verify(package, root):
         if manifest != json.loads((root / "package.json").read_text(encoding="utf-8")):
             raise ValueError("Stale extension metadata or contribution points")
         check_versions(root, manifest, vsix.read("extension.vsixmanifest"))
+        check_revision(vsix.read("extension/dist/rmg-build.json"), root)
         if vsix.read("extension/readme.md").splitlines() != (root / "README.md").read_bytes().splitlines():
             raise ValueError("Stale extension instructions")
         if manifest["extensionKind"] != ["workspace"] or manifest.get("dependencies"):
@@ -46,6 +49,13 @@ def verify(package, root):
         print(json.dumps({"files": len(files), "bytes": len(data),
                           "version": manifest["version"], "sha256": sha256(data).hexdigest()}))
         return data
+
+
+def check_revision(data, root):
+    revision = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=root, text=True).strip()
+    meta = json.loads(data)
+    if type(meta.get("apiVersion")) is not int or meta != {"apiVersion": 1, "revision": revision}:
+        raise ValueError("VSIX and core must share the same revision and packaging API")
 
 
 def check_versions(root, manifest, xml):

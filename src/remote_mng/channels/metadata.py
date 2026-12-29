@@ -9,6 +9,10 @@ from ..errors import RemoteError
 from ..extensions.protocol import API_VERSION, DIGEST, EVENTS, ID, PERMISSIONS, RESERVED, VERSION
 
 
+MAX_EXTENSIONS = 64
+VSCODE_API = 1
+
+
 def invalid(message):
     return RemoteError("invalid_distribution", message)
 
@@ -60,7 +64,7 @@ def _identifier(value):
 
 
 def _packages(rows):
-    if not isinstance(rows, list) or len(rows) > 64:
+    if not isinstance(rows, list) or len(rows) > MAX_EXTENSIONS:
         raise ValueError
     allowed = PERMISSIONS | {"event." + event for event in EVENTS}
     ids, packages = set(), {}

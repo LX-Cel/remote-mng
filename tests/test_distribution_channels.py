@@ -21,7 +21,7 @@ def cli(capsys, root, *args, status=0):
     return json.loads(result.out)
 
 
-def core_archive(root, version=__version__, revision="1" * 40, api=1, platform=None):
+def core_archive(root, version=__version__, revision="1" * 40, api=1, platform=None, editor_api=None):
     platform = platform or platform_tag()
     exe = "rmg.exe" if platform.startswith("windows") else "rmg"
     files = {exe: b"test-v1"}
@@ -32,6 +32,8 @@ def core_archive(root, version=__version__, revision="1" * 40, api=1, platform=N
     meta = {"format": 1, "product": "remote-mng", "version": version, "contracts": CONTRACTS,
             "platform": platform, "executable": exe, "extension_api": api, "revision": revision,
             "files": {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}}
+    if editor_api is not None:
+        meta["vscode_api"] = editor_api
     archive = root / f"core-{platform}-{revision[:7]}.zip"
     with zipfile.ZipFile(archive, "w") as out:
         out.writestr(MANIFEST, json.dumps(meta))
@@ -583,3 +585,75 @@ def test_personalize_handles_previous_skill_archive_layout():
     personalize(legacy, profile)
     assert b"$prefix = 'remote-mng-sample-tools/'" in current[key]
     assert current[key] == legacy[key]
+
+
+def test_sync_refuses_a_65th_extension_without_breaking_the_reviewed_set(tmp_path, capsys):
+    project, _, _, _ = prepare(capsys, tmp_path)
+    inputs = []
+    for index in range(64):
+        folder = tmp_path / f"sample-{index}"
+        init(folder, "declarative")
+        inputs.extend(["--extension", build(folder)["path"]])
+    cli(capsys, tmp_path, "sync", project, "--version", "1.1.0", *inputs[:-2])
+    files = [project / "distribution.yaml", project / "distribution.lock"]
+    prior = [f.read_bytes() for f in files]
+    problem = cli(capsys, tmp_path, "sync", project, "--version", "1.2.0", *inputs[-2:], status=1)
+    assert problem["error"]["code"] == "invalid_distribution"
+    assert [f.read_bytes() for f in files] == prior
+    cli(capsys, tmp_path, "verify", project)
+    changed = cli(capsys, tmp_path, "sync", project, "--version", "1.2.0",
+                  "--remove-extension", "notes", *inputs[-2:])
+    assert len(changed["extensions"]) == 64
+    assert changed["extensions"][-1]["id"] == "sample-63"
+
+
+def editor_file(root, *, marker=None, exclude=None):
+    package = root / "upstream.vsix"
+    editor = Path(__file__).resolve().parents[1] / "extensions/vscode"
+    with zipfile.ZipFile(package, "w") as out:
+        out.writestr("extension/package.json", (editor / "package.json").read_bytes())
+        out.writestr("extension.vsixmanifest",
+                     f'<PackageManifest xmlns="urn:test"><Metadata><Identity Id="remote-mng" Publisher="remote-mng" '
+                     f'Version="{__version__}"/><DisplayName>remote-mng</DisplayName></Metadata></PackageManifest>')
+        for module in ("extension", "release", "contributions", "runtime"):
+            if module != exclude:
+                out.writestr(f"extension/dist/{module}.js", 'require("./release");')
+        if marker is not None:
+            out.writestr("extension/dist/rmg-build.json", json.dumps(marker))
+    return package
+
+
+@pytest.mark.parametrize(("core_api", "marker", "missing"), [
+    (None, None, "release"), (1, None, None), (2, {"apiVersion": 1, "revision": "1" * 40}, None),
+    (1, {"apiVersion": 2, "revision": "1" * 40}, None),
+    (1, {"apiVersion": True, "revision": "1" * 40}, None),
+    (1, {"apiVersion": 1, "revision": "2" * 40}, None),
+    (1, {"apiVersion": 1, "revision": "1" * 40}, "runtime"),
+    (1, {"apiVersion": 1, "revision": "1" * 40}, "extension"),
+])
+def test_reject_mismatched_editor_before_pinning(tmp_path, capsys, core_api, marker, missing):
+    project = tmp_path / "lab-tools"
+    cli(capsys, tmp_path, "init", project)
+    original = (project / "distribution.yaml").read_bytes()
+    result = cli(capsys, tmp_path, "sync", project, "--core", core_archive(tmp_path, editor_api=core_api),
+                 "--vscode", editor_file(tmp_path, marker=marker, exclude=missing), status=1)
+    assert result["error"]["code"] == "distribution_incompatible"
+    assert (project / "distribution.yaml").read_bytes() == original
+    assert not (project / "distribution.lock").exists()
+
+
+@pytest.mark.parametrize("api", [None, 1])
+def test_compatible_editor_keeps_original_entry_point_and_isolated_namespace(tmp_path, capsys, api):
+    project = tmp_path / "lab-tools"
+    cli(capsys, tmp_path, "init", project)
+    marker = {"apiVersion": 1, "revision": "1" * 40} if api else None
+    source = editor_file(tmp_path, marker=marker)
+    cli(capsys, tmp_path, "sync", project, "--core", core_archive(tmp_path, editor_api=api), "--vscode", source)
+    built = cli(capsys, tmp_path, "build", project)
+    with zipfile.ZipFile(built["vscode"]["path"]) as result, zipfile.ZipFile(source) as old:
+        manifest = json.loads(result.read("extension/package.json"))
+        assert manifest["rmgRelease"]["namespace"] == "remoteMng_lab_tools"
+        assert manifest["name"] == "remote-mng-lab-tools"
+        for key in old.namelist():
+            if key.startswith("extension/dist/"):
+                assert old.read(key) == result.read(key)

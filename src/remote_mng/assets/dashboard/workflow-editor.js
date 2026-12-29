@@ -353,6 +353,23 @@
     return doc.steps.filter(s => parents.has(s.id));
   }
 
+  function extensionIssue(doc) {
+    const actions = new Map(workflowActions().map(row => [row.action, row]));
+    for (const [index, step] of doc.steps.entries()) {
+      if (step.kind !== "extension") continue;
+      const action = actions.get(step.capability);
+      if (!action) continue;
+      const issue = (field, title) => ({step_id: step.id, field, message: "请填写第 " + (index+1) + " 步的" + title + "。"});
+      if (action.workflow.sources.length && !step.evidence_from) return issue("evidence_from", "证据来源");
+      for (const key of action.input.required || []) {
+        const field = action.input.properties[key];
+        const value = step.input?.[key] ?? field.default;
+        if (value == null || value === "" || field.enum && !field.enum.includes(value))
+          return issue("input." + key, field.title || key);
+      }
+    }
+  }
+
   function extensionFields(fields, doc, step, parents, roleField, changed) {
     const action = workflowActions().find(row => row.action === step.capability);
     fields.append(el("small", action ? action.title + " · " + action.version : step.capability + " · 当前不可用"));
@@ -677,6 +694,8 @@
     form.addEventListener("submit",async event=>{
       event.preventDefault(); if (busy) return;
       if (!doc.steps.length) { error("请先添加一步。"); return; }
+      const missing = extensionIssue(doc);
+      if (missing) { showIssue(missing, missing.message); return; }
       const copy = JSON.parse(JSON.stringify(doc));
       copy.requires = [...new Set([...doc.requires, ...doc.steps.map(s=>s.script).filter(Boolean)])];
       copy.roles = doc.roles.filter(r => !createdRoles.has(r.key) || copy.steps.some(s =>
@@ -708,5 +727,5 @@
     else title.focus();
     return {dirty:()=>dirty,showIssue};
   }
-  window.rmgWorkflowEditor = {addExtensionButtons,extensionDefaults,extensionFields,el,button,input,select,details,field,choiceGroup,editorLayout,stepEdits,kinds,conditions,blank,detailedEditor,outputField,focusField,testFields,testParameter,usableTest,versionField};
+  window.rmgWorkflowEditor = {addExtensionButtons,extensionDefaults,extensionFields,extensionIssue,el,button,input,select,details,field,choiceGroup,editorLayout,stepEdits,kinds,conditions,blank,detailedEditor,outputField,focusField,testFields,testParameter,usableTest,versionField};
 })();

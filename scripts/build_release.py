@@ -11,6 +11,7 @@ import subprocess
 import sys
 import zipfile
 
+from remote_mng.channels.metadata import VSCODE_API
 from remote_mng.distribution import MANIFEST
 from remote_mng.release_assets import source_wheel_name, standalone_archive_name, standalone_metadata_name
 from remote_mng.runtime import runtime_manifest
@@ -60,7 +61,7 @@ def build(output, *, prerelease=False):
             files[item.relative_to(bundled).as_posix()] = hashlib.sha256(item.read_bytes()).hexdigest()
     revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True)
     manifest = {"format": 1, "product": "remote-mng", "version": source["version"],
-                "extension_api": source["extension_api"], "revision": revision.stdout.strip(),
+                "extension_api": source["extension_api"], "vscode_api": VSCODE_API, "revision": revision.stdout.strip(),
                 "platform": source["platform"], "executable": executable, "contracts": source["contracts"],
                 "files": files, "build_python": sys.version.split()[0],
                 "runtime_requirements": {"glibc": platform.libc_ver()[1]} if sys.platform == "linux" else {"windows": "10-or-later"}}
