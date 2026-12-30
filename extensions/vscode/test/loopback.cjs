@@ -282,6 +282,12 @@ async function exercise(root) {
       await exportTask(s,stored);
       vscode.window.showQuickPick=async items=>items.find(i=>i.value==="import");
       await createTask(s);
+      const commandForm=panels.at(-1);
+      assert.equal(commandForm.viewType,"remoteMng.form");
+      assert.match(commandForm.webview.html,/其他任务类型/);
+      const nonce=commandForm.webview.html.match(/<script nonce="(\w+)"/)[1];
+      await commandForm.webview.receive({id:nonce,type:"alternate",values:{}});
+      assert.ok(!commandForm.outbox.at(-1)?.notice,commandForm.outbox.at(-1)?.notice||"import preview rejected");
       const transfer=await page();
       check(transfer.title===draft.name && Object.fromEntries(transfer.facts)["SHA-256"]===hash(await fs.readFile(exported)),
         "workflow export to Windows and import preview in WSL match by digest");
