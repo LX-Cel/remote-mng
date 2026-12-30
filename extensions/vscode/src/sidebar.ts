@@ -237,6 +237,11 @@ export class Sidebar implements vscode.WebviewViewProvider, vscode.Disposable {
         if (this.area === "home") {
             const devices = this.source.read("devices");
             const hardware = devices.filter(i=>!["environment","fileHistory","terminal"].includes(i.action));
+            const recent = hardware.slice(0,6);
+            const selected = (item:Item)=>item.action==="device" && item.data.name===this.current;
+            const active = hardware.find(item=>selected(item) || (!item.action && item.children?.some(selected)));
+            // Keep the current device (or its group) in view without reordering the others.
+            if (active && !recent.includes(active)) recent[recent.length-1]=active;
             const pending = this.source.read("records").filter(r=>r.action==="receipt");
             const {host,bridge} = s.runtime.install;
             const workspaceName = s.root?.name ?? "独立设备管理";
@@ -253,7 +258,7 @@ export class Sidebar implements vscode.WebviewViewProvider, vscode.Disposable {
             const moreDevices = hardware.length > 6 || devices.some(t => t.action === "terminal");
             return container(head+'<div class="group-heading"><h2>设备</h2>'+
                 tools("查找设备与终端","search",()=>this.navigate("devices"))+tools("添加设备","add",run("addTarget"))+
-                '</div><div class="hardware">'+(hardware.length ? hardware.slice(0,6).map(itemMarkup).join("") :
+                '</div><div class="hardware">'+(hardware.length ? recent.map(itemMarkup).join("") :
                     '<div class="loading">读取设备…</div>')+'</div>'+
                 (moreDevices ? nav("全部设备与终端","devices","search") : "")+
                 '<div class="group-heading"><h2>工作区</h2></div>'+workspace+

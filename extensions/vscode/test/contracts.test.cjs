@@ -132,6 +132,26 @@ test("one-field enrollment and rename use the same guarded device ID as the cons
   assert.equal(calls.length,2);
 });
 
+test("undo uses the updated display name and refreshes the original device pane",async t=>{
+  const {renameTarget}=require("../dist/devices");
+  const scope=fixture(), refresh=[], calls=[];
+  const target={name:"lab",target_generation:"gen-a",target_config_fingerprint:"fp-a"};
+  scope.pages={refresh:key=>refresh.push(key)};
+  scope.nav={refresh(){}};
+  scope.runtime.submit=async args=>{
+    calls.push(args);
+    return {name:target.name,target_generation:target.target_generation,display_name:args[3],changed:true};
+  };
+  const input=vscode.window.showInputBox, notice=vscode.window.showInformationMessage;
+  t.after(()=>Object.assign(vscode.window,{showInputBox:input,showInformationMessage:notice}));
+  vscode.window.showInputBox=async()=>"测试板";
+  vscode.window.showInformationMessage=async()=> "撤销改名";
+  await renameTarget(scope,target);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(refresh,["device:lab:gen-a:fp-a","device:lab:gen-a:fp-a"]);
+  assert.equal(calls[1].at(-1),"--expected-name=测试板");
+});
+
 test("observing an empty session list never opens an SSH connection",async t=>{
   const {terminal}=require("../dist/terminal");
   const s=fixture(), calls=[];

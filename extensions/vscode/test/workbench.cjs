@@ -248,6 +248,7 @@ async function smoke(){
       stage="usability: same endpoint";
       const existing=await add();
       requireLab(has(await header(existing),alias,"127.0.0.87"));
+      await (await home()).locator(".hardware [aria-current=page]").filter({hasText:alias}).waitFor();
       await shot("named-device");
       await close();
       return {oneField:true,rename:true,undo:true,duplicateLocated:true};

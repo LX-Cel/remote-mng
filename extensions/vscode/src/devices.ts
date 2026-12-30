@@ -64,7 +64,7 @@ export async function renameTarget(s: Scope, t: Doc, value?: string): Promise<vo
     s.pages?.refresh(deviceKey(t));
     if (value === undefined && saved.changed) {
         void vscode.window.showInformationMessage("已改名为 "+next,"撤销改名").then(async answer=>{
-            if (answer === "撤销改名") await guard(()=>renameTarget(s,saved,title));
+            if (answer === "撤销改名") await guard(()=>renameTarget(s,{...t,...saved},title));
         });
     }
 }

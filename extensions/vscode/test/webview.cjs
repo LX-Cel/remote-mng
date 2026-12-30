@@ -378,6 +378,11 @@ test("sidebar keeps each filter with the list, opens the pinned report and route
   for(const width of [300,220,180,265])await size(p,width,"dark");
   await proof(p,"sidebar-home");
   assert.match(await p.locator("[aria-current=page]").innerText(),/板卡 B/);
+  hardware.push(...["D","E","F","G"].map(name=>new Item("板卡 "+name,"chip","device",{name},"SSH")));
+  sidebar.select("G");
+  await flush();
+  assert.equal(await p.locator(".hardware .entry").count(),6);
+  assert.match(await p.locator("[aria-current=page]").innerText(),/板卡 G/);
   await button(p,"查找设备与终端").click();
   await flush();
   const search=p.getByRole("searchbox");
