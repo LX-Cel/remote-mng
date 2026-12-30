@@ -175,6 +175,8 @@ def install_console_api(app, manager, *, streams=None, local=False, editor_token
         # form. The administration layer separately validates its 2 MiB limit.
         limit = 2 * 1024 * 1024 + 4096 if action == "config.import" else 262144
         params = await read_console_object(request, _ADMIN_FIELDS[action], limit=limit)
+        if action == "target.password.save" and params.get("dry_run", True) is False and not reviewed_binding(params):
+            raise RemoteError("invalid_params", "Review the device identity before updating a password")
         if action == "device_group.list":
             value = await resolve_value(service.call(action, params))
         else:

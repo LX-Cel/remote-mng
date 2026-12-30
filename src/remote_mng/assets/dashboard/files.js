@@ -137,6 +137,11 @@
     if (visible(draft)) notice();
   }
 
+  function externalLogin(info,error) {
+    if (!info || !["credential_missing","authentication_failed"].includes(error?.code)) return false;
+    const route = error.details?.diagnostic?.route || error.details?.route;
+    return dashboard.canPromptFilePassword?.(info,route) === false;
+  }
   function channel(draft) {
     const endpoint = draft.info?.file_endpoint;
     const problem = endpoint?.available && !canTransfer(draft.info) ? {code:'action_denied'}
@@ -144,11 +149,13 @@
         {code:endpoint.reason === 'unsupported' ? 'transfer_endpoint_required' : endpoint.reason,
           message:'此设备的文件通道不可用。'} : draft.problem;
     const repairTarget = problem?.details?.target || draft.target;
-    const knownTarget = (draft.targets || []).some(item => item.name === repairTarget) || repairTarget === draft.target;
-    const repair = knownTarget && (problem?.code === 'unsupported' && problem.details?.diagnostic?.stage === 'sftp'
+    const info = draft.target === repairTarget ? draft.info : draft.targets?.find(item => item.name === repairTarget);
+    const external = externalLogin(info,problem);
+    const repair = external ? '检查登录设置' : info && (problem?.code === 'unsupported' && problem.details?.diagnostic?.stage === 'sftp'
       ? '配置文件通道' : repairs[problem?.code]);
     const showProblem = problem !== draft.receipt?.record.error && (repair || endpoint?.available === false);
-    setText('files-target-note', view.loading ? '正在读取设备配置…' : showProblem ? errorText(problem) : '');
+    const note = !showProblem ? '' : external ? '请核对文件通道的密钥、环境变量或其他登录设置。' : errorText(problem);
+    setText('files-target-note', view.loading ? '正在读取设备配置…' : note);
     const action = $('files-configure-channel');
     action.hidden = view.loading || !(repair || cacheFull(problem));
     if (!action.hidden) action.textContent = repair || '清理本机暂存';
@@ -755,7 +762,8 @@
       const route = error.details?.diagnostic?.route || error.details?.route || 'target';
       const repairKey = error.code+':'+route;
       if (['host_key_untrusted','host_key_changed','host_key_mismatch','authentication_failed',
-           'credential_missing','credential_locked','vault_locked'].includes(error.code) && !scope.repairs.has(repairKey)) {
+           'credential_missing','credential_locked','vault_locked'].includes(error.code) &&
+           !externalLogin(reviewed,error) && !scope.repairs.has(repairKey)) {
         let probe;
         if (error.code.startsWith('host_key_') && dashboard.inspectHostKey) {
           try { probe = await dashboard.inspectHostKey(reviewed,'file',route); }

@@ -294,6 +294,24 @@ def test_reopen_uses_the_managers_last_location_and_no_implied_transfer():
 """)
 
 
+def test_external_authentication_keeps_browser_in_place_and_offers_connection_settings():
+    run_node(r"""
+  window.rmgDashboard.canPromptFilePassword = () => false;
+  customApi = path => {
+    if (path === 'files/list') throw remoteError('credential_missing');
+  };
+  const repairs = [];
+  document.addEventListener('rmg:file-channel', e => repairs.push(e.detail));
+  await openDrawer();
+  assert.equal(listCalls().length, 1);
+  assert.equal(repairs.length, 0);
+  assert.match($('files-target-note').textContent, /密钥|环境变量/);
+  assert.equal($('files-configure-channel').textContent,'检查登录设置');
+  assert(!$('files-configure-channel').hidden);
+  assert.equal(writes().length, 0);
+""")
+
+
 def test_unsupported_sftp_offers_file_setup_without_opening_a_password_prompt():
     run_node(r"""
   customApi = path => {

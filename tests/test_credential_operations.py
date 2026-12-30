@@ -61,6 +61,34 @@ async def test_password_shortcuts_only_match_the_configured_accounts(manager):
         assert result["password_endpoints"] == endpoints
 
 
+@pytest.mark.parametrize(("extra", "transfer", "expected"), [
+    ({}, {}, ["jump", "transfer"]),
+    ({}, {"jump": None}, ["transfer"]),
+    ({"login_steps": [{"expect": "Welcome"}]}, {}, ["transfer"]),
+    ({}, {"jump": {"host": "relay.invalid"}}, ["transfer", "transfer.jump"]),
+    ({"client_keys": ["missing-key"]}, {}, ["jump"]),
+    ({"password_env": "LOGIN_SECRET"}, {}, ["jump"]),
+])
+async def test_file_only_accounts_follow_effective_inheritance(manager, extra, transfer, expected):
+    manager.config.put("files", {"host": "terminal.invalid", "allowed_actions": ["transfer"],
+                                 "jump": {"host": "terminal-hop.invalid"},
+                                 "transfer": {"host": "files.invalid", **transfer}, **extra})
+    item = await manager.dispatch("console.call", {"action": "target.get", "params": {"name": "files"}})
+    assert item["password_endpoints"] == expected
+
+
+async def test_deleting_account_does_not_advertise_password_updates(manager):
+    manager.config.put("files", {"host": "files.invalid"})
+    manager.lifecycle.deleting.add("files")
+    try:
+        rows = (await manager.console.administration.state())["targets"]
+        item = next(r for r in rows if r["name"] == "files")
+        assert "target_generation" not in item
+        assert item["password_endpoints"] == []
+    finally:
+        manager.lifecycle.deleting.remove("files")
+
+
 async def test_transfer_jump_password_is_scoped_to_explicit_hop_and_recoverable(manager):
     select = {"name": "dev", "endpoint": "transfer.jump"}
     with pytest.raises(RemoteError) as inherited:

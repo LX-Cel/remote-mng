@@ -49,7 +49,9 @@ def password_endpoints(config, file_config):
             if endpoint == "transfer":
                 route = file_config
         elif file_only and config.get("transfer"):
-            if endpoint == "login" or config["transfer"].get("jump") is not None:
+            # Only an actually inherited hop uses the terminal's jump password.
+            # A menu login, jump: null or an explicit file jump all break inheritance.
+            if endpoint == "login" or not (file_config or {}).get("jump") or "jump" in config["transfer"]:
                 continue
         if route.get("protocol") == "telnet":
             # A direct shell does not consume a password. In a custom login,

@@ -1943,7 +1943,7 @@
     const endpoints = item.password_endpoints || (!directTelnet && (passwordRef ||
       auth.state === "missing" && !config.client_keys?.length) ? ["login"] : []);
     for (const endpoint of endpoints) {
-      if (!Object.hasOwn(passwordLabels,endpoint)) continue;
+      if (!canUpdatePassword(item,endpoint)) continue;
       const account = passwordAccount(config,endpoint);
       if (!account) continue;
       const saved = endpoint === "login" ? savedPassword : credentialInfo(account.password_ref);
@@ -2355,7 +2355,7 @@
       return;
     }
     if (item.authentication?.state === "locked") return openVaultDialog("unlock");
-    if (item.config.password_ref) return openPasswordEditor(item);
+    if (item.config.password_ref && canUpdatePassword(item,"login")) return openPasswordEditor(item);
     return editDevice(item);
   }
   const terminalDevices = () => (admin?.targets || []).filter(item =>
@@ -3782,6 +3782,25 @@
     if (endpoint === "transfer.jump") return config.transfer?.jump;
     return config[endpoint];
   }
+  function canUpdatePassword(item,endpoint) {
+    return Boolean(helperIdentity(item) && Object.hasOwn(passwordLabels,endpoint) &&
+      (item.password_endpoints === undefined || (Array.isArray(item.password_endpoints) && item.password_endpoints.includes(endpoint))));
+  }
+  function passwordRepairEndpoint(item,channel,route) {
+    if (!item?.config || (route && !["target","transfer","jump","transfer.jump"].includes(route))) return;
+    const file = channel === "file" && item.config.transfer;
+    const jump = ["jump","transfer.jump"].includes(route);
+    if (jump && channel === "file" && !fileJump(item.config)) return;
+    const endpoint = jump ? (file?.jump ? "transfer.jump" : "jump") : file ? "transfer" : "login";
+    if (!canUpdatePassword(item,endpoint) || (endpoint === "transfer" && !item.file_endpoint?.available)) return;
+    // File overrides inherit authentication fields even when the login or port is separate.
+    const account = endpoint === "transfer" ? {...item.config,...file,protocol:"ssh",login_steps:null,login_flow:null}
+      : passwordAccount(item.config,endpoint);
+    if (!account || account.protocol === "telnet" || account.client_keys?.length || account.password_env ||
+        account.passphrase_env || account.passphrase_ref || account.login_steps?.length || account.login_flow) return;
+    return endpoint;
+  }
+  dashboard.canPromptFilePassword = (item,route) => Boolean(passwordRepairEndpoint(item,"file",route));
   async function repairLogin(item, channel, code, route, resume) {
     if (["credential_locked","vault_locked"].includes(code)) {
       if (await openVaultDialog("unlock") && dashboard.hasToken()) {
@@ -3790,14 +3809,8 @@
       }
       return true;
     }
-    const file = channel === "file" && item.config.transfer;
-    const jump = ["jump","transfer.jump"].includes(route);
-    if (jump && channel === "file" && !fileJump(item.config)) return false;
-    const endpoint = jump ? (file?.jump ? "transfer.jump" : "jump") : file ? "transfer" : "login";
-    if (endpoint === "transfer" && !item.file_endpoint?.available) return false;
-    const config = passwordAccount(item.config,endpoint);
-    if (!config || config.protocol === "telnet" || config.client_keys?.length || config.password_env ||
-        config.passphrase_env || config.passphrase_ref || config.login_steps?.length || config.login_flow) return false;
+    const endpoint = passwordRepairEndpoint(item,channel,route);
+    if (!endpoint) return false;
     openPasswordEditor(item, {endpoint,resume});
     return true;
   }
@@ -3817,6 +3830,7 @@
     if (checking) $("device-password-new").value = "";
   }
   function openPasswordEditor(item, {endpoint = "login",resume} = {}) {
+    if (!canUpdatePassword(item,endpoint) || !helperIdentityMatches(item,deviceByName(item.name))) return;
     const cfg = passwordAccount(item.config,endpoint);
     const account = endpoint === "transfer" ? item.file_endpoint : cfg;
     const host = account.host.includes(":") ? "[" + account.host + "]" : account.host;
@@ -3830,7 +3844,7 @@
     $("device-password-address").textContent = user + "@" + host + ":" + port;
     $("device-password-new").value = "";
     $("device-password-new").placeholder = !resume && credentialAvailable(cfg.password_ref) ? "留空保留当前密码" : "输入"+kind+"密码";
-    passwordTarget.pending = helperIdentity(item) && window.rmgPasswordReceipts.read(passwordTarget);
+    passwordTarget.pending = window.rmgPasswordReceipts.read(passwordTarget);
     passwordFields(passwordTarget);
     $("device-password-remember").checked = true; $("device-password-save").disabled = false;
     message("device-password-error"); $("device-password-dialog").showModal();
@@ -3878,7 +3892,13 @@
       if (!active()) return;
       const item = target.item;
       let saved;
-      if (target.pending || (remember && value && helperIdentity(item))) {
+      const latestAccount = deviceByName(target.name);
+      if (!target.pending && (!helperIdentityMatches(item,latestAccount) || !canUpdatePassword(latestAccount,target.endpoint))) {
+        $("device-password-new").value = "";
+        message("device-password-error", "此设备的登录设置已变化，请重新打开。", true);
+        return;
+      }
+      if (target.pending || (remember && value)) {
         const receipts = window.rmgPasswordReceipts, querying = Boolean(target.pending);
         const record = target.pending ||= receipts.reserve(target, identifier());
         const identity = {name:item.name, request_id:record.request_id};

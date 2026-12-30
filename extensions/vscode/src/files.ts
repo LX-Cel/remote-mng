@@ -52,7 +52,16 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
                 "vault_locked","authentication_failed","login_required"].includes(error.code)) {
                 notice = "请先核对文件通道的登录信息。";
                 if (!s.pages.isActive(key)) return;
-                const next = await recoverLogin(s,seen,error,verified,true);
+                let next:Doc|undefined;
+                try {
+                    next = await recoverLogin(s,seen,error,verified,true);
+                } catch (failure) {
+                    if (failure !== error || !["authentication_failed","credential_missing","login_required"].includes(error.code))
+                        throw failure;
+                    declined = true;
+                    notice = "请核对文件通道的密钥、环境变量或其他登录设置。";
+                    return;
+                }
                 if (!next || !s.pages.isActive(key)) return;
                 if (next.target_config_fingerprint === seen.target_config_fingerprint &&
                     next.target_generation === seen.target_generation) return directory(dir);

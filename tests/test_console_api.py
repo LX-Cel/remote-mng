@@ -820,7 +820,13 @@ async def test_real_http_saved_password_setup_quick_update_lock_and_single_unloc
                      "expected_revision": before_update["revision"], "dry_run": True}
     await request("target.password.save", password_body)
     assert manager.config.target("first")["password_ref"] == first_before["password_ref"]
-    updated = await request("target.password.save", {**password_body, "dry_run": False})
+    rejected = await post(console, "admin/target.password.save", {**password_body, "dry_run": False})
+    assert (await rejected.json())["error"]["code"] == "invalid_params"
+    assert manager.config.target("first")["password_ref"] == first_before["password_ref"]
+    first = next(item for item in before_update["targets"] if item["name"] == "first")
+    updated = await request("target.password.save", {
+        **password_body, "dry_run": False, "expected_target_generation": first["target_generation"],
+        "expected_target_config_fingerprint": first["target_config_fingerprint"]})
     assert updated["password_updated"] is True
     after_update = manager.config.target("first")
     assert after_update["password_ref"] != first_before["password_ref"]

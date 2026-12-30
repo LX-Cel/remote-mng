@@ -513,6 +513,17 @@ test("direct Telnet offers an independent SFTP password in one choice",async t=>
   assert.match(prompts[0].title,/files@file:22/);
 });
 
+test("file recovery never prompts for a password on an inherited key, environment or ineligible endpoint",async()=>{
+  const {recoverLogin}=require("../dist/identity");
+  const denied=new Failure("credential_missing","missing",{diagnostic:{route:"target"}});
+  for (const [inherited,endpoints] of [[{client_keys:["missing"]},[]],[{password_env:"LOGIN"},[]],
+                                       [{},[]],[{client_keys:["missing"]},["transfer"]]]) {
+    const t={name:"lab",revision:"rev",target_generation:"g",target_config_fingerprint:"cfg",
+      config:{host:"lab",...inherited,transfer:{username:"files"}},password_endpoints:endpoints};
+    await assert.rejects(recoverLogin(fixture(),t,denied,new Set(),true),error=>error===denied);
+  }
+});
+
 test("file authentication repairs only the rejected jump account and never the file recipient",async t=>{
   const {recoverLogin}=require("../dist/identity"), scope=fixture(), calls=[], fields=[];
   scope.journal=new Journal(await directory(t),install,"project");
@@ -712,6 +723,24 @@ test("a missing target trust file can reveal an unverified jump first on either 
     await assert.rejects(recoverLogin(scope,isolated,viaHop,new Set(),true),fails("host_key_untrusted"));
     assert.equal(calls.length,3);
   }
+});
+
+test("an external file credential issue keeps the file view active without asking for a password",async()=>{
+  const {filesHome}=require("../dist/files"),scope=fixture();
+  const t={name:"lab",config:{host:"host",password_env:"EXTERNAL",transfer:{username:"files"}},
+    target_generation:"gen",target_config_fingerprint:"fp",password_endpoints:[]};
+  scope.checked=async()=>t;
+  let render;
+  scope.pages={show(_key,_name,build){render=build;},isActive:()=>true};
+  scope.runtime.get=async args=>{
+    if(args[1]==="endpoint")return {available:true,host:"host"};
+    assert.equal(args[1],"list");
+    throw new Failure("credential_missing","missing",{route:"target"});
+  };
+  await filesHome(scope,{name:"lab"});
+  const page=await render();
+  assert.match(page.summary,/密钥|环境变量/);
+  assert.equal(page.actions[0].label,"配置文件通道");
 });
 
 test("directory reads accept normalized separators but reject a different destination",async()=>{

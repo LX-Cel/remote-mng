@@ -186,7 +186,7 @@ export async function recoverLogin(s:Scope,t:Doc,error:unknown,repaired:Set<stri
     const jump=hop==="jump" || hop==="transfer.jump";
     if (file && jump && !fileRoute(cfg).jump) throw error;
     const endpoint=jump?(file && doc(cfg.transfer).jump ? "transfer.jump":"jump"):file && cfg.transfer?"transfer":"login";
-    const account=passwordAccount(cfg,endpoint);
+    const account=endpoint==="transfer" ? {...cfg,...fileRoute(cfg),login_flow:null,login_steps:null} : passwordAccount(cfg,endpoint);
     if (account.protocol==="telnet" || jump && !account.host) throw error;
     const locked=["credential_locked","vault_locked"].includes(error.code);
     const key=locked ? "unlock" : "auth."+endpoint;
@@ -196,6 +196,7 @@ export async function recoverLogin(s:Scope,t:Doc,error:unknown,repaired:Set<stri
         if (!await readyVault(s,await s.runtime.get(["vault","status"]))) return;
         return s.checked({name:t.name,reviewed:t});
     }
+    if (t.password_endpoints!==undefined && !strs(t.password_endpoints).includes(endpoint)) throw error;
     if (!["authentication_failed","credential_missing","login_required"].includes(error.code) || account.password_env ||
         account.passphrase_ref || account.passphrase_env || strs(account.client_keys).length || account.login_flow ||
         Array.isArray(account.login_steps) && account.login_steps.length) throw error;

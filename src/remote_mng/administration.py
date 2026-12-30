@@ -548,7 +548,8 @@ class Administration:
                     binding = {}
                 requirements = self.device_packages.requirements_for(binding.get("target_generation"), cfg)
                 targets.append({"name": name, "config": cfg, **_account_summary(cfg), **binding,
-                                **(choices[name] if binding else {"workflow_actions": [], "runnable_tests": []}),
+                                **(choices[name] if binding else {"workflow_actions": [], "runnable_tests": [],
+                                                                "binding_state": "unavailable", "password_endpoints": []}),
                                 "has_runnable_tests": bool(binding and choices[name]["runnable_tests"]),
                                 **({"import_requirements": requirements} if requirements else {})})
             self.manager.lifecycle.names.annotate(targets)

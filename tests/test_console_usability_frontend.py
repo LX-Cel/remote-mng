@@ -2472,6 +2472,49 @@ def test_missing_gateway_password_does_not_offer_to_repair_a_working_login():
 """)
 
 
+def test_file_login_repair_does_not_replace_an_inherited_authentication_source():
+    run_node(r"""
+(async()=>{
+ const binding={target_generation:"g",target_config_fingerprint:"cfg"};
+ const item={name:"lab",config:{host:"lab",password_env:"FROM_ENV",transfer:{username:"files"}},
+   file_endpoint:{available:true,host:"lab",username:"files",port:22},password_endpoints:[],...binding};
+ configState.targets=[item];
+ load();await flush();await openDevice();
+ const denied={target:"lab",code:"credential_missing",route:"target",...binding,resume:()=>assert.fail("no replay")};
+ await document.emit("rmg:file-channel",denied);
+ assert(!$("device-password-dialog").open);
+ assert(!calls.some(c=>c.path.includes("target.password.")));
+ assert.equal(dashboard.canPromptFilePassword(item,"target"),false);
+ item.config={host:"lab",client_keys:["missing"],transfer:{host:"files"}};
+ assert.equal(dashboard.canPromptFilePassword(item,"target"),false);
+ item.password_endpoints=["transfer"];
+ assert.equal(dashboard.canPromptFilePassword(item,"target"),false);
+ item.config.transfer.client_keys=[];
+ assert.equal(dashboard.canPromptFilePassword(item,"target"),true);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_unbound_or_retired_target_cannot_open_or_submit_a_password_edit():
+    run_node(r"""
+(async()=>{
+ const item={name:"lab",config:{host:"lab"},password_endpoints:["login"]};
+ configState.targets=[item];load();await flush();await openDevice();
+ assert(!dashboard.deviceCommands().some(c=>c.name.includes("密码")));
+ Object.assign(item,{target_generation:"current",target_config_fingerprint:"cfg"});
+ await dashboard.refreshAdmin();await openDevice();await deviceCommand("更新密码");
+ assert($("device-password-dialog").open);
+ $("device-password-remember").checked=false;
+ $("device-password-new").value="SYNTHETIC";
+ item.target_generation="replacement";
+ await dashboard.refreshAdmin();
+ await $("device-password-form").fire("submit");
+ assert(!calls.some(c=>c.path.includes("target.password.")));
+ assert.equal($("device-password-new").value,"");
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_password_commands_select_the_exact_endpoint_without_a_second_picker():
     run_node(r"""
 (async()=>{
@@ -2519,7 +2562,10 @@ def test_password_update_response_after_dismiss_does_not_close_new_editor():
  const ref='memory:1234567890abcdef1234:device';
  configState.vault={state:'ready',configured:true};
  configState.targets=[{name:'lab',config:{host:'localhost',protocol:'ssh',password_ref:ref},authentication:{state:'ready',references:[{reference:ref,storage:'memory',available:true}]}}];
- customApi=(path)=>{if(path==='admin/target.password.save')return new Promise(resolve=>{resolveSave=resolve;});};
+ Object.assign(configState.targets[0],{target_generation:"g",target_config_fingerprint:"cfg"});
+ customApi=(path,method,params)=>{if(path==='admin/target.password.set')return new Promise(resolve=>{
+   resolveSave=()=>resolve({state:'succeeded',name:'lab',request_id:params.request_id,endpoint:'login',reviewed_revision:'rev-1',revision:'rev-2'});
+ });};
  load();await flush();await openDevice();await deviceCommand('记住 / 更新密码');
  $('device-password-new').value='FIRST_SECRET';const saving=$('device-password-form').fire('submit');await flush();
  await $('device-password-close').click();await openDevice();await deviceCommand('记住 / 更新密码');$('device-password-new').value='SECOND_SECRET';
