@@ -235,7 +235,9 @@ export class Runtime {
             });
         } catch (error) {
             // After a successful launch even a context change can hide a completed write.
-            if (!launched && args[0] === "extension" && args[1] === "run" && error instanceof Failure) {
+            const protectedStart = (args[0] === "extension" && args[1] === "run") ||
+                (args[0] === "agent" && args[1] === "run" && args[2] === "start");
+            if (!launched && protectedStart && error instanceof Failure) {
                 throw new Failure(error.code,error.message,{...error.details,business_input:"not_sent"});
             }
             throw error;

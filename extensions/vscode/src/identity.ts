@@ -4,6 +4,13 @@ import {binding, Scope} from "./scope";
 import {ask, choice, confirm, pick} from "./ui";
 import * as vscode from "vscode";
 
+/** Mirror the transport defaults for display. Only the manager establishes a route. */
+export function fileRoute(cfg: Doc): Doc {
+    const separate = cfg.protocol === "telnet" || cfg.login_flow || (Array.isArray(cfg.login_steps) && cfg.login_steps.length);
+    const base = separate ? {username:cfg.username} : {host:cfg.host,username:cfg.username,port:cfg.port,jump:cfg.jump};
+    return {...base,...doc(cfg.transfer),protocol:"ssh"};
+}
+
 /** A plain, rejected SSH handshake or an explicit inspection can ask for a key.
  * Never use this path on an ambiguous outcome, a write or an unrelated channel. */
 export function rejectedRoute(error: unknown, target: Doc, file = false): string | undefined {
@@ -13,7 +20,7 @@ export function rejectedRoute(error: unknown, target: Doc, file = false): string
     const route = str(diagnostic.route,str(error.details.route,"target"));
     const cfg = doc(target.config);
     if (file && cfg.transfer) {
-        if (["jump","transfer.jump"].includes(route)) return "transfer.jump";
+        if (["jump","transfer.jump"].includes(route) && fileRoute(cfg).jump) return "transfer.jump";
         if (["target","transfer"].includes(route)) return "transfer";
         return;
     }
@@ -21,20 +28,34 @@ export function rejectedRoute(error: unknown, target: Doc, file = false): string
     return;
 }
 
-export async function verifyKey(s: Scope, t: Doc, requested?: string): Promise<Doc | undefined> {
-    const cfg = doc(t.config), transfer = doc(cfg.transfer);
+export async function verifyKey(s: Scope, t: Doc, requested?: string, repaired = new Set<string>()): Promise<Doc | undefined> {
+    const cfg = doc(t.config), transfer = fileRoute(cfg);
     const choices = [];
     if (cfg.protocol !== "telnet") choices.push(choice("终端主机","target",str(cfg.host)));
-    if (cfg.jump) choices.push(choice("终端跳板机","jump",str(doc(cfg.jump).host)));
+    if (cfg.protocol !== "telnet" && cfg.jump) choices.push(choice("终端跳板机","jump",str(doc(cfg.jump).host)));
     if (cfg.transfer) choices.push(choice("文件通道","transfer",str(transfer.host,str(cfg.host))));
-    if (transfer.jump || (cfg.transfer && cfg.jump)) choices.push(choice("文件跳板机","transfer.jump"));
+    if (cfg.transfer && transfer.jump) choices.push(choice("文件跳板机","transfer.jump",str(doc(transfer.jump).host)));
     const route = requested ?? (choices.length === 1 ? choices[0]!.value : await pick("核对 SSH 指纹",choices));
     if (!route || !choices.some(c => c.value === route)) return;
     const name = required(t.name,"设备");
-    const probe = await s.runtime.get(["target","hostkey","probe",name,"--route",route,...binding(t)]);
+    let probe: Doc;
+    try {
+        probe = await s.runtime.get(["target","hostkey","probe",name,"--route",route,...binding(t)]);
+    } catch (error) {
+        // A missing known-hosts file is detected before the first connection.
+        // Probe only a configured hop rejected by this particular read.
+        const hop = route === "target" ? "jump" : route === "transfer" ? "transfer.jump" : "";
+        if (!hop || repaired.has(hop) || !choices.some(c => c.value === hop) ||
+            !(error instanceof Failure) || error.code !== "host_key_untrusted" ||
+            doc(error.details.diagnostic).route !== "jump") throw error;
+        const next = await verifyKey(s,t,hop,repaired);
+        if (requested || !next) return next;
+        return verifyKey(s,next,route,repaired);
+    }
     if (probe.name !== name || probe.route !== route || probe.revision !== t.revision ||
         probe.target_generation !== t.target_generation || probe.target_config_fingerprint !== t.target_config_fingerprint)
         throw new Failure("target_binding_changed","连接已变化，停止核验。");
+    repaired.add(route);
     const host = required(probe.host,"地址")+":"+str(probe.port);
     if (probe.identity_state === "revoked") throw new Failure("host_key_revoked","此端点的公钥已撤销，连接已停止。");
     if (probe.identity_state === "verified" && probe.trusted === true) {
@@ -45,13 +66,14 @@ export async function verifyKey(s: Scope, t: Doc, requested?: string): Promise<D
     const mark = required(probe.fingerprint,"主机指纹");
     const old = strs(probe.previous_fingerprints);
     const changed = probe.identity_state === "changed" || old.length > 0;
-    const fingerprint = await ask((changed ? "密钥已变化 · " : "首次连接 · ")+host+ " · " +mark,
+    const endpoint = choices.find(c => c.value === route)!.label;
+    const fingerprint = await ask((changed ? "密钥已变化 · " : "首次连接 · ")+endpoint+" · "+host+" · "+mark,
         "输入从管理员或设备控制台核对的 SHA256 指纹。"+(changed ? "接下来确认替换。" : "按回车信任此端点并继续。"),
         "",v => v.trim() !== mark ? "与设备提供的指纹不一致。" : undefined);
     if (!fingerprint) return;
     if (mark !== fingerprint.trim()) throw new Failure("fingerprint_mismatch","指纹不一致，未建立信任。");
     if (changed && !await confirm("替换 "+host+" 的已信任密钥？",
-        [route,mark,...old.map(o => "原指纹 "+o),"仅替换此通道的身份记录。"].join("\n"),"替换指纹并继续")) return;
+        [endpoint,mark,...old.map(o => "原指纹 "+o),"仅替换此通道的身份记录。"].join("\n"),"替换指纹并继续")) return;
     const args = ["target","hostkey","trust",identifier(probe.probe_id),"--fingerprint",mark,
         "--revision",required(probe.revision,"配置修订"),"--confirm",...(changed ? ["--replace"] : [])];
     s.active();
@@ -94,10 +116,10 @@ async function readyVault(s:Scope, state:Doc):Promise<boolean> {
 /** Read a secret only in a native password field. Lost replies are resolved by
  * the original request, without sending any password a second time. */
 export async function updatePassword(s:Scope,t:Doc,endpoint:string):Promise<Doc|undefined> {
-    const cfg=doc(t.config), route=endpoint==="login"?cfg:doc(cfg[endpoint]);
+    const cfg=doc(t.config), route=endpoint==="login"?cfg:endpoint==="transfer"?fileRoute(cfg):doc(cfg[endpoint]);
     const name=required(t.name,"设备"), id="vs-"+randomUUID();
-    const address=[str(route.username) || (endpoint==="transfer"?str(cfg.username):""),route.host||cfg.host].filter(Boolean).join("@");
-    const port=route.port || (endpoint==="transfer" && cfg.protocol!=="telnet" && cfg.port) || (route.protocol==="telnet"?23:22);
+    const address=[str(route.username),route.host||cfg.host].filter(Boolean).join("@");
+    const port=route.port || (route.protocol==="telnet"?23:22);
     const kind=endpoint==="login"?"登录":endpoint==="transfer"?"文件账号":"跳板机";
     const state=await s.runtime.get(["vault","status"]);
     if (!await readyVault(s,state)) return;
@@ -127,10 +149,7 @@ export async function updatePassword(s:Scope,t:Doc,endpoint:string):Promise<Doc|
 export async function recoverLogin(s:Scope,t:Doc,error:unknown,repaired:Set<string>,file=false):Promise<Doc|undefined> {
     if (!(error instanceof Failure) || (!file && error.details.open_outcome!=="not_started")) throw error;
     const route = rejectedRoute(error,t,file);
-    if (route && !repaired.has(route)) {
-        repaired.add(route);
-        return verifyKey(s,t,route);
-    }
+    if (route && !repaired.has(route)) return verifyKey(s,t,route,repaired);
     const cfg = doc(t.config);
     const hop = str(doc(error.details.diagnostic).route) || str(error.details.route) || "target";
     if (!["jump","target","transfer","transfer.jump"].includes(hop)) throw error;

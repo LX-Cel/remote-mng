@@ -1,7 +1,7 @@
 import {contributions, actionFields, actionInput, actionTitles} from "./contributions";
 import * as vscode from "vscode";
 import {randomUUID} from "node:crypto";
-import {Doc, doc, Failure, identifier, isDoc, label, publicData, required, rows, str, strs} from "./model";
+import {Doc, doc, Failure, identifier, isDoc, label, publicData, required, rows, runnableTargets, str, strs} from "./model";
 import {act, Action, choice, confirm, evidence, Facts, multi, pick, Row, StepEditor} from "./ui";
 import {Field, form} from "./form";
 import {Scope, targetLabel} from "./scope";
@@ -195,9 +195,10 @@ function showDefinition(s: Scope, value: Doc): void {
                 options:[["no","遇到冲突时停下"],["yes","允许覆盖同名文件"]]});
         } else if (kind === "test") {
             const catalog = await s.runtime.get(["test","catalog"]);
-            const list: Option[] = rows(catalog.tests).map(d => [str(d.name),str(d.name)]);
-            if (old.test && !list.some(([k]) => k === old.test)) list.push([str(old.test),str(old.test) + " · 当前未配置"]);
-            fields.push({name:"test",label:"项目测试",initial:old.test,required:true,options:[["","请选择已核对的定义"],...list]},
+            const list: Option[] = rows(catalog.tests).filter(d => runnableTargets(d).length)
+                .map(d => [str(d.name),str(d.name)]);
+            if (old.test && !list.some(([k]) => k === old.test)) list.push([str(old.test),str(old.test) + " · 当前不可用"]);
+            fields.push({name:"test",label:"项目测试",initial:old.test || (list.length === 1 ? list[0]?.[0] : ""),required:true,options:[["","请选择已核对的定义"],...list]},
                 {name:"parameters",label:"测试参数",initial:JSON.stringify(old.parameters ?? {},null,2),lines:4,
                     help:"使用定义中的参数名和 JSON 类型。空对象沿用默认值。"});
         } else if (!simple) {

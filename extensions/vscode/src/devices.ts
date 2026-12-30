@@ -8,7 +8,7 @@ import {binding, Scope, targetLabel} from "./scope";
 import {deviceBar} from "./navigation";
 import {settle} from "./reports";
 import {openAnother} from "./terminal";
-import {updatePassword, verifyKey} from "./identity";
+import {fileRoute, updatePassword, verifyKey} from "./identity";
 
 export async function reviewChange(s: Scope, title: string, args: string[], data: Doc, info = ""): Promise<boolean> {
     const input = JSON.stringify(data);
@@ -81,6 +81,20 @@ export async function renameTarget(s: Scope, t: Doc, value?: string): Promise<vo
     }
 }
 
+/** Leave inherited fields absent. Supplying the resolved defaults would pin them
+ * to today's terminal even when the user only edited an unrelated setting. */
+function editEndpoint(changes: Doc, key: "jump" | "transfer", old: Doc, current: Doc | undefined,
+    host: string, username: string, port: string): void {
+    const original = doc(old[key]);
+    const existing = Object.keys(original).length > 0;
+    const shown = key === "transfer" ? fileRoute(old) : original;
+    const patch: Doc = {};
+    if (!existing || host !== shown.host) patch.host = host;
+    if (!existing || Number(port || 22) !== Number(shown.port || 22)) patch.port = Number(port || 22);
+    if (username !== str(shown.username) || (!existing && username)) patch.username = username || null;
+    if (Object.keys(patch).length) changes[key] = current ? patch : {...original,...patch};
+}
+
 export async function editTarget(s: Scope, current?: Doc, proposal?: unknown, suggestedName = "", focusFiles = false): Promise<void> {
     const old = doc(current?.config ?? proposal);
     const routes = await contributions(s,"transport.routes");
@@ -92,7 +106,8 @@ export async function editTarget(s: Scope, current?: Doc, proposal?: unknown, su
     const transport:import("./form").Field[] = choices.length ? [{name:"transport",label:"连接方式",initial:selectedKey,
         when:["protocol","ssh"],options:[["","直接连接"],...choices]}] : [];
     const revision = required(current?.revision ?? (await s.runtime.get(["settings","get"])).revision,"配置修订");
-    const files = doc(old.transfer);
+    const files = fileRoute(old);
+    const dedicated = Object.keys(doc(old.transfer)).length > 0;
     const title = current ? "编辑连接 · " + str(current.display_name,str(current.name)) : "添加设备";
     const telnet = old.protocol === "telnet";
     form(s,title,"",[
@@ -115,11 +130,11 @@ export async function editTarget(s: Scope, current?: Doc, proposal?: unknown, su
             {name:"passwordEnv",label:"密码环境变量名",when:["telnet","login"],
                 help:"只填写本机变量名，勿输入密码。保存后可在设备页改用系统保护。"}]},
         {title:"独立 SSH 文件通道",advanced:!focusFiles,fields:[
-            {name:"transfer",label:"文件通道",initial:files.host ? "dedicated" : "inherit",wide:true,
+            {name:"transfer",label:"文件通道",initial:dedicated ? "dedicated" : "inherit",wide:true,
                 options:[["inherit","SSH 沿用终端登录，Telnet 不启用文件传输"],["dedicated","单独配置 SSH 账号"]]},
             {name:"fileHost",label:"文件主机",required:true,when:["transfer","dedicated"],initial:files.host},
             {name:"filePort",label:"文件端口",type:"number",initial:files.port ?? 22,when:["transfer","dedicated"],min:1,max:65535},
-            {name:"fileUser",label:"文件用户",required:true,when:["transfer","dedicated"],initial:files.username,
+            {name:"fileUser",label:"文件用户",required:!dedicated,when:["transfer","dedicated"],initial:files.username,
                 help:"与终端账号分别核对目录权限。"}]},
         {title:"高级连接设置",advanced:true,fields:[
             {name:"encoding",label:"终端编码",initial:old.encoding ?? "utf-8"},
@@ -140,9 +155,9 @@ export async function editTarget(s: Scope, current?: Doc, proposal?: unknown, su
                 const [action,sha256] = v.transport.split(":");
                 changes.transport = {action,sha256};
             }
-            if (v.username) changes.username = v.username;
+            if (v.username || old.username) changes.username = v.username || null;
             if (v.keys) changes.client_keys = [v.keys];
-            if (v.jump) changes.jump = {host:v.jump,username:v.jumpUser || v.username,port:Number(v.jumpPort || 22)};
+            if (v.jump) editEndpoint(changes,"jump",old,current,v.jump,v.jumpUser ?? "",v.jumpPort ?? "");
             else if (old.jump) changes.jump = null;
             if (telnet) { changes.login_steps = null; changes.login_flow = null; }
         } else if (v.telnet === "direct") {
@@ -157,19 +172,31 @@ export async function editTarget(s: Scope, current?: Doc, proposal?: unknown, su
                 {expect:"(?i)password:\\s*$",send_env:v.passwordEnv,newline:true}];
             if (current) changes.login_flow = null;
         }
-        if (v.transfer === "dedicated") changes.transfer = {host:v.fileHost,port:Number(v.filePort || 22),username:v.fileUser};
-        else if (old.transfer) changes.transfer = null;
+        if (v.transfer === "dedicated") {
+            editEndpoint(changes,"transfer",old,current,required(v.fileHost,"文件主机"),v.fileUser ?? "",v.filePort ?? "");
+            if (!ssh && !telnet && !doc(old.transfer).host)
+                changes.transfer = {...doc(changes.transfer),host:v.fileHost,port:Number(v.filePort || 22)};
+        } else if (dedicated) changes.transfer = null;
+        if (current) {
+            const defaults: Doc = {protocol:"ssh",shell:"auto",encoding:"utf-8",port:telnet ? 23 : 22,...old};
+            for (const field of Object.keys(changes)) {
+                if (changes[field] === defaults[field] || (changes[field] === null && defaults[field] == null))
+                    delete changes[field];
+            }
+            if (!Object.keys(changes).length) return true;
+        }
         const args = ["target",current ? "patch" : "save","--file","-","--revision",revision];
         if (current) args.push("--expected-generation",required(current.target_generation,"设备代次"));
         const input = JSON.stringify(changes);
         const plan = await s.runtime.get([...args,"--",name],{input});
         if (plan.dry_run !== true || plan.revision !== revision) throw new Failure("config_conflict","配置已变化，请重新核对。");
-        if (current && (!Array.isArray(plan.changed_channels) || plan.changed_channels.length)) {
+        if (current && (changes.transfer === null || !Array.isArray(plan.changed_channels) || plan.changed_channels.length)) {
             const cfg = doc(plan.config);
             const paths = [targetLabel(current)+" → "+targetLabel(plan)];
             if (cfg.jump) paths.push("跳板机 · "+targetLabel({config:cfg.jump}));
             if (cfg.transfer || old.transfer) paths.push("文件通道 · "+(cfg.transfer ?
-                targetLabel({config:{...cfg,...doc(cfg.transfer),protocol:"ssh"}}) : ssh ? "与终端相同" : "停用"));
+                targetLabel({config:fileRoute(cfg)}) : ssh && !cfg.login_flow && !rows(cfg.login_steps).length ? "与终端相同" : "停用"));
+            if (changes.transfer === null) paths.push("将移除单独配置的文件登录方式。");
             if (!await confirm("更改设备连接？",paths.join("\n")+"\n将重新核验变更的通道和绑定目录。","保存新连接")) return;
         }
         s.active();
@@ -208,7 +235,7 @@ export async function previewRemoval(s: Scope, target: Doc): Promise<void> {
             "永久删除专属测试定义 " : "移除此设备与共享测试的关联 ")+display(v.name)),
         ...unknown.map(v=>"结果未确认 "+display(v.title || v.kind)+" · "+display(v.id))
     ];
-    const description = "永久删除本机连接配置、专属暂存和关联凭据，无法撤销。保留历史记录和远端业务文件。";
+    const description = "永久删除本机连接配置和专属暂存，无法撤销。保留已保存的凭据、主机指纹、历史记录和远端业务文件。";
     let reviewed = false, removed = false;
     const confirmation = act("永久删除此设备",async () => {
         if (!allowed || removed || (unknown.length && !reviewed)) return;
@@ -319,6 +346,7 @@ export async function device(s: Scope, data: Doc): Promise<void> {
         const fileSeen = file.state === "online" && !status.stale;
         const fileLogin = [files.username,files.host].filter(Boolean).join("@");
         const actions = [
+            ...(target.has_runnable_tests ? [act("运行交互测试",control("test"))] : []),
             act("编辑连接",()=>editTarget(s,target),"quiet","settings"),
             ...(s.groupCount ? [act("移动到分组",()=>group(s,target))] : []),
             act("删除设备",()=>previewRemoval(s,target),"danger")];

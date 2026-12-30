@@ -70,7 +70,8 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
             return;
         }
         const path = str(result.path);
-        if (!Array.isArray(result.entries) || remotePath(path) || (dir && dir !== path) ||
+        const expected = dir && (dir.replace(/\/+$/,"").replace(/\/+/g,"/") || "/");
+        if (!Array.isArray(result.entries) || remotePath(path) || (expected && expected !== path) ||
             result.target_generation !== seen.target_generation || result.target_config_fingerprint !== seen.target_config_fingerprint)
             throw new Failure("target_binding_changed","无法核实目录所属的设备，请重新核对。");
         snapshot = {directory:path,entries:rows(result.entries),truncated:!!result.truncated,at:new Date().toLocaleTimeString("zh-CN",{hour12:false})};

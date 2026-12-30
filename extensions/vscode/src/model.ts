@@ -6,6 +6,8 @@ export const doc = (value: unknown): Doc => isDoc(value) ? value : {};
 export const rows = (value: unknown): Doc[] => Array.isArray(value) ? value.filter(isDoc) : [];
 export const strs = (value: unknown): string[] => Array.isArray(value)
     ? value.filter((e): e is string => typeof e === "string") : [];
+export const runnableTargets = (rule: Doc): string[] => rule.enabled === false || rule.risk === "high" ||
+    rule.validation === "unverified" ? [] : strs(rule.runnable_targets ?? rule.allowed_targets);
 export const str = (value: unknown, fallback = ""): string => typeof value === "string" ? value :
     typeof value === "number" || typeof value === "boolean" ? String(value) : fallback;
 export const integer = (value: unknown, fallback = 0): number =>

@@ -77,9 +77,13 @@ test("saving a quick command leads directly to a read-only review of the same re
   assert.equal((await pages[0]).status,"已预检 · 尚未运行");
 });
 
-test("a single Agent goes straight to the real preview, and a lost start is looked up once",async t=>{
+for(const [code,details] of [["timeout",{}],["daemon_receipt_unreadable",{outcome:"unknown"}],
+  ["output_limit",{}],["ambiguous",{business_input:"not_sent",outcome:"unknown"}],["context_changed",{}],
+  ["prelaunch",{business_input:"not_sent"}]]){
+test("a single Agent previews and recovers only the original launch after "+code,async t=>{
   const {consult}=require("../dist/agents");
-  const scope=fixture(), sent=[], saved=new Map(), pages=[];
+  const scope=fixture(), sent=[], saved=new Map(), pages=[], settlements=[];
+  let lookups=0;
   const previous={...vscode.window};
   t.after(()=>{Object.assign(vscode.window,previous);if(!previous.showInputBox)delete vscode.window.showInputBox;});
   vscode.window.showQuickPick=async()=>assert.fail("unnecessary program or mode picker");
@@ -89,6 +93,7 @@ test("a single Agent goes straight to the real preview, and a lost start is look
   scope.runtime.get=async (args,opts)=>{
     if(args[0]==="agent"&&args[1]==="profile")return {profiles:[agent],suggested_id:agent.id};
     if(args[2]==="lookup"){
+      lookups++;
       assert.deepEqual(JSON.parse(opts.input),{request_id:"owner"});
       return {id:"original",profile_id:agent.id,mode:"batch",intent:"create",state:"running"};
     }
@@ -97,18 +102,50 @@ test("a single Agent goes straight to the real preview, and a lost start is look
     return {signature:"binding",request_id:"owner",preview_id:"preview",name:"local",mode:"batch",prompt:"受审内容",argv:["local"]};
   };
   scope.pages={show:(key,title,build)=>pages.push({key,build})};
-  scope.runtime.submit=async(...args)=>{sent.push(args);throw new Failure("timeout","response lost")};
+  scope.runtime.submit=async(...args)=>{
+    sent.push(args);
+    if(code==="context_changed")scope.active=()=>{throw new Failure(code,"host changed");};
+    throw new Failure(code,"response lost",details);
+  };
   scope.nav={refresh(){}};
   scope.ownerKey=id=>id;
-  scope.journal={begin:async()=>({id:"entry",kind:"agent"}),settle:async()=>{}};
+  scope.journal={begin:async()=>({id:"entry",kind:"agent"}),settle:async(_entry,r)=>settlements.push(r.state)};
   scope.secrets={store:async(k,v)=>saved.set(k,v),get:async k=>saved.get(k)};
   await consult(scope,{intent:"create"});
   const preview=await pages[0].build();
   assert.equal(sent.length,0);
   assert.ok(preview.sections.some(row=>row.code==="受审内容"));
-  await Promise.all([preview.actions[0].run(),preview.actions[0].run()]);
+  const dispatch=Promise.all([preview.actions[0].run(),preview.actions[0].run()]);
+  if(code==="context_changed"||code==="prelaunch"){
+    await assert.rejects(dispatch,fails(code==="prelaunch"?"prelaunch":"agent_unconfirmed"));
+    assert.deepEqual(settlements,code==="prelaunch"?["rejected"]:[]);
+    assert.equal(lookups,0);
+  }else{
+    await dispatch;
+    assert.equal(lookups,1);
+    assert.equal(pages.at(-1).key,"agent:original");
+    assert.deepEqual(settlements,["running"]);
+  }
   assert.equal(sent.length,1);
-  assert.equal(pages.at(-1).key,"agent:original");
+});
+}
+
+test("test catalog uses device titles while historical receipts keep their own generation",async()=>{
+  const {testLibrary}=require("../dist/testing"), scope=fixture();
+  let render;
+  scope.pages={show(_key,_title,build){render=build;}};
+  scope.runtime.get=async args=>args[1]==="catalog"?
+    {devices:[{target:"lab",display_name:"新板"}],tests:[{name:"ti",allowed_targets:["lab"]}]}:
+    {runs:[{test:"ti",target:"lab",target_display_name:"原板",id:"test-1"}]};
+  testLibrary(scope);
+  const page=await render();
+  assert.equal(page.sections[0].rows[0].title,"新板");
+  assert.equal(page.sections[1].rows[0].title,"ti · 原板");
+  scope.runtime.get=async args=>args[1]==="catalog"?
+    {devices:[{target:"lab"}],tests:[{name:"ti",allowed_targets:["lab"],runnable_targets:[]}]}:{runs:[]};
+  const blocked=await render();
+  assert(!blocked.actions.some(a=>a.label==="交互测试"));
+  assert(!blocked.sections[0].rows[0].actions.some(a=>a.label==="选择测试"));
 });
 
 test("missing test receipts can only resolve the exact target, test and request",async t=>{
@@ -322,6 +359,46 @@ test("a plain terminal has no profile picker or confirmation, and only a rejecte
   unsafe=true;
   await assert.rejects(()=>connect(scope,{name:"lab"}),fails("host_key_untrusted"));
   assert.equal(count,3);assert.equal(reviewed,1);
+});
+
+test("a missing target trust file can reveal an unverified jump first on either channel",async()=>{
+  const {recoverLogin}=require("../dist/identity");
+  for (const file of [false,true]){
+    const calls=[],scope=fixture(),verified=new Set(),route=file?"transfer":"target",hop=file?"transfer.jump":"jump";
+    const cfg={protocol:"ssh",host:"lab",jump:{host:"gateway"},transfer:{username:"files"}};
+    const t={name:"lab",target_generation:"gen",target_config_fingerprint:"bound",config:cfg,revision:"rev"};
+    const refused=new Failure("host_key_untrusted","read",{diagnostic:{route:"target"},open_outcome:"not_started"});
+    const viaHop=new Failure("host_key_untrusted","hop",{diagnostic:{route:"jump"}});
+    scope.runtime.get=async args=>{
+      const endpoint=args[args.indexOf("--route")+1];
+      calls.push(endpoint);
+      if(calls.length===1)throw viaHop;
+      return {...t,route:endpoint,host:"loopback",port:22,trusted:true,identity_state:"verified"};
+    };
+    assert.equal(await recoverLogin(scope,t,refused,verified,file),t);
+    assert.deepEqual([...verified],[hop]);
+    assert.equal(await recoverLogin(scope,t,refused,verified,file),t);
+    assert.deepEqual(calls,[route,hop,route]);
+    await assert.rejects(recoverLogin(scope,t,refused,verified,file),fails("host_key_untrusted"));
+    assert.equal(calls.length,3);
+    const isolated={...t,config:{...cfg,protocol:"telnet",transfer:{host:"files"}}};
+    await assert.rejects(recoverLogin(scope,isolated,viaHop,new Set(),true),fails("host_key_untrusted"));
+    assert.equal(calls.length,3);
+  }
+});
+
+test("directory reads accept normalized separators but reject a different destination",async()=>{
+  const {filesHome}=require("../dist/files"),scope=fixture();
+  const t={name:"lab",config:{host:"host"},target_generation:"gen",target_config_fingerprint:"fp"};
+  scope.checked=async()=>t;
+  let render,returned="/project/bin";
+  scope.pages={show(_key,_name,build){render=build;}};
+  scope.runtime.get=async args=>args[1]==="endpoint"?{available:true,host:"host"}:{...t,path:returned,entries:[]};
+  await filesHome(scope,{name:"lab",directory:"/project//bin/"});
+  assert.equal((await render()).title,"/project/bin");
+  returned="/project/other";
+  await filesHome(scope,{name:"lab",directory:"/project//bin/"});
+  await assert.rejects(render(),fails("target_binding_changed"));
 });
 
 test("lost transfer acknowledgement performs one lookup and validates the original ID",async t=>{
@@ -1369,6 +1446,51 @@ test("many actions keep direct access bounded and distinguish duplicate titles w
   choice=31;
   await shortcuts[0].run();
   assert.deepEqual(submitted,["many-adapters.profile-31"]);
+});
+
+async function captureDeviceEdit(config,changes={}) {
+  const {editTarget}=require("../dist/devices"),{panels}=require("./host.cjs");
+  const scope=fixture(), patches=[];
+  let saved;
+  scope.runtime.get=async(args,opts)=>{
+    if(args[0]==="extension")return {actions:[]};
+    assert.deepEqual(args.slice(0,2),["target","patch"]);
+    patches.push(JSON.parse(opts.input));
+    return {revision:"rev",dry_run:true,changed_channels:[],config};
+  };
+  scope.runtime.submit=async(_args,opts)=>{saved=JSON.parse(opts.input);return {name:"lab"};};
+  scope.nav={refresh(){},async open(){}};
+  await editTarget(scope,{name:"lab",target_generation:"gen",revision:"rev",config});
+  const panel=panels.at(-1),{webview}=panel,html=webview.html;
+  try{
+    const values={host:"host",protocol:"ssh",port:"2222",username:"terminal",encoding:"gb18030",shell:"posix",
+      transfer:"dedicated",fileHost:"host",filePort:"2222",fileUser:"terminal",...changes};
+    await webview.receive({type:"review",id:html.match(/<script nonce="([^"]+)"/)[1],values});
+    assert.equal(patches.length,1,JSON.stringify(panel.outbox));
+    return {html,patch:patches[0],saved};
+  }finally{panel.dispose();}
+}
+
+test("editing a terminal preserves partial file and jump overrides, including an inherited nonstandard port",async()=>{
+  for(const transfer of [{username:"files"},{client_keys:["/local/key"]},{password_env:"FILES_PASS"}]){
+    const cfg={protocol:"ssh",host:"host",port:2222,username:"terminal",transfer,jump:{host:"proxy",port:2022}};
+    const {html,patch,saved}=await captureDeviceEdit(cfg,{jump:"proxy",jumpPort:"2022",fileUser:transfer.username||"terminal"});
+    assert.match(html,/<option value="dedicated" selected/);
+    assert.match(html,/<input [^>]*value="2222"[^>]*name="filePort"/);
+    assert.deepEqual(patch,saved);
+    assert(!Object.hasOwn(patch,"transfer"));
+    assert(!Object.hasOwn(patch,"jump"));
+    assert.equal(patch.encoding,"gb18030");
+  }
+});
+
+test("only edited nested fields are patched and discarding independent credentials needs review",async()=>{
+  const cfg={protocol:"ssh",host:"host",port:2222,username:"terminal",transfer:{password_env:"FILE_LOGIN"}};
+  const {patch}=await captureDeviceEdit(cfg,{fileUser:"new-account"});
+  assert.deepEqual(patch.transfer,{username:"new-account"});
+  const abandoned=await captureDeviceEdit(cfg,{transfer:"inherit"});
+  assert.equal(abandoned.patch.transfer,null);
+  assert.equal(abandoned.saved,undefined);
 });
 
 test("connection routes with the same title and version identify their action",async()=>{

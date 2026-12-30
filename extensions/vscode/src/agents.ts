@@ -111,14 +111,16 @@ async function startAgent(s: Scope, plan: Doc): Promise<void> {
             result = await s.runtime.submit(["agent","run","start",preview,"--request-id","-","--confirm"],
                 {input,timeout:60000});
         } catch (error) {
-            if (error instanceof Failure && (error.details.business_input === "not_sent" ||
-                !["timeout","daemon_unreachable","invalid_response","unknown","connection_lost"].includes(error.code))) {
+            // Only a proven pre-dispatch failure closes a ticket without a receipt.
+            if (error instanceof Failure && error.details.business_input === "not_sent" && error.details.outcome !== "unknown") {
                 rejected = true;
                 await s.journal.settle(entry,{state:"rejected"});
                 throw error;
             }
+            s.active();
             result = await s.runtime.get(lookup(entry),{input,timeout:5000});
         }
+        s.active();
         if (!result.id || result.profile_id !== plan.profile_id || result.intent !== plan.intent || result.mode !== plan.mode)
             throw new Failure("wrong_receipt","返回的 Agent 调用与预览不符。");
         await s.secrets.store(s.ownerKey("map-" + identifier(result.id)),entry.id);
