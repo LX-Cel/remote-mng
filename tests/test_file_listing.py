@@ -235,7 +235,13 @@ async def test_bounded_options_reject_before_connect(monkeypatch, tmp_path, kwar
         await transports.transfer({}, str(tmp_path / "out"), "/file", **{"direction": "download", **kwargs})
 
 
-async def test_key_repair_can_restore_the_actual_failed_directory_after_fingerprint_change(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("code", "details"), [
+    ("credential_missing", {"client_key_index": 0}),
+    ("authentication_failed", {}),
+    ("vault_locked", {}),
+    ("host_key_changed", {}),
+])
+async def test_repair_can_restore_the_actual_failed_directory_after_fingerprint_change(tmp_path, monkeypatch, code, details):
     manager = Manager(tmp_path / "home")
     manager.config.put("board", {"host": "board.invalid", "client_keys": ["original"]})
     visited = []
@@ -243,7 +249,7 @@ async def test_key_repair_can_restore_the_actual_failed_directory_after_fingerpr
     async def listing(cfg, path):
         visited.append(path)
         if len(visited) == 2:
-            raise RemoteError("credential_missing", "Missing key", {"client_key_index": 0})
+            raise RemoteError(code, "Repair file channel", dict(details))
         return {"path": path, "entries": []}
 
     monkeypatch.setattr(transports, "list_remote_files", listing)
@@ -256,6 +262,25 @@ async def test_key_repair_can_restore_the_actual_failed_directory_after_fingerpr
         assert "last_directory" not in manager.file_endpoint("board")
         await manager.file_list("board", missing.value.details["requested_directory"], remember=True)
         assert visited == ["/logs"] * 3
+    finally:
+        await manager.close()
+
+
+async def test_repair_never_returns_a_scrubbed_directory_as_a_real_path(tmp_path, monkeypatch):
+    manager = Manager(tmp_path / "home")
+    monkeypatch.setenv("RMG_TEMP_USER", "example-path-component")
+    manager.config.put("board", {"host": "board.invalid", "password_env": "RMG_TEMP_USER"})
+
+    async def listing(cfg, path):
+        raise RemoteError("authentication_failed", "Credentials required")
+
+    monkeypatch.setattr(transports, "list_remote_files", listing)
+    try:
+        with pytest.raises(RemoteError) as failed:
+            await manager.file_list("board", "/home/example-path-component", remember=True)
+        assert failed.value.details["requested_directory"] is None
+        assert "example-path-component" not in str(failed.value.as_dict())
+        assert "last_directory" not in manager.file_endpoint("board")
     finally:
         await manager.close()
 

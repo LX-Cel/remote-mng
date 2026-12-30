@@ -890,7 +890,8 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
                           expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """List a directory and remember it locally for this exact file connection.
         Without a path, resume the last successful location, initially /tmp. Missing locations fall back to /.
-        A remembered position never selects a destination for a write.
+        After an authorized login or host key repair, retry only the directory in error.details.requested_directory.
+        If it is null, request a fresh path. A remembered position never selects a destination for a write.
         """
         from .admin_client import target_params
         return await rpc("file.list", {

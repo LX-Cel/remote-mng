@@ -837,8 +837,9 @@ test("file key recovery changes only the missing path and refreshes the original
       assert.ok(!args.includes("--apply"));patch=opts.input;return {dry_run:true,revision:"r1"};
     }
     assert.equal(args[1],"list");
-    throw new Failure("credential_missing","missing",{client_key_index:1,requested_directory:"/logs",
-      diagnostic:{route:"jump",recovery_actions:["inspect_client_keys_path"]}});
+    return wire(JSON.stringify({error:{code:"credential_missing",message:"missing",details:{
+      client_key_index:1,requested_directory:"/work/token tests",
+      diagnostic:{route:"jump",recovery_actions:["inspect_client_keys_path"]}}}}),1);
   };
   scope.runtime.submit=async(args,opts)=>{
     assert.equal(opts.input,patch);assert.ok(args.includes("--apply"));
@@ -849,8 +850,44 @@ test("file key recovery changes only the missing path and refreshes the original
   assert.match(page.actions[0].label,/密钥路径/);
   await page.actions[0].run();
   assert.deepEqual(JSON.parse(patch),{transfer:{jump:{client_keys:["keep","/new/private-key"]}}});
-  assert.ok(closed);assert.equal(opened.name,"filesHome");assert.equal(opened.data.directory,"/logs");
+  assert.ok(closed);assert.equal(opened.name,"filesHome");assert.equal(opened.data.directory,"/work/token tests");
   assert.equal(opened.data.reviewed.target_config_fingerprint,"fp2");
+});
+
+test("a file password repair resumes the manager's actual read without replaying a transfer",async t=>{
+  const {filesHome}=require("../dist/files"),scope=fixture();
+  const hit={name:"lab",revision:"r1",target_generation:"g",target_config_fingerprint:"fp",
+    config:{host:"board"},password_endpoints:["login"]}, fresh={...hit,target_config_fingerprint:"new"};
+  const identity=require("../dist/identity");
+  t.mock.method(identity,"recoverLogin",async (_s,_device,error,_verified,file)=>{
+    assert.equal(file,true);assert.equal(error.code,"authentication_failed");
+    assert.ok(!JSON.stringify(error).includes("token tests"));return fresh;
+  });
+  scope.checked=async ref=>ref.reviewed||hit;
+  let render;
+  const active=[];
+  scope.pages={show(_key,_name,build){render=build;},isActive:()=>true,close(){}};
+  for(const path of ["/work/token tests",null]){
+    active.length=0;
+    scope.runtime.get=async args=>{
+      if(args[1]==="endpoint")return {available:true,host:"file"};
+      assert.equal(args[1],"list");active.push(args);
+      if(active.length===1)return wire(JSON.stringify({error:{code:"authentication_failed",message:"auth",
+        details:{requested_directory:path}}}),1);
+      return {...fresh,path,entries:[]};
+    };
+    await filesHome(scope,{name:"lab"});
+    const original=render;
+    await original();assert.notEqual(render,original);
+    const page=await render();
+    if(path){
+      assert.equal(active.length,2);assert.equal(active[1][3],path);
+      assert.ok(active[1].includes("new"));
+    }else{
+      assert.equal(active.length,1);assert.match(page.summary,/目录/);
+      assert.deepEqual(page.sections[0].rows[0].actions.map(a=>a.label),["转到目录"]);
+    }
+  }
 });
 
 test("directory reads accept normalized separators but reject a different destination",async()=>{

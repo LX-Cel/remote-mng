@@ -294,6 +294,36 @@ def test_reopen_uses_the_managers_last_location_and_no_implied_transfer():
 """)
 
 
+@pytest.mark.parametrize(("code", "destination"), [
+    ("authentication_failed", "/work/token tests"), ("login_required", "/logs"), ("authentication_failed", None),
+])
+def test_login_repair_resumes_only_the_actual_directory_requested_by_the_manager(code, destination):
+    run_node(r"""
+  const destination = DESTINATION, repairs = [];
+  window.rmgDashboard.canPromptFilePassword = () => true;
+  document.addEventListener('rmg:file-channel', e => repairs.push(e.detail));
+  customApi = path => {
+    if (path === 'files/list' && admin.revision === 'r1')
+      throw Object.assign(remoteError(LOGIN_ERROR), {details:{requested_directory:destination}});
+  };
+  await openDrawer();
+  assert.equal(repairs.length, 1);
+  assert.equal(listCalls()[0].body.path, undefined);
+  admin.revision = 'r2';
+  admin.targets[0].target_config_fingerprint = 'new-account';
+  repairs[0].resume({...admin.targets[0],revision:admin.revision});await flush();
+  if (destination) {
+    assert.deepEqual(listCalls().map(c=>c.body.path),[undefined,destination]);
+    assert.equal($('files-path').value,destination);
+  } else {
+    assert.equal(listCalls().length,1);
+    assert(!$('files-browse-form').hidden);
+    assert.equal($('files-path').value,'');
+  }
+  assert.equal(writes().length,0);
+""".replace("DESTINATION", json.dumps(destination)).replace("LOGIN_ERROR", json.dumps(code)))
+
+
 def test_file_card_with_an_unavailable_identity_does_not_read_a_fresh_same_name_endpoint():
     run_node(r"""
   load();

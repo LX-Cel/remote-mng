@@ -562,18 +562,24 @@ class Manager:
                     raise
                 with self.config.lock:
                     self.target_check_binding(target, binding["target_generation"], binding["target_config_fingerprint"])
-                listing = await transports.list_remote_files(cfg, "/")
+                path = "/"
+                listing = await transports.list_remote_files(cfg, path)
                 if previous:
                     listing["previous_directory_unavailable"] = True
             if self._latest_browse.get(generation) is visit and listing["path"] != previous:
                 self.lifecycle.remember_directory(target, binding, listing["path"])
             return {**listing, "config_revision": revision, **binding}
         except RemoteError as exc:
-            if remember and exc.code == "credential_missing" and "client_key_index" in exc.details:
-                # A path repair can change the binding. Return only this interrupted read's
-                # destination, without moving the saved cursor to an unverified directory.
-                exc.details["requested_directory"] = path
-            error = Redactor(target_secrets(cfg)).structured(exc.as_dict())
+            redactor = Redactor(target_secrets(cfg))
+            error = redactor.structured(exc.as_dict())
+            if remember and exc.code in {
+                "credential_missing", "authentication_failed", "credential_locked", "vault_locked", "login_required",
+                "host_key_untrusted", "host_key_changed", "host_key_mismatch",
+            }:
+                # Fixing a login or pin can change the binding. Never use a scrubbed
+                # string as a path, or advance the cursor for a failed read.
+                safe = isinstance(path, str) and redactor.clean(path) == path
+                error["details"]["requested_directory"] = path if safe else None
             raise RemoteError(error["code"], error["message"], error["details"]) from None
         finally:
             if self._latest_browse.get(generation) is visit:

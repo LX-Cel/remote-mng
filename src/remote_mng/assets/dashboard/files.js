@@ -22,7 +22,7 @@
     n < 1048576 ? (n / 1024).toFixed(1) + ' KiB' : (n / 1048576).toFixed(1) + ' MiB';
   const targetErrors = ['config_conflict','revision_conflict','target_binding_changed','target_not_found','unknown_target'];
   const repairs = {action_denied:'检查设备设置',transfer_endpoint_required:'配置文件通道',credential_missing:'补填登录信息',
-    authentication_failed:'更新登录信息',
+    authentication_failed:'更新登录信息',login_required:'补填登录信息',
     credential_locked:'解锁登录信息',vault_locked:'解锁登录信息',host_key_untrusted:'核对 SSH 指纹',
     host_key_changed:'核对 SSH 指纹',host_key_mismatch:'核对 SSH 指纹'};
   const definite = new Set([...targetErrors, ...Object.keys(repairs), 'invalid_path','invalid_params','invalid_request_id',
@@ -113,7 +113,7 @@
     const hints = {target_binding_changed:'设备身份已变化，请重新从设备打开传文件。',
       config_conflict:'设备配置已变化，请核对后重新提交。',revision_conflict:'设备配置已变化，请核对后重新提交。',
       unknown_target:'设备已被移除。可从任务查看原传输。',target_not_found:'设备已被移除。可从任务查看原传输。',
-      credential_missing:'需要补填文件通道的登录信息。',credential_locked:'文件通道的登录信息已锁定。',
+      credential_missing:'需要补填文件通道的登录信息。',login_required:'需要补填文件通道的登录信息。',credential_locked:'文件通道的登录信息已锁定。',
       authentication_failed:'设备未接受文件通道的登录信息，请更新后重试。',
       vault_locked:'文件通道的登录信息已锁定。',host_key_untrusted:'请先核对并保存文件通道的 SSH 指纹。',
       host_key_changed:'SSH 指纹已变化，请核对设备后更新。',host_key_mismatch:'SSH 指纹已变化，请核对设备后更新。',
@@ -141,7 +141,7 @@
   const missingKey = error => error?.code === 'credential_missing' &&
     error.details?.diagnostic?.recovery_actions?.includes('inspect_client_keys_path');
   function externalLogin(info,error) {
-    if (!info || !["credential_missing","authentication_failed"].includes(error?.code)) return false;
+    if (!info || !["credential_missing","authentication_failed","login_required"].includes(error?.code)) return false;
     const route = error.details?.diagnostic?.route || error.details?.route;
     return dashboard.canPromptFilePassword?.(info,route) === false;
   }
@@ -488,7 +488,7 @@
       if (view === scope && draft.direction === 'browse' && draft.browseOpen && !draft.browsing && !draft.pathEditing &&
           (!scope.expectedFingerprint || scope.expectedFingerprint === draft.info?.target_config_fingerprint)) {
         const resume = !draft.file && !draft.selectedSource && !scope.repairs.size && !pendingFor(draft);
-        void browse(draft,draft.browsePath.trim(),resume);
+        void browse(draft,scope.repairs.size ? draft.browsePath : draft.browsePath.trim(),resume);
       }
     });
     void refreshReceipt(scope.draft);
@@ -796,13 +796,14 @@
       if (!current()) return;
       draft.problem = error;
       if (draft.direction === 'browse') {
-        const resolved = resume ? error.details?.requested_directory || reviewed.file_endpoint?.last_directory : path;
-        scope.keyIssue = keyIssue(reviewed,error,resolved && validPath(resolved) ? resolved : path,read);
+        const resolved = resume ? error.details?.requested_directory : undefined;
+        if (resolved !== undefined) draft.readPath = typeof resolved === 'string' && validPath(resolved) ? resolved : null;
+        scope.keyIssue = keyIssue(reviewed,error,draft.readPath,read);
       }
       const route = error.details?.diagnostic?.route || error.details?.route || 'target';
       const repairKey = error.code+':'+route;
       if (['host_key_untrusted','host_key_changed','host_key_mismatch','authentication_failed',
-           'credential_missing','credential_locked','vault_locked'].includes(error.code) &&
+           'credential_missing','credential_locked','vault_locked','login_required'].includes(error.code) &&
            !externalLogin(reviewed,error) && !scope.repairs.has(repairKey)) {
         let probe;
         if (error.code.startsWith('host_key_') && dashboard.inspectHostKey) {
@@ -819,7 +820,7 @@
         const endpointKey = probe ? error.code+':'+probe.route : repairKey;
         if (!scope.repairs.has(endpointKey)) {
           scope.repairs.add(endpointKey);
-          requestChannelRepair(draft,reviewed,error,path,probe);
+          requestChannelRepair(draft,reviewed,error,draft.readPath,probe);
           return;
         }
       }
@@ -1357,9 +1358,9 @@
       draft.problem = null;
       draft.info = latest;
       draft.revision = latest.revision;
-      draft.listing = null;
-      draft.browsePath = path;
-      draft.pathEditing = false;
+      draft.listing = draft.selectedSource = null;
+      draft.browsePath = path ?? '';
+      draft.pathEditing = path === null;
       openTransfer({target:draft.target,target_generation:latest.target_generation,
         target_config_fingerprint:latest.target_config_fingerprint,trigger,restoreFocus:focus,repairs:scope.repairs});
     };
@@ -1378,7 +1379,13 @@
       field.focus();
       return;
     }
-    const retryRead = () => browse(draft,issue.directory);
+    const retryRead = () => {
+      if (issue.directory !== null) return browse(draft,issue.directory);
+      draft.problem = draft.listing = draft.selectedSource = null;
+      draft.browsePath = ''; draft.pathEditing = true;
+      render(draft); renderListing(draft);
+      $('files-path').focus({preventScroll:true});
+    };
     if (value === issue.keys[issue.index]) return retryRead();
     const keys = [...issue.keys];
     keys[issue.index] = value;
@@ -1430,7 +1437,8 @@
     const {code,target} = $('files-configure-channel').dataset;
     const info = target === draft.target ? draft.info : draft.targets?.find(item => item.name === target);
     if (!info) return;
-    requestChannelRepair(draft,info,{code,details:draft.problem?.details},draft.browsePath);
+    const destination = draft.direction === 'browse' && draft.readPath !== undefined ? draft.readPath : draft.browsePath;
+    requestChannelRepair(draft,info,{code,details:draft.problem?.details},destination);
   });
   document.addEventListener('rmg:files-target',event => openTransfer(event.detail));
   document.addEventListener('rmg:transfer-history',event => openRecord(event.detail));

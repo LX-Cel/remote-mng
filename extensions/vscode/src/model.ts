@@ -14,9 +14,14 @@ export const integer = (value: unknown, fallback = 0): number =>
     typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
 
 export class Failure extends Error {
-    constructor(readonly code: string, message: string, readonly details: Doc = {}) {
+    // Display sanitization can turn a literal directory into a different path.
+    // Only the display-safe version belongs in serializable error details.
+    readonly #directory: string | null | undefined;
+    constructor(readonly code: string, message: string, readonly details: Doc = {}, directory:unknown=details.requested_directory) {
         super(message);
+        this.#directory = typeof directory === "string" || directory === undefined ? directory : null;
     }
+    get requestedDirectory():string | null | undefined { return this.#directory; }
 }
 
 export function required(value: unknown, name: string): string {
@@ -59,7 +64,7 @@ export function wire(output: string, exit: number | null): unknown {
     if (isDoc(data) && isDoc(data.error) && !data.state && !data.id) {
         const e = data.error;
         throw new Failure(str(e.code, "cli_error"), display(e.message, "管理器拒绝了请求。").slice(0, 500),
-            doc(publicData(e.details)));
+            doc(publicData(e.details)),doc(e.details).requested_directory);
     }
     if (exit === null || ![0, 1, 2, 124].includes(exit) || (!Array.isArray(data) && !isDoc(data)) ||
         (exit !== 0 && (!isDoc(data) || !("state" in data || "verdict" in data || "wait_timed_out" in data ||

@@ -20,7 +20,7 @@ function remotePath(value: string): string | undefined {
 
 const keyLabels: Record<string,string> = {login:"终端与文件通道",transfer:"文件账号",jump:"跳板机","transfer.jump":"文件跳板机"};
 
-function fileKeyIssue(t:Doc,error:Failure,dir?:string) {
+function fileKeyIssue(t:Doc,error:Failure,dir?:string|null) {
     const diagnostic=doc(error.details.diagnostic);
     if(error.code!=="credential_missing" || !strs(diagnostic.recovery_actions).includes("inspect_client_keys_path"))return;
     const route=str(diagnostic.route,str(error.details.route,"target"));
@@ -30,8 +30,7 @@ function fileKeyIssue(t:Doc,error:Failure,dir?:string) {
     const path=source==="login"?[]:source.split(".");
     const keys=strs(path.reduce((cfg,field)=>doc(cfg[field]),doc(t.config)).client_keys);
     if(!keys[index])return;
-    const requested=str(error.details.requested_directory,str(doc(t.file_endpoint).last_directory));
-    return {title:keyLabels[source],keys,index,path,dir:dir ?? (remotePath(requested) ? undefined : requested),revision:t.revision};
+    return {title:keyLabels[source],keys,index,path,dir,revision:t.revision};
 }
 
 async function fixKeyPath(s:Scope,t:Doc,issue:NonNullable<ReturnType<typeof fileKeyIssue>>,active:()=>boolean):Promise<Doc|undefined> {
@@ -80,9 +79,15 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
     let filter = "", start = 0;
     const size = 48;
     const key = "browser:"+name+":"+target.target_generation+":"+target.target_config_fingerprint;
-    let notice = "", declined = false, checkMainKey = false;
+    let notice = "", declined = false, checkMainKey = false, chooseDirectory = false;
     let keyIssue:ReturnType<typeof fileKeyIssue>;
-    async function directory(dir?:string):Promise<void> {
+    async function directory(dir?:string|null):Promise<void> {
+        chooseDirectory = dir === null;
+        if (dir === null) {
+            keyIssue=undefined; declined=false; snapshot=undefined;
+            notice="请选择要打开的目录。";
+            return;
+        }
         const seen = await s.checked(ref);
         if (!seen || (dir !== undefined && remotePath(dir))) throw new Failure("unsafe_path","请选择可访问的绝对目录。");
         let result: Doc;
@@ -96,6 +101,8 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
                 "vault_locked","authentication_failed","login_required"].includes(error.code)) {
                 notice = "请先核对文件通道的登录信息。";
                 if (!s.pages.isActive(key)) return;
+                const requested = dir ?? error.requestedDirectory;
+                const resume = requested !== undefined && (!requested || remotePath(requested)) ? null : requested;
                 let next:Doc|undefined;
                 try {
                     next = await recoverLogin(s,seen,error,verified,true);
@@ -105,7 +112,7 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
                     declined = true;
                     const reason=doc(error.details.diagnostic), cfg=doc(seen.config);
                     const missing=error.code==="credential_missing" && strs(reason.recovery_actions).includes("inspect_client_keys_path");
-                    keyIssue=fileKeyIssue(seen,error,dir);
+                    keyIssue=fileKeyIssue(seen,error,resume);
                     checkMainKey=missing && !keyIssue && !["jump","transfer.jump"].includes(str(reason.route,str(error.details.route))) &&
                         !strs(doc(cfg.transfer).client_keys).length && !!strs(cfg.client_keys).length && cfg.protocol!=="telnet";
                     notice = missing ? "找不到文件通道使用的 SSH 密钥文件，请检查本机路径。" :
@@ -114,9 +121,9 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
                 }
                 if (!next || !s.pages.isActive(key)) return;
                 if (next.target_config_fingerprint === seen.target_config_fingerprint &&
-                    next.target_generation === seen.target_generation) return directory(dir);
+                    next.target_generation === seen.target_generation) return directory(resume);
                 s.pages.close(key);
-                return filesHome(s,{name,reviewed:next,directory:dir},verified);
+                return filesHome(s,{name,reviewed:next,directory:resume},verified);
             }
             if (["not_found","permission_denied","sftp_not_found","unsafe_path"].includes(error.code)) {
                 notice = "此目录无法打开。请选择可访问的目录。";
@@ -149,7 +156,7 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
         },"primary");
         if (!connection.available) return {layout:"files",bar,title:"文件通道未配置",kicker:s.title,
             summary:"浏览和传送文件需要 SSH 文件通道。",actions:[configure],sections:[]};
-        if (!initial) initial = directory(str(data.directory) || undefined);
+        if (!initial) initial = directory(data.directory === null ? null : str(data.directory) || undefined);
         await initial;
         const login = [connection.username,connection.host].filter(Boolean).join("@")+":"+str(connection.port,"22");
         const current = snapshot, dir = current?.directory || "/";
@@ -205,7 +212,7 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
                 note:current.truncated ? "仅显示前 500 项。可指定文件的完整路径下载。" :
                     !content.length ? filter ? "没有符合条件的文件。" : "目录为空。" : "",rows:list} :
                 {title:"远端目录",view:"list",rows:[{title:"浏览设备文件",icon:"folder",sub:login,
-                    actions:[act("重新读取",()=>directory(),"primary"),jump]}]},
+                    actions:chooseDirectory ? [jump] : [act("重新读取",()=>directory(),"primary"),jump]}]},
                 ...(next.length ? [{title:"目录分页",rows:[{title:(start+1)+" – "+Math.min(start+size,content.length)+" / "+content.length,
                     actions:next}]}] : []),
                 {title:"按路径传输",collapsed:true,view:"services",rows:[
