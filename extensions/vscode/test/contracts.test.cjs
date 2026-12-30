@@ -121,15 +121,56 @@ test("one-field enrollment and rename use the same guarded device ID as the cons
   scope.runtime.submit=async(args,opts)=>{
     calls.push([args,opts]);
     if(args[1]==="enroll")return {...target,created:false};
-    return {...target,display_name:"验证板 1",changed:true};
+    return {...target,display_name:args.at(-1),changed:true};
   };
   await enrollTarget(scope,"ssh dev@lab -p 22");
   assert.deepEqual(calls[0],[["target","enroll","--stdin"],{input:"ssh dev@lab -p 22\n"}]);
   assert.equal(opened[0][0],"device");
   assert.equal(opened[0][1].reviewed.target_generation,target.target_generation);
   await renameTarget(scope,target,"验证板 1");
-  assert.deepEqual(calls[1][0],["target","rename","lab","验证板 1","--expected-generation","gen-a","--expected-name=lab"]);
-  assert.equal(calls.length,2);
+  assert.deepEqual(calls[1][0],["target","rename","--expected-generation","gen-a","--expected-name=lab","--","lab","验证板 1"]);
+  await renameTarget(scope,target,"--help");
+  assert.deepEqual(calls[2][0].slice(-3),["--","lab","--help"]);
+  assert.equal(calls.length,3);
+});
+
+test("a missing rename response is checked against the same generation without a second write",async()=>{
+  const {renameTarget}=require("../dist/devices"), {Failure}=require("../dist/model");
+  const target={name:"lab",display_name:"原名",target_generation:"gen",target_config_fingerprint:"fp"};
+  const s=fixture();
+  s.nav={refresh(){}};
+  let writes=0, generation="gen";
+  s.runtime.submit=async()=>{writes++;throw new Failure("timeout","no reply");};
+  s.runtime.get=async args=>{
+    assert.deepEqual(args,["target","get","lab"]);
+    return {...target,display_name:"改名",target_generation:generation};
+  };
+  await renameTarget(s,target,"改名");
+  assert.equal(writes,1);
+  generation="replacement";
+  await assert.rejects(renameTarget(s,target,"改名"),e=>e.code==="timeout");
+  assert.equal(writes,2);
+});
+
+test("moving a device takes one choice and undo addresses the original device and resulting revision",async t=>{
+  const {group}=require("../dist/devices");
+  const s=fixture(),calls=[];
+  const groups=[{id:"left",name:"原组"},{id:"right",name:"新组"}];
+  t.mock.method(vscode.window,"showQuickPick",async options=>options.find(o=>o.value==="right"));
+  t.mock.method(vscode.window,"showWarningMessage",async()=>assert.fail("unexpected confirmation"));
+  const notice=vscode.window.showInformationMessage;
+  t.after(()=>{vscode.window.showInformationMessage=notice;});
+  vscode.window.showInformationMessage=async()=> "撤销移动";
+  s.nav={refresh(){}};
+  s.runtime.get=async()=>({revision:2,groups,members:{lab:"left"}});
+  s.runtime.submit=async args=>{
+    calls.push(args);
+    return {revision:2+calls.length,groups,members:{lab:calls.length===1?"right":"left"}};
+  };
+  await group(s,{name:"lab",target_generation:"gen"});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,["right","left"].map((id,i)=>
+    ["target","group","move","--to",id,"--target","lab","gen","--revision",String(2+i)]));
 });
 
 test("undo uses the updated display name and refreshes the original device pane",async t=>{
@@ -140,7 +181,7 @@ test("undo uses the updated display name and refreshes the original device pane"
   scope.nav={refresh(){}};
   scope.runtime.submit=async args=>{
     calls.push(args);
-    return {name:target.name,target_generation:target.target_generation,display_name:args[3],changed:true};
+    return {name:target.name,target_generation:target.target_generation,display_name:args.at(-1),changed:true};
   };
   const input=vscode.window.showInputBox, notice=vscode.window.showInformationMessage;
   t.after(()=>Object.assign(vscode.window,{showInputBox:input,showInformationMessage:notice}));
@@ -149,7 +190,7 @@ test("undo uses the updated display name and refreshes the original device pane"
   await renameTarget(scope,target);
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(refresh,["device:lab:gen-a:fp-a","device:lab:gen-a:fp-a"]);
-  assert.equal(calls[1].at(-1),"--expected-name=测试板");
+  assert.ok(calls[1].includes("--expected-name=测试板"));
 });
 
 test("observing an empty session list never opens an SSH connection",async t=>{

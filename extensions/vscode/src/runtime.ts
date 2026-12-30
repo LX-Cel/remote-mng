@@ -112,6 +112,7 @@ export function launcherArgs(args: string[]): string[] {
     const result: string[] = [];
     for (let i=0;i<args.length;i++) {
         const item = args[i]!;
+        if (item === "--") return [...result, ...args.slice(i)];
         if (stdin.has(item) && args[i+1] === "-") {
             result.push(item + "=-");
             i++;

@@ -49,6 +49,10 @@ export function addTarget(s: Scope): void {
     }});
 }
 
+function missingReceipt(error:unknown):boolean {
+    return error instanceof Failure && ["timeout","invalid_response","output_limit","manager_unreachable"].includes(error.code);
+}
+
 export async function renameTarget(s: Scope, t: Doc, value?: string): Promise<void> {
     const name = required(t.name,"设备"), title = str(t.display_name,name);
     const next = (value ?? await ask("重命名设备",targetLabel(t),title,
@@ -56,8 +60,16 @@ export async function renameTarget(s: Scope, t: Doc, value?: string): Promise<vo
     if (!next || next === title) return;
     s.active();
     const generation = required(t.target_generation,"设备代次");
-    const saved = await s.runtime.submit(["target","rename",name,next,"--expected-generation",generation,
-        "--expected-name="+title]);
+    let saved: Doc;
+    try {
+        saved = await s.runtime.submit(["target","rename","--expected-generation",generation,
+            "--expected-name="+title,"--",name,next]);
+    } catch (error) {
+        if (!missingReceipt(error)) throw error;
+        const actual = await s.runtime.get(["target","get",name]);
+        if (actual.target_generation !== generation || str(actual.display_name,name) !== next.normalize("NFC")) throw error;
+        saved = {...actual,display_name:str(actual.display_name,name),changed:true};
+    }
     if (saved.name !== name || saved.target_generation !== generation || saved.display_name !== next.normalize("NFC"))
         throw new Failure("wrong_receipt","改名结果待核对，请刷新设备列表。");
     s.nav.refresh();
@@ -147,10 +159,10 @@ export async function editTarget(s: Scope, current?: Doc, proposal?: unknown, su
         }
         if (v.transfer === "dedicated") changes.transfer = {host:v.fileHost,port:Number(v.filePort || 22),username:v.fileUser};
         else if (old.transfer) changes.transfer = null;
-        const args = ["target",current ? "patch" : "save",name,"--file","-","--revision",revision];
+        const args = ["target",current ? "patch" : "save","--file","-","--revision",revision];
         if (current) args.push("--expected-generation",required(current.target_generation,"设备代次"));
         const input = JSON.stringify(changes);
-        const plan = await s.runtime.get(args,{input});
+        const plan = await s.runtime.get([...args,"--",name],{input});
         if (plan.dry_run !== true || plan.revision !== revision) throw new Failure("config_conflict","配置已变化，请重新核对。");
         if (current && (!Array.isArray(plan.changed_channels) || plan.changed_channels.length)) {
             const cfg = doc(plan.config);
@@ -161,7 +173,7 @@ export async function editTarget(s: Scope, current?: Doc, proposal?: unknown, su
             if (!await confirm("更改设备连接？",paths.join("\n")+"\n将重新核验变更的通道和绑定目录。","保存新连接")) return;
         }
         s.active();
-        const saved = await s.runtime.submit([...args,"--apply"],{input});
+        const saved = await s.runtime.submit([...args,"--apply","--",name],{input});
         s.nav.refresh();
         await s.nav.open("device",{name:required(saved.name,"设备"),reviewed:saved});
         return true;
@@ -377,8 +389,24 @@ export async function group(s: Scope, t?: Doc): Promise<void> {
         args.push("--target",str(t.name),required(t.target_generation,"设备代次"));
     const dissolve = command === "dissolve";
     if (dissolve&&!await confirm("解散分组 " + before + "？","组内设备将回到未分组。设备连接与历史不变。","解散此分组")) return;
-    await s.runtime.submit([...args,"--revision",required(info.revision,"分组修订")]);
+    const result = await s.runtime.submit([...args,"--revision",required(info.revision,"分组修订")]);
     s.nav.refresh();
+    if (!t || !["move","ungrouped","create"].includes(command)) return;
+    const target = required(t.name,"设备"), generation = required(t.target_generation,"设备代次");
+    const next = str(doc(result.members)[target]);
+    if (next !== (command==="create" ? result.group_id : command==="move" ? selected : ""))
+        throw new Failure("wrong_receipt","分组已变化，请查看当前位置。");
+    const revision = required(result.revision,"分组修订");
+    const label = before || name || "未分组";
+    void vscode.window.showInformationMessage("已移至「"+display(label)+"」","撤销移动").then(async answer=>{
+        if (answer!=="撤销移动") return;
+        await guard(async()=>{
+            s.active();
+            const destination = current ? ["--to",current] : ["--ungrouped"];
+            await s.runtime.submit(["target","group","move",...destination,"--target",target,generation,"--revision",revision]);
+            s.nav.refresh();
+        });
+    });
 }
 
 export function monitorSections(status: Doc, events: Doc): Section[] {
