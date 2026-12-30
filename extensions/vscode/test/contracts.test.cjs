@@ -124,7 +124,7 @@ test("one-field enrollment and rename use the same guarded device ID as the cons
     return {...target,display_name:"验证板 1",changed:true};
   };
   await enrollTarget(scope,"ssh dev@lab -p 22");
-  assert.deepEqual(calls[0],[["target","enroll","-"],{input:"ssh dev@lab -p 22\n"}]);
+  assert.deepEqual(calls[0],[["target","enroll","--stdin"],{input:"ssh dev@lab -p 22\n"}]);
   assert.equal(opened[0][0],"device");
   assert.equal(opened[0][1].reviewed.target_generation,target.target_generation);
   await renameTarget(scope,target,"验证板 1");

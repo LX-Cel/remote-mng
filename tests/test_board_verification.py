@@ -149,6 +149,46 @@ async def test_editor_pinned_file_transfer(lab, monkeypatch):
     assert saved.read_bytes() == b"firmware"
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_adding_unrelated_device_does_not_invalidate_reviewed_board(lab, legacy):
+    manager, project = lab
+    call = manager.dispatch
+    await board.save_recipe(call, project, "smoke", definition=definition())
+    await bind(manager, project, "smoke")
+    db = manager.workflows.runner.db
+    if legacy:
+        # A v0.43.0 binding only recorded the original full review.
+        with db:
+            db.execute("UPDATE board_projects SET snapshot=json_remove(snapshot, '$.scope_pin')")
+    assert (await call("project.context", {"project": project}))["next"] == "verify run"
+    assert db.execute("SELECT json_extract(snapshot,'$.scope_pin') FROM board_projects").fetchone()[0]
+    await call("console.call", {"action": "target.enroll", "params": {"connection": "telnet 127.0.0.87 12745"}})
+    context = await call("project.context", {"project": project})
+    assert context["suites"][0]["targets"][0]["ready"], context["suites"][0]["targets"][0].get("reason")
+    assert context["next"] == "verify run"
+    current = manager.config.read()
+    profile = current["testing"]["devices"]["sim-ssh"]["profile"]
+    current["profiles"][profile]["prompt"] = "other>"
+    atomic_json(manager.config.path, current)
+    changed = (await call("project.context", {"project": project}))["suites"][0]["targets"][0]
+    assert not changed["ready"] and changed["reason"] == "project_binding_changed"
+
+
+async def test_changed_legacy_binding_is_never_upgraded_by_guessing(lab):
+    manager, project = lab
+    await board.save_recipe(manager.dispatch, project, "smoke", definition=definition())
+    await bind(manager, project, "smoke")
+    db = manager.workflows.runner.db
+    with db:
+        db.execute("UPDATE board_projects SET snapshot=json_remove(snapshot, '$.scope_pin')")
+    current = manager.config.read()
+    current["testing"]["devices"]["sim-ssh"]["resources"] = ["changed"]
+    atomic_json(manager.config.path, current)
+    context = await manager.dispatch("project.context", {"project": project})
+    assert context["suites"][0]["targets"][0]["reason"] == "project_binding_changed"
+    assert not db.execute("SELECT json_extract(snapshot,'$.scope_pin') FROM board_projects").fetchone()[0]
+
+
 async def test_complete_run_and_drift(lab):
     manager, project = lab
     call = manager.dispatch

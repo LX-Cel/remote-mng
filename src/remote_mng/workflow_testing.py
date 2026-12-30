@@ -31,7 +31,8 @@ def preview_test(manager, target, spec):
     # Dynamic queue occupancy may change after review. The immutable revision
     # also pins the device profile, parser and all defaults until dispatch.
     return {key: preview[key] for key in (
-        "test", "parameters", "command_preview", "revision", "definition_version", "validation", "resources", "blocked_by",
+        "test", "parameters", "command_preview", "revision", "binding_revision", "definition_version",
+        "validation", "resources", "blocked_by",
     )}
 
 

@@ -104,6 +104,15 @@ async function exercise(root) {
     const devices=await s.targets();
     assert.ok(devices.length>=6 && devices.every(d=>d.config?.host==="127.0.0.1"));
     assert.ok(devices.every(d=>d.target_generation && d.target_config_fingerprint));
+    const line={input:"telnet 127.0.0.1 12745\n"};
+    const parsed=await rt.get(["target","ssh-preview","--stdin"],line);
+    assert.equal(parsed.config.port,12745);
+    const enrolled=await rt.submit(["target","enroll","--stdin"],line);
+    const duplicate=await rt.submit(["target","enroll","--stdin"],line);
+    assert.ok(enrolled.created && !duplicate.created && duplicate.target_generation===enrolled.target_generation);
+    const renamed=await rt.submit(["target","rename",enrolled.name,"验证板 87","--expected-generation",enrolled.target_generation]);
+    check(renamed.display_name==="验证板 87" && renamed.name===enrolled.name,
+      "one-line enrollment, deduplication and rename through the platform launcher");
     const {build,boardHistory}=require("../dist/views");
     const deviceItems=await build("devices",s);
     const current=deviceItems.find(d=>d.data.name==="lab-console")?.children;

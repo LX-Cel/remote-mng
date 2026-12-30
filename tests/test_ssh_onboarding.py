@@ -1,5 +1,6 @@
 """SSH alias onboarding, explicit overrides, privacy and reviewed local handoff."""
 # ruff: noqa: F811 -- pytest injects fixtures by name.
+import io
 from pathlib import Path
 
 import pytest
@@ -114,6 +115,60 @@ async def test_cli_preview_reads_no_credentials_or_connections(monkeypatch, ssh_
     assert await cli.dispatch(parser.parse_args([*prefix, "ssh lab"])) == preview_ssh("lab")
 
 
+@pytest.mark.parametrize("input_flag", ["--stdin", "-"])
+async def test_connection_from_pipe_and_windows_bom_is_one_local_address(input_flag, monkeypatch):
+    from remote_mng import admin_cli
+
+    parser = cli.build_parser()
+    line = "telnet 127.0.0.87 12745"
+
+    class LocalClient:
+        async def call(self, method, params):
+            assert method == "console.call" and params["action"] == "target.enroll"
+            return params["params"]["connection"]
+
+    def pipe():
+        wrapper = io.TextIOWrapper(io.BytesIO((line + "\r\n").encode("utf-8-sig")))
+        monkeypatch.setattr("sys.stdin", wrapper)
+
+    pipe()
+    preview = await cli.dispatch(parser.parse_args(["target", "ssh-preview", input_flag]))
+    assert preview["config"]["port"] == 12745
+    pipe()
+    args = parser.parse_args(["target", "enroll", input_flag])
+    assert await admin_cli.dispatch(LocalClient(), args, cli._read_json, cli._read_secret) == line
+    with pytest.raises(RemoteError) as error:
+        parser.parse_args(["target", "enroll", "other", "--stdin"])
+    assert error.value.code == "invalid_arguments"
+
+
+async def test_one_line_enrolment_equivalent_routes_are_idempotent(real_console, ssh_file, monkeypatch):
+    client, manager, _ = real_console
+    ssh_file.write_text("Host studio\n HostName 127.0.0.1\n Port 2322\n User tester\n", encoding="utf-8")
+    monkeypatch.setattr("asyncssh.connect", lambda *a, **k: pytest.fail("Adding is local only"))
+    async def enroll(connection):
+        response = await post((client, manager), "admin/target.enroll", {"connection": connection})
+        assert response.status == 200
+        return (await response.json())["result"]
+
+    first = await enroll("studio")
+    assert first["name"] == "studio" and first["created"]
+    before = manager.config.read()
+    for connection in ("ssh -p 2322 tester@127.0.0.1", "tester@127.0.0.1:2322", "ssh studio"):
+        saved = await manager.dispatch("console.call", {"action": "target.enroll", "params": {"connection": connection}})
+        assert not saved["created"] and saved["target_generation"] == first["target_generation"]
+        assert manager.config.read() == before
+    other = await enroll("ssh -p 2323 tester@studio")
+    assert other["name"] != "studio" and other["target_generation"] != first["target_generation"]
+    telnet = await enroll("telnet 127.0.0.1 2324")
+    config = manager.config.target(telnet["name"])
+    assert config["protocol"] == "telnet" and config["port"] == 2324 and not config["login_steps"]
+    for value in ("telnet host 23 secret", "ssh user:secret@host", "ssh host\nsecret", "telnet://secret@host"):
+        with pytest.raises(RemoteError) as invalid:
+            await manager.dispatch("console.call", {"action": "target.enroll", "params": {"connection": value}})
+        assert "secret" not in str(invalid.value)
+
+
 async def test_alias_preview_http_review_and_verified_ssh(real_console, ssh_file, monkeypatch):
     client, manager, target = real_console
     path = "admin/target.ssh-preview"
@@ -165,7 +220,7 @@ def test_quick_preview_preserves_newer_drafts_and_submits_only_on_save():
     if(path==='admin/target.ssh-preview')return params.connection==='slow'?new Promise(r=>{done=r}):
       params.connection?structuredClone(item):{aliases:['board','slow']};
   };
-  load();await flush();await $('add-device').click();
+  load();await flush();await $('add-device').click();await $('device-options-toggle').click();
   const input=$('device-host');
   await input.fire('focus');assert.equal($('device-ssh-aliases').children[0].value,'board');
   input.value='slow';await input.fire('input');const delayed=input.fire('change');await flush();

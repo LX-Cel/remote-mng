@@ -27,7 +27,7 @@ export async function reviewChange(s: Scope, title: string, args: string[], data
 export async function enrollTarget(s: Scope, connection: string): Promise<void> {
     s.active();
     if (/[\0\r\n]/.test(connection)) throw new Failure("invalid_target","请填写一行连接地址。");
-    const saved = await s.runtime.submit(["target","enroll","-"],{input:connection.trim()+"\n"});
+    const saved = await s.runtime.submit(["target","enroll","--stdin"],{input:connection.trim()+"\n"});
     const name = required(saved.name,"设备");
     binding(saved);
     s.active();
@@ -43,7 +43,7 @@ export function addTarget(s: Scope): void {
         return true;
     },{label:"设置登录和端口",open:async v => {
         const input = str(v.connection).trim();
-        const parsed = input ? await s.runtime.get(["target","ssh-preview","-"],{input:input+"\n"}) : undefined;
+        const parsed = input ? await s.runtime.get(["target","ssh-preview","--stdin"],{input:input+"\n"}) : undefined;
         s.active();
         await editTarget(s,undefined,parsed?.config, str(parsed?.name));
     }});

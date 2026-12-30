@@ -45,12 +45,13 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
 
 
-def _review_token(workflow_id, revision, context, scripts=None):
+def _review_token(workflow_id, revision, context, scripts=None, *, binding=False):
     inputs = [workflow_id, revision, context["definition"], context["bindings"], context["devices"], context["workspaces"]]
     if context.get("extensions"):
         inputs.append({"extensions": context["extensions"]})
     if context.get("tests"):
-        inputs.append({name: {key: value for key, value in preview.items() if key != "blocked_by"}
+        ignored = {"blocked_by", "revision" if binding else "binding_revision"}
+        inputs.append({name: {key: value for key, value in preview.items() if key not in ignored}
                        for name, preview in context["tests"].items()})
     if scripts:
         inputs.append({"script_sha256": scripts})
@@ -172,6 +173,8 @@ class WorkflowRunner:
         self.db.execute("""CREATE INDEX IF NOT EXISTS board_series ON workflow_runs(
             json_extract(context,'$.verification.series'), created_at DESC) WHERE state='succeeded'""")
         self.db.execute("CREATE INDEX IF NOT EXISTS board_requests ON workflow_runs(request_id)")
+        from .activity import index_workflow_activity
+        index_workflow_activity(self.db)
         self.db.commit()
         # A driver that lost its process cannot safely infer the extent of a write.
         # A checkpoint waiting only for human approval has no outstanding dispatch.
@@ -241,6 +244,9 @@ class WorkflowRunner:
     def get(self, run_id):
         run, context, current = self._record(run_id)
         definition = context["definition"]
+        if (run["revision"] == current and run["state"] == "succeeded" and context.get("reviewed_read")
+                and self._last_reviewed_read(run["workflow_id"], context["reviewed_read"]) == run_id):
+            run["repeatable"] = True
         index = _retryable_index(run, definition)
         if index is not None and run["revision"] == current and self._has_retry_inputs(run):
             try:
@@ -604,7 +610,28 @@ class WorkflowRunner:
                                   {"step_id": step["id"], "role": key, "reason": endpoint["reason"],
                                    "field": "from_role" if key == step.get("from_role") else "role"})
 
-    def preflight(self, record, scripts=None):
+    def _repeatable_read(self, context):
+        """Strictly opt in fixed, single-device checks. Never infer safety from a label or command prefix."""
+        doc = context["definition"]
+        if len(doc["steps"]) != 1 or doc["requires"] or len(doc["roles"]) != 1:
+            return False
+        step = doc["steps"][0]
+        if (step["kind"] != "remote" or step["role"] not in context["devices"]
+                or step.keys() - {"id", "label", "kind", "role", "action", "needs", "when", "command_mode", "timeout"}
+                or step.get("action") not in {"uname", "uname -a", "uname -r", "pwd", "whoami", "id", "uptime", "df -h"}):
+            return False
+        target = self.manager.config.target(context["bindings"][step["role"]], "exec")
+        return (target.get("protocol", "ssh") == "ssh" and target.get("shell", "posix") == "posix"
+                and not any(target.get(k) for k in ("transport", "login_flow", "login_steps")))
+
+    def _last_reviewed_read(self, workflow_id, token):
+        row = self.db.execute(
+            """SELECT id,state,json_extract(context,'$.reviewed_read') FROM workflow_runs
+               WHERE workflow_id=? ORDER BY created_at DESC,id LIMIT 1""", (workflow_id,)
+        ).fetchone()
+        return row[0] if row and row[1] == "succeeded" and row[2] == token else None
+
+    def preflight(self, record, scripts=None, *, saved_locations=True, for_binding=False):
         definition = record["definition"]
         context = self._context(definition, record["bindings"], record["binding_generations"], reconcile=False)
         bindings = context["bindings"]
@@ -624,16 +651,21 @@ class WorkflowRunner:
                 row["source_location"] = bindings.get(spec.get("from_role") or spec.get("workspace"))
                 row["overwrite"] = spec.get("overwrite", False)
             steps.append(row)
+        token = _review_token(record["id"], record["revision"], context, scripts)
+        repeat = self._last_reviewed_read(record["id"], token) if saved_locations and self._repeatable_read(context) else None
         return {
             "id": record["id"], "revision": record["revision"], "steps": steps,
+            **({"repeat_of": repeat} if repeat else {}),
             "run_settings": settings_snapshot(definition, bindings, context["devices"]),
-            "review_token": _review_token(record["id"], record["revision"], context, scripts),
+            "review_token": token,
+            **({"binding_token": _review_token(record["id"], record["revision"], context, scripts, binding=True)}
+               if for_binding else {}),
             **({"script_sha256": scripts} if scripts else {}),
         }
 
     async def start(
         self, workflow_id, definition, bindings, attachments, request_id, revision, target_generations=None,
-        *, require_library_revision=False, review_token=None, settings_intent=None, verification=None,
+        *, require_library_revision=False, review_token=None, settings_intent=None, verification=None, repeat_from=None,
     ):
         if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 160:
             raise RemoteError("invalid_request_id", "请在启动前提供稳定的请求编号。")
@@ -662,6 +694,13 @@ class WorkflowRunner:
                     raise RemoteError("request_conflict", "这个请求编号已用于其他工作流参数或版本。")
                 return json.loads(row[1])
             context = self._context(definition, bindings, target_generations)
+            if (require_library_revision and not verification and (review_token or repeat_from)
+                    and (settings_intent is None or repeat_from) and self._repeatable_read(context)):
+                context["reviewed_read"] = _review_token(workflow_id, revision, context)
+            if repeat_from and (not context.get("reviewed_read")
+                                or self._last_reviewed_read(workflow_id, context["reviewed_read"]) != repeat_from):
+                raise RemoteError("workflow_review_changed", "设备、命令或最近的运行已变化，请重新核对。",
+                                  {"business_input": "not_sent"})
             if context.get("extensions") and require_library_revision and not review_token:
                 raise RemoteError("workflow_review_required", "请先核对扩展操作和版本。")
             if context.get("tests") and require_library_revision and not review_token:

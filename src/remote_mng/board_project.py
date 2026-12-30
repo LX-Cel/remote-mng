@@ -245,7 +245,7 @@ class BoardProjects:
         # The preview doesn't create, import or modify any library item.
         record = {"id": "preview", "revision": 1, "definition": edited, "bindings": bindings,
                   "binding_generations": generations}
-        preview = self.flows.runner.preflight(record)
+        preview = self.flows.runner.preflight(record, for_binding=True)
         scripts = await asyncio.to_thread(script_hashes, edited, bindings, {})
         scope = [os.path.normcase(project), directory_identity(root), suite, target, digest(definition),
                  preview["review_token"], scripts]
@@ -291,7 +291,8 @@ class BoardProjects:
             flow = await self._library_copy(local, rows, digest(definition), key)
             row = {"id": flow["id"], "revision": flow["revision"], "settings": settings or {},
                    "devices": devices, "sha256": digest(definition), "scripts": scripts,
-                   "pin": _binding_pin(project, preview["review_token"])}
+                   "pin": _binding_pin(project, preview["review_token"]),
+                   "scope_pin": _binding_pin(project, preview["binding_token"])}
             preferred = default or current == target
             with self.db:
                 if default:
@@ -331,11 +332,23 @@ class BoardProjects:
         if digest(definition) != row["sha256"]:
             reject("suite_changed", "项目验证方案有变更，请重新预览后绑定。", next="project bind")
         record, preview, scripts, _ = await self._prepare(project, suite, row["target"], definition, row["settings"])
-        if (_binding_pin(project, preview["review_token"]) != row["pin"]
-                or row["scripts"] != scripts):
+        scope_pin = _binding_pin(project, preview["binding_token"])
+        # Old bindings can acquire the narrower pin only after *all* original
+        # checks match. Keep their original pin intact for a previous version.
+        legacy = "scope_pin" not in row
+        matches = (_binding_pin(project, preview["review_token"]) == row["pin"] if legacy
+                   else scope_pin == row["scope_pin"])
+        if not matches or row["scripts"] != scripts:
             reject("project_binding_changed", "设备、目录、测试配置或脚本已变化，请核对后重新绑定。",
                    next="project bind")
         flow = await self.flows._reviewed(row["id"], row["revision"])
+        if legacy:
+            with self.db:
+                self.db.execute("""UPDATE board_projects SET snapshot=json_set(snapshot, '$.scope_pin', ?)
+                                    WHERE project=? AND suite=? AND target=?
+                                    AND json_extract(snapshot, '$.pin')=?
+                                    AND json_type(snapshot, '$.scope_pin') IS NULL""",
+                                (scope_pin, os.path.normcase(project), suite, row["target"], row["pin"]))
         record.update(id=flow["id"], revision=flow["revision"])
         return record
 

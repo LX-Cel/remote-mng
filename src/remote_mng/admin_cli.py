@@ -8,6 +8,19 @@ from pathlib import Path
 from .errors import RemoteError
 
 
+def add_connection(parser, *, required):
+    group = parser.add_mutually_exclusive_group(required=required)
+    group.add_argument("connection", nargs="?", help="Alias, address, SSH command or telnet HOST [PORT]. No secrets")
+    group.add_argument("--stdin", action="store_true", help="Read one UTF-8 connection line from a pipe")
+
+
+def read_connection(args, read_secret):
+    if args.stdin or args.connection == "-":
+        # Windows text pipelines can prefix a single UTF-8 BOM. Never trim a real credential.
+        return read_secret("", stdin=True, minimum=1, maximum=4097).removeprefix("\ufeff")
+    return args.connection
+
+
 def add_commands(sub, groups, targets, profiles, templates, vault, passwords):
     def command(parent, name, help_text):
         parser = sub(parent, name, help_text, allow_abbrev=False, track_task=False)
@@ -60,11 +73,19 @@ def add_commands(sub, groups, targets, profiles, templates, vault, passwords):
     delete.add_argument("--confirm", required=True, action="store_true", help="Confirm irreversible credential deletion")
 
     command(targets, "get", "Read device configuration, identity and login readiness locally").add_argument("name")
+    enroll = command(targets, "enroll", "Add or find one SSH/Telnet connection locally without logging in")
+    add_connection(enroll, required=True)
+    rename = command(targets, "rename", "Change the local display name without changing the device ID or connection")
+    rename.add_argument("name", metavar="DEVICE")
+    rename.add_argument("display_name")
+    rename.add_argument("--expected-generation", required=True, help="target_generation from target get")
+    rename.add_argument("--expected-name", help="Only replace this display name")
     save = command(targets, "save", "Save a complete device definition with credential references")
     save.add_argument("name")
     save.add_argument("--replace", action="store_true", help="Replace an existing definition. The default only creates")
     save.add_argument("--remember-password", action="store_true", help="Persist available temporary login, jump and transfer passwords")
     reviewed(save, file=True)
+    add_binding(save)
     keys = sub(targets, "hostkey", "Independently verify one SSH endpoint at a time",
                allow_abbrev=False, track_task=False).add_subparsers(dest="key_action", required=True)
     probe = command(keys, "probe", "Read an untrusted SSH fingerprint without accepting it")
@@ -103,6 +124,12 @@ async def dispatch(client, args, read_json, read_secret):
         return await client.call("console.call", {"action": action, "params": params})
 
     action = f"{args.group}.{args.action}"
+    if action == "target.enroll":
+        return await call(action, connection=read_connection(args, read_secret))
+    if action == "target.rename":
+        expected = {"expected_display_name": args.expected_name} if args.expected_name is not None else {}
+        return await call(action, name=args.name, display_name=args.display_name,
+                          expected_target_generation=args.expected_generation, **expected)
     params = {}
     if hasattr(args, "expected_generation"):
         if args.expected_generation is not None or args.expected_fingerprint is not None:

@@ -131,8 +131,9 @@ def _test_commands(groups: Any) -> None:
         ("run", "Submit one interactive test; retain request ID and returned task ID"),
     ):
         item = _sub(commands, action, description)
-        item.add_argument("test", help="Definition name returned by test catalog")
-        item.add_argument("--target", required=True)
+        item.add_argument("test", nargs="?" if action == "preflight" else None,
+                          help="Definition name. Preflight can infer a unique enabled selection")
+        item.add_argument("--target", required=action == "run")
         inputs = item.add_mutually_exclusive_group()
         inputs.add_argument("--params", help="JSON parameter object; no passwords or raw commands")
         inputs.add_argument("--params-file", help="JSON parameter object file; '-' reads standard input")
@@ -483,8 +484,9 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
 
     target = _sub(groups, "target", "Manage explicit remote targets")
     targets = target.add_subparsers(dest="action", required=True)
+    from . import admin_cli
     ssh_preview = _sub(targets, "ssh-preview", "Preview an SSH alias or connection command locally without connecting")
-    ssh_preview.add_argument("connection", nargs="?")
+    admin_cli.add_connection(ssh_preview, required=False)
     listing = _sub(targets, "list", "List configured targets (credential values are not returned)")
     listing.add_argument("--with-identity", action="store_true",
                          help="Include device generations and configuration fingerprints for reviewed selections")
@@ -509,6 +511,8 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
                               help="Configured connection whose password changes (default: login)")
     password_set.add_argument("--stdin", action="store_true", help="Read the password as one UTF-8 line from redirected stdin")
     password_set.add_argument("--revision", help="Require the reviewed configuration revision before reading the password")
+    password_set.add_argument("--expected-generation", help="Reviewed device generation from target get")
+    password_set.add_argument("--expected-fingerprint", help="Reviewed connection fingerprint from target get")
     password_set.add_argument("--request-id", help="Stable ID for querying this password update after a lost response")
     password_status = _sub(password_actions, "status", "Read a password update outcome without entering a password",
                            allow_abbrev=False, track_task=False)
@@ -517,7 +521,6 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
 
     vault = _sub(groups, "vault", "Manage the local encrypted password vault", allow_abbrev=False, track_task=False)
     vault_actions = vault.add_subparsers(dest="action", required=True)
-    from . import admin_cli
     admin_cli.add_commands(_sub, groups, targets, profile_commands, template_commands, vault_actions, password_actions)
     _sub(vault_actions, "status", "Check vault configuration and unlock status", allow_abbrev=False, track_task=False)
     for action, description in (("setup", "Enable saved passwords on this manager"),
@@ -626,6 +629,7 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     listing.add_argument("--state", help="active, attention, finished or an exact recorded state")
     listing.add_argument("--kind", choices=("command", "job", "session", "transfer", "test", "workflow"))
     listing.add_argument("--query", help="Search operation and request IDs, name or device")
+    listing.add_argument("--grouped", action="store_true", default=None, help="Show a workflow once when its parent matches")
     listing.add_argument("--offset", type=int, default=0)
     listing.add_argument("--limit", type=int, default=25)
 
@@ -793,6 +797,7 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     file_list = _sub(files, "list", "List a remote directory over SFTP (at most 500 entries)")
     file_list.add_argument("target")
     file_list.add_argument("path", nargs="?", default="/")
+    file_list.add_argument("--remember", action="store_true", help="Remember a successful directory for this exact device and file connection")
     file_list.add_argument("--inspect-file", action="store_true", help="Check one regular file and its SHA-256 instead")
     file_list.add_argument("--expected-generation")
     file_list.add_argument("--expected-fingerprint")
@@ -982,6 +987,9 @@ async def _dispatch_password(client, args):
     if args.revision is not None and args.revision != reviewed["revision"]:
         raise RemoteError("config_conflict", "Configuration changed; review the device before updating its password",
                           {"revision": reviewed["revision"]})
+    if ((args.expected_generation is not None and args.expected_generation != reviewed["target_generation"])
+            or (args.expected_fingerprint is not None and args.expected_fingerprint != reviewed["target_config_fingerprint"])):
+        raise RemoteError("target_binding_changed", "The selected account or device changed before credential entry")
     vault = reviewed["vault"]
     state = vault["state"]
     if state == "locked":
@@ -1204,7 +1212,7 @@ async def _dispatch_test(client: Client, args: argparse.Namespace) -> dict[str, 
                       json.loads(args.params) if args.params is not None else {})
         if not isinstance(parameters, dict):
             raise RemoteError("invalid_arguments", "Test parameters must be a JSON object")
-        params = {"target": args.target, "test": args.test, "parameters": parameters}
+        params = {"parameters": parameters, **{k: getattr(args, k) for k in ("target", "test") if getattr(args, k) is not None}}
         if args.action == "run":
             params["request_id"] = args.request_id
             if args.expected_revision is not None:
@@ -1373,8 +1381,10 @@ async def dispatch(args: argparse.Namespace) -> Any:
         from .demo import run
         return await run(args.directory, once=args.once, no_open=args.no_open, as_json=args.json)
     if args.group == "target" and args.action == "ssh-preview":
-        from .ssh_onboarding import preview_ssh
-        return preview_ssh(args.connection)
+        from .ssh_onboarding import preview_connection, preview_ssh
+        from .admin_cli import read_connection
+        connection = read_connection(args, _read_secret)
+        return preview_connection(connection) if connection is not None else preview_ssh()
     if args.group in {"test", "monitor"} and args.action == "simulator":
         if args.task or args.step_id or args.label:
             raise RemoteError("invalid_arguments", "The simulator is a local fixture, not a tracked remote action")
@@ -1736,7 +1746,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
             return result
         return await _wait_result(client, result, method="operation.get", params={"id": result["id"]}, timeout=args.wait_timeout) if args.wait else result
     if args.group == "activity":
-        fields = ("target", "target_generation", "source", "state", "kind", "query", "since", "until", "offset", "limit")
+        fields = ("target", "target_generation", "source", "state", "kind", "query", "since", "until", "offset", "limit", "grouped")
         return await client.call("activity.page", {k: getattr(args, k) for k in fields if getattr(args, k) is not None})
     if args.group == "operation":
         if args.action == "requests":
@@ -1881,6 +1891,7 @@ async def dispatch(args: argparse.Namespace) -> Any:
             from .admin_client import target_params
             return await client.call("file.list", {
                 **target_params(args.target, args.expected_generation, args.expected_fingerprint), "path": args.path,
+                **({"remember": True} if args.remember else {}),
                 **({"inspect_file": True} if args.inspect_file else {})})
         if args.action not in {"upload", "download"}:
             from .file_cli import dispatch as dispatch_file

@@ -96,6 +96,7 @@ async function smoke(){
       }
       await delay(100);
     }
+    if(stage.startsWith("usability:"))await shot("usability-failure");
     throw new Error("webview did not match");
   };
   const view=(...needles)=>find("main:not(:has([data-area]))",text=>has(text,...needles));
@@ -212,11 +213,13 @@ async function smoke(){
       const endpoint="telnet 127.0.0.87 12745",alias="验证机 87";
       const add=async()=>{
         await press(await home(),"添加设备");
+        stage="usability: connection form";
         const f=await view("设备地址、别名或连接命令","添加设备");
         requireLab(await f.locator("input:visible").count()===1);
         const field=f.getByLabel("设备地址、别名或连接命令");
         await field.fill(endpoint);
         await field.press("Enter");
+        stage="usability: saved overview";
         const d=await view("127.0.0.87","TELNET 终端","打开终端");
         requireLab(!await dialog.isVisible()&&!await quick.isVisible());
         requireLab(!/测试连接|核对指纹|诊断与维护/.test(await d.locator("main").innerText()));

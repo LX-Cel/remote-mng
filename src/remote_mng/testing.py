@@ -494,8 +494,21 @@ class Testing:
                    for name, device in doc.get("devices", {}).items() if target is None or target == name]
         return {"revision": self.manager.config._revision(self.manager.config.read()), "tests": tests, "devices": devices}
 
-    def preflight(self, target, test, parameters=None):
+    def preflight(self, target=None, test=None, parameters=None):
+        if any(v is not None and (not isinstance(v, str) or not v) for v in (target, test)):
+            raise RemoteError("invalid_params", "请选择有效的设备与测试。")
         doc = self._document()
+        # Only resolve missing read-only inputs. Submission always requires this exact pair.
+        if target is None or test is None:
+            choices = [(name, rule) for name, device in doc.get("devices", {}).items()
+                       if device.get("enabled", True) and target in (None, name)
+                       for rule, spec in doc.get("definitions", {}).items()
+                       if test in (None, rule) and spec.get("enabled", True) and name in spec.get("allowed_targets", [])]
+            if len(choices) != 1:
+                raise RemoteError("test_selection_required", "请指定测试设备和项目。" if choices else "没有匹配的已启用测试。",
+                                  {"targets": sorted({name for name, _ in choices}),
+                                   "tests": sorted({rule for _, rule in choices}), "business_input": "not_sent"})
+            target, test = choices[0]
         device = doc.get("devices", {}).get(target)
         definition = doc.get("definitions", {}).get(test)
         if not device or not definition:
@@ -522,6 +535,10 @@ class Testing:
             blockers.append("archive_space")
         return {"target": target, "test": test, "parameters": values, "allowed": not blockers, "ready": not blockers,
                 "revision": self.manager.config._revision(self.manager.config.read()),
+                # A saved board outlives edits to unrelated devices. Only its actual
+                # test setup belongs in the durable binding. Dispatch still requires
+                # the exact current configuration revision from the fresh preflight.
+                "binding_revision": fingerprint([target, cfg, device, profile, definition, settings]),
                 "blockers": blockers, "resources": self._resources(target, device),
                 "blocked_by": self._conflicts(self._resources(target, device)), "control": self._control(target),
                 "command_preview": render_command(definition["command"], values, "RUN_ID"),
@@ -529,6 +546,8 @@ class Testing:
                 "notice": "Local validation only; no device connection or command has been made."}
 
     def submit(self, target, test, parameters, request_id, expected_revision=None):
+        if not all(isinstance(v, str) and v for v in (target, test)):
+            raise RemoteError("invalid_params", "提交时需要预检中的设备与测试。")
         run = self._request_run(target, request_id)
         if run:
             values = parameter_values(run["definition"], parameters if parameters is not None else {})
