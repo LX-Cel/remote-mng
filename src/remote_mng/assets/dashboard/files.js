@@ -144,6 +144,18 @@
     const route = error.details?.diagnostic?.route || error.details?.route;
     return dashboard.canPromptFilePassword?.(info,route) === false;
   }
+  const keyOwners = {login:'终端与文件通道', transfer:'文件账号', jump:'跳板机', 'transfer.jump':'文件跳板机'};
+  function keyIssue(info, error) {
+    if (!missingKey(error)) return;
+    const route = error.details.diagnostic.route || error.details.route || 'target';
+    const slot = ['jump','transfer.jump'].includes(route) ? 'jump' : ['target','transfer'].includes(route) ? 'target' : '';
+    const source = info?.file_key_endpoints?.[slot], index = error.details.client_key_index;
+    if (!Object.hasOwn(keyOwners,source) || !Number.isSafeInteger(index)) return;
+    const path = source === 'login' ? [] : source.split('.');
+    const keys = path.reduce((cfg,field) => cfg?.[field], info.config)?.client_keys;
+    if (!Array.isArray(keys) || !keys[index]) return;
+    return {source,keys,index,path,info,error};
+  }
   function channel(draft) {
     const endpoint = draft.info?.file_endpoint;
     const problem = endpoint?.available && !canTransfer(draft.info) ? {code:'action_denied'}
@@ -152,6 +164,18 @@
           message:'此设备的文件通道不可用。'} : draft.problem;
     const repairTarget = problem?.details?.target || draft.target;
     const info = draft.target === repairTarget ? draft.info : draft.targets?.find(item => item.name === repairTarget);
+    const issue = !view.loading && info === draft.info && draft.direction === 'browse' &&
+      problem !== draft.receipt?.record.error && keyIssue(info,problem);
+    if (issue && (view.keyIssue?.error !== problem || view.keyIssue?.info !== info)) {
+      view.keyIssue = issue;
+      setText('files-key-name',keyOwners[issue.source] + ' · 私钥文件路径');
+      setInput('files-key-path',issue.keys[issue.index]);
+    } else if (!issue && view.keyIssue) {
+      view.keyIssue = null;
+      setInput('files-key-path','');
+    }
+    $('files-key-field').hidden = !issue;
+    $('files-key-path').disabled = blocked(draft);
     const external = externalLogin(info,problem);
     const repair = external ? '检查登录设置' : info && (problem?.code === 'unsupported' && problem.details?.diagnostic?.stage === 'sftp'
       ? '配置文件通道' : repairs[problem?.code]);
@@ -161,7 +185,8 @@
     setText('files-target-note', view.loading ? '正在读取设备配置…' : note);
     const action = $('files-configure-channel');
     action.hidden = view.loading || !(repair || cacheFull(problem));
-    if (!action.hidden) action.textContent = repair || '清理本机暂存';
+    action.disabled = Boolean(issue && blocked(draft));
+    if (!action.hidden) action.textContent = issue ? (draft.busy ? '保存中…' : '保存路径并重连') : repair || '清理本机暂存';
     action.dataset.code = problem?.code || '';
     action.dataset.target = repairTarget;
   }
@@ -375,7 +400,7 @@
     view = scope;
     listingView = null;
     notice(); $('files-input').value = ''; window.rmgDetailViews.setOpen($('files-protocol-group'), false);
-    for (const id of ['files-workspace','files-pending','files-active-receipt','files-configure-channel'])
+    for (const id of ['files-workspace','files-pending','files-active-receipt','files-configure-channel','files-key-field'])
       $(id).hidden = true;
     for (const button of directionButtons) button.hidden = true;
     $('files-toggle-browser').hidden = true;
@@ -1332,8 +1357,63 @@
       resume:info.name === draft.target ? resume : undefined,
       target_generation:info.target_generation,target_config_fingerprint:info.target_config_fingerprint}}));
   }
+  async function repairKey(draft,issue) {
+    const scope = view, field = $('files-key-path'), value = field.value.trim();
+    const current = () => visible(draft) && view === scope && scope.keyIssue === issue &&
+      draft.info === issue.info && draft.problem === issue.error && dashboard.hasToken();
+    if (blocked(draft) || !current()) return;
+    if (!value || /PRIVATE KEY/i.test(value)) {
+      notice('请填写管理器所在主机的私钥文件路径，勿粘贴密钥内容。',true);
+      field.focus();
+      return;
+    }
+    if (value === issue.keys[issue.index]) return browse(draft,draft.browsePath);
+    const keys = [...issue.keys];
+    keys[issue.index] = value;
+    const patch = issue.path.reduceRight((entry,name) => ({[name]:entry}), {client_keys:keys});
+    const params = {name:draft.target, expected_target_generation:issue.info.target_generation,
+      expected_revision:draft.revision, patch};
+    draft.busy = true;
+    render(draft); notice();
+    try {
+      const update = dry_run => dashboard.api('admin/target.patch','POST',{...params,dry_run});
+      const plan = await update(true);
+      if (!current()) return;
+      if (!plan.dry_run || plan.revision !== draft.revision) throw remoteChange();
+      const saved = await update(false);
+      if (!current()) return;
+      const admin = await dashboard.api('admin');
+      if (!current()) return;
+      const next = admin.targets.find(t => t.name === draft.target);
+      if (!next || next.target_generation !== issue.info.target_generation ||
+          !saved.target_config_fingerprint || next.target_config_fingerprint !== saved.target_config_fingerprint ||
+          saved.revision !== admin.revision) throw remoteChange();
+      draft.info = next; draft.revision = admin.revision; draft.targets = admin.targets;
+      scope.expectedFingerprint = next.target_config_fingerprint;
+      draft.problem = draft.listing = draft.selectedSource = draft.waitingDrop = null;
+      draft.edit++;
+    } catch (error) {
+      if (current()) notice(errorText(error),true);
+      return;
+    } finally {
+      draft.busy = false;
+      render(draft);
+    }
+    // Only the interrupted directory read may resume. No transfer is retried.
+    if (visible(draft) && view === scope) await browse(draft,draft.browsePath);
+
+    function remoteChange() {
+      return Object.assign(new Error('设备配置已变化，请重新打开文件页。'),{code:'config_conflict'});
+    }
+  }
+  $('files-key-path').addEventListener('keydown',event => {
+    if (event.key === 'Enter' && !event.isComposing && view?.keyIssue) {
+      event.preventDefault(); $('files-configure-channel').click();
+    }
+  });
   $('files-configure-channel').addEventListener('click',() => {
     const draft = activeDraft(); if (!draft) return;
+    if (view.keyIssue) { void repairKey(draft,view.keyIssue); return; }
     if (cacheFull(draft.problem)) { void cleanup(view); return; }
     const {code,target} = $('files-configure-channel').dataset;
     const info = target === draft.target ? draft.info : draft.targets?.find(item => item.name === target);

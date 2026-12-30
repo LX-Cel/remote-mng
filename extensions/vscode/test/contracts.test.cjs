@@ -812,6 +812,47 @@ test("an external file credential issue keeps the file view active without askin
   finally { panel.dispose(); }
 });
 
+test("file key recovery changes only the missing path and refreshes the original file view",async t=>{
+  const {filesHome}=require("../dist/files"),scope=fixture();
+  const hit={name:"lab",revision:"r1",target_generation:"g",target_config_fingerprint:"fp",
+    file_key_endpoints:{target:"transfer",jump:"transfer.jump"},
+    config:{host:"board",protocol:"telnet",transfer:{host:"file",client_keys:["unchanged"],
+      jump:{host:"gateway",client_keys:["keep","missing"]}}},password_endpoints:[]};
+  scope.checked=async()=>hit;
+  let render,closed=false,patch,opened;
+  scope.pages={show(_key,_name,build){render=build;},isActive:()=>true,close(){closed=true}};
+  scope.nav={refresh(){},async open(name,data){opened={name,data}}};
+  const previous=vscode.window.showInputBox;
+  t.after(()=>{if(previous)vscode.window.showInputBox=previous;else delete vscode.window.showInputBox});
+  vscode.window.showInputBox=async opts=>{
+    assert.equal(opts.value,"missing");assert.match(opts.title,/文件跳板/);
+    assert.ok(opts.validateInput("-----BEGIN OPENSSH PRIVATE KEY-----"));
+    return "/new/private-key";
+  };
+  scope.runtime.get=async (args,opts)=>{
+    if(args[1]==="endpoint")return {available:true,host:"file"};
+    if(args[1]==="patch"){
+      assert.equal(args[args.indexOf("--expected-generation")+1],"g");
+      assert.equal(args[args.indexOf("--revision")+1],"r1");
+      assert.ok(!args.includes("--apply"));patch=opts.input;return {dry_run:true,revision:"r1"};
+    }
+    assert.equal(args[1],"list");
+    throw new Failure("credential_missing","missing",{client_key_index:1,
+      diagnostic:{route:"jump",recovery_actions:["inspect_client_keys_path"]}});
+  };
+  scope.runtime.submit=async(args,opts)=>{
+    assert.equal(opts.input,patch);assert.ok(args.includes("--apply"));
+    return {...hit,revision:"r2",target_config_fingerprint:"fp2"};
+  };
+  await filesHome(scope,{name:"lab",directory:"/logs"});
+  const page=await render();
+  assert.match(page.actions[0].label,/密钥路径/);
+  await page.actions[0].run();
+  assert.deepEqual(JSON.parse(patch),{transfer:{jump:{client_keys:["keep","/new/private-key"]}}});
+  assert.ok(closed);assert.equal(opened.name,"filesHome");assert.equal(opened.data.directory,"/logs");
+  assert.equal(opened.data.reviewed.target_config_fingerprint,"fp2");
+});
+
 test("directory reads accept normalized separators but reject a different destination",async()=>{
   const {filesHome}=require("../dist/files"),scope=fixture();
   const t={name:"lab",config:{host:"host"},target_generation:"gen",target_config_fingerprint:"fp"};

@@ -18,6 +18,46 @@ function remotePath(value: string): string | undefined {
     return undefined;
 }
 
+const keyLabels: Record<string,string> = {login:"终端与文件通道",transfer:"文件账号",jump:"跳板机","transfer.jump":"文件跳板机"};
+
+function fileKeyIssue(t:Doc,error:Failure,dir?:string) {
+    const diagnostic=doc(error.details.diagnostic);
+    if(error.code!=="credential_missing" || !strs(diagnostic.recovery_actions).includes("inspect_client_keys_path"))return;
+    const route=str(diagnostic.route,str(error.details.route,"target"));
+    const slot=["jump","transfer.jump"].includes(route)?"jump":(["target","transfer"].includes(route)?"target":"");
+    const source=str(doc(t.file_key_endpoints)[slot]), index=error.details.client_key_index;
+    if(!Object.hasOwn(keyLabels,source) || typeof index!=="number" || !Number.isSafeInteger(index))return;
+    const path=source==="login"?[]:source.split(".");
+    const keys=strs(path.reduce((cfg,field)=>doc(cfg[field]),doc(t.config)).client_keys);
+    if(!keys[index])return;
+    return {title:keyLabels[source],keys,index,path,dir,revision:t.revision};
+}
+
+async function fixKeyPath(s:Scope,t:Doc,issue:NonNullable<ReturnType<typeof fileKeyIssue>>,active:()=>boolean):Promise<Doc|undefined> {
+    const {keys,index,path,revision}=issue, name=required(t.name,"设备");
+    if(t.revision!==revision)throw new Failure("config_conflict","设备设置已变化，请重新打开文件通道。");
+    const validate=(value:string)=>/PRIVATE KEY/i.test(value)?"只填写文件路径，勿粘贴密钥内容。":undefined;
+    const value=await ask(issue.title+" · 私钥文件路径",s.title+" · 按 Enter 保存路径并重新读取目录。",
+        keys[index],validate);
+    if(!value?.trim() || validate(value) || !active())return;
+    if(value.trim()===keys[index])return t;
+    const updated=[...keys];
+    updated[index]=value.trim();
+    const patch=path.reduceRight<Doc>((item,field)=>({[field]:item}),{client_keys:updated});
+    const input=JSON.stringify(patch);
+    const args=["target","patch","--file","-","--revision",required(revision,"配置修订"),
+        "--expected-generation",required(t.target_generation,"设备代次")];
+    const plan=await s.runtime.get([...args,"--",name],{input});
+    if(plan.dry_run!==true || plan.revision!==revision)throw new Failure("config_conflict","设备设置已变化，请重新读取。");
+    s.active();
+    if(!active())return;
+    const saved=await s.runtime.submit([...args,"--apply","--",name],{input});
+    s.nav.refresh();
+    if(saved.name!==name || saved.target_generation!==t.target_generation || !saved.target_config_fingerprint)
+        throw new Failure("target_binding_changed","请核对更改后的文件通道。");
+    return saved;
+}
+
 async function endpoint(s: Scope, target: Doc): Promise<string> {
     const name = required(target.name,"设备");
     const file = await s.runtime.get(["file","endpoint",name]);
@@ -40,11 +80,13 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
     const size = 48;
     const key = "browser:"+name+":"+target.target_generation+":"+target.target_config_fingerprint;
     let notice = "", declined = false, checkMainKey = false;
+    let keyIssue:ReturnType<typeof fileKeyIssue>;
     async function directory(dir?:string):Promise<void> {
         const seen = await s.checked(ref);
         if (!seen || (dir !== undefined && remotePath(dir))) throw new Failure("unsafe_path","请选择可访问的绝对目录。");
         let result: Doc;
         checkMainKey = false;
+        keyIssue=undefined;
         try {
             result = await s.runtime.get(["file","list",name,...(dir ? [dir] : []),"--remember",...binding(seen)],{timeout:45000});
         } catch (error) {
@@ -62,7 +104,8 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
                     declined = true;
                     const reason=doc(error.details.diagnostic), cfg=doc(seen.config);
                     const missing=error.code==="credential_missing" && strs(reason.recovery_actions).includes("inspect_client_keys_path");
-                    checkMainKey=missing && !["jump","transfer.jump"].includes(str(reason.route,str(error.details.route))) &&
+                    keyIssue=fileKeyIssue(seen,error,dir);
+                    checkMainKey=missing && !keyIssue && !["jump","transfer.jump"].includes(str(reason.route,str(error.details.route))) &&
                         !strs(doc(cfg.transfer).client_keys).length && !!strs(cfg.client_keys).length && cfg.protocol!=="telnet";
                     notice = missing ? "找不到文件通道使用的 SSH 密钥文件，请检查本机路径。" :
                         "请核对文件通道的密钥、环境变量或其他登录设置。";
@@ -138,8 +181,19 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
             if (value !== undefined) { filter = value; start = 0; }
         },"quiet","search");
         const history = act("传输记录",()=>fileHistory(s),undefined,"history");
+        const issue=keyIssue;
+        const repair=issue ? act("修改密钥路径",async()=>{
+            const device=await s.checked(ref);
+            const active=()=>s.pages.isActive(key)&&issue===keyIssue;
+            if(!device || !active())return;
+            const next=await fixKeyPath(s,device,issue,active);
+            if(!next || !active())return;
+            if(next.target_config_fingerprint===device.target_config_fingerprint)return directory(issue.dir);
+            s.pages.close(key);
+            await s.nav.open("filesHome",{name,reviewed:next,directory:issue.dir});
+        },"primary") : configure;
         if (declined) return {layout:"files",bar,kicker:s.title+"  /  "+login,title:"文件传输",summary:notice,
-            actions:[configure,history],
+            actions:[repair,history],
             sections:[{title:"SFTP 暂不可用",rows:[{title:login,actions:[act("重新连接",()=>directory())]}]}]};
         const next = [];
         if (start) next.push(act("上一页",()=>{start -= size;}));

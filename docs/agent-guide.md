@@ -238,6 +238,8 @@ rmg target password set DEVICE --revision REVISION --request-id REQUEST_ID
 
 先看 `target get DEVICE` 或 MCP `target_get` 的 `password_endpoints`。它只列出适合直接填密码的账号，免登录 Telnet 不列主登录账号。没有对应选项时请核对实际认证方式，保留密钥或环境变量设置。按出错的账号选择入口，省略 `--endpoint` 默认保存主登录密码。终端跳板用 `--endpoint jump`，独立文件账号用 `--endpoint transfer`。文件通道另设跳板时用 `--endpoint transfer.jump`，沿用终端跳板时仍用 `jump`。密码加密保存在当前管理器的凭据库，本次保存只更新相应认证引用。成功回执只说明本地保存完成。要确认主登录是否成功，用 `rmg target check DEVICE --json`，需要排查其他通道时可查看 `rmg target inspect DEVICE --json` 的对应阶段。SSH 指纹仍按现有流程核对。
 
+若目录读取返回 `inspect_client_keys_path`，错误里的 `client_key_index` 从 0 开始。根据 `diagnostic.route` 的 `target` 或 `jump`，读取 `target get` 的 `file_key_endpoints`。取值 `login` 表示主连接的 `client_keys`，其他取值指向 `jump`、`transfer` 或 `transfer.jump` 下的同名列表。用户指定了替代路径时，保留列表其余项，用 `target patch` 或 `target_patch` 预览，按原修订和设备代次保存。只恢复目录读取，不重发传输。
+
 对于仅本次有效的主登录密码，`rmg --json target password remember DEVICE` 先返回预览。获得授权后，沿用预览中的配置修订、凭据修订和设备标识执行 `rmg --json target password remember DEVICE --revision REVISION --credential-revision CREDENTIAL_REVISION --expected-generation GENERATION --expected-fingerprint FINGERPRINT --request-id REQUEST_ID --apply`。完整 MCP 对应 `target_password_remember`，将预览的 `credential_revision` 原样传给 `expected_credential_revision`。`target save --remember-password` 转存已有临时密码时也要带上该修订。若临时密码在预览后变化，原授权失效。转存无需重输密码，不改跳板和文件账号。带请求号应用时仅返回回执，断线后用同一编号查询。
 
 每次更新生成一个 `REQUEST_ID`。中途断开或响应丢失时，用 `rmg target password status DEVICE --request-id REQUEST_ID --json` 查询原回执。配置修订冲突时重新读取快照，核对设备和入口后再处理。Agent 只传设备名、入口、修订号等参数，密码由开发者在普通本机终端输入。有可信本地凭据来源的自动化可将其输出直接送入 `target password set --stdin`。不要把密码放在参数、聊天、终端共享会话或日志中。

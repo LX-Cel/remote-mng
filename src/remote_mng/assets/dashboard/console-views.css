@@ -193,6 +193,8 @@
 .files-channel:not(:has(p:not(:empty), button:not([hidden]))) { display: none; }
 .files-channel p { margin: 0; overflow-wrap: anywhere; }
 .files-channel button { margin-top: 8px; }
+#files-key-field:not([hidden]) { display: grid; gap: 4px; margin-top: 8px; min-width: 0; }
+#files-key-path { width: 100%; min-width: 0; }
 #files-target-note.channel-unavailable { color: var(--amber); }
 .files-drawer-body > .notice { margin: 0; border-inline-start-width: 1px; border-radius: 8px; }
 .files-workspace, .files-form, .files-staging { display: grid; gap: 12px; min-inline-size: 0; }

@@ -316,6 +316,66 @@ def test_external_authentication_keeps_browser_in_place_and_offers_connection_se
 """)
 
 
+def test_missing_key_repairs_only_the_failed_file_account_and_resumes_browsing():
+    run_node(r"""
+  const target=admin.targets[0];
+  Object.assign(target,{file_key_endpoints:{target:'transfer',jump:'transfer.jump'},
+    config:{protocol:'telnet',host:'board',transfer:{host:'files',client_keys:['keep-file-key'],
+      jump:{host:'gateway',client_keys:['keep-hop-key','missing-key']}}}});
+  const saved=[];
+  window.rmgDashboard.canPromptFilePassword=()=>false;
+  customApi=(path,method,body)=>{
+    if(path==='files/list'&&admin.revision==='r1')throw Object.assign(remoteError('credential_missing'),
+      {details:{client_key_index:1,diagnostic:{route:'jump',recovery_actions:['inspect_client_keys_path']}}});
+    if(path!=='admin/target.patch')return;
+    saved.push(structuredClone(body));
+    if(body.dry_run)return {dry_run:true,revision:'r1'};
+    admin.revision='r2';
+    target.target_config_fingerprint='updated';
+    target.config.transfer.jump.client_keys[1]='correct-key';
+    return {...target,revision:admin.revision,dry_run:false};
+  };
+  await openDrawer();
+  assert.equal($('files-key-path').value,'missing-key');
+  assert.match($('files-key-name').textContent,/文件跳板/);
+  assert(!$('files-key-field').hidden);
+  $('files-key-path').value='correct-key';
+  $('files-configure-channel').click();$('files-configure-channel').click();await flush();
+  assert.deepEqual(saved,[true,false].map(dry_run=>({name:'lab',expected_target_generation:'lab-generation',
+    expected_revision:'r1',patch:{transfer:{jump:{client_keys:['keep-hop-key','correct-key']}}},dry_run})));
+  assert($('files-key-field').hidden);
+  assert($('files-dialog').open);
+  assert.equal(listCalls().length,2);
+  assert.equal(writes().length,0);
+""")
+
+
+def test_file_key_path_does_not_submit_key_material_or_commit_after_leaving_the_preview():
+    run_node(r"""
+  const target=admin.targets[0];
+  target.config.client_keys=['missing'];
+  target.file_key_endpoints={target:'login'};
+  window.rmgDashboard.canPromptFilePassword=()=>false;
+  let unpause;
+  customApi=(path,method,body)=>{
+    if(path==='files/list')throw Object.assign(remoteError('credential_missing'),
+      {details:{client_key_index:0,diagnostic:{route:'target',recovery_actions:['inspect_client_keys_path']}}});
+    if(path==='admin/target.patch')return new Promise(resolve=>{unpause=resolve});
+  };
+  await openDrawer();
+  const path=$('files-key-path'),submit=$('files-configure-channel');
+  path.value='-----BEGIN OPENSSH PRIVATE KEY-----';submit.click();await flush();
+  assert(!unpause);assert(!JSON.stringify(calls).includes('PRIVATE KEY'));
+  path.value='/local/key';submit.click();await flush();
+  assert.equal(typeof unpause,'function');
+  $('files-close').click();await flush();
+  unpause({dry_run:true,revision:'r1'});await flush();
+  assert.deepEqual(calls.filter(c=>c.path==='admin/target.patch').map(c=>c.body.dry_run),[true]);
+  assert.equal(writes().length,0);
+  assert.equal(listCalls().length,1);
+""")
+
+
 def test_unsupported_sftp_offers_file_setup_without_opening_a_password_prompt():
     run_node(r"""
   customApi = path => {

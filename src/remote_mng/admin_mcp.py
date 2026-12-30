@@ -38,7 +38,7 @@ def register(server, rpc, source, read_only, mutate):
 
     @server.tool(annotations=read_only)
     async def target_get(name: str) -> dict[str, Any]:
-        """Read local identity, revision, credential readiness and password_endpoints for a human update."""
+        """Read identity, credential readiness, password_endpoints and file_key_endpoints for the actual SSH key sources."""
         return await call("target.get", name=name)
 
     @server.tool(annotations=mutate)

@@ -252,8 +252,11 @@ async def connect_ssh(target: dict[str, Any], *, _route="target") -> asyncssh.SS
             options[name] = target[name]
     if "client_keys" in options:
         options["client_keys"] = [str(Path(p).expanduser()) for p in options["client_keys"]]
-        if any(not Path(p).is_file() for p in options["client_keys"]):
-            raise enrich(RemoteError("credential_missing", "A referenced SSH private-key file is missing"), "credentials", route=_route, actions=["inspect_client_keys_path"])
+        for index, path in enumerate(options["client_keys"]):
+            if not Path(path).is_file():
+                error = RemoteError("credential_missing", "A referenced SSH private-key file is missing",
+                                    {"client_key_index": index})
+                raise enrich(error, "credentials", route=_route, actions=["inspect_client_keys_path"])
     for source, dest in (("password_env", "password"), ("passphrase_env", "passphrase")):
         try:
             value = resolve_credential(target, source)

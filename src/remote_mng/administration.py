@@ -72,8 +72,17 @@ def _diff(before, after, prefix=""):
 def _account_summary(config):
     files = file_endpoint(config)
     transfer = _transfer_target(config) if files["available"] and config.get("transfer") else None
+    # Report the editable source, never expand inherited fields into a second copy.
+    key_endpoints = {}
+    if files["available"]:
+        effective = transfer or config
+        overrides = config.get("transfer") or {}
+        if effective.get("client_keys"):
+            key_endpoints["target"] = "transfer" if "client_keys" in overrides else "login"
+        if (effective.get("jump") or {}).get("client_keys"):
+            key_endpoints["jump"] = "transfer.jump" if "jump" in overrides else "jump"
     return {"authentication": authentication(config), "file_endpoint": files,
-            "password_endpoints": password_endpoints(config, transfer)}
+            "file_key_endpoints": key_endpoints, "password_endpoints": password_endpoints(config, transfer)}
 
 
 def cached_observations(manager, name, generation, fingerprint):

@@ -99,6 +99,19 @@ async def ssh_target(tmp_path):
         await server.wait_closed()
 
 
+async def test_missing_key_identifies_the_bad_slot_without_echoing_paths(tmp_path):
+    known = tmp_path / "known_hosts"
+    known.touch()
+    missing = tmp_path / "synthetic-private-key"
+    with pytest.raises(RemoteError) as error:
+        await connect_ssh({"host": "localhost", "known_hosts": str(known),
+                           "client_keys": [str(known), str(missing)]}, _route="jump")
+    assert error.value.code == "credential_missing"
+    assert error.value.details["client_key_index"] == 1
+    assert error.value.details["diagnostic"]["route"] == "jump"
+    assert str(missing) not in str(error.value.as_dict())
+
+
 async def test_ssh_separate_streams_and_exit_code(ssh_target):
     target, _ = ssh_target
     result = await run_command(target, "check-result")

@@ -61,6 +61,42 @@ async def test_password_shortcuts_only_match_the_configured_accounts(manager):
         assert result["password_endpoints"] == endpoints
 
 
+@pytest.mark.parametrize(("transfer", "expected"), [
+    ({}, {"target": "login", "jump": "jump"}),
+    ({"client_keys": []}, {"jump": "jump"}),
+    ({"client_keys": ["file-key"], "jump": None}, {"target": "transfer"}),
+    ({"jump": {"host": "extra-hop", "client_keys": ["own-key"]}}, {"target": "login", "jump": "transfer.jump"}),
+    ({"jump": {"host": "proxy-has-no-key"}}, {"target": "login"}),
+])
+async def test_file_key_sources_follow_actual_transfer_inheritance(manager, transfer, expected):
+    manager.config.put("keys", {"host": "terminal.invalid", "client_keys": ["login-key"],
+                                "jump": {"host": "hop", "client_keys": ["hop-key"]},
+                                "transfer": {"host": "files.invalid", **transfer}})
+    state = await manager.console.administration.state()
+    on_page = next(t for t in state["targets"] if t["name"] == "keys")
+    agent = await manager.dispatch("console.call", {"action": "target.get", "params": {"name": "keys"}})
+    assert on_page["file_key_endpoints"] == agent["file_key_endpoints"] == expected
+
+
+async def test_independent_file_key_can_be_repaired_without_touching_telnet(manager):
+    config = {"protocol": "telnet", "host": "serial.invalid",
+              "transfer": {"host": "files.invalid", "client_keys": ["key"],
+                           "jump": {"host": "hop.invalid", "client_keys": ["working", "missing"]}}}
+    manager.config.put("serial", config)
+    admin = manager.console.administration
+    t = admin.get_target("serial")
+    config = t["config"]
+    assert t["file_key_endpoints"] == {"target": "transfer", "jump": "transfer.jump"}
+    patch = {"name": "serial", "expected_target_generation": t["target_generation"], "expected_revision": t["revision"],
+             "patch": {"transfer": {"jump": {"client_keys": ["working", "repaired"]}}}}
+    preview = await admin.call("target.patch", patch)
+    assert preview["dry_run"] and admin.get_target("serial")["config"] == config
+    result = await admin.call("target.patch", {**patch, "dry_run": False})
+    config["transfer"]["jump"]["client_keys"][1] = "repaired"
+    assert result["config"] == config
+    assert t["target_generation"] == result["target_generation"]
+
+
 @pytest.mark.parametrize(("extra", "transfer", "expected"), [
     ({}, {}, ["jump", "transfer"]),
     ({}, {"jump": None}, ["transfer"]),
