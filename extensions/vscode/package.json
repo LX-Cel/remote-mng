@@ -3,7 +3,7 @@
   "displayName": "remote-mng · 上板与共享终端",
   "description": "从工作区侧连接设备，观察或接管 Agent 终端，传包并核对版本与本轮测试证据。",
   "publisher": "remote-mng",
-  "version": "0.42.1",
+  "version": "0.43.0",
   "private": true,
   "license": "MIT",
   "repository": {

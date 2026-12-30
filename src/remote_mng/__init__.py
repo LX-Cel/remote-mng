@@ -2,7 +2,7 @@
 
 from .identity import DISTRIBUTION
 
-__version__ = "0.42.1"
+__version__ = "0.43.0"
 
 if DISTRIBUTION:
     if DISTRIBUTION["core"]["version"] != __version__:
