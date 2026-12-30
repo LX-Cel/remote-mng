@@ -21,6 +21,16 @@ export function targetLabel(t: Doc): string {
     return [str(c.protocol,"ssh").toUpperCase(),str(c.username),str(c.host),str(c.port)].filter(Boolean).join(" · ");
 }
 
+export function workflowDevices(devices: Doc[], actions: string[]): Doc[] {
+    return devices.filter(d => d.binding_state==="available" && actions.every(action => {
+        if (Array.isArray(d.workflow_actions)) return d.workflow_actions.includes(action);
+        // Older managers only report the explicit allowlist. They still run preflight.
+        const allow = doc(d.config).allowed_actions;
+        const permission = action==="download" || action==="upload" ? "transfer" : action==="test" ? "session" : action;
+        return !Array.isArray(allow) || allow.includes(permission);
+    }));
+}
+
 export const binding = (t: Doc): string[] => ["--expected-generation",required(t.target_generation,"设备代次"),
     "--expected-fingerprint",required(t.target_config_fingerprint,"设备配置指纹")];
 

@@ -5,7 +5,8 @@ import {lstat, realpath} from "node:fs/promises";
 import {inside, samePath} from "./runtime";
 import * as vscode from "vscode";
 import {Doc, doc, Failure, identifier, label, required, rows, str, strs} from "./model";
-import {Scope, targetLabel} from "./scope";
+import {Scope, targetLabel, workflowDevices} from "./scope";
+import {Field, form} from "./form";
 import {act, ask, choice, confirm, evidence, Facts, multi, Page, pick, Section} from "./ui";
 
 export async function fileHash(file: string): Promise<string> {
@@ -62,7 +63,7 @@ export function matchBoard(result: Doc, suite: Doc, board: Doc, targets: Doc[]):
 export function deviceNames(board: Doc, suite: Doc): string {
     const roles = rows(suite.roles);
     return Object.entries(doc(board.devices)).map(([k,v]) =>
-        str(roles.find(r => r.key === k)?.label,k) + " → " + str(v)).join("  ·  ");
+        str(roles.find(r => r.key === k)?.label,k) + " → " + str(doc(board.device_display_names)[k],str(v))).join("  ·  ");
 }
 
 export function deployment(suite: Doc): boolean {
@@ -124,48 +125,138 @@ export async function createSuite(s: Scope, fromRun?: string): Promise<void> {
     await bindProject(s,{suite:name});
 }
 
-export async function bindProject(s: Scope, data: Doc): Promise<void> {
-    const suite = await suiteFor(s,data);
-    if (!suite) return;
-    const target = await ask("本机板卡名称","在此工程中区分样机。",str(data.target),
-        name => name.length > 80 || name.startsWith("-") ? "请使用 1–80 个可见字符。" : undefined);
-    if (!target) return;
-    const args = ["project","bind","--project",s.project(),"--suite",required(suite.suite,"方案"),"--target",target];
-    const available = (await s.targets()).filter(t => t.binding_state === "available");
-    for (const role of rows(suite.roles)) {
-        const key = required(role.key,"角色");
-        if (role.kind === "workspace") {
-            args.push("--binding",key + "=" + s.project());
-            continue;
-        }
-        const name = await pick("为「" + str(role.label,key) + "」选择设备",available.map(t =>
-            choice(str(t.name),str(t.name),targetLabel(t))));
-        if (!name) return;
-        const t = await s.checked({name,reviewed:available.find(a => a.name === name)});
-        if (!t) return;
-        args.push("--binding",key + "=" + name,"--expected-generation",key + "=" + required(t.target_generation,"设备代次"));
+interface BoardRole {
+    key: string;
+    label: string;
+    actions: string[];
+    candidates: Doc[];
+    initial: string;
+}
+
+function suggestedTarget(roles: BoardRole[], names: string[], existing: Doc[]): string {
+    const loader = roles.findIndex(role => role.actions.includes("upload"));
+    const alias = names[loader] || names[0] || "board";
+    let value = alias;
+    for (let index=2; existing.some(b => b.target === value); index++) {
+        const suffix = "-" + index;
+        value = alias.slice(0,80-suffix.length) + suffix;
     }
-    const preference = await pick("默认目标",[
-        choice("保留现有默认目标",false),choice("设为默认目标",true,target)]);
-    if (preference === undefined) return;
+    return value;
+}
+
+async function reviewBinding(s: Scope, suite: Doc, roles: BoardRole[], names: string[], target: string,
+    preference: boolean, edit: () => void): Promise<boolean> {
+    if (Array.from(target).length>80 || target.startsWith("-"))
+        throw new Failure("invalid_field","请使用 1–80 个可见字符，不能以短横线开头。",{field:"target"});
+    const suiteName = required(suite.suite,"方案");
+    const args = ["project","bind","--project",s.project(),"--suite",suiteName,"--target",target];
+    const titles: Doc = Object.create(null);
+    for (const [index,role] of roles.entries()) {
+        const name = required(names[index],role.label);
+        const reviewed = role.candidates.find(t => t.name === name);
+        if (!reviewed) throw new Failure("target_binding_changed","设备已变化，请重新选择。");
+        const item = await s.checked({name,reviewed});
+        if (!item) return false;
+        if (item.display_name) titles[role.key] = item.display_name;
+        args.push("--binding",role.key+"="+name,"--expected-generation",role.key+"="+required(item.target_generation,"设备代次"));
+    }
     if (preference) args.push("--default");
     const plan = await s.runtime.get(args);
     const token = required(plan.review_token,"绑定预览");
-    let used = false;
-    s.pages.show("bind:" + randomUUID(),"预览绑定 · " + target,async () => ({
-        layout:"preview",icon:"link",title:target,kicker:s.title + "  /  " + str(suite.suite),status:used ? "请刷新绑定" : "尚未保存",
-        summary:plan.replaces ? "保存后替换此板的本机绑定。旧运行仍保留原设备记录。" : "保存到此账户，不运行任何步骤。",
-        facts:[["原绑定",deviceNames({devices:plan.replaces},suite)],["默认目标",preference ? target : plan.previous_default]],
-        actions:used ? [act("重新绑定",() => bindProject(s,{suite:suite.suite,target}))] : [
-            act("保存设备绑定",async () => {
-                if (!await confirm("保存 " + target + " 的设备绑定？",deviceNames(plan,suite) + "\n仅修改本机绑定。","保存绑定")) return;
-                used = true;
-                await s.runtime.submit([...args,"--review-token",token]);
-                s.nav.refresh();
-                await vscode.window.showInformationMessage("已保存 " + target + " 的设备绑定。");
-            },"primary")],
+    if (target !== plan.target || suiteName !== plan.suite ||
+        roles.some((r,i) => doc(plan.devices)[r.key] !== names[i]))
+        throw new Failure("target_binding_changed","预览中的设备与所选设备不一致，请重新核对。");
+    const replacement = !!plan.replaces;
+    const mapped = deviceNames({...plan,device_display_names:titles},suite);
+    let status = "尚未保存";
+    const inspect = async () => {
+        const context = await s.runtime.get(contextArgs(s.project(),suiteName));
+        const board = rows(rows(context.suites)[0]?.targets).find(b=>b.target===target);
+        if (board?.workflow_id)
+            return s.nav.open("boardHome",{suite:suiteName,target,workflow_id:board.workflow_id});
+        status = "尚未找到绑定";
+        s.pages.refresh();
+    };
+    s.pages.show("bind:" + randomUUID(),"绑定 · " + target,async () => ({
+        layout:"preview",icon:"link",title:target,kicker:s.title + "  /  " + suiteName,status,
+        summary:status==="已保存" ? "已保存本机绑定，未执行上板任务。" :
+            replacement ? "保存后替换此板的本机绑定，旧运行保留原设备记录。不会启动任务。" :
+                "仅保存到当前账户，不会启动任务。",
+        facts:[["设备",mapped],["原绑定",replacement ? deviceNames({devices:plan.replaces},suite) : ""],
+            ["默认目标",preference ? target : plan.previous_default]],
+        actions:status==="已保存" || status==="待核实" ? [act("查看本机绑定",inspect)] :
+            status!=="尚未保存" ? [act("重新核对",() => bindProject(s,{suite:suiteName,target}))] : [
+            act(replacement ? "替换本机绑定" : "保存绑定",async () => {
+                if (status!=="尚未保存") return;
+                status = "待核实";
+                try {
+                    const result = await s.runtime.submit([...args,"--review-token",token]);
+                    if (result.state!=="bound" || result.suite!==suiteName || result.target!==target)
+                        throw new Failure("invalid_response","请核对本机绑定记录。");
+                    status = "已保存";
+                } finally { s.nav.refresh(); s.pages.refresh(); }
+            },"primary"),
+            act("调整绑定",() => {
+                if (status!=="尚未保存") return;
+                status = "正在调整";
+                edit();
+                s.pages.refresh();
+            })],
         sections:[...planSections(plan),evidence(plan)]
     }));
+    return true;
+}
+
+export async function bindProject(s: Scope, data: Doc): Promise<void> {
+    const suite = await suiteFor(s,data);
+    if (!suite) return;
+    const targets = await s.targets();
+    const existing = rows(suite.targets);
+    const current = existing.find(t => t.target===data.target);
+    if (data.workflow_id && current?.workflow_id !== data.workflow_id)
+        throw new Failure("target_binding_changed","原板卡绑定已变化，请从当前板卡列表重新选择。");
+    if (current?.reason === "board_busy" && current.run_id)
+        return s.nav.open("boardReport",{id:current.run_id});
+    const roles = rows(suite.roles).filter(r => r.kind==="device").map(r => {
+        const key = required(r.key,"角色");
+        const actions = strs(doc(suite.role_actions)[key]);
+        const candidates = workflowDevices(targets,actions);
+        const saved = str(doc(current?.devices)[key]), generation = str(doc(current?.binding_generations)[key]);
+        const previous = current?.ready && candidates.some(t => t.name===saved && t.target_generation===generation);
+        const initial = data.target ? (previous ? saved : "") :
+            candidates.length===1 && actions.length ? str(candidates[0]?.name) : "";
+        return {key,label:str(r.label,key),actions,candidates,initial};
+    });
+    const missing = roles.find(r => !r.candidates.length);
+    if (missing) {
+        const tests = missing.actions.includes("test");
+        s.pages.show("missing:" + randomUUID(),"补齐设备",async()=>({
+            title:"「"+missing.label+"」暂无可用设备",icon:"link",kicker:s.title,
+            summary:tests ? "请核对方案指定的测试与允许的设备。" : "请核对设备可用的连接和操作权限。",
+            actions:[act(tests ? "查看交互测试" : "添加设备",()=>s.nav.open(tests?"testLibrary":"addTarget",{}),"primary"),
+                act("重新读取设备",()=>bindProject(s,data))],sections:[]
+        }));
+        return;
+    }
+    const review = async (names: string[], value: string, preferred: boolean) => {
+        const name = value.trim() || suggestedTarget(roles,names,existing);
+        return reviewBinding(s,suite,roles,names,name,preferred,()=>edit(names,name,preferred));
+    };
+    function edit(names: string[], value: string, preferred: boolean) {
+        const fields: Field[] = roles.map((role,index) => ({
+            name:"role"+index,label:role.label,initial:names[index],required:true,wide:true,
+            options:[["","请选择设备"],...role.candidates.map(t =>
+                [str(t.name),str(t.display_name,str(t.name))+" · "+targetLabel(t)] as [string,string])]
+        }));
+        fields.push({name:"target",label:"本机板卡名称（可选）",initial:value,hint:"默认按设备标识命名"});
+        if (!current?.default) fields.push({name:"preferred",type:"checkbox",label:"设为默认板卡",initial:preferred ? "yes" : ""});
+        form(s,"绑定设备",s.project(),[{title:"验证方案 · "+str(suite?.suite),fields}],"预览绑定",
+            v=>review(roles.map((_,i)=>str(v["role"+i])),str(v.target),v.preferred==="yes"));
+    }
+    const names = roles.map(role=>role.initial);
+    if (roles.length && names.every(Boolean) && !data.target && roles.every(r=>r.candidates.length===1)) {
+        await review(names,"",false);
+    } else edit(names,str(data.target),false);
 }
 
 export async function verify(s: Scope, mode: "batch" | "deploy" | "verify", data: Doc, uri?: vscode.Uri): Promise<void> {
@@ -183,8 +274,12 @@ export async function verify(s: Scope, mode: "batch" | "deploy" | "verify", data
     const deploy = mode === "deploy";
     const batchArgs = ["verify","batch"];
     if (!ready.length || (data.target && !ready.some(b => b.target === data.target))) {
-        if (await confirm("需要核对本机绑定",str(suite.suite) + " 暂无匹配且可用的板卡。","核对绑定"))
-            await bindProject(s,{...data,suite:suite.suite});
+        const pending = boards.filter(b => b.reason==="board_busy" && (!data.target || b.target===data.target));
+        if (pending.length) {
+            const run = pending[0]?.run_id;
+            return pending.length===1 && run ? s.nav.open("boardReport",{id:run}) : s.nav.open("history",{});
+        }
+        await bindProject(s,{...data,suite:suite.suite});
         return;
     }
     const choices = ready.map(b => choice(str(b.target),str(b.target),b.default ? "默认" : undefined,deviceNames(b,suite)));

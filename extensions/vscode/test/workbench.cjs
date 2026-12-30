@@ -8,7 +8,7 @@ const crypto=require("node:crypto");
 const [profile,kind,...selected]=process.argv.slice(2);
 const hosts={windows:"Windows",wsl:"WSL",ssh:"Remote SSH",bridge:"Windows → WSL"};
 const base=path.resolve(__dirname,"../../../.test-state/vscode");
-const phases=["environment","proof","terminal","files","task","verify","deploy","batch","recover","background","timing","mismatch","monitor","relay","conflict","ti","independent","catalog","coding","split","template","positions","maintenance","roles","usability"];
+const phases=["environment","proof","terminal","files","task","verify","deploy","batch","recover","background","timing","mismatch","monitor","relay","conflict","ti","independent","catalog","coding","split","template","positions","maintenance","roles","usability","binding"];
 let stage="input";
 function requireLab(ok) { if(!ok)throw new Error("fixture mismatch"); }
 function has(text,...values){return values.every(item=>text.includes(item));}
@@ -578,6 +578,32 @@ async function smoke(){
       requireLab(has(await header(saved),"尚未绑定","传包与人工核对"));
       await close();
       return {preflight:true,savedBindings:false,destinationCleared:true};
+    },
+    binding:async()=>{
+      stage="binding: one form reuses reviewed role identities";
+      await open("A");
+      const board=await view("smoke","核对绑定");
+      await press(board,"核对绑定");
+      const editor=await view("绑定设备","预览绑定","本机板卡名称");
+      const fields=editor.locator("select");
+      requireLab(await fields.count()===3);
+      requireLab((await fields.evaluateAll(items=>items.map(i=>i.value))).join(",")==="demo-build,demo-loader,sim-ssh");
+      requireLab(!(await fields.first().innerText()).includes("sim-ssh"));
+      await editor.getByLabel(/本机板卡名称/).fill("回环验证板");
+      await shot("binding");
+      await press(editor,"预览绑定");
+      stage="binding: review and save once";
+      const review=await view("回环验证板","保存绑定","尚未保存");
+      requireLab(has(await header(review),"demo-build","demo-loader","sim-ssh"));
+      await press(review,"保存绑定");
+      const saved=await view("回环验证板","已保存本机绑定","查看本机绑定");
+      requireLab(!await dialog.isVisible());
+      await press(saved,"查看本机绑定");
+      await view("回环验证板","核对绑定","当前方案与设备的近期运行");
+      await close();
+      await close();
+      await close();
+      return {saved:true,started:false};
     },
     roles:async()=>{
       stage="roles: select a reviewed device in a multi-role run";

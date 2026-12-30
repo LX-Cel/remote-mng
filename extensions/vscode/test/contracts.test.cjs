@@ -44,12 +44,18 @@ const rootUri = file=>new vscode.Uri(file,"vscode-remote",host.authority);
 test("task creation binds the only reviewed device in the same request without execution", async()=>{
   const {createTask}=require("../dist/author");
   const scope=fixture(), seen=[];
-  scope.targets=async()=>[{name:"board",target_generation:"gen1",binding_state:"available",display_name:"试验板"}];
+  scope.targets=async()=>[
+    {name:"board",target_generation:"gen1",binding_state:"available",display_name:"试验板",workflow_actions:["exec"]},
+    {name:"only-files",target_generation:"gen2",binding_state:"available",workflow_actions:["download","upload"]},
+    {name:"managed",target_generation:"gen3",binding_state:"available",workflow_actions:["test"]}
+  ];
   scope.write=async(...args)=>{seen.push(args);return {id:"wf-greeting",revision:1}};
   scope.nav={open:async(...args)=>seen.push(args)};
   await createTask(scope);
   const panel=require("./host.cjs").panels.at(-1), page=panel.webview;
   assert.match(page.html,/试验板/);
+  assert.doesNotMatch(page.html,/only-files|>managed/);
+  assert.match(page.html,/value="board"[^>]*selected/);
   await page.receive({type:"review",id:page.html.match(/<script nonce="([^"]+)"/)[1],
     values:{target:"board",action:"uname -a\r\npwd",name:"",cwd:""}});
   assert.equal(seen.length,2);
@@ -60,6 +66,65 @@ test("task creation binds the only reviewed device in the same request without e
   assert.equal(JSON.parse(opts.input).name,"uname");
   assert.deepEqual(seen[1],["task",{id:"wf-greeting",reviewRevision:1}]);
   assert.equal(panel.visible,false);
+});
+
+test("board binding reuses the project, matches eligible devices and needs only the reviewed save",async()=>{
+  const {bindProject}=require("../dist/verification"), scope=fixture(), writes=[], pages=[];
+  const suite={suite:"smoke",roles:[
+    {kind:"workspace",key:"project",label:"工程"},
+    {kind:"device",key:"loader",label:"加载"},
+    {kind:"device",key:"tester",label:"验证"}
+  ],role_actions:{loader:["exec","upload"],tester:["test"]},targets:[]};
+  scope.project=()=>"/project";
+  scope.targets=async()=>[
+    {name:"board",display_name:"实验板",workflow_actions:["exec","upload"],target_generation:"gen1",binding_state:"available"},
+    {name:"test",display_name:"测试入口",workflow_actions:["test"],target_generation:"gen2",binding_state:"available"}
+  ];
+  scope.checked=async({reviewed})=>reviewed;
+  scope.runtime.get=async args=>{
+    if(args[1]==="context")return {suites:[suite]};
+    assert.equal(args[1],"bind");
+    assert(args.includes("loader=board")&&args.includes("tester=test"));
+    assert(args.includes("loader=gen1")&&args.includes("tester=gen2"));
+    assert(!args.includes("--default")&&!args.includes("--review-token"));
+    assert.equal(args[args.indexOf("--target")+1],"board");
+    return {suite:"smoke",target:"board",devices:{loader:"board",tester:"test"},review_token:"a".repeat(64)};
+  };
+  scope.runtime.submit=async args=>{writes.push(args);return {state:"bound",suite:"smoke",target:"board"}};
+  scope.pages={show:(_id,_name,render)=>pages.push(render),refresh:()=>{}};
+  scope.nav={refresh:()=>{}};
+  await bindProject(scope,{});
+  assert.equal(pages.length,1);
+  const first=await pages[0]();
+  assert.equal(first.title,"board");
+  assert.equal(writes.length,0);
+  await first.actions[1].run();
+  const panel=require("./host.cjs").panels.at(-1), page=panel.webview;
+  assert(panel.visible);
+  assert.match(page.html,/value="board" selected>实验板/);
+  assert.match(page.html,/value="test" selected>测试入口/);
+  await page.receive({type:"review",id:page.html.match(/<script nonce="([^"]+)"/)[1],
+    values:{role0:"board",role1:"test",target:""}});
+  assert.equal(writes.length,0);
+  assert.equal(pages.length,2);
+  const review=await pages[1]();
+  assert.equal(review.actions[0].label,"保存绑定");
+  await review.actions[0].run();
+  await review.actions[0].run();
+  assert.equal(writes.length,1);
+  assert.deepEqual(writes[0].slice(-2),["--review-token","a".repeat(64)]);
+  assert.equal((await pages[1]()).status,"已保存");
+});
+
+test("busy boards recover the original run instead of suggesting a new binding",async()=>{
+  const {verify}=require("../dist/verification"), scope=fixture(), pages=[];
+  scope.project=()=>"/project";
+  scope.nav={open:async(...args)=>pages.push(args)};
+  scope.runtime.get=async()=>({suites:[{suite:"smoke",mode:"verify",targets:[{
+    target:"A",reason:"board_busy",run_id:"abc",workflow_id:"wf-a",ready:false
+  }]}]});
+  await verify(scope,"verify",{target:"A"});
+  assert.deepEqual(pages,[["boardReport",{id:"abc"}]]);
 });
 
 test("saving a quick command leads directly to a read-only review of the same revision", async()=>{

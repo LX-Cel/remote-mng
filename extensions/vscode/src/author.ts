@@ -4,7 +4,7 @@ import {randomUUID} from "node:crypto";
 import {Doc, doc, Failure, identifier, isDoc, label, publicData, required, rows, runnableTargets, str, strs} from "./model";
 import {act, Action, choice, confirm, evidence, Facts, multi, pick, Row, StepEditor} from "./ui";
 import {Field, form} from "./form";
-import {Scope, targetLabel} from "./scope";
+import {Scope, targetLabel, workflowDevices} from "./scope";
 
 type Option = [string,string];
 const steps: Option[] = [["remote","远端命令"],["local","本机命令"],["job","后台作业"],["transfer","传文件"],
@@ -420,13 +420,14 @@ export async function exportTask(s: Scope, task: Doc): Promise<void> {
 }
 
 export async function createTask(s: Scope): Promise<void> {
-    const devices=(await s.targets()).filter(t=>t.binding_state==="available");
-    const choices:Option[]=[["","请选择设备或项目"],...devices.map(t=>[str(t.name),
+    const targets=await s.targets();
+    const devices=workflowDevices(targets,["exec"]);
+    const choices:Option[]=[["",!devices.length && targets.length ? "暂无可用设备，可选择本机项目" : "请选择设备或项目"],...devices.map(t=>[str(t.name),
         str(t.display_name,str(t.name))+" · "+targetLabel(t)] as Option),["@local","本机项目"]];
     let saved: Doc | undefined;
     form(s,"添加任务","",[{title:"常用命令",fields:[
         {name:"target",label:"在哪里运行",options:choices,required:true,
-            initial:devices.length===1 ? str(devices[0]?.name) : devices.length ? "" : "@local"},
+            initial:devices.length===1 ? str(devices[0]?.name) : targets.length ? "" : "@local"},
         {name:"project",label:"本机项目目录",initial:s.root?s.project():"",required:true,when:["target","@local"]},
         {name:"name",label:"任务名称（可选）",hint:"根据命令自动命名"},
         {name:"action",label:"命令",lines:4,required:true,hint:"每行一条命令，失败时停止"}]},

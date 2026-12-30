@@ -25,7 +25,7 @@ function settings(s: Scope, info: Doc): void {
 
 async function saveExport(s: Scope, scope: "config"|"target"): Promise<void> {
     const all = scope === "config";
-    const chosen = all ? [] : await multi("导出这些设备",(await s.targets()).map(t => choice(str(t.name),str(t.name),targetLabel(t))));
+    const chosen = all ? [] : await multi("导出这些设备",(await s.targets()).map(t => choice(str(t.display_name,str(t.name)),str(t.name),targetLabel(t),t.display_name ? str(t.name) : undefined)));
     if (!chosen || !all && !chosen.length) return;
     const item = all ? "本机配置" : "设备包";
     const uri = await vscode.window.showSaveDialog({title:"导出" + item,filters:{"JSON":["json"]},
