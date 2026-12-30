@@ -1,6 +1,6 @@
 import {prefix} from "./release";
 import * as vscode from "vscode";
-import {Doc, doc, display, errorMessage, identifier, integer, label, owner, rows, str, time} from "./model";
+import {activityTitle, Doc, doc, display, errorMessage, identifier, integer, label, owner, rows, str, taskLocation, time} from "./model";
 import {Scope, targetLabel} from "./scope";
 import {Entry, lookup, outstanding} from "./journal";
 import {contextArgs, deployment, deviceNames, matchBoard} from "./verification";
@@ -63,8 +63,7 @@ export function sessionItem(session: Doc): Item {
 }
 
 export function activityItem(row: Doc): Item {
-    const kind = str(row.kind);
-    return new Item(str(row.label) || label(kind) + " · " + (str(row.target_display_name) || str(row.target,str(row.id).slice(0,8))),
+    return new Item(activityTitle(row),
         flag(row.state),"activity",row,label(row.verdict || row.state),[time(row.created_at),
             str(doc(row.source).name),str(row.id)].join("\n"));
 }
@@ -110,7 +109,9 @@ async function tasks(s: Scope): Promise<Item[]> {
     const groups = new Map<string,Item[]>();
     const items: Item[] = [];
     for (const f of rows(list.workflows)) {
-        const item = new Item(str(f.name),"list-tree","task",{id:f.id,latest_run:f.latest_run,repeatable:f.repeatable,revision:f.revision},str(f.step_count) + " 步",str(f.description),undefined,"task");
+        const item = new Item(str(f.name),"list-tree","task",
+            {id:f.id,latest_run:f.latest_run,repeatable:f.repeatable,revision:f.revision},
+            taskLocation(f) || str(f.step_count) + " 步",str(f.description),undefined,"task");
         const name = str(f.group_name);
         if (!name) items.push(item);
         else { if (!groups.has(name)) groups.set(name,[]); groups.get(name)!.push(item); }

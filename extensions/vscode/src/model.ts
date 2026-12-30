@@ -79,6 +79,21 @@ export function time(value: unknown): string {
     return stamp.toLocaleString("zh-CN", {hour12: false});
 }
 
+export function taskLocation(task: Doc): string {
+    const choice = task.default_environment_id
+        ? rows(task.environments).find(env => env.id === task.default_environment_id) : task;
+    if (!choice) return "待选择";
+    const titles = doc(choice.target_display_names);
+    return strs(choice.devices).map(alias => str(titles[alias]) || alias).join(" → ");
+}
+
+export function activityTitle(item: Doc): string {
+    const targets = rows(item.targets).map(t => str(t.target_display_name) || str(t.target)).join("、") ||
+        str(item.target_display_name) || str(item.target) || str(item.id).slice(0,8);
+    const started = item.kind === "session" && item.created_at ? " · " + time(item.created_at) : "";
+    return str(item.label) || label(item.kind) + " · " + targets + started;
+}
+
 const words: Record<string, string> = {
     open:"已连接", closed:"已关闭", disconnected:"已断开", failed:"执行失败", succeeded:"执行完成",
     not_evaluated:"尚未判定",starting:"启动中",dispatching:"派发中",

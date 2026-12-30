@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import {randomUUID} from "node:crypto";
-import {Doc, doc, Failure, identifier, integer, label, required, rows, str, strs, time} from "./model";
+import {Doc, doc, errorMessage, Failure, identifier, integer, label, required, rows, str, strs, taskLocation, time} from "./model";
 import {act, Action, ask, choice, confirm, evidence, Facts, pick, Row} from "./ui";
 import {Field, form} from "./form";
 import {Scope, targetLabel} from "./scope";
@@ -69,7 +69,7 @@ export function taskLibrary(s: Scope, offset = 0, query = ""): void {
         return {layout:"library",icon:"tasks",title:query || "常用任务",kicker:s.title,status:str(list.total) + " 项",actions,
             sections:[{title:"任务库",note:rows(list.workflows).length ? "" : "暂无匹配任务。",
                 rows:rows(list.workflows).map(t => ({key:str(t.id),icon:"tasks",title:str(t.name),status:str(t.step_count) + " 步",
-                    sub:str(t.description),meta:str(t.group_name,"未分组") + " · 修订 " + str(t.revision),
+                    sub:[taskLocation(t),str(t.description)].filter(Boolean).join(" · "),meta:str(t.group_name),
                     actions:[act("打开任务",() => task(s,t)),...(t.repeatable&&!t.default_environment_id?
                         [act("再次运行",()=>repeatTask(s,t),"primary")]:[])]}))}]};
     });
@@ -302,6 +302,21 @@ function environmentRows(s: Scope, t: Doc, list: Doc): Row[] {
 export async function task(s: Scope, data: Doc): Promise<void> {
     if (!data.id) return taskLibrary(s);
     const id = identifier(data.id);
+    let savedNote = "";
+    if (integer(data.reviewRevision)) {
+        // A successful save is final even when the read-only check fails.
+        // Show the original task in that case, never resubmit the draft.
+        try {
+            const stored = await getFlow(s,id);
+            if (stored.id === id && stored.revision === data.reviewRevision) {
+                await previewTask(s,stored);
+                return;
+            }
+            savedNote = "任务已保存，当前版本已变化。";
+        } catch (error) {
+            savedNote = "任务已保存，运行位置待核对。" + errorMessage(error);
+        }
+    }
     s.pages.show("task:" + id,str(data.name,"常用任务"),async () => {
         const [t,env,runs] = await Promise.all([getFlow(s,id),s.runtime.get(["workflow","environment","list",id]),
             s.runtime.get(["workflow","runs","--id",id,"--limit","6"])]);
@@ -323,7 +338,7 @@ export async function task(s: Scope, data: Doc): Promise<void> {
         const recent: Row[] = rows(runs.runs).map(r => ({title:time(r.created_at),meta:"修订 " + str(r.revision),
             status:label(r.state),sub:str(doc(r.issue).message),actions:[act("查看运行",() => s.nav.open("activity",
                 {kind:"workflow",id:r.id}))]}));
-        return {layout:"task",caption:str(t.name),title:str(t.name),kicker:s.title + "  /  " + str(t.group_name,"常用任务"),summary:str(definition.description),
+        return {layout:"task",caption:str(t.name),title:str(t.name),kicker:s.title + "  /  " + str(t.group_name,"常用任务"),summary:savedNote || str(definition.description),
             status:saved?.stale ? "默认环境已过期" : incomplete ? "尚未绑定" : "修订 " + str(t.revision),
             facts:[["任务编号",id],["运行时使用",saved?.name ?? "任务绑定"],["步骤",rows(definition.steps).length]],actions,
             sections:[{title:"任务步骤",view:"editor",rows:rows(definition.steps).map(step => stepRow(step,roles))},

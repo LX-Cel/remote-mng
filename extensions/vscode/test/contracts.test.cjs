@@ -7,6 +7,19 @@ const {EventEmitter} = require("node:events");
 const {PassThrough} = require("node:stream");
 const {extension,fixture,vscode} = require("./host.cjs");
 const {wire,Failure,errorMessage,verdict,publicData,display,identifier} = require("../dist/model");
+
+test("task and history use the reviewed destination and session creation time", () => {
+  const {taskLocation,activityTitle}=require("../dist/model");
+  const task={devices:["constructor","lab"],target_display_names:{lab:"板 A"},
+    environments:[{id:"other",devices:["qa"],target_display_names:{qa:"板 B"}}]};
+  assert.equal(taskLocation(task),"constructor → 板 A");
+  assert.equal(taskLocation({...task,default_environment_id:"other"}),"板 B");
+  assert.equal(taskLocation({...task,default_environment_id:"gone"}),"待选择");
+  const first={kind:"session",created_at:1700000000,updated_at:1700000040,target:"lab",target_display_name:"板 A"};
+  assert.match(activityTitle(first),/板 A/);
+  assert.notEqual(activityTitle(first),activityTitle({...first,created_at:1700000005}));
+  assert.equal(activityTitle(first),activityTitle({...first,updated_at:1700000100}));
+});
 const {hostKind,hash,discover,inside,Runtime} = require("../dist/runtime");
 const {Journal,lookup,outstanding} = require("../dist/journal");
 const {Scope} = require("../dist/scope");
@@ -32,20 +45,36 @@ test("task creation binds the only reviewed device in the same request without e
   const {createTask}=require("../dist/author");
   const scope=fixture(), seen=[];
   scope.targets=async()=>[{name:"board",target_generation:"gen1",binding_state:"available",display_name:"试验板"}];
-  scope.write=async(...args)=>{seen.push(args);return {id:"wf-greeting"}};
+  scope.write=async(...args)=>{seen.push(args);return {id:"wf-greeting",revision:1}};
   scope.nav={open:async(...args)=>seen.push(args)};
   await createTask(scope);
   const panel=require("./host.cjs").panels.at(-1), page=panel.webview;
   assert.match(page.html,/试验板/);
   await page.receive({type:"review",id:page.html.match(/<script nonce="([^"]+)"/)[1],
-    values:{target:"board",action:"uname -a",name:"",cwd:""}});
+    values:{target:"board",action:"uname -a\r\npwd",name:"",cwd:""}});
   assert.equal(seen.length,2);
   const [, ,args,, opts]=seen[0];
   assert.deepEqual(args,["workflow","save","--file","-","--binding","target=board","--expected-generation","target=gen1"]);
-  assert.equal(JSON.parse(opts.input).steps[0].action,"uname -a");
+  assert.equal(JSON.parse(opts.input).steps[0].action,"uname -a\npwd");
+  assert.equal(JSON.parse(opts.input).steps[0].command_mode,"checked");
   assert.equal(JSON.parse(opts.input).name,"uname");
-  assert.deepEqual(seen[1],["task",{id:"wf-greeting"}]);
+  assert.deepEqual(seen[1],["task",{id:"wf-greeting",reviewRevision:1}]);
   assert.equal(panel.visible,false);
+});
+
+test("saving a quick command leads directly to a read-only review of the same revision", async()=>{
+  const {task}=require("../dist/workflows"), scope=fixture(), reads=[], pages=[];
+  scope.runtime.get=async args=>{
+    reads.push(args[1]);
+    if(args[1]==="get")return {id:"wf-greeting",name:"uname",revision:1,definition:{steps:[{kind:"remote",id:"run"}]}};
+    if(args[1]==="preflight")return {id:"wf-greeting",revision:1,review_token:"a".repeat(64),steps:[{kind:"remote",id:"run"}]};
+    assert.fail("unexpected "+args[1]);
+  };
+  scope.pages={show:(id,name,render)=>pages.push(render())};
+  scope.write=async()=>assert.fail("save may not start a task");
+  await task(scope,{id:"wf-greeting",reviewRevision:1});
+  assert.deepEqual(reads,["get","preflight"]);
+  assert.equal((await pages[0]).status,"已预检 · 尚未运行");
 });
 
 test("a single Agent goes straight to the real preview, and a lost start is looked up once",async t=>{

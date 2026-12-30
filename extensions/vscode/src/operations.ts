@@ -1,6 +1,6 @@
 import {contributedActions} from "./contributions";
 import {randomUUID} from "node:crypto";
-import {bytes, Doc, doc, Failure, identifier, integer, label, publicData, rows, str, time} from "./model";
+import {activityTitle, bytes, Doc, doc, Failure, identifier, integer, label, publicData, rows, str, time} from "./model";
 import {act, Action, confirm, evidence, Row} from "./ui";
 import {form} from "./form";
 import {Scope} from "./scope";
@@ -49,8 +49,7 @@ export function history(s: Scope, data: Doc, offset = 0): void {
                 rows:items.map(item => ({
                     key:str(item.id),icon:item.kind==="session" ? "terminal" : item.kind==="transfer" ? "transfer" :
                         item.kind==="test" ? "flask" : item.kind==="workflow" ? "tasks" : "history",
-                    title:str(item.label) || label(item.kind) + " · " + (rows(item.targets).map(t => str(t.target_display_name) || str(t.target)).join("、") ||
-                        str(item.target_display_name) || str(item.target) || str(item.id)),
+                    title:activityTitle(item),
                     status:label(item.verdict || item.state),meta:[time(item.updated_at),str(doc(item.source).name),
                         integer(item.operation_count)>1 ? str(item.operation_count)+" 项操作":""].filter(Boolean).join(" · "),
                     actions:[act("查看记录",() => s.nav.open("activity",item)),...(item.workflow_run_id && item.kind !== "workflow" ?

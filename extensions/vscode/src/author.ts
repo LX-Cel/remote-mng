@@ -422,7 +422,7 @@ export async function createTask(s: Scope): Promise<void> {
     const devices=(await s.targets()).filter(t=>t.binding_state==="available");
     const choices:Option[]=[["","请选择设备或项目"],...devices.map(t=>[str(t.name),
         str(t.display_name,str(t.name))+" · "+targetLabel(t)] as Option),["@local","本机项目"]];
-    let saved="";
+    let saved: Doc | undefined;
     form(s,"添加任务","",[{title:"常用命令",fields:[
         {name:"target",label:"在哪里运行",options:choices,required:true,
             initial:devices.length===1 ? str(devices[0]?.name) : devices.length ? "" : "@local"},
@@ -433,7 +433,8 @@ export async function createTask(s: Scope): Promise<void> {
         if(!saved){
             const name=required(v.target,"运行位置"),local=name==="@local";
             const location=local ? await s.workspaceBinding(required(v.project,"本机项目目录")) : name;
-            const action=required(v.action,"命令").trim(),word=action.split(/\s+/,1)[0]||"";
+            // This is a validated multiline textarea. Preserve command boundaries.
+            const action=str(v.action).replace(/\r\n?/g,"\n").trim(),word=action.split(/\s+/,1)[0]||"";
             const title=str(v.name).trim()||(/^[a-zA-Z][\w.-]{0,39}$/.test(word)?word:"常用命令");
             const command={...basic("run",local?"local":"remote","运行命令","target"),action,timeout:3600,
                 ...(action.includes("\n")?{command_mode:"checked"}:{}),...(v.cwd?.trim()?{cwd:v.cwd.trim()}:{})};
@@ -443,9 +444,9 @@ export async function createTask(s: Scope): Promise<void> {
             if(!local)args.push("--expected-generation","target="+required(
                 devices.find(t=>t.name===name)?.target_generation,"设备身份"));
             const result=await s.write("draft","保存任务 · "+title,args,"library",{input:JSON.stringify(definition)});
-            saved=identifier(result.id);
+            saved={id:identifier(result.id),reviewRevision:result.revision};
         }
-        await s.nav.open("task",{id:saved});
+        await s.nav.open("task",saved);
         return true;
     },{label:"其他任务类型",open:async values=>{
         const kind=await pick("新建任务",[choice("完整步骤","blank"),choice("传包与人工核对","send"),
