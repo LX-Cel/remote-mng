@@ -63,7 +63,7 @@ test("task creation binds the only reviewed device in the same request without e
   assert.deepEqual(args,["workflow","save","--file","-","--binding","target=board","--expected-generation","target=gen1"]);
   assert.equal(JSON.parse(opts.input).steps[0].action,"uname -a\npwd");
   assert.equal(JSON.parse(opts.input).steps[0].command_mode,"checked");
-  assert.equal(JSON.parse(opts.input).name,"uname");
+  assert(!Object.hasOwn(JSON.parse(opts.input),"name"),"the manager assigns automatic names atomically");
   assert.deepEqual(seen[1],["task",{id:"wf-greeting",reviewRevision:1}]);
   assert.equal(panel.visible,false);
 });
@@ -88,9 +88,11 @@ test("board binding reuses the project, matches eligible devices and needs only 
     assert(args.includes("loader=gen1")&&args.includes("tester=gen2"));
     assert(!args.includes("--default")&&!args.includes("--review-token"));
     assert.equal(args[args.indexOf("--target")+1],"board");
-    return {suite:"smoke",target:"board",devices:{loader:"board",tester:"test"},review_token:"a".repeat(64)};
+    return {suite:"smoke",target:"board",devices:{loader:"board",tester:"test"},binding_id:"pin",
+      binding_generations:{loader:"gen1",tester:"gen2"},review_token:"a".repeat(64)};
   };
-  scope.runtime.submit=async args=>{writes.push(args);return {state:"bound",suite:"smoke",target:"board"}};
+  scope.runtime.submit=async args=>{writes.push(args);return {state:"bound",suite:"smoke",target:"board",
+    binding_id:"pin",devices:{loader:"board",tester:"test"},binding_generations:{loader:"gen1",tester:"gen2"}}};
   scope.pages={show:(_id,_name,render)=>pages.push(render),refresh:()=>{}};
   scope.nav={refresh:()=>{}};
   await bindProject(scope,{});
@@ -156,7 +158,7 @@ test("opening a binding from a device previews exactly that device or stops when
   scope.runtime.get=async args=>{
     if(args[1]==="context")return {suites:[unrelated,plan]};
     previews.push(args);
-    return {suite:"run",target:"kit",devices:{board:"kit"},review_token:"a".repeat(64)};
+    return {suite:"run",target:"kit",devices:{board:"kit"},binding_id:"pin",binding_generations:{board:"2"},review_token:"a".repeat(64)};
   };
   t.mock.method(vscode.window,"showQuickPick",async()=>assert.fail("unrelated suite offered"));
   await bindProject(scope,{fromDevice});
@@ -169,6 +171,63 @@ test("opening a binding from a device previews exactly that device or stops when
   kit.target_config_fingerprint="changed";
   await assert.rejects(bindProject(scope,{fromDevice}),fails("target_binding_changed"));
   assert.equal(previews.length,1);
+});
+
+test("a role requiring multiple named tests skips targets with only a generic test grant",async t=>{
+  const {bindProject}=require("../dist/verification"), scope=fixture(), pages=[], previews=[];
+  const one={name:"A",binding_state:"available",target_generation:"g1",target_config_fingerprint:"c1",
+    workflow_actions:["test"],runnable_tests:["t1"]};
+  const both={...one,name:"B",target_generation:"g2",runnable_tests:["t1","t2"]};
+  const suite={suite:"smoke",roles:[{kind:"device",key:"board",label:"测试板"}],
+    role_actions:{board:["test"]},role_tests:{board:["t1","t2"]},targets:[]};
+  scope.project=()=>"/project";
+  scope.targets=async()=>[one,both];
+  scope.checked=async({reviewed})=>reviewed;
+  scope.pages={show:(_id,_name,render)=>pages.push(render)};
+  scope.runtime.get=async args=>{
+    if(args[1]==="context")return {suites:[suite]};
+    previews.push(args);
+    return {suite:"smoke",target:"B",devices:{board:"B"},binding_id:"pin",binding_generations:{board:"g2"},review_token:"r"};
+  };
+  t.mock.method(vscode.window,"showQuickPick",async()=>assert.fail("the only choice needs no picker"));
+  await bindProject(scope,{fromDevice:one});
+  assert.match((await pages.pop()()).title,/不适用/);
+  assert.equal(previews.length,0);
+  await bindProject(scope,{});
+  assert.equal(previews.length,1);
+  assert(previews[0].includes("board=B")&&previews[0].includes("board=g2"));
+});
+
+test("a board or device rebound during preflight never reaches the launch page",async()=>{
+  const {verify}=require("../dist/verification"), scope=fixture(), pages=[], calls=[];
+  const fromDevice={name:"kit",target_generation:"2",target_config_fingerprint:"cfg"};
+  const binding={target:"A",devices:{loader:"kit",tester:"aux"},binding_generations:{loader:"2",tester:"3"},
+    workflow_id:"wf",binding_id:"original",ready:true};
+  const suite={suite:"smoke",mode:"verify",sha256:"recipe",targets:[binding]};
+  const args={suite:"smoke",target:"A",workflow_id:"wf",fromDevice,binding_id:"original"};
+  scope.project=()=>"/project";
+  scope.checked=async v=>v;
+  scope.pages={show:(_id,_name,render)=>pages.push(render)};
+  scope.runtime.submit=async()=>assert.fail("submitted");
+  let override={};
+  scope.runtime.get=async cmd=>{
+    calls.push(cmd[1]);
+    if(cmd[1]==="context")return {suites:[suite]};
+    assert.equal(cmd[1],"preflight");
+    return {...binding,state:"ready",suite:"smoke",recipe_sha256:"recipe",review_token:"r",...override};
+  };
+  for(override of [{devices:{loader:"other",tester:"aux"}},{binding_generations:{loader:"2",tester:"99"}},
+    {devices:{loader:"kit"}},{devices:{...binding.devices,third:"extra"}},{workflow_id:"new"},
+    {binding_id:"different"},{binding_id:undefined}]){
+    await assert.rejects(verify(scope,"verify",args),fails("plan_changed"));
+    assert.equal(pages.length,0);
+  }
+  binding.binding_id="changed-before-context";
+  await assert.rejects(verify(scope,"verify",args),fails("target_binding_changed"));
+  assert.equal(calls.at(-1),"context");
+  binding.binding_id="original"; override={};
+  await verify(scope,"verify",args);
+  assert.equal(pages.length,1);
 });
 
 test("busy boards recover the original run instead of suggesting a new binding",async()=>{
@@ -408,6 +467,38 @@ test("a single change-location action can either preview once or retain a bindin
   assert.equal(validateFields([field],{}).remember,"");
   assert.equal(validateFields([field],{remember:"yes"}).remember,"yes");
   assert.throws(()=>validateFields([field],{remember:"no"}),fails("invalid_field"));
+});
+
+test("file authentication repairs only the rejected jump account and never the file recipient",async t=>{
+  const {recoverLogin}=require("../dist/identity"), scope=fixture(), calls=[], fields=[];
+  const previous=vscode.window.showInputBox;
+  t.after(()=>{if(previous)vscode.window.showInputBox=previous;else delete vscode.window.showInputBox});
+  vscode.window.showInputBox=async opts=>{fields.push(opts);return "SYNTHETIC"};
+  const target={name:"lab",revision:"rev1",target_generation:"g",target_config_fingerprint:"cfg",
+    config:{host:"lab",jump:{host:"hop",username:"shell"},transfer:{host:"files",username:"user",
+      jump:{host:"file-gateway",username:"relay",port:2205}}}};
+  const fresh={...target,revision:"rev2"};
+  scope.nav={refresh(){}};
+  scope.target=async()=>fresh;
+  scope.runtime.get=async()=>({state:"ready"});
+  scope.runtime.submit=async(args,opts)=>{
+    assert.ok(!args.includes("SYNTHETIC"));assert.equal(opts.input,"SYNTHETIC\n");
+    const endpoint=args[args.indexOf("--endpoint")+1];
+    calls.push(endpoint);
+    return {name:"lab",state:"succeeded",endpoint,reviewed_revision:"rev1",revision:"rev2",
+      request_id:args[args.indexOf("--request-id")+1]};
+  };
+  const refused=new Failure("authentication_failed","denied",{diagnostic:{route:"jump"}});
+  const repaired=new Set();
+  assert.equal(await recoverLogin(scope,target,refused,repaired,true),fresh);
+  await assert.rejects(recoverLogin(scope,target,refused,repaired,true),fails("authentication_failed"));
+  assert.match(fields[0].title,/文件跳板机.*relay@file-gateway:2205/);
+  delete target.config.transfer.jump;
+  assert.equal(await recoverLogin(scope,target,refused,new Set(),true),fresh);
+  assert.match(fields[1].title,/shell@hop/);
+  target.config.transfer.jump=null;
+  await assert.rejects(recoverLogin(scope,target,refused,new Set(),true),fails("authentication_failed"));
+  assert.deepEqual(calls,["transfer.jump","jump"]);
 });
 
 test("the SSH password prompt resumes a rejected plain terminal once and binds the exact account",async t=>{
@@ -1036,7 +1127,7 @@ test("open another from session history is pinned to the original device",async 
 
 test("older CLI or manager cannot dispatch work, and a stopped manager is not started by a read",async()=>{
   const calls=[];
-  let version="0.0.1",ready=false,enabled=true,advertise=true;
+  let version="0.0.1",ready=false,enabled=true,advertise=true,reviewed=false;
   const rt=new Runtime(install);
   rt.get=async args=>{
     calls.push(args.join(" "));
@@ -1045,7 +1136,7 @@ test("older CLI or manager cannot dispatch work, and a stopped manager is not st
     assert.deepEqual(args,["server","status"]);
     return {home:"A",running:ready,protocol_version:2,version,
       editor:{protocol:1,pairing:true,pinned_transfer:true,batch_preview:true,file_inspect:true,
-        pinned_jobs:true,workflow_changes:true,target_identity:enabled}};
+        pinned_jobs:true,workflow_changes:true,target_identity:enabled,reviewed_bindings:reviewed}};
   };
   await assert.rejects(rt.inspect(),fails("daemon_not_running"));
   assert.deepEqual(calls,["schema","server status"]);
@@ -1055,6 +1146,10 @@ test("older CLI or manager cannot dispatch work, and a stopped manager is not st
   assert.equal(rt.editor,false);
   await assert.rejects(rt.submit(["verify","run"]),fails("incompatible"));
   enabled=true;
+  await rt.inspect();
+  assert.equal(rt.editor,false,"alias-only plans cannot establish reviewed device scope");
+  await assert.rejects(rt.submit(["verify","run"]),fails("incompatible"));
+  reviewed=true;
   await rt.inspect();
   assert.equal(rt.editor,true);
   version="0.0.2";

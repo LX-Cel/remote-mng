@@ -17,7 +17,7 @@ export async function boardsFor(s: Scope, data: Doc): Promise<void> {
     const options = suites.flatMap(suite => rows(suite.targets).filter(board =>
         !target || Object.values(doc(board.devices)).includes(target.name)).map(board => {
         checkBoardDevice(board,origin.fromDevice);
-        const ref = {...origin,suite:suite.suite,target:board.target,workflow_id:board.workflow_id};
+        const ref = {...origin,suite:suite.suite,target:board.target,workflow_id:board.workflow_id,binding_id:board.binding_id};
         const busy = board.reason === "board_busy";
         return choice(str(board.target)+" · "+str(suite.suite),() => busy ?
             (board.run_id ? s.nav.open("boardReport",{id:board.run_id}) : s.nav.open("history")) :

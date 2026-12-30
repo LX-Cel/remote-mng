@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import {isAbsolute, posix, win32} from "node:path";
 import {linuxPath} from "./wsl";
-import {Doc, doc, display, Failure, identifier, required, rows, str} from "./model";
+import {Doc, doc, display, Failure, identifier, required, rows, str, strs} from "./model";
 import {CallOptions, hash, inside, Runtime} from "./runtime";
 import {Entry, Journal, Kind, lookup} from "./journal";
 import {choice, confirm, Page, Pages, pick} from "./ui";
@@ -21,8 +21,16 @@ export function targetLabel(t: Doc): string {
     return [str(c.protocol,"ssh").toUpperCase(),str(c.username),str(c.host),str(c.port)].filter(Boolean).join(" · ");
 }
 
-export function workflowDevices(devices: Doc[], actions: string[]): Doc[] {
-    return devices.filter(d => d.binding_state==="available" && actions.every(action => {
+export function roleDevices(devices: Doc[], task: Doc, key: string): Doc[] {
+    if (!Array.isArray(doc(task.role_actions)[key])) return [];
+    const actions = strs(doc(task.role_actions)[key]);
+    const tests = strs(doc(task.role_tests)[key]);
+    return workflowDevices(devices,actions,tests);
+}
+
+export function workflowDevices(devices: Doc[], actions: string[], tests: string[] = []): Doc[] {
+    return devices.filter(d => d.binding_state==="available" &&
+        tests.every(test=>Array.isArray(d.runnable_tests) && d.runnable_tests.includes(test)) && actions.every(action => {
         if (Array.isArray(d.workflow_actions)) return d.workflow_actions.includes(action);
         // Older managers only report the explicit allowlist. They still run preflight.
         const allow = doc(d.config).allowed_actions;

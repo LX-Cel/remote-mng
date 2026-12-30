@@ -5,7 +5,7 @@ import {lstat, realpath} from "node:fs/promises";
 import {inside, samePath} from "./runtime";
 import * as vscode from "vscode";
 import {Doc, doc, Failure, identifier, label, required, rows, str, strs} from "./model";
-import {Scope, targetLabel, workflowDevices} from "./scope";
+import {roleDevices, Scope, targetLabel} from "./scope";
 import {Field, form} from "./form";
 import {act, ask, choice, confirm, evidence, Facts, multi, Page, pick, Section} from "./ui";
 
@@ -71,7 +71,9 @@ export function deployment(suite: Doc): boolean {
 }
 
 // Project board names are independent of the device from which the user opened the page.
-export function checkBoardDevice(board: Doc, source: unknown): void {
+export function checkBoardDevice(board: Doc, source: unknown, binding?: unknown): void {
+    if (binding && board.ready && binding!==board.binding_id)
+        throw new Failure("target_binding_changed","板卡绑定已更新，请从当前板卡列表重新选择。");
     const device = doc(source);
     if (!device.name || !board.ready) return;
     if (!device.target_generation || !Object.entries(doc(board.devices)).some(([role,name]) =>
@@ -79,9 +81,25 @@ export function checkBoardDevice(board: Doc, source: unknown): void {
         throw new Failure("target_binding_changed","绑定对应的设备已更换，请重新选择设备。");
 }
 
+/** A board name and a workflow revision can both survive a rebind. */
+function sameDevices(expected: Doc, actual: Doc): boolean {
+    const keys = Object.keys(doc(expected.devices));
+    if (!keys.length) return false;
+    return ["devices","binding_generations"].every(field=>{
+        const before=doc(expected[field]), after=doc(actual[field]);
+        return Object.keys(before).length===keys.length && Object.keys(after).length===keys.length &&
+            keys.every(key=>!!str(before[key]) && before[key]===after[key]);
+    });
+}
+
+function sameBinding(expected: Doc | undefined, actual: Doc): boolean {
+    return !!expected && !!str(expected.binding_id) && expected.binding_id===actual.binding_id &&
+        sameDevices(expected,actual);
+}
+
 function compatibleRoles(suite: Doc, device: Doc): string[] {
     return rows(suite.roles).filter(r=>r.kind==="device").map(r=>str(r.key))
-        .filter(key=>workflowDevices([device],strs(doc(suite.role_actions)[key])).length);
+        .filter(key=>roleDevices([device],suite,key).length);
 }
 
 async function suiteFor(s: Scope, data: Doc, options: {mode?: string; file?: string; source?: Doc}): Promise<Doc | undefined> {
@@ -169,18 +187,21 @@ function suggestedTarget(roles: BoardRole[], names: string[], existing: Doc[]): 
 }
 
 async function reviewBinding(s: Scope, suite: Doc, roles: BoardRole[], names: string[], target: string,
-    preference: boolean, edit: () => void): Promise<boolean> {
+    preference: boolean, edit: () => void, fromDevice?: unknown): Promise<boolean> {
     if (Array.from(target).length>80 || target.startsWith("-"))
         throw new Failure("invalid_field","请使用 1–80 个可见字符，不能以短横线开头。",{field:"target"});
     const suiteName = required(suite.suite,"方案");
     const args = ["project","bind","--project",s.project(),"--suite",suiteName,"--target",target];
     const titles: Doc = Object.create(null);
+    const devices: Doc = Object.create(null), generations: Doc = Object.create(null);
     for (const [index,role] of roles.entries()) {
         const name = required(names[index],role.label);
         const reviewed = role.candidates.find(t => t.name === name);
         if (!reviewed) throw new Failure("target_binding_changed","设备已变化，请重新选择。");
         const item = await s.checked({name,reviewed});
         if (!item) return false;
+        devices[role.key] = name;
+        generations[role.key] = item.target_generation;
         if (item.display_name) titles[role.key] = item.display_name;
         args.push("--binding",role.key+"="+name,"--expected-generation",role.key+"="+required(item.target_generation,"设备代次"));
     }
@@ -188,7 +209,7 @@ async function reviewBinding(s: Scope, suite: Doc, roles: BoardRole[], names: st
     const plan = await s.runtime.get(args);
     const token = required(plan.review_token,"绑定预览");
     if (target !== plan.target || suiteName !== plan.suite ||
-        roles.some((r,i) => doc(plan.devices)[r.key] !== names[i]))
+        !str(plan.binding_id) || !sameDevices({devices,binding_generations:generations},plan))
         throw new Failure("target_binding_changed","预览中的设备与所选设备不一致，请重新核对。");
     const replacement = !!plan.replaces;
     const mapped = deviceNames({...plan,device_display_names:titles},suite);
@@ -196,8 +217,11 @@ async function reviewBinding(s: Scope, suite: Doc, roles: BoardRole[], names: st
     const inspect = async () => {
         const context = await s.runtime.get(contextArgs(s.project(),suiteName));
         const board = rows(rows(context.suites)[0]?.targets).find(b=>b.target===target);
-        if (board?.workflow_id)
-            return s.nav.open("boardHome",{suite:suiteName,target,workflow_id:board.workflow_id});
+        if (board?.workflow_id) {
+            if (!sameBinding(plan,board))
+                throw new Failure("target_binding_changed","当前绑定与保存时不同，请重新核对。");
+            return s.nav.open("boardHome",{suite:suiteName,target,workflow_id:board.workflow_id,binding_id:plan.binding_id,fromDevice});
+        }
         status = "尚未找到绑定";
         s.pages.refresh();
     };
@@ -209,13 +233,13 @@ async function reviewBinding(s: Scope, suite: Doc, roles: BoardRole[], names: st
         facts:[["设备",mapped],["原绑定",replacement ? deviceNames({devices:plan.replaces},suite) : ""],
             ["默认目标",preference ? target : plan.previous_default]],
         actions:status==="已保存" || status==="待核实" ? [act("查看本机绑定",inspect)] :
-            status!=="尚未保存" ? [act("重新核对",() => bindProject(s,{suite:suiteName,target}))] : [
+            status!=="尚未保存" ? [act("重新核对",() => bindProject(s,{suite:suiteName,target,fromDevice}))] : [
             act(replacement ? "替换本机绑定" : "保存绑定",async () => {
                 if (status!=="尚未保存") return;
                 status = "待核实";
                 try {
                     const result = await s.runtime.submit([...args,"--review-token",token]);
-                    if (result.state!=="bound" || result.suite!==suiteName || result.target!==target)
+                    if (result.state!=="bound" || result.suite!==suiteName || result.target!==target || !sameBinding(plan,result))
                         throw new Failure("invalid_response","请核对本机绑定记录。");
                     status = "已保存";
                 } finally { s.nav.refresh(); s.pages.refresh(); }
@@ -245,13 +269,13 @@ export async function bindProject(s: Scope, data: Doc): Promise<void> {
     const current = existing.find(t => t.target===data.target);
     if (data.workflow_id && current?.workflow_id !== data.workflow_id)
         throw new Failure("target_binding_changed","原板卡绑定已变化，请从当前板卡列表重新选择。");
-    if (current) checkBoardDevice(current,source);
+    if (current) checkBoardDevice(current,source,data.binding_id);
     if (current?.reason === "board_busy" && current.run_id)
         return s.nav.open("boardReport",{id:current.run_id});
     const roles = rows(suite.roles).filter(r => r.kind==="device").map(r => {
         const key = required(r.key,"角色");
         const actions = strs(doc(suite.role_actions)[key]);
-        const candidates = workflowDevices(targets,actions);
+        const candidates = roleDevices(targets,suite,key);
         const saved = str(doc(current?.devices)[key]), generation = str(doc(current?.binding_generations)[key]);
         const previous = current?.ready && generation && candidates.some(t => t.name===saved && t.target_generation===generation);
         const selected = preferredRoles.length===1 && preferredRoles[0]===key && actions.length && source;
@@ -275,7 +299,7 @@ export async function bindProject(s: Scope, data: Doc): Promise<void> {
             throw new Failure("invalid_field","请为所选设备「"+str(source.display_name,str(source.name))+"」指定一个角色。",
                 {field:"role"+roles.findIndex(r=>preferredRoles.includes(r.key))});
         const name = value.trim() || suggestedTarget(roles,names,existing);
-        return reviewBinding(s,suite,roles,names,name,preferred,()=>edit(names,name,preferred));
+        return reviewBinding(s,suite,roles,names,name,preferred,()=>edit(names,name,preferred),data.fromDevice);
     };
     function edit(names: string[], value: string, preferred: boolean) {
         const fields: Field[] = roles.map((role,index) => ({
@@ -307,7 +331,7 @@ export async function verify(s: Scope, mode: "batch" | "deploy" | "verify", data
     if (data.workflow_id && !boards.some(v => v.target === data.target && v.workflow_id === data.workflow_id))
         throw new Failure("target_binding_changed","原板卡绑定已替换。请从当前板卡列表重新选择。");
     const selectedBoard = boards.find(b=>b.target===data.target);
-    if (selectedBoard) checkBoardDevice(selectedBoard,data.fromDevice);
+    if (selectedBoard) checkBoardDevice(selectedBoard,data.fromDevice,data.binding_id);
     const batch = mode === "batch";
     const deploy = mode === "deploy";
     const batchArgs = ["verify","batch"];
@@ -332,6 +356,8 @@ export async function verify(s: Scope, mode: "batch" | "deploy" | "verify", data
         if (!picked) return;
         names = [picked];
     }
+    const reviewed = names.map(name=>ready.find(board=>board.target===name));
+    if (!batch && reviewed[0]) checkBoardDevice(reviewed[0],data.fromDevice,data.binding_id);
     const title = names.join(" → ");
     const suiteName = required(suite.suite,"方案");
     const params = ["--project",s.project(),"--suite",suiteName,...names.flatMap(name => ["--target",name])];
@@ -347,7 +373,8 @@ export async function verify(s: Scope, mode: "batch" | "deploy" | "verify", data
     const previews = batch ? rows(plan.boards) : [plan];
     const digest = selected ? await fileHash(selected) : "";
     if (previews.length !== names.length || previews.some((p,i) => p.state !== "ready" || p.suite !== suiteName ||
-        p.target !== names[i] || p.recipe_sha256 !== suite.sha256 || (selected && !Object.values(doc(p.artifacts)).includes(digest)))) {
+        p.target !== names[i] || p.workflow_id!==reviewed[i]?.workflow_id || !sameBinding(reviewed[i],p) ||
+        p.recipe_sha256 !== suite.sha256 || (selected && !Object.values(doc(p.artifacts)).includes(digest)))) {
         throw new Failure("plan_changed","预检的板卡、项目规则或输入包与所选对象不同，请重新核对。");
     }
     const action = batch ? "按顺序验证 " + names.length + " 块板" : "在 "+title+(deploy ? " 上部署并回读版本" : " 上加载并验证");

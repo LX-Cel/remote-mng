@@ -3,7 +3,7 @@ import {randomUUID} from "node:crypto";
 import {Doc, doc, errorMessage, Failure, identifier, integer, label, required, rows, str, strs, taskLocation, time} from "./model";
 import {act, Action, ask, choice, confirm, evidence, Facts, pick, Row} from "./ui";
 import {Field, form} from "./form";
-import {Scope, targetLabel, workflowDevices} from "./scope";
+import {roleDevices, Scope, targetLabel} from "./scope";
 import {createTask, editTask, exportTask, fromHistory, parseObject, stepRow} from "./author";
 import {parameterFields, parameterValues} from "./testing";
 
@@ -125,18 +125,6 @@ async function reviewEnvironment(s: Scope, t: Doc, env: Doc): Promise<void> {
     }));
 }
 
-function roleDevices(devices: Doc[], task: Doc, role: Doc): Doc[] {
-    const actions = new Set<string>();
-    for (const step of rows(doc(task.definition).steps)) {
-        if (step.from_role === role.key) actions.add("download");
-        if (step.role !== role.key) continue;
-        const action = ({remote:"exec",transfer:"upload",job:"job",session:"session",test:"test"} as Record<string,string>)[str(step.kind)];
-        if (action) actions.add(action);
-        if (step.produces) actions.add("download");
-    }
-    return workflowDevices(devices, [...actions]);
-}
-
 async function chooseRoles(s: Scope, t: Doc, seed?: Doc): Promise<void> {
     const roles = rolesOf(t);
     if (!roles.length) return configure(s,t,{});
@@ -145,7 +133,7 @@ async function chooseRoles(s: Scope, t: Doc, seed?: Doc): Promise<void> {
     const fields: Field[] = roles.map((r,index) => {
         const isDevice = r.kind === "device";
         const stored = str(bindings[str(r.key)]);
-        const candidates = isDevice ? roleDevices(devices,t,r) : [];
+        const candidates = isDevice ? roleDevices(devices,t,str(r.key)) : [];
         const choices: [string,string][] = [["",candidates.length ? "请选择设备" : "暂无可用于这些步骤的设备"],
             ...candidates.map(d => [str(d.name),str(d.display_name,str(d.name)) + " · " + targetLabel(d)] as [string,string])];
         const initial = isDevice && !stored && candidates.length===1 ? str(candidates[0]?.name) :

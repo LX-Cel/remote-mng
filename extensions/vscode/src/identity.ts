@@ -115,12 +115,18 @@ async function readyVault(s:Scope, state:Doc):Promise<boolean> {
 
 /** Read a secret only in a native password field. Lost replies are resolved by
  * the original request, without sending any password a second time. */
+function passwordAccount(cfg:Doc,endpoint:string):Doc {
+    if (endpoint==="login") return cfg;
+    if (endpoint==="transfer") return fileRoute(cfg);
+    return endpoint==="transfer.jump" ? doc(doc(cfg.transfer).jump) : doc(cfg[endpoint]);
+}
+
 export async function updatePassword(s:Scope,t:Doc,endpoint:string):Promise<Doc|undefined> {
-    const cfg=doc(t.config), route=endpoint==="login"?cfg:endpoint==="transfer"?fileRoute(cfg):doc(cfg[endpoint]);
+    const cfg=doc(t.config), route=passwordAccount(cfg,endpoint);
     const name=required(t.name,"设备"), id="vs-"+randomUUID();
     const address=[str(route.username),route.host||cfg.host].filter(Boolean).join("@");
     const port=route.port || (route.protocol==="telnet"?23:22);
-    const kind=endpoint==="login"?"登录":endpoint==="transfer"?"文件账号":"跳板机";
+    const kind=endpoint==="login"?"登录":endpoint==="transfer"?"文件账号":endpoint==="transfer.jump"?"文件跳板机":"跳板机";
     const state=await s.runtime.get(["vault","status"]);
     if (!await readyVault(s,state)) return;
     const secret=await vscode.window.showInputBox({title:kind+"密码 · "+address+":"+port,password:true,
@@ -154,9 +160,10 @@ export async function recoverLogin(s:Scope,t:Doc,error:unknown,repaired:Set<stri
     const hop = str(doc(error.details.diagnostic).route) || str(error.details.route) || "target";
     if (!["jump","target","transfer","transfer.jump"].includes(hop)) throw error;
     const jump=hop==="jump" || hop==="transfer.jump";
-    const endpoint=jump?"jump":file && cfg.transfer?"transfer":"login";
-    const account=endpoint==="login"?cfg:doc(cfg[endpoint]);
-    if (file && jump && doc(cfg.transfer).jump || account.protocol==="telnet") throw error;
+    if (file && jump && !fileRoute(cfg).jump) throw error;
+    const endpoint=jump?(file && doc(cfg.transfer).jump ? "transfer.jump":"jump"):file && cfg.transfer?"transfer":"login";
+    const account=passwordAccount(cfg,endpoint);
+    if (account.protocol==="telnet" || jump && !account.host) throw error;
     const locked=["credential_locked","vault_locked"].includes(error.code);
     const key=locked ? "unlock" : "auth."+endpoint;
     if (repaired.has(key)) throw error;
@@ -167,6 +174,6 @@ export async function recoverLogin(s:Scope,t:Doc,error:unknown,repaired:Set<stri
     }
     if (!["authentication_failed","credential_missing","login_required"].includes(error.code) || account.password_env ||
         account.passphrase_ref || account.passphrase_env || strs(account.client_keys).length || account.login_flow ||
-        Array.isArray(account.login_steps) && account.login_steps.length || jump && !cfg.jump) throw error;
+        Array.isArray(account.login_steps) && account.login_steps.length) throw error;
     return updatePassword(s,t,endpoint);
 }

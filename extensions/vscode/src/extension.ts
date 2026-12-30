@@ -240,8 +240,8 @@ class Workbench implements vscode.Disposable, Navigation {
             const status = await runtime.inspect(start);
             if (id !== this.generation || this.disposed) { runtime.dispose(); return; }
             if (!runtime.editor) throw new Failure("editor_incompatible",
-                "已找到 "+installed.host.title+" 的管理器 "+str(status.version)+"，当前版本缺少完整的编辑器协议。"+
-                "请在"+(installed.bridge ? "此发行版" : "该环境")+"更新 remote-mng 到 v0.42.0 或兼容版本。原会话已保留。");
+                "已找到 "+installed.host.title+" 的管理器 "+str(status.version)+"，当前组合无法核对设备绑定。"+
+                "请在"+(installed.bridge ? "此发行版" : "该环境")+"使用同一发行包配套的 remote-mng 和 VSIX。原会话已保留。");
         } catch (e) { runtime.dispose(); throw e; }
         // Objects and callbacks belong to one manager and project. A late
         // click or receipt must never resolve its old ID in a new scope.
@@ -452,18 +452,19 @@ function boardHome(s: Scope, data: Doc): void {
         const suite = rows(ctx.suites)[0] ?? {};
         const board = rows(suite.targets).find(t => t.target === data.target && t.workflow_id === data.workflow_id);
         if (!board) throw new Failure("target_binding_changed","原绑定已失效。");
-        checkBoardDevice(board,data.fromDevice);
+        checkBoardDevice(board,data.fromDevice,data.binding_id);
+        const selected = {...data,binding_id:board.binding_id};
         const {items:history,next} = await boardPage(s,suite,board,6,pages.at(-1));
         const deploy = deployment(suite);
         const artifact = str(doc(board.artifact).name);
         return {layout:"library",icon:"chip",title:str(board.target),kicker:s.title + "  /  " + str(suite.suite),summary:deviceNames(board,suite),
             status:board.ready ? "就绪" : "待核对",facts:[["方案",suite.name],["执行范围",deploy ? "仅部署并回读版本" : "上板验证 · 含 TI"],
                 ["可替换的输入包",artifact],["规则 SHA-256",suite.sha256]],
-            actions:[...(board.ready ? [act(deploy ? "预检部署" : "预检上板验证",() => verify(s,deploy ? "deploy" : "verify",data),"primary"),
-                ...(artifact ? [act("选择输入包",() => s.nav.open(deploy ? "deployPackage" : "verifyPackage",data))] : [])] : []),
+            actions:[...(board.ready ? [act(deploy ? "预检部署" : "预检上板验证",() => verify(s,deploy ? "deploy" : "verify",selected),"primary"),
+                ...(artifact ? [act("选择输入包",() => s.nav.open(deploy ? "deployPackage" : "verifyPackage",selected))] : [])] : []),
                 ...(pages.length>1 ? [act("上一页",()=>{ pages.pop(); })] : []),
-                act("核对绑定",() => bindProject(s,data)),...(!deploy && rows(suite.targets).filter(t => t.ready).length>1 ?
-                    [act("多板验证",() => verify(s,"batch",data))] : [])],
+                act("核对绑定",() => bindProject(s,selected)),...(!deploy && rows(suite.targets).filter(t => t.ready).length>1 ?
+                    [act("多板验证",() => verify(s,"batch",selected))] : [])],
             sections:[{title:"当前方案与设备的近期运行",
                 note:history.length ? "" : next ? "此段没有匹配的运行，可继续查找。" : "此段没有匹配的历史记录。",
                 action:next ? act("更早记录",()=>{ pages.push(next); }) : undefined,

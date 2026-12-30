@@ -141,7 +141,7 @@ async function boards(s: Scope): Promise<Item[]> {
                     "\n打开占用资源的上板记录" + (id ? " · " + id : "")));
                 continue;
             }
-            const data = {suite:suite.suite,target:board.target,workflow_id:board.workflow_id};
+            const data = {suite:suite.suite,target:board.target,workflow_id:board.workflow_id,binding_id:board.binding_id};
             const deploy = deployment(suite);
             items.push(new Item(str(board.target),ready ? "circuit-board" : "warning",ready ? "boardHome" : "bindings",
                 data, str(suite.suite) + (deploy ? " · 仅部署" : "") + (ready ? board.default ? " · 默认" : "" : " · 待核对"),

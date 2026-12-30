@@ -436,16 +436,15 @@ export async function createTask(s: Scope): Promise<void> {
             const name=required(v.target,"运行位置"),local=name==="@local";
             const location=local ? await s.workspaceBinding(required(v.project,"本机项目目录")) : name;
             // This is a validated multiline textarea. Preserve command boundaries.
-            const action=str(v.action).replace(/\r\n?/g,"\n").trim(),word=action.split(/\s+/,1)[0]||"";
-            const title=str(v.name).trim()||(/^[a-zA-Z][\w.-]{0,39}$/.test(word)?word:"常用命令");
+            const action=str(v.action).replace(/\r\n?/g,"\n").trim(),title=str(v.name).trim();
             const command={...basic("run",local?"local":"remote","运行命令","target"),action,timeout:3600,
                 ...(action.includes("\n")?{command_mode:"checked"}:{}),...(v.cwd?.trim()?{cwd:v.cwd.trim()}:{})};
-            const definition={format:"remote-mng.workflow",version:2,name:title,description:"",requires:[],
+            const definition={format:"remote-mng.workflow",version:2,...(title?{name:title}:{}),description:"",requires:[],
                 roles:[{key:"target",kind:local?"workspace":"device",label:"执行环境"}],steps:[command]};
             const args=["workflow","save","--file","-","--binding","target="+location];
             if(!local)args.push("--expected-generation","target="+required(
                 devices.find(t=>t.name===name)?.target_generation,"设备身份"));
-            const result=await s.write("draft","保存任务 · "+title,args,"library",{input:JSON.stringify(definition)});
+            const result=await s.write("draft",title ? "保存任务 · "+title : "保存任务",args,"library",{input:JSON.stringify(definition)});
             saved={id:identifier(result.id),reviewRevision:result.revision};
         }
         await s.nav.open("task",saved);

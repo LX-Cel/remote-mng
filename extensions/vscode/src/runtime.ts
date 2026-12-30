@@ -299,7 +299,7 @@ export class Runtime {
         const editor = doc(status.editor);
         this.editor = this.cliSupportsNoStart && editor.protocol === 1 && editor.pairing === true &&
             editor.pinned_transfer === true && editor.batch_preview === true && editor.file_inspect === true && editor.pinned_jobs === true &&
-            editor.workflow_changes === true && editor.target_identity === true;
+            editor.workflow_changes === true && editor.target_identity === true && editor.reviewed_bindings === true;
         this.pid = Number(status.pid);
         return status;
     }

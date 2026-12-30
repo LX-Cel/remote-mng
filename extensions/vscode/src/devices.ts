@@ -214,6 +214,8 @@ async function password(s: Scope, target: Doc): Promise<void> {
         options.push(choice("终端登录","login",str(cfg.host)));
     if (cfg.jump) options.push(choice("跳板机","jump",str(doc(cfg.jump).host)));
     if (cfg.transfer) options.push(choice("独立文件通道","transfer",str(doc(cfg.transfer).host)));
+    const gateway = doc(doc(cfg.transfer).jump);
+    if (gateway.host) options.push(choice("文件跳板机","transfer.jump",str(gateway.host)));
     const endpoint = options.length===1?options[0]!.value:await pick("选择要更新的凭据",options);
     if (!endpoint) return;
     await updatePassword(s,target,endpoint);
