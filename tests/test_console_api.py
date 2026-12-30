@@ -1177,6 +1177,28 @@ def test_admin_public_removes_whole_connection_password_map():
     assert _admin_public({"connection_passwords": {"jump": "private"}, "config": {"password_ref": "editable"}}) == {"config": {"password_ref": "editable"}}
 
 
+async def test_incomplete_device_card_cannot_change_an_identical_replacement_or_store_a_password(real_console):
+    client, manager, target = real_console
+    manager.config.put("lab", target)
+    original = await state(real_console)
+    item = original["targets"][0]
+    dto = {"name": "lab", "mode": "replace", "config": {**item["config"], "encoding": "ascii"},
+           "expected_revision": original["revision"], "password": "synthetic-only", "dry_run": False}
+    manager.config.remove("lab")
+    manager.config.put("lab", target)
+    fresh = await state(real_console)
+    assert fresh["revision"] == original["revision"]
+    assert fresh["targets"][0]["target_generation"] != item["target_generation"]
+    for binding in ({}, {"expected_target_generation": item["target_generation"]},
+                    {"expected_target_generation": item["target_generation"],
+                     "expected_target_config_fingerprint": item["target_config_fingerprint"]}):
+        rejected = await post((client, manager), "admin/target.save", {**dto, **binding})
+        assert rejected.status == 400
+        assert (await rejected.json())["error"]["code"] in {"invalid_params", "target_binding_changed"}
+    assert (await state(real_console))["revision"] == original["revision"]
+    assert not manager.console.administration.vault.list()
+
+
 async def test_stale_card_cannot_connect_or_start_an_inspection_of_a_replaced_account(real_console, monkeypatch):
     client, manager, target = real_console
     manager.config.put("lab", target)

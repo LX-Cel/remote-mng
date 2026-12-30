@@ -81,7 +81,8 @@
   const relayUnconfirmed = record => record?.direction === 'relay' && ['unknown','interrupted'].includes(record.state);
   const inFlight = record => working(record) || record?.state === 'waiting';
   const entryPath = (dir, name) => dir.replace(/\/+$/, '') + '/' + name;
-  const canTransfer = item => Boolean(item?.file_endpoint?.available &&
+  const canTransfer = item => Boolean(item?.target_generation && item.target_config_fingerprint &&
+    item.binding_state !== 'unavailable' && item.file_endpoint?.available &&
     (!item.config?.allowed_actions || item.config.allowed_actions.includes('transfer')));
 
   function newDraft(target) {
@@ -465,6 +466,9 @@
     }
   }
   function openTransfer(detail) {
+    if (detail && typeof detail === 'object' && (detail.binding_state === 'unavailable' ||
+        ('target_generation' in detail || 'target_config_fingerprint' in detail) &&
+        !(detail.target_generation && detail.target_config_fingerprint))) return;
     const target = typeof detail === 'string' ? detail : detail?.target;
     if (!target || !dashboard.hasToken()) return;
     if (!drafts.has(target)) drafts.set(target,newDraft(target));

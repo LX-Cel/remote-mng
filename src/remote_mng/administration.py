@@ -371,6 +371,8 @@ class Administration:
                     node.pop("send_env")
                     node["send_ref"] = reference
 
+        reviewed = {}
+
         def transform(document):
             entries = document.setdefault("targets", {})
             if mode == "create" and name in entries:
@@ -380,8 +382,8 @@ class Administration:
             if mode == "replace" and name not in entries:
                 raise RemoteError("target_not_found", "Unknown configuration name")
             if mode == "replace":
-                self.manager.target_check_binding(name, params.get("expected_target_generation"),
-                                                  params.get("expected_target_config_fingerprint"))
+                reviewed.update(self.manager.target_check_binding(
+                    name, params.get("expected_target_generation"), params.get("expected_target_config_fingerprint")))
             entries[name] = config
             return document
 
@@ -440,8 +442,10 @@ class Administration:
         finally:
             if prepared and prepared[1]["kind"] == "secret_service":
                 await asyncio.to_thread(self.vault.discard_unused_setup, prepared)
-        if result["dry_run"] and promoting:
-            result["credential_revision"] = review
+        if result["dry_run"]:
+            result.update(reviewed)
+            if promoting:
+                result["credential_revision"] = review
         if result["dry_run"] and title and title != name:
             result["display_name"] = title
         result["config"] = result["config"]["targets"][name]

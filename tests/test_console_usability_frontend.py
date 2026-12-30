@@ -66,13 +66,20 @@ const $=id=>document.getElementById(id);
 const calls=[]; const notices=[];
 let configState={revision:'rev-1',targets:[],profiles:[],operation_templates:[],credentials:[],settings:{},paths:{},diagnostics:{checks:[]}};
 let customApi=null, confirmValue=false;
+function adminSnapshot(){
+ const snapshot=structuredClone(configState);
+ // A live admin snapshot carries both identifiers. Explicitly unavailable rows have neither.
+ for(const t of snapshot.targets||[])if(!('target_generation' in t || 'target_config_fingerprint' in t || t.binding_state==='unavailable'))
+   Object.assign(t,{target_generation:t.name+'-generation',target_config_fingerprint:t.name+'-config'});
+ return snapshot;
+}
 function observes(path,id){return path.startsWith('sessions/'+id+'/observe?');}
 function observation(session,output={}){return {session,output:{data:'',next_offset:0,eof:true,...output},events:[],next_event:0};}
 async function api(path,method='GET',params={},headers={},keepalive=false,signal) {
  calls.push({path,method,params:structuredClone(params),...(signal?{signal}:{})});
  if(path.includes('/observe?')&&new URLSearchParams(path.split('?')[1]).get('wait')==='10')return new Promise(()=>{});
  if(customApi){const custom=customApi(path,method,params,headers);if(custom!==undefined)return custom;}
- if(path==='admin')return structuredClone(configState);
+ if(path==='admin')return adminSnapshot();
  if(path==='admin/target.save'){
    const config=structuredClone(params.config); if(params.password)config.password_ref='memory:1234567890abcdef1234:device-auto';
    for(const endpoint of Object.keys(params.connection_passwords||{})) { config[endpoint].password_ref='memory:1234567890abcdef1234:'+endpoint; config[endpoint].password_env=null; }
@@ -183,6 +190,27 @@ def test_device_maintenance_rejects_stale_cleanup_preview_and_restores_checked_d
  assert(textTree(result).includes('Alpha login evidence'));
  assert(!textTree(result).includes('Beta login evidence'));
  assert(!textTree(result).includes('beta-plan'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_unavailable_device_is_read_only_and_must_not_rebind_after_refresh():
+    run_node(r"""
+(async()=>{
+ const old={name:'lab',config:{host:'lab.test'},binding_state:'unavailable',file_endpoint:{available:true}};
+ configState.targets=[old];load();await flush();await document.emit('rmg:navigate','devices');await openDevice();
+ assert.equal(dashboard.deviceCommands().length,0);
+ assert(!findText(devicePane(),'button','传文件'));
+ assert(!findText(devicePane(),'button','打开终端'));
+ assert(!findText(devicePane(),'button','更多操作'));
+ assert(textTree(devicePane()).includes('设备配置正在更新'));
+ configState.targets=[{name:'lab',config:old.config,target_generation:'fresh',target_config_fingerprint:'fp'}];
+ await document.emit('rmg:edit-target','lab');await flush();
+ await document.emit('rmg:terminal-target',old);await flush();
+ assert($('device-editor-panel').hidden);
+ await dashboard.refreshAdmin();
+ assert(!calls.some(c=>c.path==='sessions/open'||c.path==='files/list'||c.path==='admin/target.save'));
+ await openDevice();assert(findText(devicePane(),'button','打开终端'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -892,13 +920,15 @@ def test_advanced_telnet_environment_password_and_flow_are_rebound_only_when_mat
 def test_terminal_navigation_waits_for_inflight_admin_refresh_before_selecting_device():
     run_node(r"""
 (async()=>{
- const device=name=>({name,config:{protocol:'ssh',host:name+'.test'},authentication:{state:'ready'}});
+ const device=name=>({name,config:{protocol:'ssh',host:name+'.test'},authentication:{state:'ready'},
+   target_generation:name+'-generation',target_config_fingerprint:name+'-config'});
  configState.targets=[device('first')];load();await flush();
  let resolve;customApi=path=>path==='admin'?new Promise(r=>{resolve=r;}):undefined;
  const refresh=$('refresh-workspace').click();await flush();
  const prepare=document.emit('rmg:terminal-target','second');await flush();
  resolve({...configState,targets:[device('first'),device('second')]});await refresh;await prepare;await flush();
  assert.equal($('session-target').value,'second');
+ assert(!calls.some(c=>c.path==='sessions/open'));
  assert.equal(calls.filter(c=>c.path==='admin').length,2);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -2016,7 +2046,7 @@ customApi=(path,method,params)=>{
  if(NEW_CONTEXT==='navigate'){await document.emit('rmg:navigate','testing');assert.equal(document.activeElement,$('page-heading'));}
  if(NEW_CONTEXT==='draft'){await newDevice();$('device-host').value='newer-draft.test';}
  if(NEW_CONTEXT==='check'){await openDevice($('device-list').children.find(card=>card.dataset.deviceName==='keep-me'));await findText(devicePane(),'button','测试连接').click();}
- const focus=document.activeElement;finishRefresh(structuredClone(configState));await applying;await flush();
+ const focus=document.activeElement;finishRefresh(adminSnapshot());await applying;await flush();
  assert.equal(document.activeElement,focus);assert(!$('device-feedback').textContent.includes('已删除'));
  if(NEW_CONTEXT==='draft'){assert.equal($('device-editor-panel').hidden,false);assert.equal($('device-host').value,'newer-draft.test');}
  if(NEW_CONTEXT==='check')assert(textTree(devicePane()).includes('连接成功'));
@@ -2064,7 +2094,7 @@ customApi=(path,method,params)=>{
 (async()=>{load();await flush();await document.emit('rmg:navigate','settings');await flush();
  $('import-file').files=[{name:'old.json',size:2,text:async()=> '{}'}];await $('import-file').fire('change');
  const applying=$('change-apply').click();await flush();await $('export-config').click();
- finishRefresh(structuredClone(configState));await applying;
+ finishRefresh(adminSnapshot());await applying;
  assert(textTree($('config-result')).includes('配置已导出'));assert(!textTree($('config-result')).includes('配置已导入'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -2140,7 +2170,7 @@ customApi=(path,method,params)=>{if(path==='admin'&&hold)return new Promise(reso
 (async()=>{load();await flush();hold=true;await document.emit('rmg:navigate','operations');await flush();
  const original=findText($('template-list'),'select','');original.value='u04-terminal';await original.fire('change');original.focus();
  configState.revision='rev-2';configState.operation_templates[0].config.description='Refreshed description';
- hold=false;finishRefresh(structuredClone(configState));await flush();
+ hold=false;finishRefresh(adminSnapshot());await flush();
  const target=findText($('template-list'),'select','');assert.notEqual(target,original);assert.equal(target.value,'u04-terminal');assert.equal(document.activeElement,target);
  await document.emit('rmg:navigate','operations');await flush();assert.equal(findText($('template-list'),'select',''),target);
  await findText($('template-list'),'button','预览并运行').click();
@@ -2515,10 +2545,10 @@ def test_file_repair_selects_the_actual_inherited_key_path_instead_of_a_new_pass
 def test_unbound_or_retired_target_cannot_open_or_submit_a_password_edit():
     run_node(r"""
 (async()=>{
- const item={name:"lab",config:{host:"lab"},password_endpoints:["login"]};
+ const item={name:"lab",config:{host:"lab"},password_endpoints:["login"],binding_state:"unavailable"};
  configState.targets=[item];load();await flush();await openDevice();
  assert(!dashboard.deviceCommands().some(c=>c.name.includes("密码")));
- Object.assign(item,{target_generation:"current",target_config_fingerprint:"cfg"});
+ Object.assign(item,{binding_state:"available",target_generation:"current",target_config_fingerprint:"cfg"});
  await dashboard.refreshAdmin();await openDevice();await deviceCommand("更新密码");
  assert($("device-password-dialog").open);
  $("device-password-remember").checked=false;

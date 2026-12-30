@@ -65,7 +65,9 @@ def register(server, rpc, source, read_only, mutate):
                           dry_run: bool = True, expected_target_generation: str | None = None,
                           expected_target_config_fingerprint: str | None = None,
                           expected_credential_revision: str | None = None) -> dict[str, Any]:
-        """Use references only. To persist existing passwords, approve the preview and pass its credential_revision."""
+        """Use references only. Apply replacements with both device identifiers from preview.
+        To persist existing passwords, obtain approval and pass the reviewed credential_revision.
+        """
         return await call("target.save", name=name, config=config, expected_revision=expected_revision,
                           mode=mode, remember_password=remember_password, dry_run=dry_run,
                           expected_credential_revision=expected_credential_revision,

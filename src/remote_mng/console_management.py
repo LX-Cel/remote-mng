@@ -25,6 +25,11 @@ class ConsoleManagement:
         from .errors import RemoteError
         if not isinstance(action, str) or (params is not None and not isinstance(params, dict)):
             raise RemoteError("invalid_params", "An action and parameter object are required")
+        if (action == "target.save" and params and params.get("mode") == "replace"
+                and params.get("dry_run", True) is False):
+            for field in ("expected_target_generation", "expected_target_config_fingerprint"):
+                if not isinstance(params.get(field), str) or not params[field]:
+                    raise RemoteError("invalid_params", "Use both device identifiers from the replacement preview")
         if action.startswith("template."):
             return await self.templates.call(action, params or {})
         if action.startswith("target.password."):

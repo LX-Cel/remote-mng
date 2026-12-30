@@ -184,6 +184,30 @@ async def test_credential_delete_cannot_skip_review_or_reuse_it_after_rotation(a
     assert (await call("delete", **{**reviewed, "expected_revision": current["revision"]}))["removed"]
 
 
+async def test_replacement_requires_the_identity_returned_by_the_original_preview(admin, run):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    admin.config.put("lab", {"host": "same.invalid"})
+    initial = await run("target", "get", "lab")
+    edit = ("target", "save", "lab", "--replace", "--revision", initial["revision"])
+    config = {"host": "new.invalid"}
+    plan = await run(*edit, data=config)
+    for key in ("target_generation", "target_config_fingerprint"):
+        assert plan[key] == initial[key]
+    server = mcp_server.create_server()
+    apply = {"name": "lab", "config": config, "mode": "replace", "dry_run": False,
+             "expected_revision": plan["revision"]}
+    with pytest.raises(ToolError, match="invalid_params"):
+        await server.call_tool("target_save", apply)
+    with pytest.raises(RemoteError) as missing:
+        await run(*edit, "--apply", data=config)
+    assert missing.value.code == "invalid_params"
+    assert (await run("target", "get", "lab"))["config"] == initial["config"]
+    saved = await run(*edit, "--expected-generation", plan["target_generation"], "--expected-fingerprint",
+                      plan["target_config_fingerprint"], "--apply", data=config)
+    assert saved["config"]["host"] == config["host"]
+
+
 @pytest.mark.parametrize("apply_via", ["cli", "mcp"])
 async def test_remember_login_only_keeps_temporary_jump_and_transfer(admin, run, apply_via):
     await admin.console.call("vault.setup", {"passphrase": "fixture-only-passphrase"})

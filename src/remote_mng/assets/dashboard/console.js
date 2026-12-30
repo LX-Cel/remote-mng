@@ -405,7 +405,9 @@
   }
   function reviewedDevice(subject) {
     const item = deviceByName(typeof subject === "string" ? subject : subject?.name);
-    if (helperIdentity(subject) && !helperIdentityMatches(subject, item)) {
+    if (!helperIdentity(item) || subject?.binding_state === "unavailable") return null;
+    if (subject && typeof subject === "object" &&
+        ("target_generation" in subject || "target_config_fingerprint" in subject) && !helperIdentityMatches(subject,item)) {
       message("device-feedback", "设备配置已变更。请核对当前设备卡后重试。", true);
       return null;
     }
@@ -630,8 +632,10 @@
   document.addEventListener("rmg:open-testing", (event) => openTesting(event.detail));
   document.addEventListener("rmg:open-pending", () => navigate("tasks", {pane: "pending"}));
   document.addEventListener("rmg:edit-target", async (event) => {
-    if (!await navigate("devices")) return; await refreshAdmin();
-    const item = admin?.targets?.find((target) => target.name === event.detail);
+    const selected = deviceByName(event.detail);
+    if (selected && !helperIdentity(selected)) return;
+    if (!await navigate("devices") || !await refreshAdmin()) return;
+    const item = reviewedDevice(selected || event.detail);
     if (item || event.detail === null) editDevice(item);
   });
   document.addEventListener("rmg:overview", (event) => {
@@ -1302,7 +1306,9 @@
   }
 
   function helperIdentity(item) {
-    return typeof item?.target_generation === "string" && item.target_generation && typeof item?.target_config_fingerprint === "string" && item.target_config_fingerprint ? [item.target_generation, item.target_config_fingerprint] : null;
+    return item?.binding_state !== "unavailable" && typeof item?.target_generation === "string" && item.target_generation &&
+      typeof item.target_config_fingerprint === "string" && item.target_config_fingerprint
+      ? [item.target_generation, item.target_config_fingerprint] : null;
   }
   function helperIdentityMatches(left, right) {
     const expected = helperIdentity(left), actual = helperIdentity(right);
@@ -2099,7 +2105,7 @@
     $("device-workspace-empty").hidden = Boolean(row || !admin.targets.length);
     if (pane.children[0] !== row?.details) pane.replaceChildren(...(row ? [row.details] : []));
     deviceActivities?.attach?.(row?.status);
-    if (deviceDetailActivated && row) loadDeviceDetails(item, target);
+    if (deviceDetailActivated && row && helperIdentity(item)) loadDeviceDetails(item, target);
   }
   function appendDeviceRows(container, rows) {
     // Keep every result reachable by Tab and browser find. Chromium can skip
@@ -2180,7 +2186,8 @@
         const key = JSON.stringify([item, groupLabel, helperBinding(item, observations.get(item.name) || null)]);
         if (deviceRowKeys.get(item.name) === key) continue;
         rebuild = true;
-        const row = window.rmgDeviceRow({item, groupLabel, groupPicker: deviceGroups?.picker, node, button: actionButton,
+        const row = window.rmgDeviceRow({item, actionable:Boolean(helperIdentity(item)), groupLabel,
+          groupPicker: deviceGroups?.picker, node, button: actionButton,
           rename: (title, focus, previous) => renameDevice(item, title, focus, false, previous),
           openActivity: (subject, kind, trigger) => {
             const current = reviewedDevice(subject);
@@ -2191,7 +2198,7 @@
           ownedTest: async id => {
             if (reviewedDevice(item)) await openTestRecord(id);
           },
-          files: trigger => document.dispatchEvent(new CustomEvent("rmg:files-target", {
+          files: trigger => helperIdentityMatches(item,deviceByName(item.name)) && document.dispatchEvent(new CustomEvent("rmg:files-target", {
             detail: {target: item.name, trigger, target_generation: item.target_generation,
               target_config_fingerprint: item.target_config_fingerprint, restoreFocus: () => {
                 const row = deviceRows.get(item.name);
@@ -2364,7 +2371,7 @@
     return editDevice(item);
   }
   const terminalDevices = () => (admin?.targets || []).filter(item =>
-    item.config.allowed_actions?.includes("session") ?? true);
+    helperIdentity(item) && (item.config.allowed_actions?.includes("session") ?? true));
   function terminalPickerPage(settings) {
     const changed = $("session-opening-devices").hidden !== settings;
     $("session-opening-devices").hidden = settings;
@@ -2683,13 +2690,14 @@
   }
   async function prepareSelectedTerminal(subject) {
     const expected = typeof subject === "string" ? deviceByName(subject) : subject;
+    if (!helperIdentity(expected) && (expected || typeof subject !== "string")) return;
     if (!await navigate("sessions")) return;
     const navigation = navigationGeneration, previousSession = activeSession, opener = document.activeElement;
     if (!await refreshAdmin() || navigation !== navigationGeneration || activeSession !== previousSession ||
         document.activeElement !== opener && document.activeElement !== document.body) return;
     const current = deviceByName(typeof subject === "string" ? subject : expected?.name);
     message("session-connect-progress");
-    if (!current || helperIdentity(expected) && !helperIdentityMatches(expected, current)) {
+    if (!helperIdentity(current) || expected && !helperIdentityMatches(expected, current)) {
       requireTerminalSelection();
       showTerminalPicker(); return;
     }
@@ -2734,11 +2742,9 @@
     terminalTarget = current;
     $("session-target").value = current.name;
     message("session-open-error");
-    if (!helperIdentity(current) || sessionHasUnfinishedWork()) {
+    if (!expected || sessionHasUnfinishedWork()) {
       showTerminalPicker({focus: "session-open-submit"});
-      message("session-open-error", helperIdentity(current) ?
-        "正在使用的终端仍可继续。准备好后，点击“打开终端”连接 " + current.name + "。" :
-        "设备身份还有待核对。刷新设备列表后再打开终端。");
+      if (expected) message("session-open-error","正在使用的终端仍可继续。准备好后，点击“打开终端”连接 " + current.name + "。");
       if (submit.disabled) $("session-target-search").focus({preventScroll: true});
       return;
     }
@@ -3091,6 +3097,7 @@
     }
   });
   async function editDevice(item = null, copy = false, groupId = "", manual = false) {
+    if (item && !helperIdentityMatches(item,deviceByName(item.name))) return false;
     const opener = document.activeElement;
     interactionGeneration += 1;
     if (!await discardDraft("设备配置")) return;

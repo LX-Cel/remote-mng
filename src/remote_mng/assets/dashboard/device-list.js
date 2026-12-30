@@ -71,7 +71,7 @@ function editableTitle(item, node, rename) {
   return title;
 }
 
-window.rmgDeviceRow = function ({item, groupLabel, groupPicker, node, button, rename, openDetails, buildDetails, openActivity, test, terminal, terminalLabel, files, recoverLogin, openLoginDetails, ownedTest}) {
+window.rmgDeviceRow = function ({item, actionable, groupLabel, groupPicker, node, button, rename, openDetails, buildDetails, openActivity, test, terminal, terminalLabel, files, recoverLogin, openLoginDetails, ownedTest}) {
   const root = node("article", null, "device-row");
   root.dataset.deviceName = item.name;
   const name = button(null, () => openDetails(), "device-summary device-name");
@@ -114,6 +114,10 @@ window.rmgDeviceRow = function ({item, groupLabel, groupPicker, node, button, re
     } else name.removeAttribute("aria-current");
   }
   function update(summary, login, counts, observed) {
+    if (actionable === false) {
+      setText(state,"正在更新");
+      return;
+    }
     const testing = Boolean(login?.pending);
     const latest = login && !testing && login.completedAt >= (summary?.channels?.terminal?.observed_at || 0);
     const currentState = summary?.state || "unknown";
@@ -132,6 +136,11 @@ window.rmgDeviceRow = function ({item, groupLabel, groupPicker, node, button, re
   // A long directory needs one summary per device, but only a visited device
   // needs connection actions, diagnostics or a running inspection.
   function createDetail() {
+    if (actionable === false) {
+      const details = node("div", null, "device-details"), title = editableTitle(item,node);
+      details.append(title,node("p","设备配置正在更新，完成后可继续操作。","small"));
+      return {details,title,commands:() => [],openTools:() => {}};
+    }
     let lastReport, lastLogin;
     const detailState = node("span", null, "device-state");
     const warnings = node("div", null, "device-warnings");

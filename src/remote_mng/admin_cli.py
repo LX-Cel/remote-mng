@@ -84,7 +84,7 @@ def add_commands(sub, groups, targets, profiles, templates, vault, passwords):
     rename.add_argument("--expected-name", help="Only replace this display name")
     save = command(targets, "save", "Save a complete device definition with credential references")
     save.add_argument("name")
-    save.add_argument("--replace", action="store_true", help="Replace an existing definition. The default only creates")
+    save.add_argument("--replace", action="store_true", help="Replace a definition. Apply with --expected-generation and --expected-fingerprint from preview")
     save.add_argument("--remember-password", action="store_true", help="Persist available temporary login, jump and transfer passwords")
     reviewed(save, file=True)
     add_binding(save)

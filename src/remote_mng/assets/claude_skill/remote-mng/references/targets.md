@@ -62,7 +62,7 @@ rmg --json target save TARGET --file ./remote-target.json
 rmg --json target save TARGET --file ./remote-target.json --revision REVISION --apply
 ```
 
-第一条仅预览，默认拒绝同名覆盖。第二条使用预览返回的 `revision`。有 SSH 别名或登录命令时先用 `target ssh-preview 'ssh ALIAS'` 解析本机配置。局部修改用 `target patch TARGET --file PATCH.json --revision REVISION --expected-generation GENERATION`，核对后加 `--apply`。只有明确要替换完整定义时，才在预览和应用时都加 `target save` 的 `--replace`。旧命令 `target add` 会直接替换同名目标的完整配置。
+第一条仅预览，默认拒绝同名覆盖。第二条使用预览返回的 `revision`。有 SSH 别名或登录命令时先用 `target ssh-preview 'ssh ALIAS'` 解析本机配置。局部修改用 `target patch TARGET --file PATCH.json --revision REVISION --expected-generation GENERATION`，核对后加 `--apply`。只有明确要替换完整定义时，才在预览和应用时都加 `target save` 的 `--replace`。替换时还须把预览返回的 `target_generation` 和 `target_config_fingerprint` 分别传给 `--expected-generation` 和 `--expected-fingerprint`，避免覆盖同名新设备。旧命令 `target add` 会直接替换同名目标的完整配置。
 
 ## SSH 配置模板
 

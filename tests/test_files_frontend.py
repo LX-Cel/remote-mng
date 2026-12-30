@@ -294,6 +294,17 @@ def test_reopen_uses_the_managers_last_location_and_no_implied_transfer():
 """)
 
 
+def test_file_card_with_an_unavailable_identity_does_not_read_a_fresh_same_name_endpoint():
+    run_node(r"""
+  load();
+  document.emit('rmg:files-target',{target:'lab',target_generation:undefined,target_config_fingerprint:undefined});
+  await flush();
+  assert.equal(listCalls().length,0);
+  assert(!$('files-dialog').open);
+  assert.equal(writes().length,0);
+""")
+
+
 def test_external_authentication_keeps_browser_in_place_and_offers_connection_settings():
     run_node(r"""
   window.rmgDashboard.canPromptFilePassword = () => false;
