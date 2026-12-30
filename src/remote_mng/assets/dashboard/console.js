@@ -264,8 +264,10 @@
     target.setAttribute("role", error ? "alert" : "status");
     if (changed && value) globalThis.window?.rmgMotion?.reveal(target, "status");
   }
-  function deviceResult(text, action) {
+  const deviceUndoChecks = new WeakMap();
+  function deviceResult(text, action, canUndo) {
     message("device-feedback");
+    if (action && canUndo) deviceUndoChecks.set(action,canUndo);
     dashboard.notice(text, "success", action);
   }
   function sessionNotice(value = "", error = false) {
@@ -395,7 +397,11 @@
     if (currentView !== "devices" || selectedDevice !== item.name) return;
     if (focus) deviceRows.get(item.name)?.title?.querySelector(".device-rename")?.focus({preventScroll:true});
     deviceResult(undo ? "已撤销改名" : "已改名为 " + saved.display_name,
-      undo || saved.changed === false ? null : actionButton("撤销改名", () => renameDevice(saved, previous, true, true), "quiet link"));
+      undo || saved.changed === false ? null : actionButton("撤销改名", () => renameDevice(saved, previous, true, true), "quiet link"),
+      () => {
+        const actual = deviceByName(saved.name);
+        return actual?.target_generation === saved.target_generation && (actual.display_name || actual.name) === saved.display_name;
+      });
   }
   function reviewedDevice(subject) {
     const item = deviceByName(typeof subject === "string" ? subject : subject?.name);
@@ -1934,11 +1940,22 @@
       }});
     }
     if (testConnection) register("测试连接", () => testConnection());
-    if (!directTelnet && (passwordRef || auth.state === "missing" && !config.client_keys?.length)) {
-      const missing = auth.state === "missing" || savedPassword?.available === false && !savedPassword?.locked;
-      const label = savedPassword?.storage === "memory" && savedPassword.available ? "记住 / 更新密码" : "更新密码";
-      if (missing) actions.append(actionButton(label, () => openPasswordEditor(item)));
-      else register(label, openPasswordEditor);
+    const endpoints = item.password_endpoints || (!directTelnet && (passwordRef ||
+      auth.state === "missing" && !config.client_keys?.length) ? ["login"] : []);
+    for (const endpoint of endpoints) {
+      if (!Object.hasOwn(passwordLabels,endpoint)) continue;
+      const account = passwordAccount(config,endpoint);
+      if (!account) continue;
+      const saved = endpoint === "login" ? savedPassword : credentialInfo(account.password_ref);
+      const label = endpoint !== "login" ? "更新" + passwordLabels[endpoint] + "密码" :
+        saved?.storage === "memory" && saved.available ? "记住 / 更新密码" : "更新密码";
+      const update = current => openPasswordEditor(current,{endpoint});
+      if (saved?.available === false && !saved.locked) {
+        actions.append(actionButton(label, () => {
+          const current = reviewedDevice(item);
+          if (current) update(current);
+        }));
+      } else register(label,update);
     }
     const environment = window.rmgEnvironment?.devicePanel(item.name);
     if (environment) register("查看设备环境", () => openTools("environment"), "info");
@@ -2094,6 +2111,8 @@
     container.append(...rows.slice(index));
   }
   function renderDevices({filterOnly = false} = {}) {
+    const canUndo = deviceUndoChecks.get($("device-update")?.lastElementChild);
+    if (canUndo && !canUndo()) dashboard.dismissSuccess?.();
     devicePackages?.availability();
     let closedStaleTools = false;
     if (activeDeviceTools?.dialog.open) {
@@ -2853,7 +2872,7 @@
   });
   const deviceFields = new Set(["protocol", "host", "port", "username", "password_ref", "password_env", "client_keys", "passphrase_ref", "passphrase_env", "encoding", "connect_timeout", "shell", "helper_dir", "transfer", "jump", "proxy"]);
   let deviceInitialAuth = "", endpointInitialForms = {};
-  const credentialInfo = (ref) => (admin?.targets || []).flatMap((item) => item.authentication?.references || []).find((entry) => entry.reference === ref) || (admin?.credentials || []).find((entry) => entry.reference === ref) || (ref ? {reference: ref, storage: ref.startsWith("vault:") ? "persistent" : "memory", available: false, locked: ref.startsWith("vault:") && admin?.vault?.state === "locked"} : null);
+  const credentialInfo = (ref) => !ref ? null : (admin?.targets || []).flatMap((item) => item.authentication?.references || []).find((entry) => entry.reference === ref) || (admin?.credentials || []).find((entry) => entry.reference === ref) || (ref ? {reference: ref, storage: ref.startsWith("vault:") ? "persistent" : "memory", available: false, locked: ref.startsWith("vault:") && admin?.vault?.state === "locked"} : null);
   const credentialAvailable = (ref) => Boolean(credentialInfo(ref)?.available);
   const credentialPreservable = (ref) => Boolean(ref && (credentialAvailable(ref) || credentialInfo(ref)?.storage === "persistent"));
   function passwordState(ref) {
@@ -3757,6 +3776,7 @@
     }));
   }
 
+  const passwordLabels = {login:"登录", transfer:"文件账号", jump:"跳板机", "transfer.jump":"文件跳板机"};
   function passwordAccount(config, endpoint) {
     if (endpoint === "login") return config;
     if (endpoint === "transfer.jump") return config.transfer?.jump;
@@ -3791,7 +3811,8 @@
     $("device-password-value").hidden = checking;
     $("device-password-storage").hidden = checking;
     $("device-password-current").textContent = checking ? "请求号 " + target.pending.request_id :
-      target.resume ? "" : passwordState(target.reference);
+      target.resume ? "" : target.endpoint !== "login" && target.reference?.startsWith("memory:") &&
+        credentialAvailable(target.reference) ? "当前密码仅本次有效，留空保留。" : passwordState(target.reference);
     $("device-password-save").textContent = checking ? "查询保存结果" : target.resume ? "保存并继续" : "保存密码";
     if (checking) $("device-password-new").value = "";
   }
@@ -3803,8 +3824,9 @@
     const user = account.username || "当前用户";
     passwordTarget = {name:item.name, revision:admin.revision, reference:cfg.password_ref, item, endpoint, resume};
     passwordDialogGeneration += 1;
-    const kind = {login:"登录", transfer:"文件账号", jump:"跳板机", "transfer.jump":"文件跳板机"}[endpoint];
-    $("device-password-title").textContent = (resume ? "输入"+kind+"密码" : "更新密码") + " · " + deviceTitle(item.name);
+    const kind = passwordLabels[endpoint];
+    $("device-password-label").textContent = kind + "密码";
+    $("device-password-title").textContent = (resume ? "输入" : "更新") + kind + "密码 · " + deviceTitle(item.name);
     $("device-password-address").textContent = user + "@" + host + ":" + port;
     $("device-password-new").value = "";
     $("device-password-new").placeholder = !resume && credentialAvailable(cfg.password_ref) ? "留空保留当前密码" : "输入"+kind+"密码";
@@ -3845,6 +3867,10 @@
     const value = $("device-password-new").value, remember = Boolean($("device-password-remember").checked);
     if (!target.pending && !value && (target.replacing || target.resume || !credentialAvailable(target.reference))) {
       message("device-password-error", "请填写新密码，已保存的密码可以先解锁。", true); return;
+    }
+    if (!target.pending && !value && (!remember || target.endpoint !== "login" || !target.reference?.startsWith("memory:"))) {
+      closePasswordEditor();
+      return;
     }
     $("device-password-save").disabled = true;
     try {

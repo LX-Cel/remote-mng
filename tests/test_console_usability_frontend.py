@@ -2453,6 +2453,46 @@ def test_wrong_vault_password_leaves_original_save_pending_without_target_mutati
 """)
 
 
+def test_missing_gateway_password_does_not_offer_to_repair_a_working_login():
+    run_node(r"""
+(async()=>{
+ const ref="memory:1234567890abcdef1234:old";
+ configState.targets=[{name:"lab",config:{host:"terminal",transfer:{host:"files",
+   jump:{host:"gateway",username:"relay",password_ref:ref}}},target_generation:"g",target_config_fingerprint:"cfg",
+   file_endpoint:{available:true,host:"files"},password_endpoints:["login","transfer","transfer.jump"],
+   authentication:{state:"missing",references:[{reference:ref,field:"transfer.jump.password_ref",available:false}]}}];
+ load();await flush();await openDevice();
+ const repair=findText(devicePane(),"button","更新文件跳板机密码");
+ assert(repair);
+ assert(!findText(devicePane(),"button","更新密码"));
+ await repair.click();
+ assert.equal($("device-password-address").textContent,"relay@gateway:22");
+ assert.equal($("device-password-label").textContent,"文件跳板机密码");
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_password_commands_select_the_exact_endpoint_without_a_second_picker():
+    run_node(r"""
+(async()=>{
+ configState.targets=[{name:"lab",config:{protocol:"telnet",host:"terminal",transfer:{
+   host:"files",username:"u",jump:{host:"gateway",username:"hop"}}},target_generation:"g",
+   target_config_fingerprint:"cfg",file_endpoint:{available:true,host:"files",username:"u",port:22},
+   password_endpoints:["transfer","transfer.jump"]}];
+ load();await flush();await openDevice();
+ const commands=dashboard.deviceCommands().map(c=>c.name).filter(n=>n.includes("密码"));
+ assert.deepEqual(Array.from(commands),["更新文件账号密码","更新文件跳板机密码"]);
+ await deviceCommand("更新文件账号密码");
+ assert.equal($("device-password-dialog").open,true);
+ assert.equal($("device-password-address").textContent,"u@files:22");
+ await $("device-password-close").click();
+ await deviceCommand("更新文件跳板机密码");
+ assert.equal($("device-password-address").textContent,"hop@gateway:22");
+ assert(!calls.some(c=>c.path.includes('target.password.')));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_quick_password_update_can_remember_existing_memory_value_without_full_edit():
     run_node(r"""
 (async()=>{

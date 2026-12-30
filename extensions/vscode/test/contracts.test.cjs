@@ -492,6 +492,27 @@ test("a single change-location action can either preview once or retain a bindin
   assert.throws(()=>validateFields([field],{remember:"no"}),fails("invalid_field"));
 });
 
+test("direct Telnet offers an independent SFTP password in one choice",async t=>{
+  const {deviceCommand}=require("../dist/devices"), scope=fixture();
+  const target={name:"serial",revision:"r",target_generation:"g",target_config_fingerprint:"cfg",
+    config:{protocol:"telnet",host:"serial",transfer:{host:"file",username:"files"}},password_endpoints:["transfer"]};
+  scope.checked=async()=>target;
+  scope.journal=new Journal(await directory(t),install,"project");
+  scope.runtime.get=async()=>({state:"ready"});
+  const picks=[], prompts=[], previous=vscode.window.showInputBox;
+  t.after(()=>{if(previous)vscode.window.showInputBox=previous;else delete vscode.window.showInputBox});
+  vscode.window.showInputBox=async opts=>{prompts.push(opts);return undefined};
+  t.mock.method(vscode.window,"showQuickPick",async actions=>{
+    picks.push(actions.map(a=>a.label));
+    return actions.find(a=>a.label==="更新文件账号密码");
+  });
+  await deviceCommand(scope,{name:"serial"});
+  assert.equal(picks.length,1);
+  assert.deepEqual(picks[0].filter(text=>text.includes("密码")),["更新文件账号密码"]);
+  assert.equal(prompts.length,1);
+  assert.match(prompts[0].title,/files@file:22/);
+});
+
 test("file authentication repairs only the rejected jump account and never the file recipient",async t=>{
   const {recoverLogin}=require("../dist/identity"), scope=fixture(), calls=[], fields=[];
   scope.journal=new Journal(await directory(t),install,"project");

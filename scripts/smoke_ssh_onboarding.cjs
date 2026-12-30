@@ -214,8 +214,14 @@ async function main() {
         await title.getByText("保留我的输入").waitFor();
         await undo.click();
         await title.getByText("其他窗口",{exact:true}).waitFor();
+        stage = "expire a stale rename receipt";
+        await rename.click();
+        await editor.fill("另一个名字");
+        await editor.press("Enter");
+        await undo.waitFor();
         await otherEdit(alias);
         await title.getByText(alias).waitFor();
+        assert(!await undo.isVisible(),"Offered to undo a name already replaced elsewhere");
       }
       assert.equal(await page.locator("dialog[open]").count(), 0);
       await page.locator("#device-workspace-detail").getByRole("button",{name:"打开终端",exact:true}).click();

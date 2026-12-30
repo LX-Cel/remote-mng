@@ -103,13 +103,14 @@ window.rmgDeviceGroups = function ({field, node, state, saveView, mutateGroup, r
         if (document.activeElement === input || !document.activeElement || document.activeElement === document.body)
           focus.focus({preventScroll: true});
         let restore;
+        const after = snapshot().revision;
         if (!undo) {
-          const after = snapshot().revision;
           restore = node("button", "撤销移动", "quiet link");
           restore.type = "button";
           restore.addEventListener("click", () => move(to, from, after, true));
         }
-        deviceResult((undo ? "已移回「" : "已移至「") + groupName(to) + "」", restore);
+        deviceResult((undo ? "已移回「" : "已移至「") + groupName(to) + "」", restore,
+          () => current() && member(item.name) === to && snapshot()?.revision === after);
       } finally {
         saving = false;
         input.removeAttribute("aria-busy");

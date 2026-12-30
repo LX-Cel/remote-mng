@@ -38,6 +38,29 @@ async def status(manager, request_id):
     return await manager.dispatch("target.password.status", {"name": "dev", "request_id": request_id})
 
 
+async def test_password_shortcuts_only_match_the_configured_accounts(manager):
+    targets = {
+        "direct": {"protocol": "telnet", "host": "serial.invalid"},
+        "board": {"protocol": "telnet", "host": "board.invalid", "transfer": {"host": "files.invalid",
+                  "jump": {"host": "hop.invalid"}}},
+        "shell": {"host": "shell.invalid", "jump": {"host": "hop.invalid"}},
+        "adb": {"host": "adb.invalid", "client_keys": ["/path/to/key"],
+                "transfer": {"host": "files.invalid", "client_keys": []}},
+        "blocked": {"host": "blocked.invalid", "allowed_actions": ["session"],
+                    "transfer": {"host": "files.invalid"}},
+        "file": {"host": "file.invalid", "allowed_actions": ["transfer"]},
+    }
+    for name, config in targets.items():
+        manager.config.put(name, config)
+    expected = {"dev": [], "direct": [], "board": ["transfer", "transfer.jump"], "shell": ["login", "jump"],
+                "adb": ["transfer"], "blocked": ["login"], "file": ["login"]}
+    rows = (await manager.console.administration.state())["targets"]
+    assert {r["name"]: r["password_endpoints"] for r in rows} == expected
+    for name, endpoints in expected.items():
+        result = await manager.dispatch("console.call", {"action": "target.get", "params": {"name": name}})
+        assert result["password_endpoints"] == endpoints
+
+
 async def test_transfer_jump_password_is_scoped_to_explicit_hop_and_recoverable(manager):
     select = {"name": "dev", "endpoint": "transfer.jump"}
     with pytest.raises(RemoteError) as inherited:

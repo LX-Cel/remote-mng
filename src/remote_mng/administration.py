@@ -23,12 +23,12 @@ from .device_groups import DeviceGroups, GROUP_FIELDS
 from .device_names import display_name, script_name
 from .device_packages import DevicePackages
 from .errors import RemoteError
-from .password_requests import CONNECTION_ENDPOINTS, PASSWORD_ENDPOINTS, password_config
+from .password_requests import CONNECTION_ENDPOINTS, PASSWORD_ENDPOINTS, password_config, password_endpoints
 from .host_identity import managed_key_path, match_host_keys, retain_host_keys, same_connection
 from .session_identity import REQUEST_SOURCE
 from .ssh_onboarding import endpoint_port, preview_connection, preview_ssh
 from .target_lifecycle import changed_channels, track_remote
-from .transports import file_endpoint
+from .transports import _transfer_target, file_endpoint
 
 
 _NAME = re.compile(r"[\w.-]{1,80}\Z")
@@ -65,6 +65,13 @@ def _diff(before, after, prefix=""):
         else:
             result.append({"field": path, "before": old, "after": new})
     return result
+
+
+def _account_summary(config):
+    files = file_endpoint(config)
+    transfer = _transfer_target(config) if files["available"] and config.get("transfer") else None
+    return {"authentication": authentication(config), "file_endpoint": files,
+            "password_endpoints": password_endpoints(config, transfer)}
 
 
 def cached_observations(manager, name, generation, fingerprint):
@@ -490,8 +497,7 @@ class Administration:
             value["has_runnable_tests"] = "test" in value["workflow_actions"]
             value.update(self.manager.target_check_binding(name))
             self.manager.lifecycle.names.annotate([value])
-        value["authentication"] = authentication(value["config"])
-        value["file_endpoint"] = file_endpoint(value["config"])
+        value.update(_account_summary(value["config"]))
         value.update(cached_observations(self.manager, name, value["target_generation"], value["target_config_fingerprint"]))
         return value
 
@@ -541,8 +547,7 @@ class Administration:
                 except RemoteError:
                     binding = {}
                 requirements = self.device_packages.requirements_for(binding.get("target_generation"), cfg)
-                targets.append({"name": name, "config": cfg, "authentication": authentication(cfg),
-                                "file_endpoint": file_endpoint(cfg), **binding,
+                targets.append({"name": name, "config": cfg, **_account_summary(cfg), **binding,
                                 **(choices[name] if binding else {"workflow_actions": [], "runnable_tests": []}),
                                 "has_runnable_tests": bool(binding and choices[name]["runnable_tests"]),
                                 **({"import_requirements": requirements} if requirements else {})})

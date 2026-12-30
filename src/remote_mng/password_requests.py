@@ -35,6 +35,36 @@ def password_config(config, endpoint):
     return selected
 
 
+def password_endpoints(config, file_config):
+    """Offer shortcuts for password accounts without replacing a key or environment source."""
+    file_only = config.get("allowed_actions") == ["transfer"]
+    accounts = []
+    for endpoint in PASSWORD_ENDPOINTS:
+        route = password_config(config, endpoint)
+        if not route:
+            continue
+        if endpoint.startswith("transfer"):
+            if not file_config:
+                continue
+            if endpoint == "transfer":
+                route = file_config
+        elif file_only and config.get("transfer"):
+            if endpoint == "login" or config["transfer"].get("jump") is not None:
+                continue
+        if route.get("protocol") == "telnet":
+            # A direct shell does not consume a password. In a custom login,
+            # only steps explicitly bound to this account will be rewritten.
+            ref = route.get("password_ref")
+            steps = (route.get("login_flow") or {}).get("steps") or route.get("login_steps") or []
+            if not ref or not any(step.get("send_ref") == ref for step in steps):
+                continue
+        if not route.get("password_ref") and any(route.get(key) for key in (
+                "client_keys", "password_env", "passphrase_env", "passphrase_ref")):
+            continue
+        accounts.append(endpoint)
+    return accounts
+
+
 def _valid_text(policy, value):
     return isinstance(value, str) and policy.fullmatch(value) is not None
 

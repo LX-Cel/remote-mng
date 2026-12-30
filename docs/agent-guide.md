@@ -236,7 +236,7 @@ rmg target snapshot DEVICE --json
 rmg target password set DEVICE --revision REVISION --request-id REQUEST_ID
 ```
 
-默认保存主登录密码。按出错的账号选择入口。终端跳板用 `--endpoint jump`，独立文件账号用 `--endpoint transfer`。文件通道另设跳板时用 `--endpoint transfer.jump`，沿用终端跳板时仍用 `jump`。密码加密保存在当前管理器的凭据库，本次保存只更新相应认证引用。成功回执只说明本地保存完成。要确认主登录是否成功，用 `rmg target check DEVICE --json`，需要排查其他通道时可查看 `rmg target inspect DEVICE --json` 的对应阶段。SSH 指纹仍按现有流程核对。
+先看 `target get DEVICE` 或 MCP `target_get` 的 `password_endpoints`。它只列出适合直接填密码的账号，免登录 Telnet 不列主登录账号。没有对应选项时请核对实际认证方式，保留密钥或环境变量设置。按出错的账号选择入口，省略 `--endpoint` 默认保存主登录密码。终端跳板用 `--endpoint jump`，独立文件账号用 `--endpoint transfer`。文件通道另设跳板时用 `--endpoint transfer.jump`，沿用终端跳板时仍用 `jump`。密码加密保存在当前管理器的凭据库，本次保存只更新相应认证引用。成功回执只说明本地保存完成。要确认主登录是否成功，用 `rmg target check DEVICE --json`，需要排查其他通道时可查看 `rmg target inspect DEVICE --json` 的对应阶段。SSH 指纹仍按现有流程核对。
 
 每次更新生成一个 `REQUEST_ID`。中途断开或响应丢失时，用 `rmg target password status DEVICE --request-id REQUEST_ID --json` 查询原回执。配置修订冲突时重新读取快照，核对设备和入口后再处理。Agent 只传设备名、入口、修订号等参数，密码由开发者在普通本机终端输入。有可信本地凭据来源的自动化可将其输出直接送入 `target password set --stdin`。不要把密码放在参数、聊天、终端共享会话或日志中。
 
