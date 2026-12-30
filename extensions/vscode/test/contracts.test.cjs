@@ -471,6 +471,7 @@ test("a single change-location action can either preview once or retain a bindin
 
 test("file authentication repairs only the rejected jump account and never the file recipient",async t=>{
   const {recoverLogin}=require("../dist/identity"), scope=fixture(), calls=[], fields=[];
+  scope.journal=new Journal(await directory(t),install,"project");
   const previous=vscode.window.showInputBox;
   t.after(()=>{if(previous)vscode.window.showInputBox=previous;else delete vscode.window.showInputBox});
   vscode.window.showInputBox=async opts=>{fields.push(opts);return "SYNTHETIC"};
@@ -501,9 +502,80 @@ test("file authentication repairs only the rejected jump account and never the f
   assert.deepEqual(calls,["transfer.jump","jump"]);
 });
 
+test("lost password updates use only the reviewed request even after restarting the editor",async t=>{
+  const {updatePassword}=require("../dist/identity"), storage=await directory(t), scope=fixture();
+  const previous=vscode.window.showInputBox, secret="SYNTHETIC-test-only";
+  t.after(()=>{if(previous)vscode.window.showInputBox=previous;else delete vscode.window.showInputBox});
+  let asks=0, writes=0, reads=0, id;
+  const target={name:"lab",revision:"rev1",target_generation:"g",target_config_fingerprint:"cfg",
+    config:{host:"lab",username:"test"}};
+  const fresh={...target,revision:"rev2",target_config_fingerprint:"updated"};
+  const open=()=>new Journal(storage,install,"project");
+  scope.journal=open();
+  let review;
+  scope.nav={refresh(){},async entry(entry,result){review={entry,result}}};
+  scope.target=async()=>fresh;
+  vscode.window.showInputBox=async()=>{asks++;return secret};
+  scope.runtime.submit=async(args,opts)=>{
+    writes++;id=args[args.indexOf("--request-id")+1];
+    assert.equal(opts.input,secret+"\n");
+    throw new Failure("timeout","lost");
+  };
+  scope.runtime.get=async args=>{
+    if(args[0]==="vault")return {state:"ready"};
+    assert.deepEqual(args,["target","password","status","lab","--request-id",id]);
+    if(++reads===1)throw new Failure("timeout","lost");
+    if(reads===2)return {name:"lab",state:"not_found",request_id:id};
+    return {name:"lab",state:"succeeded",endpoint:reads===3?"transfer":"login",
+      request_id:id,reviewed_revision:"rev1",revision:"rev2"};
+  };
+  await assert.rejects(updatePassword(scope,target,"login"),fails("unknown"));
+  const [entry]=await open().list(true);
+  assert.equal(entry?.id,id);
+  assert.equal(entry.kind,"password");
+  assert.deepEqual(lookup(entry),["target","password","status","lab","--request-id",id]);
+  assert.equal(entry.key,hash(JSON.stringify(["password","lab","g","login"])));
+  for(const omit of [secret,hash(secret),"cfg"])assert(!JSON.stringify(entry).includes(omit));
+  scope.journal=open();
+  assert.equal(await updatePassword(scope,fresh,"login"),undefined);
+  assert.equal(review.entry.id,id);
+  assert.equal(review.result.state,"not_found");
+  await assert.rejects(updatePassword(scope,fresh,"login"),fails("unknown"));
+  assert.equal((await open().list(true)).length,1);
+  assert.equal(await updatePassword(scope,fresh,"login"),fresh);
+  assert.equal((await open().list(true)).length,0);
+  assert.deepEqual([asks,writes,reads],[1,1,4]);
+});
+
+test("a deliberate credential update can follow a reviewed unknown without losing the old ID",async t=>{
+  const {passwordReport}=require("../dist/reports"), scope=fixture();
+  const journal=scope.journal=new Journal(await directory(t),install,"project");
+  const begin=()=>journal.begin("password","更新密码",["lab","g","login"],"lab",{endpoint:"login",reviewedRevision:"r1"});
+  const e=await begin(), original={request_id:e.id,state:"unknown",name:"lab",endpoint:"login",reviewed_revision:"r1"};
+  let build, fetches=0;
+  scope.pages={show(_id,_title,load){build=load}};
+  scope.nav={refresh(){}};
+  scope.runtime.get=async args=>{fetches++;assert.deepEqual(args,lookup(e));return original};
+  scope.runtime.submit=async()=>assert.fail("review never resubmits");
+  await assert.rejects(journal.preserveUnknownPassword(e,{...original,endpoint:"transfer"}),fails("wrong_receipt"));
+  passwordReport(scope,e,original);
+  const view=await build();
+  assert.match(view.summary,/未.*提交/);
+  assert.equal((await journal.list(true)).length,1);
+  const allow=view.actions.find(row=>row.label==="已核对，允许另行更新");
+  await allow.run();
+  assert(fetches>0);
+  assert.equal((await journal.list(true)).length,0);
+  assert.equal((await journal.list())[0].state,"unknown");
+  const next=await begin();
+  await allow.run();
+  assert.equal((await journal.list(true))[0].id,next.id);
+});
+
 test("the SSH password prompt resumes a rejected plain terminal once and binds the exact account",async t=>{
   const {connect}=require("../dist/terminal");
   const scope=fixture(), calls=[], opened=[], prompts=[];
+  scope.journal=new Journal(await directory(t),install,"project");
   const target={name:"lab",config:{protocol:"ssh",host:"local",username:"alice"},revision:"rev1",
     target_generation:"gen1",target_config_fingerprint:"before"};
   const fresh={...target,revision:"rev2",target_config_fingerprint:"after"};

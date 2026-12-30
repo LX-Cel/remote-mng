@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import {writeFile} from "node:fs/promises";
 import {Doc, doc, Failure, identifier, label, publicData, required, rows, str, strs, time, verdict} from "./model";
-import {outstanding} from "./journal";
+import {Entry, lookup, outstanding, passwordFinal, passwordUncertain} from "./journal";
 import {Scope} from "./scope";
 import {act, Action, ask, choice, confirm, evidence, Facts, Page, pick, Row, Section, tone} from "./ui";
 import {reportBar} from "./navigation";
@@ -328,6 +328,37 @@ export function batchReport(s: Scope, ref: Doc): void {
             sections:[{title:"逐板结果",sequence:true,view:"batch",rows:[...list,...remaining.map(title =>
                 ({title,key:title,status:"未启动",facts:[["本轮 TI","未运行"]] as Facts,sub:"这块板尚未派发，没有验证结果。"}))]},
                 evidence(result)],autoRefresh:result.state === "running" || result.state === "waiting" ? 2500 : undefined};
+    });
+}
+
+/** Only an explicit review of the original request may allow a separate password update. */
+export function passwordReport(s: Scope, entry: Entry, initial: Doc): void {
+    let result = initial;
+    let pending = !entry.state;
+    const query = async (reviewed: boolean) => {
+        s.active();
+        const current = await s.runtime.get(lookup(entry));
+        s.active();
+        if (passwordFinal(entry,current)) {
+            await s.journal.settle(entry,current);
+            pending = false;
+        } else if (passwordUncertain(entry,current)) {
+            if (reviewed && pending) {
+                await s.journal.preserveUnknownPassword(entry,current);
+                pending = false;
+            }
+        } else throw new Failure("wrong_receipt","未能核对原密码请求。");
+        result = current;
+        s.nav.refresh();
+    };
+    s.pages.show("password:"+entry.id,entry.label,async () => {
+        const confirmed = passwordFinal(entry,result);
+        return {title:entry.label,kicker:s.title,sections:[],facts:[["原请求号",entry.id]],
+            summary:confirmed ? (result.state==="succeeded"?"密码已保存。":"上次密码更新未生效。") :
+                pending ? "上次保存可能已生效，未重新提交。核对当前账号后，可以保留原记录并另行更新。" :
+                    "已保留原记录，未重复提交。可以在设备上另行更新密码。",
+            actions:confirmed ? [] : [act("查询保存结果",()=>query(false),"primary"),
+                ...(pending?[act("已核对，允许另行更新",()=>query(true),"quiet")]:[])]};
     });
 }
 

@@ -3,7 +3,7 @@ import {isAbsolute, posix, win32} from "node:path";
 import {linuxPath} from "./wsl";
 import {Doc, doc, display, Failure, identifier, required, rows, str, strs} from "./model";
 import {CallOptions, hash, inside, Runtime} from "./runtime";
-import {Entry, Journal, Kind, lookup} from "./journal";
+import {Entry, Journal, Kind, lookup, passwordUncertain} from "./journal";
 import {choice, confirm, Page, Pages, pick} from "./ui";
 
 export interface Location { root?: vscode.WorkspaceFolder; managerRoot?: string; runtime: Runtime; journal: Journal; secrets: vscode.SecretStorage; }
@@ -161,7 +161,7 @@ export class Scope {
             throw new Failure("wrong_receipt","返回的请求号不匹配，已停止。");
         }
         if (auth) await this.secrets.store(this.ownerKey("map-" + identifier(result.id)),e.id);
-        await this.journal.settle(e,result);
+        if (!passwordUncertain(e,result)) await this.journal.settle(e,result);
         await this.nav.entry(e,result);
         this.nav.refresh();
     }

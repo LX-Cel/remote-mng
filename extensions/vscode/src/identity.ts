@@ -1,4 +1,4 @@
-import {randomUUID} from "node:crypto";
+import {Entry, lookup, passwordFinal, passwordUncertain} from "./journal";
 import {Doc, doc, Failure, identifier, required, str, strs} from "./model";
 import {binding, Scope} from "./scope";
 import {ask, choice, confirm, pick} from "./ui";
@@ -113,17 +113,37 @@ async function readyVault(s:Scope, state:Doc):Promise<boolean> {
     return result.state==="ready" || doc(result.vault).state==="ready";
 }
 
-/** Read a secret only in a native password field. Lost replies are resolved by
- * the original request, without sending any password a second time. */
 function passwordAccount(cfg:Doc,endpoint:string):Doc {
     if (endpoint==="login") return cfg;
     if (endpoint==="transfer") return fileRoute(cfg);
     return endpoint==="transfer.jump" ? doc(doc(cfg.transfer).jump) : doc(cfg[endpoint]);
 }
 
+async function checkPassword(s:Scope,t:Doc,entry:Entry,response?:Doc):Promise<Doc|undefined> {
+    s.active();
+    const result=response && passwordFinal(entry,response) ? response :
+        await s.runtime.get(lookup(entry)).catch(():Doc=>({}));
+    if (passwordUncertain(entry,result)) {
+        await s.nav.entry(entry,result);
+        return;
+    }
+    await s.journal.settle(entry,result);
+    s.active();
+    s.nav.refresh();
+    if (result.state==="not_applied") throw new Failure("not_applied","上次更新未生效，请重新填写密码。");
+    const current=await s.target(entry.target);
+    if (!current || current.target_generation!==t.target_generation || current.revision!==result.revision)
+        throw new Failure("target_binding_changed","密码已保存，连接配置已变化，未继续连接。");
+    return current;
+}
+
+/** Recover before requesting a secret. No secret or secret-derived value goes to the journal. */
 export async function updatePassword(s:Scope,t:Doc,endpoint:string):Promise<Doc|undefined> {
     const cfg=doc(t.config), route=passwordAccount(cfg,endpoint);
-    const name=required(t.name,"设备"), id="vs-"+randomUUID();
+    const name=required(t.name,"设备"), generation=required(t.target_generation,"设备代次");
+    const prior=await s.journal.pendingPassword(name,generation,endpoint);
+    if (prior) return checkPassword(s,t,prior);
+    const reviewedRevision=required(t.revision,"配置修订"), reviewed=binding(t);
     const address=[str(route.username),route.host||cfg.host].filter(Boolean).join("@");
     const port=route.port || (route.protocol==="telnet"?23:22);
     const kind=endpoint==="login"?"登录":endpoint==="transfer"?"文件账号":endpoint==="transfer.jump"?"文件跳板机":"跳板机";
@@ -134,22 +154,26 @@ export async function updatePassword(s:Scope,t:Doc,endpoint:string):Promise<Doc|
     if (!secret) return;
     if (/[\r\n\0]/.test(secret)) throw new Failure("invalid_secret","仅支持单行口令。");
     s.active();
-    let result:Doc;
+    const entry=await s.journal.begin("password","更新"+kind+"密码 · "+name,
+        [name,generation,endpoint],name,{endpoint,reviewedRevision});
+    let result:Doc|undefined, submitted=false;
     try {
-        result=await s.runtime.submit(["target","password","set",name,"--endpoint",endpoint,"--stdin",...binding(t),
-            "--revision",required(t.revision,"配置修订"),"--request-id",id],{input:secret+"\n"});
+        s.active();
+        submitted=true;
+        result=await s.runtime.submit(["target","password","set",name,"--endpoint",endpoint,"--stdin",...reviewed,
+            "--revision",reviewedRevision,"--request-id",entry.id],{input:secret+"\n"});
     } catch(error) {
-        if (error instanceof Failure && !["unknown","timeout","invalid_response","daemon_unreachable","connection_lost","internal_error"].includes(error.code)) throw error;
-        result=await s.runtime.get(["target","password","status",name,"--request-id",id]).catch(()=>({}));
+        const receipt=error instanceof Failure ? doc(error.details.receipt) : {};
+        if (passwordFinal(entry,receipt)) result=receipt;
+        else if (!submitted || error instanceof Failure && (error.details.business_input==="not_sent" ||
+            !error.details.receipt && ["config_conflict","target_not_found","target_binding_changed","invalid_argument",
+                "invalid_params","endpoint_not_configured","credential_store_unavailable","credential_locked",
+                "vault_locked","vault_unavailable","vault_corrupt"].includes(error.code))) {
+            await s.journal.rejectPassword(entry);
+            throw error;
+        }
     }
-    if (result.state!=="succeeded" || result.name!==name || result.endpoint!==endpoint ||
-        result.request_id!==id || result.reviewed_revision!==t.revision || !result.revision)
-        throw new Failure("unknown","未核实本次密码更新，未重新发送。",{request_id:id});
-    s.nav.refresh();
-    const current=await s.target(name);
-    if (!current || current.target_generation!==t.target_generation || current.revision!==result.revision)
-        throw new Failure("target_binding_changed","连接配置已变化，已停止。");
-    return current;
+    return checkPassword(s,t,entry,result);
 }
 
 export async function recoverLogin(s:Scope,t:Doc,error:unknown,repaired:Set<string>,file=false):Promise<Doc|undefined> {

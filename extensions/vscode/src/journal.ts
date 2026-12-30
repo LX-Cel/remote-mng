@@ -4,11 +4,12 @@ import * as path from "node:path";
 import {Doc, doc, Failure, identifier, str} from "./model";
 import {hash, Installation} from "./runtime";
 
-export const kinds = ["board","batch","workflow","session","transfer","relay","test","draft","exec","inspect","agent","job","extension"] as const;
+export const kinds = ["board","batch","workflow","session","transfer","relay","test","draft","exec","inspect","agent","job","extension","password"] as const;
 export type Kind = typeof kinds[number];
 export interface Entry {
     id: string; kind: Kind; label: string; created: number; key: string;
     state?: string; resource?: string; target?: string;
+    account?: {endpoint:string; reviewedRevision:string};
 }
 
 export function lookup(e: Pick<Entry,"kind"|"id"|"target">): string[] {
@@ -17,6 +18,7 @@ export function lookup(e: Pick<Entry,"kind"|"id"|"target">): string[] {
         case "batch": case "board": return ["verify","resume","--request-id",id,"--wait","0"];
         case "workflow": return ["workflow","request-get",identifier(e.target),"--request-id",id];
         case "test": return ["test","request-get","--target",e.target ?? "","--request-id",id];
+        case "password": return ["target","password","status",e.target ?? "","--request-id",id];
         case "relay": return ["file","request-get",id];
         case "inspect": return ["target","inspect-request",e.target ?? "",id];
         case "extension": return ["extension","get",id];
@@ -30,6 +32,28 @@ export function outstanding(result: Doc): boolean {
     const state = str(result.state);
     return result.wait_timed_out === true || result.verdict === "unknown" ||
         ["unknown","starting","running","pending","queued","waiting","preparing","needs_attention","dispatching","cancel_requested"].includes(state);
+}
+
+function intentKey(kind: Kind, intent: string[]): string {
+    return hash(JSON.stringify([kind,...intent]));
+}
+
+function samePasswordRequest(entry: Entry, result: Doc): boolean {
+    const account = entry.account;
+    return entry.kind === "password" && !!account && !!entry.target && !!account.reviewedRevision &&
+        result.request_id === entry.id && result.name === entry.target && result.endpoint === account.endpoint &&
+        result.reviewed_revision === account.reviewedRevision;
+}
+
+export function passwordFinal(entry: Entry, result: Doc): boolean {
+    return samePasswordRequest(entry,result) &&
+        (result.state === "not_applied" || (result.state === "succeeded" && !!str(result.revision)));
+}
+
+export function passwordUncertain(entry: Entry, result: Doc): boolean {
+    if (result.state === "not_found") return entry.kind === "password" && !!entry.account &&
+        result.request_id === entry.id && result.name === entry.target && !result.endpoint && !result.reviewed_revision;
+    return result.state === "unknown" && samePasswordRequest(entry,result);
 }
 
 function valid(x: Doc): boolean {
@@ -74,9 +98,16 @@ export class Journal {
             return {entry,file};
         return;
     }
-    async begin(kind: Kind, label: string, intent: string[], target?: string): Promise<Entry> {
-        const key = hash(JSON.stringify([kind,...intent]));
-        const entry = {id:"vs-" + randomUUID(), kind, label, created:Date.now()/1000, key, target};
+    async pendingPassword(name: string, generation: string, endpoint: string): Promise<Entry | undefined> {
+        const lock = intentKey("password",[name,generation,endpoint])+".pending";
+        const entry = (await this.pending(lock))?.entry;
+        if (entry && (entry.kind !== "password" || entry.target !== name || entry.account?.endpoint !== endpoint))
+            throw new Failure("wrong_receipt","本机待核对的密码记录与设备不符。");
+        return entry;
+    }
+    async begin(kind: Kind, label: string, intent: string[], target?: string, account?: Entry["account"]): Promise<Entry> {
+        const key = intentKey(kind,intent);
+        const entry = {id:"vs-" + randomUUID(), kind, label, created:Date.now()/1000, key, target, ...(account ? {account} : {})};
         const lock = key+".pending", destination = path.join(this.directory,lock);
         const staging = entry.id+".preparing", source = path.join(this.directory,staging);
         const file = path.join(staging,entry.id+".json");
@@ -103,7 +134,16 @@ export class Journal {
         return entry;
     }
     async settle(entry: Entry, result: Doc): Promise<void> {
+        if (entry.kind === "password" && !passwordFinal(entry,result))
+            throw new Failure("unknown","密码更新仍待核实，未重新提交。原请求号 "+entry.id,{request_id:entry.id});
         if (!outstanding(result)) await this.record(entry,result);
+    }
+    async rejectPassword(entry: Entry): Promise<void> {
+        if (entry.kind === "password") await this.record(entry,{state:"rejected"});
+    }
+    async preserveUnknownPassword(entry: Entry, result: Doc): Promise<void> {
+        if (!passwordUncertain(entry,result)) throw new Failure("wrong_receipt","无法核对原密码请求。");
+        await this.record(entry,{state:"unknown"});
     }
     // Only the extension review page can acknowledge a final unknown outcome.
     // Preserve the real state, never release an unrelated task or a replacement request.

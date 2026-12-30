@@ -11,7 +11,7 @@ import {build, Item, Tree, View, views, boardPage} from "./views";
 import {Observer} from "./observer";
 import {Sidebar} from "./sidebar";
 import {act, choice, confirm, guard, Page, pick} from "./ui";
-import {batchReport, recover, report} from "./reports";
+import {batchReport, passwordReport, recover, report} from "./reports";
 import {bindProject, checkBoardDevice, contextArgs, createSuite, deployment, deviceNames, verify} from "./verification";
 import {connect, terminal} from "./terminal";
 import {browse, fileHistory, fileReport, filesHome, relay, sendFile} from "./files";
@@ -329,6 +329,10 @@ class Workbench implements vscode.Disposable, Navigation {
     }
 
     async entry(entry: Entry, result: Doc): Promise<void> {
+        if (entry.kind === "password") {
+            if (this.scope) passwordReport(this.scope,entry,result);
+            return;
+        }
         if (entry.kind === "board") return this.open("boardReport",result);
         if (entry.kind === "batch") return this.open("batchReport",result);
         if (entry.kind === "extension") return this.open("extensionReport",result);
