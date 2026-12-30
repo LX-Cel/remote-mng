@@ -448,12 +448,13 @@ async def start_update(home=None, install_dir=None, claude_dir=None, plan_id=Non
         selected = version or current.get("previous_version")
         if not selected or selected not in current["versions"] or selected == current["current_version"]:
             raise RemoteError("rollback_unavailable", "Select a different retained compatible installed version")
-        from .config import ensure_config_compatible
         from .identity import DISTRIBUTION, ensure_same, profile_of
-        candidate = dist._manifest(root / "versions" / selected) if DISTRIBUTION else {}
-        if DISTRIBUTION:
+        candidate_dir = root / "versions" / selected
+        native = current["kind"] == "standalone" and (candidate_dir / dist.MANIFEST).is_file()
+        candidate = dist._manifest(candidate_dir) if DISTRIBUTION or native else {}
+        if candidate:
             ensure_same(DISTRIBUTION, profile_of(candidate))
-        ensure_config_compatible(home, core_version(candidate, selected))
+        dist._check_configuration(home, candidate, selected)
         plan = {"id": uuid.uuid4().hex, "action": "rollback", "state": "ready", "created_at": time.time(),
                 "current_version": current["current_version"], "target_version": selected,
                 "home": str(home), "install_dir": str(root), "claude_dir": str(claude) if claude is not None else None, "installation": current}
@@ -844,6 +845,9 @@ async def _execute(home, record):
                 executable = Path(candidate["directory"]) / candidate["manifest"]["executable"]
                 checks.append(await _preflight_process(home, record, [str(executable)], candidate["version"]))
             _progress(home, record, "preparing", process_preflight=checks)
+        # A device may have been edited since the plan was created. Reject
+        # incompatible switches while the current manager can still serve it.
+        dist._check_configuration(home, prepared["manifest"], plan["target_version"])
         was_running = restart_required
         _progress(home, record, "quiescing", daemon_was_running=was_running)
         dist._json(switch, {"id": record["id"], "created_at": time.time()})
@@ -1130,6 +1134,8 @@ async def _execute_source(home, record):
         if blockers:
             raise RemoteError("update_blocked", "Resolve local activity before replacing the uv environment", {"blockers": blockers})
         status = await _daemon(home)
+        from .config import ensure_config_compatible
+        ensure_config_compatible(home, plan["target_version"])
         was_running = bool(status.get("running") or status.get("unreachable")) or plan.get("restore_daemon", False)
         _progress(home, record, "quiescing", daemon_was_running=was_running)
         dist._json(switch, {"id": record["id"], "created_at": time.time()})

@@ -155,8 +155,8 @@ def atomic_json(path: Path, data: dict) -> None:
     temp.replace(path)
 
 
-def ensure_config_compatible(home, version):
-    """Reject a program downgrade which cannot read saved credential references.
+def ensure_config_compatible(home, version, *, extension_api=None):
+    """Reject a program downgrade which cannot read saved device settings.
 
     Compatibility is checked without deleting fields, resolving secrets or
     rolling back the developer's configuration as a side effect.
@@ -164,21 +164,32 @@ def ensure_config_compatible(home, version):
     if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         return
     selected_version = tuple(map(int, version.split(".")))
+    if selected_version >= (0, 43, 0):
+        return
     root = management_home(home).expanduser()
+    path = root / "config.json"
+    try:
+        document = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
+        targets = document.get("targets", {})
+        if not isinstance(targets, dict):
+            raise ValueError
+    except (ValueError, OSError, AttributeError):
+        raise RemoteError("config_version_incompatible", "The saved configuration could not be checked before changing versions") from None
+    # Earlier extension-aware builds can share a core version with legacy
+    # releases. Legacy Target rejects even a null transport as an extra field.
+    if (not (type(extension_api) is int and extension_api == 1)
+            and any(isinstance(value, dict) and "transport" in value for value in targets.values())):
+        raise RemoteError("config_version_incompatible",
+                          "Saved SSH transport routes require remote-mng 0.43.0 or a core supporting extension API 1",
+                          {"selected_version": version, "minimum_version": "0.43.0", "configuration_changed": False})
     if selected_version < (0, 11, 1):
-        path = root / "config.json"
-        try:
-            document = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
-            def automatic_shell(value):
-                if isinstance(value, dict):
-                    return value.get("shell") == "auto" or any(automatic_shell(item) for item in value.values())
-                if isinstance(value, list):
-                    return any(automatic_shell(item) for item in value)
-                return False
-            incompatible = automatic_shell(document.get("targets", {}))
-        except (ValueError, OSError, AttributeError):
-            raise RemoteError("config_version_incompatible", "The saved configuration could not be checked before changing versions") from None
-        if incompatible:
+        def automatic_shell(value):
+            if isinstance(value, dict):
+                return value.get("shell") == "auto" or any(automatic_shell(item) for item in value.values())
+            if isinstance(value, list):
+                return any(automatic_shell(item) for item in value)
+            return False
+        if automatic_shell(targets):
             raise RemoteError("config_version_incompatible", "Automatic shell detection requires remote-mng 0.11.1 or later; review and restore compatible shell settings before downgrade",
                               {"selected_version": version, "minimum_version": "0.11.1", "configuration_changed": False})
     if selected_version < (0, 10, 0):
@@ -189,10 +200,6 @@ def ensure_config_compatible(home, version):
             raise RemoteError("config_version_incompatible",
                               "Saved device identities or encrypted credentials require remote-mng 0.10.0 or later",
                               {"selected_version": version, "minimum_version": "0.10.0", "configuration_changed": False})
-        try:
-            current_config = json.loads((root / "config.json").read_text(encoding="utf-8-sig")) if (root / "config.json").is_file() else {}
-        except (ValueError, OSError):
-            raise RemoteError("config_version_incompatible", "The saved configuration could not be checked before changing versions") from None
         def persistent_reference(value):
             if isinstance(value, dict):
                 return any((key.endswith("_ref") and isinstance(item, str) and item.startswith("vault:"))
@@ -200,18 +207,12 @@ def ensure_config_compatible(home, version):
             if isinstance(value, list):
                 return any(persistent_reference(item) for item in value)
             return False
-        if persistent_reference(current_config):
+        if persistent_reference(document):
             raise RemoteError("config_version_incompatible",
                               "Encrypted credential references require remote-mng 0.10.0 or later",
                               {"selected_version": version, "minimum_version": "0.10.0", "configuration_changed": False})
     if selected_version >= (0, 9, 0):
         return
-    path = root / "config.json"
-    try:
-        document = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
-        targets = document.get("targets", {})
-    except (ValueError, OSError, AttributeError):
-        raise RemoteError("config_version_incompatible", "The saved configuration could not be checked before changing versions") from None
     testing = document.get("testing", {})
     if not isinstance(testing, dict):
         raise RemoteError("config_version_incompatible", "Testing configuration could not be checked before changing versions")

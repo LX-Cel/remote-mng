@@ -609,10 +609,13 @@ def _integrate_bound_command(home, binding):
     return install_command(root)
 
 
-async def _activate(root, directory, manifest, home, claude_dir, health, source=None):
+def _check_configuration(home, manifest, version):
     from .config import ensure_config_compatible
-    profile = manifest.get("distribution")
-    ensure_config_compatible(home, profile["core"]["version"] if profile else manifest["version"])
+    ensure_config_compatible(home, core_version(manifest, version), extension_api=manifest.get("extension_api"))
+
+
+async def _activate(root, directory, manifest, home, claude_dir, health, source=None):
+    _check_configuration(home, manifest, manifest["version"])
     before = installation_status(root)
     binding = _launchers(root, home)
     if os.name == "nt":
@@ -832,12 +835,11 @@ async def prepare_artifact(archive, sha256, *, install_dir=None, home=None, clau
 
 
 async def _prepare_rollback_locked(root, home, version):
-    from .config import ensure_config_compatible
     status = installation_status(root)
     selected = _version(version or status["previous_version"])
     directory = root / "versions" / selected
     manifest = _manifest(directory)
-    ensure_config_compatible(home, core_version(manifest, selected))
+    _check_configuration(home, manifest, selected)
     expected_platform = platform_tag()
     if manifest["version"] != selected or manifest["platform"] != expected_platform:
         _fail("platform_mismatch", "Rollback candidate does not match the selected version and platform",

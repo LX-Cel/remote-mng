@@ -138,6 +138,20 @@ async def checked_record(journey):
     return {"id": "b" * 32, "state": "queued", "created_at": 0, "plan": plan, "events": []}
 
 
+async def test_late_transport_change_keeps_old_manager_running(journey):
+    from remote_mng.config import Config
+
+    home, root, claude, state = journey
+    record = await checked_record(journey)
+    Config(home).put("board", {"host": "localhost",
+                               "transport": {"action": "tunnel.connect", "sha256": "a" * 64}})
+    with pytest.raises(RemoteError, match="SSH"):
+        await upd._execute(home, record)
+    assert state["version"] == "0.3.0" and state["running"]
+    assert not any(call[0] in {"stop", "activate", "start"} for call in state["calls"])
+    assert not (home / "runtime/update-switch.json").exists()
+
+
 async def test_independent_creation_failure_keeps_old_manager_and_version(journey, monkeypatch):
     home, root, claude, state = journey
     record = await checked_record(journey)

@@ -71,6 +71,18 @@ def source_journey(tmp_path, monkeypatch):
     return home, root, claude, record, state
 
 
+async def test_source_rechecks_device_routes_before_stopping_manager(source_journey):
+    from remote_mng.config import Config
+
+    home, root, claude, record, state = source_journey
+    Config(home).put("board", {"host": "localhost",
+                               "transport": {"action": "tunnel.connect", "sha256": "a" * 64}})
+    with pytest.raises(RemoteError, match="SSH"):
+        await upd._execute_source(home, record)
+    assert state["running"] and not state["calls"]
+    assert not (home / "runtime/update-switch.json").exists()
+
+
 async def test_source_release_without_wheel_is_blocked_before_worker(source_journey):
     home, root, claude, record, state = source_journey
     record["plan"]["release"]["wheel"] = None
