@@ -23,7 +23,9 @@ from .device_groups import DeviceGroups, GROUP_FIELDS
 from .device_names import display_name, script_name
 from .device_packages import DevicePackages
 from .errors import RemoteError
-from .password_requests import CONNECTION_ENDPOINTS, PASSWORD_ENDPOINTS, password_config, password_endpoints
+from .password_requests import (
+    CONNECTION_ENDPOINTS, PASSWORD_ENDPOINTS, password_config, password_endpoints, require_temporary_login,
+)
 from .host_identity import managed_key_path, match_host_keys, retain_host_keys, same_connection
 from .session_identity import REQUEST_SOURCE
 from .ssh_onboarding import endpoint_port, preview_connection, preview_ssh
@@ -475,11 +477,9 @@ class Administration:
         if endpoint != "login" and (not password_config(config, endpoint) or "password" not in params):
             raise RemoteError("endpoint_not_configured", "Select a configured endpoint and enter its password")
         if "password" not in params:
-            if not (params.get("remember_password") and str(config.get("password_ref", "")).startswith("memory:")):
+            if not params.get("remember_password"):
                 raise RemoteError("invalid_credential", "Enter a new password or remember an available temporary password")
-            from .credentials import reference_readiness
-            if not reference_readiness(config["password_ref"])["available"]:
-                raise RemoteError("credential_missing", "The temporary password has expired; enter the device password once to remember it")
+            require_temporary_login(config)
         values = {key: params[key] for key in ("password", "remember_password", "expected_revision", "dry_run") if key in params}
         if endpoint != "login":
             values["connection_passwords"] = {endpoint: values.pop("password")}
@@ -487,6 +487,8 @@ class Administration:
                       expected_target_config_fingerprint=binding["target_config_fingerprint"])
         result = await self.save_target({**values, "name": name, "mode": "replace", "config": config},
                                         credential_endpoints={"target" if endpoint == "login" else endpoint})
+        if result.get("dry_run"):
+            result.update(binding)
         return result
 
     def get_target(self, name):

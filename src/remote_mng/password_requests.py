@@ -67,6 +67,16 @@ def password_endpoints(config, file_config):
     return accounts
 
 
+def require_temporary_login(config):
+    """Only the caller-approved primary memory reference may be persisted without input."""
+    from .credentials import reference_readiness
+    ref = config.get("password_ref")
+    if not isinstance(ref, str) or not ref.startswith("memory:"):
+        raise RemoteError("invalid_credential", "There is no temporary login password to remember")
+    if not reference_readiness(ref)["available"]:
+        raise RemoteError("credential_missing", "The temporary password has expired; enter the device password once to remember it")
+
+
 def _valid_text(policy, value):
     return isinstance(value, str) and policy.fullmatch(value) is not None
 

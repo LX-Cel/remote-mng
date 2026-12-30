@@ -27,10 +27,13 @@ class ConsoleManagement:
             raise RemoteError("invalid_params", "An action and parameter object are required")
         if action.startswith("template."):
             return await self.templates.call(action, params or {})
-        if action in {"target.password.set", "target.password.status"}:
+        if action.startswith("target.password."):
             from .rpc_dispatch import call_handler
-            method = self.credentials.set if action == "target.password.set" else self.credentials.status
-            return await call_handler(action, method, params or {})
+            methods = {"target.password.set": self.credentials.set, "target.password.status": self.credentials.status}
+            if "request_id" in (params or {}):
+                methods["target.password.save"] = self.credentials.remember
+            if action in methods:
+                return await call_handler(action, methods[action], params or {})
         if action == "storage.cleanup":
             from .rpc_dispatch import call_handler
             return await call_handler(action, self.local_storage.cleanup, params or {})

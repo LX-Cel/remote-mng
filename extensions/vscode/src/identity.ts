@@ -1,5 +1,5 @@
 import {Entry, lookup, passwordFinal, passwordUncertain} from "./journal";
-import {Doc, doc, Failure, identifier, required, str, strs} from "./model";
+import {Doc, doc, Failure, identifier, required, rows, str, strs} from "./model";
 import {binding, Scope} from "./scope";
 import {ask, choice, confirm, pick} from "./ui";
 import * as vscode from "vscode";
@@ -137,8 +137,14 @@ async function checkPassword(s:Scope,t:Doc,entry:Entry,response?:Doc):Promise<Do
     return current;
 }
 
+export function temporaryLogin(t:Doc):boolean {
+    const ref=str(doc(t.config).password_ref);
+    return ref.startsWith("memory:") && rows(doc(t.authentication).references)
+        .some(item=>item.reference===ref && item.storage==="memory" && item.available===true);
+}
+
 /** Recover before requesting a secret. No secret or secret-derived value goes to the journal. */
-export async function updatePassword(s:Scope,t:Doc,endpoint:string):Promise<Doc|undefined> {
+export async function updatePassword(s:Scope,t:Doc,endpoint:string,repair=false):Promise<Doc|undefined> {
     const cfg=doc(t.config), route=passwordAccount(cfg,endpoint);
     const name=required(t.name,"设备"), generation=required(t.target_generation,"设备代次");
     const prior=await s.journal.pendingPassword(name,generation,endpoint);
@@ -149,9 +155,12 @@ export async function updatePassword(s:Scope,t:Doc,endpoint:string):Promise<Doc|
     const kind=endpoint==="login"?"登录":endpoint==="transfer"?"文件账号":endpoint==="transfer.jump"?"文件跳板机":"跳板机";
     const state=await s.runtime.get(["vault","status"]);
     if (!await readyVault(s,state)) return;
+    const canRemember=!repair && endpoint==="login" && temporaryLogin(t);
+    const prompt=canRemember ? "留空按 Enter 记住当前密码，输入新密码将替换它。在 "+s.title+" 加密保存。" :
+        "按 Enter 在 "+s.title+" 加密保存并替换此账号原密码。";
     const secret=await vscode.window.showInputBox({title:kind+"密码 · "+address+":"+port,password:true,
-        ignoreFocusOut:true,prompt:"按 Enter 在 "+s.title+" 加密保存并替换此账号原密码。"});
-    if (!secret) return;
+        ignoreFocusOut:true,prompt});
+    if (secret===undefined || (!secret && !canRemember)) return;
     if (/[\r\n\0]/.test(secret)) throw new Failure("invalid_secret","仅支持单行口令。");
     s.active();
     const entry=await s.journal.begin("password","更新"+kind+"密码 · "+name,
@@ -160,14 +169,16 @@ export async function updatePassword(s:Scope,t:Doc,endpoint:string):Promise<Doc|
     try {
         s.active();
         submitted=true;
-        result=await s.runtime.submit(["target","password","set",name,"--endpoint",endpoint,"--stdin",...reviewed,
-            "--revision",reviewedRevision,"--request-id",entry.id],{input:secret+"\n"});
+        const receipt=[...reviewed,"--revision",reviewedRevision,"--request-id",entry.id];
+        result=secret ? await s.runtime.submit(["target","password","set",name,"--endpoint",endpoint,"--stdin",...receipt],
+            {input:secret+"\n"}) : await s.runtime.submit(["target","password","remember",name,"--apply",...receipt]);
     } catch(error) {
         const receipt=error instanceof Failure ? doc(error.details.receipt) : {};
         if (passwordFinal(entry,receipt)) result=receipt;
         else if (!submitted || error instanceof Failure && (error.details.business_input==="not_sent" ||
             !error.details.receipt && ["config_conflict","target_not_found","target_binding_changed","invalid_argument",
-                "invalid_params","endpoint_not_configured","credential_store_unavailable","credential_locked",
+                "invalid_params","endpoint_not_configured","invalid_credential","credential_missing",
+                "credential_store_unavailable","credential_locked",
                 "vault_locked","vault_unavailable","vault_corrupt"].includes(error.code))) {
             await s.journal.rejectPassword(entry);
             throw error;
@@ -200,5 +211,5 @@ export async function recoverLogin(s:Scope,t:Doc,error:unknown,repaired:Set<stri
     if (!["authentication_failed","credential_missing","login_required"].includes(error.code) || account.password_env ||
         account.passphrase_ref || account.passphrase_env || strs(account.client_keys).length || account.login_flow ||
         Array.isArray(account.login_steps) && account.login_steps.length) throw error;
-    return updatePassword(s,t,endpoint);
+    return updatePassword(s,t,endpoint,true);
 }

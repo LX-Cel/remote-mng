@@ -218,6 +218,50 @@ async def test_remember_login_only_keeps_temporary_jump_and_transfer(admin, run,
     assert already_saved.value.code == "invalid_credential"
 
 
+@pytest.mark.parametrize("first", ["cli", "mcp"])
+async def test_remember_existing_password_is_bound_and_recovered_across_clients(admin, run, first):
+    await admin.console.call("vault.setup", {"passphrase": "fixture-only-passphrase"})
+    revision = (await run("settings", "get"))["revision"]
+    original = await admin.console.call("target.save", {
+        "name": "lab", "mode": "create", "expected_revision": revision, "dry_run": False,
+        "config": {"host": "lab.invalid", "transfer": {"host": "transfer.invalid"}},
+        "password": "fixture-temporary-main", "connection_passwords": {"transfer": "fixture-temporary-file"}})
+    cmd = ("target", "password", "remember", "lab")
+    preview = await run(*cmd)
+    assert preview["target_generation"] == original["target_generation"]
+    assert preview["target_config_fingerprint"] == original["target_config_fingerprint"]
+    checked = {"name": "lab", "expected_revision": preview["revision"], "dry_run": False,
+               "expected_target_generation": preview["target_generation"],
+               "expected_target_config_fingerprint": preview["target_config_fingerprint"], "request_id": "keep-one"}
+    with pytest.raises(RemoteError) as changed:
+        await admin.console.call("target.password.save", {**checked, "remember_password": True,
+                                                         "expected_target_generation": "old"})
+    assert changed.value.code == "target_binding_changed"
+    assert (await run("vault", "status"))["entry_count"] == 0
+    server = mcp_server.create_server()
+
+    async def submit(mode):
+        if mode == "mcp":
+            response = await server.call_tool("target_password_remember", checked)
+            assert not response.is_error
+            return response.structured_content
+        return await run(*cmd, "--revision", preview["revision"], "--apply", "--request-id", "keep-one",
+                         "--expected-generation", preview["target_generation"],
+                         "--expected-fingerprint", preview["target_config_fingerprint"])
+
+    saved = await submit(first)
+    assert saved["state"] == "succeeded" and saved["request_id"] == "keep-one"
+    assert saved["endpoint"] == "login" and saved["reviewed_revision"] == preview["revision"]
+    assert saved == await submit("mcp" if first == "cli" else "cli")
+    assert saved == await run("target", "password", "status", "lab", "--request-id", "keep-one")
+    assert saved == await admin.console.call("target.password.status", {"name": "lab", "request_id": "keep-one"})
+    assert "fixture-temporary-" not in json.dumps(saved)
+    assert (await run("vault", "status"))["entry_count"] == 1
+    updated = (await run("target", "get", "lab"))["config"]
+    assert updated["password_ref"].startswith("vault:")
+    assert updated["transfer"] == original["config"]["transfer"]
+
+
 async def test_local_guard_failures_never_connect_to_replaced_device(admin, run):
     admin.config.put("lab", {"host": "lab.invalid"})
     for action in ("install", "health", "storage"):

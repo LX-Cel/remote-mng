@@ -39,7 +39,7 @@
 
   function final(target, record, result) {
     return same(target,record,result) &&
-      (result.state === "not_applied" || (result.state === "succeeded" && Boolean(result.revision)));
+      (result.state === "not_applied" || (result.state === "succeeded" && typeof result.revision === "string" && result.revision.length > 0));
   }
 
   function uncertain(target, record, result) {
@@ -61,7 +61,8 @@
         throw error;
       }
       if (!result && ["config_conflict", "target_not_found", "target_binding_changed", "invalid_argument",
-          "invalid_params", "endpoint_not_configured", "credential_store_unavailable", "credential_locked",
+          "invalid_params", "endpoint_not_configured", "invalid_credential", "credential_missing",
+          "credential_store_unavailable", "credential_locked",
           "vault_locked", "vault_unavailable", "vault_corrupt"].includes(error.code)) {
         clear(target,record);
         throw error;

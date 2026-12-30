@@ -39,7 +39,7 @@ _ADMIN_FIELDS = {
     "target.ssh-preview": {"connection"},
     "target.save": {"name", "config", "mode", "password", "connection_passwords", "remember_password",
                     "expected_revision", "expected_target_generation", "expected_target_config_fingerprint", "dry_run"},
-    "target.password.save": {"name", "password", "remember_password", "expected_revision", "dry_run",
+    "target.password.save": {"name", "password", "remember_password", "expected_revision", "dry_run", "request_id",
                              "endpoint", "expected_target_generation", "expected_target_config_fingerprint"},
     "target.password.set": {"name", "password", "endpoint", "expected_revision", "expected_generation",
                             "expected_fingerprint", "request_id"},

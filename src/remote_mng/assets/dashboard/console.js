@@ -686,6 +686,11 @@
     };
     if (login && resume && await repairLogin(item, "file", code, route, done)) return;
     if (code === "action_denied") return editDevice(item);
+    if (event.detail.missingKey && !["jump","transfer.jump"].includes(route) &&
+        !item.config.transfer?.client_keys?.length && item.config.client_keys?.length && item.config.protocol !== "telnet") {
+      if (await editDevice(item)) $($("device-keys").disabled ? "device-auth" : "device-keys").focus();
+      return;
+    }
     if (code === "unsupported" || code === "transfer_endpoint_required") {
       if (!await editDevice(item)) return;
       openDeviceAdvanced("device-transfer-options");
@@ -3819,6 +3824,18 @@
     passwordTarget = null; passwordDialogGeneration += 1;
     $("device-password-new").value = ""; $("device-password-dialog").close();
   }
+  function passwordAction(target) {
+    if (target.pending) return "查询保存结果";
+    if (target.resume) return "保存并继续";
+    if (target.replacing || $("device-password-new").value || !credentialAvailable(target.reference)) return "保存密码";
+    return target.endpoint === "login" && target.reference.startsWith("memory:") &&
+      $("device-password-remember").checked ? "记住当前密码" : "完成";
+  }
+  function updatePasswordAction() {
+    if (passwordTarget && !$("device-password-save").disabled) $("device-password-save").textContent = passwordAction(passwordTarget);
+  }
+  $("device-password-new").addEventListener("input",updatePasswordAction);
+  $("device-password-remember").addEventListener("change",updatePasswordAction);
   function passwordFields(target) {
     const checking = Boolean(target.pending);
     $("device-password-value").hidden = checking;
@@ -3826,7 +3843,7 @@
     $("device-password-current").textContent = checking ? "请求号 " + target.pending.request_id :
       target.resume ? "" : target.endpoint !== "login" && target.reference?.startsWith("memory:") &&
         credentialAvailable(target.reference) ? "当前密码仅本次有效，留空保留。" : passwordState(target.reference);
-    $("device-password-save").textContent = checking ? "查询保存结果" : target.resume ? "保存并继续" : "保存密码";
+    $("device-password-save").textContent = passwordAction(target);
     if (checking) $("device-password-new").value = "";
   }
   function openPasswordEditor(item, {endpoint = "login",resume} = {}) {
@@ -3845,8 +3862,8 @@
     $("device-password-new").value = "";
     $("device-password-new").placeholder = !resume && credentialAvailable(cfg.password_ref) ? "留空保留当前密码" : "输入"+kind+"密码";
     passwordTarget.pending = window.rmgPasswordReceipts.read(passwordTarget);
-    passwordFields(passwordTarget);
     $("device-password-remember").checked = true; $("device-password-save").disabled = false;
+    passwordFields(passwordTarget);
     message("device-password-error"); $("device-password-dialog").showModal();
     if (passwordTarget.pending) void saveDevicePassword();
     else $("device-password-new").focus();
@@ -3898,7 +3915,7 @@
         message("device-password-error", "此设备的登录设置已变化，请重新打开。", true);
         return;
       }
-      if (target.pending || (remember && value)) {
+      if (target.pending || remember) {
         const receipts = window.rmgPasswordReceipts, querying = Boolean(target.pending);
         const record = target.pending ||= receipts.reserve(target, identifier());
         const identity = {name:item.name, request_id:record.request_id};
@@ -3909,10 +3926,13 @@
           return adminCall("target.password.status", identity);
         };
         if (!querying) $("device-password-save").textContent = "保存中…";
-        saved = querying ? await query() : await receipts.submit(target, record, () =>
-          adminCall("target.password.set", {...identity, password:value,endpoint:target.endpoint,
+        const save = () => value
+          ? adminCall("target.password.set", {...identity, password:value,endpoint:target.endpoint,
             expected_revision:target.revision,expected_generation:item.target_generation,
-            expected_fingerprint:item.target_config_fingerprint}), query);
+            expected_fingerprint:item.target_config_fingerprint})
+          : adminCall("target.password.save", {...identity,...expectedBinding(item),
+            expected_revision:target.revision,remember_password:true,dry_run:false});
+        saved = querying ? await query() : await receipts.submit(target,record,save,query);
         if (!active()) return;
         if (!receipts.final(target,record,saved)) {
           if (!replace || !receipts.uncertain(target,record,saved)) return waitForPasswordReceipt(target,saved);
@@ -3944,10 +3964,9 @@
           return;
         }
       } else {
-        const params = {name:target.name,expected_revision:target.revision,remember_password:remember,dry_run:false};
-        Object.assign(params,expectedBinding(item));
+        const params = {name:target.name,expected_revision:target.revision,remember_password:false,dry_run:false,
+          password:value,...expectedBinding(item)};
         if (target.endpoint !== "login") params.endpoint = target.endpoint;
-        if (value) params.password = value;
         saved = await adminCall("target.password.save", params);
       }
       if (!active()) return;
@@ -3957,8 +3976,10 @@
       const latest = deviceByName(target.name);
       if (target.resume && latest && saved.name === target.name && saved.revision === admin.revision &&
           latest.target_generation === item.target_generation && dashboard.hasToken()) return target.resume(latest);
-      if (target.resume) dashboard.notice("密码已保存。设备配置已变化，未继续连接。");
-      else dashboard.notice("已更新 " + deviceTitle(target.name) + " 的密码。", "success");
+      if (target.resume) dashboard.notice("本机密码已保存。设备配置已变化，未继续连接。");
+      else if (latest?.target_generation !== item.target_generation) dashboard.notice("原设备的本机密码已保存。");
+      else dashboard.notice((remember ? "已在本机记住 " : "已为本次连接保存 ") +
+        deviceTitle(target.name) + " 的" + passwordLabels[target.endpoint] + "密码。", "success");
     } catch (error) { if (active()) {
       if (target.pending && window.rmgPasswordReceipts.read(target)) return waitForPasswordReceipt(target);
       target.pending = null;

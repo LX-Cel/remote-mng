@@ -2,7 +2,7 @@ import * as path from "node:path";
 import {randomUUID} from "node:crypto";
 import {lstat} from "node:fs/promises";
 import * as vscode from "vscode";
-import {bytes, doc, Doc, Failure, identifier, label, required, rows, str, time} from "./model";
+import {bytes, doc, Doc, Failure, identifier, label, required, rows, str, strs, time} from "./model";
 import {binding, Scope} from "./scope";
 import {act, Action, ask, choice, confirm, evidence, FileReview, pick, Row} from "./ui";
 import {fileHash} from "./verification";
@@ -39,11 +39,12 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
     let filter = "", start = 0;
     const size = 48;
     const key = "browser:"+name+":"+target.target_generation+":"+target.target_config_fingerprint;
-    let notice = "", declined = false;
+    let notice = "", declined = false, checkMainKey = false;
     async function directory(dir?:string):Promise<void> {
         const seen = await s.checked(ref);
         if (!seen || (dir !== undefined && remotePath(dir))) throw new Failure("unsafe_path","请选择可访问的绝对目录。");
         let result: Doc;
+        checkMainKey = false;
         try {
             result = await s.runtime.get(["file","list",name,...(dir ? [dir] : []),"--remember",...binding(seen)],{timeout:45000});
         } catch (error) {
@@ -59,7 +60,12 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
                     if (failure !== error || !["authentication_failed","credential_missing","login_required"].includes(error.code))
                         throw failure;
                     declined = true;
-                    notice = "请核对文件通道的密钥、环境变量或其他登录设置。";
+                    const reason=doc(error.details.diagnostic), cfg=doc(seen.config);
+                    const missing=error.code==="credential_missing" && strs(reason.recovery_actions).includes("inspect_client_keys_path");
+                    checkMainKey=missing && !["jump","transfer.jump"].includes(str(reason.route,str(error.details.route))) &&
+                        !strs(doc(cfg.transfer).client_keys).length && !!strs(cfg.client_keys).length && cfg.protocol!=="telnet";
+                    notice = missing ? "找不到文件通道使用的 SSH 密钥文件，请检查本机路径。" :
+                        "请核对文件通道的密钥、环境变量或其他登录设置。";
                     return;
                 }
                 if (!next || !s.pages.isActive(key)) return;
@@ -95,7 +101,7 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
         const bar = deviceBar(s,latest || target,"文件");
         const configure = act("配置文件通道",async()=>{
             const device = await s.checked(ref);
-            if (device) await editTarget(s,device,undefined,"",true);
+            if (device) await editTarget(s,device,undefined,"",checkMainKey ? "key" : "files");
         },"primary");
         if (!connection.available) return {layout:"files",bar,title:"文件通道未配置",kicker:s.title,
             summary:"浏览和传送文件需要 SSH 文件通道。",actions:[configure],sections:[]};

@@ -1,7 +1,7 @@
 """Local CLI credential operations using the console's vault and save transaction."""
 from .administration import _name
 from .errors import RemoteError
-from .password_requests import PasswordRequests, password_config
+from .password_requests import PasswordRequests, password_config, require_temporary_login
 from .transports import _transfer_target
 
 
@@ -66,6 +66,20 @@ class CredentialOperations:
 
     async def set(self, name, endpoint, expected_revision, expected_generation, expected_fingerprint,
                   request_id, password):
+        fields = {"password": password} if endpoint == "login" else {"connection_passwords": {endpoint: password}}
+        return await self._persist(name, endpoint, expected_revision, expected_generation, expected_fingerprint,
+                                   request_id, fields)
+
+    async def remember(self, name, expected_revision, expected_target_generation, expected_target_config_fingerprint,
+                       request_id, remember_password, dry_run=True):
+        """The no-input operation cannot replace an arbitrary account or accept raw credentials."""
+        if remember_password is not True or dry_run is not False:
+            raise RemoteError("invalid_params", "Use a request ID only when applying a reviewed login save")
+        return await self._persist(name, "login", expected_revision, expected_target_generation,
+                                   expected_target_config_fingerprint, request_id, {})
+
+    async def _persist(self, name, endpoint, expected_revision, expected_generation, expected_fingerprint,
+                       request_id, fields):
         name = _name(name)
         if not all(isinstance(value, str) and value for value in
                    (expected_revision, expected_generation, expected_fingerprint)):
@@ -81,6 +95,8 @@ class CredentialOperations:
                                   {"revision": snapshot["revision"]})
             self.manager.target_check_binding(name, expected_generation, expected_fingerprint)
             _endpoint(snapshot["config"], endpoint)
+            if not fields:
+                require_temporary_login(snapshot["config"])
 
         reserved = False
         receipt = None
@@ -98,11 +114,10 @@ class CredentialOperations:
         def aborted():
             self.requests.abort(request_id)
 
-        password_field = {"password": password} if endpoint == "login" else {"connection_passwords": {endpoint: password}}
         options = {"name": name, "mode": "replace", "config": snapshot["config"],
                    "expected_revision": expected_revision, "expected_target_generation": expected_generation,
                    "expected_target_config_fingerprint": expected_fingerprint, "dry_run": False, "remember_password": True,
-                   **password_field}
+                   **fields}
         try:
             await self.administration.save_target(
                 options, credential_endpoints={"target" if endpoint == "login" else endpoint},

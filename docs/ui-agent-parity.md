@@ -37,7 +37,7 @@
 | `POST admin/target.rename` | `target rename --expected-generation --expected-name` | `target_rename` |
 | `POST admin/target.ssh-preview` | `target ssh-preview` | `target_ssh_preview` |
 | `POST admin/target.save` | `target save --file --replace --remember-password --revision --apply --expected-generation --expected-fingerprint` | `target_save` |
-| `POST admin/target.password.save` | `target password remember --revision --apply` | `target_password_remember` |
+| `POST admin/target.password.save` | `target password remember --revision --expected-generation --expected-fingerprint --request-id --apply` | `target_password_remember` |
 | `POST admin/target.password.set` | `target password set --endpoint --revision --request-id --expected-generation --expected-fingerprint --stdin` | 仅本机可信输入 |
 | `POST admin/target.password.status` | `target password status --request-id` | `target_password_status` |
 | `POST admin/target.create` | `target save --file --revision --apply` | `target_save` |

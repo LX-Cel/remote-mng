@@ -8,7 +8,7 @@ import {binding, Scope, targetLabel} from "./scope";
 import {deviceBar} from "./navigation";
 import {settle} from "./reports";
 import {openAnother} from "./terminal";
-import {fileRoute, updatePassword, verifyKey} from "./identity";
+import {fileRoute, temporaryLogin, updatePassword, verifyKey} from "./identity";
 
 export async function reviewChange(s: Scope, title: string, args: string[], data: Doc, info = ""): Promise<boolean> {
     const input = JSON.stringify(data);
@@ -112,7 +112,7 @@ function editEndpoint(changes: Doc, key: "jump" | "transfer", old: Doc, current:
     if (Object.keys(patch).length) changes[key] = current ? patch : {...original,...patch};
 }
 
-export async function editTarget(s: Scope, current?: Doc, proposal?: unknown, suggestedName = "", focusFiles = false): Promise<void> {
+export async function editTarget(s: Scope, current?: Doc, proposal?: unknown, suggestedName = "", focus?: "files" | "key"): Promise<void> {
     const old = doc(current?.config ?? proposal);
     const routes = await contributions(s,"transport.routes");
     const selected = doc(old.transport);
@@ -146,16 +146,17 @@ export async function editTarget(s: Scope, current?: Doc, proposal?: unknown, su
             {name:"login",label:"Telnet 用户",initial:old.username,when:["telnet","login"]},
             {name:"passwordEnv",label:"密码环境变量名",when:["telnet","login"],
                 help:"只填写本机变量名，勿输入密码。保存后可在设备页改用系统保护。"}]},
-        {title:"独立 SSH 文件通道",advanced:!focusFiles,fields:[
+        {title:"独立 SSH 文件通道",advanced:focus!=="files",fields:[
             {name:"transfer",label:"文件通道",initial:dedicated ? "dedicated" : "inherit",wide:true,
                 options:[["inherit","SSH 沿用终端登录，Telnet 不启用文件传输"],["dedicated","单独配置 SSH 账号"]]},
             {name:"fileHost",label:"文件主机",required:true,when:["transfer","dedicated"],initial:files.host},
             {name:"filePort",label:"文件端口",type:"number",initial:files.port ?? 22,when:["transfer","dedicated"],min:1,max:65535},
             {name:"fileUser",label:"文件用户",required:!dedicated,when:["transfer","dedicated"],initial:files.username,
                 help:"与终端账号分别核对目录权限。"}]},
-        {title:"高级连接设置",advanced:true,fields:[
+        {title:"高级连接设置",advanced:focus!=="key",fields:[
             {name:"encoding",label:"终端编码",initial:old.encoding ?? "utf-8"},
             {name:"keys",label:"SSH 私钥文件路径",hint:"留空保留原配置",when:["protocol","ssh"],
+                initial:focus==="key" && strs(old.client_keys).length===1 ? strs(old.client_keys)[0] : undefined,
                 help:"仅填写此宿主上的路径，勿粘贴密钥内容。"},
             {name:"jump",label:"跳板机地址",initial:doc(old.jump).host,when:["protocol","ssh"]},
             {name:"jumpUser",label:"跳板机用户",initial:doc(old.jump).username,when:["protocol","ssh"]},
@@ -173,7 +174,7 @@ export async function editTarget(s: Scope, current?: Doc, proposal?: unknown, su
                 changes.transport = {action,sha256};
             }
             if (v.username || old.username) changes.username = v.username || null;
-            if (v.keys) changes.client_keys = [v.keys];
+            if (v.keys && (strs(old.client_keys).length!==1 || strs(old.client_keys)[0]!==v.keys)) changes.client_keys = [v.keys];
             if (v.jump) editEndpoint(changes,"jump",old,current,v.jump,v.jumpUser ?? "",v.jumpPort ?? "");
             else if (old.jump) changes.jump = null;
             if (telnet) { changes.login_steps = null; changes.login_flow = null; }
@@ -225,7 +226,8 @@ export async function editTarget(s: Scope, current?: Doc, proposal?: unknown, su
 }
 
 function passwordChoices(s: Scope, target: Doc) {
-    const labels: Record<string,string> = {login:"更新密码",jump:"更新跳板机密码",transfer:"更新文件账号密码",
+    const labels: Record<string,string> = {login:temporaryLogin(target)?"记住 / 更新密码":"更新密码",
+        jump:"更新跳板机密码",transfer:"更新文件账号密码",
         "transfer.jump":"更新文件跳板机密码"};
     return strs(target.password_endpoints).filter(key=>Object.hasOwn(labels,key)).map(endpoint=>
         choice(labels[endpoint]!,async()=>{await updatePassword(s,target,endpoint);}));

@@ -137,6 +137,8 @@
     if (visible(draft)) notice();
   }
 
+  const missingKey = error => error?.code === 'credential_missing' &&
+    error.details?.diagnostic?.recovery_actions?.includes('inspect_client_keys_path');
   function externalLogin(info,error) {
     if (!info || !["credential_missing","authentication_failed"].includes(error?.code)) return false;
     const route = error.details?.diagnostic?.route || error.details?.route;
@@ -154,7 +156,8 @@
     const repair = external ? '检查登录设置' : info && (problem?.code === 'unsupported' && problem.details?.diagnostic?.stage === 'sftp'
       ? '配置文件通道' : repairs[problem?.code]);
     const showProblem = problem !== draft.receipt?.record.error && (repair || endpoint?.available === false);
-    const note = !showProblem ? '' : external ? '请核对文件通道的密钥、环境变量或其他登录设置。' : errorText(problem);
+    const note = !showProblem ? '' : missingKey(problem) ? '找不到文件通道使用的 SSH 密钥文件，请检查本机路径。' :
+      external ? '请核对文件通道的密钥、环境变量或其他登录设置。' : errorText(problem);
     setText('files-target-note', view.loading ? '正在读取设备配置…' : note);
     const action = $('files-configure-channel');
     action.hidden = view.loading || !(repair || cacheFull(problem));
@@ -1325,7 +1328,7 @@
         target_config_fingerprint:latest.target_config_fingerprint,trigger,restoreFocus:focus,repairs:scope.repairs});
     };
     dialog.close();
-    document.dispatchEvent(new CustomEvent('rmg:file-channel',{detail:{target:info.name,code,route,probe,
+    document.dispatchEvent(new CustomEvent('rmg:file-channel',{detail:{target:info.name,code,route,probe,missingKey:missingKey(error),
       resume:info.name === draft.target ? resume : undefined,
       target_generation:info.target_generation,target_config_fingerprint:info.target_config_fingerprint}}));
   }

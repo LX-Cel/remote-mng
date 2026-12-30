@@ -557,6 +557,66 @@ test("file authentication repairs only the rejected jump account and never the f
   assert.deepEqual(calls,["transfer.jump","jump"]);
 });
 
+test("website and editor agree on the exact password receipt before permitting another edit",async()=>{
+  const {passwordFinal,passwordUncertain}=require("../dist/journal");
+  const source=path.resolve(__dirname,"../../../src/remote_mng/assets/dashboard/password-receipts.js");
+  const window={};
+  require("node:vm").runInNewContext(await fs.readFile(source,"utf8"),{window});
+  const web=window.rmgPasswordReceipts;
+  const account={name:"board",endpoint:"transfer.jump"}, request={request_id:"id",reviewed_revision:"old"};
+  const entry={id:"id",kind:"password",target:"board",account:{endpoint:"transfer.jump",reviewedRevision:"old"}};
+  const saved={...account,...request,state:"succeeded",revision:"new"};
+  const missing={name:"board",request_id:"id",state:"not_found"};
+  for(const [result,expected] of [
+    [saved,"final"],[{...saved,state:"not_applied",revision:null},"final"],
+    [{...saved,state:"unknown",revision:null},"uncertain"],[missing,"uncertain"],
+    [{...saved,endpoint:"transfer"}],[{...saved,name:"other"}],[{...saved,revision:1}],
+    [{...saved,request_id:"another"}],[{...saved,reviewed_revision:"other"}],[{...saved,revision:""}],
+    [{...missing,endpoint:"transfer"}],[{...missing,reviewed_revision:"old"}],[{...missing,request_id:"other"}],
+    [{...saved,state:"pending"}],[{}]
+  ]) {
+    assert.equal(passwordFinal(entry,result),expected==="final");
+    assert.equal(web.final(account,request,result),expected==="final");
+    assert.equal(passwordUncertain(entry,result),expected==="uncertain");
+    assert.equal(web.uncertain(account,request,result),expected==="uncertain");
+  }
+});
+
+test("remembering an available login needs no secret and resolves a lost receipt by original ID",async t=>{
+  const {deviceCommand}=require("../dist/devices"),scope=fixture();
+  const ref="memory:temporary:main";
+  const target={name:"lab",revision:"rev",target_generation:"g",target_config_fingerprint:"cfg",
+    config:{host:"host",password_ref:ref},password_endpoints:["login"],
+    authentication:{references:[{reference:ref,storage:"memory",available:true,field:"password_ref"}]}};
+  scope.checked=async()=>target;
+  scope.target=async()=>({...target,revision:"new"});
+  scope.nav={refresh(){}};
+  scope.journal=new Journal(await directory(t),install,"project");
+  let writes=0,reads=0,id,submission;
+  const previous=vscode.window.showInputBox;
+  t.after(()=>{if(previous)vscode.window.showInputBox=previous;else delete vscode.window.showInputBox});
+  vscode.window.showInputBox=async opts=>{assert.match(opts.prompt,/留空.*记住/);return ""};
+  t.mock.method(vscode.window,"showQuickPick",async actions=>actions.find(a=>a.label==="记住 / 更新密码"));
+  scope.runtime.submit=async(args,options)=>{
+    writes++;id=args[args.indexOf("--request-id")+1];submission={args,options};
+    throw new Failure("timeout","lost");
+  };
+  scope.runtime.get=async args=>{
+    if(args[0]==="vault")return {state:"ready"};
+    reads++;assert.deepEqual(args,["target","password","status","lab","--request-id",id]);
+    return {name:"lab",state:"succeeded",revision:"new",endpoint:"login",reviewed_revision:"rev",request_id:id};
+  };
+  await deviceCommand(scope,{name:"lab"});
+  assert.equal(writes,1);assert.equal(reads,1);
+  const {args,options}=submission;
+  assert.deepEqual(args.slice(0,4),["target","password","remember","lab"]);
+  assert.ok(args.includes("--apply")&&args.includes("--request-id")&&id&&!args.includes("--stdin"));
+  assert.equal(args[args.indexOf("--expected-generation")+1],"g");
+  assert.equal(args[args.indexOf("--expected-fingerprint")+1],"cfg");
+  assert.equal(options?.input,undefined);
+  assert.equal(await scope.journal.pendingPassword("lab","g","login"),undefined);
+});
+
 test("lost password updates use only the reviewed request even after restarting the editor",async t=>{
   const {updatePassword}=require("../dist/identity"), storage=await directory(t), scope=fixture();
   const previous=vscode.window.showInputBox, secret="SYNTHETIC-test-only";
@@ -727,7 +787,7 @@ test("a missing target trust file can reveal an unverified jump first on either 
 
 test("an external file credential issue keeps the file view active without asking for a password",async()=>{
   const {filesHome}=require("../dist/files"),scope=fixture();
-  const t={name:"lab",config:{host:"host",password_env:"EXTERNAL",transfer:{username:"files"}},
+  const t={name:"lab",config:{host:"host",client_keys:["missing"],transfer:{username:"files"}},
     target_generation:"gen",target_config_fingerprint:"fp",password_endpoints:[]};
   scope.checked=async()=>t;
   let render;
@@ -735,12 +795,20 @@ test("an external file credential issue keeps the file view active without askin
   scope.runtime.get=async args=>{
     if(args[1]==="endpoint")return {available:true,host:"host"};
     assert.equal(args[1],"list");
-    throw new Failure("credential_missing","missing",{route:"target"});
+    throw new Failure("credential_missing","missing",{diagnostic:{route:"target",recovery_actions:["inspect_client_keys_path"]}});
   };
   await filesHome(scope,{name:"lab"});
   const page=await render();
-  assert.match(page.summary,/密钥|环境变量/);
+  assert.match(page.summary,/找不到.*密钥文件/);
+  assert.doesNotMatch(page.summary,/密码|环境变量/);
   assert.equal(page.actions[0].label,"配置文件通道");
+  const {panels}=require("./host.cjs");
+  scope.runtime.get=async args=>{assert.equal(args[0],"extension");return {actions:[]}};
+  t.revision="r1";
+  await page.actions[0].run();
+  const panel=panels.at(-1);
+  try { assert.match(panel.webview.html,/<input [^>]*value="missing"[^>]*name="keys"/); }
+  finally { panel.dispose(); }
 });
 
 test("directory reads accept normalized separators but reject a different destination",async()=>{

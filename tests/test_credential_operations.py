@@ -89,6 +89,19 @@ async def test_deleting_account_does_not_advertise_password_updates(manager):
         manager.lifecycle.deleting.remove("files")
 
 
+async def test_receipted_remember_rejects_missing_or_unreviewed_credentials(manager):
+    request = await reviewed_write(manager)
+    params = {"name": "dev", "remember_password": True, "dry_run": False, "request_id": "remember-bound",
+              "expected_revision": request["expected_revision"], "expected_target_generation": request["expected_generation"],
+              "expected_target_config_fingerprint": request["expected_fingerprint"]}
+    for changes in ({}, {"dry_run": True}, {"remember_password": False}, {"password": "do-not-overwrite"}):
+        with pytest.raises(RemoteError) as denied:
+            await manager.console.call("target.password.save", {**params, **changes})
+        assert denied.value.code in {"invalid_params", "invalid_argument", "invalid_credential"}
+    assert (await status(manager, "remember-bound"))["state"] == "not_found"
+    assert manager.config.snapshot("dev")["revision"] == request["expected_revision"]
+
+
 async def test_transfer_jump_password_is_scoped_to_explicit_hop_and_recoverable(manager):
     select = {"name": "dev", "endpoint": "transfer.jump"}
     with pytest.raises(RemoteError) as inherited:

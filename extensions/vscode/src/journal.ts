@@ -47,7 +47,7 @@ function samePasswordRequest(entry: Entry, result: Doc): boolean {
 
 export function passwordFinal(entry: Entry, result: Doc): boolean {
     return samePasswordRequest(entry,result) &&
-        (result.state === "not_applied" || (result.state === "succeeded" && !!str(result.revision)));
+        (result.state === "not_applied" || (result.state === "succeeded" && typeof result.revision === "string" && result.revision.length > 0));
 }
 
 export function passwordUncertain(entry: Entry, result: Doc): boolean {

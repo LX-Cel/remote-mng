@@ -298,16 +298,20 @@ def test_external_authentication_keeps_browser_in_place_and_offers_connection_se
     run_node(r"""
   window.rmgDashboard.canPromptFilePassword = () => false;
   customApi = path => {
-    if (path === 'files/list') throw remoteError('credential_missing');
+    if (path === 'files/list') throw Object.assign(remoteError('credential_missing'),
+      {details:{diagnostic:{recovery_actions:['inspect_client_keys_path']}}});
   };
   const repairs = [];
   document.addEventListener('rmg:file-channel', e => repairs.push(e.detail));
   await openDrawer();
   assert.equal(listCalls().length, 1);
   assert.equal(repairs.length, 0);
-  assert.match($('files-target-note').textContent, /密钥|环境变量/);
+  assert.match($('files-target-note').textContent, /找不到.*密钥文件/);
+  assert.doesNotMatch($('files-target-note').textContent, /密码|环境变量/);
   assert.equal($('files-configure-channel').textContent,'检查登录设置');
   assert(!$('files-configure-channel').hidden);
+  $('files-configure-channel').click();await flush();
+  assert.equal(repairs[0].missingKey,true);
   assert.equal(writes().length, 0);
 """)
 

@@ -101,10 +101,16 @@ def register(server, rpc, source, read_only, mutate):
         return await rpc("target.password.status", {"name": name, "request_id": request_id})
 
     @server.tool(annotations=mutate)
-    async def target_password_remember(name: str, expected_revision: str, dry_run: bool = True) -> dict[str, Any]:
-        """Persist only an available temporary primary login password after approval. No secret input or output."""
+    async def target_password_remember(name: str, expected_revision: str, dry_run: bool = True,
+                                       expected_target_generation: str | None = None,
+                                       expected_target_config_fingerprint: str | None = None,
+                                       request_id: str | None = None) -> dict[str, Any]:
+        """Preview an existing temporary login save. After approval apply with both identities and a stable request_id."""
+        receipt = {"request_id": request_id} if request_id is not None else {}
         return await call("target.password.save", name=name, remember_password=True,
-                          expected_revision=expected_revision, dry_run=dry_run)
+                          expected_revision=expected_revision, dry_run=dry_run, **receipt,
+                          expected_target_generation=expected_target_generation,
+                          expected_target_config_fingerprint=expected_target_config_fingerprint)
 
     @server.tool(annotations=mutate)
     async def vault_lock() -> dict[str, Any]:

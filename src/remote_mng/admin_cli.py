@@ -61,6 +61,8 @@ def add_commands(sub, groups, targets, profiles, templates, vault, passwords):
     remember = command(passwords, "remember", "Persist only the existing temporary login password without retyping it")
     remember.add_argument("name", metavar="DEVICE")
     reviewed(remember)
+    add_binding(remember)
+    remember.add_argument("--request-id", help="Keep a recoverable receipt with --apply and both reviewed device identifiers")
     credentials = sub(groups, "credential", "Manage local credential references without printing values",
                       allow_abbrev=False, track_task=False).add_subparsers(dest="action", required=True)
     command(credentials, "list", "Check local credential references, availability, usage and configuration revision")
@@ -166,6 +168,10 @@ async def dispatch(client, args, read_json, read_secret):
         if action == "target.password" and args.password_action == "remember":
             action = "target.password.save"
             params["remember_password"] = True
+            if args.request_id is not None:
+                if not args.apply or not args.expected_generation or not args.expected_fingerprint:
+                    raise RemoteError("invalid_arguments", "A receipt needs --apply, --expected-generation and --expected-fingerprint from the preview")
+                params["request_id"] = args.request_id
         if action == "config.restore":
             params["backup"] = args.backup
         revision = args.revision if args.revision is not None else (await call("settings.get"))["revision"]

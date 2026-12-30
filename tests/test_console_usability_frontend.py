@@ -2495,6 +2495,22 @@ def test_file_login_repair_does_not_replace_an_inherited_authentication_source()
 """)
 
 
+def test_file_repair_selects_the_actual_inherited_key_path_instead_of_a_new_password():
+    run_node(r"""
+(async()=>{
+ const binding={target_generation:"g",target_config_fingerprint:"cfg"};
+ const item={name:"lab",config:{protocol:"ssh",host:"lab",client_keys:["/missing/key"],transfer:{username:"files"}},
+   file_endpoint:{available:true,host:"lab",username:"files",port:22},password_endpoints:[],...binding};
+ configState.targets=[item];load();await flush();await openDevice();
+ await document.emit("rmg:file-channel",{target:"lab",code:"credential_missing",route:"target",missingKey:true,...binding});
+ assert(!$("device-password-dialog").open);
+ assert.equal(document.activeElement.id,"device-keys");
+ assert.equal($("device-keys").value,"/missing/key");
+ assert(!calls.some(c=>c.path.includes("target.password.") || c.path==="admin/target.save"));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_unbound_or_retired_target_cannot_open_or_submit_a_password_edit():
     run_node(r"""
 (async()=>{
@@ -2543,14 +2559,34 @@ def test_quick_password_update_can_remember_existing_memory_value_without_full_e
  configState.vault={state:'ready',configured:true,automatic_unlock:true};
  configState.targets=[{name:'lab',config:{host:'localhost',protocol:'ssh',password_ref:ref},authentication:{state:'ready',references:[{reference:ref,storage:'memory',available:true}]}}];
  Object.assign(configState.targets[0],{target_generation:'reviewed',target_config_fingerprint:'config-1'});
- customApi=(path,method,params)=>{if(path==='admin/target.password.save'){assert.deepEqual(structuredClone(params),
-  {name:'lab',expected_revision:'rev-1',expected_target_generation:'reviewed',expected_target_config_fingerprint:'config-1',remember_password:true,dry_run:false});return {saved:true};}};
+ let id,checks=0;
+ customApi=(path,method,params)=>{
+   if(path==='admin/target.password.save'){
+     id=params.request_id;assert(id);
+     assert.deepEqual(structuredClone(params), {name:'lab',expected_revision:'rev-1',expected_target_generation:'reviewed',
+       expected_target_config_fingerprint:'config-1',remember_password:true,dry_run:false,request_id:id});
+     throw Object.assign(Error('lost'),{code:'manager_unreachable'});
+   }
+   if(path==='admin/target.password.status'){
+     checks++;assert.deepEqual(structuredClone(params),{name:'lab',request_id:id});
+     return {name:'lab',state:'succeeded',endpoint:'login',request_id:id,reviewed_revision:'rev-1',revision:'rev-2'};
+   }
+ };
  load();await flush();await openDevice();await deviceCommand('记住 / 更新密码');
  assert.equal($('device-password-dialog').open,true);assert.equal($('device-password-new').value,'');
+ const label=()=>$('device-password-save').textContent;
+ assert.equal(label(),'记住当前密码');
+ $('device-password-remember').checked=false;await $('device-password-remember').fire('change');
+ assert.equal(label(),'完成');
+ $('device-password-new').value='SYNTHETIC';await $('device-password-new').fire('input');assert.equal(label(),'保存密码');
+ $('device-password-new').value='';await $('device-password-new').fire('input');
+ $('device-password-remember').checked=true;await $('device-password-remember').fire('change');
+ assert.equal(label(),'记住当前密码');
  await $('device-password-form').fire('submit');
  assert.equal(calls.filter(c=>c.path==='admin/target.password.save').length,1);
+ assert.equal(checks,1);
  assert(!calls.some(c=>c.path==='admin/target.save'));
- assert.equal($('device-password-dialog').open,false);assert(notices.some(n=>n.includes('已更新 lab')));
+ assert.equal($('device-password-dialog').open,false);assert(notices.some(n=>n.includes('已在本机记住 lab 的登录密码')));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 

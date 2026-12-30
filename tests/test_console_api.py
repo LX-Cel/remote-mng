@@ -788,6 +788,28 @@ async def test_real_http_legacy_telnet_auto_repair_preserves_login_then_checks_b
     assert len(health_calls) == 1
 
 
+async def test_real_http_remember_existing_login_can_recover_across_lost_responses(real_console):
+    client, manager, target = real_console
+    console = (client, manager)
+    await manager.console.call("vault.setup", {"passphrase": "fixture only temporary vault"})
+    original = await manager.console.call("target.save", {
+        "mode": "create", "name": "login", "config": target, "password": "fixture-only-login",
+        "expected_revision": (await state(real_console))["revision"], "dry_run": False})
+    lookup = {"name": "login", "request_id": "remember-http"}
+    body = {**lookup, "remember_password": True, "expected_revision": original["revision"], "dry_run": False,
+            "expected_target_generation": original["target_generation"],
+            "expected_target_config_fingerprint": original["target_config_fingerprint"]}
+    first = await post(console, "admin/target.password.save", body)
+    assert first.status == 200
+    receipt = await post(console, "admin/target.password.status", lookup)
+    result = (await receipt.json())["result"]
+    assert result["state"] == "succeeded" and result["request_id"] == lookup["request_id"]
+    again = await post(console, "admin/target.password.save", body)
+    assert result == (await first.json())["result"] == (await again.json())["result"]
+    assert "fixture-only-login" not in await receipt.text()
+    assert (await manager.dispatch("vault.status", {}))["entry_count"] == 1
+
+
 async def test_real_http_saved_password_setup_quick_update_lock_and_single_unlock(real_console):
     """The browser API shares the real vault and never serializes supplied secrets."""
     client, manager, target = real_console
