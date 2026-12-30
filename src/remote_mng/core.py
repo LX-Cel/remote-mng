@@ -569,6 +569,10 @@ class Manager:
                 self.lifecycle.remember_directory(target, binding, listing["path"])
             return {**listing, "config_revision": revision, **binding}
         except RemoteError as exc:
+            if remember and exc.code == "credential_missing" and "client_key_index" in exc.details:
+                # A path repair can change the binding. Return only this interrupted read's
+                # destination, without moving the saved cursor to an unverified directory.
+                exc.details["requested_directory"] = path
             error = Redactor(target_secrets(cfg)).structured(exc.as_dict())
             raise RemoteError(error["code"], error["message"], error["details"]) from None
         finally:

@@ -30,7 +30,8 @@ function fileKeyIssue(t:Doc,error:Failure,dir?:string) {
     const path=source==="login"?[]:source.split(".");
     const keys=strs(path.reduce((cfg,field)=>doc(cfg[field]),doc(t.config)).client_keys);
     if(!keys[index])return;
-    return {title:keyLabels[source],keys,index,path,dir,revision:t.revision};
+    const requested=str(error.details.requested_directory,str(doc(t.file_endpoint).last_directory));
+    return {title:keyLabels[source],keys,index,path,dir:dir ?? (remotePath(requested) ? undefined : requested),revision:t.revision};
 }
 
 async function fixKeyPath(s:Scope,t:Doc,issue:NonNullable<ReturnType<typeof fileKeyIssue>>,active:()=>boolean):Promise<Doc|undefined> {

@@ -837,14 +837,14 @@ test("file key recovery changes only the missing path and refreshes the original
       assert.ok(!args.includes("--apply"));patch=opts.input;return {dry_run:true,revision:"r1"};
     }
     assert.equal(args[1],"list");
-    throw new Failure("credential_missing","missing",{client_key_index:1,
+    throw new Failure("credential_missing","missing",{client_key_index:1,requested_directory:"/logs",
       diagnostic:{route:"jump",recovery_actions:["inspect_client_keys_path"]}});
   };
   scope.runtime.submit=async(args,opts)=>{
     assert.equal(opts.input,patch);assert.ok(args.includes("--apply"));
     return {...hit,revision:"r2",target_config_fingerprint:"fp2"};
   };
-  await filesHome(scope,{name:"lab",directory:"/logs"});
+  await filesHome(scope,{name:"lab"});
   const page=await render();
   assert.match(page.actions[0].label,/密钥路径/);
   await page.actions[0].run();

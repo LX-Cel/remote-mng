@@ -235,6 +235,31 @@ async def test_bounded_options_reject_before_connect(monkeypatch, tmp_path, kwar
         await transports.transfer({}, str(tmp_path / "out"), "/file", **{"direction": "download", **kwargs})
 
 
+async def test_key_repair_can_restore_the_actual_failed_directory_after_fingerprint_change(tmp_path, monkeypatch):
+    manager = Manager(tmp_path / "home")
+    manager.config.put("board", {"host": "board.invalid", "client_keys": ["original"]})
+    visited = []
+
+    async def listing(cfg, path):
+        visited.append(path)
+        if len(visited) == 2:
+            raise RemoteError("credential_missing", "Missing key", {"client_key_index": 0})
+        return {"path": path, "entries": []}
+
+    monkeypatch.setattr(transports, "list_remote_files", listing)
+    try:
+        await manager.file_list("board", "/logs", remember=True)
+        with pytest.raises(RemoteError) as missing:
+            await manager.file_list("board", remember=True)
+        assert missing.value.details["requested_directory"] == "/logs"
+        manager.config.put("board", {"host": "board.invalid", "client_keys": ["moved"]})
+        assert "last_directory" not in manager.file_endpoint("board")
+        await manager.file_list("board", missing.value.details["requested_directory"], remember=True)
+        assert visited == ["/logs"] * 3
+    finally:
+        await manager.close()
+
+
 async def test_slow_old_listing_cannot_overwrite_the_latest_browse_intent(tmp_path, monkeypatch):
     manager = Manager(tmp_path / "home")
     manager.config.put("lab", {"host": "lab.invalid"})

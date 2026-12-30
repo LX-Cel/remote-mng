@@ -326,7 +326,7 @@ def test_missing_key_repairs_only_the_failed_file_account_and_resumes_browsing()
   window.rmgDashboard.canPromptFilePassword=()=>false;
   customApi=(path,method,body)=>{
     if(path==='files/list'&&admin.revision==='r1')throw Object.assign(remoteError('credential_missing'),
-      {details:{client_key_index:1,diagnostic:{route:'jump',recovery_actions:['inspect_client_keys_path']}}});
+      {details:{client_key_index:1,requested_directory:'/logs',diagnostic:{route:'jump',recovery_actions:['inspect_client_keys_path']}}});
     if(path!=='admin/target.patch')return;
     saved.push(structuredClone(body));
     if(body.dry_run)return {dry_run:true,revision:'r1'};
@@ -346,8 +346,41 @@ def test_missing_key_repairs_only_the_failed_file_account_and_resumes_browsing()
   assert($('files-key-field').hidden);
   assert($('files-dialog').open);
   assert.equal(listCalls().length,2);
+  assert.equal(listCalls()[1].body.path,'/logs');
   assert.equal(writes().length,0);
 """)
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_file_key_repair_resumes_requested_subdirectory_even_if_previous_directory_is_still_visible(changed):
+    run_node(r"""
+  const target=admin.targets[0];
+  target.config.client_keys=['original'];
+  target.file_key_endpoints={target:'login'};
+  window.rmgDashboard.canPromptFilePassword=()=>false;
+  await openDrawer();
+  let reject=true;
+  customApi=(path,method,body)=>{
+    if(path==='files/list' && reject)throw Object.assign(remoteError('credential_missing'),
+      {details:{client_key_index:0,diagnostic:{route:'target',recovery_actions:['inspect_client_keys_path']}}});
+    if(path==='admin/target.patch'){
+      if(body.dry_run)return {dry_run:true,revision:'r1'};
+      target.config.client_keys=body.patch.client_keys;
+      target.target_config_fingerprint='fresh';
+      admin.revision='r2';
+      return {...target,revision:'r2',dry_run:false};
+    }
+  };
+  find($('files-entries'),'output/').click();await flush();
+  assert.equal(listCalls().at(-1).body.path,'/tmp/output');
+  assert(!$('files-key-field').hidden);
+  if (CHANGE_PATH) $('files-key-path').value='updated';
+  reject=false;
+  $('files-configure-channel').click();await flush();
+  assert.deepEqual(listCalls().slice(-2).map(c=>c.body.path),['/tmp/output','/tmp/output']);
+  assert.equal(calls.filter(c=>c.path==='admin/target.patch').length,CHANGE_PATH?2:0);
+  assert($('files-key-field').hidden);assert.equal(writes().length,0);
+""".replace("CHANGE_PATH", json.dumps(changed)))
 
 
 def test_file_key_path_does_not_submit_key_material_or_commit_after_leaving_the_preview():

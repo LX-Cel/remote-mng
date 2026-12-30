@@ -145,7 +145,7 @@
     return dashboard.canPromptFilePassword?.(info,route) === false;
   }
   const keyOwners = {login:'终端与文件通道', transfer:'文件账号', jump:'跳板机', 'transfer.jump':'文件跳板机'};
-  function keyIssue(info, error) {
+  function keyIssue(info, error, directory, read) {
     if (!missingKey(error)) return;
     const route = error.details.diagnostic.route || error.details.route || 'target';
     const slot = ['jump','transfer.jump'].includes(route) ? 'jump' : ['target','transfer'].includes(route) ? 'target' : '';
@@ -154,9 +154,15 @@
     const path = source === 'login' ? [] : source.split('.');
     const keys = path.reduce((cfg,field) => cfg?.[field], info.config)?.client_keys;
     if (!Array.isArray(keys) || !keys[index]) return;
-    return {source,keys,index,path,info,error};
+    return {source,keys,index,path,info,error,directory,read};
   }
   function channel(draft) {
+    if (view.keyIssue && (view.keyIssue.read !== draft.browseRead || view.keyIssue.info !== draft.info ||
+        view.keyIssue.error !== draft.problem || draft.direction !== 'browse')) {
+      if (draft.problem === view.keyIssue.error) draft.problem = null;
+      view.keyIssue = null;
+      setInput('files-key-path','');
+    }
     const endpoint = draft.info?.file_endpoint;
     const problem = endpoint?.available && !canTransfer(draft.info) ? {code:'action_denied'}
       : endpoint && !endpoint.available ?
@@ -164,15 +170,10 @@
           message:'此设备的文件通道不可用。'} : draft.problem;
     const repairTarget = problem?.details?.target || draft.target;
     const info = draft.target === repairTarget ? draft.info : draft.targets?.find(item => item.name === repairTarget);
-    const issue = !view.loading && info === draft.info && draft.direction === 'browse' &&
-      problem !== draft.receipt?.record.error && keyIssue(info,problem);
-    if (issue && (view.keyIssue?.error !== problem || view.keyIssue?.info !== info)) {
-      view.keyIssue = issue;
+    const issue = view.keyIssue;
+    if (issue && $('files-key-field').hidden) {
       setText('files-key-name',keyOwners[issue.source] + ' · 私钥文件路径');
       setInput('files-key-path',issue.keys[issue.index]);
-    } else if (!issue && view.keyIssue) {
-      view.keyIssue = null;
-      setInput('files-key-path','');
     }
     $('files-key-field').hidden = !issue;
     $('files-key-path').disabled = blocked(draft);
@@ -787,6 +788,10 @@
     } catch (error) {
       if (!current()) return;
       draft.problem = error;
+      if (draft.direction === 'browse') {
+        const resolved = resume ? error.details?.requested_directory || reviewed.file_endpoint?.last_directory : path;
+        scope.keyIssue = keyIssue(reviewed,error,resolved && validPath(resolved) ? resolved : path,read);
+      }
       const route = error.details?.diagnostic?.route || error.details?.route || 'target';
       const repairKey = error.code+':'+route;
       if (['host_key_untrusted','host_key_changed','host_key_mismatch','authentication_failed',
@@ -1367,7 +1372,8 @@
       field.focus();
       return;
     }
-    if (value === issue.keys[issue.index]) return browse(draft,draft.browsePath);
+    const retryRead = () => browse(draft,issue.directory);
+    if (value === issue.keys[issue.index]) return retryRead();
     const keys = [...issue.keys];
     keys[issue.index] = value;
     const patch = issue.path.reduceRight((entry,name) => ({[name]:entry}), {client_keys:keys});
@@ -1400,7 +1406,7 @@
       render(draft);
     }
     // Only the interrupted directory read may resume. No transfer is retried.
-    if (visible(draft) && view === scope) await browse(draft,draft.browsePath);
+    if (visible(draft) && view === scope) await retryRead();
 
     function remoteChange() {
       return Object.assign(new Error('设备配置已变化，请重新打开文件页。'),{code:'config_conflict'});
