@@ -96,7 +96,7 @@ async function smoke(){
       }
       await delay(100);
     }
-    if(stage.startsWith("usability:"))await shot("usability-failure");
+    if(stage.startsWith("usability:")||["files","task","monitor","ti"].includes(stage)||stage.startsWith("roles:"))await shot("view-failure");
     throw new Error("webview did not match");
   };
   const view=(...needles)=>find("main:not(:has([data-area]))",text=>has(text,...needles));
@@ -307,7 +307,8 @@ async function smoke(){
       await shot("transfers");
       await close();
       await open("lab-source");
-      const d=await view("lab-source","SSH 终端");
+      const d=await view("lab-source","连接与服务","文件");
+      requireLab(!/打开终端|SSH 终端|另开终端/.test(await d.locator("main").innerText()));
       await shot("device");
       await press(d,"文件");
       const files=await view("lab-source","上传至此目录","文件传输");
@@ -372,7 +373,7 @@ async function smoke(){
     conflict:async()=>actions.relay(true),
     relay:async(conflict=false)=>{
       await open("lab-source");
-      await press(await view("lab-source","SSH 终端"),"文件");
+      await press(await view("lab-source","连接与服务","文件"),"文件");
       const files=await view("lab-source","上传至此目录");
       if (!await files.locator("article").filter({hasText:"样例 01.pkg"}).count())
         await files.locator("article").filter({hasText:"文件"}).getByRole("button",{name:"打开目录"}).first().click();
@@ -590,6 +591,7 @@ async function smoke(){
       await exact(quick,"sim-ssh").waitFor();
       requireLab(has(await quick.innerText(),"demo-loader","demo-build","sim-ssh"));
       await exact(quick,"sim-ssh").click();
+      stage="roles: selected file view";
       const files=await find("header",v=>has(v,"sim-ssh","概览","终端")&&
         (v.includes("文件传输")||v.includes("文件通道未配置")));
       await press(files,"概览");
@@ -695,7 +697,7 @@ async function smoke(){
       await press(form,"取消");
       await delay(400);
       for(const [key,title,anchor] of [["管理模板","交互前台与操作模板","添加操作模板"],
-        ["管理本机 Agent","本机 Agent","起草任务"],["测试与队列","测试与队列","判据与定义"],["任务与环境","常用任务","任务库"]]){
+        ["管理本机 Agent","本机 Agent","添加 Agent"],["测试与队列","测试与队列","判据与定义"],["任务与环境","常用任务","任务库"]]){
         stage="catalog: "+key;
         await press(settings,key);
         const library=await view(title,anchor);

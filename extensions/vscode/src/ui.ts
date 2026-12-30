@@ -94,6 +94,7 @@ export class Pages implements vscode.Disposable {
         this.open.clear();
     }
     close(key: string): void { this.open.get(key)?.panel.dispose(); }
+    isActive(key: string): boolean { return this.open.get(key)?.panel.active === true; }
     refresh(key?: string): void {
         for (const [id,view] of this.open) if ((!key || key === id) && view.panel.visible) void view.refresh();
     }

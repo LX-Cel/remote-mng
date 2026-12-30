@@ -69,7 +69,7 @@ export async function renameTarget(s: Scope, t: Doc, value?: string): Promise<vo
     }
 }
 
-export async function editTarget(s: Scope, current?: Doc, proposal?: unknown, suggestedName = ""): Promise<void> {
+export async function editTarget(s: Scope, current?: Doc, proposal?: unknown, suggestedName = "", focusFiles = false): Promise<void> {
     const old = doc(current?.config ?? proposal);
     const routes = await contributions(s,"transport.routes");
     const selected = doc(old.transport);
@@ -102,7 +102,7 @@ export async function editTarget(s: Scope, current?: Doc, proposal?: unknown, su
             {name:"login",label:"Telnet 用户",initial:old.username,when:["telnet","login"]},
             {name:"passwordEnv",label:"密码环境变量名",when:["telnet","login"],
                 help:"只填写本机变量名，勿输入密码。保存后可在设备页改用系统保护。"}]},
-        {title:"独立 SSH 文件通道",advanced:true,fields:[
+        {title:"独立 SSH 文件通道",advanced:!focusFiles,fields:[
             {name:"transfer",label:"文件通道",initial:files.host ? "dedicated" : "inherit",wide:true,
                 options:[["inherit","SSH 沿用终端登录，Telnet 不启用文件传输"],["dedicated","单独配置 SSH 账号"]]},
             {name:"fileHost",label:"文件主机",required:true,when:["transfer","dedicated"],initial:files.host},

@@ -12,10 +12,12 @@ const getFlow = (s: Scope, id: unknown) => s.runtime.get(["workflow","get",ident
 const taskName = (task: Doc) => str(task.name) + " · 修订 " + str(task.revision);
 const rolesOf = (task: Doc) => rows(doc(task.definition).roles);
 const roleName = (task: Doc, key: unknown) => str(rolesOf(task).find(r => r.key === key)?.label,str(key));
-const roleFacts = (task: Doc, bindings: Doc, titles?: unknown): Facts => rolesOf(task).map(role => {
-    const key = str(role.key), name = str(doc(titles)[key]), value = str(bindings[key],"未指定");
-    return [str(role.label),name ? name+" · "+value : value];
-});
+function roleLocation(key:unknown, bindings:Doc, titles?:unknown):string {
+    const name = str(doc(titles)[str(key)]), value = str(bindings[str(key)],"未指定");
+    return name ? name+" · "+value : value;
+}
+const roleFacts = (task: Doc, bindings: Doc, titles?: unknown): Facts => rolesOf(task).map(role =>
+    [str(role.label),roleLocation(role.key,bindings,titles)]);
 
 async function assignGroup(s: Scope, task?: Doc): Promise<void> {
     const current = await s.runtime.get(["workflow","group","list"]);
@@ -46,7 +48,9 @@ async function repeatTask(s:Scope, row:Doc):Promise<void>{
             "--repeat-from",previous],identifier(row.id),{timeout:90000});
         await s.nav.open("taskReport",run);
     }catch(e){
-        if(!(e instanceof Failure)||!["workflow_review_changed","workflow_revision_conflict"].includes(e.code))throw e;
+        if(!(e instanceof Failure))throw e;
+        if(["workflow_conflict","workflow_revision_conflict"].includes(e.code))return task(s,{id:row.id});
+        if(e.code!=="workflow_review_changed")throw e;
         await previewTask(s,await getFlow(s,row.id));
     }
 }
@@ -194,7 +198,7 @@ async function configure(s: Scope, t: Doc, settings: Doc): Promise<void> {
     if (paths.length) groups.push({title:"目录与文件",fields:paths.map((row,index) => ({
         name:"path" + index,label:str(row.step_label) + " · " + str(row.label),initial:row.value,wide:true,
         required:!row.linked_to,locked:!!row.linked_to,
-        help:roleName(t,row.role) + " · " + str(doc(config.bindings)[str(row.role)]) +
+        help:roleName(t,row.role) + " · " + roleLocation(row.role,doc(config.bindings),config.device_display_names) +
             (row.linked_to ? " · 随 " + str(row.linked_to) + " 更新，下一页核对实际路径。" : "")
     }))});
     const args = nodes.filter(v => !!v.argument);

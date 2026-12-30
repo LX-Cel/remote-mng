@@ -527,6 +527,27 @@ test("batch identifies the failed readback, keeps row selection and never gives 
   for(const args of requests)assert.deepEqual(args,["verify","resume","--request-id",request_id,"--wait","0"]);
 });
 
+test("a shell without SFTP still opens the correct device and re-renders without another remote read",async t=>{
+  const {filesHome}=require("../dist/files");
+  const {Failure}=require("../dist/model");
+  const s=sessionScope(), reads=[];
+  const target={name:point.target,target_generation:point.target_generation,target_config_fingerprint:point.target_config_fingerprint};
+  s.checked=async()=>target;
+  s.runtime={install:{host:{title:"WSL · Ubuntu"}},get:async args=>{
+    if(args[1]==="endpoint")return {available:true,host:"localhost",port:22};
+    reads.push(args);
+    throw new Failure("unsupported","ChannelOpenError");
+  }};
+  await filesHome(s,{name:target.name});
+  const {p,flush}=await mount(t);
+  await filesHome(s,{name:target.name});
+  await flush();
+  assert.equal(reads.length,1);
+  assert.match(await p.locator("main").innerText(),/SFTP/);
+  assert.doesNotMatch(await p.locator("main").innerText(),/ChannelOpenError|上传至此目录/);
+  await p.getByRole("button",{name:"概览",exact:true}).waitFor();
+});
+
 test("opening files reads once, retains the snapshot across refresh, and addresses the exact listed path",async t=>{
   const {filesHome}=require("../dist/files");
   const s=sessionScope(), reads=[], opened=[];
@@ -537,7 +558,7 @@ test("opening files reads once, retains the snapshot across refresh, and address
   s.runtime={install:{host:{title:"WSL · Ubuntu"}},get:async args=>{
     if(args[1]==="endpoint") return {available:true,username:"files",host:"localhost",port:22};
     reads.push(args);
-    return {...target,entries:[{kind:"file",name:filename,path:"/"+filename,size:203}],truncated:false};
+    return {...target,path:"/上次目录",entries:[{kind:"file",name:filename,path:"/上次目录/"+filename,size:203}],truncated:false};
   }};
   await filesHome(s,{name:point.target});
   const {p,flush}=await mount(t);
@@ -547,7 +568,8 @@ test("opening files reads once, retains the snapshot across refresh, and address
   await flush();
   for(const [w,theme] of [[1100,"dark"],[701,"light"],[320,"high-contrast-light"]])await size(p,w,theme);
   assert.equal(reads.length,1);
-  assert.deepEqual(reads[0].slice(0,4),["file","list",point.target,"/"]);
+  assert.deepEqual(reads[0].slice(0,4),["file","list",point.target,"--remember"]);
+  assert.match(await p.locator("main").innerText(),/上次目录/);
   const row=p.locator("article[data-key]").first();
   await row.locator(".more summary").click();
   const menu=row.locator(".menu");
@@ -559,7 +581,7 @@ test("opening files reads once, retains the snapshot across refresh, and address
   assert.ok(!await menu.isVisible());
   await row.getByRole("button",{name:"下载",exact:true}).click();
   await flush();
-  assert.deepEqual(opened,[{key:"download",data:{directory:"/",name:point.target,remote:"/"+filename,reviewed:target}}]);
+  assert.deepEqual(opened,[{key:"download",data:{directory:"/上次目录",name:point.target,remote:"/上次目录/"+filename,reviewed:target}}]);
   assert.equal(reads.length,1);
 });
 

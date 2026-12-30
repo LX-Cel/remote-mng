@@ -7,6 +7,7 @@ import {binding, Scope} from "./scope";
 import {act, Action, ask, choice, confirm, evidence, FileReview, pick, Row} from "./ui";
 import {fileHash} from "./verification";
 import {deviceBar} from "./navigation";
+import {editTarget} from "./devices";
 import {settle} from "./reports";
 import {recoverLogin} from "./identity";
 
@@ -37,42 +38,59 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
     let snapshot: {directory:string; entries:Doc[]; truncated:boolean; at:string} | undefined;
     let filter = "", start = 0;
     const size = 48;
-    let unavailable = "";
-    const directory = async (dir:string) => {
+    const key = "browser:"+name+":"+target.target_generation+":"+target.target_config_fingerprint;
+    let notice = "", declined = false;
+    async function directory(dir?:string):Promise<void> {
         const seen = await s.checked(ref);
-        if (!seen || remotePath(dir)) throw new Failure("unsafe_path","请选择可访问的绝对目录。");
-        const result = await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:"读取 "+name+" · "+dir},
-            () => s.runtime.get(["file","list",name,dir,"--remember",...binding(target)],{timeout:45000}));
-        if (!Array.isArray(result.entries) || result.target_generation !== target.target_generation ||
-            result.target_config_fingerprint !== target.target_config_fingerprint)
-            throw new Failure("target_binding_changed","无法核实目录所属的设备，请重新核对。");
-        snapshot = {directory:dir,entries:rows(result.entries),truncated:!!result.truncated,at:new Date().toLocaleTimeString("zh-CN",{hour12:false})};
-        start = 0; filter = "";
-    };
-    // A user opening the file view asks for its contents. A tab redraw, status
-    // refresh or re-focus must never turn into another remote directory read.
-    const initial = await s.runtime.get(["file","endpoint",name]);
-    if (initial.available) {
-        const dir = str(data.directory,str(initial.last_directory,"/"));
-        try { await directory(dir); }
-        catch (error) {
-            if (error instanceof Failure && ["host_key_untrusted","host_key_changed","host_key_mismatch",
-                "credential_missing","credential_locked","vault_locked","authentication_failed","login_required"].includes(error.code)) {
-                const next = await recoverLogin(s,target,error,verified,true);
-                if (next) return filesHome(s,{name,reviewed:next,directory:dir},verified);
-                return;
+        if (!seen || (dir !== undefined && remotePath(dir))) throw new Failure("unsafe_path","请选择可访问的绝对目录。");
+        let result: Doc;
+        try {
+            result = await s.runtime.get(["file","list",name,...(dir ? [dir] : []),"--remember",...binding(seen)],{timeout:45000});
+        } catch (error) {
+            if (!(error instanceof Failure)) throw error;
+            if (["host_key_untrusted","host_key_changed","host_key_mismatch","credential_missing","credential_locked",
+                "vault_locked","authentication_failed","login_required"].includes(error.code)) {
+                notice = "请先核对文件通道的登录信息。";
+                if (!s.pages.isActive(key)) return;
+                const next = await recoverLogin(s,seen,error,verified,true);
+                if (!next || !s.pages.isActive(key)) return;
+                if (next.target_config_fingerprint === seen.target_config_fingerprint &&
+                    next.target_generation === seen.target_generation) return directory(dir);
+                s.pages.close(key);
+                return filesHome(s,{name,reviewed:next,directory:dir},verified);
             }
-            if (!(error instanceof Failure) || !["not_found","permission_denied","sftp_not_found","unsupported"].includes(error.code)) throw error;
-            unavailable = dir+" 暂时无法打开。请选择可访问的目录。";
+            if (["not_found","permission_denied","sftp_not_found","unsafe_path"].includes(error.code)) {
+                notice = "此目录无法打开。请选择可访问的目录。";
+            } else if (error.code==="unsupported") {
+                declined = true;
+                notice = "设备未接受 SFTP 请求。可指定独立的文件通道。";
+            } else if (["transport_error","timeout","connection_refused","dns_failed"].includes(error.code)) {
+                notice = "暂时无法连接文件通道。";
+            } else throw error;
+            return;
         }
+        const path = str(result.path);
+        if (!Array.isArray(result.entries) || remotePath(path) || (dir && dir !== path) ||
+            result.target_generation !== seen.target_generation || result.target_config_fingerprint !== seen.target_config_fingerprint)
+            throw new Failure("target_binding_changed","无法核实目录所属的设备，请重新核对。");
+        snapshot = {directory:path,entries:rows(result.entries),truncated:!!result.truncated,at:new Date().toLocaleTimeString("zh-CN",{hour12:false})};
+        start = 0; filter = ""; declined = false;
+        notice = result.previous_directory_unavailable ? "上次目录已不存在，当前显示根目录。" : "";
     }
-    s.pages.show("browser:"+name+":"+target.target_generation+":"+target.target_config_fingerprint,name+" · 文件",async () => {
-        const connection = await s.runtime.get(["file","endpoint",name]);
-        await s.checked(ref);
-        const bar = deviceBar(s,target,"文件");
+    // The panel owns a single initial read. Reopening a tab reuses its closure,
+    // so no hidden requests, duplicate prompts or stale discarded results.
+    let initial: Promise<void> | undefined;
+    s.pages.show(key,name+" · 文件",async () => {
+        const [connection, latest] = await Promise.all([s.runtime.get(["file","endpoint",name]),s.checked(ref)]);
+        const bar = deviceBar(s,latest || target,"文件");
+        const configure = act("配置文件通道",async()=>{
+            const device = await s.checked(ref);
+            if (device) await editTarget(s,device,undefined,"",true);
+        },"primary");
         if (!connection.available) return {layout:"files",bar,title:"文件通道未配置",kicker:s.title,
-            summary:"请先在设备概览中配置 SSH 文件账号，再浏览或传送文件。",
-            actions:[act("设备概览",()=>s.nav.open("device",ref),"primary")],sections:[]};
+            summary:"浏览和传送文件需要 SSH 文件通道。",actions:[configure],sections:[]};
+        if (!initial) initial = directory(str(data.directory) || undefined);
+        await initial;
         const login = [connection.username,connection.host].filter(Boolean).join("@")+":"+str(connection.port,"22");
         const current = snapshot, dir = current?.directory || "/";
         const route = (cmd:string,remote?:unknown) => () => s.nav.open(cmd,{...ref,directory:dir,remote});
@@ -104,16 +122,19 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
             if (value !== undefined) { filter = value; start = 0; }
         },"quiet","search");
         const history = act("传输记录",()=>fileHistory(s),undefined,"history");
+        if (declined) return {layout:"files",bar,kicker:s.title+"  /  "+login,title:"文件传输",summary:notice,
+            actions:[configure,history],
+            sections:[{title:"SFTP 暂不可用",rows:[{title:login,actions:[act("重新连接",()=>directory())]}]}]};
         const next = [];
         if (start) next.push(act("上一页",()=>{start -= size;}));
         if (start+size<content.length) next.push(act("下一页",()=>{start += size;}));
-        return {layout:"files",bar,kicker:s.title+"  /  "+login,title:current ? dir : "文件传输",summary:current ? "文件传输" : unavailable,
+        return {layout:"files",bar,kicker:s.title+"  /  "+login,title:current ? dir : "文件传输",summary:notice || "文件传输",
             actions:current ? [upload,jump,refresh,history] : [history],
             sections:[current ? {title:"目录 · "+current.at+" 读取 · "+content.length+" 项",view:"list",action:search,
                 note:current.truncated ? "仅显示前 500 项。可指定文件的完整路径下载。" :
                     !content.length ? filter ? "没有符合条件的文件。" : "目录为空。" : "",rows:list} :
                 {title:"远端目录",view:"list",rows:[{title:"浏览设备文件",icon:"folder",sub:login,
-                    actions:[act("打开根目录",()=>directory("/"),"primary"),jump]}]},
+                    actions:[act("重新读取",()=>directory(),"primary"),jump]}]},
                 ...(next.length ? [{title:"目录分页",rows:[{title:(start+1)+" – "+Math.min(start+size,content.length)+" / "+content.length,
                     actions:next}]}] : []),
                 {title:"按路径传输",collapsed:true,view:"services",rows:[
