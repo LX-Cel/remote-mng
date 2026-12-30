@@ -609,6 +609,50 @@ async function waitFor(read) {
   }
 }
 
+for(const [scenario,action,session,expected] of [
+  ["idle","claim",{control_state:"unclaimed"},["claim"]],
+  ["other developer","claim",{controller:"developer:other"},["confirm"]],
+  ["interruption","break",{controller:"agent"},["confirm"]],
+  ["queue","queue",{controller:"agent",shell:{active_operation:"op"}},["claim"]],
+  ["safe return","release",{owned_by_requester:true},["release"]],
+  ["pending line","release",{owned_by_requester:true},["release","confirm"]]
+]) test("terminal control reviews only changes needing a decision: "+scenario,async t=>{
+  const {terminal}=require("../dist/terminal");
+  const {panels}=require("./host.cjs");
+  const scope=fixture(), calls=[];
+  scope.journal.directory=await directory(t);
+  scope.runtime.editor=true;
+  t.mock.method(vscode.window,"showWarningMessage",async()=>{calls.push("confirm");return undefined;});
+  const pipe=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),exitCode:null,kill(){}});
+  const send=m=>pipe.stdout.write(JSON.stringify(m)+"\n");
+  scope.runtime.pipe=async()=>{send({ready:1,pairing:{state:"paired"}});return pipe;};
+  pipe.stdin.on("data",chunk=>{
+    const {action,seq,params}=JSON.parse(chunk);
+    if(action==="observe"&&!params.wait)send({seq,result:{session:{id:"lab",state:"open",target:"模拟终端",cursor:0,
+      control_changed_at:13,input_generation:4,...session},output:{offset:0,next_offset:0,eof:true},next_event:1}});
+    if(action!=="claim"&&action!=="release")return;
+    assert.equal(params.expected_control_changed_at,13);
+    if(action==="claim"){
+      assert.equal(params.force,scenario==="queue");
+      assert.equal(params.expected_input_generation,4);
+      assert.equal(params.interrupt,false);
+    }else assert.equal(params.smart,true);
+    calls.push(action);
+    send({seq,result:scenario==="pending line"?{released:false,review:{pending_input:true,confirmation:"review"}}:{released:true}});
+  });
+  await terminal(scope,{id:"lab"});
+  const panel=panels.at(-1);
+  t.after(()=>{panel.dispose();pipe.emit("close",0);});
+  const emit=m=>panel.webview.receive(m);
+  emit({type:"ready"});
+  const {frame}=await waitFor(()=>panel.outbox.find(e=>e.type==="output"));
+  await emit({type:"drawn",frame});
+  await waitFor(()=>panel.outbox.find(e=>e.type==="state"));
+  await emit({type:"action",action,frame});
+  await waitFor(()=>calls.length>=expected.length);
+  assert.deepEqual(calls,expected);
+});
+
 test("terminal requires the drawn cursor and active panel, keeps only a locator if a write loses its receipt",async t=>{
   const {terminal}=require("../dist/terminal");
   const {panels}=require("./host.cjs");

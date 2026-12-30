@@ -610,12 +610,13 @@ class TerminalPanel implements vscode.Disposable {
         const params: Doc = {expected_control_changed_at:session.control_changed_at};
         if (["queue","cancel","claim","break"].includes(key)) {
             const interrupt = key === "break", after = key === "queue" || key === "cancel";
-            const action = interrupt ? "发送中断并接管" : key === "cancel" ? "取消预约" : after ?
-                "本条结束后接管" : "接管终端";
-            if (!await confirm(action + "？",title + "\n当前输入方 " + owner(session) + "\n" + (interrupt ?
-                "将发送 Ctrl+C，当前程序可能终止。已发生的操作不会撤销。" : after ?
-                "不会打断正在执行的命令。" : "原输入方将停止写入。正在运行的程序仍可能继续。"),action)) return;
-            const response = await pipe.call("claim",{...params,request_id:randomUUID(),force:true,interrupt,
+            const force = after || interrupt || !!session.controller || session.control_state === "developer_hold";
+            const displacesHuman = !after && session.controller && session.controller !== "agent";
+            if ((interrupt || displacesHuman) && !await confirm(interrupt ? "发送中断并接管？" : "接管终端？",
+                title + "\n当前输入方 " + owner(session) + "\n" + (interrupt ?
+                    "将发送 Ctrl+C，当前程序可能终止。已发生的操作不会撤销。" : "原输入方将停止写入。正在运行的程序仍可能继续。"),
+                interrupt ? "发送中断并接管" : "接管终端")) return;
+            const response = await pipe.call("claim",{...params,request_id:randomUUID(),force,interrupt,
                 after_command:after,expected_operation_id:doc(session.shell).active_operation ?? null,
                 expected_input_generation:session.input_generation,
                 ...(key === "cancel" ? {cancel_queued:session.queued_request} : {})});
@@ -626,7 +627,7 @@ class TerminalPanel implements vscode.Disposable {
             const handoff = doc(session.handoff);
             const label = session.has_agent || handoff.waiting ? "归还给 Agent" : "释放控制权";
             const receiver = handoff.waiting ? "原对话正在等待。" : "原对话没有在等待。需要时请回原对话继续。";
-            if (!await confirm(label + "？",title + "\n" + receiver + "\n不会自动输入回车、清行或退出程序。",label)) return;
+            // Clicking the named release action is explicit consent. Ask once only if the manager finds an unsafe foreground.
             let result = await pipe.call("release",{...params,smart:true});
             if (!result.released && result.review) {
                 const review = doc(result.review);

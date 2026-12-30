@@ -35,7 +35,7 @@ async function sample(frame,page,selector,key,n) {
   return {count:n,p50:percentile(.5),p95:percentile(.95),max:percentile(1)};
 }
 
-module.exports=async({p,kind,lab,profile,root,bridge,out,open,find,press,shot,dialog,exact,close,stage})=>{
+module.exports=async({p,kind,lab,profile,root,bridge,out,open,find,press,shot,dialog,close,stage})=>{
   assert.ok(process.platform==="win32"&&["windows","bridge"].includes(kind));
   assert.ok(bridge ? /^bridge-[a-f0-9]{12}$/.test(profile) : /^preview-[a-f0-9]{12}$/.test(profile)&&root===out);
   assert.equal(out,path.resolve(__dirname,"../../../.test-state/vscode",profile));
@@ -93,10 +93,13 @@ module.exports=async({p,kind,lab,profile,root,bridge,out,open,find,press,shot,di
     await p.bringToFront();
     stage("explicit claim");
     await t.locator("#main").click();
-    const reviewed=await dialog.innerText();
-    assert.ok(reviewed.includes(lab.session)&&reviewed.includes("lab-console"));
-    await exact(dialog,"接管终端").click();
     await t.locator("#main[data-action=release]").waitFor();
+    assert.ok(!await dialog.isVisible());
+    const claimed=await fixture(["session","get",lab.session]);
+    assert.equal(claimed.id,original.id);
+    assert.equal(claimed.target,original.target);
+    assert.equal(claimed.cursor,original.cursor);
+    assert.notEqual(claimed.control_state,"unclaimed");
     stage("VS Code echo");
     await t.locator("#screen").click({position:{x:45,y:40}});
     await p.keyboard.type("editor-");
