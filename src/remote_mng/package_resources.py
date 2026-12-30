@@ -10,7 +10,7 @@ CONSOLE_ASSETS = {
         "testing.js", "workflows.js",
         "workflow-editor.js", "workflow-log.js", "workflow-places.js", "workflow-editor-checklist.js",
         "workflow-templates.js", "workflow-environments.js", "task-home.js", "task-locations.js",
-        "files.js", "monitor.js", "environment.js", "inspections.js", "device-list.js",
+        "files.js", "monitor.js", "environment.js", "inspections.js", "device-list.js", "password-receipts.js",
         "device-groups.js", "device-packages.js", "device-activities.js", "work-views.js", "workbench.js",
     )},
     **{name: "text/css" for name in (

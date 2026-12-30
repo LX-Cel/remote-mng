@@ -192,6 +192,31 @@ async function main() {
         el.getBoundingClientRect().left >= 0 && document.documentElement.scrollWidth <= innerWidth + 1));
       await undo.click();
       await title.getByText(alias).waitFor();
+      if (width===1380) {
+        stage = "cross-client rename during typing";
+        const otherEdit = label => page.evaluate(async ({alias,label}) => {
+          const ui = window.rmgDashboard, item = (await ui.api("admin")).targets.find(t=>t.name===alias);
+          await ui.api("admin/target.rename","POST",{name:alias,display_name:label,
+            expected_target_generation:item.target_generation,expected_display_name:item.display_name||alias});
+          await ui.refreshOverview();
+        },{alias,label});
+        await rename.click();
+        await editor.fill("保留我的输入");
+        await otherEdit("其他窗口");
+        assert.equal(await editor.inputValue(),"保留我的输入");
+        assert(await editor.evaluate(e=>e===document.activeElement));
+        await editor.press("Enter");
+        await title.getByText(/其他窗口/).waitFor();
+        assert.equal(await editor.inputValue(),"保留我的输入");
+        await editor.press("Tab");
+        await editor.focus();
+        await editor.press("Enter");
+        await title.getByText("保留我的输入").waitFor();
+        await undo.click();
+        await title.getByText("其他窗口",{exact:true}).waitFor();
+        await otherEdit(alias);
+        await title.getByText(alias).waitFor();
+      }
       assert.equal(await page.locator("dialog[open]").count(), 0);
       await page.locator("#device-workspace-detail").getByRole("button",{name:"打开终端",exact:true}).click();
       stage = "session title " + width;

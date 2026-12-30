@@ -815,9 +815,58 @@ async function main() {
   stage = "quick password update and vault unlock";
   await deviceDetails(ssh);
   await deviceCommand(page,"更新密码");
+  let submitted = 0, passwordID, checks = 0, allowReceipt = false;
+  const updatePath = "**/ui/api/admin/target.password.set", statusPath = "**/ui/api/admin/target.password.status";
+  await page.route(updatePath, async route => {
+    submitted++;
+    passwordID = route.request().postDataJSON().request_id;
+    check((await route.fetch()).ok(), "Fixture password update failed");
+    await route.abort();
+  });
+  await page.route(statusPath, async route => {
+    const request = route.request().postDataJSON();
+    check(request.request_id === passwordID && request.name === ssh && !("password" in request),
+      "Recovery did not query the original password receipt");
+    checks++;
+    if (allowReceipt) return route.continue();
+    if (checks === 1) return route.abort();
+    await route.fulfill({json:{ok:true,result:{...request,state:"not_found",remote_checked:false}}});
+  });
   await page.locator('#device-password-new').fill(passwords[0]);
-  await page.locator('#device-password-save').click();
+  const savePassword = page.locator('#device-password-save');
+  await savePassword.click();
+  await page.locator('#device-password-save:enabled').waitFor();
+  check(await savePassword.innerText()==="查询保存结果" && await page.locator('#device-password-new').inputValue()==="",
+    "Lost password response reopened the write instead of checking its receipt");
+  check(await page.evaluate(secret=>!JSON.stringify(sessionStorage).includes(secret),passwords[0]),
+    "Password journal leaked the submitted password");
+  await savePassword.click();
+  await page.locator('#device-password-save:enabled').waitFor();
+  check(submitted===1 && checks>=2 && await savePassword.innerText()==="查询保存结果",
+    "Missing password receipt allowed a second submission");
+  const reviewPassword = page.getByRole('button',{name:'已核对，另行填写',exact:true});
+  await reviewPassword.click();
+  await page.locator('#device-password-save:enabled').waitFor();
+  if (await page.locator('#device-password-new').isHidden()) {
+    check((await page.locator('#device-password-error').innerText()).includes('配置已变化'),
+      'An out-of-date revision did not block a replacement');
+    await page.locator('#device-password-close').click();
+    await deviceDetails(ssh);
+    await deviceCommand(page,"更新密码");
+    await reviewPassword.click();
+  }
+  await page.locator('#device-password-new').waitFor();
+  check(submitted===1 && await page.locator('#device-password-new').isVisible() &&
+    await page.locator('#device-password-new').inputValue()==="", "Review must not resubmit or prefill a password");
+  await page.locator('#device-password-close').click();
+  allowReceipt=true;
+  await deviceDetails(ssh);
+  await deviceCommand(page,"更新密码");
   await page.locator('#device-password-dialog').waitFor({state:'hidden'});
+  check(submitted===1 && checks>=3,"Reopening the editor lost the recoverable password request");
+  await page.unroute(updatePath);
+  await page.unroute(statusPath);
+  completed.push("lost password update and status recovered once without replay");
   state = await api('admin');
   check(state.targets.find(item=>item.name===ssh).config.password_ref.startsWith('vault:'), 'Quick password update did not retain persistent storage');
   await navigate('settings');

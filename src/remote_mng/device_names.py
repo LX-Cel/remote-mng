@@ -79,7 +79,9 @@ class DeviceNames:
             previous = self.labels().get(generation, name)
             if previous != title:
                 if params.get("expected_display_name", previous) != previous:
-                    raise RemoteError("display_name_changed", "设备已改名，请查看最新名称。")
+                    raise RemoteError("display_name_changed", "设备已改名，请查看最新名称。", {
+                        "name": name, "target_generation": generation, "current_display_name": previous,
+                    })
                 self.check_title(name, title)
                 with self.db:
                     if title == name:

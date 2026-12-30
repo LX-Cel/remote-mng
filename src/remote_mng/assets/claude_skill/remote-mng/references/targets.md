@@ -53,7 +53,7 @@ rmg --json target group dissolve GROUP_ID --revision REVISION
 
 用户已授权本地添加设备且给出别名、地址或命令时，直接用 `rmg --json target enroll 'ssh dev@board'` 或 `rmg --json target enroll 'telnet board 23'`。也可用 `target enroll --stdin` 读取一行 UTF-8 地址。不要把密码等秘密放进连接命令。命令只保存本地配置，不会登录。同一连接返回 `created=false` 和已有设备标识。若有多条匹配，先区分用户要用的目标。
 
-跨端展示用 `display_name`，没有时显示 `name`。后续命令都用 `name`。用户要重命名时，用 `rmg --json target rename TARGET '新名称' --expected-generation GENERATION --expected-name '原名称'`。撤销时互换两个名称，保留原设备代次。重命名不需要删除、重建、重新绑定或核对密钥。完整 MCP 对应 `target_enroll`、`target_rename`。
+跨端展示用 `display_name`，没有时显示 `name`。后续命令都用 `name`。用户要重命名时，用 `rmg --json target rename TARGET '新名称' --expected-generation GENERATION --expected-name '原名称'`。撤销时互换两个名称，保留原设备代次。收到 `display_name_changed` 时保留最新名称，先核对 `details.current_display_name`，不要自动替换。重命名不需要删除、重建、重新绑定或核对密钥。完整 MCP 对应 `target_enroll`、`target_rename`。
 
 只在要设置独立文件账号、跳板机或特殊登录流程时准备配置文件。执行任务时只补齐影响授权、目标和结果且不能从项目查到的信息。不要索取对话中的密码或私钥。
 

@@ -465,18 +465,17 @@ async function main() {
   await command("target","add","workflow-loopback","--host","127.0.0.2","--protocol","telnet","--port","9");
   await panel.getByLabel("项目目录").fill(sender);
   await button("保存默认位置").click();
-  await page.locator("#workflow-notice").filter({hasText:"设备身份已变化"}).waitFor();
+  await page.locator("#workflow-notice").filter({hasText:"原设备已变化或不可用"}).waitFor();
   assert.deepEqual((await cli("get",imported.id)).bindings,saved.bindings);
-  await button("设备地址或身份已变更？").click();
-  await button("重新读取设备列表").click();
   await page.waitForFunction(()=>document.querySelector('[data-wf-role="device"]')?.value==="");
   assert.equal(await panel.getByLabel("项目目录").inputValue(),sender);
+  assert(await button("保存默认位置").isDisabled(), "Changing a folder would erase a stale device binding");
+  await panel.getByLabel("项目目录").press("Enter");
+  assert.deepEqual((await cli("get",imported.id)).bindings,saved.bindings);
   await panel.getByRole("group",{name:"目标设备"}).locator('input[value="workflow-loopback"]').click();
   assert((await panel.getByRole("group",{name:"目标设备"}).locator("label:has(input:checked)").innerText()).includes("127.0.0.2"));
-  await button("设备地址或身份已变更？").click();
-  await button("重新绑定当前选择").click();
-  await page.locator("#action-confirm").click();
-  await page.locator("#workflow-notice").filter({hasText:"已重新绑定"}).waitFor();
+  await button("保存默认位置").click();
+  await page.locator("#workflow-notice").filter({hasText:"已保存默认位置"}).waitFor();
   assert.notEqual((await cli("get",imported.id)).binding_generations.device,saved.binding_generations.device);
 
   stage = "两个项目有同名脚本，导出只使用上传步骤指定的项目";

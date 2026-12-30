@@ -340,8 +340,12 @@
     }
     return element;
   }
+  let previousNames;
   document.addEventListener("rmg:device-names", event => {
     for (const element of workbench.querySelectorAll("[data-wf-device-label]")) nameFields.get(element)?.(event.detail);
+    const renamed=previousNames && [...event.detail].some(([id,name])=>previousNames.has(id)&&previousNames.get(id)!==name);
+    previousNames=event.detail;
+    if(renamed && active && libraryReady && (screen==="library"||directoryDialog.open)) void library(libraryOffset);
   });
   function stepLocation(doc,step,bindings,names) {
     function place(key, actual) {
@@ -1538,8 +1542,13 @@
     const form=el("form",null,"wf-bind-form");
     form.noValidate=true;
     form.append(el("h3","选择运行位置"));
-    const deviceControl=(role,rows,selected)=>ui.choiceGroup(role.label,
-      [["","暂不绑定"],...rows.map(t=>[t.name,[t.display_name||t.name,t.config?.host].filter(Boolean).join(" · ")])],selected,()=>true);
+    const deviceControl=(role,rows,selected)=>{
+      const options=rows.map(t=>[t.name,[t.display_name||t.name,t.config?.host].filter(Boolean).join(" · ")]);
+      if(!reselect.has(role.key))options.unshift(["","暂不绑定"]);
+      const control=ui.choiceGroup(role.label,options,selected);
+      if(!options.length)control.append(el("small","暂无可用于此步骤的设备，已保留原位置。","muted"));
+      return control;
+    };
     for(const role of doc.roles){
       const saved=(issue?.attempted?.bindings||rec.bindings)[role.key]||"";
       let control;
@@ -1566,11 +1575,12 @@
     if(needed.length)form.append(el("p","项目需准备："+needed.join("、"),"muted"));
     const values=()=>Object.fromEntries([...choices].map(([key,control])=>[key,control.value.trim()]));
     const changed=()=>Object.entries(values()).some(([key,value])=>(rec.bindings[key]||"")!==value||reselect.has(key)&&value);
-    async function bind(reviewDevice){
+    const unresolved=()=>devices.find(({key})=>reselect.has(key)&&!choices.get(key).value);
+    async function bind(){
       const bindings=values(),generations={};
       for(const role of doc.roles.filter(r=>r.kind==="device"&&bindings[r.key])){
         const alias=bindings[role.key], target=targets.find(t=>t.name===alias);
-        const generation=reviewDevice||reselect.has(role.key)||rec.bindings[role.key]!==alias?target?.target_generation:rec.binding_generations[role.key];
+        const generation=reselect.has(role.key)||rec.bindings[role.key]!==alias?target?.target_generation:rec.binding_generations[role.key];
         if(!generation)throw Error("设备列表已变化，请重新读取并选择设备。");
         generations[role.key]=generation;
       }
@@ -1579,8 +1589,13 @@
     }
 
     const save=el("button","保存默认位置","primary");save.type="submit";
-    save.hidden=!changed();
-    const update=()=>{save.hidden=!changed();preview.replaceChildren(previewTitle,commandList(doc,true,values()));};
+    const update=()=>{
+      save.hidden=!changed();
+      const pending=unresolved();
+      save.disabled=reading||Boolean(pending);
+      if(reselect.size)message(pending?"「"+pending.label+"」的原设备已变化或不可用。请重新选择，其他位置已保留。":"");
+      preview.replaceChildren(previewTitle,commandList(doc,true,values()));
+    };
     update();
     form.addEventListener("input",update);form.addEventListener("change",update);
     if(devices.length)refreshLocations=async()=>{
@@ -1590,7 +1605,6 @@
         const admin=await dashboard.api("admin");
         if(!live(token)||origin!==visit||attempt!==read)return;
         const next=admin.targets;
-        let invalid=false;
         for(const role of devices){
           const control=choices.get(role.key), alias=control.value;
           const candidates=ui.roleDevices(next,rec,role);
@@ -1604,11 +1618,9 @@
           control.replaceWith(replacement);
           choices.set(role.key,replacement);
           if(focused)replacement.focus();
-          invalid ||= changedDevice;
         }
         targets=next;noDevices.hidden=Boolean(next.length);retryDevices.hidden=true;reading=false;
-        save.disabled=false;update();
-        message(invalid?"设备地址或身份已变化，请重新选择运行设备。":"");
+        message();update();
       } catch(error) {
         if(live(token)&&origin===visit&&attempt===read){
           failure(error);
@@ -1618,41 +1630,34 @@
     };
     const retryDevices=button("重试读取设备",()=>{retryDevices.hidden=true;refreshLocations();});
     retryDevices.hidden=true;form.append(retryDevices);
-    if(doc.roles.some(role=>role.kind==="device"&&rec.bindings[role.key])){
-      const recovery=details("设备地址或身份已变更？",button("重新绑定当前选择",()=>{
-        detailViews.setOpen(recovery,false);
-        return apply("review");
-      }),button("重新读取设备列表",()=>{
-        detailViews.setOpen(recovery,false);
-        return refreshLocations();
-      }));
-      form.append(recovery);
-    }
     const actions=el("div",null,"actions");actions.append(save,button("取消选择",()=>setup(rec.id,false,priorRun)));
-    async function apply(mode){
-      if(!live(token)||busy||reading)return;
+    async function apply(){
+      if(!live(token)||busy||reading||unresolved())return;
       const startedVisit=visit;
       busy=true;form.inert=true;message();
       try{
-        if(mode==="review"&&!await dashboard.confirm("核对设备名称和地址后，将本工作流重新绑定到当前选择？"))return;
-        if(!live(token)||startedVisit!==visit)return;
-        const saved=(changed()||mode==="review")?await bind(mode==="review"):rec;
+        const saved=changed()?await bind():rec;
         if(!live(token)||startedVisit!==visit)return;
         showDetails(saved,false,priorRun);
-        message(mode==="review"?"已重新绑定。":"已保存默认位置。");
+        message("已保存默认位置。");
       }catch(error){
         if(live(token)) {
           if(error.code==="workflow_revision_conflict")retry(token,()=>setup(rec.id,true,priorRun),error);
-          else {
+          else if(["target_binding_changed","target_not_found"].includes(error.code)&&refreshLocations){
+            await refreshLocations();
+            if(live(token)&&startedVisit===visit){
+              form.inert=false;
+              choices.get(error.details?.role)?.focus();
+            }
+          } else {
             failure(error);form.inert=false;
             choices.get(error.details?.role)?.focus();
           }
         }
       }finally{busy=false;form.inert=false;}
     }
-    form.addEventListener("submit",event=>{event.preventDefault();apply("save");});
+    form.addEventListener("submit",event=>{event.preventDefault();apply();});
     form.append(actions);layout.append(preview,form);space.append(layout);
-    if(reselect.size)message("设备地址或身份已变化，请重新选择运行设备。");
     const focus=[...choices.values()].find(control=>!control.value)||choices.values().next().value;
     if(issue?.message){
       message(issue.message,true);(choices.get(issue.details?.role)||focus)?.focus();
@@ -2489,6 +2494,7 @@
   dashboard.refreshWorkflows=refreshSaved;
   document.addEventListener("rmg:check-console-lock", event => { event.detail.dirty ||= Boolean(draft?.dirty() || agentNotes.size); });
   document.addEventListener("rmg:console-lock",()=>{
+    previousNames=null;
     agentNotes.clear();libraryCards.clear();
     if(screen==="agent")space.replaceChildren();
     home.clear();librarySignature="";libraryTotal=0;hasGroups=false;onlyFlowId=null;runConfigDialog?.close();closeLog();collapseDirectory();detailViews.closeWithin(workbench);

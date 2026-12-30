@@ -61,6 +61,8 @@ async def test_rename_is_reversible_and_keeps_live_target_bindings(manager):
     with pytest.raises(RemoteError) as stale:
         await manager.dispatch("console.call", {**rename, "params": {**args, "display_name": "新名字"}})
     assert stale.value.code == "display_name_changed"
+    assert stale.value.details["current_display_name"] == "1 号开发板"
+    assert stale.value.details["target_generation"] == before["target_generation"]
     args["expected_display_name"] = "1 号开发板"
     for label in ("server", "a\nb", "  ", "a\u202e"):
         with pytest.raises(RemoteError):

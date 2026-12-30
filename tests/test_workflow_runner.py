@@ -87,6 +87,27 @@ async def manager(tmp_path):
         await instance.close()
 
 
+async def test_legacy_preflight_stops_before_build_on_a_test_only_device(lab, tmp_path):  # noqa: F811
+    manager, simulator, _ = lab
+    call = manager.dispatch
+    doc = definition(
+        step("build", "local", "echo build"),
+        step("use", "remote", "uname", needs=["build"]),
+        roles=[WORK, DEVICE],
+    )
+    task = await call("workflow.save", {"definition": doc, "request_id": "create"})
+    task = await call("workflow.bind", {"id": task["id"], "revision": task["revision"],
+                                       "bindings": {"board": "sim-ssh", "project": str(tmp_path)},
+                                       "request_id": "bind"})
+    with pytest.raises(RemoteError) as denied:
+        await call("workflow.preflight", {"id": task["id"], "revision": task["revision"]})
+    assert denied.value.code == "test_managed_target"
+    assert denied.value.details["business_input"] == "not_sent"
+    assert denied.value.details["step_id"] == "use"
+    assert (await call("workflow.runs"))["total"] == 0
+    assert not simulator.commands
+
+
 async def test_build_upload_in_empty_or_unrelated_project(manager, tmp_path, ssh_target):  # noqa: F811
     cfg, remote = ssh_target
     manager.config.put("lab", cfg)

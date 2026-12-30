@@ -367,14 +367,18 @@
       .map(t => [t.target_generation, t.display_name === t.name ? "" : t.display_name || ""]));
     document.dispatchEvent(new CustomEvent("rmg:device-names", {detail:names}));
   }
-  async function renameDevice(item, value, focus, undo = false) {
-    const previous = item.display_name || item.name;
+  async function renameDevice(item, value, focus, undo = false, previous = item.display_name || item.name) {
     const params = {name:item.name, display_name:value, expected_display_name:previous,
       expected_target_generation:item.target_generation};
     let saved;
     try {
       saved = await adminCall("target.rename", params);
     } catch (error) {
+      if (undo && error.code === "display_name_changed") {
+        await refreshAdmin();
+        if (currentView === "devices" && selectedDevice === item.name) deviceResult("设备已再次改名，保留最新名称。");
+        return;
+      }
       if (error.code !== "manager_unreachable") throw error;
       const actual = await adminCall("target.get", {name:item.name});
       if (actual.target_generation !== item.target_generation || (actual.display_name || actual.name) !== value) throw error;
@@ -391,7 +395,7 @@
     if (currentView !== "devices" || selectedDevice !== item.name) return;
     if (focus) deviceRows.get(item.name)?.title?.querySelector(".device-rename")?.focus({preventScroll:true});
     deviceResult(undo ? "已撤销改名" : "已改名为 " + saved.display_name,
-      undo ? null : actionButton("撤销改名", () => renameDevice(saved, previous, true, true), "quiet link"));
+      undo || saved.changed === false ? null : actionButton("撤销改名", () => renameDevice(saved, previous, true, true), "quiet link"));
   }
   function reviewedDevice(subject) {
     const item = deviceByName(typeof subject === "string" ? subject : subject?.name);
@@ -626,18 +630,25 @@
   });
   document.addEventListener("rmg:overview", (event) => {
     overview = event.detail;
+    if (!overviewAvailable && passwordTarget?.pending) void saveDevicePassword();
     overviewAvailable = true;
     if (admin) {
       renderDevices();
       if ($("session-opening").open) renderTerminalDevices();
-      if (currentView === "devices") {
-        const current = new Map((overview.targets || []).map(target => [target.name, target]));
-        const changed = current.size !== admin.targets.length || admin.targets.some(item => {
-          const target = current.get(item.name);
-          return !target || (helperIdentity(target) && !helperIdentityMatches(item, target));
-        });
-        if (changed) refreshAdmin();
-      }
+      const current = new Map((overview.targets || []).map(target => [target.name, target]));
+      const changed = currentView === "devices" && (current.size !== admin.targets.length || admin.targets.some(item => {
+        const target = current.get(item.name);
+        return !target || (helperIdentity(target) && !helperIdentityMatches(item, target));
+      }));
+      // Confirm a difference against the current snapshot. A slow overview
+      // may still carry the name from just before our own rename or undo.
+      const renamed = admin.targets.some(item => {
+        const latest = current.get(item.name);
+        return item.target_generation && item.target_generation === latest?.target_generation &&
+          (item.display_name || item.name) !== (latest.display_name || latest.name);
+      });
+      const editingName = renamed && deviceRows.get(selectedDevice)?.title?.querySelector("input");
+      if (changed || (renamed && !editingName)) void refreshAdmin();
     }
   });
   document.addEventListener("rmg:overview-unavailable", () => {
@@ -2146,7 +2157,7 @@
         if (deviceRowKeys.get(item.name) === key) continue;
         rebuild = true;
         const row = window.rmgDeviceRow({item, groupLabel, groupPicker: deviceGroups?.picker, node, button: actionButton,
-          rename: (title, focus) => renameDevice(item, title, focus),
+          rename: (title, focus, previous) => renameDevice(item, title, focus, false, previous),
           openActivity: (subject, kind, trigger) => {
             const current = reviewedDevice(subject);
             if (current?.target_generation) deviceActivities?.open(current, kind, trigger);
@@ -3771,8 +3782,18 @@
     return true;
   }
   function closePasswordEditor() {
+    clearTimeout(passwordTarget?.retry);
     passwordTarget = null; passwordDialogGeneration += 1;
     $("device-password-new").value = ""; $("device-password-dialog").close();
+  }
+  function passwordFields(target) {
+    const checking = Boolean(target.pending);
+    $("device-password-value").hidden = checking;
+    $("device-password-storage").hidden = checking;
+    $("device-password-current").textContent = checking ? "请求号 " + target.pending.request_id :
+      target.resume ? "" : passwordState(target.reference);
+    $("device-password-save").textContent = checking ? "查询保存结果" : target.resume ? "保存并继续" : "保存密码";
+    if (checking) $("device-password-new").value = "";
   }
   function openPasswordEditor(item, {endpoint = "login",resume} = {}) {
     const cfg = passwordAccount(item.config,endpoint);
@@ -3787,38 +3808,95 @@
     $("device-password-address").textContent = user + "@" + host + ":" + port;
     $("device-password-new").value = "";
     $("device-password-new").placeholder = !resume && credentialAvailable(cfg.password_ref) ? "留空保留当前密码" : "输入"+kind+"密码";
-    $("device-password-current").textContent = resume ? "" : passwordState(cfg.password_ref);
-    $("device-password-save").textContent = resume ? "保存并继续" : "保存密码";
+    passwordTarget.pending = helperIdentity(item) && window.rmgPasswordReceipts.read(passwordTarget);
+    passwordFields(passwordTarget);
     $("device-password-remember").checked = true; $("device-password-save").disabled = false;
-    message("device-password-error"); $("device-password-dialog").showModal(); $("device-password-new").focus();
+    message("device-password-error"); $("device-password-dialog").showModal();
+    if (passwordTarget.pending) void saveDevicePassword();
+    else $("device-password-new").focus();
   }
   for (const id of ["device-password-close", "device-password-dismiss"]) $(id).addEventListener("click", closePasswordEditor);
   $("device-password-dialog").addEventListener("cancel", (event) => { event.preventDefault(); closePasswordEditor(); });
-  $("device-password-form").addEventListener("submit", async (event) => {
+  $("device-password-form").addEventListener("submit", event => {
     event.preventDefault();
-    if (!passwordTarget || $("device-password-save").disabled) return;
+    return saveDevicePassword();
+  });
+  function waitForPasswordReceipt(target, result) {
+    passwordFields(target);
+    message("device-password-error", "上次保存的结果还未确认，未重复提交。");
+    if (window.rmgPasswordReceipts.uncertain(target,target.pending,result)) {
+      // A missing receipt is not proof that the write failed. Recheck once
+      // more before accepting a deliberate replacement, never a replay.
+      $("device-password-error").append(actionButton("已核对，另行填写", () => saveDevicePassword(true)));
+      return;
+    }
+    const delay = [1200,4000][target.attempts || 0];
+    if (!delay) return;
+    target.attempts = (target.attempts || 0) + 1;
+    target.retry = setTimeout(() => {
+      if (passwordTarget === target && target.pending && dashboard.hasToken()) void saveDevicePassword();
+    }, delay);
+  }
+  async function saveDevicePassword(replace = false) {
+    if (!passwordTarget || $("device-password-save").disabled || !dashboard.hasToken()) return;
     const target = passwordTarget, generation = passwordDialogGeneration;
+    const active = () => generation === passwordDialogGeneration && passwordTarget === target && dashboard.hasToken();
+    clearTimeout(target.retry);
     const value = $("device-password-new").value, remember = Boolean($("device-password-remember").checked);
-    if (!value && (target.resume || !credentialAvailable(target.reference))) { message("device-password-error", "请填写新密码；已保存但锁定的密码可以先解锁。", true); return; }
+    if (!target.pending && !value && (target.replacing || target.resume || !credentialAvailable(target.reference))) {
+      message("device-password-error", "请填写新密码，已保存的密码可以先解锁。", true); return;
+    }
     $("device-password-save").disabled = true;
     try {
-      if (remember && (value || target.reference?.startsWith("memory:")) && !await ensureVaultReady()) return;
-      if (generation !== passwordDialogGeneration || passwordTarget !== target || !dashboard.hasToken()) return;
+      if (!target.pending && remember && (value || target.reference?.startsWith("memory:")) && !await ensureVaultReady()) return;
+      if (!active()) return;
       const item = target.item;
       let saved;
-      if (remember && value && helperIdentity(item)) {
-        const request_id = identifier();
-        const identity = {name:item.name,request_id};
-        try {
-          saved = await adminCall("target.password.set", {...identity, password:value,endpoint:target.endpoint,
+      if (target.pending || (remember && value && helperIdentity(item))) {
+        const receipts = window.rmgPasswordReceipts, querying = Boolean(target.pending);
+        const record = target.pending ||= receipts.reserve(target, identifier());
+        const identity = {name:item.name, request_id:record.request_id};
+        const query = () => {
+          if (!active()) return;
+          passwordFields(target);
+          message("device-password-error", "正在核对上次的保存结果…");
+          return adminCall("target.password.status", identity);
+        };
+        if (!querying) $("device-password-save").textContent = "保存中…";
+        saved = querying ? await query() : await receipts.submit(target, record, () =>
+          adminCall("target.password.set", {...identity, password:value,endpoint:target.endpoint,
             expected_revision:target.revision,expected_generation:item.target_generation,
-            expected_fingerprint:item.target_config_fingerprint});
-        } catch (error) {
-          if (error.code !== "manager_unreachable" || !dashboard.hasToken()) throw error;
-          saved = await adminCall("target.password.status", identity);
+            expected_fingerprint:item.target_config_fingerprint}), query);
+        if (!active()) return;
+        if (!receipts.final(target,record,saved)) {
+          if (!replace || !receipts.uncertain(target,record,saved)) return waitForPasswordReceipt(target,saved);
+          const current = await readAdmin();
+          if (!active()) return;
+          const latest = current.targets.find(t => t.name === target.name);
+          if (!helperIdentityMatches(item,latest) || current.revision !== target.revision) {
+            message("device-password-error", "设备配置已变化。请关闭并重新打开，核对当前账号。");
+            await refreshAdmin();
+            return;
+          }
+          // Keep the old locator across cancellation until a human submits a new value.
+          target.pending = null;
+          target.replacing = true;
+          target.attempts = 0;
+          passwordFields(target);
+          $("device-password-new").placeholder = "输入新密码";
+          $("device-password-current").textContent = "原请求仍待核对 " + record.request_id;
+          message("device-password-error", "保存后将替换当前账号的密码。");
+          $("device-password-new").focus();
+          return;
         }
-        if (saved.name !== item.name || saved.request_id !== request_id || saved.endpoint !== target.endpoint || saved.state !== "succeeded" ||
-            saved.reviewed_revision !== target.revision) throw new Error("未核实本次密码更新，连接已暂停。");
+        receipts.clear(target,record);
+        target.pending = null;
+        if (saved.state === "not_applied") {
+          passwordFields(target);
+          message("device-password-error", "上次密码没有生效，请重新填写。");
+          $("device-password-new").focus();
+          return;
+        }
       } else {
         const params = {name:target.name,expected_revision:target.revision,remember_password:remember,dry_run:false};
         Object.assign(params,expectedBinding(item));
@@ -3826,19 +3904,24 @@
         if (value) params.password = value;
         saved = await adminCall("target.password.save", params);
       }
-      if (generation !== passwordDialogGeneration || passwordTarget !== target || !dashboard.hasToken()) return;
+      if (!active()) return;
       closePasswordEditor();
       await refreshAdmin();
+      if (generation + 1 !== passwordDialogGeneration || !dashboard.hasToken()) return;
       const latest = deviceByName(target.name);
       if (target.resume && latest && saved.name === target.name && saved.revision === admin.revision &&
           latest.target_generation === item.target_generation && dashboard.hasToken()) return target.resume(latest);
-      dashboard.notice("已更新 " + deviceTitle(target.name) + " 的密码。", "success");
-    } catch (error) { if (generation === passwordDialogGeneration) {
+      if (target.resume) dashboard.notice("密码已保存。设备配置已变化，未继续连接。");
+      else dashboard.notice("已更新 " + deviceTitle(target.name) + " 的密码。", "success");
+    } catch (error) { if (active()) {
+      if (target.pending && window.rmgPasswordReceipts.read(target)) return waitForPasswordReceipt(target);
+      target.pending = null;
+      passwordFields(target);
       message("device-password-error", errorText(error), true);
       offerVaultFallback("device-password-error", error, async () => { if (generation === passwordDialogGeneration && passwordTarget === target) $("device-password-form").requestSubmit(); });
     } }
     finally { if (generation === passwordDialogGeneration) $("device-password-save").disabled = false; }
-  });
+  }
 
   $("close-device-maintenance").addEventListener("click", closeDeviceMaintenance);
   $("device-maintenance").addEventListener("close", () => { if (!$("device-maintenance").open) resetDeviceMaintenance(); });

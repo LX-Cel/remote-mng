@@ -54,7 +54,7 @@ rmg target inspect lab --directory /opt/test-app --json
 
 用户授权添加时，优先用 `rmg --json target enroll 'ssh dev@board'` 或 `rmg --json target enroll 'telnet board 23'`。也可将一行不含秘密的 UTF-8 地址通过管道交给 `target enroll --stdin`。需要先看解析结果时用 `target ssh-preview`。管理器不会登录，重复添加同一连接返回已有的 `name`、设备代次和 `created=false`。
 
-要改显示名，读取 `target get DEVICE`，用 `rmg --json target rename DEVICE '验证板 A' --expected-generation GENERATION --expected-name '原显示名'`。没有显示名时使用原 `name`。撤销使用相同命令交换两个名字。名称冲突或设备代次变化时重新读取，不能覆盖他人刚改的名字。脚本和后续调用仍使用 `name`。完整 MCP 对应 `target_enroll` 和 `target_rename`。
+要改显示名，读取 `target get DEVICE`，用 `rmg --json target rename DEVICE '验证板 A' --expected-generation GENERATION --expected-name '原显示名'`。没有显示名时使用原 `name`。撤销使用相同命令交换两个名字。`display_name_changed` 会在 `details.current_display_name` 返回最新名称。名称冲突或设备代次变化时重新读取，不能覆盖他人刚改的名字。脚本和后续调用仍使用 `name`。完整 MCP 对应 `target_enroll` 和 `target_rename`。
 
 `target hostkey probe` 返回 `trusted=true` 时无需再次请求批准。首次核验和更换密钥仍由人独立核实。对 `identity_state=revoked` 停止连接。打开文件时，`file endpoint` 的 `last_directory` 是这个身份最后记住的成功目录。用 `file list TARGET --remember` 或 MCP 的 `file_browse` 接着浏览，首次打开 `/tmp`，目录不存在时显示 `/`。给出目录时只打开该目录。省略目录且上次位置已不存在时回到 `/`，传输始终指定目标路径。只读的 `file_list` 不改动浏览位置。
 

@@ -316,12 +316,11 @@ async function main() {
       const ui = window.rmgDashboard, item = await ui.api("admin/target.get","POST",{name:"sim-ssh"});
       await ui.api("admin/target.rename","POST",{name:item.name,expected_target_generation:item.target_generation,
         expected_display_name:item.display_name||item.name,display_name:title});
-      await ui.refreshAdmin();
-      await ui.refreshWorkflows();
     },name);
     const approve = button("确认并运行");
     await approve.focus();
     await renameTester("测试板 · 27");
+    await preview.filter({hasText:"测试板 · 27"}).waitFor();
     assert((await preview.innerText()).includes("测试板 · 27"));
     assert((await preview.innerText()).includes("0.08 async pass"));
     assert(await approve.evaluate(node => node === document.activeElement));
@@ -331,6 +330,7 @@ async function main() {
     assert((await panel.locator(".wf-config-steps").innerText()).includes("测试板 · 27"));
     assert((await panel.locator(".wf-step-details").innerText()).includes("测试板 · 27"));
     await renameTester("sim-ssh");
+    await panel.locator(".wf-config-steps").filter({hasText:"测试板 · 27"}).waitFor({state:"hidden"});
     assert(!(await panel.locator(".wf-config-steps").innerText()).includes("测试板 · 27"));
     await button("核对运行").click();
     await approve.waitFor();

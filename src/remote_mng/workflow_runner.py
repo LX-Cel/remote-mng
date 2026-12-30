@@ -529,8 +529,7 @@ class WorkflowRunner:
             if step["kind"] == "session" and "{{" in step["action"]:
                 raise invalid("前台会话输入须为已核对的固定单行命令。")
             try:
-                if definition["version"] == 2:
-                    self._check_channels(step, context)
+                self._check_channels(step, context)
                 self._check_routes(step, context, checked_routes)
             except RemoteError as exc:
                 raise RemoteError(exc.code, exc.message, {

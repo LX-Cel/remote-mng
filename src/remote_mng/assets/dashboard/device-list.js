@@ -27,24 +27,30 @@ function editableTitle(item, node, rename) {
     const error = node("small", "", "error-message");
     error.setAttribute("role", "alert");
     error.hidden = true;
-    let closed = false;
+    let closed = false, expected = label, conflict = false;
     const close = focus => {
       closed = true;
       title.replaceChildren(trigger);
       if (focus) trigger.focus({preventScroll:true});
     };
     const save = async focus => {
-      if (closed || input.readOnly) return;
+      if (closed || input.readOnly || (conflict && !focus)) return;
       const value = input.value.trim();
-      if (!value || value === label) return close(focus);
+      if (!value || value === expected) return close(focus);
       input.readOnly = true;
       try {
-        await rename(value, focus);
+        await rename(value, focus, expected);
         if (title.isConnected) close(focus);
       } catch (reason) {
         input.readOnly = false;
         input.setAttribute("aria-invalid", "true");
-        error.textContent = reason.message;
+        const actual = reason.details;
+        if (reason.code === "display_name_changed" && actual?.name === item.name &&
+            actual.target_generation === item.target_generation && actual.current_display_name) {
+          expected = actual.current_display_name;
+          conflict = true;
+          error.textContent = "当前名称已改为「" + expected + "」。按回车保存你的输入，按 Esc 取消。";
+        } else error.textContent = reason.message;
         error.hidden = false;
         if (focus) input.focus();
       }
