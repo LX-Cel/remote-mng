@@ -155,7 +155,8 @@ export async function updatePassword(s:Scope,t:Doc,endpoint:string,repair=false)
     const kind=endpoint==="login"?"登录":endpoint==="transfer"?"文件账号":endpoint==="transfer.jump"?"文件跳板机":"跳板机";
     const state=await s.runtime.get(["vault","status"]);
     if (!await readyVault(s,state)) return;
-    const canRemember=!repair && endpoint==="login" && temporaryLogin(t);
+    const credentialRevision=str(t.credential_revision);
+    const canRemember=!repair && endpoint==="login" && temporaryLogin(t) && Boolean(credentialRevision);
     const prompt=canRemember ? "留空按 Enter 记住当前密码，输入新密码将替换它。在 "+s.title+" 加密保存。" :
         "按 Enter 在 "+s.title+" 加密保存并替换此账号原密码。";
     const secret=await vscode.window.showInputBox({title:kind+"密码 · "+address+":"+port,password:true,
@@ -171,7 +172,8 @@ export async function updatePassword(s:Scope,t:Doc,endpoint:string,repair=false)
         submitted=true;
         const receipt=[...reviewed,"--revision",reviewedRevision,"--request-id",entry.id];
         result=secret ? await s.runtime.submit(["target","password","set",name,"--endpoint",endpoint,"--stdin",...receipt],
-            {input:secret+"\n"}) : await s.runtime.submit(["target","password","remember",name,"--apply",...receipt]);
+            {input:secret+"\n"}) : await s.runtime.submit(["target","password","remember",name,"--apply",
+                "--credential-revision",credentialRevision,...receipt]);
     } catch(error) {
         const receipt=error instanceof Failure ? doc(error.details.receipt) : {};
         if (passwordFinal(entry,receipt)) result=receipt;

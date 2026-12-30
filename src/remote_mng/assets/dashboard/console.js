@@ -3600,8 +3600,9 @@
       const params = {name, ...editingBinding, mode: editingDevice ? "replace" : "create", config, expected_revision: deviceRevision, remember_password: noLogin ? $("device-transfer-mode").value === "custom" && Boolean($("device-transfer-remember-password").checked) : Boolean($("device-remember-password").checked)};
       if (password) params.password = password;
       if (Object.keys(connectionPasswords).length) params.connection_passwords = connectionPasswords;
-      const savingSecrets = password || Object.keys(connectionPasswords).length || [config.password_ref, config.jump?.password_ref, config.transfer?.password_ref, config.transfer?.jump?.password_ref].some((ref) => ref?.startsWith("memory:") && credentialAvailable(ref));
-      if (params.remember_password && savingSecrets && !await ensureVaultReady()) return;
+      // Editing a connection never opts an existing temporary account into persistent storage.
+      params.remember_password &&= Boolean(password || params.connection_passwords);
+      if (params.remember_password && !await ensureVaultReady()) return;
       if (generation !== interactionGeneration || navigation !== navigationGeneration || !dashboard.hasToken()) return;
       const groupId = !editingDevice && !$("device-group-field").hidden && $("device-group").value;
       const groupLabel = groupId && deviceGroups.groupName(groupId);
@@ -3853,7 +3854,8 @@
     const host = account.host.includes(":") ? "[" + account.host + "]" : account.host;
     const port = account.port || (account.protocol === "telnet" ? 23 : 22);
     const user = account.username || "当前用户";
-    passwordTarget = {name:item.name, revision:admin.revision, reference:cfg.password_ref, item, endpoint, resume};
+    passwordTarget = {name:item.name, revision:admin.revision, credentialRevision:admin.credential_revision,
+      reference:cfg.password_ref, item, endpoint, resume};
     passwordDialogGeneration += 1;
     const kind = passwordLabels[endpoint];
     $("device-password-label").textContent = kind + "密码";
@@ -3931,7 +3933,8 @@
             expected_revision:target.revision,expected_generation:item.target_generation,
             expected_fingerprint:item.target_config_fingerprint})
           : adminCall("target.password.save", {...identity,...expectedBinding(item),
-            expected_revision:target.revision,remember_password:true,dry_run:false});
+            expected_revision:target.revision,expected_credential_revision:target.credentialRevision,
+            remember_password:true,dry_run:false});
         saved = querying ? await query() : await receipts.submit(target,record,save,query);
         if (!active()) return;
         if (!receipts.final(target,record,saved)) {

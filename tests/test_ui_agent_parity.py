@@ -128,7 +128,8 @@ async def test_full_mcp_has_typed_tools_and_identity_guards(tmp_path):
     assert not missing, missing
     assert not {"admin_call", "console_call", "credential_set", "target_password_set"} & tools.keys()
     assert {"name", "request_id"} <= tools["target_password_status"]
-    assert {"expected_target_generation", "expected_target_config_fingerprint", "request_id"} <= tools["target_password_remember"]
+    assert {"expected_target_generation", "expected_target_config_fingerprint", "expected_credential_revision",
+            "request_id"} <= tools["target_password_remember"]
     assert {"new", "session_id", "request_id"} <= tools["session_shared"]
     for name in ("credential_list", "credential_delete", "target_save", "target_password_remember", "vault_setup", "vault_unlock"):
         assert not {"value", "password", "connection_passwords", "passphrase"} & tools[name]

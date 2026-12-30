@@ -302,7 +302,8 @@ class Administration:
             item = {"name": secret_name}
             if endpoint in provided:
                 item["value"] = provided[endpoint]
-            elif remember and isinstance(old_ref, str) and old_ref.startswith("memory:"):
+            elif remember and not provided and isinstance(old_ref, str) and old_ref.startswith("memory:"):
+                # Entering one password never approves persisting another account.
                 # Available legacy passwords can be remembered without asking
                 # the developer to type them again. Missing values stay missing.
                 from .credentials import reference_readiness
@@ -314,6 +315,18 @@ class Administration:
             pending.append({"endpoint": endpoint, "item": item, "old_reference": old_ref,
                             "old_environment": cfg.get("password_env")})
 
+        promoting = bool(remember and pending and not provided)
+        revision = params.get("expected_revision")
+
+        def check_review():
+            if not promoting:
+                return None
+            review = self.vault.review_revision(revision)
+            if params.get("dry_run", True) is False and params.get("expected_credential_revision") != review:
+                raise RemoteError("config_conflict", "Review the temporary passwords again and pass the preview's credential_revision")
+            return review
+
+        review = check_review()
         batch = self.vault.prepare_batch([entry["item"] for entry in pending]) if remember and pending else None
         for entry in pending:
             endpoint, item = entry["endpoint"], entry["item"]
@@ -377,6 +390,8 @@ class Administration:
                     raise
 
         def persist_passwords():
+            # Vault initialization can yield to a credential change with the same reference.
+            check_review()
             if before_credentials:
                 before_credentials(batch.references[pending[0]["item"]["name"]])
             try:
@@ -416,6 +431,8 @@ class Administration:
         finally:
             if prepared and prepared[1]["kind"] == "secret_service":
                 await asyncio.to_thread(self.vault.discard_unused_setup, prepared)
+        if result["dry_run"] and promoting:
+            result["credential_revision"] = review
         if result["dry_run"] and title and title != name:
             result["display_name"] = title
         result["config"] = result["config"]["targets"][name]
@@ -480,7 +497,8 @@ class Administration:
             if not params.get("remember_password"):
                 raise RemoteError("invalid_credential", "Enter a new password or remember an available temporary password")
             require_temporary_login(config)
-        values = {key: params[key] for key in ("password", "remember_password", "expected_revision", "dry_run") if key in params}
+        values = {key: params[key] for key in ("password", "remember_password", "expected_revision",
+                                               "expected_credential_revision", "dry_run") if key in params}
         if endpoint != "login":
             values["connection_passwords"] = {endpoint: values.pop("password")}
         values.update(expected_target_generation=binding["target_generation"],
@@ -498,6 +516,7 @@ class Administration:
             value.update(self.manager.workflows.device_choices(settings, only=name)[name])
             value["has_runnable_tests"] = "test" in value["workflow_actions"]
             value.update(self.manager.target_check_binding(name))
+            value["credential_revision"] = self.vault.review_revision(value["revision"])
             self.manager.lifecycle.names.annotate([value])
         value.update(_account_summary(value["config"]))
         value.update(cached_observations(self.manager, name, value["target_generation"], value["target_config_fingerprint"]))

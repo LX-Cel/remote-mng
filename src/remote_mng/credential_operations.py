@@ -71,15 +71,16 @@ class CredentialOperations:
                                    request_id, fields)
 
     async def remember(self, name, expected_revision, expected_target_generation, expected_target_config_fingerprint,
-                       request_id, remember_password, dry_run=True):
+                       request_id, remember_password, dry_run=True, expected_credential_revision=None):
         """The no-input operation cannot replace an arbitrary account or accept raw credentials."""
         if remember_password is not True or dry_run is not False:
             raise RemoteError("invalid_params", "Use a request ID only when applying a reviewed login save")
         return await self._persist(name, "login", expected_revision, expected_target_generation,
-                                   expected_target_config_fingerprint, request_id, {})
+                                   expected_target_config_fingerprint, request_id, {},
+                                   expected_credential_revision=expected_credential_revision)
 
     async def _persist(self, name, endpoint, expected_revision, expected_generation, expected_fingerprint,
-                       request_id, fields):
+                       request_id, fields, *, expected_credential_revision=None):
         name = _name(name)
         if not all(isinstance(value, str) and value for value in
                    (expected_revision, expected_generation, expected_fingerprint)):
@@ -117,7 +118,7 @@ class CredentialOperations:
         options = {"name": name, "mode": "replace", "config": snapshot["config"],
                    "expected_revision": expected_revision, "expected_target_generation": expected_generation,
                    "expected_target_config_fingerprint": expected_fingerprint, "dry_run": False, "remember_password": True,
-                   **fields}
+                   "expected_credential_revision": expected_credential_revision, **fields}
         try:
             await self.administration.save_target(
                 options, credential_endpoints={"target" if endpoint == "login" else endpoint},

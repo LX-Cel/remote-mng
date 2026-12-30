@@ -159,7 +159,7 @@ rmg target password status TARGET --request-id REQUEST_ID --json
 
 用 `credential list` 查看引用、有效期和关联设备。临时凭据由开发者在本地 `credential set NAME` 无回显输入，或由可信本地提供者经 `--stdin` 直接传入。把返回的引用填入 `password_ref` 等对应字段。
 
-要记住已有的临时主登录密码，先用 `target password remember TARGET` 预览。授权后，沿用预览里的修订、设备代次和配置指纹，加 `--revision REVISION --expected-generation GENERATION --expected-fingerprint FINGERPRINT --request-id REQUEST_ID --apply`。无需重输，跳板和传包密码保持原样。响应丢失时用 `target password status TARGET --request-id REQUEST_ID` 找回原回执。仅当用户也授权转存跳板和传包的临时密码时，才在完整设备定义的 `target save` 预览及应用时都加 `--remember-password`。`vault lock` 锁定本机凭据库。
+要记住已有的临时主登录密码，先用 `target password remember TARGET` 预览。授权后，沿用预览里的配置修订、凭据修订、设备代次和配置指纹，加 `--revision REVISION --credential-revision CREDENTIAL_REVISION --expected-generation GENERATION --expected-fingerprint FINGERPRINT --request-id REQUEST_ID --apply`。无需重输，跳板和传包密码保持原样。响应丢失时用 `target password status TARGET --request-id REQUEST_ID` 找回原回执。仅当用户也授权转存跳板和传包的临时密码时，才在完整设备定义的 `target save` 预览及应用时都加 `--remember-password`，应用时带上 `--credential-revision` 和预览里的 `credential_revision`。若凭据已变化，重新预览并取得授权，不沿用旧决定。`vault lock` 锁定本机凭据库。
 
 永久删除凭据前，用 `credential list` 核对使用范围，取得用户明确授权后执行 `credential delete REFERENCE --revision REVISION --confirm`。引用和版本号都取自同一次 `credential list`。遇到版本冲突，重新核对并获得确认，禁止自动重试。
 

@@ -966,8 +966,8 @@ async def _dispatch_vault(client, args):
     return await client.call("vault." + args.action, params)
 
 
-def _password_receipt_hint(client, args, request_id):
-    command = ["rmg", "--home", str(client.home), "target", "password", "status", args.target, "--request-id", request_id]
+def _password_receipt_hint(client, target, request_id):
+    command = ["rmg", "--home", str(client.home), "target", "password", "status", target, "--request-id", request_id]
     return {"request_id": request_id, "status_command": command,
             "advice": "Query this password update before supplying another password"}
 
@@ -1003,21 +1003,26 @@ async def _dispatch_password(client, args):
     request_id = args.request_id or uuid.uuid4().hex
     prompt = f"Password for {args.target!r} ({args.endpoint}, {reviewed['host']!r}:{reviewed['port']}): "
     password = _read_secret(prompt, stdin=args.stdin, minimum=1, maximum=65536)
+    operation = client.call("target.password.set", {
+        **lookup, "request_id": request_id, "endpoint": args.endpoint, "password": password,
+        "expected_revision": reviewed["revision"], "expected_generation": reviewed["target_generation"],
+        "expected_fingerprint": reviewed["target_config_fingerprint"],
+    })
+    return await _password_write(client, args.target, request_id, operation)
+
+
+async def _password_write(client, target, request_id, operation):
     try:
-        return await client.call("target.password.set", {
-            **lookup, "request_id": request_id, "endpoint": args.endpoint, "password": password,
-            "expected_revision": reviewed["revision"], "expected_generation": reviewed["target_generation"],
-            "expected_fingerprint": reviewed["target_config_fingerprint"],
-        })
+        return await operation
     except RemoteError as exc:
         receipt = exc.details.get("receipt")
         if exc.details.get("outcome") == "unknown" or exc.code == "internal_error" or _state(receipt) == "unknown":
             raise RemoteError(exc.code, exc.message,
-                              {**exc.details, **_password_receipt_hint(client, args, request_id),
+                              {**exc.details, **_password_receipt_hint(client, target, request_id),
                                "outcome": "unknown"}) from exc
         raise
     except asyncio.CancelledError:
-        print(json.dumps(_password_receipt_hint(client, args, request_id), ensure_ascii=False), file=sys.stderr)
+        print(json.dumps(_password_receipt_hint(client, target, request_id), ensure_ascii=False), file=sys.stderr)
         raise
 
 
@@ -1535,7 +1540,10 @@ async def dispatch(args: argparse.Namespace) -> Any:
                                           wait=args.wait, full=args.full)
     if getattr(args, "admin_command", False):
         from . import admin_cli
-        return await admin_cli.dispatch(client, args, _read_json, _read_secret)
+        operation = admin_cli.dispatch(client, args, _read_json, _read_secret)
+        if args.group == "target" and args.action == "password" and args.request_id is not None:
+            return await _password_write(client, args.name, args.request_id, operation)
+        return await operation
     if args.group == "vault" or (args.group == "target" and args.action == "password"):
         if args.task or args.step_id or args.label:
             raise RemoteError("invalid_arguments", "Credential management is local and cannot be recorded as a remote task step")
@@ -2238,7 +2246,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             if args.group == "session" and args.action == "wait-return" and state in {"disconnected", "unavailable"}:
                 return 1
-            if args.group == "target" and args.action == "password" and args.password_action == "set" and state == "not_applied":
+            if args.group == "target" and args.action == "password" and args.password_action in {"set", "remember"} and state == "not_applied":
                 return 1
             if state in {"failed", "cancelled"}:
                 return 1

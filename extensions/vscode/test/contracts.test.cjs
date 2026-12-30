@@ -586,7 +586,7 @@ test("remembering an available login needs no secret and resolves a lost receipt
   const {deviceCommand}=require("../dist/devices"),scope=fixture();
   const ref="memory:temporary:main";
   const target={name:"lab",revision:"rev",target_generation:"g",target_config_fingerprint:"cfg",
-    config:{host:"host",password_ref:ref},password_endpoints:["login"],
+    credential_revision:"temporary-version",config:{host:"host",password_ref:ref},password_endpoints:["login"],
     authentication:{references:[{reference:ref,storage:"memory",available:true,field:"password_ref"}]}};
   scope.checked=async()=>target;
   scope.target=async()=>({...target,revision:"new"});
@@ -613,6 +613,7 @@ test("remembering an available login needs no secret and resolves a lost receipt
   assert.ok(args.includes("--apply")&&args.includes("--request-id")&&id&&!args.includes("--stdin"));
   assert.equal(args[args.indexOf("--expected-generation")+1],"g");
   assert.equal(args[args.indexOf("--expected-fingerprint")+1],"cfg");
+  assert.equal(args[args.indexOf("--credential-revision")+1],"temporary-version");
   assert.equal(options?.input,undefined);
   assert.equal(await scope.journal.pendingPassword("lab","g","login"),undefined);
 });

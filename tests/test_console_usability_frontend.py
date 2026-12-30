@@ -2296,6 +2296,7 @@ def test_existing_ssh_route_transfer_and_restricted_settings_survive_normal_edit
  const transfer={host:'files.test',username:'files',password_ref:nestedRef,known_hosts:'/old/known_hosts',jump:{host:'transfer-jump.test'}};
  configState.targets=[{name:'lab',config:{protocol:'ssh',host:'lab.test',ssh_config:[],passphrase_env:'KEY_PASSWORD',allowed_actions:['file.put'],jump,transfer},authentication:{references:[{reference:nestedRef,available:true}]}}];
  load();await flush();await document.emit('rmg:edit-target','lab');$('device-cols').value='100';await submit();
+ assert(!calls.find(c=>c.path==='admin/target.save').params.remember_password);
  const cfg=calls.find(c=>c.path==='admin/target.save').params.config;
  assert.deepEqual(cfg.jump,jump);assert.equal(cfg.transfer.jump.host,'transfer-jump.test');
  assert.equal(cfg.transfer.password_ref,nestedRef);assert.equal(cfg.transfer.known_hosts,'/old/known_hosts');
@@ -2559,12 +2560,13 @@ def test_quick_password_update_can_remember_existing_memory_value_without_full_e
  configState.vault={state:'ready',configured:true,automatic_unlock:true};
  configState.targets=[{name:'lab',config:{host:'localhost',protocol:'ssh',password_ref:ref},authentication:{state:'ready',references:[{reference:ref,storage:'memory',available:true}]}}];
  Object.assign(configState.targets[0],{target_generation:'reviewed',target_config_fingerprint:'config-1'});
+ configState.credential_revision='credential-version';
  let id,checks=0;
  customApi=(path,method,params)=>{
    if(path==='admin/target.password.save'){
      id=params.request_id;assert(id);
      assert.deepEqual(structuredClone(params), {name:'lab',expected_revision:'rev-1',expected_target_generation:'reviewed',
-       expected_target_config_fingerprint:'config-1',remember_password:true,dry_run:false,request_id:id});
+       expected_target_config_fingerprint:'config-1',expected_credential_revision:'credential-version',remember_password:true,dry_run:false,request_id:id});
      throw Object.assign(Error('lost'),{code:'manager_unreachable'});
    }
    if(path==='admin/target.password.status'){

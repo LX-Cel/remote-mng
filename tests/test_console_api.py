@@ -797,6 +797,7 @@ async def test_real_http_remember_existing_login_can_recover_across_lost_respons
         "expected_revision": (await state(real_console))["revision"], "dry_run": False})
     lookup = {"name": "login", "request_id": "remember-http"}
     body = {**lookup, "remember_password": True, "expected_revision": original["revision"], "dry_run": False,
+            "expected_credential_revision": (await state(real_console))["credential_revision"],
             "expected_target_generation": original["target_generation"],
             "expected_target_config_fingerprint": original["target_config_fingerprint"]}
     first = await post(console, "admin/target.password.save", body)

@@ -202,10 +202,12 @@ async def test_remember_login_only_keeps_temporary_jump_and_transfer(admin, run,
         await run(*cmd, "--revision", revision, "--apply")
     assert stale.value.code == "config_conflict"
     if apply_via == "cli":
-        saved = await run(*cmd, "--revision", preview["revision"], "--apply")
+        saved = await run(*cmd, "--revision", preview["revision"], "--credential-revision",
+                          preview["credential_revision"], "--apply")
     else:
         server = mcp_server.create_server()
-        params = {"name": "lab", "expected_revision": preview["revision"], "dry_run": False}
+        params = {"name": "lab", "expected_revision": preview["revision"], "dry_run": False,
+                  "expected_credential_revision": preview["credential_revision"]}
         saved = (await server.call_tool("target_password_remember", params)).structured_content
     assert saved["password_updated"] and saved["config"]["password_ref"].startswith("vault:")
     assert (await run("vault", "status"))["entry_count"] == 1
@@ -231,6 +233,7 @@ async def test_remember_existing_password_is_bound_and_recovered_across_clients(
     assert preview["target_generation"] == original["target_generation"]
     assert preview["target_config_fingerprint"] == original["target_config_fingerprint"]
     checked = {"name": "lab", "expected_revision": preview["revision"], "dry_run": False,
+               "expected_credential_revision": preview["credential_revision"],
                "expected_target_generation": preview["target_generation"],
                "expected_target_config_fingerprint": preview["target_config_fingerprint"], "request_id": "keep-one"}
     with pytest.raises(RemoteError) as changed:
@@ -246,6 +249,7 @@ async def test_remember_existing_password_is_bound_and_recovered_across_clients(
             assert not response.is_error
             return response.structured_content
         return await run(*cmd, "--revision", preview["revision"], "--apply", "--request-id", "keep-one",
+                         "--credential-revision", preview["credential_revision"],
                          "--expected-generation", preview["target_generation"],
                          "--expected-fingerprint", preview["target_config_fingerprint"])
 

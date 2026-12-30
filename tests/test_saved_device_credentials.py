@@ -118,12 +118,40 @@ async def test_password_only_repair_keeps_endpoint_fields_and_migrates_live_lega
     await admin(manager).call("vault.setup", {"passphrase": PASSPHRASE})
     result = await admin(manager).call("target.password.save", {
         "name": "lab", "remember_password": True, "dry_run": False,
+        "expected_credential_revision": (await admin(manager).state())["credential_revision"],
         "expected_revision": revision(manager)})
     changed = result["config"]
     assert changed["password_ref"].startswith("vault:")
     assert resolve_reference(changed["password_ref"]) == "available-legacy-password"
     assert {k: v for k, v in changed.items() if k != "password_ref"} == {
         k: v for k, v in initial["config"].items() if k != "password_ref"}
+
+
+async def test_credential_replacement_during_first_vault_setup_stops_before_commit(manager, monkeypatch):
+    vault = admin(manager).vault
+    initial = await save(manager, password="temporary-before", remember_password=False)
+    ref = initial["config"]["password_ref"]
+    params = {"name": "lab", "remember_password": True, "expected_revision": revision(manager)}
+    preview = await admin(manager).call("target.password.save", params)
+
+    def replace_during_setup():
+        vault.set(ref.split(":")[-1], "temporary-after")
+        return None
+
+    monkeypatch.setattr(vault, "status", lambda: {"configured": False, "automatic_unlock": True})
+    monkeypatch.setattr(vault, "prepare_setup", replace_during_setup)
+    with pytest.raises(RemoteError) as stale:
+        await manager.console.call("target.password.save", {
+            **params, "expected_target_generation": preview["target_generation"],
+            "expected_target_config_fingerprint": preview["target_config_fingerprint"],
+            "expected_credential_revision": preview["credential_revision"], "dry_run": False,
+            "request_id": "first-remember"})
+    assert stale.value.code == "config_conflict"
+    assert not vault.path.exists()
+    assert resolve_reference(ref) == "temporary-after"
+    assert revision(manager) == initial["revision"]
+    receipt = await manager.console.call("target.password.status", {"name": "lab", "request_id": "first-remember"})
+    assert receipt["state"] == "not_found"
 
 
 async def test_locked_vault_does_not_prevent_unrelated_device_edit(manager):

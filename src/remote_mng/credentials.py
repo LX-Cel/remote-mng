@@ -331,7 +331,7 @@ class CredentialVault:
 
     def review_revision(self, config_revision):
         # A temporary reference can be reused after rotation or manager restart.
-        # Bind deletion to those changes without deriving a digest from a secret.
+        # Bind deletion and persistence to those changes without hashing a secret.
         with self._lock:
             return hashlib.sha256(f"{config_revision}:{self._memory_generation}".encode()).hexdigest()
 
@@ -365,6 +365,8 @@ class CredentialVault:
             temporary = [key for key, ref in self.entries.items() if (ref == name if is_reference else key == name)]
             for key in temporary:
                 _VALUES.pop(self.entries.pop(key), None)
+            if temporary:
+                self._memory_generation = uuid.uuid4().hex
             return {"name": name, "removed": bool(matching or temporary)}
 
     def list(self):
@@ -383,6 +385,7 @@ class CredentialVault:
             for reference in self.entries.values():
                 _VALUES.pop(reference, None)
             self.entries.clear()
+            self._memory_generation = uuid.uuid4().hex
             self.lock()
             if _VAULTS.get(self.scope) is self:
                 _VAULTS.pop(self.scope, None)

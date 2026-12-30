@@ -145,6 +145,35 @@ def test_hidden_prompt_refuses_getpass_echo_fallback(rpc, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "credential_input_required"
 
 
+def remember_args(home):
+    return ["--json", "--home", str(home), "target", "password", "remember", "lab", "--apply",
+            "--revision", "reviewed", "--credential-revision", "checked", "--expected-generation", "g",
+            "--expected-fingerprint", "f", "--request-id", "existing"]
+
+
+@pytest.mark.parametrize(("state", "code"), [("succeeded", 0), ("not_applied", 1), ("unknown", 2)])
+def test_remember_login_receipt_matches_set_exit_status(rpc, capsys, tmp_path, state, code):
+    result = {"request_id": "existing", "name": "lab", "state": state}
+    rpc.responses["console.call"] = result
+    assert cli.main(remember_args(tmp_path)) == code
+    assert json.loads(capsys.readouterr().out) == result
+    assert rpc.calls[0][1]["params"]["expected_credential_revision"] == "checked"
+    rpc.responses["target.password.status"] = result
+    assert cli.main(["--json", "target", "password", "status", "lab", "--request-id", "existing"]) == (
+        2 if state == "unknown" else 0)
+
+
+def test_unknown_remember_response_preserves_original_home_and_status_command(rpc, capsys, tmp_path):
+    rpc.responses["console.call"] = RemoteError("daemon_unreachable", "Disconnected", {"outcome": "unknown"})
+    home = tmp_path / "state directory"
+    assert cli.main(remember_args(home)) == 2
+    details = json.loads(capsys.readouterr().out)["error"]["details"]
+    assert details["request_id"] == "existing"
+    assert details["status_command"] == [
+        "rmg", "--home", str(home), "target", "password", "status", "lab", "--request-id", "existing"]
+    assert len(rpc.calls) == 1
+
+
 def test_unknown_write_receipt_keeps_request_id_and_original_home(rpc, monkeypatch, capsys, tmp_path):
     _stdin(monkeypatch, b"synthetic-value")
     rpc.responses.update({"target.password.prepare": _review(),

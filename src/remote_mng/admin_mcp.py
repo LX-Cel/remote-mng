@@ -63,10 +63,12 @@ def register(server, rpc, source, read_only, mutate):
     async def target_save(name: str, config: dict[str, Any], expected_revision: str,
                           mode: Literal["create", "replace"] = "create", remember_password: bool = False,
                           dry_run: bool = True, expected_target_generation: str | None = None,
-                          expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
-        """Save a complete definition. Use credential references. Persist temporary passwords only if authorized."""
+                          expected_target_config_fingerprint: str | None = None,
+                          expected_credential_revision: str | None = None) -> dict[str, Any]:
+        """Use references only. To persist existing passwords, approve the preview and pass its credential_revision."""
         return await call("target.save", name=name, config=config, expected_revision=expected_revision,
                           mode=mode, remember_password=remember_password, dry_run=dry_run,
+                          expected_credential_revision=expected_credential_revision,
                           expected_target_generation=expected_target_generation,
                           expected_target_config_fingerprint=expected_target_config_fingerprint)
 
@@ -104,11 +106,13 @@ def register(server, rpc, source, read_only, mutate):
     async def target_password_remember(name: str, expected_revision: str, dry_run: bool = True,
                                        expected_target_generation: str | None = None,
                                        expected_target_config_fingerprint: str | None = None,
-                                       request_id: str | None = None) -> dict[str, Any]:
-        """Preview an existing temporary login save. After approval apply with both identities and a stable request_id."""
+                                       request_id: str | None = None,
+                                       expected_credential_revision: str | None = None) -> dict[str, Any]:
+        """Preview first. With approval apply with credential_revision, both device identities and a stable request_id."""
         receipt = {"request_id": request_id} if request_id is not None else {}
         return await call("target.password.save", name=name, remember_password=True,
                           expected_revision=expected_revision, dry_run=dry_run, **receipt,
+                          expected_credential_revision=expected_credential_revision,
                           expected_target_generation=expected_target_generation,
                           expected_target_config_fingerprint=expected_target_config_fingerprint)
 

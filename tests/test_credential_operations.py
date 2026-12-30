@@ -89,6 +89,56 @@ async def test_deleting_account_does_not_advertise_password_updates(manager):
         manager.lifecycle.deleting.remove("files")
 
 
+@pytest.mark.parametrize("via", ["receipted", "direct", "definition"])
+async def test_remember_never_persists_a_different_temporary_password(manager, via):
+    admin = manager.console.administration
+    initial = manager.config.snapshot("dev")
+    temporary = {"name": "dev", "password": "first synthetic", "dry_run": False, "remember_password": False,
+                 "expected_revision": initial["revision"]}
+    await admin.call("target.password.save", temporary)
+    previous = admin.get_target("dev")
+    action = "target.save" if via == "definition" else "target.password.save"
+    preview = {"name": "dev", "remember_password": True, "expected_revision": previous["revision"]}
+    if via == "definition":
+        preview.update(mode="replace", config=previous["config"])
+    checked = await admin.call(action, preview)
+    assert checked["credential_revision"] == previous["credential_revision"]
+    current = await admin.call("target.password.save", {**temporary, "expected_revision": checked["revision"],
+                                                        "password": "second synthetic"})
+    assert current["revision"] == previous["revision"]
+    assert current["target_config_fingerprint"] == previous["target_config_fingerprint"]
+    params = {**preview, "dry_run": False, "expected_target_generation": previous["target_generation"],
+              "expected_target_config_fingerprint": previous["target_config_fingerprint"]}
+    if via == "receipted":
+        params.update(request_id="remember-bound")
+    for extras in ({}, {"expected_credential_revision": checked["credential_revision"]}):
+        with pytest.raises(RemoteError) as conflict:
+            await manager.console.call(action, {**params, **extras})
+        assert conflict.value.code in {"config_conflict", "invalid_argument", "invalid_params"}
+        assert (await status(manager, "remember-bound"))["state"] == "not_found"
+        assert admin.vault.status()["entry_count"] == 0
+        assert resolve_reference(admin.get_target("dev")["config"]["password_ref"]) == "second synthetic"
+    approved = (await admin.call(action, preview))["credential_revision"]
+    assert approved != checked["credential_revision"]
+    response = await manager.console.call(action, {**params, "expected_credential_revision": approved})
+    assert response["password_updated"]
+    assert "synthetic" not in json.dumps([response, checked, previous])
+    assert admin.vault.status()["entry_count"] == 1
+
+
+async def test_saving_new_password_does_not_promote_other_temporary_accounts(manager):
+    admin = manager.console.administration
+    initial = manager.config.snapshot("dev")
+    params = {"mode": "replace", "name": "dev", "dry_run": False, "config": initial["config"],
+              "expected_revision": initial["revision"]}
+    first = await admin.call("target.save", {**params, "connection_passwords": {"jump": "synthetic temporary"}})
+    updated = await admin.call("target.save", {**params, "config": first["config"], "expected_revision": first["revision"],
+                                              "password": "new login", "remember_password": True})
+    assert updated["config"]["jump"] == first["config"]["jump"]
+    assert updated["config"]["jump"]["password_ref"].startswith("memory:")
+    assert admin.vault.status()["entry_count"] == 1
+
+
 async def test_receipted_remember_rejects_missing_or_unreviewed_credentials(manager):
     request = await reviewed_write(manager)
     params = {"name": "dev", "remember_password": True, "dry_run": False, "request_id": "remember-bound",

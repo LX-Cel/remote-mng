@@ -88,6 +88,8 @@ def add_commands(sub, groups, targets, profiles, templates, vault, passwords):
     save.add_argument("--remember-password", action="store_true", help="Persist available temporary login, jump and transfer passwords")
     reviewed(save, file=True)
     add_binding(save)
+    for parser in (remember, save):
+        parser.add_argument("--credential-revision", help="credential_revision from preview when persisting temporary passwords")
     keys = sub(targets, "hostkey", "Independently verify one SSH endpoint at a time",
                allow_abbrev=False, track_task=False).add_subparsers(dest="key_action", required=True)
     probe = command(keys, "probe", "Read an untrusted SSH fingerprint without accepting it")
@@ -163,6 +165,8 @@ async def dispatch(client, args, read_json, read_secret):
             raise RemoteError("invalid_arguments", "Preview without --apply, then supply the reviewed --revision")
         if hasattr(args, "file"):
             params["patch" if args.action == "patch" else "config"] = read_json(args.file)
+        if getattr(args, "credential_revision", None) is not None:
+            params["expected_credential_revision"] = args.credential_revision
         if action == "target.save":
             params.update(mode="replace" if args.replace else "create", remember_password=args.remember_password)
         if action == "target.password" and args.password_action == "remember":
