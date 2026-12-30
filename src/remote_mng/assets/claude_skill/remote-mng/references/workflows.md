@@ -14,7 +14,7 @@
 
 ## 连续构建、传输、核验与回归
 
-已明确命令和执行位置时，用一次 `workflow save --file FILE --binding ROLE=TARGET --expected-generation ROLE=GENERATION --request-id REQUEST` 创建并绑定。工作目录角色也可用 `--binding ROLE=PATH`。完整 MCP 的 `workflow_save` 接受 `bindings` 与 `expected_target_generations`。分享前检查定义，设备绑定保留在本机。
+已明确命令和执行位置时，用一次 `workflow save --file FILE --binding ROLE=TARGET --expected-generation ROLE=GENERATION --request-id REQUEST` 创建并绑定。工作目录角色也可用 `--binding ROLE=PATH`。完整 MCP 的 `workflow_save` 接受 `bindings` 与 `expected_target_generations`。新建可省略 `name`，校验只建议名称，保存回执含最终名称。明确指定的重名不覆盖。按 `workflow get` 的 `role_actions` 和 `role_tests` 分别核对设备清单的 `workflow_actions`、`runnable_tests`。分享前检查定义，设备绑定保留在本机。
 
 用户明确要再次执行同一项只读查询时，先看 `workflow list --summary` 的 `repeatable` 和 `latest_run.id`，或使用预检的 `repeat_of`。只有符合条件时才可用 `workflow run FLOW_ID --revision N --repeat-from PREVIOUS_RUN_ID --request-id NEW_ID`。MCP 对应 `workflow_run(repeat_from=...)`。管理器会复查成功回执、设备身份、执行环境和任务修订。条件变化后按正常预检核对。查找未决结果时始终用原请求号，不能再次运行。
 

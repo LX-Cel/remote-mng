@@ -124,7 +124,7 @@
     const header = row(form);
     header.append(handlers.template);
     const simple = key==="command" || key==="job";
-    const title = text(header, "name", simple?"任务名称（可选）":"任务名称", simple?"根据命令自动命名":"例如：开发版交付",!simple);
+    const title = text(header, "name", "任务名称（可选）", simple?"根据命令自动命名":"根据步骤自动命名",false);
     title.maxLength = 100;
     const devices = el("div", null, "actions");
     const status = el("span", targets.length ? "" : "尚未配置设备。", "muted");
@@ -347,7 +347,7 @@
     }
 
     function buildDefinition() {
-      const doc = {...ui.blank(), version:2, name:value("name")||title.placeholder};
+      const doc = {...ui.blank(), version:2, name:value("name") || (simple ? title.placeholder : ui.workflowTemplates.find(t=>t.key===key).label)};
       const locations = {bindings:{}, expected_target_generations:{}};
       const links = [];
       function bind(role, label) {
@@ -470,6 +470,7 @@
       form.inert = true;
       event.submitter?.setAttribute("aria-busy","true");
       let problem;
+      if (!value("name")) delete doc.name;
       try { problem = await handlers.save(doc, locations, true); }
       finally { busy = false; form.inert = false; event.submitter?.removeAttribute("aria-busy"); }
       if (problem?.details?.step_id) showIssue(problem.details, problem.message);

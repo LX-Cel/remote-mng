@@ -54,7 +54,7 @@ def register(server, rpc, read_only, mutate, client, guarded):
 
     @tool("get")
     async def workflow_get(id: str) -> dict[str, Any]:
-        """Review steps, local bindings, required scripts and the current revision."""
+        """Review steps, bindings, role_actions, role_tests, required scripts and the current revision."""
         return await rpc("workflow.get", {"id": id})
 
     @tool("groups")
@@ -137,6 +137,7 @@ def register(server, rpc, read_only, mutate, client, guarded):
                             revision: int | None = None, bindings: dict[str, str] | None = None,
                             expected_target_generations: dict[str, str] | None = None) -> dict[str, Any]:
         """Save a portable definition. For a new task, optionally bind local positions and device generations in one write.
+        Omit definition.name when creating to assign a unique title. Reuse the same request_id after a lost response.
         Supply ID and reviewed revision alone to edit.
 
         V2 local/remote commands can capture_version=true or verify_version_from an upstream

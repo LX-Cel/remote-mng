@@ -38,6 +38,41 @@ async def status(manager, request_id):
     return await manager.dispatch("target.password.status", {"name": "dev", "request_id": request_id})
 
 
+async def test_transfer_jump_password_is_scoped_to_explicit_hop_and_recoverable(manager):
+    select = {"name": "dev", "endpoint": "transfer.jump"}
+    with pytest.raises(RemoteError) as inherited:
+        await manager.dispatch("target.password.prepare", select)
+    assert inherited.value.code == "endpoint_not_configured"
+    cfg = manager.config.snapshot("dev")["config"]
+    cfg["transfer"]["jump"] = {"host": "gateway.invalid", "username": "relay", "password_env": "HOP_SECRET"}
+    manager.config.put("dev", cfg)
+    prepared = await manager.dispatch("target.password.prepare", select)
+    assert prepared["host"] == "gateway.invalid"
+    request = await reviewed_write(manager, "transfer.jump", "file-gateway")
+    receipt = await manager.console.call("target.password.set", request)
+    assert receipt == await status(manager, "file-gateway")
+    assert receipt["state"] == "succeeded" and receipt["endpoint"] == "transfer.jump"
+    assert receipt == await manager.dispatch("target.password.set", request)
+    with pytest.raises(RemoteError) as conflict:
+        await manager.dispatch("target.password.set", {**request, "endpoint": "jump"})
+    assert conflict.value.code == "request_conflict"
+    saved = manager.config.snapshot("dev")["config"]
+    assert resolve_reference(saved["transfer"]["jump"]["password_ref"]) == request["password"]
+    current = await reviewed_write(manager, "transfer.jump")
+    await manager.console.call("target.password.save", {
+        **select, "expected_revision": current["expected_revision"], "dry_run": False,
+        "expected_target_generation": current["expected_generation"],
+        "expected_target_config_fingerprint": current["expected_fingerprint"], "password": "temporary file hop"})
+    latest = manager.config.snapshot("dev")["config"]
+    assert resolve_reference(latest["transfer"]["jump"]["password_ref"]) == "temporary file hop"
+    for snapshot in (saved, latest):
+        assert snapshot["jump"] == cfg["jump"]
+        assert snapshot["transfer"]["password_env"] == "FILE_SECRET"
+        assert snapshot["password_env"] == "LOGIN_SECRET"
+        assert "password_env" not in snapshot["transfer"]["jump"]
+        assert request["password"] not in json.dumps(snapshot)
+
+
 async def test_console_login_recovery_only_updates_reviewed_endpoint_and_shares_receipt(manager):
     request = await reviewed_write(manager, "jump", "ui-repair")
     saved = await manager.console.call("target.password.set", request)

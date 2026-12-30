@@ -269,6 +269,21 @@ async function main() {
     const defaults = await review(["test"]);
     assert.deepEqual(defaults.steps[0].parameters, {});
     await button("取消运行").click();
+    stage = "换设备只列出允许本项测试的目标";
+    const extraTestDevice = async route => {
+      const response = await route.fetch(), json = await response.json();
+      const available = json.result.targets.find(t=>t.name==="sim-ssh");
+      assert(available.runnable_tests.includes("sim-prbs"));
+      json.result.targets.push({...available,name:"only-other-test",target_generation:"different",runnable_tests:["other"]});
+      await route.fulfill({response,json});
+    };
+    await page.route("**/ui/api/admin",extraTestDevice);
+    await panel.locator('[data-wf-run-input="role:board"]').click();
+    await dialog.locator(".wf-run-option").filter({hasText:"sim-ssh"}).waitFor();
+    assert.equal(await dialog.getByText("only-other-test").count(),0);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state:"hidden"});
+    await page.unroute("**/ui/api/admin",extraTestDevice);
     await button("本次参数").click();
     await dialog.waitFor();
     assert.equal(await dialog.locator('[data-wf-field="test"]').count(), 0);
@@ -295,6 +310,31 @@ async function main() {
     await button("核对运行").click();
     await button("确认并运行").waitFor();
     assert.deepEqual(reviewed.test_parameters, {test:{duration:0.08}});
+    assert((await preview.innerText()).includes("0.08 async pass"));
+    stage = "在运行核对时从另一入口改名，保留参数、步骤和焦点";
+    const renameTester = name => page.evaluate(async title => {
+      const ui = window.rmgDashboard, item = await ui.api("admin/target.get","POST",{name:"sim-ssh"});
+      await ui.api("admin/target.rename","POST",{name:item.name,expected_target_generation:item.target_generation,
+        expected_display_name:item.display_name||item.name,display_name:title});
+      await ui.refreshAdmin();
+      await ui.refreshWorkflows();
+    },name);
+    const approve = button("确认并运行");
+    await approve.focus();
+    await renameTester("测试板 · 27");
+    assert((await preview.innerText()).includes("测试板 · 27"));
+    assert((await preview.innerText()).includes("0.08 async pass"));
+    assert(await approve.evaluate(node => node === document.activeElement));
+    await button("取消运行").click();
+    const mapped = panel.locator('[data-wf-run-input="role:board"]');
+    assert((await mapped.getAttribute("aria-label")).includes("测试板 · 27"));
+    assert((await panel.locator(".wf-config-steps").innerText()).includes("测试板 · 27"));
+    assert((await panel.locator(".wf-step-details").innerText()).includes("测试板 · 27"));
+    await renameTester("sim-ssh");
+    assert(!(await panel.locator(".wf-config-steps").innerText()).includes("测试板 · 27"));
+    await button("核对运行").click();
+    await approve.waitFor();
+    assert.deepEqual(reviewed.test_parameters,{test:{duration:0.08}});
     assert((await preview.innerText()).includes("0.08 async pass"));
     assert.equal(runs, 2);
     await run();
@@ -338,19 +378,30 @@ async function main() {
     assert.equal(await control("target").locator("option[data-generation]").count(), 1);
     await fill("action", "uptime");
     const job = await review(["run"]);
-    assert.equal(job.name, "uptime");
+    assert(!Object.hasOwn(job,"name"));
+    assert.equal(await page.locator("#wf-current-title").textContent(),"uptime");
     assert.equal(job.steps[0].kind, "job");
     assert.equal(job.steps[0].action, "uptime");
     await button("取消运行").click();
 
     await create("常用命令");
+    for (const [i, cmd] of ["uname -a","uname -r"].entries()) {
+      stage = "同名命令连续保存，无需手动改名";
+      await fill("name","");
+      await choose("target","receiver");
+      await fill("action",cmd);
+      await review(["run"]);
+      assert.equal(await page.locator("#wf-current-title").textContent(),i ? "uname · 2" : "uname");
+      await button("取消运行").click();
+      await create("常用命令");
+    }
     stage = "切换到完整步骤保留已填命令，不放弃草稿";
     await choose("target","receiver");
     await fill("action","uname -a\npwd");
     await panel.getByLabel("任务类型").selectOption("manual");
     await panel.locator("form.wf-checklist").waitFor();
     assert.equal(await panel.getByLabel("命令",{exact:true}).inputValue(),"uname -a\npwd");
-    assert.equal(writes.length, 9);
+    assert.equal(writes.length, 11);
     assert.equal(runs, 3);
     assert.deepEqual(errors, []);
     console.log("All seven workflow templates passed, including linked paths, editor handoff and three loopback runs");

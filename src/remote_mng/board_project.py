@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 
 from .errors import RemoteError
-from .workflow_definition import MAX_DEFINITION
+from .workflow_definition import MAX_DEFINITION, role_requirements
 from .workflow_package import (open_project_file, parse_definition_json, read_project_script,
                                script_workspace, workspace_path)
 from .workflow_run_config import edited_definition, normalize_settings
@@ -134,19 +134,12 @@ def script_hashes(definition, bindings, attachments):
     return hashes
 
 
-def _role_actions(definition):
-    """Tell clients what each device must support without disclosing any local binding in the recipe."""
-    required = {r["key"]: set() for r in definition["roles"] if r["kind"] == "device"}
-    actions = {"remote": "exec", "job": "job", "session": "session", "transfer": "upload", "test": "test"}
-    for step in definition["steps"]:
-        if step.get("from_role") in required:
-            required[step["from_role"]].add("download")
-        if step["role"] in required:
-            if step["kind"] in actions:
-                required[step["role"]].add(actions[step["kind"]])
-            if step.get("produces"):
-                required[step["role"]].add("download")
-    return {role: sorted(names) for role, names in required.items()}
+def device_bindings(record):
+    """Identify the reviewed devices without exposing local workspace bindings."""
+    generations = record["binding_generations"]
+    return {"devices": {key: record["bindings"][key] for key in generations},
+            "binding_generations": generations,
+            **({"binding_id": record["binding_id"]} if "binding_id" in record else {})}
 
 
 def _check_target(target):
@@ -208,7 +201,7 @@ class BoardProjects:
                         step = inputs[0]
                         item["artifact"] = {"name": Path(step["source"]).name,
                                             "workspace": checked["bindings"][input_workspace(step)]}
-                    item["binding_generations"] = checked["binding_generations"]
+                    item.update(device_bindings(checked))
                     labels = self.manager.lifecycle.names.labels()
                     titles = {k: labels[g] for k, g in checked["binding_generations"].items() if g in labels}
                     if titles:
@@ -223,7 +216,7 @@ class BoardProjects:
                 targets.append(item)
             tests = [s["test"] for s in definition["steps"] if s["kind"] == "test"]
             suites.append({"suite": name, "name": definition["name"], "roles": definition["roles"],
-                           "sha256": digest(definition), "targets": targets, "role_actions": _role_actions(definition),
+                           "sha256": digest(definition), "targets": targets, **role_requirements(definition),
                            "mode": "verify" if tests else "deploy", "tests": tests})
         modes = {s["mode"] for s in suites if any(t["ready"] for t in s["targets"])}
         busy = any(t.get("reason") == "board_busy" for s in suites for t in s["targets"])
@@ -267,6 +260,8 @@ class BoardProjects:
                   "binding_generations": generations}
         preview = self.flows.runner.preflight(record, for_binding=True)
         scripts = await asyncio.to_thread(script_hashes, edited, bindings, {})
+        # Stable across previews of the same scope, including project scripts and all roles.
+        record["binding_id"] = digest(["board", preview["binding_token"], scripts])
         scope = [os.path.normcase(project), directory_identity(root), suite, target, digest(definition),
                  preview["review_token"], scripts]
         return record, preview, scripts, digest(scope)
@@ -293,9 +288,9 @@ class BoardProjects:
         record, preview, scripts, token = await self._prepare(project, suite, target, definition, settings)
         current = next((k for k, v in rows.items() if v["default"]), None)
         token = digest([token, default, old, current])
-        devices = {k: record["bindings"][k] for k in record["binding_generations"]}
+        binding = device_bindings(record)
         if review_token is None:
-            return {"state": "preview", "suite": suite, "target": target, "devices": devices,
+            return {"state": "preview", "suite": suite, "target": target, **binding,
                     "steps": preview["steps"], "scripts": scripts, "review_token": token,
                     "replaces": old["devices"] if old else None, "previous_default": current,
                     "next": "project bind --review-token"}
@@ -310,7 +305,7 @@ class BoardProjects:
             local = {**definition, "name": title}
             flow = await self._library_copy(local, rows, digest(definition), key)
             row = {"id": flow["id"], "revision": flow["revision"], "settings": settings or {},
-                   "devices": devices, "sha256": digest(definition), "scripts": scripts,
+                   "devices": binding["devices"], "sha256": digest(definition), "scripts": scripts,
                    "pin": _binding_pin(project, preview["review_token"]),
                    "scope_pin": _binding_pin(project, preview["binding_token"])}
             preferred = default or current == target
@@ -320,7 +315,7 @@ class BoardProjects:
                                     (os.path.normcase(project), suite))
                 self.db.execute("INSERT OR REPLACE INTO board_projects VALUES(?,?,?,?,?)",
                                 (os.path.normcase(project), suite, target, json.dumps(row), int(preferred)))
-        return {"state": "bound", "suite": suite, "target": target, "devices": devices,
+        return {"state": "bound", "suite": suite, "target": target, **binding,
                 "workflow_id": flow["id"], "default": preferred, "next": "verify run"}
 
     async def _library_copy(self, definition, rows, recipe_sha, key):

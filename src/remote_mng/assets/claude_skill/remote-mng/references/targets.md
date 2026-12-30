@@ -155,7 +155,7 @@ rmg target password set TARGET --revision REVISION --request-id REQUEST_ID
 rmg target password status TARGET --request-id REQUEST_ID --json
 ```
 
-默认更新主登录入口。只有设备实际配置了独立跳板或传包入口时，才用 `--endpoint jump` 或 `--endpoint transfer`。CLI 会加密保存密码。可信本地自动化可将密码从本地提供者直接送入 `target password set --stdin`，也可用 `vault setup --stdin` 或 `vault unlock --stdin` 提供库密码。不要把密码作为命令参数或粘贴进对话、共享终端及日志。响应丢失时用原请求编号查询，确认结果后再决定下一步。保存成功后，主入口用 `target check` 单独核对登录；其他入口可查看 `target inspect` 对应阶段。
+默认更新主登录入口。跳板用 `--endpoint jump`，独立文件账号用 `--endpoint transfer`。文件通道单独配置了跳板才用 `--endpoint transfer.jump`，继承的跳板仍用 `jump`。由人在本机输入，Agent 只查原回执。CLI 会加密保存密码。可信本地自动化可将密码从本地提供者直接送入 `target password set --stdin`，也可用 `vault setup --stdin` 或 `vault unlock --stdin` 提供库密码。不要把密码作为命令参数或粘贴进对话、共享终端及日志。响应丢失时用原请求编号查询，确认结果后再决定下一步。保存成功后，主入口用 `target check` 单独核对登录；其他入口可查看 `target inspect` 对应阶段。
 
 用 `credential list` 查看引用、有效期和关联设备。临时凭据由开发者在本地 `credential set NAME` 无回显输入，或由可信本地提供者经 `--stdin` 直接传入。把返回的引用填入 `password_ref` 等对应字段。
 

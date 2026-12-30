@@ -13,7 +13,7 @@ import unicodedata
 import uuid
 
 from .errors import RemoteError
-from .workflow_definition import validate_definition, windows_reserved_name
+from .workflow_definition import validate_definition, validate_draft, windows_reserved_name
 from .workflow_package import (
     MAX_SCRIPTS, bound_workspace, decode_package, package_bytes, read_project_script, script_info, script_workspace,
     sha256,
@@ -458,17 +458,31 @@ class WorkflowLibrary:
             raise RemoteError("invalid_workflow_binding", "设备身份与选定位置不匹配。")
         return checked
 
+    @staticmethod
+    def _unique_draft(db, draft):
+        # The write transaction holds the name index. The request lookup has
+        # already run, so response loss cannot allocate a second title.
+        base = draft["name"]
+        if not db.execute("SELECT 1 FROM workflow_library WHERE name=?", (base,)).fetchone():
+            return draft
+        used = {row[0] for row in db.execute("SELECT name FROM workflow_library WHERE name GLOB ?", (base + " · *",))}
+        index = 2
+        while f"{base} · {index}" in used:
+            index += 1
+        return validate_definition({**draft, "name": f"{base} · {index}"})
+
     def save(self, definition, id=None, revision=None, request_id=None, *, initial_bindings=None, initial_generations=None):
-        validate_definition(definition)
+        draft = validate_draft(definition) if id is None else validate_definition(definition)
 
         def update(db):
             if id is None:
                 if revision is not None:
                     raise RemoteError("invalid_revision", "新建工作流时无需填写修订号。")
-                created = self._insert(db, definition, {})
+                saved = self._unique_draft(db, draft) if "name" not in definition else draft
+                created = self._insert(db, saved, {})
                 if initial_bindings:
                     pinned = initial_generations or {}
-                    positions = self._checked_bindings(definition, initial_bindings, pinned)
+                    positions = self._checked_bindings(saved, initial_bindings, pinned)
                     db.execute("UPDATE workflow_library SET bindings=?,generations=? WHERE id=?",
                                (_json(positions), _json(pinned), created))
                 return created

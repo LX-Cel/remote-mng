@@ -26,6 +26,7 @@ import warnings
 from .client import Client
 from .agent_actions import shared_handoff_receipt, wait_shared_return
 from .errors import RemoteError
+from .password_requests import PASSWORD_ENDPOINTS
 from .session_identity import cli_source
 from . import __version__
 
@@ -489,7 +490,7 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     admin_cli.add_connection(ssh_preview, required=False)
     listing = _sub(targets, "list", "List configured targets (credential values are not returned)")
     listing.add_argument("--with-identity", action="store_true",
-                         help="Include generations, configuration fingerprints and workflow_actions for reviewed selections")
+                         help="Include generations, configuration fingerprints, workflow_actions and runnable_tests for reviewed selections")
     export_devices = _sub(targets, "export", "Export selected targets into a portable device package")
     export_devices.add_argument("names", nargs="+", metavar="TARGET")
     export_devices.add_argument("--output", help="Write the JSON package to a new file")
@@ -507,7 +508,7 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     password_set = _sub(password_actions, "set", "Save the password entered at a hidden prompt or through --stdin",
                         allow_abbrev=False, track_task=False)
     password_set.add_argument("target", metavar="DEVICE")
-    password_set.add_argument("--endpoint", choices=("login", "jump", "transfer"), default="login",
+    password_set.add_argument("--endpoint", choices=PASSWORD_ENDPOINTS, default="login",
                               help="Configured connection whose password changes (default: login)")
     password_set.add_argument("--stdin", action="store_true", help="Read the password as one UTF-8 line from redirected stdin")
     password_set.add_argument("--revision", help="Require the reviewed configuration revision before reading the password")

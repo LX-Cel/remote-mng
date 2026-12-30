@@ -310,6 +310,39 @@
     if (live(token)) {failure(error);space.append(button("重新读取",fn));}
   }
   function formatted(value) { return typeof value === "string" ? value : JSON.stringify(value,null,2); }
+  // A rename changes presentation only. Keep open reviews, their original
+  // inputs, selection and focus intact. Never associate a replacement by alias.
+  const nameFields = new WeakMap(), latestNames = new WeakMap();
+  function locationText(element, record, describe, label) {
+    const settings = record?.run_settings || record;
+    const generations = settings?.expected_target_generations || record?.binding_generations;
+    const names = Object.assign(Object.create(null),latestNames.get(record) || record?.device_display_names);
+    const update = () => {
+      const text = describe(names);
+      if (element.textContent !== text) element.textContent = text;
+      label?.(text);
+    };
+    update();
+    if (generations && Object.keys(generations).length) {
+      element.dataset.wfDeviceLabel = "";
+      nameFields.set(element, current => {
+        let changed = false;
+        for (const [role,generation] of Object.entries(generations)) {
+          if (!current.has(generation) || (names[role] || "") === current.get(generation)) continue;
+          names[role] = current.get(generation);
+          changed = true;
+        }
+        if (changed) {
+          latestNames.set(record,names);
+          update();
+        }
+      });
+    }
+    return element;
+  }
+  document.addEventListener("rmg:device-names", event => {
+    for (const element of workbench.querySelectorAll("[data-wf-device-label]")) nameFields.get(element)?.(event.detail);
+  });
   function stepLocation(doc,step,bindings,names) {
     function place(key, actual) {
       if (names?.[key]) return names[key]+" · "+(actual||bindings[key]);
@@ -336,7 +369,7 @@
       ...values.map(([key, value]) => key + " = " + JSON.stringify(value)),
     ].filter(Boolean).join("\n");
   }
-  function commandList(doc, visible = false, bindings = {}, plan = null, priorRun = null, stepId = null) {
+  function commandList(doc, visible = false, bindings = {}, plan = null, priorRun = null, stepId = null, locations = plan) {
     const list=el("ol",null,stepId?"wf-command-list wf-command-single":"wf-command-list");
     const reviewed = new Map((plan?.steps || []).map(row => [row.id,row]));
     const replaced=doc.steps.flatMap(step=>["cwd","destination_dir","produces","source"].flatMap(field=>{
@@ -348,9 +381,9 @@
       const step = {...spec,...reviewed.get(spec.id)};
       const line=el("li");
       const action=stepKind(step.kind);
-      const location=stepLocation(doc,step,bindings,plan?.device_display_names);
       const multiline=step.action?.includes("\n")&&["local","remote"].includes(step.kind);
-      const context=[action,location,...(multiline?[step.command_mode==="checked"?"逐行检查":"整段 Shell 脚本"]:[])].filter(Boolean).join(" · ");
+      const context=names=>[action,stepLocation(doc,step,bindings,names),
+        ...(multiline?[step.command_mode==="checked"?"逐行检查":"整段 Shell 脚本"]:[])].filter(Boolean).join(" · ");
       const content=[
         step.kind==="extension" ? extensionSummary(doc,step) :
           step.script?"项目脚本："+step.script:ui.readable(doc,step.action),
@@ -367,8 +400,8 @@
       const first = content.split("\n")[0];
       const label=ui.readable(doc,effectiveStepLabel(spec,step));
       if (label && !stepId && ![first,step.action,step.script,ui.kinds[step.kind],action].includes(label)) {
-        line.append(el("strong",label),el("small"," · "+context,"muted"));
-      } else line.append(el("small",context,"muted"));
+        line.append(el("strong",label),locationText(el("small",null,"muted"),locations,names=>" · "+context(names)));
+      } else line.append(locationText(el("small",null,"muted"),locations,context));
       if(content)line.append(el("pre",content));
       const literal=replaced.find(item=>item.role===step.role&&step.action?.includes(item.old));
       if(literal)line.append(el("small","命令里仍包含原路径 "+literal.old+"。请确认它在目标设备上仍然有效。","wf-replay-note"));
@@ -387,7 +420,7 @@
     row.setAttribute("aria-pressed",String(selected));
     const copy=el("span",null,"wf-step-copy");
     copy.append(el("strong",label));
-    if(location)copy.append(el("small",location,"muted"));
+    if(location)copy.append(typeof location==="string"?el("small",location,"muted"):location);
     row.replaceChildren(el("span",String(number),"wf-step-number"),copy,statusMark(state,tag));
     const line=el("li");
     if(state)line.dataset.state=state;
@@ -403,7 +436,7 @@
     inspector.scrollIntoView({block:focus ? "center" : "start"});
   }
   function configuredSteps(rec,priorRun,doc=rec.definition,locations=rec) {
-    const {bindings,device_display_names:names}=locations;
+    const {bindings}=locations;
     const layout=el("div",null,"wf-step-layout"), list=el("ol",null,"wf-config-steps");
     const inspector=el("section",null,"wf-step-details wf-command-inspect");
     inspector.setAttribute("aria-label","选中步骤");
@@ -412,7 +445,8 @@
       const selected=doc.steps.find(step=>step.id===selectedStepId);
       if(!list.childElementCount){
         for(const [i,step] of doc.steps.entries()){
-          list.append(stepRow(i+1,step.id,ui.readable(doc,step.label),stepLocation(doc,step,bindings,names),
+          const where=locationText(el("small",null,"muted"),locations,names=>stepLocation(doc,step,bindings,names));
+          list.append(stepRow(i+1,step.id,ui.readable(doc,step.label),where.textContent?where:null,
             stepKind(step.kind),step===selected,()=>{
               if(selectedStepId!==step.id){
                 selectedStepId=step.id;
@@ -428,13 +462,14 @@
       inspector.replaceChildren();
       if(!selected)return;
       const title=ui.readable(doc,selected.label);
-      inspector.append(el("h3",title),el("p",[stepKind(selected.kind),stepLocation(doc,selected,bindings,names)].filter(Boolean).join(" · "),"muted"));
+      inspector.append(el("h3",title),locationText(el("p",null,"muted"),locations,names=>
+        [stepKind(selected.kind),stepLocation(doc,selected,bindings,names)].filter(Boolean).join(" · ")));
       if(["confirm","report"].includes(selected.kind)){
         const description=ui.readable(doc,selected.action);
         if(description&&description!==title)inspector.append(el("p",description));
       }else{
         const label=selected.kind==="extension"?"查看扩展和参数":selected.kind==="transfer"?"查看传输路径":"查看命令和路径";
-        inspector.append(details(label,commandList(doc,true,bindings,null,priorRun,selected.id)));
+        inspector.append(details(label,commandList(doc,true,bindings,null,priorRun,selected.id,locations)));
       }
       inspector.append(button("编辑这一步",()=>showEditor(rec,rec.definition,null,priorRun)));
     }
@@ -1010,7 +1045,7 @@
     void load();
   }
 
-  function editRunBinding(doc, role, currentValue, trigger, select) {
+  function editRunBinding(rec, role, currentValue, trigger, select) {
     const picker=runPicker("选择"+role.label,trigger);
     if(!picker)return;
     const {dialog,body}=picker;
@@ -1069,7 +1104,7 @@
     search.addEventListener("input",paint);
     dashboard.api("admin").then(admin=>{
       if(!dialog.open)return;
-      devices=ui.roleDevices(admin.targets||[],doc,role);paint();
+      devices=ui.roleDevices(admin.targets||[],rec,role);paint();
     }).catch(error=>{if(dialog.open)status.textContent=error.message;});
   }
 
@@ -1262,7 +1297,7 @@
       for(const role of doc.roles){
         const actual=config.bindings[role.key], card=el("div",null,"wf-run-config-role");
         const changeBinding=button(null,()=>{
-          editRunBinding(doc,role,actual,changeBinding,async (selected,identity)=>{
+          editRunBinding(rec,role,actual,changeBinding,async (selected,identity)=>{
             const bindings={...draftSettings.bindings}, paths={...draftSettings.paths};
             const expected_target_generations={...draftSettings.expected_target_generations};
             bindings[role.key]=selected;
@@ -1284,10 +1319,10 @@
         const name=el("span");
         if(actual){
           const action=role.kind==="device"?"更换设备":"更换目录";
-          const display=config.device_display_names?.[role.key];
-          const location=display ? display+" · "+actual : actual;
-          name.append(el("small",role.label,"muted"),el(role.kind==="device"?"strong":"code",location));
-          changeBinding.setAttribute("aria-label",[action,role.label,location].join(" · "));
+          const text=locationText(el(role.kind==="device"?"strong":"code"),config,
+            names=>names[role.key] ? names[role.key]+" · "+actual : actual,
+            location=>changeBinding.setAttribute("aria-label",[action,role.label,location].join(" · ")));
+          name.append(el("small",role.label,"muted"),text);
         }else{
           name.textContent="选择"+role.label;
           name.className="wf-select-role";
@@ -1509,7 +1544,7 @@
       const saved=(issue?.attempted?.bindings||rec.bindings)[role.key]||"";
       let control;
       if(role.kind==="device"){
-        const candidates=ui.roleDevices(targets,doc,role);
+        const candidates=ui.roleDevices(targets,rec,role);
         const current=candidates.find(item=>item.name===saved);
         const generation=(issue?.attempted?.expected_target_generations||rec.binding_generations)[role.key];
         if(saved&&(!current||generation!==current.target_generation))reselect.add(role.key);
@@ -1558,7 +1593,7 @@
         let invalid=false;
         for(const role of devices){
           const control=choices.get(role.key), alias=control.value;
-          const candidates=ui.roleDevices(next,doc,role);
+          const candidates=ui.roleDevices(next,rec,role);
           const before=targets.find(item=>item.name===alias), after=candidates.find(item=>item.name===alias);
           const changedDevice=Boolean(alias)&&(!after||before?.target_generation!==after.target_generation);
           if(changedDevice)reselect.add(role.key);
@@ -2007,6 +2042,7 @@
       if(runInspector.stepId!==step.id){runSignature="";paintRun(token,displayedRun);}
       revealInspector(inspector);
     };
+    const namesChanged=JSON.stringify(previous?.device_display_names)!==JSON.stringify(run.device_display_names);
     // A run's step definitions are fixed. Polls only change its state, result
     // and current step. Retain each button and keep keyboard focus in place.
     for(const [i,step] of run.steps.entries()){
@@ -2022,6 +2058,10 @@
           definition?stepLocation(run.definition,definition,run.bindings,run.device_display_names):"",label,step===selected,()=>pick(step),step.state);
         if(line)line.replaceWith(next);else list.append(next);
         continue;
+      }
+      if(namesChanged){
+        const place=row.querySelector(".wf-step-copy small"), definition=spec.get(step.id);
+        if(place && definition)updateLabel(place,stepLocation(run.definition,definition,run.bindings,run.device_display_names));
       }
       const mark=row.lastElementChild;
       if(line.dataset.state!==step.state)line.dataset.state=mark.dataset.state=step.state;

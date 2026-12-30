@@ -10,20 +10,15 @@
     return [role.label, bindings[key] || "待绑定"].join(" · ");
   }
 
-  function workflowDevices(targets, actions) {
-    return targets.filter(t => t.target_generation && actions.every(action => t.workflow_actions?.includes(action)));
+  function workflowDevices(targets, actions, tests = []) {
+    return targets.filter(t => t.target_generation && actions.every(action => t.workflow_actions?.includes(action)) &&
+      tests.every(name => t.runnable_tests?.includes(name)));
   }
 
-  function roleDevices(targets, doc, role) {
-    const required = new Set();
-    for (const step of doc.steps) {
-      if (step.from_role === role.key) required.add("download");
-      if (step.role !== role.key) continue;
-      const action = {remote:"exec", transfer:"upload", job:"job", session:"session", test:"test"}[step.kind];
-      if (action) required.add(action);
-      if (step.produces) required.add("download");
-    }
-    return workflowDevices(targets, [...required]);
+  function roleDevices(targets, record, role) {
+    const actions = record.role_actions?.[role.key];
+    if (!Array.isArray(actions)) return [];
+    return workflowDevices(targets, actions, record.role_tests?.[role.key]);
   }
 
   function outputReference(step) { return "{{steps." + step.id + ".output}}"; }

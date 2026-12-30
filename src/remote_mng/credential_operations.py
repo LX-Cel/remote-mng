@@ -1,16 +1,12 @@
 """Local CLI credential operations using the console's vault and save transaction."""
 from .administration import _name
 from .errors import RemoteError
-from .password_requests import PasswordRequests
+from .password_requests import PasswordRequests, password_config
 from .transports import _transfer_target
 
 
 def _endpoint(config, endpoint):
-    if endpoint == "login":
-        return config
-    if endpoint not in ("jump", "transfer"):
-        raise RemoteError("invalid_endpoint", "Choose login, jump or transfer")
-    selected = config.get(endpoint)
+    selected = password_config(config, endpoint)
     if not selected:
         raise RemoteError("endpoint_not_configured", f"Configure the {endpoint} endpoint first")
     return selected

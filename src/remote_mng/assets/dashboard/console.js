@@ -362,6 +362,11 @@
     return device?.display_name && (!generation || generation === device.target_generation) ? device.display_name : name;
   };
   dashboard.deviceTitle = deviceTitle;
+  function publishDeviceNames() {
+    const names = new Map(admin.targets.filter(t => t.target_generation)
+      .map(t => [t.target_generation, t.display_name === t.name ? "" : t.display_name || ""]));
+    document.dispatchEvent(new CustomEvent("rmg:device-names", {detail:names}));
+  }
   async function renameDevice(item, value, focus, undo = false) {
     const previous = item.display_name || item.name;
     const params = {name:item.name, display_name:value, expected_display_name:previous,
@@ -380,6 +385,7 @@
     const current = deviceByName(item.name);
     if (current?.target_generation !== item.target_generation) return;
     current.display_name = saved.display_name;
+    publishDeviceNames();
     renderDevices();
     refreshTerminalTargets();
     if (currentView !== "devices" || selectedDevice !== item.name) return;
@@ -719,6 +725,7 @@
         fresh = await readAdmin();
       } while (writesBeforeRead !== groupWrites);
       admin = fresh;
+      publishDeviceNames();
       renderDevices(); renderProfiles(); renderTemplates(); renderCredentials(); renderVault(); renderDiagnostics();
       refreshTerminalTargets();
       updateDeviceContext();
@@ -2231,12 +2238,16 @@
   }
   function selectDeviceContext(name) { $("manage-target").value = name; updateDeviceContext(); }
   const hostKeyRoutes = {"target": "target", "jump": "jump", "transfer": "transfer", "transfer-jump": "transfer.jump"};
+  function fileJump(config) {
+    if (config.transfer && Object.hasOwn(config.transfer, "jump")) return config.transfer.jump;
+    if (config.protocol !== "telnet" && !config.login_flow && !config.login_steps?.length) return config.jump;
+  }
   function connectionHostKeyRoutes(config, channel) {
     const ssh = (config.protocol || "ssh") === "ssh";
     const terminal = ssh ? ["target", ...(config.jump ? ["jump"] : [])] : [];
     const independentFile = !ssh || config.login_flow || config.login_steps?.length;
     const file = config.transfer && (!independentFile || config.transfer.host) ?
-      ["transfer", ...((config.transfer.jump || !independentFile && config.jump) ? ["transfer.jump"] : [])] :
+      ["transfer", ...(fileJump(config) ? ["transfer.jump"] : [])] :
       independentFile ? [] : terminal;
     return channel === "file" ? file : channel === "terminal" ? terminal : [...new Set([...terminal, ...file])];
   }
@@ -2291,15 +2302,26 @@
       const route = report.channels?.[file ? "file" : "terminal"]?.error?.route;
       return beginHostKeyReview(item, file ? "file" : "terminal", route);
     }
+    const route = report.channels?.[report.channel]?.error?.route;
+    if (["jump", "transfer.jump"].includes(route)) {
+      if (file && !fileJump(item.config)) return;
+      if (file && item.config.transfer?.jump) {
+        const hop = item.config.transfer.jump;
+        if (credentialInfo(hop.password_ref)?.locked) return openVaultDialog("unlock");
+        if (!await repairLogin(item,"file","authentication_failed",route)) {
+          dashboard.notice("请在本机核对文件跳板机 " + hop.host + " 的" +
+            (hop.password_env ? "密码环境变量。" : "密钥配置。"), "error");
+        }
+        return;
+      }
+      if (await editDevice(item)) { openDeviceAdvanced("device-route-options"); $("device-jump-auth").focus(); }
+      return;
+    }
     if (file && item.config.transfer) {
       if (credentialInfo(item.config.transfer?.password_ref)?.locked) return openVaultDialog("unlock");
       if (!await editDevice(item)) return;
       openDeviceAdvanced("device-transfer-options");
       $(item.config.transfer ? "device-transfer-auth" : "device-transfer-mode").focus();
-      return;
-    }
-    if (report.channels?.[report.channel]?.error?.route === "jump") {
-      if (await editDevice(item)) { openDeviceAdvanced("device-route-options"); $("device-jump-auth").focus(); }
       return;
     }
     if (item.authentication?.state === "locked") return openVaultDialog("unlock");
@@ -3543,7 +3565,7 @@
       const params = {name, ...editingBinding, mode: editingDevice ? "replace" : "create", config, expected_revision: deviceRevision, remember_password: noLogin ? $("device-transfer-mode").value === "custom" && Boolean($("device-transfer-remember-password").checked) : Boolean($("device-remember-password").checked)};
       if (password) params.password = password;
       if (Object.keys(connectionPasswords).length) params.connection_passwords = connectionPasswords;
-      const savingSecrets = password || Object.keys(connectionPasswords).length || [config.password_ref, config.jump?.password_ref, config.transfer?.password_ref].some((ref) => ref?.startsWith("memory:") && credentialAvailable(ref));
+      const savingSecrets = password || Object.keys(connectionPasswords).length || [config.password_ref, config.jump?.password_ref, config.transfer?.password_ref, config.transfer?.jump?.password_ref].some((ref) => ref?.startsWith("memory:") && credentialAvailable(ref));
       if (params.remember_password && savingSecrets && !await ensureVaultReady()) return;
       if (generation !== interactionGeneration || navigation !== navigationGeneration || !dashboard.hasToken()) return;
       const groupId = !editingDevice && !$("device-group-field").hidden && $("device-group").value;
@@ -3724,6 +3746,11 @@
     }));
   }
 
+  function passwordAccount(config, endpoint) {
+    if (endpoint === "login") return config;
+    if (endpoint === "transfer.jump") return config.transfer?.jump;
+    return config[endpoint];
+  }
   async function repairLogin(item, channel, code, route, resume) {
     if (["credential_locked","vault_locked"].includes(code)) {
       if (await openVaultDialog("unlock") && dashboard.hasToken()) {
@@ -3734,11 +3761,10 @@
     }
     const file = channel === "file" && item.config.transfer;
     const jump = ["jump","transfer.jump"].includes(route);
-    // Never imply that a transfer jump uses the terminal login.
-    if (file && jump && item.config.transfer.jump) return false;
-    const endpoint = jump ? "jump" : file ? "transfer" : "login";
+    if (jump && channel === "file" && !fileJump(item.config)) return false;
+    const endpoint = jump ? (file?.jump ? "transfer.jump" : "jump") : file ? "transfer" : "login";
     if (endpoint === "transfer" && !item.file_endpoint?.available) return false;
-    const config = endpoint === "login" ? item.config : item.config[endpoint];
+    const config = passwordAccount(item.config,endpoint);
     if (!config || config.protocol === "telnet" || config.client_keys?.length || config.password_env ||
         config.passphrase_env || config.passphrase_ref || config.login_steps?.length || config.login_flow) return false;
     openPasswordEditor(item, {endpoint,resume});
@@ -3749,14 +3775,14 @@
     $("device-password-new").value = ""; $("device-password-dialog").close();
   }
   function openPasswordEditor(item, {endpoint = "login",resume} = {}) {
-    const cfg = endpoint === "login" ? item.config : item.config[endpoint];
+    const cfg = passwordAccount(item.config,endpoint);
     const account = endpoint === "transfer" ? item.file_endpoint : cfg;
     const host = account.host.includes(":") ? "[" + account.host + "]" : account.host;
     const port = account.port || (account.protocol === "telnet" ? 23 : 22);
     const user = account.username || "当前用户";
     passwordTarget = {name:item.name, revision:admin.revision, reference:cfg.password_ref, item, endpoint, resume};
     passwordDialogGeneration += 1;
-    const kind = endpoint === "transfer" ? "文件账号" : endpoint === "jump" ? "跳板机" : "登录";
+    const kind = {login:"登录", transfer:"文件账号", jump:"跳板机", "transfer.jump":"文件跳板机"}[endpoint];
     $("device-password-title").textContent = (resume ? "输入"+kind+"密码" : "更新密码") + " · " + deviceTitle(item.name);
     $("device-password-address").textContent = user + "@" + host + ":" + port;
     $("device-password-new").value = "";
@@ -4270,7 +4296,7 @@
       const row = node("div", null, "activity-row");
       const persistent = item.storage === "persistent" || item.reference?.startsWith("vault:");
       const name = item.display_name || item.name || "密码引用";
-      const usage = (item.used_by || []).map((use) => `${use.target} · ${{password_ref: "登录密码", passphrase_ref: "私钥口令", "jump.password_ref": "跳板密码", "transfer.password_ref": "传包密码"}[use.field] || "连接密码"}`).join("；");
+      const usage = (item.used_by || []).map((use) => `${use.target} · ${{password_ref: "登录密码", passphrase_ref: "私钥口令", "jump.password_ref": "跳板密码", "transfer.password_ref": "传包密码", "transfer.jump.password_ref": "文件跳板密码"}[use.field] || "连接密码"}`).join("；");
       const info = node("div"); info.append(node("strong", name), node("p", persistent ? "已加密保存 · " + (item.locked ? "需要解锁" : item.available === false ? "暂不可用" : "可用") : "仅本次有效 · " + (item.available === false ? "不可用" : "可用")));
       if (usage) info.append(node("p", usage, "small"));
       row.append(info, actionButton("删除", async () => {

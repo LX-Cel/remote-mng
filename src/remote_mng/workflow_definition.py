@@ -259,6 +259,51 @@ def _check_session_order(steps, ancestors):
         shared[first].append(key)
 
 
+def role_requirements(definition):
+    """Describe device eligibility without putting local bindings in a portable recipe."""
+    required = {r["key"]: set() for r in definition["roles"] if r["kind"] == "device"}
+    tests = {}
+    actions = {"remote": "exec", "job": "job", "session": "session", "transfer": "upload", "test": "test"}
+    for step in definition["steps"]:
+        if step.get("from_role") in required:
+            required[step["from_role"]].add("download")
+        role = step["role"]
+        if role not in required:
+            continue
+        if step["kind"] in actions:
+            required[role].add(actions[step["kind"]])
+        if step["kind"] == "test":
+            tests.setdefault(role, set()).add(step["test"])
+        if step.get("produces"):
+            required[role].add("download")
+    return {"role_actions": {key: sorted(names) for key, names in required.items()},
+            "role_tests": {key: sorted(names) for key, names in tests.items()}}
+
+
+def validate_draft(doc):
+    """New tasks may omit the title. Never copy arguments or paths into it."""
+    if not isinstance(doc, dict) or "name" in doc:
+        return validate_definition(doc)
+    result = validate_definition({**doc, "name": "新任务"})
+    steps = result["steps"]
+    step = steps[0]
+    if len(steps) > 1:
+        name = f"{len(steps)} 步任务"
+    elif step["kind"] in {"remote", "local", "job"}:
+        words = step.get("action", "").split(None, 1)
+        name = "后台作业" if step["kind"] == "job" else "常用命令"
+        if words and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_.-]{0,39}", words[0]):
+            name = words[0]
+    elif step["kind"] == "test":
+        name = "交互测试 · " + step["test"]
+    else:
+        name = {"transfer": "传输文件", "session": "前台会话", "report": "生成报告"}.get(step["kind"], "新任务")
+    result["name"] = name
+    if len(encode_json(result)) > MAX_DEFINITION:
+        invalid("工作流定义不能超过 256 KiB。")
+    return result
+
+
 def validate_definition(doc):
     _fields(doc, REQUIRED_FIELDS, REQUIRED_FIELDS | {"path_links"}, "工作流")
     if doc["format"] != FORMAT or type(doc["version"]) is not int or doc["version"] not in {1, 2}:

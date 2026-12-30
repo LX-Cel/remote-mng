@@ -16,9 +16,23 @@ _REFERENCE = re.compile(r"vault:[0-9a-f]{20}:[0-9a-f]{32}\Z")
 _NAME = re.compile(r"[\w.-]{1,80}\Z")
 _REVISION = re.compile(r"[0-9a-f]{64}\Z")
 _GENERATION = re.compile(r"[0-9a-f]{32}\Z")
-_ENDPOINTS = {"login", "jump", "transfer"}
+CONNECTION_ENDPOINTS = ("jump", "transfer", "transfer.jump")
+PASSWORD_ENDPOINTS = ("login", *CONNECTION_ENDPOINTS)
 _COLUMNS = ("request_id", "name", "endpoint", "reviewed_revision", "target_generation",
             "planned_ref", "state", "revision")
+
+
+def password_config(config, endpoint):
+    """Return only an explicit, writable route. Never materialize an inherited jump."""
+    if endpoint not in PASSWORD_ENDPOINTS:
+        raise RemoteError("invalid_endpoint", "Choose login, jump, transfer or transfer.jump")
+    selected = config
+    if endpoint != "login":
+        for field in endpoint.split("."):
+            selected = selected.get(field)
+            if not isinstance(selected, dict) or not selected:
+                return None
+    return selected
 
 
 def _valid_text(policy, value):
@@ -59,7 +73,7 @@ class PasswordRequests:
     def reserve(self, request_id, name, endpoint, revision, generation, planned_ref):
         """Reserve the request immediately before the existing vault/config write."""
         _validate_request_id(request_id)
-        if (not _valid_text(_NAME, name) or not isinstance(endpoint, str) or endpoint not in _ENDPOINTS
+        if (not _valid_text(_NAME, name) or not isinstance(endpoint, str) or endpoint not in PASSWORD_ENDPOINTS
                 or not _valid_text(_REVISION, revision) or not _valid_text(_GENERATION, generation)
                 or not _valid_text(_REFERENCE, planned_ref)):
             raise RemoteError("invalid_argument", "A reviewed device, endpoint, revision, generation and vault reference are required")

@@ -72,6 +72,22 @@ async function main() {
     await page.locator("#files-entries").getByText("独立文件通道.txt",{exact:true}).first().waitFor();
     assert.equal(await page.locator("#device-maintenance[open]").count(),0);
     assert.equal(checkRequests.length,0);
+    await page.locator("#files-close").click();
+    await page.locator('[data-device-name="z-file-hop"]').first().click();
+    await row.getByRole("heading",{name:"z-file-hop",exact:true}).waitFor();
+    await files.click();
+    await page.locator("#device-password-new").waitFor({timeout:7000});
+    const account = await page.locator("#device-password-dialog").innerText();
+    assert.match(account,/文件跳板机/);
+    assert(account.includes("fixture") && account.includes(process.env.RMG_GATEWAY_PORT));
+    assert(!account.includes("file-only"));
+    await page.locator("#device-password-remember").uncheck();
+    await page.locator("#device-password-new").fill("loopback-only");
+    await page.locator("#device-password-new").press("Enter");
+    await page.locator("#files-entries").getByText("独立文件通道.txt",{exact:true}).first().waitFor();
+    assert.equal(await page.locator("#device-password-dialog[open]").count(),0);
+    assert.equal(checkRequests.length,0);
+    console.log("Verified file gateway credentials and same-directory recovery");
     console.log("Verified SSH replacement once, repaired a missing password and independently verified SFTP without repeating a write");
   } catch (error) {
     await failure();

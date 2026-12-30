@@ -114,7 +114,7 @@ def commands(groups, sub):
     _environment_commands(actions, sub)
     get = sub(actions, "get", "Read a definition, its local bindings and current revision")
     get.add_argument("id")
-    save = sub(actions, "save", "Save a new or edited workflow from a definition JSON file")
+    save = sub(actions, "save", "Save a workflow JSON file. Omit name on creation to assign a unique title")
     validate = sub(actions, "validate", "Validate a task definition without saving, connecting or running")
     for command in (save, validate):
         command.add_argument("--file", required=True, help="Definition JSON or '-' to read UTF-8 from stdin")
@@ -318,7 +318,8 @@ async def dispatch(client, args):
         if action == "save" and (args.binding or args.expected_generation):
             params["bindings"] = _role_values(args.binding)
             params["expected_target_generations"] = _role_values(args.expected_generation)
-        params["definition"] = parse_definition_json(_file(args.file, MAX_DEFINITION, stdin=True))
+        params["definition"] = parse_definition_json(_file(args.file, MAX_DEFINITION, stdin=True),
+                                                     draft=action == "validate" or not args.id)
     elif action == "bind":
         params["bindings"] = _role_values(args.binding)
         if args.expected_generation:

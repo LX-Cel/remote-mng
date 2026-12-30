@@ -64,7 +64,7 @@ async def run(home=None):
                     "sessions": len(manager.sessions), "update": manager.update_readiness(),
                     "editor": {"protocol": 1, "pairing": True, "pinned_transfer": True, "batch_preview": True,
                                "file_inspect": True, "pinned_jobs": True, "workflow_changes": True,
-                               "target_identity": True}}
+                               "target_identity": True, "reviewed_bindings": True}}
 
         async def wait_for_observation(request, method, params):
             # Only the disconnected caller's read task is cancelled. Commands,

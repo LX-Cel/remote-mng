@@ -30,7 +30,7 @@ async def test_reviewed_selection_is_one_read_only_snapshot(manager):
     flat = manager.target_list()
     bound = await manager.dispatch("target.list", {"with_identity": True})
     assert bound == [{**row, **manager.target_check_binding(row["name"]),
-                      "workflow_actions": ["exec", "job", "session", "download", "upload"]} for row in flat]
+                      "workflow_actions": ["exec", "job", "session", "download", "upload"], "runnable_tests": []} for row in flat]
     manager.lifecycle.deleting.add("lab")
     try:
         row = next(r for r in manager.target_list(with_identity=True) if r["name"] == "lab")

@@ -64,7 +64,10 @@ async def bind(manager, project, suite, name="board-a", bindings=BINDINGS):
     params = {"project": project, "suite": suite, "target": name, "settings": {"bindings": bindings}}
     preview = await call("project.bind", params)
     assert preview["state"] == "preview"
-    return await call("project.bind", {**params, "review_token": preview["review_token"]})
+    result = await call("project.bind", {**params, "review_token": preview["review_token"]})
+    assert preview["binding_id"] == result["binding_id"] and preview["binding_id"]
+    assert preview["binding_generations"] == result["binding_generations"]
+    return result
 
 
 async def test_shell_only_board_rejecting_sftp_keeps_terminal_and_file_permissions_separate(lab):
@@ -75,6 +78,29 @@ async def test_shell_only_board_rejecting_sftp_keeps_terminal_and_file_permissio
     assert denied.value.details["diagnostic"]["stage"] == "sftp"
     assert denied.value.details["diagnostic"]["business_input"] == "not_sent"
     assert "last_directory" not in manager.file_endpoint("sim-ssh")
+
+
+async def test_review_of_same_board_and_recipe_identifies_replaced_binding(lab):
+    manager, project = lab
+    await board.save_recipe(manager.dispatch, project, "smoke", definition=definition())
+    first = await bind(manager, project, "smoke")
+    flow = await manager.dispatch("workflow.get", {"id": first["workflow_id"]})
+    assert flow["role_tests"] == {"tester": ["sim-prbs"]}
+    assert flow["role_actions"]["tester"] == ["test"]
+    assert "role_tests" not in flow["definition"]
+    opts = {"project": project, "suite": "smoke", "target": "board-a"}
+    plan = await manager.dispatch("verify.preflight", {"selection": opts})
+    assert plan["binding_id"] == first["binding_id"]
+    second = await bind(manager, project, "smoke", bindings={**BINDINGS, "tester": "sim-telnet"})
+    changed = await manager.dispatch("verify.preflight", {"selection": opts})
+    assert plan["workflow_id"] == changed["workflow_id"] and plan["recipe_sha256"] == changed["recipe_sha256"]
+    assert first["binding_id"] != second["binding_id"] == changed["binding_id"]
+    assert plan["binding_generations"]["tester"] != changed["binding_generations"]["tester"]
+    with pytest.raises(RemoteError) as exc:
+        await manager.dispatch("verify.start", {"selection": opts, "review_token": plan["review_token"],
+                                               "request_id": "original"})
+    assert exc.value.code == "workflow_review_changed"
+    assert manager.workflows.runner.list()["total"] == 0
 
 
 async def test_editor_previews_batch_and_rejects_changed_order_before_first_dispatch(lab, monkeypatch):
@@ -92,6 +118,14 @@ async def test_editor_previews_batch_and_rejects_changed_order_before_first_disp
     targets = ["--target", "board-a", "--target", "board-b"]
     plan = await cli.dispatch(parser.parse_args(base + targets + ["--preview"]))
     assert [r["target"] for r in plan["boards"]] == ["board-a", "board-b"]
+    context = await manager.dispatch("project.context", {"project": project, "suite": "smoke"})
+    by_target = {row["target"]: row for row in context["suites"][0]["targets"]}
+    for item in plan["boards"]:
+        row = by_target[item["target"]]
+        assert item["binding_id"] == row["binding_id"]
+        assert item["devices"] == row["devices"] and item["workflow_id"] == row["workflow_id"]
+        assert item["binding_generations"] == row["binding_generations"]
+        assert set(item["binding_generations"]) == set(item["devices"]) == set(BINDINGS)
     assert manager.workflows.runner.list()["total"] == 0
     server = mcp_server.create_server(manager.config.home)
     args = {"project": project, "suite": "smoke", "targets": targets[1::2]}
@@ -205,6 +239,7 @@ async def test_complete_run_and_drift(lab):
     saved = await board.save_recipe(call, project, "smoke", definition=definition())
     context = await call("project.context", {"project": project})
     assert context["next"] == "project bind"
+    assert context["suites"][0]["role_tests"] == {"tester": ["sim-prbs"]}
     assert context["suites"][0]["role_actions"] == {
         "buildhost": ["download", "exec"], "loader": ["exec", "upload"], "tester": ["test"]}
     await bind(manager, project, "smoke")

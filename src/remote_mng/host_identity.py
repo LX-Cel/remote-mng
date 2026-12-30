@@ -44,10 +44,17 @@ def _source_id(name, route, host, port, path):
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()[:24]
 
 
-def managed_key_path(home, name, route, host, port, key, previous):
+def managed_key_path(home, name, route, host, port, key, previous, source):
+    """Snapshot deny rules verbatim without importing other trust entries.
+
+    Keep the original patterns. A direct connection may resolve a different
+    peer later. Re-scoping or filtering by today's peer can remove a denial.
+    """
+    denied = "".join(line + "\n" for line in source.decode().splitlines()
+                     if re.match(r"^\s*@\s*revoked\s", line))
     endpoint = _managed_source(home, previous) or _source_id(name, route, host, port, previous)
-    digest = hashlib.sha256(key.encode()).hexdigest()[:16]
-    return home / "known-hosts" / f"{endpoint}-{digest}.known_hosts"
+    digest = hashlib.sha256((key + denied).encode()).hexdigest()[:16]
+    return home / "known-hosts" / f"{endpoint}-{digest}.known_hosts", denied
 
 
 def _route(config):

@@ -31,6 +31,10 @@ class Element {
       remove: name=>classes.delete(name),
     };
   }
+  contains(other) {
+    for(let node=other;node;node=node.parentNode)if(node===this)return true;
+    return false;
+  }
   get options() { return this.children.filter(child=>child.tagName==='option'); }
   append(...items) {
     for (const child of items) {

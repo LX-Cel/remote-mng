@@ -23,6 +23,7 @@ from .device_groups import DeviceGroups, GROUP_FIELDS
 from .device_names import display_name, script_name
 from .device_packages import DevicePackages
 from .errors import RemoteError
+from .password_requests import CONNECTION_ENDPOINTS, PASSWORD_ENDPOINTS, password_config
 from .host_identity import managed_key_path, match_host_keys, retain_host_keys, same_connection
 from .session_identity import REQUEST_SOURCE
 from .ssh_onboarding import endpoint_port, preview_connection, preview_ssh
@@ -269,22 +270,22 @@ class Administration:
         if type(remember) is not bool:
             raise RemoteError("invalid_argument", "remember_password must be a boolean")
         connection_passwords = params.get("connection_passwords", {})
-        if not isinstance(connection_passwords, dict) or set(connection_passwords) - {"jump", "transfer"}:
-            raise RemoteError("invalid_argument", "Connection passwords support jump and transfer only")
+        if not isinstance(connection_passwords, dict) or set(connection_passwords).difference(CONNECTION_ENDPOINTS):
+            raise RemoteError("invalid_argument", "Connection passwords require a jump, transfer or transfer.jump endpoint")
         provided = dict(connection_passwords)
         if "password" in params:
             provided["target"] = params["password"]
         for endpoint, value in provided.items():
             self.vault.validate_value(value)
-            if endpoint != "target" and (not isinstance(config.get(endpoint), dict) or not config[endpoint]):
+            if endpoint != "target" and not password_config(config, endpoint):
                 raise RemoteError("invalid_target", "A connection password requires its configured endpoint")
 
         pending = []
         prefix = "device-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:24]
-        for endpoint in ("target", "jump", "transfer"):
+        for endpoint in ("target", *CONNECTION_ENDPOINTS):
             if credential_endpoints is not None and endpoint not in credential_endpoints:
                 continue
-            cfg = config if endpoint == "target" else config.get(endpoint)
+            cfg = config if endpoint == "target" else password_config(config, endpoint)
             if not isinstance(cfg, dict):
                 continue
             old_ref = cfg.get("password_ref")
@@ -307,7 +308,7 @@ class Administration:
         batch = self.vault.prepare_batch([entry["item"] for entry in pending]) if remember and pending else None
         for entry in pending:
             endpoint, item = entry["endpoint"], entry["item"]
-            cfg = config if endpoint == "target" else config[endpoint]
+            cfg = config if endpoint == "target" else password_config(config, endpoint)
             reference = batch.references[item["name"]] if batch else self.vault.reference(item["name"])
             cfg["password_ref"] = reference
             if endpoint == "transfer":
@@ -458,13 +459,13 @@ class Administration:
         """Update only the chosen login. Do not migrate unrelated temporary passwords."""
         name = _name(params.get("name"))
         endpoint = params.get("endpoint", "login")
-        if endpoint not in ("login", "jump", "transfer"):
-            raise RemoteError("invalid_endpoint", "Choose login, jump or transfer")
+        if endpoint not in PASSWORD_ENDPOINTS:
+            raise RemoteError("invalid_endpoint", "Choose login, jump, transfer or transfer.jump")
         with self.config.lock:
             config = self.config.snapshot(name)["config"]
             binding = self.manager.target_check_binding(name, params.get("expected_target_generation"),
                                                         params.get("expected_target_config_fingerprint"))
-        if endpoint != "login" and (not config.get(endpoint) or "password" not in params):
+        if endpoint != "login" and (not password_config(config, endpoint) or "password" not in params):
             raise RemoteError("endpoint_not_configured", "Select a configured endpoint and enter its password")
         if "password" not in params:
             if not (params.get("remember_password") and str(config.get("password_ref", "")).startswith("memory:")):
@@ -485,7 +486,7 @@ class Administration:
         with self.config.lock:
             settings = self.config.read()
             value = self.config.snapshot_from(settings, _name(name))
-            value["workflow_actions"] = self.manager.workflows.device_actions(settings, only=name)[name]
+            value.update(self.manager.workflows.device_choices(settings, only=name)[name])
             value["has_runnable_tests"] = "test" in value["workflow_actions"]
             value.update(self.manager.target_check_binding(name))
             self.manager.lifecycle.names.annotate([value])
@@ -533,7 +534,7 @@ class Administration:
         with self.config.lock:
             value = self.config.read()
             targets = []
-            actions = self.manager.workflows.device_actions(value)
+            choices = self.manager.workflows.device_choices(value)
             for name, cfg in value.get("targets", {}).items():
                 try:
                     binding = self.manager.target_check_binding(name)
@@ -541,8 +542,9 @@ class Administration:
                     binding = {}
                 requirements = self.device_packages.requirements_for(binding.get("target_generation"), cfg)
                 targets.append({"name": name, "config": cfg, "authentication": authentication(cfg),
-                                "file_endpoint": file_endpoint(cfg), "workflow_actions": actions[name] if binding else [],
-                                "has_runnable_tests": bool(binding) and "test" in actions[name], **binding,
+                                "file_endpoint": file_endpoint(cfg), **binding,
+                                **(choices[name] if binding else {"workflow_actions": [], "runnable_tests": []}),
+                                "has_runnable_tests": bool(binding and choices[name]["runnable_tests"]),
                                 **({"import_requirements": requirements} if requirements else {})})
             self.manager.lifecycle.names.annotate(targets)
             self.manager.lifecycle.annotate_file_positions(targets)
@@ -823,12 +825,12 @@ class Administration:
             if any(c in address for c in "\r\n\x00 ,"):
                 raise RemoteError("invalid_target", "Host cannot be written to the managed host-key file")
             # A dedicated file avoids modifying unrelated user SSH configuration.
-            destination = managed_key_path(self.config.home, probe["name"], probe["route"], host,
-                                           probe["port"], probe["key"], known)
-            existing = destination.read_text(encoding="utf-8") if destination.is_file() else ""
-            line = f"{address} {probe['key']}\n"
-            changed_key = bool((existing and line not in existing.splitlines(keepends=True)) or
-                               (probe["previous_fingerprints"] and fingerprint not in probe["previous_fingerprints"]))
+            destination, denied = managed_key_path(self.config.home, probe["name"], probe["route"], host,
+                                                    probe["port"], probe["key"], known, old)
+            content = f"{address} {probe['key']}\n" + denied
+            if destination.exists() and destination.read_bytes() != content.encode():
+                raise RemoteError("host_key_conflict", "A managed host-key file was modified; check the local trust source")
+            changed_key = bool(probe["previous_fingerprints"] and fingerprint not in probe["previous_fingerprints"])
             if changed_key and not replace:
                 raise RemoteError("host_key_changed", "A previously trusted key differs; explicitly confirm replacement", {"fingerprint": probe["fingerprint"]})
             after = copy.deepcopy(document)
@@ -854,7 +856,7 @@ class Administration:
             with temp.open("w", encoding="utf-8", newline="\n") as stream:
                 if os.name != "nt":
                     os.chmod(temp, 0o600)
-                stream.write(line)
+                stream.write(content)
                 stream.flush()
                 os.fsync(stream.fileno())
             temp.replace(destination)

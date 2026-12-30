@@ -429,7 +429,7 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
 
     @server.tool(annotations=read_only)
     async def target_list(with_identity: bool = False) -> dict[str, Any]:
-        """Use display_name for presentation and name for calls. with_identity adds generation and workflow_actions hints."""
+        """Use display_name for presentation and name for calls. with_identity adds generation, workflow_actions and runnable_tests hints."""
         return {"targets": await rpc("target.list", {"with_identity": True} if with_identity else {})}
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True,

@@ -8,7 +8,7 @@ import hashlib
 import json
 
 from .errors import RemoteError
-from .workflow_definition import validate_definition
+from .workflow_definition import role_requirements, validate_draft
 from .workflow_environments import WorkflowEnvironments
 from .workflow_run_config import edited_definition, normalize_settings
 
@@ -78,14 +78,17 @@ class Workflows:
         self.runner = WorkflowRunner(manager)
         self.environments = WorkflowEnvironments(self)
 
-    def device_actions(self, settings, *, only=None):
+    def device_choices(self, settings, *, only=None):
         """Static choices for task editors. Preflight and dispatch still check live permissions and locks."""
         from .testing_models import runnable_targets
         from .transports import file_endpoint
         managed = self.manager.testing.managed_targets(settings)
-        tests = {target for names in runnable_targets(settings, only=only).values() for target in names}
+        tests = {}
+        for test, candidates in runnable_targets(settings, only=only).items():
+            for target in candidates:
+                tests.setdefault(target, []).append(test)
         targets = settings.get("targets", {})
-        actions = {}
+        options = {}
         for name in ([only] if only is not None else targets):
             cfg = targets[name]
             allowed = cfg.get("allowed_actions")
@@ -97,8 +100,8 @@ class Workflows:
                     choices.append("upload")
             if name in tests:
                 choices.append("test")
-            actions[name] = choices
-        return actions
+            options[name] = {"workflow_actions": choices, "runnable_tests": sorted(tests.get(name, []))}
+        return options
 
     def update_blockers(self):
         return self.runner.update_blockers()
@@ -124,6 +127,8 @@ class Workflows:
 
     async def call(self, action, params):
         result = await self._dispatch(action, params)
+        if action in {"get", "save", "bind", "import"} and result.get("definition"):
+            result = {**result, **role_requirements(result["definition"])}
         # Presentation metadata never participates in signed reviews, saved
         # bindings or the idempotency comparison of an original receipt.
         if action in {"get", "save", "bind", "preflight", "run-config", "status", "run", "request-get",
@@ -160,7 +165,7 @@ class Workflows:
         if action in {"environment-save", "environment-default", "environment-delete"}:
             return await self.environments.mutate(action, params)
         if action == "validate":
-            definition = validate_definition(params["definition"])
+            definition = validate_draft(params["definition"])
             return {"valid": True, "name": definition["name"], "step_count": len(definition["steps"]),
                     "role_count": len(definition["roles"]), "requires": definition["requires"]}
         if action == "status":
@@ -203,11 +208,11 @@ class Workflows:
         if action == "save" and ("bindings" in params or "expected_target_generations" in params):
             if params.get("id") is not None or params.get("revision") is not None:
                 raise RemoteError("invalid_params", "仅新建任务时可以一并保存运行位置。")
-            definition = validate_definition(params["definition"])
+            definition = validate_draft(params["definition"])
             bindings = params.get("bindings")
             record = {"definition": definition, "bindings": {}, "binding_generations": {}}
             generations = self._binding_generations(record, bindings, params.get("expected_target_generations"))
-            return await asyncio.to_thread(self.library.save, definition, request_id=params.get("request_id"),
+            return await asyncio.to_thread(self.library.save, params["definition"], request_id=params.get("request_id"),
                                            initial_bindings=bindings, initial_generations=generations)
         if action == "list":
             # Read the immutable name snapshot on the manager thread. The workflow

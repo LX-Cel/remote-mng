@@ -14,7 +14,7 @@ import zipfile
 import zlib
 
 from .errors import RemoteError
-from .workflow_definition import MAX_DEFINITION, encode_json, relative_file, validate_definition
+from .workflow_definition import MAX_DEFINITION, encode_json, relative_file, validate_definition, validate_draft
 
 
 MAX_SCRIPT = 128 * 1024
@@ -44,9 +44,13 @@ def parse_workflow_json(data):
         _error("工作流文件不是有效的 UTF-8 JSON。")
 
 
-def parse_definition_json(data):
+def parse_definition_json(data, *, draft=False):
     """Use the same bounded, duplicate-key-aware parser for saving and importing."""
-    return validate_definition(parse_workflow_json(data))
+    doc = parse_workflow_json(data)
+    if not draft:
+        return validate_definition(doc)
+    validate_draft(doc)
+    return doc  # Preserve omission until the manager assigns the final title.
 
 
 def script_workspace(definition, filename, fallback=None, *, bindings=None):

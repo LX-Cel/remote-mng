@@ -472,6 +472,37 @@ async def test_password_save_rechecks_generation_under_write_lock(administration
     assert not admin.config.target("lab").get("password_ref")
 
 
+async def test_hostkey_rotation_preserves_revocations_without_other_trust(administration, tmp_path):
+    admin = administration
+    revoked, first, second, unrelated = [asyncssh.generate_private_key("ssh-ed25519") for _ in range(4)]
+    async with asyncssh.create_server(TestSSHServer, "127.0.0.1", 0, server_host_keys=[revoked]) as server:
+        port = server.get_port()
+        external = tmp_path / "known_hosts"
+        denied = f"@revoked\t[127.0.0.1]:{port} ".encode() + revoked.export_public_key()
+        original = b"unused.example " + unrelated.export_public_key() + b"  " + denied
+        external.write_bytes(original)
+        await mutate(admin, "target.create", name="lab", config={
+            "host": "localhost", "port": port, "username": "tester", "known_hosts": str(external),
+            "ssh_config": [], "client_keys": [], "connect_timeout": 3})
+        assert (await admin.call("hostkey.probe", {"name": "lab"}))["identity_state"] == "revoked"
+        for index, key in enumerate((first, second)):
+            server.update(server_host_keys=[key])
+            probe = await admin.call("hostkey.probe", {"name": "lab"})
+            assert probe["identity_state"] == ("changed" if index else "unknown")
+            result = await mutate(admin, "hostkey.trust", probe_id=probe["probe_id"],
+                                  fingerprint=key.get_fingerprint("sha256"), confirmed=True, replace=bool(index))
+            assert (await admin.manager.target_check("lab"))["fingerprint"] == probe["fingerprint"]
+            assert b"unused.example" not in Path(result["known_hosts"]).read_bytes()
+        assert external.read_bytes() == original
+        server.update(server_host_keys=[revoked])
+        rejected = await admin.call("hostkey.probe", {"name": "lab"})
+        assert rejected["identity_state"] == "revoked" and not rejected["trusted"]
+        with pytest.raises(RemoteError) as blocked:
+            await mutate(admin, "hostkey.trust", probe_id=rejected["probe_id"],
+                         fingerprint=rejected["fingerprint"], confirmed=True, replace=True)
+        assert blocked.value.code == "host_key_revoked"
+
+
 async def test_hostkey_changed_requires_explicit_replacement(administration, tmp_path):
     admin = administration
     old = asyncssh.generate_private_key("ssh-ed25519")

@@ -7,7 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from .board_project import (BoardProjects, digest, input_workspace, package_inputs, reject,
+from .board_project import (BoardProjects, device_bindings, digest, input_workspace, package_inputs, reject,
                             script_hashes, validate_chain)
 from .errors import RemoteError
 from .rpc_dispatch import call_handler
@@ -206,7 +206,7 @@ class BoardVerification:
         endpoints = {resource for step in preview["steps"] if step["kind"] == "test"
                      for resource in step["test_preview"]["resources"] if resource.startswith("endpoint:")}
         return {"state": "ready", "workflow_id": record["id"], "revision": record["revision"],
-                "test_endpoints": sorted(endpoints),
+                "test_endpoints": sorted(endpoints), **device_bindings(record),
                 **meta, "steps": preview["steps"], "next": "verify run" if meta["mode"] == "verify" else "deploy"}
 
     def lookup(self, request_id):

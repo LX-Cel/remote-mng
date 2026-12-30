@@ -36,7 +36,7 @@ rmg target inspect lab --directory /opt/test-app --json
 
 从设备列表选择并在稍后提交时，使用 `target list --with-identity` 或 MCP 的 `target_list(with_identity=true)`。保留同一快照中的设备代次和配置指纹。若返回 `binding_state=unavailable`，等待设备身份可核对后重新选择。原命令不加参数时保留现有输出。
 
-同一份清单的 `workflow_actions` 列出每台设备可承担的任务。`project context` 和 MCP 的 `project_context` 会给出各设备角色所需的 `role_actions`。已核实的本机绑定同时带 `binding_generations`，便于发现换板。常用命令需要 `exec`，后台作业需要 `job`，前台会话需要 `session`，获取产物需要 `download`，接收文件需要 `upload`。选择交互测试时再用测试目录的 `runnable_targets` 确认具体项目。目标明确时沿用已核实的绑定，不自动改到本机或其他样机。清单仅用于筛选，仍需按原流程预检并核对权限和资源占用。
+同一份清单的 `workflow_actions` 列出每台设备可承担的任务。`project context` 和 MCP 的 `project_context` 会给出各设备角色所需的 `role_actions`。同名板卡可以改绑。将就绪板卡的 `binding_id`、`workflow_id`、`devices` 和 `binding_generations` 与单板预检或批次 `boards` 的对应项逐一核对。有变化就停下，重新读取本机绑定。派发时带回这次预检的 `review_token`。常用命令需要 `exec`，后台作业需要 `job`，前台会话需要 `session`，获取产物需要 `download`，接收文件需要 `upload`。`project context` 和 `workflow get` 的 `role_tests` 列出角色要求的全部测试名。每项都必须包含在候选设备的 `runnable_tests` 中，单独选测试时按测试目录的 `runnable_targets` 核对。目标明确时沿用已核实的绑定，不自动改到本机或其他样机。清单仅用于筛选，仍需按原流程预检并核对权限和资源占用。
 
 项目的 `project context` 与 MCP `project_context` 返回方案 `mode`。使用 `verify` 做上板验证，使用 `deploy` 只部署并回读版本。仅有一个可替换工程输入包时，就绪板卡的 `artifact.name` 和 `artifact.workspace` 会注明包名与绑定目录。仍需对具体文件重新预检并按原确认标识提交。
 
@@ -58,7 +58,7 @@ rmg target inspect lab --directory /opt/test-app --json
 
 `target hostkey probe` 返回 `trusted=true` 时无需再次请求批准。首次核验和更换密钥仍由人独立核实。对 `identity_state=revoked` 停止连接。打开文件时，`file endpoint` 的 `last_directory` 是这个身份最后记住的成功目录。用 `file list TARGET --remember` 或 MCP 的 `file_browse` 接着浏览，首次打开 `/tmp`，目录不存在时显示 `/`。给出目录时只打开该目录。省略目录且上次位置已不存在时回到 `/`，传输始终指定目标路径。只读的 `file_list` 不改动浏览位置。
 
-查看一项工作的整体结果可用 `activity list --grouped` 或 `activity_list(grouped=true)`。需要精确排查时按原 ID 取回单条记录。提交工作流时可在 `workflow save` 一并带上 `--binding ROLE=DEVICE --expected-generation ROLE=GENERATION`。仅当用户要求再执行且预检返回 `repeat_of` 时，允许带新请求号用 `workflow run ID --revision N --repeat-from RUN_ID --request-id REQUEST`。原操作结果不明时查询原请求号，不得使用再次运行代替恢复。
+查看一项工作的整体结果可用 `activity list --grouped` 或 `activity_list(grouped=true)`。需要精确排查时按原 ID 取回单条记录。新任务可省略定义的 `name`。校验返回建议名称，保存时管理器自动避开重名，以实际回执为准。修改已有任务时仍需提供名称。提交工作流时可在 `workflow save` 一并带上 `--binding ROLE=DEVICE --expected-generation ROLE=GENERATION`。仅当用户要求再执行且预检返回 `repeat_of` 时，允许带新请求号用 `workflow run ID --revision N --repeat-from RUN_ID --request-id REQUEST`。原操作结果不明时查询原请求号，不得使用再次运行代替恢复。
 
 ### 设备分组
 
@@ -236,7 +236,7 @@ rmg target snapshot DEVICE --json
 rmg target password set DEVICE --revision REVISION --request-id REQUEST_ID
 ```
 
-默认保存主登录密码。已配置独立跳板或传包入口时，可加 `--endpoint jump` 或 `--endpoint transfer` 更新对应入口。密码加密保存在当前管理器的凭据库，本次保存只更新相应认证引用。成功回执只说明本地保存完成。要确认主登录是否成功，用 `rmg target check DEVICE --json`，需要排查其他通道时可查看 `rmg target inspect DEVICE --json` 的对应阶段。SSH 指纹仍按现有流程核对。
+默认保存主登录密码。按出错的账号选择入口。终端跳板用 `--endpoint jump`，独立文件账号用 `--endpoint transfer`。文件通道另设跳板时用 `--endpoint transfer.jump`，沿用终端跳板时仍用 `jump`。密码加密保存在当前管理器的凭据库，本次保存只更新相应认证引用。成功回执只说明本地保存完成。要确认主登录是否成功，用 `rmg target check DEVICE --json`，需要排查其他通道时可查看 `rmg target inspect DEVICE --json` 的对应阶段。SSH 指纹仍按现有流程核对。
 
 每次更新生成一个 `REQUEST_ID`。中途断开或响应丢失时，用 `rmg target password status DEVICE --request-id REQUEST_ID --json` 查询原回执。配置修订冲突时重新读取快照，核对设备和入口后再处理。Agent 只传设备名、入口、修订号等参数，密码由开发者在普通本机终端输入。有可信本地凭据来源的自动化可将其输出直接送入 `target password set --stdin`。不要把密码放在参数、聊天、终端共享会话或日志中。
 

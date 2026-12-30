@@ -332,6 +332,55 @@ async def test_workflow_mcp_annotations_distinguish_reads_from_mutations(tmp_pat
     }
 
 
+async def test_cli_mcp_and_concurrent_creates_assign_unique_task_names_before_binding(tmp_path, monkeypatch):
+    manager = Manager(tmp_path / "state")
+    manager.config.put("board", {"host": "loopback.invalid"})
+    generation = manager.target_check_binding("board")["target_generation"]
+    body = {"format": "remote-mng.workflow", "version": 2, "description": "", "requires": [],
+            "roles": [{"key": "unit", "label": "设备", "kind": "device"}],
+            "steps": [{"id": "run", "kind": "remote", "role": "unit", "label": "查询",
+                       "needs": [], "when": "success", "timeout": 120, "action": "uname -a"}]}
+
+    async def call(client, method, params):
+        return await manager.dispatch(method, params)
+
+    monkeypatch.setattr(Client, "call", call)
+    source = tmp_path / "new.json"
+    source.write_text(json.dumps(body), encoding="utf-8")
+    parser = cli.build_parser()
+
+    async def command(*args):
+        return await cli.dispatch(parser.parse_args(["--json", "--home", str(manager.config.home), "workflow",
+                                                    *args, "--file", str(source)]))
+
+    try:
+        assert (await command("validate"))["name"] == "uname"
+        options = ("save", "--request-id", "first", "--binding", "unit=board", "--expected-generation", "unit=" + generation)
+        first = await command(*options)
+        assert first["name"] == "uname" and first["bindings"] == {"unit": "board"}
+        second = {**body, "steps": [{**body["steps"][0], "action": "uname -r"}]}
+        server = mcp_server.create_server(manager.config.home)
+        result = await server.call_tool("workflow_save", {"definition": second, "request_id": "second"})
+        assert not result.is_error
+        saved = json.loads(result.content[0].text)
+        assert saved["name"] == saved["definition"]["name"] == "uname · 2"
+        again = await command(*options)
+        assert again["duplicate"] and again["id"] == first["id"]
+        created = await asyncio.gather(*(manager.dispatch("workflow.save", {
+            "definition": body, "request_id": f"parallel-{i}"}) for i in range(6)))
+        assert {row["name"] for row in created} == {f"uname · {i}" for i in range(3, 9)}
+        for rid, code in [("first", "request_conflict"), ("explicit", "workflow_name_conflict")]:
+            with pytest.raises(RemoteError) as blocked:
+                await manager.dispatch("workflow.save", {"definition": {**body, "name": "uname"}, "request_id": rid})
+            assert blocked.value.code == code
+        with pytest.raises(RemoteError):
+            await manager.dispatch("workflow.save", {"definition": body, "id": first["id"], "revision": 1})
+        assert "name" not in body and (await manager.dispatch("workflow.list"))["total"] == 8
+        assert manager.workflows.runner.list()["total"] == 0
+    finally:
+        await manager.close()
+
+
 async def test_review_definition_and_find_original_change_without_replaying(tmp_path, monkeypatch):
     import io
     from remote_mng.workflow_cli import dispatch

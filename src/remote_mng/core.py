@@ -321,7 +321,7 @@ class Manager:
         with self.config.lock:
             settings = self.config.read()
             targets = settings.get("targets", {})
-            actions = self.workflows.device_actions(settings) if with_identity else {}
+            choices = self.workflows.device_choices(settings) if with_identity else {}
             labels = self.lifecycle.names.labels()
             generations = self.lifecycle.generations_for(targets, reconcile=False) if with_identity or labels else {}
             result = []
@@ -332,7 +332,7 @@ class Manager:
                     item["display_name"] = labels[generation]
                 if with_identity:
                     item.update(checked_binding(config, generation) if generation else {"binding_state": "unavailable"})
-                    item["workflow_actions"] = actions[name] if generation else []
+                    item.update(choices[name] if generation else {"workflow_actions": [], "runnable_tests": []})
                 result.append(item)
             return result
 

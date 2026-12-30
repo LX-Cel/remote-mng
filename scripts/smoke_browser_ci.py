@@ -274,6 +274,19 @@ async def run_suite(name, root):
                 sftp_factory=lambda chan: asyncssh.SFTPServer(chan, chroot=str(file_root))))
             env["RMG_SMOKE_FILE_FINGERPRINT"] = file_key.get_fingerprint()
 
+            class FileGateway(PasswordSSH):
+                def connection_requested(self, dest_host, dest_port, orig_host, orig_port):
+                    return dest_host == "127.0.0.1" and dest_port == sftp.get_port()
+
+            hop_key = asyncssh.generate_private_key("ssh-ed25519")
+            gateway = await fixtures.enter_async_context(await asyncssh.create_server(
+                FileGateway, "127.0.0.1", 0, server_host_keys=[hop_key]))
+            file_hosts = root / "file-gateway-hosts"
+            file_hosts.write_bytes(b"".join(
+                f"[127.0.0.1]:{server.get_port()} ".encode() + key.export_public_key()
+                for server, key in [(gateway, hop_key), (sftp, file_key)]))
+            env["RMG_GATEWAY_PORT"] = str(gateway.get_port())
+
             async def resumed_prompt(process):
                 process.stdout.write("recovered-ready> ")
                 await process.stdin.read()
@@ -290,6 +303,13 @@ async def run_suite(name, root):
                 "known_hosts": str(known_hosts), "ssh_config": [], "client_keys": [],
                 "transfer": {"host": "127.0.0.1", "port": sftp.get_port(), "username": "file-only",
                              "known_hosts": str(root / "unverified-files"), "client_keys": []}}})
+            await client.call("target.put", {"name": "z-file-hop", "config": {
+                "host": "127.0.0.1", "port": port, "username": "terminal",
+                "known_hosts": str(known_hosts), "ssh_config": [], "client_keys": [],
+                "transfer": {"host": "127.0.0.1", "port": sftp.get_port(), "username": "file-only",
+                             "known_hosts": str(file_hosts), "client_keys": [],
+                             "jump": {"host": "127.0.0.1", "port": gateway.get_port(), "username": "fixture",
+                                      "known_hosts": str(file_hosts), "ssh_config": [], "client_keys": []}}}})
             ssh.update(server_host_keys=[new_key])
             env.update(RMG_SMOKE_OLD_FINGERPRINT=old_key.get_fingerprint(),
                        RMG_SMOKE_NEW_FINGERPRINT=new_key.get_fingerprint())
@@ -367,7 +387,11 @@ async def run_suite(name, root):
         if name == "smoke_ssh_recovery.cjs":
             assert known_hosts.read_text(encoding="utf-8") == previous
             targets = await client.call("target.list", {})
-            assert Path(targets[0]["config"]["known_hosts"]).is_relative_to(home / "known-hosts")
+            checked = {entry["name"]: entry["config"] for entry in targets}
+            assert Path(checked["restart-loopback"]["known_hosts"]).is_relative_to(home / "known-hosts")
+            hop = checked["z-file-hop"]
+            assert hop["transfer"]["jump"]["password_ref"].startswith("memory:")
+            assert not hop.get("password_ref") and not hop["transfer"].get("password_ref")
         if name == "smoke_device_groups.cjs":
             session = await client.call("session.get", {"id": group_session["id"]})
             assert session["state"] == "open" and session["target"] == "sample-bmc"

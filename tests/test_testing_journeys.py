@@ -131,6 +131,25 @@ async def test_workflow_device_choices_are_shared_across_clients_and_respect_man
     assert not simulator.commands
 
 
+async def test_task_choices_bind_only_to_the_requested_tests(lab):
+    manager, simulator, _ = lab
+    config = manager.config.read()
+    tests = config["testing"]["definitions"]
+    tests["prbs-b"] = {**tests["sim-prbs"], "allowed_targets": ["sim-telnet"]}
+    tests["sim-prbs"]["allowed_targets"] = ["sim-ssh"]
+    tests["off"] = {**tests["sim-prbs"], "enabled": False}
+    atomic_json(manager.config.path, config)
+    expected = {"sim-ssh": ["sim-prbs"], "sim-telnet": ["prbs-b"]}
+    choices = await manager.dispatch("target.list", {"with_identity": True})
+    admin = await manager.console.administration.state()
+    for listing in (choices, admin["targets"]):
+        assert {item["name"]: item["runnable_tests"] for item in listing} == expected
+    for name in expected:
+        item = await manager.console.call("target.get", {"name": name})
+        assert item["runnable_tests"] == expected[name]
+    assert not simulator.commands
+
+
 async def test_only_runnable_pairs_drive_all_entry_points_without_device_access(lab):
     manager, simulator, _ = lab
     full = manager.config.read()
