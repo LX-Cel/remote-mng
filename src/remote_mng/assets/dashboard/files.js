@@ -366,7 +366,11 @@
     $('files-browse-form').hidden = !draft.pathEditing && Boolean(draft.listing || draft.browsing);
     $('files-source-path-edit').hidden = !draft.listing;
     setText('files-source-path-edit', draft.pathEditing ? '返回目录' : '输入目录');
-    $('files-source-crumbs').hidden = $('files-list-note').hidden = Boolean(draft.pathEditing);
+    $('files-source-crumbs').hidden = Boolean(draft.pathEditing);
+    $('files-list-note').hidden = Boolean(draft.pathEditing || draft.browsing);
+    setText('files-read-note', draft.browsing ? '正在读取 ' + draft.readPath + '…' : '');
+    if (draft.browsing) $('files-browser-content').setAttribute('aria-busy','true');
+    else $('files-browser-content').removeAttribute('aria-busy');
     $('files-table-wrap').hidden = !draft.listing || Boolean(draft.pathEditing) ||
       draft.browsing && draft.listing.path !== draft.readPath;
     $('files-browse').disabled = writing || draft.browsing;
@@ -683,7 +687,7 @@
     const mode = selectable ? 'browse' : draft.direction;
     const status = list?.truncated ? '仅显示前 500 项。可输入其他目录路径。' : '';
     if (list && listingView?.list === list && listingView.mode === mode && selectable) {
-      if (!draft.browsing) setText('files-list-note',status);
+      setText('files-list-note',status);
       listingView.select(draft.selectedSource?.path);
       return;
     }
@@ -764,8 +768,7 @@
     const scope = view, reviewed = draft.info, read = ++draft.browseRead;
     const current = () => view === scope && visible(draft) && draft.browseRead === read;
     draft.browsing = true; draft.readPath = path;
-    render(draft); setText('files-list-note','正在读取 ' + path + '…');
-    $('files-browser-content').setAttribute('aria-busy','true');
+    render(draft);
     try {
       if (!validPath(path)) throw new Error('请输入以 / 开头的远端绝对目录。');
       const result = await api('list','POST',listingRequest(reviewed,resume ? undefined : path,draft.direction === 'browse'));
@@ -828,7 +831,6 @@
     } finally {
       if (draft.browseRead === read) {
         draft.browsing = false;
-        if (visible(draft)) $('files-browser-content').removeAttribute('aria-busy');
         const drop = draft.waitingDrop;
         draft.waitingDrop = null;
         if (drop && current() && drop.read === read && draft.direction === 'browse' && drop.file === draft.file &&

@@ -370,10 +370,10 @@ def test_file_key_repair_resumes_requested_subdirectory_even_if_previous_directo
   target.file_key_endpoints={target:'login'};
   window.rmgDashboard.canPromptFilePassword=()=>false;
   await openDrawer();
-  let reject=true;
+  let fail;
+  const pending=new Promise((resolve,reject)=>{fail=reject;});
   customApi=(path,method,body)=>{
-    if(path==='files/list' && reject)throw Object.assign(remoteError('credential_missing'),
-      {details:{client_key_index:0,diagnostic:{route:'target',recovery_actions:['inspect_client_keys_path']}}});
+    if(path==='files/list' && fail)return pending;
     if(path==='admin/target.patch'){
       if(body.dry_run)return {dry_run:true,revision:'r1'};
       target.config.client_keys=body.patch.client_keys;
@@ -384,9 +384,17 @@ def test_file_key_repair_resumes_requested_subdirectory_even_if_previous_directo
   };
   find($('files-entries'),'output/').click();await flush();
   assert.equal(listCalls().at(-1).body.path,'/tmp/output');
+  assert($('files-read-note').textContent.includes('/tmp/output'));
+  assert.equal($('files-browser-content').getAttribute('aria-busy'),'true');
+  fail(Object.assign(remoteError('credential_missing'),
+    {details:{client_key_index:0,diagnostic:{route:'target',recovery_actions:['inspect_client_keys_path']}}}));
+  await flush();
   assert(!$('files-key-field').hidden);
+  assert(!$('files-list-note').textContent.includes('正在读取'));
+  assert.equal($('files-read-note').textContent,'');
+  assert.notEqual($('files-browser-content').getAttribute('aria-busy'),'true');
   if (CHANGE_PATH) $('files-key-path').value='updated';
-  reject=false;
+  fail=null;
   $('files-configure-channel').click();await flush();
   assert.deepEqual(listCalls().slice(-2).map(c=>c.body.path),['/tmp/output','/tmp/output']);
   assert.equal(calls.filter(c=>c.path==='admin/target.patch').length,CHANGE_PATH?2:0);
