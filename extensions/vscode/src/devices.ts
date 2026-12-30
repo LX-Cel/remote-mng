@@ -54,21 +54,38 @@ function missingReceipt(error:unknown):boolean {
 }
 
 export async function renameTarget(s: Scope, t: Doc, value?: string): Promise<void> {
-    const name = required(t.name,"设备"), title = str(t.display_name,name);
-    const next = (value ?? await ask("重命名设备",targetLabel(t),title,
-        v=>[...v.trim()].length > 80 ? "名称不能超过 80 个字符。" : undefined))?.trim();
-    if (!next || next === title) return;
-    s.active();
-    const generation = required(t.target_generation,"设备代次");
-    let saved: Doc;
-    try {
-        saved = await s.runtime.submit(["target","rename","--expected-generation",generation,
-            "--expected-name="+title,"--",name,next]);
-    } catch (error) {
-        if (!missingReceipt(error)) throw error;
-        const actual = await s.runtime.get(["target","get",name]);
-        if (actual.target_generation !== generation || str(actual.display_name,name) !== next.normalize("NFC")) throw error;
-        saved = {...actual,display_name:str(actual.display_name,name),changed:true};
+    const name = required(t.name,"设备"), generation = required(t.target_generation,"设备代次");
+    let title = str(t.display_name,name), draft = title, prompt = targetLabel(t);
+    let saved: Doc, next: string;
+    for (;;) {
+        const selected = (value ?? await ask("重命名设备",prompt,draft,
+            v=>[...v.trim()].length > 80 ? "名称不能超过 80 个字符。" : undefined))?.trim();
+        if (!selected || selected === title) return;
+        s.active();
+        next = selected;
+        try {
+            saved = await s.runtime.submit(["target","rename","--expected-generation",generation,
+                "--expected-name="+title,"--",name,next]);
+        } catch (error) {
+            if (error instanceof Failure && error.code==="display_name_changed" &&
+                error.details.name===name && error.details.target_generation===generation) {
+                s.nav.refresh();
+                s.pages?.refresh(deviceKey(t));
+                if (value!==undefined) {
+                    vscode.window.setStatusBarMessage("设备已再次改名，保留最新名称。",4000);
+                    return;
+                }
+                title = required(error.details.current_display_name,"当前名称");
+                prompt = "当前名称已改为「"+title+"」。按回车保存你的输入，按 Esc 取消。";
+                draft = next;
+                continue;
+            }
+            if (!missingReceipt(error)) throw error;
+            const actual = await s.runtime.get(["target","get",name]);
+            if (actual.target_generation !== generation || str(actual.display_name,name) !== next.normalize("NFC")) throw error;
+            saved = {...actual,display_name:str(actual.display_name,name),changed:true};
+        }
+        break;
     }
     if (saved.name !== name || saved.target_generation !== generation || saved.display_name !== next.normalize("NFC"))
         throw new Failure("wrong_receipt","改名结果待核对，请刷新设备列表。");

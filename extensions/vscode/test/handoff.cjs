@@ -11,7 +11,11 @@ async function sample(frame,page,selector,key,n) {
   await frame.evaluate(({selector,key})=>{
     const root=document.querySelector(selector);
     const count=()=>root.textContent.split(key).length-1;
-    const before=count(), keys=[], samples=[];
+    const before=count(), keys=[], samples=[], blocks=[];
+    const observeBlocks=entries=>entries.forEach(e=>blocks.push([e.startTime,e.startTime+e.duration]));
+    const longTasks=PerformanceObserver.supportedEntryTypes.includes("longtask") ?
+      new PerformanceObserver(list=>observeBlocks(list.getEntries())) : null;
+    longTasks?.observe({type:"longtask"});
     const capture=e=>{if(e.key===key&&e.isTrusted)keys.push(performance.now());};
     const observer=new MutationObserver(()=>{
       const visible=count()-before, now=performance.now();
@@ -22,7 +26,10 @@ async function sample(frame,page,selector,key,n) {
     window.rmgSample={samples,end(){
       window.removeEventListener("keydown",capture,true);
       observer.disconnect();
-      return {samples,typed:keys.length,echoed:count()-before};
+      if(longTasks){observeBlocks(longTasks.takeRecords());longTasks.disconnect();}
+      const slow=samples.flatMap((ms,i)=>ms>75 ? [i] : []);
+      const blocked=slow.filter(i=>blocks.some(([start,end])=>start<=keys[i]+samples[i] && end>=keys[i]));
+      return {samples,typed:keys.length,echoed:count()-before,slow:slow.length,blocked:longTasks?blocked.length:null};
     }};
   },{selector,key});
   await page.keyboard.type(key.repeat(n),{delay:25});
@@ -32,7 +39,8 @@ async function sample(frame,page,selector,key,n) {
   assert.equal(result.echoed,n);
   const timings=result.samples.sort((a,b)=>a-b);
   const percentile=p=>Number(timings[Math.ceil(n*p)-1].toFixed(1));
-  return {count:n,p50:percentile(.5),p95:percentile(.95),max:percentile(1)};
+  return {count:n,p50:percentile(.5),p95:percentile(.95),p99:percentile(.99),max:percentile(1),
+    above75:result.slow,overlapLongTask:result.blocked};
 }
 
 module.exports=async({p,kind,lab,profile,root,bridge,out,open,find,press,shot,dialog,close,stage})=>{

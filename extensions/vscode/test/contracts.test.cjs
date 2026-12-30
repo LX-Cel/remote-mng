@@ -418,6 +418,29 @@ test("moving a device takes one choice and undo addresses the original device an
     ["target","group","move","--to",id,"--target","lab","gen","--revision",String(2+i)]));
 });
 
+test("rename keeps the draft and acknowledges a concurrent edit before changing or undoing it",async t=>{
+  const {renameTarget}=require("../dist/devices"), scope=fixture(), calls=[], prompts=[];
+  const target={name:"lab",display_name:"A",target_generation:"g",target_config_fingerprint:"fp"};
+  scope.pages={refresh(){}};
+  scope.nav={refresh(){}};
+  const input=vscode.window.showInputBox, notice=vscode.window.showInformationMessage;
+  t.after(()=>Object.assign(vscode.window,{showInputBox:input,showInformationMessage:notice}));
+  vscode.window.showInputBox=async p=>{prompts.push(p);return "我的名称"};
+  vscode.window.showInformationMessage=async()=>"撤销改名";
+  scope.runtime.submit=async args=>{
+    calls.push(args);
+    if(calls.length===1)throw new Failure("display_name_changed","changed",{
+      current_display_name:"另一窗口",name:"lab",target_generation:"g"});
+    return {name:"lab",target_generation:"g",display_name:args.at(-1),changed:true};
+  };
+  await renameTarget(scope,target);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(prompts.map(p=>p.value),["A","我的名称"]);
+  assert.match(prompts[1].prompt,/另一窗口/);
+  assert.equal(calls[1].includes("--expected-name=另一窗口"),true);
+  assert.equal(calls[2].at(-1),"另一窗口");
+});
+
 test("undo uses the updated display name and refreshes the original device pane",async t=>{
   const {renameTarget}=require("../dist/devices");
   const scope=fixture(), refresh=[], calls=[];
