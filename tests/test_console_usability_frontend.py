@@ -194,6 +194,29 @@ def test_device_maintenance_rejects_stale_cleanup_preview_and_restores_checked_d
 """)
 
 
+def test_switch_to_unavailable_card_shows_only_that_device_and_never_retargets_a_stale_click():
+    run_node(r"""
+(async()=>{
+ const ready={name:'alpha',config:{host:'a.test'}};
+ const changing={name:'beta',config:{host:'b.test'},binding_state:'unavailable'};
+ configState.targets=[ready,changing];load();await flush();await document.emit('rmg:navigate','devices');
+ const row=name=>$('device-list').children.find(card=>card.dataset.deviceName===name);
+ const stale=row('beta');
+ await openDevice(row('alpha'));assert(findText(devicePane(),'button','打开终端'));
+ await dashboard.refreshAdmin();
+ await openDevice(row('beta'));assert(textTree(devicePane()).includes('beta'));
+ assert(textTree(devicePane()).includes('b.test'));
+ assert(textTree(devicePane()).includes('设备配置正在更新'));
+ assert(!findText(devicePane(),'button','打开终端'));assert(!findText(devicePane(),'button','传文件'));
+ await openDevice(row('alpha'));assert(findText(devicePane(),'button','打开终端'));
+ configState.targets=[ready,{name:'beta',config:{host:'other.test'},target_generation:'new',target_config_fingerprint:'fp'}];
+ await dashboard.refreshAdmin();await openDevice(stale);
+ assert(!textTree(devicePane()).includes('beta'));assert(textTree(devicePane()).includes('alpha'));
+ assert(!calls.some(c=>c.path==='sessions/open'||c.path==='files/list'||c.path==='admin/target.save'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_unavailable_device_is_read_only_and_must_not_rebind_after_refresh():
     run_node(r"""
 (async()=>{

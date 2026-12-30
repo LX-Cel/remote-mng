@@ -138,7 +138,8 @@ window.rmgDeviceRow = function ({item, actionable, groupLabel, groupPicker, node
   function createDetail() {
     if (actionable === false) {
       const details = node("div", null, "device-details"), title = editableTitle(item,node);
-      details.append(title,node("p","设备配置正在更新，完成后可继续操作。","small"));
+      details.append(title, node("p", protocol + " · " + endpoint, "device-endpoint"),
+        node("p","设备配置正在更新，完成后可继续操作。","small"));
       return {details,title,commands:() => [],openTools:() => {}};
     }
     let lastReport, lastLogin;

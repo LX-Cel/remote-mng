@@ -1838,8 +1838,11 @@
   let deviceProtocol = "all";
   const touchPointer = () => Boolean(window.matchMedia?.("(pointer: coarse)")?.matches);
   const narrowDeviceView = () => Boolean(window.matchMedia?.("(max-width: 760px)").matches);
-  function selectDevice(subject, openNarrow = false) {
-    const item = reviewedDevice(subject);
+  function selectDevice(subject, openNarrow = false, sourceRow = null) {
+    // Only a live directory row can select an unavailable device for read-only details.
+    if (sourceRow && deviceRows.get(subject.name) !== sourceRow) return;
+    const current = sourceRow && deviceByName(subject.name);
+    const item = current && !helperIdentity(current) ? current : reviewedDevice(subject);
     if (!item) return;
     const opensNarrow = openNarrow && narrowDeviceView() && $("device-workspace").dataset.deviceDetail !== "true";
     const previous = deviceRows.get(selectedDevice);
@@ -2193,7 +2196,7 @@
             const current = reviewedDevice(subject);
             if (current?.target_generation) deviceActivities?.open(current, kind, trigger);
           },
-          openDetails: () => selectDevice(item, true), buildDetails: (box, sections) => buildDeviceDetails(box, item, inspections?.mount(item), sections),
+          openDetails: () => selectDevice(item, true, row), buildDetails: (box, sections) => buildDeviceDetails(box, item, inspections?.mount(item), sections),
           test: () => testDevice(item), terminal: () => prepareTerminal(item), terminalLabel: () => terminalShortcutLabel(item),
           ownedTest: async id => {
             if (reviewedDevice(item)) await openTestRecord(id);
