@@ -12,7 +12,7 @@ import {Observer} from "./observer";
 import {Sidebar} from "./sidebar";
 import {act, choice, confirm, guard, Page, pick} from "./ui";
 import {batchReport, recover, report} from "./reports";
-import {bindProject, contextArgs, createSuite, deployment, deviceNames, verify} from "./verification";
+import {bindProject, checkBoardDevice, contextArgs, createSuite, deployment, deviceNames, verify} from "./verification";
 import {connect, terminal} from "./terminal";
 import {browse, fileHistory, fileReport, filesHome, relay, sendFile} from "./files";
 import {route} from "./routes";
@@ -420,7 +420,7 @@ class Workbench implements vscode.Disposable, Navigation {
         if (action === "transfer") return relay(s,data);
         if (action === "boardReport" || action === "taskReport") return report(s,data,action === "boardReport");
         if (action === "batchReport") return batchReport(s,data);
-        if (action === "createSuite") return createSuite(s);
+        if (action === "createSuite") return createSuite(s,undefined,data.fromDevice);
         if (action === "bindings") return bindProject(s,data);
         if (action === "verifyPackage" || action === "deployPackage") {
             const source = uri ?? (await vscode.window.showOpenDialog({title:"选择当前工程的输入包",defaultUri:s.root?.uri}))?.[0];
@@ -452,6 +452,7 @@ function boardHome(s: Scope, data: Doc): void {
         const suite = rows(ctx.suites)[0] ?? {};
         const board = rows(suite.targets).find(t => t.target === data.target && t.workflow_id === data.workflow_id);
         if (!board) throw new Failure("target_binding_changed","原绑定已失效。");
+        checkBoardDevice(board,data.fromDevice);
         const {items:history,next} = await boardPage(s,suite,board,6,pages.at(-1));
         const deploy = deployment(suite);
         const artifact = str(doc(board.artifact).name);

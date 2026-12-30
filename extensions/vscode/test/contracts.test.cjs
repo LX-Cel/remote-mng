@@ -116,6 +116,61 @@ test("board binding reuses the project, matches eligible devices and needs only 
   assert.equal((await pages[1]()).status,"已保存");
 });
 
+test("device navigation keeps the selected identity, skips single-choice popups and hides unavailable files",async t=>{
+  const {boardsFor,deviceBar}=require("../dist/navigation"), scope=fixture(), paths=[];
+  const entry={name:"kit",target_generation:"2",target_config_fingerprint:"cfg"};
+  const device={...entry,display_name:"所选设备",config:{protocol:"ssh"},file_endpoint:{available:false}};
+  scope.root="/project";
+  scope.project=()=>scope.root;
+  scope.checked=async()=>device;
+  scope.nav={open:async (...args)=>paths.push(args)};
+  const suites=[];
+  scope.runtime.get=async()=>({suites});
+  t.mock.method(vscode.window,"showQuickPick",async()=>assert.fail("redundant picker"));
+  await boardsFor(scope,entry);
+  assert.deepEqual(paths.pop(),["createSuite",{fromDevice:entry}]);
+  suites.push({suite:"main",targets:[]});
+  await boardsFor(scope,entry);
+  assert.deepEqual(paths.pop(),["bindings",{fromDevice:entry}]);
+  assert(!deviceBar(scope,device,"概览",[]).tabs.some(a=>a.label==="文件"));
+  suites[0].targets.push({target:"A",workflow_id:"wf",ready:true,devices:{kit:"kit"},binding_generations:{kit:"old"}});
+  await assert.rejects(boardsFor(scope,entry),fails("target_binding_changed"));
+  assert.equal(paths.length,0);
+  suites[0].targets[0].binding_generations.kit="2";
+  await boardsFor(scope,entry);
+  assert.equal(paths[0][0],"boardHome");
+  assert.deepEqual(paths[0][1].fromDevice,entry);
+});
+
+test("opening a binding from a device previews exactly that device or stops when incompatible",async t=>{
+  const {bindProject}=require("../dist/verification"), scope=fixture(), previews=[], pages=[];
+  const fromDevice={name:"kit",target_generation:"2",target_config_fingerprint:"cfg"};
+  const kit={...fromDevice,display_name:"当前板",binding_state:"available",workflow_actions:["exec"]};
+  const other={name:"other",target_generation:"1",target_config_fingerprint:"cf1",binding_state:"available",workflow_actions:["exec","test"]};
+  const plan={suite:"run",roles:[{kind:"device",key:"board",label:"设备"}],targets:[],role_actions:{board:["exec"]}};
+  const unrelated={...plan,suite:"tests",role_actions:{board:["test"]}};
+  scope.project=()=>"/project";
+  scope.targets=async()=>[other,kit];
+  scope.checked=async({reviewed})=>reviewed;
+  scope.pages={show:(_id,_name,render)=>pages.push(render)};
+  scope.runtime.get=async args=>{
+    if(args[1]==="context")return {suites:[unrelated,plan]};
+    previews.push(args);
+    return {suite:"run",target:"kit",devices:{board:"kit"},review_token:"a".repeat(64)};
+  };
+  t.mock.method(vscode.window,"showQuickPick",async()=>assert.fail("unrelated suite offered"));
+  await bindProject(scope,{fromDevice});
+  assert.equal(previews.length,1);
+  assert(previews[0].includes("board=kit")&&previews[0].includes("board=2"));
+  assert.equal((await pages.pop()()).actions[0].label,"保存绑定");
+  kit.workflow_actions=[];
+  await bindProject(scope,{fromDevice});
+  assert.match((await pages.pop()()).title,/当前板/);
+  kit.target_config_fingerprint="changed";
+  await assert.rejects(bindProject(scope,{fromDevice}),fails("target_binding_changed"));
+  assert.equal(previews.length,1);
+});
+
 test("busy boards recover the original run instead of suggesting a new binding",async()=>{
   const {verify}=require("../dist/verification"), scope=fixture(), pages=[];
   scope.project=()=>"/project";

@@ -1,7 +1,7 @@
 import {Doc, doc, Failure, rows, str, strs} from "./model";
 import {Scope} from "./scope";
 import {act, choice, DeviceBar, pick} from "./ui";
-import {contextArgs, deployment, deviceNames} from "./verification";
+import {checkBoardDevice, contextArgs, deployment, deviceNames} from "./verification";
 
 /** Project targets are roles, not aliases. Never route a tab by matching the displayed name alone. */
 export async function boardsFor(s: Scope, data: Doc): Promise<void> {
@@ -11,9 +11,13 @@ export async function boardsFor(s: Scope, data: Doc): Promise<void> {
         return;
     }
     const suites = rows((await s.runtime.get(contextArgs(s.project()))).suites);
+    const origin = target ? {fromDevice:{name:target.name,target_generation:target.target_generation,
+        target_config_fingerprint:target.target_config_fingerprint}} : {};
+    const setup = () => s.nav.open(suites.length ? "bindings" : "createSuite",origin);
     const options = suites.flatMap(suite => rows(suite.targets).filter(board =>
         !target || Object.values(doc(board.devices)).includes(target.name)).map(board => {
-        const ref = {suite:suite.suite,target:board.target,workflow_id:board.workflow_id};
+        checkBoardDevice(board,origin.fromDevice);
+        const ref = {...origin,suite:suite.suite,target:board.target,workflow_id:board.workflow_id};
         const busy = board.reason === "board_busy";
         return choice(str(board.target)+" · "+str(suite.suite),() => busy ?
             (board.run_id ? s.nav.open("boardReport",{id:board.run_id}) : s.nav.open("history")) :
@@ -21,10 +25,10 @@ export async function boardsFor(s: Scope, data: Doc): Promise<void> {
             busy ? "查看占用记录" : !board.ready ? "需要核对绑定" : deployment(suite) ? "仅部署" : "上板验证",
             deviceNames(board,suite));
     }));
+    if (!options.length) return setup();
     if (options.length === 1) { await options[0]!.value(); return; }
-    const next = await pick(target ? str(target.name)+" · 选择板卡" : "项目验证",
-        [...options, choice(suites.length ? "核对项目与设备绑定" : "创建项目验证方案",
-            () => s.nav.open(suites.length ? "bindings" : "createSuite"))]);
+    const next = await pick(target ? str(target.display_name,str(target.name))+" · 选择板卡" : "项目验证",
+        [...options, choice(suites.length ? "核对项目与设备绑定" : "创建项目验证方案",setup)]);
     if (next) await next();
 }
 
@@ -43,7 +47,8 @@ export function deviceBar(s: Scope, device: Doc, active: DeviceBar["active"], se
     });
     const cfg = doc(device.config);
     const allowed = (action:string) => !cfg.allowed_actions || strs(cfg.allowed_actions).includes(action);
-    const fileChannel = cfg.protocol !== "telnet" || !!cfg.transfer;
+    const available = doc(device.file_endpoint).available;
+    const fileChannel = typeof available==="boolean" ? available : cfg.protocol !== "telnet" || !!cfg.transfer;
     const terminal = sessions?.length===0 ? act("打开终端",() => go("connect")) :
         act(sessions ? "终端" : "打开终端",() => sessions?.length===1 ? s.nav.open("terminal",{id:sessions[0]!.id}) :
             s.nav.open("terminal",{...safe,activeOnly:true,openIfEmpty:!sessions}));

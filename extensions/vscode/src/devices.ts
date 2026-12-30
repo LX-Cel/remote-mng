@@ -325,10 +325,11 @@ export async function device(s: Scope, data: Doc): Promise<void> {
         const cfg = doc(t.config);
         const allowed = (action:string) => !cfg.allowed_actions || strs(cfg.allowed_actions).includes(action);
         const [files,sessions,status] = await Promise.all([
-            allowed("transfer") ? s.runtime.get(["file","endpoint",name]) : doc({}),
+            !allowed("transfer") ? doc({}) : typeof doc(t.file_endpoint).available==="boolean" ? doc(t.file_endpoint) :
+                s.runtime.get(["file","endpoint",name]),
             allowed("session") ? s.runtime.get(["session","page","--limit","100"]) : doc({}),
             s.runtime.get(["monitor","status",name])]);
-        // Endpoint summaries have no fingerprint. Bracket all three reads with the original identity.
+        // Sessions, monitoring and legacy channel summaries must still belong to the same device.
         const target = await s.checked({name,reviewed:t});
         if (!target || status.target !== name || target.target_generation !== status.target_generation ||
             target.target_config_fingerprint !== status.target_config_fingerprint)

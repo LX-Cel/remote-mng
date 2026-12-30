@@ -70,15 +70,39 @@ export function deployment(suite: Doc): boolean {
     return suite.mode === "deploy" || (!suite.mode && Array.isArray(suite.tests) && !suite.tests.length);
 }
 
-async function suiteFor(s: Scope, data: Doc, mode?: string, file?: string): Promise<Doc | undefined> {
+// Project board names are independent of the device from which the user opened the page.
+export function checkBoardDevice(board: Doc, source: unknown): void {
+    const device = doc(source);
+    if (!device.name || !board.ready) return;
+    if (!device.target_generation || !Object.entries(doc(board.devices)).some(([role,name]) =>
+        name===device.name && doc(board.binding_generations)[role]===device.target_generation))
+        throw new Failure("target_binding_changed","绑定对应的设备已更换，请重新选择设备。");
+}
+
+function compatibleRoles(suite: Doc, device: Doc): string[] {
+    return rows(suite.roles).filter(r=>r.kind==="device").map(r=>str(r.key))
+        .filter(key=>workflowDevices([device],strs(doc(suite.role_actions)[key])).length);
+}
+
+async function suiteFor(s: Scope, data: Doc, options: {mode?: string; file?: string; source?: Doc}): Promise<Doc | undefined> {
+    const {mode,file,source} = options;
     const all = rows((await s.runtime.get(contextArgs(s.project()))).suites);
-    if (!all.length) { await createSuite(s); return; }
+    if (!all.length) { await createSuite(s,undefined,data.fromDevice); return; }
     if (data.suite && !all.some(row => row.suite === data.suite))
         throw new Failure("suite_changed","原工程方案已经变化，请刷新。");
     const candidates = all.filter(v => (!data.suite || v.suite === data.suite) &&
+        (!source || compatibleRoles(v,source).length) &&
         (!mode || deployment(v) === (mode === "deploy")) &&
         (mode !== "batch" || rows(v.targets).filter(b => b.ready).length > 1) &&
         (!file || rows(v.targets).some(b => b.ready && acceptsFile(b,file,s.runtime.paths))));
+    if (!candidates.length && source) {
+        s.pages.show("incompatible:" + randomUUID(),"项目验证",async()=>({
+            title:str(source.display_name,str(source.name))+" 不适用于当前方案",icon:"link",kicker:s.title,
+            summary:"这台设备不具备方案所需的通道或操作权限。",
+            actions:[act("查看该设备",()=>s.nav.open("device",{name:source.name,reviewed:source}),"primary")],sections:[]
+        }));
+        return;
+    }
     if (!candidates.length) {
         const detail = file ? "当前方案没有可替换的同名工程输入包。请核对包名、绑定目录和加载步骤。" :
             mode === "batch" ? "请先在同一含 TI 的方案中绑定至少两块就绪板卡。" :
@@ -96,7 +120,7 @@ function acceptsFile(board: Doc, file: string, paths: typeof path.posix): boolea
         paths.basename(file) === a.name;
 }
 
-export async function createSuite(s: Scope, fromRun?: string): Promise<void> {
+export async function createSuite(s: Scope, fromRun?: string, fromDevice?: unknown): Promise<void> {
     const root = s.project();
     let args: string[];
     if (fromRun) args = ["verify","learn",identifier(fromRun)];
@@ -122,7 +146,7 @@ export async function createSuite(s: Scope, fromRun?: string): Promise<void> {
         root + "\n将写入可版本管理的验证规则。设备绑定单独保存在本机，已有同名方案不会被覆盖。","创建验证方案")) return;
     await s.runtime.submit([...args,"--project",root,"--suite",name]);
     s.nav.refresh();
-    await bindProject(s,{suite:name});
+    await bindProject(s,{suite:name,fromDevice});
 }
 
 interface BoardRole {
@@ -208,13 +232,20 @@ async function reviewBinding(s: Scope, suite: Doc, roles: BoardRole[], names: st
 }
 
 export async function bindProject(s: Scope, data: Doc): Promise<void> {
-    const suite = await suiteFor(s,data);
-    if (!suite) return;
+    const origin = doc(data.fromDevice);
     const targets = await s.targets();
+    const source = origin.name && origin.target_generation && origin.target_config_fingerprint ?
+        targets.find(t => t.name===origin.name && t.binding_state==="available" &&
+            t.target_generation===origin.target_generation && t.target_config_fingerprint===origin.target_config_fingerprint) : undefined;
+    if (origin.name && !source) throw new Failure("target_binding_changed","连接设置或设备已更换，请从设备列表重新选择。");
+    const suite = await suiteFor(s,data,{source});
+    if (!suite) return;
+    const preferredRoles = source ? compatibleRoles(suite,source) : [];
     const existing = rows(suite.targets);
     const current = existing.find(t => t.target===data.target);
     if (data.workflow_id && current?.workflow_id !== data.workflow_id)
         throw new Failure("target_binding_changed","原板卡绑定已变化，请从当前板卡列表重新选择。");
+    if (current) checkBoardDevice(current,source);
     if (current?.reason === "board_busy" && current.run_id)
         return s.nav.open("boardReport",{id:current.run_id});
     const roles = rows(suite.roles).filter(r => r.kind==="device").map(r => {
@@ -222,9 +253,10 @@ export async function bindProject(s: Scope, data: Doc): Promise<void> {
         const actions = strs(doc(suite.role_actions)[key]);
         const candidates = workflowDevices(targets,actions);
         const saved = str(doc(current?.devices)[key]), generation = str(doc(current?.binding_generations)[key]);
-        const previous = current?.ready && candidates.some(t => t.name===saved && t.target_generation===generation);
+        const previous = current?.ready && generation && candidates.some(t => t.name===saved && t.target_generation===generation);
+        const selected = preferredRoles.length===1 && preferredRoles[0]===key && actions.length && source;
         const initial = data.target ? (previous ? saved : "") :
-            candidates.length===1 && actions.length ? str(candidates[0]?.name) : "";
+            selected ? str(selected.name) : candidates.length===1 && actions.length ? str(candidates[0]?.name) : "";
         return {key,label:str(r.label,key),actions,candidates,initial};
     });
     const missing = roles.find(r => !r.candidates.length);
@@ -239,6 +271,9 @@ export async function bindProject(s: Scope, data: Doc): Promise<void> {
         return;
     }
     const review = async (names: string[], value: string, preferred: boolean) => {
+        if (source && !names.includes(str(source.name)))
+            throw new Failure("invalid_field","请为所选设备「"+str(source.display_name,str(source.name))+"」指定一个角色。",
+                {field:"role"+roles.findIndex(r=>preferredRoles.includes(r.key))});
         const name = value.trim() || suggestedTarget(roles,names,existing);
         return reviewBinding(s,suite,roles,names,name,preferred,()=>edit(names,name,preferred));
     };
@@ -254,7 +289,7 @@ export async function bindProject(s: Scope, data: Doc): Promise<void> {
             v=>review(roles.map((_,i)=>str(v["role"+i])),str(v.target),v.preferred==="yes"));
     }
     const names = roles.map(role=>role.initial);
-    if (roles.length && names.every(Boolean) && !data.target && roles.every(r=>r.candidates.length===1)) {
+    if (roles.length && names.every(Boolean) && !data.target && (!source || names.includes(str(source.name)))) {
         await review(names,"",false);
     } else edit(names,str(data.target),false);
 }
@@ -264,12 +299,15 @@ export async function verify(s: Scope, mode: "batch" | "deploy" | "verify", data
     if (selected && (!(await lstat(selected)).isFile() || !samePath(selected,await realpath(selected))))
         throw new Failure("unsafe_path","请选择工程目录中的普通文件，不能通过链接替换输入包。");
     const input = selected ? await s.runtime.managerPath(selected,"input") : "";
-    const suite = await suiteFor(s,data,mode,input);
+    if (data.fromDevice && !await s.checked(doc(data.fromDevice))) return;
+    const suite = await suiteFor(s,data,{mode,file:input});
     if (!suite) return;
     const boards = rows(suite.targets);
     const ready = boards.filter(b => b.ready === true && (!input || acceptsFile(b,input,s.runtime.paths)));
     if (data.workflow_id && !boards.some(v => v.target === data.target && v.workflow_id === data.workflow_id))
         throw new Failure("target_binding_changed","原板卡绑定已替换。请从当前板卡列表重新选择。");
+    const selectedBoard = boards.find(b=>b.target===data.target);
+    if (selectedBoard) checkBoardDevice(selectedBoard,data.fromDevice);
     const batch = mode === "batch";
     const deploy = mode === "deploy";
     const batchArgs = ["verify","batch"];
