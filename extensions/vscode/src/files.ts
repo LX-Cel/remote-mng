@@ -101,8 +101,9 @@ export async function filesHome(s: Scope, data: Doc, verified = new Set<string>(
                 "vault_locked","authentication_failed","login_required"].includes(error.code)) {
                 notice = "请先核对文件通道的登录信息。";
                 if (!s.pages.isActive(key)) return;
-                const requested = dir ?? error.requestedDirectory;
-                const resume = requested !== undefined && (!requested || remotePath(requested)) ? null : requested;
+                const hint = error.requestedDirectory;
+                const resume = hint === undefined ? dir :
+                    hint && !remotePath(hint) && (dir === undefined || dir === hint) ? hint : null;
                 let next:Doc|undefined;
                 try {
                     next = await recoverLogin(s,seen,error,verified,true);

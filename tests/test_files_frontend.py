@@ -324,6 +324,28 @@ def test_login_repair_resumes_only_the_actual_directory_requested_by_the_manager
 """.replace("DESTINATION", json.dumps(destination)).replace("LOGIN_ERROR", json.dumps(code)))
 
 
+@pytest.mark.parametrize("hint", [None, "/other"])
+def test_an_explicit_subdirectory_with_an_unverified_receipt_is_not_replayed_after_login(hint):
+    run_node(r"""
+  const repairs=[];
+  window.rmgDashboard.canPromptFilePassword = () => true;
+  document.addEventListener('rmg:file-channel', e=>repairs.push(e.detail));
+  await openDrawer();
+  customApi=path=>{
+    if(path==='files/list' && admin.revision==='r1')
+      throw Object.assign(remoteError('authentication_failed'),{details:{requested_directory:HINT}});
+  };
+  find($('files-entries'),'output/').click();await flush();
+  assert.equal(repairs.length,1);
+  admin.revision='r2';admin.targets[0].target_config_fingerprint='fresh';
+  repairs[0].resume({...admin.targets[0],revision:admin.revision});await flush();
+  assert.deepEqual(listCalls().map(c=>c.body.path),[undefined,'/tmp/output']);
+  assert(!$('files-browse-form').hidden);
+  assert.equal($('files-path').value,'');
+  assert.equal(writes().length,0);
+""".replace("HINT", json.dumps(hint)))
+
+
 def test_file_card_with_an_unavailable_identity_does_not_read_a_fresh_same_name_endpoint():
     run_node(r"""
   load();

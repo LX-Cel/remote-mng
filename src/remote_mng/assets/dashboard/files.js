@@ -124,7 +124,7 @@
       permission_denied:'文件通道的账号无权访问此路径，请核对权限或选择其他位置。'};
     return hints[error?.code] || error?.message || '操作未完成，请查看原记录。';
   }
-  const validPath = path => path.startsWith('/') && path.length <= 4096 &&
+  const validPath = path => typeof path === 'string' && path.startsWith('/') && path.length <= 4096 &&
     !/[\x00-\x1f\x7f]/.test(path) && !path.split('/').includes('..');
   const validName = name => Boolean(name) && name.length <= 255 && !['.','..'].includes(name) &&
     !/[\x00-\x1f\x7f/\\]/.test(name);
@@ -796,8 +796,10 @@
       if (!current()) return;
       draft.problem = error;
       if (draft.direction === 'browse') {
-        const resolved = resume ? error.details?.requested_directory : undefined;
-        if (resolved !== undefined) draft.readPath = typeof resolved === 'string' && validPath(resolved) ? resolved : null;
+        const resolved = error.details?.requested_directory;
+        if (resolved !== undefined) {
+          draft.readPath = validPath(resolved) && (resume || resolved === path) ? resolved : null;
+        }
         scope.keyIssue = keyIssue(reviewed,error,draft.readPath,read);
       }
       const route = error.details?.diagnostic?.route || error.details?.route || 'target';

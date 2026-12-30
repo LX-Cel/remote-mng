@@ -867,7 +867,10 @@ test("a file password repair resumes the manager's actual read without replaying
   let render;
   const active=[];
   scope.pages={show(_key,_name,build){render=build;},isActive:()=>true,close(){}};
-  for(const path of ["/work/token tests",null]){
+  for(const [path,requested,canResume] of [
+    ["/work/token tests",undefined,true],[null,undefined,false],
+    [null,"/logs/test",false],["/other","/logs/test",false],["/logs/test","/logs/test",true],
+  ]){
     active.length=0;
     scope.runtime.get=async args=>{
       if(args[1]==="endpoint")return {available:true,host:"file"};
@@ -876,11 +879,11 @@ test("a file password repair resumes the manager's actual read without replaying
         details:{requested_directory:path}}}),1);
       return {...fresh,path,entries:[]};
     };
-    await filesHome(scope,{name:"lab"});
+    await filesHome(scope,{name:"lab",directory:requested});
     const original=render;
     await original();assert.notEqual(render,original);
     const page=await render();
-    if(path){
+    if(canResume){
       assert.equal(active.length,2);assert.equal(active[1][3],path);
       assert.ok(active[1].includes("new"));
     }else{
