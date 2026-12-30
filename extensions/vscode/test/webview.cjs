@@ -372,7 +372,7 @@ test("sidebar keeps each filter with the list, opens the pinned report and route
     open:async (key,data)=>actions.push([key,data])
   });
   t.after(()=>sidebar.dispose());
-  sidebar.select("板卡 B");
+  sidebar.select("B");
   sidebar.resolveWebviewView(panel);
   const {p,flush}=await mount(t,panel);
   for(const width of [300,220,180,265])await size(p,width,"dark");
@@ -385,7 +385,7 @@ test("sidebar keeps each filter with the list, opens the pinned report and route
   assert.ok(await p.getByText("没有匹配项").isVisible());
   await search.fill("板卡 B");
   hardware.unshift(new Item("测试设备","chip","device",{name:"test"}));
-  sidebar.select("板卡 B");
+  sidebar.select("B");
   await flush();
   assert.equal(await search.inputValue(),"板卡 B");
   assert.equal(await p.locator(".results button:visible").count(),1);
@@ -522,7 +522,7 @@ test("batch identifies the failed readback, keeps row selection and never gives 
   for(const args of requests)assert.deepEqual(args,["verify","resume","--request-id",request_id,"--wait","0"]);
 });
 
-test("directory listings require an explicit read, retain the snapshot across refresh, and address the exact listed path",async t=>{
+test("opening files reads once, retains the snapshot across refresh, and addresses the exact listed path",async t=>{
   const {filesHome}=require("../dist/files");
   const s=sessionScope(), reads=[], opened=[];
   const target={name:point.target,target_generation:point.target_generation,target_config_fingerprint:point.target_config_fingerprint};
@@ -536,9 +536,8 @@ test("directory listings require an explicit read, retain the snapshot across re
   }};
   await filesHome(s,{name:point.target});
   const {p,flush}=await mount(t);
-  assert.deepEqual(reads,[]);
-  await button(p,"打开根目录").click();
-  await flush();
+  assert.equal(reads.length,1);
+  assert(reads[0].includes("--remember"));
   await panels.at(-1).webview.receive({type:"ready"});
   await flush();
   for(const [w,theme] of [[1100,"dark"],[701,"light"],[320,"high-contrast-light"]])await size(p,w,theme);
@@ -618,8 +617,10 @@ test("overview ignores stale sessions from a replaced board and never treats a l
   assert.deepEqual(reads,["file","session","monitor"]);
   const page=await p.locator("main").innerText();
   assert.match(page,/观测已过期/);
-  assert.match(page,/尚未确认/);
-  assert.match(page,/共享终端 1357abcd/);
+  assert.doesNotMatch(page,/尚未确认|1357abcd|观察原终端|后台作业/);
+  assert.match(page,/共享终端/);
+  assert.equal(await p.getByRole("button",{name:/^观察终端$|^终端$/}).count(),1);
+  assert.equal(await p.getByRole("button",{name:/^传文件$|^文件$/}).count(),1);
   assert.doesNotMatch(page,/old-gene|wrong-co/);
   for(const [w,theme] of [[920,"light"],[600,"dark"],[320,"high-contrast"]])await size(p,w,theme);
   await button(p,"终端").click();
@@ -627,6 +628,29 @@ test("overview ignores stale sessions from a replaced board and never treats a l
   await button(p,"文件").click();
   await flush();
   assert.deepEqual(opened,[["terminal",{id:current.id}],["filesHome",{name,target_generation,target_config_fingerprint}]]);
+});
+
+test("overview shows only available channels and one action opens a fresh shell",async t=>{
+  const {device}=require("../dist/devices");
+  const s=sessionScope(), opened=[];
+  const target={name:"lab",target_generation:"gen",target_config_fingerprint:"fp",display_name:"开发板",
+    config:{host:"local",protocol:"ssh",allowed_actions:["session"]}};
+  s.deviceCount=1;
+  s.groupCount=0;
+  s.checked=async()=>target;
+  s.nav.open=async(key,data)=>opened.push([key,data]);
+  s.runtime={get:async args=>{
+    if(args[0]==="monitor")return {...target,target:"lab",summary:{}};
+    if(args[0]==="session")return {active:[]};
+    assert.fail("no file endpoint lookup for a restricted account");
+  }};
+  await device(s,{name:"lab"});
+  const {p,flush}=await mount(t);
+  assert.doesNotMatch(await p.locator("main").innerText(),/文件|监测|作业|尚无近期记录|未采集/);
+  assert.equal(await p.getByRole("button",{name:/切换设备/}).count(),0);
+  await button(p,"打开终端").click();
+  await flush();
+  assert.deepEqual(opened,[["connect",{name:"lab",target_generation:"gen",target_config_fingerprint:"fp"}]]);
 });
 
 test("management retains long host paths and readable actions at narrow widths without performing a maintenance action",async t=>{

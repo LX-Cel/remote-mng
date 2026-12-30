@@ -181,9 +181,11 @@ async function exercise(root) {
       modal.at(-1).detail.includes(after.sha256),"pinned overwrite with old and new digests");
     const count=entries.length;
     await sendFile(s,"upload",source,vscode.Uri.file(input));
-    check(entries.length===count && notices.at(-1)?.includes("完全相同"),"identical upload skipped");
+    check(entries.length===count && notices.at(-1)?.includes("相同内容"),"identical upload skipped");
     vscode.window.showSaveDialog=async()=>vscode.Uri.file(dest);
+    const priorPrompts=modal.length;
     await sendFile(s,"download",source);
+    assert.equal(modal.length,priorPrompts,"no second approval for a selected new download");
     await transferDone();
     check((await fs.readFile(dest)).equals(original),"download to a path with spaces and Unicode");
     vscode.window.showQuickPick=async items=>items.find(item=>item.value==="lab-sink");
@@ -219,7 +221,7 @@ async function exercise(root) {
       ["v"+i,String(({mode:"async",outcome:"pass",duration:0.15})[k]??spec.default??"")]));
     await form.webview.receive({id,type:"review",values});
     assert.ok(!form.outbox.at(-1)?.notice,form.outbox.at(-1)?.notice || "test form rejected");
-    await action("提交本轮测试");
+    await action("开始测试");
     const test=await poll(page,view=>!view.autoRefresh);
     check(test.status==="本轮 TI 通过","TI procedure, current round only");
 

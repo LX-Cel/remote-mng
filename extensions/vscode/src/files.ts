@@ -8,6 +8,7 @@ import {act, Action, ask, choice, confirm, evidence, FileReview, pick, Row} from
 import {fileHash} from "./verification";
 import {deviceBar} from "./navigation";
 import {settle} from "./reports";
+import {recoverLogin} from "./identity";
 
 function remotePath(value: string): string | undefined {
     if (!value.startsWith("/") || /[\0-\x1f\x7f]/.test(value) || value.split("/").some(p => p === ".." || p === ".")) {
@@ -29,24 +30,42 @@ async function endpoint(s: Scope, target: Doc): Promise<string> {
 }
 
 /** Listing a directory contacts the device. Never reissue it on a panel refresh, focus change or theme change. */
-export async function filesHome(s: Scope, data: Doc): Promise<void> {
+export async function filesHome(s: Scope, data: Doc, verified = new Set<string>()): Promise<void> {
     const target = await s.checked(data);
     if (!target) return;
     const name = required(target.name,"设备"), ref = {name,reviewed:target};
     let snapshot: {directory:string; entries:Doc[]; truncated:boolean; at:string} | undefined;
     let filter = "", start = 0;
     const size = 48;
+    let unavailable = "";
     const directory = async (dir:string) => {
         const seen = await s.checked(ref);
         if (!seen || remotePath(dir)) throw new Failure("unsafe_path","请选择可访问的绝对目录。");
         const result = await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:"读取 "+name+" · "+dir},
-            () => s.runtime.get(["file","list",name,dir,...binding(target)],{timeout:45000}));
+            () => s.runtime.get(["file","list",name,dir,"--remember",...binding(target)],{timeout:45000}));
         if (!Array.isArray(result.entries) || result.target_generation !== target.target_generation ||
             result.target_config_fingerprint !== target.target_config_fingerprint)
             throw new Failure("target_binding_changed","无法核实目录所属的设备，请重新核对。");
         snapshot = {directory:dir,entries:rows(result.entries),truncated:!!result.truncated,at:new Date().toLocaleTimeString("zh-CN",{hour12:false})};
         start = 0; filter = "";
     };
+    // A user opening the file view asks for its contents. A tab redraw, status
+    // refresh or re-focus must never turn into another remote directory read.
+    const initial = await s.runtime.get(["file","endpoint",name]);
+    if (initial.available) {
+        const dir = str(data.directory,str(initial.last_directory,"/"));
+        try { await directory(dir); }
+        catch (error) {
+            if (error instanceof Failure && ["host_key_untrusted","host_key_changed","host_key_mismatch",
+                "credential_missing","credential_locked","vault_locked","authentication_failed","login_required"].includes(error.code)) {
+                const next = await recoverLogin(s,target,error,verified,true);
+                if (next) return filesHome(s,{name,reviewed:next,directory:dir},verified);
+                return;
+            }
+            if (!(error instanceof Failure) || !["not_found","permission_denied","sftp_not_found","unsupported"].includes(error.code)) throw error;
+            unavailable = dir+" 暂时无法打开。请选择可访问的目录。";
+        }
+    }
     s.pages.show("browser:"+name+":"+target.target_generation+":"+target.target_config_fingerprint,name+" · 文件",async () => {
         const connection = await s.runtime.get(["file","endpoint",name]);
         await s.checked(ref);
@@ -62,7 +81,7 @@ export async function filesHome(s: Scope, data: Doc): Promise<void> {
             if (path) await directory(path);
         },undefined,"folder");
         const refresh = act("重新读取目录",()=>directory(dir),undefined,"refresh");
-        const upload = act("上传至此目录",route("upload"),"primary","upload");
+        const upload = act("上传至此目录",()=>s.nav.open("upload",{...ref,directory:dir,listed:true}),"primary","upload");
         const content = (current?.entries ?? []).filter(f=>str(f.name).toLocaleLowerCase().includes(filter.toLocaleLowerCase()));
         const list: Row[] = [];
         if (current && dir !== "/") list.push({title:"上一级",sub:path.posix.dirname(dir),icon:"back",
@@ -88,8 +107,8 @@ export async function filesHome(s: Scope, data: Doc): Promise<void> {
         const next = [];
         if (start) next.push(act("上一页",()=>{start -= size;}));
         if (start+size<content.length) next.push(act("下一页",()=>{start += size;}));
-        return {layout:"files",bar,kicker:s.title+"  /  "+login,title:current ? dir : "文件传输",
-            actions:current ? [upload,jump,refresh,history,act("快速浏览",()=>browse(s,{...ref,directory:dir}))] : [history],
+        return {layout:"files",bar,kicker:s.title+"  /  "+login,title:current ? dir : "文件传输",summary:current ? "文件传输" : unavailable,
+            actions:current ? [upload,jump,refresh,history] : [history],
             sections:[current ? {title:"目录 · "+current.at+" 读取 · "+content.length+" 项",view:"list",action:search,
                 note:current.truncated ? "仅显示前 500 项。可指定文件的完整路径下载。" :
                     !content.length ? filter ? "没有符合条件的文件。" : "目录为空。" : "",rows:list} :
@@ -97,7 +116,7 @@ export async function filesHome(s: Scope, data: Doc): Promise<void> {
                     actions:[act("打开根目录",()=>directory("/"),"primary"),jump]}]},
                 ...(next.length ? [{title:"目录分页",rows:[{title:(start+1)+" – "+Math.min(start+size,content.length)+" / "+content.length,
                     actions:next}]}] : []),
-                {title:"按路径传输",view:"services",rows:[
+                {title:"按路径传输",collapsed:true,view:"services",rows:[
                     ...(!current ? [{title:"上传文件",icon:"upload" as const,sub:s.fileHost+" → "+name,
                         actions:[act("选择源文件",route("upload"),"quiet")]}] : []),
                     {title:"下载文件",icon:"save",sub:name+" → "+s.fileHost,actions:[act("指定文件",route("download"),"quiet")]},
@@ -178,6 +197,8 @@ export async function sendFile(s: Scope, direction: "upload"|"download", data: D
         client = await s.chooseFile("选择要上传的文件",uri) ?? "";
         if (!client) return;
     }
+    if (upload && !remote && data.listed === true && data.reviewed && !remotePath(str(data.directory)))
+        remote = path.posix.join(str(data.directory),path.basename(client));
     remote ||= await ask(upload ? "远端写入路径（含文件名）" : "要下载的远端文件",login,
         path.posix.join(str(data.directory,"/"),upload ? path.basename(client) : ""),v =>
             remotePath(v) || (v.endsWith("/") ? "请填写完整文件名。" : undefined)) ?? "";
@@ -195,10 +216,9 @@ export async function sendFile(s: Scope, direction: "upload"|"download", data: D
     const source = upload ? here : there, destination = upload ? there : here;
     if (!source.exists) throw new Failure("not_found","源文件不存在。");
     const from = (upload ? s.fileHost : login) + "\n" + (upload ? client : remote);
-    const to = (upload ? login : s.fileHost) + "\n" + (upload ? remote : client);
     const digest = required(source.sha256,"源文件摘要");
     if (destination.exists && destination.sha256 === digest) {
-        await vscode.window.showInformationMessage("目标文件已存在，SHA-256 完全相同。未传输。",{modal:true,detail:to + "\n" + digest});
+        void vscode.window.showInformationMessage("目标文件已是相同内容，已跳过传输。");
         return;
     }
     const key = "direct:"+randomUUID();
@@ -207,9 +227,8 @@ export async function sendFile(s: Scope, direction: "upload"|"download", data: D
         const managerPath = clientPath === client ? mapped : await s.runtime.managerPath(clientPath,"output");
         const via = s.runtime.install.bridge ? "\n经 "+s.runtime.install.bridge.choice.distribution+" · "+managerPath : "";
         const dest = (upload ? login : s.fileHost)+"\n"+(upload ? remotePath : clientPath);
-        if (!await confirm(action + "？",from + "\n↓\n" + dest + via + "\n\n" + bytes(source.bytes) + " · SHA-256\n" + digest +
-            (replace ? "\n\n原文件 " + bytes(destination.bytes) + "\n" + destination.sha256 + "\n原内容将被替换，无法自动恢复。" :
-                "\n同名文件出现时会停止。") + "\n只传文件，不部署。",action)) return;
+        if (replace && !await confirm(action + "？",from + "\n↓\n" + dest + via + "\n\n" + bytes(source.bytes) + " · SHA-256\n" + digest +
+            "\n\n原文件 " + bytes(destination.bytes) + "\n" + destination.sha256 + "\n原内容将被替换，无法自动恢复。",action)) return;
         const args = ["file",direction,name,...(upload ? [managerPath,remotePath] : [remotePath,managerPath]),
             ...binding(target),"--source-sha256",digest];
         if (replace) args.push("--overwrite","--destination-sha256",required(destination.sha256,"旧文件摘要"));

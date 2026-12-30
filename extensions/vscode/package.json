@@ -136,6 +136,18 @@
         "enablement": "isWorkspaceTrusted"
       },
       {
+        "command": "remoteMng.renameTarget",
+        "title": "重命名设备…",
+        "category": "remote-mng",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "remoteMng.deviceMaintenance",
+        "title": "设备诊断与维护…",
+        "category": "remote-mng",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
         "command": "remoteMng.device",
         "title": "查看设备…",
         "category": "remote-mng",

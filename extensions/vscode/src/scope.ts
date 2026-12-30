@@ -26,6 +26,8 @@ export const binding = (t: Doc): string[] => ["--expected-generation",required(t
 
 export class Scope {
     readonly pages: Pages;
+    deviceCount?: number;
+    groupCount?: number;
     readonly runtime: Runtime;
     readonly root?: vscode.WorkspaceFolder;
     readonly journal: Journal;
@@ -99,12 +101,13 @@ export class Scope {
         this.active();
         const list = await this.runtime.read(["target","list","--with-identity"]);
         if (!Array.isArray(list)) throw new Failure("incompatible","无法读取设备清单。");
+        this.deviceCount = list.length;
         return rows(list).map(t => ({...t,binding_state:t.target_generation && t.target_config_fingerprint ? "available" : "unavailable"}));
     }
     async target(name?: unknown, title = "选择设备"): Promise<Doc | undefined> {
         const available = str(name) ? [] : (await this.targets()).filter(t => t.binding_state === "available");
-        const selected = str(name) || await pick(title,available.map(t =>
-            choice(str(t.name),str(t.name),targetLabel(t))));
+        const selected = str(name) || (available.length===1 ? str(available[0]?.name) : await pick(title,available.map(t =>
+            choice(str(t.display_name,str(t.name)),str(t.name),targetLabel(t),t.display_name ? str(t.name) : undefined))));
         if (!selected) return;
         this.active();
         const t = await this.runtime.get(["target","get",selected]);
@@ -167,6 +170,21 @@ export class Scope {
                     "extension_changed","extension_disabled","extension_missing","extension_busy","extension_context",
                     "extension_permission","invalid_extension","invalid_extension_data"].includes(failure.code)) {
                 await this.journal.settle(e,{state:"rejected"});
+            } else if ((kind === "transfer" || kind === "session" || kind === "exec" || kind === "workflow" || kind === "test") &&
+                ["timeout","daemon_unreachable","invalid_response","unknown","connection_lost"].includes(failure.code)) {
+                // Lost transport acknowledgement: a bounded read of the original
+                // request can recover a receipt, never submit the command again.
+                this.active();
+                const original = await this.runtime.get(lookup(e),{timeout:5000}).catch(()=>undefined);
+                if (original) {
+                    const matches = kind === "workflow" ? original.workflow_id === target :
+                        kind === "test" ? original.target === target && original.test === args[2] :
+                        original.target === target && original.kind === kind;
+                    if (!original.id || original.request_id !== e.id || !matches)
+                        throw new Failure("wrong_receipt","回执与原请求不匹配。",{request_id:e.id});
+                    await this.journal.settle(e,original);
+                    return original;
+                }
             }
             throw new Failure(failure.code, failure.message + "  请求号 " + e.id, {...failure.details,request_id:e.id});
         } finally { this.nav.refresh(); }

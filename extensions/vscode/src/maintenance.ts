@@ -16,16 +16,16 @@ function installation(s: Scope, agent = false): string[] {
 async function changeConnection(s: Scope, host: Doc, connect: boolean): Promise<void> {
     const custom = host.id === "custom";
     const operation = connect ? (host.state === "not_connected" ? "接入 Skill" : "刷新 Skill") : "移除受管 Skill";
-    const info = [s.title,host.label,host.skill_dir || host.skill_file,
+    const info = [s.title,host.location_label || host.label,host.skill_dir || host.skill_file,
         "状态目录 " + s.runtime.install.home,host.bound_home ? "原绑定 " + str(host.bound_home) : "",
-        ...strs(host.shared_with).map(peer => "共享目录 " + peer),
+        ...(!host.location_label ? strs(host.shared_with).map(peer => "共享目录 " + peer) : []),
         connect ? "将安装或更新此目录内的 remote-mng 受管文件，保留个人指引。不会启动 Agent。" :
             "将移除这个目录中 remote-mng 管理的文件，依赖此目录的入口会失效。保留个人指引和业务数据。"];
     if (!await confirm(operation + "？",info.filter(Boolean).join("\n"),operation)) return;
     if (!custom) {
         const current = await s.runtime.get(["agent","status",...installation(s,true)]);
         const latest = rows(current.hosts).find(item => item.id === host.id);
-        if (!latest?.manageable || ["skill_dir","bound_home","state","version"].some(k => latest[k] !== host[k]))
+        if (!latest?.manageable || ["skill_dir","bound_home","state","version","location_id","location_label"].some(k => latest[k] !== host[k]))
             throw new Failure("config_conflict","Skill 归属或目录已经变化，请刷新。");
     }
     await s.runtime.submit(["agent",connect ? "connect" : "disconnect",required(host.id,"接入对象"),
@@ -35,6 +35,7 @@ async function changeConnection(s: Scope, host: Doc, connect: boolean): Promise<
 export function integrations(s: Scope): void {
     s.pages.show("integrations","Skill 与 MCP",async () => {
         const info = await s.runtime.get(["agent","status",...installation(s,true)]);
+        const locations = rows(info.hosts).filter(host=>!host.location_id || host.location_id === host.id);
         const ins = await s.runtime.get(["agent","instructions","--install-dir",installation(s)[1]!]);
         return {layout:"settings",icon:"link",title:"Skill 与 MCP",kicker:s.title,status:str(info.environment),summary:str(info.home),
             actions:[act("选择自定义 Skill 目录",async () => {
@@ -44,10 +45,10 @@ export function integrations(s: Scope): void {
                 const checked = await s.runtime.get(["agent","preview","--skill-dir",await s.runtime.managerPath(s.file(directory),"directory")]);
                 await changeConnection(s,{...checked,id:"custom",label:"自定义目录",state:"not_connected"},true);
             },"primary"),act("本机 Agent",() => s.nav.open("agents"))],
-            sections:[{title:"此环境的接入位置",rows:rows(info.hosts).map(host => ({
-                title:str(host.label),status:label(host.state),meta:str(host.version),sub:[host.skill_dir,host.reason].filter(Boolean).join(" · "),
-                actions:host.manageable ? [act(host.state === "not_connected" ? "接入 Skill" : "刷新 Skill",
-                    () => changeConnection(s,host,true)),...(host.state !== "not_connected" ?
+            sections:[{title:"此环境的接入位置",rows:locations.map(host => ({
+                title:str(host.location_label,str(host.label)),status:label(host.state),meta:str(host.version),sub:[host.skill_dir,host.reason].filter(Boolean).join(" · "),
+                actions:host.manageable ? [...(host.state !== "configured" ? [act(host.state === "not_connected" ? "接入 Skill" : "修复接入",
+                    () => changeConnection(s,host,true))] : []),...(host.state !== "not_connected" ?
                     [act("移除接入",() => changeConnection(s,host,false),"danger")] : [])] : []
             }))},{title:"Agent 指引",code:str(ins.prompt)},{title:"精简 MCP 配置",code:str(ins.compact_mcp_config)},
             {title:"完整 MCP 配置",code:str(ins.mcp_config),collapsed:true},evidence(info,"检查归属与差异")]};

@@ -4,7 +4,7 @@ import {escape} from "./visual";
 export interface Field {
     name: string; label: string; initial?: unknown; help?: string; required?: boolean; wide?: boolean;
     hint?: string; options?: [string,string][]; lines?: number; when?: [string,string];
-    type?: "number"|"text"; decimal?: boolean; min?: number; max?: number; locked?: boolean;
+    type?: "number"|"text"|"checkbox"; decimal?: boolean; min?: number; max?: number; locked?: boolean;
 }
 export interface Group { title: string; fields: Field[]; advanced?: boolean }
 export type Values = Record<string,string>;
@@ -17,6 +17,9 @@ export function control(f: Field): string {
         (f.help ? ' aria-describedby="' + attr(f.name) + '-help"' : "");
     const value = str(f.initial);
     let input: string;
+    if (f.type === "checkbox") return '<div class="field full"><label class="check-option"><input type="checkbox"' +
+        common + ' value="yes"' + (value === "yes" ? ' checked' : '') + '>' + escape(f.label) + '</label>' +
+        (f.help ? '<small id="' + attr(f.name) + '-help">' + escape(f.help) + '</small>' : "") + '</div>';
     if (f.options) input = '<select' + common + '>' + f.options.map(([v,title]) =>
         '<option value="' + attr(v) + '"' + (v === value ? " selected" : "") + '>' + escape(title) + '</option>').join("") + '</select>';
     else if (f.lines) input = '<textarea rows="' + f.lines + '" maxlength="131072" spellcheck="false"' +
@@ -36,7 +39,7 @@ export function validateFields(list: Field[], input: Doc): Values {
         const field = f.locked ? str(f.initial) : input[f.name] ?? "";
         const number = Number(field);
         if (typeof field !== "string" || field.length > (f.lines ? 131072 : 4096) || field.includes("\0") ||
-            (f.required && !field.trim()) || (f.options && !f.options.some(([v]) => v === field)) ||
+            (f.type === "checkbox" && field !== "" && field !== "yes") || (f.required && !field.trim()) || (f.options && !f.options.some(([v]) => v === field)) ||
             (f.type === "number" && field && (!Number.isFinite(number) || (!f.decimal && !Number.isInteger(number)) ||
                 (f.min !== undefined && number < f.min) || (f.max !== undefined && number > f.max)))) {
             throw new Failure("invalid_field","请核对「" + f.label + "」。",{field:f.name});

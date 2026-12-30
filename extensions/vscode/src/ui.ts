@@ -28,7 +28,7 @@ export interface Section {
 export interface DeviceBar {
     name: string;
     active: "概览" | "验证" | "终端" | "文件";
-    tabs: Action[]; switch?: Action;
+    tabs: Action[]; switch?: Action; rename?: Action;
 }
 export interface FileSide {
     host: string; path: string; size?: unknown; digest?: string;
@@ -94,8 +94,8 @@ export class Pages implements vscode.Disposable {
         this.open.clear();
     }
     close(key: string): void { this.open.get(key)?.panel.dispose(); }
-    refresh(): void {
-        for (const view of this.open.values()) if (view.panel.visible) void view.refresh();
+    refresh(key?: string): void {
+        for (const [id,view] of this.open) if ((!key || key === id) && view.panel.visible) void view.refresh();
     }
     show(key: string, title: string, build: () => Promise<Page>): void {
         const previous = this.open.get(key);

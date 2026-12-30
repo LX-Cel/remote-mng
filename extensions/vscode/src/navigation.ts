@@ -1,4 +1,4 @@
-import {Doc, doc, Failure, rows, str} from "./model";
+import {Doc, doc, Failure, rows, str, strs} from "./model";
 import {Scope} from "./scope";
 import {act, choice, DeviceBar, pick} from "./ui";
 import {contextArgs, deployment, deviceNames} from "./verification";
@@ -28,7 +28,7 @@ export async function boardsFor(s: Scope, data: Doc): Promise<void> {
     if (next) await next();
 }
 
-export function deviceBar(s: Scope, device: Doc, active: DeviceBar["active"], session?: string): DeviceBar {
+export function deviceBar(s: Scope, device: Doc, active: DeviceBar["active"], sessions?: Doc[]): DeviceBar {
     const safe = {name:device.name,target_generation:device.target_generation,
         target_config_fingerprint:device.target_config_fingerprint};
     const go = async (route: string) => {
@@ -41,10 +41,16 @@ export function deviceBar(s: Scope, device: Doc, active: DeviceBar["active"], se
         const target = await s.target(undefined,"切换设备");
         if (target) await s.nav.open(active==="文件" ? "filesHome" : "device",{name:target.name,reviewed:target});
     });
-    return {name:str(device.name), active,switch:change,tabs:[
-        act("概览",() => go("device")), act("验证",() => go("boards")),
-        act("终端",() => session ? s.nav.open("terminal",{id:session}) : go("terminal")),
-        act("文件",() => go("filesHome"))
+    const cfg = doc(device.config);
+    const allowed = (action:string) => !cfg.allowed_actions || strs(cfg.allowed_actions).includes(action);
+    const fileChannel = cfg.protocol !== "telnet" || !!cfg.transfer;
+    const terminal = sessions?.length===0 ? act("打开终端",() => go("connect")) :
+        act(sessions ? "终端" : "打开终端",() => sessions?.length===1 ? s.nav.open("terminal",{id:sessions[0]!.id}) :
+            s.nav.open("terminal",{...safe,activeOnly:true,openIfEmpty:!sessions}));
+    return {name:str(device.display_name,str(device.name)),active,switch:s.deviceCount===1 ? undefined : change,tabs:[
+        act("概览",() => go("device")), ...(s.root ? [act("验证",() => go("boards"))] : []),
+        ...(allowed("session") ? [terminal] : []),
+        ...(allowed("transfer") && fileChannel ? [act("文件",() => go("filesHome"))] : [])
     ]};
 }
 

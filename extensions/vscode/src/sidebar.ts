@@ -221,7 +221,7 @@ export class Sidebar implements vscode.WebviewViewProvider, vscode.Disposable {
             if (!item.action) return '<details class="subgroup" data-group="'+e(name)+'"><summary>'+icon("right")+icon("folder")+e(name)+
                 '<small>'+e(item.description)+'</small></summary>'+children+'</details>';
             targets.push([item.action,item.data]);
-            const chosen = device && name === this.current;
+            const chosen = device && str(item.data.name,name) === this.current;
             const detail = str(item.description);
             const job = item.action === "boardHome" ? () => this.chooseBoard(item.data) : run(item.action,item.data);
             const active = Boolean(item.children?.length);

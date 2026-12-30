@@ -245,7 +245,8 @@
       $("protocol").textContent = m.protocol || "";
       $("paired").textContent = m.paired || "";
       $("guidance").textContent = m.hint || m.mode;
-      if (m.sessionName) $("session-name").textContent = m.sessionName;
+      if (m.device && $("terminal-device") && $("terminal-device").textContent !== m.device) $("terminal-device").textContent = m.device;
+      if (m.sessionName && $("session-name").textContent !== m.sessionName) $("session-name").textContent = m.sessionName;
       $("mode").textContent = m.mode + (m.gap ? " · 历史有缺口" : "");
       $("cursor").textContent = m.offset + " B · 事件 " + m.event;
       if ($("writer").textContent !== m.writer) $("writer").textContent = m.writer;

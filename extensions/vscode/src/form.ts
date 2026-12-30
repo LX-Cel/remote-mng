@@ -8,7 +8,8 @@ import {Group, inputs, validateFields, Values} from "./fields";
 export type {Field, Values} from "./fields";
 
 export function form(s: Scope, title: string, description: string, groups: Group[], button: string,
-    submit: (values: Values) => Promise<boolean | undefined>): void {
+    submit: (values: Values) => Promise<boolean | undefined>,
+    alternate?: {label:string; open:(values:Doc) => Promise<void|false>}): void {
     const media = vscode.Uri.joinPath(s.extension,"media");
     const panel = vscode.window.createWebviewPanel(prefix + "form",title,vscode.ViewColumn.Active,
         {enableScripts:true,enableCommandUris:false,localResourceRoots:[media],retainContextWhenHidden:true});
@@ -23,13 +24,17 @@ export function form(s: Scope, title: string, description: string, groups: Group
         const message = doc(value);
         if (busy || closed || !panel.active || message.id !== key) return;
         if (message.type === "cancel") { panel.dispose(); return; }
-        if (message.type !== "review") return;
+        if (message.type !== "review" && !(message.type === "alternate" && alternate)) return;
         busy = true;
         let notice = "", field = "";
         try {
             const input = doc(message.values);
-            const result = validateFields(list,input);
             s.active();
+            if (message.type === "alternate" && alternate) {
+                if(await alternate.open(input)!==false)panel.dispose();
+                return;
+            }
+            const result = validateFields(list,input);
             if (await submit(result)) panel.dispose();
         } catch (e) { notice = errorMessage(e); field = e instanceof Failure ? str(e.details.field) : ""; }
         finally { busy = false; if (!closed) await w.postMessage(field ? {notice,field} : {notice}); }
@@ -40,7 +45,8 @@ export function form(s: Scope, title: string, description: string, groups: Group
         '"></head><body><main class="form"><header><div class="eyebrow">' + escape(s.title) + '</div><h1>' + escape(title) +
         '</h1><p>' + escape(description) + '</p></header><form autocomplete="off">' + inputs(groups) +
         '<footer><div role="alert"></div><div class="actions"><button type="submit" class="primary">' + escape(button) +
-        '</button><button type="button" id="cancel">取消</button></div></footer></form></main>' +
+        '</button>' + (alternate ? '<button type="button" id="alternate">'+escape(alternate.label)+'</button>' : '')+
+        '<button type="button" id="cancel">取消</button></div></footer></form></main>' +
         '<script nonce="' + key + '" src="' + res("form.js") + '"></script></body></html>';
 }
 

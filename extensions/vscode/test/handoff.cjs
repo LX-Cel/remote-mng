@@ -69,7 +69,8 @@ module.exports=async({p,kind,lab,profile,root,bridge,out,open,find,press,shot,di
     const screen=web.locator("#session-terminal");
     await screen.getByText("仅回显",{exact:false}).first().waitFor();
     await open("共享终端 "+lab.session.slice(0,7));
-    const t=await find("body",text=>text.includes("lab-console")&&text.includes("仅观察")&&text.includes(lab.session.slice(0,8)));
+    const t=await find("body",text=>text.includes("lab-console")&&text.includes("仅观察"));
+    if(await t.locator("header .identity button").first().getAttribute("title")!==lab.session)throw new Error("Wrong echo session");
     stage("verification code");
     await press(t,"配对此窗口");
     const ticket=t.locator("#pairing");

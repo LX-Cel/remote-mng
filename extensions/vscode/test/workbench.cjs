@@ -8,7 +8,7 @@ const crypto=require("node:crypto");
 const [profile,kind,...selected]=process.argv.slice(2);
 const hosts={windows:"Windows",wsl:"WSL",ssh:"Remote SSH",bridge:"Windows → WSL"};
 const base=path.resolve(__dirname,"../../../.test-state/vscode");
-const phases=["environment","proof","terminal","files","task","verify","deploy","batch","recover","background","timing","mismatch","monitor","relay","conflict","ti","independent","catalog","coding","split","template","positions","maintenance","roles"];
+const phases=["environment","proof","terminal","files","task","verify","deploy","batch","recover","background","timing","mismatch","monitor","relay","conflict","ti","independent","catalog","coding","split","template","positions","maintenance","roles","usability"];
 let stage="input";
 function requireLab(ok) { if(!ok)throw new Error("fixture mismatch"); }
 function has(text,...values){return values.every(item=>text.includes(item));}
@@ -61,8 +61,10 @@ async function smoke(){
       text==="按原编号找回"?"执行记录":text.startsWith("回环演示")?"常用任务":"上板验证";
     const side=await home();
     await exact(side,area).click();
-    await exact(side,text).waitFor({timeout:40000});
-    await exact(side,text).click();
+    const entry=text==="共享终端 "+lab.session.slice(0,7) ?
+      side.locator('button[title*="'+lab.session+'"]') : exact(side,text);
+    await entry.waitFor({timeout:40000});
+    await entry.click();
     if(["A","B","C"].includes(text)) {
       await side.locator('[data-area="inspect"]').waitFor({timeout:45000});
       if(text==="A") {
@@ -119,6 +121,16 @@ async function smoke(){
     const field=f.locator("header dl div").filter({has:f.getByText(name,{exact:true})});
     // Check the exact field, including collapsed technical identifiers. Never match the JSON attachment.
     return (await field.locator("dd").textContent()).trim();
+  };
+  const deviceCommand=async(label,name)=>{
+    await p.keyboard.press("Control+Shift+p");
+    const input=quick.locator("input:visible").first();
+    await input.fill(">remote-mng: "+label);
+    const command=quick.locator(".monaco-list-row").filter({hasText:label}).first();
+    await command.waitFor();
+    requireLab((await command.innerText()).includes("remote-mng"));
+    await command.click();
+    await exact(quick,name).click();
   };
   const prove=async()=>{
     stage="find original Agent run";
@@ -195,6 +207,48 @@ async function smoke(){
       }
       return {installation:true,webTask:bridge?.webTask};
     },
+    usability:async()=>{
+      // This loopback-only endpoint has no listener. Saving must not try to connect.
+      const endpoint="telnet 127.0.0.87 12745",alias="验证机 87";
+      const add=async()=>{
+        await press(await home(),"添加设备");
+        const f=await view("设备地址、别名或连接命令","添加设备");
+        requireLab(await f.locator("input:visible").count()===1);
+        const field=f.getByLabel("设备地址、别名或连接命令");
+        await field.fill(endpoint);
+        await field.press("Enter");
+        const d=await view("127.0.0.87","TELNET 终端","打开终端");
+        requireLab(!await dialog.isVisible()&&!await quick.isVisible());
+        requireLab(!/测试连接|核对指纹|诊断与维护/.test(await d.locator("main").innerText()));
+        return d;
+      };
+      stage="usability: one field";
+      const d=await add();
+      await shot("simple-device");
+      stage="usability: rename";
+      await press(d,"重命名设备");
+      const input=quick.locator("input:visible").first();
+      await input.waitFor();
+      await input.fill(alias);
+      await p.keyboard.press("Enter");
+      const renamed=await view(alias,"127.0.0.87","打开终端");
+      const undo=p.getByRole("button",{name:"撤销改名",exact:true}).first();
+      await undo.waitFor();
+      await undo.click();
+      await renamed.getByText(alias,{exact:true}).waitFor({state:"hidden"});
+      await press(renamed,"重命名设备");
+      await input.waitFor();
+      await input.fill(alias);
+      await p.keyboard.press("Enter");
+      await view(alias,"打开终端");
+      await close();
+      stage="usability: same endpoint";
+      const existing=await add();
+      requireLab(has(await header(existing),alias,"127.0.0.87"));
+      await shot("named-device");
+      await close();
+      return {oneField:true,rename:true,undo:true,duplicateLocated:true};
+    },
     proof:async()=>{await prove();return {original:lab.run};},
     handoff:async()=>{
       // Explicit opt-in, only for the freshly provisioned echo-only fixture.
@@ -204,7 +258,8 @@ async function smoke(){
     },
     terminal:async()=>{
       await open("共享终端 "+lab.session.slice(0,7));
-      const t=await find("body",text=>has(text,"lab-console","仅观察",lab.session.slice(0,8)));
+      const t=await find("body",text=>has(text,"lab-console","仅观察"));
+      requireLab(await t.locator("header .identity button").first().getAttribute("title")===lab.session);
       await t.locator("#main:not([disabled])").waitFor();
       requireLab((await t.locator("#mode").textContent()).includes("仅观察"));
       const before=await t.locator("#cursor").textContent();
@@ -248,12 +303,12 @@ async function smoke(){
       await shot("transfers");
       await close();
       await open("lab-source");
-      const d=await view("lab-source","浏览目录");
+      const d=await view("lab-source","SSH 终端");
       await shot("device");
-      await press(d,"浏览目录");
-      const files=await view("lab-source","打开根目录","文件传输");
-      await press(files,"打开根目录");
-      await files.locator("article").filter({hasText:"文件"}).getByRole("button",{name:"打开目录"}).first().click();
+      await press(d,"文件");
+      const files=await view("lab-source","上传至此目录","文件传输");
+      if (!await files.locator("article").filter({hasText:"样例 01.pkg"}).count())
+        await files.locator("article").filter({hasText:"文件"}).getByRole("button",{name:"打开目录"}).first().click();
       await files.locator("article").filter({hasText:"样例 01.pkg"}).first().waitFor({timeout:25000});
       requireLab(has(await files.locator("main").innerText(),"lab-source","/文件","样例 01.pkg","下载","设备间传送"));
       await shot("sftp");
@@ -301,8 +356,8 @@ async function smoke(){
     },
     monitor:async()=>{
       await open("lab-console");
-      const d=await view("lab-console","查看监测");
-      await press(d,"查看监测");
+      await view("lab-console","TELNET 终端");
+      await deviceCommand("查看设备监测","lab-console");
       const r=await view("设备监测","lab-console","采集时间","来源","本机终端");
       requireLab((await header(r)).includes(hosts[kind]));
       await shot("monitor");
@@ -313,10 +368,10 @@ async function smoke(){
     conflict:async()=>actions.relay(true),
     relay:async(conflict=false)=>{
       await open("lab-source");
-      await press(await view("lab-source","浏览目录"),"浏览目录");
-      const files=await view("lab-source","打开根目录");
-      await press(files,"打开根目录");
-      await files.locator("article").filter({hasText:"文件"}).getByRole("button",{name:"打开目录"}).first().click();
+      await press(await view("lab-source","SSH 终端"),"文件");
+      const files=await view("lab-source","上传至此目录");
+      if (!await files.locator("article").filter({hasText:"样例 01.pkg"}).count())
+        await files.locator("article").filter({hasText:"文件"}).getByRole("button",{name:"打开目录"}).first().click();
       const row=files.locator("article").filter({hasText:"样例 01.pkg"});
       await row.waitFor({timeout:25000});
       const relay=row.getByRole("button",{name:"设备间传送"});
@@ -354,17 +409,16 @@ async function smoke(){
     ti:async()=>{
       await open("独立运行交互测试");
       await exact(quick,"sim-ssh").click();
-      await exact(quick,"sim-prbs").click();
       const f=await view("本轮参数","sim-ssh","预览命令与资源");
       await f.getByLabel("duration",{exact:true}).fill("0.15");
       await f.getByLabel("mode",{exact:true}).selectOption("async");
       await f.getByLabel("outcome",{exact:true}).selectOption("pass");
       await press(f,"预览命令与资源");
-      const preview=await view("预检允许","回环模拟","sim-ssh","sim-prbs","TI RUN","提交本轮测试");
-      requireLab(has(await header(preview),"不会传包或加载版本","127.0.0.1"));
+      const preview=await view("预检允许","回环模拟","sim-ssh","sim-prbs","TI RUN","开始测试");
+      requireLab(has(await header(preview),"测试设备","127.0.0.1"));
       await shot("ti-preview");
-      await press(preview,"提交本轮测试");
-      await confirmLab("ti","提交本轮测试","sim-ssh","sim-prbs","127.0.0.1","TI RUN");
+      fs.writeFileSync(path.join(out,"ti.sent"),digest,{flag:"wx",mode:0o600});
+      await press(preview,"开始测试");
       const result=await view("sim-prbs","本轮 TI 通过","本轮参数","执行证据");
       requireLab((await fact(result,"设备"))==="sim-ssh");
       const id=await fact(result,"运行编号");
@@ -463,6 +517,7 @@ async function smoke(){
       const side=await home();
       await exact(side,"常用任务").click();
       await side.getByRole("button",{name:"新建任务",exact:true}).click();
+      await press(await view("常用命令","在哪里运行"),"其他任务类型");
       await exact(quick,"传包与人工核对").click();
       const e=await view("传包与人工核对","草稿 · 尚未保存","核对接收目录与文件摘要");
       await e.getByRole("tab",{name:/传包/}).first().click();
@@ -479,9 +534,9 @@ async function smoke(){
       await press(e,"检查依赖");
       await exact(e,"结构校验通过").waitFor({timeout:30000});
       await shot("validated");
+      fs.writeFileSync(path.join(out,"save-template.sent"),digest,{flag:"wx",mode:0o600});
       await press(e,"保存任务");
-      await confirmLab("save-template","保存任务","保存新的常用任务","传包与人工核对","2 步","保存不会运行步骤或启动设备连接");
-      const saved=await view("传包与人工核对","尚未绑定","绑定设备与目录","还没有运行记录");
+      const saved=await view("传包与人工核对","尚未绑定","选择设备与目录");
       const id=await fact(saved,"任务编号");
       requireLab(/^wf-[a-f0-9]{32}$/.test(id)&&id!==lab.task);
       await shot("saved");
@@ -494,14 +549,14 @@ async function smoke(){
       const side=await home();
       await exact(side,"常用任务").click();
       await exact(side,"传包与人工核对").click();
-      const saved=await view("传包与人工核对","尚未绑定","绑定设备与目录","还没有运行记录");
+      const saved=await view("传包与人工核对","尚未绑定","选择设备与目录");
       requireLab(await fact(saved,"任务编号")===read("template").id);
-      await press(saved,"换设备或路径");
+      await press(saved,"选择设备与目录");
       const f=await view("更换运行位置","工程目录","目标设备");
       requireLab(matchPath(await f.getByLabel("工程目录").inputValue(),lab.project));
       if(bridge)await f.getByLabel("工程目录").fill(path.join(out,"工程 A"));
       await f.getByLabel("目标设备").selectOption("lab-sink");
-      await press(f,"下一步 · 核对路径与参数");
+      await press(f,"继续");
       stage="positions: review paths";
       const paths=await view("核对本次路径和参数","目录与文件","预览实际步骤");
       const to=paths.getByLabel(/传包 · 接收目录/);
@@ -535,12 +590,13 @@ async function smoke(){
         (v.includes("文件传输")||v.includes("文件通道未配置")));
       await press(files,"概览");
       stage="roles: tester and active terminal";
-      const device=await view("sim-ssh","SSH 终端","连接与服务","活动终端");
+      const device=await view("sim-ssh","SSH 终端","连接与服务","另开终端");
       const original=read("coding").session;
-      requireLab(has(await device.locator("main").innerText(),original.slice(0,8),"回环 Agent"));
+      requireLab(has(await device.locator("main").innerText(),"回环 Agent"));
       await shot("tester");
       await press(device,"终端");
-      const t=await find("body:has(#main)",v=>has(v,"sim-ssh",original.slice(0,8),"回环 Agent","仅观察"));
+      const t=await find("body:has(#main)",v=>has(v,"sim-ssh","回环 Agent","仅观察"));
+      requireLab(await t.locator("header .identity button").first().getAttribute("title")===original);
       await t.locator("#main:not([disabled])").waitFor();
       await t.locator(".xterm-rows").getByText(/RESULT.*PASS/).first().waitFor({timeout:15000});
       requireLab(await t.locator("#mode").textContent()==="仅观察");
@@ -600,19 +656,24 @@ async function smoke(){
       stage="catalog: connection methods";
       let side=await home();
       await press(side,"添加设备");
-      const add=await view("设备别名","终端协议","预览设备变更");
+      const entry=await view("设备地址、别名或连接命令","设置登录和端口");
+      requireLab(await entry.locator("input:visible").count()===1);
+      await press(entry,"设置登录和端口");
+      const add=await view("设备名称","终端协议","添加设备");
       await add.getByLabel("终端协议").selectOption("telnet");
       requireLab(await add.getByLabel("Telnet 登录方式").inputValue()==="direct" &&
         !await add.getByLabel("SSH 用户",{exact:true}).isVisible() && !await add.getByLabel("Telnet 用户").isVisible());
-      await add.locator('select[name="transfer"]').selectOption("dedicated");
+      const fileRoute=add.locator('select[name="transfer"]');
+      if(!await fileRoute.isVisible())await fileRoute.locator("xpath=ancestor::details/summary").click();
+      await fileRoute.selectOption("dedicated");
       requireLab(await add.getByLabel("文件用户").isVisible());
       await shot("add-target");
       await press(add,"取消");
       await delay(400);
       stage="catalog: Helper scope";
       await open("lab-console");
-      const device=await view("lab-console","管理 Helper");
-      await press(device,"管理 Helper");
+      await view("lab-console","TELNET 终端");
+      await deviceCommand("管理设备 Helper","lab-console");
       const helper=await view("Helper · lab-console","检查 Helper 状态","作业存储");
       requireLab((await header(helper)).includes("尚未检查"));
       await shot("helper");
@@ -659,8 +720,8 @@ async function smoke(){
     },
     independent:async()=>{
       await open("lab-console");
-      const device=await view("lab-console","观察终端");
-      requireLab(has(await device.locator("body").innerText(),"127.0.0.1","TELNET",lab.session.slice(0,8)));
+      const device=await view("lab-console","另开终端");
+      requireLab(has(await device.locator("body").innerText(),"127.0.0.1","TELNET","已连接"));
       fs.writeFileSync(path.join(out,"independent.sent"),digest,{flag:"wx",mode:0o600});
       await press(device,"另开终端");
       requireLab(!await dialog.isVisible() && !await quick.isVisible());

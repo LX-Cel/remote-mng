@@ -56,13 +56,15 @@ export function sessionItem(session: Doc): Item {
     const id = str(session.id);
     const source = doc(session.created_by);
     const actor = str(source.name) || label(source.kind);
-    return new Item((session.shared ? "共享终端 " : "终端 ") + id.slice(0,7),"terminal","terminal",{id},
-        owner(session),[str(session.target),actor,id,time(session.last_activity_at)].join("\n"));
+    const profile = str(doc(session.profile).name) || (typeof session.profile === "string" && session.profile);
+    const title = profile || (session.shared ? "共享终端" : "终端");
+    return new Item(title + (session.created_at ? " · "+time(session.created_at) : ""),"terminal","terminal",{id},
+        owner(session),[str(session.target_display_name) || str(session.target),actor,id,time(session.last_activity_at)].join("\n"));
 }
 
 export function activityItem(row: Doc): Item {
     const kind = str(row.kind);
-    return new Item(str(row.label) || label(kind) + " · " + str(row.target,str(row.id).slice(0,8)),
+    return new Item(str(row.label) || label(kind) + " · " + (str(row.target_display_name) || str(row.target,str(row.id).slice(0,8))),
         flag(row.state),"activity",row,label(row.verdict || row.state),[time(row.created_at),
             str(doc(row.source).name),str(row.id)].join("\n"));
 }
@@ -70,6 +72,7 @@ export function activityItem(row: Doc): Item {
 async function devices(s: Scope): Promise<Item[]> {
     const [targets, sessions, grouping] = await Promise.all([s.targets(),s.runtime.get(["session","page","--limit","100"]),
         s.runtime.get(["target","group","list"])]);
+    s.groupCount = rows(grouping.groups).length;
     const groups = new Map<string,Item[]>();
     const byId = new Map(rows(grouping.groups).map(g => [str(g.id),str(g.name)]));
     const active = rows(sessions.active);
@@ -90,7 +93,7 @@ async function devices(s: Scope): Promise<Item[]> {
         const group = byId.get(str(doc(grouping.members)[str(t.name)]));
         if (group && !groups.has(group)) groups.set(group,[]);
         const parent = group ? groups.get(group)! : items;
-        parent.push(new Item(str(t.name),children.length ? "vm-active" : "device-desktop","device",data,
+        parent.push(new Item(str(t.display_name,str(t.name)),children.length ? "vm-active" : "device-desktop","device",data,
             str(config.protocol,"ssh").toUpperCase() + (children.length ? " · " + children.length + " 在线" : ""),
             targetLabel(t),children,"device"));
     }
@@ -103,11 +106,11 @@ async function devices(s: Scope): Promise<Item[]> {
 }
 
 async function tasks(s: Scope): Promise<Item[]> {
-    const list = await s.runtime.get(["workflow","list","--limit","40"]);
+    const list = await s.runtime.get(["workflow","list","--limit","40","--summary"]);
     const groups = new Map<string,Item[]>();
     const items: Item[] = [];
     for (const f of rows(list.workflows)) {
-        const item = new Item(str(f.name),"list-tree","task",{id:f.id},str(f.step_count) + " 步",str(f.description),undefined,"task");
+        const item = new Item(str(f.name),"list-tree","task",{id:f.id,latest_run:f.latest_run,repeatable:f.repeatable,revision:f.revision},str(f.step_count) + " 步",str(f.description),undefined,"task");
         const name = str(f.group_name);
         if (!name) items.push(item);
         else { if (!groups.has(name)) groups.set(name,[]); groups.get(name)!.push(item); }
@@ -236,7 +239,7 @@ async function receipt(s: Scope,e: Entry): Promise<Item | undefined> {
 
 async function records(s: Scope): Promise<Item[]> {
     const pending = (await s.journal.list(true)).slice(0,4);
-    const [activity, actions] = await Promise.all([s.runtime.get(["activity","list","--limit","10"]),
+    const [activity, actions] = await Promise.all([s.runtime.get(["activity","list","--limit","10","--grouped"]),
         Promise.all(pending.map(e => receipt(s,e)))]);
     return [...actions.filter((v): v is Item => !!v),
         ...rows(activity.items).map(activityItem),new Item("查找全部记录","history","history"),

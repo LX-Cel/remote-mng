@@ -2,6 +2,7 @@ import {randomUUID} from "node:crypto";
 import {Doc, doc, Failure, identifier, label, required, rows, str, strs, time} from "./model";
 import {act, Action, ask, choice, confirm, evidence, pick} from "./ui";
 import {form} from "./form";
+import {lookup} from "./journal";
 import {Scope} from "./scope";
 import {editTask} from "./author";
 
@@ -13,24 +14,33 @@ const active = (state: unknown) => state === "running" || state === "starting";
 async function profile(s: Scope, previous?: Doc): Promise<void> {
     const command = await ask("选择本机 Agent 程序","仅输入命令名或绝对路径，切勿在此处填写访问凭据。",str(previous?.command));
     if (!command) return;
-    const check = await s.runtime.get(["agent","profile","inspect",command]);
+    const [check,catalog] = await Promise.all([s.runtime.get(["agent","profile","inspect",command]),
+        s.runtime.get(["agent","profile","list"])]);
+    const useShell = check.shell_candidate && !(previous?.command===command && previous.use_shell===false);
+    if (!useShell && !check.available) throw new Failure("invalid_field",str(check.reason,"没有找到此程序。"));
     const fingerprint = required(check.fingerprint,"程序指纹");
-    const fixed = [s.title,check.environment,check.username,command,check.path,check.target,"程序指纹 " + fingerprint]
+    const fixed = [s.title,check.environment,check.username,command,check.path,check.target,
+        useShell ? "保存和启动时加载本机 " + check.shell + " 配置" : "",
+        "程序指纹 " + fingerprint,"保存后允许以当前账户运行该程序，每次调用前仍需核对发送内容。"]
         .filter(Boolean).join("\n");
-    form(s,previous ? "核对自定义程序" : "添加本机 Agent",fixed,[{title:"程序设置",fields:[
+    form(s,previous ? "核对自定义程序" : "添加本机 Agent",fixed,[{title:"启动设置",advanced:true,fields:[
         {name:"name",label:"显示名称",required:true,initial:previous?.name ?? check.suggested_name ?? command},
-        {name:"mode",label:"调用方式",initial:previous?.mode,options:[["batch","直接调用"],["interactive","终端交互"]]},
+        {name:"mode",label:"调用方式",initial:previous?.mode || "interactive",options:[["interactive","终端交互"],["batch","直接调用"]]},
         {name:"cwd",label:"工作目录",wide:true,initial:previous?.cwd,help:"指定此宿主上的私人目录，先核实目录内容。"},
-        {name:"timeout",label:"超时（秒）",type:"number",min:1,initial:previous?.timeout ?? 180},
-        {name:"output",label:"返回格式",initial:previous?.output,options:[["auto","自动"],["json","JSON"],["text","文本"]]}
+        {name:"timeout",label:"超时（秒）",type:"number",min:1,initial:previous?.timeout ?? 300},
+        {name:"output",label:"返回格式",initial:previous?.output,options:[["auto","自动"],["json","JSON"],["text","文本"]]},
+        {name:"preferred",label:"用作默认 Agent",initial:catalog.default_id || previous ? "keep" : "yes",
+            options:[["yes","设为默认"],["keep","保持当前设置"]]}
     ]},{title:"固定参数与环境变量",advanced:true,fields:[
         {name:"batch",label:"直接调用参数",wide:true,initial:previous?.batch_args,help:"可留空以使用标准输入。切勿加入密钥。"},
         {name:"interactive",label:"交互参数",wide:true,initial:previous?.interactive_args},
         {name:"vars",label:"透传的环境变量名",initial:strs(previous?.env_names).join("\n"),lines:3,
-            help:"每行一个名称。调用程序将能读取对应的本机变量值。"}]}],"核对程序与权限",async v => {
-        const args = ["agent","profile","save",command,"--fingerprint",fingerprint,"--confirm","--direct",
+            help:"每行一个名称。调用程序将能读取对应的本机变量值。"}]}],"信任并保存此程序",async v => {
+        const args = ["agent","profile","save",command,"--fingerprint",fingerprint,"--confirm",
             "--name",str(v.name),"--mode",str(v.mode),"--output",str(v.output),"--batch-args="+str(v.batch),
             "--interactive-args="+str(v.interactive)];
+        if (!useShell) args.push("--direct");
+        if (v.preferred==="yes") args.push("--set-default");
         if (previous) args.push("--id",identifier(previous.id));
         if (v.timeout) args.push("--timeout",v.timeout);
         if (v.cwd) args.push("--cwd",v.cwd);
@@ -38,8 +48,6 @@ async function profile(s: Scope, previous?: Doc): Promise<void> {
             if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Failure("invalid_field","请只填写环境变量名称。");
             args.push("--env-name",key);
         }
-        if (!await confirm("信任并保存此程序？",[fixed,v.cwd,v.batch,v.interactive,v.vars,
-            "此后仍需单独核对每次调用的内容。"].filter(Boolean).join("\n"),"保存已核对的程序")) return;
         await s.runtime.submit(args);
         s.pages.refresh();
         return true;
@@ -47,30 +55,39 @@ async function profile(s: Scope, previous?: Doc): Promise<void> {
 }
 
 async function changeProfile(s: Scope, p: Doc, action: string): Promise<void> {
-    const title = action === "remove" ? "移除程序配置" : "设为默认程序";
-    if (await confirm(title + "？",[s.title,p.name,p.path,action === "remove" ?
-        "将从此宿主的 Agent 列表中移除自定义配置。程序文件保留。" : "下次选择时会优先列出此程序。"].join("\n"),title))
-        await s.runtime.submit(["agent","profile",action,identifier(p.id),"--confirm"]);
+    if (action === "remove" && !await confirm("移除程序配置？",
+        [s.title,p.name,p.path,"移除自定义配置并取消其默认设置，保留程序文件。"].filter(Boolean).join("\n"),"移除程序配置")) return;
+    await s.runtime.submit(["agent","profile",action,identifier(p.id),"--confirm"]);
+    s.pages.refresh();
 }
 
 export function agents(s: Scope): void {
     s.pages.show("agents","本机 Agent",async () => {
         const [catalog,list] = await Promise.all([s.runtime.get(["agent","profile","list"]),s.runtime.get(["agent","run","list"])]);
+        const known = rows(catalog.profiles).filter(p=>p.available || !p.builtin || p.id === catalog.default_id);
+        const available = known.filter(p=>p.available);
         return {layout:"settings",icon:"agent",title:"本机 Agent",kicker:s.title,status:str(catalog.environment),
-            summary:"已安装的 Agent 可以通过原会话直接调用 rmg。这里单独启动本机程序，可能将核对过的内容发到模型服务并产生费用。",
-            actions:[act("起草任务",() => consult(s,{intent:"create"}),"primary"),act("添加自定义程序",() => profile(s)),
-                act("检查 Skill 和 MCP",() => s.nav.open("integrations"))],sections:[
-                {title:"可用程序",rows:rows(catalog.profiles).map(p => ({
-                    title:str(p.name),status:!p.available ? "不可用" : p.verified ? "已验证回传" : "尚未验证回传",
-                    sub:str(p.path) || str(p.reason),meta:[p.id === catalog.default_id ? "默认程序" : "",modeName(p.mode)].filter(Boolean).join(" · "),
-                    actions:[...(p.available ? [act("预览回传测试",() => consult(s,{intent:"test",profile:p})),
-                        act("核对交互启动",() => consult(s,{intent:"launch",profile:p})),
-                        ...(p.id !== catalog.default_id ? [act("设为默认",() => changeProfile(s,p,"default"))] : [])] : []),
-                        ...(!p.builtin ? [act("重新核对",() => profile(s,p)),act("移除",() => changeProfile(s,p,"remove"),"danger")] : [])]
+            actions:[...(available.length ? [act("让 Agent 创建",() => consult(s,{intent:"create"}),"primary")] : []),
+                act("添加 Agent",() => profile(s),available.length ? "quiet" : "primary"),
+                act("接入 Skill 和 MCP",() => s.nav.open("integrations"))],sections:[
+                {title:"本机程序",rows:known.map(p => ({
+                    title:str(p.name),status:!p.available ? "请重新核对" : p.id===catalog.default_id?"默认":
+                        p.id===catalog.suggested_id?"自动选用":modeName(p.mode),
+                    sub:p.available ? modeName(p.mode) : str(p.reason),
+                    actions:[...(p.available && p.id !== catalog.default_id && p.id !== catalog.suggested_id ?
+                        [act("设为默认",() => changeProfile(s,p,"default"))] : []),
+                        ...(!p.builtin ? [act(p.available?"编辑":"重新核对",() => profile(s,p))] : [])]
                 }))},
-                {title:"此管理器的调用",note:"只有保留原调用凭据的工作区可读取详情和请求停止。",
+                ...(rows(list.runs).length ? [{title:"最近的调用",
                     rows:rows(list.runs).map(r => ({title:str(purpose[str(r.intent)],"Agent 调用"),status:label(r.state),
-                        meta:time(r.started_at),sub:str(r.id),actions:[act("查看状态",() => agentReport(s,r))]}))}]};
+                        meta:time(r.started_at),sub:str(r.name),actions:[act("查看状态",() => agentReport(s,r))]}))}] : []),
+                ...(known.length ? [{title:"程序路径与诊断",collapsed:true,rows:known.map(p=>({
+                    title:str(p.name),sub:str(p.path)||str(p.reason),
+                    status:p.verified ? "已验证回传" : p.launched?"已确认启动":"",
+                    actions:[...(p.available ? [act("验证回传",() => consult(s,{intent:"test",profile:p})),
+                        act("测试启动",() => consult(s,{intent:"launch",profile:p}))] : []),
+                        ...(!p.builtin ? [act("移除配置",() => changeProfile(s,p,"remove"),"danger")] : [])]
+                }))}] : [])]};
     });
 }
 
@@ -86,13 +103,29 @@ async function startAgent(s: Scope, plan: Doc): Promise<void> {
         await s.journal.settle(entry,{state:"rejected"});
         throw new Failure("storage_error","无法保护原调用凭据，因此没有启动程序。");
     }
+    let rejected = false;
     try {
-        const result = await s.runtime.submit(["agent","run","start",preview,"--request-id","-","--confirm"],
-            {input:JSON.stringify({request_id:ticket}),timeout:60000});
+        const input = JSON.stringify({request_id:ticket});
+        let result: Doc;
+        try {
+            result = await s.runtime.submit(["agent","run","start",preview,"--request-id","-","--confirm"],
+                {input,timeout:60000});
+        } catch (error) {
+            if (error instanceof Failure && (error.details.business_input === "not_sent" ||
+                !["timeout","daemon_unreachable","invalid_response","unknown","connection_lost"].includes(error.code))) {
+                rejected = true;
+                await s.journal.settle(entry,{state:"rejected"});
+                throw error;
+            }
+            result = await s.runtime.get(lookup(entry),{input,timeout:5000});
+        }
+        if (!result.id || result.profile_id !== plan.profile_id || result.intent !== plan.intent || result.mode !== plan.mode)
+            throw new Failure("wrong_receipt","返回的 Agent 调用与预览不符。");
         await s.secrets.store(s.ownerKey("map-" + identifier(result.id)),entry.id);
         await s.journal.settle(entry,result);
         agentReport(s,{id:identifier(result.id),locator:entry.id});
-    } catch {
+    } catch (error) {
+        if (rejected || error instanceof Failure && error.code === "wrong_receipt") throw error;
         throw new Failure("agent_unconfirmed","尚未取得启动回执。请从执行记录中找回原调用，不要再次启动。");
     } finally { s.nav.refresh(); }
 }
@@ -102,38 +135,58 @@ export async function consult(s: Scope, data: Doc): Promise<void> {
     if (!Object.hasOwn(purpose,intent)) throw new Failure("invalid_arguments","请选择明确的调用用途。");
     const title = purpose[intent]!;
     let p = doc(data.profile);
+    let mode = "";
     if (!p.id) {
         const list = await s.runtime.get(["agent","profile","list"]);
-        const selected = await pick("为「" + title + "」选择程序",rows(list.profiles).filter(p => p.available)
-            .sort((a,b) => Number(b.id === list.default_id)-Number(a.id === list.default_id))
-            .map(p => choice(str(p.name),p,modeName(p.mode),str(p.path))));
-        if (!selected) return;
-        p = selected;
+        const available = rows(list.profiles).filter(p => p.available);
+        if (!available.length) return profile(s);
+        const preferred = str(list.default_id) || str(list.suggested_id) ||
+            (available.length===1 ? str(available[0]?.id) : "");
+        const automatic = available.find(v => v.id === preferred);
+        if (automatic) p = automatic;
+        else {
+            const selected = await pick("为「" + title + "」选择程序",
+                available.map(item=>choice(str(item.name),item,modeName(item.mode),str(item.path))));
+            if (!selected) return;
+            p=selected;
+        }
     }
-    const mode = intent === "launch" ? "interactive" : await pick("选择调用方式",strs(p.modes).map(m =>
-        choice(modeName(m),m,m === "batch" ? "批准启动时一并发送" : "启动后另行确认发送")));
-    if (!mode) return;
+    mode = intent === "launch" ? "interactive" : required(p.mode,"调用方式");
     const goal = intent === "test" || intent === "launch" ? "" :
         await ask(title,"输入需要完成的目标。下一页核对实际发送的上下文，请勿填写秘密。");
     if (goal === undefined) return;
     const refs = doc(data.refs);
-    const plan = await s.runtime.get(["agent","run","preview",intent,"--profile",identifier(p.id),"--mode",mode,
-        "--context-stdin"],{input:JSON.stringify({goal,refs})});
-    if (plan.mode !== mode || !plan.request_id || !plan.preview_id) throw new Failure("invalid_response","调用预览不完整。");
+    const preview = async (p:Doc, mode:string) => {
+        const plan = await s.runtime.get(["agent","run","preview",intent,"--profile",identifier(p.id),"--mode",mode,
+            "--context-stdin"],{input:JSON.stringify({goal,refs})});
+        if (plan.mode !== mode || !plan.request_id || !plan.preview_id || (p.signature && plan.signature !== p.signature))
+            throw new Failure("invalid_response","Agent 或调用方式已变更，请重新核对。");
+        return plan;
+    };
+    let plan = await preview(p,mode);
     let used = false;
-    const send = mode === "batch" ? "启动并发送" : "只启动交互程序";
-    s.pages.show("agent-preview:" + randomUUID(),"核对 Agent 调用",async () => ({
+    const key = "agent-preview:" + randomUUID();
+    s.pages.show(key,"核对 Agent 调用",async () => ({
         layout:"preview",icon:"agent",title,kicker:s.title,status:used ? "请查看原调用" : "尚未调用",tone:"warn",
         summary:"程序可能访问工作目录、调用外部服务并产生费用。请核对下面的程序、参数和将发送的全部内容。",
         facts:[["程序",plan.name],["可执行文件",plan.path],["工作目录",plan.cwd || "程序默认目录"],
             ["方式",modeName(mode)],["透传变量名",strs(plan.env_names).join("、") || "无"]],
-        actions:used ? [] : [act(send,async () => {
-            if (used || !await confirm(send + "？",[s.title,title,plan.path,plan.cwd,
-                mode === "batch" ? "核对过的内容将交给该程序，可能外发和产生费用。" :
-                    "程序可联网或产生费用。发送已核对的需求还需单独确认。"].filter(Boolean).join("\n"),send)) return;
+        actions:used ? [] : [act(mode === "batch" ? "启动并发送" : "只启动交互程序",async () => {
+            if (used) return;
             used = true;
-            await startAgent(s,plan);
-        },"primary")],
+            await startAgent(s,{...plan,profile_id:p.id,intent});
+        },"primary"),...(intent==="launch" ? [] : [act("更改程序或调用方式",async () => {
+            if (used) return;
+            const list=await s.runtime.get(["agent","profile","list"]);
+            const choiceMade = await pick("更改程序或调用方式",rows(list.profiles).filter(item => item.available)
+                .flatMap(item=>strs(item.modes).map(key=>choice(str(item.name),{item,key},modeName(key),str(item.path)))));
+            if (!choiceMade || used) return;
+            const next = await preview(choiceMade.item,choiceMade.key);
+            if (used) return;
+            plan=next;
+            mode=choiceMade.key;
+            p=choiceMade.item;
+        })])],
         sections:[{title:"启动参数",code:JSON.stringify(plan.argv,null,2)},
             {title:"将发送的完整内容",code:str(plan.prompt) || "启动测试无需求内容。"},
             ...(plan.context ? [{title:"包含的上下文",code:str(plan.context)}] : [])]

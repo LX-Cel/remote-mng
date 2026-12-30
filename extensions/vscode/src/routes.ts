@@ -1,7 +1,7 @@
 import {Doc, Failure} from "./model";
 import {extensionReport} from "./contributions";
 import {Scope} from "./scope";
-import {device, editTarget, inspection, monitor} from "./devices";
+import {addTarget, device, editTarget, inspection, monitor, renameTarget, deviceCommand} from "./devices";
 import {helper, jobs} from "./jobs";
 import {test, testLibrary, testReport} from "./testing";
 import {task, taskLibrary} from "./workflows";
@@ -16,7 +16,13 @@ export async function route(s: Scope, name: string, data: Doc): Promise<void> {
     switch (name) {
         case "device": return device(s,data);
         case "extensionReport": return extensionReport(s,data);
-        case "addTarget": return editTarget(s,undefined,data.proposal);
+        case "addTarget": return data.proposal ? editTarget(s,undefined,data.proposal) : addTarget(s);
+        case "renameTarget": {
+            const target = await s.checked(data,"重命名设备");
+            if (target) await renameTarget(s,target);
+            return;
+        }
+        case "deviceMaintenance": return deviceCommand(s,data);
         case "helper": return helper(s,data);
         case "jobs": return jobs(s,data);
         case "monitor": return monitor(s,data);

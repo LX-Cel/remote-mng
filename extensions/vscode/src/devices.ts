@@ -2,12 +2,13 @@ import {actionTitles, contributedActions, contributions} from "./contributions";
 import * as vscode from "vscode";
 import {randomUUID} from "node:crypto";
 import {bytes, display, Doc, doc, Failure, identifier, label, owner, required, rows, str, strs, time} from "./model";
-import {act, ask, choice, confirm, evidence, pick, Section} from "./ui";
+import {act, ask, choice, confirm, evidence, guard, pick, Section} from "./ui";
 import {differences, form} from "./form";
 import {binding, Scope, targetLabel} from "./scope";
 import {deviceBar} from "./navigation";
 import {settle} from "./reports";
 import {openAnother} from "./terminal";
+import {updatePassword, verifyKey} from "./identity";
 
 export async function reviewChange(s: Scope, title: string, args: string[], data: Doc, info = ""): Promise<boolean> {
     const input = JSON.stringify(data);
@@ -23,7 +24,52 @@ export async function reviewChange(s: Scope, title: string, args: string[], data
     return true;
 }
 
-export async function editTarget(s: Scope, current?: Doc, proposal?: unknown): Promise<void> {
+export async function enrollTarget(s: Scope, connection: string): Promise<void> {
+    s.active();
+    if (/[\0\r\n]/.test(connection)) throw new Failure("invalid_target","请填写一行连接地址。");
+    const saved = await s.runtime.submit(["target","enroll","-"],{input:connection.trim()+"\n"});
+    const name = required(saved.name,"设备");
+    binding(saved);
+    s.active();
+    s.nav.refresh();
+    await s.nav.open("device",{name,reviewed:saved});
+}
+
+export function addTarget(s: Scope): void {
+    form(s,"添加设备","",[{title:"连接",fields:[
+        {name:"connection",label:"设备地址、别名或连接命令",wide:true,required:true,hint:"ssh dev@board 或 telnet board 23"}
+    ]}],"添加设备",async v => {
+        await enrollTarget(s,required(v.connection,"地址"));
+        return true;
+    },{label:"设置登录和端口",open:async v => {
+        const input = str(v.connection).trim();
+        const parsed = input ? await s.runtime.get(["target","ssh-preview","-"],{input:input+"\n"}) : undefined;
+        s.active();
+        await editTarget(s,undefined,parsed?.config, str(parsed?.name));
+    }});
+}
+
+export async function renameTarget(s: Scope, t: Doc, value?: string): Promise<void> {
+    const name = required(t.name,"设备"), title = str(t.display_name,name);
+    const next = (value ?? await ask("重命名设备",targetLabel(t),title,
+        v=>[...v.trim()].length > 80 ? "名称不能超过 80 个字符。" : undefined))?.trim();
+    if (!next || next === title) return;
+    s.active();
+    const generation = required(t.target_generation,"设备代次");
+    const saved = await s.runtime.submit(["target","rename",name,next,"--expected-generation",generation,
+        "--expected-name="+title]);
+    if (saved.name !== name || saved.target_generation !== generation || saved.display_name !== next.normalize("NFC"))
+        throw new Failure("wrong_receipt","改名结果待核对，请刷新设备列表。");
+    s.nav.refresh();
+    s.pages?.refresh(deviceKey(t));
+    if (value === undefined && saved.changed) {
+        void vscode.window.showInformationMessage("已改名为 "+next,"撤销改名").then(async answer=>{
+            if (answer === "撤销改名") await guard(()=>renameTarget(s,saved,title));
+        });
+    }
+}
+
+export async function editTarget(s: Scope, current?: Doc, proposal?: unknown, suggestedName = ""): Promise<void> {
     const old = doc(current?.config ?? proposal);
     const routes = await contributions(s,"transport.routes");
     const selected = doc(old.transport);
@@ -35,11 +81,11 @@ export async function editTarget(s: Scope, current?: Doc, proposal?: unknown): P
         when:["protocol","ssh"],options:[["","直接连接"],...choices]}] : [];
     const revision = required(current?.revision ?? (await s.runtime.get(["settings","get"])).revision,"配置修订");
     const files = doc(old.transfer);
-    const title = current ? "编辑设备 · " + str(current.name) : "添加设备";
+    const title = current ? "编辑连接 · " + str(current.display_name,str(current.name)) : "添加设备";
     const telnet = old.protocol === "telnet";
-    form(s,title,"设备保存在 " + s.runtime.install.host.title + " 的个人配置。保存后再核验主机身份与凭据。",[
+    form(s,title,"",[
         {title:"连接",fields:[
-            {name:"name",label:"设备别名",initial:current?.name,required:true,locked:!!current,hint:"例如 board-a"},
+            ...(current ? [] : [{name:"name",label:"设备名称",initial:suggestedName,hint:"从地址自动填写"}]),
             {name:"protocol",label:"终端协议",initial:telnet ? "telnet" : "ssh",options:[["ssh","SSH"],["telnet","Telnet"]]},
             {name:"host",label:"主机地址",initial:old.host,required:true,hint:"主机名或 IP 地址"},
             {name:"port",label:"终端端口",type:"number",min:1,max:65535,initial:old.port,
@@ -56,7 +102,7 @@ export async function editTarget(s: Scope, current?: Doc, proposal?: unknown): P
             {name:"login",label:"Telnet 用户",initial:old.username,when:["telnet","login"]},
             {name:"passwordEnv",label:"密码环境变量名",when:["telnet","login"],
                 help:"只填写本机变量名，勿输入密码。保存后可在设备页改用系统保护。"}]},
-        {title:"独立 SSH 文件通道",fields:[
+        {title:"独立 SSH 文件通道",advanced:true,fields:[
             {name:"transfer",label:"文件通道",initial:files.host ? "dedicated" : "inherit",wide:true,
                 options:[["inherit","SSH 沿用终端登录，Telnet 不启用文件传输"],["dedicated","单独配置 SSH 账号"]]},
             {name:"fileHost",label:"文件主机",required:true,when:["transfer","dedicated"],initial:files.host},
@@ -70,13 +116,11 @@ export async function editTarget(s: Scope, current?: Doc, proposal?: unknown): P
             {name:"jump",label:"跳板机地址",initial:doc(old.jump).host,when:["protocol","ssh"]},
             {name:"jumpUser",label:"跳板机用户",initial:doc(old.jump).username,when:["protocol","ssh"]},
             {name:"jumpPort",label:"跳板机端口",type:"number",min:1,max:65535,initial:doc(old.jump).port,
-                when:["protocol","ssh"]}]}],"预览设备变更",async v => {
-        const name = required(v.name,"设备别名");
-        if (!/^[\p{L}\p{N}_.][\p{L}\p{N}_.-]{0,127}$/u.test(name))
-            throw new Failure("invalid_name","设备别名可使用字母、数字、汉字、下划线和短横线。");
+                when:["protocol","ssh"]}]}],current ? "保存更改" : "添加设备",async v => {
+        const name = current ? required(current.name,"设备") : v.name?.trim() || required(v.host,"地址");
         const ssh = v.protocol === "ssh";
         if (ssh && v.keys?.includes("PRIVATE KEY")) throw new Failure("invalid_key","仅能填写密钥文件的路径。");
-        const changes: Doc = {host:v.host,protocol:v.protocol,port:Number(v.port || (ssh ? 22 : 23)),
+        const changes: Doc = {...(!current ? old : {}),host:v.host,protocol:v.protocol,port:Number(v.port || (ssh ? 22 : 23)),
             shell:v.shell,encoding:v.encoding || "utf-8"};
         if (old.transport && (!ssh || !v.transport)) changes.transport = null;
         if (ssh) {
@@ -105,43 +149,23 @@ export async function editTarget(s: Scope, current?: Doc, proposal?: unknown): P
         else if (old.transfer) changes.transfer = null;
         const args = ["target",current ? "patch" : "save",name,"--file","-","--revision",revision];
         if (current) args.push("--expected-generation",required(current.target_generation,"设备代次"));
-        const changed = current && (old.host !== v.host || telnet === ssh || Number(old.port ?? (telnet ? 23 : 22)) !== changes.port);
-        if (!await reviewChange(s,title,args,changes,changed ?
-            "更换地址或协议后需要重新核验终端、文件身份和绑定目录。" : "")) return;
-        await device(s,{name});
+        const input = JSON.stringify(changes);
+        const plan = await s.runtime.get(args,{input});
+        if (plan.dry_run !== true || plan.revision !== revision) throw new Failure("config_conflict","配置已变化，请重新核对。");
+        if (current && (!Array.isArray(plan.changed_channels) || plan.changed_channels.length)) {
+            const cfg = doc(plan.config);
+            const paths = [targetLabel(current)+" → "+targetLabel(plan)];
+            if (cfg.jump) paths.push("跳板机 · "+targetLabel({config:cfg.jump}));
+            if (cfg.transfer || old.transfer) paths.push("文件通道 · "+(cfg.transfer ?
+                targetLabel({config:{...cfg,...doc(cfg.transfer),protocol:"ssh"}}) : ssh ? "与终端相同" : "停用"));
+            if (!await confirm("更改设备连接？",paths.join("\n")+"\n将重新核验变更的通道和绑定目录。","保存新连接")) return;
+        }
+        s.active();
+        const saved = await s.runtime.submit([...args,"--apply"],{input});
+        s.nav.refresh();
+        await s.nav.open("device",{name:required(saved.name,"设备"),reviewed:saved});
         return true;
     });
-}
-
-async function hostKey(s: Scope, t: Doc, file = false): Promise<void> {
-    const cfg = doc(t.config);
-    const choices = [];
-    if (cfg.protocol !== "telnet") choices.push(choice("终端主机","target",str(cfg.host)));
-    if (cfg.jump) choices.push(choice("终端跳板机","jump",str(doc(cfg.jump).host)));
-    if (cfg.transfer) choices.push(choice("文件通道","transfer",str(doc(cfg.transfer).host)));
-    if (doc(cfg.transfer).jump) choices.push(choice("文件跳板机","transfer.jump"));
-    const route = file ? (cfg.transfer ? "transfer" : "target") : await pick("选择单独核验的 SSH 通道",choices);
-    if (!route) return;
-    const probe = await s.runtime.get(["target","hostkey","probe",str(t.name),"--route",route,...binding(t)]);
-    const mark = required(probe.fingerprint,"主机指纹");
-    const old = strs(probe.previous_fingerprints);
-    const host = required(probe.host,"地址") + ":" + str(probe.port);
-    if (probe.trusted || old.includes(mark)) {
-        await vscode.window.showInformationMessage(host + " 的密钥与已记录的指纹一致。",{modal:true,detail:mark}); return;
-    }
-    const fingerprint = await ask("核对 " + host + " 的独立指纹",
-        "从设备管理员或可信资产记录取得 SHA256 指纹。请勿直接信任探测值。","",
-        v => !v.startsWith("SHA256:") ? "请提供完整的 SHA256 指纹。" : undefined);
-    if (!fingerprint) return;
-    if (mark !== fingerprint.trim()) throw new Failure("fingerprint_mismatch","与实际探测值不一致，未建立信任。");
-    const args = ["target","hostkey","trust",identifier(probe.probe_id),"--fingerprint",mark,
-        "--revision",required(probe.revision,"配置修订"),"--confirm",...(old.length ? ["--replace"] : [])];
-    await s.runtime.get(args);
-    if (!await confirm(old.length ? "替换该通道的原主机密钥？" : "信任此主机密钥？",
-        [host,route,mark,...old.map(o => "原指纹 " + o),"仅保存本次核对过的通道。"].join("\n"),
-        old.length ? "替换已信任密钥" : "保存已核对密钥")) return;
-    await s.runtime.submit([...args,"--apply"]);
-    s.nav.refresh();
 }
 
 async function password(s: Scope, target: Doc): Promise<void> {
@@ -151,27 +175,9 @@ async function password(s: Scope, target: Doc): Promise<void> {
         options.push(choice("终端登录","login",str(cfg.host)));
     if (cfg.jump) options.push(choice("跳板机","jump",str(doc(cfg.jump).host)));
     if (cfg.transfer) options.push(choice("独立文件通道","transfer",str(doc(cfg.transfer).host)));
-    const endpoint = await pick("选择要更新的凭据",options);
+    const endpoint = options.length===1?options[0]!.value:await pick("选择要更新的凭据",options);
     if (!endpoint) return;
-    const name = str(target.name), id = "vs-" + randomUUID();
-    const status = await s.runtime.get(["vault","status"]);
-    if (status.state !== "ready" && !status.automatic_unlock) {
-        await s.console({target:name});
-        return;
-    }
-    const secret = await vscode.window.showInputBox({title:"更新 " + name + " · " + endpoint,
-        password:true,ignoreFocusOut:true,prompt:"由 " + s.runtime.install.host.title + " 的系统保护。按 Enter 保存并替换此账号原密码。"});
-    if (!secret) return;
-    if (/[\r\n\0]/.test(secret)) throw new Failure("invalid_secret","仅支持单行口令。");
-    let result: Doc;
-    try { result = await s.runtime.submit(["target","password","set",name,"--endpoint",endpoint,"--stdin",
-        "--revision",required(target.revision,"配置修订"),"--request-id",id],{input:secret + "\n"}); }
-    catch {
-        try { result = await s.runtime.get(["target","password","status",name,"--request-id",id]); }
-        catch { throw new Failure("unknown","请在原控制台核对密码保存状态，未重发。请求号 " + id); }
-    }
-    await vscode.window.showInformationMessage("凭据操作 · " + label(result.state) + " · " + name);
-    s.nav.refresh();
+    await updatePassword(s,target,endpoint);
 }
 
 export async function previewRemoval(s: Scope, target: Doc): Promise<void> {
@@ -195,7 +201,7 @@ export async function previewRemoval(s: Scope, target: Doc): Promise<void> {
     const confirmation = act("永久删除此设备",async () => {
         if (!allowed || removed || (unknown.length && !reviewed)) return;
         s.active();
-        if (!await confirm("永久删除 " + name + "？",[targetLabel(target),description,...impact,
+        if (impact.length && !await confirm("永久删除 " + str(target.display_name,name) + "？",[targetLabel(target),description,...impact,
             ...(unknown.length ? ["未决记录会保留，远端程序可能继续运行。"] : [])].join("\n"),"永久删除此设备")) return;
         s.active();
         await s.runtime.submit(["target","remove",name,"--revision",required(preview.revision,"配置修订"),
@@ -205,8 +211,8 @@ export async function previewRemoval(s: Scope, target: Doc): Promise<void> {
         s.nav.refresh();
     },"danger");
     s.pages.show("remove:" + plan,"删除预览 · " + name,async () => ({
-        layout:"preview",icon:"chip",title:(removed ? "已移除 " : "删除设备 ") + name,kicker:s.title,
-        summary:removed ? "本机设备配置已移除，历史记录已保留。" : description,
+        layout:"preview",icon:"chip",title:(removed ? "已移除 " : "删除设备 ") + str(target.display_name,name),kicker:s.title,
+        summary:removed ? "本机设备配置已移除，历史记录已保留。" : [targetLabel(target),description,...(unknown.length ? ["未决记录会保留，远端程序可能继续运行。"] : [])].join("\n"),
         status:removed ? "已完成" : !allowed ? "存在占用" : unknown.length && !reviewed ? "待核实" : "待确认",
         facts:[["可关闭终端",sessions.length],["结果未确认",unknown.length]],
         actions:!allowed || removed ? [] : [
@@ -230,9 +236,8 @@ async function diagnostic(s: Scope, t: Doc, full: boolean): Promise<void> {
         if (directory === undefined) return;
         if (directory) base.push("--directory",directory);
     }
-    if (!await confirm(full ? "检查设备能力？" : "检查登录连接？",targetLabel(t) + "\n" +
-        (full ? "将连接实际通道并探测入口、命令和目录权限。目录探测会创建并清理测试文件。" :
-            "将使用本机配置连接设备，不运行部署或测试。"),full ? "开始检查" : "检查登录")) return;
+    if (full && !await confirm("检查设备能力？",targetLabel(t) +
+        "\n将连接实际通道并探测入口、命令和目录权限。目录探测会创建并清理测试文件。","开始检查")) return;
     const result = full ? await s.write("inspect","检查设备 · " + target,base,target) :
         await s.runtime.get(base,{timeout:90000});
     inspection(s,result,full);
@@ -254,27 +259,47 @@ export function inspection(s: Scope, receipt: Doc, follow = true): void {
     });
 }
 
+export async function deviceCommand(s: Scope, data: Doc): Promise<void> {
+    const target = await s.checked(data);
+    if (!target) return;
+    const cfg = doc(target.config);
+    const options = [
+        ...(!cfg.allowed_actions || strs(cfg.allowed_actions).includes("check") ? [
+            choice("测试连接",()=>diagnostic(s,target,false)),
+            choice("完整诊断",()=>diagnostic(s,target,true))
+        ] : []),
+        ...(cfg.protocol !== "telnet" || cfg.transfer ? [choice("核对 SSH 指纹",async()=>{await verifyKey(s,target);})] : []),
+        ...(cfg.protocol !== "telnet" || cfg.login_flow || rows(cfg.login_steps).length ? [choice("更新密码",()=>password(s,target))] : []),
+        choice("在原控制台打开",()=>s.console({target:str(target.name)}))
+    ];
+    const selected = await pick(str(target.display_name,str(target.name))+" · 设备操作",options);
+    if (selected) await selected();
+}
+
+const deviceKey = (t:Doc) => ["device",t.name,t.target_generation,t.target_config_fingerprint].join(":");
+
 export async function device(s: Scope, data: Doc): Promise<void> {
     const t = await s.checked(data);
     if (!t) return;
     const name = required(t.name,"设备");
-    s.pages.show("device:" + name + ":" + t.target_generation + ":" + t.target_config_fingerprint,name,async () => {
+    s.pages.show(deviceKey(t),str(t.display_name,name),async () => {
+        const cfg = doc(t.config);
+        const allowed = (action:string) => !cfg.allowed_actions || strs(cfg.allowed_actions).includes(action);
         const [files,sessions,status] = await Promise.all([
-            s.runtime.get(["file","endpoint",name]),s.runtime.get(["session","page","--limit","100"]),
+            allowed("transfer") ? s.runtime.get(["file","endpoint",name]) : doc({}),
+            allowed("session") ? s.runtime.get(["session","page","--limit","100"]) : doc({}),
             s.runtime.get(["monitor","status",name])]);
         // Endpoint summaries have no fingerprint. Bracket all three reads with the original identity.
         const target = await s.checked({name,reviewed:t});
         if (!target || status.target !== name || target.target_generation !== status.target_generation ||
             target.target_config_fingerprint !== status.target_config_fingerprint)
             throw new Failure("target_binding_changed","设备已更换，请重新核对。");
-        const cfg = doc(target.config), summary = doc(status.summary);
+        const summary = doc(status.summary);
         const active = rows(sessions.active).filter(v => v.target === name && v.target_generation === target.target_generation &&
             v.target_config_fingerprint === target.target_config_fingerprint);
-        const sole = active.length === 1 ? str(active[0]!.id) : "";
         const connected = active.find(v => v.state === "open" && !v.disconnect);
-        const hasSSH = cfg.protocol !== "telnet" || cfg.transfer;
+        const title = str(target.display_name,name);
         const control = (key: string) => () => s.nav.open(key,{name,reviewed:target});
-        const observe = sole ? () => s.nav.open("terminal",{id:sole}) : control("terminal");
         const protocols = doc(summary.channels), terminal = doc(protocols.terminal), file = doc(protocols.file);
         const storage = doc(target.storage);
         const recent = !!summary.last_confirmed_at && !status.stale;
@@ -282,50 +307,40 @@ export async function device(s: Scope, data: Doc): Promise<void> {
         const fileSeen = file.state === "online" && !status.stale;
         const fileLogin = [files.username,files.host].filter(Boolean).join("@");
         const actions = [
-            act(active.length ? "观察终端" : "新建终端",active.length ? observe : control("connect"),"primary","terminal"),
-            act("运行交互测试",control("test"),undefined,"flask"),
-            act("更新密码",() => password(s,target),undefined,"lock"),
-            ...(hasSSH ? [act("核验 SSH 身份",() => hostKey(s,target),undefined,"link")] : []),
-            act("调整分组",() => group(s,target)),act("在原控制台打开",() => s.console({target:name})),
-            act("预览删除",() => previewRemoval(s,target),"danger")];
-        return {layout:"device",caption:name+" · 概览",bar:deviceBar(s,target,"概览",sole),title:name,kicker:s.title,
-            status:status.stale ? summary.last_confirmed_at ? "观测已过期" : "尚未采集" : str(summary.state_label,"尚未观测"),summary:targetLabel(target),
-            facts:[["最近确认",recent ? time(summary.last_confirmed_at) : "尚无近期记录"],["本机活动终端",active.length],
-                ["设备代次",target.target_generation],["配置指纹",target.target_config_fingerprint]],actions,
+            act("编辑连接",()=>editTarget(s,target),"quiet","settings"),
+            ...(s.groupCount ? [act("移动到分组",()=>group(s,target))] : []),
+            act("删除设备",()=>previewRemoval(s,target),"danger")];
+        const extra = await contributedActions(s,"device.actions",{target:name,target_generation:t.target_generation,
+            target_config_fingerprint:t.target_config_fingerprint});
+        return {layout:"device",caption:title+" · 概览",bar:{...deviceBar(s,target,"概览",active),
+            rename:act("重命名设备",()=>renameTarget(s,target),"flat","edit")},title,kicker:s.title,
+            status:summary.last_confirmed_at ? status.stale ? "观测已过期" : str(summary.state_label) : undefined,
+            summary:targetLabel(target),actions,
             sections:[
-                {title:"连接与服务",view:"services",action:act("刷新设备",()=>s.pages.refresh(),"quiet","refresh"),rows:[
-                    {title:str(cfg.protocol,"ssh").toUpperCase()+" 终端",icon:"terminal",
-                        sub:active.length === 1 ? (active[0]!.shared ? "共享终端" : "独立终端")+" · "+owner(active[0]!) :
-                            active.length ? active.length+" 个活动终端" : str(doc(terminal.error).message,"尚未打开会话"),
-                        status:active.length ? "已连接" : "未连接",
-                        actions:[act(active.length ? "另开终端" : "检查登录",connected ? () => openAnother(s,connected) :
-                            active.length ? control("connect") : () => diagnostic(s,target,false),"quiet")]},
-                    {title:str(files.protocol)==="sftp" ? "SFTP 文件" : "SSH 文件",icon:"folder",sub:files.available ? fileLogin+":"+str(files.port,"22") :
-                        "传文件需要配置 SSH 文件账号。",status:!files.available ? "未配置" : fileSeen ? "可用" :
-                            file.last_confirmed_at ? "确认已过期" : "尚未确认",
-                        actions:files.available ? [act("浏览目录",control("filesHome"),"quiet"),
-                            act("核对文件身份",()=>hostKey(s,target,true)),act("上传文件",control("upload")),
-                            act("下载文件",control("download")),act("传至其他设备",control("transfer"))] :
-                            [act("配置通道",() => editTarget(s,target),"quiet")]},
-                    {title:"Helper",icon:"box",sub:str(storage.resolved_helper_dir ?? cfg.helper_dir,"终端账号的作业与日志"),
+                {title:"连接与服务",view:"services",rows:[
+                    ...(allowed("session") ? [{title:str(cfg.protocol,"ssh").toUpperCase()+" 终端",icon:"terminal" as const,
+                        sub:active.length===1 ? (active[0]!.shared ? "共享终端" : "独立终端")+" · "+owner(active[0]!) :
+                            active.length ? active.length+" 个活动终端" : str(doc(terminal.error).message),
+                        status:active.length ? connected ? "已连接" : "连接中断" : undefined,
+                        actions:active.length ? [act("另开终端",connected ? () => openAnother(s,connected) :
+                            control("connect"),"quiet")] : []}] : []),
+                    ...(files.available ? [{title:str(files.protocol)==="sftp" ? "SFTP 文件" : "SSH 文件",icon:"folder" as const,
+                        sub:fileLogin+":"+str(files.port,"22"),status:fileSeen ? "可用" :
+                            file.last_confirmed_at ? "确认已过期" : undefined}] : []),
+                    ...(allowed("job") && (storage.verified || storage.error) ? [{title:"Helper",icon:"box" as const,sub:str(storage.resolved_helper_dir ?? cfg.helper_dir,"终端账号的作业与日志"),
                         status:storage.verified === true ? "就绪" : "尚未检查",
-                        actions:[act("管理 Helper",control("helper"),"quiet")]}
+                        actions:[act("管理 Helper",control("helper"),"quiet")]}] : [])
                 ]},
-                ...(active.length ? [{title:"活动终端",rows:active.map(session => ({
-                    key:str(session.id),title:(session.shared ? "共享终端 " : "独立终端 ")+str(session.id).slice(0,8),
-                    status:owner(session),meta:time(session.last_activity_at),
+                ...(active.length>1 ? [{title:"活动终端",rows:active.map((session,i) => ({
+                    key:str(session.id),title:str(doc(session.profile).name) || (session.shared ? "共享终端 " : "独立终端 ")+(i+1),
+                    status:owner(session),meta:time(session.created_at ?? session.last_activity_at),
                     actions:[act("观察原终端",() => s.nav.open("terminal",{id:session.id}),"quiet"),
                         ...(s.nav.observe ? [act("在底部观察",()=>s.nav.observe!(identifier(session.id)),"quiet")] : [])]}))}] : []),
-                {title:"最近活动",view:"services",action:act("执行记录",control("history"),"quiet","history"),rows:[
-                    {title:"设备监测",icon:"monitor",sub:recent ? "最近确认 "+time(summary.last_confirmed_at) : "暂无近期采集",
-                        status:typeof count==="number" ? "系统登录 "+count+" 个会话" : undefined,
-                        actions:[act("查看监测",control("monitor"),"quiet")]},
-                    {title:"后台作业",icon:"job",sub:"按作业编号查看进度与日志",actions:[act("查看作业",control("jobs"),"quiet")]}]},
-                {title:"连接与诊断",rows:[{title:"设备设置",actions:[
-                    ...await contributedActions(s,"device.actions",{target:name,target_generation:t.target_generation,
-                        target_config_fingerprint:t.target_config_fingerprint}),act("编辑连接",()=>editTarget(s,target),"quiet","settings"),
-                    act("诊断能力",() => diagnostic(s,target,true),"quiet","tool"),
-                    ...(active.length ? [act("检查登录",()=>diagnostic(s,target,false))] : [])]}]},
+                ...(summary.last_confirmed_at ? [{title:"最近活动",view:"services" as const,action:act("执行记录",control("history"),"quiet","history"),rows:[
+                    {title:"设备监测",icon:"monitor" as const,sub:(recent ? "最近确认 " : "上次采集 ")+time(summary.last_confirmed_at),
+                        status:recent && typeof count==="number" ? "系统登录 "+count+" 个会话" : undefined,
+                        actions:[act("查看监测",control("monitor"),"quiet")]}]}] : []),
+                ...(extra.length ? [{title:"设备扩展",rows:[{title:"可用操作",actions:extra}]}] : []),
                 evidence({environment:doc(target.inspection),storage:target.storage,config:cfg},"查看当前配置与检查结果")
             ]};
     });
@@ -334,14 +349,18 @@ export async function device(s: Scope, data: Doc): Promise<void> {
 export async function group(s: Scope, t?: Doc): Promise<void> {
     const info = await s.runtime.get(["target","group","list"]);
     const groups = rows(info.groups);
-    const command = await pick(t ? "调整 " + str(t.name) + " 所属分组" : "管理设备分组",[
-        choice("创建分组","create"),...(t ? [choice("移到已有分组","move"),choice("移回未分组","ungrouped")] : []),
-        ...(groups.length ? [choice("重命名分组","rename"),choice("解散分组","dissolve")] : [])]);
+    const current = t && str(doc(info.members)[str(t.name)]);
+    const selected = t && groups.length ? await pick("移动 "+str(t.display_name,str(t.name)),[
+        ...groups.filter(g=>g.id!==current).map(g=>choice(str(g.name),str(g.id))),
+        ...(current?[choice("未分组","@ungrouped")]:[]),choice("新建分组…","@create")]) : undefined;
+    const command = t ? !groups.length || selected==="@create" ? "create" : selected==="@ungrouped" ? "ungrouped" : selected ? "move" : undefined :
+        !groups.length ? "create" : await pick("管理设备分组",[choice("创建分组","create"),
+            choice("重命名分组","rename"),choice("解散分组","dissolve")]);
     if (!command) return;
     const args = ["target","group",command === "ungrouped" ? "move" : command];
     let before = "";
     if (command !== "create" && command !== "ungrouped") {
-        const chosen = await pick("选择分组",groups.map(g => choice(str(g.name),g)));
+        const chosen = t ? groups.find(g=>g.id===selected) : await pick("选择分组",groups.map(g => choice(str(g.name),g)));
         if (!chosen) return;
         if (command === "move") args.push("--to");
         args.push(identifier(chosen.id ?? chosen.group_id));
@@ -357,9 +376,7 @@ export async function group(s: Scope, t?: Doc): Promise<void> {
     if (t && ["create","move","ungrouped"].includes(command))
         args.push("--target",str(t.name),required(t.target_generation,"设备代次"));
     const dissolve = command === "dissolve";
-    if (!await confirm(dissolve ? "解散分组 " + before + "？" : "保存分组变更？",dissolve ?
-        "组内设备将回到未分组。设备连接与历史不变。" : [str(t?.name),before,name,command === "ungrouped" ?
-            "未分组" : ""].filter(Boolean).join(" → "),dissolve ? "解散此分组" : "保存分组")) return;
+    if (dissolve&&!await confirm("解散分组 " + before + "？","组内设备将回到未分组。设备连接与历史不变。","解散此分组")) return;
     await s.runtime.submit([...args,"--revision",required(info.revision,"分组修订")]);
     s.nav.refresh();
 }

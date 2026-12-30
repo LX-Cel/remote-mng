@@ -57,19 +57,21 @@ export function testOutcome(r: Doc): string {
 
 export async function test(s: Scope, data: Doc): Promise<void> {
     const catalog = await s.runtime.get(["test","catalog"]);
-    const devices = rows(catalog.devices);
-    const name = str(data.name) || await pick("选择交互测试设备",devices.map(d => choice(str(d.target),str(d.target),
-        str(d.profile),doc(d.control).paused ? "队列已暂停" : label(d.state))).concat([choice("管理测试与历史","")]));
+    const eligible=rows(catalog.tests).filter(t=>t.enabled!==false);
+    const devices = rows(catalog.devices).filter(d=>d.enabled!==false&&eligible.some(t=>strs(t.allowed_targets).includes(str(d.target))));
+    if(!devices.length)return testLibrary(s);
+    const name = str(data.name) || (devices.length===1 ? str(devices[0]?.target) :
+        await pick("选择交互测试设备",devices.map(d => choice(str(d.display_name,str(d.target)),str(d.target),
+            str(d.profile),doc(d.control).paused ? "队列已暂停" : label(d.state)))));
     if (name === undefined) return;
     if (!name) return testLibrary(s);
     const t = await s.checked({...data,name});
     if (!t) return;
-    const tests = rows(catalog.tests).filter(d => strs(d.allowed_targets).includes(name));
+    const tests = eligible.filter(d => strs(d.allowed_targets).includes(name));
     if (!tests.length || !devices.some(d => d.target === name)) {
-        await vscode.window.showInformationMessage("尚未为 " + name + " 配置测试定义及前台。");
         return testLibrary(s);
     }
-    const selected = await pick(name + " · 选择测试",tests.map(d =>
+    const selected = tests.length===1 ? tests[0] : await pick(name + " · 选择测试",tests.map(d =>
         choice(str(d.name),d,d.enabled ? (d.validation === "simulator" ? "仅模拟" : str(d.validation)) : "已停用",
             str(d.description))));
     if (!selected) return;
@@ -82,24 +84,23 @@ export async function test(s: Scope, data: Doc): Promise<void> {
         if (plan.target !== name || plan.test !== id || plan.revision !== t.revision)
             throw new Failure("config_conflict","测试定义或设备已变化，请重新选择。");
         const queue = doc(plan.control).paused || strs(plan.blocked_by).length > 0;
-        const button = queue ? "加入测试队列" : "提交本轮测试";
+        const button = queue ? "加入测试队列" : "开始测试";
         const blockers = strs(plan.blockers).map(k => blocked[k] ?? k).join("，");
         let submitted = false;
         s.pages.show("test-preview:" + randomUUID(),"测试预览 · " + id,async () => ({
             layout:"preview",icon:"flask",title:id,kicker:s.title + "  /  " + name,status:submitted ? "请查原记录" :
                 !plan.allowed ? "无法提交" : queue ? "将排队" : "预检允许",
-            summary:blockers || "只提交本轮测试。不会传包或加载版本。结果以本次运行的完成证据为准。",
+            summary:blockers || (queue?"释放资源并恢复队列后，将自动开始测试。":""),
             facts:[["测试设备",targetLabel(t)],["判据",plan.validation === "simulator" ? "回环模拟" : plan.validation],
-                ["队列",doc(plan.control).paused ? "已暂停" : "可调度"],["占用资源的测试",strs(plan.blocked_by).join("、") || "无"]],
+                ...(queue?[["队列",doc(plan.control).paused ? "已暂停" : "资源占用中"] as [string,string]]:[])],
             actions:[...(plan.allowed === true && !submitted ? [act(button,async () => {
-                if (submitted || !await confirm(button + "？",[s.title,name,targetLabel(t),id,str(plan.command_preview),
-                    "将由管理器在专用前台发送命令。排队任务可能在稍后启动。"].join("\n"),button)) return;
+                if (submitted) return;
                 submitted = true;
                 const result = await s.write("test","测试 · " + name + " · " + id,
                     ["test","run",...base,"--expected-revision",required(plan.revision,"测试修订")],name,{input});
                 testReport(s,result);
-            },"primary")] : []),act("调整参数",() => test(s,{name,reviewed:t})),
-                act("管理队列",() => testLibrary(s))],
+            },"primary")] : []),...(fields.length?[act("调整参数",() => test(s,{name,reviewed:t}))]:[]),
+                ...(queue||blockers?[act("管理队列",() => testLibrary(s))]:[])],
             sections:[{title:"将发送的命令",code:str(plan.command_preview)},
                 {title:"参数",facts:Object.entries(doc(plan.parameters))},evidence(plan)]
         }));
@@ -252,7 +253,10 @@ export function testLibrary(s: Scope, filter = "all", cursor?: string): void {
         const [catalog,list] = await Promise.all([s.runtime.get(["test","catalog"]),
             s.runtime.get(["test","list","--limit","25","--state",filter,...(cursor ? ["--cursor",cursor] : [])])]);
         const devices = rows(catalog.devices);
-        const actions = [act("交互测试",() => test(s,{}),"primary"),act("预览配置文件",() => configureTests(s)),
+        const usable=devices.filter(d=>d.enabled!==false&&rows(catalog.tests).some(
+            t=>t.enabled!==false&&strs(t.allowed_targets).includes(str(d.target))));
+        const actions = [...(usable.length?[act("交互测试",() => test(s,{}),"primary")]:[]),
+            act("导入测试配置",() => configureTests(s),usable.length?undefined:"primary"),
             act("筛选记录",async () => {
                 const next = await pick("测试状态",[choice("全部","all"),choice("活动测试","active"),
                     choice("待核实","attention"),choice("已结束","completed")]);
@@ -262,7 +266,7 @@ export function testLibrary(s: Scope, filter = "all", cursor?: string): void {
         return {layout:"library",icon:"flask",title:"测试与队列",kicker:s.title,status:devices.length + " 台设备",actions,
             sections:[{title:"测试设备",note:devices.length ? undefined : "在此宿主预览项目提供的测试配置文件，核对前台、命令与判据后再保存。",
                 rows:devices.map(d => ({title:str(d.target),sub:str(d.profile),status:doc(d.control).paused ? "队列已暂停" : label(d.state),
-                    actions:[act("选择测试",() => test(s,{name:d.target})),act(doc(d.control).paused ? "恢复队列" : "暂停队列",
+                    actions:[...(usable.includes(d)?[act("选择测试",() => test(s,{name:d.target}))]:[]),act(doc(d.control).paused ? "恢复队列" : "暂停队列",
                         () => controlQueue(s,d,catalog.revision))]}))},
                 {title:"运行记录",rows:rows(list.runs).map(r => ({title:str(r.test) + " · " + str(r.target),status:testOutcome(r),
                     sub:str(r.id),meta:time(r.created_at),actions:[act("查看本轮",() => testReport(s,r))]}))},

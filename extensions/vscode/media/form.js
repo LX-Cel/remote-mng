@@ -28,6 +28,11 @@
     review.disabled = true;
     api.postMessage({id,type:"review",values:Object.fromEntries(new FormData(form))});
   });
+  document.getElementById("alternate")?.addEventListener("click",e=>{
+    if (!e.isTrusted || review.disabled) return;
+    review.disabled = true;
+    api.postMessage({id,type:"alternate",values:Object.fromEntries(new FormData(form))});
+  });
   document.getElementById("cancel").onclick = e => { if (e.isTrusted) api.postMessage({id,type:"cancel"}); };
   window.addEventListener("message",({data}) => {
     notice.textContent = data.notice || "";

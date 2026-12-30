@@ -1,0 +1,153 @@
+import {randomUUID} from "node:crypto";
+import {Doc, doc, Failure, identifier, required, str, strs} from "./model";
+import {binding, Scope} from "./scope";
+import {ask, choice, confirm, pick} from "./ui";
+import * as vscode from "vscode";
+
+/** A plain, rejected SSH handshake or an explicit inspection can ask for a key.
+ * Never use this path on an ambiguous outcome, a write or an unrelated channel. */
+export function rejectedRoute(error: unknown, target: Doc, file = false): string | undefined {
+    if (!(error instanceof Failure) || !["host_key_untrusted","host_key_changed","host_key_mismatch"].includes(error.code)) return;
+    const diagnostic = doc(error.details.diagnostic);
+    if (!file && error.details.open_outcome !== "not_started") return;
+    const route = str(diagnostic.route,str(error.details.route,"target"));
+    const cfg = doc(target.config);
+    if (file && cfg.transfer) {
+        if (["jump","transfer.jump"].includes(route)) return "transfer.jump";
+        if (["target","transfer"].includes(route)) return "transfer";
+        return;
+    }
+    if (cfg.protocol !== "telnet" && (route === "target" || (route === "jump" && cfg.jump))) return route;
+    return;
+}
+
+export async function verifyKey(s: Scope, t: Doc, requested?: string): Promise<Doc | undefined> {
+    const cfg = doc(t.config), transfer = doc(cfg.transfer);
+    const choices = [];
+    if (cfg.protocol !== "telnet") choices.push(choice("终端主机","target",str(cfg.host)));
+    if (cfg.jump) choices.push(choice("终端跳板机","jump",str(doc(cfg.jump).host)));
+    if (cfg.transfer) choices.push(choice("文件通道","transfer",str(transfer.host,str(cfg.host))));
+    if (transfer.jump || (cfg.transfer && cfg.jump)) choices.push(choice("文件跳板机","transfer.jump"));
+    const route = requested ?? (choices.length === 1 ? choices[0]!.value : await pick("核对 SSH 指纹",choices));
+    if (!route || !choices.some(c => c.value === route)) return;
+    const name = required(t.name,"设备");
+    const probe = await s.runtime.get(["target","hostkey","probe",name,"--route",route,...binding(t)]);
+    if (probe.name !== name || probe.route !== route || probe.revision !== t.revision ||
+        probe.target_generation !== t.target_generation || probe.target_config_fingerprint !== t.target_config_fingerprint)
+        throw new Failure("target_binding_changed","连接已变化，停止核验。");
+    const host = required(probe.host,"地址")+":"+str(probe.port);
+    if (probe.identity_state === "revoked") throw new Failure("host_key_revoked","此端点的公钥已撤销，连接已停止。");
+    if (probe.identity_state === "verified" && probe.trusted === true) {
+        if (requested) return t;
+        void vscode.window.showInformationMessage(host+" 的主机身份已验证。");
+        return;
+    }
+    const mark = required(probe.fingerprint,"主机指纹");
+    const old = strs(probe.previous_fingerprints);
+    const changed = probe.identity_state === "changed" || old.length > 0;
+    const fingerprint = await ask((changed ? "密钥已变化 · " : "首次连接 · ")+host+ " · " +mark,
+        "输入从管理员或设备控制台核对的 SHA256 指纹。"+(changed ? "接下来确认替换。" : "按回车信任此端点并继续。"),
+        "",v => v.trim() !== mark ? "与设备提供的指纹不一致。" : undefined);
+    if (!fingerprint) return;
+    if (mark !== fingerprint.trim()) throw new Failure("fingerprint_mismatch","指纹不一致，未建立信任。");
+    if (changed && !await confirm("替换 "+host+" 的已信任密钥？",
+        [route,mark,...old.map(o => "原指纹 "+o),"仅替换此通道的身份记录。"].join("\n"),"替换指纹并继续")) return;
+    const args = ["target","hostkey","trust",identifier(probe.probe_id),"--fingerprint",mark,
+        "--revision",required(probe.revision,"配置修订"),"--confirm",...(changed ? ["--replace"] : [])];
+    s.active();
+    const plan = await s.runtime.get(args);
+    if (plan.dry_run !== true || plan.revision !== probe.revision || plan.fingerprint !== mark || plan.name !== name)
+        throw new Failure("wrong_receipt","核验结果不一致，未保存身份。");
+    s.active();
+    const saved = await s.runtime.submit([...args,"--apply"]);
+    s.nav.refresh();
+    if (!saved.trusted || saved.name !== name || saved.fingerprint !== mark || saved.target_generation !== t.target_generation ||
+        !saved.target_config_fingerprint) throw new Failure("wrong_receipt","回执与核验设备不一致，已停止。");
+    const latest = await s.checked({name,reviewed:saved});
+    if (latest && latest.revision === saved.revision) return latest;
+    throw new Failure("target_binding_changed","连接配置已变化，已停止。");
+}
+
+async function readyVault(s:Scope, state:Doc):Promise<boolean> {
+    if (state.state==="ready" || state.state==="unconfigured" && state.automatic_unlock) return true;
+    if (state.state!=="locked" && state.state!=="unconfigured")
+        throw new Failure("credential_store_unavailable","本机密码保护暂不可用，已保留原配置。");
+    const setup=state.state==="unconfigured";
+    const args=["vault",setup?"setup":"unlock"];
+    let input;
+    if (state.requires_passphrase) {
+        const options={password:true,ignoreFocusOut:true,
+            validateInput:(v:string)=>v.length<8 || v.length>1024 || /[\r\n\0]/.test(v) ? "请输入 8 到 1024 个字符。" : undefined};
+        const phrase=await vscode.window.showInputBox({...options,title:setup?"设置本机凭据库密码":"解锁已保存的密码",
+            prompt:s.title+(setup?" · 用于保护此账户的设备密码，请妥善保管。":" · 解锁后继续刚才的操作。")});
+        if (!phrase) return false;
+        if (setup && (await vscode.window.showInputBox({...options,title:"再次输入凭据库密码",
+            validateInput:v=>v===phrase?undefined:"两次输入不同。"}))!==phrase) return false;
+        input=phrase+"\n";
+        args.push("--stdin");
+    }
+    s.active();
+    const result=await s.runtime.submit(args,{input});
+    return result.state==="ready" || doc(result.vault).state==="ready";
+}
+
+/** Read a secret only in a native password field. Lost replies are resolved by
+ * the original request, without sending any password a second time. */
+export async function updatePassword(s:Scope,t:Doc,endpoint:string):Promise<Doc|undefined> {
+    const cfg=doc(t.config), route=endpoint==="login"?cfg:doc(cfg[endpoint]);
+    const name=required(t.name,"设备"), id="vs-"+randomUUID();
+    const address=[str(route.username) || (endpoint==="transfer"?str(cfg.username):""),route.host||cfg.host].filter(Boolean).join("@");
+    const port=route.port || (endpoint==="transfer" && cfg.protocol!=="telnet" && cfg.port) || (route.protocol==="telnet"?23:22);
+    const kind=endpoint==="login"?"登录":endpoint==="transfer"?"文件账号":"跳板机";
+    const state=await s.runtime.get(["vault","status"]);
+    if (!await readyVault(s,state)) return;
+    const secret=await vscode.window.showInputBox({title:kind+"密码 · "+address+":"+port,password:true,
+        ignoreFocusOut:true,prompt:"按 Enter 在 "+s.title+" 加密保存并替换此账号原密码。"});
+    if (!secret) return;
+    if (/[\r\n\0]/.test(secret)) throw new Failure("invalid_secret","仅支持单行口令。");
+    s.active();
+    let result:Doc;
+    try {
+        result=await s.runtime.submit(["target","password","set",name,"--endpoint",endpoint,"--stdin",...binding(t),
+            "--revision",required(t.revision,"配置修订"),"--request-id",id],{input:secret+"\n"});
+    } catch(error) {
+        if (error instanceof Failure && !["unknown","timeout","invalid_response","daemon_unreachable","connection_lost","internal_error"].includes(error.code)) throw error;
+        result=await s.runtime.get(["target","password","status",name,"--request-id",id]).catch(()=>({}));
+    }
+    if (result.state!=="succeeded" || result.name!==name || result.endpoint!==endpoint ||
+        result.request_id!==id || result.reviewed_revision!==t.revision || !result.revision)
+        throw new Failure("unknown","未核实本次密码更新，未重新发送。",{request_id:id});
+    s.nav.refresh();
+    const current=await s.target(name);
+    if (!current || current.target_generation!==t.target_generation || current.revision!==result.revision)
+        throw new Failure("target_binding_changed","连接配置已变化，已停止。");
+    return current;
+}
+
+export async function recoverLogin(s:Scope,t:Doc,error:unknown,repaired:Set<string>,file=false):Promise<Doc|undefined> {
+    if (!(error instanceof Failure) || (!file && error.details.open_outcome!=="not_started")) throw error;
+    const route = rejectedRoute(error,t,file);
+    if (route && !repaired.has(route)) {
+        repaired.add(route);
+        return verifyKey(s,t,route);
+    }
+    const cfg = doc(t.config);
+    const hop = str(doc(error.details.diagnostic).route) || str(error.details.route) || "target";
+    if (!["jump","target","transfer","transfer.jump"].includes(hop)) throw error;
+    const jump=hop==="jump" || hop==="transfer.jump";
+    const endpoint=jump?"jump":file && cfg.transfer?"transfer":"login";
+    const account=endpoint==="login"?cfg:doc(cfg[endpoint]);
+    if (file && jump && doc(cfg.transfer).jump || account.protocol==="telnet") throw error;
+    const locked=["credential_locked","vault_locked"].includes(error.code);
+    const key=locked ? "unlock" : "auth."+endpoint;
+    if (repaired.has(key)) throw error;
+    repaired.add(key);
+    if (locked) {
+        if (!await readyVault(s,await s.runtime.get(["vault","status"]))) return;
+        return s.checked({name:t.name,reviewed:t});
+    }
+    if (!["authentication_failed","credential_missing","login_required"].includes(error.code) || account.password_env ||
+        account.passphrase_ref || account.passphrase_env || strs(account.client_keys).length || account.login_flow ||
+        Array.isArray(account.login_steps) && account.login_steps.length || jump && !cfg.jump) throw error;
+    return updatePassword(s,t,endpoint);
+}

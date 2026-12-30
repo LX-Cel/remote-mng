@@ -4,7 +4,7 @@ import {randomUUID} from "node:crypto";
 import {Doc, doc, Failure, identifier, isDoc, label, publicData, required, rows, str, strs} from "./model";
 import {act, Action, choice, confirm, evidence, Facts, multi, pick, Row, StepEditor} from "./ui";
 import {Field, form} from "./form";
-import {Scope} from "./scope";
+import {Scope, targetLabel} from "./scope";
 
 type Option = [string,string];
 const steps: Option[] = [["remote","远端命令"],["local","本机命令"],["job","后台作业"],["transfer","传文件"],
@@ -292,9 +292,9 @@ function showDefinition(s: Scope, value: Doc): void {
         try {
             const input = await validate();
             const name = str(draft.name);
-            if (!await confirm(revision ? "更新已保存的任务？" : "保存新的常用任务？",
-                [s.title,name,rows(draft.steps).length + " 步",revision ? "基于修订 " + revision + " 保存，已有环境可能需要重新核对。" :
-                    "保存后可绑定设备和路径。","保存不会运行步骤或启动设备连接。"].join("\n"),"保存任务")) return;
+            if (revision && !await confirm("更新已保存的任务？",
+                [s.title,name,rows(draft.steps).length + " 步","保存将替换修订 " + revision + "，已有环境可能需要重新核对。"].join("\n"),
+                "更新任务")) return;
             const flags = revision ? ["--id",identifier(value.id),"--revision",revision] : [];
             const result = await s.write("draft","保存任务 · " + name,["workflow","save","--file","-",...flags],"library",{input});
             stored = identifier(result.id);
@@ -419,11 +419,41 @@ export async function exportTask(s: Scope, task: Doc): Promise<void> {
 }
 
 export async function createTask(s: Scope): Promise<void> {
-    const kind = await pick("新建常用任务",[choice("从操作记录创建","receipts","选择命令、传包与测试的原回执"),
-        choice("空白任务","blank"),choice("传包与人工核对","send"),choice("构建、加载与版本核对","build"),
-        choice("前台与交互测试","test"),choice("从文件导入","import","先核对定义、摘要和脚本")]);
-    if (!kind) return;
-    if (kind === "receipts") return fromHistory(s);
-    if (kind === "import") return importTask(s);
-    showDefinition(s,{definition:template(kind)});
+    const devices=(await s.targets()).filter(t=>t.binding_state==="available");
+    const choices:Option[]=[["","请选择设备或项目"],...devices.map(t=>[str(t.name),
+        str(t.display_name,str(t.name))+" · "+targetLabel(t)] as Option),["@local","本机项目"]];
+    let saved="";
+    form(s,"添加任务","",[{title:"常用命令",fields:[
+        {name:"target",label:"在哪里运行",options:choices,required:true,
+            initial:devices.length===1 ? str(devices[0]?.name) : devices.length ? "" : "@local"},
+        {name:"project",label:"本机项目目录",initial:s.root?s.project():"",required:true,when:["target","@local"]},
+        {name:"name",label:"任务名称（可选）",hint:"根据命令自动命名"},
+        {name:"action",label:"命令",lines:4,required:true,hint:"每行一条命令，失败时停止"}]},
+        {title:"工作目录",advanced:true,fields:[{name:"cwd",label:"工作目录（可选）"}]}],"保存任务",async v=>{
+        if(!saved){
+            const name=required(v.target,"运行位置"),local=name==="@local";
+            const location=local ? await s.workspaceBinding(required(v.project,"本机项目目录")) : name;
+            const action=required(v.action,"命令").trim(),word=action.split(/\s+/,1)[0]||"";
+            const title=str(v.name).trim()||(/^[a-zA-Z][\w.-]{0,39}$/.test(word)?word:"常用命令");
+            const command={...basic("run",local?"local":"remote","运行命令","target"),action,timeout:3600,
+                ...(action.includes("\n")?{command_mode:"checked"}:{}),...(v.cwd?.trim()?{cwd:v.cwd.trim()}:{})};
+            const definition={format:"remote-mng.workflow",version:2,name:title,description:"",requires:[],
+                roles:[{key:"target",kind:local?"workspace":"device",label:"执行环境"}],steps:[command]};
+            const args=["workflow","save","--file","-","--binding","target="+location];
+            if(!local)args.push("--expected-generation","target="+required(
+                devices.find(t=>t.name===name)?.target_generation,"设备身份"));
+            const result=await s.write("draft","保存任务 · "+title,args,"library",{input:JSON.stringify(definition)});
+            saved=identifier(result.id);
+        }
+        await s.nav.open("task",{id:saved});
+        return true;
+    },{label:"其他任务类型",open:async values=>{
+        const kind=await pick("新建任务",[choice("完整步骤","blank"),choice("传包与人工核对","send"),
+            choice("构建、加载与版本核对","build"),choice("前台与交互测试","test"),choice("从文件导入","import")]);
+        if(!kind)return false;
+        if(kind==="import"){await importTask(s);return false;}
+        if((values.action||values.name||values.cwd)&&!await confirm("改用其他任务类型？","尚未保存的命令和名称会被清除。","切换类型"))return false;
+        showDefinition(s,{definition:template(kind)});
+        return undefined;
+    }});
 }

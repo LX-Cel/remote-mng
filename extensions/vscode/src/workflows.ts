@@ -12,8 +12,10 @@ const getFlow = (s: Scope, id: unknown) => s.runtime.get(["workflow","get",ident
 const taskName = (task: Doc) => str(task.name) + " · 修订 " + str(task.revision);
 const rolesOf = (task: Doc) => rows(doc(task.definition).roles);
 const roleName = (task: Doc, key: unknown) => str(rolesOf(task).find(r => r.key === key)?.label,str(key));
-const roleFacts = (task: Doc, bindings: Doc): Facts => rolesOf(task).map(role =>
-    [str(role.label),str(bindings[str(role.key)],"未指定")]);
+const roleFacts = (task: Doc, bindings: Doc, titles?: unknown): Facts => rolesOf(task).map(role => {
+    const key = str(role.key), name = str(doc(titles)[key]), value = str(bindings[key],"未指定");
+    return [str(role.label),name ? name+" · "+value : value];
+});
 
 async function assignGroup(s: Scope, task?: Doc): Promise<void> {
     const current = await s.runtime.get(["workflow","group","list"]);
@@ -33,27 +35,39 @@ async function assignGroup(s: Scope, task?: Doc): Promise<void> {
     else if (action === "dissolve") args.push(identifier(dest?.id));
     else args.push(identifier(task?.id),...(dest ? ["--to",identifier(dest.id)] : ["--ungrouped"]));
     const title = action === "dissolve" ? "解散分组" : "保存任务分组";
-    if (await confirm(title + "？",[task?.name,dest?.name,name,action === "dissolve" ?
-        "该分组将移除，组内任务和运行记录会保留。" : ""].filter(Boolean).join("\n"),title))
-        await s.write("draft",title,[...args,"--revision",required(current.revision,"分组修订")],"group");
+    if (action === "dissolve" && !await confirm(title + "？",str(dest?.name)+"\n该分组将移除，组内任务和运行记录会保留。",title)) return;
+    await s.write("draft",title,[...args,"--revision",required(current.revision,"分组修订")],"group");
+}
+
+async function repeatTask(s:Scope, row:Doc):Promise<void>{
+    const previous=identifier(doc(row.latest_run).id);
+    try{
+        const run=await s.write("workflow","再次运行 · "+str(row.name),["workflow","run",...taskArgs(row),
+            "--repeat-from",previous],identifier(row.id),{timeout:90000});
+        await s.nav.open("taskReport",run);
+    }catch(e){
+        if(!(e instanceof Failure)||!["workflow_review_changed","workflow_revision_conflict"].includes(e.code))throw e;
+        await previewTask(s,await getFlow(s,row.id));
+    }
 }
 
 export function taskLibrary(s: Scope, offset = 0, query = ""): void {
     s.pages.show("tasks:" + offset + ":" + query,"常用任务",async () => {
-        const list = await s.runtime.get(["workflow","list","--limit","30","--offset",String(offset),
+        const list = await s.runtime.get(["workflow","list","--summary","--limit","30","--offset",String(offset),
             ...(query ? ["--query",query] : [])]);
-        const actions = [act("新建任务",() => createTask(s),"primary","add"),act("从回执创建",() => fromHistory(s)),
+        const actions = [act("添加任务",() => createTask(s),"primary","add"),act("从执行记录创建",() => fromHistory(s)),
             act("搜索",async () => {
                 const next = await ask("查找常用任务","按任务、分组或设备搜索。留空显示全部。",query,undefined,true);
                 if (next !== undefined) taskLibrary(s,0,next.trim());
-            }),act("管理分组",() => assignGroup(s)),act("测试与队列",() => s.nav.open("testLibrary")),act("请 Agent 起草",() => s.nav.open("consult",{intent:"create"}))];
+            }),act("管理分组",() => assignGroup(s)),act("测试与队列",() => s.nav.open("testLibrary")),act("让 Agent 创建",() => s.nav.open("consult",{intent:"create"}))];
         if (offset) actions.push(act("上一页",() => taskLibrary(s,Math.max(0,offset-30),query)));
         if (integer(list.total) > offset+30) actions.push(act("下一页",() => taskLibrary(s,offset+30,query)));
         return {layout:"library",icon:"tasks",title:query || "常用任务",kicker:s.title,status:str(list.total) + " 项",actions,
             sections:[{title:"任务库",note:rows(list.workflows).length ? "" : "暂无匹配任务。",
                 rows:rows(list.workflows).map(t => ({key:str(t.id),icon:"tasks",title:str(t.name),status:str(t.step_count) + " 步",
                     sub:str(t.description),meta:str(t.group_name,"未分组") + " · 修订 " + str(t.revision),
-                    actions:[act("打开任务",() => task(s,t)),act("调整分组",() => assignGroup(s,t))]}))}]};
+                    actions:[act("打开任务",() => task(s,t)),...(t.repeatable&&!t.default_environment_id?
+                        [act("再次运行",()=>repeatTask(s,t),"primary")]:[])]}))}]};
     });
 }
 
@@ -103,28 +117,31 @@ async function reviewEnvironment(s: Scope, t: Doc, env: Doc): Promise<void> {
         layout:"settings",icon:"network",title:str(env.name),kicker:s.title + "  /  " + str(t.name),status:info.stale || !info.can_reuse ? "需重新核对" : "可核对运行",
         facts:[["保存时修订",info.saved_revision],["任务修订",info.revision],...roleFacts(t,doc(settings.bindings))],
         actions:[...(info.can_reuse && !info.stale ? [act("核对运行",() => previewTask(s,t,{environment:env}),"primary")] : []),
-            act("重新选择位置",() => chooseRoles(s,t,false,settings))],sections:[evidence(settings,"查看保存的路径与参数")]
+            act("重新选择位置",() => chooseRoles(s,t,settings))],sections:[evidence(settings,"查看保存的路径与参数")]
     }));
 }
 
-async function chooseRoles(s: Scope, t: Doc, save: boolean, seed?: Doc): Promise<void> {
+async function chooseRoles(s: Scope, t: Doc, seed?: Doc): Promise<void> {
     const roles = rolesOf(t);
     if (!roles.length) return configure(s,t,{});
     const devices = roles.some(r => r.kind === "device") ? (await s.targets()).filter(d => d.binding_state === "available") : [];
     const choices: [string,string][] = [["","请选择设备"],...devices.map(d =>
-        [str(d.name),str(d.name) + " · " + targetLabel(d)] as [string,string])];
+        [str(d.name),str(d.display_name,str(d.name)) + " · " + targetLabel(d)] as [string,string])];
     const bindings = doc(seed?.bindings ?? t.bindings), generation = doc(seed?.expected_target_generations ?? t.binding_generations);
     const fields: Field[] = roles.map((r,index) => {
         const isDevice = r.kind === "device";
         const stored = str(bindings[str(r.key)]);
-        const initial = isDevice && !devices.some(v => v.name === stored) ? "" : stored;
+        const initial = isDevice && !stored && devices.length===1 ? str(devices[0]?.name) :
+            isDevice && !devices.some(v => v.name === stored) ? "" : stored;
         return {name:"role" + index,label:str(r.label),initial:initial || (!isDevice && s.root ? s.project() : ""),
             required:true,wide:true,options:isDevice ? choices : undefined,
-            help:isDevice ? "后续会核对设备身份和对应路径。" : s.runtime.install.bridge ?
+            help:isDevice ? undefined : s.runtime.install.bridge ?
                 "可填 Windows 盘符目录或 WSL 绝对目录。命令在 WSL 中执行。" : "填写此宿主上的工程绝对目录。"};
     });
-    form(s,save ? "绑定设备与目录" : "更换运行位置",taskName(t),
-        [{title:"角色与位置",fields}],save ? "预览绑定变更" : "下一步 · 核对路径与参数",async v => {
+    if (!seed) fields.push({name:"remember",type:"checkbox",label:"以后沿用这些位置"});
+    form(s,"更换运行位置",str(t.name),[{title:"设备与目录",fields}],"继续",async v => {
+            const save = !seed && v.remember === "yes";
+            const replaced: string[] = [];
             const bind: Record<string,string> = Object.create(null);
             const expected: Record<string,string> = Object.create(null);
             const args = ["workflow","bind",...taskArgs(t)];
@@ -141,22 +158,26 @@ async function chooseRoles(s: Scope, t: Doc, save: boolean, seed?: Doc): Promise
                     const newId = required(checked.target_generation,"设备代次");
                     if (bindings[key] === name && generation[key] && generation[key] !== newId) {
                         if (!save) throw new Failure("target_binding_changed","同名设备已被替换。请先在设备页核对身份，再重新绑定。");
-                        if (!await confirm("将角色重新绑定到同名新设备？",[role.label,name,targetLabel(checked),
-                            "确认已经核对终端与文件通道的身份，并检查原路径能否使用。"].join("\n"),"绑定已核验的新设备")) return;
+                        replaced.push(str(role.label)+" · "+name);
                     }
                     expected[key] = newId;
                     args.push("--expected-generation",key + "=" + newId);
-                    summary.push(str(role.label) + " · " + name + " · " + targetLabel(checked));
+                    summary.push(str(role.label) + " · " + str(checked.display_name,name) + " · " + targetLabel(checked));
                 } else {
                     summary.push(str(role.label) + " · " + name);
                 }
             }
-            if (!save) {
-                await configure(s,t,{bindings:bind,expected_target_generations:expected});
+            const changed = roles.some(r=>bindings[str(r.key)]!==bind[str(r.key)] || generation[str(r.key)]!==expected[str(r.key)]);
+            if (!save || !changed) {
+                // A different device cannot inherit absolute paths from the old preview.
+                await configure(s,t,{...(changed ? {} : seed),bindings:bind,expected_target_generations:expected});
                 return true;
             }
-            if (!await confirm("保存任务的设备与目录绑定？",[s.title,taskName(t),...summary,
-                "保存会产生新修订，旧环境需重新核对。不会执行任务。"].join("\n"),"保存绑定")) return;
+            if (Object.keys(bindings).length > 0 && !await confirm(replaced.length ? "将角色重新绑定到同名新设备？" : "保存新的设备与目录？",
+                [s.title,taskName(t),...summary,...(replaced.length ? ["同名新设备 · "+replaced.join("、"),
+                    "请先核对终端和文件通道的身份与实际路径。"] : []),
+                    "保存将产生新修订，旧环境需重新核对。不会执行任务。"].join("\n"),
+                replaced.length ? "绑定已核验的新设备" : "保存位置")) return;
             const saved = await s.write("draft","绑定任务 · " + str(t.name),args,"library");
             await task(s,saved);
             return true;
@@ -166,7 +187,7 @@ async function chooseRoles(s: Scope, t: Doc, save: boolean, seed?: Doc): Promise
 async function configure(s: Scope, t: Doc, settings: Doc): Promise<void> {
     const config = await s.runtime.get(["workflow","run-config",...taskArgs(t),"--settings","-"],
         {input:JSON.stringify(settings)});
-    if (strs(config.missing_roles).length) return chooseRoles(s,t,false);
+    if (strs(config.missing_roles).length) return chooseRoles(s,t);
     const nodes = rows(doc(t.definition).steps);
     const groups: {title:string;fields:Field[];advanced?:boolean}[] = [];
     const paths = rows(config.fields);
@@ -233,6 +254,7 @@ export async function previewTask(s: Scope, t: Doc, selected: Selection = {}): P
         strs(definition.requires).some(name => !doc(preview.script_sha256)[name]))
         throw new Failure("incompatible","预览中缺少步骤或依赖脚本的摘要。请核对配套管理器。");
     const steps = plan.map((node,i) => stepRow({...original[i],...node},roles));
+    const configurable = Object.keys(doc(settings.paths)).length || original.some(n => n.argument || n.kind === "test");
     const pending = plan.flatMap(n => strs(doc(n.test_preview).blocked_by));
     const risk = plan.filter(n => n.overwrite === true);
     const scopeName = str(selected.environment?.name,selected.settings ? "仅本次设置" : "任务绑定");
@@ -241,22 +263,20 @@ export async function previewTask(s: Scope, t: Doc, selected: Selection = {}): P
         layout:"preview",icon:"run",title:str(t.name),kicker:s.title + "  /  " + scopeName,status:submitted ? "已提交或待核实" :
             pending.length ? "资源已占用" : "已预检 · 尚未运行",
         summary:[pending.length ? "请先核对占用中的测试 " + pending.join("、") : "",
-            risk.length ? "以下步骤允许覆盖同名文件，覆盖后无法自动恢复。 " + risk.map(step => step.label).join("、") : ""]
+            risk.length ? "以下步骤允许覆盖同名文件，覆盖后无法自动恢复。 " + risk.map(step => step.label).join("、") : "",
+            plan.length && !preview.repeat_of ? "确认后将在以下位置执行，已派发的命令无法自动撤销。" : ""]
             .filter(Boolean).join("\n"),
-        facts:[["任务修订",t.revision],...roleFacts(t,bindings)],
+        facts:[["任务修订",t.revision],...roleFacts(t,bindings,preview.device_display_names)],
         actions:[...(!submitted && !pending.length ? [act("确认运行",async () => {
-            const locations = roleFacts(t,bindings).map(([role,name]) => role + " · " + str(name));
-            if (submitted || !await confirm("在这些位置运行任务？",[s.title,taskName(t),scopeName,...locations,
-                plan.length + " 步，按已核对的依赖执行。已派发的命令不能自动撤销。",
-                risk.length ? "允许覆盖同名文件的步骤 " + risk.map(step => step.label).join("、") : ""].filter(Boolean).join("\n"),
-                "开始运行")) return;
+            if (submitted) return;
             submitted = true;
             const result = await s.write("workflow","运行任务 · " + str(t.name),
                 ["workflow","run",...args,"--review-token",token],identifier(t.id),{input,timeout:90000});
             await s.nav.open("taskReport",result);
-        },"primary")] : []),act("调整路径与参数",() => configure(s,t,settings)),
-            act("换设备或目录",() => chooseRoles(s,t,false,settings)),
-            act("另存为运行环境",() => saveEnvironment(s,t,settings)),
+        },"primary")] : []),
+            ...(configurable ? [act("调整路径与参数",() => configure(s,t,settings))] : []),
+            ...(roles.length ? [act("换设备或目录",() => chooseRoles(s,t,settings))] : []),
+            ...(configurable || selected.settings ? [act("另存为运行环境",() => saveEnvironment(s,t,settings))] : []),
             ...pending.map(id => act("查看占用 " + id.slice(0,8),() => s.nav.open("testReport",{id})))],
         sections:[{title:"实际执行步骤",sequence:true,rows:steps},
             ...(strs(definition.requires).length ? [{title:"依赖脚本 · SHA-256",facts:Object.entries(doc(preview.script_sha256))}] : []),
@@ -289,22 +309,23 @@ export async function task(s: Scope, data: Doc): Promise<void> {
         const actions: Action[] = [];
         if (env.default_environment_id && !saved) throw new Failure("workflow_conflict","默认环境已丢失，请重新核对。");
         if (saved?.stale) actions.push(act("检查已过期的环境",() => reviewEnvironment(s,t,saved),"primary"));
-        else if (incomplete) actions.push(act("绑定设备与目录",() => chooseRoles(s,t,true),"primary"));
+        else if (incomplete) actions.push(act("选择设备与目录",() => chooseRoles(s,t),"primary"));
+        else if (!saved && data.repeatable && data.revision===t.revision && doc(data.latest_run).id===rows(runs.runs)[0]?.id)
+            actions.push(act("再次运行",()=>repeatTask(s,{...t,latest_run:data.latest_run}),"primary"));
         else actions.push(act("核对运行",() => previewTask(s,t,{environment:saved}),"primary"));
         actions.push(act("编辑任务",()=>editTask(s,t),undefined,"edit"));
-        if (roles.length) actions.push(act("换设备或路径",() => chooseRoles(s,t,false)));
-        if (!incomplete && roles.length) actions.push(act("修改绑定",() => chooseRoles(s,t,true)));
+        if (!incomplete && roles.length) actions.push(act("换设备或路径",() => chooseRoles(s,t)));
         actions.push(act("导出任务",() => exportTask(s,t)));
         const recent: Row[] = rows(runs.runs).map(r => ({title:time(r.created_at),meta:"修订 " + str(r.revision),
             status:label(r.state),sub:str(doc(r.issue).message),actions:[act("查看运行",() => s.nav.open("activity",
                 {kind:"workflow",id:r.id}))]}));
         return {layout:"task",caption:str(t.name),title:str(t.name),kicker:s.title + "  /  " + str(t.group_name,"常用任务"),summary:str(definition.description),
             status:saved?.stale ? "默认环境已过期" : incomplete ? "尚未绑定" : "修订 " + str(t.revision),
-            facts:[["运行时使用",saved?.name ?? "任务绑定"],["步骤",rows(definition.steps).length],["任务编号",id]],actions,
+            facts:[["任务编号",id],["运行时使用",saved?.name ?? "任务绑定"],["步骤",rows(definition.steps).length]],actions,
             sections:[{title:"任务步骤",view:"editor",rows:rows(definition.steps).map(step => stepRow(step,roles))},
-                {title:"任务绑定",facts:roleFacts(t,bindings),note:saved ? "默认环境会覆盖以下绑定，运行前展示实际位置。" : ""},
-                {title:"运行环境",rows:environmentRows(s,t,env),note:rows(env.environments).length ? "" : "可在运行预览中另存当前设备和路径。"},
-                {title:"最近运行",rows:recent,note:recent.length ? "" : "还没有运行记录。"},
+                {title:"任务绑定",facts:roleFacts(t,bindings,t.device_display_names),note:saved ? "默认环境会覆盖以下绑定，运行前展示实际位置。" : ""},
+                ...(rows(env.environments).length ? [{title:"运行环境",rows:environmentRows(s,t,env)}] : []),
+                ...(recent.length ? [{title:"最近运行",rows:recent}] : []),
                 {title:"任务管理",rows:[{title:"此宿主的任务库",actions:[
                     act("调整分组",() => assignGroup(s,t)),
                     act("请 Agent 修改",() => s.nav.open("consult",{intent:"edit",refs:{id,revision:t.revision}})),act("新建副本",() => editTask(s,{definition:{...definition,name:str(t.name) + " 副本"}})),

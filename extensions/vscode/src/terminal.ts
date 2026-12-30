@@ -1,4 +1,5 @@
 import {prefix} from "./release";
+import {recoverLogin} from "./identity";
 import {contributedActions} from "./contributions";
 import * as vscode from "vscode";
 import {randomBytes, randomUUID} from "node:crypto";
@@ -13,21 +14,21 @@ import {EditorPipe} from "./pipe";
 
 const panels = new WeakMap<Scope,Map<string,TerminalPanel>>();
 const windowId = randomBytes(8).toString("hex");
+const targetTitle = (v:Doc) => str(v.target_display_name) || str(v.target);
+const sessionName = (v:Doc) => str(doc(v.profile).name) ||
+    (typeof v.profile === "string" && v.profile) || (v.shared ? "共享 Shell" : "终端");
+const started = (v:Doc) => typeof v.created_at === "number" ? time(v.created_at) : "";
 
 export async function connect(s: Scope, data: Doc): Promise<void> {
     const t = await s.checked(data);
     if (!t) return;
     const name = required(t.name,"设备");
+    if (!data.profile) return openSession(s,t);
     const profiles = await s.runtime.get(["profile","list"]);
     if (data.profile && (data.revision !== t.revision || !Object.hasOwn(profiles,str(data.profile))))
         throw new Failure("config_conflict","所选前台或设备已变化，请重新核对。");
-    const selected = data.profile ? "profile:" + str(data.profile) : !Object.keys(profiles).length ? "plain" :
-        await pick("新建终端 · " + name,[choice("独立共享 Shell","plain","保留其他终端"),
-        ...Object.keys(profiles).map(k => choice("交互前台 · " + k,"profile:" + k,display(doc(profiles[k]).enter)))]);
-    if (!selected) return;
-    const profile = selected === "plain" ? undefined : selected.slice(8);
-    const startup = profile ? "将应用 " + display(profile) + "，进入命令 " + display(doc(profiles[profile]).enter,"无") :
-        "不发送额外命令。";
+    const profile = required(data.profile,"交互前台");
+    const startup = "将应用 " + display(profile) + "，进入命令 " + display(doc(profiles[profile]).enter,"无");
     if (!await confirm("连接 " + name + " 并新建终端？",s.title + "\n" + targetLabel(t) + "\n" + startup +
         "\n新连接先观察，输入需要配对并接管。","新建终端")) return;
     await openSession(s,t,profile);
@@ -42,11 +43,19 @@ export async function openAnother(s: Scope, source: Doc): Promise<void> {
     if (t) await openSession(s,t);
 }
 
-async function openSession(s: Scope, t: Doc, profile?: string): Promise<void> {
+async function openSession(s: Scope, t: Doc, profile?: string, verified = new Set<string>()): Promise<void> {
     const name = required(t.name,"设备");
     const args = ["session","open",name,"--unclaimed",...binding(t),"--revision",required(t.revision,"配置修订")];
     if (profile) args.push("--profile",profile);
-    const result = await s.write("session","新建终端 · " + name,args,name,{timeout:90000});
+    let result: Doc;
+    try {
+        result = await s.write("session","新建终端 · " + name,args,name,{timeout:90000});
+    } catch (error) {
+        if (profile) throw error;
+        const fresh = await recoverLogin(s,t,error,verified);
+        if (!fresh) return;
+        return openSession(s,fresh,undefined,verified);
+    }
     await terminal(s,{id:identifier(result.id)});
 }
 
@@ -58,22 +67,31 @@ export async function terminal(s: Scope, data: Doc): Promise<void> {
         for (;;) {
             const list = await s.runtime.get(["session","page","--limit","40","--offset",str(offset),
                 ...(query ? ["--query",query] : [])]);
-            const sessions = [...rows(list.active),...rows(list.history)].filter(v => !reviewed ||
+            const onlyActive = reviewed && data.activeOnly && !offset && query===str(data.name);
+            const sessions = [...rows(list.active),...onlyActive ? [] : rows(list.history)].filter(v => !reviewed ||
                 v.target === reviewed.name && v.target_generation === reviewed.target_generation &&
                     v.target_config_fingerprint === reviewed.target_config_fingerprint);
-            if (!sessions.length && !query && !offset && !integer(list.next_offset)) {
-                await connect(s,data);
+            if (!sessions.length && (onlyActive || !query && !offset && !integer(list.next_offset))) {
+                if (onlyActive && data.openIfEmpty) await connect(s,data);
+                else void vscode.window.showInformationMessage("当前没有可观察的终端。");
                 return;
             }
-            const choices = sessions.map(v => choice(str(v.target) + " · " + str(v.id).slice(0,8),
-                str(v.id),label(v.state) + " · " + owner(v),
-                [doc(v.created_by).name,time(v.last_activity_at ?? v.created_at),v.id].filter(Boolean).join(" · ")));
+            if (sessions.length===1 && !offset && (onlyActive || !integer(list.next_offset)) && sessions[0]?.state==="open" &&
+                query===str(data.name) && !data.list) {
+                id=identifier(sessions[0]?.id);
+                break;
+            }
+            const descriptor = (v:Doc) => [targetTitle(v),sessionName(v),started(v)].filter(Boolean).join(" · ");
+            const titles = sessions.map(descriptor);
+            const choices = sessions.map((v,i) => choice(titles[i]!,str(v.id),label(v.state) + " · " + owner(v),
+                [doc(v.created_by).name,titles.indexOf(titles[i]!)!==titles.lastIndexOf(titles[i]!) ? str(v.id).slice(-6) : ""]
+                    .filter(Boolean).join(" · ")));
             if (offset) choices.push(choice("上一页历史记录","@back"));
-            if (integer(list.next_offset)>offset) choices.push(choice("下一页历史记录","@next"));
-            choices.push(choice("搜索全部记录…","@search","按设备、编号或创建者查找"));
+            if (!onlyActive && integer(list.next_offset)>offset) choices.push(choice("下一页历史记录","@next"));
+            if (!onlyActive) choices.push(choice("搜索全部记录…","@search","按设备、编号或创建者查找"));
             if (query !== str(data.name)) choices.push(choice("清除搜索条件","@reset"));
             const selected = await pick("观察已有终端" + (query ? " · " + query : ""),choices,
-                sessions.length ? "筛选此页或选择搜索全部记录" : "未找到匹配的终端");
+                onlyActive ? "选择活动终端" : sessions.length ? "筛选此页或选择搜索全部记录" : "未找到匹配的终端");
             if (!selected) return;
             if (selected === "@back") offset = Math.max(0,offset-40);
             else if (selected === "@next") offset = integer(list.next_offset);
@@ -141,7 +159,7 @@ class TerminalPanel implements vscode.Disposable {
         this.originalDevice = {target_generation:initial.target_generation,
             target_config_fingerprint:initial.target_config_fingerprint};
         this.files = join(s.journal.directory,"input",id);
-        this.panel = vscode.window.createWebviewPanel(prefix + "terminal",this.name+" · 共享终端",
+        this.panel = vscode.window.createWebviewPanel(prefix + "terminal",targetTitle(initial)+" · 共享终端",
             vscode.ViewColumn.Active,{enableScripts:true,enableCommandUris:false,retainContextWhenHidden:true,
                 localResourceRoots:localTerminalResources(s)});
         this.panel.iconPath = vscode.Uri.joinPath(s.extension,"media","device.svg");
@@ -299,12 +317,14 @@ class TerminalPanel implements vscode.Disposable {
             this.permission = permission;
             this.inputToken = permission ? nonce() : "";
         }
-        this.post({type:"state",frame:this.shown?.id,inputToken:this.inputToken,action,title:names[action],writer:owner(session),
+        const device = targetTitle(session) || this.name;
+        if (this.panel.title !== device+" · 共享终端") this.panel.title = device+" · 共享终端";
+        this.post({type:"state",device,frame:this.shown?.id,inputToken:this.inputToken,action,title:names[action],writer:owner(session),
             pairing:pairing.state === "pending" ? "核对 " + pairing.code + " · 窗口 " + windowId +
                 " · 剩余 " + pairing.remaining + " 秒。请在原控制台顶部打开「编辑器配对」。" : "",
             mode:this.pending ? "输入待核实" : !stillOpen ? "历史记录" : mine ? "可输入" : canIdle ? "聚焦后键入可接管" :
                 paired ? "已配对 · 仅观察" : "仅观察",offset:this.offset,event:this.after,gap:this.gap,
-            protocol:str(session.protocol).toUpperCase(),sessionName:str(session.profile) || this.id.slice(0,8),
+            protocol:str(session.protocol).toUpperCase(),sessionName:[sessionName(session),started(session).split(" ").at(-1)].filter(Boolean).join(" · "),
             connection:stillOpen,paired:paired ? "已配对" : this.readOnly ? "只读" : pairing.state==="pending" ? "配对中" : "未配对",
             hint:this.pending ? "请核对上次输入回执，未确认前暂停输入。" : !stillOpen ? "原会话已结束，当前为历史输出。" :
                 this.gap && !mine ? "历史输出有缺口，请核对原始记录。" : mine ? "输入由你控制，归还前请核对前台。" :
@@ -527,7 +547,7 @@ class TerminalPanel implements vscode.Disposable {
 
     private async action(key: string): Promise<void> {
         const s = this.s, pipe = this.pipe, session = this.session;
-        const title = this.name + " · " + this.id;
+        const title = [targetTitle(session),sessionName(session),started(session)].filter(Boolean).join(" · ");
         if (key === "receipt") return this.receipt();
         if (key === "reconnect") return this.start();
         if (key === "console") return s.console({session:this.id});

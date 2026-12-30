@@ -13,13 +13,13 @@ const command = (action:string, text:string, glyph:Glyph) =>
 
 function tools(s: Scope, name:string, id:string): string {
     return '<header><div class="device-bar"><div class="device-name">'+chip(name)+
-        '<button type="button" title="切换设备" data-action="switch" class="flat"><strong>'+escape(name)+'</strong>'+icon("down")+
+        '<button type="button" title="切换设备" data-action="switch" class="flat"><strong id="terminal-device">'+escape(name)+'</strong>'+icon("down")+
         '</button></div><nav class="segments" aria-label="当前设备"><button data-action="overview">概览</button>'+
         '<button data-action="verify">验证</button><span aria-current="page">终端</span><button data-action="files">文件</button></nav>'+
         '<div class="primary-group"><button id="main" class="primary" data-action="pair" disabled>配对此窗口</button>'+
         command("more","其他操作","menu")+'</div></div>'+
         '<div class="identity"><button data-action="sessions" class="flat" title="'+escape(id)+'"><i id="connection"></i>'+
-        '<strong id="session-name">'+escape(id.slice(0,8))+'</strong>'+icon("down")+'</button><span id="protocol"></span>'+
+        '<strong id="session-name">终端</strong>'+icon("down")+'</button><span id="protocol"></span>'+
         '<span>'+icon("agent")+'输入方 <strong id="writer" role="status">读取中</strong></span>'+
         '<span>'+icon("link")+'<span id="paired">核对配对</span></span><span>'+icon("lock")+'<span id="mode">仅观察</span></span>'+
         '<small>'+escape(s.title)+'</small></div></header>';
@@ -48,7 +48,7 @@ function transcript(dockable:boolean): string {
 }
 
 export function terminalHtml(w:vscode.Webview,s:Scope,session:Doc,dock = false, key = nonce()): string {
-    const name = str(session.target), id = str(session.id);
+    const name = str(session.target_display_name) || str(session.target), id = str(session.id);
     const [media,assets] = localTerminalResources(s) as [vscode.Uri,vscode.Uri];
     const uri = (folder: vscode.Uri,file: string) => w.asWebviewUri(vscode.Uri.joinPath(folder,file)).toString();
     const script = (folder: vscode.Uri,file: string) => '<script nonce="' + key + '" src="' + uri(folder,file) + '"></script>';

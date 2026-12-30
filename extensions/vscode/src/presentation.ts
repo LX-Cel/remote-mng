@@ -97,9 +97,9 @@ export class Markup {
         const change = bar.switch;
         const name = change ? '<button class="flat switch" data-action="'+(this.jobs.push(change.run)-1)+
             '" title="'+e(change.label)+'" aria-label="'+e(change.label)+' · '+e(bar.name)+'">'+title+icon("down")+'</button>' : title;
-        return '<div class="device-bar"><div class="device-name">'+chip(bar.name)+name+'</div>'+
+        return '<div class="device-bar"><div class="device-name">'+chip(bar.name)+name+(bar.rename ? this.button(bar.rename,true) : "")+'</div>'+
             '<nav class="segments" aria-label="当前设备">'+tabs+'</nav>'+
-            this.actions(actions,1,"其他设备操作")+'</div>';
+            this.actions(actions,bar.rename ? 0 : 1,"其他设备操作")+'</div>';
     }
 
     private fileSide(source: FileSide, label: string): string {

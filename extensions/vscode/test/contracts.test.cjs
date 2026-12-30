@@ -28,6 +28,231 @@ const install = {host,home:"A",root:"tool",version:"0.0.1"};
 const pending = e=>!e.state;
 const rootUri = file=>new vscode.Uri(file,"vscode-remote",host.authority);
 
+test("task creation binds the only reviewed device in the same request without execution", async()=>{
+  const {createTask}=require("../dist/author");
+  const scope=fixture(), seen=[];
+  scope.targets=async()=>[{name:"board",target_generation:"gen1",binding_state:"available",display_name:"试验板"}];
+  scope.write=async(...args)=>{seen.push(args);return {id:"wf-greeting"}};
+  scope.nav={open:async(...args)=>seen.push(args)};
+  await createTask(scope);
+  const panel=require("./host.cjs").panels.at(-1), page=panel.webview;
+  assert.match(page.html,/试验板/);
+  await page.receive({type:"review",id:page.html.match(/<script nonce="([^"]+)"/)[1],
+    values:{target:"board",action:"uname -a",name:"",cwd:""}});
+  assert.equal(seen.length,2);
+  const [, ,args,, opts]=seen[0];
+  assert.deepEqual(args,["workflow","save","--file","-","--binding","target=board","--expected-generation","target=gen1"]);
+  assert.equal(JSON.parse(opts.input).steps[0].action,"uname -a");
+  assert.equal(JSON.parse(opts.input).name,"uname");
+  assert.deepEqual(seen[1],["task",{id:"wf-greeting"}]);
+  assert.equal(panel.visible,false);
+});
+
+test("a single Agent goes straight to the real preview, and a lost start is looked up once",async t=>{
+  const {consult}=require("../dist/agents");
+  const scope=fixture(), sent=[], saved=new Map(), pages=[];
+  const previous={...vscode.window};
+  t.after(()=>{Object.assign(vscode.window,previous);if(!previous.showInputBox)delete vscode.window.showInputBox;});
+  vscode.window.showQuickPick=async()=>assert.fail("unnecessary program or mode picker");
+  vscode.window.showWarningMessage=async()=>assert.fail("duplicate confirmation");
+  vscode.window.showInputBox=async()=>"收集版本信息";
+  const agent={id:"custom-local",name:"local",mode:"batch",modes:["interactive","batch"],available:true,signature:"binding"};
+  scope.runtime.get=async (args,opts)=>{
+    if(args[0]==="agent"&&args[1]==="profile")return {profiles:[agent],suggested_id:agent.id};
+    if(args[2]==="lookup"){
+      assert.deepEqual(JSON.parse(opts.input),{request_id:"owner"});
+      return {id:"original",profile_id:agent.id,mode:"batch",intent:"create",state:"running"};
+    }
+    assert.deepEqual(args,["agent","run","preview","create","--profile",agent.id,"--mode","batch","--context-stdin"]);
+    assert.equal(JSON.parse(opts.input).goal,"收集版本信息");
+    return {signature:"binding",request_id:"owner",preview_id:"preview",name:"local",mode:"batch",prompt:"受审内容",argv:["local"]};
+  };
+  scope.pages={show:(key,title,build)=>pages.push({key,build})};
+  scope.runtime.submit=async(...args)=>{sent.push(args);throw new Failure("timeout","response lost")};
+  scope.nav={refresh(){}};
+  scope.ownerKey=id=>id;
+  scope.journal={begin:async()=>({id:"entry",kind:"agent"}),settle:async()=>{}};
+  scope.secrets={store:async(k,v)=>saved.set(k,v),get:async k=>saved.get(k)};
+  await consult(scope,{intent:"create"});
+  const preview=await pages[0].build();
+  assert.equal(sent.length,0);
+  assert.ok(preview.sections.some(row=>row.code==="受审内容"));
+  await Promise.all([preview.actions[0].run(),preview.actions[0].run()]);
+  assert.equal(sent.length,1);
+  assert.equal(pages.at(-1).key,"agent:original");
+});
+
+test("missing test receipts can only resolve the exact target, test and request",async t=>{
+  const sent=[];
+  const runtime={install,assertLive(){},async submit(args){sent.push(args);throw new Failure("timeout","lost")},
+    async get(args){
+      assert.deepEqual(args,["test","request-get","--target","lab","--request-id",sent.at(-1).at(-1)]);
+      return {id:"found",request_id:args.at(-1),target:"lab",test:"ti",state:"queued"};
+    }};
+  const journal=new Journal(await directory(t),install,"A");
+  const scope=new Scope(extension,{runtime,journal},{refresh(){}});
+  const send=id=>scope.write("test","测试",["test","run",id,"--target","lab"],"lab");
+  assert.equal((await send("ti")).id,"found");
+  await assert.rejects(send("other"),fails("wrong_receipt"));
+  assert.equal(sent.length,2);
+});
+
+test("read-only task repeat is guarded by the original receipt and recovers a lost reply",async t=>{
+  const journal = new Journal(await directory(t),install,"A");
+  const sent=[];
+  const runtime={install,assertLive(){},async submit(args){
+    sent.push(args);throw new Failure("daemon_unreachable","lost");
+  },async get(args){
+    assert.deepEqual(args,["workflow","request-get","wf-a","--request-id",sent[0].at(-1)]);
+    return {id:"new-run",workflow_id:"wf-a",request_id:args.at(-1),state:"succeeded"};
+  }};
+  const scope=new Scope(extension,{runtime,journal},{refresh(){}});
+  const response=await scope.write("workflow","再次运行",["workflow","run","wf-a","--repeat-from","last"],"wf-a");
+  assert.equal(response.id,"new-run");
+  assert.equal(sent.length,1);
+  assert.equal((await journal.list()).filter(pending).length,0);
+});
+
+test("one-field enrollment and rename use the same guarded device ID as the console",async()=>{
+  const {enrollTarget,renameTarget}=require("../dist/devices");
+  const scope=fixture(), calls=[], opened=[];
+  const target={name:"lab",target_generation:"gen-a",target_config_fingerprint:"fp-a"};
+  scope.nav={open:async(...args)=>opened.push(args),refresh(){}};
+  scope.runtime.submit=async(args,opts)=>{
+    calls.push([args,opts]);
+    if(args[1]==="enroll")return {...target,created:false};
+    return {...target,display_name:"验证板 1",changed:true};
+  };
+  await enrollTarget(scope,"ssh dev@lab -p 22");
+  assert.deepEqual(calls[0],[["target","enroll","-"],{input:"ssh dev@lab -p 22\n"}]);
+  assert.equal(opened[0][0],"device");
+  assert.equal(opened[0][1].reviewed.target_generation,target.target_generation);
+  await renameTarget(scope,target,"验证板 1");
+  assert.deepEqual(calls[1][0],["target","rename","lab","验证板 1","--expected-generation","gen-a","--expected-name=lab"]);
+  assert.equal(calls.length,2);
+});
+
+test("observing an empty session list never opens an SSH connection",async t=>{
+  const {terminal}=require("../dist/terminal");
+  const s=fixture(), calls=[];
+  const before=vscode.window.showInformationMessage;
+  t.after(()=>{vscode.window.showInformationMessage=before;});
+  vscode.window.showInformationMessage=async()=>undefined;
+  s.runtime.get=async args=>{calls.push(args);return {active:[],history:[]};};
+  s.checked=async()=>{throw new Error("unexpected new connection");};
+  await terminal(s,{});
+  assert.deepEqual(calls,[["session","page","--limit","40","--offset","0"]]);
+});
+
+test("a single change-location action can either preview once or retain a binding",async()=>{
+  const {task}=require("../dist/workflows");
+  const {control,validateFields}=require("../dist/fields");
+  const item={id:"flow",name:"传包",revision:"v1",definition:{roles:[{key:"kit",kind:"device",label:"样机"}],steps:[]}};
+  const s=fixture();
+  let build;
+  s.runtime.get=async args=>args[1]==="get"?item:args[1]==="environment"?{id:"flow",revision:"v1",environments:[]}:{runs:[]};
+  s.pages={show(_key,_title,fn){build=fn;}};
+  await task(s,{id:"flow"});
+  assert.deepEqual((await build()).actions.filter(a=>/设备|位置|绑定/.test(a.label)).map(a=>a.label),["选择设备与目录"]);
+  item.bindings={kit:"test"};
+  assert.deepEqual((await build()).actions.filter(a=>/设备|位置|绑定/.test(a.label)).map(a=>a.label),["换设备或路径"]);
+  const field={name:"remember",type:"checkbox",label:"以后沿用这些位置"};
+  assert.match(control(field),/type="checkbox"/);
+  assert.equal(validateFields([field],{}).remember,"");
+  assert.equal(validateFields([field],{remember:"yes"}).remember,"yes");
+  assert.throws(()=>validateFields([field],{remember:"no"}),fails("invalid_field"));
+});
+
+test("the SSH password prompt resumes a rejected plain terminal once and binds the exact account",async t=>{
+  const {connect}=require("../dist/terminal");
+  const scope=fixture(), calls=[], opened=[], prompts=[];
+  const target={name:"lab",config:{protocol:"ssh",host:"local",username:"alice"},revision:"rev1",
+    target_generation:"gen1",target_config_fingerprint:"before"};
+  const fresh={...target,revision:"rev2",target_config_fingerprint:"after"};
+  const previous=vscode.window.showInputBox;
+  t.after(()=>{if(previous)vscode.window.showInputBox=previous;else delete vscode.window.showInputBox});
+  vscode.window.showInputBox=async opts=>{prompts.push(opts);return "SYNTHETIC"};
+  scope.checked=async ref=>ref.reviewed?.target_config_fingerprint==="after"||ref.reviewed?.revision==="rev2"?fresh:target;
+  scope.target=async()=>fresh;
+  scope.nav={refresh(){}};
+  scope.runtime.get=async args=>{
+    if(args[0]==="vault")return {state:"ready"};
+    if(args[0]==="target"&&args[1]==="get")return fresh;
+    throw new Error("unexpected "+args[0]);
+  };
+  scope.runtime.submit=async(args,opts)=>{
+    assert.ok(!args.includes("SYNTHETIC"));assert.equal(opts.input,"SYNTHETIC\n");
+    calls.push(args);
+    return {name:"lab",state:"succeeded",endpoint:"login",reviewed_revision:"rev1",revision:"rev2",
+      request_id:args[args.indexOf("--request-id")+1]};
+  };
+  scope.write=async (kind,title,args)=>{
+    opened.push(args);
+    throw new Failure("authentication_failed","denied",{open_outcome:"not_started",diagnostic:{route:"target"}});
+  };
+  await assert.rejects(connect(scope,{name:"lab"}),fails("authentication_failed"));
+  assert.equal(calls.length,1);assert.equal(prompts.length,1);assert.equal(prompts[0].password,true);
+  assert.match(prompts[0].title,/alice@local/);
+  assert.ok(calls[0].includes("gen1")&&calls[0].includes("before"));
+  assert.equal(opened.length,2);assert.ok(opened[1].includes("after"));
+});
+
+test("a plain terminal has no profile picker or confirmation, and only a rejected handshake may resume",async t=>{
+  const {connect}=require("../dist/terminal");
+  const target={name:"lab",config:{protocol:"ssh"},target_generation:"generation",target_config_fingerprint:"before",revision:"r1"};
+  const fresh={...target,target_config_fingerprint:"after",revision:"r2"};
+  const scope=fixture();
+  let count=0,reviewed=0,unsafe=false;
+  const original={...vscode.window};
+  t.after(()=>{Object.assign(vscode.window,original);if(!original.showInputBox)delete vscode.window.showInputBox;});
+  vscode.window.showInputBox=async()=>{reviewed++;return "SHA256:verified";};
+  vscode.window.showWarningMessage=vscode.window.showQuickPick=()=>assert.fail("unexpected extra decision");
+  scope.checked=async data=>data.reviewed?fresh:target;
+  scope.nav={refresh(){}};
+  scope.write=async(kind,title,args)=>{
+    count++;
+    if(count===2){
+      assert.ok(args.includes("after")&&args.includes("--unclaimed")&&!args.includes("--profile"));
+      throw new Failure("end_of_fixture","no panel in this test");
+    }
+    throw new Failure("host_key_untrusted","handshake",{open_outcome:unsafe?"unknown":"not_started",diagnostic:{route:"target"}});
+  };
+  scope.runtime.get=async args=>{
+    assert.deepEqual(args.slice(0,2),["target","hostkey"]);
+    if(args[2]==="probe")return {...target,identity_state:"unknown",probe_id:"probe",route:"target",
+      fingerprint:"SHA256:verified",host:"loopback",port:22};
+    return {dry_run:true,revision:"r1",name:"lab",fingerprint:"SHA256:verified"};
+  };
+  scope.runtime.submit=async args=>{
+    assert.ok(args.includes("--apply")&&args.includes("--confirm")&&!args.includes("--replace"));
+    return {...fresh,trusted:true,fingerprint:"SHA256:verified",route:"target"};
+  };
+  await assert.rejects(()=>connect(scope,{name:"lab"}),fails("end_of_fixture"));
+  assert.equal(count,2);assert.equal(reviewed,1);
+  unsafe=true;
+  await assert.rejects(()=>connect(scope,{name:"lab"}),fails("host_key_untrusted"));
+  assert.equal(count,3);assert.equal(reviewed,1);
+});
+
+test("lost transfer acknowledgement performs one lookup and validates the original ID",async t=>{
+  for (const wrong of [false,true]){
+    const journal=new Journal(await directory(t),install,"files");
+    let writes=0, reads=0, request;
+    const runtime={install,assertLive(){},submit:async args=>{
+      request=args.at(-1);writes++;throw new Failure("timeout","lost reply");
+    },get:async args=>{
+      reads++;assert.deepEqual(args,["operation","request-get",request]);
+      return {request_id:wrong?"unrelated":request,id:"original",target:"lab",kind:"transfer",state:"succeeded"};
+    }};
+    const scope=new Scope(extension,{runtime,journal},{refresh(){}});
+    const sent=scope.write("transfer","上传文件",["file","upload","lab","source","/dest"],"lab");
+    if(wrong)await assert.rejects(sent,fails("wrong_receipt"));
+    else assert.equal((await sent).id,"original");
+    assert.deepEqual([writes,reads],[1,1]);
+    assert.equal((await journal.list()).filter(pending).length,wrong?1:0);
+  }
+});
+
 test("a slow manager is not a request to start another one",()=>{
   const error = new Failure("daemon_unreachable","raw detail",{stage:"health_check"});
   assert.match(errorMessage(error),/暂时未响应/);

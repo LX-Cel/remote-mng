@@ -34,7 +34,7 @@ export function history(s: Scope, data: Doc, offset = 0): void {
         generation:"target-generation"})) if (filter[key]) args.push("--" + flag,str(filter[key]));
     if (filter.days) args.push("--since",String(Math.max(0,Math.floor(Date.now()/1000)-Number(filter.days)*86400)));
     s.pages.show("history:" + JSON.stringify(args),"执行记录",async () => {
-        const list = await s.runtime.get(args);
+        const list = await s.runtime.get([...args,"--grouped"]);
         const items = rows(list.items);
         const actions = [act("筛选记录",() => filterHistory(s,filter),"primary"),
             act("按编号找回",() => s.nav.open("recover")),act("Agent 任务记录",() => taskBook(s)),
@@ -49,8 +49,10 @@ export function history(s: Scope, data: Doc, offset = 0): void {
                 rows:items.map(item => ({
                     key:str(item.id),icon:item.kind==="session" ? "terminal" : item.kind==="transfer" ? "transfer" :
                         item.kind==="test" ? "flask" : item.kind==="workflow" ? "tasks" : "history",
-                    title:str(item.label) || label(item.kind) + " · " + (str(item.target) || rows(item.targets).map(t => str(t.target)).join("、") || str(item.id)),
-                    status:label(item.verdict || item.state),facts:[["记录编号",item.id]],meta:[time(item.updated_at),str(doc(item.source).name)].join(" · "),
+                    title:str(item.label) || label(item.kind) + " · " + (rows(item.targets).map(t => str(t.target_display_name) || str(t.target)).join("、") ||
+                        str(item.target_display_name) || str(item.target) || str(item.id)),
+                    status:label(item.verdict || item.state),meta:[time(item.updated_at),str(doc(item.source).name),
+                        integer(item.operation_count)>1 ? str(item.operation_count)+" 项操作":""].filter(Boolean).join(" · "),
                     actions:[act("查看记录",() => s.nav.open("activity",item)),...(item.workflow_run_id && item.kind !== "workflow" ?
                         [act("所属运行",() => s.nav.open("activity",{kind:"workflow",id:item.workflow_run_id}))] : [])]
                 }))}]};
