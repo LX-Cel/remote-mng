@@ -592,7 +592,7 @@ class WorkflowRunner:
         if step["kind"] == "test":
             context["tests"][step["id"]] = preview_test(self.manager, bindings[role], step)
             return
-        if "tests" in context and role in devices and (action or step["kind"] == "transfer"):
+        if role in devices and (action or step["kind"] == "transfer"):
             # Detect accidental deployment to a test-only endpoint before the build starts.
             self.manager.testing.guard_target(bindings[role], action or "transfer.start")
         if action and role in devices:

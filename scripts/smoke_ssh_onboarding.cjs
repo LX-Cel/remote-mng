@@ -21,7 +21,7 @@ async function main() {
       const alias = "lab-" + width;
       const page = await browser.newPage({viewport: {width, height: 920}});
       page.setDefaultTimeout(10000);
-      let errors = 0, opens = 0, saves = 0;
+      let errors = 0, opens = 0, saves = 0, enrolments = 0;
       page.on("pageerror", () => errors++);
       await page.route("**/*", route => {
         const request = route.request(), address = new URL(request.url());
@@ -31,6 +31,13 @@ async function main() {
             const body = request.postDataJSON();
             if (body.target !== alias || !body.shared || body.command || body.profile) return route.abort();
             opens++;
+          } else if (address.pathname === "/ui/api/admin/target.enroll") {
+            assert([alias, "ssh tester@" + alias].includes(request.postDataJSON().connection));
+            enrolments++;
+          } else if (address.pathname === "/ui/api/admin/target.rename") {
+            const data = request.postDataJSON();
+            assert.equal(data.name, alias);
+            assert(data.expected_target_generation);
           } else if (address.pathname === "/ui/api/admin/target.save") {
             const {name, config, mode, dry_run} = request.postDataJSON();
             if (name !== alias || mode !== "create" || config.host !== "127.0.0.1" ||
@@ -47,7 +54,11 @@ async function main() {
       const admin = await page.evaluate(() => window.rmgDashboard.api("admin"));
       assert.equal(path.resolve(admin.paths.home), path.resolve(process.env.RMG_SMOKE_HOME));
       assert(!admin.targets.some(item => item.name === alias));
-      if (!first) await page.locator("#add-device").click();
+      if (!first) {
+        await page.locator("#add-device").click();
+        assert.equal(await page.locator("#device-form input:visible").count(), 1);
+        await page.locator("#device-options-toggle").click();
+      }
       const field = page.locator(first ? "#first-ssh-input" : "#device-host");
       await field.focus();
       stage = "preview " + width;
@@ -127,17 +138,68 @@ async function main() {
       assert.equal(await page.locator("#device-password").inputValue(), "");
       assert((await page.locator('[data-device-name="' + alias + '"]').innerText()).includes("127.0.0.1:" + port));
       await page.locator('[data-page="devices"]:visible').waitFor();
-      assert.equal(saves, 1);
+      assert.equal(saves + enrolments, 1);
       assert.equal(opens, 0);
+      stage = "non-address input is never retained by the quick undo " + width;
+      await page.locator("#add-device").click();
+      await page.locator("#device-host").fill("demo:example@127.0.0.1");
+      await page.locator("#close-device-editor").click();
+      await page.getByRole("button", {name:"放弃修改", exact:true}).click();
+      assert.equal(await page.locator("#restore-device-address").count(), 0);
+      assert.equal(await page.locator("#device-host").inputValue(), "");
+      stage = "repeated paste selects the original device " + width;
+      await page.locator("#add-device").click();
+      assert.equal(await page.locator("#device-form input:visible").count(), 1);
+      assert.equal(await page.getByRole("button",{name:"添加设备",exact:true}).count(),1,
+        "Only the submit button should be active while adding a device");
+      const top = () => page.locator(".device-directory").evaluate(panel =>
+        Math.round(panel.getBoundingClientRect().top + document.querySelector("#workspace-stage").scrollTop + scrollY));
+      const initialPanel = await top();
+      await page.locator("#device-host").fill(alias);
+      await page.locator("#device-host").press("Escape");
+      assert(await page.locator("#device-editor-panel").isHidden(), "A single alias should be reversible without confirmation");
+      const restore = page.getByRole("button", {name:"恢复填写", exact:true});
+      await restore.waitFor();
+      assert.equal(await top(), initialPanel,"Cancelling shifted the device workspace");
+      await restore.click();
+      assert.equal(await page.locator("#device-host").inputValue(), alias);
+      assert.equal(saves + enrolments, 1);
+      await page.locator("#device-host").press("Enter");
+      await page.locator("#device-editor-panel").waitFor({state:"hidden"});
+      assert.equal(await page.locator('[data-device-name="' + alias + '"]').count(),1);
+      assert.equal(opens,0);
+      assert.equal(saves + enrolments,2);
       const row = page.locator('[data-device-name="' + alias + '"] .device-summary');
       if (await row.isVisible()) await row.click();
+      stage = "rename without changing the connection " + width;
+      const title = page.locator("#device-workspace-detail h2").first();
+      const rename = title.getByRole("button", {name:"重命名设备"});
+      assert(await rename.locator("svg").isVisible(), "The editable name needs a visible cue");
+      await rename.click({timeout:1600});
+      const editor = page.getByRole("textbox",{name:"设备显示名称"});
+      await editor.fill("1 号开发板");
+      await editor.press("Enter");
+      await title.getByText("1 号开发板").waitFor();
+      await page.locator("#device-workspace-detail").getByRole("button",{name:"本设备记录",exact:true}).click();
+      const history=page.getByRole("dialog",{name:"1 号开发板 · 执行记录",exact:true});
+      await history.waitFor();
+      await history.getByRole("button",{name:"返回",exact:true}).click();
+      await history.waitFor({state:"hidden"});
+      assert.equal(await page.locator("#notice.good:visible").count(),0,"No stale success beside rename feedback");
+      assert.equal(await top(),initialPanel,"Renaming shifted the device workspace");
+      const undo = page.getByRole("button",{name:"撤销改名"});
+      assert(await undo.evaluate(el => el.getBoundingClientRect().right <= innerWidth &&
+        el.getBoundingClientRect().left >= 0 && document.documentElement.scrollWidth <= innerWidth + 1));
+      await undo.click();
+      await title.getByText(alias).waitFor();
+      assert.equal(await page.locator("dialog[open]").count(), 0);
       await page.locator("#device-workspace-detail").getByRole("button",{name:"打开终端",exact:true}).click();
       stage = "session title " + width;
       await page.waitForFunction(name => document.getElementById("session-title").textContent.includes(name), alias);
       stage = "session output " + width;
       await page.waitForFunction(() => document.querySelector("#session-terminal .xterm-rows")?.textContent.includes("alias-ready>"));
       assert.equal(opens, 1);
-      assert.equal(saves, 1);
+      assert.equal(saves + enrolments, 2);
       assert.equal(errors, 0);
       await page.close();
     }

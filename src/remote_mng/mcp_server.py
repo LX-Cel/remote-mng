@@ -260,18 +260,20 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
 
     @server.tool(annotations=read_only)
     async def test_catalog(target: str | None = None) -> dict[str, Any]:
-        """List allowed interactive tests, parameter contracts and validation status.
+        """List test definitions, parameter contracts and validation status.
+        Use runnable_targets for selection. Preflight the actual device and parameters before submitting.
         Simulator validation is not evidence of compatibility with a real device.
         """
         return await rpc("test.catalog", {"target": target} if target is not None else {})
 
     @server.tool(annotations=read_only)
-    async def test_preflight(target: str, test: str,
+    async def test_preflight(target: str | None = None, test: str | None = None,
                               parameters: dict[str, Any] | None = None) -> dict[str, Any]:
         """Validate device policy, parameters and resource prerequisites without sending
-        a test. Use catalog definitions instead of inventing raw TI command strings.
+        a test. Omit unambiguous inputs here. Pass the resolved target, test and revision to test_run.
         """
-        return await rpc("test.preflight", {"target": target, "test": test, "parameters": parameters or {}})
+        return await rpc("test.preflight", {"parameters": parameters or {},
+                           **{k: v for k, v in (("target", target), ("test", test)) if v is not None}})
 
     @server.tool(annotations=mutate)
     async def test_run(target: str, test: str, request_id: str,
@@ -427,7 +429,7 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
 
     @server.tool(annotations=read_only)
     async def target_list(with_identity: bool = False) -> dict[str, Any]:
-        """List targets without secrets. Request identity for generation-bound interactive selection."""
+        """Use display_name for presentation and name for calls. with_identity adds generation and workflow_actions hints."""
         return {"targets": await rpc("target.list", {"with_identity": True} if with_identity else {})}
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True,
@@ -570,14 +572,15 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
     @server.tool(annotations=read_only)
     async def activity_list(target: str = "", target_generation: str = "", source: str = "", state: str = "",
                             kind: str = "", query: str = "", offset: int = 0, limit: int = 25,
-                            since: int | None = None, until: int | None = None) -> dict[str, Any]:
+                            since: int | None = None, until: int | None = None, grouped: bool = False) -> dict[str, Any]:
         """Find local records by device identity, exact source kind/client ID/name, and state or status group
         (active, attention, finished). Filter by kind (command/job/session/transfer/test/workflow).
         since (inclusive) and until (exclusive) filter by last update in Unix seconds.
+        Set grouped to show one row per matching workflow. Child-only filter matches retain their original IDs.
         Use the returned record, request, job or session ID for read-only recovery. Job states are last observed.
         """
         return await rpc("activity.page", {"target": target, "target_generation": target_generation, "source": source,
-            "state": state, "kind": kind, "query": query, "offset": offset, "limit": limit,
+            "state": state, "kind": kind, "query": query, "offset": offset, "limit": limit, **({"grouped": True} if grouped else {}),
             **{k: v for k, v in (("since", since), ("until", until)) if v is not None}})
 
     @server.tool(annotations=read_only)
@@ -871,6 +874,7 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
         """Read one remote directory via the configured SSH/SFTP file endpoint.
         path must be absolute. Results are bounded to 500 entries and report truncation.
         Set inspect_file to read and hash exactly one regular file, or confirm absence.
+        Use file_browse to resume or remember a local browsing position.
         Symlinks are listed as links, not implicitly downloaded or traversed.
         This opens a remote connection; it does not modify files or require a helper.
         """
@@ -878,6 +882,20 @@ def create_server(home: str | Path | None = None, *, compact=False, client_id=No
         return await rpc("file.list", {
             **target_params(target, expected_target_generation, expected_target_config_fingerprint), "path": path,
             **({"inspect_file": True} if inspect_file else {})})
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                             idempotentHint=True, openWorldHint=True))
+    async def file_browse(target: str, path: str | None = None,
+                          expected_target_generation: str | None = None,
+                          expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
+        """List a directory and remember it locally for this exact file connection.
+        Without a path, resume the last successful location, initially /tmp. Missing locations fall back to /.
+        A remembered position never selects a destination for a write.
+        """
+        from .admin_client import target_params
+        return await rpc("file.list", {
+            **target_params(target, expected_target_generation, expected_target_config_fingerprint),
+            **({"path": path} if path is not None else {}), "remember": True})
 
     @server.tool(annotations=mutate)
     async def file_upload(target: str, local_path: str, remote_path: str,

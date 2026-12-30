@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from .connection_routes import validate_login
 from .credentials import valid_reference
 from .errors import RemoteError
+from .host_identity import retain_host_keys
 from .store import open_readonly_database
 from .runtime import management_home
 from .runtime import home_path as home_path
@@ -331,6 +332,7 @@ class Config:
         with self.lock:
             settings = self.read()
             before = settings.get("targets", {}).get(name)
+            retain_host_keys(self.home, before, data)
             self._guard(name, before, data)
             settings.setdefault("targets", {})[name] = data
             atomic_json(self.path, settings)
@@ -363,12 +365,14 @@ class Config:
     def _revision(settings):
         return hashlib.sha256(json.dumps(settings, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
+    def snapshot_from(self, settings, name):
+        if name not in settings.get("targets", {}):
+            raise RemoteError("target_not_found", f"Unknown target: {name}")
+        return {"name": name, "revision": self._revision(settings), "config": settings["targets"][name]}
+
     def snapshot(self, name):
         with self.lock:
-            settings = self.read()
-            if name not in settings.get("targets", {}):
-                raise RemoteError("target_not_found", f"Unknown target: {name}")
-            return {"name": name, "revision": self._revision(settings), "config": settings["targets"][name]}
+            return self.snapshot_from(self.read(), name)
 
     def patch(self, name, patch, expected_revision, dry_run=True):
         """Validate a JSON merge patch, then optionally apply against an exact revision."""
@@ -397,6 +401,7 @@ class Config:
             except (ValueError, TypeError, re.error) as exc:
                 raise RemoteError("invalid_target", "Patch is invalid; use documented fields and credential references") from exc
             after["port"] = endpoint_port(after)
+            retain_host_keys(self.home, before, after, retain_missing=False)
             diff = [{"field": key, "before": before.get(key), "after": after.get(key)}
                     for key in sorted(set(before) | set(after)) if before.get(key) != after.get(key)]
             result = {"name": name, "revision": revision, "dry_run": dry_run, "diff": diff, "config": after}

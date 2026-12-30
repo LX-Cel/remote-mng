@@ -31,7 +31,7 @@ async function verify(browser, url, width, outcome) {
     const tab = page.locator('[data-view="operations"]');
     await tab.click();
     await button("添加任务").click();
-    await button("手动创建").click();
+    await page.getByLabel("任务类型").selectOption("manual");
     await panel.getByLabel("工作流名称").fill("构建与测试 " + scenario);
 
     stage = "capture build ID";

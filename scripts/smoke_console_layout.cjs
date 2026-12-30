@@ -5,6 +5,7 @@ const path = require("node:path");
 const fs = require("node:fs/promises");
 const {chromium} = require(process.env.RMG_PLAYWRIGHT_MODULE || "playwright");
 const observeFailure = require("./browser/failure-evidence.cjs");
+const deviceCommand = require("./browser/device-command.cjs");
 
 // Use the paint color at the element, including transparency in its ancestors.
 function contrast(element, foreground) {
@@ -99,8 +100,7 @@ async function verifyTestEntryPoints(page) {
 
   await openView(page, "devices");
   const detail = page.locator("#device-workspace-detail");
-  const launch = page.locator("#device-tools-layer").getByRole("button", {name: "运行交互测试", exact: true});
-  const more = detail.getByRole("button", {name: "更多操作", exact: true});
+  const launch = detail.getByRole("button", {name: "运行交互测试", exact: true});
   const checkRemovedActions = async () => {
     for (const name of ["配置设备测试", "查看测试记录"]) {
       assert.equal(await detail.getByRole("button", {name, exact: true, includeHidden: true}).count(), 0);
@@ -108,22 +108,27 @@ async function verifyTestEntryPoints(page) {
   };
   await page.locator('[data-device-name="sessions-loopback"] button.device-summary').click();
   await detail.waitFor();
-  await more.click();
   await checkRemovedActions();
   assert.equal(await launch.count(), 0);
-  await page.keyboard.press("Escape");
 
   await page.locator('[data-device-name="sim-ssh"] button.device-summary').click();
-  await more.click();
   await launch.waitFor();
   await checkRemovedActions();
   await launch.click();
   await page.locator('#test-run-target option[value="sim-ssh"]:checked').waitFor({state: "attached"});
   await page.locator('#test-run-name option[value="sim-prbs"]:checked').waitFor({state: "attached"});
-  await page.locator("#test-preflight").click();
+  await page.locator("#test-submit").waitFor();
+  assert.equal(await page.locator("#test-preflight").isVisible(),false);
+  let submissions=0, lookups=0;
+  await page.route("**/ui/api/testing/run",async route=>{
+    submissions++;assert.ok((await route.fetch()).ok());await route.abort("failed");
+  });
+  page.on("request",request=>{if(request.url().includes("/ui/api/testing/requests?"))lookups++;});
   await page.locator("#test-submit").click();
   const verdict = page.locator("#test-detail-verdict");
   await verdict.filter({hasText: "通过"}).waitFor();
+  assert.equal(submissions,1);
+  assert.ok(lookups>0);
   const record = page.locator('[data-run-id]').first();
   const run = await record.getAttribute("data-run-id");
   assert.match(run, /^[a-f0-9]{32}$/);
@@ -466,9 +471,8 @@ async function main() {
     const deviceTools = deviceDetail.getByRole("button", {name: "更多操作", exact: true});
     await deviceTools.tap();
     const diagnostics = page.getByRole("dialog", {name: /设备操作/});
-    await diagnostics.getByRole("heading", {name: "设备环境", exact: true}).waitFor();
-    assert.ok(await diagnostics.getByRole("button", {name: "完整诊断", exact: true}).isVisible());
-    assert.ok(await diagnostics.getByRole("button", {name: "清理任务日志", exact: true}).isVisible());
+    assert.equal(await diagnostics.getByRole("button",{name:/测试连接|完整诊断|清理任务日志|检查状态|监测记录|指纹/}).count(),0);
+    assert.ok(await diagnostics.getByRole("button",{name:"编辑连接",exact:true}).isVisible());
     assert.ok(await diagnostics.getByRole("button", {name: "删除设备", exact: true}).isVisible());
     if (process.env.RMG_BROWSER_EVIDENCE) {
       await fs.mkdir(process.env.RMG_BROWSER_EVIDENCE, {recursive: true});
@@ -476,8 +480,9 @@ async function main() {
     }
     await page.keyboard.press("Escape");
     await diagnostics.waitFor({state: "hidden"});
-    await deviceTools.tap();
-    await diagnostics.getByRole("button", {name: "查看探测来源", exact: true}).tap();
+    await deviceCommand(page,"查看设备环境");
+    const environmentPanel = page.getByRole("dialog",{name:/设备环境 ·/});
+    await environmentPanel.getByRole("button", {name:"查看探测来源", exact:true}).tap();
     const environment = page.locator(".device-environment-dialog[open]");
     await environment.waitFor();
     const changedDevice = async route => {
@@ -490,7 +495,7 @@ async function main() {
     await page.route("**/ui/api/admin", changedDevice);
     try {
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "devices"})));
-      await diagnostics.waitFor({state: "hidden"});
+      await environmentPanel.waitFor({state: "hidden"});
       assert.equal(await page.locator(".device-environment-dialog[open]").count(), 0);
       await page.locator("#device-feedback").getByText("设备配置已变更，请核对后重新打开更多操作。").waitFor();
     } finally {

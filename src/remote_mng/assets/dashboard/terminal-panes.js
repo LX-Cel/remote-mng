@@ -130,11 +130,14 @@ window.rmgTerminalPanes = function (ctx) {
   function tabNumber(item) {
     return repeatedTargets.has(item.target) && numbers.has(item.id) ? " · " + numbers.get(item.id) : "";
   }
+  function deviceName(item) {
+    return item.target_display_name || window.rmgDashboard?.deviceTitle?.(item.target,item.target_generation) || item.target || "终端";
+  }
   function tabName(item, active = current().id) {
     const name = names.get(item.id);
     const attention = item.id === active ? "" : direct.needsReceipt?.(item.id) ? "待核实 · " :
       item.state === "disconnected" ? "已断开 · " : "";
-    return attention + (name ? name + " · " : "") + (item.target || "终端") + tabNumber(item);
+    return attention + (name ? name + " · " : "") + deviceName(item) + tabNumber(item);
   }
   function tabChange(item, position) {
     const before = position === "left" ? -1 : 1;
@@ -146,7 +149,7 @@ window.rmgTerminalPanes = function (ctx) {
     const panel = popup(opener, "标签名称", null, true);
     const field = input("本机标签名称");
     field.maxLength = 32;
-    field.placeholder = item.target;
+    field.placeholder = deviceName(item);
     field.value = names.get(item.id) || "";
     const warning = el("span", "", "term-warning");
     const apply = () => {
@@ -229,7 +232,7 @@ window.rmgTerminalPanes = function (ctx) {
       tab.setAttribute("aria-controls","session-controls");
       tab.tabIndex = selected ? 0 : -1;
       tab.dataset.tabId = item.id;
-      tab.title = name + " · " + item.id.slice(-8);
+      tab.title = [name,item.profile?.name,item.created_at && new Date(item.created_at*1000).toLocaleString("zh-CN")].filter(Boolean).join(" · ");
       tab.draggable = true;
       tab.addEventListener("contextmenu", event => { event.preventDefault(); tabMenu(item,tab,event); });
       tab.addEventListener("dblclick", () => rename(item,tab));

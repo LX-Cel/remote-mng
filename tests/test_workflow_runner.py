@@ -264,6 +264,73 @@ async def test_interpolation_passes_hostile_output_as_one_argument(manager, tmp_
     assert not (root / "unexpected").exists()
 
 
+async def test_task_and_local_locations_commit_together_with_one_receipt(manager, ssh_target):  # noqa: F811
+    manager.config.put("lab", ssh_target[0])
+    generation = manager.target_check_binding("lab")["target_generation"]
+    save = {"definition": definition(step("check", "remote", "uname -a"), roles=[DEVICE]),
+            "bindings": {"board": "lab"}, "expected_target_generations": {"board": generation},
+            "request_id": "save-and-bind"}
+    with pytest.raises(RemoteError) as problem:
+        await manager.dispatch("workflow.save", {**save, "expected_target_generations": {"board": "old"}})
+    assert problem.value.code == "target_binding_changed"
+    assert (await manager.dispatch("workflow.list"))["total"] == 0
+    task = await manager.dispatch("workflow.save", save)
+    assert task["revision"] == 1 and task["bindings"] == save["bindings"]
+    assert task["binding_generations"] == save["expected_target_generations"]
+    assert (await manager.dispatch("workflow.save", save))["duplicate"]
+    assert (await manager.dispatch("workflow.runs"))["total"] == 0
+    with pytest.raises(RemoteError, match="新建"):
+        await manager.dispatch("workflow.save", {**save, "id": task["id"], "revision": 1, "request_id": "edit"})
+    assert (await manager.dispatch("workflow.get", {"id": task["id"]}))["revision"] == 1
+
+
+@pytest.mark.parametrize("command", ["uname -a", "uname -a && true"])
+async def test_repeat_reviewed_read_checks_latest_success_and_exact_binding(manager, ssh_target, command):  # noqa: F811
+    call = manager.dispatch
+    cfg, _ = ssh_target
+    manager.config.put("lab", cfg)
+    spec = definition(step("check", "remote", command), roles=[DEVICE])
+    task = await call("workflow.save", {"definition": spec, "request_id": "create"})
+    task = await call("workflow.bind", {"id": task["id"], "revision": task["revision"],
+                                       "bindings": {"board": "lab"}, "request_id": "bind"})
+    fields = {"id": task["id"], "revision": task["revision"]}
+    plan = await call("workflow.preflight", fields)
+    assert not plan.get("repeat_of")
+    await call("console.call", {"action": "target.rename", "params": {
+        "name": "lab", "display_name": "验证板 A", "expected_target_generation": manager.lifecycle.current("lab")}})
+    reviewed = await call("workflow.preflight", fields)
+    assert reviewed["device_display_names"] == {"board": "验证板 A"}
+    directory = await call("workflow.list", {"query": "验证板 a", "summary": True})
+    assert directory["total"] == 1
+    card = directory["workflows"][0]
+    assert card["devices"] == ["lab"] and card["target_display_names"] == {"lab": "验证板 A"}
+    assert "bindings" not in card and "generations" not in card
+    assert reviewed["review_token"] == plan["review_token"]
+    assert reviewed["steps"][0]["location"] == "lab"
+    first = await call("workflow.run", {**fields, "request_id": "one", "review_token": plan["review_token"]})
+    assert (await wait_run(manager.workflows.runner, first["id"]))["state"] == "succeeded"
+    assert (await call("workflow.status", {"run_id": first["id"]}))["device_display_names"] == reviewed["device_display_names"]
+    plan = await call("workflow.preflight", fields)
+    row = (await call("workflow.list", {"summary": True}))["workflows"][0]
+    repeat = {**fields, "request_id": "two", "repeat_from": first["id"]}
+    if command == "uname -a":
+        assert row["repeatable"] and plan["repeat_of"] == first["id"]
+        second = await call("workflow.run", repeat)
+        assert (await wait_run(manager.workflows.runner, second["id"]))["state"] == "succeeded"
+        assert (await call("workflow.run", repeat))["id"] == second["id"]
+        with pytest.raises(RemoteError, match="重新核对"):
+            await call("workflow.run", {**repeat, "request_id": "concurrent"})
+        repeat = {**repeat, "repeat_from": second["id"], "request_id": "three"}
+        manager.config.put("lab", {**cfg, "connect_timeout": 12})
+        assert not (await call("workflow.preflight", fields)).get("repeat_of")
+    else:
+        assert not row.get("repeatable") and not plan.get("repeat_of")
+    with pytest.raises(RemoteError) as rejected:
+        await call("workflow.run", repeat)
+    assert rejected.value.code == "workflow_review_changed"
+    assert rejected.value.details["business_input"] == "not_sent"
+
+
 async def test_remote_failure_branches_and_stop(manager, ssh_target):  # noqa: F811
     cfg, _ = ssh_target
     manager.config.put("lab", cfg)

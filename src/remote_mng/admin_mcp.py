@@ -41,6 +41,19 @@ def register(server, rpc, source, read_only, mutate):
         """Read configuration, device identity, revision and credential readiness locally."""
         return await call("target.get", name=name)
 
+    @server.tool(annotations=mutate)
+    async def target_enroll(connection: str) -> dict[str, Any]:
+        """Add or find one SSH alias, user@host, static SSH command or telnet HOST [PORT]. Never send secrets."""
+        return await call("target.enroll", connection=connection)
+
+    @server.tool(annotations=mutate)
+    async def target_rename(name: str, display_name: str, expected_target_generation: str,
+                            expected_display_name: str | None = None) -> dict[str, Any]:
+        """Rename locally. Keep using name for commands. Use the displayed name as a guard when undoing."""
+        expected = {"expected_display_name": expected_display_name} if expected_display_name is not None else {}
+        return await call("target.rename", name=name, display_name=display_name,
+                          expected_target_generation=expected_target_generation, **expected)
+
     @server.tool(annotations=read_only)
     async def target_ssh_preview(connection: str | None = None) -> dict[str, Any]:
         """Preview an SSH alias or a basic ssh command locally. Never supply passwords or private key contents."""
@@ -49,10 +62,13 @@ def register(server, rpc, source, read_only, mutate):
     @server.tool(annotations=mutate)
     async def target_save(name: str, config: dict[str, Any], expected_revision: str,
                           mode: Literal["create", "replace"] = "create", remember_password: bool = False,
-                          dry_run: bool = True) -> dict[str, Any]:
+                          dry_run: bool = True, expected_target_generation: str | None = None,
+                          expected_target_config_fingerprint: str | None = None) -> dict[str, Any]:
         """Save a complete definition. Use credential references. Persist temporary passwords only if authorized."""
         return await call("target.save", name=name, config=config, expected_revision=expected_revision,
-                          mode=mode, remember_password=remember_password, dry_run=dry_run)
+                          mode=mode, remember_password=remember_password, dry_run=dry_run,
+                          expected_target_generation=expected_target_generation,
+                          expected_target_config_fingerprint=expected_target_config_fingerprint)
 
     @server.tool(annotations=read_only)
     async def hostkey_probe(name: str, route: Literal["target", "jump", "transfer", "transfer.jump"] = "target",

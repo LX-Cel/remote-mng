@@ -47,7 +47,8 @@
   }
   function roleFields(form,role,config,targets,record){
     const shell=role.kind==="device",local=!shell, previous=config.bindings[role.key];
-    const place=el("fieldset"), bindings=targets.map(t=>[t.name,[t.name,t.config?.host].filter(Boolean).join(" · ")]);
+    if(shell)targets=ui.roleDevices(targets,record.definition,role);
+    const place=el("fieldset"), bindings=targets.map(t=>[t.name,[t.display_name||t.name,t.config?.host].filter(Boolean).join(" · ")]);
     place.append(el("legend",role.label));
     const target=shell?select([["","选择设备"],...bindings],previous||""):input(previous,"项目目录");
     target.required=true;

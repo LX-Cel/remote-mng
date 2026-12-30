@@ -1,6 +1,6 @@
 "use strict";
 
-window.rmgDeviceActivities = function ({dashboard, node, button, targets, selectedTarget, navigate, timestamp}) {
+window.rmgDeviceActivities = function ({dashboard, node, button, targets, selectedTarget, navigate, timestamp, sessionTitle}) {
   const $ = id => document.getElementById(id);
   const panel = $("device-activities"), list = $("activity-list"), picker = $("activity-target");
   const context = $("activity-context-dialog"), detailViews = window.rmgDetailViews;
@@ -67,7 +67,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
   }
 
   function updateTargets(selected = picker.value) {
-    const available = new Map(targets().filter(item => item.target_generation).map(item => [targetValue(item), item.name]));
+    const available = new Map(targets().filter(item => item.target_generation).map(item => [targetValue(item), item.display_name||item.name]));
     if (selected && !available.has(selected)) {
       const [name, generation] = JSON.parse(selected);
       available.set(selected, name + (generation ? "（历史设备）" : "（含同名历史）"));
@@ -79,6 +79,12 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
       for (const [key, label] of available) picker.add(new Option(label, key));
     }
     picker.value = selected;
+    updateHeading();
+  }
+
+  function updateHeading() {
+    const name = picker.value && (picker.selectedOptions?.[0]?.textContent || JSON.parse(picker.value)[0]);
+    $("activity-heading").textContent = name ? name + " · 执行记录" : "执行记录";
   }
 
   function renderRow(item) {
@@ -88,13 +94,15 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     const kind = item.kind === "transfer" ? ({upload: "上传", download: "下载", relay: "设备互传"}[item.direction] || names.transfer)
       : names[item.kind] || item.kind;
     const info = node("div"), name = item.label ? kind + " · " + item.label : kind;
-    const device = item.targets?.length
-      ? [...new Set(item.targets.map(entry => entry.target))].join(item.direction === "relay" ? " → " : "、") : item.target;
+    const terminal = item.kind === "session" && sessionTitle?.(item);
+    const device = terminal || (item.targets?.length
+      ? [...new Set(item.targets.map(entry => entry.target_display_name || entry.target))].join(item.direction === "relay" ? " → " : "、") : item.target_display_name || item.target);
     info.append(node("strong", [device, name].filter(Boolean).join(" · ")));
     const source = item.source || {}, type = source.kind === "unknown" ? "" : sourceKinds[source.kind];
     const identity = source.name && source.name !== source.id && source.name !== type ? source.name : "";
     const sourceName = [type, identity].filter(Boolean).join(" · ");
     const time = item.kind === "job" && item.observed_at ? "作业确认于 " + timestamp(item.observed_at)
+      : item.kind === "session" && item.state === "open" && item.created_at ? "连接于 " + timestamp(item.created_at)
       : timestamp(item.updated_at || item.created_at);
     const state = item.kind === "job" && item.status_group === "attention" && !item.observed_at && ["running", "pending"].includes(item.state)
       ? "远端状态待确认" : states[item.state] || item.state || groups[item.status_group];
@@ -107,6 +115,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     const verdict = {pass: "测试通过", fail: "测试未通过"}[item.verdict];
     meta.append(result);
     if (item.kind === "test" && verdict) meta.append(node("span", verdict, item.verdict === "pass" ? "activity-pass" : "danger-text"));
+    if(item.operation_count>1)meta.append(node("span",item.operation_count+" 项操作"));
     if (sourceName) meta.append(node("span", sourceName));
     if (time) meta.append(node("span", time));
     info.append(meta);
@@ -251,7 +260,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     const controller = new AbortController();
     request = controller;
     const timeout = setTimeout(() => controller.abort(), 5000);
-    const query = new URLSearchParams({offset, limit});
+    const query = new URLSearchParams({offset, limit, grouped:"1"});
     const period = Number($("activity-period").value);
     if (period > 0) query.set("since", Math.floor(Date.now() / 1000) - period);
     if (picker.value) {
@@ -304,7 +313,7 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
     list.inert = true;
     list.setAttribute("aria-busy","true");
     const kind = $("activity-kind").value;
-    $("activity-heading").textContent = picker.value ? JSON.parse(picker.value)[0] + " · 执行记录" : "执行记录";
+    updateHeading();
     // The full page already names this section. Keep the focus target for keyboard users.
     $("activity-header").className = closeButton.hidden && !picker.value ? "sr-only" : "panel-heading";
     for (const choice of kindChoices) choice.setAttribute("aria-pressed", String(choice.dataset.activityFilterKind === kind));
@@ -459,5 +468,9 @@ window.rmgDeviceActivities = function ({dashboard, node, button, targets, select
   document.addEventListener("rmg:overview", () => {
     if (view === host && !panel.hidden) { updateTargets(); refresh(); }
   });
-  return {open, toggle, capture: drafts?.capture, manual: drafts?.manual, hideSession() { if (host === "sessions") close(); }};
+  function attach(status) {
+    if (status && opener.parentElement !== status) status.append(opener);
+    opener.hidden = !status;
+  }
+  return {open, toggle, attach, capture: drafts?.capture, manual: drafts?.manual, hideSession() { if (host === "sessions") close(); }};
 };

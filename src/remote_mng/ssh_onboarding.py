@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shlex
 
+from .device_names import script_name
 from .errors import RemoteError
 
 
@@ -213,6 +214,27 @@ def preview_ssh(connection: str | None = None):
         if len(tokens) != 1:
             raise _invalid()
         alias, config = _endpoint(tokens[0], options, entries)
-        return {"name": re.sub(r"[^\w.-]", "-", alias)[:80], "config": config}
+        return {"name": script_name(alias), "config": config}
     except (ValueError, OSError):
         raise _invalid() from None
+
+
+def preview_connection(connection):
+    """Parse a single destination locally. Telnet opens a plain, unauthenticated terminal."""
+    if (not isinstance(connection, str) or not 1 <= len(connection) <= 4096
+            or any(not ch.isprintable() for ch in connection)):
+        raise _invalid("请填写一行地址、SSH 命令或 Telnet 地址。")
+    line = connection.strip()
+    telnet = re.fullmatch(r"telnet(?: +|://)(\[[\w:.%+-]+\]|[\w.-]+)(?:[ :](\d+))?", line, re.I)
+    if telnet:
+        try:
+            host = _host(telnet[1].removeprefix("[").removesuffix("]"))
+            port = _port(telnet[2] or 23)
+        except (RemoteError, ValueError):
+            raise _invalid("请检查 Telnet 地址和端口。") from None
+        return {"name": script_name(host),
+                "config": {"protocol": "telnet", "host": host, "port": port, "login_steps": []}}
+    simple = re.fullmatch(r"((?:[\w.\\-]+@)?(?:\[[\w:.%+-]+\]|[\w.-]+)):(\d+)", line)
+    if simple:
+        line = f"ssh -p {_port(simple[2])} {simple[1]}"
+    return preview_ssh(line)

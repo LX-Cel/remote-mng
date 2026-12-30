@@ -25,6 +25,12 @@ async function main(){
       ]};
     await page.goto(url.href);
     await page.locator('[data-view="devices"]').click();
+    await page.evaluate(async()=>{
+      const {api}=window.rmgDashboard;
+      const board=(await api("admin")).targets.find(d=>d.name==="receiver");
+      await api("admin/target.rename","POST",{name:board.name,display_name:"联调样机",
+        expected_target_generation:board.target_generation});
+    });
     const saved=await api("save",{definition:doc});
     const rec=await api("bind",{id:saved.id,revision:saved.revision,bindings:{dev:"compiler",lab:"receiver"}});
     const original=(await api("get",{id:rec.id})).definition;
@@ -35,6 +41,15 @@ async function main(){
       await button("关联目录").waitFor();
     };
     await open();
+    await panel.locator('[data-wf-run-input="role:lab"]').click();
+    const query=dialog.getByLabel("搜索设备");
+    for(const term of ["联调样机","receiver"]){
+      await query.fill(term);
+      await dialog.locator(".wf-run-option").filter({hasText:"联调样机"}).waitFor();
+      assert.equal(await dialog.locator(".wf-run-option").count(),1);
+    }
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state:"hidden"});
     await button("关联目录").click();
     const links=dialog.locator("select");
     await links.nth(1).selectOption("ship.destination_dir");

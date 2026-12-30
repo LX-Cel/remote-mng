@@ -12,6 +12,7 @@
     {key:"transfer", label:"传输文件", description:"在本机与设备之间或设备间传输"},
     {key:"deploy", label:"部署已有包", description:"传包、解压或直接安装"},
     {key:"build-deploy", label:"编译并部署", description:"传输本次产物，可核验版本和测试"},
+    {key:"job", label:"后台作业", description:"在设备上运行后台任务"},
     {key:"test", label:"交互测试", description:"使用设备已有的测试和参数"},
   ];
 
@@ -29,8 +30,8 @@
     const checked = id => controls.get(id)?.checked;
     let dirty = false, busy = false;
     const mark = () => { dirty = true; };
-    form.addEventListener("input", mark);
-    form.addEventListener("change", mark);
+    form.addEventListener("input",event=>{if(!handlers.template.contains(event.target))mark();});
+    form.addEventListener("change",event=>{if(!handlers.template.contains(event.target))mark();});
     host.append(form);
 
     function section(title) {
@@ -84,7 +85,7 @@
       const generation = picker.selectedOptions[0]?.dataset.generation;
       for (const option of picker.querySelectorAll("option[data-generation]")) option.remove();
       for (const target of devices) {
-        const option = el("option", [target.name, target.config?.host].filter(Boolean).join(" · "));
+        const option = el("option", [target.display_name||target.name, target.config?.host].filter(Boolean).join(" · "));
         option.value = target.name;
         option.dataset.generation = target.target_generation || "";
         picker.append(option);
@@ -99,12 +100,20 @@
       const options = [["", allowLocal ? "请选择本机或设备" : "请选择设备"]];
       if (allowLocal) options.push([local, "本机项目" + (system ? " · " + system : "")]);
       const picker = entry(parent, id, label, select(options, initial));
-      updateDevices(picker, targets);
-      // Only prefill a new template, never a refresh or a choice between
-      // local and remote execution. The selected device remains visible.
-      if (!initial && !allowLocal && targets.length===1 && targets[0].target_generation)
-        picker.value = targets[0].name;
-      pickers.push(picker);
+      const required = {
+        target:key === "job" ? ["job"] : ["exec"],
+        dev:["exec","download"], origin:["download"], dest:deploys ? ["upload","exec"] : ["upload"],
+      }[id];
+      const candidates = ui.workflowDevices(targets, required);
+      updateDevices(picker, candidates);
+      if (!candidates.length && targets.length) {
+        picker.options[0].textContent = allowLocal ? "暂无可用设备，可选择本机项目" : "暂无可用于此步骤的设备";
+      }
+      // Only suggest a device when first composing a task. Never rebind on refresh.
+      if (!initial && (!allowLocal || key === "command") && candidates.length === 1)
+        picker.value = candidates[0].name;
+      if (!initial && key === "command" && !targets.length && !handlers.places.unavailable) picker.value = local;
+      pickers.push({picker, required});
       if (allowLocal) {
         const root = text(parent, id+"Root", "本机项目目录", system?.includes("Windows") ? "D:\\projects\\app" : "/home/me/app");
         visibleWhen(picker, root.parentElement, () => picker.value === local);
@@ -112,7 +121,10 @@
       return picker;
     }
 
-    const title = text(form, "name", "任务名称", "例如：开发版交付");
+    const header = row(form);
+    header.append(handlers.template);
+    const simple = key==="command" || key==="job";
+    const title = text(header, "name", simple?"任务名称（可选）":"任务名称", simple?"根据命令自动命名":"例如：开发版交付",!simple);
     title.maxLength = 100;
     const devices = el("div", null, "actions");
     const status = el("span", targets.length ? "" : "尚未配置设备。", "muted");
@@ -120,7 +132,8 @@
     const configure = button("去设备页", () =>
       document.dispatchEvent(new CustomEvent("rmg:navigate", {detail:"devices"})));
     configure.hidden = Boolean(targets.length);
-    const refresh = button("重新读取设备", async () => {
+    const refresh = button("重新读取设备", reloadDevices);
+    async function reloadDevices() {
       if (busy) return;
       busy = refresh.disabled = true;
       refresh.setAttribute("aria-busy","true");
@@ -130,24 +143,41 @@
         if (!form.isConnected) return;
         targets = admin.targets;
         configure.hidden = Boolean(targets.length);
-        const kept = pickers.map(picker => updateDevices(picker, targets));
+        const kept = pickers.map(({picker, required}) => updateDevices(picker, ui.workflowDevices(targets, required)));
         if (readTests) kept.push(await readTests());
         status.textContent = !targets.length ? "尚未配置设备。" : kept.includes(false)
-          ? "设备身份或可用测试已变化，请重新选择。" : "设备列表已更新。";
+          ? "设备身份或可用测试已变化，请重新选择。" : "";
+        devices.hidden=!status.textContent;
+        refresh.hidden=true;
       } catch (error) {
-        if (form.isConnected) status.textContent = "读取设备失败。" + error.message;
+        if (form.isConnected) {
+          status.textContent = "读取设备失败。" + error.message;
+          devices.hidden=refresh.hidden=false;
+        }
       } finally { busy = refresh.disabled = false; refresh.removeAttribute("aria-busy"); }
-    });
+    }
+    refresh.hidden=!handlers.places.unavailable;
+    devices.hidden=Boolean(targets.length)&&refresh.hidden;
     devices.append(refresh, configure, status);
     form.append(devices);
     const commandSpec = {};
-    if (key === "command") {
+    if (simple) {
       const command = section("执行位置与内容");
       const where = row(command);
-      location(where, "target", "在哪里运行", true);
-      text(where, "cwd", "工作目录（可选）", "留空使用默认目录", false);
-      text(command, "action", "命令", "每行一条命令，失败时停止", true, true);
-      ui.addArgument(commandSpec, command, mark);
+      location(where, "target", "在哪里运行", key==="command");
+      const action=text(command, "action", "命令", key==="job"?"后台运行的命令":"每行一条命令，失败时停止", true, true);
+      const settings=el("div",null,"wf-command-options");
+      const toggle=el("button",key==="job"?"工作目录":"工作目录和参数","quiet link wf-command-toggle");
+      toggle.type="button";
+      window.rmgDetailViews.disclosure(toggle,settings);
+      text(settings, "cwd", "工作目录（可选）", "留空使用默认目录", false);
+      if(key==="command")ui.addArgument(commandSpec, settings, mark);
+      command.append(toggle,settings);
+      const suggest=()=>{
+        const word=value("action").split(/\s+/,1)[0];
+        title.placeholder=/^[a-zA-Z][\w.-]{0,39}$/.test(word)?word:key==="job"?"后台作业":"常用命令";
+      };
+      action.addEventListener("input",suggest);
     }
     if (builds) {
       const build = section("编译");
@@ -259,10 +289,10 @@
           const catalog = await window.rmgDashboard.api("testing/catalog");
           if (!form.isConnected || current !== reading) return;
           const tests = catalog.tests.filter(ui.usableTest);
-          const allowed = new Set(tests.flatMap(t => t.allowed_targets));
+          const allowed = new Set(tests.flatMap(t => t.runnable_targets ?? t.allowed_targets));
           const devices = catalog.devices.filter(d => d.enabled !== false && allowed.has(d.target));
           const kept = updateDevices(picker, targets.filter(t => devices.some(d => d.target === t.name))) &&
-            (!test.test || tests.some(t => t.name === test.test && t.allowed_targets.includes(picker.value)));
+            (!test.test || tests.some(t => t.name === test.test && (t.runnable_targets ?? t.allowed_targets).includes(picker.value)));
           picker.setCustomValidity("");
           const only = picker.options[1];
           if (current === 1 && picker.options.length === 2 && only.dataset.generation)
@@ -317,7 +347,7 @@
     }
 
     function buildDefinition() {
-      const doc = {...ui.blank(), version:2, name:value("name")};
+      const doc = {...ui.blank(), version:2, name:value("name")||title.placeholder};
       const locations = {bindings:{}, expected_target_generations:{}};
       const links = [];
       function bind(role, label) {
@@ -346,7 +376,10 @@
         return suffix ? path.replace(/\/+$/, "") + "/" + suffix : path;
       }
 
-      if (key === "command") {
+      if (key === "job") {
+        bind("target", "执行环境");
+        add("run","后台作业","target","job",{action:value("action"),...(value("cwd")?{cwd:value("cwd")}:{})});
+      } else if (key === "command") {
         bind("target", "执行环境");
         command("run", "运行命令", "target", value("action"), value("cwd"), commandSpec);
       }
@@ -406,15 +439,29 @@
     }
 
     const actions = el("div", null, "wf-template-actions");
-    const save = el("button", "保存任务", "quiet");
-    const preview = el("button", "保存并核对", "primary");
-    const advanced = button("编辑完整步骤", () => {
+    const save = el("button", "保存任务", "primary");
+    save.type = "submit";
+    save.setAttribute("aria-keyshortcuts","Control+Enter Meta+Enter");
+    function openSteps() {
       if (busy || !checkFields()) return;
       const {doc, locations} = buildDefinition();
       return handlers.advanced(doc, locations);
-    });
-    actions.append(advanced, button("取消", handlers.cancel), save, preview);
+    }
+    // For a command the existing task-type picker can carry the draft
+    // straight into the full editor without a second entry or a discard.
+    function expand() {
+      if (!simple || !value("action")) return false;
+      void openSteps();
+      return true;
+    }
+    if (!simple) actions.append(button("编辑完整步骤", openSteps));
+    actions.append(save);
     form.append(actions);
+    form.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.isComposing) return;
+      event.preventDefault();
+      if (!busy && !event.repeat) form.requestSubmit(save);
+    });
     form.addEventListener("submit", async event => {
       event.preventDefault();
       if (busy || !checkFields()) return;
@@ -423,11 +470,11 @@
       form.inert = true;
       event.submitter?.setAttribute("aria-busy","true");
       let problem;
-      try { problem = await handlers.save(doc, locations, event.submitter === preview); }
+      try { problem = await handlers.save(doc, locations, true); }
       finally { busy = false; form.inert = false; event.submitter?.removeAttribute("aria-busy"); }
       if (problem?.details?.step_id) showIssue(problem.details, problem.message);
     });
-    title.focus();
-    return {dirty:() => dirty, showIssue, refreshDevices:() => refresh.click()};
+    (simple?controls.get("action"):title).focus();
+    return {dirty:() => dirty, expand, showIssue, refreshDevices:reloadDevices};
   };
 })();

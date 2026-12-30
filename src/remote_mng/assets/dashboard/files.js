@@ -70,6 +70,8 @@
     return origin === draft.target && (!generation || generation === draft.info.target_generation);
   });
 
+  const listingRequest = (device,path,remember = false) => ({target:device.name,path,remember,
+    expected_target_generation:device.target_generation,expected_target_config_fingerprint:device.target_config_fingerprint});
   const sourceLocation = request => (request.source_target || request.target) + ':' +
     (request.source_remote_path || request.remote_path || '');
   const targetLocation = request => request.target + ':' + (request.remote_path || '');
@@ -106,6 +108,7 @@
     if (value && changed) reveal('files-notice','status');
   }
   function errorText(error) {
+    if (error?.code === 'unsupported' && error.details?.diagnostic?.stage === 'sftp') return '设备未接受 SFTP 请求，可指定独立的文件通道。';
     const hints = {target_binding_changed:'设备身份已变化，请重新从设备打开传文件。',
       config_conflict:'设备配置已变化，请核对后重新提交。',revision_conflict:'设备配置已变化，请核对后重新提交。',
       unknown_target:'设备已被移除。可从任务查看原传输。',target_not_found:'设备已被移除。可从任务查看原传输。',
@@ -141,8 +144,9 @@
         {code:endpoint.reason === 'unsupported' ? 'transfer_endpoint_required' : endpoint.reason,
           message:'此设备的文件通道不可用。'} : draft.problem;
     const repairTarget = problem?.details?.target || draft.target;
-    const repair = (draft.targets || []).some(item => item.name === repairTarget) || repairTarget === draft.target
-      ? repairs[problem?.code] : '';
+    const knownTarget = (draft.targets || []).some(item => item.name === repairTarget) || repairTarget === draft.target;
+    const repair = knownTarget && (problem?.code === 'unsupported' && problem.details?.diagnostic?.stage === 'sftp'
+      ? '配置文件通道' : repairs[problem?.code]);
     const showProblem = problem !== draft.receipt?.record.error && (repair || endpoint?.available === false);
     setText('files-target-note', view.loading ? '正在读取设备配置…' : showProblem ? errorText(problem) : '');
     const action = $('files-configure-channel');
@@ -326,7 +330,8 @@
     $('files-source-path-edit').hidden = !draft.listing;
     setText('files-source-path-edit', draft.pathEditing ? '返回目录' : '输入目录');
     $('files-source-crumbs').hidden = $('files-list-note').hidden = Boolean(draft.pathEditing);
-    $('files-table-wrap').hidden = !draft.listing || Boolean(draft.pathEditing);
+    $('files-table-wrap').hidden = !draft.listing || Boolean(draft.pathEditing) ||
+      draft.browsing && draft.listing.path !== draft.readPath;
     $('files-browse').disabled = writing || draft.browsing;
     $('files-tmp').disabled = $('files-browse').disabled;
     $('files-tmp').hidden = draft.browsePath.trim() === '/tmp';
@@ -337,7 +342,9 @@
     }
     if (listingView?.useDirectory) listingView.useDirectory.disabled = writing;
     $('files-pending').hidden = !pendingVisible;
-    setText('files-pending-title',draft.busy ? '正在提交传输' : '上次传输的结果待确认');
+    const recovering = draft.querying || draft.recovering;
+    $('files-query').hidden = $('files-release-pending').hidden = Boolean(draft.busy || recovering);
+    setText('files-pending-title',recovering ? '正在核对传输结果…' : draft.busy ? '正在提交传输' : '上次传输的结果待确认');
     if (pendingVisible) setText('files-pending-text',(request.source_target ? sourceLocation(request) + ' → ' +
       targetLocation(request) : directions[request.direction] + ' · ' + request.remote_path) + '\n请求编号：' + request.request_id);
     $('files-query').disabled = $('files-release-pending').disabled = draft.querying || !request || draft.busy;
@@ -388,6 +395,12 @@
         scope.draft = newDraft(observed.target); drafts.set(observed.target,scope.draft);
       } else if (observed.info && (info?.target_config_fingerprint !== observed.info.target_config_fingerprint ||
         observed.revision !== admin.revision)) {
+        if (info?.target_config_fingerprint !== observed.info.target_config_fingerprint) {
+          observed.browsePath = info?.file_endpoint?.last_directory || '/tmp';
+          observed.folder = observed.file ? '' : observed.browsePath;
+          observed.folderChosen = false;
+          observed.downloadPath = '';
+        }
         changed(observed); observed.listing = observed.selectedSource = null; observed.browseRead++; observed.browsing = false;
         observed.relay.peer = observed.relay.listing = null; observed.relay.read++; observed.relay.loading = false;
         if (relayMode(observed)) observed.direction = 'browse';
@@ -395,6 +408,10 @@
       } else if (scope.expectedFingerprint && scope.expectedFingerprint !== info?.target_config_fingerprint) {
         notice('设备配置已更新，请核对后传输。',true);
       }
+      if (!scope.draft.info && !scope.draft.file && info?.file_endpoint?.last_directory && validPath(info.file_endpoint.last_directory)) {
+        scope.draft.browsePath = info.file_endpoint.last_directory;
+      }
+      setText('files-device-name', info?.display_name || observed.target);
       scope.draft.info = info; scope.draft.revision = admin.revision;
       scope.draft.targets = admin.targets || [];
       scope.draft.groups = admin.device_groups;
@@ -407,7 +424,7 @@
         const draft = scope.draft;
         render(draft); renderListing(draft);
         if (relayMode(draft)) { renderTargetChoices(draft); renderTargetListing(draft); }
-        if (pendingFor(draft)?.direction === 'relay' && !draft.receipt) void queryPending(draft);
+        if (pendingFor(draft) && !draft.receipt?.record.operation_id) void recoverPending(draft);
       }
     }
   }
@@ -419,14 +436,15 @@
     if (completedRelay(draft.receipt?.record)) {
       draft.receipt = null; draft.selectedSource = null; draft.direction = 'browse';
     }
-    const scope = {mode:'transfer',target,draft,expectedGeneration:detail?.target_generation,
+    const scope = {mode:'transfer',target,draft,repairs:detail?.repairs || new Set(),expectedGeneration:detail?.target_generation,
       expectedFingerprint:detail?.target_config_fingerprint};
     show(scope,detail?.trigger,detail?.restoreFocus);
     void loadTarget(scope).then(() => {
       const draft = scope.draft;
       if (view === scope && draft.direction === 'browse' && draft.browseOpen && !draft.browsing && !draft.pathEditing &&
           (!scope.expectedFingerprint || scope.expectedFingerprint === draft.info?.target_config_fingerprint)) {
-        void browse(draft,draft.browsePath.trim());
+        const resume = !draft.file && !draft.selectedSource && !scope.repairs.size && !pendingFor(draft);
+        void browse(draft,draft.browsePath.trim(),resume);
       }
     });
     void refreshReceipt(scope.draft);
@@ -490,14 +508,14 @@
     for (const item of draft.targets || []) {
       if (item.name === draft.target || !canTransfer(item) || !item.target_generation || !item.target_config_fingerprint) continue;
       const group = names.has(members[item.name]) ? members[item.name] : '';
-      if ([item.name, names.get(group)].some(value => value?.toLocaleLowerCase().includes(query))) choices.get(group).push(item);
+      if ([item.name, item.display_name, names.get(group)].some(value => value?.toLocaleLowerCase().includes(query))) choices.get(group).push(item);
     }
     for (const [group, devices] of choices) {
       if (!devices.length) continue;
       if (groups.length) root.append(text('p',names.get(group) || '未分组','files-group-label'));
       const list = text('ul',undefined,'files-directory-list');
       for (const device of devices) {
-        const row = text('li'), pick = button(device.name,() => chooseTarget(draft,device));
+        const row = text('li'), pick = button(device.display_name || device.name,() => chooseTarget(draft,device));
         pick.dataset.fileRelayTarget = device.name;
         row.append(pick); list.append(row);
       }
@@ -579,7 +597,7 @@
     draft.relay.loading = true;
     render(draft); renderTargetListing(draft); notice();
     try {
-      const listing = await api('list','POST',{target:peer.name,path});
+      const listing = await api('list','POST',listingRequest(peer,path));
       if (!current()) return;
       if (listing.config_revision && listing.config_revision !== revision) {
         draft.relay.listing = null; draft.relay.pathEditing = true;
@@ -673,6 +691,11 @@
           notice(tooLarge ? errorText({code:'file_too_large'}) : '', tooLarge);
           if (first) reveal(relayMode(draft) ? 'files-relay-destination' : 'files-source-actions','status');
         });
+        select.addEventListener('dblclick',() => {
+          if (!table.inactive && visible(draft) && listingView === table && draft.direction === 'browse' &&
+              !draft.browsing && !draft.pathEditing && entry.size <= MAX_BYTES) void submit(draft,'download',entry.path);
+        });
+        select.title = '双击下载 ' + entry.name;
         select.dataset.fileSelectSource = entry.path;
         select.setAttribute('aria-pressed','false');
         selections.set(entry.path,{button:select,row});
@@ -696,14 +719,16 @@
       row.append(cell); entries.append(row);
     }
   }
-  async function browse(draft,path) {
+  async function browse(draft,path,resume = false) {
     if (!visible(draft) || view.loading || draft.busy || draft.protocol !== 'sftp' || !canTransfer(draft.info)) return;
     const scope = view, reviewed = draft.info, read = ++draft.browseRead;
     const current = () => view === scope && visible(draft) && draft.browseRead === read;
-    draft.browsing = true; render(draft); setText('files-list-note','正在读取目录…');
+    draft.browsing = true; draft.readPath = path;
+    render(draft); setText('files-list-note','正在读取 ' + path + '…');
+    $('files-browser-content').setAttribute('aria-busy','true');
     try {
       if (!validPath(path)) throw new Error('请输入以 / 开头的远端绝对目录。');
-      const result = await api('list','POST',{target:draft.target,path});
+      const result = await api('list','POST',listingRequest(reviewed,resume ? undefined : path,draft.direction === 'browse'));
       if (!current()) return;
       if ((result.config_revision && result.config_revision !== draft.revision) || reviewed !== draft.info) {
         draft.listing = null; await loadTarget(scope);
@@ -715,7 +740,7 @@
       const previous = draft.listing?.path;
       const restoreFocus = $('files-browser-content').contains(document.activeElement);
       draft.listing = result; draft.browsePath = result.path; draft.pathEditing = false; draft.problem = null;
-      renderListing(draft); notice();
+      renderListing(draft); notice(result.previous_directory_unavailable ? '上次目录已不存在，当前显示根目录。' : '');
       if (previous !== result.path) {
         $('files-table-wrap').scrollTop = 0;
         reveal('files-table-wrap',previous?.startsWith(result.path) ? 'back' : 'forward');
@@ -726,10 +751,51 @@
       }
     } catch (error) {
       if (!current()) return;
-      draft.problem = error; notice(errorText(error),true);
+      draft.problem = error;
+      const route = error.details?.diagnostic?.route || error.details?.route || 'target';
+      const repairKey = error.code+':'+route;
+      if (['host_key_untrusted','host_key_changed','host_key_mismatch','authentication_failed',
+           'credential_missing','credential_locked','vault_locked'].includes(error.code) && !scope.repairs.has(repairKey)) {
+        let probe;
+        if (error.code.startsWith('host_key_') && dashboard.inspectHostKey) {
+          try { probe = await dashboard.inspectHostKey(reviewed,'file',route); }
+          catch (failure) {
+            if (!current()) return;
+            draft.problem = failure;
+            notice(errorText(failure),true);
+            renderListing(draft);
+            return;
+          }
+        }
+        if (!current()) return;
+        const endpointKey = probe ? error.code+':'+probe.route : repairKey;
+        if (!scope.repairs.has(endpointKey)) {
+          scope.repairs.add(endpointKey);
+          requestChannelRepair(draft,reviewed,error,path,probe);
+          return;
+        }
+      }
+      if (error.code === 'unsupported' && error.details?.diagnostic?.stage === 'sftp') {
+        draft.listing = draft.selectedSource = null;
+        notice();
+      } else if (!repairs[error.code]) notice(errorText(error),true);
       renderListing(draft);
     } finally {
-      if (draft.browseRead === read) draft.browsing = false;
+      if (draft.browseRead === read) {
+        draft.browsing = false;
+        if (visible(draft)) $('files-browser-content').removeAttribute('aria-busy');
+        const drop = draft.waitingDrop;
+        draft.waitingDrop = null;
+        if (drop && current() && drop.read === read && draft.direction === 'browse' && drop.file === draft.file &&
+            !draft.pathEditing && !draft.problem && draft.listing?.path === path && draft.browsePath === path &&
+            !blocked(draft) && draft.info === reviewed && draft.edit === drop.edit) {
+          draft.folder = path;
+          void submit(draft,'upload',uploadPath(draft));
+        } else if (drop && visible(draft) && drop.file === draft.file) {
+          draft.direction = 'upload'; draft.browseOpen = false;
+          notice('文件已保留，请核对接收目录。');
+        }
+      }
       render(draft);
     }
   }
@@ -747,12 +813,19 @@
       draft.edit === intent.edit && uploadPath(draft) === intent.remote_path);
   }
   function accept(draft,request,record,intent) {
+    if (record.request_id && record.request_id !== request.request_id ||
+        record.target && record.target !== request.target ||
+        record.direction && record.direction !== request.direction ||
+        record.target_generation && request.expected_target_generation && record.target_generation !== request.expected_target_generation) {
+      throw new Error('传输回执与原请求不一致。');
+    }
     draft.receipt = {request,record,intent};
     if (record.direction === 'relay') draft.direction = 'relay';
     if (['unknown','interrupted'].includes(record.state) || record.direction === 'relay' && inFlight(record)) remember(request,true);
     else if (record.operation_id || record.state === 'failed') remember(request,false);
     if (record.state === 'failed') {
       if (sameUpload(draft,intent)) {
+        if (intent.dropped) { draft.direction = 'upload'; draft.browseOpen = false; }
         if (record.error?.code === 'already_exists') draft.collision = {request,intent};
         if (stageInvalid(record.error)) draft.staged = null;
       }
@@ -761,6 +834,19 @@
       selectFileAfterSuccess(draft);
     }
     render(draft);
+    if (record.state === 'succeeded' && record.can_download && intent?.saveIn === view &&
+        visible(draft) && record.request_id === intent.request_id && record.remote_path === intent.remote_path) {
+      intent.saveIn = null;
+      void saveDownload(record);
+    }
+    if (record.state === 'succeeded' && intent?.dropped && visible(draft) && draft.direction === 'browse' &&
+        draft.listing?.path === intent.directory && !draft.pathEditing && !draft.browsing) {
+      intent.dropped = false;
+      setTimeout(() => {
+        if (visible(draft) && !draft.browsing && draft.listing?.path === intent.directory && !draft.pathEditing)
+          void browse(draft,intent.directory);
+      },0);
+    }
   }
   function selectFileAfterSuccess(draft) {
     draft.file = draft.staged = null; draft.rename = ''; draft.renaming = false; draft.edit++;
@@ -775,6 +861,26 @@
     } catch { /* Keep the original operation addressable and try reading again. */ }
     finally { receipt.reading = false; }
   }
+  async function recoverPending(draft) {
+    const request = pendingFor(draft);
+    if (!request || draft.querying || draft.recovering || draft.busy) return;
+    draft.recovering = true;
+    try {
+      for (const delay of [0,300,900,2400,5000]) {
+        if (delay) await new Promise(resolve => setTimeout(resolve,delay));
+        if (!visible(draft) || !dashboard.hasToken() || pendingFor(draft) !== request) return;
+        await queryPending(draft);
+        if (pendingFor(draft) !== request || draft.receipt?.record.operation_id) return;
+      }
+    } finally {
+      draft.recovering = false;
+      render(draft);
+    }
+  }
+  window.addEventListener('online',() => {
+    const draft = activeDraft();
+    if (draft && pendingFor(draft)) void recoverPending(draft);
+  });
   async function queryPending(draft) {
     const request = pendingFor(draft);
     if (!request || draft.querying || draft.busy) return;
@@ -784,9 +890,9 @@
       if (!pending.has(request.request_id) || !dashboard.hasToken()) return;
       const intent = draft.intent?.request_id === request.request_id ? draft.intent : null;
       accept(draft,request,record,intent);
-      if (visible(draft)) notice(record.operation_id || record.state === 'failed' ? '' : '原请求仍待确认，可以稍后再查。');
+      if (visible(draft)) notice(record.operation_id || record.state === 'failed' || draft.recovering ? '' : '原请求仍待确认，可以稍后再查。');
     } catch (error) {
-      if (visible(draft)) notice('原请求尚未确认。' + errorText(error),true);
+      if (visible(draft) && !draft.recovering) notice('原请求尚未确认。' + errorText(error),true);
     } finally { draft.querying = false; render(draft); }
   }
   async function stageFile(draft,file) {
@@ -821,7 +927,8 @@
       expected_target_generation:target_generation,expected_target_config_fingerprint:target_config_fingerprint};
     if (relay) Object.assign(request,{source_target:origin,source_remote_path:selection.path,
       expected_source_generation:info.target_generation,expected_source_config_fingerprint:info.target_config_fingerprint});
-    const intent = {...request,edit,file};
+    const intent = {...request,edit,file,saveIn:direction === 'download' ? scope : null,
+      dropped:direction === 'upload' && draft.direction === 'browse',directory:draft.folder};
     draft.busy = true; render(draft); notice();
     try {
       if (!validPath(path) || /(?:\/|\/\.)$/.test(path)) throw new Error('请输入以 / 开头、包含文件名的远端路径。');
@@ -853,8 +960,10 @@
       if (direction === 'upload') body.upload_id = draft.staged.upload_id;
       const record = await api('transfers','POST',body);
       accept(draft,request,record,intent);
-      if (!record.operation_id && record.state !== 'failed' && visible(draft)) notice('传输结果待确认，可查询原请求。',true);
     } catch (error) {
+      if (intent.dropped && sameUpload(draft,intent) && !pending.has(request.request_id)) {
+        draft.direction = 'upload'; draft.browseOpen = false;
+      }
       if (draft.staging?.signal.aborted) {
         if (visible(draft)) notice('已取消上传。所选文件仍在。');
       } else {
@@ -862,13 +971,15 @@
           accept(draft,request,{...request,state:'failed',error},intent);
         else draft.problem = error;
         if (visible(draft)) {
-          notice(errorText(error) + (pending.has(request.request_id) ? ' 请查询原请求。' : ''),true);
+          if (!pending.has(request.request_id)) notice(errorText(error),true);
         }
         if (targetErrors.includes(error.code) && view === scope) await loadTarget(scope);
       }
     } finally {
       draft.staging = null; draft.busy = false; render(draft);
-      void refreshReceipt(draft);
+      if (visible(draft) && pending.has(request.request_id) && !draft.receipt?.record.operation_id)
+        void recoverPending(draft);
+      else void refreshReceipt(draft);
     }
   }
 
@@ -982,7 +1093,11 @@
     const previous = view?.draft; view = null;
     listingView = null;
     previous?.staging?.abort();
+    $('files-browser-content').removeAttribute('aria-busy');
     if (previous?.browsing) {
+      if (previous.waitingDrop) {
+        previous.waitingDrop = null; previous.direction = 'upload'; previous.browseOpen = false;
+      }
       previous.browseRead++;
       previous.browsing = false;
     }
@@ -1053,17 +1168,37 @@
   }
   $('files-input').addEventListener('change',event => { const draft = activeDraft(); if (draft) selectFile(draft,event.target.files); });
   $('files-clear').addEventListener('click',() => { const draft = activeDraft(); if (draft) selectFile(draft,null); });
-  for (const event of ['dragenter','dragover']) $('files-dropzone').addEventListener(event,e => {
-    e.preventDefault(); $('files-dropzone').classList.add('dragging');
-  });
-  for (const event of ['dragleave','drop']) $('files-dropzone').addEventListener(event,e => {
-    e.preventDefault(); $('files-dropzone').classList.remove('dragging');
-    const draft = activeDraft(); if (event !== 'drop' || !draft || draft.busy) return;
-    if (Array.from(e.dataTransfer?.items || []).some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
-      selectFile(draft,null); notice('目录请先打包，再拖入上传。',true); return;
-    }
-    selectFile(draft,e.dataTransfer?.files);
-  });
+  // The destination is the last directory actually listed in this view.
+  for (const zone of [$('files-browser-content'),$('files-dropzone')]) {
+    for (const event of ['dragenter','dragover','dragleave','drop']) zone.addEventListener(event,e => {
+      e.preventDefault();
+      const draft = activeDraft();
+      const here = zone === $('files-browser-content');
+      const ready = draft && !view.loading && !blocked(draft) && canTransfer(draft.info) &&
+        (!here || draft.direction === 'browse' && !draft.pathEditing && draft.protocol === 'sftp' &&
+          (draft.browsing ? validPath(draft.readPath) : draft.listing && draft.listing.path === draft.browsePath.trim()));
+      const drag = event === 'dragenter' || event === 'dragover';
+      zone.classList.toggle('dragging',Boolean(ready && drag));
+      if (event !== 'drop') return;
+      if (!ready) { if (draft) notice('请等当前目录可用后再拖入文件。'); return; }
+      if (here && draft.file) { notice('有待上传的文件，请先完成或移除它。'); return; }
+      if (Array.from(e.dataTransfer?.items || []).some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
+        notice('目录请先打包，再拖入上传。',true); return;
+      }
+      const files = e.dataTransfer?.files;
+      if (!files?.length) return;
+      if (here) { draft.folder = draft.browsing ? draft.readPath : draft.listing.path; draft.folderChosen = false; }
+      selectFile(draft,files);
+      if (here && draft.browsing && draft.file) {
+        draft.waitingDrop = {read:draft.browseRead,file:draft.file,edit:draft.edit};
+        notice('等目录就绪后上传到 ' + uploadPath(draft));
+        return;
+      }
+      // Dropping on an actual directory chooses a destination. The upload
+      // form only chooses a local file until the user submits its path.
+      if (here && draft.file) void submit(draft,'upload',uploadPath(draft));
+    });
+  }
   $('files-upload-form').addEventListener('submit',event => {
     event.preventDefault(); const draft = activeDraft(); if (draft && !draft.collision) void submit(draft,'upload',uploadPath(draft));
   });
@@ -1166,15 +1301,33 @@
   }
   $('files-receipt-technical-open').addEventListener('click',() => changeReceiptPage(true));
   $('files-receipt-technical-back').addEventListener('click',() => changeReceiptPage(false));
+  function requestChannelRepair(draft,info,error,path,probe) {
+    const scope = view, edit = draft.edit, trigger = opener, focus = restoreFocus;
+    const code = error.code, route = error.details?.diagnostic?.route || error.details?.route;
+    const resume = latest => {
+      if (dialog.open || (view && scope !== view) || drafts.get(draft.target) !== draft ||
+          draft.edit !== edit || !dashboard.hasToken() || latest.target_generation !== info.target_generation) return;
+      draft.problem = null;
+      draft.info = latest;
+      draft.revision = latest.revision;
+      draft.listing = null;
+      draft.browsePath = path;
+      draft.pathEditing = false;
+      openTransfer({target:draft.target,target_generation:latest.target_generation,
+        target_config_fingerprint:latest.target_config_fingerprint,trigger,restoreFocus:focus,repairs:scope.repairs});
+    };
+    dialog.close();
+    document.dispatchEvent(new CustomEvent('rmg:file-channel',{detail:{target:info.name,code,route,probe,
+      resume:info.name === draft.target ? resume : undefined,
+      target_generation:info.target_generation,target_config_fingerprint:info.target_config_fingerprint}}));
+  }
   $('files-configure-channel').addEventListener('click',() => {
     const draft = activeDraft(); if (!draft) return;
     if (cacheFull(draft.problem)) { void cleanup(view); return; }
     const {code,target} = $('files-configure-channel').dataset;
     const info = target === draft.target ? draft.info : draft.targets?.find(item => item.name === target);
     if (!info) return;
-    dialog.close();
-    document.dispatchEvent(new CustomEvent('rmg:file-channel',{detail:{target,code,route:draft.problem?.details?.route,
-      target_generation:info?.target_generation,target_config_fingerprint:info?.target_config_fingerprint}}));
+    requestChannelRepair(draft,info,{code,details:draft.problem?.details},draft.browsePath);
   });
   document.addEventListener('rmg:files-target',event => openTransfer(event.detail));
   document.addEventListener('rmg:transfer-history',event => openRecord(event.detail));

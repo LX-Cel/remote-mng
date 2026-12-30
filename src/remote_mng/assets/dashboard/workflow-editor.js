@@ -241,7 +241,8 @@
   }
 
   function usableTest(test) {
-    return test.enabled && ["device","simulator"].includes(test.validation) && test.risk !== "high";
+    return test.enabled && ["device","simulator"].includes(test.validation) && test.risk !== "high" &&
+      (test.runnable_targets === undefined || test.runnable_targets.length > 0);
   }
 
   // Saved steps may omit every optional value. Show defaults without writing
@@ -281,7 +282,7 @@
         return;
       }
       if(!box.isConnected)return;
-      const tests=catalog.tests.filter(usableTest);
+      const tests=catalog.tests.filter(t => usableTest(t) && (!target || !t.runnable_targets || t.runnable_targets.includes(target)));
       const options=tests.map(test=>[test.name,test.name+(test.validation==="simulator"?" · 模拟":"")]);
       if(step.test && !tests.some(t=>t.name===step.test))options.push([step.test,step.test+" · 当前不可用"]);
       for(const [value,label] of options){

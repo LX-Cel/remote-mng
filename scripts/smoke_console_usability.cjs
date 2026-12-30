@@ -1,6 +1,7 @@
 "use strict";
 
 const observeFailure = require("./browser/failure-evidence.cjs");
+const deviceCommand = require("./browser/device-command.cjs");
 let writeFailure;
 
 /**
@@ -198,8 +199,10 @@ async function assertAgentIntegrations(ui, expectedHome) {
   const customFile = customDirectory + "/remote-mng/SKILL.md";
   const hosts = [
     {id: "claude-code", state: "needs_attention", manageable: false, reason: "another_binding", bound_home: expectedHome + "-other"},
-    {id: "codex", state: "not_connected", manageable: true, detected: false, shared_with: ["opencode"], skill_dir: sharedDirectory},
-    {id: "opencode", state: "not_connected", manageable: true, detected: false, shared_with: ["codex"], skill_dir: sharedDirectory},
+    {id: "codex", state: "not_connected", manageable: true, detected: false, shared_with: ["opencode"], skill_dir: sharedDirectory,
+      location_id: "codex", location_label: "Codex、OpenCode"},
+    {id: "opencode", state: "not_connected", manageable: true, detected: false, shared_with: ["codex"], skill_dir: sharedDirectory,
+      location_id: "codex", location_label: "Codex、OpenCode"},
     {id: "hermes", state: "not_connected", manageable: true, detected: false},
   ];
   const guide = "Use remote-mng to list devices.";
@@ -280,42 +283,36 @@ async function assertAgentIntegrations(ui, expectedHome) {
     const customRow = panel.locator('[data-agent-host="' + customId + '"]');
     await customRow.getByText("Skill 目录 " + customDirectory + "/remote-mng", {exact: true}).waitFor();
     await customInput.waitFor({state: "hidden"});
-    await customRow.getByRole("button", {name: "修复 自定义目录 接入", exact: true}).click();
-    await page.waitForFunction(() => !document.querySelector('[data-agent-host^="custom-"] [data-agent-action="connect"]').disabled);
+    assert.equal(await customRow.getByRole("button").count(), 1);
     await customRow.getByRole("button", {name: "取消 自定义目录 接入", exact: true}).click();
     await page.getByRole("dialog", {name: "取消 自定义目录 接入？"}).getByRole("button", {name: "取消接入", exact: true}).click();
     await customRow.waitFor({state: "detached"});
-    assert.deepEqual(changed.splice(0), ["add custom", "connect custom", "disconnect custom"]);
+    assert.deepEqual(changed.splice(0), ["add custom", "disconnect custom"]);
 
     const codex = panel.locator('[data-agent-host="codex"]');
-    await codex.getByRole("button", {name: "接入 Codex", exact: true}).click();
+    await codex.getByRole("button", {name: "接入 Codex、OpenCode", exact: true}).click();
     await codex.getByText(/Skill 已安装 · 待客户端验证/).waitFor();
     await panel.getByText(/新开 Agent 会话/).waitFor();
     const opencode = panel.locator('[data-agent-host="opencode"]');
-    await opencode.getByText("与 Codex 共用 Skill。", {exact: true}).waitFor();
-    assert.equal(await opencode.getByRole("button").count(), 0);
-    await codex.getByRole("button", {name: "修复 Codex 接入", exact: true}).click();
-    await page.waitForFunction(() => !document.querySelector('[data-agent-host="codex"] [data-agent-action="connect"]').disabled);
-    assert.deepEqual(changed, ["connect", "connect"]);
+    assert.equal(await opencode.count(), 0);
+    assert.equal(await codex.getByRole("button").count(),1);
+    assert.deepEqual(changed, ["connect"]);
     const detach = codex.getByRole("button", {name: "取消 Codex、OpenCode 接入", exact: true});
     await detach.click();
     const sharedDialog = page.getByRole("dialog", {name: "取消 Codex、OpenCode 接入？"});
     await sharedDialog.getByText(/此 Skill 由 Codex、OpenCode 共用/).waitFor();
     await page.getByRole("button", {name: "保留接入", exact: true}).click();
-    assert.deepEqual(changed, ["connect", "connect"]);
+    assert.deepEqual(changed, ["connect"]);
     await detach.click();
     await sharedDialog.getByRole("button", {name: "取消共用接入", exact: true}).click();
     await codex.getByText("未接入", {exact: true}).waitFor();
-    assert.deepEqual(changed, ["connect", "connect", "disconnect"]);
+    assert.deepEqual(changed, ["connect", "disconnect"]);
 
     dropReply = true;
-    await codex.getByRole("button", {name: "接入 Codex", exact: true}).click();
-    await panel.getByRole("alert").filter({hasText: "未能确认接入变更结果"}).waitFor();
-    check(await codex.getByRole("button", {name: "接入 Codex", exact: true}).isDisabled(), "An unconfirmed action can be replayed before read-back");
-    await panel.getByRole("button", {name: "刷新状态", exact: true}).click();
+    await codex.getByRole("button", {name: "接入 Codex、OpenCode", exact: true}).click();
     await codex.getByText(/Skill 已安装 · 待客户端验证/).waitFor();
-    assert.deepEqual(changed, ["connect", "connect", "disconnect", "connect"]);
-
+    await codex.getByRole("button", {name:"取消 Codex、OpenCode 接入"}).waitFor();
+    assert.deepEqual(changed, ["connect", "disconnect", "connect"]);
     await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
       configurable: true, value: {writeText: async () => { throw Error("Clipboard unavailable"); }},
     }));
@@ -550,6 +547,14 @@ async function main() {
     }
     const sessionAction=url.pathname.match(/^\/ui\/api\/sessions\/([^/]+)\/(heartbeat|release|close|live)$/);
     if (url.origin === ui.origin && request.method()==='POST' && sessionAction && simulatorSessions.has(sessionAction[1])) {await route.continue();return;}
+    // The empty-home case may report missing trust before the TCP connection.
+    // An explicit directory read may inspect that exact offline SSH endpoint.
+    if (stage === "device transfer drawer" && url.origin === ui.origin && request.method() === "POST" &&
+        url.pathname === "/ui/api/admin/hostkey.probe") {
+      const probe=request.postDataJSON();
+      if (probe.name===ssh && probe.route==="target" && probe.expected_target_generation &&
+          probe.expected_target_config_fingerprint) {await route.continue();return;}
+    }
     const remoteAction = request.method() === "POST" && (
       /^\/ui\/api\/targets\//.test(url.pathname) ||
       /^\/ui\/api\/sessions\//.test(url.pathname) ||
@@ -568,7 +573,7 @@ async function main() {
   await page.goto(ui.href);
   await page.locator('[data-view="sessions"][aria-current="page"]').waitFor();
   await page.getByRole("heading", {name: "共享终端", level: 1, exact: true}).waitFor();
-  await page.locator("#session-onboarding").getByRole("button", {name: "添加设备"}).waitFor();
+  await page.locator("#session-onboarding").getByRole("button", {name: "添加设备",exact:true}).waitFor();
   check(await page.locator('[data-view="overview"], [data-view="testing"]').count() === 0, "Redundant primary navigation buttons remain");
   let state = await api("admin");
   check(path.resolve(state.paths.home) === path.resolve(expectedHome), "The daemon home does not match RMG_SMOKE_HOME");
@@ -613,6 +618,7 @@ async function main() {
 
   stage = "cancel unsaved password";
   await page.locator("#add-device").click();
+  await page.locator("#device-options-toggle").click();
   await page.locator("#device-name").fill(ssh);
   await page.locator("#device-host").fill("127.0.0.1");
   await page.locator("#device-port").fill(String(await unusedPort()));
@@ -631,6 +637,7 @@ async function main() {
   stage = "save SSH password device";
   devices.push(ssh);
   await page.locator("#add-device").click();
+  await page.locator("#device-options-toggle").click();
   await page.locator("#device-name").fill(ssh);
   await page.locator("#device-host").fill("127.0.0.1");
   await page.locator("#device-port").fill(String(await unusedPort()));
@@ -663,7 +670,7 @@ async function main() {
 
   stage = "device transfer drawer";
   const transfer = (await deviceDetails(ssh)).getByRole("button", {name: "传文件", exact: true});
-  // The drawer automatically lists /tmp. This fixture deliberately uses an
+  // The manager resolves the last directory or /tmp. This fixture uses an
   // unused loopback port, so wait for its failure instead of sampling loading UI.
   const [listing] = await Promise.all([
     page.waitForResponse(response => response.request().method() === "POST" &&
@@ -671,7 +678,9 @@ async function main() {
     transfer.click(),
   ]);
   const requested = listing.request().postDataJSON();
-  check(requested.target === ssh && requested.path === "/tmp", "Initial listing used the wrong device or directory");
+  check(requested.target === ssh && requested.remember === true && !Object.hasOwn(requested,"path") &&
+    requested.expected_target_generation && requested.expected_target_config_fingerprint,
+    "Initial listing must resume only the reviewed device and connection");
   check(!listing.ok(), "Unexpected directory listing from an offline device");
   await page.locator("#files-dialog[open]").waitFor();
   check(await page.locator('[data-page="devices"]').isVisible(), "The drawer navigated away from Devices");
@@ -728,7 +737,7 @@ async function main() {
   });
   await new Promise((resolve,reject)=>{telnetSimulator.once('error',reject);telnetSimulator.listen(0,'127.0.0.1',resolve);});
   devices.push(simulatorTarget);
-  await page.locator('#add-device').click();await page.locator('#device-name').fill(simulatorTarget);
+  await page.locator('#add-device').click();await page.locator("#device-options-toggle").click();await page.locator('#device-name').fill(simulatorTarget);
   await page.locator('#device-protocol').selectOption('telnet');
   check(await page.locator('#telnet-login-mode').inputValue()==='none','New Telnet did not default to direct login');
   check(!await page.locator('#device-password').isVisible() && await page.locator('#device-password').isDisabled(),'Direct Telnet still asks for a password');
@@ -772,7 +781,7 @@ async function main() {
   await simulatedDevice.getByRole('button',{name:'更多操作',exact:true}).click();
   await page.locator('.device-details-dialog[open]').getByRole('button',{name:'删除设备',exact:true}).click();
   await page.locator('#change-dialog[open]').waitFor();
-  check(await page.locator('dialog[open]').count() === 2, 'Maintenance added an extra menu before the deletion review');
+  check(await page.locator('dialog[open]').count() === 1, 'The deletion review must replace the action menu');
   check((await page.locator('#change-apply').textContent()).includes('关闭 1 个终端'),'Deleting direct Telnet did not review its open connection');
   const cleanupSummary=await page.locator('#change-summary').textContent();
   check(cleanupSummary.includes('1 个本地连接') && cleanupSummary.includes('专属的临时文件') && cleanupSummary.includes('主机指纹') && cleanupSummary.includes('远端业务'),'Deletion did not explain automatic local cleanup and preserved shared resources');
@@ -784,6 +793,7 @@ async function main() {
   stage = "Telnet simple login";
   devices.push(telnet);
   await page.locator("#add-device").click();
+  await page.locator("#device-options-toggle").click();
   await page.locator("#device-name").fill(telnet);
   await page.locator("#device-protocol").selectOption("telnet");
   await page.locator("#device-host").fill("127.0.0.1");
@@ -803,7 +813,8 @@ async function main() {
   completed.push("Telnet simple login configuration");
 
   stage = "quick password update and vault unlock";
-  await (await deviceTools(ssh)).getByRole('button', {name: '更新密码',exact:true}).click();
+  await deviceDetails(ssh);
+  await deviceCommand(page,"更新密码");
   await page.locator('#device-password-new').fill(passwords[0]);
   await page.locator('#device-password-save').click();
   await page.locator('#device-password-dialog').waitFor({state:'hidden'});
@@ -828,7 +839,8 @@ async function main() {
   state = await api('admin');
   await api('admin/target.save','POST',{name:legacy,mode:'create',config:{protocol:'ssh',host:'127.0.0.1',port:await unusedPort(),username:'smoke-user'},password:passwords[1],remember_password:false,dry_run:false,expected_revision:state.revision});
   await page.locator('#refresh-workspace').click();
-  await (await deviceTools(legacy)).getByRole('button', {name: '记住 / 更新密码',exact:true}).click();
+  await deviceDetails(legacy);
+  await deviceCommand(page,"记住 / 更新密码");
   check(await page.locator('#device-password-new').inputValue()==='', 'Memory migration exposed its secret');
   await page.locator('#device-password-save').click();
   await page.locator('#device-password-dialog').waitFor({state:'hidden'});

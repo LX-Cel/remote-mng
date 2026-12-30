@@ -34,9 +34,16 @@ _ADMIN_FIELDS = {
     **GROUP_FIELDS,
     "storage.cleanup": {"keep_days", "apply", "expected_plan"},
     "target.get": {"name"},
+    "target.enroll": {"connection"},
+    "target.rename": {"name", "display_name", "expected_target_generation", "expected_display_name"},
     "target.ssh-preview": {"connection"},
-    "target.save": {"name", "config", "mode", "password", "connection_passwords", "remember_password", "expected_revision", "dry_run"},
-    "target.password.save": {"name", "password", "remember_password", "expected_revision", "dry_run"},
+    "target.save": {"name", "config", "mode", "password", "connection_passwords", "remember_password",
+                    "expected_revision", "expected_target_generation", "expected_target_config_fingerprint", "dry_run"},
+    "target.password.save": {"name", "password", "remember_password", "expected_revision", "dry_run",
+                             "endpoint", "expected_target_generation", "expected_target_config_fingerprint"},
+    "target.password.set": {"name", "password", "endpoint", "expected_revision", "expected_generation",
+                            "expected_fingerprint", "request_id"},
+    "target.password.status": {"name", "request_id"},
     "target.create": {"name", "config", "expected_revision", "dry_run"},
     "target.patch": {"name", "patch", "expected_revision", "expected_target_generation", "dry_run"},
     "target.delete": {"name", "expected_revision", "dry_run", "plan_id", "close_sessions", "acknowledge_unknown"},
@@ -345,9 +352,11 @@ def install_console_api(app, manager, *, streams=None, local=False, editor_token
         return public_console_result(await manager.dispatch("workbench." + action, params))
 
     async def activities(request):
-        if set(request.query) - {*ACTIVITY_FILTERS, "since", "until", "offset", "limit"}:
+        if set(request.query) - {*ACTIVITY_FILTERS, "since", "until", "offset", "limit", "grouped"}:
             raise RemoteError("invalid_params", "Unsupported activity search parameter")
         filters = {key: request.query[key] for key in ACTIVITY_FILTERS if key in request.query}
+        if "grouped" in request.query:
+            filters["grouped"] = bool(console_number(request.query, "grouped", 0, 0, 1))
         for key in ("since", "until"):
             if key in request.query:
                 filters[key] = console_number(request.query, key, 0, 0, 2**53 - 1)

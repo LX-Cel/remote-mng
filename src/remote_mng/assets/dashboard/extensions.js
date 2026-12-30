@@ -87,16 +87,18 @@ window.rmgExtensions = (() => {
     };
   }
 
-  function paletteActions(terminal) {
+  function paletteActions(terminal, device) {
     const workspace = actions("workspace.actions");
     const sessions = terminal ? actions("terminal.actions") : [];
-    const labels = actionLabels([...workspace, ...sessions]);
+    const devices = device ? actions("device.actions") : [];
+    const labels = actionLabels([...workspace, ...sessions, ...devices]);
     const option = (row, scope) => ({
       name:visibleTitle(row), key:row.action, glyph:scope.session_id ? "terminal" : "right",
-      hint:labels.hint(row, scope.session_id ? "终端 · " : "工作区 · "),
+      hint:labels.hint(row, scope.session_id ? "终端 · " : scope.target ? scope.target + " · " : "工作区 · "),
       fn:() => open(row, scope),
     });
-    return [...workspace.map(row => option(row, {})), ...sessions.map(row => option(row, {session_id:terminal}))];
+    return [...workspace.map(row => option(row, {})), ...sessions.map(row => option(row, {session_id:terminal})),
+      ...devices.map(row => option(row, device))];
   }
 
   // A large catalog must not displace the primary operation. Keep the full set searchable by ID.

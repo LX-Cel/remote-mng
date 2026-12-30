@@ -27,6 +27,8 @@ def transport_error(exc: Exception, operation: str, *, unknown: bool = False, st
     details.update(error_type=type(exc).__name__, errno=getattr(exc, "errno", None))
     if unknown:
         details["outcome"] = "unknown"
+    if not unknown and stage == "sftp" and isinstance(exc, (asyncssh.ChannelOpenError, asyncssh.SFTPOpUnsupported)):
+        return RemoteError("unsupported", "设备未接受 SFTP 请求，可在设备设置中指定独立文件通道。", details)
     if isinstance(exc, (TimeoutError, asyncssh.TimeoutError)):
         return RemoteError("timeout", f"{operation} timed out", details)
     if isinstance(exc, asyncssh.HostKeyNotVerifiable):

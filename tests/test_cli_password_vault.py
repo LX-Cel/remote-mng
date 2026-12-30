@@ -57,6 +57,16 @@ def _tty(monkeypatch):
     monkeypatch.setattr(cli.sys, "stdin", Tty())
 
 
+@pytest.mark.parametrize("flag", ["--expected-generation", "--expected-fingerprint"])
+def test_password_stdin_rejects_replacement_before_reading_secret(rpc, monkeypatch, capsys, flag):
+    rpc.responses["target.password.prepare"] = _review()
+    monkeypatch.setattr(cli, "_read_secret", lambda *a, **k: pytest.fail("secret requested for a replaced target"))
+    assert cli.main(["--json", "target", "password", "set", "lab", "--endpoint", "transfer",
+                     "--revision", "reviewed", flag, "previous", "--stdin"]) != 0
+    assert rpc.calls == [("target.password.prepare", {"name":"lab", "endpoint":"transfer"})]
+    assert "target_binding_changed" in capsys.readouterr().out
+
+
 def test_password_stdin_uses_exact_reviewed_binding_and_keeps_output_secret_free(rpc, monkeypatch, capsys):
     value = " leading 密码 trailing "
     _stdin(monkeypatch, (value + "\r\n").encode())

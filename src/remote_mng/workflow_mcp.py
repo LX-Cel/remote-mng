@@ -48,9 +48,9 @@ def register(server, rpc, read_only, mutate, client, guarded):
         return await rpc("workflow.validate", {"definition": definition})
 
     @tool("list")
-    async def workflow_list(limit: int = 100, offset: int = 0, query: str = "") -> dict[str, Any]:
+    async def workflow_list(limit: int = 100, offset: int = 0, query: str = "", summary: bool = False) -> dict[str, Any]:
         """Find workflows by name, group or device and read their IDs and revisions."""
-        return await rpc("workflow.list", {"limit": limit, "offset": offset, "query": query})
+        return await rpc("workflow.list", {"limit": limit, "offset": offset, "query": query, **({"summary": True} if summary else {})})
 
     @tool("get")
     async def workflow_get(id: str) -> dict[str, Any]:
@@ -134,8 +134,10 @@ def register(server, rpc, read_only, mutate, client, guarded):
 
     @tool("save")
     async def workflow_save(definition: dict[str, Any], request_id: str, id: str | None = None,
-                            revision: int | None = None) -> dict[str, Any]:
-        """Save a portable definition. Supply ID and reviewed revision to edit.
+                            revision: int | None = None, bindings: dict[str, str] | None = None,
+                            expected_target_generations: dict[str, str] | None = None) -> dict[str, Any]:
+        """Save a portable definition. For a new task, optionally bind local positions and device generations in one write.
+        Supply ID and reviewed revision alone to edit.
 
         V2 local/remote commands can capture_version=true or verify_version_from an upstream
         capture step ID. Use only a single command printing one public version ID. V2 test
@@ -147,6 +149,10 @@ def register(server, rpc, read_only, mutate, client, guarded):
             params["id"] = id
         if revision is not None:
             params["revision"] = revision
+        if bindings is not None:
+            params["bindings"] = bindings
+        if expected_target_generations is not None:
+            params["expected_target_generations"] = expected_target_generations
         return await rpc("workflow.save", params)
 
     @tool("bind")
@@ -210,9 +216,11 @@ def register(server, rpc, read_only, mutate, client, guarded):
     @tool("run")
     async def workflow_run(id: str, revision: int, request_id: str,
                            run_settings: dict[str, Any] | None = None, review_token: str | None = None,
-                           wait: float = 0, environment_id: str | None = None) -> dict[str, Any]:
+                           wait: float = 0, environment_id: str | None = None,
+                           repeat_from: str | None = None) -> dict[str, Any]:
         """Start a run, using the same environment_id or run_settings and token from preflight.
 
+        For an unchanged read-only check, use repeat_from=repeat_of alone instead of a new review.
         Save the request ID before submitting and query it after a lost reply. Set wait in seconds for a report.
         """
         params: dict[str, Any] = {"id": id, "revision": revision, "request_id": request_id}
@@ -222,6 +230,8 @@ def register(server, rpc, read_only, mutate, client, guarded):
             params["environment_id"] = environment_id
         if review_token is not None:
             params["review_token"] = review_token
+        if repeat_from is not None:
+            params["repeat_from"] = repeat_from
         return await guarded(agent_actions.workflow_run(client.call, params, wait))
 
     @tool("request-get")

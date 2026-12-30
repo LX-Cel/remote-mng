@@ -23,7 +23,7 @@
 #workspace-stage .session-layout[data-first-connection], .device-directory:has(#device-list-empty:not([hidden])):has(#device-editor-panel[hidden]) {
   border-color: transparent; background: transparent; box-shadow: none;
 }
-.device-directory:has(#device-list-empty:not([hidden])) :is(#open-device-activities, #open-device-management),
+.device-directory:has(#device-list-empty:not([hidden])) #open-device-management,
 .device-directory:has(#device-list-empty[hidden]) #import-first-device { display: none; }
 .device-directory:has(#device-list-empty:not([hidden])) > .panel-heading {
   gap: 20px; flex-direction: column; align-items: center; justify-content: center;
@@ -213,6 +213,7 @@
 .files-dropzone strong { color: var(--blue); font-size: 14px; font-weight: 600; }
 .files-dropzone span { color: var(--muted); font-size: 12px; }
 .files-dropzone:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+#files-browser-content.dragging { outline: 2px solid var(--blue); outline-offset: -2px; background: var(--accent-soft); }
 .files-dropzone.dragging { border-color: var(--blue); background: var(--accent-soft); }
 .files-dropzone:has(input:disabled) { opacity: .5; }
 .files-dropzone:has(input:disabled) label { cursor: not-allowed; }

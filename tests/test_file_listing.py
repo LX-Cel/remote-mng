@@ -1,4 +1,5 @@
 """Console file browsing and bounded downloads share the existing SSH boundary."""
+import asyncio
 import hashlib
 import json
 from types import SimpleNamespace
@@ -232,6 +233,84 @@ async def test_bounded_options_reject_before_connect(monkeypatch, tmp_path, kwar
     monkeypatch.setattr(transports, "connect_ssh", connect)
     with pytest.raises(RemoteError):
         await transports.transfer({}, str(tmp_path / "out"), "/file", **{"direction": "download", **kwargs})
+
+
+async def test_slow_old_listing_cannot_overwrite_the_latest_browse_intent(tmp_path, monkeypatch):
+    manager = Manager(tmp_path / "home")
+    manager.config.put("lab", {"host": "lab.invalid"})
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def listing(cfg, path):
+        if path == "/old":
+            entered.set()
+            await release.wait()
+        return {"path": path, "entries": [], "truncated": False}
+
+    monkeypatch.setattr(transports, "list_remote_files", listing)
+    old = asyncio.create_task(manager.file_list("lab", "/old", remember=True))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert (await manager.file_list("lab", "/new", remember=True))["path"] == "/new"
+        release.set()
+        assert (await old)["path"] == "/old"
+        assert manager.file_endpoint("lab")["last_directory"] == "/new"
+        assert (await manager.file_list("lab", remember=True))["path"] == "/new"
+    finally:
+        release.set()
+        await asyncio.gather(old, return_exceptions=True)
+        await manager.close()
+
+
+async def test_resume_directory_only_falls_back_on_a_missing_implicit_location(tmp_path, monkeypatch):
+    manager = Manager(tmp_path / "home")
+    manager.config.put("lab", {"host": "lab.invalid"})
+    seen = []
+    failure = None
+
+    async def listing(cfg, path):
+        seen.append(path)
+        if path != "/" and failure:
+            raise RemoteError(failure, "unavailable")
+        return {"path": path, "entries": [], "truncated": False}
+
+    monkeypatch.setattr(transports, "list_remote_files", listing)
+    try:
+        assert (await manager.file_list("lab", remember=True))["path"] == "/tmp"
+        await manager.file_list("lab", "/saved", remember=True)
+        assert (await manager.file_list("lab"))["path"] == "/"
+        assert (await manager.file_list("lab", remember=True))["path"] == "/saved"
+        failure = "authentication_failed"
+        with pytest.raises(RemoteError):
+            await manager.file_list("lab", remember=True)
+        failure = "not_found"
+        with pytest.raises(RemoteError):
+            await manager.file_list("lab", "/saved", remember=True)
+        resumed = await manager.file_list("lab", remember=True)
+        assert resumed["path"] == "/" and resumed["previous_directory_unavailable"]
+        assert seen == ["/tmp", "/saved", "/", "/saved", "/saved", "/saved", "/saved", "/"]
+        assert manager.file_endpoint("lab")["last_directory"] == "/"
+    finally:
+        await manager.close()
+
+
+async def test_remember_only_successful_directories_for_the_reviewed_binding(tmp_path, monkeypatch):
+    manager = Manager(tmp_path / "home")
+    manager.config.put("board", {"host": "first.invalid"})
+    async def listing(cfg, path):
+        if path == "/blocked":
+            raise RemoteError("not_found", "missing")
+        return {"path": path, "entries": [], "truncated": False}
+    monkeypatch.setattr(transports, "list_remote_files", listing)
+    assert "last_directory" not in manager.file_endpoint("board")
+    await manager.dispatch("file.list", {"target": "board", "path": "/work/验证", "remember": True})
+    await manager.dispatch("file.list", {"target": "board", "path": "/scripts"})
+    with pytest.raises(RemoteError):
+        await manager.file_list("board", "/blocked", remember=True)
+    assert manager.file_endpoint("board")["last_directory"] == "/work/验证"
+    assert (await manager.console.administration.state())["targets"][0]["file_endpoint"]["last_directory"] == "/work/验证"
+    manager.config.put("board", {"host": "second.invalid"})
+    assert "last_directory" not in manager.file_endpoint("board")
+    await manager.close()
 
 
 async def test_core_listing_respects_transfer_permission_and_skips_mutation_guard(tmp_path, monkeypatch):

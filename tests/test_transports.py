@@ -35,6 +35,9 @@ async def ssh_target(tmp_path):
                 process.stdout.write("output\n")
                 process.stderr.write("diagnostic\n")
                 process.exit(7)
+            elif process.command in ("uname -a", "uname -a && true"):
+                process.stdout.write("Linux test-board\n")
+                process.exit(0)
             elif process.command == "stdin":
                 process.stdout.write(await process.stdin.read())
                 process.exit(0)

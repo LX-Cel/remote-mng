@@ -36,6 +36,8 @@ rmg target inspect lab --directory /opt/test-app --json
 
 从设备列表选择并在稍后提交时，使用 `target list --with-identity` 或 MCP 的 `target_list(with_identity=true)`。保留同一快照中的设备代次和配置指纹。若返回 `binding_state=unavailable`，等待设备身份可核对后重新选择。原命令不加参数时保留现有输出。
 
+同一份清单的 `workflow_actions` 列出每台设备可承担的任务。`project context` 和 MCP 的 `project_context` 会给出各设备角色所需的 `role_actions`。已核实的本机绑定同时带 `binding_generations`，便于发现换板。常用命令需要 `exec`，后台作业需要 `job`，前台会话需要 `session`，获取产物需要 `download`，接收文件需要 `upload`。选择交互测试时再用测试目录的 `runnable_targets` 确认具体项目。目标明确时沿用已核实的绑定，不自动改到本机或其他样机。清单仅用于筛选，仍需按原流程预检并核对权限和资源占用。
+
 项目的 `project context` 与 MCP `project_context` 返回方案 `mode`。使用 `verify` 做上板验证，使用 `deploy` 只部署并回读版本。仅有一个可替换工程输入包时，就绪板卡的 `artifact.name` 和 `artifact.workspace` 会注明包名与绑定目录。仍需对具体文件重新预检并按原确认标识提交。
 
 当板卡的 `reason` 为 `board_busy` 时，资源仍被原运行占用。用返回的 `run_id` 调用 `verify resume` 或 MCP `verify_resume` 核对原记录，不要重新绑定或重复提交。
@@ -47,6 +49,16 @@ rmg target inspect lab --directory /opt/test-app --json
 地址、账号、主机信任、业务目录和验证标准来自用户或明确的项目文件。`target add` 会替换同名配置，只有需要配置变更时才调用。SSH 主机密钥应已核验；Telnet 如需传包，必须有单独的 SSH 文件入口。
 
 使用 mdbctl 或 ipmitool 时，先读目标环境报告，在实际使用的持续 Shell 中调用 `session prepare`。Hi1712/openUBMC 规则会按需加载 `/etc/profile`。控制台和 Agent 共用逐工具结果，后续查询沿用原会话 ID 和准备请求 ID。[环境识别与会话准备](target-environment.md)
+
+### 一行添加和改名
+
+用户授权添加时，优先用 `rmg --json target enroll 'ssh dev@board'` 或 `rmg --json target enroll 'telnet board 23'`。也可将一行不含秘密的 UTF-8 地址通过管道交给 `target enroll --stdin`。需要先看解析结果时用 `target ssh-preview`。管理器不会登录，重复添加同一连接返回已有的 `name`、设备代次和 `created=false`。
+
+要改显示名，读取 `target get DEVICE`，用 `rmg --json target rename DEVICE '验证板 A' --expected-generation GENERATION --expected-name '原显示名'`。没有显示名时使用原 `name`。撤销使用相同命令交换两个名字。名称冲突或设备代次变化时重新读取，不能覆盖他人刚改的名字。脚本和后续调用仍使用 `name`。完整 MCP 对应 `target_enroll` 和 `target_rename`。
+
+`target hostkey probe` 返回 `trusted=true` 时无需再次请求批准。首次核验和更换密钥仍由人独立核实。对 `identity_state=revoked` 停止连接。打开文件时，`file endpoint` 的 `last_directory` 是这个身份最后记住的成功目录。用 `file list TARGET --remember` 或 MCP 的 `file_browse` 接着浏览，首次打开 `/tmp`，目录不存在时显示 `/`。给出目录时只打开该目录。省略目录且上次位置已不存在时回到 `/`，传输始终指定目标路径。只读的 `file_list` 不改动浏览位置。
+
+查看一项工作的整体结果可用 `activity list --grouped` 或 `activity_list(grouped=true)`。需要精确排查时按原 ID 取回单条记录。提交工作流时可在 `workflow save` 一并带上 `--binding ROLE=DEVICE --expected-generation ROLE=GENERATION`。仅当用户要求再执行且预检返回 `repeat_of` 时，允许带新请求号用 `workflow run ID --revision N --repeat-from RUN_ID --request-id REQUEST`。原操作结果不明时查询原请求号，不得使用再次运行代替恢复。
 
 ### 设备分组
 

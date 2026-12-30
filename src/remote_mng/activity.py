@@ -28,6 +28,42 @@ _LATEST_JOB_REFERENCE = """(SELECT j.id FROM records j WHERE j.kind='job_referen
       ORDER BY json_extract(j.data,'$.observed_at') DESC,json_extract(j.data,'$.created_at'),j.id LIMIT 1)"""
 
 
+def index_workflow_activity(db):
+    """Index explicit resources only, including earlier attempts. Never inspect free-form output for IDs."""
+    with db:
+        fresh = not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_activity'").fetchone()
+        db.execute("""CREATE TABLE IF NOT EXISTS workflow_activity (
+            run_id TEXT NOT NULL, operation_id TEXT NOT NULL, PRIMARY KEY (run_id,operation_id)) WITHOUT ROWID""")
+        db.execute("CREATE INDEX IF NOT EXISTS workflow_activity_by_operation ON workflow_activity(operation_id)")
+        # The index is also maintained when an older binary writes the journal after a rollback.
+        def insert(source, row):
+            return f"""INSERT OR IGNORE INTO workflow_activity (run_id,operation_id)
+                SELECT run_id,resource.value FROM (
+                    SELECT {row}.id AS run_id, step.value AS entry
+                      FROM {source}json_each({row}.record, '$.steps') step
+                    UNION ALL
+                    SELECT {row}.id, attempt.value FROM {source}json_each({row}.record, '$.steps') step,
+                        json_each(step.value, '$.attempts') attempt
+                ) entries, json_each(entries.entry, '$.resource') resource
+                WHERE resource.key IN ('operation_id','download_operation_id','snapshot_download_operation_id',
+                                       'upload_operation_id','test_run_id')
+                AND resource.type='text' AND length(resource.value)>0"""
+        if fresh:
+            db.execute(insert("workflow_runs r, ", "r"))
+        for event, clause in (("insert", "INSERT"), ("update", "UPDATE OF record")):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS workflow_activity_{event}
+                AFTER {clause} ON workflow_runs BEGIN {insert("", "NEW")}; END""")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS workflow_activity_delete AFTER DELETE ON workflow_runs
+            BEGIN DELETE FROM workflow_activity WHERE run_id=OLD.id; END""")
+
+
+def linked_runs(db, ids):
+    if not ids:
+        return {}
+    return dict(db.execute("""SELECT operation_id,run_id FROM workflow_activity
+                           WHERE operation_id IN (SELECT value FROM json_each(?))""", (json.dumps(ids),)))
+
+
 def _catalog(kind):
     branches = []
     for category, records in RECORD_KINDS.items():
@@ -76,7 +112,9 @@ def _fields(item):
 
 
 def activity_page(manager, *, target="", target_generation="", source="", state="", kind="", query="", offset=0, limit=25,
-                  since=None, until=None):
+                  since=None, until=None, grouped=False):
+    if type(grouped) is not bool:
+        raise RemoteError("invalid_params", "grouped must be a boolean")
     for value in (target, target_generation, source, state, kind, query):
         if not isinstance(value, str) or len(value) > 256:
             raise RemoteError("invalid_params", "Activity filters must be strings up to 256 characters")
@@ -112,8 +150,17 @@ def activity_page(manager, *, target="", target_generation="", source="", state=
         terms = [f"instr(lower({field}),lower(:query))>0" for field in search]
         terms.append("""EXISTS (SELECT 1 FROM json_each(devices) d
             WHERE instr(lower(json_extract(d.value,'$.target')),lower(:query))>0)""")
+        if generations := manager.lifecycle.names.matching_generations(args["query"]):
+            args["display_matches"] = json.dumps(generations)
+            terms.extend(("target_generation IN (SELECT value FROM json_each(:display_matches))",
+                          """EXISTS (SELECT 1 FROM json_each(devices) d WHERE
+                             json_extract(d.value,'$.target_generation') IN (SELECT value FROM json_each(:display_matches)))"""))
         filters.append("(" + " OR ".join(terms) + ")")
     where = " AND ".join(filters) or "1"
+    # A filter matching only the child must still reveal the original receipt.
+    collapse = """WHERE kind='workflow' OR id NOT IN (
+        SELECT operation_id FROM workflow_activity WHERE run_id IN
+            (SELECT id FROM filtered WHERE kind='workflow'))""" if grouped and not kind else ""
     # Use the full matching set for both count and page in one SQLite statement.
     # The left join keeps the count available on an empty/out-of-range page.
     sql = f"""WITH catalog(id,kind,record_kind,data,devices) AS ({_catalog(kind)}),
@@ -152,7 +199,8 @@ def activity_page(manager, *, target="", target_generation="", source="", state=
                AND coalesce(verdict,'') NOT IN ('unknown','fail') THEN 'finished'
           ELSE 'attention' END AS status_group
         FROM latest
-      ), matching AS (SELECT * FROM classified WHERE {where}),
+      ), filtered AS (SELECT * FROM classified WHERE {where}),
+      matching AS (SELECT * FROM filtered {collapse}),
       page AS (SELECT * FROM matching ORDER BY updated_at DESC,kind,id LIMIT :limit OFFSET :offset)
       SELECT total,page.* FROM (SELECT count(*) AS total FROM matching)
         LEFT JOIN page ON 1 ORDER BY updated_at DESC,kind,id"""
@@ -160,20 +208,33 @@ def activity_page(manager, *, target="", target_generation="", source="", state=
     fields = [entry[0] for entry in cursor.description][1:]
     rows = cursor.fetchall()
     items = []
+    labels = manager.lifecycle.names.labels()
     for row in rows:
         if row[1] is None:
             continue
         item = _fields(dict(zip(fields, row[1:])))
+        for device in item.get("targets") or [item]:
+            if title := labels.get(device.get("target_generation")):
+                device["target_display_name"] = title
         if devices := item.get("targets"):
             device = next(d for d in devices if (not target or d["target"] == target)
                           and (not target_generation or d["target_generation"] == target_generation))
             item.update(device)
         items.append(item)
+    parents = linked_runs(manager.store.db, [item["id"] for item in items if item["kind"] != "workflow"])
+    for item in items:
+        if item["id"] in parents:
+            item["workflow_run_id"] = parents[item["id"]]
     workflows = [item for item in items if item["kind"] == "workflow"]
     if workflows:
         summaries = manager.workflows.runner.activity_summaries([item["id"] for item in workflows])
+        counts = dict(manager.store.db.execute("""SELECT run_id,count(*) FROM workflow_activity
+                      WHERE run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id""",
+                      (json.dumps([item["id"] for item in workflows]),)))
         for item in workflows:
             item.update(summaries.get(item["id"], {}))
+            if item["id"] in counts:
+                item["operation_count"] = counts[item["id"]]
     total = rows[0][0]
     return {"items": items, "total": total, "offset": offset, "limit": limit,
             "next_offset": offset + limit if offset + limit < total else None}

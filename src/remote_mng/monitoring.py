@@ -297,7 +297,7 @@ class DeviceMonitoring:
                     monitor = {"summary": view}
                 result.append({"name": name, **binding, "monitor": monitor,
                                **{key: cfg.get(key) for key in ("host", "protocol", "port")}})
-            return result
+            return self.manager.lifecycle.names.annotate(result)
 
     def status(self, target, *, session_counts=None):
         binding, record = self._load(target)

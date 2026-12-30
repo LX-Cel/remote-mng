@@ -131,6 +131,10 @@ class AgentRuntime:
 
     async def preview(self, params, *, native=False):
         require(params.keys() <= PREVIEW_PARAMS)
+        if "profile_id" not in params:
+            suggested = self.profiles.list()["suggested_id"]
+            require(suggested, "请选择本次使用的本机 Agent，可用 agent profile list 查看。")
+            params = {**params, "profile_id": suggested}
         plan = await prepare(self.manager, self.profiles, params)
         plan["origin"] = self.origin(native)
         for key in list(self.previews):
@@ -213,9 +217,6 @@ class AgentRuntime:
         if group != "agent.run":
             raise RemoteError("unknown_method", "Unknown Agent operation")
         if action == "preview":
-            if "profile_id" not in params:
-                params["profile_id"] = self.profiles.list()["default_id"]
-                require(params["profile_id"], "请先从 agent profile list 选择一个可用的程序。")
             if params.get("intent") == "launch":
                 params.setdefault("mode", "interactive")
             preview = await self.preview(params, native=True)

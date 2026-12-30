@@ -8,6 +8,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const {chromium} = require(process.env.RMG_PLAYWRIGHT_MODULE || "playwright");
 const observeFailure = require("./browser/failure-evidence.cjs");
+const deviceCommand = require("./browser/device-command.cjs");
 
 const file = (name, content = name) => ({name, mimeType: "application/octet-stream", buffer: Buffer.from(content)});
 const recordButton = (page, id) => page.locator('#activity-list [data-activity-id="' + id + '"]')
@@ -57,9 +58,8 @@ async function checkMonitorDraft(page) {
   const actions = pane.locator(".device-row-actions");
   assert.equal(await actions.getByRole("button", {name: /测试连接|打开终端|准备终端/}).count(), 0);
   assert.equal(await actions.locator(".device-primary:visible").innerText(), "传文件");
-  await pane.getByRole("button", {name: "更多操作", exact: true}).click();
-  const open = page.getByRole("button", {name:"查看监测记录"});
-  await open.click();
+  const open = page.locator("#term-palette-open");
+  await deviceCommand(page,"查看监测记录");
   const status = page.locator("#monitor-dialog[open]");
   await status.getByRole("button", {name:"监测设置", exact:true}).click();
   const form = status.locator(".monitor-settings");
@@ -84,13 +84,13 @@ async function checkMonitorDraft(page) {
   await status.getByText("监测设置已保存。", {exact:true}).filter({visible:true}).waitFor();
   await page.keyboard.press("Escape");
   await open.and(page.locator(":focus")).waitFor();
-  await open.click();
+  await deviceCommand(page,"查看监测记录");
   await status.getByRole("button", {name:"监测设置", exact:true}).click();
   assert.equal(await form.getByRole("combobox").inputValue(), "30");
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await open.and(page.locator(":focus")).waitFor();
-  await page.getByRole("button", {name:"导出此设备", exact:true}).click();
+  await deviceCommand(page,"导出此设备");
   const review = page.locator("#device-export-dialog[open]");
   await review.getByRole("button", {name:"下载 JSON", exact:true}).waitFor();
   assert.equal(await review.locator("#device-export-reviewed li.device-package-row").count(), 1);
@@ -99,8 +99,7 @@ async function checkMonitorDraft(page) {
   assert.ok(await review.getByRole("checkbox", {name:"file-a",exact:true}).isChecked());
   await page.keyboard.press("Escape");
   await review.waitFor({state:"hidden"});
-  await page.keyboard.press("Escape");
-  await pane.getByRole("button", {name:"更多操作", exact:true}).and(page.locator(":focus")).waitFor();
+  await open.and(page.locator(":focus")).waitFor();
 }
 
 async function checkEmptyRecords(page) {
@@ -189,6 +188,25 @@ async function checkDraftAndDeviceIsolation(page, base) {
   assert.match(await page.locator("#files-protocol-note").innerText(), /不.*校验/);
   await page.getByRole("button", {name: "SFTP", exact: true}).click();
   await page.locator("#files-protocol-group .detail-view-back").click();
+  const writes = [];
+  const watch = req => {
+    if(req.method() === "POST" && /\/ui\/api\/files\/(uploads?|transfers)(?:\/|$)/.test(new URL(req.url()).pathname))
+      writes.push(new URL(req.url()).pathname);
+  };
+  page.on("request",watch);
+  const selected = await page.evaluateHandle(() => {
+    const data = new DataTransfer();
+    data.items.add(new File(["pending"],"draft.bin"));
+    return data;
+  });
+  await page.locator("#files-dropzone").dispatchEvent("drop",{dataTransfer:selected});
+  await selected.dispose();
+  await page.locator("#files-selected").filter({hasText:"draft.bin"}).waitFor({timeout:2000});
+  await destination.fill("/incoming");
+  assert.match(await preview.textContent(), /\/incoming\/draft\.bin/);
+  assert.deepEqual(writes, [], "a drop in the upload form must wait for the chosen directory and submit");
+  page.off("request",watch);
+  await destination.fill("/tmp");
   await input.setInputFiles(file("first.bin"));
   assert.equal(await destination.inputValue(), "/tmp");
   assert.match(await preview.textContent(), /\/tmp\/first\.bin/);
@@ -255,8 +273,9 @@ async function checkDraftAndDeviceIsolation(page, base) {
     Object.defineProperty(drop, "dataTransfer", {value: {items: [{webkitGetAsEntry: () => ({isDirectory: true})}]}});
     zone.dispatchEvent(drop);
   });
-  assert.equal(await page.locator("#files-upload").isDisabled(), true);
-  assert.equal(await input.inputValue(), "");
+  assert.equal(await page.locator("#files-upload").isEnabled(), true);
+  assert.match(await page.locator("#files-selected").textContent(),/third.bin/);
+  assert.match(await input.inputValue(), /third\.bin$/);
   await closeTransfer(page);
 }
 
@@ -320,6 +339,36 @@ async function checkCollision(page, base) {
   await closeTransfer(page);
 }
 
+async function checkDrop(page,base) {
+  await openTransfer(page,"file-a");
+  await chooseFiles(page);
+  await browseTmp(page);
+  await page.locator("#files-table-wrap:visible").waitFor();
+  await page.waitForFunction(()=>!document.querySelector("#files-browse").disabled);
+  const zone = page.locator("#files-browser-content");
+  const remote = path.join(base,"file-device","tmp","拖放.bin");
+  const posts = [];
+  page.on("request", req=>{
+    if (req.method()==="POST" && req.url().endsWith("/ui/api/files/transfers")) posts.push(req.postDataJSON());
+  });
+  const data = await page.evaluateHandle(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["dropped once"], "拖放.bin", {type:"application/octet-stream"}));
+    return transfer;
+  });
+  await zone.dispatchEvent("drop",{dataTransfer:data});
+  await data.dispose();
+  await page.locator("#files-active-receipt[data-state=succeeded]").filter({hasText:"拖放.bin"}).waitFor({timeout:8000}).catch(async error=>{
+    console.error({submitted:posts.length,state:await page.locator("#files-active-receipt").getAttribute("data-state"),
+      notice:(await page.locator("#files-notice").textContent()).slice(0,90),selected:(await page.locator("#files-selected").textContent()).slice(0,50)});
+    throw error;
+  });
+  assert.equal(await fs.readFile(remote,"utf8"),"dropped once");
+  assert.deepEqual(posts.map(p=>[p.target,p.remote_path,p.overwrite]),[["file-a","/tmp/拖放.bin",false]]);
+  assert.equal(await page.locator("#action-dialog[open]").count(),0);
+  await closeTransfer(page);
+}
+
 async function checkDownload(page) {
   await openTransfer(page, "file-a");
   await chooseFiles(page);
@@ -330,13 +379,11 @@ async function checkDownload(page) {
   await file.click();
   assert.equal(await file.getAttribute("aria-pressed"), "false");
   assert.equal(await page.locator("#files-source-actions").isVisible(), false);
-  await file.click();
-  await page.locator("#files-download-selected").click();
+  const [download] = await Promise.all([page.waitForEvent("download"), file.dblclick()]);
   assert.equal(await page.locator("#action-dialog").evaluate(dialog => dialog.open), false);
   const save = page.locator("#files-active-receipt-save");
   await save.waitFor();
   assert.match(await page.locator("#files-active-receipt-status").innerText(), /可保存到电脑/);
-  const [download] = await Promise.all([page.waitForEvent("download"), save.click()]);
   assert.equal(download.suggestedFilename(), "a-private.txt");
   assert.equal(await fs.readFile(await download.path(), "utf8"), "A only");
   await closeTransfer(page);
@@ -414,8 +461,7 @@ async function checkLiveRelay(page, base) {
     const body = initialPosts[0];
     assert.deepEqual([body.source_target, body.source_remote_path, body.target, body.remote_path],
       ["file-a", "/tmp/" + name, "file-b", "/incoming/" + name]);
-    const query = page.locator("#files-query:not(:disabled)");
-    await query.click();
+    await page.locator("#files-pending").waitFor({state:"hidden"});
     for (const [phase, label] of phases) {
       const detail = page.locator("#files-active-receipt-detail");
       await detail.filter({hasText: label}).waitFor();
@@ -564,7 +610,7 @@ async function checkLostReceipts(page, base) {
       await openTransfer(page, "file-a");
       await chooseUpload(page);
     }
-    await page.locator("#files-query:not(:disabled)").waitFor();
+    await page.waitForFunction(() => !document.querySelector("#files-active-receipt").hidden);
     const {body, operation} = starts.at(-1);
     assert.ok(operation);
     assert.deepEqual([body.target, body.remote_path, body.overwrite], ["file-a", "/tmp/" + name, false]);
@@ -572,7 +618,6 @@ async function checkLostReceipts(page, base) {
       // Reconciliation of the original request cannot remove a newer draft.
       await input.setInputFiles(file(name, "a new draft"));
     }
-    await page.locator("#files-query").click();
     await page.locator("#files-pending").waitFor({state: "hidden"});
     await receipt(page, operation).getByText("传输完成", {exact: true}).waitFor();
     assert.ok(queries.includes(body.request_id));
@@ -674,6 +719,7 @@ async function main() {
     await checkBackdropDismissal(page);
     await checkDraftAndDeviceIsolation(page, base);
     await checkCollision(page, base);
+    await checkDrop(page,base);
     await checkDownload(page);
     await checkLiveRelay(page, base);
     await checkRelayConflict(page, base);

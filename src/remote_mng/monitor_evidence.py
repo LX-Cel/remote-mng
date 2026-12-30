@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-STATE_LABELS = {"never_connected": "待首次连接", "online": "可连接", "file_only": "仅文件入口可连接",
+STATE_LABELS = {"never_connected": "待首次连接", "online": "可连接", "file_only": "仅文件可用",
                 "unreachable": "连接不可达", "auth_required": "需要登录凭据", "trust_required": "需要核对身份",
                 "stale": "确认已过期", "unknown": "状态待确认"}
 
@@ -136,7 +136,18 @@ def summary(binding, record, routes, local_sessions):
                            for key, name in (("terminal", "终端"), ("file", "传包")))
     primary = ("file" if state == "file_only" else "repair" if state in ("auth_required", "trust_required")
                else "terminal" if state == "online" or routes and state in ("stale", "unknown") else "test")
+    recovery = {}
+    for key, report in channels.items():
+        action = {"trust_required": "verify_identity", "auth_required": "provide_credentials"}.get(report["state"])
+        if not action:
+            continue
+        error = report["error"] or {}
+        recovery = {"channel": key, "action": action}
+        if error.get("route") in {"target", "jump", "transfer", "transfer.jump"}:
+            recovery["route"] = error["route"]
+        break
     return {"state": state, "enrolled": bool(routes), "channel": channel, "channels": channels,
+            **({"recovery": recovery} if recovery else {}),
             "state_label": label, "primary_action": primary,
             "collection_deferred": record.get("deferred") if record.get("deferred", {}).get("binding") == binding else None,
             "last_confirmed_at": confirmed,

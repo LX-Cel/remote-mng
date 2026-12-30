@@ -167,7 +167,7 @@ async function api(path, method = 'GET', body = {}) {
     if (response !== undefined) return response;
   }
   if (path === 'admin') return structuredClone(admin);
-  if (path === 'files/list') return {...structuredClone(listing), path: body.path, config_revision: admin.revision};
+  if (path === 'files/list') return {...structuredClone(listing), path: body.path ?? listing.path, config_revision: admin.revision};
   if (path === 'files/transfers' && method === 'POST') {
     const id = 'op-' + records.length;
     const {expected_target_generation, expected_target_config_fingerprint, ...request} = body;
@@ -276,6 +276,43 @@ def run_node(script):
     run_scenario(NODE, source, timeout=25)
 
 
+def test_reopen_uses_the_managers_last_location_and_no_implied_transfer():
+    run_node(r"""
+  admin.targets[0].file_endpoint.last_directory = '/old';
+  customApi = (path, method, body) => {
+    if (path === 'files/list') {
+      assert.equal(body.remember, true);
+      assert.equal(body.path, undefined);
+      return {...listing, path: '/', previous_directory_unavailable: true, config_revision: admin.revision};
+    }
+  };
+  await openDrawer();
+  assert.equal(listCalls().length, 1);
+  assert.equal($('files-path').value, '/');
+  assert.match($('files-notice').textContent, /根目录/);
+  assert.equal(writes().length, 0);
+""")
+
+
+def test_unsupported_sftp_offers_file_setup_without_opening_a_password_prompt():
+    run_node(r"""
+  customApi = path => {
+    if (path === 'files/list') throw Object.assign(remoteError('unsupported'), {details:{diagnostic:{stage:'sftp'}}});
+  };
+  const repairs = [];
+  document.addEventListener('rmg:file-channel', e => repairs.push(e.detail));
+  await openDrawer();
+  assert.equal(listCalls().length, 1);
+  assert.equal(repairs.length, 0);
+  assert.match($('files-target-note').textContent, /SFTP/);
+  assert(!$('files-configure-channel').hidden);
+  $('files-configure-channel').click();
+  await flush();
+  assert.equal(repairs[0].code, 'unsupported');
+  assert.equal(writes().length, 0);
+""")
+
+
 def test_telnet_without_a_file_channel_shows_configuration_action():
     run_node(r"""
   admin.targets[0].config = {protocol: 'telnet', host: 'bmc.test', username: 'root'};
@@ -339,11 +376,13 @@ def test_original_query_never_resends_or_discards_a_new_draft(new_file):
     run_node(r"""
   await openDrawer();
   await selectFile('original.tar.gz');
+  let resume;
   customApi = (path, method, body) => {
     if (path === 'files/transfers' && method === 'POST') {
       records = [{...body, id: 'existing', operation_id: 'existing', state: 'succeeded'}];
       throw remoteError('manager_unreachable');
     }
+    if (path.startsWith('files/requests/')) return new Promise(resolve=>{resume=()=>resolve(records[0]);});
   };
   await submitUpload();
   assert(!$('files-pending').hidden);
@@ -357,7 +396,8 @@ def test_original_query_never_resends_or_discards_a_new_draft(new_file):
     for (const handler of window.handlers.beforeunload) handler({preventDefault() { warned = true; }});
     assert(warned);
   }
-  $('files-query').click();
+  assert(resume,"The original request must be checked without a second click");
+  resume();
   await flush();
   assert(calls.some(call => call.path === 'files/requests/' + writes()[0].body.request_id));
   assert($('files-pending').hidden);
@@ -643,9 +683,6 @@ def test_recovers_the_pre_upgrade_pending_request_without_resubmitting():
   memory.set('remote-mng.files.pending', JSON.stringify(request));
   records = [{...request, id: 'legacy', operation_id: 'legacy', state: 'succeeded'}];
   await openDrawer();
-  assert(!$('files-pending').hidden);
-  $('files-query').click();
-  await flush();
   assert(calls.some(call => call.path === 'files/requests/ui-file-legacy-1'));
   assert($('files-pending').hidden);
   assert.equal(writes().length, 0);

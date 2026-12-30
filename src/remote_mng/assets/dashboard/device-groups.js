@@ -1,6 +1,6 @@
 "use strict";
 
-window.rmgDeviceGroups = function ({field, node, state, saveView, mutate, refresh, edit, revealTarget, active, errorText, feedback}) {
+window.rmgDeviceGroups = function ({field, node, state, saveView, mutateGroup, refresh, edit, revealTarget, active, errorText, feedback, deviceResult}) {
   const panels = new Map();
   const foldAll = field("device-fold-groups");
   const folded = new Set(), filteredFolds = new Set();
@@ -19,9 +19,9 @@ window.rmgDeviceGroups = function ({field, node, state, saveView, mutate, refres
   const submit = field("group-submit");
   const groupNameInput = field("group-name");
   const ungrouped = {id: "", name: "未分组"};
-  const titles = {create: "新建分组", rename: "重命名分组", move: "移动到分组", collect: "移入已有连接", dissolve: "解散分组"};
-  const actions = {create: "创建分组", rename: "保存名称", move: "确认移动", collect: "移入分组", dissolve: "确认解散分组"};
-  const receipts = {create: "已创建分组", rename: "已重命名分组", move: "已移动连接", collect: "已移入连接", dissolve: "已解散分组"};
+  const titles = {create: "新建分组", rename: "重命名分组", collect: "移入已有连接", dissolve: "解散分组"};
+  const actions = {create: "创建分组", rename: "保存名称", collect: "移入分组", dissolve: "确认解散分组"};
+  const receipts = {create: "已创建分组", rename: "已重命名分组", collect: "已移入连接", dissolve: "已解散分组"};
   let draft = null, origin = null, selectedGroup = "";
   const snapshot = () => state()?.device_groups;
   const member = name => {
@@ -54,6 +54,73 @@ window.rmgDeviceGroups = function ({field, node, state, saveView, mutate, refres
     container.replaceChildren(...labels);
     return focused;
   }
+  function picker(item) {
+    const input = node("select", null, "device-group-move");
+    input.setAttribute("aria-label", "移动到分组");
+    input.title = "移动到分组";
+    let revision, selected, saving = false;
+    function sync() {
+      const data = snapshot();
+      input.hidden = !item.target_generation || !data?.groups.length;
+      if (input.hidden || saving || revision === data.revision) return;
+      revision = data.revision;
+      selected = member(item.name);
+      input.replaceChildren(...[...data.groups, ungrouped].map(group => {
+        const option = node("option", group.name);
+        option.value = group.id;
+        return option;
+      }));
+      input.value = selected;
+    }
+    async function move(from, to, expected, undo = false) {
+      if (saving || !active() || from === to) return;
+      const current = () => state()?.targets.find(target => target.name === item.name)?.target_generation === item.target_generation;
+      if (!current() || member(item.name) !== from || snapshot()?.revision !== expected) {
+        sync();
+        feedback("分组已更新，请查看当前位置。");
+        return;
+      }
+      saving = true;
+      input.setAttribute("aria-busy", "true");
+      try {
+        try {
+          await mutateGroup("move", {group_id: to || null, expected_revision: expected,
+            targets: [{name: item.name, generation: item.target_generation}]});
+        } catch {
+          // A lost response can follow a committed move. Read back, never replay.
+          if (!await refresh()) {
+            if (active()) feedback("暂时无法确认分组，恢复连接后将显示当前位置。");
+            return;
+          }
+        }
+        if (!active() || !current()) return;
+        if (member(item.name) !== to) {
+          feedback("分组已更新，设备仍在「" + groupName(member(item.name)) + "」。");
+          return;
+        }
+        const focus = revealTarget(item);
+        if (!focus) return;
+        if (document.activeElement === input || !document.activeElement || document.activeElement === document.body)
+          focus.focus({preventScroll: true});
+        let restore;
+        if (!undo) {
+          const after = snapshot().revision;
+          restore = node("button", "撤销移动", "quiet link");
+          restore.type = "button";
+          restore.addEventListener("click", () => move(to, from, after, true));
+        }
+        deviceResult((undo ? "已移回「" : "已移至「") + groupName(to) + "」", restore);
+      } finally {
+        saving = false;
+        input.removeAttribute("aria-busy");
+        revision = undefined;
+        sync();
+      }
+    }
+    input.addEventListener("change", () => move(selected, input.value, revision));
+    sync();
+    return {input, sync};
+  }
   function fillEditor(value) {
     const options = [ungrouped, ...(snapshot()?.groups || [])];
     const input = field("device-group");
@@ -79,7 +146,6 @@ window.rmgDeviceGroups = function ({field, node, state, saveView, mutate, refres
     field("group-manager").hidden = !managing;
     field("group-name-field").hidden = !named;
     groupNameInput.required = named;
-    field("group-destination-field").hidden = mode !== "move";
     field("group-targets-field").hidden = true;
     field("group-description").hidden = true;
     field("group-mutation-actions").hidden = managing;
@@ -117,16 +183,16 @@ window.rmgDeviceGroups = function ({field, node, state, saveView, mutate, refres
     (focus || field("group-create")).focus();
   }
   function cancel() {
-    if (draft?.fromManager && !draft.busy) openManager();
+    if (draft?.busy) return;
+    if (draft && draft.mode !== "manage") openManager();
     else close(true);
   }
-  function open(mode, id = "", target = null, trigger = null) {
+  function open(mode, id = "") {
     const data = snapshot();
     if (!data || !active()) return;
     if (id && !data.groups.some(group => group.id === id)) return openManager();
     const name = groupName(id);
-    const fromManager = mode !== "move";
-    const request = {mode, id, target, fromManager, revision: data.revision, choices: [], destination: id, busy: false};
+    const request = {mode, id, revision: data.revision, choices: [], busy: false};
     draft = request;
     groupNameInput.value = mode === "rename" ? name : "";
     const members = field("group-targets");
@@ -139,7 +205,7 @@ window.rmgDeviceGroups = function ({field, node, state, saveView, mutate, refres
         input.disabled = !item.target_generation;
         const choice = node("span", null, "group-choice-label");
         const details = [item.config.host, member(item.name) ? groupName(member(item.name)) : ""].filter(Boolean);
-        choice.append(node("span", item.name), node("small", details.join(" · "), "group-choice-meta"));
+        choice.append(node("span", item.display_name || item.name), node("small", details.join(" · "), "group-choice-meta"));
         label.append(input, choice);
         choices.push(label);
         request.choices.push({input, target: {name: item.name, generation: item.target_generation}});
@@ -154,22 +220,14 @@ window.rmgDeviceGroups = function ({field, node, state, saveView, mutate, refres
       ? (count ? count + " 台设备将移至「未分组」，已有终端和任务继续保留。解散后无法撤销。" : "此空分组将被移除，无法撤销。")
       : mode === "collect" && !choices.length ? "没有可以移入的连接。" : "";
     submit.textContent = actions[mode];
-    submit.disabled = mode === "move" || mode === "collect";
+    submit.disabled = mode === "collect";
     submit.className = mode === "dissolve" ? "danger" : "";
-    field("group-cancel").textContent = fromManager ? "返回" : "取消";
-    display(mode, titles[mode] + (mode === "create" ? "" : " · " + (target?.name || name)), trigger);
+    field("group-cancel").textContent = "返回";
+    display(mode, titles[mode] + (mode === "create" ? "" : " · " + name));
     field("group-targets-field").hidden = !choices.length;
     field("group-description").textContent = description;
     field("group-description").hidden = !description;
-    let destinationInput;
-    if (mode === "move") destinationInput = radioChoices(field("group-destination"), [...data.groups, ungrouped],
-      "group-destination", id, groupId => {
-        if (draft === request && !request.busy) {
-          request.destination = groupId;
-          submit.disabled = groupId === id || !target.target_generation;
-        }
-      });
-    (mode === "create" || mode === "rename" ? groupNameInput : destinationInput ||
+    (mode === "create" || mode === "rename" ? groupNameInput :
       (mode === "collect" && request.choices.find(choice => !choice.input.disabled)?.input) || field("group-cancel")).focus();
   }
   manageButton.addEventListener("click", () => openManager(manageButton));
@@ -195,7 +253,7 @@ window.rmgDeviceGroups = function ({field, node, state, saveView, mutate, refres
     event.preventDefault();
     const request = draft;
     if (!request || request.mode === "manage" || request.busy || !active() || submit.disabled) return;
-    const {mode, id, target} = request;
+    const {mode, id} = request;
     const params = {expected_revision: request.revision};
     if (mode !== "create") params.group_id = id;
     if (mode === "create" || mode === "rename") {
@@ -204,26 +262,15 @@ window.rmgDeviceGroups = function ({field, node, state, saveView, mutate, refres
     }
     if (mode === "create" || mode === "collect") params.targets = request.choices.filter(choice => choice.input.checked).map(choice => choice.target);
     if (mode === "collect" && !params.targets.length) { report("请选择要移入的连接。"); return; }
-    if (mode === "move") {
-      params.group_id = request.destination || null;
-      params.targets = [{name: target.name, generation: target.target_generation}];
-    }
     request.busy = true;
     submit.disabled = true;
     submit.setAttribute("aria-busy","true");
     try {
-      const result = await mutate(mode === "collect" ? "move" : mode, params);
+      const result = await mutateGroup(mode === "collect" ? "move" : mode, params);
       if (draft !== request || !active()) return;
-      if (mode === "move") {
-        close();
-        const focus = revealTarget(target);
-        (focus || manageButton).focus({preventScroll: true});
-        feedback(focus ? receipts[mode] : "已移动原连接。设备列表已更新，请核对当前设备。");
-      } else {
-        if (mode === "create") selectedGroup = result.group_id;
-        openManager(null, receipts[mode]);
-        feedback(receipts[mode]);
-      }
+      if (mode === "create") selectedGroup = result.group_id;
+      openManager(null, receipts[mode]);
+      feedback(receipts[mode]);
     } catch (error) {
       if (draft !== request || !active()) return;
       if (!["invalid_group_name", "group_name_exists", "invalid_argument"].includes(error.code)) {
@@ -368,7 +415,9 @@ window.rmgDeviceGroups = function ({field, node, state, saveView, mutate, refres
     }
     for (const group of [...data.groups, ungrouped]) {
       const matches = buckets.get(group.id) || [];
-      if (!matches.length && (!group.id || (filtered && !(protocol === "all" && query && group.name.toLowerCase().includes(query))))) continue;
+      // Empty groups remain available to move into and to manage. Avoid
+      // disabled headings above active devices in the everyday directory.
+      if (!matches.length) continue;
       const panel = rebuild ? buildPanel(group, list) : panels.get(group.id);
       panel.size = matches.length;
       setFold(panel, (filtered ? filteredFolds : folded).has(group.id));
@@ -380,6 +429,5 @@ window.rmgDeviceGroups = function ({field, node, state, saveView, mutate, refres
     }
     updateFoldAll();
   }
-  return {member, groupName, fillEditor, layout, panels, reveal, firstResult,
-    move: (item, trigger) => open("move", member(item.name), item, trigger)};
+  return {member, groupName, fillEditor, layout, panels, reveal, firstResult, picker};
 };

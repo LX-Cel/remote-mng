@@ -72,8 +72,10 @@ async def test_ten_thousand_archived_rows_are_paged_at_source_and_startup_is_inc
         second = files.history(limit=10, cursor=page["next_cursor"])
         assert {r["id"] for r in page["transfers"]}.isdisjoint(r["id"] for r in second["transfers"])
         assert files.history(query="request-00001", state="succeeded")["transfers"][0]["id"] == "file-00001"
+        mgr.lifecycle.names.rename("lab", {"expected_target_generation": generation, "display_name": "测试板 A"})
         with measured(db) as (queries, ticks, decoded):
             page = mgr.testing.list(limit=10)
+            assert {run["target_display_name"] for run in page["runs"]} == {"测试板 A"}
             assert page["runs"][0]["id"] == "test-09999" and page["next_cursor"]
             record_testsuite_property("tests", f"{len(queries)} selects, {decoded.call_count} JSON loads, {len(ticks)}k VM instructions")
             assert len(queries) == 3 and decoded.call_count <= 12 and len(ticks) < 4

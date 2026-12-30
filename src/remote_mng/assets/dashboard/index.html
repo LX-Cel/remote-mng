@@ -100,6 +100,7 @@
           <div class="intro">
             <div id="page-intro-copy" class="page-intro-copy">
               <h1 id="page-heading" tabindex="-1">共享终端</h1>
+              <div id="device-update" role="status" hidden></div>
             </div>
           </div>
           <div class="connection">
@@ -153,7 +154,6 @@
                   <p>支持 SSH 和 Telnet，也可以使用团队共享的设备包。</p>
                 </div>
                 <div class="actions">
-                  <button id="open-device-activities" type="button" class="quiet" aria-controls="device-activities" aria-expanded="false">执行记录</button>
                   <button id="open-device-management" type="button" class="quiet" aria-expanded="false" aria-controls="device-management">分组与导入导出</button>
                   <button id="import-first-device" type="button" class="quiet" aria-haspopup="dialog">导入设备</button>
                   <button id="add-device">添加设备</button>
@@ -216,7 +216,7 @@
                               <option value="telnet">Telnet</option>
                             </select>
                           </label>
-                          <label class="field-wide">设备名称
+                          <label class="field-wide" id="device-name-field">设备名称
                             <input id="device-name" maxlength="80" placeholder="从地址自动填写" aria-describedby="device-name-error" autocomplete="off" spellcheck="false" autocapitalize="none">
                             <span id="device-name-error" role="alert" class="error" hidden></span>
                           </label>
@@ -380,6 +380,7 @@
                       <div class="form-footer">
 
                         <div class="actions">
+                          <button type="button" class="quiet" id="device-options-toggle" hidden>设置登录和端口</button>
                           <button id="device-save" type="submit">添加设备</button>
                         </div>
                       </div>
@@ -389,6 +390,7 @@
               </div>
             </section>
             <span id="device-activity-position" hidden></span>
+            <button id="open-device-activities" type="button" class="quiet link" aria-controls="device-activities" aria-expanded="false" hidden>本设备记录</button>
             <dialog id="activity-context-dialog" class="activity-context-dialog" aria-labelledby="activity-heading"></dialog>
             <section id="device-activities" class="panel glass-surface" aria-labelledby="activity-heading" hidden>
               <div id="activity-header" class="panel-heading">
@@ -438,6 +440,7 @@
                 <div id="activity-pager" class="actions" hidden><button id="activity-prev" type="button" class="quiet">上一页</button><span id="activity-page" class="small"></span><button id="activity-next" type="button" class="quiet">下一页</button></div>
               </div>
             </section>
+          </div>
             <dialog id="device-maintenance" class="device-maintenance" aria-labelledby="manage-target-title">
               <div class="dialog-heading">
                 <div>
@@ -452,7 +455,6 @@
                 </div>
                 <div class="device-maintenance-options">
                   <section id="hostkey-maintenance" class="maintenance-item" hidden>
-                    <p class="small">从设备管理员或服务器控制台核对指纹，确认无误后再信任。更换密钥也需要重新核对。</p>
                     <div class="actions">
                       <input id="hostkey-endpoint" type="hidden" value="target">
                       <div id="hostkey-options" class="device-protocol-options" role="group" aria-label="主机身份端点">
@@ -471,7 +473,6 @@
                 </div>
               </div>
             </dialog>
-          </div>
           <div data-page="tasks" hidden>
             <span id="task-activity-position" hidden></span>
             <section id="workspace-pending" class="panel glass-surface" aria-labelledby="workspace-pending-heading" hidden>
@@ -618,13 +619,13 @@
                   </svg>
                   <h2 id="session-onboarding-title">添加第一台设备</h2>
                   <form id="first-ssh" autocomplete="off">
-                    <label for="first-ssh-input">SSH 命令或别名</label>
+                    <label for="first-ssh-input">设备地址、别名或连接命令</label>
                     <div class="first-ssh-row">
                       <input id="first-ssh-input" aria-describedby="first-ssh-error" list="device-ssh-aliases" placeholder="ssh dev@board" required spellcheck="false" autocapitalize="none" maxlength="4096" enterkeyhint="go">
-                      <button id="first-ssh-preview" type="submit">添加 SSH 设备</button>
+                      <button id="first-ssh-preview" type="submit">添加设备</button>
                     </div>
                   </form>
-                  <button type="button" class="quiet manual-connect" data-add-device>手动添加设备<span>SSH / Telnet</span></button>
+                  <button type="button" class="quiet manual-connect" data-add-device data-manual>手动添加设备<span>SSH / Telnet</span></button>
                   <p id="first-ssh-error" role="alert" class="error" hidden></p>
                 </section>
                 <section id="session-view" class="session-unselected" aria-labelledby="session-title">
@@ -636,6 +637,7 @@
                       <button id="term-list-toggle" class="quiet" type="button" aria-label="会话列表" aria-expanded="false" aria-controls="session-list"></button>
                       <div id="term-tabs" role="tablist" aria-label="打开的终端"></div>
                       <div id="term-tab-add"></div>
+                      <div id="term-open-repair" role="status" hidden></div>
                     </div>
                     <div class="session-heading-name">
                       <h2 id="session-title" tabindex="-1">共享终端</h2>
@@ -801,7 +803,7 @@
                       <p id="test-run-description" class="context-note"></p>
                       <div id="test-run-parameters" class="form-grid"></div>
                       <div id="test-run-preview" class="action-result" role="status" tabindex="-1"></div>
-                      <div class="actions"><button id="test-preflight" type="submit" hidden>检查并预览</button><button id="test-submit" type="button" hidden>确认提交一次</button><button id="test-preview-dismiss" type="button" class="quiet" hidden>修改参数</button><button id="test-submit-retry" type="button" class="quiet" hidden>查询本次提交</button><button id="test-submit-dismiss" type="button" class="quiet" hidden>结束查询</button><button id="test-view-accepted" type="button" hidden>查看本次测试</button></div>
+                      <div class="actions"><button id="test-preflight" type="submit" hidden>重新检查</button><button id="test-submit" type="button" hidden>开始测试</button><button id="test-submit-retry" type="button" class="quiet" hidden>查询本次提交</button><button id="test-submit-dismiss" type="button" class="quiet" hidden>结束查询</button><button id="test-view-accepted" type="button" hidden>查看本次测试</button></div>
                       <p id="test-draft-message" class="work-inline-state" role="status" hidden></p>
                     </form>
                   </section>
@@ -859,14 +861,18 @@
                   <div class="form-grid">
                     <label>已保存的设备<select id="test-device-target" required></select></label>
                     <label>测试前台模板<select id="test-device-profile" required></select></label>
-                    <label class="field-wide">独占硬件资源（逗号分隔）<input id="test-device-resources" required maxlength="1000" placeholder="例如 board-1, ctp-instance-1"><small>共享同一硬件的设备须填写相同资源名。</small></label>
-                    <label class="check-label"><input id="test-device-enabled" type="checkbox" checked>启用此设备的受管测试</label>
+                    <div class="field-wide">
+                      <button type="button" id="test-resource-toggle" class="quiet link">多台设备共用硬件</button>
+                      <label id="test-resource-settings" hidden>共享资源名<input id="test-device-resources" maxlength="1000" placeholder="例如 board-1"><small>相同设备和连接地址会自动互斥。不同地址共用一块硬件时填写同一名称，多个名称用逗号分隔。</small></label>
+                    </div>
+                    <label class="check-label" id="test-enabled-option" hidden><input id="test-device-enabled" type="checkbox" checked>启用受管测试</label>
                   </div>
                   <div class="actions"><button type="submit">预览设备配置</button><button id="test-edit-profiles" type="button" class="quiet">管理前台模板</button></div>
                 </form>
               </section>
               <section class="panel glass-surface">
-                <div class="panel-heading"><h2>队列与本机归档</h2><span class="info-tip" data-help="测试归档限制">空间不足或证据采集异常会阻止后续测试。</span></div>
+                <div id="test-storage-settings">
+                <button id="test-storage-toggle" type="button" class="quiet link">队列与本机归档</button>
                 <form id="test-settings-form" class="editor-form">
                   <div class="form-grid">
                     <label>最大排队数量<input id="test-setting-queue" type="number" min="1" max="1000" required></label>
@@ -875,7 +881,8 @@
                   </div>
                   <button type="submit">预览存储设置</button>
                 </form>
-                <div class="testing-import" data-detail-view="配置导入与导出"><div class="actions"><button id="test-config-export" type="button" class="quiet">导出测试配置</button><button id="test-config-import" type="button" class="quiet">预览导入配置</button><span class="info-tip" data-help="测试配置文件">文件包含测试定义和设备引用。连接信息与凭据保留在本机。</span><input id="test-config-file" type="file" accept="application/json,.json" hidden></div></div>
+                </div>
+                <div class="testing-import"><div class="actions"><button id="test-config-import" type="button" class="quiet">导入测试配置</button><button id="test-config-export" type="button" class="quiet">导出测试配置</button><span class="info-tip" data-help="测试配置文件">文件包含测试定义和设备引用。连接信息与凭据保留在本机。</span><input id="test-config-file" type="file" accept="application/json,.json" hidden></div></div>
               </section>
             </div>
           </div>
@@ -1467,10 +1474,6 @@
           <p id="group-status" class="sr-only" role="status"></p>
         </div>
         <label id="group-name-field">分组名称<input id="group-name" maxlength="80" autocomplete="off"></label>
-        <fieldset id="group-destination-field" hidden>
-          <legend>目标分组</legend>
-          <div id="group-destination" class="group-choices"></div>
-        </fieldset>
         <fieldset id="group-targets-field" hidden>
           <legend>选择已有连接</legend>
           <div id="group-targets" class="group-choices"></div>

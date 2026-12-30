@@ -96,6 +96,7 @@ async function main() {
   stage = "structured SSH, jump and independent transfer";
   const name = "options-browser";
   await page.locator("#add-device").click();
+  await page.locator("#device-options-toggle").click();
   check(await page.locator("#device-advanced").count() === 0, "The old JSON configuration box remains");
   await fill("device-name", name); await fill("device-host", "127.0.0.1:9");
   await select("device-auth", "agent");
@@ -147,10 +148,42 @@ async function main() {
   check(!proxied.jump && proxied.proxy.type === "socks5" && proxied.proxy.port === 1080 && proxied.transfer.password_ref === first.transfer.password_ref, "Proxy switch retained a stale jump or lost transfer authentication");
   completed.push("route selector replaces jump with SOCKS5 without losing transfer settings");
 
+  stage = "Independent file login uses its effective port, not the SSH menu port";
+  const menu = "menu-board";
+  const config = {protocol:"ssh", host:"127.0.0.1", port:2222, username:"shell-user",
+    login_steps:[{expect:"menu:", send:"1"}], transfer:{host:"127.0.0.1", username:"file-user"}};
+  await api("admin/target.save", "POST", {name:menu, mode:"create", config, dry_run:false,
+    expected_revision:(await api("admin")).revision});
+  await page.evaluate(() => window.rmgDashboard.refreshAdmin());
+  await page.route("**/ui/api/files/list", route => {
+    assert.equal(route.request().postDataJSON().target, menu);
+    return route.fulfill({status:400, json:{ok:false, error:{code:"authentication_failed", message:"login required"}}});
+  }, {times:1});
+  await (await deviceDetails(menu)).getByRole("button",{name:"传文件",exact:true}).click();
+  await page.locator("#device-password-dialog").waitFor();
+  assert.equal(await page.locator("#device-password-address").innerText(), "file-user@127.0.0.1:22");
+  await page.keyboard.press("Escape");
+  completed.push("resolved file account and destination in password prompt");
+
+  stage = "Keep a pasted Telnet connection when expanding settings";
+  await page.locator("#add-device").click();
+  await fill("device-host", "telnet 127.0.0.1 9");
+  await page.locator("#device-options-toggle").click();
+  await page.waitForFunction(() => document.querySelector("#device-protocol").value === "telnet");
+  assert.equal(await page.locator("#device-host").inputValue(), "127.0.0.1");
+  assert.equal(await page.locator("#device-port").inputValue(), "9");
+  assert.equal(await page.locator("#telnet-login-mode").inputValue(), "none");
+  stage = "Cancel and restore only the pasted address without a discard prompt";
+  await page.locator("#close-device-editor").click();
+  assert(await page.locator("#device-editor-panel").isHidden(), "Cancelling a parsed address asked to discard");
+  await page.getByRole("button", {name:"恢复填写", exact:true}).click();
+  assert.equal(await page.locator("#device-host").inputValue(), "telnet 127.0.0.1 9");
+  await page.locator("#device-options-toggle").click();
+  await page.waitForFunction(() => document.querySelector("#device-protocol").value === "telnet");
+  assert.equal(await page.locator("#device-port").inputValue(), "9");
+  await fill("device-name", "telnet-options");
   stage = "Telnet independent transfer and responsive form";
-  await page.locator("#add-device").click(); await fill("device-name", "telnet-options");
-  await select("device-protocol", "telnet"); await fill("device-host", "127.0.0.1"); await fill("device-port", 9);
-  await select("telnet-login-mode", "none"); await openAdvanced();
+  await openAdvanced();
   check(await page.locator("#device-route-options-tab").isHidden(), "SSH route controls remained visible for Telnet");
   await openGroup("device-transfer-options"); await select("device-transfer-mode", "custom");
   await fill("device-transfer-host", "127.0.0.1"); await fill("device-transfer-port", 9); await fill("device-transfer-user", "telnet-files"); await select("device-transfer-auth", "agent");

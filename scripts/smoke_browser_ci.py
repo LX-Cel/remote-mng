@@ -255,16 +255,41 @@ async def run_suite(name, root):
                 def begin_auth(self, username):
                     return False
 
+            class PasswordSSH(LoopbackSSH):
+                def begin_auth(self, username):
+                    return True
+
+                def password_auth_supported(self):
+                    return True
+
+                def validate_password(self, username, password):
+                    return username == "fixture" and password == "loopback-only"
+
+            file_root = root / "file-channel"
+            (file_root / "tmp").mkdir(parents=True)
+            (file_root / "tmp" / "独立文件通道.txt").write_text("sample", encoding="utf-8")
+            file_key = asyncssh.generate_private_key("ssh-ed25519")
+            sftp = await fixtures.enter_async_context(await asyncssh.create_server(
+                LoopbackSSH, "127.0.0.1", 0, server_host_keys=[file_key],
+                sftp_factory=lambda chan: asyncssh.SFTPServer(chan, chroot=str(file_root))))
+            env["RMG_SMOKE_FILE_FINGERPRINT"] = file_key.get_fingerprint()
+
+            async def resumed_prompt(process):
+                process.stdout.write("recovered-ready> ")
+                await process.stdin.read()
+
             old_key, new_key = (asyncssh.generate_private_key("ssh-ed25519") for _ in range(2))
             ssh = await fixtures.enter_async_context(await asyncssh.create_server(
-                LoopbackSSH, "127.0.0.1", 0, server_host_keys=[old_key]))
+                PasswordSSH, "127.0.0.1", 0, server_host_keys=[old_key], process_factory=resumed_prompt))
             port = ssh.get_port()
             known_hosts = root / "previous-known-hosts"
             previous = f"[127.0.0.1]:{port} {old_key.export_public_key().decode()}"
             known_hosts.write_text(previous, encoding="utf-8")
             await client.call("target.put", {"name": "restart-loopback", "config": {
                 "protocol": "ssh", "host": "127.0.0.1", "port": port, "username": "fixture",
-                "known_hosts": str(known_hosts), "ssh_config": [], "client_keys": []}})
+                "known_hosts": str(known_hosts), "ssh_config": [], "client_keys": [],
+                "transfer": {"host": "127.0.0.1", "port": sftp.get_port(), "username": "file-only",
+                             "known_hosts": str(root / "unverified-files"), "client_keys": []}}})
             ssh.update(server_host_keys=[new_key])
             env.update(RMG_SMOKE_OLD_FINGERPRINT=old_key.get_fingerprint(),
                        RMG_SMOKE_NEW_FINGERPRINT=new_key.get_fingerprint())

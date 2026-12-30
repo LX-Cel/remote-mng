@@ -24,7 +24,7 @@
     const time=new Date(value*1000);
     return time.toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false});
   }
-  ui.taskHome=function({create,add,agent,open,relocate,status,viewRun,recover}){
+  ui.taskHome=function({add,agent,open,relocate,status,viewRun,recover}){
     const box=el("section",null,"task-start"), actions=el("div",null,"actions");
     const selectedEnvironments=new Map();
     const recent=el("section",null,"task-suggestions");
@@ -38,16 +38,6 @@
     const symbol=icon("workflow");
     const tip=el("p","保存编译、传包或上板验证的步骤，下次换台设备也能用。");
     intro.append(symbol,title,tip);
-    function templateButtons(){
-      const buttons=el("div",null,"task-templates");
-      for(const template of ui.workflowTemplates){
-        const tile=button(template.label,()=>create(template.key),"quiet task-template");
-        tile.prepend(icon(template.key));
-        tile.title=template.description;
-        buttons.append(tile);
-      }
-      return buttons;
-    }
     toolbar.append(intro,actions);box.append(toolbar,recent);
     function setEmpty(empty) {
       box.classList.toggle("task-empty",empty);
@@ -69,7 +59,7 @@
           caption.append(el("strong",entry.detail),el("small",[entry.label,when(entry.created_at)].filter(Boolean).join(" · "),"muted"));
           const review=button("核对并保存",()=>window.rmgWorkbench.preview(entry.ids,review));
           row.append(caption);
-          if(window.rmgAgentRuns)row.append(button("让 Agent 整理",()=>window.rmgAgentRuns.open({intent:"reuse",refs:{ids:entry.ids},label:entry.label})));
+          if(entry.ids.length>1&&window.rmgAgentRuns)row.append(button("让 Agent 整理",()=>window.rmgAgentRuns.open({intent:"reuse",refs:{ids:entry.ids},label:entry.label})));
           row.append(review);recent.append(row);
         }
       }catch{
@@ -106,11 +96,13 @@
       environments.dataset.taskAction="environment";
       const selected=()=>saved.find(e=>e.id===environments.value);
       const route=el("span",null,"task-route");
+      const compactRoute=el("small",null,"wf-flow-route muted");
+      use.querySelector("strong").after(compactRoute);
       route.setAttribute("role","status");
       const run=button("核对运行",()=>{
         if(pending||selected()?.stale)open(row,environments.value,false);
         else if(["running","queued","waiting","unknown"].includes(last?.state))viewRun(last.id);
-        else open(row,environments.value,true);
+        else open(row,environments.value,row.repeatable&&!environments.value?last.id:true);
       },"primary");
       const change=button("换设备或目录",()=>relocate(row,environments.value,change),"quiet");
       run.dataset.taskAction="run";
@@ -120,11 +112,14 @@
         const item=selected(), missing=Boolean(environments.value&&!item);
         run.disabled=missing;
         change.disabled=missing;
-        const names=item?item.devices:row.devices;
+        const location=item||row, labels=location.target_display_names||{};
+        const names=location.devices?.map(alias=>Object.hasOwn(labels,alias)?labels[alias]:alias);
         route.textContent=missing?"待选择":names?.length?names.join(" → "):"";
+        compactRoute.textContent=route.textContent;
+        compactRoute.hidden=!route.textContent;
         targets.hidden=!route.textContent&&!saved.length&&!removed;
         run.textContent=pending?"查询提交":item?.stale?"核对旧配置":
-          ["running","queued","waiting","unknown"].includes(last?.state)?"查看进度":"核对运行";
+          ["running","queued","waiting","unknown"].includes(last?.state)?"查看进度":row.repeatable&&!environments.value?"再次运行":"核对运行";
         change.hidden=Boolean(item?.stale||pending);
       }
       environments.addEventListener("change",()=>{
@@ -142,6 +137,6 @@
       container.append(use,content,footer);
       return container;
     }
-    return {box,refresh,clear,card,title,setEmpty,templateButtons};
+    return {box,refresh,clear,card,title,setEmpty};
   };
 })();

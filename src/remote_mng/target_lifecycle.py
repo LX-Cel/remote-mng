@@ -15,6 +15,7 @@ import time
 import uuid
 
 from .config import atomic_json
+from .device_names import DeviceNames
 from .errors import RemoteError, definite_rejection
 from .transports import _transfer_target
 
@@ -68,6 +69,22 @@ def _connection_identity(value, include_transfer=True):
     return result
 
 
+def changed_channels(before, after):
+    """Compare resolved destinations after validation, without comparing secrets or UI drafts."""
+    def destination(channel, config):
+        if channel == "file":
+            try:
+                config = _transfer_target(config)
+            except RemoteError:
+                return None
+        identity = _connection_identity(config, include_transfer=False)
+        identity.pop("helper_dir", None)
+        return (identity, config.get("known_hosts"), (config.get("jump") or {}).get("known_hosts"),
+                (config.get("proxy") or {}).get("username"))
+
+    return [channel for channel in ("terminal", "file") if destination(channel, before) != destination(channel, after)]
+
+
 def _identity(config):
     return hashlib.sha256(json.dumps(_connection_identity(config), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -105,7 +122,14 @@ class TargetLifecycle:
         self.db.execute("""CREATE TABLE IF NOT EXISTS target_generations (
             generation TEXT PRIMARY KEY, name TEXT NOT NULL, identity TEXT NOT NULL,
             present INTEGER NOT NULL, created_at REAL NOT NULL)""")
-        self.db.commit()
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS file_positions (
+                generation TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, directory TEXT NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS retire_file_position
+                AFTER UPDATE OF present ON target_generations
+                WHEN OLD.present=1 AND NEW.present=0
+                BEGIN DELETE FROM file_positions WHERE generation=OLD.generation; END;
+        """)
         targets = self.config.read().get("targets", {})
         # Startup reconciles a crash after config.json replacement but before
         # the registry commit. Existing resource bindings are never reassigned.
@@ -117,6 +141,7 @@ class TargetLifecycle:
             self._register(name, value)
         self.db.commit()
         self._migrate_legacy()
+        self.names = DeviceNames(self)
         manager.store.record_binding = self.bind_record
         self.config.mutation_guard = self.guard_mutation
         self.config.mutation_committed = self.committed
@@ -124,6 +149,30 @@ class TargetLifecycle:
         self.config.before_target_remove = self.prepare_removal
         self.config.after_target_remove = self.complete_removal
         atomic_json(self.config.home / "device-lifecycle.json", {"format": 1, "min_version": "0.10.0"})
+
+    def annotate_file_positions(self, targets):
+        positions = {row[0]: row[1:] for row in self.db.execute(
+            "SELECT generation,fingerprint,directory FROM file_positions")}
+        for item in targets:
+            position = positions.get(item.get("target_generation"))
+            endpoint = item.get("file_endpoint")
+            if (position and position[0] == item.get("target_config_fingerprint")
+                    and endpoint and endpoint.get("available")):
+                endpoint["last_directory"] = position[1]
+
+    def last_directory(self, binding):
+        row = self.db.execute("SELECT directory FROM file_positions WHERE generation=? AND fingerprint=?",
+                              (binding["target_generation"], binding["target_config_fingerprint"])).fetchone()
+        return row[0] if row else None
+
+    def remember_directory(self, target, binding, directory):
+        # Successful, explicitly requested listings only. A replacement or a
+        # changed file account must never inherit the previous working directory.
+        with self.config.lock, self.db:
+            if self.manager.target_check_binding(target) != binding:
+                return
+            self.db.execute("INSERT OR REPLACE INTO file_positions VALUES (?,?,?)",
+                            (binding["target_generation"], binding["target_config_fingerprint"], directory))
 
     @contextmanager
     def activity(self, target, method, activity="read"):
@@ -188,6 +237,8 @@ class TargetLifecycle:
             # Covers an out-of-band config edit without rebinding old records.
             generation = self._register(name, value)
             self.db.commit()
+            if row:
+                self.names.update_label(row[0])
             return generation
         return row[0]
 
@@ -212,6 +263,8 @@ class TargetLifecycle:
             elif reconcile:
                 with self.db:
                     gen = self._register(name, cfg)
+                if row:
+                    self.names.update_label(row[0])
             else:
                 continue
             result[name] = gen
@@ -253,14 +306,22 @@ class TargetLifecycle:
                               {"target": name, "job_id": job_id, "reason": "historical_device_binding", "view": "tasks"})
         return generation
 
-    def committed(self, name, before, after):
+    def committed(self, name, before, after, *, title=None):
         replaced = before is not None and (after is None or _identity(before) != _identity(after))
         previous = self._row(name) if replaced else None
+        new_label = None
         try:
             if after is None:
                 self.db.execute("UPDATE target_generations SET present=0 WHERE name=?", (name,))
             elif before is None or replaced:
+                # A managed edit keeps the human label. It never transfers a
+                # generation, authorization, working directory or pending work.
+                if previous:
+                    title = self.names.labels().get(previous[0])
                 generation = self._register(name, after, fresh=True)
+                if title and title != name:
+                    new_label = (generation, title)
+                    self.db.execute("INSERT INTO device_names VALUES (?,?)", new_label)
                 administration = getattr(getattr(self.manager, "console", None), "administration", None)
                 if previous and administration is not None:
                     administration.device_packages.inherit_requirements(previous[0], generation)
@@ -271,6 +332,10 @@ class TargetLifecycle:
             elif not self._row(name):
                 self._register(name, after)
             self.db.commit()
+            if previous:
+                self.names.update_label(previous[0])
+            if new_label:
+                self.names.update_label(*new_label)
         except Exception:
             # Never silently route historical work using an uncertain registry.
             self.failed = True
@@ -280,11 +345,11 @@ class TargetLifecycle:
             # review. Cancel only the retired generation's local observations.
             self.manager.monitoring.request_cancel(previous[0])
 
-    def committed_document(self, before, after):
+    def committed_document(self, before, after, *, titles=None):
         for name in set(before.get("targets", {})) | set(after.get("targets", {})):
             old, new = before.get("targets", {}).get(name), after.get("targets", {}).get(name)
             if old != new:
-                self.committed(name, old, new)
+                self.committed(name, old, new, title=(titles or {}).get(name))
 
     @staticmethod
     def _prune_testing(document, names):
@@ -436,6 +501,8 @@ class TargetLifecycle:
 
     def guard_mutation(self, name, before, after):
         """Apply test and device ownership rules before editing configuration."""
+        if before is None and after is not None and self.names.labels():
+            self.names.check_title(name, name)
         testing = getattr(self.manager, "testing", None)
         if testing:
             testing.guard_mutation(name, before, after)

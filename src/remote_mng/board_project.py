@@ -134,6 +134,21 @@ def script_hashes(definition, bindings, attachments):
     return hashes
 
 
+def _role_actions(definition):
+    """Tell clients what each device must support without disclosing any local binding in the recipe."""
+    required = {r["key"]: set() for r in definition["roles"] if r["kind"] == "device"}
+    actions = {"remote": "exec", "job": "job", "session": "session", "transfer": "upload", "test": "test"}
+    for step in definition["steps"]:
+        if step.get("from_role") in required:
+            required[step["from_role"]].add("download")
+        if step["role"] in required:
+            if step["kind"] in actions:
+                required[step["role"]].add(actions[step["kind"]])
+            if step.get("produces"):
+                required[step["role"]].add("download")
+    return {role: sorted(names) for role, names in required.items()}
+
+
 def _check_target(target):
     if not isinstance(target, str) or not 1 <= len(target) <= 80 or not target.isprintable() or target != target.strip():
         reject("invalid_params", "请指定本机板卡名称。")
@@ -193,6 +208,11 @@ class BoardProjects:
                         step = inputs[0]
                         item["artifact"] = {"name": Path(step["source"]).name,
                                             "workspace": checked["bindings"][input_workspace(step)]}
+                    item["binding_generations"] = checked["binding_generations"]
+                    labels = self.manager.lifecycle.names.labels()
+                    titles = {k: labels[g] for k, g in checked["binding_generations"].items() if g in labels}
+                    if titles:
+                        item["device_display_names"] = titles
                     item["ready"] = True
                 except RemoteError as exc:
                     # Resource contention is transient. Rebinding cannot release a run.
@@ -203,7 +223,7 @@ class BoardProjects:
                 targets.append(item)
             tests = [s["test"] for s in definition["steps"] if s["kind"] == "test"]
             suites.append({"suite": name, "name": definition["name"], "roles": definition["roles"],
-                           "sha256": digest(definition), "targets": targets,
+                           "sha256": digest(definition), "targets": targets, "role_actions": _role_actions(definition),
                            "mode": "verify" if tests else "deploy", "tests": tests})
         modes = {s["mode"] for s in suites if any(t["ready"] for t in s["targets"])}
         busy = any(t.get("reason") == "board_busy" for s in suites for t in s["targets"])

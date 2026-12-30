@@ -186,6 +186,7 @@ async function verify() {
     assert.match(port, /^\d+$/);
     await click("[data-view=devices]");
     await click("#add-device");
+    await click("#device-options-toggle");
     await find("#device-name").fill("motion-loopback");
     await find("#device-protocol").selectOption("telnet");
     await find("#device-host").fill("127.0.0.1");

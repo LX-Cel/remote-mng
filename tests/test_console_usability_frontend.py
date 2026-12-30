@@ -77,14 +77,16 @@ async function api(path,method='GET',params={},headers={},keepalive=false,signal
    const config=structuredClone(params.config); if(params.password)config.password_ref='memory:1234567890abcdef1234:device-auto';
    for(const endpoint of Object.keys(params.connection_passwords||{})) { config[endpoint].password_ref='memory:1234567890abcdef1234:'+endpoint; config[endpoint].password_env=null; }
    for(const steps of [config.login_steps,config.login_flow?.steps])for(const step of steps||[])if(step.send_ref==='__device_password__')step.send_ref=config.password_ref;
-   const result={name:params.name,revision:configState.revision,dry_run:params.dry_run,config,diff:[{field:'targets.'+params.name}]};
+   const old=configState.targets.find(t=>t.name===params.name)?.config;
+   const changed_channels=old&&['host','port','username','protocol'].some(k=>config[k]!==old[k])?['terminal']:[];
+   const result={name:params.name,revision:configState.revision,dry_run:params.dry_run,config,changed_channels,diff:[{field:'targets.'+params.name}]};
    if(!params.dry_run){configState={...configState,revision:'rev-2',targets:[{name:params.name,config,authentication:{state:'ready',references:config.password_ref?[{reference:config.password_ref,available:true}]:[]}}]};result.revision='rev-2';}
    return result;
  }
  if(path.endsWith('/connection-test'))return {connected:true};
  throw Error('Unexpected route '+path);
 }
-const dashboard={api,confirm:async()=>confirmValue,notice:value=>notices.push(value),hasToken:()=>true,refreshOverview:async()=>{}};
+const dashboard={api,confirm:async()=>confirmValue,notice:(value,kind,action)=>{notices.push(value);if(action) $("device-update").replaceChildren(action);},hasToken:()=>true,refreshOverview:async()=>{}};
 const windowEvents={};
 const scrollCalls=[],elementScrollCalls=[];
 const context={document,window:{rmgDashboard:dashboard,scrollTo(options){scrollCalls.push(structuredClone(options));},addEventListener(name,fn){(windowEvents[name]||=[]).push(fn);}},crypto:webcrypto,structuredClone,Date,Map,Set,URL,URLSearchParams,TextEncoder,
@@ -104,6 +106,11 @@ async function openDevice(card=$('device-list').children[0]){
  await deviceButton(card).click();
  return devicePane().children[0];
 }
+function deviceCommand(name){
+ const action=dashboard.deviceCommands().find(item=>item.name===name);
+ assert(action,'Expected an available device command: '+name);
+ return action.fn();
+}
 async function maintenanceAction(action){
  await document.emit('rmg:navigate','devices');
  await findText(devicePane(),'button','更多操作').click();
@@ -113,6 +120,7 @@ function loadDirectAdapter(){
   vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'direct-terminal.js'),'utf8'),context);
 }
 function load(){
+ $('device-editor-panel').hidden=true;
   vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'help.js'),'utf8'),context);
   vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'log-page.js'),'utf8'),context);
   vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(SCRIPT_PATH),'device-groups.js'),'utf8'),context);
@@ -124,7 +132,7 @@ function load(){
   $('refresh-workspace').addEventListener('click',()=>dashboard.refreshAdmin());
 }
 async function submit(){const button=$('device-save');await $('device-form').fire('submit',{submitter:button});}
-async function newDevice(){await $('add-device').click();$('device-name').value='lab';$('device-host').value='127.0.0.1';$('device-username').value='tester';}
+async function newDevice(){await $('add-device').click();await $('device-options-toggle').click();$('device-name').value='lab';$('device-host').value='127.0.0.1';$('device-username').value='tester';}
 """
 
 
@@ -151,15 +159,13 @@ def test_device_maintenance_rejects_stale_cleanup_preview_and_restores_checked_d
  const result=$('device-action-result');
  const clickPane=text=>findText(devicePane(),'button',text).click();
  async function helper(){
-   await clickPane('更多操作');
-   await findText($('device-tools-layer').children.at(-1),'button','清理任务日志').click();
+   await deviceCommand('清理任务日志');
  }
- await openDevice(row('alpha'));await clickPane('测试连接');await helper();
+ await openDevice(row('alpha'));await deviceCommand('测试连接');await helper();
  $('helper-job-ids').value='alpha-job';
  const pending=$('helper-cleanup').click();await flush();
  await $('close-device-maintenance').click();
- await findText($('device-tools-layer'),'button','关闭').click();
- await openDevice(row('beta'));await clickPane('测试连接');await helper();
+ await openDevice(row('beta'));await deviceCommand('测试连接');await helper();
  assert.equal($('helper-job-ids').value,'');
  finishPreview({plan_id:'alpha-plan',jobs:[{job_id:'alpha-job',eligible:true}]});await pending;
  assert(!findText(result,'button','按此预览清理日志'));
@@ -172,7 +178,6 @@ def test_device_maintenance_rejects_stale_cleanup_preview_and_restores_checked_d
  const applying=betaApply.click();await flush();
  await $('close-device-maintenance').click();confirmCleanup(true);await applying;
  assert(!calls.some(call=>call.params.apply===true));
- await findText($('device-tools-layer').children.at(-1),'button','关闭').click();
  await openDevice(row('alpha'));await clickPane('查看检查详情');
  assert(textTree(result).includes('Alpha login evidence'));
  assert(!textTree(result).includes('Beta login evidence'));
@@ -244,7 +249,7 @@ def test_compact_rows_keep_stable_order_preserve_focus_and_separate_debug_activi
  const now=Date.now()/1000;
  const reports=items.map((item,i)=>({...item,activity:{commands:i===3?2:0,jobs:i===3?3:0,sessions:i===3?1:0,jobs_observed_at:i===3?now-5:null},monitor:{summary:{
    state:['never_connected','online','file_only','online'][i],enrolled:i>0,last_confirmed_at:i?now-12:null,
-   state_label:['待首次连接','可连接','仅文件入口可连接','可连接'][i],primary_action:['test','terminal','file','terminal'][i],
+   state_label:['待首次连接','可连接','仅文件可用','可连接'][i],primary_action:['test','terminal','file','terminal'][i],
    local_sessions:i===3?1:0,system_logins:i===3?0:null,needs_attention:false,alerts:i===3?[{metric:'cpu',percent:94}]:[]}}}));
  const publish=()=>document.emit('rmg:overview',{targets:reports,sessions:[]});
  load();await flush();await publish();
@@ -257,20 +262,23 @@ def test_compact_rows_keep_stable_order_preserve_focus_and_separate_debug_activi
  assert(textTree(details).includes('CPU 94%'));
  assert(!textTree(line('working')).includes('CPU'));assert(!textTree(details).includes('内存'));
  assert(textTree(line('file-box')).includes('仅文件可用'));
- assert(textTree(await openDevice(row('file-box'))).includes('仅文件入口可连接'));
+ assert(textTree(await openDevice(row('file-box'))).includes('仅文件可用'));
  assert(findText(await openDevice(row('working')),'button','打开终端'));
  assert(findText(await openDevice(row('new-board')),'button','打开终端').classList.contains('device-primary'));
  assert.equal(row('board').children.length,1);assert(!textTree(row('board')).includes('Helper'));
  await openDevice(row('board'));
  assert.equal(devicePane().children[0],details);
- assert(textTree(details).includes('Helper'));assert(textTree(details).includes('完整诊断'));
+ assert(textTree(details).includes('Helper'));assert(dashboard.deviceCommands().some(entry=>entry.name==='完整诊断'));
  const name=deviceButton(row('board'));name.focus();
  assert.equal(name.getAttribute('aria-current'),'true');
  reports[3].monitor.summary.alerts=[];reports[2].monitor.summary.needs_attention=true;
  Object.assign(reports[2].monitor.summary,{state:'trust_required',state_label:'需要核对身份',primary_action:'repair'});await publish();
  assert.equal(list.children[0],row('new-board'));assert.equal(details,devicePane().children[0]);
  assert.equal(document.activeElement,name);
- assert(findText(await openDevice(row('file-box')),'button','重新测试连接'));
+ const fileBox=await openDevice(row('file-box'));
+ assert(!findText(fileBox,'button','传文件').hidden);
+ assert(!findText(fileBox,'button','打开终端').hidden);
+ assert(!findText(fileBox,'button','核对 SSH 指纹'));
  await openDevice(row('board'));
  await document.emit('rmg:overview-unavailable',{});
  assert(textTree(line('board')).includes('确认已过期'));assert(!textTree(devicePane()).includes('系统登录记录0 条'));
@@ -303,6 +311,10 @@ def test_device_groups_keep_independent_rows_filters_and_reviewed_move_destinati
    }
    if(path==='admin/device_group.move'){
      assert.equal(params.targets[0].generation,'main-generation');
+     if(params.expected_revision===2){
+       assert.equal(params.group_id,'g1');
+       return result(3,groups,{bmc:'g1',main:'g1'},'g1');
+     }
      assert.equal(params.group_id,null);assert.equal(params.expected_revision,1);
      return result(2,groups,{bmc:'g1'},null);
    }
@@ -333,11 +345,15 @@ def test_device_groups_keep_independent_rows_filters_and_reviewed_move_destinati
  await group('g1').children[0].children[0].click();
  assert.equal(group('g1').children[1].hidden,false);
  const item=group('g1').children[1].children[0];await openDevice(item);
- await findText(devicePane(),'button','移动到分组').click();
- assert.equal($('group-submit').disabled,true);
- await groupChoice('group-destination','').fire('change');await $('device-group-form').fire('submit');
+ const picker=()=>findElement(devicePane(),el=>el.classList.contains('device-group-move'));
+ assert.equal(picker().value,'g1');
+ picker().focus();picker().value='';await picker().fire('change');await flush();
+ assert.equal($('device-group-dialog').open,false);
  assert.equal(group('').children[1].children[0].dataset.deviceName,'main');
- assert.equal(document.activeElement,deviceButton(group('').children[1].children[0]));
+ assert.equal(picker().value,'');
+ await findText($('device-update'),'button','撤销移动').click();await flush();
+ assert.equal(picker().value,'g1');
+ assert.equal(calls.filter(c=>c.path.endsWith('device_group.move')).length,2);
  assert(!calls.some(c=>c.path.endsWith('/connection-test')));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -444,12 +460,43 @@ def test_expanding_a_device_reads_only_the_bound_helper_report():
  const publish=()=>document.emit('rmg:overview',{targets:[summary],sessions:[]});
  await publish();assert.equal(reads,0);
  await openDevice();await flush();assert.equal(reads,1);assert(textTree(devicePane()).includes('10 MiB'));
+ const helper=findText(devicePane(),'button','后台任务与存储');
+ assert(helper&&!helper.hidden);
+ await helper.click();await flush();assert.equal(helper.getAttribute('aria-expanded'),'true');
+ await helper.click();await flush();assert.equal(helper.getAttribute('aria-expanded'),'false');
  await publish();await flush();assert.equal(reads,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
-def test_monitor_repair_preserves_file_endpoint_and_retests_unresolved_terminal_route():
+def test_device_business_actions_stay_available_after_an_observed_login_or_identity_failure():
+    run_node(r"""
+(async()=>{
+ const item={name:'only-file',target_generation:'g',target_config_fingerprint:'fp',
+   config:{protocol:'ssh',host:'device.test',allowed_actions:['transfer']},file_endpoint:{available:true}};
+ configState.targets=[item];load();await flush();await document.emit('rmg:navigate','devices');
+ const requested=[];
+ document.addEventListener('rmg:files-target',evt=>requested.push(evt.detail));
+ const files=findText(devicePane(),'button','传文件');
+ for(const state of ['trust_required','auth_required']){
+   const summary={state,primary_action:'repair',channel:'file',enrolled:true,needs_attention:true};
+   await document.emit('rmg:overview',{targets:[{...item,monitor:{summary}}],sessions:[]});
+   assert.equal(findText(devicePane(),'button','传文件'),files);
+   assert(!files.hidden&&files.classList.contains('device-primary'));
+   assert(findText(devicePane(),'button','打开终端').hidden);
+   assert(!findText(devicePane(),'button','更新文件登录'));
+   assert(!findText(devicePane(),'button','核对 SSH 指纹'));
+   await files.click();await flush();
+   assert.equal(requested.at(-1).target,'only-file');assert.equal(requested.at(-1).target_generation,'g');
+   assert.equal(requested.at(-1).target_config_fingerprint,'fp');
+ }
+ assert.equal(requested.length,2);
+ assert(!calls.some(c=>c.method==='POST'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_monitor_repair_keeps_file_endpoint_and_infers_single_terminal_route():
     run_node(r"""
 (async()=>{
  const item={name:'board',target_generation:'g',target_config_fingerprint:'f',config:{protocol:'ssh',
@@ -462,24 +509,28 @@ def test_monitor_repair_preserves_file_endpoint_and_retests_unresolved_terminal_
  };
  const report={...item,monitor:{summary:{state:'auth_required',state_label:'需要登录凭据',primary_action:'repair',enrolled:true,channel:'file',needs_attention:true}}};
  const publish=()=>document.emit('rmg:overview',{targets:[report],sessions:[]});
- const repair=()=>findText(devicePane(),'button','处理异常').click();
- await publish();await repair();await flush();
+ const resolve=async action=>{
+   const summary=report.monitor.summary;
+   summary.recovery={channel:summary.channel,action};
+   summary.channels={[summary.channel]:{state:summary.state}};
+   await publish();
+   await document.emit('rmg:show-target',{...item,resolve:action});await flush();
+ };
+ await resolve('provide_credentials');
  assert(context.window.rmgDetailViews.isOpen($('device-auth-advanced')));assert(!$('device-transfer-options').hidden);
  assert.equal(document.activeElement,$('device-transfer-auth'));assert.equal($('device-transfer-ref').value,'memory:files');
  assert.equal($('device-credential').value,'memory:terminal');assert(!$('device-password-dialog').open);
- report.monitor.summary.state='trust_required';await publish();await findText(devicePane(),'button','核对 SSH 指纹').click();await flush();
+ report.monitor.summary.state='trust_required';await resolve('verify_identity');
  assert(!$('hostkey-maintenance').hidden);assert.equal($('hostkey-endpoint').value,'transfer');
  assert($('hostkey-options').hidden);assert($('hostkey-jump').hidden);assert(!$('hostkey-transfer').hidden);
  assert.equal(document.activeElement.id,'verified-hostkey-fingerprint');
  assert.deepEqual(calls.filter(c=>c.method==='POST'),[{path:'admin/hostkey.probe',method:'POST',
    params:{name:'board',route:'transfer',expected_target_generation:'g',expected_target_config_fingerprint:'f'}}]);
  await $('close-device-maintenance').click();
- report.monitor.summary.channel='terminal';await publish();
- const row=()=>devicePane();
- assert(!findText(row(),'button','处理异常'));
- await findText(row(),'button','重新测试连接').click();await flush();
- assert.deepEqual(calls.filter(c=>c.path.endsWith('/connection-test')),[{path:'targets/board/connection-test',method:'POST',
-   params:{expected_target_generation:'g',expected_target_config_fingerprint:'f'}}]);
+ report.monitor.summary.channel='terminal';await resolve('verify_identity');
+ assert(!findText(devicePane(),'button','处理异常'));
+ assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,0);
+ assert.equal(calls.filter(c=>c.path==='admin/hostkey.probe').at(-1).params.route,'target');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
@@ -706,7 +757,7 @@ function visibleText(node){return node.tagName==='dialog'&&!node.open?'':node.te
  assert(textTree($('attention').children[1]).includes('X-17'));
  assert(visibleText($('attention').children[2]).includes(known.message));
  assert(findText($('attention').children[0],'button','查看设备'));
- assert(findText($('attention').children[0],'button','复制排查请求'));
+ assert(!findText($('attention').children[0],'button','复制排查请求'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """.replace("APP_PATH", json.dumps(str(SCRIPT.with_name("app.js")))))
 
@@ -857,8 +908,18 @@ def test_device_shortcut_exposes_refusal_and_recovers_lost_response_without_resu
 (async()=>{
  const target={name:'lab',config:{protocol:'ssh',host:'lab.test'},target_generation:'gen',target_config_fingerprint:'fp'};
  configState.targets=[target];
- let opens=0,lookup;
+ configState.vault={state:'ready',configured:true,automatic_unlock:true};
+ let opens=0,lookup,passwordRequest;
  customApi=(path,method,params)=>{
+   if(path==='admin/target.password.set'){
+     assert.equal(params.endpoint,'login');assert.equal(params.expected_generation,'gen');
+     assert.equal(params.expected_fingerprint,'fp');passwordRequest=params.request_id;
+     throw Object.assign(Error("response lost"),{code:"manager_unreachable"});
+   }
+   if(path==='admin/target.password.status'){
+     assert.equal(params.request_id,passwordRequest);assert(!params.password);
+     return {name:'lab',state:'succeeded',request_id:passwordRequest,revision:'rev-1',reviewed_revision:'rev-1',endpoint:'login'};
+   }
    if(path==='sessions/open'){
      assert.notEqual($('session-opening').open,true);
      if(++opens===1)throw Object.assign(Error('refused'),{code:'authentication_failed',details:{open_outcome:'not_started'}});
@@ -871,9 +932,13 @@ def test_device_shortcut_exposes_refusal_and_recovers_lost_response_without_resu
  load();await flush();
  await document.emit('rmg:terminal-target',target);await flush();
  assert.notEqual($('session-opening').open,true);
- assert(findText($('session-connect-progress'),'button','检查设备登录信息'));
- assert.equal($('session-open-retry').hidden,true);
- await document.emit('rmg:terminal-target',target);await flush();
+ assert.equal($('device-password-dialog').open,true);
+ assert.equal($('session-open-retry').hidden,true);assert.equal(opens,1);
+ $('device-password-new').value='SYNTHETIC';
+ await $('device-password-form').fire('submit');await flush();
+ assert.equal($('device-password-new').value,'');
+ assert.equal(calls.filter(c=>c.path==='admin/target.password.set').length,1);
+ assert.equal(calls.filter(c=>c.path==='admin/target.password.status').length,1);
  assert.notEqual($('session-opening').open,true);
  assert.equal($('session-open-retry').hidden,true);
  assert.equal($('session-connect-progress').hidden,true);
@@ -989,7 +1054,7 @@ def test_login_returns_while_full_inspection_is_running_and_polling_resumes_with
   if(path==='inspections/inspect-1')return new Promise(resolve=>{finish=resolve;});
  };
  load();await flush();await document.emit('rmg:navigate','devices');await flush();
- await openDevice();await findText(devicePane(),'button','完整诊断').click();
+ await openDevice();await deviceCommand('完整诊断');
  assert(rid);assert(stored.get('rmg.inspection.lab').includes(rid));
  const card=()=>devicePane();
  assert(textTree(card()).includes('终端登录 · 通过 · 44 ms'));
@@ -1033,7 +1098,7 @@ def test_unconfirmed_inspection_recovers_by_read_before_same_request_retry_and_r
   }
  };
  load();await flush();await document.emit('rmg:navigate','devices');await flush();
- const list=devicePane();await openDevice();await findText(list,'button','完整诊断').click();tick();await flush();
+ const list=devicePane();await openDevice();await deviceCommand('完整诊断');tick();await flush();
  assert.equal(reads,0);await findText(list,'button','查询原诊断').click();
  assert.equal(reads,1);assert.equal(attempts.length,1);
  await findText(list,'button','以原请求重试').click();assert.equal(attempts.length,2);assert.equal(attempts[0],attempts[1]);
@@ -1081,7 +1146,17 @@ def test_fresh_host_key_failure_offers_fingerprint_recovery_on_unreachable_devic
  await findText(row(),'button','测试连接').click();
  assert(findText(row(),'button','核对 SSH 指纹'),'The current SSH host key error needs an action directly on its device row');
  await publish();
- assert(findText(row(),'button','核对 SSH 指纹'),'The older monitor error must not displace the current login result');
+ const recovery=findText(row(),'button','核对 SSH 指纹');
+ assert(recovery&&!recovery.hidden,'The older monitor error must not displace the current login result');
+ const now=Date.now()/1000;
+ cached.monitor.summary.channels={terminal:{observed_at:now-100},file:{last_confirmed_at:now+1}};
+ await publish();assert(!recovery.hidden,'File access is not evidence of a working terminal');
+ cached.monitor.summary.channels.terminal.last_confirmed_at=now+2;
+ Object.assign(cached.monitor.summary,{state:'online',state_label:'可连接',primary_action:'terminal'});
+ await publish();
+ assert(recovery.hidden,'An older failed manual test hid the new terminal connection');
+ assert(findText(row(),'button','打开终端').classList.contains('device-primary'));
+ assert(findElement(row(),item=>item.classList.contains('device-login-result')).hidden);
  assert.equal(calls.filter(call=>call.path==='targets/lab/connection-test').length,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -1158,7 +1233,7 @@ def test_ssh_fingerprint_replacement_compares_keys_and_retests_only_the_saved_te
  for(const expected of ['原已信任指纹',oldKey,'本次读取指纹',newKey,'jump.test'])assert(text.includes(expected),expected);
  const input=findElement(evidence,node=>node.tagName==='input'&&node.type!=='checkbox');
  const replace=findElement(evidence,node=>node.tagName==='input'&&node.type==='checkbox');
- const preview=findText(evidence,'button','预览保存主机身份');
+ const preview=findText(evidence,'button','替换指纹并继续');
  assert(input&&replace&&preview);assert.equal(input.value,'');assert(!replace.checked);
  input.value=oldKey;await input.fire('input');
  if(!preview.disabled)await preview.click();
@@ -1167,10 +1242,9 @@ def test_ssh_fingerprint_replacement_compares_keys_and_retests_only_the_saved_te
  if(!preview.disabled)await preview.click();
  assert(!calls.some(call=>call.path==='admin/hostkey.trust'),'Changing a trusted fingerprint requires explicit replacement consent');
  replace.checked=true;await replace.fire('change');
- await preview.click();
- assert.equal($('change-apply').textContent,'保存并重新测试');
- const applying=$('change-apply').click();await flush();assert(finishTrust);
- await $('change-apply').click();assert.equal(checks,1);
+ const applying=preview.click();await flush();assert(finishTrust);
+ assert(!$('change-dialog').open);
+ await preview.click();assert.equal(checks,1);
  assert.equal(calls.filter(call=>call.path==='admin/hostkey.trust'&&!call.params.dry_run).length,1);
  finishTrust();await applying;await flush();
  if(connectionReplaced){
@@ -1712,6 +1786,7 @@ def test_device_name_is_automatic_when_possible_and_asks_inline_only_for_a_colli
 (async()=>{
  configState.targets=[{name:'192.0.2.5',config:{protocol:'ssh',host:'192.0.2.5'}}];
  load();await flush();await $('add-device').click();
+ await $('device-options-toggle').click();
  const name=$('device-name'),host=$('device-host');
  host.value='192.0.2.5';await host.fire('input');
  assert.equal(name.value,'');await submit();await flush();
@@ -1751,7 +1826,12 @@ def test_save_only_offers_test_as_an_explicit_secondary_action():
  const actions=findElement(devicePane(),e=>e.classList.contains('device-row-actions'));
  assert.deepEqual(actions.children.filter(e=>!e.hidden).map(e=>e.textContent),['打开终端','传文件','更多操作']);
  await findText(actions,'button','更多操作').click();
- await findText($('device-tools-layer'),'button','测试连接').click();
+ const menu=$('device-tools-layer');
+ for (const label of ['测试连接','检查状态与存储','清理任务日志','查看监测记录','完整诊断','手动核对 SSH 指纹'])
+   assert(!findText(menu,'button',label),label);
+ for (const label of ['编辑连接','复制配置','删除设备']) assert(findText(menu,'button',label));
+ await findText(menu,'button','关闭').click();
+ await deviceCommand('测试连接');
  assert.equal(calls.filter(c=>c.path.endsWith('/connection-test')).length,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)
@@ -2378,8 +2458,10 @@ def test_quick_password_update_can_remember_existing_memory_value_without_full_e
  const ref='memory:1234567890abcdef1234:device';
  configState.vault={state:'ready',configured:true,automatic_unlock:true};
  configState.targets=[{name:'lab',config:{host:'localhost',protocol:'ssh',password_ref:ref},authentication:{state:'ready',references:[{reference:ref,storage:'memory',available:true}]}}];
- customApi=(path,method,params)=>{if(path==='admin/target.password.save'){assert.deepEqual(structuredClone(params),{name:'lab',expected_revision:'rev-1',remember_password:true,dry_run:false});return {saved:true};}};
- load();await flush();await openDevice();await findText(devicePane(),'button','记住 / 更新密码').click();
+ Object.assign(configState.targets[0],{target_generation:'reviewed',target_config_fingerprint:'config-1'});
+ customApi=(path,method,params)=>{if(path==='admin/target.password.save'){assert.deepEqual(structuredClone(params),
+  {name:'lab',expected_revision:'rev-1',expected_target_generation:'reviewed',expected_target_config_fingerprint:'config-1',remember_password:true,dry_run:false});return {saved:true};}};
+ load();await flush();await openDevice();await deviceCommand('记住 / 更新密码');
  assert.equal($('device-password-dialog').open,true);assert.equal($('device-password-new').value,'');
  await $('device-password-form').fire('submit');
  assert.equal(calls.filter(c=>c.path==='admin/target.password.save').length,1);
@@ -2397,9 +2479,9 @@ def test_password_update_response_after_dismiss_does_not_close_new_editor():
  configState.vault={state:'ready',configured:true};
  configState.targets=[{name:'lab',config:{host:'localhost',protocol:'ssh',password_ref:ref},authentication:{state:'ready',references:[{reference:ref,storage:'memory',available:true}]}}];
  customApi=(path)=>{if(path==='admin/target.password.save')return new Promise(resolve=>{resolveSave=resolve;});};
- load();await flush();await openDevice();await findText(devicePane(),'button','记住 / 更新密码').click();
+ load();await flush();await openDevice();await deviceCommand('记住 / 更新密码');
  $('device-password-new').value='FIRST_SECRET';const saving=$('device-password-form').fire('submit');await flush();
- await $('device-password-close').click();await openDevice();await findText(devicePane(),'button','记住 / 更新密码').click();$('device-password-new').value='SECOND_SECRET';
+ await $('device-password-close').click();await openDevice();await deviceCommand('记住 / 更新密码');$('device-password-new').value='SECOND_SECRET';
  resolveSave({saved:true});await saving;
  assert.equal($('device-password-dialog').open,true);assert.equal($('device-password-new').value,'SECOND_SECRET');assert.equal(notices.length,0);
 })().catch(e=>{console.error(e);process.exitCode=1});

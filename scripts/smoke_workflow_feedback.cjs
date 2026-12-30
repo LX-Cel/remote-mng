@@ -126,7 +126,7 @@ async function main() {
   try {
     await page.locator("#workspace-pending-toggle").click();
     const pendingCard = page.locator("#attention .pending-row").filter({hasText:"双机恢复"});
-    await pendingCard.getByRole("button", {name:"查看工作流运行"}).click();
+    await pendingCard.getByRole("button", {name:"处理同名文件"}).click();
     await conflict.waitFor();
     assert.equal(await stepButton("send").getAttribute("aria-pressed"), "true");
     assert(await panel.locator(".wf-run-inspector").evaluate(node => document.activeElement === node),
@@ -493,31 +493,46 @@ async function main() {
   stage = "新建并运行一条设备命令";
   await page.locator('[data-view="operations"]').click();
   await button("添加任务").click();
-  assert(await button("后台作业").isVisible());
-  await button("设备命令").click();
-  await panel.getByLabel("工作流名称").fill("单步启动验证");
-  assert.equal(await panel.locator("[data-wf-row]").count(), 1);
-  await panel.getByLabel("命令",{exact:true}).fill("load-ctp");
+  const form=panel.locator("form.wf-template");
+  await form.locator('[data-wf-template-field="target"]').selectOption("receiver");
+  await form.locator('[data-wf-template-field="name"]').fill("单步启动验证");
+  await form.locator('[data-wf-template-field="action"]').fill("load-ctp");
   if (process.env.RMG_WORKFLOW_SCREENSHOTS) {
     await panel.screenshot({path:path.join(process.env.RMG_WORKFLOW_SCREENSHOTS,"single-command.png")});
   }
   const beforeSingle = await counts();
-  await button("保存工作流").click();
-  await button("选择目标设备").waitFor();
+  await button("保存任务").click();
+  await button("确认并运行").waitFor();
   const single = (await call("list")).workflows.find(item => item.name === "单步启动验证");
   const {definition} = await call("get", {id:single.id});
   assert.deepEqual(definition.steps.map(s => [s.kind,s.action]), [["remote","load-ctp"]]);
-  await button("选择目标设备").click();
-  await page.getByRole("dialog").getByRole("button",{name:/receiver/}).click();
-  await button("核对运行").click();
-  await button("确认并运行").waitFor();
+  assert.equal(await button("再次运行").count(),0);
   assert.deepEqual(await counts(), beforeSingle, "Creating, binding and previewing a command must not dispatch it");
   await button("确认并运行").click();
   await runStatus("已完成").waitFor();
   const singleRun = await latest(single.id);
   assert.equal(singleRun.state,"succeeded");
-  assert.deepEqual((await call("get", {id:single.id})).bindings, {});
+  assert.deepEqual((await call("get", {id:single.id})).bindings, {target:"receiver"});
   assert.deepEqual(await counts(), [...beforeSingle, ["receiver","load-ctp"]]);
+  assert.equal(await button("再次运行").count(),0);
+  stage="只读命令自动命名、已核对的命令单击重跑";
+  await button("添加任务").click();
+  await form.locator('[data-wf-template-field="target"]').selectOption("receiver");
+  await form.locator('[data-wf-template-field="action"]').fill("uname -a");
+  await button("保存任务").click();
+  await button("确认并运行").click();
+  await runStatus("已完成").waitFor();
+  const readTask=(await call("list")).workflows.find(item=>item.name==="uname");
+  const old=(await latest(readTask.id)).id;
+  await button("再次运行").click();
+  await panel.locator('.wf-run:not([data-wf-run-id="'+old+'"])[data-wf-run-id]').waitFor();
+  await runStatus("已完成").waitFor();
+  assert.equal((await call("runs",{id:readTask.id})).total,2);
+  assert.equal(await button("查看验证与差异").count(),0);
+  await button("全部任务").click();
+  await panel.locator(".task-card").filter({hasText:"uname"}).getByRole("button",{name:"再次运行"}).click();
+  await runStatus("已完成").waitFor();
+  assert.equal((await call("runs",{id:readTask.id})).total,3);
   assert.deepEqual(errors, []);
   console.log("Workflow terminal geometry: " + JSON.stringify({nativeCanvas, redraw}));
   console.log("Workflow failure, logs, original receipts, rerun, device command counts and linked terminals verified.");

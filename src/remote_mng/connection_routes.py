@@ -90,6 +90,25 @@ def validate_login(steps, flow):
             raise ValueError("Login edges must refer to nodes and paths must end at finish nodes")
 
 
+async def tcp_socket(host, port):
+    """Open one nonblocking socket within the caller's connection deadline."""
+    loop = asyncio.get_running_loop()
+    failure = None
+    for family, kind, proto, _, address in await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+        try:
+            sock = socket.socket(family, kind, proto)
+            try:
+                sock.setblocking(False)
+                await loop.sock_connect(sock, address)
+                return sock
+            except BaseException:
+                sock.close()
+                raise
+        except OSError as exc:
+            failure = exc
+    raise failure or OSError("No stream address available")
+
+
 async def proxy_socket(proxy, host, port, timeout):
     """Return an owned nonblocking TCP socket after an HTTP/SOCKS handshake."""
     loop = asyncio.get_running_loop()
@@ -104,18 +123,10 @@ async def proxy_socket(proxy, host, port, timeout):
         return data
     try:
         async with asyncio.timeout(timeout):
-            addresses = await loop.getaddrinfo(proxy["host"], proxy["port"], type=socket.SOCK_STREAM)
-            for family, kind, proto, _, addr in addresses:
-                sock = socket.socket(family, kind, proto)
-                sock.setblocking(False)
-                try:
-                    await loop.sock_connect(sock, addr)
-                    break
-                except OSError:
-                    sock.close()
-                    sock = None
-            if sock is None:
-                raise RemoteError("proxy_unreachable", "Proxy TCP connection failed")
+            try:
+                sock = await tcp_socket(proxy["host"], proxy["port"])
+            except OSError:
+                raise RemoteError("proxy_unreachable", "Proxy TCP connection failed") from None
             user = password = None
             if proxy.get("username_env") or proxy.get("username_ref"):
                 user = resolve_credential(proxy, "username_env")

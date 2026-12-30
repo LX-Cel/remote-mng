@@ -107,7 +107,19 @@ html:has(body.term-focused) { scrollbar-gutter: auto; }
 .term-block-head,.term-block-actions,#term-recovery,.term-guide-footer {
   display: flex; align-items: center; gap: 4px; min-width: 0;
 }
-#term-strip { overflow: hidden; }
+#term-strip { overflow: hidden; container: terminal-strip / inline-size; }
+#term-open-repair { flex: none; }
+#term-strip #term-open-repair button {
+  color: var(--amber);
+  background: var(--warn-wash);
+  border-color: var(--warn-line);
+  white-space: nowrap;
+}
+#term-open-repair button .term-icon { width: 16px; height: 16px; }
+@container terminal-strip (max-width: 315px) {
+  #term-strip #term-open-repair button { padding-inline: 5px; }
+  #term-open-repair button span { display: none; }
+}
 #term-tab-add { flex: none; }
 #term-view-tools { gap: 1px; }
 #term-strip button:focus-visible { outline-offset: -2px; }

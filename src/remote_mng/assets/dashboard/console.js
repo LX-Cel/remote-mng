@@ -44,7 +44,7 @@
   let selectedDevice = null, deviceDetailActivated = false, deviceListScroll = 0, devicePageScroll = 0;
   const deviceDetails = new Map(), pendingDetails = new Map();
   let currentView = "overview";
-  let currentPane = "", currentTesting = null, testCatalog = null, testCatalogRead = null;
+  let currentPane = "", currentTesting = null;
   let sessionListReturn = null, sessionScreenRevision = 0;
   // Renew pending console intents on every navigation, including a reselected view.
   let navigationGeneration = 0;
@@ -59,7 +59,7 @@
   });
   let interactionGeneration = 0;
   let configGeneration = 0;
-  let editingDevice = null;
+  let editingDevice = null, editingBinding = {};
   let suggestedDeviceName = null;
   let deviceEditorOpener = null;
   let deviceShellSelected = false;
@@ -140,9 +140,11 @@
   const templateTargets = new Map();
   const viewNames = new Set(Object.keys(headings));
   const drafts = new Map();
+  let addressOnly = false;
   function watchDraft(name, view, fields, panel) {
     const draft = {view, fields, panel, baseline: null, observed: null, revision: 0}; drafts.set(name, draft);
     for (const id of fields) for (const event of ["input", "change"]) $(id)?.addEventListener(event, () => {
+      if (name === "设备配置" && id !== "device-host") addressOnly = false;
       if (id === "device-host" && event === "input") {
         suggestNameFromHost();
         updatePortHint();
@@ -216,6 +218,7 @@
   };
   const timestamp = (value) => value ? new Date(typeof value === "number" ? value * 1000 : value).toLocaleString("zh-CN", {hour12: false}) : "未记录";
   const deviceActivities = window.rmgDeviceActivities?.({dashboard, node, button: actionButton, navigate, timestamp,
+    sessionTitle: item => terminalWorkspace?.sessionTitle(item),
     targets: () => admin?.targets || [], selectedTarget: () => deviceByName(selectedDevice)});
   const deviceGroups = window.rmgDeviceGroups?.({field: $, node, state: () => admin,
     saveView: (groups, folded) => dashboard.api("device-groups/view", "POST", {groups, folded}, {}, true,
@@ -223,13 +226,13 @@
     refresh: refreshAdmin, edit: groupId => editDevice(null, false, groupId),
     revealTarget: item => {
       const current = deviceByName(item.name);
-      if (!helperIdentityMatches(item, current)) return null;
-      revealDeviceCard(current);
+      if (!helperIdentityMatches(item, current) || selectedDevice !== item.name) return null;
+      deviceGroups.reveal(deviceGroups.member(item.name));
       const row = deviceRows.get(item.name);
-      return row?.details?.querySelector?.(".device-tools-trigger") || row?.name;
+      return row?.details?.querySelector?.(".device-group-move") || row?.name;
     },
     active: () => dashboard.hasToken() && currentView === "devices", errorText,
-    feedback: value => message("device-feedback", value), mutate: mutateGroup});
+    feedback: value => message("device-feedback", value), deviceResult, mutateGroup});
   const devicePackages = window.rmgDevicePackages?.create({field: $, node, state: () => admin, api: dashboard.api,
     active: () => dashboard.hasToken() && currentView === "devices", refresh: refreshAdmin, identifier, errorText,
     feedback: value => message("device-package-feedback", value),
@@ -252,6 +255,7 @@
     else target.textContent = value;
   }
   function message(id, value = "", error = false) {
+    if (id === "device-feedback" && value && currentView === "devices") dashboard.dismissSuccess?.();
     const target = $(id);
     const changed = target.textContent !== value || target.classList.contains("error-message") !== error;
     if (changed) target.textContent = value;
@@ -259,6 +263,10 @@
     target.classList.toggle("error-message", error);
     target.setAttribute("role", error ? "alert" : "status");
     if (changed && value) globalThis.window?.rmgMotion?.reveal(target, "status");
+  }
+  function deviceResult(text, action) {
+    message("device-feedback");
+    dashboard.notice(text, "success", action);
   }
   function sessionNotice(value = "", error = false) {
     message("session-feedback", value, error);
@@ -318,7 +326,7 @@
       connection: ["已成功连接设备并完成认证。", "连接未通过，请查看失败阶段。"],
       posix_shell: ["已确认可执行标准 Shell 命令。", check.state === "not_checked" ? "此设备配置为菜单或应用终端，未发送 Shell 探测命令。" : "未确认标准 Shell 可用，请检查设备的终端类型和 Shell 配置。"],
       job_dependencies: ["后台长任务需要的 Linux 环境和命令已就绪。", "后台长任务的运行条件尚未满足。" + (check.missing_tools?.length ? " 缺少命令：" + check.missing_tools.join("、") : " 请检查 Linux /proc 与所需命令。")],
-      helper: ["后台任务组件已安装，协议检查通过。", check.message === "Durable-job helper is not installed" ? "未安装后台任务组件。需要断线后查询长任务时，可在设备卡片上安装。" : "未确认后台任务组件可用，请查看详情。"],
+      helper: ["后台任务组件已安装，协议检查通过。", check.message === "Durable-job helper is not installed" ? "需要断线后查询长任务时，在快速访问中打开“后台任务 Helper”安装组件。" : "未确认后台任务组件可用，请查看详情。"],
       helper_storage: ["后台任务日志存储检查通过。", "日志存储检查未通过，请查看详情。"],
       helper_directory: ["后台任务目录可写。", "目录未就绪，安装组件后可再次检查。"],
       directory: ["部署目录存在且可写。", "部署目录不存在或当前账号不可写，请检查路径与权限。"],
@@ -349,6 +357,36 @@
   }
   dashboard.setDiagnosticRenderer?.({explainCheck, appendChecks});
   const deviceByName = name => admin?.targets?.find(item => item.name === name);
+  const deviceTitle = (name, generation) => {
+    const device = deviceByName(name);
+    return device?.display_name && (!generation || generation === device.target_generation) ? device.display_name : name;
+  };
+  dashboard.deviceTitle = deviceTitle;
+  async function renameDevice(item, value, focus, undo = false) {
+    const previous = item.display_name || item.name;
+    const params = {name:item.name, display_name:value, expected_display_name:previous,
+      expected_target_generation:item.target_generation};
+    let saved;
+    try {
+      saved = await adminCall("target.rename", params);
+    } catch (error) {
+      if (error.code !== "manager_unreachable") throw error;
+      const actual = await adminCall("target.get", {name:item.name});
+      if (actual.target_generation !== item.target_generation || (actual.display_name || actual.name) !== value) throw error;
+      saved = {...actual, display_name:value};
+    }
+    if (!dashboard.hasToken() || saved.target_generation !== item.target_generation || saved.name !== item.name) return;
+    groupWrites++;
+    const current = deviceByName(item.name);
+    if (current?.target_generation !== item.target_generation) return;
+    current.display_name = saved.display_name;
+    renderDevices();
+    refreshTerminalTargets();
+    if (currentView !== "devices" || selectedDevice !== item.name) return;
+    if (focus) deviceRows.get(item.name)?.title?.querySelector(".device-rename")?.focus({preventScroll:true});
+    deviceResult(undo ? "已撤销改名" : "已改名为 " + saved.display_name,
+      undo ? null : actionButton("撤销改名", () => renameDevice(saved, previous, true, true), "quiet link"));
+  }
   function reviewedDevice(subject) {
     const item = deviceByName(typeof subject === "string" ? subject : subject?.name);
     if (helperIdentity(subject) && !helperIdentityMatches(subject, item)) {
@@ -539,7 +577,7 @@
     document.dispatchEvent(new CustomEvent("rmg:view-changed", {detail: {view: activePage, pane, parentView: view,
       section: activePage === "settings" ? selectedSetting : "", testing: testContext, changed}}));
     if (focusHeading && pane === "pending") ($("workspace-pending-heading") || $("page-heading")).focus({preventScroll: true});
-    if (view === "settings" && (!withinSettings || selectedSetting === "agent-integrations")) refreshAgentIntegrations();
+    if (view === "settings" && selectedSetting === "agent-integrations") refreshAgentIntegrations();
     if (legacyFiles) deviceActivities?.open(null, "transfer", $("task-activities"), "");
     return true;
   }
@@ -567,7 +605,7 @@
     if (!await navigate("devices")) return;
     const generation = navigationGeneration, opener = document.activeElement;
     if (!await refreshAdmin() || generation !== navigationGeneration || document.activeElement !== opener) return;
-    await editDevice();
+    await editDevice(null, false, "", entry.hasAttribute("data-manual"));
   });
   document.addEventListener("rmg:navigate", (event) => {
     const request = event.detail;
@@ -611,17 +649,29 @@
   document.addEventListener("rmg:inspect-target", async (event) => { if (!await navigate("devices")) return; await refreshAdmin(); await startInspection(event.detail); });
   document.addEventListener("rmg:terminal-target", (event) => prepareTerminal(event.detail));
   document.addEventListener("rmg:file-channel", async (event) => {
-    const {target, code, route, target_generation, target_config_fingerprint} = event.detail || {};
-    if (!target || !await navigate("devices")) return;
+    const {target, code, route, resume, probe, target_generation, target_config_fingerprint} = event.detail || {};
+    if (!target) return;
+    const trust = ["host_key_untrusted", "host_key_changed", "host_key_mismatch"].includes(code);
+    const login = ["vault_locked", "credential_locked","authentication_failed","credential_missing","login_required"].includes(code);
+    if (!trust && !login && !await navigate("devices")) return;
     const navigation = navigationGeneration;
     if (!await refreshAdmin() || navigation !== navigationGeneration) return;
     const item = reviewedDevice({name: target, target_generation, target_config_fingerprint});
     if (!item) return;
-    if (["vault_locked", "credential_locked"].includes(code)) return openVaultDialog("unlock");
+    const done = latest => {
+      if (navigation === navigationGeneration && dashboard.hasToken()) resume?.({...latest,revision:admin.revision});
+    };
+    if (login && resume && await repairLogin(item, "file", code, route, done)) return;
     if (code === "action_denied") return editDevice(item);
-    const trust = ["host_key_untrusted", "host_key_changed", "host_key_mismatch"].includes(code);
+    if (code === "unsupported" || code === "transfer_endpoint_required") {
+      if (!await editDevice(item)) return;
+      openDeviceAdvanced("device-transfer-options");
+      $(item.config.transfer ? "device-transfer-host" : "device-transfer-mode").focus();
+      return;
+    }
+    if (trust) return beginHostKeyReview(item,"file",probe?.route || route, resume ? done : null,probe);
     await repairConnection(item, {
-      state: trust ? "trust_required" : "auth_required", channel: "file", channels: {file: {error: {route}}},
+      state: "auth_required", channel: "file", channels: {file: {error: {route}}},
     });
   });
   document.addEventListener("rmg:select-session", async (event) => {
@@ -675,7 +725,6 @@
       if (!settingsDraft.isDirty() && document.activeElement !== $("settings-log-limit") && document.activeElement !== $("settings-timeout")) {
         settingsDraft.load(admin.settings);
       }
-      if (currentView === "devices" && admin.targets.length) refreshDeviceTestCatalog(admin.revision);
       return true;
     } catch (error) { dashboard.notice(errorText(error), "bad"); return false; }
     finally { adminRefresh = null; }
@@ -683,45 +732,8 @@
     return adminRefresh;
   }
 
-  function refreshDeviceTestCatalog(revision) {
-    if (!revision || testCatalog?.revision === revision || testCatalogRead?.revision === revision) return;
-    const request = {revision};
-    testCatalogRead = request;
-    dashboard.api("testing/catalog").then((catalog) => {
-      if (testCatalogRead !== request || admin?.revision !== revision || !dashboard.hasToken()) return;
-      if (!Array.isArray(catalog?.devices) || !Array.isArray(catalog?.tests) || catalog.revision && catalog.revision !== revision) return;
-      const targets = new Map(admin.targets.map(({name, config}) => [name, config]));
-      const readyProfiles = new Set((admin.profiles || []).filter(({config}) => config?.prompt).map(({name}) => name));
-      const runnable = new Set(), simulator = new Set();
-      for (const test of catalog.tests) {
-        if (!test.enabled || test.risk === "high" || !["device", "simulator"].includes(test.validation)) continue;
-        const choices = test.validation === "simulator" ? simulator : runnable;
-        for (const name of test.allowed_targets || []) choices.add(name);
-      }
-      const eligible = catalog.devices.filter(device => {
-        const config = targets.get(device.target);
-        return device.enabled && readyProfiles.has(device.profile) && config &&
-          (config.allowed_actions?.includes("session") ?? true) &&
-          (runnable.has(device.target) || (simulator.has(device.target) && isDirectLoopback(config)));
-      });
-      testCatalog = {revision, eligible: new Set(eligible.map(device => device.target))};
-      if (currentView === "devices") renderDevices();
-    }).catch(() => {}).finally(() => {
-      if (testCatalogRead === request) testCatalogRead = null;
-    });
-  }
-
-  function isDirectLoopback({host, jump, proxy}) {
-    if (typeof host !== "string" || jump || proxy) return false;
-    if (/^127(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(host)) return host.split(".").every(part => Number(part) <= 255);
-    if (!host.includes(":")) return false;
-    // Normalize full and compressed IPv6 literals without resolving hostnames.
-    try { return new URL("//[" + host.split("%")[0] + "]/", window.location.href).hostname === "[::1]"; }
-    catch { return false; }
-  }
-
   function deviceCanRunTest(item) {
-    return testCatalog?.revision === admin?.revision && Boolean(testCatalog?.eligible.has(item.name));
+    return deviceByName(item.name)?.has_runnable_tests === true;
   }
 
   const agentHosts = {"claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", hermes: "Hermes"};
@@ -772,7 +784,7 @@
 
   function renderAgentIntegrations() {
     const available = Boolean(agentIntegrations);
-    const agents = agentIntegrations?.agents || [];
+    const agents = (agentIntegrations?.agents || []).filter(agent => !agent.location_id || agent.location_id === agent.id);
     const canApply = available && !agentBusy && !agentNeedsRefresh && dashboard.hasToken();
     $("agent-integrations-context").hidden = !available;
     $("agent-integrations-list").hidden = !agents.length;
@@ -792,19 +804,15 @@
       row.row.remove();
       agentRows.delete(host);
     }
-    const shownSharedPaths = new Set();
     for (const agent of agents) {
       const host = agent.id;
       const row = agentRows.get(host) || createAgentRow(host);
       row.current = agent;
-      const label = agentLabel(agent);
+      const label = agent.location_label || agentLabel(agent);
       const shared = sharedAgentLabels(agent);
       const configured = agent.state === "configured";
       const repair = configured || agent.state === "needs_attention";
-      const commonPath = repair && agent.skill_dir && shared.length > 0;
-      // A physical Skill is managed in one row even when several clients load it.
-      const aliases = commonPath && shownSharedPaths.has(agent.skill_dir);
-      if (commonPath && agent.manageable !== false) shownSharedPaths.add(agent.skill_dir);
+      const merged = shared.length && label !== agentLabel(agent);
       row.title.textContent = label;
       row.status.dataset.state = agent.state;
       updateText(row.status, [agentStates[agent.state] || "状态待确认", agent.version].filter(Boolean).join(" · "));
@@ -812,17 +820,17 @@
       row.location.hidden = !row.location.textContent || (!repair && agent.kind !== "custom");
       row.detail.textContent = agent.detail || agentIssues[agent.reason] || "";
       if (agent.reason === "another_binding" && agent.bound_home) row.detail.textContent += " 原目录 " + agent.bound_home;
-      if (shared.length) row.detail.textContent += (row.detail.textContent ? " " : "") + "与 " + shared.join("、") + " 共用 Skill。";
+      if (shared.length && !merged) row.detail.textContent += (row.detail.textContent ? " " : "") + "与 " + shared.join("、") + " 共用 Skill。";
       if (agent.detected === false && !repair && !row.detail.textContent) row.detail.textContent = "未检测到客户端。";
       row.detail.hidden = !row.detail.textContent;
       row.connect.textContent = repair ? "修复接入" : "接入";
       row.connect.setAttribute("aria-label", repair ? "修复 " + label + " 接入" : "接入 " + label);
       row.disconnect.textContent = shared.length ? "取消共用接入" : "取消接入";
-      row.disconnect.setAttribute("aria-label", "取消 " + [label, ...shared].join("、") + " 接入");
+      row.disconnect.setAttribute("aria-label", "取消 " + [agentLabel(agent), ...shared].join("、") + " 接入");
       row.connect.classList.toggle("quiet", repair);
-      row.connect.hidden = agent.manageable === false || aliases;
+      row.connect.hidden = agent.manageable === false || configured;
       row.connect.disabled = !canApply || !Object.hasOwn(agentStates, agent.state);
-      row.disconnect.hidden = row.connect.hidden || agent.can_disconnect === false ||
+      row.disconnect.hidden = agent.manageable === false || agent.can_disconnect === false ||
         !(configured || (repair && agent.manageable === true));
       row.disconnect.disabled = !canApply;
     }
@@ -907,9 +915,24 @@
       if (!onSettings() || newDirectory && !customOpen()) return;
       message(feedback(), action === "disconnect" ? "正在取消接入…" : "正在配置接入…");
       submitted = true;
-      const value = await dashboard.api("agent-integrations/" + action, "POST", params);
-      if (!active()) return;
-      agentIntegrations = checkedAgentIntegrations(value);
+      try {
+        const value = await dashboard.api("agent-integrations/" + action, "POST", params);
+        if (!active()) return;
+        agentIntegrations = checkedAgentIntegrations(value);
+      } catch (error) {
+        if (!active()) return;
+        // The write may have completed. Inspect the selected location once, never send a second write.
+        const value = checkedAgentIntegrations(await dashboard.api("agent-integrations"));
+        if (!active()) return;
+        agentIntegrations = value;
+        const current = value.agents.find(item => newDirectory
+          ? item.kind === "custom" && item.skills_dir === params.skill_dir : item.id === host);
+        const same = current && (newDirectory || current.skill_dir === agent.skill_dir);
+        const reached = action === "connect"
+          ? same && current.state === "configured" && current.manageable
+          : (same && current.state === "not_connected") || (!current && agent.kind === "custom");
+        if (!reached || error.code === "agent_binding_conflict") throw error;
+      }
       const updated = agentIntegrations.agents.find(item => newDirectory
         ? item.kind === "custom" && item.skills_dir === params.skill_dir : item.id === host);
       added = Boolean(newDirectory && updated?.state === "configured");
@@ -932,7 +955,7 @@
         if (onSettings() && (document.activeElement === document.body || document.activeElement === button)) {
           const next = agentNeedsRefresh ? $("agent-integrations-refresh") :
             added || (row && !agentRows.has(host)) ? $("agent-custom-open") :
-            button.hidden ? row?.connect : button;
+            button.hidden ? (row?.connect.hidden ? row?.disconnect : row?.connect) : button;
           next?.focus({preventScroll: true});
         }
       }
@@ -988,18 +1011,6 @@
     renderAgentIntegrations();
   });
 
-  function changedDestination(before, after) {
-    // Keep an explicit review when an existing connection or its credentials
-    // would be redirected. Normal local edits have already been submitted.
-    function destination(config) {
-      if (!config) return null;
-      const protocol = config.protocol || "ssh";
-      return [protocol, config.host, config.port || (protocol === "telnet" ? 23 : 22),
-        config.username || "", config.ssh_config, config.known_hosts, config.proxy,
-        destination(config.jump), destination(config.transfer)];
-    }
-    return JSON.stringify(destination(before)) !== JSON.stringify(destination(after));
-  }
   async function previewChange(action, params, title, onApplied, applyLabel, validatePreview) {
     const generation = ++changeGeneration;
     const view = currentView, navigation = navigationGeneration, interaction = interactionGeneration;
@@ -1035,8 +1046,8 @@
     }
     const change = {action, params: applyParams, onApplied, isCurrent, validatePreview, opener};
     const ordinaryDevice = action === "target.save" && (params.mode === "create"
-      || !changedDestination(deviceOriginal, applyParams.config));
-    if ((ordinaryDevice || action === "profile.create") && !preview.blockers?.length) {
+      || preview.changed_channels?.length === 0);
+    if ((ordinaryDevice || action === "profile.create" || action === "hostkey.trust") && !preview.blockers?.length) {
       if (ordinaryDevice) $("device-save").textContent = "正在保存…";
       return applyChange(change, generation, false);
     }
@@ -1136,6 +1147,10 @@
         if (cfg.known_hosts) facts.append(node("dt", "指纹文件"), node("dd", cfg.known_hosts));
         if (cfg.jump?.client_keys?.length) facts.append(node("dt", "跳板密钥路径"), node("dd", cfg.jump.client_keys.join("、")));
         if (cfg.jump?.known_hosts) facts.append(node("dt", "跳板指纹文件"), node("dd", cfg.jump.known_hosts));
+      }
+      if (preview.changed_channels?.includes("file") && (cfg.transfer || deviceOriginal.transfer)) {
+        const file = preview.file_endpoint?.available ? preview.file_endpoint : null;
+        facts.append(node("dt","文件通道"),node("dd",file ? (file.username ? file.username+"@" : "")+address(file) : "停用"));
       }
       summary.append(facts);
       if (params.password || Object.keys(params.connection_passwords || {}).length ||
@@ -1771,7 +1786,7 @@
 
   function deviceSearchMatches(item, query, groupName) {
     const {config} = item;
-    return !query || [item.name, config.host, window.rmgDeviceEndpoint?.(config), config.username, config.protocol, groupName]
+    return !query || [item.name, item.display_name, config.host, window.rmgDeviceEndpoint?.(config), config.username, config.protocol, groupName]
       .some(value => String(value || "").toLowerCase().includes(query));
   }
   function revealDeviceCard(item) {
@@ -1830,7 +1845,15 @@
     const navigation = navigationGeneration;
     if (!await refreshAdmin() || navigation !== navigationGeneration) return;
     const item = reviewedDevice(event.detail);
-    if (item) { revealDeviceCard(item); selectDevice(item, true); }
+    if (!item) return;
+    revealDeviceCard(item); selectDevice(item, true);
+    if (!event.detail?.resolve && !event.detail?.metrics) return;
+    const report = fullObservation(item, overview?.targets?.find(value=>value.name===item.name))?.monitor?.summary;
+    if(!overviewAvailable || !report) return;
+    if(event.detail.resolve && report.recovery?.action===event.detail.resolve) {
+      const channel=report.recovery.channel;
+      await repairConnection(item,{...report,channel,state:report.channels[channel].state});
+    }else if(event.detail.metrics && report.alerts?.length)window.rmgMonitor?.open(item);
   });
   $("device-workspace-back").addEventListener("click", () => {
     closeDeviceMaintenance();
@@ -1842,6 +1865,11 @@
     (visibleRow ? row.name : $("device-search")).focus({preventScroll: true});
     window.rmgMotion?.reveal(visibleRow ? row.root : $("device-search"), "back");
   });
+  function selectedCommands() {
+    if (!dashboard.hasToken() || !selectedDevice || $("device-editor-panel").hidden === false) return [];
+    return deviceRows.get(selectedDevice)?.commands() || [];
+  }
+  dashboard.deviceCommands = selectedCommands;
   function buildDeviceDetails(card, item, inspection, {header, connection, actions, activityFacts, testConnection}) {
     const {config} = item;
     const auth = item.authentication || {};
@@ -1861,13 +1889,13 @@
     main.append(connection, activityFacts);
     if (inspection) main.append(inspection);
     const advanced = node("dialog", null, "device-details-dialog");
-    advanced.setAttribute("aria-label", "设备操作 · " + item.name);
+    advanced.setAttribute("aria-label", "设备操作 · " + deviceTitle(item.name));
     const advancedHeading = node("div", null, "dialog-heading");
     const closeAdvanced = () => {
       for (const child of [...advanced.querySelectorAll?.("dialog[open]") || []].reverse()) child.close();
       if (advanced.open) advanced.close();
     };
-    advancedHeading.append(node("h2", "设备操作 · " + item.name), actionButton("关闭", closeAdvanced));
+    advancedHeading.append(node("h2", "设备操作 · " + deviceTitle(item.name)), actionButton("关闭", closeAdvanced));
     dashboard.onBackdropClick?.(advanced, closeAdvanced);
     const common = node("div", null, "actions device-common-actions");
     const leaveTools = callback => () => {
@@ -1877,32 +1905,54 @@
       return callback();
     };
     common.append(actionButton("编辑连接", leaveTools(() => editDevice(item))));
-    if (testConnection) common.append(actionButton("测试连接", leaveTools(testConnection)));
+    const commands = [];
+    function register(name, callback, glyph = "settings") {
+      commands.push({name, glyph, hint:deviceTitle(item.name), async fn() {
+        if (selectedDevice !== item.name || !dashboard.hasToken()) return;
+        const current = reviewedDevice(item);
+        if (!current) return;
+        try { await callback(current); }
+        catch (error) { if (selectedDevice === item.name) message("device-feedback", errorText(error), true); }
+      }});
+    }
+    if (testConnection) register("测试连接", () => testConnection());
     if (!directTelnet && (passwordRef || auth.state === "missing" && !config.client_keys?.length)) {
       const missing = auth.state === "missing" || savedPassword?.available === false && !savedPassword?.locked;
       const label = savedPassword?.storage === "memory" && savedPassword.available ? "记住 / 更新密码" : "更新密码";
-      (missing ? actions : common).append(actionButton(label, missing ? () => openPasswordEditor(item) :
-        leaveTools(() => openPasswordEditor(item))));
-    }
-    const deviceTools = node("div", null, "actions device-management-actions");
-    const health = actionButton("完整诊断", () => {
-      closeAdvanced();
-      more.focus({preventScroll: true});
-      return startInspection(item);
-    });
-    deviceTools.append(health);
-    if (window.rmgExtensions) {
-      deviceTools.append(window.rmgExtensions.slot("device.actions", () => {
-        if (!reviewedDevice(item)) return null;
-        const scope = {target: item.name};
-        if (item.target_generation && item.target_config_fingerprint) {
-          scope.target_generation = item.target_generation;
-          scope.target_config_fingerprint = item.target_config_fingerprint;
-        }
-        return scope;
-      }));
+      if (missing) actions.append(actionButton(label, () => openPasswordEditor(item)));
+      else register(label, openPasswordEditor);
     }
     const environment = window.rmgEnvironment?.devicePanel(item.name);
+    if (environment) register("查看设备环境", () => openTools("environment"), "info");
+    if (testConnection) register("完整诊断", startInspection);
+    if (window.rmgMonitor) register("查看监测记录", current => window.rmgMonitor.open(current), "timeline");
+    if (connectionHostKeyRoutes(item.config).length) register("核对 SSH 指纹", current => beginHostKeyReview(current, "", ""));
+    if (devicePackages) register("导出此设备", () => devicePackages.openExport(item.name, $("term-palette-open")));
+    const helper = node("div",null,"device-helper-context");
+    const supportsJobs = config.allowed_actions?.includes("job") ?? true;
+    const helperToggle = actionButton("后台任务与存储", () => setHelperOpen(helper.hidden), "quiet device-helper-toggle");
+    helperToggle.hidden = helper.hidden = true;
+    helperToggle.setAttribute("aria-expanded", "false");
+    let helperRelevant = false;
+    function setHelperOpen(open) {
+      if (!supportsJobs || !reviewedDevice(item)) return;
+      helper.hidden = !open;
+      helperToggle.hidden = !open && !helperRelevant;
+      helperToggle.setAttribute("aria-expanded", String(open));
+      helperToggle.textContent = open ? "收起后台任务" : "后台任务与存储";
+      const focus = helperToggle.hidden ? more : helperToggle;
+      focus.scrollIntoView({block:"nearest"});
+      focus.focus({preventScroll:true});
+    }
+    if (supportsJobs) {
+      helper.append(helperPanel(item));
+      register("后台任务 Helper", () => setHelperOpen(true));
+      register("清理任务日志", current => {
+        openDeviceMaintenance(current, "helper");
+        $("helper-job-ids").focus({preventScroll: true});
+      });
+    }
+    if (supportsJobs) main.append(helperToggle, helper);
     const launchTest = actionButton("运行交互测试", () => {
       if (reviewedDevice(item) && deviceCanRunTest(item)) {
         closeAdvanced();
@@ -1910,35 +1960,27 @@
       }
     });
     launchTest.hidden = !deviceCanRunTest(item);
-    if (window.rmgMonitor) deviceTools.append(actionButton("查看监测记录", () => window.rmgMonitor.open(item)));
-    if (connectionHostKeyRoutes(item.config).length) {
-      deviceTools.append(actionButton("手动核对 SSH 指纹", () => {
-        const current = reviewedDevice(item);
-        if (!current) return;
-        openDeviceMaintenance(current, "hostkey");
-        showHostKeyEndpoints(connectionHostKeyRoutes(current.config));
-        $("probe-hostkey").focus({preventScroll: true});
-      }));
-    }
-    deviceTools.append(actionButton("清理任务日志", () => {
-      if (!reviewedDevice(item)) return;
-      openDeviceMaintenance(item, "helper");
-      $("helper-job-ids").focus({preventScroll: true});
-    }));
-    const move = deviceGroups && actionButton("移动到分组", leaveTools(() => {
-      const current = reviewedDevice(item);
-      if (current?.target_generation) deviceGroups.move(current, more);
-    }), "quiet device-group-move");
     body.append(main);
-    const openTools = () => {
+    const openTools = (mode = "menu") => {
       const current = reviewedDevice(item);
       if (!current || activeDeviceTools?.dialog.open) return;
-      advanced.insertBefore(helperPanel(current), environment?.element || configActions);
+      const detail = mode === "environment" && environment;
+      advanced.dataset.mode = mode;
+      advanced.replaceChildren(advancedHeading, ...(detail ? [environment.element] : [common, configActions]));
+      const title = (detail ? "设备环境 · " : "设备操作 · ") + deviceTitle(item.name);
+      advancedHeading.children[0].textContent = title;
+      advanced.setAttribute("aria-label", title);
       activeDeviceTools = {name: item.name, binding: loginBinding(current), dialog: advanced, close: closeAdvanced};
       $("device-tools-layer").append(advanced);
       advanced.showModal();
+      if (!detail && more.getBoundingClientRect && window.innerWidth > 640) {
+        const anchor = more.getBoundingClientRect(), rect = advanced.getBoundingClientRect();
+        const top = anchor.bottom + rect.height + 16 < window.innerHeight ? anchor.bottom + 5 : anchor.top - rect.height - 5;
+        advanced.style.setProperty("--menu-top", Math.max(10,top) + "px");
+        advanced.style.setProperty("--menu-left", Math.max(10,Math.min(anchor.right - rect.width,window.innerWidth - rect.width - 10)) + "px");
+      }
     };
-    const more = actionButton("更多操作", openTools, "quiet device-tools-trigger");
+    const more = actionButton("更多操作", () => openTools(), "quiet device-tools-trigger");
     more.setAttribute("aria-haspopup", "dialog");
     advanced.addEventListener("close", () => {
       if (advanced.open || activeDeviceTools?.dialog !== advanced) return;
@@ -1951,32 +1993,21 @@
         }
       }
     });
-    actions.append(more);
-    common.append(launchTest);
-    if (move) common.append(move);
+    actions.append(launchTest, more);
     const configActions = node("div", null, "actions device-config-actions");
-    if (devicePackages) {
-      const exportOne = actionButton("导出此设备", () => devicePackages.openExport(item.name, exportOne));
-      exportOne.setAttribute("aria-haspopup", "dialog");
-      configActions.append(exportOne);
-    }
     maintenanceActions(item, advanced, configActions);
-    const lastCheck = node("p", "", "small device-last-check");
-    lastCheck.hidden = true;
-    advanced.append(advancedHeading, common, node("h3", "诊断与维护"), deviceTools, lastCheck);
-    if (activeDeviceTools?.name !== item.name) advanced.append(helperPanel(item));
-    if (environment) advanced.append(environment.element);
-    advanced.append(configActions);
     card.append(header, body, advanced);
-    return {openTools, observe(observed) {
+    return {openTools:() => setHelperOpen(true), commands:() => commands, observe(observed, counts) {
       launchTest.hidden = !deviceCanRunTest(item);
-      if (move) move.hidden = !item.target_generation || !admin?.device_groups?.groups.length;
       const check = observed?.inspection || observed?.last_check;
       environment?.observe(check);
-      const description = check ? `上次诊断 · ${stateLabel(check.state)} · ${timestamp(check.checked_at || check.observed_at)}` : "";
-      if (lastCheck.textContent !== description) lastCheck.textContent = description;
-      lastCheck.hidden = !description;
-      updateHelperPanel(item);
+      if (supportsJobs) {
+        updateHelperPanel(item);
+        const state = helperState(item);
+        helperRelevant = Boolean(counts?.jobs || observed?.storage?.checked_at || state.pending ||
+          ["ready", "space_low", "outdated"].includes(state.status));
+        helperToggle.hidden = !helperRelevant && helper.hidden;
+      }
     }};
   }
   function maintenanceActions(item, dialog, extra) {
@@ -1989,10 +2020,11 @@
     }), actionButton("删除设备", () => {
       if (!reviewedDevice(item)) return;
       const tools = activeDeviceTools;
-      const validate = () => tools?.dialog === dialog && tools === activeDeviceTools && dialog.open &&
-        currentView === "devices" && dashboard.hasToken() && deviceContext === item.name &&
-        deviceContextBinding === tools.binding && loginBinding(item) === tools.binding;
-      if (!validate()) return;
+      const validate = () => currentView === "devices" && dashboard.hasToken() && deviceContext === item.name &&
+        deviceContextBinding === tools.binding && loginBinding(item) === tools.binding &&
+        deviceByName(item.name) && loginBinding(deviceByName(item.name)) === tools.binding;
+      if (tools?.dialog !== dialog || !dialog.open || !validate()) return;
+      tools.close();
       return previewChange("target.delete", {name: item.name, expected_revision: admin.revision}, "删除设备 " + item.name, (result) => {
         closeDeviceMaintenance();
         if (activeDeviceTools?.name === item.name) activeDeviceTools.close();
@@ -2005,12 +2037,20 @@
 
   function deviceSummary(observation) {
     const report = observation?.monitor?.summary;
-    return overviewAvailable || !report ? report : {...report, state: report.enrolled ? "stale" : "unknown",
+    return overviewAvailable || !report ? report : {...report, recovery:null,primary_action:"terminal",state: report.enrolled ? "stale" : "unknown",
       state_label: report.enrolled ? "确认已过期" : "状态待确认", collection_deferred: null, local_sessions: null, system_logins: null, needs_attention: report.enrolled, alerts: []};
   }
   function updateDeviceRow(item, row, observed) {
-    const login = loginResults.get(item.name);
-    row.update(deviceSummary(observed), login && login.binding === loginBinding(item) ? login : null,
+    const summary = deviceSummary(observed);
+    let login = loginResults.get(item.name);
+    if (login && login.binding !== loginBinding(item)) login = null;
+    // A newer terminal login supersedes its failed manual check. A successful
+    // file listing, even on the same host, cannot clear a terminal error.
+    if (login && !login.connected && !login.pending && summary?.channels?.terminal?.last_confirmed_at > login.completedAt) {
+      loginResults.delete(item.name);
+      login = null;
+    }
+    row.update(summary, login,
       overviewAvailable ? observed?.activity : null, observed);
   }
   function presentDevice(row, item, target) {
@@ -2018,6 +2058,7 @@
     pane.hidden = false;
     $("device-workspace-empty").hidden = Boolean(row || !admin.targets.length);
     if (pane.children[0] !== row?.details) pane.replaceChildren(...(row ? [row.details] : []));
+    deviceActivities?.attach?.(row?.status);
     if (deviceDetailActivated && row) loadDeviceDetails(item, target);
   }
   function appendDeviceRows(container, rows) {
@@ -2065,7 +2106,7 @@
     const count = (matched.length === total ? total : matched.length + " / " + total) + (grouped ? " 个连接" : " 台设备") + (attention ? " · " + attention + (grouped ? " 个需关注" : " 台需关注") : "");
     updateText($("device-count"), count);
     $("device-clear-filters").hidden = !query && protocol === "all";
-    $("device-list-empty").hidden = Boolean(total || grouped);
+    $("device-list-empty").hidden = Boolean(total);
     const previousFocus = document.activeElement;
     const focusedRow = list.contains(previousFocus) && previousFocus?.closest?.("[data-device-name]")?.dataset.deviceName;
     if (!deviceByName(selectedDevice)) {
@@ -2074,7 +2115,7 @@
       $("device-workspace").dataset.deviceDetail = "false";
       closeDeviceMaintenance();
     }
-    selectDeviceContext(selectedDevice || "");
+    if (maintenanceMode !== "hostkey") selectDeviceContext(selectedDevice || "");
     if (closedStaleTools) message("device-feedback", "设备配置已变更，请核对后重新打开更多操作。", true);
     const sameData = renderedDevices?.targets === admin.targets && renderedDevices.groups === admin.device_groups;
     const refreshRows = !filterOnly || !sameData;
@@ -2097,7 +2138,8 @@
         const key = JSON.stringify([item, groupLabel, helperBinding(item, observations.get(item.name) || null)]);
         if (deviceRowKeys.get(item.name) === key) continue;
         rebuild = true;
-        const row = window.rmgDeviceRow({item, groupLabel, node, button: actionButton,
+        const row = window.rmgDeviceRow({item, groupLabel, groupPicker: deviceGroups?.picker, node, button: actionButton,
+          rename: (title, focus) => renameDevice(item, title, focus),
           openActivity: (subject, kind, trigger) => {
             const current = reviewedDevice(subject);
             if (current?.target_generation) deviceActivities?.open(current, kind, trigger);
@@ -2115,7 +2157,7 @@
                 return row?.details?.querySelector('button[aria-haspopup="dialog"]:not([hidden])') || row?.name;
               }},
           })),
-          repair: report => repairConnection(item, report), recoverLogin: login => recoverLogin(item, login),
+          recoverLogin: login => recoverLogin(item, login),
           openLoginDetails: login => {
             const current = reviewedDevice(item);
             if (!current || loginResults.get(current.name) !== login || login.binding !== loginBinding(current)) return;
@@ -2161,7 +2203,7 @@
     $("device-workspace-empty").hidden = !outside || !matched.length;
     if (outside && matched.length) {
       const keyboard = document.activeElement === $("device-search") && !touchPointer();
-      const hint = matched.length === 1 && keyboard ? "按回车查看 " + matched[0].name : "选择左侧设备查看详情";
+      const hint = matched.length === 1 && keyboard ? "按回车查看 " + (matched[0].display_name || matched[0].name) : "选择左侧设备查看详情";
       updateText($("device-workspace-empty"), hint);
     }
     if (focusedRow && previousFocus !== document.activeElement) {
@@ -2173,6 +2215,9 @@
     const item = admin?.targets?.find((target) => target.name === $("manage-target").value);
     const name = item?.name || null;
     const bound = item && loginBinding(item);
+    // The verified pin changes the configuration fingerprint. Keep the user's
+    // review alive until its receipt has been matched against the fresh binding.
+    if (hostKeyReview?.saving && deviceContext === name) return;
     if (deviceContext !== name || deviceContextBinding !== bound) {
       closeDeviceMaintenance();
       deviceContext = name; deviceContextBinding = bound; deviceCheckGeneration += 1;
@@ -2216,6 +2261,7 @@
     $("hostkey-maintenance").hidden = mode !== "hostkey";
     $("helper-maintenance").hidden = mode !== "helper";
     if (mode !== "result") $("device-action-result").replaceChildren();
+    if (mode === "hostkey") $("manage-target-title").textContent = "核对主机身份 · " + deviceTitle(item.name);
     const dialog = $("device-maintenance");
     if (!dialog.open) dialog.showModal();
   }
@@ -2243,14 +2289,17 @@
     const file = report.channel === "file";
     if (report.state === "trust_required") {
       const route = report.channels?.[file ? "file" : "terminal"]?.error?.route;
-      if (!file && !route) return testDevice(item);
       return beginHostKeyReview(item, file ? "file" : "terminal", route);
     }
-    if (file) {
+    if (file && item.config.transfer) {
       if (credentialInfo(item.config.transfer?.password_ref)?.locked) return openVaultDialog("unlock");
       if (!await editDevice(item)) return;
       openDeviceAdvanced("device-transfer-options");
       $(item.config.transfer ? "device-transfer-auth" : "device-transfer-mode").focus();
+      return;
+    }
+    if (report.channels?.[report.channel]?.error?.route === "jump") {
+      if (await editDevice(item)) { openDeviceAdvanced("device-route-options"); $("device-jump-auth").focus(); }
       return;
     }
     if (item.authentication?.state === "locked") return openVaultDialog("unlock");
@@ -2334,7 +2383,7 @@
     const observed = new Map((overviewAvailable ? overview?.targets || [] : []).map(item => [item.name, item]));
     const entries = devices.filter(item => deviceSearchMatches(item, query, "")).map(item => {
       const report = fullObservation(item, observed.get(item.name))?.monitor?.summary;
-      return {value: item.name, label: item.name,
+      return {value: item.name, label: item.display_name || item.name,
         detail: (item.config.protocol || "ssh").toUpperCase() + " · " + window.rmgDeviceEndpoint(item.config),
         state: report?.state_label || "状态待确认",
         tone: report?.needs_attention ? "warn" : report?.state === "online" ? "ok" : "neutral"};
@@ -2352,13 +2401,21 @@
     if (entries.length) entries.unshift({value: "", label: "普通终端"});
     renderTerminalChoices("session-profile-choices", "session-profile", "profile", entries, editTerminalDraft);
   }
+  // Store no hostname, credentials, startup command, profile or control token.
+  // A replacement or a configuration change invalidates this shortcut.
+  let lastDestination = window.rmgTerminalKit?.loadPreference?.("destination", null);
+  function suggestedTerminal(devices) {
+    if (terminalNeedsSelection) return null;
+    if (devices.length === 1) return devices[0];
+    return devices.find(item => helperIdentityMatches(item, lastDestination));
+  }
   function refreshTerminalTargets() {
     const devices = terminalDevices();
     if (terminalTarget) {
       const current = devices.find(item => item.name === terminalTarget.name);
       if (!current || loginBinding(terminalTarget) !== loginBinding(current)) requireTerminalSelection();
     }
-    $("session-target").value = terminalTarget?.name || (!terminalNeedsSelection && devices.length === 1 ? devices[0].name : "");
+    $("session-target").value = terminalTarget?.name || suggestedTerminal(devices)?.name || "";
     terminalTarget = deviceByName($("session-target").value) || null;
     const profile = $("session-profile");
     if (profile.value && !admin?.profiles?.some(item => item.name === profile.value)) profile.value = "";
@@ -2382,6 +2439,7 @@
     return terminalTarget && deviceSearchMatches(terminalTarget, query, "") ? terminalTarget : null;
   }
   function showTerminalPicker({settings = false, focus} = {}) {
+    clearTabRepair();
     if (!dashboard.hasToken()) return false;
     message("session-connect-progress");
     const dialog = $("session-opening");
@@ -2439,6 +2497,24 @@
   }
   function needsPicker() {
     return pendingOpen || terminalNeedsSelection || $("session-command").value || $("session-profile").value;
+  }
+  function clearTabRepair() {
+    const status = $("term-open-repair");
+    if (!status || status.hidden) return;
+    if (status.contains(document.activeElement)) $("session-open-picker").focus({preventScroll:true});
+    status.hidden = true;
+    status.replaceChildren();
+  }
+  function offerTabRepair(label, description, recover) {
+    const status = $("term-open-repair");
+    const action = actionButton("", recover);
+    action.setAttribute("aria-label", label);
+    action.title = description + " · " + label;
+    action.append(window.rmgTerminalKit.icon("fail"), node("span",label));
+    status.replaceChildren(action);
+    status.hidden = false;
+    window.rmgMotion?.reveal(action, "status");
+    return action;
   }
   async function newTerminal(item) {
     if (keyWait?.opening) return keyWait.finish(false);
@@ -2507,9 +2583,10 @@
   });
   $("session-command").addEventListener("input", editTerminalDraft);
   document.addEventListener("rmg:before-view-change", event => {
-    if (event.detail.view === "sessions") closeTerminalPicker();
+    if (event.detail.view === "sessions") { clearTabRepair(); closeTerminalPicker(); }
   });
   document.addEventListener("rmg:console-lock", () => {
+    clearTabRepair();
     closeTerminalPicker();
     resetTerminalDraft();
     message("session-connect-progress");
@@ -2617,7 +2694,7 @@
     const route = diagnostic?.route || "target";
     const endpoint = route === "jump" ? item.config.jump : item.config;
     const address = endpoint?.host ? endpoint.host + ":" + (endpoint.port || (endpoint.protocol === "telnet" ? 23 : 22)) : "";
-    if (code === "host_key_untrusted" && item.config.protocol === "ssh" && ["target", "jump"].includes(route)) {
+    if (["host_key_untrusted", "host_key_changed", "host_key_mismatch"].includes(code) && item.config.protocol === "ssh" && ["target", "jump"].includes(route)) {
       return {outcome: "SSH 主机身份未通过验证", reason: (route === "jump" ? "跳板 " : "目标 ") + address,
         actionLabel: "核对 SSH 指纹", recovery: "host_key", route};
     }
@@ -2944,17 +3021,30 @@
   }
   function clearDevicePasswords() { for (const id of ["device-password", "device-jump-password", "device-transfer-password"]) $(id).value = ""; }
 
-  async function editDevice(item = null, copy = false, groupId = "", suggestion = null) {
+  function setCompactDevice(compact) {
+    $("device-form").dataset.compact = String(compact);
+    $("device-options-toggle").hidden = !compact;
+    $("device-host").placeholder = compact ? "地址、SSH 别名或命令，如 telnet board 23" : "IP 或主机名，可带端口";
+  }
+  $("device-options-toggle").addEventListener("click", async () => {
+    setCompactDevice(false);
+    if (await resolveAddress()) {
+      const field = $("device-protocol").value === "telnet" ? "telnet-login-mode" : "device-username";
+      $(field).focus({preventScroll:true});
+    }
+  });
+  async function editDevice(item = null, copy = false, groupId = "", manual = false) {
     const opener = document.activeElement;
     interactionGeneration += 1;
     if (!await discardDraft("设备配置")) return;
     const editor = $("device-editor-panel");
     window.rmgDetailViews.closeWithin(editor);
     if (!editor.contains(opener)) deviceEditorOpener = opener;
-    const config = item?.config || suggestion?.config || {protocol: "ssh", encoding: "utf-8", connect_timeout: 15, shell: "posix", helper_dir: "~/.local/share/remote-mng"};
+    const config = item?.config || {protocol: "ssh", encoding: "utf-8", connect_timeout: 15, shell: "posix", helper_dir: "~/.local/share/remote-mng"};
     deviceOriginal = structuredClone(config);
     deviceShellSelected = Boolean(item && config.shell);
     editingDevice = copy ? null : item?.name || null;
+    editingBinding = editingDevice ? expectedBinding(item) : {};
     deviceRevision = admin?.revision;
     deviceGroupRevision = admin?.device_groups?.revision ?? null;
     $("device-group-field").hidden = Boolean(editingDevice) || !admin?.device_groups?.groups.length;
@@ -2967,13 +3057,13 @@
     message("device-ssh-error");
     message("device-ssh-source");
     $("device-name").value = copy ? item.name + "-copy" : item?.name || "";
-    $("device-name").disabled = Boolean(editingDevice);
-    suggestedDeviceName = item || suggestion ? null : "";
+    $("device-name-field").hidden = Boolean(editingDevice);
+    suggestedDeviceName = item ? null : "";
     $("device-protocol").value = config.protocol || "ssh";
     $("device-host").value = config.host || "";
     $("device-port").value = config.port || "";
     $("device-username").value = config.username || "";
-    $("device-auth").value = config.password_ref ? "password" : config.password_env ? "environment" : config.client_keys?.length ? "key" : item || suggestion ? "agent" : "password";
+    $("device-auth").value = config.password_ref ? "password" : config.password_env ? "environment" : config.client_keys?.length ? "key" : item ? "agent" : "password";
     deviceInitialAuth = $("device-auth").value;
     $("device-password").value = ""; $("device-password").type = "password";
     $("device-password-toggle").textContent = "显示"; $("device-password-toggle").setAttribute("aria-pressed", "false");
@@ -2994,25 +3084,24 @@
     loadDeviceOptions(config);
     $("telnet-user-prompt").value = "(?i)(login|username):\\s*$";
     $("telnet-password-prompt").value = "(?i)password:\\s*$";
-    $("device-editor-title").textContent = editingDevice ? "编辑设备 · " + editingDevice : copy ? "复制设备" : "添加设备";
+    $("device-editor-title").textContent = editingDevice ? "编辑连接 · " + deviceTitle(editingDevice) : copy ? "复制设备" : "添加设备";
     $("device-save").textContent = editingDevice ? "保存更改" : "添加设备";
+    setDeviceManagement(false);
     $("device-editor-panel").hidden = false;
     window.rmgMotion?.reveal(editor, "surface");
     message("device-error"); updateAuthFields();
     rememberDraft("设备配置");
-    if (suggestion) {
-      $("device-name").value = suggestion.name;
-      suggestedDeviceName = suggestion.name;
-      updateDraftStatus();
-    }
+    addressOnly = !item && !manual && !groupId;
+    setCompactDevice(addressOnly);
+    dashboard.dismissSuccess?.();
     addressDefaults = connectionFields();
-    resolvedAddress = suggestion?.config.host || null;
+    resolvedAddress = null;
     if (narrowDeviceView()) $("device-editor-panel").scrollIntoView({block: "start"});
     else {
       const stage = $("workspace-stage");
       if (stage) stage.scrollTop = 0;
     }
-    const firstField = copy || suggestion ? "device-name" : "device-host";
+    const firstField = copy ? "device-name" : "device-host";
     $(touchPointer() ? "device-editor-title" : firstField).focus({preventScroll: true});
     return true;
   }
@@ -3074,8 +3163,29 @@
   }
   $("device-remember-password").addEventListener("change", updateDeviceRememberFields);
   $("device-password-toggle").addEventListener("click", () => { const visible = $("device-password").type === "password"; $("device-password").type = visible ? "text" : "password"; $("device-password-toggle").textContent = visible ? "隐藏" : "显示"; $("device-password-toggle").setAttribute("aria-pressed", String(visible)); $("device-password-toggle").setAttribute("aria-label", visible ? "隐藏密码" : "显示密码"); });
+  // Undo keeps just the original public address in this view. Custom commands,
+  // credentials and hand-edited forms still use the unsaved-changes guard.
+  function reversibleAddress() {
+    if (!addressOnly || $("device-editor-panel").hidden ||
+        !dashboard.hasToken() || connectionFields() !== addressDefaults) return "";
+    const raw = addressRequest?.connection || sshInput.value.trim();
+    const address = raw.replace(/^(?:ssh(?:\.exe)?\s+(?:-p\s*\d+\s+)?|telnet(?:\s+|:\/\/))/i, "");
+    return /^(?:[\p{L}\p{N}_.-]+@)?(?:[\p{L}\p{N}_.-]+|\[[\da-f:%.]+\])(?:[: ]\d+)?$/iu.test(address) ? raw : "";
+  }
+  function offerAddressUndo(address) {
+    const undo = actionButton("恢复填写", async () => {
+      if (!$("device-editor-panel").hidden || !dashboard.hasToken() || !await editDevice()) return;
+      sshInput.value = address;
+      sshInput.dispatchEvent(new Event("input", {bubbles: true}));
+      sshInput.focus({preventScroll:true});
+    }, "quiet link");
+    undo.id = "restore-device-address";
+    deviceResult("已取消添加", undo);
+  }
   const closeDeviceEditor = async (force = false) => {
-    if (force !== true && !await discardDraft("设备配置")) return false;
+    const address = force === true ? "" : reversibleAddress();
+    if (!address && force !== true && !await discardDraft("设备配置")) return false;
+    addressOnly = false;
     addressRequest = aliasRequest = resolvedAddress = null;
     sshInput.value = "";
     $("device-ssh-aliases").replaceChildren();
@@ -3085,6 +3195,7 @@
     window.rmgDetailViews.closeWithin(editor);
     drafts.get("设备配置").baseline = null; closeChange(); editor.hidden = true; clearDevicePasswords(); updateDraftStatus();
     if (currentView === "devices") {
+      if (address) offerAddressUndo(address);
       const available = destination && destination.tagName !== "BODY" && destination.isConnected !== false &&
         !destination.disabled && !destination.hidden && !destination.closest?.("[hidden], dialog:not([open])");
       (available ? destination : deviceRows.get(selectedDevice)?.name || $("add-device")).focus({preventScroll: true});
@@ -3093,8 +3204,7 @@
   };
   document.addEventListener("rmg:console-lock", () => {
     navigationGeneration += 1;
-    testCatalog = testCatalogRead = null;
-    closePasswordEditor(); closeVaultDialog(false); closeDeviceEditor(true); closeChange();
+    closePasswordEditor(); closeVaultDialog(false); closeDeviceEditor(true); closeChange(); dashboard.dismissSuccess?.();
     $("credential-value").value = ""; $("session-input").value = "";
     firstConnection.value = ""; updateFirstConnection();
   });
@@ -3132,6 +3242,7 @@
     window.rmgExtensions.setAdapter(config => {
       // An adapter supplies public endpoint fields only. Never replace an edited draft.
       if (!available()) return;
+      setCompactDevice(false);
       $("device-protocol").value = config.protocol;
       $("device-protocol").dispatchEvent(new Event("change"));
       $("device-host").value = config.host;
@@ -3162,7 +3273,7 @@
     if (!previewRequest) return;
     previewRequest = null;
     firstPreview.removeAttribute("aria-busy");
-    updateText(firstPreview, "添加 SSH 设备");
+    updateText(firstPreview, "添加设备");
   }
   function updateFirstConnection() {
     cancelFirstPreview();
@@ -3195,20 +3306,22 @@
     updateText(firstPreview, "取消添加");
     message("first-ssh-error");
     try {
-      // The same read-only parser and reviewed save path as the full editor.
-      const suggestion = await adminCall("target.ssh-preview", {connection});
+      // Only parsing is cancellable. Once submitted, never replay a write on transport failure.
+      await adminCall("target.ssh-preview", {connection});
+      if (!current()) return;
+      firstPreview.disabled = true;
+      updateText(firstPreview, "正在添加…");
+      const saved = await adminCall("target.enroll", {connection});
       if (!current() || !await navigate("devices")) return;
-      const reached = navigationGeneration;
-      if (!await refreshAdmin() || request !== previewRequest || reached !== navigationGeneration ||
-          generation !== interactionGeneration) return;
-      if (await showSshSuggestion(suggestion)) {
-        firstConnection.value = "";
-        updateFirstConnection();
-      }
+      firstConnection.value = "";
+      await revealEnrollment(saved);
     } catch (error) {
       if (current()) message("first-ssh-error", errorText(error), true);
     } finally {
-      if (request === previewRequest) cancelFirstPreview();
+      if (request === previewRequest) {
+        cancelFirstPreview();
+        firstPreview.disabled = !firstConnection.value.trim();
+      }
     }
   });
   function readAliases(input) {
@@ -3230,33 +3343,48 @@
   for (const input of [sshInput, firstConnection]) input.addEventListener("paste", event => {
     if (/[\r\n]/.test(event.clipboardData?.getData("text")?.trim() || "")) {
       event.preventDefault();
-      message(input === sshInput ? "device-ssh-error" : "first-ssh-error", "请只粘贴一行 SSH 连接命令。", true);
+      message(input === sshInput ? "device-ssh-error" : "first-ssh-error", "请只粘贴一行连接命令。", true);
     }
   });
   sshInput.addEventListener("input", () => {
     addressRequest = null;
     if (resolvedAddress && resolvedAddress !== sshInput.value.trim() && connectionFields() === addressDefaults) {
-      fillSshFields({});
+      fillConnectionFields({});
       resolvedAddress = null;
     }
     clearNameError();
     message("device-ssh-error");
     message("device-ssh-source");
   });
-  async function showSshSuggestion(suggestion) {
-    if (!await editDevice(null, false, "", suggestion)) return false;
-    if (deviceByName(suggestion.name)) {
-      message("device-ssh-error", "已有同名设备。请更改设备名称，或从设备列表打开原连接。", true);
-    } else await submitDevice();
-    return true;
+  async function revealEnrollment(saved, fromEditor = false) {
+    const nav = navigationGeneration, generation = interactionGeneration;
+    const refreshed = await refreshAdmin();
+    if (nav !== navigationGeneration || generation !== interactionGeneration ||
+        currentView !== "devices" || !dashboard.hasToken()) return;
+    if (fromEditor) closeDeviceEditor(true);
+    if (!refreshed) return message("device-feedback", "设备已保存，正在等待更新列表。");
+    const item = reviewedDevice(saved);
+    if (!item) return;
+    const card = revealDeviceCard(item);
+    selectDevice(item);
+    card?.scrollIntoView({block:"nearest"});
+    deviceRows.get(item.name)?.name.focus({preventScroll:true});
+    message("device-feedback");
+    dashboard.notice((saved.created ? "已添加 " : "已定位到现有设备 ") + deviceTitle(item.name), "success");
   }
-  const sshSyntax = value => /^(?:ssh(?:\.exe)?\s)|@/.test(value);
+  const connectionSyntax = value => /^(?:ssh(?:\.exe)?\s|telnet(?:\s|:\/\/))|@/i.test(value);
   function connectionFields() {
-    return draftValue({fields: ["device-port", "device-username", "device-auth", "device-password",
+    return draftValue({fields: ["device-protocol", "telnet-login-mode", "device-port", "device-username", "device-auth", "device-password",
       "device-keys", "device-passphrase", "device-credential", ...deviceOptionFields]});
   }
-  function fillSshFields(config) {
+  function fillConnectionFields(config) {
     deviceOriginal = structuredClone(config);
+    if (config.protocol) {
+      const telnet = config.protocol === "telnet";
+      $("device-protocol").value = config.protocol;
+      if (telnet) $("telnet-login-mode").value = "none";
+      if (!deviceShellSelected) $("device-shell").value = telnet ? "auto" : "posix";
+    }
     $("device-port").value = config.port || "";
     $("device-username").value = config.username || "";
     $("device-auth").value = deviceInitialAuth = config.client_keys?.length ? "key" : config.host ? "agent" : "password";
@@ -3269,11 +3397,13 @@
   }
   async function resolveAddress(submitting = false) {
     const connection = sshInput.value.trim();
-    if (!sshInput.getAttribute("list") || !connection || resolvedAddress === connection) return true;
+    const parse = () => sshInput.dataset.autofill === "true" &&
+      (connectionSyntax(connection) || $("device-protocol").value === "ssh");
+    if (!parse() || !connection || resolvedAddress === connection) return true;
     const navigation = navigationGeneration, generation = interactionGeneration;
     const current = () => navigation === navigationGeneration && generation === interactionGeneration &&
       !$("device-editor-panel").hidden && dashboard.hasToken() && connection === sshInput.value.trim() &&
-      Boolean(sshInput.getAttribute("list"));
+      parse();
     async function manualAddress() {
       // Editing a resolved host after changing its login must neither erase
       // the edit on blur nor silently bind it to another destination.
@@ -3284,7 +3414,7 @@
       resolvedAddress = connection;
       return true;
     }
-    if (!sshSyntax(connection)) {
+    if (!connectionSyntax(connection)) {
       if (!/^[\p{L}\p{N}_.-]+$/u.test(connection) || /^[\d.]+$/.test(connection)) return manualAddress();
       await readAliases(sshInput);
       if (!current()) return false;
@@ -3303,7 +3433,7 @@
       if (connectionFields() !== addressDefaults) {
         // Never discard a password, a chosen key, or a custom route on blur.
         if (!submitting || !await confirmAction("将替换已填写的端口、登录和高级连接设置，未保存的密码也会清除。", {
-          title: "使用 " + name + " 的 SSH 设置？", acceptLabel: "替换连接设置", cancelLabel: "保留填写内容",
+          title: "使用 " + name + " 的连接设置？", acceptLabel: "替换连接设置", cancelLabel: "保留填写内容",
         }) || !current()) return false;
       }
       sshInput.value = resolvedAddress = config.host;
@@ -3311,9 +3441,9 @@
         $("device-name").value = suggestedDeviceName = name;
       }
       clearNameError();
-      fillSshFields(config);
+      fillConnectionFields(config);
       updateDraftStatus();
-      message("device-ssh-source", "已从 " + name + " 填入 SSH 设置");
+      message("device-ssh-source", config.protocol === "telnet" ? "" : "已从 " + name + " 填入 SSH 设置");
       return true;
     } catch (error) {
       if (current() && request === addressRequest) {
@@ -3324,7 +3454,7 @@
       return false;
     }
   }
-  sshInput.addEventListener("change", () => resolveAddress());
+  sshInput.addEventListener("change", () => $("device-form").dataset.compact !== "true" && resolveAddress());
   let reportingDeviceField = false;
   $("device-form").addEventListener("invalid", (event) => {
     if (reportingDeviceField) return;
@@ -3347,6 +3477,13 @@
     message("device-error");
     submit.setAttribute("aria-busy", "true"); submit.textContent = "正在检查配置…";
     try {
+      if ($("device-form").dataset.compact === "true") {
+        const saved = await adminCall("target.enroll", {connection:sshInput.value.trim()});
+        if (navigation === navigationGeneration && generation === interactionGeneration && dashboard.hasToken()) {
+          await revealEnrollment(saved, true);
+        }
+        return;
+      }
       if (!await resolveAddress(true) || navigation !== navigationGeneration || generation !== interactionGeneration) return;
       if (!$("device-name").value.trim()) {
         suggestNameFromHost();
@@ -3403,7 +3540,7 @@
       if (config.protocol === "telnet" && $("telnet-login-mode").value === "advanced" && !config.login_flow && !config.login_steps?.length) throw new Error("尚未配置专用登录流程，请选择用户名与密码登录或只连接。");
       const connectionPasswords = {}; collectDeviceOptions(config, connectionPasswords);
       const name = $("device-name").value.trim();
-      const params = {name, mode: editingDevice ? "replace" : "create", config, expected_revision: deviceRevision, remember_password: noLogin ? $("device-transfer-mode").value === "custom" && Boolean($("device-transfer-remember-password").checked) : Boolean($("device-remember-password").checked)};
+      const params = {name, ...editingBinding, mode: editingDevice ? "replace" : "create", config, expected_revision: deviceRevision, remember_password: noLogin ? $("device-transfer-mode").value === "custom" && Boolean($("device-transfer-remember-password").checked) : Boolean($("device-remember-password").checked)};
       if (password) params.password = password;
       if (Object.keys(connectionPasswords).length) params.connection_passwords = connectionPasswords;
       const savingSecrets = password || Object.keys(connectionPasswords).length || [config.password_ref, config.jump?.password_ref, config.transfer?.password_ref].some((ref) => ref?.startsWith("memory:") && credentialAvailable(ref));
@@ -3414,6 +3551,7 @@
       const groupRevision = deviceGroupRevision;
       const previewGeneration = changeGeneration + 1;
       await previewChange("target.save", params, editingDevice ? "保存设备 " + name : "添加设备 " + name, async (saved, refreshed) => {
+        const name = saved.name;
         closeDeviceEditor(true);
         let groupError = "";
         if (groupId) {
@@ -3442,7 +3580,7 @@
           deviceRows.get(name)?.name.focus({preventScroll:true});
         }
         message("device-feedback", groupError, Boolean(groupError));
-        if (!groupError) dashboard.notice("已保存设备 " + name + "。", "success");
+        if (!groupError) dashboard.notice("已保存设备 " + deviceTitle(name) + "。", "success");
       }, "保存设备");
       if (generation === interactionGeneration && navigation === navigationGeneration && changeGeneration === previewGeneration && $("change-dialog").open) {
         clearDevicePasswords(); message("device-error");
@@ -3586,18 +3724,45 @@
     }));
   }
 
+  async function repairLogin(item, channel, code, route, resume) {
+    if (["credential_locked","vault_locked"].includes(code)) {
+      if (await openVaultDialog("unlock") && dashboard.hasToken()) {
+        const latest = deviceByName(item.name);
+        if (helperIdentityMatches(latest,item)) await resume(latest);
+      }
+      return true;
+    }
+    const file = channel === "file" && item.config.transfer;
+    const jump = ["jump","transfer.jump"].includes(route);
+    // Never imply that a transfer jump uses the terminal login.
+    if (file && jump && item.config.transfer.jump) return false;
+    const endpoint = jump ? "jump" : file ? "transfer" : "login";
+    if (endpoint === "transfer" && !item.file_endpoint?.available) return false;
+    const config = endpoint === "login" ? item.config : item.config[endpoint];
+    if (!config || config.protocol === "telnet" || config.client_keys?.length || config.password_env ||
+        config.passphrase_env || config.passphrase_ref || config.login_steps?.length || config.login_flow) return false;
+    openPasswordEditor(item, {endpoint,resume});
+    return true;
+  }
   function closePasswordEditor() {
     passwordTarget = null; passwordDialogGeneration += 1;
     $("device-password-new").value = ""; $("device-password-dialog").close();
   }
-  function openPasswordEditor(item) {
-    passwordTarget = {name: item.name, revision: admin.revision, reference: item.config.password_ref};
+  function openPasswordEditor(item, {endpoint = "login",resume} = {}) {
+    const cfg = endpoint === "login" ? item.config : item.config[endpoint];
+    const account = endpoint === "transfer" ? item.file_endpoint : cfg;
+    const host = account.host.includes(":") ? "[" + account.host + "]" : account.host;
+    const port = account.port || (account.protocol === "telnet" ? 23 : 22);
+    const user = account.username || "当前用户";
+    passwordTarget = {name:item.name, revision:admin.revision, reference:cfg.password_ref, item, endpoint, resume};
     passwordDialogGeneration += 1;
-    $("device-password-title").textContent = "更新密码 · " + item.name;
-    $("device-password-address").textContent = `${item.config.username || "当前用户"}@${item.config.host}:${item.config.port || (item.config.protocol === "ssh" ? 22 : 23)} · 只更新登录密码，其他设备配置保留。`;
+    const kind = endpoint === "transfer" ? "文件账号" : endpoint === "jump" ? "跳板机" : "登录";
+    $("device-password-title").textContent = (resume ? "输入"+kind+"密码" : "更新密码") + " · " + deviceTitle(item.name);
+    $("device-password-address").textContent = user + "@" + host + ":" + port;
     $("device-password-new").value = "";
-    $("device-password-new").placeholder = credentialAvailable(item.config.password_ref) ? "留空保留当前密码，也可直接勾选记住" : "输入设备登录密码";
-    $("device-password-current").textContent = passwordState(item.config.password_ref);
+    $("device-password-new").placeholder = !resume && credentialAvailable(cfg.password_ref) ? "留空保留当前密码" : "输入"+kind+"密码";
+    $("device-password-current").textContent = resume ? "" : passwordState(cfg.password_ref);
+    $("device-password-save").textContent = resume ? "保存并继续" : "保存密码";
     $("device-password-remember").checked = true; $("device-password-save").disabled = false;
     message("device-password-error"); $("device-password-dialog").showModal(); $("device-password-new").focus();
   }
@@ -3608,17 +3773,40 @@
     if (!passwordTarget || $("device-password-save").disabled) return;
     const target = passwordTarget, generation = passwordDialogGeneration;
     const value = $("device-password-new").value, remember = Boolean($("device-password-remember").checked);
-    if (!value && !credentialAvailable(target.reference)) { message("device-password-error", "请填写新密码；已保存但锁定的密码可以先解锁。", true); return; }
+    if (!value && (target.resume || !credentialAvailable(target.reference))) { message("device-password-error", "请填写新密码；已保存但锁定的密码可以先解锁。", true); return; }
     $("device-password-save").disabled = true;
     try {
       if (remember && (value || target.reference?.startsWith("memory:")) && !await ensureVaultReady()) return;
       if (generation !== passwordDialogGeneration || passwordTarget !== target || !dashboard.hasToken()) return;
-      const params = {name: target.name, expected_revision: target.revision, remember_password: remember, dry_run: false};
-      if (value) params.password = value;
-      await adminCall("target.password.save", params);
+      const item = target.item;
+      let saved;
+      if (remember && value && helperIdentity(item)) {
+        const request_id = identifier();
+        const identity = {name:item.name,request_id};
+        try {
+          saved = await adminCall("target.password.set", {...identity, password:value,endpoint:target.endpoint,
+            expected_revision:target.revision,expected_generation:item.target_generation,
+            expected_fingerprint:item.target_config_fingerprint});
+        } catch (error) {
+          if (error.code !== "manager_unreachable" || !dashboard.hasToken()) throw error;
+          saved = await adminCall("target.password.status", identity);
+        }
+        if (saved.name !== item.name || saved.request_id !== request_id || saved.endpoint !== target.endpoint || saved.state !== "succeeded" ||
+            saved.reviewed_revision !== target.revision) throw new Error("未核实本次密码更新，连接已暂停。");
+      } else {
+        const params = {name:target.name,expected_revision:target.revision,remember_password:remember,dry_run:false};
+        Object.assign(params,expectedBinding(item));
+        if (target.endpoint !== "login") params.endpoint = target.endpoint;
+        if (value) params.password = value;
+        saved = await adminCall("target.password.save", params);
+      }
       if (generation !== passwordDialogGeneration || passwordTarget !== target || !dashboard.hasToken()) return;
-      closePasswordEditor(); await refreshAdmin();
-      dashboard.notice("已更新 " + target.name + " 的密码。可点击“测试连接”核对。", "success");
+      closePasswordEditor();
+      await refreshAdmin();
+      const latest = deviceByName(target.name);
+      if (target.resume && latest && saved.name === target.name && saved.revision === admin.revision &&
+          latest.target_generation === item.target_generation && dashboard.hasToken()) return target.resume(latest);
+      dashboard.notice("已更新 " + deviceTitle(target.name) + " 的密码。", "success");
     } catch (error) { if (generation === passwordDialogGeneration) {
       message("device-password-error", errorText(error), true);
       offerVaultFallback("device-password-error", error, async () => { if (generation === passwordDialogGeneration && passwordTarget === target) $("device-password-form").requestSubmit(); });
@@ -3636,7 +3824,24 @@
     hostKeyReview = null;
     $("device-action-result").replaceChildren();
   }
-  function beginHostKeyReview(item, channel, diagnosticRoute) {
+  // A missing local trust file can be reported before SSH even reaches the
+  // device. Only ask for human verification after obtaining a real key.
+  async function inspectHostKey(item, channel, diagnosticRoute) {
+    const routes = connectionHostKeyRoutes(item.config,channel);
+    const first = channel === "file" && routes[0] === "transfer" ? "transfer" : "target";
+    const jump = first === "target" ? "jump" : "transfer.jump";
+    const route = ["jump","transfer.jump"].includes(diagnosticRoute) ? jump : first;
+    if (!routes.includes(route) || !helperIdentity(item)) throw new Error("当前连接端点已变化，请重新选择设备。");
+    const inspect = route => adminCall("hostkey.probe",{name:item.name,route,...expectedBinding(item)});
+    try { return await inspect(route); }
+    catch (error) {
+      if (error.code === "host_key_untrusted" && error.details?.diagnostic?.route === "jump" &&
+          route !== jump && routes.includes(jump)) return inspect(jump);
+      throw error;
+    }
+  }
+  dashboard.inspectHostKey = inspectHostKey;
+  function beginHostKeyReview(item, channel, diagnosticRoute, resume, probe) {
     const routes = connectionHostKeyRoutes(item.config, channel);
     if (!routes.length) {
       message("device-feedback", "此连接尚未配置 SSH 端点。请先编辑连接信息。", true);
@@ -3648,14 +3853,14 @@
     clearHostKeyReview();
     openDeviceMaintenance(item, "hostkey");
     showHostKeyEndpoints(known ? [known] : routes, channel);
-    if (known) return readHostKey(item, known);
+    if (known) return readHostKey(item, known, resume, probe);
     showResult("device-action-result", "核对 SSH 指纹 · " + item.name, "选择要核对的端点后读取指纹。");
     $("probe-hostkey").focus({preventScroll: true});
   }
-  document.addEventListener("rmg:view-changed", event => { if (event.detail.view !== "devices") closeDeviceMaintenance(); });
+  document.addEventListener("rmg:view-changed", closeDeviceMaintenance);
   $("probe-hostkey").addEventListener("click", event => runButton(event.currentTarget,
-    () => readHostKey(deviceByName(targetName()), $("hostkey-endpoint").value)));
-  async function readHostKey(item, route) {
+    () => readHostKey(deviceByName(targetName()), $("hostkey-endpoint").value, hostKeyReview?.resume)));
+  async function readHostKey(item, route, resume, inspected) {
     if (!item || !dashboard.hasToken()) return;
     if (!connectionHostKeyRoutes(item.config).includes(route)) return;
     if (!helperIdentity(item)) {
@@ -3664,20 +3869,22 @@
     }
     const {name} = item, binding = loginBinding(item), revision = admin.revision, navigation = navigationGeneration;
     const channel = $("hostkey-maintenance").dataset.channel;
-    const review = {name, route, pending: true};
+    const review = {name, route, resume, pending: true};
     if (hostKeyReview?.pending && hostKeyReview.name === name && hostKeyReview.route === route) return;
     hostKeyReview = review;
-    const selected = () => navigationGeneration === navigation && deviceContext === name && $("hostkey-endpoint").value === route && dashboard.hasToken();
+    const selected = () => $("device-maintenance").open && navigationGeneration === navigation && deviceContext === name && $("hostkey-endpoint").value === route && dashboard.hasToken();
     const current = () => hostKeyReview === review && selected() && admin.revision === revision &&
       deviceByName(name) && loginBinding(deviceByName(name)) === binding;
     const box = $("device-action-result");
-    showResult("device-action-result", "核对主机身份 · " + name, "正在读取 SSH 主机指纹…");
+    $("probe-hostkey").hidden = true;
+    showResult("device-action-result", "正在读取 SSH 主机指纹…", "");
     box.scrollIntoView({block: "nearest"});
     let probe;
     try {
-      probe = await adminCall("hostkey.probe", {name, route, ...expectedBinding(item)});
+      probe = inspected || await adminCall("hostkey.probe", {name, route, ...expectedBinding(item)});
     } catch (error) {
       if (current()) {
+        $("probe-hostkey").hidden = false;
         showResult("device-action-result", "读取指纹失败 · " + name, errorText(error));
         const jump = route === "transfer" ? "transfer.jump" : route === "target" ? "jump" : "";
         if (jump && error.code === "host_key_untrusted" && error.details?.diagnostic?.route === "jump" &&
@@ -3699,8 +3906,20 @@
       return;
     }
     const previous = probe.previous_fingerprints || [];
-    const changed = previous.length > 0 && !previous.includes(probe.fingerprint);
-    showResult("device-action-result", "核对主机身份 · " + name, probe);
+    const changed = probe.identity_state === "changed" || previous.length > 0 && !previous.includes(probe.fingerprint);
+    if (probe.identity_state === "revoked") {
+      showResult("device-action-result", "公钥已撤销，连接已停止", "请向设备管理员核实密钥。不能继续使用这把公钥。");
+      return;
+    }
+    if (probe.trusted && probe.identity_state === "verified") {
+      if (resume && current()) {
+        closeDeviceMaintenance();
+        return resume(item);
+      }
+      showResult("device-action-result", "主机身份已验证", probe.host + ":" + probe.port + " · " + probe.fingerprint);
+      return;
+    }
+    box.replaceChildren(node("h3", changed ? "主机密钥已变化" : "首次连接此主机"));
     const identity = node("dl", null, "facts");
     for (const [label, value] of [["服务器端点", `${probe.host}:${probe.port}`], ["公钥算法", probe.algorithm],
       ["原已信任指纹", previous.join("\n") || "尚无记录"], ["本次读取指纹", probe.fingerprint]]) identity.append(node("dt", label), node("dd", value));
@@ -3723,35 +3942,55 @@
         return;
       }
       const reviewed = refreshed && saved.revision === admin.revision && helperIdentityMatches(saved, latest);
-      if (retest && reviewed) { closeDeviceMaintenance(); await testDevice(latest); }
+      if (resume && reviewed) { closeDeviceMaintenance(); await resume(latest); }
+      else if (retest && reviewed) { closeDeviceMaintenance(); await testDevice(latest); }
       else {
         const message = retest ? "请刷新设备列表并核对当前连接，再测试登录。" : "已更新此端点的主机身份。";
         if ($("device-maintenance").open && maintenanceMode === "hostkey") showResult("device-action-result", "已保存主机身份 · " + name, message);
         else dashboard.notice(name + " · " + message, "success");
       }
     }
-    const trust = actionButton("预览保存主机身份", async () => {
-      if (!valid()) {
-        if (hostKeyReview === review && selected()) showResult("device-action-result", "请重新读取指纹", "指纹已过期或连接配置已变化。");
+    const trust = actionButton(changed ? "替换指纹并继续" : "信任并继续", async () => {
+      if (!current()) {
+        if (hostKeyReview === review && selected()) {
+          $("probe-hostkey").hidden = false;
+          showResult("device-action-result", "连接配置已变化", "请核对当前设备后重新读取指纹。");
+        }
         return;
+      }
+      if (!valid()) {
+        const renewed = await adminCall("hostkey.probe", {name,route,...expectedBinding(item)});
+        if (!current()) return;
+        if (renewed.fingerprint !== probe.fingerprint || renewed.identity_state !== probe.identity_state ||
+            renewed.host !== probe.host || renewed.port !== probe.port || !helperIdentityMatches(renewed,item) ||
+            renewed.revision !== revision || renewed.name !== name || renewed.route !== route ||
+            stringify(renewed.previous_fingerprints) !== stringify(probe.previous_fingerprints)) {
+          return readHostKey(item,route,resume);
+        }
+        probe = renewed;
       }
       if (input.value.trim() !== probe.fingerprint) throw new Error("输入指纹与探测值不一致。请先核对可信来源。");
       if (changed && !replace.checked) throw new Error("请先确认是否替换此端点原已信任的公钥。");
       try {
+        review.saving = true;
         await previewChange("hostkey.trust", {probe_id: probe.probe_id, fingerprint: input.value.trim(), expected_revision: revision, confirmed: true, replace: changed && replace.checked},
           "保存已核实的主机身份", afterTrust, retest ? "保存并重新测试" : "保存主机身份", valid);
       } catch (error) {
         if (hostKeyReview === review && selected()) {
           hostKeyReview = null;
+          $("probe-hostkey").hidden = false;
           showResult("device-action-result", "未保存主机身份 · " + name, errorText(error) + " 请核对当前端点并重新读取指纹。");
         }
-      }
-    });
+      } finally { review.saving = false; }
+    }, "primary");
     box.append(help, label);
     if (changed) box.append(replaceLabel);
     box.append(trust);
     function updateTrustAction() { trust.disabled = input.value.trim() !== probe.fingerprint || changed && !replace.checked; }
     input.addEventListener("input", updateTrustAction);
+    input.addEventListener("keydown", event => {
+      if (event.key === "Enter" && !event.isComposing && !trust.disabled) { event.preventDefault(); trust.click(); }
+    });
     replace.addEventListener("change", updateTrustAction);
     updateTrustAction();
     window.rmgMotion?.reveal(identity, "status");
@@ -4386,6 +4625,12 @@
         return activeSession === id;
       },
       navigate, openPicker, hidden:leaveTerminalTab, devices:() => admin?.targets || [],
+      deviceCommands: () => currentView === "devices" ? selectedCommands() : [],
+      deviceScope: () => {
+        const item = currentView === "devices" && deviceByName(selectedDevice);
+        return item && helperIdentity(item) ? {target:item.name, target_generation:item.target_generation,
+          target_config_fingerprint:item.target_config_fingerprint} : null;
+      },
       showDevice: async name => {
         if (!await navigate("devices")) return;
         const item = deviceByName(name);
@@ -4525,7 +4770,8 @@
     const focused = document.activeElement;
     const next = [];
     const actor = item => item.controller && item.control_state === "owned" ? item.controller_source : item.created_by;
-    const identity = item => stringify([item.target, actor(item)?.name || sourceLabel(actor(item))]);
+    const since = item => timestamp(item.created_at || item.last_activity_at);
+    const identity = item => stringify([item.target, actor(item)?.name || sourceLabel(actor(item)), since(item)]);
     const counts = new Map();
     for (const item of sessions) {
       const key = identity(item);
@@ -4539,17 +4785,19 @@
       const controlled = item.controller && item.control_state === "owned";
       const source = actor(item)?.name || sourceLabel(actor(item));
       const status = history ? disconnectLabel(item) || sessionStateLabel(item.state) : sessionStateLabel(item.state);
-      const lastActivity = history ? item.finished_at || item.updated_at : ambiguous ? item.last_activity_at || item.created_at : null;
-      const detail = [lastActivity && timestamp(lastActivity), ambiguous && item.id.slice(0, 8)].filter(Boolean).join(" · ");
+      const targetTitle = item.target_display_name || deviceTitle(item.target, item.target_generation);
+      const profile = item.profile?.name || (item.shared ? "共享 Shell" : "");
+      const detail = [profile, history ? timestamp(item.finished_at || item.updated_at) : since(item),
+        ambiguous && item.id.slice(-6)].filter(Boolean).join(" · ");
       const summary = status + " · " + (controlled ? "控制 · " : "创建 · ") + source;
       const pending = unresolved.has(item.id);
-      const rowSignature = stringify([item.target, selected, summary, detail, pending, recent === item.id]);
+      const rowSignature = stringify([targetTitle, selected, summary, detail, pending, recent === item.id]);
       if (sessionRowSignatures.get(button) === rowSignature) continue;
       sessionRowSignatures.set(button, rowSignature);
       button.setAttribute("aria-pressed", String(selected));
       button.classList.toggle("selected", selected);
       button.dataset.sessionId = item.id;
-      button.replaceChildren(node("strong", item.target || "终端会话"),
+      button.replaceChildren(node("strong", targetTitle || "终端会话"),
         node("p", summary, "small"));
       if (detail) button.append(node("p", detail, "small"));
       if (pending) button.append(node("span", "输入待核实", "badge"));
@@ -4739,6 +4987,7 @@
     else if (activeSession !== id || unavailableSelection) linkedSession = null;
     unavailableSelection = false;
     if (activeSession !== id) {
+      clearTabRepair();
       const input = $("session-input"), sensitive = $("session-sensitive"), newline = $("session-newline");
       if (activeSession && input.value) sessionDrafts.set(activeSession, {
         text: input.value, sensitive: sensitive.checked, newline: newline.checked,
@@ -4812,7 +5061,7 @@
     if (saveCommand) saveCommand.hidden = !record?.target_generation || !deviceActivities?.manual;
     const analyze = $("session-agent-analyze");
     if (analyze) analyze.hidden = !window.rmgAgentRuns || !record || activeSession !== record.id;
-    updateText($("session-title"), record?.target || "共享终端");
+    updateText($("session-title"), record?.target_display_name || deviceTitle(record?.target, record?.target_generation) || "共享终端");
     const showStatus = !open || (record.state_label && !["unclassified", "unknown"].includes(record.state_label));
     updateText($("session-status"), record ? (showStatus ? sessionStatus(record) : "") :
       unavailableSelection ? "请从会话列表重新选择。" : activeSession ? "正在读取会话…" : "");
@@ -4820,7 +5069,7 @@
     const controlLabel = pausedInput ? "输入待核实" : sessionControlLabel(record, owns);
     updateText($("session-owner"), controlLabel);
     $("session-owner").dataset.mode = pausedInput ? "pending" : owns ? "mine" : agentActor(record?.controller_source) ? "agent" : "observer";
-    updateText($("session-options-device"), record?.target || "");
+    updateText($("session-options-device"), record?.target_display_name || deviceTitle(record?.target, record?.target_generation) || "");
     const source = $("session-source");
     if (source.dataset.session !== (activeSession || "")) {
       showSessionId(false);
@@ -4933,7 +5182,7 @@
       requests.dataset.session = record.id;
       requests.dataset.codes = codes.join();
       requests.replaceChildren(...codes.map(code => actionButton("交给对话 " + code, () =>
-        confirmSessionAction("release", "将 " + record.target + " 的当前终端交给申请码 " + code +
+        confirmSessionAction("release", "将 " + (record.target_display_name || record.target) + " 的当前终端交给申请码 " + code +
           " 的对话。原对话将不能继续输入，接续对话可在此终端执行命令。", {next_agent: code}))));
     }
     for (const button of requests.children) button.disabled = !owns || sessionBusy || Boolean(pending || record.shell?.active_operation);
@@ -5376,12 +5625,12 @@
       !admin.targets.length && !admin.profiles?.length && !isDirty("前台模板")));
     const quick = $("session-quick-connect");
     const targets = empty ? terminalDevices() : [];
-    const target = targets.length === 1 ? targets[0] : null;
+    const target = suggestedTerminal(targets);
     if (!quick) return;
     quick.hidden = !target || terminalNeedsSelection || !helperIdentity(target) ||
       Boolean($("session-command").value || $("session-profile").value);
     if (!quick.hidden) {
-      updateText(quick, "连接 " + target.name);
+      updateText(quick, "连接 " + (target.display_name || target.name));
       quick.onclick = () => runButton(quick, () => prepareTerminal(target));
     }
   }
@@ -5407,11 +5656,11 @@
     const waiting = keyWait?.opening;
     const label = waiting ? "正在发送最后的按键，点击取消新建" : busy ? "正在连接…" : pendingOpen ? "查询连接结果" : "新建终端";
     updateText(picker, label);
-    picker.title = shortcut && !busy && !waiting ? "新建终端 · " + shortcut.name : label;
+    picker.title = shortcut && !busy && !waiting ? "新建终端 · " + deviceTitle(shortcut.name, shortcut.target_generation) : label;
     picker.setAttribute("aria-label", picker.title);
     picker.setAttribute("aria-haspopup", shortcut ? "false" : "dialog");
     picker.setAttribute("aria-busy", String(Boolean(busy || waiting)));
-    $("session-open-selected-target").textContent = target?.name || "";
+    $("session-open-selected-target").textContent = target?.display_name || target?.name || "";
     $("session-open-settings").textContent = $("session-command").value || $("session-profile").value ? "启动设置 · 已配置" : "启动设置";
     for (const id of ["session-open-retry", "session-open-forget"]) {
       $(id).hidden = !pendingOpen;
@@ -5468,7 +5717,7 @@
     }
     return repairConnection(item, {state:"auth_required", channel:"terminal"});
   }
-  async function openSession(retry = false, {preserveWork = false, background = false} = {}) {
+  async function openSession(retry = false, {preserveWork = false, background = false, repairs = new Set()} = {}) {
     const submit = $("session-open-submit");
     if (retry !== Boolean(pendingOpen) || !dashboard.hasToken() || submit.getAttribute("aria-busy") === "true"
         || (!retry && blockingInput())) return;
@@ -5481,7 +5730,8 @@
       opening === terminalOpeningRevision && screen === sessionScreenRevision && selected === activeSession;
     const inline = !$("session-opening").open;
     const feedback = inline ? "session-connect-progress" : "session-open-error";
-    const connecting = retry ? "正在查询连接结果…" : "正在连接 " + (reviewed?.name || "设备") + "…";
+    if (!background) clearTabRepair();
+    const connecting = retry ? "正在查询连接结果…" : "正在连接 " + (reviewed?.display_name || reviewed?.name || "设备") + "…";
     if (!background) message(feedback, inline && !activeSession ? connecting : "");
     function issue(text, action) {
       if (!current()) return;
@@ -5492,8 +5742,15 @@
       }
     }
     submit.setAttribute("aria-busy", "true"); renderOpening();
+    let holding = true;
+    function releaseOpening() {
+      if (!holding) return;
+      holding = false;
+      submit.removeAttribute("aria-busy");
+      renderOpening();
+    }
+    let params;
     try {
-      let params;
       if (!retry) {
         const target = $("session-target").value;
         if (!target || reviewed?.name !== target || !helperIdentity(reviewed)) {
@@ -5535,6 +5792,11 @@
       if (pendingOpen?.draft === terminalDraftVersion && sameTarget() && (retry ||
           ($("session-command").value === (params.command || "") && $("session-profile").value === (params.profile || "")))) {
         resetTerminalDraft();
+      }
+      if (!background && reviewed && sameTarget() && current() && pendingOpen?.draft === null) {
+        lastDestination = {target_generation:reviewed.target_generation,
+          target_config_fingerprint:reviewed.target_config_fingerprint};
+        window.rmgTerminalKit?.save?.("destination", lastDestination);
       }
       pendingOpen = null; saveReceipts();
       if (background && current()) message(feedback);
@@ -5580,6 +5842,66 @@
           issue("设备配置已变更。请核对地址后打开新终端，旧会话会保留。");
         } else {
           const problem = reviewed?.config && loginFailure(reviewed, error);
+          const keyFor = route => problem?.recovery + ":" + (route || "target");
+          const repairKey = keyFor(problem?.route);
+          if (["authentication","unlock","host_key"].includes(problem?.recovery) && !repairs.has(repairKey) &&
+              params?.shared && current() && sameTarget() && !background) {
+            // Only a definitively rejected plain SSH handshake may resume. No
+            // foreground commands or writes are carried through the repair.
+            let tabAction;
+            const canRepair = () => current() && sameTarget() && !pendingOpen && reviewedDevice(reviewed) &&
+              (!tabAction || tabAction.isConnected);
+            const repair = async () => {
+              if (!canRepair()) return true;
+              let inspected;
+              if (problem.recovery === "host_key") {
+                if (!tabAction) message(feedback, "正在核对主机身份…");
+                try { inspected = await inspectHostKey(reviewed,"terminal",problem.route); }
+                catch (problem) {
+                  if (canRepair()) issue(openingError(problem,reviewed));
+                  return true;
+                }
+                if (!canRepair()) return true;
+                if (repairs.has(keyFor(inspected.route))) { issue(openingError(error,reviewed)); return true; }
+                message(feedback);
+              }
+              if (tabAction) clearTabRepair();
+              releaseOpening();
+              closeTerminalPicker(false);
+              const version = terminalOpeningRevision;
+              const resume = async latest => {
+                if (navigation !== navigationGeneration || currentView !== "sessions" || !dashboard.hasToken() ||
+                    screen !== sessionScreenRevision || activeSession !== selected || pendingOpen ||
+                    latest.target_generation !== reviewed.target_generation || !helperIdentityMatches(deviceByName(latest.name),latest) ||
+                    version !== terminalOpeningRevision || $("session-command").value || $("session-profile").value ||
+                    preserveWork && sessionHasUnfinishedWork()) return;
+                terminalTarget = latest;
+                terminalNeedsSelection = false;
+                $("session-target").value = latest.name;
+                $("session-target-search").value = "";
+                message("session-open-error");
+                return openSession(false, {preserveWork,repairs:new Set([...repairs,keyFor(inspected?.route || problem.route)])});
+              };
+              if (problem.recovery === "host_key") {
+                await beginHostKeyReview(reviewed, "terminal", inspected.route, resume, inspected);
+                return true;
+              }
+              return repairLogin(reviewed, "terminal", error.code, problem.route, resume);
+            };
+            // Never put a password box in front of someone typing in another tab.
+            if (inline && sessionRecord?.state === "open") {
+              const label = problem.recovery === "host_key" ? "核对 SSH 指纹" : "检查登录信息";
+              const recover = async () => {
+                if (!await repair()) await reviewOpeningTarget(reviewed,problem);
+              };
+              if (!$("term-strip")?.hidden && window.rmgTerminalKit?.icon) {
+                tabAction = offerTabRepair(label,problem.outcome,recover);
+              } else issue(problem.outcome, actionButton(label,recover));
+              return;
+            }
+            if (await repair()) return;
+            return reviewOpeningTarget(reviewed,problem);
+          }
           const action = ["authentication", "host_key", "unlock"].includes(problem?.recovery) ?
             actionButton(problem.recovery === "host_key" ? "核对 SSH 指纹" : "检查设备登录信息",
               () => reviewOpeningTarget(reviewed, problem)) : null;
@@ -5592,7 +5914,7 @@
     }
     finally {
       if (inline && $(feedback).textContent === connecting) message(feedback);
-      submit.removeAttribute("aria-busy"); renderOpening();
+      releaseOpening();
     }
   }
   renderOpening();

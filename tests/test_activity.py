@@ -20,6 +20,21 @@ async def manager(tmp_path):
         await manager.close()
 
 
+async def test_activity_search_by_current_display_name_is_bound_to_the_generation(manager):
+    manager.config.put("lab", {"host": "device.invalid"})
+    current = manager.lifecycle.current("lab")
+    for generation in ("old", current):
+        manager.store.put({"id": generation, "kind": "exec", "target": "lab", "target_generation": generation,
+                           "state": "succeeded"})
+    await manager.dispatch("console.call", {"action": "target.rename", "params": {
+        "name": "lab", "display_name": "验证板 A", "expected_target_generation": current}})
+    result = manager.activity_page(query="板 a", grouped=True)
+    assert result["total"] == 1
+    assert result["items"][0]["id"] == current
+    assert result["items"][0]["target_display_name"] == "验证板 A"
+    assert "target_display_name" not in manager.activity_page(query="old")["items"][0]
+
+
 async def test_device_counts_and_drill_down_agree_across_bindings_and_job_observations(manager):
     manager.config.put("lab", {"host": "127.0.0.1"})
     generation = manager.lifecycle.current("lab")
@@ -181,6 +196,36 @@ async def test_unified_workflow_history_includes_local_deleted_runs_and_keeps_de
     # conflict details to the callers that explicitly opened that workflow.
     assert manager.workflows.runner.list("deleted")["runs"][0]["issue"]["location"] == "/private/build"
     assert manager.workflows.runner.list("active")["runs"][0]["conflict"]["destination_path"] == "/private/deploy"
+
+
+async def test_group_workflow_children_before_paging_without_losing_filter_hits(manager):
+    for key in ("first", "retry", "manual"):
+        manager.store.put({"id": key, "kind": "exec", "state": "succeeded", "target": "lab"})
+    run = {"id": "parent", "workflow_id": "wf", "request_id": "once", "name": "快查", "state": "succeeded",
+           "target_bindings": {"board": {"target_generation": "g"}}, "bindings": {"board": "lab"},
+           "created_at": 1, "updated_at": 2, "steps": [{"id": "check", "state": "succeeded",
+               "resource": {"operation_id": "retry"}, "attempts": [{"resource": {"operation_id": "first"}}],
+               "evidence": {"operation_id": "manual"}}]}
+    with manager.store.db as db:
+        db.execute("INSERT INTO workflow_runs VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                   ("parent", "wf", "once", 1, run["name"], "succeeded", "", 1, 2, json.dumps(run), "{}"))
+    read = manager.activity_page
+    assert read()["total"] == 4
+    page = await manager.dispatch("activity.page", {"grouped": True, "limit": 1})
+    assert page["total"] == 2 and page["next_offset"] == 1
+    rows = page["items"] + read(grouped=True, offset=1)["items"]
+    assert {row["id"] for row in rows} == {"parent", "manual"}
+    assert next(row for row in rows if row["id"] == "parent")["operation_count"] == 2
+    assert read(grouped=True, target="lab")["total"] == 2
+    assert read(grouped=True, kind="command")["total"] == 3
+    for op in ("first", "retry"):
+        single = read(grouped=True, query=op)
+        assert single["total"] == 1 and single["items"][0]["workflow_run_id"] == "parent"
+    with pytest.raises(RemoteError):
+        read(grouped="true")
+    with manager.store.db as db:
+        db.execute("DELETE FROM workflow_runs WHERE id='parent'")
+    assert read(grouped=True)["total"] == 3
 
 
 async def test_history_job_logs_check_device_identity_on_every_read(manager, monkeypatch):

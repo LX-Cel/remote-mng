@@ -23,6 +23,7 @@
   const api = (path, method = 'GET', body = {}) => dashboard.api('testing/' + path, method, body);
   const pageVisible = () => document.querySelector('[data-page="testing"]')?.hidden === false;
   let config = {devices: {}, definitions: {}, settings: {}};
+  let runnableTargets = null;
   let revision = null, admin = {targets: [], profiles: []}, catalog = {devices: []};
   let selected = null, displayedRun = null, runs = [], offset = 0, generation = 0, detailRequest = 0;
   let resolvingRun = null;
@@ -39,6 +40,9 @@
   };
   let logGeneration = null, logView = null, loaded = false;
   let runFields = [], pendingRun = null, pendingChange = null, pendingCleanup = null;
+  const showResources=detailViews.disclosure($('test-resource-toggle'),$('test-resource-settings'));
+  detailViews.disclosure($('test-storage-toggle'),$('test-settings-form'));
+  let previewTimer;
   let requestInDoubt = false, previewGeneration = 0, configGeneration = 0, configPreviewScope = 0, acceptedRunId = null;
   let submitting = false, currentTab = 'run', editingTarget = '', deviceBase = null, settingsBase = null, pendingForm = null, renderedRuns = '';
   let runView = 'draft', runDefinitionKey = '', runInteraction = 0;
@@ -96,10 +100,19 @@
   function renderDeviceReferences() {
     for (const [id, entries] of [['test-device-target', admin.targets], ['test-device-profile', admin.profiles]]) {
       const select = $(id), selected = select.value;
-      const choices = entries.map((item) => ({value: item.name, label: item.name}));
+      const choices = entries.filter(item=>id!=='test-device-profile'||!item.config||Boolean(item.config.prompt))
+        .map(item=>({value:item.name,label:item.display_name||item.name}));
       if (selected && !choices.some((item) => item.value === selected)) choices.push({value: selected, label: selected + '（已移除，请重新选择）'});
       fill(select, choices);
+      if(!selected && !dirtyForms.has('test-device-form') && choices.length===1){
+        select.value=choices[0].value;
+        if(id==='test-device-target')populateDevice(select.value);
+      }
+      if(id==='test-device-profile')$('test-edit-profiles').hidden=choices.length>0;
     }
+    $('test-device-form').hidden=!admin.targets.length;
+    $('test-storage-settings').hidden=!Object.keys(config.devices).length;
+    $('test-config-export').hidden=!Object.keys(config.devices).length&&!Object.keys(config.definitions).length;
   }
   function badge(value, label) {
     return text('span', label || stateLabel(value), 'badge ' + (value === 'pass' ? 'good' : value === 'fail' ? 'bad' : ['unknown', 'needs_attention'].includes(value) ? 'warn' : ''));
@@ -143,9 +156,9 @@
     previewGeneration += 1;
     acceptedRunId = null;
     pendingRun = null; $('test-submit').hidden = true; $('test-submit-retry').hidden = true;
-    $('test-preview-dismiss').hidden = true;
     $('test-view-accepted').hidden = true;
-    $('test-preflight').hidden = !$('test-run-target').value || !$('test-run-name').value;
+    $('test-preflight').hidden = true;
+    schedulePreview();
     const preview = $('test-run-preview');
     detailViews.closeWithin(preview);
     preview.replaceChildren();
@@ -194,23 +207,32 @@
       label.append(input); if (schema.description) label.append(text('small', schema.description)); container.append(label); runFields.push({name, schema, input});
     }
   }
-  function renderRunChoices(onTargetChange = false) {
+  function renderRunChoices(onTargetChange = false, requestedTarget = '') {
     if (requestInDoubt) return;
     if (onTargetChange) invalidatePreview();
     const choose = (id, names, autoSelect) => {
       const control = $(id), before = control.value;
-      fill(control, names.map(value => ({value, label: value})));
+      const titles = id==='test-run-target'?new Map(admin.targets.map(row=>[row.name,row.display_name])):new Map();
+      fill(control, names.map(value => ({value, label: titles.get(value)||value})));
       if (autoSelect && names.length === 1) control.value = names[0];
       else if (!names.includes(before)) control.value = '';
       window.rmgWorkViews?.sync(id);
       return control.value;
     };
-    const beforeTarget = $('test-run-target').value;
-    const target = choose('test-run-target', Object.keys(config.devices).filter(name => config.devices[name].enabled), !beforeTarget);
-    const names = target ? Object.keys(config.definitions).filter(name => config.definitions[name].enabled && config.definitions[name].allowed_targets?.includes(target)) : [];
+    const beforeTarget = requestedTarget || $('test-run-target').value;
+    const targetsFor = name => runnableTargets?.[name] ?? config.definitions[name].allowed_targets ?? [];
+    const rules = Object.keys(config.definitions).filter(name => config.definitions[name].enabled);
+    const compatible = new Set(rules.flatMap(targetsFor));
+    const readyTargets=Object.keys(config.devices).filter(name=>config.devices[name].enabled!==false&&(compatible.has(name)||name===beforeTarget));
+    let target = choose('test-run-target', readyTargets, !beforeTarget);
+    if (requestedTarget && readyTargets.includes(requestedTarget)) {
+      target = $('test-run-target').value = requestedTarget;
+      window.rmgWorkViews?.sync('test-run-target');
+    }
+    const names = target ? rules.filter(name => targetsFor(name).includes(target)) : [];
     const beforeTest = $('test-run-name').value;
     choose('test-run-name', names, onTargetChange || (!beforeTarget || target === beforeTarget && !beforeTest));
-    $('test-run-project').hidden = !target;
+    $('test-run-project').hidden = !target || !names.length;
     renderRunDefinition();
   }
   function readRunParameters() {
@@ -227,15 +249,18 @@
     for (const [target, device] of Object.entries(config.devices)) {
       const state = (catalog.devices || []).find((item) => item.target === target) || {};
       const card = text('article', null, 'target-card');
-      card.append(text('h3', target), text('p', `前台模板 · ${device.profile} · ${device.enabled ? '启用' : '停用'}`, 'small'), text('p', '资源 · ' + (device.resources || []).join('、'), 'small'));
+      const title = state.display_name || dashboard.deviceTitle?.(target) || target;
+      card.append(text('h3', title),text('p',device.profile+(device.enabled?'':' · 已停用'),'small'));
+      if(device.resources?.length)card.append(text('p','共享资源 · '+device.resources.join('、'),'small'));
       const paused = Boolean(state.control?.paused || state.paused || state.state === 'paused');
       if (paused) card.append(badge('needs_attention', '队列已暂停'));
       if (state.control?.reason || state.reason || state.blocked_by) card.append(text('p', reasonLabel(state.control?.reason || state.reason) || '占用任务 · ' + state.blocked_by, 'advice'));
       const actions = text('div', null, 'actions');
-      actions.append(button('编辑配置', () => editDevice(target)), button(paused ? '恢复队列' : '暂停队列', async () => { if (paused && !await confirmAction('恢复 ' + target + ' 的队列？未结束的测试仍会继续占用设备。')) return; await api(paused ? 'resume' : 'pause', 'POST', {target}); await refresh(); }), button('移除配置', async () => { const next = clone(config); delete next.devices[target]; await previewConfig(next, `移除测试设备 ${target}`, revision); }, 'danger'));
+      actions.append(button('编辑配置', () => editDevice(target)), button(paused ? '恢复队列' : '暂停队列', async () => { if (paused && !await confirmAction('恢复 ' + title + ' 的队列？未结束的测试仍会继续占用设备。')) return; await api(paused ? 'resume' : 'pause', 'POST', {target}); await refresh(); }), button('移除配置', async () => { const next = clone(config); delete next.devices[target]; await previewConfig(next, `移除测试设备 ${title}`, revision); }, 'danger'));
       card.append(actions); root.append(card);
     }
-    if (!Object.keys(config.devices).length) root.append(text('p', '尚未配置测试设备', 'empty'));
+    if(!admin.targets.length)root.append(button('添加设备',()=>document.dispatchEvent(new CustomEvent('rmg:navigate',{detail:'devices'}))));
+    else if(!Object.keys(config.definitions).length)root.append(text('p','导入项目提供的测试配置，或先指定设备和前台模板。','small'));
     if (!updateForms) return;
     if (!dirtyForms.has('test-device-form')) {
       deviceBase = {config: clone(config), revision};
@@ -252,13 +277,23 @@
       if (relevant()) $('test-device-target').value = editingTarget;
       return;
     }
+    populateDevice(target);
+    $('test-device-form').scrollIntoView({block:'start'});
+    $('test-device-profile').focus();
+  }
+  function populateDevice(target) {
     editingTarget = target; deviceBase = {config: clone(config), revision};
     $('test-device-target').value = target;
     const device = config.devices[target];
     if (device) { $('test-device-profile').value = device.profile; $('test-device-resources').value = (device.resources || []).join(', '); $('test-device-enabled').checked = device.enabled; }
-    else { $('test-device-resources').value = target ? 'ctp-' + target : ''; $('test-device-enabled').checked = true; }
-    $('test-device-form').scrollIntoView({block: 'start'});
-    $('test-device-profile').focus();
+    else {
+      $('test-device-resources').value = '';
+      $('test-device-enabled').checked = true;
+      const choices=admin.profiles.filter(row=>!row.config||row.config.prompt);
+      $('test-device-profile').value=choices.length===1?choices[0].name:'';
+    }
+    $('test-enabled-option').hidden=!device;
+    showResources(Boolean(device?.resources?.length));
   }
   function renderRuns() {
     const root = $('test-runs');
@@ -268,7 +303,7 @@
     const focused = root.contains?.(document.activeElement) ? document.activeElement?.dataset?.runId : null;
     const scroll = root.scrollTop || 0;
     root.replaceChildren();
-    const visible = loadedHistory === historyQuery() ? runs : runs.filter((run) => (filter === 'all' || filter === 'active' && ['queued', 'running'].includes(run.state) || filter === 'attention' && (run.state === 'needs_attention' || run.verdict === 'unknown') || filter === 'completed' && ['completed', 'cancelled', 'rejected'].includes(run.state)) && [run.id, run.target, run.test, run.test_name, run.definition_name].some((value) => String(value || '').toLowerCase().includes(query)));
+    const visible = loadedHistory === historyQuery() ? runs : runs.filter((run) => (filter === 'all' || filter === 'active' && ['queued', 'running'].includes(run.state) || filter === 'attention' && (run.state === 'needs_attention' || run.verdict === 'unknown') || filter === 'completed' && ['completed', 'cancelled', 'rejected'].includes(run.state)) && [run.id, run.target, run.target_display_name, run.test, run.test_name, run.definition_name].some((value) => String(value || '').toLowerCase().includes(query)));
     if ($('test-history-next')) $('test-history-next').hidden = nextCursor == null;
     if ($('test-history-prev')) $('test-history-prev').hidden = !historyStack.length;
     const tools = $('test-run-search')?.closest?.('.list-toolbar');
@@ -293,7 +328,7 @@
       item.addEventListener('click', () => selectRun(run.id, item));
       item.setAttribute('aria-pressed', String(run.id === active));
       const top = text('div', null, 'row-top'); top.append(text('strong', run.test || run.test_name || run.definition_name || run.id), badge(run.verdict, verdicts[run.verdict]));
-      item.append(top, text('span', `${run.target} · ${stateLabel(run.state)}`, 'small'), text('span', stamp(run.created_at), 'small')); root.append(item); if (focused === run.id) item.focus({preventScroll: true});
+      item.append(top, text('span', `${run.target_display_name || run.target} · ${stateLabel(run.state)}`, 'small'), text('span', stamp(run.created_at), 'small')); root.append(item); if (focused === run.id) item.focus({preventScroll: true});
     }
     if (!visible.length) root.append(text('p', runs.length || query || filter !== 'all' ? '没有匹配的记录。清除搜索或切换状态试试。' : '还没有测试记录。', 'empty'));
     root.scrollTop = scroll;
@@ -337,7 +372,7 @@
     if ($('test-run-message').textContent.startsWith('无法更新测试记录。')) message('', false, 'test-run-message');
     if (record.id === acceptedRunId) showResult($('test-run-preview'), record, '已提交');
     $('test-detail-title').textContent = record.test || record.test_name || record.definition_name || '测试详情';
-    $('test-detail-subtitle').textContent = record.target + ' · ' + record.id;
+    $('test-detail-subtitle').textContent = (record.target_display_name || record.target) + ' · ' + record.id;
     const verdict = $('test-detail-verdict');
     const result = verdicts[record.verdict] || record.verdict || '尚未判定';
     if (result !== verdict.textContent) {
@@ -492,6 +527,8 @@
     if (reloadReferences) referencesPending = true;
     if (refreshBusy || !dashboard.hasToken()) return;
     refreshBusy = true;
+    // Restore a submitted request before slow configuration or history can start a new preview.
+    restoreRequest();
     const epoch = configEpoch, loadReferences = referencesPending, loadConfig = !loaded || configPending, path = historyQuery();
     referencesPending = configPending = historyPending = false;
     try {
@@ -499,7 +536,9 @@
         const values = await Promise.all([api('config'), dashboard.api('admin')]);
         if (epoch !== configEpoch || !dashboard.hasToken()) return;
         revision = values[0].revision; config = {...config, ...values[0].config}; config.devices ||= {}; config.definitions ||= {}; config.settings ||= {};
-        admin = values[1]; loaded = true; renderRunChoices();
+        runnableTargets = values[0].runnable_targets || null;
+        admin = values[1]; loaded = true;
+        if (!acceptedRunId) renderRunChoices();
         if (pendingRun && !requestInDoubt && pendingRun.expected_revision !== revision) {
           invalidatePreview();
           message('测试配置已更新，请重新检查本次参数。', false, 'test-draft-message');
@@ -548,22 +587,73 @@
     const url = URL.createObjectURL(content instanceof Blob ? content : new Blob([content], {type})), link = text('a');
     link.href = url; link.download = name; document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+  const locatorKey='remote-mng.testing.pending.v1';
+  function rememberRequest(intent){
+    try{
+      if(intent)sessionStorage.setItem(locatorKey,JSON.stringify({target:intent.target,test:intent.test,request_id:intent.request_id}));
+      else sessionStorage.removeItem(locatorKey);
+    }catch{/* Keep recovery available in memory when storage is disabled. */}
+  }
+  function restoreRequest() {
+    if (submitting || acceptedRunId || requestInDoubt || !dashboard.hasToken() ||
+        !pageVisible() || currentTab !== 'run' || runView !== 'draft') return false;
+    let info;
+    try { info = JSON.parse(sessionStorage.getItem(locatorKey)); } catch { return false; }
+    if (!info || typeof info.target !== 'string' || !info.target || typeof info.test !== 'string' ||
+        !info.test || typeof info.request_id !== 'string' || !/^ui-test-[a-f0-9-]{32,48}$/.test(info.request_id)) return false;
+    clearTimeout(previewTimer);
+    previewGeneration++;
+    pendingRun = {target: info.target, test: info.test, request_id: info.request_id};
+    requestInDoubt = true;
+    detailViews.closeWithin($('test-run-preview'));
+    $('test-run-preview').replaceChildren();
+    void submitRun(true);
+    return true;
+  }
   async function submitRun(lookup = false) {
+    if (!lookup && restoreRequest()) return;
     if (!pendingRun || submitting || requestInDoubt !== lookup) return;
     submitting = true; const current = previewGeneration, interaction = runInteraction;
-    requestInDoubt = true; lockRun(true); $('test-submit').hidden = true; $('test-submit-retry').hidden = true; $('test-submit-dismiss').hidden = true; $('test-preview-dismiss').hidden = true;
+    requestInDoubt = true; lockRun(true); $('test-submit').hidden = true; $('test-submit-retry').hidden = true; $('test-submit-dismiss').hidden = true;
     message(lookup ? '正在查询原请求…' : '正在提交测试…', false, 'test-draft-message');
+    const intent=pendingRun;
+    const live=()=>current===previewGeneration&&dashboard.hasToken()&&pendingRun===intent;
+    const retrieve=()=>api('requests?target='+encodeURIComponent(intent.target)+'&request_id='+encodeURIComponent(intent.request_id));
+    const matches=result=>result?.id&&result.request_id===intent.request_id&&result.target===intent.target&&result.test===intent.test;
     try {
-      const value = lookup
-        ? await api('requests?target=' + encodeURIComponent(pendingRun.target) + '&request_id=' + encodeURIComponent(pendingRun.request_id))
-        : await api('run', 'POST', pendingRun);
-      if (current !== previewGeneration || !dashboard.hasToken()) return;
-      if (!value.id) throw Error('没有收到测试编号。');
+      let value;
+      if(!lookup){
+        rememberRequest(intent);
+        try{value=await api('run','POST',intent);}
+        catch(error){
+          if(!live())return;
+          if(error.details?.business_input==='not_sent'||['test_not_allowed','config_conflict','test_queue_full',
+            'invalid_test_parameters','test_not_configured','target_binding_changed'].includes(error.code)){
+            rememberRequest(null);requestInDoubt=false;lockRun(false);invalidatePreview();
+            if(error.code==='config_conflict')void refresh(true);
+            message(errorMessage(error),false,'test-draft-message');
+            return;
+          }
+        }
+      }
+      if(!live())return;
+      if(!matches(value)){
+        message('正在查找本次测试…',false,'test-draft-message');
+        for(const delay of lookup?[0]:[0,350,1100]){
+          if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+          if(!live())return;
+          try{value=await retrieve();}catch{continue;}
+          if(matches(value))break;
+        }
+      }
+      if(!live())return;
+      if(!matches(value))throw Error('尚未收到原测试的有效回执。');
+      rememberRequest(null);
       requestInDoubt = false; pendingRun = null; acceptedRunId = value.id;
       $('test-view-accepted').hidden = false; lockRun(false);
       runDrafts.delete(runDefinitionKey);
       showResult($('test-run-preview'), value, '已提交');
-      message('已提交 · ' + value.id, false, 'test-draft-message');
+      message('已提交 · '+(value.target_display_name || value.target)+' · '+value.test,false,'test-draft-message');
       if (interaction === runInteraction && currentTab === 'run' && pageVisible() && runView === 'draft') {
         await selectRun(value.id);
         if (displayedRun?.record.id === value.id) {
@@ -575,7 +665,7 @@
       await refresh();
     } catch (error) {
       if (current !== previewGeneration) return;
-      if (pendingRun) { $('test-submit-retry').hidden = false; $('test-submit-dismiss').hidden = false; message('提交结果待确认，请查询本次提交。请求编号 ' + pendingRun.request_id + '。 ' + errorMessage(error), true, 'test-draft-message'); }
+      if (pendingRun) { $('test-submit-retry').hidden = false; $('test-submit-dismiss').hidden = false; message('尚未找到原记录，已暂停重复提交。',false,'test-draft-message'); }
       else message('测试已经提交，但详情暂时无法读取。刷新后按运行编号查看。', true);
     } finally { submitting = false; }
   }
@@ -584,7 +674,10 @@
     runInteraction++;
     if (acceptedRunId && $('test-view-accepted').hidden) invalidatePreview();
     showRunView('draft', opener);
+    restoreRequest();
+    if (loaded && !acceptedRunId && !pendingRun) renderRunChoices();
     renderRuns();
+    schedulePreview();
     $('test-launch-title').focus({preventScroll: true});
     $('test-launch-title').scrollIntoView({block: 'nearest'});
   }
@@ -607,8 +700,7 @@
     }
     const target = $('test-run-target');
     if (target.value !== context.target) {
-      target.value = context.target;
-      renderRunChoices(true);
+      renderRunChoices(true, context.target);
     }
     openDraft(null);
   }
@@ -621,6 +713,7 @@
       void selectRun(context.id).catch(error => { if (pageVisible()) message(errorMessage(error), true); });
     }
     refresh(false, true);
+    schedulePreview();
   }
 
   document.addEventListener('rmg:navigate', (event) => { if (event.detail === 'testing') refresh(); });
@@ -671,31 +764,59 @@
   $('test-workspace')?.addEventListener('rmg:work-screen', event => { if (event.detail === 'list') runInteraction++; });
   $('test-new-run')?.addEventListener('click', (event) => openDraft(event.currentTarget));
   $('test-run-target').addEventListener('change', () => renderRunChoices(true)); $('test-run-name').addEventListener('change', renderRunDefinition);
-  $('test-run-form').addEventListener('submit', (event) => { event.preventDefault(); busy($('test-preflight'), async () => {
-    if (requestInDoubt || submitting || pendingRun) return;
+  function schedulePreview(){
+    clearTimeout(previewTimer);
+    previewTimer=setTimeout(()=>{
+      if(!pageVisible()||document.hidden||currentTab!=='run'||runView!=='draft'||!dashboard.hasToken()||
+          !$('test-run-target').value||!$('test-run-name').value||requestInDoubt||submitting||pendingRun||acceptedRunId||
+          runFields.some(({input})=>input.validity?.valid===false))return;
+      void busy(null,()=>checkRun(true),()=>dashboard.hasToken(),'test-draft-message');
+    },220);
+  }
+  async function checkRun(automatic=false){
+    clearTimeout(previewTimer);
+    if (restoreRequest() || requestInDoubt || submitting || pendingRun || acceptedRunId) return;
     if (!$('test-run-target').value || !$('test-run-name').value) throw Error('请选择设备和测试项目。');
     const current = ++previewGeneration;
     const focused = document.activeElement;
     const intent = {target: $('test-run-target').value, test: $('test-run-name').value, parameters: readRunParameters()};
-    message('正在检查本次参数…', false, 'test-draft-message');
+    if(!automatic)message('正在检查本次参数…',false,'test-draft-message');
     let value;
     try { value = await api('preflight', 'POST', intent); }
     catch (error) {
-      if (current === previewGeneration && dashboard.hasToken()) throw error;
+      if (current === previewGeneration && dashboard.hasToken()) {
+        $('test-preflight').hidden=false;
+        throw error;
+      }
       return;
     }
     if (current !== previewGeneration || !dashboard.hasToken()) return;
+    if(value.revision!==revision || value.target&&value.target!==intent.target || value.test&&value.test!==intent.test){
+      $('test-preflight').hidden=false;
+      void refresh(true);
+      message('测试配置已变更，请核对当前设备和参数。',false,'test-draft-message');
+      return;
+    }
     const allowed = value.ready === true && value.allowed !== false && value.valid !== false && !value.blockers?.length;
     pendingRun = allowed ? {...intent, request_id: identifier(), expected_revision: value.revision} : null;
     message('', false, 'test-draft-message');
-    showResult($('test-run-preview'), value, allowed ? '参数检查通过' : '暂时不能运行');
-    const detail = text('dl', null, 'facts'); facts(detail, [['设备', intent.target], ['测试', intent.test], ['参数', JSON.stringify(intent.parameters)]]); $('test-run-preview').prepend(detail);
+    const queued=Boolean(value.control?.paused||value.blocked_by?.length);
+    const preview=$('test-run-preview');
+    if(allowed){
+      preview.replaceChildren(text('pre',value.command_preview));
+      if(queued)preview.append(text('p',value.control?.paused?'队列已暂停，恢复后自动开始。':'设备被占用，释放后自动开始。','small'));
+    }else showResult(preview,value,'暂时不能运行');
+    $('test-submit').textContent=queued?'加入测试队列':'开始测试';
     window.rmgMotion?.reveal($('test-run-preview').firstElementChild, 'content');
-    $('test-submit').hidden = !allowed; $('test-preview-dismiss').hidden = !allowed; $('test-preflight').hidden = allowed;
+    $('test-submit').hidden=!allowed;
+    $('test-preflight').hidden=allowed;
     // A second Enter after preflight must not dispatch a remote test.
-    if (pageVisible() && runView === 'draft' && (document.activeElement === focused || document.activeElement === document.body)) $('test-run-preview').focus();
-  }, () => dashboard.hasToken(), 'test-draft-message'); });
-  $('test-preview-dismiss').addEventListener('click', () => { invalidatePreview(); $('test-preflight').focus(); });
+    if (!automatic && pageVisible() && runView === 'draft' && (document.activeElement === focused || document.activeElement === document.body)) preview.focus();
+  }
+  $('test-run-form').addEventListener('submit',event=>{
+    event.preventDefault();
+    void busy($('test-preflight'),()=>checkRun(),()=>dashboard.hasToken(),'test-draft-message');
+  });
   $('test-view-accepted').addEventListener('click', async () => {
     const id = acceptedRunId;
     if (!id) return;
@@ -704,7 +825,7 @@
   });
   $('test-submit').addEventListener('click', () => busy($('test-submit'), submitRun));
   $('test-submit-retry').addEventListener('click', () => busy($('test-submit-retry'), () => submitRun(true)));
-  $('test-submit-dismiss').addEventListener('click', async () => { const request = pendingRun; if (!request || submitting || !await confirmAction('结束查询不会取消已提交的测试。请先按请求编号核对记录，避免重复执行。继续？')) return; if (pendingRun !== request || submitting || !dashboard.hasToken()) return; requestInDoubt = false; lockRun(false); invalidatePreview(); $('test-submit-dismiss').hidden = true; });
+  $('test-submit-dismiss').addEventListener('click', async () => { const request = pendingRun; if (!request || submitting || !await confirmAction('结束查询不会取消已提交的测试。请先按请求编号核对记录，避免重复执行。继续？')) return; if (pendingRun !== request || submitting || !dashboard.hasToken()) return; rememberRequest(null); requestInDoubt = false; lockRun(false); invalidatePreview(); renderRunChoices(); $('test-submit-dismiss').hidden = true; });
   $('test-load-log').addEventListener('click', () => runAction($('test-load-log'), loadLogs));
   $('test-cancel').addEventListener('click', () => runAction($('test-cancel'), async view => {
     const {id, state} = view.record;
@@ -793,7 +914,7 @@
     await refresh();
   }));
   $('test-device-target').addEventListener('change', () => editDevice($('test-device-target').value));
-  $('test-device-form').addEventListener('submit', (event) => { event.preventDefault(); busy(event.submitter, async () => { const base = deviceBase || {config, revision}, next = clone(base.config), target = $('test-device-target').value; next.devices[target] = {...next.devices[target], profile: $('test-device-profile').value, resources: $('test-device-resources').value.split(',').map((value) => value.trim()).filter(Boolean), enabled: $('test-device-enabled').checked}; await previewConfig(next, '保存设备测试配置 · ' + target, base.revision, 'test-device-form'); }); });
+  $('test-device-form').addEventListener('submit', (event) => { event.preventDefault(); busy(event.submitter, async () => { const base = deviceBase || {config, revision}, next = clone(base.config), target = $('test-device-target').value; next.devices[target] = {...next.devices[target], profile: $('test-device-profile').value, resources: $('test-device-resources').value.split(',').map((value) => value.trim()).filter(Boolean), enabled: $('test-device-enabled').checked}; await previewConfig(next, '保存设备测试配置 · ' + (dashboard.deviceTitle?.(target) || target), base.revision, 'test-device-form'); }); });
   $('test-edit-profiles').addEventListener('click', () => document.dispatchEvent(new CustomEvent('rmg:manage-profiles', {detail: null})));
   $('test-settings-form').addEventListener('submit', (event) => { event.preventDefault(); busy(event.submitter, async () => { const base = settingsBase || {config, revision}, next = clone(base.config); next.settings = {...next.settings, max_queue: Number($('test-setting-queue').value), archive_max_bytes: Number($('test-setting-archive').value) * 1048576, min_free_bytes: Number($('test-setting-free').value) * 1048576}; await previewConfig(next, '修改队列与日志设置', base.revision, 'test-settings-form'); }); });
   $('test-change-close').addEventListener('click', () => { configGeneration += 1; pendingChange = null; $('test-change-dialog').close(); });

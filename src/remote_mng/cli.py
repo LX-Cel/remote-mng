@@ -489,7 +489,7 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     admin_cli.add_connection(ssh_preview, required=False)
     listing = _sub(targets, "list", "List configured targets (credential values are not returned)")
     listing.add_argument("--with-identity", action="store_true",
-                         help="Include device generations and configuration fingerprints for reviewed selections")
+                         help="Include generations, configuration fingerprints and workflow_actions for reviewed selections")
     export_devices = _sub(targets, "export", "Export selected targets into a portable device package")
     export_devices.add_argument("names", nargs="+", metavar="TARGET")
     export_devices.add_argument("--output", help="Write the JSON package to a new file")
@@ -796,7 +796,7 @@ def build_parser(*, quick=False) -> argparse.ArgumentParser:
     _sub(files, "endpoint", "Show the effective SSH file endpoint from local configuration").add_argument("target")
     file_list = _sub(files, "list", "List a remote directory over SFTP (at most 500 entries)")
     file_list.add_argument("target")
-    file_list.add_argument("path", nargs="?", default="/")
+    file_list.add_argument("path", nargs="?", help="Directory to open (default /, or last location, initially /tmp, with --remember)")
     file_list.add_argument("--remember", action="store_true", help="Remember a successful directory for this exact device and file connection")
     file_list.add_argument("--inspect-file", action="store_true", help="Check one regular file and its SHA-256 instead")
     file_list.add_argument("--expected-generation")
@@ -1890,7 +1890,8 @@ async def dispatch(args: argparse.Namespace) -> Any:
         if args.action == "list":
             from .admin_client import target_params
             return await client.call("file.list", {
-                **target_params(args.target, args.expected_generation, args.expected_fingerprint), "path": args.path,
+                **target_params(args.target, args.expected_generation, args.expected_fingerprint),
+                **({"path": args.path} if args.path is not None else {}),
                 **({"remember": True} if args.remember else {}),
                 **({"inspect_file": True} if args.inspect_file else {})})
         if args.action not in {"upload", "download"}:

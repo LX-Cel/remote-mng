@@ -26,6 +26,7 @@ from test_cli_mcp import fake_client  # noqa: F401
                       "prepared_request_id": "p", "prepared_tool": "mdbctl"}, "session.exec",
      {"id": "s", "command": "mdbctl help", "control_token": "t", "request_id": "b", "timeout": 30,
       "sensitive": False, "prepared_request_id": "p", "prepared_tool": "mdbctl"}),
+    ("file_browse", {"target": "board"}, "file.list", {"target": "board", "remember": True}),
     ("file_list", {"target": "board", "path": "/tmp/build files"},
      "file.list", {"target": "board", "path": "/tmp/build files"}),
     ("session_shell_enable", {"id": "s", "control_token": "token", "confirm_posix": True},
@@ -91,6 +92,8 @@ async def test_mcp_publishes_running_version_and_safe_annotations(fake_client): 
     for name in ("session_shell_enable", "session_exec", "session_shared", "session_shared_run", "session_interrupt",
                  "session_prepare", "target_environment_set", "helper_cleanup", "target_patch"):
         assert tools[name].annotations.destructive_hint
+    assert not tools["file_browse"].annotations.read_only_hint
+    assert "remember" not in tools["file_list"].input_schema["properties"]
     assert "request_id" in tools["session_exec"].input_schema["required"]
     assert tools["session_shell_enable"].input_schema["properties"]["confirm_posix"]["default"] is False
     assert tools["helper_cleanup"].input_schema["properties"]["apply"]["default"] is False

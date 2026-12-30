@@ -707,7 +707,8 @@ def install_files_console(app, manager):
 
     async def listing(request):
         no_query(request)
-        params = await read_console_object(request, {"target", "path"})
+        params = await read_console_object(request, {"target", "path", "expected_target_generation",
+                                                     "expected_target_config_fingerprint", "remember"})
         console_name(params.get("target"))
         revision = service.revision()
         value = await manager.dispatch("file.list", params)

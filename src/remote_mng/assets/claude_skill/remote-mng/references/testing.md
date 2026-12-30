@@ -11,6 +11,8 @@ rmg --json test catalog --target TARGET
 rmg --json test preflight TEST --target TARGET --params-file ./test-parameters.json
 ```
 
+选择目标时用目录的 `runnable_targets`，`allowed_targets` 只说明定义的允许范围。能唯一确定的项目或设备可在 `test preflight` / `test_preflight` 中省略。遇到 `test_selection_required`，先结合已授权目标筛选。提交使用预检返回的 `target`、`test` 和 `revision`。设备的 `display_name` 和记录的 `target_display_name` 用于识别和搜索，不能替代稳定标识。
+
 目录给出设备适用范围、参数类型、允许值和验证级别。`simulator` 只表示本地模拟验证，不能据此宣称真实 CTP 兼容；`unverified` 不能自动运行。读取现有规则，不为让测试通过而自行修改允许列表、完成表达式或风险等级。`preflight` 只检查本地前置条件，不证明设备当前已经就绪。
 
 参数文件是 JSON 对象，保留数字、布尔值与字符串的类型。不要把原始 TI、Shell 片段、凭据或终端控制字符塞进参数。测试目录不存在所需测试时，应说明缺少定义/真实完成判据，不能退回 `session write` 绕过受管模式。

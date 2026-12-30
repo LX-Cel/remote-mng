@@ -208,7 +208,6 @@ async function main() {
   assert.equal(await dialog.getByLabel("传输来源").inputValue(), "step1");
   await dialog.getByText("关闭", {exact:true}).click();
   stage = "从执行记录创建";
-  await button("添加任务").click();
   await button("从执行记录创建").click();
   for (const label of ["build-ctp", "ctp.tgz", "load-ctp"]) await page.getByRole("checkbox", {name:new RegExp(label)}).check();
   await snapshot("selection");
@@ -242,7 +241,7 @@ async function main() {
     {source:"step2.destination_dir", target:"step3.cwd", suffix:"ctp"}]);
   stage = "放弃交接时保留两份草稿";
   await button("添加任务").click();
-  await button("手动创建").click();
+  await panel.getByLabel("任务类型").selectOption("manual");
   const editing = panel.locator("[data-wf-title]");
   await editing.fill("保留手动编辑");
   await page.locator('[data-view="tasks"][data-pane="activity"]').click();

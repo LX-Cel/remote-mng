@@ -5,14 +5,75 @@ window.rmgDeviceEndpoint = function ({host, protocol, port}) {
   return address + ":" + (port || (protocol?.toLowerCase() === "telnet" ? 23 : 22));
 };
 
-window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, buildDetails, openActivity, test, terminal, terminalLabel, files, repair, recoverLogin, openLoginDetails, ownedTest}) {
+function editableTitle(item, node, rename) {
+  const title = node("h2");
+  const label = item.display_name || item.name;
+  title.tabIndex = -1;
+  title.setAttribute("aria-label", label);
+  if (!item.target_generation || !rename) {
+    title.textContent = label;
+    return title;
+  }
+  const trigger = node("button", label, "device-rename");
+  trigger.type = "button";
+  if (window.rmgTerminalKit?.icon) trigger.append(window.rmgTerminalKit.icon("edit"));
+  trigger.title = "重命名设备";
+  trigger.setAttribute("aria-label", "重命名设备");
+  trigger.addEventListener("click", () => {
+    const input = node("input");
+    input.setAttribute("aria-label", "设备显示名称");
+    input.maxLength = 80;
+    input.value = label;
+    const error = node("small", "", "error-message");
+    error.setAttribute("role", "alert");
+    error.hidden = true;
+    let closed = false;
+    const close = focus => {
+      closed = true;
+      title.replaceChildren(trigger);
+      if (focus) trigger.focus({preventScroll:true});
+    };
+    const save = async focus => {
+      if (closed || input.readOnly) return;
+      const value = input.value.trim();
+      if (!value || value === label) return close(focus);
+      input.readOnly = true;
+      try {
+        await rename(value, focus);
+        if (title.isConnected) close(focus);
+      } catch (reason) {
+        input.readOnly = false;
+        input.setAttribute("aria-invalid", "true");
+        error.textContent = reason.message;
+        error.hidden = false;
+        if (focus) input.focus();
+      }
+    };
+    input.addEventListener("keydown", event => {
+      if (event.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape" && !input.readOnly) close(true);
+      if (event.key === "Enter") void save(true);
+    });
+    input.addEventListener("blur", () => { if (input.isConnected) void save(false); });
+    title.replaceChildren(input, error);
+    input.focus();
+    input.select();
+  });
+  title.append(trigger);
+  return title;
+}
+
+window.rmgDeviceRow = function ({item, groupLabel, groupPicker, node, button, rename, openDetails, buildDetails, openActivity, test, terminal, terminalLabel, files, recoverLogin, openLoginDetails, ownedTest}) {
   const root = node("article", null, "device-row");
   root.dataset.deviceName = item.name;
   const name = button(null, () => openDetails(), "device-summary device-name");
   const heading = node("h3", null, "device-row-title");
-  heading.setAttribute("aria-label", item.name);
+  const caption = item.display_name || item.name;
+  heading.setAttribute("aria-label", caption);
   heading.append(name);
-  const identity = node("span", item.name, "device-row-name");
+  const identity = node("span", caption, "device-row-name");
   const protocol = (item.config.protocol || "ssh").toUpperCase();
   const endpoint = window.rmgDeviceEndpoint(item.config);
   const allowed = action => item.config.allowed_actions?.includes(action) ?? true;
@@ -54,9 +115,9 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     const appearance = latest ? (login.connected ? "ok" : "warn") :
       summary?.needs_attention ? "warn" : currentState === "online" || currentState === "file_only" ? "ok" : "neutral";
     const compactLabel = latest ? directoryRecoveryLabels[login.recovery] :
-      (currentState === "file_only" || label.includes(" · ")) ? directoryConnectionLabels[currentState] : null;
+      label.includes(" · ") ? directoryConnectionLabels[currentState] : null;
     setText(state, compactLabel || label);
-    const tooltip = [item.name, protocol + " · " + endpoint, label].join("\n");
+    const tooltip = [caption, protocol + " · " + endpoint, label].join("\n");
     if (name.title !== tooltip) name.title = tooltip;
     if (state.className !== "device-state " + appearance) state.className = "device-state " + appearance;
     if (selected) detail.refresh({summary, login, counts, observed, testing, latest, currentState, appearance, label});
@@ -94,12 +155,10 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     // recommended action by styling it, never by rebinding a focused button.
     const transfer = button("传文件", () => files(transfer));
     transfer.setAttribute("aria-haspopup", "dialog");
-    transfer.hidden = !allowed("transfer");
     const controls = {
       terminal: button("打开终端", terminal),
       file: transfer,
       test: button("重新测试连接", test),
-      repair: button("处理异常", () => repair(lastReport)),
       recover: button(null, () => recoverLogin(lastLogin)),
     };
     const buttons = Object.values(controls);
@@ -110,10 +169,12 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     const details = node("div", null, "device-details");
     details.id = "device-details-" + key;
     const header = node("header", null, "device-workspace-heading");
-    const title = node("h2", item.name);
-    title.tabIndex = -1;
+    const title = editableTitle(item, node, rename);
     const address = node("div", null, "device-workspace-identity");
-    address.append(title, node("p", [protocol, endpoint, groupLabel].filter(Boolean).join(" · "), "device-endpoint"));
+    const group = groupPicker?.(item);
+    const location = node("p", [protocol, endpoint, !group && groupLabel].filter(Boolean).join(" · "), "device-endpoint");
+    if (group) location.append(group.input);
+    address.append(title, location);
     const status = node("div", null, "device-workspace-status");
     const confirmed = node("p", null, "small"), confirmationSource = node("span", "最近确认 ");
     confirmed.append(confirmationSource, time);
@@ -124,16 +185,16 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     connection.append(warnings, owned, actions, loginResult);
     const detailActions = buildDetails(details, {header, connection, actions, activityFacts,
       testConnection: allowed("check") ? test : null});
-    function syncActions(action, testing, checkTrust, verifiedRoute) {
-      controls.terminal.hidden = !allowed("session") || action === "recover" || action === "repair";
-      const onlyTest = !allowed("session") && !allowed("transfer");
-      controls.test.hidden = !allowed("check") || action === "recover" || !(checkTrust || onlyTest);
-      controls.repair.hidden = action !== "repair";
+    function syncActions(action, testing) {
+      // A monitor sample can outlive the fault. Keep the requested operation
+      // available and recover only from a fresh response on that channel.
+      controls.terminal.hidden = !allowed("session");
+      controls.file.hidden = !allowed("transfer") || item.file_endpoint?.available === false;
+      controls.test.hidden = !allowed("check") || action === "recover" || !controls.terminal.hidden || !controls.file.hidden;
       controls.recover.hidden = action !== "recover";
       if (!controls.terminal.hidden) setText(controls.terminal, terminalLabel());
-      setText(controls.test, testing ? "正在连接…" : checkTrust ? "重新测试连接" : "测试连接", true);
+      setText(controls.test, testing ? "正在连接…" : "测试连接", true);
       if (!controls.test.getAttribute("aria-busy")) controls.test.disabled = testing;
-      if (!controls.repair.hidden) setText(controls.repair, verifiedRoute ? "核对 SSH 指纹" : "处理异常");
       if (!controls.recover.hidden) setText(controls.recover, lastLogin.actionLabel);
       const preferred = controls[action];
       const primary = preferred && !preferred.hidden ? preferred : buttons.find(button => !button.hidden);
@@ -144,6 +205,7 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
     }
     function refresh({summary, login, counts, observed, testing, latest, currentState, appearance, label}) {
       lastReport = summary;
+      group?.sync();
       setText(detailState, label, true);
       detailState.className = state.className;
       if (lastLogin !== login) {
@@ -179,8 +241,8 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
         setText(link, label + " " + value, hasActivity);
         link.title = kind === "job" ? (counts?.jobs_observed_at
           ? "上次确认作业状态于 " + new Date(counts.jobs_observed_at * 1000).toLocaleString()
-          : "尚无远端运行状态的确认记录") : "查看" + item.name + "的" + label;
-        link.setAttribute("aria-label", item.name + " · " + label + " " + (value === "—" ? "数量待确认" : value));
+          : "尚无远端运行状态的确认记录") : "查看" + caption + "的" + label;
+        link.setAttribute("aria-label", caption + " · " + label + " " + (value === "—" ? "数量待确认" : value));
       });
       setText(logins, Number.isInteger(summary?.system_logins) ? summary.system_logins + " 条" : "—", true);
       logins.title = Number.isInteger(summary?.system_logins) ? "设备当前提供的系统登录记录" : "尚无有效的系统登录记录数据";
@@ -193,21 +255,20 @@ window.rmgDeviceRow = function ({item, groupLabel, node, button, openDetails, bu
       setText(warnings, notes.join(" · "), true);
       warnings.hidden = notes.length === 0;
       let action = summary?.primary_action || "test";
-      const verifiedRoute = currentState === "trust_required" && (summary?.channel === "file" || summary?.channels?.terminal?.error?.route);
-      const checkTrust = action === "repair" && currentState === "trust_required" && !verifiedRoute;
-      if (checkTrust) action = "test";
+      if (action === "repair") action = summary.channel === "file" ? "file" : "terminal";
       if (latest && login.connected) action = "terminal";
       else if (latest && login.actionLabel) action = "recover";
       if (testing) action = action === "file" ? "file" : "test";
-      syncActions(action, testing, checkTrust, verifiedRoute);
-      if (selected) detailActions?.observe(observed);
+      syncActions(action, testing);
+      if (selected) detailActions?.observe(observed, counts);
     }
-    return {details, title, header, refresh, openTools: () => detailActions?.openTools()};
+    return {details, title, header, status, refresh, commands:() => detailActions?.commands() || [], openTools: () => detailActions?.openTools()};
   }
   return {
-    root, name, select, update, openTools: () => detail?.openTools(),
+    root, name, select, update, commands:() => detail?.commands() || [], openTools: () => detail?.openTools(),
     get details() { return detail?.details; },
     get header() { return detail?.header; },
+    get status() { return detail?.status; },
     get title() { return detail?.title; },
   };
 };

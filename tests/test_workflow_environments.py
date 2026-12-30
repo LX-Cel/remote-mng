@@ -6,6 +6,7 @@ import io
 import json
 import sqlite3
 import sys
+import threading
 
 import pytest
 
@@ -52,6 +53,39 @@ def _save_args(ref):
             "request_id": "save-lab"}
 
 
+@pytest.mark.parametrize("before,after", [("qa", "验证板"), ("验证板", "qa")])
+async def test_directory_uses_one_snapshot_across_concurrent_rename(manager, tmp_path, monkeypatch, before, after):  # noqa: F811
+    await _save_flow(manager, tmp_path)
+    call = manager.dispatch
+
+    async def rename(title):
+        await call("console.call", {"action": "target.rename", "params": {
+            "name": "qa", "display_name": title, "expected_target_generation": manager.lifecycle.current("qa")}})
+
+    await rename(before)
+    library = manager.workflows.library
+    original = library.list
+    waiting, proceed = threading.Event(), threading.Event()
+
+    def paused_directory(*args, **kwargs):
+        waiting.set()
+        assert proceed.wait(10)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(library, "list", paused_directory)
+    pending = asyncio.create_task(call("workflow.list", {"summary": True}))
+    try:
+        assert await asyncio.to_thread(waiting.wait, 10)
+        await rename(after)
+    finally:
+        proceed.set()
+    card = (await pending)["workflows"][0]
+    assert card.get("target_display_names", {}).get("qa", "qa") == before
+    assert not {"bindings", "generations"}.intersection(card)
+    fresh = (await call("workflow.list", {"summary": True}))["workflows"][0]
+    assert fresh.get("target_display_names", {}).get("qa", "qa") == after
+
+
 async def test_old_environment_workspace_never_becomes_a_device_alias(manager, tmp_path):  # noqa: F811
     ref = await _save_flow(manager, tmp_path)
     await manager.dispatch("workflow.environment-save", _save_args(ref))
@@ -82,6 +116,14 @@ async def test_snapshot_is_local_and_revision_checked(manager, tmp_path):  # noq
     card = directory["workflows"][0]
     assert card["default_environment_id"] == eid
     assert card["environments"] == [{"id": eid, "name": "Lab", "stale": False, "devices": ["lab"]}]
+    await call("console.call", {"action": "target.rename", "params": {
+        "name": "lab", "display_name": "测试板", "expected_target_generation": manager.lifecycle.current("lab")}})
+    directory = await call("workflow.list", {"query": "测试板", "summary": True})
+    assert directory["total"] == 1
+    renamed = directory["workflows"][0]
+    assert "target_display_names" not in renamed
+    assert renamed["environments"][0]["target_display_names"] == {"lab": "测试板"}
+    assert manager.lifecycle.current("lab") not in str(directory)
     assert "paths" not in str(directory) and "/srv/incoming" not in str(directory)
     assert (await call("workflow.list", {"query": "/srv/incoming", "summary": True}))["total"] == 0
     assert await call("workflow.get", local) == original
@@ -131,7 +173,8 @@ async def test_snapshot_is_local_and_revision_checked(manager, tmp_path):  # noq
                                                     "environment_id": eid, "review_only": True})
     assert foreign.value.code == "workflow_environment_not_found"
     review = await call("workflow.environment-resolve", {**current, "review_only": True})
-    assert review == {**current, "name": "Lab", "review_only": True, "saved_revision": ref["revision"],
+    assert review == {**current, "name": "Lab", "device_display_names": {"board": "测试板"},
+                      "review_only": True, "saved_revision": ref["revision"],
                       "stale": True, "can_reuse": True, "run_settings": plan["run_settings"]}
     assert await call("workflow.get", local) == changed
     assert (await call("workflow.environments", local))["environment_revision"] == 1
@@ -251,6 +294,11 @@ async def test_alias_change_and_deletion_after_review_do_not_dispatch(manager, t
     start = {**selected, "request_id": "ship", "review_token": plan["review_token"]}
     await call("target.put", {"name": "lab", "config": {"host": "127.0.0.2", "port": 22101}})
     assert manager.lifecycle.current("lab") != plan["run_settings"]["expected_target_generations"]["board"]
+    await call("console.call", {"action": "target.rename", "params": {
+        "name": "lab", "display_name": "新验证板", "expected_target_generation": manager.lifecycle.current("lab")}})
+    assert not (await call("workflow.list", {"summary": True, "query": "新验证板"}))["total"]
+    stale = (await call("workflow.list", {"summary": True}))["workflows"][0]["environments"][0]
+    assert stale["devices"] == ["lab"] and "target_display_names" not in stale
     assert not (await call("workflow.environment-resolve", {**selected, "review_only": True}))["can_reuse"]
     for action, params in (
         ("run", start),

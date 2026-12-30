@@ -29,7 +29,8 @@ async def manager(tmp_path):
 async def test_reviewed_selection_is_one_read_only_snapshot(manager):
     flat = manager.target_list()
     bound = await manager.dispatch("target.list", {"with_identity": True})
-    assert bound == [{**row, **manager.target_check_binding(row["name"])} for row in flat]
+    assert bound == [{**row, **manager.target_check_binding(row["name"]),
+                      "workflow_actions": ["exec", "job", "session", "download", "upload"]} for row in flat]
     manager.lifecycle.deleting.add("lab")
     try:
         row = next(r for r in manager.target_list(with_identity=True) if r["name"] == "lab")
@@ -39,6 +40,104 @@ async def test_reviewed_selection_is_one_read_only_snapshot(manager):
         manager.lifecycle.deleting.remove("lab")
     with pytest.raises(RemoteError, match="boolean"):
         manager.target_list(with_identity=1)
+
+
+async def test_rename_is_reversible_and_keeps_live_target_bindings(manager):
+    before = manager.target_check_binding("lab")
+    args = {"name": "lab", "display_name": " 1 号开发板 ", "expected_display_name": "lab",
+            "expected_target_generation": before["target_generation"]}
+    rename = {"action": "target.rename", "params": args}
+    result = await manager.dispatch("console.call", rename)
+    assert result["display_name"] == "1 号开发板" and result["name"] == "lab"
+    assert manager.target_check_binding("lab") == before
+    assert (await manager.dispatch("console.call", rename))["display_name"] == "1 号开发板"
+    for include_identity in (False, True):
+        listed = await manager.dispatch("target.list", {"with_identity": include_identity})
+        device = next(row for row in listed if row["name"] == "lab")
+        assert device["display_name"] == "1 号开发板"
+        assert ("target_generation" in device) == include_identity
+    detail = await manager.dispatch("console.call", {"action": "target.get", "params": {"name": "lab"}})
+    assert detail["display_name"] == "1 号开发板"
+    with pytest.raises(RemoteError) as stale:
+        await manager.dispatch("console.call", {**rename, "params": {**args, "display_name": "新名字"}})
+    assert stale.value.code == "display_name_changed"
+    args["expected_display_name"] = "1 号开发板"
+    for label in ("server", "a\nb", "  ", "a\u202e"):
+        with pytest.raises(RemoteError):
+            await manager.dispatch("console.call", {**rename, "params": {**args, "display_name": label}})
+    args["display_name"] = "lab"
+    assert (await manager.dispatch("console.call", rename))["display_name"] == "lab"
+    args.update(display_name="开发板", expected_display_name="lab")
+    await manager.dispatch("console.call", rename)
+    manager.config.remove("lab")
+    manager.config.put("lab", {"host":"lab.invalid"})
+    with pytest.raises(RemoteError) as replaced:
+        await manager.dispatch("console.call", rename)
+    assert replaced.value.code == "target_binding_changed"
+    assert "开发板" not in str(manager.target_list(with_identity=True))
+
+
+async def test_edit_keeps_the_label_without_reusing_the_previous_binding(manager):
+    original = manager.target_check_binding("lab")
+    await manager.dispatch("console.call", {"action": "target.rename", "params": {
+        "name": "lab", "display_name": "板子 A",
+        "expected_target_generation": original["target_generation"]}})
+    changed = await manager.dispatch("console.call", {"action": "target.patch", "params": {
+        "name": "lab", "patch": {"port": 2022}, "expected_revision": manager.config.snapshot("lab")["revision"],
+        "expected_target_generation": original["target_generation"], "dry_run": False}})
+    assert changed["target_generation"] != original["target_generation"]
+    assert changed["display_name"] == "板子 A"
+    assert changed["target_config_fingerprint"] == manager.target_check_binding("lab")["target_config_fingerprint"]
+    assert original["target_generation"] not in manager.lifecycle.names.labels()
+    assert (await manager.dispatch("console.call", {"action": "target.get", "params": {"name": "lab"}}))["display_name"] == "板子 A"
+
+
+async def test_edit_preview_and_apply_are_bound_to_the_original_device(manager):
+    before = manager.target_check_binding("lab")
+    version = manager.config.snapshot("lab")
+    async def edit(config, dry=True):
+        return await manager.dispatch("console.call", {"action": "target.save", "params": {
+            "name": "lab", "config": {**version["config"], **config}, "mode": "replace",
+            "expected_target_generation": before["target_generation"],
+            "expected_target_config_fingerprint": before["target_config_fingerprint"],
+            "expected_revision": version["revision"], "dry_run": dry}})
+    assert (await edit({"encoding": "ascii"}))["changed_channels"] == []
+    assert (await edit({"transfer": {"host": "file.invalid"}}))["changed_channels"] == ["file"]
+    assert (await edit({"username": "u"}))["changed_channels"] == ["terminal", "file"]
+    manager.config.remove("lab")
+    manager.config.put("lab", {"host": "lab.invalid"})
+    assert manager.config.snapshot("lab")["revision"] == version["revision"]
+    with pytest.raises(RemoteError) as stale:
+        await edit({"encoding": "ascii"}, dry=False)
+    assert stale.value.code == "target_binding_changed"
+
+
+async def test_legacy_add_cannot_shadow_a_renamed_device(manager):
+    await manager.dispatch("console.call", {"action": "target.rename", "params": {
+        "name": "lab", "display_name": "Tester",
+        "expected_target_generation": manager.target_check_binding("lab")["target_generation"]}})
+    with pytest.raises(RemoteError) as clash:
+        manager.config.put("tester", {"host": "another.invalid"})
+    assert clash.value.code == "display_name_exists"
+
+
+async def test_create_with_friendly_name_returns_script_id_without_changing_preview(manager):
+    async def save(dry):
+        return await manager.dispatch("console.call", {"action": "target.save", "params": {
+            "name": "1 号开发板", "mode": "create", "config": {"host": "device.invalid"},
+            "expected_revision": manager.config.snapshot("lab")["revision"], "dry_run": dry}})
+
+    preview = await save(True)
+    assert preview["name"] == "1-号开发板" and preview["display_name"] == "1 号开发板"
+    assert len(manager.target_list()) == 2
+    created = await save(False)
+    assert created["name"] == preview["name"]
+    found = next(row for row in manager.target_list(with_identity=True) if row["name"] == created["name"])
+    assert found["display_name"] == "1 号开发板"
+    assert "display_name" not in found["config"]
+    with pytest.raises(RemoteError) as duplicate:
+        await save(False)
+    assert duplicate.value.code == "target_exists"
 
 
 async def test_create_rename_move_and_dissolve_share_one_snapshot(manager):

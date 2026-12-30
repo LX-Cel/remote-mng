@@ -138,7 +138,7 @@
           // The identity and target are fixed by the workflow. Only expose the
           // public fields from that test's current, device-specific definition.
           const target=config.bindings[s.role];
-          const spec=catalog.tests.find(t=>t.name===s.test&&ui.usableTest(t)&&t.allowed_targets.includes(target));
+          const spec=catalog.tests.find(t=>t.name===s.test&&ui.usableTest(t)&&(t.runnable_targets??t.allowed_targets).includes(target));
           fields.push(el("strong",[title,s.test,target].filter(Boolean).join(" · ")));
           if(!spec||!catalog.devices.some(d=>d.target===target&&d.enabled!==false)){
             fields.push(el("small","请先选择已启用且可运行此测试的设备。","muted"));

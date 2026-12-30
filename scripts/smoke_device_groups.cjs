@@ -118,6 +118,7 @@ async function main() {
     assert.ok(await page.locator("#device-management").isHidden());
     await group("样机 A").locator('[data-device-name="sample-main"]').waitFor();
     assert.match(await group("样机 A").locator(".group-count").innerText(), /2 台/);
+    assert.equal(await group("样机 B").count(),0,"an empty group is still a move target but takes no space");
     await bmc.waitFor();
     assert.equal(await list.locator("select, details, [role=combobox], [role=menu]").count(), 0);
     const fold = group("样机 A").getByRole("button", {name:"样机 A", exact:true});
@@ -205,17 +206,12 @@ async function main() {
     await search.clear();
 
     await bmc.getByRole("button", {name: /^sample-bmc.*(?:SSH|Telnet)/i}).tap();
-    const more = detail.getByRole("button", {name: "更多操作", exact: true});
-    await more.tap();
-    const move = page.locator("#device-tools-layer").getByRole("button", {name: "移动到分组", exact: true});
-    await move.tap();
-    assert.equal(await dialog.locator("select, details, [role=combobox], [role=menu]").count(), 0);
-    const confirmMove = dialog.getByRole("button", {name: "确认移动", exact: true});
-    assert.ok(await confirmMove.isDisabled());
-    await choice("样机 B").check();
-    await confirmMove.tap();
-    await dialog.waitFor({state: "hidden"});
-    assert.ok(await more.evaluate(element => document.activeElement === element));
+    const picker = detail.getByRole("combobox", {name:"移动到分组"});
+    await picker.selectOption({label:"样机 B"});
+    await page.getByRole("button",{name:"撤销移动"}).waitFor();
+    assert.equal(await dialog.isVisible(),false);
+    assert.equal(await picker.locator("option:checked").innerText(),"样机 B");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await back.tap();
     await group("样机 B").locator('[data-device-name="sample-bmc"]').waitFor();
 

@@ -108,6 +108,7 @@ def commands(groups, sub):
     listing = sub(actions, "list", "List saved workflows")
     listing.add_argument("--limit", type=int, default=100)
     listing.add_argument("--offset", type=int, default=0)
+    listing.add_argument("--summary", action="store_true", help="Include the latest receipt, locations and repeat eligibility")
     listing.add_argument("--query", help="Search workflow names, groups and devices")
     _group_commands(actions, sub)
     _environment_commands(actions, sub)
@@ -123,6 +124,8 @@ def commands(groups, sub):
     save.add_argument("--id", help="Existing workflow to edit")
     save.add_argument("--revision", type=int, help="Required when editing an existing workflow")
     save.add_argument("--request-id", required=True)
+    save.add_argument("--binding", action="append", default=[], metavar="ROLE=VALUE", help="Bind a new workflow at creation")
+    save.add_argument("--expected-generation", action="append", default=[], metavar="ROLE=GENERATION")
     bind = sub(actions, "bind", "Bind role names to your own device aliases and absolute project directories")
     bind.add_argument("id")
     bind.add_argument("--binding", action="append", metavar="ROLE=VALUE", required=True)
@@ -145,6 +148,7 @@ def commands(groups, sub):
     run.add_argument("id")
     run.add_argument("--revision", required=True, type=int)
     run.add_argument("--request-id", required=True)
+    run.add_argument("--repeat-from", help="Repeat a reviewed read-only check using its latest successful run ID")
     run.add_argument("--review-token", help="Preflight token required with one-run settings or managed tests")
     for command in (run, report):
         command.add_argument("--wait", action="store_true",
@@ -279,6 +283,8 @@ async def dispatch(client, args):
                                                    args.wait_timeout if args.wait else 0)
     params = {k: getattr(args, k) for k in ("id", "revision", "request_id", "run_id", "limit", "offset", "query")
               if getattr(args, k, None) is not None}
+    if action == "list" and args.summary:
+        params["summary"] = True
     if action == "environment":
         operation = args.environment_action
         if operation == "list":
@@ -309,6 +315,9 @@ async def dispatch(client, args):
     elif action in {"save", "validate"}:
         if action == "save" and bool(args.id) != bool(args.revision):
             raise RemoteError("invalid_arguments", "修改工作流时同时提供 --id 和 --revision。")
+        if action == "save" and (args.binding or args.expected_generation):
+            params["bindings"] = _role_values(args.binding)
+            params["expected_target_generations"] = _role_values(args.expected_generation)
         params["definition"] = parse_definition_json(_file(args.file, MAX_DEFINITION, stdin=True))
     elif action == "bind":
         params["bindings"] = _role_values(args.binding)
@@ -320,6 +329,8 @@ async def dispatch(client, args):
             params["environment_id"] = args.environment_id
         if settings:
             params["run_settings"] = settings
+        if action == "run" and args.repeat_from is not None:
+            params["repeat_from"] = args.repeat_from
         if action == "run" and args.review_token is not None:
             params["review_token"] = args.review_token
     elif action == "export":

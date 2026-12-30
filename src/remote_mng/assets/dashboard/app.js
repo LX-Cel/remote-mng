@@ -103,10 +103,29 @@
     if (globalThis.window?.rmgMotion) return window.rmgMotion.text(element, value);
     element.textContent = value;
   };
-  const notice = (message = "", kind = "") => {
-    const box = $("notice");
+  let deviceSuccessTimer;
+  const dismissSuccess = () => { if (noticeKind === "success") notice(); };
+  const notice = (message = "", kind = "", action) => {
+    const box = $("notice"), update = $("device-update");
     const updated = box.textContent !== message || noticeKind !== kind;
     noticeKind = kind; noticePage = navigationState().view;
+    if (deviceSuccessTimer) clearTimeout(deviceSuccessTimer);
+    if (update && kind === "success" && noticePage === "devices") {
+      box.hidden = true;
+      box.textContent = "";
+      const label = document.createElement("span");
+      label.textContent = message;
+      update.replaceChildren(label);
+      if (action) update.append(action);
+      else deviceSuccessTimer = setTimeout(dismissSuccess, 3600);
+      update.hidden = false;
+      globalThis.window?.rmgMotion?.reveal(update, "status");
+      return;
+    }
+    if (update && !update.hidden) {
+      update.hidden = true;
+      update.replaceChildren();
+    }
     if (updated) box.textContent = message;
     box.hidden = !message;
     box.className = "notice" + (kind === "bad" ? " bad" : kind === "success" ? " good" : "");
@@ -526,11 +545,11 @@
         deviceIssue && diagnosticRenderer ? diagnosticRenderer.explainCheck(check || {state: "fail", message: item.message, advice: item.advice, diagnostic: item.evidence}) : item;
       const card = el("article", null, "target-card pending-row");
       const top = el("div", null, "row-top");
-      const title = item.workflow_name || (item.task_id ? item.message || short(item.task_id) : item.target) || "本地任务";
+      const title = item.workflow_name || (item.task_id ? item.message || short(item.task_id) : target?.display_name || item.target) || "本地任务";
       top.append(el("h3", title), badge(item.state));
       card.append(top);
       if (explanation.message && explanation.message !== title) card.append(el("p", explanation.message));
-      const context = [!deviceIssue && item.target, item.observed_at && stamp(item.observed_at)].filter(Boolean);
+      const context = [!deviceIssue && (item.target_display_name || item.target), item.observed_at && stamp(item.observed_at)].filter(Boolean);
       if (context.length) card.append(el("p", context.join(" · "), "small"));
       if (item.evidence?.stage) {
         const sent = {not_sent: "业务命令尚未发送", sent: "业务输入已经发送，请先查询原记录", unknown: "是否执行仍待确认"};
@@ -545,22 +564,25 @@
         await selectTask(item.task_id);
         $("task-detail").scrollIntoView({block: "nearest"});
       }));
-      else if (item.workflow_run_id) card.append(button("查看工作流运行", () => {
+      else if (item.workflow_run_id) card.append(button(({confirm:"核对并继续",conflict:"处理同名文件",select_file:"选择文件"})[item.decision?.kind]||"查看运行", () => {
         if (typeof CustomEvent === "undefined") return;
         document.dispatchEvent(new CustomEvent("rmg:navigate", {detail: "operations"}));
         document.dispatchEvent(new CustomEvent("rmg:select-workflow-run", {
           detail: {id: item.workflow_run_id, stepId: item.decision?.step_id},
         }));
       }));
-      else if (item.target) card.append(button("查看设备", () => {
-        if (typeof CustomEvent !== "undefined") document.dispatchEvent(new CustomEvent("rmg:show-target", {detail: item.target}));
-      }));
-      const subject = item.task_id ? "任务 " + item.task_id : item.workflow_run_id ? "工作流运行 " + item.workflow_run_id : "设备 " + item.target;
-      const prompt = `请使用 remote-mng 检查${subject}。先读取故障阶段和证据，结果未知时查询原记录，不重发业务命令。说明可核实的下一步。`;
-      card.append(button("复制排查请求", async () => {
-        try { await navigator.clipboard.writeText(prompt); notice("已复制排查请求。", "success"); }
-        catch { notice(prompt); }
-      }));
+      else if (item.target) {
+        const action=item.device_summary?.recovery?.action;
+        const name=action==="verify_identity"?"核对 SSH 指纹":action==="provide_credentials"?
+          (item.device_summary.recovery.channel==="file"?"更新文件登录":"更新登录方式"):
+          item.device_summary?.alerts?.length?"查看资源占用":"查看设备";
+        card.append(button(name,()=>{
+          if(typeof CustomEvent==="undefined")return;
+          const detail=target?.target_generation?{name:item.target,target_generation:target.target_generation,
+            target_config_fingerprint:target.target_config_fingerprint,resolve:action||"",metrics:Boolean(item.device_summary?.alerts?.length)}:item.target;
+          document.dispatchEvent(new CustomEvent("rmg:show-target",{detail}));
+        }));
+      }
       container.append(card);
     }
     if (total > items.length) {
@@ -1193,7 +1215,7 @@
       return false;
     }
   }
-  if (typeof window !== "undefined") window.rmgDashboard = {api, openTerminalWindow, readState, download, upload, notice, confirm: confirmAction, onBackdropClick, refreshOverview, chooseLog, hasToken: () => Boolean(token), isLocking: () => locking,
+  if (typeof window !== "undefined") window.rmgDashboard = {api, openTerminalWindow, readState, download, upload, notice, dismissSuccess, confirm: confirmAction, onBackdropClick, refreshOverview, chooseLog, hasToken: () => Boolean(token), isLocking: () => locking,
     destination,
     setDiagnosticRenderer: (renderer) => {
       diagnosticRenderer = renderer;

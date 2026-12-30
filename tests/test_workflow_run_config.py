@@ -41,9 +41,14 @@ async def test_run_settings_pin_route_and_paths_without_rebinding(manager, tmp_p
     assert default["bindings"]["board"] == "qa"
     assert default["steps"][1]["output"] == "received /incoming/package.tar"
 
+    for key, label in (("qa", "调试板"), ("release", "发布板")):
+        await call("console.call", {"action": "target.rename", "params": {
+            "name": key, "display_name": label, "expected_target_generation": manager.lifecycle.current(key)}})
+    assert (await call("workflow.run-config", base))["device_display_names"] == {"board": "调试板"}
     change = {"bindings": {"board": "release"}}
     incomplete = await call("workflow.run-config", {**base, "run_settings": change})
     assert incomplete["bindings"]["board"] == "release"
+    assert incomplete["device_display_names"] == {"board": "发布板"}
     assert [(row["step_id"], row["field"], row["value"]) for row in incomplete["missing_paths"]] == [
         ("ship", "destination_dir", None),
     ]

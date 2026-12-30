@@ -125,24 +125,28 @@ def discover(home=None, *, install_dir=None, claude_dir=None, codex_dir=None):
     selected_claude = claude_dir if claude_dir is not None else marker.get("claude_dir")
     native = _profiles(selected_claude, codex_dir)
     profiles = _locations(records, selected_claude, codex_dir)
+    detected = _detected_clients(native)
+    rows = []
+    for host, label in HOSTS.items():
+        shared_with = _shared_with(profiles, host, profiles[host])
+        if host == "claude-code" and profiles[host] == Path.home() / ".claude" / "skills":
+            # OpenCode also reads the default Claude-compatible folder, even
+            # when its own explicit selection targets another directory.
+            shared_with = sorted({*shared_with, "opencode"})
+        rows.append({"id": host, "label": label, "detected": detected[host],
+                     "skills_dir": str(profiles[host]), "shared_with": shared_with})
+    return rows
+
+
+def _detected_clients(native):
     detection = {
         "claude-code": ("claude", [native["claude-code"].parent / "settings.json", Path.home() / ".claude.json"]),
         "codex": ("codex", [Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"]),
         "opencode": ("opencode", [native["opencode"].parent / name for name in ("opencode.json", "opencode.jsonc", "cli.json")]),
         "hermes": ("hermes", [native["hermes"].parent / "config.yaml"]),
     }
-    rows = []
-    for host, label in HOSTS.items():
-        program, configs = detection[host]
-        shared_with = _shared_with(profiles, host, profiles[host])
-        if host == "claude-code" and profiles[host] == Path.home() / ".claude" / "skills":
-            # OpenCode also reads the default Claude-compatible folder, even
-            # when its own explicit selection targets another directory.
-            shared_with = sorted({*shared_with, "opencode"})
-        rows.append({"id": host, "label": label, "detected": bool(shutil.which(program)
-                     or any(path.is_file() for path in configs)), "skills_dir": str(profiles[host]),
-                     "shared_with": shared_with})
-    return rows
+    return {host: bool(shutil.which(program) or any(path.is_file() for path in configs))
+            for host, (program, configs) in detection.items()}
 
 
 def bindings_registry_path(home):
@@ -268,9 +272,27 @@ def status(home=None, *, install_dir=None, claude_dir=None, codex_dir=None):
     records = _registry(context.home)
     selected_claude = claude_dir if claude_dir is not None else context.marker.get("claude_dir")
     profiles = _locations(records, selected_claude, codex_dir)
+    detected = _detected_clients(_profiles(selected_claude, codex_dir))
+    hosts = []
+    locations = {}
+    for host, skills in profiles.items():
+        row, owner, _ = _inspect(context, host, skills)
+        if host in detected:
+            row["detected"] = detected[host]
+        row["shared_with"] = _shared_with(profiles, host, skills)
+        hosts.append(row)
+        # Never merge two clients with different ownership or repair advice.
+        key = (skills, row["state"], row["manageable"], row["bound_home"], row["reason"], row["version"])
+        locations.setdefault(key, []).append((row, owner))
+
+    for group in locations.values():
+        primary = next((row for row, owner in group if row["id"] == owner and row["bound_home"]), None)
+        primary = primary or next((row for row, _ in group if row.get("detected")), group[0][0])
+        label = "、".join(row["label"] for row, _ in group)
+        for row, _ in group:
+            row.update(location_id=primary["id"], location_label=label)
     return {"home": str(context.home), "environment": _environment(), "command": context.bound_command(),
-            "hosts": [{**_inspect(context, host, skills)[0], "shared_with": _shared_with(profiles, host, skills)}
-                      for host, skills in profiles.items()]}
+            "hosts": hosts}
 
 
 def _mutable_connection(context, host, skills):

@@ -41,6 +41,26 @@ async def manager(tmp_path, monkeypatch):
     await current.close()
 
 
+async def test_session_titles_and_search_follow_device_rename_without_rebinding_history(manager):
+    first = await manager.session_open("lab")
+    binding = manager.target_check_binding("lab")
+    manager.lifecycle.names.rename("lab", {"display_name": "样机 Alpha",
+        "expected_target_generation": binding["target_generation"]})
+    current = manager.session_get(first["id"])
+    assert current["target"] == "lab" and current["target_display_name"] == "样机 Alpha"
+    assert manager.target_check_binding("lab") == binding
+    assert manager.session_page(query="样机 alpha")["active"][0]["id"] == first["id"]
+    assert manager.session_page(query="lab")["matched_active"] == 1
+    manager.store.put({"id":"different-generation", "kind":"session", "target":"lab",
+                       "target_generation":"older-board", "state":"closed"})
+    assert manager.session_page(query="样机")["matched_history"] == 0
+    assert not manager.session_get("different-generation").get("target_display_name")
+    manager.lifecycle.names.rename("lab", {"display_name": "lab",
+        "expected_target_generation": binding["target_generation"]})
+    assert not manager.session_get(first["id"]).get("target_display_name")
+    assert manager.session_page(query="样机")["matched_active"] == 0
+
+
 async def test_session_http_page_keeps_all_active_and_searches_entire_history(manager):
     first = await manager.session_open("lab", source={"kind": "agent", "id": "agent-a", "name": "编译验证"})
     second = await manager.session_open("lab", source={"kind": "agent", "id": "agent-b", "name": "设备调试"})

@@ -109,7 +109,7 @@
           const label = node("label", null, "device-package-choice");
           const input = node("input");
           input.type = "checkbox";
-          input.setAttribute("aria-label", item.name);
+          input.setAttribute("aria-label", item.display_name || item.name);
           input.addEventListener("change", () => {
             if (input.checked) request.selected.add(item.name);
             else request.selected.delete(item.name);
@@ -117,7 +117,8 @@
           });
           request.checkboxes.set(item.name, input);
           const text = node("span", null, "device-package-choice-copy");
-          text.append(node("strong", item.name), node("small", endpoint(item.config)));
+          text.append(node("strong", item.display_name || item.name),
+            node("small", [item.display_name && item.name,endpoint(item.config)].filter(Boolean).join(" · ")));
           label.append(input, text);
           fieldset.append(label);
         }

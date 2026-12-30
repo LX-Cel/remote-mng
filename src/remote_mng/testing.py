@@ -23,7 +23,7 @@ from .errors import RemoteError
 from .rpc_dispatch import call_handler
 from .session_identity import REQUEST_SOURCE, caller_scope, request_actor, session_source
 from .testing_models import (DEFAULT_SETTINGS, fingerprint, is_loopback, parameter_values,
-                             render_command, validate_config, validate_definition)
+                             render_command, runnable_targets, validate_config, validate_definition)
 from .testing_evidence import Archive, Normalizer, ResultParser, replay
 
 
@@ -190,8 +190,9 @@ class Testing:
 
     def config_get(self):
         full = self.manager.config.read()
-        return {"revision": self.manager.config._revision(full), "config": copy.deepcopy(self._document()),
-                **self.snapshot()}
+        return {"revision": self.manager.config._revision(full),
+                "config": copy.deepcopy(full.get("testing", {"devices": {}, "definitions": {}, "settings": DEFAULT_SETTINGS})),
+                "runnable_targets": runnable_targets(full), **self.snapshot()}
 
     async def call(self, method, params=None):
         methods = {"test.config.get": self.config_get, "test.config.put": self.configure,
@@ -353,20 +354,37 @@ class Testing:
                 claims.setdefault(resource, set()).add(run)
         return claims
 
-    def monitor_resources(self, targets, devices):
+    def _resource_owners(self, targets, devices):
+        """Resolve shared endpoints once for a whole device-directory snapshot."""
         keys = {name: self.resource_keys(name, cfg, devices.get(name, {})) for name, cfg in targets.items()}
         owners = {}
         for order, (name, device) in enumerate(devices.items()):
             if device.get("enabled", True):
                 for key in keys.get(name, ()):
                     owners.setdefault(key, (order, device))
+        managed = {}
         for name, resources in keys.items():
             if name in devices and devices[name].get("enabled", True):
+                managed[name] = devices[name]
                 continue
             owner = min((owners[key] for key in resources if key in owners), key=lambda pair: pair[0], default=None)
             if owner:
-                keys[name] = self.resource_keys(name, targets[name], owner[1])
+                managed[name] = owner[1]
+        return keys, managed
+
+    def monitor_resources(self, targets, devices):
+        keys, managed = self._resource_owners(targets, devices)
+        for name, owner in managed.items():
+            if owner is not devices.get(name):
+                keys[name] = self.resource_keys(name, targets[name], owner)
         return keys
+
+    def managed_targets(self, settings):
+        devices = settings.get("testing", {}).get("devices", {})
+        if not devices:
+            return set()
+        _, managed = self._resource_owners(settings.get("targets", {}), devices)
+        return set(managed)
 
     def _managed_device(self, target):
         """An unlabelled alias is not permission to bypass a managed endpoint."""
@@ -416,6 +434,8 @@ class Testing:
     def _public(self, run, *, controls=None, claims=None):
         value = {key: copy.deepcopy(item) for key, item in run.items()
                  if key not in {"definition", "profile_snapshot", "target_snapshot", "storage", "fingerprint"}}
+        if title := self.manager.lifecycle.names.labels().get(run.get("target_generation")):
+            value["target_display_name"] = title
         value["control"] = (self._control(run["target"]) if controls is None
                             else controls.get(run["target"], {"paused": False, "reason": None}))
         value["blocked_by"] = []
@@ -463,10 +483,12 @@ class Testing:
             conditions.append("rowid < ?")
             args.append(cursor)
         if query:
+            matches = self.manager.lifecycle.names.matching_generations(query)
             conditions.append("""(instr(lower(id),lower(?)) OR instr(lower(target),lower(?))
                 OR instr(lower(json_extract(data,'$.test')),lower(?)) OR instr(lower(request_id),lower(?))
-                OR instr(strftime('%Y-%m-%d',json_extract(data,'$.created_at'),'unixepoch','localtime'),?))""")
-            args.extend([query] * 5)
+                OR instr(strftime('%Y-%m-%d',json_extract(data,'$.created_at'),'unixepoch','localtime'),?)
+                OR json_extract(data,'$.target_generation') IN (SELECT value FROM json_each(?)))""")
+            args.extend([query] * 5 + [json.dumps(matches)])
         if state != "all":
             conditions.append({"active": "json_extract(data,'$.state') IN ('queued','running')",
                                "attention": "(json_extract(data,'$.state')='needs_attention' OR json_extract(data,'$.verdict')='unknown')",
@@ -485,27 +507,36 @@ class Testing:
                 "next_cursor": rows[limit - 1][0] if len(rows) > limit else None}
 
     def catalog(self, target=None):
-        doc = self._document()
-        tests = [{"name": name, **definition} for name, definition in doc.get("definitions", {}).items()
+        with self.manager.config.lock:
+            full = self.manager.config.read()
+            doc = full.get("testing", {})
+            registry = self.manager.lifecycle
+            labels = registry.names.labels()
+            generations = registry.generations_for(full.get("targets", {}), reconcile=False) if labels else {}
+        candidates = runnable_targets(full)
+        tests = [{"name": name, **definition, "runnable_targets": candidates[name]}
+                 for name, definition in doc.get("definitions", {}).items()
                  if target is None or target in definition.get("allowed_targets", [])]
         devices = [{"target": name, **device, "control": self._control(name),
                     "session_id": self.sessions.get(name),
                     "state": "connected" if self.sessions.get(name) in self.manager.sessions else "disconnected"}
                    for name, device in doc.get("devices", {}).items() if target is None or target == name]
-        return {"revision": self.manager.config._revision(self.manager.config.read()), "tests": tests, "devices": devices}
+        for row in devices:
+            if title := labels.get(generations.get(row["target"])):
+                row["display_name"] = title
+        return {"revision": self.manager.config._revision(full), "tests": tests, "devices": devices}
 
     def preflight(self, target=None, test=None, parameters=None):
         if any(v is not None and (not isinstance(v, str) or not v) for v in (target, test)):
             raise RemoteError("invalid_params", "请选择有效的设备与测试。")
-        doc = self._document()
+        full = self.manager.config.read()
+        doc = full.get("testing", {})
         # Only resolve missing read-only inputs. Submission always requires this exact pair.
         if target is None or test is None:
-            choices = [(name, rule) for name, device in doc.get("devices", {}).items()
-                       if device.get("enabled", True) and target in (None, name)
-                       for rule, spec in doc.get("definitions", {}).items()
-                       if test in (None, rule) and spec.get("enabled", True) and name in spec.get("allowed_targets", [])]
+            choices = [(name, rule) for rule, names in runnable_targets(full, only=target).items()
+                       if test in (None, rule) for name in names]
             if len(choices) != 1:
-                raise RemoteError("test_selection_required", "请指定测试设备和项目。" if choices else "没有匹配的已启用测试。",
+                raise RemoteError("test_selection_required", "请指定测试设备和项目。" if choices else "没有匹配的可运行测试。",
                                   {"targets": sorted({name for name, _ in choices}),
                                    "tests": sorted({rule for _, rule in choices}), "business_input": "not_sent"})
             target, test = choices[0]
@@ -534,7 +565,7 @@ class Testing:
         if shutil.disk_usage(self.root).free < settings["min_free_bytes"]:
             blockers.append("archive_space")
         return {"target": target, "test": test, "parameters": values, "allowed": not blockers, "ready": not blockers,
-                "revision": self.manager.config._revision(self.manager.config.read()),
+                "revision": self.manager.config._revision(full),
                 # A saved board outlives edits to unrelated devices. Only its actual
                 # test setup belongs in the durable binding. Dispatch still requires
                 # the exact current configuration revision from the fresh preflight.

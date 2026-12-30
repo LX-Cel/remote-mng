@@ -129,7 +129,7 @@ window.rmgTerminalInspector = function (ctx) {
   }
   function analyze(ids) {
     if (!ids.length || current().id !== id || !window.rmgAgentRuns) return;
-    window.rmgAgentRuns.open({intent:"terminal",label:current().record?.target || "终端",
+    window.rmgAgentRuns.open({intent:"terminal",label:current().record?.target_display_name || current().record?.target || "终端",
       refs:{session_id:id,ids}});
   }
   function draft(ids,trigger) {

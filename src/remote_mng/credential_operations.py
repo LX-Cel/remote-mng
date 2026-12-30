@@ -104,7 +104,8 @@ class CredentialOperations:
 
         password_field = {"password": password} if endpoint == "login" else {"connection_passwords": {endpoint: password}}
         options = {"name": name, "mode": "replace", "config": snapshot["config"],
-                   "expected_revision": expected_revision, "dry_run": False, "remember_password": True,
+                   "expected_revision": expected_revision, "expected_target_generation": expected_generation,
+                   "expected_target_config_fingerprint": expected_fingerprint, "dry_run": False, "remember_password": True,
                    **password_field}
         try:
             await self.administration.save_target(

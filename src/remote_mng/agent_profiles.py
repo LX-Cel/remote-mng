@@ -315,7 +315,13 @@ class Profiles:
                 # editable without exposing the arguments or disabling other CLIs.
                 profiles.append(dict(id=key, name=record["name"], builtin=False, available=False,
                                      command="", reason="原命令或参数已不受支持，请重新编辑启动命令。"))
-        return dict(environment=ENVIRONMENT, profiles=profiles, default_id=data.get("default_id", ""))
+        preferred = data.get("default_id", "")
+        candidates = [item["id"] for item in profiles if item["available"]]
+        # A broken explicit binding is never permission to switch providers.
+        suggested = preferred if preferred in candidates else ""
+        if not preferred and len(candidates) == 1:
+            suggested = candidates[0]
+        return dict(environment=ENVIRONMENT, profiles=profiles, default_id=preferred, suggested_id=suggested)
 
     def change(self, action, params, *, binding=None):
         data = self._read()

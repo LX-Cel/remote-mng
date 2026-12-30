@@ -242,8 +242,38 @@ def validate_config(document, manager, settings=None):
     return result
 
 
+def runnable_targets(settings, *, only=None):
+    """Static candidates, never an authorization to run. Keep the declared allowlist intact."""
+    testing = settings.get("testing", {})
+    devices = testing.get("devices", {})
+    targets = settings.get("targets", {})
+    profiles = settings.get("profiles", {})
+    ready, simulated = set(), set()
+    for name, device in devices.items():
+        if only is not None and name != only:
+            continue
+        config = targets.get(name)
+        if not config or not device.get("enabled", True) or not profiles.get(device.get("profile"), {}).get("prompt"):
+            continue
+        permissions = config.get("allowed_actions")
+        if permissions is not None and "session" not in permissions:
+            continue
+        ready.add(name)
+        if is_loopback(config):
+            simulated.add(name)
+    result = {}
+    for name, test in testing.get("definitions", {}).items():
+        validation = test.get("validation")
+        if not test.get("enabled") or test.get("risk") == "high" or validation not in ("device", "simulator"):
+            result[name] = []
+            continue
+        usable = simulated if validation == "simulator" else ready
+        result[name] = list(dict.fromkeys(target for target in test.get("allowed_targets", []) if target in usable))
+    return result
+
+
 def is_loopback(config):
-    if config.get("jump") or config.get("proxy"):
+    if config.get("jump") or config.get("proxy") or config.get("transport"):
         return False
     try:
         return ipaddress.ip_address(config.get("host", "")).is_loopback

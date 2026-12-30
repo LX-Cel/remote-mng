@@ -38,6 +38,28 @@ async def status(manager, request_id):
     return await manager.dispatch("target.password.status", {"name": "dev", "request_id": request_id})
 
 
+async def test_console_login_recovery_only_updates_reviewed_endpoint_and_shares_receipt(manager):
+    request = await reviewed_write(manager, "jump", "ui-repair")
+    saved = await manager.console.call("target.password.set", request)
+    assert saved == await status(manager, "ui-repair")
+    assert saved == await manager.console.call("target.password.status", {"name":"dev", "request_id":"ui-repair"})
+    assert saved["state"] == "succeeded"
+    current = await reviewed_write(manager, "transfer")
+    transient = {"name":"dev", "expected_revision":current["expected_revision"], "endpoint":"transfer",
+                 "expected_target_generation":current["expected_generation"],
+                 "expected_target_config_fingerprint":current["expected_fingerprint"], "dry_run":False,
+                 "password":"temporary for transfer"}
+    with pytest.raises(RemoteError) as replaced:
+        await manager.console.call("target.password.save", {**transient, "expected_target_generation":"stale"})
+    assert replaced.value.code == "target_binding_changed"
+    await manager.console.call("target.password.save", transient)
+    latest = manager.config.snapshot("dev")["config"]
+    assert latest["password_env"] == "LOGIN_SECRET" and "password_ref" not in latest
+    assert resolve_reference(latest["jump"]["password_ref"]) == request["password"]
+    assert resolve_reference(latest["transfer"]["password_ref"]) == transient["password"]
+    assert transient["password"] not in json.dumps(latest)
+
+
 async def test_each_endpoint_publishes_only_its_password_and_preserves_original_receipt(manager):
     requests = []
     for endpoint in ("login", "jump", "transfer"):

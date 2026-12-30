@@ -216,7 +216,10 @@ async def test_scheduler_holds_rejected_credentials_until_reconfirmed(monitor, e
     binding = manager.target_check_binding("lab")
     service.connected("lab", binding)
     state["error"] = error
-    assert (await service.refresh("lab"))["summary"]["state"] == expected
+    report = (await service.refresh("lab"))["summary"]
+    assert report["state"] == expected
+    assert report["recovery"]["channel"] == "terminal"
+    assert report["recovery"]["action"] == ("verify_identity" if expected == "trust_required" else "provide_credentials")
     service.next_due.clear()
     service.start()
     await asyncio.sleep(.05)
@@ -224,7 +227,7 @@ async def test_scheduler_holds_rejected_credentials_until_reconfirmed(monitor, e
     state.pop("error")
     service.connected("lab", binding)
     recovered = service.status("lab")["summary"]
-    assert recovered["state"] == "online"
+    assert recovered["state"] == "online" and "recovery" not in recovered
     service.next_due.clear()
     await asyncio.sleep(1.1)
     assert len(calls) == 2
@@ -245,6 +248,7 @@ async def test_file_only_samples_its_own_route_and_stale_success_cannot_enroll(m
     service.connected("routed", binding, "file")
     sampled = (await service.refresh("routed"))["summary"]
     assert sampled["state"] == "file_only" and sampled["system_logins"] is None
+    assert sampled["state_label"] == "仅文件可用"
     assert opened == [("127.0.0.3", "files", True)] and not calls
     manager.config.put("routed", {"host": "127.0.0.4"})
     service.connected("routed", binding, "terminal")
@@ -268,6 +272,7 @@ async def test_file_fingerprint_failure_exposes_only_the_affected_ssh_route(moni
     service.connected("files", binding, "file")
     summary = (await service.refresh("files"))["summary"]
     assert summary["channel"] == "file" and summary["state"] == "trust_required"
+    assert summary["recovery"] == {"channel": "file", "action": "verify_identity", "route": "jump"}
     assert summary["channels"]["terminal"]["error"] is None
     assert summary["channels"]["file"]["error"] == {
         "code": "host_key_untrusted", "message": "Fixture key changed", "route": "jump",

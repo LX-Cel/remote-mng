@@ -20,7 +20,8 @@ STATIC = {"GET /ui/", "GET /ui/{asset}", "GET /update/", "GET /update/{asset}"}
 # Browser-only grants are separate from the observable business actions on GET /live.
 BROWSER = {"POST launch", "POST device-groups/view", "POST sessions/view", "POST sessions/{id}/heartbeat",
            "POST sessions/{id}/live", "GET workflows/authoring", "GET editor-channels", "POST editor-channels"}
-HIDDEN_INPUT = {"POST admin/credential.set"}
+# Plaintext never traverses MCP. Check the original request through target_password_status.
+HIDDEN_INPUT = {"POST admin/credential.set", "POST admin/target.password.set"}
 REGISTRIES = {
     "POST admin/{action}": console_api._ADMIN_FIELDS,
     "POST workflows/{action}": WORKFLOW_ACTIONS,
@@ -125,11 +126,12 @@ async def test_full_mcp_has_typed_tools_and_identity_guards(tmp_path):
     rows = inventory()
     missing = {(route, tool) for route, (_, names) in rows.items() for tool in names if tool not in tools}
     assert not missing, missing
-    assert not {"admin_call", "console_call", "credential_set"} & tools.keys()
+    assert not {"admin_call", "console_call", "credential_set", "target_password_set"} & tools.keys()
+    assert {"name", "request_id"} <= tools["target_password_status"]
     assert {"new", "session_id", "request_id"} <= tools["session_shared"]
     for name in ("credential_list", "credential_delete", "target_save", "target_password_remember", "vault_setup", "vault_unlock"):
         assert not {"value", "password", "connection_passwords", "passphrase"} & tools[name]
-    for name in ("target_check", "target_inspect", "target_inspect_start", "hostkey_probe", "profile_test"):
+    for name in ("target_check", "target_inspect", "target_inspect_start", "hostkey_probe", "profile_test", "target_save"):
         assert {"expected_target_generation", "expected_target_config_fingerprint"} <= tools[name], name
     for name in ("helper_install", "helper_health", "helper_storage", "helper_install_at"):
         assert {"expected_revision", "expected_target_generation"} <= tools[name], name
@@ -188,7 +190,8 @@ def frontend_calls():
 def test_frontend_literals_reference_known_business_routes():
     public = {key.split(" ", 1)[1] for key in inventory()}
     calls = list(frontend_calls())
-    assert {"admin/target.save", "testing/run", "workflows/run", "agent-runs/preview", "files/transfers",
+    assert {"admin/target.save", "admin/device_group.move", "testing/run", "workflows/run",
+            "agent-runs/preview", "files/transfers",
             "sessions/{id}/commands/{request_id}", "sessions/{id}/exec", "terminal/guide"} <= {
         path for _, path, _ in calls}
     unknown = [(file, path) for file, path, partial in calls

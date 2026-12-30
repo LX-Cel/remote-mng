@@ -5,6 +5,8 @@
   max-width: 900px;
   container-type: inline-size;
 }
+.wf-command-toggle { justify-self:start; }
+.wf-command-options:not([hidden]) { display:grid; gap:10px; }
 .wf-template-block, .wf-template-options {
   display: grid;
   gap: 12px;
@@ -90,7 +92,7 @@
   justify-content: end;
   gap: 8px;
 }
-.wf-template-actions > :first-child { margin-inline-end: auto; }
+.wf-template-actions > :first-child:not(:only-child) { margin-inline-end: auto; }
 @container (max-width: 510px) {
   .wf-template-block { padding: 12px; }
   .wf-template .wf-template-row, .wf-template-row:has(.wf-template-file:not([hidden])) {
@@ -100,5 +102,6 @@
   .wf-template .wf-check { min-height: 34px; }
   .wf-template-actions { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); }
   .wf-template-actions > button { margin: 0; padding-inline: 6px; min-height: 42px; white-space: normal; }
-  .wf-template-actions > :first-child { margin-inline-end: 0; }
+  .wf-template-actions > :only-child { grid-column: 1 / -1; }
+  .wf-template-actions > :first-child:not(:only-child) { margin-inline-end: 0; }
 }

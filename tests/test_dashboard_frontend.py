@@ -207,7 +207,7 @@ function response(path) {
   assert.equal($('task-title').textContent,older.title);
   assert(events.some(e=>e.type==='rmg:navigate'&&e.detail==='tasks'));
   assert(textTree(workflow).includes('等待选择如何处理同名文件'));
-  workflow.children.find(item=>item.textContent==='查看工作流运行').handlers.click();
+  workflow.children.find(item=>item.textContent==='处理同名文件').handlers.click();
   assert(events.some(e=>e.type==='rmg:select-workflow-run'&&e.detail.id==='run-42'&&e.detail.stepId==='upload'));
   assert(events.some(e=>e.type==='rmg:overview'&&e.detail.counts.attention===2));
   assert(requests.every(r=>r.options.method==='GET'));
@@ -704,8 +704,13 @@ context.window={};const listeners={};document.addEventListener=(name,callback)=>
 function response(path){return path.endsWith('/overview?scope=workspace')?{server:{},targets:[],tasks:[],sessions:[],operations:[]}:{installation:{},history:[]};}
 (async()=>{run(SCRIPT_PATH);await flush();const $=id=>document.getElementById(id),notice=context.window.rmgDashboard.notice;
  enterPage('devices',listeners);notice('已保存设备 lab。','success');
- enterPage('devices',listeners);assert.equal($('notice').hidden,false);
- enterPage('testing',listeners);assert.equal($('notice').hidden,true);
+ enterPage('devices',listeners);assert.equal($('notice').hidden,true);
+ const status=$('device-update');assert.equal(status.hidden,false);
+ assert.equal(status.children[0].textContent,'已保存设备 lab。');
+ const undo=document.createElement('button');notice('已改名','success',undo);
+ assert.equal(status.children[1],undo);
+ enterPage('testing',listeners);assert.equal(status.hidden,true);assert.equal(status.children.length,0);
+ assert.equal($('notice').hidden,true);
  notice('管理器连接失败','bad');enterPage('sessions',listeners);
  assert.equal($('notice').textContent,'管理器连接失败');assert.equal($('notice').className,'notice bad');
  notice('未分类但需要保留的错误');enterPage('settings',listeners);

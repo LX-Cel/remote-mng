@@ -295,7 +295,8 @@ window.rmgTerminalWorkspace = function (ctx) {
       if (!$("session-agent-analyze").hidden) add("让 Agent 分析",() => $("session-agent-analyze").click(),"agent");
       if (!$("session-save-command").hidden) add("保存命令",() => $("session-save-command").click(),"mark");
     }
-    if (window.rmgExtensions) general.push(...window.rmgExtensions.paletteActions(terminal));
+    general.push(...(ctx.deviceCommands?.() || []));
+    if (window.rmgExtensions) general.push(...window.rmgExtensions.paletteActions(terminal, ctx.deviceScope?.()));
     add("键盘快捷键",shortcuts,"keyboard");
     add("新建终端",async () => {
       if (current().view === "sessions" || await ctx.navigate("sessions")) $("session-open-picker").click();
@@ -304,7 +305,7 @@ window.rmgTerminalWorkspace = function (ctx) {
       add(tab.textContent.trim(),() => tab.click(),"right","页面");
     }
     for (const row of panes.list()) add(panes.tabName(row),() => panes.choose(row.id),"terminal","会话");
-    for (const device of ctx.devices()) add(device.name,() => ctx.showDevice(device.name),"settings","设备");
+    for (const device of ctx.devices()) add(device.display_name || device.name,() => ctx.showDevice(device.name),"settings",device.display_name ? "设备 · " + device.name : "设备");
     window.rmgTerminalKit.picker("快速访问", "搜索操作、设备、标签和常用任务", general, async query => {
       const result = await api("workflows/list",{summary:true,offset:0,limit:16,query});
       return (result.workflows || []).map(row => ({name:row.name,glyph:"guide",hint:"常用任务",
@@ -418,7 +419,7 @@ window.rmgTerminalWorkspace = function (ctx) {
         }
         if (!$("session-agent-analyze").hidden && !privateText(text)) {
           action("分析选中内容","agent",() => window.rmgAgentRuns.open({intent:"terminal",selection:text,
-            label:current().record?.target,refs:{session_id:current().id}}));
+            label:current().record?.target_display_name || current().record?.target,refs:{session_id:current().id}}));
         }
       }
       if (current().owns) action("粘贴","edit",paste);
@@ -651,6 +652,6 @@ window.rmgTerminalWorkspace = function (ctx) {
     if (current().id) layout.dataset.sessionScreen = "detail";
     render();
   });
-  return {sessions:panes.sessions, last:panes.last, showList:panes.showList, viewed:panes.viewed, changing, render, observe, reviewPaste:editor.reviewPaste,
+  return {sessions:panes.sessions, sessionTitle:item=>panes.tabName(item,item.id), last:panes.last, showList:panes.showList, viewed:panes.viewed, changing, render, observe, reviewPaste:editor.reviewPaste,
     pending:editor.pending, sending:editor.sending, unfinished:editor.unfinished};
 };

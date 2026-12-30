@@ -8,6 +8,7 @@ import time
 
 from . import terminal_output as transcript
 from . import workbench
+from .activity import linked_runs
 from .errors import RemoteError
 from .rpc_dispatch import call_handler
 from .terminal_output import identifier, integer, invalid
@@ -267,7 +268,7 @@ class TerminalEvidence:
         if len({identifier(rid) for rid in ids}) != len(ids):
             invalid("请勿重复选择同一条执行记录。")
         items = [_block(self.manager, self._record(session_id, rid)) for rid in ids]
-        links = workbench._linked_runs(self.manager, ids)
+        links = linked_runs(self.manager.store.db, ids)
         budget = 12288 // len(items)
         for item in items:
             if item["hidden"]:

@@ -226,10 +226,15 @@ def test_opencode_reuses_the_existing_codex_directory_when_no_native_copy_exists
     assert not (personal_home / ".config" / "opencode" / "skills").exists()
     statuses = _hosts({"home": home})
     assert statuses["codex"]["shared_with"] == ["opencode"]
+    assert statuses["codex"]["location_id"] == statuses["opencode"]["location_id"] == "codex"
+    assert statuses["codex"]["location_label"] == "Codex、OpenCode"
+    assert isinstance(statuses["opencode"]["detected"], bool)
     assert len(agents.refresh(home)) == 1
     assert agents.disconnect(home, "opencode")["shared_with"] == ["codex"]
     assert not Path(codex["skill_dir"]).exists()
-    assert _hosts({"home": home})["codex"]["state"] == "not_connected"
+    detached = _hosts({"home": home})
+    assert detached["codex"]["state"] == "not_connected"
+    assert detached["opencode"]["location_id"] == detached["codex"]["id"]
 
 
 def test_native_opencode_and_hermes_locations_follow_their_profile_configuration(tmp_path, monkeypatch):
@@ -242,6 +247,8 @@ def test_native_opencode_and_hermes_locations_follow_their_profile_configuration
     assert Path(opencode["skills_dir"]) == tmp_path / "settings" / "opencode" / "skills"
     assert Path(hermes["skills_dir"]) == tmp_path / "Hermes profile" / "skills"
     assert agents.connect(home, "codex")["shared_with"] == []
+    distinct = _hosts({"home": home})
+    assert distinct["codex"]["location_id"] != distinct["opencode"]["location_id"]
 
 
 def test_fresh_opencode_and_codex_preview_share_one_path_without_adopting_unchosen_agent(tmp_path):

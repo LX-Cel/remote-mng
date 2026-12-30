@@ -80,11 +80,13 @@ def register(server, client, rpc, guarded, read_only, mutate):
 
     @server.tool(annotations=mutate)
     async def workflow_run(id: str, revision: int, request_id: str, run_settings: dict[str, Any] | None = None,
-                           review_token: str | None = None, wait: float = 0) -> dict[str, Any]:
-        """Start a reviewed workflow. Supply wait in seconds for a combined evidence report. Keep the original ID."""
+                           review_token: str | None = None, wait: float = 0,
+                           repeat_from: str | None = None) -> dict[str, Any]:
+        """Start a reviewed workflow or repeat_from a repeat_of read check. Keep the request ID for recovery."""
         params = {"id": id, "revision": revision, "request_id": request_id,
             **({"run_settings": run_settings} if run_settings is not None else {}),
-            **({"review_token": review_token} if review_token is not None else {})}
+            **({"review_token": review_token} if review_token is not None else {}),
+            **({"repeat_from": repeat_from} if repeat_from is not None else {})}
         return await guarded(agent_actions.workflow_run(client.call, params, wait))
 
     @server.tool(annotations=read_only)

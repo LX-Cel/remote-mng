@@ -371,8 +371,13 @@ async function testHistoryAndFocus(page) {
       assert.ok(await page.locator('#tasks [aria-pressed="true"]').evaluate(button => button === document.activeElement));
     }
     await navigate(page, "devices");
-    await page.locator("#open-device-activities").click();
+    const device = page.locator('[data-device-name="receipt-a"] button.device-summary');
+    await device.waitFor({state:"attached"});
+    // On a phone a device's history lives inside its detail, not above the full roster.
+    if (await device.isVisible()) await device.click();
+    await page.locator("#device-workspace-detail").getByRole("button",{name:"本设备记录",exact:true}).click();
     await page.locator("#activity-more-filters").click();
+    assert.equal(JSON.parse(await page.locator("#activity-target").inputValue())[0],"receipt-a");
     await page.locator("#activity-target").selectOption("");
     await page.locator('#activity-more-filters[aria-expanded="true"]').click();
     await chooseActivityKind(page, "transfer");

@@ -49,7 +49,7 @@ async function main() {
   };
   async function createFlow() {
     await button("添加任务").click();
-    await button("手动创建").click();
+    await panel.getByLabel("任务类型").selectOption("manual");
   }
   async function workflowAction(name) {
     const more=button("更多操作");
@@ -68,7 +68,7 @@ async function main() {
   }
   async function importPreview(file) {
     await button("添加任务").click();
-    await button("导入工作流").click();
+    await panel.getByLabel("任务类型").selectOption("import");
     await page.locator("#wf-import-file").setInputFiles({...file,mimeType:"application/octet-stream"});
     await button("导入为副本").waitFor();
   }
@@ -82,8 +82,8 @@ async function main() {
   assert.equal(await panel.locator(".task-template:visible").count(),0);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   await button("添加任务").click();
-  await button("编译并部署").waitFor();
-  await panel.locator(".wf-stage .task-template:focus").waitFor();
+  await panel.locator('[data-wf-template="command"] textarea:focus').waitFor();
+  assert.equal(await panel.getByLabel("任务类型").locator('option[value="build-deploy"]').count(),1);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   await capture("01-create-mobile");
   const directoryButton=button("切换任务"), workArea=panel.locator(".wf-workarea");
@@ -236,10 +236,13 @@ async function main() {
   });
   await button("核对运行").click();
   await button("确认并运行").click();
-  await button("查询本次提交").waitFor();
+  await button("确认并继续").waitFor();
+  // Re-enter with an unresolved request, as after a restart during submission.
+  await page.evaluate(([workflow,request])=>{
+    sessionStorage.setItem("remote-mng.workflow.pending.v1",JSON.stringify({[workflow]:request}));
+  },[original.id,(await api("status",{run_id:lostId})).request_id]);
   await page.reload();
   await panel.locator("[data-wf-use]").first().click();
-  await button("查询本次提交").click();
   await button("确认并继续").waitFor();
   const recoveredRun=panel.locator('[data-wf-run-id="'+lostId+'"]');
   await recoveredRun.waitFor();
@@ -395,6 +398,7 @@ async function main() {
   stage="导入工作流后添加首台设备，返回同一绑定表单";
   await button("去设备页").click();
   await page.locator("#add-device").click();
+  await page.locator("#device-options-toggle").click();
   await page.locator("#device-name").fill("workflow-loopback");
   await page.locator("#device-protocol").selectOption("telnet");
   await page.locator("#device-host").fill("127.0.0.1");
@@ -521,7 +525,7 @@ async function main() {
 
   stage = "Agent 制作、命名和修改后由人接手同一份定义";
   await refreshDirectory();
-  await button("添加任务").click();
+  await button("全部任务").click();
   await button("让 Agent 创建").click();
   const goal="把项目检查保存成工作流";
   await panel.getByRole("textbox").fill(goal);
@@ -532,6 +536,11 @@ async function main() {
   await page.evaluate(()=>Object.defineProperty(navigator.clipboard,"writeText",{
     configurable:true,value:async()=>{throw new DOMException("Denied","NotAllowedError");}
   }));
+  const changeAgent=panel.locator("[data-agent-change]");
+  if (await changeAgent.count()) {
+    await panel.locator("[data-agent-preview]:enabled, [data-agent-select]:enabled").first().waitFor({state:"attached"});
+    if (!await button("复制给 Agent").isVisible()) await changeAgent.click();
+  }
   await button("复制给 Agent").click();
   const instructions=await panel.locator("textarea[readonly]").inputValue();
   assert(instructions.includes(goal));
@@ -742,7 +751,8 @@ async function main() {
   const pick=await api("save",{definition:placeFlow,request_id:"browser-choose-place-file"});
   await api("bind",{id:pick.id,revision:pick.revision,bindings:{p:sender,q:receiver}});
   await button("添加任务").click();
-  await button("取消").click();
+  await panel.getByLabel("任务类型").waitFor();
+  await button("全部任务").click();
   await refreshDirectory();
   await panel.locator('[data-wf-use="'+pick.id+'"]').click();
   await button("核对运行").click();

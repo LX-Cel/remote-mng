@@ -363,11 +363,11 @@
   const list = $("agent-cli-list"), feedback = $("agent-cli-feedback");
   const refreshButton = $("agent-cli-refresh");
   let generation = 0, defaultId, rendered, changing = false;
-  function profileRow(item, isDefault, expanded = false) {
+  function profileRow(item, isDefault, expanded = false, automatic = false) {
     const row = el("div", null, "ac-profile"), info = el("div"), ops = el("div", null, "actions");
     row.dataset.agentProfile = item.id;
     info.append(el("strong", item.name));
-    if (isDefault) info.append(el("span", "默认", "ac-pill"));
+    if (isDefault || automatic) info.append(el("span", isDefault ? "默认" : "自动选用", "ac-pill"));
     const state = el("p");
     const checked = (item.verified_modes || []).map(mode => modeNames[mode]).join("、");
     if (!item.available) say(state, item.changed ? "程序已变更，请编辑并重新核对" : item.reason || "当前环境未找到程序");
@@ -383,9 +383,9 @@
       group.append(b);
     }
     if (item.available) {
-      add(ops, "launch", "测试启动", () => window.rmgAgentRuns.open({intent:"launch", profile:item}));
+      if (!isDefault && !automatic) add(ops, "default", "设为默认", e => change("default", item, e.currentTarget));
+      add(more, "launch", "测试启动", () => window.rmgAgentRuns.open({intent:"launch", profile:item}));
       add(more, "test", "验证回传", () => window.rmgAgentRuns.open({intent:"test", profile:item}));
-      if (!isDefault) add(more, "default", "设为默认", e => change("default", item, e.currentTarget));
     }
     if (!item.builtin) {
       add(item.available ? more : ops, "edit", "编辑", () => editor(item));
@@ -431,7 +431,7 @@
       $("agent-cli-environment").textContent = data.environment;
       defaultId = data.default_id;
       const key = JSON.stringify(data.profiles.map(p => [p.id, p.name, p.signature, p.available,
-        p.launched, p.verified_modes, p.reason, p.id === defaultId]));
+        p.launched, p.verified_modes, p.reason, p.id === defaultId, p.id === data.suggested_id]));
       say(feedback, message, "good");
       if (key === rendered) return;
       rendered = key;
@@ -443,7 +443,7 @@
       visible.sort((a,b) => Number(b.id === defaultId) - Number(a.id === defaultId));
       const previous = new Map([...list.children].map(row => [row.dataset.agentProfile, row]));
       const moved = snapshot && window.rmgMotion?.capture?.(visible.map(p => previous.get(p.id)));
-      const rows = visible.map(p => profileRow(p, p.id === defaultId, expanded.has(p.id)));
+      const rows = visible.map(p => profileRow(p, p.id === defaultId, expanded.has(p.id), !defaultId && p.id === data.suggested_id));
       list.replaceChildren(...rows);
       if (!visible.length) list.append(el("p", "还没有可用的 Agent。添加本机的启动命令即可使用。"));
       if (hidden.length) {

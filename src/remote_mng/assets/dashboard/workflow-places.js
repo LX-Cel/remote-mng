@@ -10,6 +10,22 @@
     return [role.label, bindings[key] || "待绑定"].join(" · ");
   }
 
+  function workflowDevices(targets, actions) {
+    return targets.filter(t => t.target_generation && actions.every(action => t.workflow_actions?.includes(action)));
+  }
+
+  function roleDevices(targets, doc, role) {
+    const required = new Set();
+    for (const step of doc.steps) {
+      if (step.from_role === role.key) required.add("download");
+      if (step.role !== role.key) continue;
+      const action = {remote:"exec", transfer:"upload", job:"job", session:"session", test:"test"}[step.kind];
+      if (action) required.add(action);
+      if (step.produces) required.add("download");
+    }
+    return workflowDevices(targets, [...required]);
+  }
+
   function outputReference(step) { return "{{steps." + step.id + ".output}}"; }
 
   function outputLabel(doc, id) {
@@ -40,7 +56,11 @@
     function first(kind, except) {
       return doc.roles.find(item => item.kind === kind && item.key !== except)?.key || add(kind);
     }
-    function summary(key) { return locationName(doc, key, values); }
+    function summary(key) {
+      const bound = role(key)?.kind === "device" && targets.find(t => t.name === values[key] &&
+        t.target_generation && identities[key] === t.target_generation);
+      return locationName(doc, key, bound?.display_name ? {[key]:bound.display_name} : values);
+    }
     function display(r) {
       if (r.kind === "workspace") return r.label + " · " + (system || "管理器") + (values[r.key] ? " · " + values[r.key] : "");
       return summary(r.key);
@@ -52,7 +72,7 @@
         const bound = new Set(doc.roles.filter(r => r.kind === "device" && identities[r.key] &&
           targets.some(t => t.name === values[r.key] && t.target_generation === identities[r.key])).map(r => values[r.key]));
         for (const t of targets.filter(t => t.target_generation && !bound.has(t.name)))
-          options.push(["device:" + t.name, [t.name,t.config?.host].filter(Boolean).join(" · ")]);
+          options.push(["device:" + t.name, [t.display_name||t.name,t.config?.host].filter(Boolean).join(" · ")]);
       }
       if (allowed.includes("workspace")) options.push(["+workspace","＋ 本机项目"]);
       if (allowed.includes("device")) options.push(["+device","＋ 待绑定设备"]);
@@ -122,5 +142,5 @@
     return {add,first,role,summary,picker,project,binding,name};
   }
 
-  Object.assign(ui,{locationName, outputReference, outputLabel, readable, places});
+  Object.assign(ui,{locationName, workflowDevices, roleDevices, outputReference, outputLabel, readable, places});
 })();

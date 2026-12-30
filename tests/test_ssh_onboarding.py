@@ -158,6 +158,11 @@ async def test_one_line_enrolment_equivalent_routes_are_idempotent(real_console,
         saved = await manager.dispatch("console.call", {"action": "target.enroll", "params": {"connection": connection}})
         assert not saved["created"] and saved["target_generation"] == first["target_generation"]
         assert manager.config.read() == before
+    for address in ("ssh tester@[::1]", "telnet [::1] 2324"):
+        ipv6 = await enroll(address)
+        assert ipv6["created"] and not ipv6["name"].startswith("-")
+        assert manager.config.target(ipv6["name"])["host"] == "::1"
+        assert (await enroll(address))["created"] is False
     other = await enroll("ssh -p 2323 tester@studio")
     assert other["name"] != "studio" and other["target_generation"] != first["target_generation"]
     telnet = await enroll("telnet 127.0.0.1 2324")
@@ -167,6 +172,30 @@ async def test_one_line_enrolment_equivalent_routes_are_idempotent(real_console,
         with pytest.raises(RemoteError) as invalid:
             await manager.dispatch("console.call", {"action": "target.enroll", "params": {"connection": value}})
         assert "secret" not in str(invalid.value)
+
+
+async def test_enroll_resolves_the_original_alias_after_local_pinning(real_console, ssh_file, tmp_path):
+    _, manager, target = real_console
+    admin = manager.console.administration
+
+    def alias(filename):
+        ssh_file.write_text(f'Host lab\n HostName 127.0.0.1\n Port {target["port"]}\n User tester\n'
+                            f' UserKnownHostsFile "{(tmp_path / filename).as_posix()}"\n', encoding="utf-8")
+
+    alias("empty_hosts")
+    first = await admin.call("target.enroll", {"connection": "lab"})
+    probe = await admin.call("hostkey.probe", {"name": "lab"})
+    assert not probe["trusted"]
+    await admin.call("hostkey.trust", {"probe_id": probe["probe_id"], "fingerprint": probe["fingerprint"],
+                                     "expected_revision": probe["revision"], "confirmed": True, "dry_run": False})
+    restored = await admin.call("target.enroll", {"connection": "ssh lab"})
+    assert restored["name"] == "lab" and not restored["created"]
+    assert restored["target_generation"] == first["target_generation"]
+    assert (await admin.call("hostkey.probe", {"name": "lab"}))["trusted"]
+    alias("other_hosts")
+    distinct = await admin.call("target.enroll", {"connection": "lab"})
+    assert distinct["created"] and distinct["name"] != "lab"
+    assert not (await admin.call("hostkey.probe", {"name": distinct["name"]}))["trusted"]
 
 
 async def test_alias_preview_http_review_and_verified_ssh(real_console, ssh_file, monkeypatch):

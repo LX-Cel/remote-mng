@@ -80,6 +80,10 @@ async def workflow_devices(client, root):
         if command is None:
             await terminal(process)
             return
+        if command == "uname -a":
+            process.stdout.write("Linux test-receiver\n")
+            process.exit(0)
+            return
         if command in {"unpack-ctp", "unpack-fixed", "load-ctp"}:
             record("receiver", command)
         if command == "unpack-ctp":
@@ -102,7 +106,7 @@ async def workflow_devices(client, root):
             await client.call("target.put", {"name": name, "config": {
                 "protocol": "ssh", "host": "127.0.0.1", "port": server.get_port(), "username": "tester",
                 "shell": "posix", "known_hosts": str(hosts), "client_keys": [], "ssh_config": [],
-                "allowed_actions": ["exec", "transfer"] + (["session"] if name == "receiver" else []),
+                "allowed_actions": ["exec", "transfer"] + (["session", "job"] if name == "receiver" else []),
                 "connect_timeout": 5}})
         yield {"RMG_WORKFLOW_LEDGER": str(ledger), "RMG_WORKFLOW_RECEIVED": str(lab / "drop/ctp.tgz"),
                "RMG_WORKFLOW_DROP_ACK": str(disconnect), "RMG_WORKFLOW_CLOSE_SCREEN": str(close_screen)}

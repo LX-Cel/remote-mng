@@ -201,7 +201,16 @@ class WorkflowLibrary:
             raise RemoteError("workflow_change_not_found", "未找到这次变更的回执。请核对请求编号和范围，不要自动重发。")
         return {"request_id": request_id, "scope": scope, "state": "recorded", **dict(row)}
 
-    def list(self, offset=0, limit=100, summary=False, query=""):
+    @staticmethod
+    def _directory_names(item, bindings, generations, names):
+        # Only reviewed generations can contribute a title. A reused alias
+        # must never make a stale environment look bound to its replacement.
+        titles = {bindings[key]: names[generation] for key, generation in generations.items()
+                  if generation in names and bindings.get(key) in item["devices"]}
+        if titles:
+            item["target_display_names"] = titles
+
+    def list(self, offset=0, limit=100, summary=False, query="", *, display_names=None):
         if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 500:
             raise RemoteError("invalid_params", "工作流列表分页范围无效。")
         if type(summary) is not bool or not isinstance(query, str) or len(query) > 160:
@@ -218,6 +227,15 @@ class WorkflowLibrary:
                   "JOIN json_each(env.snapshot,'$.run_settings.bindings') AS position "
                   "ON position.key=device.key WHERE instr(casefold(position.value),?))))") if query else ""
         terms = (query,) * 5 if query else ()
+        if query and display_names:
+            matches = [key for key, name in display_names.items() if query in name.casefold()]
+            if matches:
+                search += """ OR EXISTS (SELECT 1 FROM json_each(flow.generations)
+                                             WHERE value IN (SELECT value FROM json_each(?)))
+                              OR EXISTS (SELECT 1 FROM workflow_environments AS env,
+                                      json_each(env.snapshot,'$.run_settings.expected_target_generations') AS gen
+                                      WHERE env.workflow_id=flow.id AND gen.value IN (SELECT value FROM json_each(?)))"""
+                terms += (json.dumps(matches),) * 2
         group_order = "grp.id IS NULL,grp.name_key,grp.id," if summary else ""
         with self._connection() as db:
             if query:
@@ -230,11 +248,15 @@ class WorkflowLibrary:
                         grp.id AS group_id,grp.name AS group_name"""
             if summary:
                 fields += f", (SELECT json_group_array(value) FROM ({devices})) AS devices"
+                if display_names:
+                    fields += ",flow.bindings,flow.generations"
                 fields += """, json_array_length(flow.definition,'$.roles') AS position_count,
                     (SELECT default_id FROM workflow_environment_lists WHERE workflow_id=flow.id)
                     AS default_environment_id"""
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_runs'").fetchone():
-                    fields += """, (SELECT json_object('id',run.id,'state',run.state,'at',run.created_at)
+                    fields += """, (SELECT json_object('id',run.id,'state',run.state,'at',run.created_at,
+                                        'repeatable',run.revision=flow.revision AND run.state='succeeded'
+                                         AND json_extract(run.context,'$.reviewed_read') IS NOT NULL)
                                      FROM workflow_runs AS run WHERE run.workflow_id=flow.id
                                      ORDER BY run.created_at DESC,run.id LIMIT 1) AS latest_run"""
             rows = [dict(row) for row in db.execute(
@@ -247,20 +269,29 @@ class WorkflowLibrary:
                 by_id = {row["id"]: row for row in rows}
                 for row in rows:
                     row["devices"] = json.loads(row["devices"])
+                    if display_names:
+                        self._directory_names(row, json.loads(row.pop("bindings")),
+                                              json.loads(row.pop("generations")), display_names)
                     row["latest_run"] = json.loads(row.get("latest_run") or "null")
                     row["last_run_at"] = row["latest_run"].pop("at") if row["latest_run"] else None
+                    if row["latest_run"] and row["latest_run"].pop("repeatable"):
+                        row["repeatable"] = True
                     row["environments"] = []
                 slots = ",".join("?" for _ in rows)
                 for item in db.execute(f"""SELECT workflow_id,id,name,revision,
                         json_extract(snapshot,'$.run_settings.bindings') AS bindings,
+                        json_extract(snapshot,'$.run_settings.expected_target_generations') AS generations,
                         json_extract(snapshot,'$.devices') AS devices FROM workflow_environments
                         WHERE workflow_id IN ({slots}) ORDER BY name_key""", tuple(by_id)):
                     row = by_id[item["workflow_id"]]
                     bindings = json.loads(item["bindings"])
-                    row["environments"].append({
+                    environment = {
                         "id": item["id"], "name": item["name"], "stale": row["revision"] != item["revision"],
                         "devices": list(dict.fromkeys(bindings[k] for k in json.loads(item["devices"]) if k in bindings)),
-                    })
+                    }
+                    if display_names:
+                        self._directory_names(environment, bindings, json.loads(item["generations"] or "{}"), display_names)
+                    row["environments"].append(environment)
             return {"workflows": rows, "total": count, "offset": offset}
 
     def get(self, id):
@@ -407,14 +438,40 @@ class WorkflowLibrary:
                    (id, definition["name"], _json(definition), _json(scripts), _next_updated(db)))
         return id
 
-    def save(self, definition, id=None, revision=None, request_id=None):
+    @staticmethod
+    def _checked_bindings(definition, bindings, generations):
+        roles = {item["key"]: item for item in definition["roles"]}
+        if not bindings.keys() <= roles.keys():
+            raise RemoteError("invalid_workflow_binding", "绑定位置不在工作流定义中。")
+        checked = {}
+        for key, value in bindings.items():
+            if value == "":
+                continue
+            if roles[key]["kind"] == "workspace":
+                checked[key] = str(bound_workspace(roles[key], value))
+            elif isinstance(value, str) and re.fullmatch(r"[\w.-]{1,80}", value):
+                checked[key] = value
+            else:
+                raise RemoteError("invalid_workflow_binding", "设备位置需要本机已配置的设备别名。")
+        if not all(k in checked and roles[k]["kind"] == "device" and isinstance(v, (str, int))
+                   for k, v in generations.items()):
+            raise RemoteError("invalid_workflow_binding", "设备身份与选定位置不匹配。")
+        return checked
+
+    def save(self, definition, id=None, revision=None, request_id=None, *, initial_bindings=None, initial_generations=None):
         validate_definition(definition)
 
         def update(db):
             if id is None:
                 if revision is not None:
                     raise RemoteError("invalid_revision", "新建工作流时无需填写修订号。")
-                return self._insert(db, definition, {})
+                created = self._insert(db, definition, {})
+                if initial_bindings:
+                    pinned = initial_generations or {}
+                    positions = self._checked_bindings(definition, initial_bindings, pinned)
+                    db.execute("UPDATE workflow_library SET bindings=?,generations=? WHERE id=?",
+                               (_json(positions), _json(pinned), created))
+                return created
             row = self._read(db, id)
             self._revision(row, revision)
             old = json.loads(row["definition"])
@@ -429,7 +486,10 @@ class WorkflowLibrary:
                         _next_updated(db), id))
             return id
 
-        return self._mutate(request_id, ["save", id, revision, definition], update)
+        intent = ["save", id, revision, definition]
+        if initial_bindings:
+            intent.extend((initial_bindings, initial_generations))
+        return self._mutate(request_id, intent, update)
 
     def bind(self, id, bindings, revision, *, target_generations=None, request_id=None):
         if not isinstance(bindings, dict) or not isinstance(target_generations or {}, dict):
@@ -438,23 +498,8 @@ class WorkflowLibrary:
         def update(db):
             row = self._read(db, id)
             self._revision(row, revision)
-            roles = {item["key"]: item for item in json.loads(row["definition"])["roles"]}
-            if not bindings.keys() <= roles.keys():
-                raise RemoteError("invalid_workflow_binding", "绑定位置不在工作流定义中。")
-            checked = {}
-            for key, value in bindings.items():
-                if value == "":
-                    continue
-                if roles[key]["kind"] == "workspace":
-                    checked[key] = str(bound_workspace(roles[key], value))
-                elif isinstance(value, str) and re.fullmatch(r"[\w.-]{1,80}", value):
-                    checked[key] = value
-                else:
-                    raise RemoteError("invalid_workflow_binding", "设备位置需要本机已配置的设备别名。")
             generations = target_generations or {}
-            if not all(k in checked and roles[k]["kind"] == "device" and isinstance(v, (str, int))
-                       for k, v in generations.items()):
-                raise RemoteError("invalid_workflow_binding", "设备身份与选定位置不匹配。")
+            checked = self._checked_bindings(json.loads(row["definition"]), bindings, generations)
             if checked != json.loads(row["bindings"]) or generations != json.loads(row["generations"]):
                 db.execute("""UPDATE workflow_library SET bindings=?, generations=?, revision=revision+1,updated=?
                               WHERE id=?""", (_json(checked), _json(generations), _next_updated(db), id))

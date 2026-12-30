@@ -20,11 +20,14 @@ import asyncssh
 from .config import ConsoleSettings, Target, atomic_json
 from .credentials import CredentialVault, authentication
 from .device_groups import DeviceGroups, GROUP_FIELDS
+from .device_names import display_name, script_name
 from .device_packages import DevicePackages
 from .errors import RemoteError
+from .host_identity import managed_key_path, match_host_keys, retain_host_keys, same_connection
 from .session_identity import REQUEST_SOURCE
-from .ssh_onboarding import endpoint_port, preview_ssh
-from .target_lifecycle import track_remote
+from .ssh_onboarding import endpoint_port, preview_connection, preview_ssh
+from .target_lifecycle import changed_channels, track_remote
+from .transports import file_endpoint
 
 
 _NAME = re.compile(r"[\w.-]{1,80}\Z")
@@ -164,7 +167,7 @@ class Administration:
         return result
 
     def _transaction(self, action, transform, expected_revision, dry_run=True, *, name=None,
-                     on_commit=None, before_write=None):
+                     on_commit=None, before_write=None, title=None):
         if not isinstance(expected_revision, str) or not expected_revision or type(dry_run) is not bool:
             raise RemoteError("invalid_argument", "An exact configuration revision and boolean dry_run are required")
         with self.config.lock:
@@ -180,6 +183,9 @@ class Administration:
             # Validate the entire document, but don't rewrite unrelated devices.
             # Even 15 -> 15.0 changes the fingerprint of an already open terminal.
             targets_before, targets_after = before.get("targets", {}), after.get("targets", {})
+            if action in {"target.save", "target.patch"} and name in targets_after:
+                retain_host_keys(self.config.home, targets_before.get(name), targets_after[name],
+                                 retain_missing=action == "target.save")
             for key in targets_before.keys() & targets_after.keys():
                 if targets_before[key] == candidate["targets"][key] or targets_before[key] == targets_after[key]:
                     targets_after[key] = targets_before[key]
@@ -197,6 +203,8 @@ class Administration:
             result = {"revision": revision, "dry_run": dry_run, "diff": differences, "config": after}
             if name is not None:
                 result["name"] = name
+            if action in {"target.save", "target.patch"} and name in targets_before:
+                result["changed_channels"] = changed_channels(targets_before[name], targets_after[name])
             if differences and not dry_run:
                 backup_dir = self.config.home / "config-backups"
                 backup_dir.mkdir(mode=0o700, exist_ok=True)
@@ -213,7 +221,7 @@ class Administration:
                         raise self.config.removal_write_error(removed_cleanups) from exc
                     raise
                 if lifecycle:
-                    lifecycle.committed_document(before, after)
+                    lifecycle.committed_document(before, after, titles={name: title} if title else None)
                 self.config.complete_removals(removed_cleanups)
                 if removed_cleanups:
                     result["removed_target_cleanup"] = removed_cleanups
@@ -228,8 +236,9 @@ class Administration:
             if differences and not dry_run:
                 self._apply_settings(after.get("settings", {}))
                 self._audit(action, name=name, revision=result["revision"], fields=[item["field"] for item in differences])
-            if action == "target.save" and not dry_run:
+            if action in {"target.save", "target.patch", "target.create"} and not dry_run:
                 result.update(self.manager.target_check_binding(name))
+                self.manager.lifecycle.names.annotate([result])
             return result
 
     def _store_credential(self, name, value):
@@ -247,8 +256,9 @@ class Administration:
     async def save_target(self, params, *, credential_endpoints=None, before_credentials=None,
                           credentials_committed=None, credentials_aborted=None):
         """Review a device and atomically publish its credential references."""
-        name = _name(params.get("name"))
         mode = params.get("mode")
+        title = display_name(params.get("name")) if mode == "create" else None
+        name = script_name(title) if title else _name(params.get("name"))
         if not isinstance(mode, str) or mode not in {"create", "replace"}:
             raise RemoteError("invalid_argument", "Device save mode must be create or replace")
         config = params.get("config")
@@ -333,8 +343,13 @@ class Administration:
             entries = document.setdefault("targets", {})
             if mode == "create" and name in entries:
                 raise RemoteError("target_exists", "This name already exists; choose another name")
+            if title:
+                self.manager.lifecycle.names.check_title(name, title)
             if mode == "replace" and name not in entries:
                 raise RemoteError("target_not_found", "Unknown configuration name")
+            if mode == "replace":
+                self.manager.target_check_binding(name, params.get("expected_target_generation"),
+                                                  params.get("expected_target_config_fingerprint"))
             entries[name] = config
             return document
 
@@ -385,13 +400,16 @@ class Administration:
             result = self._transaction("target.save", transform, params.get("expected_revision"),
                                        params.get("dry_run", True), name=name,
                                        before_write=persist_passwords if batch else None,
-                                       on_commit=activate_passwords if pending else None)
+                                       on_commit=activate_passwords if pending else None, title=title)
             if credentials_committed:
                 credentials_committed(result["revision"])
         finally:
             if prepared and prepared[1]["kind"] == "secret_service":
                 await asyncio.to_thread(self.vault.discard_unused_setup, prepared)
+        if result["dry_run"] and title and title != name:
+            result["display_name"] = title
         result["config"] = result["config"]["targets"][name]
+        result["file_endpoint"] = file_endpoint(result["config"])
         result["password_updated"] = bool(pending) and not result["dry_run"]
         if result["password_updated"] and not result["diff"]:
             self._audit("target.save", name=name, revision=result["revision"],
@@ -403,10 +421,51 @@ class Administration:
         result["vault"] = self.vault.status()
         return result
 
+    async def enroll(self, connection):
+        """One-step local addition. No network access, implicit replace or session creation."""
+        parsed = await asyncio.to_thread(preview_connection, connection)
+        config = self._target(parsed["config"])
+        with self.config.lock:
+            document = self.config.read()
+            targets = document.get("targets", {})
+            matches = [name for name, value in targets.items()
+                       if same_connection(value, config, home=self.config.home, name=name)]
+            if parsed["name"] in matches:
+                matches = [parsed["name"]]
+            if len(matches) > 1:
+                raise RemoteError("ambiguous_target", "有多条连接使用这个地址和账号，请从设备列表选择。",
+                                  {"candidates": matches})
+            if matches:
+                name = matches[0]
+                binding = self.manager.target_check_binding(name)
+                result = {"name": name, "created": False, **binding}
+                self.manager.lifecycle.names.annotate([result])
+                return result
+            titles = set(self.manager.lifecycle.names.labels().values())
+            occupied = {key.casefold() for key in titles.union(targets)}
+            name = parsed["name"]
+            suffix = 1
+            while name.casefold() in occupied:
+                suffix += 1
+                name = f"{parsed['name'][:72]}-{suffix}"
+            revision = self.config._revision(document)
+        saved = await self.save_target({"name": name, "mode": "create", "config": config,
+                                        "expected_revision": revision, "dry_run": False})
+        return {"name": name, "created": True, "target_generation": saved["target_generation"],
+                "target_config_fingerprint": saved["target_config_fingerprint"]}
+
     async def save_password(self, params):
-        """Repair primary login credentials without resubmitting device fields."""
+        """Update only the chosen login. Do not migrate unrelated temporary passwords."""
         name = _name(params.get("name"))
-        config = self.config.snapshot(name)["config"]
+        endpoint = params.get("endpoint", "login")
+        if endpoint not in ("login", "jump", "transfer"):
+            raise RemoteError("invalid_endpoint", "Choose login, jump or transfer")
+        with self.config.lock:
+            config = self.config.snapshot(name)["config"]
+            binding = self.manager.target_check_binding(name, params.get("expected_target_generation"),
+                                                        params.get("expected_target_config_fingerprint"))
+        if endpoint != "login" and (not config.get(endpoint) or "password" not in params):
+            raise RemoteError("endpoint_not_configured", "Select a configured endpoint and enter its password")
         if "password" not in params:
             if not (params.get("remember_password") and str(config.get("password_ref", "")).startswith("memory:")):
                 raise RemoteError("invalid_credential", "Enter a new password or remember an available temporary password")
@@ -414,17 +473,24 @@ class Administration:
             if not reference_readiness(config["password_ref"])["available"]:
                 raise RemoteError("credential_missing", "The temporary password has expired; enter the device password once to remember it")
         values = {key: params[key] for key in ("password", "remember_password", "expected_revision", "dry_run") if key in params}
-        # Credential-only repair preserves independently configured hop and file
-        # credentials; the ordinary editor can migrate those explicitly.
+        if endpoint != "login":
+            values["connection_passwords"] = {endpoint: values.pop("password")}
+        values.update(expected_target_generation=binding["target_generation"],
+                      expected_target_config_fingerprint=binding["target_config_fingerprint"])
         result = await self.save_target({**values, "name": name, "mode": "replace", "config": config},
-                                  credential_endpoints={"target"})
+                                        credential_endpoints={"target" if endpoint == "login" else endpoint})
         return result
 
     def get_target(self, name):
         with self.config.lock:
-            value = self.config.snapshot(_name(name))
+            settings = self.config.read()
+            value = self.config.snapshot_from(settings, _name(name))
+            value["workflow_actions"] = self.manager.workflows.device_actions(settings, only=name)[name]
+            value["has_runnable_tests"] = "test" in value["workflow_actions"]
             value.update(self.manager.target_check_binding(name))
+            self.manager.lifecycle.names.annotate([value])
         value["authentication"] = authentication(value["config"])
+        value["file_endpoint"] = file_endpoint(value["config"])
         value.update(cached_observations(self.manager, name, value["target_generation"], value["target_config_fingerprint"]))
         return value
 
@@ -464,10 +530,10 @@ class Administration:
 
     async def state(self):
         from .diagnostics import local_doctor
-        from .transports import file_endpoint
         with self.config.lock:
             value = self.config.read()
             targets = []
+            actions = self.manager.workflows.device_actions(value)
             for name, cfg in value.get("targets", {}).items():
                 try:
                     binding = self.manager.target_check_binding(name)
@@ -475,8 +541,11 @@ class Administration:
                     binding = {}
                 requirements = self.device_packages.requirements_for(binding.get("target_generation"), cfg)
                 targets.append({"name": name, "config": cfg, "authentication": authentication(cfg),
-                                "file_endpoint": file_endpoint(cfg), **binding,
+                                "file_endpoint": file_endpoint(cfg), "workflow_actions": actions[name] if binding else [],
+                                "has_runnable_tests": bool(binding) and "test" in actions[name], **binding,
                                 **({"import_requirements": requirements} if requirements else {})})
+            self.manager.lifecycle.names.annotate(targets)
+            self.manager.lifecycle.annotate_file_positions(targets)
             device_groups = self.device_groups.snapshot({
                 target["name"]: target["target_generation"] for target in targets if "target_generation" in target})
         settings = self._settings(value)
@@ -506,8 +575,15 @@ class Administration:
             return self.device_groups.call(action, params)
         if action == "target.get":
             return self.get_target(params.get("name"))
+        if action == "target.rename":
+            result = self.manager.lifecycle.names.rename(_name(params.get("name")), params)
+            if result["changed"]:
+                self._audit(action, name=result["name"], fields=["display_name"])
+            return result
         if action == "target.ssh-preview":
-            return await asyncio.to_thread(preview_ssh, params.get("connection"))
+            return await asyncio.to_thread(preview_connection, params["connection"]) if params.get("connection") is not None else await asyncio.to_thread(preview_ssh)
+        if action == "target.enroll":
+            return await self.enroll(params.get("connection"))
         if action == "target.save":
             return await self.save_target(params)
         if action == "target.password.save":
@@ -633,7 +709,7 @@ class Administration:
     async def probe_hostkey(self, name, route="target", expected_target_generation=None,
                             expected_target_config_fingerprint=None):
         """Fetch an untrusted public key without authenticating to the endpoint."""
-        from .connection_routes import proxy_socket
+        from .connection_routes import proxy_socket, tcp_socket
         from .transport_errors import transport_error
         from .transports import _close_ssh, connect_ssh
         name = _name(name)
@@ -657,6 +733,13 @@ class Administration:
                 if cfg.get("proxy"):
                     sock = await proxy_socket(cfg["proxy"], cfg["host"], cfg.get("port", 22), cfg.get("connect_timeout", 15))
                     options["sock"] = sock
+                # Only a direct socket identifies the real target. Match its peer
+                # from this handshake, never a separate DNS lookup or relay address.
+                peer = ""
+                if sock is None and jump is None:
+                    sock = await tcp_socket(cfg["host"], cfg.get("port", 22))
+                    peer = sock.getpeername()[0]
+                    options["sock"] = sock
                 key = await asyncssh.get_server_host_key(cfg["host"], cfg.get("port", 22), **options)
             if key is None:
                 raise RemoteError("host_key_unavailable", "The endpoint did not present an SSH public key")
@@ -666,17 +749,29 @@ class Administration:
             known = Path(cfg.get("known_hosts") or Path.home() / ".ssh" / "known_hosts").expanduser()
             old = known.read_bytes() if known.is_file() else b""
             previous = []
+            state = "unknown"
             if old:
                 try:
-                    previous = sorted({item.get_fingerprint("sha256") for item in asyncssh.import_known_hosts(old.decode()).match(
-                        cfg["host"], cfg["host"], cfg.get("port", 22))[0]})
+                    known_keys = asyncssh.import_known_hosts(old.decode())
+                    host, port = cfg["host"], cfg.get("port", 22)
+                    matched, _, revoked, *_ = match_host_keys(known_keys, host, peer, port)
+                    previous = sorted({item.get_fingerprint("sha256") for item in matched if item not in revoked})
+                    if key in revoked:
+                        state = "revoked"
+                    elif key in matched:
+                        state = "verified"
+                    elif previous:
+                        state = "changed"
                 except (ValueError, UnicodeError):
                     raise RemoteError("invalid_known_hosts", "The configured known-hosts file could not be parsed") from None
             result = {"probe_id": identifier, "name": name, "route": route, "host": cfg["host"], **binding,
                       "port": cfg.get("port", 22), "fingerprint": key.get_fingerprint("sha256"), "key": public,
-                      "algorithm": key.get_algorithm(), "expires_at": now + 300, "trusted": False,
+                      "algorithm": key.get_algorithm(), "expires_at": now + 300, "trusted": state == "verified",
+                      "identity_state": state,
                       "previous_fingerprints": previous,
-                      "revision": snapshot["revision"], "verification": "compare_with_independent_trusted_source"}
+                      "revision": snapshot["revision"], "verification": {
+                          "verified": "already_verified", "revoked": "blocked_revoked_key",
+                      }.get(state, "compare_with_independent_trusted_source")}
             with self.config.lock:
                 self.manager.target_check_binding(name, binding["target_generation"], binding["target_config_fingerprint"])
                 revision = self.config._revision(self.config.read())
@@ -717,14 +812,19 @@ class Administration:
             old = known.read_bytes() if known.is_file() else b""
             if hashlib.sha256(old).hexdigest() != probe["previous_digest"]:
                 raise RemoteError("host_key_conflict", "The known-hosts file changed; fetch a fresh key")
+            if probe["identity_state"] == "revoked":
+                raise RemoteError("host_key_revoked", "The offered SSH host key has been revoked")
+            if probe["trusted"]:
+                return {"revision": revision, "dry_run": dry_run, "diff": [], "name": probe["name"],
+                        "fingerprint": fingerprint, "known_hosts": str(known), "replaces_existing_key": False,
+                        "trusted": True, **self.manager.target_check_binding(probe["name"])}
             host = probe["host"]
             address = host if probe["port"] == 22 else f"[{host}]:{probe['port']}"
             if any(c in address for c in "\r\n\x00 ,"):
                 raise RemoteError("invalid_target", "Host cannot be written to the managed host-key file")
             # A dedicated file avoids modifying unrelated user SSH configuration.
-            identity = hashlib.sha256(json.dumps([probe["name"], probe["route"], host, probe["port"]]).encode()).hexdigest()[:24]
-            key_identity = hashlib.sha256(probe["key"].encode()).hexdigest()[:16]
-            destination = self.config.home / "known-hosts" / f"{identity}-{key_identity}.known_hosts"
+            destination = managed_key_path(self.config.home, probe["name"], probe["route"], host,
+                                           probe["port"], probe["key"], known)
             existing = destination.read_text(encoding="utf-8") if destination.is_file() else ""
             line = f"{address} {probe['key']}\n"
             changed_key = bool((existing and line not in existing.splitlines(keepends=True)) or

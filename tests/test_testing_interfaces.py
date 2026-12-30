@@ -13,6 +13,7 @@ from test_cli_mcp import fake_client  # noqa: F401
 
 @pytest.mark.parametrize("argv,method,params", [
     (["catalog"], "test.catalog", {}),
+    (["preflight", "--target", "board"], "test.preflight", {"target": "board", "parameters": {}}),
     (["request-get", "--target", "bmc", "--request-id", "r-1"],
      "test.request.get", {"target": "bmc", "request_id": "r-1"}),
     (["catalog", "--target", "bmc"], "test.catalog", {"target": "bmc"}),
@@ -175,6 +176,7 @@ def test_junit_export_is_exact_and_cannot_overwrite(fake_client, tmp_path, capsy
     ("test_config_put", {"config": {}, "expected_revision": "r"}, "test.config.put",
      {"config": {}, "expected_revision": "r", "dry_run": True}),
     ("test_catalog", {}, "test.catalog", {}),
+    ("test_preflight", {"target": "board"}, "test.preflight", {"target": "board", "parameters": {}}),
     ("test_preflight", {"target": "bmc", "test": "ti"}, "test.preflight",
      {"target": "bmc", "test": "ti", "parameters": {}}),
     ("test_run", {"target": "bmc", "test": "ti", "request_id": "r"}, "test.run",

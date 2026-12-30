@@ -67,6 +67,16 @@ async def bind(manager, project, suite, name="board-a", bindings=BINDINGS):
     return await call("project.bind", {**params, "review_token": preview["review_token"]})
 
 
+async def test_shell_only_board_rejecting_sftp_keeps_terminal_and_file_permissions_separate(lab):
+    manager, _ = lab
+    with pytest.raises(RemoteError) as denied:
+        await manager.dispatch("file.list", {"target": "sim-ssh", "remember": True})
+    assert denied.value.code == "unsupported"
+    assert denied.value.details["diagnostic"]["stage"] == "sftp"
+    assert denied.value.details["diagnostic"]["business_input"] == "not_sent"
+    assert "last_directory" not in manager.file_endpoint("sim-ssh")
+
+
 async def test_editor_previews_batch_and_rejects_changed_order_before_first_dispatch(lab, monkeypatch):
     manager, project = lab
     await board.save_recipe(manager.dispatch, project, "smoke", definition=definition())
@@ -193,7 +203,10 @@ async def test_complete_run_and_drift(lab):
     manager, project = lab
     call = manager.dispatch
     saved = await board.save_recipe(call, project, "smoke", definition=definition())
-    assert (await call("project.context", {"project": project}))["next"] == "project bind"
+    context = await call("project.context", {"project": project})
+    assert context["next"] == "project bind"
+    assert context["suites"][0]["role_actions"] == {
+        "buildhost": ["download", "exec"], "loader": ["exec", "upload"], "tester": ["test"]}
     await bind(manager, project, "smoke")
     assert (await call("project.context", {"project": project}))["next"] == "verify run"
     plan = board.selection(project)

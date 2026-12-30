@@ -81,6 +81,23 @@ def test_submit_publishes_once_and_rejects_foreign_run(tmp_path, monkeypatch):
     assert agent_reply.submitted(tmp_path) == response
 
 
+def test_auto_select_only_an_unambiguous_program_and_never_replace_a_missing_default(tmp_path, monkeypatch):
+    profiles = Profiles(tmp_path)
+    stored = {"profiles": {}, "default_id": ""}
+    monkeypatch.setattr(profiles, "_read", lambda: stored)
+    available = {"claude"}
+    monkeypatch.setattr(profiles, "resolve", lambda key, data: dict(id=key, available=key in available))
+    catalog = profiles.list()
+    assert catalog["suggested_id"] == "claude" and not catalog["default_id"]
+    available.add("codex")
+    assert not profiles.list()["suggested_id"]
+    stored["default_id"] = "codex"
+    assert profiles.list()["suggested_id"] == "codex"
+    available.remove("codex")
+    assert not profiles.list()["suggested_id"]
+    assert profiles.list()["default_id"] == "codex"
+
+
 def test_provider_arguments_are_explicit_and_secrets_not_inherited(tmp_path, monkeypatch):
     monkeypatch.setenv("RMG_HOME", "private")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "synthetic")

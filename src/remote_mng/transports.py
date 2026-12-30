@@ -27,6 +27,7 @@ import regex
 from .connection_routes import diagnostic, enrich, proxy_socket, validate_login
 from .credentials import resolve as resolve_credential
 from .errors import RemoteError
+from .host_identity import match_host_keys
 from .runtime import ensure_windows_username
 from .file_transfer import local_transfer_path, transfer_scp, transfer_sftp_batch, transfer_sftp_file
 from .transport_errors import transport_error
@@ -243,7 +244,6 @@ async def connect_ssh(target: dict[str, Any], *, _route="target") -> asyncssh.SS
     if not Path(known_hosts).is_file():
         raise enrich(RemoteError("host_key_untrusted", "known_hosts file does not exist; add verified host keys first"), "host_key", route=_route, actions=["verify_host_key_out_of_band", "update_verified_known_hosts"])
     options: dict[str, Any] = {
-        "known_hosts": known_hosts,
         "encoding": target.get("encoding", "utf-8"),
         "connect_timeout": float(target.get("connect_timeout", 15)),
     }
@@ -282,6 +282,16 @@ async def connect_ssh(target: dict[str, Any], *, _route="target") -> asyncssh.SS
     jump = sock = provider = None
     try:
         async with asyncio.timeout(options["connect_timeout"]):
+            records = asyncssh.read_known_hosts(known_hosts)
+            via_relay = any(target.get(k) for k in ("transport", "jump", "proxy"))
+
+            def identities(host, addr, port):
+                # A relay or tunnel peer is never an address of the SSH target.
+                if via_relay:
+                    return match_host_keys(records, target["host"], "", int(target.get("port", 22)))
+                return match_host_keys(records, host, addr, port)
+
+            options["known_hosts"] = identities
             if target.get("jump"):
                 jump = await connect_ssh(target["jump"], _route="jump")
                 options["tunnel"] = jump
@@ -290,10 +300,6 @@ async def connect_ssh(target: dict[str, Any], *, _route="target") -> asyncssh.SS
                 stage = "extension"
                 sock, provider = await open_route(getattr(target, "route_home", None), target)
                 options["sock"] = sock
-                # The TCP peer is the local relay. It must never match localhost trust entries.
-                known = asyncssh.read_known_hosts(known_hosts)
-                options["known_hosts"] = lambda _host, _addr, _port: known.match(
-                    target["host"], "", int(target.get("port", 22)))
                 stage = "tcp"
             if target.get("proxy"):
                 stage = "proxy"
@@ -895,7 +901,7 @@ async def list_remote_files(target: dict[str, Any], path: str = "/", *, inspect_
                 sftp.exit()
     except RemoteError:
         raise
-    except asyncssh.SFTPNoSuchFile:
+    except (asyncssh.SFTPNoSuchFile, asyncssh.SFTPNoSuchPath):
         raise RemoteError("not_found", "Remote directory does not exist") from None
     except asyncssh.SFTPPermissionDenied:
         raise RemoteError("permission_denied", "Remote account cannot read this directory") from None

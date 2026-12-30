@@ -144,7 +144,15 @@ async function main() {
 
     await choose("denied");
     assert.equal((await open()).error?.details?.open_outcome, "not_started");
-    await page.waitForFunction(() => !document.querySelector("#session-open-submit").disabled);
+    const repair = page.locator("#device-password-dialog");
+    await repair.waitFor({state:"visible"});
+    assert.match(await repair.locator("h2").innerText(), /输入登录密码.*denied/);
+    await dialog.waitFor({state:"hidden"});
+    await repair.getByRole("button",{name:"关闭"}).click();
+    await repair.waitFor({state:"hidden"});
+    await picker.click({modifiers:["Shift"]});
+    await choose("denied");
+    assert.ok(await submit.isEnabled());
     assert.equal(await retry.isVisible(), false);
 
     // Lose the refusal and its automatic lookup. Only a read can clear it.

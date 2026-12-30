@@ -93,6 +93,101 @@ async def test_raw_export_requires_local_confirmation_and_never_exposes_raw_rpc(
     assert simulator.starts.count(run_id) == 1
 
 
+async def test_preflight_resolves_only_unambiguous_test_without_running_or_changing_locks(lab):
+    manager, simulator, _ = lab
+    with pytest.raises(RemoteError) as problem:
+        await manager.dispatch("test.preflight", {})
+    assert problem.value.code == "test_selection_required"
+    assert problem.value.details["targets"] == ["sim-ssh", "sim-telnet"]
+    plan = await manager.dispatch("test.preflight", {"target": "sim-ssh"})
+    assert plan["test"] == "sim-prbs" and plan["ready"]
+    assert "resource:sim-board" in plan["resources"]
+    assert simulator.commands == []
+    with pytest.raises(RemoteError):
+        await manager.dispatch("test.run", {"request_id": "no-target"})
+    assert (await manager.dispatch("test.list", {}))["runs"] == []
+
+
+async def test_workflow_device_choices_are_shared_across_clients_and_respect_managed_aliases(lab):
+    manager, simulator, _ = lab
+    call = manager.dispatch
+    for name, cfg in (
+        ("same-endpoint", manager.config.target("sim-ssh")),
+        ("files", {"host": "files.invalid", "allowed_actions": ["transfer"]}),
+        ("runner", {"host": "runner.invalid", "allowed_actions": ["exec"]}),
+        ("menu", {"host": "menu.invalid", "port": 2222, "login_steps": [{"expect": "menu:"}],
+                  "allowed_actions": ["transfer"]}),
+    ):
+        await call("target.put", {"name": name, "config": cfg})
+    expected = {"sim-ssh": ["download", "test"], "sim-telnet": ["test"], "same-endpoint": ["download"],
+                "files": ["download", "upload"], "runner": ["exec"], "menu": []}
+    rows = await call("target.list", {"with_identity": True})
+    admin = await manager.console.administration.state()
+    for listing in (rows, admin["targets"]):
+        assert {item["name"]: item["workflow_actions"] for item in listing} == expected
+    for name, actions in expected.items():
+        item = await call("console.call", {"action": "target.get", "params": {"name": name}})
+        assert item["workflow_actions"] == actions
+    assert not simulator.commands
+
+
+async def test_only_runnable_pairs_drive_all_entry_points_without_device_access(lab):
+    manager, simulator, _ = lab
+    full = manager.config.read()
+    rules = full["testing"]["definitions"]
+    rule = rules["sim-prbs"]
+    rule["allowed_targets"].append("sim-ssh")  # Repeating a grant is still one choice.
+    rules.update({"unreviewed": {**rule, "validation": "unverified"},
+                  "unsafe": {**rule, "risk": "high"}, "disabled": {**rule, "enabled": False}})
+    full["targets"]["sim-telnet"]["allowed_actions"] = ["check"]
+    atomic_json(manager.config.path, full)
+    call = manager.dispatch
+    local = await call("test.config.get", {})
+    assert local["runnable_targets"] == {"sim-prbs": ["sim-ssh"], "unreviewed": [], "unsafe": [], "disabled": []}
+    catalog = await call("test.catalog", {})
+    assert {t["name"]: t["runnable_targets"] for t in catalog["tests"]} == local["runnable_targets"]
+    assert [t for t in catalog["tests"] if t["name"] == "sim-prbs"][0]["allowed_targets"] == rule["allowed_targets"]
+    for name in ("sim-ssh", "sim-telnet"):
+        item = await call("console.call", {"action": "target.get", "params": {"name": name}})
+        assert item["has_runnable_tests"] is (name == "sim-ssh")
+    plan = await call("test.preflight", {})
+    assert plan["target"] == "sim-ssh" and plan["test"] == "sim-prbs"
+    explicit = await call("test.preflight", {"target": "sim-ssh", "test": "unsafe"})
+    assert not explicit["ready"] and "high_risk_not_supported" in explicit["blockers"]
+    full["targets"]["sim-ssh"]["host"] = "never-connect.invalid"
+    atomic_json(manager.config.path, full)
+    with pytest.raises(RemoteError) as problem:
+        await call("test.preflight", {})
+    assert problem.value.code == "test_selection_required" and not problem.value.details["targets"]
+    assert not simulator.commands
+
+
+async def test_test_catalog_and_history_use_generation_bound_display_names(lab):
+    manager, simulator, _ = lab
+    before = await manager.dispatch("test.preflight", {"target": "sim-ssh"})
+    run = await submit(manager, "renamed")
+    await wait_for(manager, run["id"])
+    generation = manager.lifecycle.current("sim-ssh")
+
+    async def rename(title):
+        await manager.dispatch("console.call", {"action": "target.rename", "params": {
+            "name": "sim-ssh", "display_name": title, "expected_target_generation": generation}})
+
+    await rename("验证板 Alpha")
+    catalog = await manager.dispatch("test.catalog", {"target": "sim-ssh"})
+    assert catalog["devices"][0]["display_name"] == "验证板 Alpha"
+    assert catalog["devices"][0]["target"] == "sim-ssh"
+    after = await manager.dispatch("test.preflight", {"target": "sim-ssh"})
+    assert (before["revision"], before["binding_revision"]) == (after["revision"], after["binding_revision"])
+    page = await manager.dispatch("test.list", {"query": "板 aLPHA"})
+    assert [r["id"] for r in page["runs"]] == [run["id"]]
+    assert page["runs"][0]["target_display_name"] == "验证板 Alpha"
+    await rename("另一名称")
+    assert (await manager.dispatch("test.list", {"query": "板 aLPHA"}))["runs"] == []
+    assert (await manager.dispatch("test.get", {"id": run["id"]}))["target_display_name"] == "另一名称"
+    assert simulator.starts == [run["id"]]
+
+
 async def test_shared_resource_serializes_two_connections(lab):
     manager, simulator, _ = lab
     first = await submit(manager, "a", duration=0.2)

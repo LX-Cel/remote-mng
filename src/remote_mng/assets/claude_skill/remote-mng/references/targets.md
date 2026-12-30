@@ -17,6 +17,8 @@ Windows 原生、WSL 和 Linux 分别使用其自身的用户目录、SSH 配置
 
 需要跨窗口或在预览后沿用用户的设备选择时，用 `target list --with-identity`，MCP 使用 `target_list(with_identity=true)`。保留同一快照中的 `target_generation` 和 `target_config_fingerprint`，提交前核对并按操作契约传入。若 `binding_state` 为 `unavailable`，停止选择并重新核实，勿仅凭设备名重试。
 
+新任务按同一清单的 `workflow_actions` 筛选。常用命令用 `exec`，后台作业用 `job`，前台用 `session`，取文件用 `download`，接收文件用 `upload`。`test` 需再核对指定测试的 `runnable_targets`。筛选不能替代预检、授权或资源锁，不得把已指定的任务改发给其他设备或本机。
+
 `target list` 等常规调用可按需启动管理进程，`server status` 本身不启动它。若返回 `daemon_unreachable`、`stage: startup` 和 `business_input: not_sent`，本次业务尚未派发。先用 `server status` 核对原管理器是否就绪，不要并行启动。若宿主限制独立子进程，出现 `daemon_start_failed`，让开发者在独立终端用同一 CLI 入口运行 `server start` 预启动，再继续任务。不要为普通远端错误反复重启管理进程，重启会断开共享的交互会话；受管作业仍保留远端记录。
 
 **如果 `error.details.reason = process_breakaway_not_permitted`，立即停止本轮启动尝试。** 这是 Windows 宿主的进程限制，不是远端连接故障。不得循环 `server start`，不得换成后台 `server run`，也不得尝试 `cmd /c start`、计划任务、WMI 或关闭沙箱来绕过限制。报告本地管理进程需要从宿主外的独立安装/启动入口预启动；在用户或已授权的独立安装流程完成此前置步骤后，用同一 `RMG_HOME` 的 `server status` 验证，再继续任务。预启动尚未完成时，远端业务未派发；保留现状，不捏造业务失败，也不要把自己的排障命令当作任务完成。
@@ -49,9 +51,11 @@ rmg --json target group dissolve GROUP_ID --revision REVISION
 
 ## 首次没有可用目标
 
-先取得会改变执行位置或授权边界的必要信息：目标别名、实际主机与端口、SSH/Telnet 协议、用户名或登录提示、认证引用、本地与远端路径、是否进入 POSIX shell。需要传包时还要确认 SSH 文件传输入口；需要部署时取得已有部署命令、启动方式和验收判据。
+用户已授权本地添加设备且给出别名、地址或命令时，直接用 `rmg --json target enroll 'ssh dev@board'` 或 `rmg --json target enroll 'telnet board 23'`。也可用 `target enroll --stdin` 读取一行 UTF-8 地址。不要把密码等秘密放进连接命令。命令只保存本地配置，不会登录。同一连接返回 `created=false` 和已有设备标识。若有多条匹配，先区分用户要用的目标。
 
-只询问缺失信息。不要要求把密码或私钥粘贴进对话。认证可引用开发者已配置的环境变量、密钥文件或 SSH agent；先准备脱敏配置，再按任务授权写入目标。
+跨端展示用 `display_name`，没有时显示 `name`。后续命令都用 `name`。用户要重命名时，用 `rmg --json target rename TARGET '新名称' --expected-generation GENERATION --expected-name '原名称'`。撤销时互换两个名称，保留原设备代次。重命名不需要删除、重建、重新绑定或核对密钥。完整 MCP 对应 `target_enroll`、`target_rename`。
+
+只在要设置独立文件账号、跳板机或特殊登录流程时准备配置文件。执行任务时只补齐影响授权、目标和结果且不能从项目查到的信息。不要索取对话中的密码或私钥。
 
 ```sh
 rmg --json target save TARGET --file ./remote-target.json
@@ -98,7 +102,7 @@ rmg --json target hostkey probe TARGET --route target
 rmg --json target hostkey trust PROBE_ID --fingerprint SHA256:VERIFIED --revision REVISION --confirm
 ```
 
-探测结果尚未受信。只有从服务器控制台或管理员等独立可信渠道核实同一主机、端口和指纹，且已获授权时，才执行第二条预览。核对后加 `--apply` 保存，再做连接检查。更换已有密钥须单独确认更换原因和新指纹，在预览和应用时都加 `--replace`。超时、设备身份或原信任文件变化时重新探测。禁止照抄探测结果自动信任、跨入口套用或关闭校验。
+当探测返回 `trusted=true` 时，沿用这个入口已核实的密钥。遇到 `identity_state=revoked` 时停止，不可批准。其余探测结果尚未受信。只有从服务器控制台或管理员等独立可信渠道核实同一主机、端口和指纹，且已获授权时，才执行第二条预览。核对后加 `--apply` 保存。原动作明确尚未派发时才可继续。结果不明时按原请求号查询。更换已有密钥须单独确认更换原因和新指纹，在预览和应用时都加 `--replace`。超时、设备身份或原信任文件变化时重新探测。禁止照抄探测结果自动信任、跨入口套用或关闭校验。
 
 ## Telnet 配置与传包入口
 

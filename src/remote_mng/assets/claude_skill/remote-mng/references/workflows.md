@@ -14,6 +14,10 @@
 
 ## 连续构建、传输、核验与回归
 
+已明确命令和执行位置时，用一次 `workflow save --file FILE --binding ROLE=TARGET --expected-generation ROLE=GENERATION --request-id REQUEST` 创建并绑定。工作目录角色也可用 `--binding ROLE=PATH`。完整 MCP 的 `workflow_save` 接受 `bindings` 与 `expected_target_generations`。分享前检查定义，设备绑定保留在本机。
+
+用户明确要再次执行同一项只读查询时，先看 `workflow list --summary` 的 `repeatable` 和 `latest_run.id`，或使用预检的 `repeat_of`。只有符合条件时才可用 `workflow run FLOW_ID --revision N --repeat-from PREVIOUS_RUN_ID --request-id NEW_ID`。MCP 对应 `workflow_run(repeat_from=...)`。管理器会复查成功回执、设备身份、执行环境和任务修订。条件变化后按正常预检核对。查找未决结果时始终用原请求号，不能再次运行。
+
 已有流程先查 `workflow list` 和当前修订。在用户授权的范围内预检，核对设备、执行位置、产物、覆盖影响及测试判据，再发起一次运行。
 
 ```sh
@@ -26,7 +30,7 @@ rmg --json workflow report RUN_ID --wait --wait-timeout 120
 
 报告对比上次成功运行，可用 `--baseline RUN_ID` 指定同一工作流的记录。先看 `state`、`test_verdict` 和 `tests_skipped`。按 `timeline` 回查版本、文件摘要、日志和原始测试编号。环境为历史快照。项目 HEAD 不含未提交修改。比较有权限读取的项目源代码和日志，给出证据与待验证的解释，不把时间先后当作根因。排查请求不授权重跑。
 
-建流程时可用 `activity list` 找到独立成功操作，`workflow draft ID ...` 只返回草稿。保存时仅写出其 definition，绑定时核对设备身份。检查每步的独立 Shell、项目相对路径和环境。文件来源要明确指向本次构建产物。已有工作流的内部操作回到原工作流处理。
+先用 `activity list --grouped` 查看每项工作的整体进度。查单步、选取保存来源时用 `activity list` 找到独立成功操作，`workflow draft ID ...` 只返回草稿。保存时仅写出其 definition，绑定时核对设备身份。检查每步的独立 Shell、项目相对路径和环境。文件来源要明确指向本次构建产物。已有工作流的内部操作回到原工作流处理。
 
 用 version 2 格式。构建步骤声明 `produces`，传输步骤 `source` 引用 `{{steps.build.output}}`。另设一条只输出公开版本标识的命令，使用 `capture_version: true`。加载成功后从实际运行的设备回读单行版本，以 `verify_version_from` 指向上游版本步骤 ID。测试步骤用 `kind: test`、已配置的 `test` 名和 `parameters`，按 `needs` 串联版本核验。受管测试设备不接收直接 Shell 部署。未知结果只查原测试，补证后按授权使用 `workflow approve RUN_ID STEP_ID --test-run-id TEST_RUN_ID` 采纳。
 

@@ -33,9 +33,13 @@
 | `POST admin/device_group.dissolve` | `target group dissolve --revision` | `device_group_dissolve` |
 | `POST admin/storage.cleanup` | `storage cleanup --apply --expected-plan` | `local_storage_cleanup` |
 | `POST admin/target.get` | `target get` | `target_get` |
+| `POST admin/target.enroll` | `target enroll` | `target_enroll` |
+| `POST admin/target.rename` | `target rename --expected-generation --expected-name` | `target_rename` |
 | `POST admin/target.ssh-preview` | `target ssh-preview` | `target_ssh_preview` |
-| `POST admin/target.save` | `target save --file --replace --remember-password --revision --apply` | `target_save` |
-| `POST admin/target.password.save` | `target password set --revision --request-id --stdin`<br>`target password status`<br>`target password remember --revision --apply` | `target_password_remember`<br>`target_password_status` |
+| `POST admin/target.save` | `target save --file --replace --remember-password --revision --apply --expected-generation --expected-fingerprint` | `target_save` |
+| `POST admin/target.password.save` | `target password remember --revision --apply` | `target_password_remember` |
+| `POST admin/target.password.set` | `target password set --endpoint --revision --request-id --expected-generation --expected-fingerprint --stdin` | 仅本机可信输入 |
+| `POST admin/target.password.status` | `target password status --request-id` | `target_password_status` |
 | `POST admin/target.create` | `target save --file --revision --apply` | `target_save` |
 | `POST admin/target.patch` | `target patch --revision --expected-generation --apply` | `target_patch` |
 | `POST admin/target.delete` | `target remove --preview --revision --plan-id --close-sessions --acknowledge-unknown` | `target_remove` |
@@ -91,7 +95,7 @@
 
 | 控制台 | CLI | MCP |
 |---|---|---|
-| `POST files/list` | `file list` | `file_list` |
+| `POST files/list` | `file list`<br>`file list --remember` | `file_list`<br>`file_browse` |
 | `POST files/uploads` | `file upload --request-id` | `file_upload` |
 | `POST files/transfers` | `file upload --request-id`<br>`file download --request-id`<br>`file relay --request-id --revision --source-generation --source-fingerprint --target-generation --target-fingerprint` | `file_upload`<br>`file_download`<br>`file_relay` |
 | `GET files/transfers` | `file history --state --query --cursor` | `file_history` |
@@ -109,7 +113,7 @@
 | `POST tasks/{id}/cleanup` | `task cleanup --expected-plan --apply` | `task_cleanup` |
 | `GET task-groups/active` | `task search --state` | `task_search` |
 | `GET task-groups/attention` | `task search --state` | `task_search` |
-| `GET activities` | `activity list` | `activity_list` |
+| `GET activities` | `activity list --grouped` | `activity_list` |
 | `GET logs` | `operation logs --stream --offset`<br>`session read --offset`<br>`job logs --stream --offset` | `operation_logs`<br>`session_read`<br>`job_logs` |
 
 ### 共享终端与专用前台

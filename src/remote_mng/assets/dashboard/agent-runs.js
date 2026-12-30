@@ -78,7 +78,6 @@
   }
 
   // A confirmed one-off choice stays in this view until a default is configured.
-  let lastProfile = "";
   function composer(box, goal, spec, submit, fallback) {
     const picker = select([]), mode = select([]);
     picker.dataset.agentSelect = mode.dataset.agentMode = "";
@@ -135,8 +134,8 @@
     next.dataset.agentPreview = "";
     next.disabled = true;
     actions.append(next);
-    if (fallback) actions.append(fallback);
-    actions.append(button("最近的 Agent 任务", history, "quiet ac-link"));
+    if (fallback) grid.append(fallback);
+    if (pending.size) actions.append(button("找回上次调用", history, "quiet ac-link"));
     const scope = spec.intent === "terminal" ? terminalScope(box, spec, update) : null;
     const retry = button("重新检测", () => load(spec.profile?.id || spec.profile_id));
     retry.hidden = true;
@@ -175,7 +174,7 @@
         data = result;
         const choices = data.profiles.filter(item => item.available);
         picker.replaceChildren(...choices.map(item => new Option(item.name + (item.id === data.default_id ? "（默认）" : ""), item.id)));
-        const requested = id || data.default_id || lastProfile || (choices.length === 1 && choices[0].id);
+        const requested = id || data.default_id || data.suggested_id || (choices.length === 1 && choices[0].id);
         if (requested && choices.some(item => item.id === requested)) picker.value = requested;
         else {
           picker.prepend(new Option(requested ? "此前的 Agent 不可用，请选择" : "请选择 Agent", ""));
@@ -188,6 +187,7 @@
       } catch (error) {
         if (generation !== request || !box.isConnected || !dashboard.hasToken()) return;
         next.hidden = true;
+        if (fallback) actions.append(fallback);
         retry.hidden = false;
         say(status, error.message, "error");
       }
@@ -371,7 +371,6 @@
           const run = await post("agent-runs", {request_id, preview_id:data.preview_id, confirmed:true});
           if (!dashboard.hasToken()) return;
           remember(run.id, request_id);
-          if (!check) lastProfile = profile.id;
           if (dialog.open) watch(view, run, spec);
         } catch (error) {
           if (!dashboard.hasToken()) return;
@@ -387,8 +386,7 @@
               try {
                 const run = await recoverOwner(request_id);
                 if (!dashboard.hasToken()) return;
-                if (!check) lastProfile = profile.id;
-                if (dialog.open) watch(view, run, spec);
+                      if (dialog.open) watch(view, run, spec);
               } catch (lookupError) {
                 if (!dashboard.hasToken() || !dialog.open) return;
                 say(note, "提交状态未知。请勿重复发起。" + lookupError.message, "error");
@@ -999,7 +997,6 @@
   document.addEventListener("rmg:console-lock", () => {
     owners.clear();
     pending.clear();
-    lastProfile = "";
     try {
       sessionStorage.removeItem(pendingKey);
       for (const key of Object.keys(sessionStorage)) if (key.startsWith("rmg.agent.owner.")) sessionStorage.removeItem(key);

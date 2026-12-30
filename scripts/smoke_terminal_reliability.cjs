@@ -191,8 +191,26 @@ async function main() {
     const original = await selected();
 
     stage = "refusal stays inline";
+    const beforeRefusal = await field("session-terminal").boundingBox();
     await field("session-open-picker").click();
-    await field("session-connect-progress").getByRole("button", {name:"核对 SSH 指纹"}).waitFor();
+    const repair = page.getByRole("button", {name:"核对 SSH 指纹",exact:true});
+    await repair.waitFor();
+    assert.deepEqual(await field("session-terminal").boundingBox(), beforeRefusal,
+      "An action for a rejected extra tab must not resize the working PTY");
+    assert(await repair.evaluate(button => !!button.closest("#term-strip")));
+    const originalViewport = page.viewportSize();
+    for (const width of [320,390,760,900]) {
+      await page.setViewportSize({width,height:810});
+      assert(await repair.evaluate(button => {
+        const box = button.getBoundingClientRect();
+        const bar = button.closest("#term-strip").getBoundingClientRect();
+        const tab = document.querySelector("#term-tabs [aria-selected=true]").getBoundingClientRect();
+        return box.left >= bar.left && box.right <= bar.right + 1 && box.width >= 32 &&
+          document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)?.closest("button") === button &&
+          tab.left + 32 < box.left && document.documentElement.scrollWidth <= innerWidth + 1;
+      }), "The recovery action must stay reachable at width "+width);
+    }
+    await page.setViewportSize(originalViewport);
     assert.equal(await selected(), original);
     assert.equal(await page.locator("dialog[open]").count(), 0);
     assert.equal(openQueries, 0);
@@ -216,6 +234,7 @@ async function main() {
     assert.equal(receiptQueries, 1);
     await page.evaluate(() => window.finishInput());
     await displayed("READY 3>");
+    assert(await repair.isHidden(),"The old repair action must leave with the rejected opening");
     assert.equal(openQueries, 1, "Recover the original opening by ID, without a second POST");
     const second = await selected();
     assert.notEqual(original, second);

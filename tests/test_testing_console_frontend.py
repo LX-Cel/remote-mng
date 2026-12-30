@@ -30,7 +30,7 @@ class Element {
  contains(node){return this===node||this.children.some(n=>n.contains(node));}
  addEventListener(name,fn){(this.handlers[name]||=[]).push(fn);}
  setAttribute(name,value){this[name]=value;} removeAttribute(name){delete this[name];}
- showModal(){this.open=true;} close(){this.open=false;} scrollIntoView(){} focus(){}
+ showModal(){this.open=true;} close(){this.open=false;} scrollIntoView(){} focus(){document.activeElement=this;}
  async fire(name,extra={}){for(const fn of this.handlers[name]||[])await fn({currentTarget:this,target:this,preventDefault(){},...extra});}
  click(){return this.fire('click');}
 }
@@ -141,7 +141,7 @@ def test_test_submit_receipt_does_not_interrupt_a_new_record_selection():
  let receive;customApi=path=>path==='testing/run'?new Promise(resolve=>receive=resolve):undefined;
  const submit=$('test-submit').click();await flush();
  await $('test-runs').children[1].click();await flush();
- receive({...records[0]});await submit;await flush();
+ receive({...records[0],request_id:calls.find(c=>c.path==='testing/run').body.request_id});await submit;await flush();
  assert($('test-detail-subtitle').textContent.endsWith('other-run'));
  assert.equal($('test-new-run').textContent,'查看提交结果');
  await $('test-new-run').click();await $('test-view-accepted').click();await flush();
@@ -151,18 +151,111 @@ def test_test_submit_receipt_does_not_interrupt_a_new_record_selection():
 """)
 
 
+def test_automatic_preview_never_runs_a_test_or_steals_focus():
+    run_node(r"""
+(async()=>{
+ await load();await choose();
+ const control=$('test-run-parameters').children[0].children[0];
+ control.focus();control.value='5';await control.fire('input');control.value='8';await control.fire('input');
+ await new Promise(resolve=>setTimeout(resolve,380));await flush();
+ assert.equal(document.activeElement,control);
+ assert.equal(calls.filter(c=>c.path==='testing/preflight').length,1);
+ assert.equal($('test-submit').hidden,false);
+ assert(allText($('test-run-preview')).includes('TI RUN_ID 8'));
+ assert(!calls.some(c=>c.path==='testing/run'));
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_automatic_test_selection_uses_the_manager_eligible_pairs():
+    run_node(r"""
+(async()=>{
+ configuration.devices.other={...configuration.devices.lab};
+ const rule={...configuration.definitions.safe,allowed_targets:['lab','other']};
+ configuration.definitions={safe:rule,blocked:rule};
+ customApi=path=>path==='testing/config'?{revision,config:configuration,runnable_targets:{safe:['lab'],blocked:[]}}:undefined;
+ await load();await new Promise(resolve=>setTimeout(resolve,300));await flush();
+ assert.equal($('test-run-target').value,'lab');assert.equal($('test-run-name').value,'safe');
+ assert.equal(calls.filter(c=>c.path==='testing/preflight').length,1);
+ assert.equal(calls.filter(c=>c.path==='testing/run').length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_test_run_rows_and_subtitle_read_the_bound_name():
+    run_node(r"""
+(async()=>{
+ records[0].target_display_name='第一代验证板';
+ customApi=path=>path==='admin'?{targets:[{name:'lab',display_name:'新板'}],profiles:[]}:undefined;
+ await load();
+ assert.equal($('test-run-target').value,'lab');
+ assert(allText($('test-runs')).includes('第一代验证板'));
+ await $('test-runs').children[0].click();await flush();
+ assert.equal($('test-detail-subtitle').textContent,'第一代验证板 · run-1');
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_pending_request_blocks_automatic_preview_even_while_history_loads():
+    run_node(r"""
+(async()=>{
+ const original={target:'lab',test:'safe',request_id:'ui-test-'+'a'.repeat(32)};
+ let stored=JSON.stringify(original),finish;
+ context.sessionStorage={getItem:()=>stored,removeItem:()=>stored=null};
+ customApi=path=>{
+   if(path.startsWith('testing/runs?'))return new Promise(resolve=>finish=resolve);
+   if(path.startsWith('testing/requests?'))throw Error('receipt unavailable');
+ };
+ await load();await new Promise(resolve=>setTimeout(resolve,280));await flush();
+ assert.equal(calls.filter(c=>c.path.startsWith('testing/requests?')).length,1);
+ assert.equal(calls.filter(c=>c.path==='testing/preflight').length,0);
+ finish({runs:[]});await flush();
+ assert.equal($('test-submit').hidden,true);assert.equal($('test-submit-retry').hidden,false);
+ assert.equal($('test-run-target').disabled,true);
+ await $('test-submit').click();assert.equal(calls.filter(c=>c.path==='testing/run').length,0);
+ customApi=path=>path.startsWith('testing/requests?')?{...records[0],...original}:undefined;
+ await $('test-submit-retry').click();await flush();
+ assert.equal(stored,null);assert.equal($('test-run-detail').hidden,false);
+ await $('test-new-run').click();await flush();
+ assert.equal($('test-run-target').disabled,false);assert.equal($('test-run-target').value,'lab');
+ assert.equal(calls.filter(c=>c.path==='testing/run').length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
+def test_late_preflight_cannot_displace_a_recovered_request():
+    run_node(r"""
+(async()=>{
+ await load();await choose();
+ let finish;
+ customApi=path=>{
+   if(path==='testing/preflight')return new Promise(resolve=>finish=resolve);
+   if(path.startsWith('testing/requests?'))throw Error('receipt unavailable');
+ };
+ await preflight();
+ const old={target:'lab',test:'safe',request_id:'ui-test-'+'b'.repeat(32)};
+ context.sessionStorage={getItem:()=>JSON.stringify(old)};
+ await $('testing-refresh').click();await flush();
+ finish({ready:true,revision:'rev-1',command_preview:'stale'});await flush();
+ assert.equal($('test-submit').hidden,true);assert.equal($('test-submit-retry').hidden,false);
+ assert.equal(calls.filter(c=>c.path.endsWith('request_id='+old.request_id)).length,1);
+ assert.equal(calls.filter(c=>c.path==='testing/run').length,0);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+
 def test_lost_submission_queries_only_original_receipt_and_freezes_parameters():
     run_node(r"""
 (async()=>{
  await load();await choose();await preflight();
- let query,lookups=0;
+ let query,requestId,lookups=0;
  customApi=(path,method,body)=>{
-   if(path==='testing/run'){query='testing/requests?target=lab&request_id='+encodeURIComponent(body.request_id);throw Error('response lost');}
-   if(path===query){assert.equal(method,'GET');assert.equal(Object.keys(body).length,0);if(++lookups===1)throw Error('no receipt yet');return {...records[0]};}
+   if(path==='testing/run'){requestId=body.request_id;query='testing/requests?target=lab&request_id='+encodeURIComponent(body.request_id);throw Error('response lost');}
+   if(path===query){assert.equal(method,'GET');assert.equal(Object.keys(body).length,0);if(++lookups===1)throw Error('no receipt yet');return {...records[0],request_id:requestId};}
  };
- await $('test-submit').click();await flush();await $('test-submit-retry').click();await flush();
- assert.equal($('test-run-target').disabled,true);assert.equal($('test-submit-retry').hidden,false);
- await $('test-submit-retry').click();await flush();assert.equal(lookups,2);
+ const response=$('test-submit').click();await flush();
+ assert.equal($('test-run-target').disabled,true);assert.equal($('test-submit-retry').hidden,true);
+ await response;await flush();assert.equal(lookups,2);
  assert.equal(calls.filter(c=>c.path==='testing/run').length,1);
  assert.equal($('test-run-target').disabled,false);assert.equal($('test-submit-retry').hidden,true);
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -229,7 +322,7 @@ def test_preflight_needs_explicit_ready_and_blank_numeric_parameter_never_posts(
 
 def test_submit_while_original_request_inflight_does_not_create_concurrent_request():
     run_node(r"""
-(async()=>{await load();await choose();await preflight();let resolve;customApi=path=>path==='testing/run'?new Promise(r=>resolve=r):undefined;const first=$('test-submit').click();await flush();assert.equal($('test-submit-retry').hidden,true);await $('test-submit-retry').click();assert.equal(calls.filter(c=>c.path==='testing/run').length,1);resolve({...records[0]});await first;await flush();assert.equal($('test-submit-retry').hidden,true);assert.equal($('test-run-target').disabled,false);})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{await load();await choose();await preflight();let resolve;customApi=path=>path==='testing/run'?new Promise(r=>resolve=r):undefined;const first=$('test-submit').click();await flush();assert.equal($('test-submit-retry').hidden,true);await $('test-submit-retry').click();assert.equal(calls.filter(c=>c.path==='testing/run').length,1);resolve({...records[0],request_id:calls.find(c=>c.path==='testing/run').body.request_id});await first;await flush();assert.equal($('test-submit-retry').hidden,true);assert.equal($('test-run-target').disabled,false);})().catch(e=>{console.error(e);process.exitCode=1});
 """)
 
 
@@ -365,12 +458,12 @@ def test_ending_uncertain_query_does_not_unlock_an_inflight_retry():
  let accept,retryResolve;context.window.rmgDashboard.confirm=()=>new Promise(resolve=>{accept=resolve;});
  await load();await choose();await preflight();
  customApi=path=>path==='testing/run'?Promise.reject(Error('response lost')):undefined;
- await $('test-submit').click();await flush();
+ await $('test-submit').click();await new Promise(resolve=>setTimeout(resolve,1570));await flush();
  const dismiss=$('test-submit-dismiss').click();await flush();
  customApi=path=>path.startsWith('testing/requests?')?new Promise(resolve=>{retryResolve=resolve;}):undefined;
  const lookup=$('test-submit-retry').click();await flush();accept(true);await dismiss;await flush();
  assert.equal($('test-run-target').disabled,true);assert.equal($('test-submit').hidden,true);
- retryResolve({...records[0]});await lookup;await flush();assert.equal($('test-run-target').disabled,false);
+ retryResolve({...records[0],request_id:calls.find(c=>c.path==='testing/run').body.request_id});await lookup;await flush();assert.equal($('test-run-target').disabled,false);
  assert.equal(calls.filter(call=>call.path==='testing/run').length,1);
 })().catch(e=>{console.error(e);process.exitCode=1});
 """)

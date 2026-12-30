@@ -9,7 +9,7 @@ from . import board_actions as board
 def register(server, client, rpc, guarded, read_only, mutate, compact):
     @server.tool(annotations=read_only)
     async def project_context(project: str | None = None, suite: str | None = None) -> dict[str, Any]:
-        """Find project suites, board aliases, roles and stale bindings locally. Pass the project root when known."""
+        """Find project suites and board bindings. Match role_actions to target_list(with_identity=true) before binding."""
         return await rpc("project.context", {"project": board.project_root(project), "suite": suite})
 
     @server.tool(annotations=mutate)

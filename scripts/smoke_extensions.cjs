@@ -278,7 +278,7 @@ async function exercise(page) {
   const editor = page.locator("#workflow-space");
   const click = name => editor.getByRole("button", {name,exact:true}).click();
   await click("添加任务");
-  await click("手动创建");
+  await editor.getByLabel("任务类型").selectOption("manual");
   await editor.getByLabel("工作流名称").fill("扩展回执");
   const receipt = editor.getByRole("button",{name:"Transfer info",exact:true});
   assert.equal(await receipt.count(), 0);

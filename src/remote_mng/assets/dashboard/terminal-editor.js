@@ -405,7 +405,7 @@ window.rmgTerminalEditor = function (ctx) {
         !pending.has(id) && next.record?.control_changed_at === lease && next.record.input_generation === record.input_generation &&
         next.record.shell?.state === "ready" && field.value === command;
     };
-    if (destructive(command) && !await ctx.confirm("将在 " + record.target + " 执行可能修改设备或删除文件的命令。操作可能无法撤销。",
+    if (destructive(command) && !await ctx.confirm("将在 " + (record.target_display_name || record.target) + " 执行可能修改设备或删除文件的命令。操作可能无法撤销。",
       {title:"执行这条命令？",acceptLabel:"在设备上执行",cancelLabel:"返回核对"})) return;
     if (!unchanged()) { flash("会话已变化，未发送命令。",true); return; }
     const rid = ctx.identifier();

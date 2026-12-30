@@ -114,7 +114,7 @@ class Store:
             rows = self.db.execute("SELECT data FROM records ORDER BY rowid DESC LIMIT ?", (limit,))
         return [json.loads(row[0]) for row in rows]
 
-    def session_page(self, active_ids, *, query="", offset=0, limit=25):
+    def session_page(self, active_ids, *, query="", offset=0, limit=25, matching_generations=()):
         """Keep every live connection visible while paging historical records."""
         live = """(id IN (SELECT value FROM json_each(?)) OR
             json_extract(data,'$.state') IN ('open','closing','pending','close_failed'))"""
@@ -123,16 +123,20 @@ class Store:
             COALESCE(json_extract(data,'$.created_by.id'),'') || ' ' ||
             COALESCE(json_extract(data,'$.controller_source.name'),'') || ' ' ||
             COALESCE(json_extract(data,'$.controller_source.id'),'')), lower(?)) > 0"""
+        terms = (query,)
+        if matching_generations:
+            search = f"({search} OR json_extract(data,'$.target_generation') IN (SELECT value FROM json_each(?)))"
+            terms = (query, json.dumps(matching_generations))
         identifiers = json.dumps(list(active_ids))
         rows = self.db.execute(f"""SELECT
             COALESCE(sum({live}),0), count(*) - COALESCE(sum({live}),0),
             COALESCE(sum({live} AND {search}),0), COALESCE(sum(NOT {live} AND {search}),0)
             FROM records WHERE kind='session'""",
-            (identifiers, identifiers, identifiers, query, identifiers, query)).fetchone()
+            (identifiers, identifiers, identifiers, *terms, identifiers, *terms)).fetchone()
         active = self.db.execute(f"SELECT data FROM records WHERE kind='session' AND {live} AND {search} ORDER BY rowid DESC",
-                                 (identifiers, query))
+                                 (identifiers, *terms))
         history = self.db.execute(f"SELECT data FROM records WHERE kind='session' AND NOT {live} AND {search} ORDER BY rowid DESC LIMIT ? OFFSET ?",
-                                  (identifiers, query, limit, offset))
+                                  (identifiers, *terms, limit, offset))
         return {"active": [json.loads(row[0]) for row in active], "history": [json.loads(row[0]) for row in history],
                 "active_total": rows[0], "history_total": rows[1], "matched_active": rows[2], "matched_history": rows[3],
                 "offset": offset, "limit": limit, "next_offset": offset + limit if offset + limit < rows[3] else None}

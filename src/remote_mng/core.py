@@ -110,6 +110,7 @@ class Manager:
         terminal_evidence.initialize(self.store.db)
         self.terminal_evidence = terminal_evidence.TerminalEvidence(self)
         self.sessions: dict[str, Session] = {}
+        self._latest_browse: dict[str, object] = {}
         self.tasks = set()
         self.connection_cleanups = set()
         self.closing = False
@@ -318,13 +319,22 @@ class Manager:
         if type(with_identity) is not bool:
             raise RemoteError("invalid_params", "with_identity must be a boolean")
         with self.config.lock:
-            targets = self.config.read().get("targets", {})
-            if not with_identity:
-                return [{"name": name, "config": config} for name, config in targets.items()]
-            generations = self.lifecycle.generations_for(targets, reconcile=False)
-            return [{"name": name, "config": config,
-                     **(checked_binding(config, generations[name]) if name in generations else
-                        {"binding_state": "unavailable"})} for name, config in targets.items()]
+            settings = self.config.read()
+            targets = settings.get("targets", {})
+            actions = self.workflows.device_actions(settings) if with_identity else {}
+            labels = self.lifecycle.names.labels()
+            generations = self.lifecycle.generations_for(targets, reconcile=False) if with_identity or labels else {}
+            result = []
+            for name, config in targets.items():
+                item = {"name": name, "config": config}
+                generation = generations.get(name)
+                if generation in labels:
+                    item["display_name"] = labels[generation]
+                if with_identity:
+                    item.update(checked_binding(config, generation) if generation else {"binding_state": "unavailable"})
+                    item["workflow_actions"] = actions[name] if generation else []
+                result.append(item)
+            return result
 
     def target_environment(self, target):
         from .target_environment import get_environment
@@ -513,23 +523,57 @@ class Manager:
         return record
 
     def file_endpoint(self, target):
-        return transports.file_endpoint(self.config.target(target))
+        with self.config.lock:
+            endpoint = transports.file_endpoint(self.config.target(target))
+            binding = self.target_check_binding(target)
+            if endpoint.get("available") and (directory := self.lifecycle.last_directory(binding)):
+                endpoint["last_directory"] = directory
+            return endpoint
 
     @track_remote("file.list")
-    async def file_list(self, target, path="/", inspect_file=False, expected_target_generation=None,
-                        expected_target_config_fingerprint=None):
+    async def file_list(self, target, path=None, inspect_file=False, expected_target_generation=None,
+                        expected_target_config_fingerprint=None, remember=False):
+        if type(remember) is not bool or remember and inspect_file:
+            raise RemoteError("invalid_params", "Only directory listings can remember their location")
         if type(inspect_file) is not bool:
             raise RemoteError("invalid_params", "inspect_file must be a boolean")
         with self.config.lock:
             revision = self.config._revision(self.config.read())
             binding = self.target_check_binding(target, expected_target_generation, expected_target_config_fingerprint)
             cfg = self.connection_target(target, "transfer", binding)
+            restore = remember and path is None
+            previous = self.lifecycle.last_directory(binding) if restore else None
+            if path is None:
+                path = (previous or "/tmp") if restore else "/"
+        # Concurrent clients may finish reads out of order. Every caller gets its
+        # own result, but only the latest navigation can set the shared location.
+        generation = binding["target_generation"]
+        visit = object()
+        if remember:
+            self._latest_browse[generation] = visit
         try:
             options = {"inspect_file": True} if inspect_file else {}
-            return {**await transports.list_remote_files(cfg, path, **options), "config_revision": revision, **binding}
+            try:
+                listing = await transports.list_remote_files(cfg, path, **options)
+            except RemoteError as exc:
+                # A previous browsing position is a hint. Never redirect an explicit
+                # path, inspect a different file or retry authentication on failure.
+                if not (restore and path != "/" and exc.code == "not_found"):
+                    raise
+                with self.config.lock:
+                    self.target_check_binding(target, binding["target_generation"], binding["target_config_fingerprint"])
+                listing = await transports.list_remote_files(cfg, "/")
+                if previous:
+                    listing["previous_directory_unavailable"] = True
+            if self._latest_browse.get(generation) is visit and listing["path"] != previous:
+                self.lifecycle.remember_directory(target, binding, listing["path"])
+            return {**listing, "config_revision": revision, **binding}
         except RemoteError as exc:
             error = Redactor(target_secrets(cfg)).structured(exc.as_dict())
             raise RemoteError(error["code"], error["message"], error["details"]) from None
+        finally:
+            if self._latest_browse.get(generation) is visit:
+                self._latest_browse.pop(generation)
 
     async def transfer_start(self, target, local_path, remote_path, direction="upload", protocol="sftp", overwrite=False, recursive=False,
                              concurrency=1, conflict=None, resume=False, max_bytes=None, request_id=None,
@@ -890,7 +934,8 @@ class Manager:
                 or isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100):
             raise RemoteError("invalid_params", "Use a non-negative session offset and a limit between 1 and 100")
         self.expire_session_leases()
-        page = self.store.session_page(self.sessions, query=query.strip(), offset=offset, limit=limit)
+        page = self.store.session_page(self.sessions, query=query.strip(), offset=offset, limit=limit,
+                                       matching_generations=self.lifecycle.names.matching_generations(query.strip()))
         for key in ("active", "history"):
             page[key] = [self._session_view(record) for record in page[key]]
         return page
@@ -924,6 +969,8 @@ class Manager:
                     record["handoff_summary"] = session.handoff_summary.copy()
         else:
             record.update(controller=None, controller_source=None, control_state="unavailable", control_expires_at=None)
+        if title := self.lifecycle.names.labels().get(record.get("target_generation")):
+            record["target_display_name"] = title
         return {**record, "controlled": bool(session and session.token),
                 "profile": session.redactor.structured(session.profile) if session else record.get("profile", {})}
 

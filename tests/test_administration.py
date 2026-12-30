@@ -366,6 +366,112 @@ async def test_hostkey_probe_requires_independent_confirmation_and_can_connect(a
     assert result["connected"]
 
 
+async def test_verified_identity_survives_equivalent_add_and_agent_save(administration, ssh_target, tmp_path):
+    admin = administration
+    target, _ = ssh_target
+    config = {k: v for k, v in target.items() if k != "known_hosts"}
+    await mutate(admin, "target.create", name="lab", config={**config, "known_hosts": str(tmp_path / "unknown")})
+    first = await admin.call("hostkey.probe", {"name": "lab"})
+    assert first["identity_state"] == "unknown"
+    await mutate(admin, "hostkey.trust", probe_id=first["probe_id"], fingerprint=first["fingerprint"], confirmed=True)
+    saved = await admin.call("target.get", {"name": "lab"})
+    for method in ("target.put", "target.save"):
+        if method == "target.put":
+            await admin.manager.dispatch(method, {"name": "lab", "config": config})
+        else:
+            await mutate(admin, method, name="lab", config={**config, "connect_timeout": 7}, mode="replace")
+        latest = await admin.call("target.get", {"name": "lab"})
+        assert latest["target_generation"] == saved["target_generation"]
+        assert latest["config"].get("known_hosts") == saved["config"]["known_hosts"]
+        assert (await admin.manager.target_check("lab"))["connected"]
+    await admin.manager.dispatch("target.put", {"name": "lab", "config": {**config, "port": 1}})
+    assert "known_hosts" not in (await admin.call("target.get", {"name": "lab"}))["config"]
+
+
+@pytest.mark.parametrize("known_by", ["localhost", "127.0.0.1"])
+async def test_direct_probe_recognizes_dns_host_or_connected_peer_and_revocations(administration, ssh_target, known_by):
+    admin = administration
+    target, _ = ssh_target
+    hosts = Path(target["known_hosts"])
+    line = hosts.read_text(encoding="utf-8").replace("127.0.0.1", known_by)
+    hosts.write_text(line, encoding="utf-8")
+    admin.config.put("lab", {**target, "host": "localhost"})
+    match = await admin.call("hostkey.probe", {"name": "lab"})
+    assert match["trusted"] and match["identity_state"] == "verified"
+    hosts.write_text("@revoked " + line, encoding="utf-8")
+    rejected = await admin.call("hostkey.probe", {"name": "lab"})
+    assert not rejected["trusted"] and rejected["identity_state"] == "revoked"
+    with pytest.raises(RemoteError) as blocked:
+        await mutate(admin, "hostkey.trust", probe_id=rejected["probe_id"], fingerprint=rejected["fingerprint"],
+                     confirmed=True, replace=True)
+    assert blocked.value.code == "host_key_revoked"
+
+
+async def test_probe_reports_known_and_revoked_without_creating_trust(administration, ssh_target):
+    admin = administration
+    target, _ = ssh_target
+    admin.config.put("lab", target)
+    known = Path(target["known_hosts"])
+    original = known.read_bytes()
+    match = await admin.call("hostkey.probe", {"name": "lab"})
+    assert match["trusted"] and match["identity_state"] == "verified"
+    assert match["verification"] == "already_verified"
+    assert known.read_bytes() == original
+    known.write_bytes(original + b"@revoked " + original)
+    revoked = await admin.call("hostkey.probe", {"name": "lab"})
+    assert not revoked["trusted"] and revoked["identity_state"] == "revoked"
+    with pytest.raises(RemoteError) as rejected:
+        await mutate(admin, "hostkey.trust", probe_id=revoked["probe_id"], fingerprint=revoked["fingerprint"],
+                     confirmed=True, replace=True)
+    assert rejected.value.code == "host_key_revoked"
+    assert not (admin.config.home / "known-hosts").exists()
+
+
+@pytest.mark.parametrize("revoked_scope", ["bare", "port"])
+async def test_revoked_entry_always_blocks_both_channels(administration, ssh_target, revoked_scope):
+    from remote_mng.transports import list_remote_files, ssh_connection
+
+    target, _ = ssh_target
+    admin = administration
+    admin.config.put("lab", target)
+    known = Path(target["known_hosts"])
+    exact = known.read_text(encoding="utf-8")
+    bare = target["host"] + " " + exact.split(" ", 1)[1]
+    trusted, revoked = (bare, exact) if revoked_scope == "port" else (exact, bare)
+    known.write_text(trusted + "@revoked " + revoked, encoding="utf-8")
+    probe = await admin.call("hostkey.probe", {"name": "lab"})
+    assert probe["identity_state"] == "revoked" and not probe["trusted"]
+    with pytest.raises(RemoteError) as blocked:
+        async with ssh_connection(target):
+            pytest.fail("Revocation must take precedence before authentication")
+    assert blocked.value.code in {"host_key_untrusted", "host_key_revoked"}
+    with pytest.raises(RemoteError) as files:
+        await list_remote_files(target, "/")
+    assert files.value.code == blocked.value.code
+
+
+async def test_password_save_rechecks_generation_under_write_lock(administration, monkeypatch):
+    admin = administration
+    admin.config.put("lab", {"host": "board.invalid", "connect_timeout": 15.0, "transfer_timeout": 3600.0})
+    config = admin.config.target("lab")
+    before = admin.manager.target_check_binding("lab")
+    save = admin.save_target
+
+    async def replaced(params, **kwargs):
+        admin.config.put("lab", {**config, "host": "new.invalid"})
+        admin.config.put("lab", config)
+        assert revision(admin) == params["expected_revision"]
+        return await save(params, **kwargs)
+
+    monkeypatch.setattr(admin, "save_target", replaced)
+    with pytest.raises(RemoteError) as stale:
+        await mutate(admin, "target.password.save", name="lab", password="fixture", remember_password=False,
+                     expected_target_generation=before["target_generation"],
+                     expected_target_config_fingerprint=before["target_config_fingerprint"])
+    assert stale.value.code == "target_binding_changed"
+    assert not admin.config.target("lab").get("password_ref")
+
+
 async def test_hostkey_changed_requires_explicit_replacement(administration, tmp_path):
     admin = administration
     old = asyncssh.generate_private_key("ssh-ed25519")

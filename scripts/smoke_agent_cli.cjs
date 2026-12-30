@@ -177,6 +177,7 @@ async function check() {
     assert(!profile.launched && !profile.verified);
     stage = "test startup";
     const started=startResponse();
+    await manage(mainRow);
     await mainRow.locator('[data-agent-action="launch"]').click();
     const run=(await (await started).json()).result;
     assert.equal(run.intent,"launch");

@@ -24,7 +24,7 @@ async function main() {
     const button = name => panel.getByRole("button", {name, exact:true});
     const control = name => form.locator('[data-wf-template-field="' + name + '"]');
     const pathNote = form.locator(".wf-template-path-note");
-    const refresh = button("重新读取设备");
+    const refresh = () => page.evaluate(()=>window.rmgDashboard.refreshWorkflows());
     const fill = (key, value) => control(key).fill(value);
     const choose = (key, value) => control(key).selectOption(value);
     const preview = panel.locator(".wf-run-preview");
@@ -64,20 +64,24 @@ async function main() {
         await button("全部任务").click();
       }
       await button("添加任务").click();
-      await panel.locator(".wf-stage .task-template:focus").waitFor();
-      assert.equal(await panel.locator(".task-template:visible").count(),6);
+      await panel.locator('[data-wf-template="command"] textarea:focus').waitFor();
+      assert.equal(await panel.locator(".task-template:visible").count(),0);
+      assert.deepEqual(await form.locator(".wf-template-actions button:visible").allTextContents(),["保存任务"]);
       assert.equal(await panel.locator("dialog[open]").count(),0);
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-      await button(label).press("Enter");
+      if(label!=="常用命令")await panel.getByLabel("任务类型").selectOption({label});
       await form.waitFor();
-      assert(await control("name").evaluate(node => node === document.activeElement));
-      await fill("name", "示例 " + label);
+      const simple = ["常用命令", "后台作业"].includes(label);
+      assert(await control(simple ? "action" : "name").evaluate(node => node === document.activeElement));
+      if (label !== "后台作业") await fill("name", "示例 " + label);
     }
     async function review(expected) {
       stage += " · 预检";
       const before = runs;
       await layout();
-      await button("保存并核对").click();
+      if (expected.length === 1 && expected[0] === "run" && await control("action").isVisible())
+        await control("action").press("Control+Enter");
+      else await button("保存任务").click();
       await button("确认并运行").waitFor();
       assert.equal(runs, before);
       const doc = writes.at(-1);
@@ -125,8 +129,8 @@ async function main() {
     assert(await pathNote.isVisible());
     assert.match(await pathNote.innerText(), /解压命令使用文件通道返回的实际包路径.*工作目录不会转换包路径.*Shell.*请勿直接运行.*编辑完整步骤/);
     stage = "设备和测试目录刷新保留原选择及参数";
-    await refresh.click();
-    await form.getByText("设备列表已更新。").waitFor();
+    await refresh();
+    assert.equal(await button("重新读取设备").count(),0);
     assert.equal(await control("dev").locator('option[value="compiler"]').count(), 1);
     assert.equal(await control("board").locator('option[value="sim-ssh"]').count(), 1);
     assert.equal(await control("dev").inputValue(), "compiler");
@@ -166,7 +170,7 @@ async function main() {
     await fill("buildCmd", "./compile.sh");
     await fill("output", "/opt/app-*.tar.gz");
     await control("relativeOutput").check();
-    await button("保存并核对").click();
+    await button("保存任务").click();
     assert.equal(await control("output").getAttribute("aria-invalid"), "true");
     assert.equal(writes.length, 1);
     await control("relativeOutput").uncheck();
@@ -213,17 +217,17 @@ async function main() {
       json.result.targets.find(t => t.name === "receiver").target_generation = "replacement";
       await route.fulfill({response, json});
     });
-    await refresh.click();
+    await refresh();
     await form.getByText(/设备身份或可用测试已变化/).waitFor();
     await page.unroute("**/ui/api/admin");
     assert.equal(await control("dest").inputValue(), "");
     assert.equal(await control("origin").inputValue(), "@local");
     assert.equal(await control("originRoot").inputValue(), root);
     assert.equal(await control("file").inputValue(), "*.tgz");
-    await refresh.click();
-    await form.getByText("设备列表已更新。").waitFor();
+    await refresh();
+    assert.equal(await button("重新读取设备").count(),0);
     await choose("dest", "receiver");
-    await button("保存并核对").click();
+    await button("保存任务").click();
     assert.equal(await control("file").getAttribute("aria-invalid"), "true");
     assert.equal(writes.length, 3);
     await fill("file", filename);
@@ -233,6 +237,7 @@ async function main() {
 
     await create("常用命令");
     stage = "窄屏设备命令";
+    assert.equal(await control("target").locator('option[value="sim-ssh"]').count(), 0);
     await choose("target", "receiver");
     await fill("action", "load-ctp");
     await capture("template-command");
@@ -252,13 +257,13 @@ async function main() {
       json.result.tests = [];
       await route.fulfill({response, json});
     });
-    await refresh.click();
+    await refresh();
     await form.getByText(/设备身份或可用测试已变化/).waitFor();
     await page.unroute("**/ui/api/testing/catalog");
     assert.equal(await control("board").inputValue(), "");
     assert.equal(await form.locator("[data-wf-test-param]").count(), 0);
-    await refresh.click();
-    await form.getByText("设备列表已更新。").waitFor();
+    await refresh();
+    assert.equal(await button("重新读取设备").count(),0);
     stage = "窄屏交互测试 · 未设置覆盖值的工作流";
     await selectTest(false);
     const defaults = await review(["test"]);
@@ -319,16 +324,36 @@ async function main() {
     await fill("name", "选择构建参数");
     await choose("target", "compiler");
     await fill("action", "./build.sh");
+    await form.locator(".wf-command-toggle").click();
     await form.getByLabel("运行时选择一个命令参数").check();
     await form.getByLabel("参数名称").fill("构建类型");
     await form.getByLabel(/可选值/).fill("debug, release");
     const parametric = await review(["run"]);
     assert.deepEqual(parametric.steps[0].argument, {label:"构建类型", options:["debug","release"], default_option:"debug"});
     assert((await preview.innerText()).includes("./build.sh debug"));
-    assert.equal(writes.length, 8);
+    await button("取消运行").click();
+    await create("后台作业");
+    stage = "后台作业预选唯一可用设备并自动命名，保存后等待确认";
+    assert.equal(await control("target").inputValue(), "receiver");
+    assert.equal(await control("target").locator("option[data-generation]").count(), 1);
+    await fill("action", "uptime");
+    const job = await review(["run"]);
+    assert.equal(job.name, "uptime");
+    assert.equal(job.steps[0].kind, "job");
+    assert.equal(job.steps[0].action, "uptime");
+    await button("取消运行").click();
+
+    await create("常用命令");
+    stage = "切换到完整步骤保留已填命令，不放弃草稿";
+    await choose("target","receiver");
+    await fill("action","uname -a\npwd");
+    await panel.getByLabel("任务类型").selectOption("manual");
+    await panel.locator("form.wf-checklist").waitFor();
+    assert.equal(await panel.getByLabel("命令",{exact:true}).inputValue(),"uname -a\npwd");
+    assert.equal(writes.length, 9);
     assert.equal(runs, 3);
     assert.deepEqual(errors, []);
-    console.log("All six workflow templates passed, including linked paths, editor handoff and three loopback runs");
+    console.log("All seven workflow templates passed, including linked paths, editor handoff and three loopback runs");
   } finally {
     await browser.close();
   }

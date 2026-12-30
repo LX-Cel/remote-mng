@@ -7,6 +7,7 @@ import re
 import time
 from pathlib import Path, PurePosixPath
 
+from .activity import linked_runs
 from .errors import RemoteError
 from .workflow_definition import validate_definition
 from .workflow_testing import complete_verdict
@@ -65,16 +66,6 @@ def _original(manager, rid):
     return item
 
 
-def _linked_runs(manager, ids):
-    # Child operations lose approvals, version checks and artifact dependencies if
-    # flattened. Include previous attempts and both sides of a device transfer.
-    placeholders = ",".join("?" for _ in ids)
-    return dict(manager.store.db.execute(f"""
-        SELECT v.value,w.id FROM workflow_runs w, json_tree(w.record,'$.steps') v
-        WHERE v.key IN ('operation_id','download_operation_id','upload_operation_id','test_run_id')
-          AND v.value IN ({placeholders})""", ids))
-
-
 def draft(manager, ids, review_only=False):
     """Check a page of history or produce a fresh draft for the selected records."""
     if (not isinstance(ids, list) or not 1 <= len(ids) <= 48 or
@@ -83,7 +74,7 @@ def draft(manager, ids, review_only=False):
         _reject("请选择 1 到 48 条不同的操作记录。")
     if type(review_only) is not bool:
         _reject("请确认是否仅检查所选记录。")
-    linked = _linked_runs(manager, ids)
+    linked = linked_runs(manager.store.db, ids)
     if not review_only:
         if linked:
             raise RemoteError("draft_not_reusable", "所选记录来自已有工作流。请打开原工作流，保留审批、版本核验和产物依赖。",
@@ -124,7 +115,7 @@ def recent(manager):
     rows = [r for r in page["items"] if r["kind"] != "session" and (r.get("created_at") or 0) >= since]
     if not rows:
         return []
-    blocked = _linked_runs(manager, [r["id"] for r in rows])
+    blocked = linked_runs(manager.store.db, [r["id"] for r in rows])
     groups, chain, identities = [], [], {}
     for row in sorted(rows, key=lambda r: r["created_at"]):
         rid = row["id"]
